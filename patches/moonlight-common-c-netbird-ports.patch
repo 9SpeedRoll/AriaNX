@@ -1,0 +1,114 @@
+--- a/src/RtspConnection.c
++++ b/src/RtspConnection.c
+@@ -1,6 +1,9 @@
+ #include "Limelight-internal.h"
+ #include "Rtsp.h"
+ 
++// Record the actual SETUP destination before the first ping is sent.
++extern uint16_t artemis_proxy_udp_port(const char* address, uint16_t local, uint16_t remote);
++
+ #define RTSP_CONNECT_TIMEOUT_SEC 10
+ #define RTSP_RECEIVE_TIMEOUT_SEC 15
+ #define RTSP_RETRY_DELAY_MS 500
+@@ -15,6 +18,7 @@
+ static bool useEnet;
+ static char* controlStreamId;
+ static bool encryptedRtspEnabled;
++static bool loopbackRtsp;
+ 
+ static PPLT_CRYPTO_CONTEXT encryptionCtx;
+ static PPLT_CRYPTO_CONTEXT decryptionCtx;
+@@ -497,6 +501,25 @@
+             }
+       
+             offset += err;
++
++            // A loopback proxy can deliver the whole encrypted response long
++            // before it observes the peer FIN. Wait for the declared frame,
++            // then use the normal authenticated decrypt and parser below.
++            if (loopbackRtsp && encryptedRtspEnabled && (size_t)offset >= sizeof(ENC_RTSP_HEADER)) {
++                uint32_t typeAndLen;
++                memcpy(&typeAndLen, responseBuffer, sizeof(typeAndLen));
++                typeAndLen = BE32(typeAndLen);
++                size_t payload = typeAndLen & ~ENCRYPTED_RTSP_BIT;
++                if (!(typeAndLen & ENCRYPTED_RTSP_BIT) || !payload ||
++                        payload > MAX_RTSP_RESPONSE_SIZE - sizeof(ENC_RTSP_HEADER) ||
++                        (size_t)offset > sizeof(ENC_RTSP_HEADER) + payload) {
++                    *error = EMSGSIZE;
++                    goto Exit;
++                }
++                if ((size_t)offset == sizeof(ENC_RTSP_HEADER) + payload) {
++                    break;
++                }
++            }
+         }
+     }
+ 
+@@ -952,6 +975,7 @@
+     hasSessionId = false;
+     controlStreamId = APP_VERSION_AT_LEAST(7, 1, 431) ? "streamid=control/13/0" : "streamid=control/1/0";
+     AudioEncryptionEnabled = false;
++    loopbackRtsp = strcmp(serverInfo->address, "127.0.0.1") == 0;
+     encryptedRtspEnabled = serverInfo->rtspSessionUrl && strstr(serverInfo->rtspSessionUrl, "rtspenc://");
+     encryptionCtx = PltCreateCryptoContext();
+     decryptionCtx = PltCreateCryptoContext();
+@@ -1189,8 +1213,10 @@
+ 
+         // Parse the audio port out of the RTSP SETUP response
+         LC_ASSERT(AudioPortNumber == 0);
++        bool audioNegotiated = true;
+         if (!parseServerPortFromTransport(&response, &AudioPortNumber)) {
+             // Use the well known port if parsing fails
++            audioNegotiated = false;
+             AudioPortNumber = 48000;
+ 
+             Limelog("Audio port: %u (RTSP parsing failed)\n", AudioPortNumber);
+@@ -1198,6 +1224,8 @@
+         else {
+             Limelog("Audio port: %u\n", AudioPortNumber);
+         }
++        AudioPortNumber = artemis_proxy_udp_port(serverInfo->address, 48000,
++            audioNegotiated ? AudioPortNumber : 0);
+ 
+         // Parse the Sunshine ping payload protocol extension if present
+         memset(&AudioPingPayload, 0, sizeof(AudioPingPayload));
+@@ -1273,8 +1301,10 @@
+ 
+         // Parse the video port out of the RTSP SETUP response
+         LC_ASSERT(VideoPortNumber == 0);
++        bool videoNegotiated = true;
+         if (!parseServerPortFromTransport(&response, &VideoPortNumber)) {
+             // Use the well known port if parsing fails
++            videoNegotiated = false;
+             VideoPortNumber = 47998;
+ 
+             Limelog("Video port: %u (RTSP parsing failed)\n", VideoPortNumber);
+@@ -1282,6 +1312,8 @@
+         else {
+             Limelog("Video port: %u\n", VideoPortNumber);
+         }
++        VideoPortNumber = artemis_proxy_udp_port(serverInfo->address, 47998,
++            videoNegotiated ? VideoPortNumber : 0);
+ 
+         freeMessage(&response);
+     }
+@@ -1317,8 +1349,10 @@
+ 
+         // Parse the control port out of the RTSP SETUP response
+         LC_ASSERT(ControlPortNumber == 0);
++        bool controlNegotiated = true;
+         if (!parseServerPortFromTransport(&response, &ControlPortNumber)) {
+             // Use the well known port if parsing fails
++            controlNegotiated = false;
+             ControlPortNumber = 47999;
+ 
+             Limelog("Control port: %u (RTSP parsing failed)\n", ControlPortNumber);
+@@ -1326,6 +1360,8 @@
+         else {
+             Limelog("Control port: %u\n", ControlPortNumber);
+         }
++        ControlPortNumber = artemis_proxy_udp_port(serverInfo->address, 47999,
++            controlNegotiated ? ControlPortNumber : 0);
+ 
+         freeMessage(&response);
+     }

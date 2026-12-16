@@ -1,0 +1,1967 @@
+diff --git a/Makefile b/Makefile
+index 50c9251..6a9549a 100755
+--- a/Makefile
++++ b/Makefile
+@@ -31,7 +31,7 @@ LIBPATHS := -L$(PORTLIBS_PATH)/switch/lib -L$(LIBNX)/lib
+ LIBS     := -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lnx
+ 
+ CORE_OBJS := netbird_core.o netbird_api.o wg_config.o netbird_login.o nacl_box.o \
+-             tweetnacl.o h2client.o debug_log.o signal_client.o relay_client.o socket_fixed.o
++             tweetnacl.o nb_protocol.o h2client.o debug_log.o signal_client.o relay_client.o socket_fixed.o
+ APP_OBJS  := main.o
+ SRCDIR    := $(TOPDIR)/source
+ 
+@@ -71,6 +71,7 @@ netbird_login.o:  $(SRCDIR)/netbird_login.c;  @echo $<;  $(CC) -MMD -MP -MF $@.d
+ h2client.o:       $(SRCDIR)/h2client.c;       @echo $<;  $(CC) -MMD -MP -MF $@.d $(CFLAGS) $(INCLUDE) -c $< -o $@
+ nacl_box.o:       $(SRCDIR)/nacl_box.c;       @echo $<;  $(CC) -MMD -MP -MF $@.d $(CFLAGS) $(INCLUDE) -c $< -o $@
+ tweetnacl.o:      $(SRCDIR)/tweetnacl.c;      @echo $<;  $(CC) -MMD -MP -MF $@.d $(CFLAGS) $(INCLUDE) -c $< -o $@
++nb_protocol.o:      $(SRCDIR)/nb_protocol.c;      @echo $<;  $(CC) -MMD -MP -MF $@.d $(CFLAGS) $(INCLUDE) -c $< -o $@
+ debug_log.o:      $(SRCDIR)/debug_log.c;      @echo $<;  $(CC) -MMD -MP -MF $@.d $(CFLAGS) $(INCLUDE) -c $< -o $@
+ signal_client.o:  $(SRCDIR)/signal_client.c;  @echo $<;  $(CC) -MMD -MP -MF $@.d $(CFLAGS) $(INCLUDE) -c $< -o $@
+ relay_client.o:   $(SRCDIR)/relay_client.c;   @echo $<;  $(CC) -MMD -MP -MF $@.d $(CFLAGS) $(INCLUDE) -c $< -o $@
+diff --git a/include/h2client.h b/include/h2client.h
+index 62013bc..56e99af 100755
+--- a/include/h2client.h
++++ b/include/h2client.h
+@@ -8,6 +8,19 @@
+ #include <stdint.h>
+ #include <stddef.h>
+ #include <stdbool.h>
++#include <switch.h>
++#include "nb_protocol.h"
++
++typedef struct {
++    Mutex lock;
++    NbAuth credentials;
++} NbAuthStore;
++
++static inline void nb_snapshot(NbAuthStore *store, NbAuth *out) {
++    mutexLock(&store->lock);
++    *out = store->credentials;
++    mutexUnlock(&store->lock);
++}
+ 
+ // ─── Opaque connection handle ───────────────────────────────────
+ 
+@@ -36,6 +49,9 @@ uint8_t* h2_call(H2Conn *conn,
+                  const uint8_t *payload, size_t payload_len,
+                  size_t *out_len, char *error, size_t error_size);
+ 
++// Borrow credentials from the login context until both Signal channels close.
++void h2_set_signal_auth(H2Conn *conn, NbAuthStore *store);
++
+ // Close connection and free all resources.
+ void h2_close(H2Conn *conn);
+ 
+diff --git a/include/lwipopts.h b/include/lwipopts.h
+index fd01e88..38b4bbe 100755
+--- a/include/lwipopts.h
++++ b/include/lwipopts.h
+@@ -7,13 +7,14 @@
+ #define LWIP_SOCKET                     0
+ 
+ #define MEM_ALIGNMENT                   4
+-#define MEM_SIZE                        (64 * 1024)
+-#define MEMP_NUM_PBUF                   64
++#define MEM_SIZE                        (256 * 1024)
++#define MEMP_NUM_PBUF                   128
+ #define MEMP_NUM_UDP_PCB                16
+-#define MEMP_NUM_TCP_PCB                16
++#define MEMP_NUM_TCP_PCB                64
+ #define MEMP_NUM_TCP_PCB_LISTEN         8
+-#define MEMP_NUM_TCP_SEG                64
+-#define PBUF_POOL_SIZE                  64
++#define MEMP_NUM_TCP_SEG                128
++#define PBUF_POOL_SIZE                  128
+ #define PBUF_POOL_BUFSIZE               1600
++#define LWIP_SUPPORT_CUSTOM_PBUF        1
+ 
+ #define LWIP_TCP                        1
+@@ -20,7 +21,12 @@
+-#define TCP_MSS                         1460
+-#define TCP_SND_BUF                     (8 * TCP_MSS)
+-#define TCP_SND_QUEUELEN                (8 * TCP_SND_BUF / TCP_MSS)
+-#define TCP_WND                         (8 * TCP_MSS)
++#define TCP_MSS                         1380
++#define TCP_SND_BUF                     (32 * 1024)
++#define TCP_SND_QUEUELEN                64
++#define TCP_WND                         (32 * 1024)
++#define LWIP_TCP_KEEPALIVE              1
++#define LWIP_TCP_TIMESTAMPS             1
++#define LWIP_TCP_SACK_OUT               1
++#define LWIP_TCP_RTO_TIME               1000
++#define TCP_MSL                         3000UL
+ 
+ #define LWIP_UDP                        1
+ 
+diff --git a/include/netbird_keepalive.h b/include/netbird_keepalive.h
+index 7a26548..6c8c8bd 100755
+--- a/include/netbird_keepalive.h
++++ b/include/netbird_keepalive.h
+@@ -10,6 +10,7 @@
+ 
+ typedef struct {
+     H2Conn *h2;
++    NbAuthStore auth;
+     char host[256];
+     uint16_t port;
+     char resolved_ip[64];
+diff --git a/include/netbird_login.h b/include/netbird_login.h
+index 5a9a37e..13c2b37 100755
+--- a/include/netbird_login.h
++++ b/include/netbird_login.h
+@@ -8,6 +8,8 @@
+ 
+ typedef struct {
+     char server_host[256];                    // Server hostname
++    char signal_host[256];
++    uint16_t signal_port;
+     uint16_t server_port;                     // Server port
+     char peer_ip[NETBIRD_MAX_IP_LEN];       // Our tunnel IP from server
+     char peer_private_key[NETBIRD_MAX_KEY_LEN]; // Our WireGuard private key (output)
+diff --git a/include/relay_client.h b/include/relay_client.h
+index 793624a..b0729e2 100755
+--- a/include/relay_client.h
++++ b/include/relay_client.h
+@@ -3,6 +3,7 @@
+ #define RELAY_CLIENT_H
+ 
+ #include <stdint.h>
++#include "h2client.h"
+ #include <stdbool.h>
+ #include <stddef.h>
+ 
+@@ -10,7 +11,7 @@ typedef struct RelayClient RelayClient;
+ 
+ // Connect to relay server and authenticate
+ RelayClient* relay_connect(const char *url, const char *host, uint16_t port,
+-                           const char *wg_pubkey_b64,
++                           const char *wg_pubkey_b64, NbAuthStore *store,
+                            const uint8_t *token_payload, size_t token_payload_len,
+                            const uint8_t *token_sig, size_t token_sig_len,
+                            char *error, size_t error_size);
+diff --git a/include/signal_client.h b/include/signal_client.h
+index 6348a77..18f1ba0 100755
+--- a/include/signal_client.h
++++ b/include/signal_client.h
+@@ -22,12 +22,15 @@ typedef struct {
+     SignalMessageCallback message_cb;
+     void *message_cb_user;
+     volatile bool running;
++    bool started;
++    Mutex send_lock;
+     Thread recv_thread;        // background receive thread
+ } SignalClient;
+ 
+ // Connect to Signal server and register with our WireGuard public key
+ bool signal_connect(SignalClient *sc, const char *host, uint16_t port,
+                     const char *wg_pubkey_b64, const uint8_t *wg_priv_raw,
++                    NbAuthStore *auth,
+                     char *error, size_t error_size);
+ 
+ // Start background receive loop for incoming peer messages
+diff --git a/include/tweetnacl.h b/include/tweetnacl.h
+index 9277fbf..5cab0a3 100755
+--- a/include/tweetnacl.h
++++ b/include/tweetnacl.h
+@@ -1,5 +1,6 @@
+ #ifndef TWEETNACL_H
+ #define TWEETNACL_H
++void nb_ed25519_expand_seed(unsigned char sk[64]);
+ #define crypto_auth_PRIMITIVE "hmacsha512256"
+ #define crypto_auth crypto_auth_hmacsha512256
+ #define crypto_auth_verify crypto_auth_hmacsha512256_verify
+diff --git a/source/h2client.c b/source/h2client.c
+index 41cf22f..8ddefd6 100755
+--- a/source/h2client.c
++++ b/source/h2client.c
+@@ -17,6 +17,7 @@
+ #include <mbedtls/net_sockets.h>
+ #include <mbedtls/ctr_drbg.h>
+ #include <mbedtls/base64.h>
++#include <time.h>
+ #include <poll.h>
+ #include <switch/services/bsd.h>
+ 
+@@ -33,6 +34,8 @@ typedef struct{
+     uint32_t next_stream_id;
+     bool preface_done;
+     char sni[256];
++    NbAuthStore *signal_auth;
++    uint32_t sync_id;
+     uint8_t *stream_buf;       // buffered gRPC DATA from bidirectional stream
+     size_t stream_buf_len;
+     uint8_t *h2_frame_buf;     // incomplete HTTP/2 frames across WS messages
+@@ -114,6 +117,7 @@ static uint8_t* ws_recv(Conn*c,size_t*ol){
+     if(l==126){uint8_t e[2];if(rd(c,e,2)!=2)return NULL;l=((size_t)e[0]<<8)|e[1];}
+     else if(l==127){uint8_t e[8];if(rd(c,e,8)!=8)return NULL;l=0;for(int i=0;i<8;i++)l=(l<<8)|e[i];}
+     uint8_t mk[4]={0};if(msk&&rd(c,mk,4)!=4)return NULL;
++    if(l>2*1024*1024)return NULL;
+     uint8_t*d=malloc(l+1);if(!d)return NULL;if(l>0&&rd(c,d,l)!=(int)l){free(d);return NULL;}
+     if(msk)for(size_t i=0;i<l;i++)d[i]^=mk[i%4];d[l]=0;*ol=l;return d;
+ }
+@@ -271,6 +275,59 @@ H2Conn* h2_connect(const char*sni_host,uint16_t port,const char*connect_ip,
+ 
+ // ─── CALL (send request, read ONE response, close stream) ───────
+ 
++void h2_set_signal_auth(H2Conn *conn, NbAuthStore *store) {
++    ((Conn*)conn)->signal_auth = store;
++}
++
++static bool signal_metadata(Conn *c, uint8_t *buf, size_t cap, size_t *pos) {
++    if (!c->signal_auth) return true;
++    NbAuth auth;
++    nb_snapshot(c->signal_auth, &auth);
++    if (!auth.len) { nb_wipe(&auth, sizeof(auth)); return true; }
++    NbProof proof;
++    int64_t now = time(NULL);
++    char stamp[32];
++    snprintf(stamp, sizeof(stamp), "%lld", (long long)now);
++    unsigned char token[4*((NB_TOKEN_MAX+2)/3)+1], sig[89];
++    size_t n;
++    bool ok = nb_proof(&auth, NB_SIGNAL, c->sni, now, &proof) &&
++        !mbedtls_base64_encode(token, sizeof(token), &n, auth.token, auth.len) &&
++        !mbedtls_base64_encode(sig, sizeof(sig), &n, proof.signature, 64) &&
++        nb_header(buf, cap, pos, "x-netbird-auth-token-bin", (char*)token) &&
++        nb_header(buf, cap, pos, "x-netbird-auth-ts", stamp) &&
++        nb_header(buf, cap, pos, "x-netbird-auth-host", proof.host) &&
++        nb_header(buf, cap, pos, "x-netbird-auth-sig-bin", (char*)sig);
++    nb_wipe(&auth, sizeof(auth));
++    return ok;
++}
++
++static bool request_headers(Conn *c, uint32_t sid, const char *method,
++                            const char *key, const char *val, bool unary) {
++    char path[512];
++    if (snprintf(path, sizeof(path), "/%s", method) >= (int)sizeof(path)) return false;
++    uint8_t hb[2048];
++    size_t hp = 0;
++    if (!nb_header(hb, sizeof(hb), &hp, ":method", "POST") ||
++        !nb_header(hb, sizeof(hb), &hp, ":scheme", "https") ||
++        !nb_header(hb, sizeof(hb), &hp, ":path", path) ||
++        !nb_header(hb, sizeof(hb), &hp, ":authority", c->sni) ||
++        !nb_header(hb, sizeof(hb), &hp, "content-type", "application/grpc+proto") ||
++        !nb_header(hb, sizeof(hb), &hp, "te", "trailers") ||
++        (unary && !nb_header(hb, sizeof(hb), &hp, "grpc-timeout", "10S")) ||
++        (key && val && !nb_header(hb, sizeof(hb), &hp, key, val)) ||
++        !signal_metadata(c, hb, sizeof(hb), &hp)) return false;
++    return h2_send_frame(c, hp, 1, 4, sid, hb) == 0;
++}
++
++// Management Sync is server-streaming. Read the first map immediately,
++// then leave the same RPC open for configuration and token refreshes.
++static uint8_t *sync_next(H2Conn *conn, uint32_t sid, size_t *len, char *err, size_t es) {
++    for (;;) {
++        uint8_t *msg = h2_stream_recv(conn, sid, len, err, es);
++        if (msg || strcmp(err, "timeout") != 0) return msg;
++    }
++}
++
+ uint8_t* h2_call(H2Conn*conn,const char*service_method,
+                  const uint8_t*payload,size_t payload_len,
+                  size_t*out_len,char*error,size_t error_size){
+@@ -278,26 +335,16 @@ uint8_t* h2_call(H2Conn*conn,const char*service_method,
+     Conn*c=(Conn*)conn;
+     if(!c||!c->preface_done){snprintf(error,error_size,"not connected");return NULL;}
+ 
++    bool sync = !strcmp(service_method, "management.ManagementService/Sync");
++    if (sync && c->sync_id)
++        return sync_next(conn, c->sync_id, out_len, error, error_size);
+     uint32_t sid=c->next_stream_id;
+     c->next_stream_id+=2;  // client streams are odd: 1, 3, 5, ...
+     fprintf(stderr, "[H2] call %s on stream %u\n", service_method, sid);
+ 
+-    // Build HPACK headers
+-    uint8_t hb[2048];int hp=0;
+-    #define H(n,v)do{hb[hp++]=0;hb[hp++]=strlen(n);memcpy(hb+hp,n,strlen(n));hp+=strlen(n);hb[hp++]=strlen(v);memcpy(hb+hp,v,strlen(v));hp+=strlen(v);}while(0)
+-    H(":method","POST");
+-    H(":scheme","https");
+-    char path[512];snprintf(path,sizeof(path),"/%s",service_method);
+-    H(":path",path);
+-    H(":authority",c->sni);
+-    H("content-type","application/grpc+proto");
+-    H("te","trailers");
+-    H("grpc-timeout","10S");
+-
+-    // Send HEADERS frame (using sid, not hardcoded 1)
+-    uint8_t hp_hdr[9]={(uint8_t)(hp>>16),(uint8_t)(hp>>8),(uint8_t)hp,1,4,
+-                         (uint8_t)(sid>>24),(uint8_t)(sid>>16),(uint8_t)(sid>>8),(uint8_t)sid};
+-    if(ws_send(c,hp_hdr,9)||ws_send(c,hb,hp)){snprintf(error,error_size,"HEADERS");return NULL;}
++    if (!request_headers(c, sid, service_method, NULL, NULL, !sync)) {
++        snprintf(error, error_size, "gRPC headers or proof failed"); return NULL;
++    }
+ 
+     // Send CONTINUATION or DATA frame with gRPC payload
+     // gRPC framing: 1-byte compressed flag (0) + 4-byte length (big-endian)
+@@ -312,6 +359,11 @@ uint8_t* h2_call(H2Conn*conn,const char*service_method,
+     if(ws_send(c,df,(int)(9+dl))){free(df);snprintf(error,error_size,"DATA");return NULL;}
+     free(df);
+ 
++    if (sync) {
++        c->sync_id = sid;
++        return sync_next(conn, sid, out_len, error, error_size);
++    }
++
+     // Read response frames for this stream
+     uint8_t*resp=NULL;size_t rl=0;
+     int frames_recv=0, frames_miss=0;
+@@ -332,7 +384,7 @@ uint8_t* h2_call(H2Conn*conn,const char*service_method,
+                     if(!nb)break;
+                     resp=nb;memcpy(resp+rl,f+pos+9,fl);rl+=fl;
+                 }
+-                if(ff&1)goto call_done;  // END_STREAM on any frame type
++                if(ff&1){ free(f); goto call_done; }  // END_STREAM on any frame type
+             }
+             pos+=9+fl;
+         }
+@@ -347,7 +399,8 @@ call_done:
+     size_t grl=((uint32_t)resp[1]<<24)|((uint32_t)resp[2]<<16)|((uint32_t)resp[3]<<8)|resp[4];
+     if(rl<5+grl){free(resp);snprintf(error,error_size,"truncated");return NULL;}
+ 
+-    uint8_t*out=malloc(grl);
++    uint8_t*out=malloc(grl ? grl : 1);
++    if (!out) { free(resp); snprintf(error,error_size,"malloc"); return NULL; }
+     memcpy(out,resp+5,grl);
+     *out_len=grl;
+     free(resp);
+@@ -370,25 +423,10 @@ uint32_t h2_stream_open(H2Conn*conn,const char*service_method,
+     uint32_t sid=c->next_stream_id;
+     c->next_stream_id+=2;
+ 
+-    // Build HPACK headers
+-    uint8_t hb[2048];int hp=0;
+-    H(":method","POST");
+-    H(":scheme","https");
+-    char path[512];snprintf(path,sizeof(path),"/%s",service_method);
+-    H(":path",path);
+-    H(":authority",c->sni);
+-    H("content-type","application/grpc+proto");
+-    H("te","trailers");
+-    // Add custom metadata header (gRPC metadata)
+-    if(metadata_key&&metadata_val){
+-        H(metadata_key,metadata_val);
++    if (!request_headers(c, sid, service_method, metadata_key, metadata_val, false)) {
++        snprintf(error, error_size, "stream headers or proof failed"); return 0;
+     }
+ 
+-    // Send HEADERS frame (END_HEADERS, no END_STREAM for bidirectional)
+-    uint8_t hp_hdr[9]={(uint8_t)(hp>>16),(uint8_t)(hp>>8),(uint8_t)hp,1,4,
+-                         (uint8_t)(sid>>24),(uint8_t)(sid>>16),(uint8_t)(sid>>8),(uint8_t)sid};
+-    if(ws_send(c,hp_hdr,9)||ws_send(c,hb,hp)){snprintf(error,error_size,"HEADERS");return 0;}
+-
+     fprintf(stderr,"[H2] stream_open sid=%u method=%s\n",sid,service_method);
+ 
+     // Read server response headers (blocking)
+@@ -404,6 +442,7 @@ uint32_t h2_stream_open(H2Conn*conn,const char*service_method,
+             if(fsid==sid&&ft==1){  // HEADERS frame
+                 fprintf(stderr,"[H2] stream=%u got response headers, flags=%u len=%u\n",sid,ff,fl);
+                 free(f);
++                if (ff & 1) { snprintf(error,error_size,"Signal registration rejected"); return 0; }
+                 return sid;  // stream opened successfully
+             }
+             pos+=9+fl;
+@@ -470,7 +509,7 @@ uint8_t* h2_stream_recv(H2Conn *conn, uint32_t stream_id,
+     size_t wl = 0;
+     uint8_t *f = ws_recv(c, &wl);
+     if (!f) {
+-        snprintf(error, error_size, "timeout");
++        snprintf(error, error_size, "gRPC transport closed");
+         return NULL;
+     }
+ 
+@@ -511,9 +550,22 @@ uint8_t* h2_stream_recv(H2Conn *conn, uint32_t stream_id,
+         }
+         if (pos + 9 + fl > c->h2_frame_buf_len) break;
+ 
++        if (fsid == stream_id && ft == 1 && (ff & 1)) {
++            snprintf(error, error_size, "gRPC stream closed");
++            return NULL;
++        }
+         if (ft == 6 && fsid == 0 && fl == 8 && !(ff & 1)) {
+             h2_send_frame(c, 8, 6, 1, 0, frame + 9);
+         } else if (fsid == stream_id && ft == 0) {
++            // Replenish both windows as we consume DATA on long-lived RPCs.
++            if (fl) {
++                uint8_t delta[4] = {0, (uint8_t)(fl >> 16), (uint8_t)(fl >> 8), (uint8_t)fl};
++                if (h2_send_frame(c, 4, 8, 0, 0, delta) ||
++                    h2_send_frame(c, 4, 8, 0, stream_id, delta)) {
++                    snprintf(error, error_size, "gRPC window update failed");
++                    return NULL;
++                }
++            }
+             size_t data_off = pos + 9;
+             size_t data_len = fl;
+             if ((ff & 8) && data_len > 0) {
+@@ -544,10 +596,10 @@ uint8_t* h2_stream_recv(H2Conn *conn, uint32_t stream_id,
+                 c->stream_buf_len += data_len;
+             }
+         } else if (fsid == stream_id && ft == 3) {
+-            snprintf(error, error_size, "signal stream reset");
++            snprintf(error, error_size, "gRPC stream reset");
+             return NULL;
+         } else if (fsid == 0 && ft == 7) {
+-            snprintf(error, error_size, "signal connection goaway");
++            snprintf(error, error_size, "gRPC connection goaway");
+             return NULL;
+         }
+         pos += 9 + fl;
+diff --git a/source/netbird_core.c b/source/netbird_core.c
+index 560758c..661a9cf 100755
+--- a/source/netbird_core.c
++++ b/source/netbird_core.c
+@@ -26,6 +26,7 @@ static void nb_ts(void) {
+ #endif
+ 
+ #include "netbird.h"
++#include "nb_ports.h"
+ #include "netbird_api.h"
+ #include "netbird_login.h"
+ #include "netbird_keepalive.h"
+@@ -70,6 +71,8 @@ static Mutex          g_relay_switch_mutex;
+ static char           g_selected_relay_url[512] = {0};
+ static char           g_pending_relay_url[512] = {0};
+ static bool           g_relay_switch_pending = false;
++static int            g_route_peer = -1;
++static char           g_peer_relay[NETBIRD_MAX_PEERS][512];
+ 
+ static void nb_socks_reset(void);  // defined after g_socks below
+ 
+@@ -79,28 +82,35 @@ static RelayClient* connect_relay_url(const char *url, char *error, size_t error
+         return NULL;
+     }
+     return relay_connect(url, NULL, 0,
+-                         (const char*)g_login->wg_pub_b64,
++                         (const char*)g_login->wg_pub_b64, &g_login->ka.auth,
+                          g_login->relay_token_payload, g_login->relay_token_payload_len,
+                          g_login->relay_token_sig, g_login->relay_token_sig_len,
+                          error, error_size);
+ }
+ 
+-static const char* selected_relay_url(void) {
+-    if (g_selected_relay_url[0]) return g_selected_relay_url;
+-    if (g_relay) {
+-        const char *instance = relay_instance_url(g_relay);
+-        if (instance && instance[0]) return instance;
+-    }
+-    return (g_login && g_login->relay_url[0]) ? g_login->relay_url : "";
++// Only the writer thread owns the relay object. Signal and the route
++// selector take a copy of the advertised address under the same lock.
++static void remember_relay(const char *url) {
++    mutexLock(&g_relay_switch_mutex);
++    snprintf(g_selected_relay_url, sizeof(g_selected_relay_url), "%s", url);
++    mutexUnlock(&g_relay_switch_mutex);
+ }
+ 
+-static void queue_relay_switch(const char *url) {
+-    if (!url || !url[0]) return;
++static void select_route_relay(const char *ip) {
++    int peer = -1;
++    for (int i = 0; i < g_login->peer_count; ++i) {
++        const char *cidr = g_login->peers[i].ip;
++        size_t n = strcspn(cidr, "/");
++        if (strlen(ip) == n && !strncmp(ip, cidr, n)) { peer = i; break; }
++    }
+     mutexLock(&g_relay_switch_mutex);
+-    snprintf(g_pending_relay_url, sizeof(g_pending_relay_url), "%s", url);
+-    g_relay_switch_pending = true;
++    g_route_peer = peer;
++    g_relay_switch_pending = false;
++    if (peer >= 0 && g_peer_relay[peer][0]) {
++        memcpy(g_pending_relay_url, g_peer_relay[peer], sizeof(g_pending_relay_url));
++        g_relay_switch_pending = true;
++    }
+     mutexUnlock(&g_relay_switch_mutex);
+-    NB_INFO("[RELAY] queued common-relay switch to %s\n", url);
+ }
+ 
+ static void signal_message_update(const char *remote_pubkey, int message_type,
+@@ -108,23 +118,26 @@ static void signal_message_update(const char *remote_pubkey, int message_type,
+     (void)user;
+     if (!g_login || !remote_pubkey || !remote_pubkey[0]) return;
+ 
+-    bool local_is_controller = strcmp((const char*)g_login->wg_pub_b64,
+-                                      remote_pubkey) > 0;
+-    NB_INFO("[SIGNAL] peer=%.12s... type=%d role=%s remote_relay=%s\n",
+-            remote_pubkey, message_type,
+-            local_is_controller ? "controller" : "follower",
+-            (remote_relay && remote_relay[0]) ? remote_relay : "<none>");
++    int peer = -1;
++    for (int i = 0; i < g_login->peer_count; ++i)
++        if (!strcmp(g_login->peers[i].public_key, remote_pubkey)) { peer = i; break; }
++    if (peer < 0) return;
+ 
+-    if (!local_is_controller && remote_relay && remote_relay[0]) {
+-        const char *current = selected_relay_url();
+-        if (!current[0] || strcmp(current, remote_relay) != 0)
+-            queue_relay_switch(remote_relay);
++    bool controller = strcmp(g_login->wg_pub_b64, remote_pubkey) > 0;
++    char answer_relay[512];
++    mutexLock(&g_relay_switch_mutex);
++    const char *choice = !controller && remote_relay && remote_relay[0]
++        ? remote_relay : g_selected_relay_url;
++    snprintf(answer_relay, sizeof(answer_relay), "%s", choice);
++    snprintf(g_peer_relay[peer], sizeof(g_peer_relay[peer]), "%s", choice);
++    // A different peer's OFFER must never move an active GameStream session.
++    if (peer == g_route_peer) {
++        memcpy(g_pending_relay_url, g_peer_relay[peer], sizeof(g_pending_relay_url));
++        g_relay_switch_pending = true;
+     }
++    mutexUnlock(&g_relay_switch_mutex);
+ 
+     if (message_type == 0 && g_signal) {
+-        const char *answer_relay = local_is_controller
+-            ? selected_relay_url()
+-            : ((remote_relay && remote_relay[0]) ? remote_relay : selected_relay_url());
+         char err[256] = {0};
+         if (!signal_send_answer(g_signal, remote_pubkey, answer_relay, 0,
+                                 err, sizeof(err)))
+@@ -181,7 +194,7 @@ static void relay_writer_thread(void *arg) {
+     (void)arg;
+     static uint8_t buf[SENDQ_DATA_MAX];   // single consumer — static is safe
+     uint8_t hash[SENDQ_HASH_LEN];
+-    u64 next_reconnect_tick = 0;
++    u64 next_reconnect_tick = 0, next_switch_tick = 0;
+     NB_INFO("[NB-SENDQ] writer thread started\n");
+ 
+     u32 deq_count = 0, idle_ticks = 0;
+@@ -207,7 +220,7 @@ static void relay_writer_thread(void *arg) {
+ 
+         char switch_url[512] = {0};
+         mutexLock(&g_relay_switch_mutex);
+-        if (g_relay_switch_pending) {
++        if (g_relay_switch_pending && armGetSystemTick() >= next_switch_tick) {
+             snprintf(switch_url, sizeof(switch_url), "%s", g_pending_relay_url);
+             g_relay_switch_pending = false;
+             g_pending_relay_url[0] = '\0';
+@@ -225,13 +238,18 @@ static void relay_writer_thread(void *arg) {
+                     RelayClient *old = g_relay;
+                     g_relay = replacement;
+                     const char *instance = relay_instance_url(replacement);
+-                    snprintf(g_selected_relay_url, sizeof(g_selected_relay_url), "%s",
+-                             (instance && instance[0]) ? instance : switch_url);
++                    remember_relay((instance && instance[0]) ? instance : switch_url);
+                     if (old) relay_stop(old);
+                     NB_INFO("[RELAY] common relay active: %s\n", g_selected_relay_url);
+                 } else {
++                    next_switch_tick = armGetSystemTick() + 5ULL * 19200000ULL;
+                     NB_INFO("[RELAY] common relay switch failed: %s\n", rerr);
+-                    queue_relay_switch(switch_url);
++                    mutexLock(&g_relay_switch_mutex);
++                    if (g_route_peer >= 0 && !strcmp(switch_url, g_peer_relay[g_route_peer])) {
++                        memcpy(g_pending_relay_url, switch_url, sizeof(g_pending_relay_url));
++                        g_relay_switch_pending = true;
++                    }
++                    mutexUnlock(&g_relay_switch_mutex);
+                 }
+             }
+         }
+@@ -247,12 +265,12 @@ static void relay_writer_thread(void *arg) {
+         // Relay reconnect (Go client's onDisconnectListener). Runs on this
+         // thread — never the UI thread — because relay_connect blocks on TLS.
+         // Only this thread dereferences g_relay, so swap is race-free.
+-        if (relay_needs_reconnect(g_relay) && g_login && selected_relay_url()[0]) {
++        if ((!g_relay || relay_needs_reconnect(g_relay)) && g_login && g_selected_relay_url[0]) {
+             u64 now = armGetSystemTick();
+             if (now >= next_reconnect_tick) {
+                 next_reconnect_tick = now + 5ULL * 19200000ULL;
+                 char reconnect_url[512] = {0};
+-                snprintf(reconnect_url, sizeof(reconnect_url), "%s", selected_relay_url());
++                snprintf(reconnect_url, sizeof(reconnect_url), "%s", g_selected_relay_url);
+                 NB_INFO("[RELAY] reconnecting to selected relay %s...\n", reconnect_url);
+                 relay_stop(g_relay);
+                 g_relay = NULL;
+@@ -262,8 +280,8 @@ static void relay_writer_thread(void *arg) {
+                     relay_start_read_loop(g_relay);
+                     const char *instance = relay_instance_url(g_relay);
+                     if (instance && instance[0])
+-                        snprintf(g_selected_relay_url, sizeof(g_selected_relay_url), "%s", instance);
+-                    NB_INFO("[RELAY] reconnected to %s\n", selected_relay_url());
++                        remember_relay(instance);
++                    NB_INFO("[RELAY] reconnected to %s\n", g_selected_relay_url);
+                 } else {
+                     NB_INFO("[RELAY] reconnect failed: %s\n", rerr);
+                 }
+@@ -387,6 +405,8 @@ int netbird_init(const char *server_url, const char *setup_key,
+ 
+     mutexInit(&g_lwip_mutex);
+     mutexInit(&g_relay_switch_mutex);
++    g_route_peer = -1;
++    memset(g_peer_relay, 0, sizeof(g_peer_relay));
+     g_selected_relay_url[0] = '\0';
+     g_pending_relay_url[0] = '\0';
+     g_relay_switch_pending = false;
+@@ -399,24 +419,28 @@ int netbird_init(const char *server_url, const char *setup_key,
+     char err[512];
+     if (!netbird_setup_key_login(server_url, setup_key, err, sizeof(err), g_login)) {
+         snprintf(error_out, error_size, "login: %s", err);
+-        free(g_login); g_login = NULL;
++        nb_wipe(g_login, sizeof(*g_login)); free(g_login); g_login = NULL;
+         return -1;
+     }
+     fprintf(stderr, "[NETBIRD] logged in, IP=%s peers=%d\n", g_login->peer_ip, g_login->peer_count);
+ 
+     // ── Keepalive thread ──
+     netbird_keepalive_start(&g_login->ka);
++    if (!g_login->ka.running) {
++        snprintf(error_out, error_size, "Sync thread start failed");
++        goto fail;
++    }
+ 
+     // ── Signal ──
+     g_signal = calloc(1, sizeof(SignalClient));
+-    char sig_err[256];
+-    if (!signal_connect(g_signal, g_login->server_host, g_login->server_port,
+-                        g_login->wg_pub_b64, g_login->wg_priv, sig_err, sizeof(sig_err))) {
+-        fprintf(stderr, "[NETBIRD] signal: %s\n", sig_err);
+-    } else {
+-        signal_set_message_callback(g_signal, signal_message_update, NULL);
+-        signal_start_recv(g_signal, g_login->relay_url);
++    char sig_err[256] = {0};
++    if (!g_signal || !signal_connect(g_signal, g_login->signal_host, g_login->signal_port,
++                                    g_login->wg_pub_b64, g_login->wg_priv,
++                                    &g_login->ka.auth, sig_err, sizeof(sig_err))) {
++        snprintf(error_out, error_size, "Signal: %s", g_signal ? sig_err : "malloc");
++        goto fail;
+     }
++    signal_set_message_callback(g_signal, signal_message_update, NULL);
+ 
+     // ── Relay ──
+     if (!g_login->relay_url[0]) {
+@@ -463,11 +487,21 @@ int netbird_init(const char *server_url, const char *setup_key,
+     int peer_count = register_peers(g_tunnel, g_login);
+     fprintf(stderr, "[NETBIRD] registered %d peers\n", peer_count);
+ 
++    // The callback needs the authenticated relay instance to answer an OFFER.
++    signal_start_recv(g_signal, g_login->relay_url);
++    if (!g_signal->started) {
++        snprintf(error_out, error_size, "Signal thread start failed");
++        goto fail;
++    }
++
+     // Send OFFERs to all peers
+     if (g_signal) {
+         for (int i = 0; i < g_login->peer_count; i++) {
+             if (g_login->peers[i].public_key[0]) {
+-                const char *offer_relay = selected_relay_url();
++                char offer_relay[512];
++                mutexLock(&g_relay_switch_mutex);
++                memcpy(offer_relay, g_selected_relay_url, sizeof(offer_relay));
++                mutexUnlock(&g_relay_switch_mutex);
+                 bool controller = strcmp((const char*)g_login->wg_pub_b64,
+                                          g_login->peers[i].public_key) > 0;
+                 NB_INFO("[SIGNAL] TX OFFER peer=%.12s... role=%s relay=%s\n",
+@@ -527,12 +561,12 @@ void netbird_shutdown(void) {
+     // Teardown order: stop every traffic PRODUCER before the layer it feeds,
+     // or still-running threads call into freed state (UAF → permanent wedge).
+     netbird_proxy_stop();                                  // proxy/UDP threads use lwIP+WG+relay
++    if (g_signal) { signal_stop(g_signal); nb_wipe(g_signal, sizeof(*g_signal)); free(g_signal); g_signal = NULL; }
+     if (g_login) netbird_keepalive_stop(&g_login->ka);     // periodic gRPC re-sync sends
+     relay_sendq_stop();                                    // writer thread derefs g_relay
+     if (g_relay) { relay_stop(g_relay); g_relay = NULL; }  // read thread feeds wg_relay_input
+     if (g_tunnel) { wg_stop(g_tunnel); wg_close(g_tunnel); g_tunnel = NULL; }
+-    if (g_signal) { signal_stop(g_signal); free(g_signal); g_signal = NULL; }
+-    if (g_login) { free(g_login); g_login = NULL; }
++    if (g_login) { nb_wipe(g_login, sizeof(*g_login)); free(g_login); g_login = NULL; }
+     // lwIP: remove the netif and abort leftover pcbs so a reconnect starts
+     // from a clean stack (lwip_init itself runs only once, in netbird_init).
+     if (g_netif_up) {
+@@ -553,10 +587,11 @@ int  netbird_is_ready(void)      { return g_ready ? 1 : 0; }
+ // SOCKET WRAPPERS (lwIP raw TCP API)
+ // ============================================================
+ 
+-#define NETBIRD_MAX_SOCKETS 16
++#define NETBIRD_MAX_SOCKETS 32
+ 
+ typedef struct {
+     struct tcp_pcb *pcb;
++    bool in_use;
+     bool connected;
+     bool closed;
+     bool error;
+@@ -590,12 +625,16 @@ static err_t tcp_recv_cb(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t e
+     if (!p || err != ERR_OK) { s->closed = true; if (p) pbuf_free(p); return ERR_OK; }
+ 
+     size_t plen = p->tot_len;
+-    uint8_t *nb = realloc(s->recv_buf, s->recv_len + plen);
+-    if (nb) {
+-        s->recv_buf = nb;
+-        pbuf_copy_partial(p, s->recv_buf + s->recv_len, plen, 0);
+-        s->recv_len += plen;
++    if (s->recv_off) {
++        s->recv_len -= s->recv_off;
++        memmove(s->recv_buf, s->recv_buf + s->recv_off, s->recv_len);
++        s->recv_off = 0;
+     }
++    uint8_t *nb = realloc(s->recv_buf, s->recv_len + plen);
++    if (!nb) return ERR_MEM; // leave p with lwIP for redelivery
++    s->recv_buf = nb;
++    pbuf_copy_partial(p, s->recv_buf + s->recv_len, plen, 0);
++    s->recv_len += plen;
+     pbuf_free(p);
+     tcp_recved(pcb, plen);
+     tcp_output(pcb);  // flush ACK immediately — TLS needs low latency
+@@ -629,10 +668,11 @@ static err_t tcp_connected_cb(void *arg, struct tcp_pcb *pcb, err_t err) {
+ int netbird_socket(void) {
+     mutexLock(&g_lwip_mutex);
+     for (int i = 0; i < NETBIRD_MAX_SOCKETS; i++) {
+-        if (!g_socks[i].pcb && !g_socks[i].closed) {
++        if (!g_socks[i].in_use) {
+             memset(&g_socks[i], 0, sizeof(NbSocket));
+             struct tcp_pcb *pcb = tcp_new();
+             if (!pcb) { mutexUnlock(&g_lwip_mutex); return -1; }
++            g_socks[i].in_use = true;
+             g_socks[i].pcb = pcb;
+             tcp_arg(pcb, &g_socks[i]);
+             // Register the error callback NOW, not in connected_cb: an RST
+@@ -725,16 +765,35 @@ int netbird_send(int fd, const void *buf, size_t len) {
+         size_t chunk = len - total_sent;
+         if (chunk > 1400) chunk = 1400;  // well under TCP_MSS
+         
+-        mutexLock(&g_lwip_mutex);
+-        // Re-validate: socket may have been closed during netbird_poll() gap
+-        if (!s->pcb || s->closed || s->error) {
++        err_t err = ERR_MEM;
++        for (int wait_iter = 0; wait_iter < 1000; wait_iter++) {
++            mutexLock(&g_lwip_mutex);
++            if (!s->pcb || s->closed || s->error) {
++                mutexUnlock(&g_lwip_mutex);
++                NB_INFO("[NB-SEND] ABORT fd=%d closed mid-send\n", fd);
++                return -1;
++            }
++            u16_t sndbuf = tcp_sndbuf(s->pcb);
++            if (sndbuf > 0) {
++                size_t to_write = chunk < sndbuf ? chunk : sndbuf;
++                err = tcp_write(s->pcb, data + total_sent, (u16_t)to_write, 1);
++                if (err == ERR_OK) {
++                    err = tcp_output(s->pcb);
++                    chunk = to_write;
++                }
++            } else {
++                tcp_output(s->pcb);
++                err = ERR_MEM;
++            }
++            if (err == ERR_MEM) {
++                sys_check_timeouts();
++                mutexUnlock(&g_lwip_mutex);
++                svcSleepThread(5000000ULL);  // 5ms wait for ACKs to free sndbuf
++                continue;
++            }
+             mutexUnlock(&g_lwip_mutex);
+-            NB_INFO("[NB-SEND] ABORT fd=%d closed mid-send\n", fd);
+-            return -1;
++            break;
+         }
+-        err_t err = tcp_write(s->pcb, data + total_sent, (u16_t)chunk, 1);
+-        if (err == ERR_OK) err = tcp_output(s->pcb);
+-        mutexUnlock(&g_lwip_mutex);
+         if (err != ERR_OK) {
+             NB_INFO("[NB-SEND] tcp_write/output error=%d (total=%zu/%zu)\n", err, total_sent, len);
+             return -1;
+@@ -798,22 +857,19 @@ int netbird_recv(int fd, void *buf, size_t len) {
+ int netbird_recv_nb(int fd, void *buf, size_t len) {
+     if (fd < 0 || fd >= NETBIRD_MAX_SOCKETS) return -1;
+     NbSocket *s = &g_socks[fd];
+-    if (!s->pcb) return -1;
+-
+-    // Run one poll cycle (processes timers, incoming packets)
+-    netbird_poll();
+-
+-    if (s->recv_off >= s->recv_len) {
+-        if (s->closed || s->recv_closed) return -2;  // connection closed
+-        if (s->error) return -1;
+-        return 0;  // no data available, not an error
+-    }
+-
++    // tcp_recv_cb can reallocate recv_buf on the WireGuard thread.
++    mutexLock(&g_lwip_mutex);
+     size_t avail = s->recv_len - s->recv_off;
+-    size_t n = avail < len ? avail : len;
+-    memcpy(buf, s->recv_buf + s->recv_off, n);
+-    s->recv_off += n;
+-    return (int)n;
++    int result;
++    if (avail) {
++        size_t n = avail < len ? avail : len;
++        memcpy(buf, s->recv_buf + s->recv_off, n);
++        s->recv_off += n;
++        result = (int)n;
++    } else if (s->closed || s->recv_closed) result = -2;
++    else result = (s->error || !s->pcb) ? -1 : 0;
++    mutexUnlock(&g_lwip_mutex);
++    return result;
+ }
+ 
+ void netbird_close(int fd) {
+@@ -833,25 +889,26 @@ void netbird_close(int fd) {
+             tcp_abort(s->pcb);
+         s->pcb = NULL;
+     }
++    // Keep the slot busy until the old buffer is gone. A new HTTP request
++    // can allocate the same slot as soon as the lock is released.
++    free(s->recv_buf);
++    memset(s, 0, sizeof(NbSocket));
+     mutexUnlock(&g_lwip_mutex);
+-    // Flush lwIP timers + WG send queue to ensure FIN reaches peer immediately
+     netbird_poll();
+     if (g_tunnel) wg_relay_commit();
+-    free(s->recv_buf);
+-    memset(s, 0, sizeof(NbSocket));
+ }
+ 
+ // ============================================================
+ // TCP PROXY — native sockets on 127.0.0.1 → VPN
+ // ============================================================
+ 
+-#define PROXY_MAX_CONNS 4
++#define PROXY_MAX_CONNS 16
+ 
+ typedef struct {
+     int client_fd;          // native socket from accept
+     int remote_fd;          // netbird socket to peer
+     uint16_t remote_port;   // which Sunshine port to forward to
+-    bool active;
++    volatile bool active;
+     bool pending_start;     // defer threadStart until after accept loop
+     bool thread_valid;      // threadCreate succeeded — must be threadClose'd
+     Thread thread;
+@@ -863,13 +920,25 @@ static struct {
+     int listen_fd_https;   // HTTPS 47984
+     int listen_fd_rtsp;    // RTSP 48010
+     char remote_host[64];
+-    uint16_t remote_port;
+-    uint16_t remote_port_https;
+-    uint16_t remote_port_rtsp;
++    NbPorts ports;
+     volatile bool running;
+     ProxyConn conns[PROXY_MAX_CONNS];
+ } g_proxy;
+ 
++void netbird_proxy_map_port(uint16_t local, uint16_t remote) {
++    if (!g_proxy.running) return;
++    nb_advertised_port(&g_proxy.ports, local, remote);
++    NB_INFO("[NB-PROXY] 127.0.0.1:%u -> %s:%u\n", local, g_proxy.remote_host,
++            nb_destination(&g_proxy.ports, local));
++}
++
++uint16_t netbird_proxy_udp_port(const char *address, uint16_t local, uint16_t remote) {
++    if (!g_proxy.running || !address || strcmp(address, "127.0.0.1"))
++        return remote ? remote : local;
++    netbird_proxy_map_port(local, remote);
++    return local;
++}
++
+ static void proxy_relay_thread(void *arg) {
+     ProxyConn *c = (ProxyConn *)arg;
+     uint8_t buf[8192];
+@@ -881,7 +950,12 @@ static void proxy_relay_thread(void *arg) {
+     static Mutex g_pacing_mutex = {0};  // zero-init = unlocked on Switch
+     mutexLock(&g_pacing_mutex);
+     u64 now_tick = armGetSystemTick();
+-    s64 wait_ns = 100e6 - (now_tick - g_last_connect_tick);
++    s64 wait_ns = 0;
++    if (g_last_connect_tick != 0 && now_tick >= g_last_connect_tick) {
++        u64 elapsed_ns = ((now_tick - g_last_connect_tick) * 1000000ULL) / 19200ULL;
++        if (elapsed_ns < 20000000ULL)
++            wait_ns = (s64)(20000000ULL - elapsed_ns);
++    }
+     mutexUnlock(&g_pacing_mutex);
+     if (wait_ns > 0) svcSleepThread(wait_ns);
+     
+@@ -893,7 +967,7 @@ static void proxy_relay_thread(void *arg) {
+     if (c->remote_fd < 0) {
+         NB_INFO("[NB-RELAY] FAIL: netbird_socket()=%d\n", c->remote_fd);
+         if (c->client_fd >= 0) { bsdClose(c->client_fd); c->client_fd = -1; }
+-        c->active = false; return;
++        __atomic_store_n(&c->active, false, __ATOMIC_RELEASE); return;
+     }
+     u64 t0 = armGetSystemTick();
+     
+@@ -904,13 +978,12 @@ static void proxy_relay_thread(void *arg) {
+                 NB_INFO("[NB-RELAY] connect retry %d...\n", retry + 1);
+                 netbird_close(c->remote_fd);
+                 c->remote_fd = netbird_socket();
+-                if (c->remote_fd < 0) break;
+-                continue;
++                if (c->remote_fd >= 0) continue;
+             }
+             NB_INFO("[NB-RELAY] FAIL: connect after %.1f ms\n", (armGetSystemTick()-t0)/19200.0);
+             if (c->remote_fd >= 0) { netbird_close(c->remote_fd); c->remote_fd = -1; }
+             if (c->client_fd >= 0) { bsdClose(c->client_fd); c->client_fd = -1; }
+-            c->active = false; return;
++            __atomic_store_n(&c->active, false, __ATOMIC_RELEASE); return;
+         }
+         break;
+     }
+@@ -921,24 +994,42 @@ static void proxy_relay_thread(void *arg) {
+     
+     int loop_count = 0;
+     int had_data = 0;
++    bool client_eof = false;
++    int client_eof_idle = 0;
+     while (c->running) {
+         loop_count++;
+         int got_something = 0;
+-        
+-        struct pollfd pfd = {c->client_fd, POLLIN, 0};
+-        if (bsdPoll(&pfd, 1, 1) > 0) {
+-            ssize_t n = bsdRecv(c->client_fd, buf, sizeof(buf), 0);
+-            if (n <= 0) break;
+-            total_client_bytes += n;
+-            if (netbird_send(c->remote_fd, buf, n) < 0) {
+-                NB_INFO("[NB-RELAY] remote send failed after %lu client bytes\n",
+-                        (unsigned long)total_client_bytes);
+-                break;
++
++        if (!client_eof) {
++            struct pollfd pfd = {c->client_fd, POLLIN, 0};
++            int pr = bsdPoll(&pfd, 1, 1);
++            if (pr > 0) {
++                if (pfd.revents & POLLERR) {
++                    break;
++                }
++                if (pfd.revents & (POLLIN | POLLHUP)) {
++                    ssize_t n = bsdRecv(c->client_fd, buf, sizeof(buf), 0);
++                    if (n == 0) {
++                        // Client half-closed: keep draining any remaining
++                        // response bytes from the remote host before closing.
++                        client_eof = true;
++                    } else if (n < 0) {
++                        if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
++                            break;
++                    } else {
++                        total_client_bytes += n;
++                        if (netbird_send(c->remote_fd, buf, n) < 0) {
++                            NB_INFO("[NB-RELAY] remote send failed after %lu client bytes\n",
++                                    (unsigned long)total_client_bytes);
++                            break;
++                        }
++                        had_data = 1;
++                        got_something = 1;
++                    }
++                }
+             }
+-            had_data = 1;
+-            got_something = 1;
+         }
+-        
++
+         if (c->remote_fd >= 0) {
+             ssize_t n = netbird_recv_nb(c->remote_fd, buf, sizeof(buf));
+             if (n > 0) {
+@@ -948,6 +1039,10 @@ static void proxy_relay_thread(void *arg) {
+                     ssize_t written = bsdSend(c->client_fd, buf + sent,
+                                               (size_t)n - sent, 0);
+                     if (written < 0 && errno == EINTR) continue;
++                    if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
++                        svcSleepThread(1000000ULL);
++                        continue;
++                    }
+                     if (written <= 0) {
+                         NB_INFO("[NB-RELAY] local send failed after %lu/%lu bytes errno=%d\n",
+                                 (unsigned long)sent, (unsigned long)n, errno);
+@@ -957,10 +1052,14 @@ static void proxy_relay_thread(void *arg) {
+                     sent += (size_t)written;
+                 }
+                 if (!c->running) break;
++                client_eof_idle = 0;
+                 had_data = 1; got_something = 1;
+             } else if (n < 0) {
+                 NB_INFO("[NB-RELAY] remote receive ended with code %zd\n", n);
+                 break;
++            } else if (client_eof) {
++                if (++client_eof_idle > 200) break;
++                svcSleepThread(1000000ULL);
+             }
+         }
+     }
+@@ -980,7 +1079,7 @@ static void proxy_relay_thread(void *arg) {
+         c->client_fd = -1;
+     }
+     if (c->remote_fd >= 0) { netbird_close(c->remote_fd); c->remote_fd = -1; }
+-    c->active = false;
++    __atomic_store_n(&c->active, false, __ATOMIC_RELEASE);
+     
+     // Update pacing timestamp on EXIT so next relay waits for this
+     // connection to fully close before connecting to Sunshine.
+@@ -1005,13 +1104,20 @@ static int create_listener(uint16_t local_port, uint16_t remote_port, int *out_f
+     addr.sin_family = AF_INET;
+     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+     addr.sin_port = htons(local_port);
+-    if (bsdBind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
++    int bind_rc = -1;
++    for (int attempt = 0; attempt < 10; attempt++) {
++        bind_rc = bsdBind(fd, (struct sockaddr*)&addr, sizeof(addr));
++        if (bind_rc == 0) break;
++        if (errno != EADDRINUSE) break;
++        svcSleepThread(50000000ULL);
++    }
++    if (bind_rc < 0) {
+         NB_INFO("[NB-PROXY] bind failed for port %u errno=%d\n",
+                 local_port, errno);
+         bsdClose(fd);
+         return -2;
+     }
+-    if (bsdListen(fd, 5) < 0) {
++    if (bsdListen(fd, 32) < 0) {
+         NB_INFO("[NB-PROXY] listen failed for port %u errno=%d\n",
+                 local_port, errno);
+         bsdClose(fd);
+@@ -1027,11 +1133,21 @@ int netbird_proxy_start(const char *remote_host, uint16_t remote_port) {
+     NB_INFO("[NB-PROXY] START called: remote=%s:%u ready=%d running=%d\n",
+             remote_host, remote_port, g_ready, g_proxy.running);
+     if (!g_ready) { NB_INFO("[NB-PROXY] FAIL: not ready\n"); return -1; }
+-    if (g_proxy.running) { NB_INFO("[NB-PROXY] already running, ok\n"); return 0; }
++    if (g_proxy.running) {
++        if (strcmp(g_proxy.remote_host, remote_host) == 0 &&
++            g_proxy.ports.http == remote_port) {
++            NB_INFO("[NB-PROXY] already running for %s:%u, ok\n", remote_host, remote_port);
++            return 0;
++        }
++        NB_INFO("[NB-PROXY] restarting for %s:%u (was %s:%u)\n",
++                remote_host, remote_port, g_proxy.remote_host, g_proxy.ports.http);
++        netbird_proxy_stop();
++    }
+     
++    select_route_relay(remote_host);
+     strncpy(g_proxy.remote_host, remote_host, sizeof(g_proxy.remote_host)-1);
+     g_proxy.remote_host[sizeof(g_proxy.remote_host)-1] = '\0';
+-    g_proxy.remote_port = remote_port;
++    g_proxy.ports = (NbPorts){ .http = remote_port };
+     g_proxy.listen_fd = -1;
+     g_proxy.listen_fd_https = -1;
+     g_proxy.listen_fd_rtsp = -1;
+@@ -1044,52 +1160,18 @@ int netbird_proxy_start(const char *remote_host, uint16_t remote_port) {
+         g_proxy.conns[i].remote_fd = -1;
+     }
+     
+-    // Create native Switch socket on 127.0.0.1
+-    g_proxy.listen_fd = bsdSocket(AF_INET, SOCK_STREAM, 0);
+-    if (g_proxy.listen_fd < 0) {
+-        NB_INFO("[NB-PROXY] FAIL: socket() errno=%d\n", errno);
++    if (create_listener(NB_HTTP, remote_port, &g_proxy.listen_fd) != 0)
+         return -2;
+-    }
+-    NB_INFO("[NB-PROXY] listen_fd=%d\n", g_proxy.listen_fd);
+-    
+-    int on = 1;
+-    bsdSetSockOpt(g_proxy.listen_fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+-    
+-    struct sockaddr_in addr;
+-    memset(&addr, 0, sizeof(addr));
+-    addr.sin_family = AF_INET;
+-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+-    addr.sin_port = htons(remote_port);
+-    
+-    if (bsdBind(g_proxy.listen_fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+-        NB_INFO("[NB-PROXY] FAIL: bind() errno=%d\n", errno);
+-        bsdClose(g_proxy.listen_fd);
+-        g_proxy.listen_fd = -1;
+-        return -3;
+-    }
+-    
+-    if (bsdListen(g_proxy.listen_fd, 5) < 0) {
+-        NB_INFO("[NB-PROXY] FAIL: listen() errno=%d\n", errno);
+-        bsdClose(g_proxy.listen_fd);
+-        g_proxy.listen_fd = -1;
+-        return -4;
+-    }
+-    
+-    
+-    g_proxy.remote_port_https = 47984;
+-    g_proxy.remote_port_rtsp = 48010;
+-    NB_INFO("[NB-PROXY] LISTENING on 127.0.0.1:%u → %s:%u\n",
+-            remote_port, remote_host, remote_port);
+-    
++
+     // Also listen on port 47984 (HTTPS)
+-    if (create_listener(47984, g_proxy.remote_port_https,
++    if (create_listener(NB_HTTPS, nb_destination(&g_proxy.ports, NB_HTTPS),
+                         &g_proxy.listen_fd_https) != 0) {
+         bsdClose(g_proxy.listen_fd);
+         g_proxy.listen_fd = -1;
+         return -5;
+     }
+     // Also listen on port 48010 (RTSP)
+-    if (create_listener(48010, g_proxy.remote_port_rtsp,
++    if (create_listener(NB_RTSP, nb_destination(&g_proxy.ports, NB_RTSP),
+                         &g_proxy.listen_fd_rtsp) != 0) {
+         bsdClose(g_proxy.listen_fd_https);
+         bsdClose(g_proxy.listen_fd);
+@@ -1164,31 +1246,36 @@ static void proxy_poll_connections(void) {
+     for (int li = 0; li < 3; li++) {
+         int lfd = (li == 0) ? g_proxy.listen_fd : (li == 1) ? g_proxy.listen_fd_https : g_proxy.listen_fd_rtsp;
+         if (lfd < 0) continue;
+-        fd_set rfds; FD_ZERO(&rfds); FD_SET(lfd, &rfds);
+-        struct timeval tv = {0, 0};
+-        int sel = bsdSelect(lfd + 1, &rfds, NULL, NULL, &tv);
+-        if (sel < 0) { NB_INFO("[NB-PROXY] select error fd=%d ret=%d\n", lfd, sel); continue; }
+-        if (sel == 0) continue;
+-        uint16_t local_port = (li == 0) ? g_proxy.remote_port : (li == 1) ? g_proxy.remote_port_https : g_proxy.remote_port_rtsp;
+-        
+-        struct sockaddr_in client_addr;
+-        socklen_t client_len = sizeof(client_addr);
+-        int client_fd = bsdAccept(lfd, (struct sockaddr*)&client_addr, &client_len);
+-        if (client_fd < 0) continue;
+-        
+-        char client_ip[32];
+-        inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, sizeof(client_ip));
+-        NB_INFO("[NB-PROXY] ACCEPT fd=%d from %s:%d → remote=%u\n",
+-                client_fd, client_ip, ntohs(client_addr.sin_port), local_port);
+-        
+-        ProxyConn *c = NULL;
+-        for (int i = 0; i < PROXY_MAX_CONNS; i++) {
+-            if (!g_proxy.conns[i].active) {
+-                c = &g_proxy.conns[i];
++        for (int accepted = 0; accepted < PROXY_MAX_CONNS; accepted++) {
++            struct pollfd pfd = {lfd, POLLIN, 0};
++            int sel = bsdPoll(&pfd, 1, 0);
++            if (sel < 0) { NB_INFO("[NB-PROXY] poll error fd=%d ret=%d errno=%d\n", lfd, sel, errno); break; }
++            if (sel == 0 || !(pfd.revents & POLLIN)) break;
++            uint16_t local_port = li == 0 ? NB_HTTP : li == 1 ? NB_HTTPS : NB_RTSP;
++            uint16_t remote_port = nb_destination(&g_proxy.ports, local_port);
++
++            struct sockaddr_in client_addr;
++            socklen_t client_len = sizeof(client_addr);
++            int client_fd = bsdAccept(lfd, (struct sockaddr*)&client_addr, &client_len);
++            if (client_fd < 0) break;
++
++            char client_ip[32];
++            inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, sizeof(client_ip));
++            NB_INFO("[NB-PROXY] ACCEPT fd=%d from %s:%d → remote=%u\n",
++                    client_fd, client_ip, ntohs(client_addr.sin_port), remote_port);
++
++            ProxyConn *c = NULL;
++            for (int i = 0; i < PROXY_MAX_CONNS; i++) {
++                if (!__atomic_load_n(&g_proxy.conns[i].active, __ATOMIC_ACQUIRE)) {
++                    c = &g_proxy.conns[i];
++                    break;
++                }
++            }
++            if (!c) {
++                NB_INFO("[NB-PROXY] all %d slots busy, dropping fd=%d\n", PROXY_MAX_CONNS, client_fd);
++                bsdClose(client_fd);
+                 break;
+             }
+-        }
+-        if (!c) { bsdClose(client_fd); continue; }  // all slots busy
+ 
+         // Reap the slot's previous relay thread before reusing it —
+         // memset over a live Thread struct leaks its handle + 64K stack.
+@@ -1199,12 +1286,13 @@ static void proxy_poll_connections(void) {
+         memset(c, 0, sizeof(ProxyConn));
+         c->client_fd = client_fd;
+         c->remote_fd = -1;
+-        c->remote_port = local_port;
++        c->remote_port = remote_port;
+         c->active = true;
+         c->running = true;
+         // Defer thread start to main thread (netbird_poll) to avoid
+         // triggering Borealis rendering recursion during threadCreate.
+         c->pending_start = true;
++        }
+     }
+     
+     // Start any pending relay threads (safe — called from proxy listen thread)
+@@ -1334,9 +1422,9 @@ typedef struct {
+     Thread thread;
+ } UdpRelay;
+ 
+-#define UDP_RELAY_COUNT 5
++#define UDP_RELAY_COUNT 6
+ static UdpRelay g_udp_relays[UDP_RELAY_COUNT];
+-static const uint16_t g_udp_ports[UDP_RELAY_COUNT] = {47998, 48000, 47999, 48002, 48010};
++static const uint16_t g_udp_ports[UDP_RELAY_COUNT] = {47998, 48000, 47999, 48001, 48002, 48010};
+ 
+ // Fast path: bypass lwIP for incoming UDP packets going to relayed ports.
+ // Parses the inner IP+UDP header from decrypted WG transport data
+@@ -1367,6 +1455,11 @@ static bool udp_fast_path(const uint8_t *data, size_t len) {
+         }
+     }
+     if (!ur || ur->client_port == 0) return false;
++    ip4_addr_t expected_src;
++    if (!ip4addr_aton(ur->remote_host, &expected_src)) return false;
++    uint32_t pkt_src = 0;
++    memcpy(&pkt_src, data + 12, 4);
++    if (pkt_src != expected_src.addr) return false;
+     
+     size_t off = (ihl * 4) + 8;
+     size_t plen = udp_len - 8;
+@@ -1407,7 +1500,13 @@ static bool udp_fast_path(const uint8_t *data, size_t len) {
+ static void udp_lwip_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
+                               const ip_addr_t *addr, u16_t port) {
+     UdpRelay *ur = (UdpRelay *)arg;
+-    if (!ur || !ur->running || !p) return;
++    if (!p) return;
++    ip4_addr_t expected;
++    if (!ur || !ur->running || !ip4addr_aton(ur->remote_host, &expected) ||
++        !ip4_addr_cmp(ip_2_ip4(addr), &expected)) {
++        pbuf_free(p);
++        return;
++    }
+     
+     // Forward to Moonlight's ephemeral source port, not the well-known port.
+     // Moonlight binds to port 0 (ephemeral), so we must track which port it uses.
+@@ -1445,48 +1544,30 @@ static void udp_lwip_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
+ static void udp_relay_thread(void *arg) {
+     UdpRelay *ur = (UdpRelay *)arg;
+     uint8_t buf[8820];
+-    int idle_iters = 0;
+-    bool has_data = false;
+     
+     NB_INFO("[NB-UDP] relay started port %u → %s:%u\n",
+             ur->local_port, ur->remote_host, ur->remote_port);
+     
+     while (ur->running) {
+-        fd_set rfds;
+-        FD_ZERO(&rfds);
+-        FD_SET(ur->local_fd, &rfds);
+-        struct timeval tv_udp = {0, 100000};  // 100ms — check running flag more often
+-        int ret = select(ur->local_fd + 1, &rfds, NULL, NULL, &tv_udp);
++        struct pollfd pfd = {ur->local_fd, POLLIN, 0};
++        int ret = poll(&pfd, 1, 100);
+         if (ret < 0) {
+-            NB_INFO("[NB-UDP] select() error fd=%d errno=%d\n", ur->local_fd, errno);
++            if (errno == EINTR) continue;
++            NB_INFO("[NB-UDP] poll() error fd=%d errno=%d\n", ur->local_fd, errno);
+             break;
+         }
+-        if (ret == 0) {
+-            // Don't call netbird_poll() — main loop handles lwIP every frame.
+-            // Calling it from relay threads races on in_poll + g_lwip_mutex.
+-            if (has_data && ++idle_iters > 150) {
+-                NB_INFO("[NB-UDP] timeout port %u (15s idle)\n", ur->local_port);
+-                break;
+-            }
+-            continue;
+-        }
+-        idle_iters = 0;
+-        has_data = true;
+-        
++        // Media is mostly inbound. Silence from the local client is normal.
++        if (ret == 0 || !(pfd.revents & POLLIN)) continue;
++
+         struct sockaddr_in from;
+         socklen_t from_len = sizeof(from);
+         ssize_t n = recvfrom(ur->local_fd, buf, sizeof(buf), 0,
+                              (struct sockaddr*)&from, &from_len);
+         if (n <= 0) continue;
+         
+-        // Track Moonlight's ephemeral source port so we can forward
+-        // responses back to the correct socket.
+-        if (from.sin_port != 0 && ur->client_port != from.sin_port) {
+-            ur->client_port = from.sin_port;
+-            NB_INFO("[NB-UDP] learned client port %u for relay port %u\n",
+-                    ntohs(ur->client_port), ur->local_port);
+-        }
+-        
++        if (from.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || !from.sin_port) continue;
++        ur->remote_port = nb_destination(&g_proxy.ports, ur->local_port);
++
+         // Forward through lwIP UDP to remote peer
+         // Lightweight debug: log video pings only, every 30th
+         static int vid_send_count = 0;
+@@ -1501,6 +1582,9 @@ static void udp_relay_thread(void *arg) {
+         // or they race the WG recv thread's pbuf alloc/free and corrupt
+         // the lwIP freelist (arbitrary-write heap corruption mid-stream).
+         mutexLock(&g_lwip_mutex);
++        // The receive callback runs under this same mutex. Replies go back
++        // to the last Artemis socket for this media channel.
++        ur->client_port = from.sin_port;
+         struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)n, PBUF_RAM);
+         if (p) {
+             memcpy(p->payload, buf, n);
+@@ -1514,11 +1598,11 @@ static void udp_relay_thread(void *arg) {
+     // Don't touch local_fd or the pcb here — netbird_proxy_stop_udp owns
+     // both and cleans them up after threadWaitForExit. (Setting local_fd=-1
+     // here leaked the socket whenever this thread exited on its own, e.g.
+-    // the 15s idle timeout, because stop could no longer close it.)
++    // a socket error, because stop could no longer close it.)
+ }
+ 
+ int netbird_proxy_start_udp(const char *remote_host) {
+-    if (!g_ready) return -1;
++    if (!g_ready || !g_proxy.running || strcmp(remote_host, g_proxy.remote_host)) return -1;
+ 
+     int started = 0;
+     for (int i = 0; i < UDP_RELAY_COUNT; i++) {
+@@ -1533,7 +1617,7 @@ int netbird_proxy_start_udp(const char *remote_host) {
+         ur->local_fd = -1;
+         strncpy(ur->remote_host, remote_host, sizeof(ur->remote_host)-1);
+         ur->remote_host[sizeof(ur->remote_host)-1] = '\0';
+-        ur->remote_port = port;
++        ur->remote_port = nb_destination(&g_proxy.ports, port);
+         ur->local_port = port;
+         ur->client_port = 0;  // will be learned from first Moonlight packet
+         
+@@ -1594,7 +1678,17 @@ int netbird_proxy_start_udp(const char *remote_host) {
+             ur->local_fd = -1;
+             continue;
+         }
+-        threadStart(&ur->thread);
++        if (R_FAILED(threadStart(&ur->thread))) {
++            threadClose(&ur->thread);
++            ur->running = false;
++            mutexLock(&g_lwip_mutex);
++            udp_remove(ur->pcb);
++            ur->pcb = NULL;
++            mutexUnlock(&g_lwip_mutex);
++            close(ur->local_fd);
++            ur->local_fd = -1;
++            continue;
++        }
+         started++;
+     }
+ 
+@@ -1661,7 +1755,7 @@ static void proxy_listen_thread(void *arg) {
+     NB_INFO("[NB-PROXY-LISTEN] thread started\n");
+     while (g_proxy.running) {
+         proxy_poll_connections();
+-        svcSleepThread(20e6);
++        svcSleepThread(5000000ULL);
+     }
+     NB_INFO("[NB-PROXY-LISTEN] thread exit\n");
+ }
+diff --git a/source/netbird_login.c b/source/netbird_login.c
+index 205a9b3..c36370d 100755
+--- a/source/netbird_login.c
++++ b/source/netbird_login.c
+@@ -28,7 +28,7 @@ static uint8_t* pb_bytes(uint8_t *b, int f, const uint8_t *d, size_t l) {
+ }
+ static int pb_read(const uint8_t *d, size_t dl, uint64_t *o) {
+     *o=0; int s=0;
+-    for(size_t i=0;i<dl&&i<10;i++){*o|=((uint64_t)(d[i]&0x7F))<<s;if(!(d[i]&0x80))return(int)(i+1);s+=7;}
++    for(size_t i=0;i<dl&&i<10;i++){if(i==9&&d[i]>1)return 0;*o|=((uint64_t)(d[i]&0x7F))<<s;if(!(d[i]&0x80))return(int)(i+1);s+=7;}
+     return 0;
+ }
+ static const uint8_t* pb_find(const uint8_t *d, size_t dl, int f, int ew, size_t *vl) {
+@@ -37,6 +37,7 @@ static const uint8_t* pb_find(const uint8_t *d, size_t dl, int f, int ew, size_t
+         if(w==PB_VARINT){uint64_t v=0;c=pb_read(d+p,dl-p,&v);if(c<=0)break;
+             if(fn==f&&ew==PB_VARINT){if(vl)*vl=(size_t)v;return d+p;}p+=c;}
+         else if(w==PB_LENDELIM){uint64_t l=0;c=pb_read(d+p,dl-p,&l);if(c<=0)break;p+=c;
++            if(l>dl-p)return NULL;
+             if(fn==f&&ew==PB_LENDELIM){if(vl)*vl=(size_t)l;return d+p;}p+=l;}else break;}
+     return NULL;
+ }
+@@ -51,6 +52,46 @@ static void parse_url(const char *url, char *host, size_t hs, uint16_t *port) {
+     p+=i; if(*p==':'){p++;*port=(uint16_t)strtoul(p,NULL,10);}
+ }
+ 
++// LoginResponse and SyncResponse both carry NetbirdConfig in field 1.
++static bool update_config(NetbirdKeepAlive *ka, const uint8_t *msg, size_t len,
++                          NetbirdLoginResult *login) {
++    size_t n = 0, size = 0;
++    const uint8_t *cfg = pb_find(msg, len, 1, PB_LENDELIM, &n);
++    if (!cfg) return true;
++    const uint8_t *token = pb_find(cfg, n, 7, PB_LENDELIM, &size);
++    if (token || pb_find(cfg, n, 4, PB_LENDELIM, NULL)) {
++        if (!token) size = 0;
++        if (size > NB_TOKEN_MAX) return false;
++        mutexLock(&ka->auth.lock);
++        nb_wipe(ka->auth.credentials.token, NB_TOKEN_MAX);
++        if (size) memcpy(ka->auth.credentials.token, token, size);
++        ka->auth.credentials.len = size;
++        mutexUnlock(&ka->auth.lock);
++    }
++    if (login) {
++        const uint8_t *sig = pb_find(cfg, n, 3, PB_LENDELIM, &size);
++        if (sig) {
++            size_t sl = 0;
++            const uint8_t *uri = pb_find(sig, size, 1, PB_LENDELIM, &sl);
++            if (uri && sl) {
++                char address[288];
++                if (sl >= sizeof(address) || memchr(uri, 0, sl)) return false;
++                memcpy(address, uri, sl);
++                address[sl] = 0;
++                parse_url(address, login->signal_host, sizeof(login->signal_host),
++                          &login->signal_port);
++                if (!login->signal_host[0] || !login->signal_port) return false;
++            }
++        }
++    }
++    return true;
++}
++
++static bool requires_mlkem(const uint8_t *pc, size_t len) {
++    size_t mode = 0;
++    return pb_find(pc, len, 12, PB_VARINT, &mode) && mode >= 2;
++}
++
+ // Forward decl
+ static bool login_internal(const char *host, uint16_t port, const char *setup_key,
+                             char *err, size_t es, NetbirdLoginResult *r);
+@@ -125,7 +166,7 @@ static bool login_internal(const char *host, uint16_t port, const char *setup_ke
+     if (!srv) { fprintf(stderr, "[LOGIN] GetServerKey FAILED: %s\n", err); h2_close(h2); return false; }
+     fprintf(stderr, "[LOGIN] GetServerKey OK len=%zu\n", srv_len);
+     
+-    size_t kl; const uint8_t *kp = pb_find(srv, srv_len, 1, PB_LENDELIM, &kl);
++    size_t kl = 0; const uint8_t *kp = pb_find(srv, srv_len, 1, PB_LENDELIM, &kl);
+     if (!kp || (kl != 32 && kl < 43)) {
+         snprintf(err, es, "ServerKey: bad len=%zu", kl); free(srv); return false;
+     }
+@@ -155,6 +196,9 @@ static bool login_internal(const char *host, uint16_t port, const char *setup_ke
+     // WgPubKey in PeerKeys is base64 STRING as bytes (44 chars), not raw 32 bytes!
+     char wpb[64]; b64enc(wpb, wg_pub, 32);
+     uint8_t pkb[128], *p = pkb; p = pb_bytes(p, 2, (uint8_t*)wpb, strlen(wpb));
++    mutexInit(&r->ka.auth.lock);
++    nb_auth_init(&r->ka.auth.credentials, wg_priv);
++    p = pb_bytes(p, 3, r->ka.auth.credentials.secret + 32, 32);
+     size_t pkl = (size_t)(p - pkb);
+     
+     // Build minimal PeerSystemMeta (field 2 of LoginRequest)
+@@ -172,6 +216,9 @@ static bool login_internal(const char *host, uint16_t port, const char *setup_ke
+     
+     uint8_t lr[512]; p = lr;
+     if (setup_key && setup_key[0]) {
++        if (strlen(setup_key) > sizeof(lr) - metal - pkl - 12) {
++            snprintf(err, es, "setup key too long"); h2_close(h2); return false;
++        }
+         p = pb_str(p, 1, setup_key, strlen(setup_key));
+     }
+     p = pb_bytes(p, 2, meta, metal);                   // PeerSystemMeta
+@@ -229,14 +276,24 @@ static bool login_internal(const char *host, uint16_t port, const char *setup_ke
+     }
+     fprintf(stderr,"\n");
+     
++    snprintf(r->signal_host, sizeof(r->signal_host), "%s", host);
++    r->signal_port = port;
++    if (!update_config(&r->ka, dec, dl, r)) {
++        snprintf(err, es, "invalid NetBird credentials or Signal endpoint");
++        free(dec); h2_close(h2); return false;
++    }
+     // Parse PeerConfig (field 2)
+     size_t pc_len; const uint8_t *pc = pb_find(dec, dl, 2, PB_LENDELIM, &pc_len);
+     if (pc) {
++        if (requires_mlkem(pc, pc_len)) {
++            snprintf(err, es, "network requires ML-KEM");
++            free(dec); h2_close(h2); return false;
++        }
+         size_t al; const uint8_t *a = pb_find(pc, pc_len, 1, PB_LENDELIM, &al);
+         if (a && al < sizeof(r->peer_ip)) { memcpy(r->peer_ip, a, al); r->peer_ip[al] = 0; }
+         size_t dnsl; const uint8_t *d = pb_find(pc, pc_len, 2, PB_LENDELIM, &dnsl);
+         if (d && dnsl < sizeof(r->dns)) { memcpy(r->dns, d, dnsl); r->dns[dnsl] = 0; }
+-        size_t mv; pb_find(pc, pc_len, 7, PB_VARINT, &mv);
++        size_t mv = 0; pb_find(pc, pc_len, 7, PB_VARINT, &mv);
+         r->mtu = mv ? (int)mv : 1420;
+     }
+     // Parse NetbirdConfig (LoginResponse field 1) for relay info
+@@ -269,6 +326,7 @@ static bool login_internal(const char *host, uint16_t port, const char *setup_ke
+                     if (w == PB_VARINT) { uint64_t v=0; c=pb_read(rc+rp,rcl-rp,&v); if(c<=0)break; rp+=c; }
+                     else if (w == PB_LENDELIM) {
+                         uint64_t l=0; c=pb_read(rc+rp,rcl-rp,&l); if(c<=0)break; rp+=c;
++                        if (l > rcl-rp) break;
+                         if (fn == 1 && l < 128) {
+                             char url[128]={0}; memcpy(url, rc+rp, l);
+                             strncpy(r->relay_url, url, sizeof(r->relay_url)-1);
+@@ -322,7 +380,7 @@ static bool login_internal(const char *host, uint16_t port, const char *setup_ke
+     uint8_t senc[2048];
+     memcpy(senc, snonce, 24);
+     if (nacl_box(senc + 24, sr, srl, snonce, server_pk, wg_priv) != 0) {
+-        fprintf(stderr, "[LOGIN] Sync encrypt FAILED\n");
++        snprintf(err, es, "Sync encryption failed"); h2_close(h2); return false;
+     } else {
+         size_t set = 24 + srl + 16;
+ 
+@@ -337,27 +395,36 @@ static bool login_internal(const char *host, uint16_t port, const char *setup_ke
+         uint8_t *syrsp = h2_call(h2, "management.ManagementService/Sync",
+                                   sem, seml, &syrl, err, es);
+         if (!syrsp) {
+-            fprintf(stderr, "[LOGIN] Sync RPC FAILED: %s\n", err);
++            h2_close(h2); return false;
+         } else {
+             fprintf(stderr, "[LOGIN] Sync RPC OK len=%zu\n", syrl);
+ 
+             // ─── STEP 3: Decrypt + parse SyncResponse ───
+             // Decrypt EncryptedMessage body
+-            size_t sbl; const uint8_t *sbdy = pb_find(syrsp, syrl, 2, PB_LENDELIM, &sbl);
++            size_t sbl = 0; const uint8_t *sbdy = pb_find(syrsp, syrl, 2, PB_LENDELIM, &sbl);
+             if (!sbdy || sbl < 40) {
+-                fprintf(stderr, "[LOGIN] Sync: bad body len=%zu\n", sbl);
++                snprintf(err, es, "bad Sync response");
++                free(syrsp); h2_close(h2); return false;
+             } else {
+                 uint8_t srnonce[24]; memcpy(srnonce, sbdy, 24);
+                 uint8_t *sdec = malloc(sbl);
+                 if (sdec && nacl_box_open(sdec, sbdy+24, sbl-24, srnonce, server_pk, wg_priv) == 0) {
+                     size_t sdl = sbl - 24 - 16;
+ 
++                    if (!update_config(&r->ka, sdec, sdl, r)) {
++                        snprintf(err, es, "invalid Sync configuration");
++                        free(sdec); free(syrsp); h2_close(h2); return false;
++                    }
+                     // Find NetworkMap (SyncResponse field 5)
+                     size_t nml; const uint8_t *nm = pb_find(sdec, sdl, 5, PB_LENDELIM, &nml);
+                     if (nm) {
+                         // PeerConfig.address (NetworkMap field 2 → PeerConfig field 1)
+                         size_t pcl; const uint8_t *pc = pb_find(nm, nml, 2, PB_LENDELIM, &pcl);
+                         if (pc) {
++                            if (requires_mlkem(pc, pcl)) {
++                                snprintf(err, es, "network requires ML-KEM");
++                                free(sdec); free(syrsp); h2_close(h2); return false;
++                            }
+                             size_t al; const uint8_t *a = pb_find(pc, pcl, 1, PB_LENDELIM, &al);
+                             char our_ip[48] = {0};
+                             if (a && al < sizeof(our_ip)) { memcpy(our_ip, a, al); our_ip[al]=0; }
+@@ -376,7 +443,8 @@ static bool login_internal(const char *host, uint16_t port, const char *setup_ke
+                                 uint64_t v=0; c=pb_read(nm+rp,nml-rp,&v); if(c<=0)break; rp+=c;
+                             } else if (w == PB_LENDELIM) {
+                                 uint64_t l=0; c=pb_read(nm+rp,nml-rp,&l); if(c<=0)break; rp+=c;
+-                                if ((fn == 3 || fn == 7) && l > 0 && rp+l <= nml) {
++                                if (l > nml-rp) break;
++                                if ((fn == 3 || fn == 7) && l > 0) {
+                                     // RemotePeerConfig message (field 3=online, field 7=offline)
+                                     const uint8_t *rpc_data = nm + rp;
+                                     size_t rpc_len = (size_t)l;
+@@ -394,8 +462,8 @@ static bool login_internal(const char *host, uint16_t port, const char *setup_ke
+                                         strncpy(r->peers[peer_count].public_key, pkey, sizeof(r->peers[0].public_key)-1);
+                                         strncpy(r->peers[peer_count].ip, pip, sizeof(r->peers[0].ip)-1);
+                                         r->peers[peer_count].connected = (fn == 3);  // online only if field 3
++                                        peer_count++;
+                                     }
+-                                    peer_count++;
+                                 }
+                                 rp += l;
+                             } else break;
+@@ -407,8 +475,8 @@ static bool login_internal(const char *host, uint16_t port, const char *setup_ke
+                     }
+                     free(sdec);
+                 } else {
+-                    fprintf(stderr, "[LOGIN] Sync: decrypt failed\n");
+-                    free(sdec);
++                    snprintf(err, es, "Sync decryption failed");
++                    free(sdec); free(syrsp); h2_close(h2); return false;
+                 }
+             }
+             free(syrsp);
+@@ -468,19 +536,30 @@ static void keepalive_thread(void *arg) {
+             uint8_t *resp = h2_call(ka->h2, "management.ManagementService/Sync",
+                                      em, eml, &rl, err, sizeof(err));
+             if (resp) {
+-                fprintf(stderr, "[KA] re-sync OK len=%zu\n", rl);
++                // A refreshed token must be used on the next Send or relay dial.
++                size_t n = 0;
++                const uint8_t *body = pb_find(resp, rl, 2, PB_LENDELIM, &n);
++                if (body && n >= 40) {
++                    uint8_t *plain = malloc(n);
++                    if (plain && nacl_box_open(plain, body+24, n-24, body,
++                                               ka->server_pk, ka->wg_priv) == 0 &&
++                        !update_config(ka, plain, n-40, NULL))
++                        fprintf(stderr, "[KA] invalid Sync credentials\n");
++                    free(plain);
++                }
+                 free(resp);
+             } else {
+                 fprintf(stderr, "[KA] re-sync failed: %s\n", err);
+-                // Connection broken — shutdown and leak (can't close() from
+-                // background thread — fd table race). Cleaned up in stop.
++                // These are raw BSD connections. Defer disposal of the latest
++                // failed connection until the next retry or shutdown.
+                 h2_shutdown(ka->h2);
+-                if (ka->leaked_h2) { /* already shut down, will close in stop */ }
++                if (ka->leaked_h2) h2_close(ka->leaked_h2);
+                 ka->leaked_h2 = ka->h2;
+                 ka->h2 = NULL;
+             }
+         }
+         
++        if (ka->h2) continue; // Block on the next server push.
+         // 5 seconds between re-syncs — interruptible so stop joins in ~100ms
+         for (int i = 0; i < 50 && ka->running; i++) svcSleepThread(100000000ULL);
+     }
+@@ -509,14 +588,17 @@ void netbird_keepalive_start(NetbirdKeepAlive *ka) {
+ }
+ 
+ void netbird_keepalive_stop(NetbirdKeepAlive *ka) {
+-    if (!ka || !ka->running) return;
++    if (!ka) return;
++    if (!ka->running) {
++        if (ka->h2) { h2_close(ka->h2); ka->h2 = NULL; }
++        return;
++    }
+     ka->running = false;
+     fprintf(stderr, "[KA] stop called, shutting down...\n");
+     // Shutdown before close — prevents _read_r crash (far=0x28) when
+     // keepalive thread is blocked in h2_call. Go uses ctx.Cancel().
+     if (ka->h2) h2_shutdown(ka->h2);
+-    // Also shutdown any leaked connections from error recovery
+-    if (ka->leaked_h2) h2_shutdown(ka->leaked_h2);
++    // Failed connections have already been shut down. Access them after join.
+     fprintf(stderr, "[KA] waiting for thread...\n");
+     threadWaitForExit(&ka->thread);
+     threadClose(&ka->thread);
+diff --git a/source/relay_client.c b/source/relay_client.c
+index 9719476..25bf981 100755
+--- a/source/relay_client.c
++++ b/source/relay_client.c
+@@ -43,19 +43,15 @@ static int bsd_net_recv(void *ctx, unsigned char *buf, size_t len) {
+ #include <unistd.h>
+ #include <poll.h>
+ 
+-#define RELAY_VERSION        1
+-#define RELAY_MAGIC0         0x21
+-#define RELAY_MAGIC1         0x12
+-#define RELAY_MAGIC2         0xA4
+-#define RELAY_MAGIC3         0x42
++#include <time.h>
+ #define RELAY_PEERID_SIZE    36
+-#define RELAY_MSG_AUTH       6
+-#define RELAY_MSG_AUTH_RESP  7
++#define RELAY_MSG_CLOSE 4
+ #define RELAY_MSG_TRANSPORT  3
+ #define RELAY_MSG_HEALTHCHECK 5
+ 
+ struct RelayClient {
+-    uint32_t canary_begin;   // 0xDEADC0DE
++    uint32_t canary_begin;
++    uint8_t version;   // 0xDEADC0DE
+     mbedtls_ssl_context ssl;
+     mbedtls_ssl_config ssl_cfg;
+     int bsd_fd;             // bsd socket fd — bypasses newlib fd table
+@@ -120,6 +116,7 @@ volatile int g_ws_write_phase = 0;
+ volatile u32 g_ws_write_done = 0;   // completed frames
+ 
+ static int ws_write(RelayClient *rc, const uint8_t *data, size_t len) {
++    if (len > RELAY_BUF_SIZE) return -1;
+     // WebSocket binary frame: 0x82 | len | mask(4) | masked_payload
+     uint8_t hdr[10]; int hl = 2;
+     hdr[0] = 0x82;
+@@ -185,11 +182,8 @@ static uint8_t* ws_read(RelayClient *rc, size_t *out_len) {
+     uint8_t mk[4] = {0};
+     if (masked) { total=0; while(total<4){int n=mbedtls_ssl_read(&rc->ssl,mk+total,4-total);if(n<=0){wg_mutex_unlock(&rc->read_mu);return NULL;}total+=n;} }
+     
++    if (len > RELAY_BUF_SIZE) { wg_mutex_unlock(&rc->read_mu); return NULL; }
+     uint8_t *data = relay_buf_get();
+-    if (len > RELAY_BUF_SIZE) {
+-        relay_buf_put(data);
+-        data = malloc(len + 1);  // fallback for oversized
+-    }
+     if (!data) { wg_mutex_unlock(&rc->read_mu); return NULL; }
+     total = 0;
+     while (total < len) {
+@@ -200,7 +194,6 @@ static uint8_t* ws_read(RelayClient *rc, size_t *out_len) {
+     }
+     wg_mutex_unlock(&rc->read_mu);
+     if (masked) for (size_t i = 0; i < len; i++) data[i] ^= mk[i % 4];
+-    data[len] = 0;
+     *out_len = len;
+     return data;
+ }
+@@ -218,7 +211,7 @@ static void hash_peer_id(const char *pubkey_b64, uint8_t out[RELAY_PEERID_SIZE])
+ }
+ 
+ RelayClient* relay_connect(const char *url, const char *host, uint16_t port,
+-                           const char *wg_pubkey_b64,
++                           const char *wg_pubkey_b64, NbAuthStore *store,
+                            const uint8_t *token_payload, size_t token_payload_len,
+                            const uint8_t *token_sig, size_t token_sig_len,
+                            char *error, size_t error_size) {
+@@ -263,6 +256,7 @@ RelayClient* relay_connect(const char *url, const char *host, uint16_t port,
+     
+     mbedtls_ssl_init(&rc->ssl);
+     mbedtls_ssl_config_init(&rc->ssl_cfg);
++    rc->udp_fd = -1;
+     rc->bsd_fd = -1;
+     mbedtls_ctr_drbg_init(&rc->drbg);
+     
+@@ -321,72 +315,43 @@ ws_ok:
+     buf[total] = 0;
+     if (total < 12 || strncmp((char*)buf+9, "101", 3) != 0) { snprintf(error, error_size, "WS:%.200s", buf); goto fail; }
+     
+-    // Build auth payload: [1]algo [32]decoded_sig [N]payload
+-    // token_sig is base64-encoded SHA256 (44 chars → 32 bytes)
+-    uint8_t decoded_sig[64];
+-    size_t dsig_len = 0;
+-    // Base64 decode the signature
+-    {
+-        const char *b64 = (const char*)token_sig;
+-        size_t b64_len = token_sig_len;
+-        // Strip padding
+-        while (b64_len > 0 && b64[b64_len-1] == '=') b64_len--;
+-        static const char *tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+-        uint32_t ba = 0; int bi = 0;
+-        for (size_t i = 0; i < b64_len; i++) {
+-            int v = -1;
+-            for (int j = 0; j < 64; j++) { if (tbl[j] == b64[i]) { v = j; break; } }
+-            if (v < 0) continue;
+-            ba = (ba << 6) | v; bi += 6;
+-            if (bi >= 8) { bi -= 8; if (dsig_len < sizeof(decoded_sig)) decoded_sig[dsig_len++] = (uint8_t)(ba >> bi); }
++    uint8_t peer_id[RELAY_PEERID_SIZE], auth[1024], legacy[161];
++    hash_peer_id(wg_pubkey_b64, peer_id);
++    NbAuth credentials;
++    nb_snapshot(store, &credentials);
++    size_t legacy_len = 0;
++    if (!credentials.len && (token_sig_len || token_payload_len)) {
++        size_t decoded = 0;
++        legacy[0] = 1; // HMAC-SHA256
++        if (token_payload_len > sizeof(legacy)-33 ||
++            mbedtls_base64_decode(legacy+1, 32, &decoded, token_sig, token_sig_len) ||
++            decoded != 32) {
++            nb_wipe(&credentials, sizeof(credentials));
++            snprintf(error, error_size, "invalid relay HMAC"); goto fail;
+         }
++        memcpy(legacy+33, token_payload, token_payload_len);
++        legacy_len = 33 + token_payload_len;
+     }
+-    NB_INFO("[RELAY] decoded sig: %zu bytes\n", dsig_len);
+-    
+-    // Build token: algo(1) + sig(32) + payload(N)
+-    size_t token_len = 1 + dsig_len + token_payload_len;
+-    uint8_t *marshalled_token = malloc(token_len);
+-    if (!marshalled_token) { snprintf(error, error_size, "malloc token"); goto fail; }
+-    marshalled_token[0] = 0x01;  // HMAC-SHA256
+-    memcpy(marshalled_token + 1, decoded_sig, dsig_len);
+-    memcpy(marshalled_token + 1 + dsig_len, token_payload, token_payload_len);
+-    
+-    uint8_t peer_id[RELAY_PEERID_SIZE];
+-    hash_peer_id(wg_pubkey_b64, peer_id);
+-    
+-    size_t auth_len = 2 + 4 + RELAY_PEERID_SIZE + token_len;
+-    uint8_t *auth = malloc(auth_len);
+-    if (!auth) { snprintf(error, error_size, "malloc"); free(marshalled_token); goto fail; }
+-    uint8_t *p = auth;
+-    *p++ = RELAY_VERSION; *p++ = RELAY_MSG_AUTH;
+-    *p++ = RELAY_MAGIC0; *p++ = RELAY_MAGIC1; *p++ = RELAY_MAGIC2; *p++ = RELAY_MAGIC3;
+-    memcpy(p, peer_id, RELAY_PEERID_SIZE); p += RELAY_PEERID_SIZE;
+-    memcpy(p, marshalled_token, token_len);
+-    free(marshalled_token);
+-    if (ws_write(rc, auth, auth_len) != 0) { snprintf(error, error_size, "auth write"); free(auth); goto fail; }
+-    free(auth);
+-    NB_INFO("[RELAY] auth sent\n");
+-    
++    size_t auth_len = nb_relay_auth(auth, sizeof(auth), peer_id, &credentials,
++                                    host, time(NULL), legacy, legacy_len);
++    nb_wipe(&credentials, sizeof(credentials));
++    if (!auth_len || ws_write(rc, auth, auth_len) != 0) {
++        snprintf(error, error_size, "relay authentication failed"); goto fail;
++    }
++
+     // Read AUTH_RESPONSE
+     NB_INFO("[RELAY] waiting for auth response...\n");
+     size_t rlen;
+     uint8_t *resp = ws_read(rc, &rlen);
+     if (!resp) { snprintf(error, error_size, "auth resp read (NULL)"); goto fail; }
+-    NB_INFO("[RELAY] got %zu bytes: ver=%d type=%d\n", rlen, resp[0], resp[1]);
+-    if (rlen < 2) { snprintf(error, error_size, "auth resp too short: %zu", rlen); free(resp); goto fail; }
+-    if (resp[0] != RELAY_VERSION || resp[1] != RELAY_MSG_AUTH_RESP) {
+-        snprintf(error, error_size, "bad auth: ver=%d type=%d", resp[0], resp[1]);
+-        free(resp); goto fail;
++    if (!nb_relay_response(resp, rlen, auth[0], rc->instance_url, sizeof(rc->instance_url))) {
++        snprintf(error, error_size, "invalid relay auth response");
++        relay_buf_put(resp); goto fail;
+     }
+-    size_t instance_len = rlen > 2 ? rlen - 2 : 0;
+-    if (instance_len >= sizeof(rc->instance_url)) instance_len = sizeof(rc->instance_url) - 1;
+-    if (instance_len) memcpy(rc->instance_url, resp + 2, instance_len);
+-    rc->instance_url[instance_len] = '\0';
+-    NB_INFO("[RELAY] connected requested=%s instance=%s\n",
+-            rc->requested_url,
+-            rc->instance_url[0] ? rc->instance_url : "<none>");
+-    free(resp);
+-    
++    rc->version = resp[0];
++    relay_buf_put(resp);
++    NB_INFO("[RELAY] protocol v%u instance=%s\n", rc->version, rc->instance_url);
++
+     rc->connected = true;
+     return rc;
+     
+@@ -435,6 +400,10 @@ static void relay_read_thread(void *arg) {
+         
+         uint8_t ver = msg[0], type = msg[1];
+         
++        if (ver != rc->version || type == RELAY_MSG_CLOSE) {
++            relay_buf_put(msg);
++            break;
++        }
+         if (type == RELAY_MSG_HEALTHCHECK) {
+             ws_write(rc, msg, 2);
+             last_hc = wg_time_now();
+@@ -512,10 +481,11 @@ int relay_send_wg(RelayClient *rc, const uint8_t *peer_hash, const uint8_t *data
+ 
+ int relay_send(RelayClient *rc, const uint8_t *dst_hash, const uint8_t *data, size_t len) {
+     if (!rc || !rc->connected) return -1;
++    if (len > RELAY_BUF_SIZE - 2 - RELAY_PEERID_SIZE) return -1;
+     size_t msg_len = 2 + RELAY_PEERID_SIZE + len;
+     uint8_t *msg = malloc(msg_len);
+     if (!msg) return -1;
+-    msg[0] = RELAY_VERSION; msg[1] = RELAY_MSG_TRANSPORT;
++    msg[0] = rc->version; msg[1] = RELAY_MSG_TRANSPORT;
+     memcpy(msg+2, dst_hash, RELAY_PEERID_SIZE);
+     memcpy(msg+2+RELAY_PEERID_SIZE, data, len);
+     int ret = ws_write(rc, msg, msg_len);
+diff --git a/source/signal_client.c b/source/signal_client.c
+index 3f1f65c..d2ba026 100755
+--- a/source/signal_client.c
++++ b/source/signal_client.c
+@@ -25,7 +25,7 @@ static uint8_t* pb_bytes(uint8_t *b, int f, const uint8_t *d, size_t l) {
+ }
+ static int pb_read(const uint8_t *d, size_t dl, uint64_t *o) {
+     *o=0; int s=0;
+-    for(size_t i=0;i<dl&&i<10;i++){*o|=((uint64_t)(d[i]&0x7F))<<s;if(!(d[i]&0x80))return(int)(i+1);s+=7;}
++    for(size_t i=0;i<dl&&i<10;i++){if(i==9&&d[i]>1)return 0;*o|=((uint64_t)(d[i]&0x7F))<<s;if(!(d[i]&0x80))return(int)(i+1);s+=7;}
+     return 0;
+ }
+ static const uint8_t* pb_find(const uint8_t *d, size_t dl, int f, int ew, size_t *vl) {
+@@ -34,6 +34,7 @@ static const uint8_t* pb_find(const uint8_t *d, size_t dl, int f, int ew, size_t
+         if(w==PB_VARINT){uint64_t v=0;c=pb_read(d+p,dl-p,&v);if(c<=0)break;
+             if(fn==f&&ew==PB_VARINT){if(vl)*vl=(size_t)v;return d+p;}p+=c;}
+         else if(w==PB_LENDELIM){uint64_t l=0;c=pb_read(d+p,dl-p,&l);if(c<=0)break;p+=c;
++            if(l>dl-p)return NULL;
+             if(fn==f&&ew==PB_LENDELIM){if(vl)*vl=(size_t)l;return d+p;}p+=l;}else break;}
+     return NULL;
+ }
+@@ -60,9 +61,11 @@ static int b64_decode(const char *b64, size_t b64_len, uint8_t *out, size_t out_
+ 
+ bool signal_connect(SignalClient *sc, const char *host, uint16_t port,
+                     const char *wg_pubkey_b64, const uint8_t *wg_priv_raw,
++                    NbAuthStore *auth,
+                     char *error, size_t error_size) {
+     memset(sc, 0, sizeof(*sc));
+     *error = 0;
++    mutexInit(&sc->send_lock);
+     strncpy(sc->wg_pubkey_b64, wg_pubkey_b64, sizeof(sc->wg_pubkey_b64)-1);
+     memcpy(sc->wg_priv, wg_priv_raw, 32);
+ 
+@@ -77,6 +80,7 @@ bool signal_connect(SignalClient *sc, const char *host, uint16_t port,
+     if (!sc->h2) { fprintf(stderr, "[SIGNAL] connect failed: %s\n", error); return false; }
+     fprintf(stderr, "[SIGNAL] connected to %s:%d\n", host, port);
+ 
++    h2_set_signal_auth(sc->h2, auth);
+     uint32_t sid = h2_stream_open(sc->h2,
+         "signalexchange.SignalExchange/ConnectStream",
+         "x-wiretrustee-peer-id", wg_pubkey_b64, error, error_size);
+@@ -93,6 +97,7 @@ bool signal_connect(SignalClient *sc, const char *host, uint16_t port,
+         sc->stream_id = 0;
+         return false;
+     }
++    h2_set_signal_auth(sc->send_h2, auth);
+     fprintf(stderr, "[SIGNAL] dedicated send channel connected\n");
+     return true;
+ }
+@@ -106,12 +111,19 @@ static bool signal_send_message(SignalClient *sc, const char *remote_pubkey_b64,
+     *error = 0;
+     if (!sc || !sc->send_h2) { snprintf(error, error_size, "not connected"); return false; }
+ 
+-    uint8_t body_buf[512], *bp = body_buf;
++    uint8_t sender[32];
++    if ((relay_addr && strlen(relay_addr) >= 512) ||
++        b64_decode(sc->wg_pubkey_b64, strlen(sc->wg_pubkey_b64), sender, 32) != 32) {
++        snprintf(error, error_size, "invalid relay or sender"); return false;
++    }
++    uint8_t body_buf[640], *bp = body_buf;
+     bp = pb_varint(pb_tag(bp, 1, PB_VARINT), message_type);
+-    bp = pb_str(bp, 2, "a:b", 3);
++    // MarshalCredential encodes empty ufrag and password as ":" for relay-only peers.
++    bp = pb_str(bp, 2, ":", 1);
+     bp = pb_varint(pb_tag(bp, 3, PB_VARINT), wg_port);
+     if (relay_addr && relay_addr[0])
+         bp = pb_str(bp, 8, relay_addr, strlen(relay_addr));
++    bp = pb_bytes(bp, 14, sender, sizeof(sender));
+     size_t body_len = (size_t)(bp - body_buf);
+ 
+     uint8_t peer_pk[32];
+@@ -133,8 +145,10 @@ static bool signal_send_message(SignalClient *sc, const char *remote_pubkey_b64,
+     size_t em_len = (size_t)(ep - em_buf);
+ 
+     size_t rl = 0;
++    mutexLock(&sc->send_lock);
+     uint8_t *resp = h2_call(sc->send_h2, "signalexchange.SignalExchange/Send",
+                             em_buf, em_len, &rl, error, error_size);
++    mutexUnlock(&sc->send_lock);
+     if (resp) {
+         fprintf(stderr, "[SIGNAL] %s sent to %s relay=%s resp=%zu bytes\n",
+                 label, remote_pubkey_b64,
+@@ -163,10 +177,11 @@ bool signal_send_answer(SignalClient *sc, const char *remote_pubkey_b64,
+ // ─── Receive loop ───────────────────────────────────────────────
+ 
+ static bool signal_process_message(SignalClient *sc, const uint8_t *em, size_t em_len) {
+-    size_t key_len = 0, enc_len = 0, type_value = 0, relay_len = 0;
++    size_t key_len = 0, enc_len = 0;
++    int type_value;
+     const uint8_t *key = pb_find(em, em_len, 2, PB_LENDELIM, &key_len);
+     const uint8_t *enc = pb_find(em, em_len, 4, PB_LENDELIM, &enc_len);
+-    if (!key || !enc || key_len == 0 || key_len >= 64 || enc_len < 40) {
++    if (!key || !enc || key_len != 44 || key[43] != '=' || enc_len < 40) {
+         fprintf(stderr, "[SIGNAL] malformed encrypted message len=%zu\n", em_len);
+         return false;
+     }
+@@ -189,15 +204,13 @@ static bool signal_process_message(SignalClient *sc, const uint8_t *em, size_t e
+         return false;
+     }
+ 
+-    pb_find(plain, plain_len, 1, PB_VARINT, &type_value);
+-    const uint8_t *relay = pb_find(plain, plain_len, 8, PB_LENDELIM, &relay_len);
+-    char relay_url[512] = {0};
+-    if (relay && relay_len) {
+-        if (relay_len >= sizeof(relay_url)) relay_len = sizeof(relay_url) - 1;
+-        memcpy(relay_url, relay, relay_len);
++    char relay_url[512];
++    if (!nb_signal_body(plain, plain_len, peer_pk, &type_value, relay_url, sizeof(relay_url))) {
++        free(plain);
++        return false;
+     }
+ 
+-    fprintf(stderr, "[SIGNAL] RX type=%zu peer=%.12s... relay=%s\n",
++    fprintf(stderr, "[SIGNAL] RX type=%d peer=%.12s... relay=%s\n",
+             type_value, remote_key, relay_url[0] ? relay_url : "<none>");
+     if (sc->message_cb)
+         sc->message_cb(remote_key, (int)type_value, relay_url, sc->message_cb_user);
+@@ -248,14 +261,21 @@ void signal_start_recv(SignalClient *sc, const char *relay_addr) {
+     if (R_FAILED(threadCreate(&sc->recv_thread, signal_recv_thread, sc, NULL, 0x8000, 0x30, -2))) {
+         sc->running = false; return;
+     }
+-    threadStart(&sc->recv_thread);
++    if (R_FAILED(threadStart(&sc->recv_thread))) {
++        threadClose(&sc->recv_thread);
++        sc->running = false;
++        return;
++    }
++    sc->started = true;
+     fprintf(stderr, "[SIGNAL] recv thread started\n");
+ }
+ 
+ void signal_stop(SignalClient *sc) {
+     if (!sc) return;
+-    if (sc->running) {
++    if (sc->started) {
++        sc->started = false;
+         sc->running = false;
++        if (sc->send_h2) h2_shutdown(sc->send_h2);
+         if (sc->h2) h2_shutdown(sc->h2);
+         threadWaitForExit(&sc->recv_thread);
+         threadClose(&sc->recv_thread);
+diff --git a/source/tweetnacl.c b/source/tweetnacl.c
+index 8ac0a18..2899504 100755
+--- a/source/tweetnacl.c
++++ b/source/tweetnacl.c
+@@ -653,22 +653,26 @@ sv scalarbase(gf p[4],const u8 *s)
+   scalarmult(p,q,s);
+ }
+ 
+-int crypto_sign_keypair(u8 *pk, u8 *sk)
++void nb_ed25519_expand_seed(u8 sk[64])
+ {
+   u8 d[64];
+   gf p[4];
+-  int i;
+ 
+-  randombytes(sk, 32);
+   crypto_hash(d, sk, 32);
+   d[0] &= 248;
+   d[31] &= 127;
+   d[31] |= 64;
+ 
+   scalarbase(p,d);
+-  pack(pk,p);
++  pack(sk + 32,p);
++}
+ 
+-  FOR(i,32) sk[32 + i] = pk[i];
++int crypto_sign_keypair(u8 *pk, u8 *sk)
++{
++  int i;
++  randombytes(sk, 32);
++  nb_ed25519_expand_seed(sk);
++  FOR(i,32) pk[i] = sk[32 + i];
+   return 0;
+ }
+ 

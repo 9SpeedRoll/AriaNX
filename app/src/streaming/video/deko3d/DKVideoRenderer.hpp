@@ -1,0 +1,199 @@
+#if defined(__SWITCH__) && defined(BOREALIS_USE_DEKO3D)
+
+#pragma once
+#include "IVideoRenderer.hpp"
+#include <deko3d.hpp>
+
+#include <glm/mat4x4.hpp>
+
+#include <borealis.hpp>
+#include <borealis/platforms/switch/switch_video.hpp>
+#include <nanovg/framework/CCmdMemRing.h>
+#include <nanovg/framework/CShader.h>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+class DKVideoRenderer : public IVideoRenderer {
+  public:
+    DKVideoRenderer();
+    ~DKVideoRenderer();
+
+    void draw(NVGcontext* vg, int width, int height, AVFrame* frame, int imageFormat) override;
+
+    VideoRenderStats* video_render_stats() override;
+
+  private:
+    void checkAndInitialize(int width, int height, AVFrame* frame);
+    void updateRenderState(int width, int height, AVFrame* frame);
+    void updateFrameMapping(AVFrame* frame);
+    bool ensureSoftwareUploadResources(int width, int height);
+    void releaseSoftwareUploadResources();
+    void uploadSoftwareFrame(AVFrame* frame);
+    void releaseInFlightHwFrames();
+    void signalFrameCompletion(AVFrame* frame);
+    void updateFrameLayouts();
+    void recordStaticCommands(AVFrame* frame);
+    [[nodiscard]] bool shouldUseUpscaling() const;
+#ifdef SUPPORT_UPSCALING
+    [[nodiscard]] bool shouldUseDithering() const;
+    [[nodiscard]] bool shouldUseRcas() const;
+    [[nodiscard]] bool ensureUpscalingResources();
+    void updateDitheringConstants();
+    void updateRcasConstants();
+    void releaseUpscalingResources();
+    [[nodiscard]] bool submitUpscalingPresentPass();
+#endif
+    void releaseImageSlots();
+
+    bool m_is_initialized = false;
+
+    int m_frame_width = 0;
+    int m_frame_height = 0;
+    int m_screen_width = 0;
+    int m_screen_height = 0;
+    float m_present_x = 0.0f;
+    float m_present_y = 0.0f;
+    float m_present_width = 0.0f;
+    float m_present_height = 0.0f;
+
+    brls::SwitchVideoContext* vctx = nullptr;
+    dk::Device dev;
+    dk::Queue queue;
+
+    std::optional<CMemPool> pool_code;
+    std::optional<CMemPool> pool_data;
+    std::optional<CMemPool> pool_images;
+    std::optional<CMemPool> pool_sw_staging;
+
+    dk::UniqueCmdBuf cmdbuf;
+    dk::UniqueCmdBuf updateCmdbuf;
+    CCmdMemRing<brls::FRAMEBUFFERS_COUNT> updateCmdMemRing;
+#ifdef SUPPORT_UPSCALING
+    dk::UniqueCmdBuf presentCmdbuf;
+    CCmdMemRing<brls::FRAMEBUFFERS_COUNT> presentCmdMemRing;
+#endif
+    DkCmdList cmdlist = 0;
+
+    CShader vertexShader;
+    CShader fragmentShader;
+#ifdef SUPPORT_UPSCALING
+    CShader upscalingFragmentShader;
+    CShader sgsr1FragmentShader;
+    CShader nisFragmentShader;
+    CShader rcasFragmentShader;
+    CShader upscalingPassFragmentShader;
+#endif
+
+    CMemPool::Handle vertexBuffer;
+    CMemPool::Handle transformUniformBuffer;
+#ifdef SUPPORT_UPSCALING
+    CMemPool::Handle easuUniformBuffer;
+    CMemPool::Handle ditheringUniformBuffer;
+    CMemPool::Handle rcasUniformBuffer;
+    DkFence upscalingFence = {};
+#endif
+
+    dk::ImageLayout lumaMappingLayout;
+    dk::ImageLayout chromaMappingLayout;
+
+    struct FrameMapping {
+        uint32_t handle = 0;
+        void* cpuAddr = nullptr;
+        uint32_t size = 0;
+        uint32_t chromaOffset = 0;
+        dk::UniqueMemBlock memblock;
+        dk::Image luma;
+        dk::Image chroma;
+        dk::ImageDescriptor lumaDesc;
+        dk::ImageDescriptor chromaDesc;
+    };
+
+    std::vector<FrameMapping> frameMappings;
+    int currentMappingIndex = -1;
+
+    dk::ImageLayout swLumaLayout;
+    dk::ImageLayout swChromaLayout;
+
+    struct SoftwareUploadSlot {
+        CMemPool::Handle stagingHandle;
+        CMemPool::Handle lumaHandle;
+        CMemPool::Handle chromaHandle;
+        dk::Image luma;
+        dk::Image chroma;
+        dk::ImageDescriptor lumaDesc;
+        dk::ImageDescriptor chromaDesc;
+        dk::Fence fence;
+        bool fencePending = false;
+    };
+
+    std::array<SoftwareUploadSlot, brls::FRAMEBUFFERS_COUNT> swUploadSlots;
+    int swUploadWidth = 0;
+    int swUploadHeight = 0;
+    size_t swChromaStagingOffset = 0;
+    unsigned swUploadSlotIndex = 0;
+    int activeSwSlotIndex = -1;
+    bool swUploadActive = false;
+    uint64_t lastUploadedSwSeq = 0;
+
+    struct InFlightHwFrame {
+        AVFrame* frame = nullptr;
+        dk::Fence fence;
+        bool fencePending = false;
+    };
+
+    std::array<InFlightHwFrame, brls::FRAMEBUFFERS_COUNT> inFlightHwFrames;
+    unsigned inFlightHwSlotIndex = 0;
+
+    int lumaTextureId = -1;
+    int chromaTextureId = -1;
+#ifdef SUPPORT_UPSCALING
+    CMemPool::Handle sourceTargetHandle;
+    dk::ImageLayout sourceTargetLayout;
+    dk::Image sourceTargetImage;
+    dk::ImageDescriptor sourceTargetDesc;
+    int sourceTextureId = -1;
+    CMemPool::Handle upscalingTargetHandle;
+    dk::ImageLayout upscalingTargetLayout;
+    dk::Image upscalingTargetImage;
+    dk::ImageDescriptor upscalingTargetDesc;
+    int upscalingTextureId = -1;
+    CMemPool::Handle rcasTargetHandle;
+    dk::ImageLayout rcasTargetLayout;
+    dk::Image rcasTargetImage;
+    dk::ImageDescriptor rcasTargetDesc;
+    int rcasTextureId = -1;
+    int m_source_target_width = 0;
+    int m_source_target_height = 0;
+    int m_upscaling_target_width = 0;
+    int m_upscaling_target_height = 0;
+#endif
+    int m_color_space = -1;
+    bool m_color_full = false;
+    bool m_dithering_enabled = false;
+    bool m_upscaling_enabled = false;
+#ifdef SUPPORT_UPSCALING
+    bool m_rcas_enabled = false;
+    bool m_dithering_requested = false;
+    bool m_upscaling_requested = false;
+    bool m_rcas_requested = false;
+    float m_dithering_strength = 3.0f;
+    float m_rcas_strength = 0.2f;
+#endif
+
+    // Cached Artemis presentation settings. These are deliberately primitive
+    // values so the renderer header remains independent of feature headers.
+    int m_artemis_scale_mode = -1;
+    float m_artemis_zoom = 1.0f;
+    float m_artemis_pan_x = 0.0f;
+    float m_artemis_pan_y = 0.0f;
+    bool m_artemis_force_full_range = false;
+    int m_artemis_rotation = 0;
+
+    VideoRenderStats m_video_render_stats_progress = {};
+    VideoRenderStats m_video_render_stats_cache = {};
+};
+
+#endif // __SWITCH__

@@ -1,0 +1,450 @@
+diff --git a/source/netbird_core.c b/source/netbird_core.c
+index 661a9cf..6b9e0d7 100755
+--- a/source/netbird_core.c
++++ b/source/netbird_core.c
+@@ -656,6 +656,7 @@ static void tcp_err_cb(void *arg, err_t err) {
+ static err_t tcp_connected_cb(void *arg, struct tcp_pcb *pcb, err_t err) {
+     NbSocket *s = (NbSocket *)arg;
+     if (err == ERR_OK) {
++        tcp_nagle_disable(pcb);
+         s->connected = true;
+         tcp_recv(pcb, tcp_recv_cb);
+         tcp_err(pcb, tcp_err_cb);
+@@ -766,6 +767,7 @@ int netbird_send(int fd, const void *buf, size_t len) {
+         if (chunk > 1400) chunk = 1400;  // well under TCP_MSS
+         
+         err_t err = ERR_MEM;
++        bool queued = false;
+         for (int wait_iter = 0; wait_iter < 1000; wait_iter++) {
+             mutexLock(&g_lwip_mutex);
+             if (!s->pcb || s->closed || s->error) {
+@@ -773,18 +775,23 @@ int netbird_send(int fd, const void *buf, size_t len) {
+                 NB_INFO("[NB-SEND] ABORT fd=%d closed mid-send\n", fd);
+                 return -1;
+             }
+-            u16_t sndbuf = tcp_sndbuf(s->pcb);
+-            if (sndbuf > 0) {
+-                size_t to_write = chunk < sndbuf ? chunk : sndbuf;
+-                err = tcp_write(s->pcb, data + total_sent, (u16_t)to_write, 1);
+-                if (err == ERR_OK) {
+-                    err = tcp_output(s->pcb);
+-                    chunk = to_write;
++            // Once tcp_write accepts bytes, they belong to lwIP. If output
++            // stalls, flush the same queue without duplicating ciphertext.
++            if (!queued) {
++                u16_t sndbuf = tcp_sndbuf(s->pcb);
++                if (sndbuf) {
++                    size_t n = chunk < sndbuf ? chunk : sndbuf;
++                    err = tcp_write(s->pcb, data + total_sent, (u16_t)n, TCP_WRITE_FLAG_COPY);
++                    if (err == ERR_OK) {
++                        queued = true;
++                        chunk = n;
++                    }
++                } else {
++                    tcp_output(s->pcb);
++                    err = ERR_MEM;
+                 }
+-            } else {
+-                tcp_output(s->pcb);
+-                err = ERR_MEM;
+             }
++            if (queued) err = tcp_output(s->pcb);
+             if (err == ERR_MEM) {
+                 sys_check_timeouts();
+                 mutexUnlock(&g_lwip_mutex);
+@@ -944,21 +951,6 @@ static void proxy_relay_thread(void *arg) {
+     uint8_t buf[8192];
+     u64 total_client_bytes = 0, total_remote_bytes = 0, start_tick = armGetSystemTick();
+     
+-    // Pacing: prevent rapid connect-close-reconnect to same host from
+-    // triggering remote-side race conditions (HTTPS close vs RTSP accept).
+-    static u64 g_last_connect_tick = 0;
+-    static Mutex g_pacing_mutex = {0};  // zero-init = unlocked on Switch
+-    mutexLock(&g_pacing_mutex);
+-    u64 now_tick = armGetSystemTick();
+-    s64 wait_ns = 0;
+-    if (g_last_connect_tick != 0 && now_tick >= g_last_connect_tick) {
+-        u64 elapsed_ns = ((now_tick - g_last_connect_tick) * 1000000ULL) / 19200ULL;
+-        if (elapsed_ns < 20000000ULL)
+-            wait_ns = (s64)(20000000ULL - elapsed_ns);
+-    }
+-    mutexUnlock(&g_pacing_mutex);
+-    if (wait_ns > 0) svcSleepThread(wait_ns);
+-    
+     NB_INFO("[NB-RELAY] thread start: client_fd=%d target=%s:%u\n",
+             c->client_fd, g_proxy.remote_host, c->remote_port);
+     
+@@ -987,9 +979,6 @@ static void proxy_relay_thread(void *arg) {
+         }
+         break;
+     }
+-    mutexLock(&g_pacing_mutex);
+-    g_last_connect_tick = armGetSystemTick();
+-    mutexUnlock(&g_pacing_mutex);
+     NB_INFO("[NB-RELAY] connected in %.1f ms\n", (armGetSystemTick()-t0)/19200.0);
+     
+     int loop_count = 0;
+@@ -1080,12 +1069,6 @@ static void proxy_relay_thread(void *arg) {
+     }
+     if (c->remote_fd >= 0) { netbird_close(c->remote_fd); c->remote_fd = -1; }
+     __atomic_store_n(&c->active, false, __ATOMIC_RELEASE);
+-    
+-    // Update pacing timestamp on EXIT so next relay waits for this
+-    // connection to fully close before connecting to Sunshine.
+-    mutexLock(&g_pacing_mutex);
+-    g_last_connect_tick = armGetSystemTick();
+-    mutexUnlock(&g_pacing_mutex);
+ }
+ 
+ // Helper to create a proxy listener on a local port
+@@ -1419,9 +1402,14 @@ typedef struct {
+     uint16_t client_port;  // Moonlight's source port (ephemeral)
+     char remote_host[64];
+     volatile bool running;
+-    Thread thread;
+ } UdpRelay;
+ 
++// One poll for all six sockets. Per-port blocking polls could consume
++// every libnx BSD session before Moonlight sent its first RTSP request.
++static Thread g_udp_thread;
++static bool g_udp_started;
++static bool g_udp_running;
++
+ #define UDP_RELAY_COUNT 6
+ static UdpRelay g_udp_relays[UDP_RELAY_COUNT];
+ static const uint16_t g_udp_ports[UDP_RELAY_COUNT] = {47998, 48000, 47999, 48001, 48002, 48010};
+@@ -1541,77 +1529,66 @@ static void udp_lwip_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
+     pbuf_free(p);
+ }
+ 
+-static void udp_relay_thread(void *arg) {
+-    UdpRelay *ur = (UdpRelay *)arg;
++static void udp_relay_thread(void *arg);
++
++static void udp_forward_packet(UdpRelay *ur) {
+     uint8_t buf[8820];
+-    
+-    NB_INFO("[NB-UDP] relay started port %u → %s:%u\n",
+-            ur->local_port, ur->remote_host, ur->remote_port);
+-    
+-    while (ur->running) {
+-        struct pollfd pfd = {ur->local_fd, POLLIN, 0};
+-        int ret = poll(&pfd, 1, 100);
+-        if (ret < 0) {
++    struct sockaddr_in from;
++    socklen_t from_len = sizeof(from);
++    ssize_t n = recvfrom(ur->local_fd, buf, sizeof(buf), 0,
++                         (struct sockaddr*)&from, &from_len);
++    if (n <= 0) return;
++
++    if (from.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || !from.sin_port) return;
++    ur->remote_port = nb_destination(&g_proxy.ports, ur->local_port);
++
++    // Forward through lwIP UDP to remote peer
++    ip4_addr_t dest;
++    ip4addr_aton(ur->remote_host, &dest);
++    // pbuf_alloc/pbuf_free use lwIP's heap allocator, which is NOT
++    // thread-safe (NO_SYS=1) — they must be inside g_lwip_mutex too,
++    // or they race the WG recv thread's pbuf alloc/free and corrupt
++    // the lwIP freelist (arbitrary-write heap corruption mid-stream).
++    mutexLock(&g_lwip_mutex);
++    // The receive callback runs under this same mutex. Replies go back
++    // to the last Artemis socket for this media channel.
++    ur->client_port = from.sin_port;
++    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)n, PBUF_RAM);
++    if (p) {
++        memcpy(p->payload, buf, n);
++        udp_sendto(ur->pcb, p, (ip_addr_t*)&dest, ur->remote_port);
++        pbuf_free(p);
++    }
++    mutexUnlock(&g_lwip_mutex);
++}
++
++static void udp_relay_thread(void *arg) {
++    (void)arg;
++    struct pollfd fds[UDP_RELAY_COUNT];
++    for (int i = 0; i < UDP_RELAY_COUNT; ++i)
++        fds[i] = (struct pollfd){g_udp_relays[i].local_fd, POLLIN, 0};
++
++    while (__atomic_load_n(&g_udp_running, __ATOMIC_ACQUIRE)) {
++        int ready = poll(fds, UDP_RELAY_COUNT, 10);
++        if (ready < 0) {
+             if (errno == EINTR) continue;
+-            NB_INFO("[NB-UDP] poll() error fd=%d errno=%d\n", ur->local_fd, errno);
++            NB_INFO("[NB-UDP] poll failed errno=%d\n", errno);
+             break;
+         }
+-        // Media is mostly inbound. Silence from the local client is normal.
+-        if (ret == 0 || !(pfd.revents & POLLIN)) continue;
+-
+-        struct sockaddr_in from;
+-        socklen_t from_len = sizeof(from);
+-        ssize_t n = recvfrom(ur->local_fd, buf, sizeof(buf), 0,
+-                             (struct sockaddr*)&from, &from_len);
+-        if (n <= 0) continue;
+-        
+-        if (from.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || !from.sin_port) continue;
+-        ur->remote_port = nb_destination(&g_proxy.ports, ur->local_port);
+-
+-        // Forward through lwIP UDP to remote peer
+-        // Lightweight debug: log video pings only, every 30th
+-        static int vid_send_count = 0;
+-        if (ur->local_port == 47998 && (++vid_send_count % 30 == 1))
+-            NB_INFO("[NB-UDP] send %zd bytes port %u → %s:%u (count=%d)\n",
+-                    n, ur->local_port, ur->remote_host, ur->remote_port, vid_send_count);
+-        
+-        ip4_addr_t dest;
+-        ip4addr_aton(ur->remote_host, &dest);
+-        // pbuf_alloc/pbuf_free use lwIP's heap allocator, which is NOT
+-        // thread-safe (NO_SYS=1) — they must be inside g_lwip_mutex too,
+-        // or they race the WG recv thread's pbuf alloc/free and corrupt
+-        // the lwIP freelist (arbitrary-write heap corruption mid-stream).
+-        mutexLock(&g_lwip_mutex);
+-        // The receive callback runs under this same mutex. Replies go back
+-        // to the last Artemis socket for this media channel.
+-        ur->client_port = from.sin_port;
+-        struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)n, PBUF_RAM);
+-        if (p) {
+-            memcpy(p->payload, buf, n);
+-            udp_sendto(ur->pcb, p, (ip_addr_t*)&dest, ur->remote_port);
+-            pbuf_free(p);
++        for (int i = 0; ready > 0 && i < UDP_RELAY_COUNT; ++i) {
++            if (fds[i].revents & POLLIN)
++                udp_forward_packet(&g_udp_relays[i]);
+         }
+-        mutexUnlock(&g_lwip_mutex);
+     }
+-    
+-    NB_INFO("[NB-UDP] relay thread exit port %u\n", ur->local_port);
+-    // Don't touch local_fd or the pcb here — netbird_proxy_stop_udp owns
+-    // both and cleans them up after threadWaitForExit. (Setting local_fd=-1
+-    // here leaked the socket whenever this thread exited on its own, e.g.
+-    // a socket error, because stop could no longer close it.)
+ }
+ 
+ int netbird_proxy_start_udp(const char *remote_host) {
+     if (!g_ready || !g_proxy.running || strcmp(remote_host, g_proxy.remote_host)) return -1;
+ 
++    if (g_udp_started) return 0;
+     int started = 0;
+     for (int i = 0; i < UDP_RELAY_COUNT; i++) {
+         UdpRelay *ur = &g_udp_relays[i];
+-        if (ur->running) {
+-            started++;
+-            continue;
+-        }
+-        
+         uint16_t port = g_udp_ports[i];
+         memset(ur, 0, sizeof(UdpRelay));
+         ur->local_fd = -1;
+@@ -1663,66 +1640,48 @@ int netbird_proxy_start_udp(const char *remote_host) {
+             continue;
+         }
+         
+-        ur->running = true;
+-        Result thread_result = threadCreate(&ur->thread, udp_relay_thread, ur,
+-                                            NULL, 0x8000, 0x30, -2);
+-        if (R_FAILED(thread_result)) {
+-            NB_INFO("[NB-UDP] threadCreate failed for port %u: 0x%x\n",
+-                    port, thread_result);
+-            ur->running = false;
+-            mutexLock(&g_lwip_mutex);
+-            udp_remove(ur->pcb);
+-            mutexUnlock(&g_lwip_mutex);
+-            ur->pcb = NULL;
+-            close(ur->local_fd);
+-            ur->local_fd = -1;
+-            continue;
+-        }
+-        if (R_FAILED(threadStart(&ur->thread))) {
+-            threadClose(&ur->thread);
+-            ur->running = false;
+-            mutexLock(&g_lwip_mutex);
+-            udp_remove(ur->pcb);
+-            ur->pcb = NULL;
+-            mutexUnlock(&g_lwip_mutex);
+-            close(ur->local_fd);
+-            ur->local_fd = -1;
+-            continue;
+-        }
+         started++;
+     }
+ 
+-    if (started != UDP_RELAY_COUNT) {
+-        NB_INFO("[NB-UDP] startup incomplete: %d/%d relays active\n",
+-                started, UDP_RELAY_COUNT);
+-        netbird_proxy_stop_udp();
+-        return -2;
++    if (started == UDP_RELAY_COUNT) {
++        mutexLock(&g_lwip_mutex);
++        for (int i = 0; i < UDP_RELAY_COUNT; ++i)
++            g_udp_relays[i].running = true;
++        mutexUnlock(&g_lwip_mutex);
++        __atomic_store_n(&g_udp_running, true, __ATOMIC_RELEASE);
++        Result rc = threadCreate(&g_udp_thread, udp_relay_thread, NULL,
++                                 NULL, 0x8000, 0x30, -2);
++        if (!R_FAILED(rc)) {
++            rc = threadStart(&g_udp_thread);
++            if (!R_FAILED(rc)) {
++                g_udp_started = true;
++                return 0;
++            }
++            threadClose(&g_udp_thread);
++        }
++        NB_INFO("[NB-UDP] worker startup failed: 0x%x\n", rc);
+     }
+-    return 0;
++    netbird_proxy_stop_udp();
++    return -2;
+ }
+ 
+ void netbird_proxy_stop_udp(void) {
+-    // Signal every relay thread first; they re-check `running` each 100ms
+-    // select() tick. Join BEFORE closing local_fd — closing a socket while
+-    // its thread is inside select()/recvfrom() is the _read_r fd-table race.
+-    for (int i = 0; i < UDP_RELAY_COUNT; i++)
+-        g_udp_relays[i].running = false;
+-    for (int i = 0; i < UDP_RELAY_COUNT; i++) {
++    __atomic_store_n(&g_udp_running, false, __ATOMIC_RELEASE);
++    if (g_udp_started) {
++        threadWaitForExit(&g_udp_thread);
++        threadClose(&g_udp_thread);
++        g_udp_started = false;
++    }
++    for (int i = 0; i < UDP_RELAY_COUNT; ++i) {
+         UdpRelay *ur = &g_udp_relays[i];
+-        // pcb != NULL ⇔ this relay was started and not yet cleaned up.
+-        // Never-started slots are static-zeroed: local_fd == 0 there is NOT
+-        // a real fd (closing it killed innocent sockets), so skip them.
+         if (!ur->pcb) continue;
+-        threadWaitForExit(&ur->thread);
+-        threadClose(&ur->thread);
+-        if (ur->local_fd >= 0) { close(ur->local_fd); ur->local_fd = -1; }
+-        // Remove the pcb only AFTER the relay thread exits — it calls
+-        // udp_sendto(ur->pcb) until then, and a freed pcb is a UAF.
++        // Detach the receive callback before closing its destination fd.
+         mutexLock(&g_lwip_mutex);
++        ur->running = false;
+         udp_remove(ur->pcb);
+-        mutexUnlock(&g_lwip_mutex);
+         ur->pcb = NULL;
+-        memset(ur, 0, sizeof(UdpRelay));
++        mutexUnlock(&g_lwip_mutex);
++        close(ur->local_fd);
+         ur->local_fd = -1;
+     }
+ }
+diff --git a/source/relay_client.c b/source/relay_client.c
+index 25bf981..229749d 100755
+--- a/source/relay_client.c
++++ b/source/relay_client.c
+@@ -36,6 +36,7 @@ static int bsd_net_recv(void *ctx, unsigned char *buf, size_t len) {
+ #include "wg_internal.h"  // from wg-nx
+ #include <sys/socket.h>
+ #include <netinet/in.h>
++#include <netinet/tcp.h>
+ #include <arpa/inet.h>
+ #include <netdb.h>
+ #include <fcntl.h>
+@@ -89,13 +90,13 @@ static uint8_t* relay_buf_get(void) {
+         if (!g_relay_buf_pool[i].in_use) {
+             g_relay_buf_pool[i].in_use = true;
+             if (!g_relay_buf_pool[i].buf)
+-                g_relay_buf_pool[i].buf = malloc(RELAY_BUF_SIZE);
++                g_relay_buf_pool[i].buf = malloc(RELAY_BUF_SIZE + 8);
+             wg_mutex_unlock(&g_buf_pool_mutex);
+             return g_relay_buf_pool[i].buf;
+         }
+     }
+     wg_mutex_unlock(&g_buf_pool_mutex);
+-    return malloc(RELAY_BUF_SIZE);
++    return malloc(RELAY_BUF_SIZE + 8);
+ }
+ static void relay_buf_put(uint8_t *buf) {
+     wg_mutex_lock(&g_buf_pool_mutex);
+@@ -110,54 +111,40 @@ static void relay_buf_put(uint8_t *buf) {
+     free(buf);
+ }
+ 
+-// Diagnostics: where ws_write currently is, readable from the heartbeat.
+-// 0=idle 1=waiting-for-write_mu 2=writing-hdr 3=writing-mask 4=writing-payload
++// Compose the complete masked frame before taking the writer lock.
++// Tiny TLS writes for the header and mask otherwise delay the payload.
+ volatile int g_ws_write_phase = 0;
+-volatile u32 g_ws_write_done = 0;   // completed frames
++volatile u32 g_ws_write_done = 0;
+ 
+ static int ws_write(RelayClient *rc, const uint8_t *data, size_t len) {
+     if (len > RELAY_BUF_SIZE) return -1;
+-    // WebSocket binary frame: 0x82 | len | mask(4) | masked_payload
+-    uint8_t hdr[10]; int hl = 2;
+-    hdr[0] = 0x82;
+-    if (len < 126) { hdr[1] = (uint8_t)(len | 0x80); }
+-    else if (len < 65536) { hdr[1] = 0xFE; hdr[2] = (uint8_t)(len >> 8); hdr[3] = (uint8_t)len; hl = 4; }
+-    else { hdr[1] = 0xFF; for (int i = 0; i < 8; i++) hdr[2+i] = (uint8_t)(len >> (56-8*i)); hl = 10; }
+-
+-    uint8_t mk[4]; { u32 tr; csrngGetRandomBytes(&tr, 4); memcpy(mk, &tr, 4); }
++    uint8_t *frame = relay_buf_get();
++    if (!frame) return -1;
++    size_t header = len < 126 ? 2 : 4;
++    frame[0] = 0x82;
++    frame[1] = len < 126 ? (uint8_t)(0x80 | len) : 0xfe;
++    if (header == 4) {
++        frame[2] = (uint8_t)(len >> 8);
++        frame[3] = (uint8_t)len;
++    }
++    uint8_t *mask = frame + header;
++    csrngGetRandomBytes(mask, 4);
++    for (size_t i = 0; i < len; ++i)
++        frame[header + 4 + i] = data[i] ^ mask[i % 4];
+ 
+-    // Write header + mask
++    size_t total = header + 4 + len, off = 0;
+     g_ws_write_phase = 1;
+     wg_mutex_lock(&rc->write_mu);
+     g_ws_write_phase = 2;
+-    size_t off = 0;
+-    while (off < (size_t)hl) {
+-        int n = mbedtls_ssl_write(&rc->ssl, hdr + off, hl - off);
+-        if (n <= 0) { wg_mutex_unlock(&rc->write_mu); g_ws_write_phase = 0; return -1; }
+-        off += n;
+-    }
+-    // Write mask key
+-    g_ws_write_phase = 3;
+-    off = 0;
+-    while (off < 4) {
+-        int n = mbedtls_ssl_write(&rc->ssl, mk + off, 4 - off);
+-        if (n <= 0) { wg_mutex_unlock(&rc->write_mu); g_ws_write_phase = 0; return -1; }
+-        off += n;
+-    }
+-    // Write masked payload
+-    g_ws_write_phase = 4;
+-    uint8_t *mb = relay_buf_get();
+-    if (!mb) { wg_mutex_unlock(&rc->write_mu); g_ws_write_phase = 0; return -1; }
+-    for (size_t i = 0; i < len; i++) mb[i] = data[i] ^ mk[i % 4];
+-    off = 0;
+-    while (off < len) {
+-        int n = mbedtls_ssl_write(&rc->ssl, mb + off, len - off);
+-        if (n <= 0) { wg_mutex_unlock(&rc->write_mu); relay_buf_put(mb); g_ws_write_phase = 0; return -1; }
++    while (off < total) {
++        int n = mbedtls_ssl_write(&rc->ssl, frame + off, total - off);
++        if (n <= 0) break;
+         off += n;
+     }
+     wg_mutex_unlock(&rc->write_mu);
+-    relay_buf_put(mb);
++    relay_buf_put(frame);
+     g_ws_write_phase = 0;
++    if (off != total) return -1;
+     g_ws_write_done++;
+     return 0;
+ }
+@@ -278,6 +265,8 @@ RelayClient* relay_connect(const char *url, const char *host, uint16_t port,
+     inet_pton(AF_INET, ip, &sa.sin_addr);
+     int cr = bsdConnect(fd, (struct sockaddr*)&sa, sizeof(sa));
+     if (cr < 0) { bsdClose(fd); snprintf(error, error_size, "connect"); goto fail; }
++    int no_delay = 1;
++    bsdSetSockOpt(fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
+     rc->bsd_fd = fd;
+     mbedtls_ssl_set_bio(&rc->ssl, &rc->bsd_fd, bsd_net_send, bsd_net_recv, NULL);
+     
