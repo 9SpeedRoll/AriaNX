@@ -11,6 +11,7 @@
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
 #include "../vpn/VpnFileLogger.hpp"
 #endif
+#include <mutex>
 #include <string.h>
 
 #if defined(PLATFORM_IOS) || defined(PLATFORM_VISIONOS)
@@ -73,8 +74,11 @@ MoonlightSession::~MoonlightSession() {
 // MARK: Connection callbacks
 
 // Limelight reports stage failures synchronously on the LiStartConnection worker.
-static thread_local int failedStage = STAGE_NONE;
-static thread_local char rtspFailure[128];
+// Keep this out of TLS: the Switch build must not rely on tpidr_el0, which the
+// console does not initialize for app threads.
+static std::mutex g_connectionFailureMutex;
+static int failedStage = STAGE_NONE;
+static char rtspFailure[128];
 
 void MoonlightSession::connection_stage_starting(int stage) {
     brls::Logger::info("MoonlightSession: Starting: {}", LiGetStageName(stage));
@@ -85,7 +89,10 @@ void MoonlightSession::connection_stage_complete(int stage) {
 }
 
 void MoonlightSession::connection_stage_failed(int stage, int error_code) {
-    failedStage = stage;
+    {
+        std::lock_guard<std::mutex> lock(g_connectionFailureMutex);
+        failedStage = stage;
+    }
     brls::Logger::error("MoonlightSession: Failed: {} with error code: {}", LiGetStageName(stage), error_code);
 }
 
@@ -129,6 +136,7 @@ void MoonlightSession::connection_log_message(const char* format, ...) {
         // Keep only the method failure, never an RTSP URL or session data.
         if (strncmp(buffer, "RTSP ", 5) == 0 && strstr(buffer, "request failed")) {
             const auto length = std::min(strcspn(buffer, "\r\n"), sizeof(rtspFailure) - 1);
+            std::lock_guard<std::mutex> lock(g_connectionFailureMutex);
             memcpy(rtspFailure, buffer, length);
             rtspFailure[length] = '\0';
         }
@@ -393,20 +401,28 @@ void MoonlightSession::start(ServerCallback<bool> callback, bool is_sunshine) {
                             m_data.serverInfo.serverCodecModeSupport);
                     }
 
-                    failedStage = STAGE_NONE;
-                    rtspFailure[0] = '\0';
+                    {
+                        std::lock_guard<std::mutex> lock(g_connectionFailureMutex);
+                        failedStage = STAGE_NONE;
+                        rtspFailure[0] = '\0';
+                    }
                     const auto startedAt = LiGetMillis();
                     int result = LiStartConnection(
                         &m_data.serverInfo, &m_config, &m_connection_callbacks,
                         &m_video_callbacks, &m_audio_callbacks, NULL, 0, NULL, 0);
 
                     std::string detail;
-                    if (failedStage == STAGE_RTSP_HANDSHAKE && rtspFailure[0])
-                        detail = rtspFailure;
-                    else if (failedStage != STAGE_NONE)
-                        detail = fmt::format("{} ({})", LiGetStageName(failedStage), result);
-                    else if (result != 0)
-                        detail = fmt::format("({})", result);
+                    int stage = STAGE_NONE;
+                    {
+                        std::lock_guard<std::mutex> lock(g_connectionFailureMutex);
+                        stage = failedStage;
+                        if (stage == STAGE_RTSP_HANDSHAKE && rtspFailure[0])
+                            detail = rtspFailure;
+                        else if (stage != STAGE_NONE)
+                            detail = fmt::format("{} ({})", LiGetStageName(stage), result);
+                        else if (result != 0)
+                            detail = fmt::format("({})", result);
+                    }
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
                     if (m_data.netbirdProxy) {
                         VpnFileLogger::append(
@@ -418,7 +434,7 @@ void MoonlightSession::start(ServerCallback<bool> callback, bool is_sunshine) {
 #else
                     (void)startedAt;
 #endif
-                    brls::sync([callback, result, stage = failedStage, detail] {
+                    brls::sync([callback, result, stage, detail] {
                         if (result != 0) {
                             // Do not LiStopConnection here: this can still race
                             // the in-flight deko3d present. Mark dead and let

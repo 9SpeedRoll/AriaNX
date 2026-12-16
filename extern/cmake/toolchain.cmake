@@ -499,6 +499,11 @@ elseif (PLATFORM_SWITCH)
     add_compile_definitions("HAS_SOCKLEN_T=1") # Requires by GitHub Workflow for Enet
     set(CMAKE_C_FLAGS "-I${DEVKITPRO}/libnx/include -I${DEVKITPRO}/portlibs/switch/include")
     set(CMAKE_CXX_FLAGS "${CMAKE_C_FLAGS}")
+    # Platform/NintendoSwitch.cmake only seeds these via CMAKE_*_FLAGS_INIT, which
+    # the explicit C/CXX flag reset above discards. Without -mtp=soft, thread_local
+    # reads tpidr_el0, which is never initialized on Switch app threads (libnx uses
+    # the software TP in tpidrro_el0 TLS storage, reached via __aarch64_read_tp).
+    add_compile_options(-mtp=soft -ftls-model=local-exec)
     include(${DEVKITPRO}/cmake/Switch.cmake REQUIRED)
 else()
     message(FATAL_ERROR "Please set build target. Example: -DPLATFORM_DESKTOP=ON or -DPLATFORM_SWITCH=ON")
