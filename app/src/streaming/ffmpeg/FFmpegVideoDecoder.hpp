@@ -40,7 +40,7 @@ class FFmpegVideoDecoder : public IFFmpegVideoDecoder {
     int prepare_android_h264_extradata(PDECODE_UNIT decode_unit);
   #endif
 
-    AVPacket* m_packet;
+    AVPacket* m_packet = nullptr;
     AVBufferRef *hw_device_ctx = nullptr;
     const AVCodec* m_decoder = nullptr;
     AVCodecContext* m_decoder_context = nullptr;

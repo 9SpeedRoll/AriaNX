@@ -27,9 +27,9 @@ class SDLAudioRenderer : public IAudioRenderer {
     int capabilities() override;
 
   private:
-    OpusMSDecoder* decoder;
+    OpusMSDecoder* decoder = nullptr;
     short pcmBuffer[FRAME_SIZE * MAX_CHANNEL_COUNT];
-    SDL_AudioDeviceID dev;
+    SDL_AudioDeviceID dev = 0;
 #if defined(__SDL3__)
     SDL_AudioStream* stream = nullptr;
 #endif

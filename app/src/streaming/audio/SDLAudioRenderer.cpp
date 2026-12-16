@@ -122,15 +122,20 @@ int SDLAudioRenderer::init(int audio_configuration,
 }
 
 void SDLAudioRenderer::cleanup() {
-    if (decoder != nullptr)
+    if (decoder != nullptr) {
         opus_multistream_decoder_destroy(decoder);
+        decoder = nullptr;
+    }
 
 #if defined(__SDL3__)
     if (stream)
         SDL_DestroyAudioStream(stream);
     stream = nullptr;
 #else
-    SDL_CloseAudioDevice(dev);
+    if (dev) {
+        SDL_CloseAudioDevice(dev);
+        dev = 0;
+    }
 #endif
 }
 

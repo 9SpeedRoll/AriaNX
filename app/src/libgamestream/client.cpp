@@ -104,6 +104,52 @@ int extractVersionQuadFromString(const char* string, int* quad) {
     return 0;
 }
 
+_SERVER_DATA::_SERVER_DATA(const _SERVER_DATA& other) { *this = other; }
+
+_SERVER_DATA::_SERVER_DATA(_SERVER_DATA&& other) { *this = other; }
+
+_SERVER_DATA& _SERVER_DATA::operator=(const _SERVER_DATA& other) {
+    if (this == &other)
+        return *this;
+    address = other.address;
+    serverInfoAppVersion = other.serverInfoAppVersion;
+    serverInfoGfeVersion = other.serverInfoGfeVersion;
+    mac = other.mac;
+    gpuType = other.gpuType;
+    paired = other.paired;
+    supports4K = other.supports4K;
+    currentGame = other.currentGame;
+    currentGameUuid = other.currentGameUuid;
+    serverMajorVersion = other.serverMajorVersion;
+    gsVersion = other.gsVersion;
+    hostname = other.hostname;
+    serverInfo = other.serverInfo;
+    httpPort = other.httpPort;
+    httpsPort = other.httpsPort;
+    remoteHttpsPort = other.remoteHttpsPort;
+    remoteRtspPort = other.remoteRtspPort;
+    netbirdProxy = other.netbirdProxy;
+    foundationSunshine = other.foundationSunshine;
+    virtualDisplayCapable = other.virtualDisplayCapable;
+    virtualDisplayDriverReady = other.virtualDisplayDriverReady;
+    permission = other.permission;
+    hasApolloPermissionField = other.hasApolloPermissionField;
+    serverCommands = other.serverCommands;
+    hostIdentity = other.hostIdentity;
+    rebindServerInfoPointers();
+    return *this;
+}
+
+_SERVER_DATA& _SERVER_DATA::operator=(_SERVER_DATA&& other) {
+    return *this = static_cast<const _SERVER_DATA&>(other);
+}
+
+void _SERVER_DATA::rebindServerInfoPointers() {
+    serverInfo.address = address.c_str();
+    serverInfo.serverInfoAppVersion = serverInfoAppVersion.c_str();
+    serverInfo.serverInfoGfeVersion = serverInfoGfeVersion.c_str();
+}
+
 bool _SERVER_DATA::isSunshine() const {
     int AppVersionQuad[4];
     extractVersionQuadFromString(serverInfoAppVersion.c_str(), AppVersionQuad);

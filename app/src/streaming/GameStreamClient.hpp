@@ -65,10 +65,17 @@ using AppInfoList = std::vector<AppInfo>;
 
 class GameStreamClient : public Singleton<GameStreamClient> {
   public:
-    SERVER_DATA server_data(const std::string& address) {
-        return m_server_data[address];
+    SERVER_DATA server_data(const std::string& address) const {
+        SERVER_DATA copy;
+        {
+            std::lock_guard<std::mutex> lock(m_server_data_mutex);
+            const auto it = m_server_data.find(address);
+            if (it != m_server_data.end())
+                copy = it->second;
+        }
+        return copy;
     }
-    SERVER_DATA server_data(const Host& host) {
+    SERVER_DATA server_data(const Host& host) const {
         return server_data(active_address(host));
     }
 
@@ -125,7 +132,12 @@ class GameStreamClient : public Singleton<GameStreamClient> {
                                  const std::string& missingError,
                                  ServerCallback<T>& callback,
                                  Worker&& worker) {
-        if (m_server_data.count(address) == 0) {
+        bool missing = false;
+        {
+            std::lock_guard<std::mutex> lock(m_server_data_mutex);
+            missing = m_server_data.count(address) == 0;
+        }
+        if (missing) {
             callback(GSResult<T>::failure(missingError));
             return;
         }
@@ -134,6 +146,20 @@ class GameStreamClient : public Singleton<GameStreamClient> {
                      worker = std::forward<Worker>(worker)]() mutable {
             worker(address, callback);
         });
+    }
+
+    // Copy a cached server record under the lock. The copy's internal
+    // SERVER_INFORMATION pointers are rebound to its own strings by
+    // SERVER_DATA's copy/move operators, so workers can use it safely while
+    // the UI thread refreshes m_server_data.
+    bool cached_server_snapshot(const std::string& address,
+                                SERVER_DATA& out) const {
+        std::lock_guard<std::mutex> lock(m_server_data_mutex);
+        const auto it = m_server_data.find(address);
+        if (it == m_server_data.end())
+            return false;
+        out = it->second;
+        return true;
     }
 
     void cache_server_data(const std::string& address, const SERVER_DATA& data);
@@ -156,6 +182,7 @@ class GameStreamClient : public Singleton<GameStreamClient> {
     void boxart_worker_loop();
 
     mutable std::mutex m_routes_mutex;
+    mutable std::mutex m_server_data_mutex;
     std::map<std::string, SERVER_DATA> m_server_data;
     std::map<std::string, std::string> m_active_addresses;
 

@@ -486,6 +486,17 @@ void MoonlightSession::stop(int terminate_app, bool sync_host_quit) {
     }
 
     LiStopConnection();
+
+    // m_active_session is cleared above, so LiStopConnection's
+    // VideoCallbacks.cleanup / AudioCallbacks.cleanup callbacks see no active
+    // session and skip their work. All stream threads are joined now, so run
+    // the decoder/audio teardown directly while `this` is still alive;
+    // otherwise the FFmpeg decoder (context, hardware device, frame pool) and
+    // the audio output are leaked on every disconnect/terminate.
+    if (m_video_decoder)
+        m_video_decoder->cleanup();
+    if (m_audio_renderer)
+        m_audio_renderer->cleanup();
 }
 
 void MoonlightSession::stopForApplicationExit() {

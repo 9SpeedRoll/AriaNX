@@ -60,14 +60,6 @@ extern "C" {
 using namespace brls;
 
 namespace {
-void rebind_server_info(SERVER_DATA& server) {
-    server.serverInfo.address = server.address.c_str();
-    server.serverInfo.serverInfoAppVersion =
-        server.serverInfoAppVersion.c_str();
-    server.serverInfo.serverInfoGfeVersion =
-        server.serverInfoGfeVersion.c_str();
-}
-
 std::string host_key(const Host& host) {
     if (is_usable_mac(host.mac)) {
         return "mac:" + host.mac;
@@ -368,10 +360,9 @@ void GameStreamClient::boxart_worker_loop() {
         Data data;
         int status = GS_IO_ERROR;
         std::string error = "Firstly call connect() & pair()...";
-        if (m_server_data.count(req.address) != 0) {
+        SERVER_DATA serverCopy;
+        if (cached_server_snapshot(req.address, serverCopy)) {
             if (ensure_cached_route_active(req.address)) {
-                auto serverCopy = m_server_data[req.address];
-                rebind_server_info(serverCopy);
                 status = gs_app_boxart(&serverCopy, req.appId, &data);
                 if (status != GS_OK)
                     error = gs_error();
@@ -748,8 +739,10 @@ void GameStreamClient::wake_up_host(const Host& host,
 
 void GameStreamClient::cache_server_data(const std::string& address,
                                          const SERVER_DATA& data) {
-    m_server_data[address] = data;
-    rebind_server_info(m_server_data[address]);
+    {
+        std::lock_guard<std::mutex> lock(m_server_data_mutex);
+        m_server_data[address] = data;
+    }
     if (is_usable_mac(data.mac)) {
         std::lock_guard<std::mutex> lock(m_routes_mutex);
         m_active_addresses["mac:" + data.mac] = address;
@@ -803,8 +796,8 @@ void GameStreamClient::connect_to_addresses(
                 brls::async([oldLease] { oldLease->release(); });
             }
 
-            callback(
-                GSResult<SERVER_DATA>::success(m_server_data[connectedAddress]));
+            callback(GSResult<SERVER_DATA>::success(
+                server_data(connectedAddress)));
         });
     });
 }
@@ -815,10 +808,9 @@ void GameStreamClient::connect(const std::string& address,
 }
 
 bool GameStreamClient::ensure_cached_route_active(const std::string& address) {
-    const auto cachedIt = m_server_data.find(address);
-    if (cachedIt == m_server_data.end())
+    SERVER_DATA server;
+    if (!cached_server_snapshot(address, server))
         return false;
-    const auto& server = cachedIt->second;
     const bool proxied = server.netbirdProxy || server.address == "127.0.0.1";
     if (!proxied)
         return true;
@@ -887,10 +879,10 @@ bool GameStreamClient::prepare_remote_route_for_stream(
     if (parsed.host.empty())
         return true;
 
-    const auto cached = m_server_data.find(address);
-    const bool proxied = cached != m_server_data.end() &&
-                         (cached->second.netbirdProxy ||
-                          cached->second.address == "127.0.0.1");
+    SERVER_DATA cached;
+    const bool haveCached = cached_server_snapshot(address, cached);
+    const bool proxied =
+        haveCached && (cached.netbirdProxy || cached.address == "127.0.0.1");
     if (proxied && !ensure_cached_route_active(address))
         return false;
 
@@ -919,11 +911,10 @@ bool GameStreamClient::prepare_remote_route_for_stream(
         if (!RemoteAccessManager::instance().prepareRouteForStreaming(
                 providerId, peerId, targetAddress))
             return false;
-        if (cached != m_server_data.end() && !cached->second.netbirdProxy &&
-            cached->second.remoteRtspPort != 0) {
+        if (haveCached && !cached.netbirdProxy &&
+            cached.remoteRtspPort != 0) {
             RemoteAccessManager::instance().ensureActiveRoutePort(
-                cached->second.remoteRtspPort, cached->second.remoteRtspPort,
-                true);
+                cached.remoteRtspPort, cached.remoteRtspPort, true);
         }
         return true;
     }
@@ -952,24 +943,36 @@ void GameStreamClient::pair(const std::string& address, const std::string& pin,
         address, "Firstly call connect()...", callback,
         [this, pin, cancellation](const std::string& cachedAddress,
                                   ServerCallback<bool>& callback) {
+            SERVER_DATA serverData;
+            if (!cached_server_snapshot(cachedAddress, serverData)) {
+                brls::sync([callback] {
+                    callback(GSResult<bool>::failure(
+                        "Firstly call connect() & pair()..."));
+                });
+                return;
+            }
             int status = ensure_cached_route_active(cachedAddress)
-                             ? gs_pair(&m_server_data[cachedAddress],
-                                       pin.c_str(), cancellation)
+                             ? gs_pair(&serverData, pin.c_str(), cancellation)
                              : GS_IO_ERROR;
             if (!cancellation.tryComplete()) {
                 // Cancellation may win just after gs_pair's final check. Undo
                 // a completed server-side pairing before releasing its route.
                 if (status == GS_OK) {
-                    gs_unpair(&m_server_data[cachedAddress]);
-                    m_server_data[cachedAddress].paired = false;
+                    gs_unpair(&serverData);
+                    serverData.paired = false;
                 }
                 status = GS_CANCELLED;
                 gs_set_error("Pairing cancelled");
             }
+            {
+                std::lock_guard<std::mutex> lock(m_server_data_mutex);
+                const auto it = m_server_data.find(cachedAddress);
+                if (it != m_server_data.end())
+                    it->second.paired = serverData.paired;
+            }
             const std::string error = status == GS_OK ? std::string{} : gs_error();
             {
-                const char* dialed =
-                    m_server_data[cachedAddress].serverInfo.address;
+                const char* dialed = serverData.serverInfo.address;
                 artemis::remote::logProxiedPairingResult(
                     dialed ? std::string(dialed) : std::string{},
                     status == GS_OK, error);
@@ -1013,7 +1016,10 @@ void GameStreamClient::release_cancelled_pairing_connection(
             return entry.second == address;
         });
     }
-    m_server_data.erase(address);
+    {
+        std::lock_guard<std::mutex> lock(m_server_data_mutex);
+        m_server_data.erase(address);
+    }
 
     // Provider teardown may join a relay thread. Keep that work off the UI
     // thread while the moved leases retain deterministic ownership.
@@ -1033,9 +1039,17 @@ void GameStreamClient::applist(const std::string& address,
         [this](const std::string& cachedAddress,
                ServerCallback<AppInfoList>& callback) {
             PAPP_LIST list = nullptr;
+            SERVER_DATA serverData;
+            if (!cached_server_snapshot(cachedAddress, serverData)) {
+                brls::sync([callback] {
+                    callback(GSResult<AppInfoList>::failure(
+                        "Firstly call connect() & pair()..."));
+                });
+                return;
+            }
 
             int status = ensure_cached_route_active(cachedAddress)
-                             ? gs_applist(&m_server_data[cachedAddress], &list)
+                             ? gs_applist(&serverData, &list)
                              : GS_IO_ERROR;
             if (status != CURLE_OK) {
                 brls::sync([callback] {
@@ -1080,7 +1094,12 @@ void GameStreamClient::applist(const Host& host,
 
 void GameStreamClient::app_boxart(const std::string& address, int app_id,
                                   ServerCallback<Data>& callback) {
-    if (m_server_data.count(address) == 0) {
+    bool cached = false;
+    {
+        std::lock_guard<std::mutex> lock(m_server_data_mutex);
+        cached = m_server_data.count(address) != 0;
+    }
+    if (!cached) {
         callback(GSResult<Data>::failure("Firstly call connect() & pair()..."));
         return;
     }
@@ -1117,14 +1136,34 @@ void GameStreamClient::start(const std::string& address,
         address, "Firstly call connect() & pair()...", callback,
         [this, app_id, apolloOptions, gamepadMask](const std::string& cachedAddress,
                        ServerCallback<STREAM_CONFIGURATION>& callback) {
+            SERVER_DATA serverData;
+            if (!cached_server_snapshot(cachedAddress, serverData)) {
+                brls::sync([callback] {
+                    callback(GSResult<STREAM_CONFIGURATION>::failure(
+                        "Firstly call connect() & pair()..."));
+                });
+                return;
+            }
             int status = ensure_cached_route_active(cachedAddress)
-                             ? gs_start_app(&m_server_data[cachedAddress],
+                             ? gs_start_app(&serverData,
                                             &m_config, app_id,
                                             Settings::instance().sops(),
                                             Settings::instance().play_audio(),
                                             gamepadMask, &apolloOptions)
                              : GS_IO_ERROR;
 
+            if (status == GS_OK) {
+                // gs_start_app mutates the cached record: persist the fields
+                // the stream and later reconnects rely on.
+                std::lock_guard<std::mutex> lock(m_server_data_mutex);
+                const auto it = m_server_data.find(cachedAddress);
+                if (it != m_server_data.end()) {
+                    it->second.currentGame = serverData.currentGame;
+                    it->second.remoteRtspPort = serverData.remoteRtspPort;
+                    it->second.serverInfo.rtspSessionUrl =
+                        serverData.serverInfo.rtspSessionUrl;
+                }
+            }
             if (status == GS_OK &&
                 !prepare_remote_route_for_stream(cachedAddress)) {
                 gs_set_error("Remote access UDP relay could not start");
@@ -1156,9 +1195,16 @@ void GameStreamClient::quit(const std::string& address,
                 });
                 return;
             }
-            auto server_data = m_server_data[cachedAddress];
+            SERVER_DATA server_data;
+            if (!cached_server_snapshot(cachedAddress, server_data)) {
+                brls::sync([callback] {
+                    callback(GSResult<bool>::failure(
+                        "Firstly call connect() & pair()..."));
+                });
+                return;
+            }
 
-            int status = gs_quit_app((PSERVER_DATA)&server_data);
+            int status = gs_quit_app(&server_data);
 
             brls::sync([callback, status] {
                 if (status == GS_OK) {
@@ -1176,7 +1222,8 @@ void GameStreamClient::quit(const Host& host,
 }
 
 bool GameStreamClient::quitNow(const std::string& address) {
-    if (m_server_data.count(address) == 0) {
+    SERVER_DATA server_data;
+    if (!cached_server_snapshot(address, server_data)) {
         brls::Logger::warning(
             "GameStreamClient: quitNow skipped, no cached server for {}",
             address.c_str());
@@ -1190,8 +1237,7 @@ bool GameStreamClient::quitNow(const std::string& address) {
         return false;
     }
 
-    auto server_data = m_server_data[address];
-    const int status = gs_quit_app((PSERVER_DATA)&server_data);
+    const int status = gs_quit_app(&server_data);
     if (status != GS_OK) {
         brls::Logger::warning(
             "GameStreamClient: quitNow failed for {}: {}", address.c_str(),

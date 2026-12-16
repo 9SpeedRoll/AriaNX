@@ -57,6 +57,17 @@ typedef struct _SERVER_DATA {
     bool hasApolloPermissionField = false;
     std::vector<std::string> serverCommands;
     artemis::host::HostIdentity hostIdentity;
+
+    // SERVER_INFORMATION carries raw pointers that must target this object's
+    // own std::string buffers. Rebind on every copy/move so a snapshot stays
+    // valid after moving away from the std::map entry it was taken from.
+    _SERVER_DATA() = default;
+    _SERVER_DATA(const _SERVER_DATA& other);
+    _SERVER_DATA(_SERVER_DATA&& other);
+    _SERVER_DATA& operator=(const _SERVER_DATA& other);
+    _SERVER_DATA& operator=(_SERVER_DATA&& other);
+    void rebindServerInfoPointers();
+
     bool isApollo() const;
     bool isVibepollo() const;
     bool isVibeshine() const;

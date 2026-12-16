@@ -341,7 +341,7 @@ int FFmpegVideoDecoder::finalize_decoder_setup() {
         m_frames_size = static_cast<int>(AVFrameQueue::capacityFor(
                             Settings::instance().frames_queue_size())) +
                         1;
-        m_frames = new AVFrame*[m_frames_size];
+        m_frames = new AVFrame*[m_frames_size]();
 
         tmp_frame = av_frame_alloc();
         for (int i = 0; i < m_frames_size; i++) {
