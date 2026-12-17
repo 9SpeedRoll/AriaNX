@@ -216,7 +216,42 @@ int main(void) {
     return fail;
 }
 '''
+platform = (stage / "library/wg-nx/src/platform_switch.c").read_text()
+ring = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+typedef int Mutex;
+#define mutexLock(x) ((void)(x))
+#define mutexUnlock(x) ((void)(x))
+#define svcSleepThread(x) ((void)(x))
+#define wg_time_now() 0
+#define WG_ERR_TIMEOUT -1
+'''
+ring += platform[platform.index("static void (*g_relay_send)"):platform.index("int wg_socket_open")]
+ring += "static int take(void *buf, size_t len, int timeout_ms) {\n"
+ring += platform[platform.index("uint64_t deadline", platform.index("int wg_socket_recv")):
+                 platform.index("struct pollfd", platform.index("int wg_socket_recv"))]
+ring += r'''
+int main(void) {
+    atomic_store(&g_write,UINT32_MAX-8);
+    wg_set_relay_send(NULL);
+    for (unsigned i=0;i<=RING_SLOTS;i++) wg_relay_input(&i,sizeof i);
+    assert(wg_ring_drops()==1);
+    unsigned value;
+    for (unsigned i=0;i<RING_SLOTS;i++) {
+        assert(take(&value,sizeof value,0)==sizeof value);
+        assert(value==i);
+    }
+    assert(take(&value,sizeof value,0)==WG_ERR_TIMEOUT);
+    return 0;
+}
+'''
 with tempfile.TemporaryDirectory() as tmp:
+    exe = Path(tmp) / "ring"
+    subprocess.run(["cc", "-x", "c", "-", "-o", exe], input=ring, text=True, check=True)
+    subprocess.run([exe], check=True)
+    print("WireGuard overflow and counter wrap passed")
     exe = Path(tmp) / "launch"
     subprocess.run(["cc", "-I", stage / "library/wg-nx/lwip-relay/include", "-I", stage / "include",
                     "-x", "c", "-", "-o", exe], input=fixture, text=True, check=True)
