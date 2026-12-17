@@ -59,8 +59,13 @@ private:
     BRLS_BIND(brls::DetailCell, wireguardBackendStatus, "wireguard_backend_status");
     BRLS_BIND(brls::DetailCell, netbirdBackendStatus, "netbird_backend_status");
     BRLS_BIND(brls::DetailCell, tailscaleBackendStatus, "tailscale_backend_status");
+    BRLS_BIND(brls::Header, maintenanceHeader, "maintenance_header");
+    BRLS_BIND(brls::DetailCell, checkUpdate, "check_update");
+    BRLS_BIND(brls::DetailCell, uploadLogs, "upload_logs");
 
   private:
+    bool updateBusy_ = false;
+    bool uploadBusy_ = false;
     // Rows that only apply to one provider are hidden for the other, so the
     // list never offers a NetBird setup key next to a WireGuard config path.
     void refreshRemoteAccessRows();

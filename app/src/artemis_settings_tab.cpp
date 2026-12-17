@@ -1,6 +1,7 @@
 #include "artemis_settings_tab.hpp"
 
 #include "Settings.hpp"
+#include "SwitchAutoUpdater.hpp"
 #include "helper.hpp"
 #include "streaming/StreamProfileStore.hpp"
 
@@ -749,6 +750,127 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
     remoteAccessStatusTask_ =
         new RemoteAccessStatusTask([this]() { refreshRemoteAccessStatus(); });
     remoteAccessStatusTask_->start();
+
+    checkUpdate->setText("Check for Update");
+    checkUpdate->setDetailText(fmt::format("v{}", APP_VERSION));
+    checkUpdate->registerClickAction([this](View*) {
+        if (updateBusy_)
+            return true;
+        updateBusy_ = true;
+        checkUpdate->setDetailText("Checking...");
+        auto aliveGuard = alive_;
+        artemis::updater::checkForUpdateAsync(
+            [this, aliveGuard](const artemis::updater::ReleaseInfo& info) {
+                if (!aliveGuard->load())
+                    return;
+                updateBusy_ = false;
+                if (!info.error.empty()) {
+                    checkUpdate->setDetailText("Check failed");
+                    auto* dlg = new brls::Dialog(
+                        fmt::format("Update check failed:\n{}", info.error));
+                    dlg->addButton("OK", [] {});
+                    dlg->open();
+                    return;
+                }
+                if (!info.available) {
+                    checkUpdate->setDetailText(
+                        fmt::format("Up to date ({})", info.tag));
+                    return;
+                }
+
+                checkUpdate->setDetailText(
+                    fmt::format("Available: {}", info.tag));
+                auto* dlg = new brls::Dialog(fmt::format(
+                    "Update {} is available (current: v{}).\n"
+                    "Target: {}\n\nDownload and install now?",
+                    info.tag, APP_VERSION, artemis::updater::currentNroPath()));
+                dlg->addButton("Cancel", [] {});
+                dlg->addButton("Install", [this, aliveGuard, info]() {
+                    if (aliveGuard->load()) {
+                        if (updateBusy_)
+                            return;
+                        updateBusy_ = true;
+                        checkUpdate->setDetailText("Downloading 0%");
+                    }
+                    artemis::updater::downloadAndInstallAsync(
+                        info,
+                        [this, aliveGuard](int pct) {
+                            if (aliveGuard->load()) {
+                                checkUpdate->setDetailText(
+                                    fmt::format("Downloading {}%", pct));
+                            }
+                        },
+                        [this, aliveGuard, tag = info.tag](
+                            const artemis::updater::InstallResult& res) {
+                            if (aliveGuard->load())
+                                updateBusy_ = false;
+                            if (!res.ok) {
+                                if (aliveGuard->load())
+                                    checkUpdate->setDetailText("Install failed");
+                                auto* errDlg = new brls::Dialog(fmt::format(
+                                    "Update install failed:\n{}", res.error));
+                                errDlg->addButton("OK", [] {});
+                                errDlg->open();
+                                return;
+                            }
+                            if (aliveGuard->load()) {
+                                checkUpdate->setDetailText(
+                                    fmt::format("Installed {}", tag));
+                            }
+                            auto* doneDlg = new brls::Dialog(fmt::format(
+                                "Installed {} to:\n{}\n\nRelaunch now?",
+                                tag, res.installedPath));
+                            doneDlg->addButton("Later", [] {});
+                            doneDlg->addButton(
+                                "Relaunch",
+                                [path = res.installedPath]() {
+                                    if (!artemis::updater::relaunchUpdatedNro(
+                                            path)) {
+                                        auto* manualDlg = new brls::Dialog(
+                                            "Update installed. Please restart "
+                                            "Artemis Switch manually.");
+                                        manualDlg->addButton("OK", [] {});
+                                        manualDlg->open();
+                                    }
+                                });
+                            doneDlg->open();
+                        });
+                });
+                dlg->open();
+            });
+        return true;
+    });
+
+    uploadLogs->setText("Push Diagnostic Logs");
+    uploadLogs->setDetailText("stream_diag + vpn");
+    uploadLogs->registerClickAction([this](View*) {
+        if (uploadBusy_)
+            return true;
+        uploadBusy_ = true;
+        uploadLogs->setDetailText("Uploading...");
+        auto aliveGuard = alive_;
+        artemis::updater::uploadDiagnosticLogsAsync(
+            [this, aliveGuard](const artemis::updater::LogUploadResult& res) {
+                if (!aliveGuard->load())
+                    return;
+                uploadBusy_ = false;
+                if (!res.ok) {
+                    uploadLogs->setDetailText("Upload failed");
+                    auto* dlg = new brls::Dialog(
+                        fmt::format("Log upload failed:\n{}", res.error));
+                    dlg->addButton("OK", [] {});
+                    dlg->open();
+                    return;
+                }
+                uploadLogs->setDetailText(
+                    fmt::format("Uploaded #{}", res.issueNumber));
+                auto* dlg = new brls::Dialog(fmt::format(
+                    "Diagnostic logs uploaded as issue #{}.", res.issueNumber));
+                dlg->addButton("OK", [] {});
+                dlg->open();
+            });
+        return true;
+    });
 #else
     remoteAccessProvider->removeFromSuperView(true);
     wireguardConfigPath->removeFromSuperView(true);
@@ -767,6 +889,9 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
     wireguardBackendStatus->removeFromSuperView(true);
     netbirdBackendStatus->removeFromSuperView(true);
     tailscaleBackendStatus->removeFromSuperView(true);
+    maintenanceHeader->removeFromSuperView(true);
+    checkUpdate->removeFromSuperView(true);
+    uploadLogs->removeFromSuperView(true);
 #endif
 
     refreshValues();

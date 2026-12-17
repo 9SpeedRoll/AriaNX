@@ -55,6 +55,10 @@
     <brls:DetailCell id="netbird_backend_status"/>
     <brls:DetailCell id="tailscale_backend_status"/>
 
+    <brls:Header id="maintenance_header" title="Updates &amp; Diagnostics" paddingTop="24"/>
+    <brls:DetailCell id="check_update"/>
+    <brls:DetailCell id="upload_logs"/>
+
     <brls:Header title="@i18n/artemis/settings/notes" paddingTop="60" lineTop="1px"/>
     <brls:Label
         text="@i18n/artemis/settings/notes_text"

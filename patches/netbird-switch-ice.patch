@@ -311,3 +311,52 @@
 +        } while (wg_time_now() < deadline);
          return WG_ERR_TIMEOUT;
      }
+--- a/source/relay_client.c
++++ b/source/relay_client.c
+@@ -156,7 +156,7 @@ static uint8_t* ws_read(RelayClient *rc, size_t *out_len) {
+     size_t total = 0;
+     while (total < 2) {
+         int n = mbedtls_ssl_read(&rc->ssl, hdr + total, 2 - total);
+-        if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) { svcSleepThread(10e6); continue; }
++        if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) { svcSleepThread(200000); continue; }
+         if (n <= 0) { wg_mutex_unlock(&rc->read_mu); return NULL; }
+         total += n;
+     }
+@@ -175,7 +175,7 @@ static uint8_t* ws_read(RelayClient *rc, size_t *out_len) {
+     total = 0;
+     while (total < len) {
+         int n = mbedtls_ssl_read(&rc->ssl, data + total, len - total);
+-        if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) { svcSleepThread(10e6); continue; }
++        if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) { svcSleepThread(200000); continue; }
+         if (n <= 0) { wg_mutex_unlock(&rc->read_mu); relay_buf_put(data); return NULL; }
+         total += n;
+     }
+@@ -261,6 +261,10 @@ RelayClient* relay_connect(const char *url, const char *host, uint16_t port,
+     if (!he) { snprintf(error, error_size, "DNS"); bsdClose(fd); goto fail; }
+     char ip[64]; snprintf(ip, sizeof(ip), "%d.%d.%d.%d", (uint8_t)he->h_addr[0], (uint8_t)he->h_addr[1], (uint8_t)he->h_addr[2], (uint8_t)he->h_addr[3]);
+     inet_pton(AF_INET, ip, &sa.sin_addr);
++    int rcvbuf = 262144;
++    int sndbuf = 131072;
++    bsdSetSockOpt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
++    bsdSetSockOpt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+     int cr = bsdConnect(fd, (struct sockaddr*)&sa, sizeof(sa));
+     if (cr < 0) { bsdClose(fd); snprintf(error, error_size, "connect"); goto fail; }
+     int no_delay = 1;
+@@ -376,7 +380,7 @@ const char* relay_instance_url(RelayClient *rc) {
+ 
+ static void relay_read_thread(void *arg) {
+     RelayClient *rc = (RelayClient*)arg;
+-    svcSetThreadCoreMask(-3, 3, 0x8);
++    svcSetThreadCoreMask(-3, 1, 0x6);
+     NB_INFO("[RELAY] read loop started\n");
+     uint64_t last_hc = wg_time_now();
+     
+@@ -425,7 +429,7 @@ static void relay_read_thread(void *arg) {
+ void relay_start_read_loop(RelayClient *rc) {
+     if (!rc || !rc->connected || rc->running) return;
+     rc->running = true;
+-    Result rc2 = threadCreate(&rc->thread, relay_read_thread, rc, NULL, 0x8000, 0x30, -2);
++    Result rc2 = threadCreate(&rc->thread, relay_read_thread, rc, NULL, 0x8000, 0x24, -2);
+     if (R_FAILED(rc2)) { rc->running = false; NB_INFO("[RELAY] thread create failed\n"); return; }
+     threadStart(&rc->thread);
+ }
