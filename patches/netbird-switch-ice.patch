@@ -79,11 +79,17 @@
 +    ice_stop();
      // Teardown order: stop every traffic PRODUCER before the layer it feeds,
      // or still-running threads call into freed state (UAF → permanent wedge).
-@@ -1540,5 +1551,19 @@
+@@ -1540,5 +1551,25 @@
                  len, ur->local_port, ntohs(ur->client_port), vid_count);
 -    if (sendto(ur->local_fd, buf, len, 0, (struct sockaddr*)&dest, sizeof(dest)) < 0) {
 -        // Drop silently on error (lwIP already handled the PCB, data is lost)
 -    }
++    extern int artemis_fast_udp_push(uint16_t client_port_net, const void *data, size_t len);
++    if (artemis_fast_udp_push(ur->client_port, buf, len)) {
++        atomic_fetch_add_explicit(&prof_udp_out, 1, memory_order_relaxed);
++        pbuf_free(p);
++        return;
++    }
 +    uint64_t st0 = armGetSystemTick();
 +    bool delivered = false;
 +    for (int tries = 0; tries < 40; tries++) {

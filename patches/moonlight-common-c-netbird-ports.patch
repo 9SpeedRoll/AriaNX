@@ -112,3 +112,47 @@
  
          freeMessage(&response);
      }
+--- a/src/PlatformSockets.c
++++ b/src/PlatformSockets.c
+@@ -180,7 +180,16 @@
+ }
+ 
++extern void artemis_fast_udp_register(int fd, uint16_t port_net);
++extern void artemis_fast_udp_unregister(int fd);
++extern int artemis_fast_udp_recv(int fd, char* buf, int size, int timeout_ms);
++
+ int recvUdpSocket(SOCKET s, char* buffer, int size, bool useSelect) {
+     int err;
++
++    err = artemis_fast_udp_recv((int)s, buffer, size, UDP_RECV_POLL_TIMEOUT_MS);
++    if (err != -2) {
++        return err;
++    }
+ 
+     do {
+         if (useSelect) {
+@@ -232,6 +241,7 @@
+ }
+ 
+ void closeSocket(SOCKET s) {
++    artemis_fast_udp_unregister((int)s);
+ #if defined(LC_WINDOWS) && !defined(NXDK)
+     closesocket(s);
+ #else
+@@ -403,5 +413,16 @@
+ #endif
+     }
+ 
++#if defined(__SWITCH__)
++    if (addressFamily == AF_INET &&
++        (socketQosType == SOCK_QOS_TYPE_VIDEO || socketQosType == SOCK_QOS_TYPE_AUDIO)) {
++        struct sockaddr_in bound;
++        SOCKADDR_LEN blen = sizeof(bound);
++        if (getsockname(s, (struct sockaddr*)&bound, &blen) == 0 && bound.sin_port != 0) {
++            artemis_fast_udp_register((int)s, bound.sin_port);
++        }
++    }
++#endif
++
+     return s;
+ }
