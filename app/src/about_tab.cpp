@@ -27,7 +27,6 @@ AboutTab::AboutTab() {
 #ifdef __SWITCH__
     checkUpdate->setText("Check for Update");
     checkUpdate->setDetailText(fmt::format("v{}", APP_VERSION));
-    checkUpdate->addGestureRecognizer(new TapGestureRecognizer(checkUpdate));
     checkUpdate->registerClickAction([this](View*) {
         if (updateBusy) {
             return true;
