@@ -15,6 +15,7 @@ extern "C" void netbird_ice_diag(char* out, size_t cap);
 extern "C" void artemis_fast_udp_enet_tx_stats(unsigned* cnt_out,
                                                unsigned* ms_out,
                                                unsigned* max_ms_out);
+extern "C" void artemis_input_queue_stats(int* cur_out, int* peak_out);
 #endif
 
 static void stream_diag_log(
@@ -677,6 +678,8 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
             char line[1024];
             char iceBuf[512] = {0};
             unsigned etxCnt = 0, etxMs = 0, etxMax = 0;
+            int inqCur = 0, inqPeak = 0;
+            artemis_input_queue_stats(&inqCur, &inqPeak);
             if (m_netbird.load()) {
                 netbird_ice_diag(iceBuf, sizeof(iceBuf));
                 artemis_fast_udp_enet_tx_stats(&etxCnt, &etxMs, &etxMax);
@@ -685,7 +688,7 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
             snprintf(line, sizeof(line),
                      "tick rx=%.1f dfps=%.1f ren=%.1f dec=%.1fms ddly=%.0fms reasm=%.1fms "
                      "q=%zu drop=%zu(ovf=%zu,skip=%zu) empty=%zu hold=%zu "
-                     "jit=%.1fms rtt=%u+%ums etx=%u/%ums(m%ums) poor=%d nb=%d%s%s",
+                     "jit=%.1fms rtt=%u+%ums inq=%d/%d etx=%u/%ums(m%ums) poor=%d nb=%d%s%s",
                      ds.current_host_fps, ds.current_decoded_fps,
                      m_session_stats.video_render_stats.rendered_fps,
                      ds.current_decoding_time, ds.current_decoder_delay,
@@ -694,7 +697,7 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
                      holder.getFrameQueueOverflowDropStat(), holder.getFrameQueuePacingSkipStat(),
                      holder.getFrameQueueEmptyStat(), holder.getFrameQueueScheduledHoldStat(),
                      holder.getFrameQueueJitterMs(), rtt, rttVar,
-                     etxCnt, etxMs, etxMax,
+                     inqCur, inqPeak, etxCnt, etxMs, etxMax,
                      m_connection_status_is_poor ? 1 : 0,
                      m_netbird.load() ? 1 : 0,
                      iceBuf[0] ? " | " : "", iceBuf);

@@ -227,3 +227,34 @@
 +    }
 +
  #ifdef HAS_POLL
+--- a/src/InputStream.c
++++ b/src/InputStream.c
+@@ -321,4 +321,17 @@
+ 
++static volatile int g_inputQueuePeak = 0;
++
++void artemis_input_queue_stats(int* cur_out, int* peak_out) {
++    int cur = LbqGetItemCount(&packetQueue);
++    int peak = g_inputQueuePeak;
++    g_inputQueuePeak = cur;
++    if (peak < cur) {
++        peak = cur;
++    }
++    if (cur_out) *cur_out = cur;
++    if (peak_out) *peak_out = peak;
++}
++
+ // Input thread proc
+ static void inputSendThreadProc(void* context) {
+     SOCK_RET err;
+@@ -342,6 +356,10 @@
+         err = LbqWaitForQueueElement(&packetQueue, (void**)&holder);
+         if (err != LBQ_SUCCESS) {
+             return;
+         }
++        int qDepth = LbqGetItemCount(&packetQueue) + 1;
++        if (qDepth > g_inputQueuePeak) {
++            g_inputQueuePeak = qDepth;
++        }
+ 
+         // If it's a multi-controller packet, latch it by clearing currentQueuedControllerPacket.

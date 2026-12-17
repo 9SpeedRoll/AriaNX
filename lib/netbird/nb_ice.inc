@@ -48,6 +48,7 @@ extern void wg_prof_take_relay(unsigned *ws_us, unsigned *net_us, unsigned *gap_
 extern void artemis_fast_udp_stats(unsigned*, unsigned*, unsigned*, unsigned*);
 static atomic_uint prof_lwip_us, prof_send_us, prof_udp_out, prof_udp_retries;
 static atomic_bool ice_enabled = false;
+static unsigned ice_tx_depth(void);
 static void ice_start(void);
 static void ice_stop(void);
 void netbird_set_direct_udp(bool enabled) {
@@ -98,9 +99,10 @@ void netbird_ice_diag(char *out, size_t cap) {
     if (short_cipher && !strncmp(short_cipher, "TLS-", 4))
         short_cipher += 4;
     snprintf(out, cap,
-             "direct=%d ice=en%d(fd=%d,p=%u,c=%d,r=%d,s=%d,o=%u,stx=%u,srx=%u) drops=%u(sq=%u,udp=%u,ring=%u) ring=%u fast=%u(%u/%u/d%u) | 1s: pkt=%u kb=%u out=%u tls=%ums net=%ums gap=%ums tx=%u/%ums(m%ums) wg=%ums lwip=%ums send=%ums [%s]",
+             "direct=%d ice=en%d(fd=%d,p=%u,c=%d,r=%d,s=%d,o=%u,stx=%u,srx=%u,itx=%u/%u) drops=%u(sq=%u,udp=%u,ring=%u) ring=%u fast=%u(%u/%u/d%u) | 1s: pkt=%u kb=%u out=%u tls=%ums net=%ums gap=%ums tx=%u/%ums(m%ums) wg=%ums lwip=%ums send=%ums [%s]",
              atomic_load(&ice_path), atomic_load(&ice_enabled) ? 1 : 0, fd, hport, cnt, rem, sel,
              atomic_load(&ice_offers_sent), atomic_load(&ice_stun_tx), atomic_load(&ice_stun_rx),
+             ice_tx_depth(), atomic_load(&ice_wg_tx_fail),
              netbird_forward_drops(), atomic_load(&ice_sendq_drops),
              atomic_load(&ice_udp_drops), wg_ring_drops(), wg_ring_depth(),
              fast_act, fast_push, fast_pop, fast_drop,
@@ -249,6 +251,15 @@ static bool ice_tx_sync_init;
 static unsigned ice_tx_head, ice_tx_tail;
 static Thread ice_tx_thread;
 static bool ice_tx_started;
+
+static unsigned ice_tx_depth(void) {
+    if (!ice_tx_sync_init)
+        return 0;
+    mutexLock(&ice_tx_mu);
+    unsigned d = ice_tx_head - ice_tx_tail;
+    mutexUnlock(&ice_tx_mu);
+    return d;
+}
 
 static void ice_tx_worker(void *arg) {
     (void)arg;
