@@ -54,12 +54,14 @@
     <brls:DetailCell id="remote_access_error"/>
     <brls:DetailCell id="wireguard_backend_status"/>
     <brls:DetailCell id="netbird_backend_status"/>
+    <brls:DetailCell id="netbird_ice_status"/>
     <brls:DetailCell id="tailscale_backend_status"/>
 
     <brls:Header id="maintenance_header" title="Updates &amp; Diagnostics" paddingTop="24"/>
     <brls:DetailCell id="check_update"/>
     <brls:BooleanCell id="record_diag_logs"/>
     <brls:DetailCell id="upload_logs"/>
+    <brls:DetailCell id="clear_logs"/>
 
     <brls:Header title="@i18n/artemis/settings/notes" paddingTop="60" lineTop="1px"/>
     <brls:Label

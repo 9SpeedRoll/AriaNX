@@ -145,7 +145,7 @@ void MoonlightSession::connection_started() {
 void MoonlightSession::connection_terminated(int error_code) {
     brls::Logger::info("MoonlightSession: Connection terminated with code: {}", error_code);
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
-    char iceBuf[256] = {0};
+    char iceBuf[512] = {0};
     if (active_session_ptr() && active_session_ptr()->uses_netbird())
         netbird_ice_diag(iceBuf, sizeof(iceBuf));
     stream_diag_log(VpnFileLogger::Severity::Error,
@@ -230,7 +230,7 @@ void MoonlightSession::connection_status_update(int connection_status) {
         active_session_ptr()->m_connection_status_is_poor = poor;
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
         if (changed) {
-            char iceBuf[256] = {0};
+            char iceBuf[512] = {0};
             if (active_session_ptr()->uses_netbird())
                 netbird_ice_diag(iceBuf, sizeof(iceBuf));
             stream_diag_log(poor ? VpnFileLogger::Severity::Warning
@@ -671,8 +671,8 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
             uint32_t rtt = 0, rttVar = 0;
             LiGetEstimatedRttInfo(&rtt, &rttVar);
             auto& holder = AVFrameHolder::instance();
-            char line[512];
-            char iceBuf[256] = {0};
+            char line[1024];
+            char iceBuf[512] = {0};
             if (m_netbird.load())
                 netbird_ice_diag(iceBuf, sizeof(iceBuf));
             snprintf(line, sizeof(line),

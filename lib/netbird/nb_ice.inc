@@ -42,7 +42,9 @@ extern unsigned wg_ring_depth(void);
 extern unsigned wg_prof_take_rx_pkts(void);
 extern unsigned wg_prof_take_rx_kb(void);
 extern unsigned wg_prof_take_decrypt_us(void);
-extern unsigned wg_prof_take_ws_us(void);
+extern void wg_prof_take_relay(unsigned *ws_us, unsigned *net_us, unsigned *gap_us,
+                               unsigned *tx_pkt, unsigned *tx_us, unsigned *tx_max_us,
+                               const char **cipher_out);
 extern void artemis_fast_udp_stats(unsigned*, unsigned*, unsigned*, unsigned*);
 static atomic_uint prof_lwip_us, prof_send_us, prof_udp_out, prof_udp_retries;
 static atomic_bool ice_enabled = false;
@@ -67,33 +69,44 @@ unsigned netbird_forward_drops(void) {
 void netbird_ice_diag(char *out, size_t cap) {
     if (!out || !cap)
         return;
-    int fd, sel, cnt, ctrl, rem;
-    long long consent_age = -1;
+    int fd, sel, cnt, rem;
+    unsigned hport = 0;
     mutexLock(&ice_lock);
     fd = ice.fd;
     sel = ice.selected;
     cnt = ice.count;
-    ctrl = ice.controller ? 1 : 0;
     rem = ice.remote[0] ? 1 : 0;
-    if (ice.consent)
-        consent_age = (long long)(ice_now() - ice.consent);
+    hport = ntohs(ice.host.sin_port);
     mutexUnlock(&ice_lock);
     unsigned lwip_ms = atomic_exchange_explicit(&prof_lwip_us, 0, memory_order_relaxed) / 1000u;
     unsigned send_ms = atomic_exchange_explicit(&prof_send_us, 0, memory_order_relaxed) / 1000u;
     unsigned udp_out = atomic_exchange_explicit(&prof_udp_out, 0, memory_order_relaxed);
-    unsigned udp_ret = atomic_exchange_explicit(&prof_udp_retries, 0, memory_order_relaxed);
     unsigned wg_ms = wg_prof_take_decrypt_us() / 1000u;
-    unsigned ws_ms = wg_prof_take_ws_us() / 1000u;
+    unsigned ws_us = 0, net_us = 0, gap_us = 0, tx_pkt = 0, tx_us = 0, tx_max_us = 0;
+    const char *cipher = "?";
+    wg_prof_take_relay(&ws_us, &net_us, &gap_us, &tx_pkt, &tx_us, &tx_max_us, &cipher);
+    unsigned tls_ms = (ws_us > net_us ? ws_us - net_us : 0u) / 1000u;
+    unsigned net_ms = net_us / 1000u;
+    unsigned gap_ms = gap_us / 1000u;
+    unsigned tx_ms = tx_us / 1000u;
+    unsigned tx_max_ms = tx_max_us / 1000u;
     unsigned rx_pkt = wg_prof_take_rx_pkts();
     unsigned rx_kb = wg_prof_take_rx_kb();
     unsigned fast_act = 0, fast_push = 0, fast_pop = 0, fast_drop = 0;
     artemis_fast_udp_stats(&fast_act, &fast_push, &fast_pop, &fast_drop);
+    const char *short_cipher = cipher;
+    if (short_cipher && !strncmp(short_cipher, "TLS-", 4))
+        short_cipher += 4;
     snprintf(out, cap,
-             "direct=%d drops=%u(sq=%u,udp=%u,ring=%u) ring=%u fast=%u(%u/%u/d%u) | 1s: pkt=%u kb=%u out=%u ret=%u ws=%ums wg=%ums lwip=%ums send=%ums",
-             atomic_load(&ice_path), netbird_forward_drops(), atomic_load(&ice_sendq_drops),
+             "direct=%d ice=en%d(fd=%d,p=%u,c=%d,r=%d,s=%d,o=%u,stx=%u,srx=%u) drops=%u(sq=%u,udp=%u,ring=%u) ring=%u fast=%u(%u/%u/d%u) | 1s: pkt=%u kb=%u out=%u tls=%ums net=%ums gap=%ums tx=%u/%ums(m%ums) wg=%ums lwip=%ums send=%ums [%s]",
+             atomic_load(&ice_path), atomic_load(&ice_enabled) ? 1 : 0, fd, hport, cnt, rem, sel,
+             atomic_load(&ice_offers_sent), atomic_load(&ice_stun_tx), atomic_load(&ice_stun_rx),
+             netbird_forward_drops(), atomic_load(&ice_sendq_drops),
              atomic_load(&ice_udp_drops), wg_ring_drops(), wg_ring_depth(),
              fast_act, fast_push, fast_pop, fast_drop,
-             rx_pkt, rx_kb, udp_out, udp_ret, ws_ms, wg_ms, lwip_ms, send_ms);
+             rx_pkt, rx_kb, udp_out, tls_ms, net_ms, gap_ms,
+             tx_pkt, tx_ms, tx_max_ms, wg_ms, lwip_ms, send_ms,
+             short_cipher ? short_cipher : "?");
 }
 static bool ice_equal(const struct sockaddr_in *a, const struct sockaddr_in *b) {
     return a->sin_addr.s_addr == b->sin_addr.s_addr && a->sin_port == b->sin_port;
@@ -482,9 +495,23 @@ static void ice_start(void) {
     bsdSetSockOpt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
     struct sockaddr_in addr = {.sin_family = AF_INET};
     socklen_t len = sizeof addr;
-    if (bsdBind(fd, (struct sockaddr *)&addr, len) < 0 ||
-        bsdGetSockName(fd, (struct sockaddr *)&addr, &len) < 0 ||
-        R_FAILED(nifmGetCurrentIpAddress(&addr.sin_addr.s_addr))) {
+    // Switch bsd:u getsockname() can return sin_port == 0 after bind(port=0).
+    // Bind an explicit random high UDP port first so ICE advertises a real port.
+    bool bound = false;
+    for (int attempt = 0; attempt < 8 && !bound; attempt++) {
+        u16 rport = 0;
+        csrngGetRandomBytes(&rport, sizeof rport);
+        addr.sin_port = htons((uint16_t)(49152u + (rport % 16000u)));
+        if (bsdBind(fd, (struct sockaddr *)&addr, len) == 0)
+            bound = true;
+    }
+    if (!bound) {
+        addr.sin_port = 0;
+        if (bsdBind(fd, (struct sockaddr *)&addr, len) == 0 &&
+            bsdGetSockName(fd, (struct sockaddr *)&addr, &len) == 0)
+            bound = true;
+    }
+    if (!bound || R_FAILED(nifmGetCurrentIpAddress(&addr.sin_addr.s_addr))) {
         bsdClose(fd);
         return;
     }

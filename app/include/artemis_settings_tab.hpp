@@ -59,11 +59,13 @@ private:
     BRLS_BIND(brls::DetailCell, remoteAccessError, "remote_access_error");
     BRLS_BIND(brls::DetailCell, wireguardBackendStatus, "wireguard_backend_status");
     BRLS_BIND(brls::DetailCell, netbirdBackendStatus, "netbird_backend_status");
+    BRLS_BIND(brls::DetailCell, netbirdIceStatus, "netbird_ice_status");
     BRLS_BIND(brls::DetailCell, tailscaleBackendStatus, "tailscale_backend_status");
     BRLS_BIND(brls::Header, maintenanceHeader, "maintenance_header");
     BRLS_BIND(brls::DetailCell, checkUpdate, "check_update");
     BRLS_BIND(brls::BooleanCell, recordDiagLogs, "record_diag_logs");
     BRLS_BIND(brls::DetailCell, uploadLogs, "upload_logs");
+    BRLS_BIND(brls::DetailCell, clearLogs, "clear_logs");
 
   private:
     bool updateBusy_ = false;

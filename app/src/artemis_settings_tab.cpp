@@ -1,5 +1,7 @@
 #include "artemis_settings_tab.hpp"
 
+#include <filesystem>
+
 #include "Settings.hpp"
 #include "SwitchAutoUpdater.hpp"
 #include "helper.hpp"
@@ -45,6 +47,8 @@
 
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
 extern "C" void netbird_set_direct_udp(bool enabled);
+extern "C" int netbird_direct_path(void);
+extern "C" int netbird_direct_rtt(void);
 #endif
 
 #if defined(__SWITCH__) && (defined(ENABLE_NETBIRD) || defined(ENABLE_WIREGUARD) || defined(ENABLE_TAILSCALE))
@@ -630,11 +634,29 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
 
     netbirdDirectUdp->init(
         "NetBird Direct UDP (ICE)", Settings::instance().netbird_direct_udp(),
-        [](bool enabled) {
+        [this](bool enabled) {
             Settings::instance().set_netbird_direct_udp(enabled);
             Settings::instance().save();
 #if defined(ENABLE_NETBIRD)
             netbird_set_direct_udp(enabled);
+            if (RemoteAccessManager::instance().activeProviderId() == "netbird") {
+                brls::Application::notify(
+                    enabled ? "Reconnecting NetBird with Direct UDP (ICE)..."
+                            : "Reconnecting NetBird (Relay only)...");
+                disconnectRemoteAccessAsync(alive_, [this]() {
+                    applyRemoteAccessSelectionAsync(
+                        RemoteAccessProviderId::NetBird, alive_,
+                        [this](const RemoteAccessSelectionResult& result) {
+                            if (!result.started) {
+                                brls::Application::notify(
+                                    result.status.empty()
+                                        ? "settings/remote_access_failed"_i18n
+                                        : brls::getStr(result.status));
+                            }
+                            refreshRemoteAccessRows();
+                        });
+                });
+            }
 #endif
         });
 
@@ -744,6 +766,7 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
         "settings/remote_access_backend_wireguard"_i18n);
     netbirdBackendStatus->setText(
         "settings/remote_access_backend_netbird"_i18n);
+    netbirdIceStatus->setText("NetBird ICE Mode");
     tailscaleBackendStatus->setText(
         "settings/remote_access_backend_tailscale"_i18n);
 
@@ -754,6 +777,7 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
           static_cast<brls::DetailCell*>(remoteAccessError),
           static_cast<brls::DetailCell*>(wireguardBackendStatus),
           static_cast<brls::DetailCell*>(netbirdBackendStatus),
+          static_cast<brls::DetailCell*>(netbirdIceStatus),
           static_cast<brls::DetailCell*>(tailscaleBackendStatus),
           static_cast<brls::DetailCell*>(wireguardStatus)}) {
         row->setFocusable(false);
@@ -892,6 +916,22 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
             });
         return true;
     });
+
+    clearLogs->setText("Clear Diagnostic Logs");
+    clearLogs->setDetailText("Delete local logs");
+    clearLogs->registerClickAction([this](View*) {
+        const std::string dir = Settings::instance().working_dir();
+        std::error_code ec;
+        int removed = 0;
+        for (const char* name :
+             {"stream_diag.log", "stream_diag.log.1", "vpn.log", "vpn.log.1"}) {
+            if (std::filesystem::remove(dir + "/" + name, ec))
+                removed++;
+        }
+        clearLogs->setDetailText(
+            removed > 0 ? fmt::format("Cleared ({})", removed) : "Already empty");
+        return true;
+    });
 #else
     remoteAccessProvider->removeFromSuperView(true);
     wireguardConfigPath->removeFromSuperView(true);
@@ -910,11 +950,13 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
     remoteAccessError->removeFromSuperView(true);
     wireguardBackendStatus->removeFromSuperView(true);
     netbirdBackendStatus->removeFromSuperView(true);
+    netbirdIceStatus->removeFromSuperView(true);
     tailscaleBackendStatus->removeFromSuperView(true);
     maintenanceHeader->removeFromSuperView(true);
     checkUpdate->removeFromSuperView(true);
     recordDiagLogs->removeFromSuperView(true);
     uploadLogs->removeFromSuperView(true);
+    clearLogs->removeFromSuperView(true);
 #endif
 
     refreshValues();
@@ -1017,8 +1059,10 @@ void ArtemisSettingsTab::refreshRemoteAccessRows() {
 #endif
 #if defined(ENABLE_NETBIRD)
     show(netbirdBackendStatus, active);
+    show(netbirdIceStatus, visible.netBird);
 #else
     show(netbirdBackendStatus, false);
+    show(netbirdIceStatus, false);
 #endif
 #if defined(ENABLE_TAILSCALE)
     show(tailscaleBackendStatus, active);
@@ -1084,6 +1128,16 @@ void ArtemisSettingsTab::refreshRemoteAccessStatus() {
 #if defined(ENABLE_NETBIRD)
     netbirdBackendStatus->setDetailText(
         "settings/remote_access_backend_isolated_real"_i18n);
+    if (!Settings::instance().netbird_direct_udp()) {
+        netbirdIceStatus->setDetailText("Off (Relay only)");
+    } else if (netbird_direct_path() != 0) {
+        const int rtt = netbird_direct_rtt();
+        netbirdIceStatus->setDetailText(
+            rtt >= 0 ? fmt::format("On - Direct UDP ({} ms)", rtt)
+                     : "On - Direct UDP (active)");
+    } else {
+        netbirdIceStatus->setDetailText("On - Relay fallback / waiting");
+    }
 #endif
 #if defined(ENABLE_TAILSCALE)
     tailscaleBackendStatus->setDetailText(

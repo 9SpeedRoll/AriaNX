@@ -370,7 +370,42 @@
      }
 --- a/source/relay_client.c
 +++ b/source/relay_client.c
-@@ -156,7 +156,7 @@ static uint8_t* ws_read(RelayClient *rc, size_t *out_len) {
+@@ -20,14 +20,34 @@
++static _Atomic unsigned g_net_recv_us = 0;
++static _Atomic unsigned g_net_max_us = 0;
++static _Atomic unsigned g_tx_pkts = 0;
++static _Atomic unsigned g_tx_us = 0;
++static _Atomic unsigned g_tx_max_us = 0;
++static char g_tls_cipher[64] = "?";
++static void prof_atomic_max(_Atomic unsigned *dst, unsigned val) {
++    unsigned cur = __atomic_load_n(dst, __ATOMIC_RELAXED);
++    while (val > cur && !__atomic_compare_exchange_n(dst, &cur, val, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
++}
++
+ static int bsd_net_send(void *ctx, const unsigned char *buf, size_t len) {
+     int fd = *(int*)ctx;
++    uint64_t t0 = armGetSystemTick();
+     ssize_t ret = bsdSend(fd, buf, len, 0);
++    unsigned dt = (unsigned)((armGetSystemTick() - t0) * 10ULL / 192ULL);
++    __atomic_fetch_add(&g_tx_pkts, 1, __ATOMIC_RELAXED);
++    __atomic_fetch_add(&g_tx_us, dt, __ATOMIC_RELAXED);
++    prof_atomic_max(&g_tx_max_us, dt);
+     if (ret < 0) return MBEDTLS_ERR_NET_SEND_FAILED;
+     return (int)ret;
+ }
+ 
+ static int bsd_net_recv(void *ctx, unsigned char *buf, size_t len) {
+     int fd = *(int*)ctx;
++    uint64_t t0 = armGetSystemTick();
+     ssize_t ret = bsdRecv(fd, buf, len, 0);
++    unsigned dt = (unsigned)((armGetSystemTick() - t0) * 10ULL / 192ULL);
++    __atomic_fetch_add(&g_net_recv_us, dt, __ATOMIC_RELAXED);
++    prof_atomic_max(&g_net_max_us, dt);
+     if (ret < 0) return MBEDTLS_ERR_NET_RECV_FAILED;
+     if (ret == 0) return MBEDTLS_ERR_SSL_CONN_EOF;
+     return (int)ret;
+ }
+@@ -156,7 +182,7 @@ static uint8_t* ws_read(RelayClient *rc, size_t *out_len) {
      size_t total = 0;
      while (total < 2) {
          int n = mbedtls_ssl_read(&rc->ssl, hdr + total, 2 - total);
@@ -414,17 +449,30 @@
      int cr = bsdConnect(fd, (struct sockaddr*)&sa, sizeof(sa));
      if (cr < 0) { bsdClose(fd); snprintf(error, error_size, "connect"); goto fail; }
      int no_delay = 1;
-@@ -376,11 +380,19 @@ const char* relay_instance_url(RelayClient *rc) {
+@@ -376,11 +406,33 @@ const char* relay_instance_url(RelayClient *rc) {
  
 +static _Atomic unsigned g_ws_read_us = 0;
-+unsigned wg_prof_take_ws_us(void) {
-+    return __atomic_exchange_n(&g_ws_read_us, 0, __ATOMIC_RELAXED);
++static _Atomic unsigned g_ws_max_us = 0;
++void wg_prof_take_relay(unsigned *ws_us, unsigned *net_us, unsigned *gap_us,
++                        unsigned *tx_pkt, unsigned *tx_us, unsigned *tx_max_us,
++                        const char **cipher_out) {
++    if (ws_us) *ws_us = __atomic_exchange_n(&g_ws_read_us, 0, __ATOMIC_RELAXED);
++    if (net_us) *net_us = __atomic_exchange_n(&g_net_recv_us, 0, __ATOMIC_RELAXED);
++    unsigned wmax = __atomic_exchange_n(&g_ws_max_us, 0, __ATOMIC_RELAXED);
++    unsigned nmax = __atomic_exchange_n(&g_net_max_us, 0, __ATOMIC_RELAXED);
++    if (gap_us) *gap_us = wmax > nmax ? wmax : nmax;
++    if (tx_pkt) *tx_pkt = __atomic_exchange_n(&g_tx_pkts, 0, __ATOMIC_RELAXED);
++    if (tx_us) *tx_us = __atomic_exchange_n(&g_tx_us, 0, __ATOMIC_RELAXED);
++    if (tx_max_us) *tx_max_us = __atomic_exchange_n(&g_tx_max_us, 0, __ATOMIC_RELAXED);
++    if (cipher_out) *cipher_out = g_tls_cipher;
 +}
 +
  static void relay_read_thread(void *arg) {
      RelayClient *rc = (RelayClient*)arg;
 -    svcSetThreadCoreMask(-3, 3, 0x8);
 +    svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 0x6);
++    const char *cs = mbedtls_ssl_get_ciphersuite(&rc->ssl);
++    if (cs && *cs) snprintf(g_tls_cipher, sizeof(g_tls_cipher), "%s", cs);
      NB_INFO("[RELAY] read loop started\n");
      uint64_t last_hc = wg_time_now();
      
@@ -432,8 +480,9 @@
          size_t len;
 +        uint64_t wt0 = armGetSystemTick();
          uint8_t *msg = ws_read(rc, &len);
-+        uint64_t wdt = (armGetSystemTick() - wt0) * 10ULL / 192ULL;
-+        __atomic_fetch_add(&g_ws_read_us, (unsigned)wdt, __ATOMIC_RELAXED);
++        unsigned wdt = (unsigned)((armGetSystemTick() - wt0) * 10ULL / 192ULL);
++        __atomic_fetch_add(&g_ws_read_us, wdt, __ATOMIC_RELAXED);
++        prof_atomic_max(&g_ws_max_us, wdt);
          if (!msg) { NB_INFO("[RELAY] read failed, exiting loop\n"); break; }
 @@ -425,7 +429,7 @@ static void relay_read_thread(void *arg) {
  void relay_start_read_loop(RelayClient *rc) {
