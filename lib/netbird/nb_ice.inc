@@ -1,6 +1,7 @@
 // Included in the staged netbird_core.c. One active peer, one IPv4 UDP
 // component. Relay remains available during checks and after consent loss.
 #include "nb_stun.h"
+#include <errno.h>
 #include <netdb.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -29,16 +30,38 @@ static Mutex ice_lock;
 static Thread ice_thread;
 static bool ice_started;
 static atomic_bool ice_running, ice_restart;
-static atomic_int ice_path, ice_rtt;
-static atomic_uint ice_drops;
+static atomic_int ice_path, ice_rtt, ice_last_err;
+static atomic_uint ice_drops, ice_wg_rx, ice_wg_tx, ice_wg_tx_fail, ice_stun_rx, ice_stun_tx,
+    ice_offers_sent;
 static void hash_peer_id(const char *, uint8_t[36]);
 extern bool signal_candidate(SignalClient *, const char *, const char *);
 int netbird_direct_path(void) { return atomic_load(&ice_path); }
 int netbird_direct_rtt(void) { return atomic_load(&ice_rtt); }
 extern unsigned wg_ring_drops(void);
-unsigned netbird_forward_drops(void) { return atomic_load(&ice_drops) + wg_ring_drops(); }
 static uint64_t ice_now(void) { return armGetSystemTick() / 19200; }
-
+unsigned netbird_forward_drops(void) { return atomic_load(&ice_drops) + wg_ring_drops(); }
+void netbird_ice_diag(char *out, size_t cap) {
+    if (!out || !cap)
+        return;
+    int fd, sel, cnt, ctrl, rem;
+    long long consent_age = -1;
+    mutexLock(&ice_lock);
+    fd = ice.fd;
+    sel = ice.selected;
+    cnt = ice.count;
+    ctrl = ice.controller ? 1 : 0;
+    rem = ice.remote[0] ? 1 : 0;
+    if (ice.consent)
+        consent_age = (long long)(ice_now() - ice.consent);
+    mutexUnlock(&ice_lock);
+    snprintf(out, cap,
+             "fd=%d sel=%d pairs=%d ctrl=%d rem=%d consent_ms=%lld direct=%d rtt=%d drops=%u "
+             "wg_rx=%u wg_tx=%u tx_fail=%u stun_rx=%u stun_tx=%u offers=%u err=%d",
+             fd, sel, cnt, ctrl, rem, consent_age, atomic_load(&ice_path), atomic_load(&ice_rtt),
+             netbird_forward_drops(), atomic_load(&ice_wg_rx), atomic_load(&ice_wg_tx),
+             atomic_load(&ice_wg_tx_fail), atomic_load(&ice_stun_rx), atomic_load(&ice_stun_tx),
+             atomic_load(&ice_offers_sent), atomic_load(&ice_last_err));
+}
 static bool ice_equal(const struct sockaddr_in *a, const struct sockaddr_in *b) {
     return a->sin_addr.s_addr == b->sin_addr.s_addr && a->sin_port == b->sin_port;
 }
@@ -154,8 +177,17 @@ done:
 }
 
 static bool ice_write(const void *data, size_t n, const struct sockaddr_in *dst) {
-    return n && bsdSendTo(ice.fd, data, n, MSG_DONTWAIT, (const struct sockaddr *)dst,
-                          sizeof *dst) == (ssize_t)n;
+    if (!n)
+        return false;
+    ssize_t r = bsdSendTo(ice.fd, data, n, MSG_DONTWAIT, (const struct sockaddr *)dst, sizeof *dst);
+    if (r == (ssize_t)n)
+        return true;
+#ifdef __SWITCH__
+    atomic_store(&ice_last_err, g_bsdErrno);
+#else
+    atomic_store(&ice_last_err, errno);
+#endif
+    return false;
 }
 
 // Never put another peer's WireGuard packet on the nominated socket.
@@ -163,9 +195,15 @@ static bool ice_send(const uint8_t *hash, const void *data, size_t n) {
     if (!hash || !atomic_load(&ice_path))
         return false;
     mutexLock(&ice_lock);
-    bool sent = ice.selected >= 0 && !memcmp(hash, ice.hash, 36) &&
-                ice_write(data, n, &ice.pairs[ice.selected].dst);
+    bool match = ice.selected >= 0 && !memcmp(hash, ice.hash, 36);
+    bool sent = match && ice_write(data, n, &ice.pairs[ice.selected].dst);
     mutexUnlock(&ice_lock);
+    if (match) {
+        if (sent)
+            atomic_fetch_add(&ice_wg_tx, 1);
+        else
+            atomic_fetch_add(&ice_wg_tx_fail, 1);
+    }
     return sent;
 }
 
@@ -183,6 +221,8 @@ static void ice_check(NbPair *p, uint64_t now) {
         nb_binding(msg, p->tx, username, ice.password, ice.controller, p->nominated, ice.tie, NULL);
     p->sent = now;
     p->pending = ice_write(msg, n, &p->dst);
+    if (p->pending)
+        atomic_fetch_add(&ice_stun_tx, 1);
 }
 
 static void ice_nominate(int i, uint64_t now) {
@@ -201,16 +241,20 @@ static bool ice_input_locked(uint8_t *data, size_t n, struct sockaddr_in from, u
     if (data[0] >= 1 && data[0] <= 4 && !data[1] && !data[2] && !data[3]) {
         if (ice.selected >= 0 && ice_equal(&from, &ice.pairs[ice.selected].dst)) {
             ice.consent = now;
+            atomic_fetch_add(&ice_wg_rx, 1);
             return true;
         }
         for (int i = 0; i < ice.count; i++) {
-            if (ice.pairs[i].valid && ice_equal(&from, &ice.pairs[i].dst))
+            if (ice.pairs[i].valid && ice_equal(&from, &ice.pairs[i].dst)) {
+                atomic_fetch_add(&ice_wg_rx, 1);
                 return true;
+            }
         }
         return false;
     }
     if (n < 20 || nb_u32(data + 4) != NB_COOKIE)
         return false;
+    atomic_fetch_add(&ice_stun_rx, 1);
     NbBinding binding;
     if (nb_u16(data) == 1) {
         char username[160];
@@ -357,6 +401,7 @@ static void ice_worker(void *unused) {
             memcpy(relay, g_selected_relay_url, sizeof relay);
             mutexUnlock(&g_relay_switch_mutex);
             signal_send_offer(g_signal, peer, relay, 0, err, sizeof err);
+            atomic_fetch_add(&ice_offers_sent, 1);
         }
         if (advertise)
             ice_advertise(peer, local, mapped);

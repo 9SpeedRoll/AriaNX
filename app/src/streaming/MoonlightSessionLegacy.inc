@@ -11,7 +11,25 @@
 #include "../features/host/CodecCapabilities.hpp"
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
 #include "../vpn/VpnFileLogger.hpp"
+extern "C" void netbird_ice_diag(char* out, size_t cap);
 #endif
+
+static void stream_diag_log(
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+    VpnFileLogger::Severity severity,
+#else
+    int,
+#endif
+    const std::string& message) {
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+    if (!Settings::instance().write_log())
+        return;
+    VpnFileLogger::append(Settings::instance().working_dir() + "/stream_diag.log",
+                          "Stream", severity, message);
+#else
+    (void)message;
+#endif
+}
 #include <mutex>
 #include <string.h>
 
@@ -95,10 +113,18 @@ void MoonlightSession::connection_stage_failed(int stage, int error_code) {
         failedStage = stage;
     }
     brls::Logger::error("MoonlightSession: Failed: {} with error code: {}", LiGetStageName(stage), error_code);
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+    stream_diag_log(VpnFileLogger::Severity::Error,
+                    std::string("stage_failed: ") + LiGetStageName(stage) +
+                        " code=" + std::to_string(error_code));
+#endif
 }
 
 void MoonlightSession::connection_started() {
     brls::Logger::info("MoonlightSession: Connection started");
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+    stream_diag_log(VpnFileLogger::Severity::Info, "connection_started");
+#endif
     if (!active_session_ptr())
         return;
 
@@ -109,6 +135,14 @@ void MoonlightSession::connection_started() {
 
 void MoonlightSession::connection_terminated(int error_code) {
     brls::Logger::info("MoonlightSession: Connection terminated with code: {}", error_code);
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+    char iceBuf[256] = {0};
+    if (active_session_ptr() && active_session_ptr()->uses_netbird())
+        netbird_ice_diag(iceBuf, sizeof(iceBuf));
+    stream_diag_log(VpnFileLogger::Severity::Error,
+                    "connection_terminated code=" + std::to_string(error_code) +
+                        (iceBuf[0] ? std::string(" | ") + iceBuf : ""));
+#endif
 
     if (!active_session_ptr())
         return;
@@ -134,6 +168,13 @@ void MoonlightSession::connection_log_message(const char* format, ...) {
 
     if (size > 0) {
         brls::Logger::info("{}", buffer);
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+        if (Settings::instance().write_log()) {
+            std::string line(buffer, strcspn(buffer, "\r\n"));
+            if (!line.empty())
+                stream_diag_log(VpnFileLogger::Severity::Info, "limelight: " + line);
+        }
+#endif
         // Keep only the method failure, never an RTSP URL or session data.
         if (strncmp(buffer, "RTSP ", 5) == 0 && strstr(buffer, "request failed")) {
             const auto length = std::min(strcspn(buffer, "\r\n"), sizeof(rtspFailure) - 1);
@@ -159,8 +200,22 @@ void MoonlightSession::connection_rumble_triggers(uint16_t controllerNumber,
 
 void MoonlightSession::connection_status_update(int connection_status) {
     if (active_session_ptr()) {
-        active_session_ptr()->m_connection_status_is_poor =
-            connection_status == CONN_STATUS_POOR;
+        const bool poor = connection_status == CONN_STATUS_POOR;
+        const bool changed = active_session_ptr()->m_connection_status_is_poor != poor;
+        active_session_ptr()->m_connection_status_is_poor = poor;
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+        if (changed) {
+            char iceBuf[256] = {0};
+            if (active_session_ptr()->uses_netbird())
+                netbird_ice_diag(iceBuf, sizeof(iceBuf));
+            stream_diag_log(poor ? VpnFileLogger::Severity::Warning
+                                 : VpnFileLogger::Severity::Info,
+                            std::string("status=") + (poor ? "POOR" : "OK") +
+                                (iceBuf[0] ? std::string(" | ") + iceBuf : ""));
+        }
+#else
+        (void)changed;
+#endif
     }
 }
 
@@ -576,5 +631,31 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
             m_session_stats.video_render_stats = *m_video_renderer->video_render_stats();
             m_last_stats_update_ms = now;
         }
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+        static uint64_t lastDiagMs = 0;
+        if (Settings::instance().write_log() && (lastDiagMs == 0 || now - lastDiagMs >= 1000)) {
+            lastDiagMs = now;
+            uint32_t rtt = 0, rttVar = 0;
+            LiGetEstimatedRttInfo(&rtt, &rttVar);
+            auto& holder = AVFrameHolder::instance();
+            char line[512];
+            char iceBuf[256] = {0};
+            if (m_netbird.load())
+                netbird_ice_diag(iceBuf, sizeof(iceBuf));
+            snprintf(line, sizeof(line),
+                     "tick rx=%.1f ren=%.1f q=%zu drop=%zu(ovf=%zu,skip=%zu) empty=%zu hold=%zu "
+                     "jit=%.1fms rtt=%u+%ums poor=%d nb=%d%s%s",
+                     m_session_stats.video_decode_stats.current_host_fps,
+                     m_session_stats.video_render_stats.rendered_fps,
+                     holder.getFrameQueueSize(), holder.getFrameDropStat(),
+                     holder.getFrameQueueOverflowDropStat(), holder.getFrameQueuePacingSkipStat(),
+                     holder.getFrameQueueEmptyStat(), holder.getFrameQueueScheduledHoldStat(),
+                     holder.getFrameQueueJitterMs(), rtt, rttVar,
+                     m_connection_status_is_poor ? 1 : 0,
+                     m_netbird.load() ? 1 : 0,
+                     iceBuf[0] ? " | " : "", iceBuf);
+            stream_diag_log(VpnFileLogger::Severity::Info, line);
+        }
+#endif
     }
 }
