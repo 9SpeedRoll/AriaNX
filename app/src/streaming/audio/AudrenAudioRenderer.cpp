@@ -16,6 +16,11 @@ static constexpr int kSinkChannelCount = 2;
 
 namespace {
 
+void recordPeak(std::atomic<unsigned>& peak, unsigned value) {
+    unsigned old = peak.load();
+    while (old < value && !peak.compare_exchange_weak(old, value)) {}
+}
+
 void applyVolume(s16* buffer, size_t sampleCount, int volume) {
     for (size_t i = 0; i < sampleCount; i++) {
         const int scaled = (static_cast<int>(buffer[i]) * volume) / 100;
@@ -53,6 +58,9 @@ int AudrenAudioRenderer::init(int audio_configuration,
                               const POPUS_MULTISTREAM_CONFIGURATION opus_config,
                               void* context, int ar_flags) {
     m_channel_count = opus_config->channelCount;
+    lastCallbackMs = 0;
+    m_total_queued_samples = 0;
+    takeDiagnostics();
     m_sink_channel_count = kSinkChannelCount;
     m_sample_rate = opus_config->sampleRate;
     m_buffer_size = m_latency * m_samples_per_frame * sizeof(s16);
@@ -175,7 +183,14 @@ void AudrenAudioRenderer::cleanup() {
 
 void AudrenAudioRenderer::decode_and_play_sample(char* data, int length) {
     if (m_decoder && m_decoded_buffer) {
+        const auto now = LiGetMillis();
+        if (lastCallbackMs)
+            recordPeak(gapMax, now - lastCallbackMs);
+        lastCallbackMs = now;
+        recordPeak(pendingMax, LiGetPendingAudioDuration());
         if (data != NULL && length > 0) {
+            ++packets;
+            bytesIn += length;
             int decoded_samples = opus_multistream_decode(
                 m_decoder, (const unsigned char*)data, length, m_decoded_buffer,
                 m_samples_per_frame, 0);
@@ -194,7 +209,11 @@ void AudrenAudioRenderer::decode_and_play_sample(char* data, int length) {
                             Settings::instance().get_volume());
                 write_audio(playback,
                             decoded_samples * playbackChannels * sizeof(s16));
+            } else {
+                ++decodeErrors;
             }
+        } else {
+            ++missing;
         }
     } else {
         brls::Logger::error("Audren: Invalid call of decode_and_play_sample");
@@ -242,16 +261,21 @@ size_t AudrenAudioRenderer::append_audio(const void* buf, size_t size) {
     armDCacheFlush(dstbuf, size);
 
     m_current_size += size;
-    m_total_queued_samples += size / m_channel_count / sizeof(s16);
+    m_total_queued_samples += size / m_sink_channel_count / sizeof(s16);
 
     if (m_current_size == m_buffer_size) {
-        audrvVoiceAddWaveBuf(&m_driver, 0, m_current_wavebuf);
+        if (!audrvVoiceAddWaveBuf(&m_driver, 0, m_current_wavebuf)) {
+            ++driverErrors;
+            m_total_queued_samples -= m_samples;
+        }
 
         mutexLock(&m_update_lock);
-        audrvUpdate(&m_driver);
+        if (R_FAILED(audrvUpdate(&m_driver)))
+            ++driverErrors;
         mutexUnlock(&m_update_lock);
 
         if (!audrvVoiceIsPlaying(&m_driver, 0)) {
+            ++restarts;
             audrvVoiceStart(&m_driver, 0);
         }
 
@@ -261,15 +285,17 @@ size_t AudrenAudioRenderer::append_audio(const void* buf, size_t size) {
     return size;
 }
 
-// Drop audren buffer every 400 samples to prevent audio delay
-bool AudrenAudioRenderer::flush() {
-    static int count = 0;
-    count++;
-    if (count == 400) {
-        count = 0;
-        return true;
-    }
-    return false;
+std::string AudrenAudioRenderer::takeDiagnostics() {
+    char line[384];
+    snprintf(line, sizeof(line),
+             "audio packets=%u bytes=%u missing=%u gapMaxMs=%u pendingMaxMs=%u "
+             "queueMaxMs=%u emptyChecks=%u waits=%u drops=%u restarts=%u "
+             "decodeErrors=%u driverErrors=%u",
+             packets.exchange(0), bytesIn.exchange(0), missing.exchange(0),
+             gapMax.exchange(0), pendingMax.exchange(0), queueMax.exchange(0),
+             empty.exchange(0), waits.exchange(0), drops.exchange(0),
+             restarts.exchange(0), decodeErrors.exchange(0), driverErrors.exchange(0));
+    return line;
 }
 
 void AudrenAudioRenderer::write_audio(const void* buf, size_t size) {
@@ -278,14 +304,20 @@ void AudrenAudioRenderer::write_audio(const void* buf, size_t size) {
         return;
     }
 
-    audrvUpdate(&m_driver);
+    if (R_FAILED(audrvUpdate(&m_driver)))
+        ++driverErrors;
 
-    size_t queued_samples = m_total_queued_samples -
-        audrvVoiceGetPlayedSampleCount(&m_driver, 0);
+    const auto played = audrvVoiceGetPlayedSampleCount(&m_driver, 0);
+    const auto queued_samples = m_total_queued_samples - std::min<size_t>(played, m_total_queued_samples);
+    recordPeak(queueMax, queued_samples * 1000 / m_sample_rate);
+    if (!queued_samples && played)
+        ++empty;
 
     // If we have over 0.5 desync, drop samples
-    if (queued_samples > m_sample_rate / 2)
+    if (queued_samples > m_sample_rate / 2) {
+        ++drops;
         return;
+    }
 
     size_t written = 0;
     while (written < size) {
@@ -293,8 +325,10 @@ void AudrenAudioRenderer::write_audio(const void* buf, size_t size) {
 
         if (written != size) {
             mutexLock(&m_update_lock);
-            audrvUpdate(&m_driver);
+            if (R_FAILED(audrvUpdate(&m_driver)))
+                ++driverErrors;
             mutexUnlock(&m_update_lock);
+            ++waits;
             audrenWaitFrame();
         }
     }

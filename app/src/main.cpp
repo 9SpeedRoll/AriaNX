@@ -145,6 +145,81 @@ int main(int argc, char* argv[]) {
         return EXIT_FAILURE;
     }
 
+    // Apply AriaNX pink background with black text and black outlines/borders
+    // across both Light and Dark system themes.
+    auto applyAriaTheme = [](brls::Theme& theme) {
+        const NVGcolor pinkBg        = nvgRGB(255, 209, 226);
+        const NVGcolor pinkSidebar   = nvgRGB(250, 188, 212);
+        const NVGcolor pinkHighlight = nvgRGB(255, 228, 238);
+        const NVGcolor pinkBtn       = nvgRGB(244, 152, 188);
+        const NVGcolor pinkBtnDis    = nvgRGB(232, 182, 202);
+        const NVGcolor pinkDefBtn    = nvgRGB(255, 224, 236);
+        const NVGcolor pinkDefBtnDis = nvgRGB(242, 198, 214);
+        const NVGcolor black         = nvgRGB(0, 0, 0);
+        const NVGcolor nearBlack     = nvgRGB(24, 24, 24);
+        const NVGcolor mutedDark     = nvgRGB(72, 48, 60);
+
+        // Generic values
+        theme.addColor("brls/background", pinkBg);
+        theme.addColor("brls/text", black);
+        theme.addColor("brls/text_disabled", mutedDark);
+        theme.addColor("brls/backdrop", nvgRGBA(0, 0, 0, 160));
+        theme.addColor("brls/click_pulse", nvgRGBA(0, 0, 0, 32));
+        theme.addColor("brls/accent", black);
+
+        // Highlight (black focus outline on soft pink highlight fill)
+        theme.addColor("brls/highlight/background", pinkHighlight);
+        theme.addColor("brls/highlight/color1", black);
+        theme.addColor("brls/highlight/color2", nearBlack);
+
+        // AppletFrame
+        theme.addColor("brls/applet_frame/separator", black);
+
+        // Sidebar
+        theme.addColor("brls/sidebar/background", pinkSidebar);
+        theme.addColor("brls/sidebar/active_item", black);
+        theme.addColor("brls/sidebar/separator", black);
+
+        // Header
+        theme.addColor("brls/header/border", black);
+        theme.addColor("brls/header/rectangle", black);
+        theme.addColor("brls/header/subtitle", nearBlack);
+
+        // Button
+        theme.addColor("brls/button/primary_enabled_background", pinkBtn);
+        theme.addColor("brls/button/primary_disabled_background", pinkBtnDis);
+        theme.addColor("brls/button/primary_enabled_text", black);
+        theme.addColor("brls/button/primary_disabled_text", mutedDark);
+
+        theme.addColor("brls/button/default_enabled_background", pinkDefBtn);
+        theme.addColor("brls/button/default_disabled_background", pinkDefBtnDis);
+        theme.addColor("brls/button/default_enabled_text", black);
+        theme.addColor("brls/button/default_disabled_text", mutedDark);
+
+        theme.addColor("brls/button/highlight_enabled_text", black);
+        theme.addColor("brls/button/highlight_disabled_text", mutedDark);
+
+        theme.addColor("brls/button/enabled_border_color", black);
+        theme.addColor("brls/button/disabled_border_color", black);
+
+        // List
+        theme.addColor("brls/list/listItem_value_color", black);
+
+        // Slider
+        theme.addColor("brls/slider/pointer_color", pinkDefBtn);
+        theme.addColor("brls/slider/pointer_border_color", black);
+        theme.addColor("brls/slider/line_filled", black);
+        theme.addColor("brls/slider/line_empty", nvgRGB(145, 95, 118));
+
+        // Spinner
+        theme.addColor("brls/spinner/bar_color", nvgRGBA(0, 0, 0, 140));
+
+        // Custom app colors
+        theme.addColor("captioned_image/caption", black);
+    };
+    applyAriaTheme(brls::Theme::getLightTheme());
+    applyAriaTheme(brls::Theme::getDarkTheme());
+
     registerDeepLinkHandler();
 
 #if defined(PLATFORM_VISIONOS)
@@ -245,12 +320,6 @@ int main(int argc, char* argv[]) {
     brls::Application::registerXMLView("SettingsTab", SettingsTab::create);
     brls::Application::registerXMLView("PerformanceTab", PerformanceTab::create);
     brls::Application::registerXMLView("WifiPerformanceGraph", WifiPerformanceGraph::create);
-
-    // Add custom values to the theme
-    brls::Theme::getLightTheme().addColor("captioned_image/caption",
-                                   nvgRGB(2, 176, 183));
-    brls::Theme::getDarkTheme().addColor("captioned_image/caption",
-                                  nvgRGB(51, 186, 227));
 
     // Add custom values to the style
     brls::getStyle().addMetric("about/padding_top_bottom", 50);

@@ -1,5 +1,6 @@
 #include <Limelight.h>
 #pragma once
+#include <string>
 
 class IAudioRenderer {
   public:
@@ -13,4 +14,5 @@ class IAudioRenderer {
     virtual void decode_and_play_sample(char* sample_data,
                                         int sample_length) = 0;
     virtual int capabilities() = 0;
+    virtual std::string takeDiagnostics() { return {}; }
 };

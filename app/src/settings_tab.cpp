@@ -476,7 +476,10 @@ SettingsTab::SettingsTab() {
 
     pcAudio->init(
         "settings/paop"_i18n, Settings::instance().play_audio(),
-        [](bool value) { Settings::instance().set_play_audio(value); });
+        [](bool value) {
+            Settings::instance().set_play_audio(value);
+            Settings::instance().save();
+        });
 
     streamAudioConfiguration->init(
         "settings/stream_audio_configuration"_i18n,

@@ -702,6 +702,11 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
                      m_netbird.load() ? 1 : 0,
                      iceBuf[0] ? " | " : "", iceBuf);
             stream_diag_log(VpnFileLogger::Severity::Info, line);
+            if (m_audio_renderer) {
+                const auto audio = m_audio_renderer->takeDiagnostics();
+                if (!audio.empty())
+                    stream_diag_log(VpnFileLogger::Severity::Info, audio);
+            }
         }
 #endif
     }

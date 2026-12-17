@@ -4,6 +4,7 @@
 #include <opus/opus_multistream.h>
 #include <switch.h>
 #pragma once
+#include <atomic>
 
 #define BUFFER_COUNT 5
 
@@ -18,12 +19,16 @@ class AudrenAudioRenderer : public IAudioRenderer {
     void cleanup() override;
     void decode_and_play_sample(char* sample_data, int sample_length) override;
     int capabilities() override;
+    std::string takeDiagnostics() override;
 
   private:
     ssize_t free_wavebuf_index();
     size_t append_audio(const void* buf, size_t size);
     void write_audio(const void* buf, size_t size);
-    bool flush();
+    std::atomic<unsigned> packets{0}, bytesIn{0}, missing{0}, decodeErrors{0};
+    std::atomic<unsigned> gapMax{0}, pendingMax{0}, queueMax{0}, empty{0};
+    std::atomic<unsigned> waits{0}, drops{0}, restarts{0}, driverErrors{0};
+    uint64_t lastCallbackMs = 0;
 
     OpusMSDecoder* m_decoder = nullptr;
     s16* m_decoded_buffer = nullptr;

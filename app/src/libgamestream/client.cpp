@@ -769,14 +769,18 @@ int gs_start_app(PSERVER_DATA server, STREAM_CONFIGURATION* config, int appId,
     if (!preciseRefreshHost && sops && config->fps > 60)
         launchFps = 60;
 
+    const int channelCount =
+        config->audioConfiguration == AUDIO_CONFIGURATION_STEREO
+            ? CHANNEL_COUNT_STEREO
+            : CHANNEL_COUNT_51_SURROUND;
+    const int channelMask =
+        config->audioConfiguration == AUDIO_CONFIGURATION_STEREO
+            ? CHANNEL_MASK_STEREO
+            : CHANNEL_MASK_51_SURROUND;
+    const int surroundAudioInfo = (channelMask << 16) + channelCount;
+    const int localAudioMode = localaudio ? 1 : 0;
+
     if (server->currentGame == 0) {
-        int channelCounnt =
-            config->audioConfiguration == AUDIO_CONFIGURATION_STEREO
-                ? CHANNEL_COUNT_STEREO
-                : CHANNEL_COUNT_51_SURROUND;
-        int mask = config->audioConfiguration == AUDIO_CONFIGURATION_STEREO
-                       ? CHANNEL_MASK_STEREO
-                       : CHANNEL_MASK_51_SURROUND;
         snprintf(url, sizeof(url),
                  "https://%s:%u/"
                  "launch?uniqueid=%s&appid=%d&mode=%dx%dx%d&additionalStates=1&"
@@ -784,15 +788,16 @@ int gs_start_app(PSERVER_DATA server, STREAM_CONFIGURATION* config, int appId,
                  "surroundAudioInfo=%d&remoteControllersBitmap=%d&gcmap=%d%s",
                  server->serverInfo.address, server->httpsPort, unique_id.c_str(), appId,
                  config->width, config->height, launchFps, sops, rand.hex().bytes(),
-                 rikeyid, localaudio, (mask << 16) + channelCounnt,
+                 rikeyid, localAudioMode, surroundAudioInfo,
                  gamepad_mask, gamepad_mask,
                  (std::string(LiGetLaunchUrlQueryParameters()) + apolloQuery).c_str());
     } else {
         snprintf(url, sizeof(url),
-                 "https://%s:%u/resume?uniqueid=%s&mode=%dx%dx%d&rikey=%s&rikeyid=%d%s",
+                 "https://%s:%u/resume?uniqueid=%s&mode=%dx%dx%d&"
+                 "rikey=%s&rikeyid=%d&localAudioPlayMode=%d&surroundAudioInfo=%d%s",
                  server->serverInfo.address, server->httpsPort, unique_id.c_str(),
                  config->width, config->height, launchFps,
-                 rand.hex().bytes(), rikeyid,
+                 rand.hex().bytes(), rikeyid, localAudioMode, surroundAudioInfo,
                  (std::string(LiGetLaunchUrlQueryParameters()) + apolloQuery).c_str());
     }
 
