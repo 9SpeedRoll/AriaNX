@@ -362,7 +362,22 @@
          if (n <= 0) { wg_mutex_unlock(&rc->read_mu); relay_buf_put(data); return NULL; }
          total += n;
      }
-@@ -261,6 +261,10 @@ RelayClient* relay_connect(const char *url, const char *host, uint16_t port,
+@@ -254,4 +254,14 @@ RelayClient* relay_connect(const char *url, const char *host, uint16_t port,
+     mbedtls_ssl_conf_authmode(&rc->ssl_cfg, MBEDTLS_SSL_VERIFY_NONE);
+     mbedtls_ssl_conf_rng(&rc->ssl_cfg, mbedtls_ctr_drbg_random, &rc->drbg);
++    static const int fast_ciphers[] = {
++        MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
++        MBEDTLS_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
++        MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
++        MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
++        MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
++        MBEDTLS_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
++        0
++    };
++    mbedtls_ssl_conf_ciphersuites(&rc->ssl_cfg, fast_ciphers);
+     mbedtls_ssl_setup(&rc->ssl, &rc->ssl_cfg);
+     mbedtls_ssl_set_hostname(&rc->ssl, host);
+@@ -261,6 +270,10 @@ RelayClient* relay_connect(const char *url, const char *host, uint16_t port,
      if (!he) { snprintf(error, error_size, "DNS"); bsdClose(fd); goto fail; }
      char ip[64]; snprintf(ip, sizeof(ip), "%d.%d.%d.%d", (uint8_t)he->h_addr[0], (uint8_t)he->h_addr[1], (uint8_t)he->h_addr[2], (uint8_t)he->h_addr[3]);
      inet_pton(AF_INET, ip, &sa.sin_addr);
