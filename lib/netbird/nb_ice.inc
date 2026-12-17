@@ -440,6 +440,9 @@ static void ice_worker(void *unused) {
 }
 
 static void ice_start(void) {
+    // Keep NetBird on the TCP/TLS relay: direct UDP ICE suffered ~95% packet
+    // loss (35-55 pkt/s, 23s ENet RTT, 0/4 STUN replies) on real Switch hardware.
+    return;
     int fd = bsdSocket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (fd < 0)
         return;
