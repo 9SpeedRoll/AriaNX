@@ -20,6 +20,8 @@ extern "C" {
 bool netbird_get_peer_identity(int index, char* identity_out,
                                size_t identity_size);
 void netbird_proxy_map_port(uint16_t local, uint16_t remote);
+void netbird_link_changed(bool online);
+bool netbird_recovering(void);
 }
 #endif
 
@@ -203,6 +205,8 @@ void NetBirdProvider::startPump() {
     pumpThread_ = std::thread([this] {
         auto previous = std::chrono::steady_clock::now();
         auto nextWatchdog = previous + kPumpWatchdogInterval;
+        auto nextLinkCheck = previous;
+        bool online = true;
         while (pumpRunning_.load(std::memory_order_acquire)) {
             const auto now = std::chrono::steady_clock::now();
             const auto gap = static_cast<std::uint64_t>(
@@ -218,7 +222,20 @@ void NetBirdProvider::startPump() {
             }
 
             netbird_poll();
-            const bool ready = netbird_is_ready();
+            if (now >= nextLinkCheck) {
+                nextLinkCheck = now + std::chrono::milliseconds(500);
+                NifmInternetConnectionType type{};
+                NifmInternetConnectionStatus status{};
+                u32 signal{};
+                if (R_SUCCEEDED(nifmGetInternetConnectionStatus(&type, &signal, &status))) {
+                    const bool connected = status == NifmInternetConnectionStatus_Connected;
+                    if (online != connected) {
+                        online = connected;
+                        netbird_link_changed(online);
+                    }
+                }
+            }
+            const bool ready = netbird_is_ready() && !netbird_recovering();
             {
                 std::lock_guard lock(stateMutex_);
                 if (state_.started)
@@ -399,7 +416,7 @@ bool NetBirdProvider::activateRoute(const RemoteRouteTarget& target) {
                 "route activation rejected because the transport is stopped");
         return false;
     }
-    if (!state.ready) {
+    if (!netbird_is_ready() || netbird_recovering()) {
         setLastError("artemis/settings/netbird_proxy_failed");
         vpn_log(VpnFileLogger::Severity::Error,
                 "route activation rejected because the transport is not ready");

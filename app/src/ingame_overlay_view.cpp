@@ -548,17 +548,16 @@ LogoutTab::LogoutTab(StreamingView* streamView) : streamView(streamView) {
     this->inflateFromXMLRes("xml/views/ingame_overlay/logout_tab.xml");
 
     disconnect->setText("streaming/disconnect"_i18n);
-    disconnect->registerClickAction([this, streamView](View* view) {
-        this->dismiss([streamView] {
-            streamView->terminate(
-                Settings::instance().terminate_app_on_disconnect());
-        });
+    disconnect->registerClickAction([streamView](View*) {
+        streamView->terminate(Settings::instance().terminate_app_on_disconnect());
         return true;
     });
 
     terminateButton->setText("streaming/terminate"_i18n);
-    terminateButton->registerClickAction([this, streamView](View* view) {
-        this->dismiss([streamView] { streamView->terminate(true); });
+    terminateButton->registerClickAction([streamView](View*) {
+        // Record the intent before a disconnect or fade can race it.
+        // StreamingView owns dismissal of both activities.
+        streamView->terminate(true);
         return true;
     });
 }

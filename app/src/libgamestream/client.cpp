@@ -394,7 +394,7 @@ static int load_server_status(PSERVER_DATA server) {
     return ret;
 }
 
-static std::string _gs_error = "";
+static thread_local std::string _gs_error;
 
 void gs_set_error(std::string error) { _gs_error = error; }
 
@@ -869,13 +869,14 @@ int gs_quit_app(PSERVER_DATA server) {
                                         : HTTPRequestTimeoutMedium)) != GS_OK)
         goto exit;
 
-    if ((ret = xml_status(data) != GS_OK)) {
+    if ((ret = xml_status(data)) != GS_OK) {
         goto exit;
     } else if ((ret = xml_search(data, "cancel", &result)) != GS_OK) {
         goto exit;
     }
 
     if (result == "0") {
+        gs_set_error("The host refused to terminate the app.");
         ret = GS_FAILED;
         goto exit;
     }

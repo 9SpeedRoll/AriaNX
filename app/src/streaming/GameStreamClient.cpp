@@ -59,6 +59,10 @@ extern "C" {
 
 using namespace brls;
 
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+extern "C" bool netbird_recovering(void);
+#endif
+
 namespace {
 std::string host_key(const Host& host) {
     if (is_usable_mac(host.mac)) {
@@ -128,6 +132,26 @@ std::string ipv4_port_suffix(const std::string& address) {
     return address.substr(firstColon);
 }
 
+// Called only on GameStream workers, before acquiring or reusing a proxy.
+bool wait_for_netbird(const std::string& address) {
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+    auto& manager = RemoteAccessManager::instance();
+    if (manager.activeProviderId() != "netbird" || !netbird_recovering())
+        return true;
+    auto* provider = manager.provider("netbird");
+    if (!provider || !provider->resolveRoute(artemis::host::parse_host_address(address).host))
+        return true;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (netbird_recovering()) {
+        if (manager.activeProviderId() != "netbird" ||
+            std::chrono::steady_clock::now() >= deadline)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+#endif
+    return true;
+}
+
 bool connect_to_addresses_sync(const std::vector<std::string>& addresses,
                                std::string& connectedAddress,
                                SERVER_DATA& connectedServer,
@@ -152,6 +176,10 @@ bool connect_to_addresses_sync(const std::vector<std::string>& addresses,
 
         // Addresses are tried in priority order, so a reachable LAN address wins
         // before any tunnel route is ever considered.
+        if (!wait_for_netbird(address)) {
+            error = "NetBird is reconnecting. Check the Wi-Fi connection.";
+            continue;
+        }
         RemoteRouteLease candidateLease =
             artemis::remote::acquireRouteFor(address);
         if (candidateLease.refused()) {
@@ -175,7 +203,15 @@ bool connect_to_addresses_sync(const std::vector<std::string>& addresses,
         SERVER_DATA serverData{};
         serverData.netbirdProxy = candidateLease.isActive() &&
                                   candidateLease.providerId() == "netbird";
-        const int status = gs_init(&serverData, dialAddress);
+        int status = gs_init(&serverData, dialAddress);
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+        if (status != GS_OK && serverData.netbirdProxy && netbird_recovering() &&
+            wait_for_netbird(address) && candidateLease.isStillActive()) {
+            serverData = SERVER_DATA{};
+            serverData.netbirdProxy = true;
+            status = gs_init(&serverData, dialAddress);
+        }
+#endif
         const std::string connectError =
             status == GS_OK ? std::string{} : gs_error();
         artemis::remote::logConnectionResult(candidateLease, dialAddress,
@@ -191,8 +227,11 @@ bool connect_to_addresses_sync(const std::vector<std::string>& addresses,
         }
 
         error = connectError;
-        if (serverData.netbirdProxy)
+        if (serverData.netbirdProxy) {
+            if (error.find("127.0.0.1") != std::string::npos)
+                error = "NetBird could not reach " + address;
             continue;
+        }
         if (auto identity = artemis::host::probePunktfunkIdentity(address);
             identity && identity->kind == artemis::host::HostKind::Punktfunk) {
             error = artemis::host::punktfunkGameStreamRequiredError();
@@ -814,6 +853,10 @@ bool GameStreamClient::ensure_cached_route_active(const std::string& address) {
     const bool proxied = server.netbirdProxy || server.address == "127.0.0.1";
     if (!proxied)
         return true;
+    if (server.netbirdProxy && !wait_for_netbird(address)) {
+        gs_set_error("NetBird is reconnecting. Check the Wi-Fi connection.");
+        return false;
+    }
 
     const auto parsed = artemis::host::parse_host_address(address);
     if (parsed.host.empty())
@@ -1051,9 +1094,9 @@ void GameStreamClient::applist(const std::string& address,
             int status = ensure_cached_route_active(cachedAddress)
                              ? gs_applist(&serverData, &list)
                              : GS_IO_ERROR;
-            if (status != CURLE_OK) {
-                brls::sync([callback] {
-                    callback(GSResult<AppInfoList>::failure(gs_error()));
+            if (status != GS_OK) {
+                brls::sync([callback, error = gs_error()] {
+                    callback(GSResult<AppInfoList>::failure(error));
                 });
                 return;
             }
@@ -1077,12 +1120,8 @@ void GameStreamClient::applist(const std::string& address,
                 free(current);
             }
 
-            brls::sync([app_list, callback, status] {
-                if (status == GS_OK) {
-                    callback(GSResult<AppInfoList>::success(app_list));
-                } else {
-                    callback(GSResult<AppInfoList>::failure(gs_error()));
-                }
+            brls::sync([app_list, callback] {
+                callback(GSResult<AppInfoList>::success(app_list));
             });
         });
 }
@@ -1190,8 +1229,8 @@ void GameStreamClient::quit(const std::string& address,
         address, "Firstly call connect() & pair()...", callback,
         [this](const std::string& cachedAddress, ServerCallback<bool>& callback) {
             if (!ensure_cached_route_active(cachedAddress)) {
-                brls::sync([callback] {
-                    callback(GSResult<bool>::failure(gs_error()));
+                brls::sync([callback, error = gs_error()] {
+                    callback(GSResult<bool>::failure(error));
                 });
                 return;
             }
@@ -1204,15 +1243,10 @@ void GameStreamClient::quit(const std::string& address,
                 return;
             }
 
-            int status = gs_quit_app(&server_data);
-
-            brls::sync([callback, status] {
-                if (status == GS_OK) {
-                    callback(GSResult<bool>::success(true));
-                } else {
-                    callback(GSResult<bool>::failure(gs_error()));
-                }
-            });
+            const auto result = gs_quit_app(&server_data) == GS_OK
+                ? GSResult<bool>::success(true)
+                : GSResult<bool>::failure(gs_error());
+            brls::sync([callback, result] { callback(result); });
         });
 }
 
@@ -1230,6 +1264,11 @@ bool GameStreamClient::quitNow(const std::string& address) {
         return false;
     }
 
+    // Process exit is synchronous. Never wait for Wi-Fi recovery here.
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+    if (server_data.netbirdProxy && netbird_recovering())
+        return false;
+#endif
     if (!ensure_cached_route_active(address)) {
         brls::Logger::warning(
             "GameStreamClient: quitNow failed to re-activate route for {}: {}",

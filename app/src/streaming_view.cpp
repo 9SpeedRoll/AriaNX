@@ -32,6 +32,7 @@
 #include "utils/ArtemisPlatformFeatures.hpp"
 #include "utils/UsableMac.hpp"
 #include <Limelight.h>
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <nanovg.h>
@@ -669,45 +670,36 @@ void StreamingView::terminate(bool terminateApp) {
     });
 }
 
+// Borealis removes an activity only in its hide callback. Wait for each pop
+// before inspecting the stack again, even for zero-duration transitions.
+static void dismissStreamActivities(Activity* stream, std::string error) {
+    const auto stack = Application::getActivitiesStack();
+    if (std::find(stack.begin(), stack.end(), stream) == stack.end())
+        return;
+    if (stack.back() != stream) {
+        Application::popActivity(TransitionAnimation::NONE, [stream, error] {
+            dismissStreamActivities(stream, error);
+        });
+        return;
+    }
+    if (!Application::popActivity(TransitionAnimation::NONE, [error] {
+            if (!error.empty())
+                showError(error);
+        }))
+        Application::quit();
+}
+
 void StreamingView::finishTeardown() {
     if (teardownStarted)
         return;
     teardownStarted = true;
 
     if (session)
-        session->stop(pendingTeardownTerminateApp,
-                      /*sync_host_quit=*/pendingTeardownTerminateApp);
+        session->stop(pendingTeardownTerminateApp, /*sync_host_quit=*/false);
     restoreGlobalSettingsIfNeeded();
     releaseInputBlock();
 
-    Activity* streamActivity = this->getParentActivity();
-    auto stack = Application::getActivitiesStack();
-    const bool streamIsTop =
-        !stack.empty() && stack.back() == streamActivity;
-
-    // View::dismiss → AppletFrame::popContentView → popActivity always pops
-    // the top activity. When overlays sit above the stream, the first dismiss
-    // clears one overlay; keep clearing until the stream is top, then exit.
-    // Present the error on the previous activity. Opening a dialog before
-    // dismissal makes the overlay cleanup below pop the error itself.
-    auto afterDismiss = [error = std::move(pendingLaunchError)] {
-        if (!error.empty())
-            showError(error);
-    };
-    if (streamIsTop) {
-        this->dismiss(afterDismiss);
-        return;
-    }
-
-    this->dismiss([this, streamActivity, afterDismiss] {
-        auto stack = Application::getActivitiesStack();
-        while (stack.size() > 1 && stack.back() != streamActivity) {
-            Application::popActivity(TransitionAnimation::NONE);
-            stack = Application::getActivitiesStack();
-        }
-        if (!stack.empty() && stack.back() == streamActivity)
-            this->dismiss(afterDismiss);
-    });
+    dismissStreamActivities(getParentActivity(), std::move(pendingLaunchError));
 }
 
 void StreamingView::applyVirtualDisplay(

@@ -567,7 +567,7 @@ void AppListView::blockInput(bool block) {
 }
 
 void AppListView::terninateApp() {
-    if (loading)
+    if (loading || artemis::streaming::hostQuitPending)
         return;
 
     auto* dialog =
@@ -581,22 +581,22 @@ void AppListView::terninateApp() {
             return;
 
         loading = true;
-        gridView->clearViews();
-        Application::giveFocus(this);
         loader->setHidden(false);
-        blockInput(true);
+        artemis::streaming::hostQuitPending = true;
 
         ASYNC_RETAIN
         GameStreamClient::instance().quit(
             host, [ASYNC_TOKEN](const GSResult<bool>& result) {
+                artemis::streaming::hostQuitPending = false;
                 ASYNC_RELEASE
 
                 loading = false;
                 loader->setHidden(true);
                 blockInput(false);
 
-                // Host may already have deleted/closed the app; quit then
-                // fails but the grid still has to reload and accept input.
+                if (!result.isSuccess())
+                    Application::notify(result.error());
+                // Refresh even if the host already closed the app.
                 if (artemis::streaming::shouldReloadAppsAfterHostQuit(
                         result.isSuccess()))
                     updateAppList();
@@ -609,16 +609,22 @@ void AppListView::terninateApp() {
 void AppListView::updateAppList() {
     if (loading)
         return;
+    if (artemis::streaming::hostQuitPending) {
+        pendingPostStreamRefresh = true;
+        return;
+    }
 
     loading = true;
 
-    gridView->clearViews();
-    resetAppPagination();
-    Application::giveFocus(this);
+    if (cachedApps.empty()) {
+        gridView->clearViews();
+        resetAppPagination();
+        Application::giveFocus(this);
+    }
     loader->setHidden(false);
     currentApp = std::nullopt;
     hintView->setVisibility(Visibility::GONE);
-    blockInput(true);
+    blockInput(cachedApps.empty());
     refreshWebConfigVisibility();
 
     getAppletFrameItem()->title = host.hostname;
@@ -628,6 +634,14 @@ void AppListView::updateAppList() {
     GameStreamClient::instance().connect(
         host, [ASYNC_TOKEN](const GSResult<SERVER_DATA>& result) {
             ASYNC_RELEASE
+
+            // The cached grid stays interactive during refresh. Never steal
+            // focus or present a stale connection error over a new stream.
+            if (!cachedApps.empty() && MoonlightSession::activeSession()) {
+                loading = false;
+                loader->setHidden(true);
+                return;
+            }
 
             if (result.isSuccess()) {
                 refreshHostIntegration(result.value());
@@ -647,6 +661,8 @@ void AppListView::updateAppList() {
                         loader->setHidden(true);
                         blockInput(false);
 
+                        if (!cachedApps.empty() && MoonlightSession::activeSession())
+                            return;
                         if (result.isSuccess()) {
                             cachedApps = result.value();
                             cachedCurrentGame = currentGame;
@@ -680,6 +696,8 @@ void AppListView::updateAppList() {
                                 Application::giveFocus(sidebar->getItem(0));
                             else
                                 showPane(activePane, true);
+                        } else if (!cachedApps.empty()) {
+                            Application::notify(result.error());
                         } else {
                             showError(result.error(),
                                       [this] { this->dismiss(); });
@@ -689,6 +707,10 @@ void AppListView::updateAppList() {
                 loading = false;
                 loader->setHidden(true);
                 blockInput(false);
+                if (!cachedApps.empty()) {
+                    Application::notify(result.error());
+                    return;
+                }
                 showError(result.error(), [this] { this->dismiss(); });
             }
         });
@@ -731,7 +753,7 @@ void AppListView::promptAppSearch() {
             refreshAppSearchLabel();
             // Prefer an in-memory filter when apps are already cached so the
             // grid updates immediately after the IME closes.
-            if (!cachedApps.empty() && !loading) {
+            if (!cachedApps.empty()) {
                 rebuildAppGrid();
                 if (gridView && !gridView->getChildren().empty())
                     Application::giveFocus(gridView);
@@ -877,14 +899,18 @@ void AppListView::willAppear(bool resetState) {
 void AppListView::draw(NVGcontext* vg, float x, float y, float width,
                        float height, Style style, FrameContext* ctx) {
     const bool sessionActive = MoonlightSession::activeSession() != nullptr;
+    // Borealis may resume this activity before destroying StreamingView.
+    // Consume the close signal here too if willAppear ran too early.
     if (sessionActive) {
         streamWasActive = true;
-    } else if (streamWasActive) {
+    } else if (artemis::streaming::consumeStreamUiClosed() || streamWasActive) {
         streamWasActive = false;
         pendingPostStreamRefresh = true;
+        if (artemis::streaming::hostQuitPending)
+            loader->setHidden(false);
     }
 
-    if (pendingPostStreamRefresh && !loading &&
+    if (pendingPostStreamRefresh && !loading && !artemis::streaming::hostQuitPending &&
         MoonlightSession::activeSession() == nullptr) {
         pendingPostStreamRefresh = false;
         // Defer one frame so StreamingView/MoonlightSession teardown finishes

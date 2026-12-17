@@ -9,6 +9,7 @@
 #include "BoxArtManager.hpp"
 #include "Settings.hpp"
 #include "streaming_view.hpp"
+#include "streaming/StreamUiLifecycle.hpp"
 
 AppCell::AppCell(const Host& host, const AppInfo& app, int currentApp) {
     this->inflateFromXMLRes("xml/cells/app_cell.xml");
@@ -25,6 +26,8 @@ AppCell::AppCell(const Host& host, const AppInfo& app, int currentApp) {
 
     this->addGestureRecognizer(new TapGestureRecognizer(this));
     this->registerClickAction([host, app](View* view) {
+        if (artemis::streaming::hostQuitPending)
+            return true;
         auto* frame = new AppletFrame(new StreamingView(host, app));
         frame->setBackground(ViewBackground::NONE);
         frame->setHeaderVisibility(brls::Visibility::GONE);

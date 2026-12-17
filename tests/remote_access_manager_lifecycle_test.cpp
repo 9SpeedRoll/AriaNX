@@ -32,8 +32,11 @@ public:
     std::string lastError() const override { return {}; }
     std::string localAddress() const override { return {}; }
     std::vector<RemoteAccessPeer> peers() const override { return {}; }
-    bool activateRoute(const std::string&) override { return false; }
-    void deactivateRoute(const std::string&) override {}
+    std::optional<RemoteRouteTarget> resolveRoute(std::string_view) const override {
+        return std::nullopt;
+    }
+    bool activateRoute(const RemoteRouteTarget&) override { return false; }
+    void deactivateRoute(const RemoteRouteTarget&) override {}
 
     std::string providerId;
     bool isAvailable = false;

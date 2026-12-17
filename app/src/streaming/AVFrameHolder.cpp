@@ -413,8 +413,18 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
                     -kMaximumOccupancyCorrection, kMaximumOccupancyCorrection);
                 const double framesPerDraw = std::max(0.0, baseFramesPerDraw + occupancyCorr);
 
-                if (baseFramesPerDraw >= 0.98 && baseFramesPerDraw <= 1.02 &&
-                    depthError == 0.0) {
+                // At 30 fps on a 60 Hz display, occupancy naturally changes
+                // between draws. Correcting that oscillation nudges credit
+                // across the integer boundary and alternates 1/3 refreshes.
+                // Lock to the display divisor within the normal jitter window.
+                // Outside it, leave the adaptive catch-up path in control.
+                if (std::abs(baseFramesPerDraw - 0.5) <= 0.02 &&
+                    depthError >= -2.0 && depthError <= 1.0) {
+                    frameCredit += 0.5;
+                    dueFrames = static_cast<size_t>(frameCredit);
+                    frameCredit -= static_cast<double>(dueFrames);
+                } else if (std::abs(baseFramesPerDraw - 1.0) <= 0.02 &&
+                           std::abs(depthError) <= 1.0) {
                     frameCredit = 0.0;
                     dueFrames   = 1;
                 } else {

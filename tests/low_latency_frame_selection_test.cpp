@@ -44,15 +44,23 @@ void checkCadence(std::chrono::nanoseconds interval) {
     }
     check(prepareLatestFrame(queue, deadline, lead, 1, recycle),
           "oldest deadline must release a frame at equality");
-    check(queue.size() == 1 && queue.front().id == 2 && dropped == std::vector<int>{1},
-          "release must keep newest and recycle oldest exactly once");
+    check(queue.size() == 2 && queue.front().id == 1 && dropped.empty(),
+          "do not skip a due frame for one that is a full interval early");
     queue.pop_front(); // renderer consumes the selected frame
+    for (int i = 2; i <= 600; ++i) {
+        queue.push_back({start + interval * (i + 1), i + 1});
+        check(prepareLatestFrame(queue, start + interval * i + 2ms, lead, 1, recycle)
+                  && queue.front().id == i && dropped.empty(),
+              "steady arrivals must present every frame");
+        queue.pop_front();
+    }
+    queue.clear();
 
     // Presentation continues after the held pair instead of starving.
     queue.push_back({start + interval * 3, 3});
     check(prepareLatestFrame(queue, start + interval * 3 - lead, lead, 1, recycle),
           "next frame must make progress");
-    check(queue.front().id == 3 && dropped.size() == 1, "single release must not drop");
+    check(queue.front().id == 3 && dropped.empty(), "single release must not drop");
 }
 } // namespace
 

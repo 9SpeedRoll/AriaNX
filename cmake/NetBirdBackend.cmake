@@ -41,7 +41,10 @@ endforeach ()
 foreach (_dir include source)
     file(COPY "${NETBIRD_SRC}/${_dir}" DESTINATION "${NETBIRD_STAGE}")
 endforeach ()
-file(COPY "${NETBIRD_SRC}/library/wg-nx" DESTINATION "${NETBIRD_STAGE}/library")
+# Only crypto and lwIP are used by the wg-nx library target. Staging the
+# standalone GUI and its SDL checkout takes minutes on Windows bind mounts.
+file(COPY "${NETBIRD_SRC}/library/wg-nx" DESTINATION "${NETBIRD_STAGE}/library"
+     PATTERN "borealis" EXCLUDE PATTERN "libsodium" EXCLUDE)
 
 # Artemis fixes for the pinned backend. The submodule stays clean; patches are
 # applied to the staged copy, exactly like the borealis and common-C patches.
@@ -110,6 +113,36 @@ execute_process(
             "${CMAKE_CURRENT_LIST_DIR}/../patches/netbird-switch-stream-launch.patch"
     WORKING_DIRECTORY "${NETBIRD_STAGE}"
     COMMAND_ERROR_IS_FATAL ANY)
+
+# A lost Wi-Fi link can leave a half-open TLS socket. Only the relay writer
+# owns g_relay. Publish recovery state without touching its socket elsewhere.
+set(_core "${NETBIRD_STAGE}/source/netbird_core.c")
+_artemis_nb_replace("${_core}" "relay recovery state"
+    "static void relay_writer_thread(void *arg) {"
+    [=[#include <stdatomic.h>
+enum { NB_ONLINE, NB_OFFLINE, NB_RECONNECT };
+static atomic_int nb_link;
+void netbird_link_changed(bool online) {
+    atomic_store(&nb_link, online ? NB_RECONNECT : NB_OFFLINE);
+}
+bool netbird_recovering(void) {
+    return atomic_load(&nb_link) != NB_ONLINE;
+}
+static void relay_writer_thread(void *arg) {]=])
+_artemis_nb_replace("${_core}" "reset recovery on login"
+    "mutexInit(&g_relay_switch_mutex);"
+    "mutexInit(&g_relay_switch_mutex);\n    atomic_store(&nb_link, NB_ONLINE);")
+_artemis_nb_replace("${_core}" "reconnect after link loss"
+    "if ((!g_relay || relay_needs_reconnect(g_relay)) && g_login && g_selected_relay_url[0]) {"
+    [=[int expected = NB_ONLINE;
+        if (!g_relay || relay_needs_reconnect(g_relay))
+            atomic_compare_exchange_strong(&nb_link, &expected, NB_RECONNECT);
+        if (atomic_load(&nb_link) == NB_RECONNECT && g_login && g_selected_relay_url[0]) {]=])
+_artemis_nb_replace("${_core}" "publish relay recovery"
+    [=[NB_INFO("[RELAY] reconnected to %s\n", g_selected_relay_url);]=]
+    [=[expected = NB_RECONNECT;
+                    atomic_compare_exchange_strong(&nb_link, &expected, NB_ONLINE);
+                    NB_INFO("[RELAY] reconnected to %s\n", g_selected_relay_url);]=])
 
 # The nested Makefile searches lwip-relay/include, while netbird_core.c
 # searches include first. Both must agree on pool sizes and tcp_pcb layout.

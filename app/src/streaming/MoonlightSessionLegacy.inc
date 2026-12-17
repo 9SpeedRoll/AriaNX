@@ -5,6 +5,7 @@
 #include "InputManager.hpp"
 #include "Settings.hpp"
 #include "StreamDisconnectPolicy.hpp"
+#include "StreamUiLifecycle.hpp"
 #include "StreamProfileStore.hpp"
 #include "borealis.hpp"
 #include "../features/host/CodecCapabilities.hpp"
@@ -481,8 +482,14 @@ void MoonlightSession::stop(int terminate_app, bool sync_host_quit) {
     if (terminate_app) {
         if (sync_host_quit)
             GameStreamClient::instance().quitNow(m_address);
-        else
-            GameStreamClient::instance().quit(m_address, [](auto _) {});
+        else {
+            artemis::streaming::hostQuitPending = true;
+            GameStreamClient::instance().quit(m_address, [](const GSResult<bool>& result) {
+                artemis::streaming::hostQuitPending = false;
+                if (!result.isSuccess())
+                    brls::Application::notify(result.error());
+            });
+        }
     }
 
     LiStopConnection();

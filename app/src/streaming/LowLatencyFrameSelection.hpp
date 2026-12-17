@@ -26,9 +26,10 @@ bool prepareLatestFrame(std::deque<Frame>& queue,
         return false;
     }
 
-    // Once eligible, favor freshness over the newest frame's own deadline.
-    // A backlog bypasses the gate so a stalled renderer can catch up.
-    while (queue.size() > 1) {
+    // At matched refresh rates the next arrival often precedes the draw by
+    // a few ms. Consuming it early alternates skips with repeated frames.
+    while (queue.size() > 1 &&
+           (backlogged || now >= queue[1].timeEstimate - lead)) {
         dropFrame(queue.front());
         queue.pop_front();
     }

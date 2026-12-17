@@ -5,7 +5,7 @@ int main() {
     auto& mgr = RemoteAccessManager::instance();
     // Test reference counting via activate/deactivate
     // No providers registered in test, so activation should fail gracefully
-    bool ok = mgr.activateRoute("nonexistent", "peer1");
+    bool ok = mgr.activateRoute("nonexistent", RemoteRouteTarget{"peer1"});
     assert(!ok);
     // Deactivate should be no-op
     mgr.deactivateRoute("nonexistent", "peer1");

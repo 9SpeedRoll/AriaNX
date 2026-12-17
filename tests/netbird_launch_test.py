@@ -100,10 +100,63 @@ static int mbedtls_ssl_write(void *ctx,const unsigned char *data,size_t len) {
 fixture += core[core.index("#define NETBIRD_MAX_SOCKETS"):core.index("// Abort every leftover")]
 fixture += routine(core, "int netbird_send(")
 fixture += routine(relay, "static int ws_write(")
+# Drive the real writer's recovery branch with a half-open socket, an
+# unsuccessful TLS reconnect, a retry and a second loss during the handshake.
+fixture += core[core.index("enum { NB_ONLINE"):core.index("static void relay_writer_thread(")]
+fixture += r'''
+typedef uint64_t u64;
+static u64 now_tick, next_reconnect_tick;
+static int dials, broken, fail_dial, drop_during_dial;
+static RelayClient relay, *g_relay = &relay;
+static bool g_login = true;
+static char g_selected_relay_url[] = "relay.example";
+#define relay_needs_reconnect(rc) broken
+#define armGetSystemTick() now_tick
+#define relay_stop(rc) ((void)0)
+#define relay_start_read_loop(rc) ((void)0)
+#define relay_instance_url(rc) NULL
+#define remember_relay(url) ((void)0)
+static RelayClient *connect_relay_url(const char *url, char *err, size_t n) {
+    assert(!strcmp(url, g_selected_relay_url));
+    dials++;
+    if (drop_during_dial) netbird_link_changed(false);
+    broken = 0;
+    return fail_dial ? NULL : &relay;
+}
+static void writer_step(void) {
+'''
+begin = core.index("int expected = NB_ONLINE;")
+fixture += core[begin:core.index("\n        }", begin)] + "\n        }\n}\n"
+fixture = "#include <stdatomic.h>\n" + fixture
 fixture += core[core.index("typedef struct {", core.index("// UDP RELAY")):core.index("// Fast path: bypass")]
 fixture += core[core.index("static void udp_relay_thread("):core.index("// netbird_poll: only")]
 fixture += r'''
 int main(void) {
+    writer_step();
+    assert(!dials && !netbird_recovering());
+    netbird_link_changed(false);
+    writer_step();
+    assert(!dials && netbird_recovering());
+    fail_dial = 1;
+    netbird_link_changed(true);
+    writer_step();
+    writer_step();
+    assert(dials == 1 && netbird_recovering());
+    now_tick += 5ULL * 19200000ULL;
+    fail_dial = 0;
+    writer_step();
+    assert(dials == 2 && !netbird_recovering());
+    broken = drop_during_dial = 1;
+    now_tick += 5ULL * 19200000ULL;
+    writer_step();
+    now_tick += 5ULL * 19200000ULL;
+    writer_step();
+    assert(dials == 3 && netbird_recovering());
+    drop_during_dial = 0;
+    netbird_link_changed(true);
+    writer_step();
+    assert(dials == 4 && !netbird_recovering());
+    puts("relay recovery passed");
     int fail = MEM_SIZE < 256*1024 || MEMP_NUM_TCP_PCB < 64;
     printf("lwIP heap %d, TCP slots %d\n", MEM_SIZE, MEMP_NUM_TCP_PCB);
     g_socks[0].pcb = (void*)1;
