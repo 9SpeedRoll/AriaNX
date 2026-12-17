@@ -1,13 +1,5 @@
 # Artemis Switch
 
-[![Unit Tests](https://github.com/antoinebou12/Artemis-Switch/actions/workflows/unit-tests.yml/badge.svg?branch=main)](https://github.com/antoinebou12/Artemis-Switch/actions/workflows/unit-tests.yml)
-[![Feature & Integration CI](https://github.com/antoinebou12/Artemis-Switch/actions/workflows/feature-integration-ci.yml/badge.svg?branch=main)](https://github.com/antoinebou12/Artemis-Switch/actions/workflows/feature-integration-ci.yml)
-[![All Builds](https://github.com/antoinebou12/Artemis-Switch/actions/workflows/all-builds.yml/badge.svg?branch=main)](https://github.com/antoinebou12/Artemis-Switch/actions/workflows/all-builds.yml)
-[![Release CD](https://github.com/antoinebou12/Artemis-Switch/actions/workflows/release.yml/badge.svg)](https://github.com/antoinebou12/Artemis-Switch/actions/workflows/release.yml)
-[![Latest Release](https://img.shields.io/github/v/release/antoinebou12/Artemis-Switch?display_name=tag&sort=semver)](https://github.com/antoinebou12/Artemis-Switch/releases/latest)
-[![License](https://img.shields.io/github/license/antoinebou12/Artemis-Switch)](LICENSE)
-[![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-2196F3)](https://antoinebou12.github.io/Artemis-Switch/)
-
 **Native Moonlight-compatible game streaming for Nintendo Switch / Horizon OS.**
 
 <details>
@@ -19,7 +11,7 @@
 
 </details>
 
-Author: [antoinebou12](https://github.com/antoinebou12)
+Author: [9SpeedRoll](https://github.com/9SpeedRoll)
 
 Artemis Switch is based on [Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) and keeps its proven Borealis UI, Moonlight/GameStream transport, FFmpeg/NVDEC decode path, deko3d renderer, controller input, and Sunshine compatibility. The fork focuses on Switch-specific video presentation, performance visibility, and cleaner stream controls.
 
@@ -31,8 +23,8 @@ Artemis Switch is based on [Moonlight-Switch](https://github.com/XITRIX/Moonligh
 | Goal | Go to |
 |---|---|
 | Install on Nintendo Switch | [Installation](#installation) |
-| Configure the app | [Settings documentation](https://antoinebou12.github.io/Artemis-Switch/settings.html) |
-| Create stream profiles | [Stream profile guide](https://antoinebou12.github.io/Artemis-Switch/profiles.html) |
+| Configure the app | Settings documentation |
+| Create stream profiles | Stream profile guide |
 | Build from source | [Developer build](#developer-build) |
 | Run checks locally | [Developer validation](#developer-validation) |
 | Check support and open issues | [Project status and limitations](#project-status-and-limitations) |
@@ -46,14 +38,7 @@ Settings help is on GitHub Pages ([IPC Toolkit](https://ipctk.xyz)-style **blue*
 
 | Page | Contents |
 |---|---|
-| [Home](https://antoinebou12.github.io/Artemis-Switch/) | What Artemis Switch is |
-| [What's new](https://antoinebou12.github.io/Artemis-Switch/whats-new.html) | Pacing, telemetry, schema 13 |
-| [Install](https://antoinebou12.github.io/Artemis-Switch/install.html) | NRO path and title redirection |
-| [Settings](https://antoinebou12.github.io/Artemis-Switch/settings.html) | Full option reference |
-| [Stream profiles](https://antoinebou12.github.io/Artemis-Switch/profiles.html) | Presets, schema, what is stored |
-| [In-stream overlay](https://antoinebou12.github.io/Artemis-Switch/overlay.html) | Quick / Options / Performance (+ UML) |
-| [Performance & telemetry](https://antoinebou12.github.io/Artemis-Switch/performance.html) | Bitrate, pipeline stages, benchmark |
-| [Credits](https://antoinebou12.github.io/Artemis-Switch/credits.html) | Moonlight-Switch, Apollo, #323 |
+| [Credits](docs/source/credits.md) | Moonlight-Switch, Apollo, #323 |
 
 Source: [`docs/source/`](docs/source/).
 
@@ -102,7 +87,7 @@ Artemis probes only unauthenticated product/version surfaces and stores no host 
 
 | Client | Device | Notes |
 |---|---|---|
-| **[Artemis Switch](https://github.com/antoinebou12/Artemis-Switch)** (this app) | Nintendo Switch | Moonlight-Switch fork with FSR/RCAS, stream profiles, and Switch presentation. |
+| **[Artemis Switch](https://github.com/9SpeedRoll/AriaNX)** (this app) | Nintendo Switch | Moonlight-Switch fork with FSR/RCAS, stream profiles, and Switch presentation. |
 | **[Artemide](https://github.com/derflacco/moonlight-android)** | Android | Highly recommended on Android: ultra-low latency (ULL), direct presentation, built-in FSR upscaling. FSR Performance / Balanced / Quality presets inspired this fork. |
 | [Artemis](https://github.com/ClassicOldSong/moonlight-android) (Moonlight Noir) | Android | Apollo’s companion client (virtual display / host UX inspiration). |
 | [Moonlight](https://github.com/moonlight-stream) | PC, Android, iOS, … | Official clients. |
@@ -371,7 +356,7 @@ Joy-Con and compatible controller motion continues to use Moonlight-Switch's exi
 
 ### Switch
 
-1. Download the latest [Artemis Switch release](https://github.com/antoinebou12/Artemis-Switch/releases/latest).
+1. Download the latest [Artemis Switch release](https://github.com/9SpeedRoll/AriaNX/releases/latest).
 2. Put `Artemis-Switch.nro` on the SD card at:
 
 ```text
@@ -467,7 +452,7 @@ Every tagged release receives:
 
 Tags such as `v0.1.0-beta.1` are published as **pre-releases**. Re-running a tag workflow refreshes assets with `--clobber`.
 
-`SOURCE_INFO.txt` records the project name, author `antoinebou12`, version, commit, and generation time.
+`SOURCE_INFO.txt` records the project name, author `9SpeedRoll`, version, commit, and generation time.
 
 </details>
 
@@ -478,7 +463,7 @@ Prerequisites: Git, CMake 3.20 or newer, and a standard
 Clone recursively so every dependency under `extern/` is initialized:
 
 ```bash
-git clone --recursive https://github.com/antoinebou12/Artemis-Switch.git
+git clone --recursive https://github.com/9SpeedRoll/AriaNX.git
 cd Artemis-Switch
 cmake -B build/switch -DCMAKE_BUILD_TYPE=Release -DPLATFORM_SWITCH=ON -DUSE_DEKO3D=ON
 cmake --build build/switch --target Moonlight.nro --parallel
@@ -598,6 +583,7 @@ Artemis Switch is a fork of [Moonlight-Switch](https://github.com/XITRIX/Moonlig
 ### Special thanks
 
 - **XITRIX** — Moonlight-Switch author and original codebase
+- **antoinebou12** — Artemis Switch original fork (most of this codebase is based on his work)
 - **ClassicOldSong** — Apollo host and Artemis (Moonlight Noir) client
 - **Nonary** — Vibeshine and Vibepollo hosts (display automation, virtual display, and HDR features)
 - **Punktfunk contributors** — GameStream compatibility, host-managed virtual displays, and public host documentation
@@ -609,7 +595,7 @@ Artemis Switch is a fork of [Moonlight-Switch](https://github.com/XITRIX/Moonlig
 - **Averne** — NVDEC in FFmpeg and guidance
 - **Cooler3D** — deko3d help and performance work
 - **AMD GPUOpen** — FidelityFX FSR 1.0 EASU / RCAS reference (MIT)
-- **antoinebou12** — Artemis Switch fork maintainer
+- **9SpeedRoll** — Artemis Switch fork maintainer
 
 ### Moonlight-Switch community feature ideas
 

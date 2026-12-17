@@ -9,7 +9,7 @@ using namespace artemis::input;
 
 // Switch OLED probe-20261116-174447-eb70f116.csv, two records from each
 // rotation (stages 4, 5, 6). Times and sequence numbers are from the HID ring.
-// https://github.com/antoinebou12/Artemis-Switch/pull/15#issuecomment-7240494414
+// https://github.com/9SpeedRoll/AriaNX/pull/15#issuecomment-7240494414
 const ConsoleSample capture[] = {
     {145413797344ULL, 263779,
      {0.0584213398f, -0.59924525f, -0.835449219f, 0.207306758f, 0.0158831812f,

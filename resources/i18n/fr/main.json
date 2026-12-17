@@ -10,7 +10,7 @@
         "links": "Liens",
         "thanks": "Remerciements spéciaux",
         "thanks_xitrix": " XITRIX pour Moonlight-Switch — auteur original et base de cette app",
-        "thanks_artemis": " antoinebou12 pour la création et les tests d’Artemis Switch",
+        "thanks_artemis": " antoinebou12 pour Artemis Switch — la majeure partie du code de ce fork repose sur son travail",
         "thanks_1": " Rock88 et son Moonlight-NX, beaucoup de code a été réutilisé ici",
         "thanks_2": " Natinusala pour avoir créé Borealis",
         "thanks_3": " L'équipe de Moonlight, rien ne serait possible sans eux",
@@ -21,7 +21,7 @@
         "thanks_community": "Idées de la communauté Moonlight-Switch",
         "thanks_community_body": "Idées issues des signalements Moonlight-Switch (implémentations dans ce fork) :\n #110 benwa — Échanger X/Y pour les favoris\n #195 orcavia — Désactiver le swipe de l'overlay\n #163 antegorov — Échanger les sticks en mode souris\n #70 xyourmomx — Profils / hôtes multi-adresses\n #112 xenophobentx — Audio surround 5.1\n #295 linckosz — Upscaling type FSR\n #254 JoJuStudio / #250 bengrahamreview / #144 MetalGooseSolid — WireGuard / VPN distant\n #24 windraver / #165 Msv777 — Quitter l'app hôte à la déconnexion\n #252 Befeeter — AV1 expérimental\n #58 gcseed — Coin de l'overlay de debug\n #239 HackZy01 / #283 AquaSteam — Langue et clavier\n #266 Moby812 — Affichage virtuel (Apollo)\n derflacco/moonlight-android (Artemide) — Préréglages FSR Performance / Équilibré / Qualité\nLiens complets dans la section Credits du README du dépôt.",
         "title": "À propos",
-        "version": "Artemis Switch v{} par antoinebou12"
+        "version": "Artemis Switch v{} par 9SpeedRoll"
     },
     "add_host": {
         "connect": "Se connecter",

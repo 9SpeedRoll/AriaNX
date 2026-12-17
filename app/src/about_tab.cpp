@@ -133,7 +133,7 @@ AboutTab::AboutTab() {
     checkUpdate->setVisibility(brls::Visibility::GONE);
 #endif
 
-    std::string githubLink = "https://github.com/antoinebou12/Artemis-Switch";
+    std::string githubLink = "https://github.com/9SpeedRoll/AriaNX";
     github->addGestureRecognizer(new TapGestureRecognizer(github));
     github->title->setText("about/link_github"_i18n);
     github->subtitle->setText(githubLink);

@@ -36,8 +36,8 @@ Artemis Switch is a fork. Credit **XITRIX/Moonlight-Switch** first, then Apollo,
 |---|---|---|
 | [Moonlight-Switch #323](https://github.com/XITRIX/Moonlight-Switch/issues/323) | [@nyanpasu64](https://github.com/nyanpasu64) | Low-latency frame pacing (opt-in adaptive deadline + latest-frame-wins) |
 
-Upstream Moonlight-Switch is **read-only** for this fork. All shipping work stays in [antoinebou12/Artemis-Switch](https://github.com/antoinebou12/Artemis-Switch).
+Upstream Moonlight-Switch is **read-only** for this fork. All shipping work stays in [9SpeedRoll/AriaNX](https://github.com/9SpeedRoll/AriaNX).
 
 ## License
 
-See the repository [LICENSE](https://github.com/antoinebou12/Artemis-Switch/blob/main/LICENSE). NRO / app author metadata: **antoinebou12**.
+See the repository [LICENSE](https://github.com/9SpeedRoll/AriaNX/blob/main/LICENSE). NRO / app author metadata: **9SpeedRoll**.
