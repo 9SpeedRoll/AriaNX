@@ -36,7 +36,7 @@
      if (g_sendq_head - g_sendq_tail >= SENDQ_SLOTS) {
          mutexUnlock(&g_sendq_mutex);
          // Queue full: drop. TCP retransmits and WG handshake retries recover.
-+        atomic_fetch_add(&ice_drops, 1);
++        atomic_fetch_add(&ice_sendq_drops, 1);
          static int drops = 0;
          if (++drops % 64 == 1) NB_INFO("[NB-SENDQ] full, dropped %d total\n", drops);
 @@ -195,8 +201,10 @@
@@ -69,12 +69,22 @@
 +    ice_stop();
      // Teardown order: stop every traffic PRODUCER before the layer it feeds,
      // or still-running threads call into freed state (UAF → permanent wedge).
-@@ -1540,5 +1551,5 @@
+@@ -1540,5 +1551,13 @@
                  len, ur->local_port, ntohs(ur->client_port), vid_count);
-     if (sendto(ur->local_fd, buf, len, 0, (struct sockaddr*)&dest, sizeof(dest)) < 0) {
+-    if (sendto(ur->local_fd, buf, len, 0, (struct sockaddr*)&dest, sizeof(dest)) < 0) {
 -        // Drop silently on error (lwIP already handled the PCB, data is lost)
-+        atomic_fetch_add(&ice_drops, 1);
-     }
+-    }
++    bool delivered = false;
++    for (int tries = 0; tries < 40; tries++) {
++        if (sendto(ur->local_fd, buf, len, 0, (struct sockaddr*)&dest, sizeof(dest)) >= 0) {
++            delivered = true;
++            break;
++        }
++        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != ENOBUFS) break;
++        svcSleepThread(50000);
++    }
++    if (!delivered)
++        atomic_fetch_add(&ice_udp_drops, 1);
      pbuf_free(p);
 --- a/source/signal_client.c
 +++ b/source/signal_client.c
@@ -234,7 +244,7 @@
 +        atomic_fetch_add(&g_overflow,1);
 +        return;
 +    }
-+    for (int tries = 0; tries < 40; tries++) {
++    for (int tries = 0; tries < 2000; tries++) {
 +        mutexLock(&producer_lock);
 +        unsigned w=atomic_load_explicit(&g_write,memory_order_relaxed);
 +        unsigned r=atomic_load_explicit(&g_read,memory_order_acquire);

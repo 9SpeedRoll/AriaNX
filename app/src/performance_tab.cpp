@@ -304,6 +304,7 @@ PerformanceTab::PerformanceTab(StreamingView* streamView)
     onscreenLogButton->init("streaming/show_logs"_i18n,
                             Settings::instance().write_log(), [](bool value) {
                                 Settings::instance().set_write_log(value);
+                                Settings::instance().save();
                                 brls::Application::enableDebuggingView(value);
                             });
     debugButton->init(

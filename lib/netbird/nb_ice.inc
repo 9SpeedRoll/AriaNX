@@ -31,15 +31,18 @@ static Thread ice_thread;
 static bool ice_started;
 static atomic_bool ice_running, ice_restart;
 static atomic_int ice_path, ice_rtt, ice_last_err;
-static atomic_uint ice_drops, ice_wg_rx, ice_wg_tx, ice_wg_tx_fail, ice_stun_rx, ice_stun_tx,
-    ice_offers_sent;
+static atomic_uint ice_drops, ice_sendq_drops, ice_udp_drops, ice_wg_rx, ice_wg_tx, ice_wg_tx_fail,
+    ice_stun_rx, ice_stun_tx, ice_offers_sent;
 static void hash_peer_id(const char *, uint8_t[36]);
 extern bool signal_candidate(SignalClient *, const char *, const char *);
 int netbird_direct_path(void) { return atomic_load(&ice_path); }
 int netbird_direct_rtt(void) { return atomic_load(&ice_rtt); }
 extern unsigned wg_ring_drops(void);
 static uint64_t ice_now(void) { return armGetSystemTick() / 19200; }
-unsigned netbird_forward_drops(void) { return atomic_load(&ice_drops) + wg_ring_drops(); }
+unsigned netbird_forward_drops(void) {
+    return atomic_load(&ice_drops) + atomic_load(&ice_sendq_drops) + atomic_load(&ice_udp_drops) +
+           wg_ring_drops();
+}
 void netbird_ice_diag(char *out, size_t cap) {
     if (!out || !cap)
         return;
@@ -55,12 +58,12 @@ void netbird_ice_diag(char *out, size_t cap) {
         consent_age = (long long)(ice_now() - ice.consent);
     mutexUnlock(&ice_lock);
     snprintf(out, cap,
-             "fd=%d sel=%d pairs=%d ctrl=%d rem=%d consent_ms=%lld direct=%d rtt=%d drops=%u "
-             "wg_rx=%u wg_tx=%u tx_fail=%u stun_rx=%u stun_tx=%u offers=%u err=%d",
-             fd, sel, cnt, ctrl, rem, consent_age, atomic_load(&ice_path), atomic_load(&ice_rtt),
-             netbird_forward_drops(), atomic_load(&ice_wg_rx), atomic_load(&ice_wg_tx),
-             atomic_load(&ice_wg_tx_fail), atomic_load(&ice_stun_rx), atomic_load(&ice_stun_tx),
-             atomic_load(&ice_offers_sent), atomic_load(&ice_last_err));
+             "fd=%d sel=%d pairs=%d direct=%d rtt=%d drops=%u(sq=%u,udp=%u,ring=%u) "
+             "wg_rx=%u wg_tx=%u err=%d",
+             fd, sel, cnt, atomic_load(&ice_path), atomic_load(&ice_rtt),
+             netbird_forward_drops(), atomic_load(&ice_sendq_drops), atomic_load(&ice_udp_drops),
+             wg_ring_drops(), atomic_load(&ice_wg_rx), atomic_load(&ice_wg_tx),
+             atomic_load(&ice_last_err));
 }
 static bool ice_equal(const struct sockaddr_in *a, const struct sockaddr_in *b) {
     return a->sin_addr.s_addr == b->sin_addr.s_addr && a->sin_port == b->sin_port;
