@@ -457,6 +457,10 @@ SettingsTab::SettingsTab() {
     });
     slider->setProgress(progress);
 
+    streamEncryption->init(
+        "Stream Encryption", Settings::instance().stream_encryption(),
+        [](bool value) { Settings::instance().set_stream_encryption(value); });
+
 #if defined(__SWITCH__)
     audioBackend->init("settings/audio_backend"_i18n, audio_backends, 0,
                        [](int) { Settings::instance().set_audio_backend(AUDREN); });

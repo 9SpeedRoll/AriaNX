@@ -391,6 +391,11 @@ void Settings::load() {
                 }
             }
 
+            if (json_t* stream_encryption =
+                    json_object_get(settings, "stream_encryption")) {
+                m_stream_encryption = json_typeof(stream_encryption) == JSON_TRUE;
+            }
+
             if (json_t* enable_hdr = json_object_get(settings, "enable_hdr")) {
                 m_enable_hdr = json_typeof(enable_hdr) == JSON_TRUE;
             }
@@ -882,6 +887,8 @@ void Settings::save() {
             json_object_set_new(settings, "video_codec", json_integer(m_video_codec));
             json_object_set_new(settings, "audio_backend", json_integer(m_audio_backend));
             json_object_set_new(settings, "bitrate", json_integer(m_bitrate));
+            json_object_set_new(settings, "stream_encryption",
+                                m_stream_encryption ? json_true() : json_false());
             json_object_set_new(settings, "decoder_threads", json_integer(m_decoder_threads));
             json_object_set_new(settings, "frames_queue_size", json_integer(m_frames_queue_size));
             json_object_set_new(settings, "low_latency_pacing", m_low_latency_pacing ? json_true() : json_false());

@@ -335,8 +335,8 @@
      if (!he) { snprintf(error, error_size, "DNS"); bsdClose(fd); goto fail; }
      char ip[64]; snprintf(ip, sizeof(ip), "%d.%d.%d.%d", (uint8_t)he->h_addr[0], (uint8_t)he->h_addr[1], (uint8_t)he->h_addr[2], (uint8_t)he->h_addr[3]);
      inet_pton(AF_INET, ip, &sa.sin_addr);
-+    int rcvbuf = 262144;
-+    int sndbuf = 131072;
++    int rcvbuf = 65536;
++    int sndbuf = 65536;
 +    bsdSetSockOpt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
 +    bsdSetSockOpt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
      int cr = bsdConnect(fd, (struct sockaddr*)&sa, sizeof(sa));
@@ -347,7 +347,7 @@
  static void relay_read_thread(void *arg) {
      RelayClient *rc = (RelayClient*)arg;
 -    svcSetThreadCoreMask(-3, 3, 0x8);
-+    svcSetThreadCoreMask(-3, 1, 0x6);
++    svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 0x6);
      NB_INFO("[RELAY] read loop started\n");
      uint64_t last_hc = wg_time_now();
      

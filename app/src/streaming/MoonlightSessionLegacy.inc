@@ -122,11 +122,20 @@ void MoonlightSession::connection_stage_failed(int stage, int error_code) {
 
 void MoonlightSession::connection_started() {
     brls::Logger::info("MoonlightSession: Connection started");
-#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
-    stream_diag_log(VpnFileLogger::Severity::Info, "connection_started");
-#endif
     if (!active_session_ptr())
         return;
+
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+    {
+        const auto& cfg = active_session_ptr()->m_config;
+        char buf[160];
+        snprintf(buf, sizeof(buf),
+                 "connection_started res=%dx%d fps=%d bitrate=%d enc=0x%x pkt=%d",
+                 cfg.width, cfg.height, cfg.fps, cfg.bitrate,
+                 cfg.encryptionFlags, cfg.packetSize);
+        stream_diag_log(VpnFileLogger::Severity::Info, buf);
+    }
+#endif
 
     active_session_ptr()->m_stop_requested = false;
     active_session_ptr()->m_is_active = true;
@@ -171,8 +180,24 @@ void MoonlightSession::connection_log_message(const char* format, ...) {
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
         if (Settings::instance().write_log()) {
             std::string line(buffer, strcspn(buffer, "\r\n"));
-            if (!line.empty())
-                stream_diag_log(VpnFileLogger::Severity::Info, "limelight: " + line);
+            if (!line.empty()) {
+                const bool isSpam =
+                    line.rfind("Control message took over", 0) == 0 ||
+                    line == "Waiting for IDR frame";
+                bool emit = true;
+                if (isSpam) {
+                    static std::atomic<uint64_t> lastSpamMs{0};
+                    const uint64_t nowMs = LiGetMillis();
+                    uint64_t prev = lastSpamMs.load(std::memory_order_relaxed);
+                    if (nowMs - prev < 1000) {
+                        emit = false;
+                    } else {
+                        lastSpamMs.store(nowMs, std::memory_order_relaxed);
+                    }
+                }
+                if (emit)
+                    stream_diag_log(VpnFileLogger::Severity::Info, "limelight: " + line);
+            }
         }
 #endif
         // Keep only the method failure, never an RTSP URL or session data.
@@ -373,7 +398,9 @@ void MoonlightSession::start(ServerCallback<bool> callback, bool is_sunshine) {
     }
     m_config.streamingRemotely = STREAM_CFG_AUTO;
     m_config.bitrate = Settings::instance().bitrate();
-    m_config.encryptionFlags = m_is_sunshine ? ENCFLG_ALL : ENCFLG_VIDEO;
+    m_config.encryptionFlags = Settings::instance().stream_encryption()
+                                   ? (m_is_sunshine ? ENCFLG_ALL : ENCFLG_VIDEO)
+                                   : ENCFLG_NONE;
 
     switch (Settings::instance().video_codec()) {
     case H264:
