@@ -102,6 +102,7 @@ fixture += routine(core, "int netbird_send(")
 fixture += routine(relay, "static int ws_write(")
 # Drive the real writer's recovery branch with a half-open socket, an
 # unsuccessful TLS reconnect, a retry and a second loss during the handshake.
+fixture += "static atomic_int ice_path; static atomic_bool ice_restart;\n"
 fixture += core[core.index("enum { NB_ONLINE"):core.index("static void relay_writer_thread(")]
 fixture += r'''
 typedef uint64_t u64;

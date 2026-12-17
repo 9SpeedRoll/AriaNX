@@ -176,7 +176,7 @@ endif ()
 
 set(VERSION_MAJOR "1")
 set(VERSION_MINOR "5")
-set(VERSION_ALTER "9")
+set(VERSION_ALTER "10")
 set(VERSION_BUILD "1")
 set(PACKAGE_NAME "ru.xitrix.Moonlight")
 set(PSN_TITLE_ID  "MNTL00000")
@@ -532,6 +532,9 @@ elseif (PLATFORM_SWITCH)
                     ${CMAKE_CURRENT_SOURCE_DIR}/patches/netbird-switch-peer-identity.patch
                     ${CMAKE_CURRENT_SOURCE_DIR}/patches/netbird-switch-protocol.patch
                     ${CMAKE_CURRENT_SOURCE_DIR}/patches/netbird-switch-stream-launch.patch
+                    ${CMAKE_CURRENT_SOURCE_DIR}/patches/netbird-switch-ice.patch
+                    ${CMAKE_CURRENT_SOURCE_DIR}/lib/netbird/nb_ice.inc
+                    ${CMAKE_CURRENT_SOURCE_DIR}/lib/netbird/nb_stun.h
                     ${CMAKE_CURRENT_SOURCE_DIR}/lib/netbird/nb_protocol.c
                     ${CMAKE_CURRENT_SOURCE_DIR}/lib/netbird/nb_protocol.h
                     ${CMAKE_CURRENT_SOURCE_DIR}/lib/netbird/nb_ports.h

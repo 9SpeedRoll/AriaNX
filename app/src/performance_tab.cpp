@@ -9,6 +9,11 @@
 
 #ifdef __SWITCH__
 #include <switch.h>
+#ifdef ENABLE_NETBIRD
+extern "C" int netbird_direct_path(void);
+extern "C" int netbird_direct_rtt(void);
+extern "C" unsigned netbird_forward_drops(void);
+#endif
 #endif
 
 #if __has_include("benchmark/BenchmarkRuntime.hpp")
@@ -484,7 +489,17 @@ void PerformanceTab::refresh() {
 #endif
     snapshot.presentationMode = scaleModeLabel();
     snapshot.colorRange = colorRangeLabel();
-    const auto lite = artemis::performance::buildLiteStatus(snapshot);
+    auto lite = artemis::performance::buildLiteStatus(snapshot);
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+    if (session->uses_netbird()) {
+        const bool direct = netbird_direct_path();
+        const int rtt = netbird_direct_rtt();
+        lite.networkText += direct ? " / Direct" : " / Relay";
+        if (direct && rtt >= 0)
+            lite.networkText += " " + std::to_string(rtt) + " ms";
+        lite.packetLossText += " frames / " + std::to_string(netbird_forward_drops()) + " local drops";
+    }
+#endif
 
     setDetailTextIfChanged(network, lite.networkText);
     setDetailTextIfChanged(receiveLatency, lite.receiveText);

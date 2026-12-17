@@ -144,6 +144,23 @@ _artemis_nb_replace("${_core}" "publish relay recovery"
                     atomic_compare_exchange_strong(&nb_link, &expected, NB_ONLINE);
                     NB_INFO("[RELAY] reconnected to %s\n", g_selected_relay_url);]=])
 
+# Normalize the staged copy and patch so Windows checkouts work in Docker.
+foreach(_file source/netbird_core.c source/signal_client.c source/netbird_login.c
+              include/netbird_login.h library/wg-nx/src/platform_switch.c)
+    file(READ "${NETBIRD_STAGE}/${_file}" _text)
+    if(_file MATCHES "platform_switch.c$")
+        string(REGEX REPLACE " +\n" "\n" _text "${_text}")
+    endif()
+    file(WRITE "${NETBIRD_STAGE}/${_file}" "${_text}")
+endforeach()
+configure_file("${CMAKE_CURRENT_LIST_DIR}/../patches/netbird-switch-ice.patch"
+               "${NETBIRD_STAGE}/ice.patch" @ONLY NEWLINE_STYLE LF)
+execute_process(COMMAND "${_git_exe}" apply ice.patch
+                WORKING_DIRECTORY "${NETBIRD_STAGE}" COMMAND_ERROR_IS_FATAL ANY)
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/../lib/netbird/nb_ice.inc"
+          "${CMAKE_CURRENT_LIST_DIR}/../lib/netbird/nb_stun.h"
+     DESTINATION "${NETBIRD_STAGE}/include")
+
 # The nested Makefile searches lwip-relay/include, while netbird_core.c
 # searches include first. Both must agree on pool sizes and tcp_pcb layout.
 configure_file("${NETBIRD_STAGE}/include/lwipopts.h"

@@ -76,6 +76,9 @@ static void test_signal(void) {
     uint8_t body[41] = {0x42, 1, 'x', 0x62, 1, 42, 0x72, 32, 1};
     char relay[32];
     int type;
+    const uint8_t candidate[] = {8, 2, 18, 1, 'x'};
+    assert(nb_signal_body(candidate, sizeof(candidate), key, &type, relay, sizeof(relay)));
+    assert(type == 2 && !relay[0]);
     assert(nb_signal_body(body, 3, key, &type, relay, sizeof(relay)));
     assert(type == 0 && !strcmp(relay, "x"));
     assert(nb_signal_body(body, 40, key, &type, relay, sizeof(relay)));

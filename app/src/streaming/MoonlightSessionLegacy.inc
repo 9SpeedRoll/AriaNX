@@ -381,6 +381,9 @@ void MoonlightSession::start(ServerCallback<bool> callback, bool is_sunshine) {
                 m_config = result.value();
                 brls::async([this, callback]() mutable {
                     auto m_data = GameStreamClient::instance().server_data(m_address);
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+                    m_netbird = m_data.netbirdProxy;
+#endif
 
                     // Advisory: if the host does not advertise the requested
                     // codec profile, warn without blocking the stream. The manual

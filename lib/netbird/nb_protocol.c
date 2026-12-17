@@ -161,7 +161,7 @@ bool nb_signal_body(const uint8_t *body, size_t len, const uint8_t sender[32],
         if (wire == 0) {
             if (!varint(&p, end, &n)) return false;
             if (field == 1) {
-                if (n > 1) return false; // only OFFER and ANSWER negotiate relay
+                if (n > 2) return false; // OFFER, ANSWER or trickled ICE candidate
                 *type = (int)n;
             }
             continue;

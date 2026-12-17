@@ -1,0 +1,295 @@
+--- a/source/netbird_core.c
++++ b/source/netbird_core.c
+@@ -4,5 +4,5 @@
+ // NB_VERBOSE: set to 1 for info logs (connect, proxy, KA), 0 to silence.
+ #define NB_DEBUG_LOG 0
+-#define NB_VERBOSE   1
++#define NB_VERBOSE   0
+
+ #include <stdio.h>
+@@ -26,4 +26,5 @@
+ #endif
+
++#include <poll.h>
+ #include "netbird.h"
+ #include "nb_ports.h"
+@@ -97,4 +98,6 @@
+ }
+
++#include "nb_ice.inc"
++
+ static void select_route_relay(const char *ip) {
+     int peer = -1;
+@@ -104,4 +107,5 @@
+         if (strlen(ip) == n && !strncmp(ip, cidr, n)) { peer = i; break; }
+     }
++    ice_select(peer);
+     mutexLock(&g_relay_switch_mutex);
+     g_route_peer = peer;
+@@ -173,9 +177,11 @@
+
+ static void relay_wg_send(const uint8_t *peer_hash, const void *data, size_t len) {
+-    if (!g_relay || !peer_hash || len == 0 || len > SENDQ_DATA_MAX) return;
++    if (!peer_hash || len == 0 || len > SENDQ_DATA_MAX) return;
++    if (ice_send(peer_hash, data, len)) return;
+     mutexLock(&g_sendq_mutex);
+     if (g_sendq_head - g_sendq_tail >= SENDQ_SLOTS) {
+         mutexUnlock(&g_sendq_mutex);
+         // Queue full: drop. TCP retransmits and WG handshake retries recover.
++        atomic_fetch_add(&ice_drops, 1);
+         static int drops = 0;
+         if (++drops % 64 == 1) NB_INFO("[NB-SENDQ] full, dropped %d total\n", drops);
+@@ -195,8 +201,10 @@
+ static atomic_int nb_link;
+ void netbird_link_changed(bool online) {
++    if (!online) atomic_store(&ice_path, 0);
++    atomic_store(&ice_restart,true);
+     atomic_store(&nb_link, online ? NB_RECONNECT : NB_OFFLINE);
+ }
+ bool netbird_recovering(void) {
+-    return atomic_load(&nb_link) != NB_ONLINE;
++    return !atomic_load(&ice_path) && atomic_load(&nb_link) != NB_ONLINE;
+ }
+ static void relay_writer_thread(void *arg) {
+@@ -420,4 +428,5 @@
+     mutexInit(&g_lwip_mutex);
+     mutexInit(&g_relay_switch_mutex);
++    mutexInit(&ice_lock);
+     atomic_store(&nb_link, NB_ONLINE);
+     g_route_peer = -1;
+@@ -558,4 +567,5 @@
+
+     snprintf(g_our_ip, sizeof(g_our_ip), "%s", addr_buf);
++    ice_start();
+     g_ready = true;
+     fprintf(stderr, "[NETBIRD] init complete, IP=%s\n", g_our_ip);
+@@ -574,4 +584,5 @@
+ void netbird_shutdown(void) {
+     g_ready = false;
++    ice_stop();
+     // Teardown order: stop every traffic PRODUCER before the layer it feeds,
+     // or still-running threads call into freed state (UAF → permanent wedge).
+@@ -1540,5 +1551,5 @@
+                 len, ur->local_port, ntohs(ur->client_port), vid_count);
+     if (sendto(ur->local_fd, buf, len, 0, (struct sockaddr*)&dest, sizeof(dest)) < 0) {
+-        // Drop silently on error (lwIP already handled the PCB, data is lost)
++        atomic_fetch_add(&ice_drops, 1);
+     }
+     pbuf_free(p);
+--- a/source/signal_client.c
++++ b/source/signal_client.c
+@@ -105,7 +105,10 @@
+ // ─── Send OFFER ─────────────────────────────────────────────────
+
++extern uint16_t nb_ice_credentials(const char *, char [64], uint8_t [5]);
++extern void nb_ice_signal(const char *, int, const uint8_t *, size_t);
++
+ static bool signal_send_message(SignalClient *sc, const char *remote_pubkey_b64,
+                                 const char *relay_addr, uint16_t wg_port,
+-                                uint64_t message_type, const char *label,
++                                uint64_t message_type, const char *label, const char *candidate,
+                                 char *error, size_t error_size) {
+     *error = 0;
+@@ -117,9 +120,17 @@
+         snprintf(error, error_size, "invalid relay or sender"); return false;
+     }
+-    uint8_t body_buf[640], *bp = body_buf;
++    uint8_t body_buf[896], *bp = body_buf;
+     bp = pb_varint(pb_tag(bp, 1, PB_VARINT), message_type);
+-    // MarshalCredential encodes empty ufrag and password as ":" for relay-only peers.
+-    bp = pb_str(bp, 2, ":", 1);
+-    bp = pb_varint(pb_tag(bp, 3, PB_VARINT), wg_port);
++    if (candidate) {
++        if (strlen(candidate) >= 256) return false;
++        bp = pb_str(bp, 2, candidate, strlen(candidate));
++    } else {
++        char cred[64] = ":";
++        uint8_t session[5];
++        uint16_t port = nb_ice_credentials(remote_pubkey_b64, cred, session);
++        bp = pb_str(bp, 2, cred, strlen(cred));
++        bp = pb_varint(pb_tag(bp, 3, PB_VARINT), port ? port : wg_port);
++        if (port) bp = pb_bytes(bp, 10, session, sizeof(session));
++    }
+     if (relay_addr && relay_addr[0])
+         bp = pb_str(bp, 8, relay_addr, strlen(relay_addr));
+@@ -165,5 +176,5 @@
+                        char *error, size_t error_size) {
+     return signal_send_message(sc, remote_pubkey_b64, relay_addr, wg_port,
+-                               0, "OFFER", error, error_size);
++                               0, "OFFER", NULL, error, error_size);
+ }
+
+@@ -172,8 +183,13 @@
+                         char *error, size_t error_size) {
+     return signal_send_message(sc, remote_pubkey_b64, relay_addr, wg_port,
+-                               1, "ANSWER", error, error_size);
++                               1, "ANSWER", NULL, error, error_size);
+ }
+
+ // ─── Receive loop ───────────────────────────────────────────────
++
++bool signal_candidate(SignalClient *sc, const char *peer, const char *candidate) {
++    char error[256];
++    return signal_send_message(sc, peer, NULL, 0, 2, "CANDIDATE", candidate, error, sizeof(error));
++}
+
+ static bool signal_process_message(SignalClient *sc, const uint8_t *em, size_t em_len) {
+@@ -213,5 +229,8 @@
+     fprintf(stderr, "[SIGNAL] RX type=%d peer=%.12s... relay=%s\n",
+             type_value, remote_key, relay_url[0] ? relay_url : "<none>");
+-    if (sc->message_cb)
++    size_t value_len = 0;
++    const uint8_t *value = pb_find(plain, plain_len, 2, PB_LENDELIM, &value_len);
++    nb_ice_signal(remote_key, type_value, value, value_len);
++    if (type_value != 2 && sc->message_cb)
+         sc->message_cb(remote_key, (int)type_value, relay_url, sc->message_cb_user);
+
+--- a/source/netbird_login.c
++++ b/source/netbird_login.c
+@@ -70,4 +70,13 @@
+     }
+     if (login) {
++        const uint8_t *stun = pb_find(cfg, n, 1, PB_LENDELIM, &size);
++        if (stun) {
++            size_t sl = 0;
++            const uint8_t *uri = pb_find(stun, size, 1, PB_LENDELIM, &sl);
++            if (uri && sl && sl < sizeof(login->stun_uri) && !memchr(uri,0,sl)) {
++                memcpy(login->stun_uri,uri,sl);
++                login->stun_uri[sl]=0;
++            }
++        }
+         const uint8_t *sig = pb_find(cfg, n, 3, PB_LENDELIM, &size);
+         if (sig) {
+--- a/include/netbird_login.h
++++ b/include/netbird_login.h
+@@ -9,4 +9,5 @@
+ typedef struct {
+     char server_host[256];                    // Server hostname
++    char stun_uri[288];
+     char signal_host[256];
+     uint16_t signal_port;
+--- a/library/wg-nx/src/platform_switch.c
++++ b/library/wg-nx/src/platform_switch.c
+@@ -20,48 +20,42 @@
+ static void (*g_relay_send)(const uint8_t*, const void*, size_t) = NULL;
+
+-// ─── 512-slot blocking ring buffer ──────────────────────────
+-// Producer blocks when full, eliminating silent packet loss.
+-// Critical for IP fragment reassembly (HEVC I-frames).
+-#define RING_SLOTS 256
++// The relay and direct UDP receive threads share one consumer. Publish
++// each complete packet with release ordering, never overwrite unread slots.
++#include <stdatomic.h>
++#define RING_SLOTS 512
+ #define RING_DATA_MAX 2044
+-
+ struct __attribute__((aligned(64))) ring_slot {
+-    volatile uint16_t len;
++    uint16_t len;
+     uint8_t data[RING_DATA_MAX];
+ };
+-
+ static struct ring_slot g_ring[RING_SLOTS];
+-static volatile uint32_t g_wseq_local = 0;
+-static volatile uint32_t g_wseq __attribute__((aligned(64))) = 0;
++static atomic_uint g_write, g_read, g_overflow;
++static Mutex producer_lock;
++
++unsigned wg_ring_drops(void) { return atomic_load(&g_overflow); }
+
+ void wg_set_relay_send(void (*send_fn)(const uint8_t*, const void*, size_t)) {
++    mutexLock(&producer_lock);
++    atomic_store(&g_read,atomic_load(&g_write));
++    atomic_store(&g_overflow,0);
+     g_relay_send = send_fn;
++    mutexUnlock(&producer_lock);
+ }
+
+ void wg_relay_input(const void *data, size_t len) {
+-    if (len > RING_DATA_MAX) return;
+-    // Block if consumer is too far behind (ring full)
+-    static int ring_full_logged = 0;
+-    while (g_wseq_local - g_wseq >= RING_SLOTS - 4) {
+-        if (!ring_full_logged) {
+-            fprintf(stderr, "[WG] RING FULL! wseq_local=%u wseq=%u slots=%d\n", g_wseq_local, g_wseq, RING_SLOTS);
+-            ring_full_logged = 1;
+-        }
+-        svcSleepThread(100000);  // 100µs
+-    }
+-    uint32_t seq = g_wseq_local;
+-    uint32_t idx = seq & (RING_SLOTS - 1);
+-
+-    g_ring[idx].len = (uint16_t)len;
+-    memcpy((void*)g_ring[idx].data, data, len);
+-    g_wseq_local = seq + 1;
+-}
+-
+-// Commit: publish all packets written since last commit to consumer.
+-// Called once after processing a full WebSocket recv() burst.
+-void wg_relay_commit(void) {
+-    __asm__ __volatile__("" ::: "memory");  // compiler barrier
+-    g_wseq = g_wseq_local;
+-}
++    mutexLock(&producer_lock);
++    unsigned w=atomic_load_explicit(&g_write,memory_order_relaxed);
++    unsigned r=atomic_load_explicit(&g_read,memory_order_acquire);
++    if (!len || len > RING_DATA_MAX || w-r >= RING_SLOTS) {
++        atomic_fetch_add(&g_overflow,1);
++    } else {
++        struct ring_slot *slot=&g_ring[w % RING_SLOTS];
++        slot->len=len;
++        memcpy(slot->data,data,len);
++        atomic_store_explicit(&g_write,w+1,memory_order_release);
++    }
++    mutexUnlock(&producer_lock);
++}
++void wg_relay_commit(void) {}
+
+ int wg_socket_open(WgTunnel* tun) {
+@@ -117,35 +111,16 @@
+ int wg_socket_recv(WgTunnel* tun, void* buf, size_t len, int timeout_ms) {
+     if (g_relay_send) {
+-        // Full FIFO drain: consume ALL packets in order from g_wseq.
+-        // Batch commit (wg_relay_commit) ensures we never see partial writes.
+-        // Core 2 is dedicated — FIFO delay can't starve Core 1 producer.
+-        static uint32_t rseq = 0;
+         uint64_t deadline = wg_time_now() + (uint64_t)timeout_ms * 1000000ULL;
+-
+-        while (wg_time_now() < deadline) {
+-            uint32_t w = g_wseq;
+-            __asm__ __volatile__("dmb ish" ::: "memory");
+-
+-            if (rseq >= w) {
+-                svcSleepThread(50000);  // 50µs — more responsive for fragment bursts
+-                continue;
+-            }
+-
+-            // Catch up if fell far behind (scheduling jitter)
+-            if (w - rseq > RING_SLOTS) rseq = w - RING_SLOTS + 1;
+-
+-            // Drain next packet in strict FIFO order
+-            uint32_t idx = rseq & (RING_SLOTS - 1);
+-            uint16_t slot_len = g_ring[idx].len;
+-            if (slot_len == 0) {
+-                rseq++;
+-                continue;
+-            }
+-
+-            size_t n = slot_len < len ? slot_len : len;
+-            memcpy(buf, (const void*)g_ring[idx].data, n);
+-            rseq++;
+-            return (int)n;
+-        }
++        do {
++            unsigned r=atomic_load_explicit(&g_read,memory_order_relaxed);
++            if (r != atomic_load_explicit(&g_write,memory_order_acquire)) {
++                struct ring_slot *slot=&g_ring[r % RING_SLOTS];
++                size_t n=slot->len;
++                if (n <= len) memcpy(buf,slot->data,n);
++                else atomic_fetch_add(&g_overflow,1);
++                atomic_store_explicit(&g_read,r+1,memory_order_release);
++                if (n <= len) return (int)n;
++            } else svcSleepThread(50000);
++        } while (wg_time_now() < deadline);
+         return WG_ERR_TIMEOUT;
+     }

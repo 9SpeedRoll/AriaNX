@@ -39,6 +39,7 @@ class MoonlightSession {
     void draw(NVGcontext* vg, int width, int height);
 
     bool is_active() const { return m_is_active.load(); }
+    bool uses_netbird() const { return m_netbird.load(); }
     bool is_terminated() const { return m_is_terminated.load(); }
     bool connection_status_is_poor() const {
         return m_connection_status_is_poor;
@@ -95,6 +96,7 @@ class MoonlightSession {
     IAudioRenderer* m_audio_renderer = nullptr;
 
     std::atomic<bool> m_is_active{false};
+    std::atomic<bool> m_netbird{false};
     std::atomic<bool> m_is_terminated{false};
     std::atomic<bool> m_restart_in_progress{false};
     std::atomic<bool> m_restart_requested{false};
