@@ -126,6 +126,7 @@ private:
     double ll_intervalVelocityNs = 0.0;   // rate-of-change term
     double ll_jitterNs           = 0.0;   // EMA of absolute prediction error (ns)
     std::chrono::steady_clock::time_point ll_lastArrival{};
+    std::chrono::steady_clock::time_point ll_lastDeadline{};
 
     // Adaptive present-cost samples (from renderer telemetry).
     double ll_renderP95Ms = 0.0;

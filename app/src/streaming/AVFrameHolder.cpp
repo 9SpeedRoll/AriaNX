@@ -296,9 +296,14 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
             }
 
             if (!bufferFrame) {
-                // Present the very first frame immediately instead of holding a
-                // blank screen waiting for the estimated second frame deadline.
-                while (queue.size() > 1) {
+                // Preserve a coalesced pair for two distinct refreshes.
+                if (queue.size() == 2 && streamFps > 0 &&
+                    queue.back().queued - queue.front().queued <
+                        std::chrono::milliseconds(500 / streamFps)) {
+                    const auto step = std::chrono::nanoseconds(1000000000 / streamFps);
+                    ll_lastDeadline = queue.back().timeEstimate = now + step;
+                }
+                while (queue.size() > targetBufferedFrames + 1) {
                     pushOverflowFrame(queue.front().frame, deferredUnrefs,
                                       deferredCount, kMaxDeferredUnrefs,
                                       freeQueue);
@@ -311,8 +316,9 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
                 const double leadMs = artemis::streaming::presentGateLeadMs(
                     ll_renderP95Ms, ll_gpuSubmitP95Ms, ll_havePresentCost,
                     jitterMs);
+                const double maxLead = streamFps > 0 ? 350.0 / streamFps : 8.0;
                 const auto gateNs = std::chrono::nanoseconds(
-                    static_cast<int64_t>(std::max(0.0, leadMs) * 1.0e6));
+                    static_cast<int64_t>(std::clamp(leadMs, 0.0, maxLead) * 1.0e6));
 
                 if (!artemis::streaming::prepareLatestFrame(
                         queue, now, gateNs, targetBufferedFrames,
@@ -814,7 +820,7 @@ void AVFrameQueue::updateLLFilterLocked(
         ll_intervalVelocityNs = 0.0;
         // Seed jitter at 10 % of nominal interval.
         ll_jitterNs = ll_smoothedIntervalNs * 0.1;
-        outNextEstimate = now + std::chrono::nanoseconds(
+        ll_lastDeadline = outNextEstimate = now + std::chrono::nanoseconds(
             static_cast<int64_t>(ll_smoothedIntervalNs));
         return;
     }
@@ -855,8 +861,13 @@ void AVFrameQueue::updateLLFilterLocked(
     ll_jitterNs = ll_jitterNs * (1.0 - kLL_Alpha) +
                   std::abs(predError) * kLL_Alpha;
 
-    outNextEstimate = now + std::chrono::nanoseconds(
-        static_cast<int64_t>(ll_smoothedIntervalNs));
+    // A TCP relay can deliver consecutive frames in one read. Their arrival
+    // timestamps coincide, but their presentation deadlines must not.
+    const auto step = std::chrono::nanoseconds(static_cast<int64_t>(
+        streamFps > 0 ? 1.0e9 / streamFps : ll_smoothedIntervalNs));
+    const auto predicted = ll_lastDeadline + step;
+    ll_lastDeadline = outNextEstimate =
+        (predicted < now - step || predicted > now + step * 2) ? now : predicted;
 }
 
 void AVFrameQueue::resetLLFilterLocked() {
@@ -865,4 +876,5 @@ void AVFrameQueue::resetLLFilterLocked() {
     ll_intervalVelocityNs = 0.0;
     ll_jitterNs           = 0.0;
     ll_lastArrival        = {};
+    ll_lastDeadline       = {};
 }

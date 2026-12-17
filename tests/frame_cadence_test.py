@@ -31,7 +31,7 @@ struct FramePipelineTelemetry {
 test = r'''
 int main() {
     int failures = 0;
-    for (bool jitter : {false,true})
+    for (int jitter : {0,1,2})
     for (bool low : {false,true}) for (int fps : {30,60}) {
         AVFrameQueue q;
         q.configure(3, fps, true, low);
@@ -40,14 +40,16 @@ int main() {
             tick = {};
             tick += std::chrono::nanoseconds(1000000000LL*n/60);
             const auto start = tick;
-            const bool late = jitter && (n / (60/fps)) % 3 == 1;
+            const bool late = jitter == 1 && (n / (60/fps)) % 3 == 1;
             auto push = [&] {
                 auto frame = q.acquireWriteFrame();
                 frame->id = n;
                 q.pushTransferred(frame);
             };
-            if (n % (60/fps) == 0 && !late)
-                push();
+            if (n % (60/fps) == 0 && !late) {
+                if (jitter < 2) push();
+                else if ((n / (60/fps)) % 2) { push(); push(); }
+            }
             tick += std::chrono::milliseconds(2);
             bool consumed = false;
             q.pop(&consumed);
