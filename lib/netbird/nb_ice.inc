@@ -39,8 +39,11 @@ int netbird_direct_path(void) { return atomic_load(&ice_path); }
 int netbird_direct_rtt(void) { return atomic_load(&ice_rtt); }
 extern unsigned wg_ring_drops(void);
 extern unsigned wg_ring_depth(void);
-extern unsigned wg_relay_rx_pkts(void);
-extern unsigned wg_relay_rx_kb(void);
+extern unsigned wg_prof_take_rx_pkts(void);
+extern unsigned wg_prof_take_rx_kb(void);
+extern unsigned wg_prof_take_decrypt_us(void);
+extern unsigned wg_prof_take_ws_us(void);
+static atomic_uint prof_lwip_us, prof_send_us, prof_udp_out, prof_udp_retries;
 static uint64_t ice_now(void) { return armGetSystemTick() / 19200; }
 unsigned netbird_forward_drops(void) {
     return atomic_load(&ice_drops) + atomic_load(&ice_sendq_drops) + atomic_load(&ice_udp_drops) +
@@ -60,12 +63,19 @@ void netbird_ice_diag(char *out, size_t cap) {
     if (ice.consent)
         consent_age = (long long)(ice_now() - ice.consent);
     mutexUnlock(&ice_lock);
+    unsigned lwip_ms = atomic_exchange_explicit(&prof_lwip_us, 0, memory_order_relaxed) / 1000u;
+    unsigned send_ms = atomic_exchange_explicit(&prof_send_us, 0, memory_order_relaxed) / 1000u;
+    unsigned udp_out = atomic_exchange_explicit(&prof_udp_out, 0, memory_order_relaxed);
+    unsigned udp_ret = atomic_exchange_explicit(&prof_udp_retries, 0, memory_order_relaxed);
+    unsigned wg_ms = wg_prof_take_decrypt_us() / 1000u;
+    unsigned ws_ms = wg_prof_take_ws_us() / 1000u;
+    unsigned rx_pkt = wg_prof_take_rx_pkts();
+    unsigned rx_kb = wg_prof_take_rx_kb();
     snprintf(out, cap,
-             "direct=%d drops=%u(sq=%u,udp=%u,ring=%u) rel_pkt=%u rel_kb=%u ring=%u err=%d",
-             atomic_load(&ice_path), netbird_forward_drops(),
-             atomic_load(&ice_sendq_drops), atomic_load(&ice_udp_drops),
-             wg_ring_drops(), wg_relay_rx_pkts(), wg_relay_rx_kb(),
-             wg_ring_depth(), atomic_load(&ice_last_err));
+             "drops=%u(sq=%u,udp=%u,ring=%u) ring=%u | 1s: pkt=%u kb=%u out=%u ret=%u ws=%ums wg=%ums lwip=%ums send=%ums",
+             netbird_forward_drops(), atomic_load(&ice_sendq_drops),
+             atomic_load(&ice_udp_drops), wg_ring_drops(), wg_ring_depth(),
+             rx_pkt, rx_kb, udp_out, udp_ret, ws_ms, wg_ms, lwip_ms, send_ms);
 }
 static bool ice_equal(const struct sockaddr_in *a, const struct sockaddr_in *b) {
     return a->sin_addr.s_addr == b->sin_addr.s_addr && a->sin_port == b->sin_port;

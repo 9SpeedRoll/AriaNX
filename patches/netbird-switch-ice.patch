@@ -51,6 +51,16 @@
 +    return !atomic_load(&ice_path) && atomic_load(&nb_link) != NB_ONLINE;
  }
  static void relay_writer_thread(void *arg) {
+@@ -217,6 +225,9 @@ static int wg_to_lwip_cb(void *user, WgRecvSlot *slot, const void *data, size_t
+     // Fall through to lwIP for TCP, ICMP, and all traffic
++    uint64_t t0 = armGetSystemTick();
+     mutexLock(&g_lwip_mutex);
+     wg_netif_input(nif, data, len);
+     mutexUnlock(&g_lwip_mutex);
++    uint64_t dt = (armGetSystemTick() - t0) * 10ULL / 192ULL;
++    atomic_fetch_add_explicit(&prof_lwip_us, (unsigned)dt, memory_order_relaxed);
+     return 0;
+ }
 @@ -420,4 +428,5 @@
      mutexInit(&g_lwip_mutex);
      mutexInit(&g_relay_switch_mutex);
@@ -69,11 +79,12 @@
 +    ice_stop();
      // Teardown order: stop every traffic PRODUCER before the layer it feeds,
      // or still-running threads call into freed state (UAF → permanent wedge).
-@@ -1540,5 +1551,13 @@
+@@ -1540,5 +1551,19 @@
                  len, ur->local_port, ntohs(ur->client_port), vid_count);
 -    if (sendto(ur->local_fd, buf, len, 0, (struct sockaddr*)&dest, sizeof(dest)) < 0) {
 -        // Drop silently on error (lwIP already handled the PCB, data is lost)
 -    }
++    uint64_t st0 = armGetSystemTick();
 +    bool delivered = false;
 +    for (int tries = 0; tries < 40; tries++) {
 +        if (sendto(ur->local_fd, buf, len, 0, (struct sockaddr*)&dest, sizeof(dest)) >= 0) {
@@ -81,9 +92,14 @@
 +            break;
 +        }
 +        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != ENOBUFS) break;
++        atomic_fetch_add_explicit(&prof_udp_retries, 1, memory_order_relaxed);
 +        svcSleepThread(50000);
 +    }
-+    if (!delivered)
++    uint64_t sdt = (armGetSystemTick() - st0) * 10ULL / 192ULL;
++    atomic_fetch_add_explicit(&prof_send_us, (unsigned)sdt, memory_order_relaxed);
++    if (delivered)
++        atomic_fetch_add_explicit(&prof_udp_out, 1, memory_order_relaxed);
++    else
 +        atomic_fetch_add(&ice_udp_drops, 1);
      pbuf_free(p);
 --- a/source/signal_client.c
@@ -211,8 +227,8 @@
 +    unsigned r = atomic_load_explicit(&g_read, memory_order_acquire);
 +    return w - r;
 +}
-+unsigned wg_relay_rx_pkts(void) { return atomic_load_explicit(&g_rx_pkts, memory_order_relaxed); }
-+unsigned wg_relay_rx_kb(void) { return atomic_load_explicit(&g_rx_bytes, memory_order_relaxed) / 1024u; }
++unsigned wg_prof_take_rx_pkts(void) { return atomic_exchange_explicit(&g_rx_pkts, 0, memory_order_relaxed); }
++unsigned wg_prof_take_rx_kb(void) { return atomic_exchange_explicit(&g_rx_bytes, 0, memory_order_relaxed) / 1024u; }
 
  void wg_set_relay_send(void (*send_fn)(const uint8_t*, const void*, size_t)) {
 +    mutexLock(&producer_lock);
@@ -351,8 +367,13 @@
      int cr = bsdConnect(fd, (struct sockaddr*)&sa, sizeof(sa));
      if (cr < 0) { bsdClose(fd); snprintf(error, error_size, "connect"); goto fail; }
      int no_delay = 1;
-@@ -376,7 +380,7 @@ const char* relay_instance_url(RelayClient *rc) {
+@@ -376,11 +380,19 @@ const char* relay_instance_url(RelayClient *rc) {
  
++static _Atomic unsigned g_ws_read_us = 0;
++unsigned wg_prof_take_ws_us(void) {
++    return __atomic_exchange_n(&g_ws_read_us, 0, __ATOMIC_RELAXED);
++}
++
  static void relay_read_thread(void *arg) {
      RelayClient *rc = (RelayClient*)arg;
 -    svcSetThreadCoreMask(-3, 3, 0x8);
@@ -360,6 +381,13 @@
      NB_INFO("[RELAY] read loop started\n");
      uint64_t last_hc = wg_time_now();
      
+     while (rc->running && rc->connected) {
+         size_t len;
++        uint64_t wt0 = armGetSystemTick();
+         uint8_t *msg = ws_read(rc, &len);
++        uint64_t wdt = (armGetSystemTick() - wt0) * 10ULL / 192ULL;
++        __atomic_fetch_add(&g_ws_read_us, (unsigned)wdt, __ATOMIC_RELAXED);
+         if (!msg) { NB_INFO("[RELAY] read failed, exiting loop\n"); break; }
 @@ -425,7 +429,7 @@ static void relay_read_thread(void *arg) {
  void relay_start_read_loop(RelayClient *rc) {
      if (!rc || !rc->connected || rc->running) return;
@@ -380,3 +408,27 @@
              break;
          default:
              break;
+--- a/library/wg-nx/src/wireguard.c
++++ b/library/wg-nx/src/wireguard.c
+@@ -681,7 +681,11 @@ static void* recv_thread_func(void* arg) {
+             continue;
+         }
+ 
++        uint64_t dt0 = wg_time_now();
+         int err = wg_aead_decrypt(transport->encrypted_data, sess->receiving_key, transport->counter, transport->encrypted_data, ciphertext_len, NULL, 0);
++        uint64_t ddt = (wg_time_now() - dt0) / 1000ULL;
++        extern unsigned g_wg_decrypt_us_acc;
++        __atomic_fetch_add(&g_wg_decrypt_us_acc, (unsigned)ddt, __ATOMIC_RELAXED);
+         if (err != 0) {
+             fprintf(stderr, "[WG] recv: decrypt FAILED (ctr=%llu)\n", (unsigned long long)transport->counter);
+             wg_log("recv: decrypt failed (ctr=%llu)", (unsigned long long)transport->counter);
+@@ -1001,4 +1006,9 @@ int wg_canary_check(WgTunnel *tun) {
+         return 0;
+     }
+     return 1;
+ }
++
++unsigned g_wg_decrypt_us_acc = 0;
++unsigned wg_prof_take_decrypt_us(void) {
++    return __atomic_exchange_n(&g_wg_decrypt_us_acc, 0, __ATOMIC_RELAXED);
++}
