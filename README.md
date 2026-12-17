@@ -1,4 +1,4 @@
-# Artemis Switch
+# AriaNX
 
 **Native Moonlight-compatible game streaming for Nintendo Switch / Horizon OS.**
 
@@ -595,7 +595,7 @@ Artemis Switch is a fork of [Moonlight-Switch](https://github.com/XITRIX/Moonlig
 - **Averne** — NVDEC in FFmpeg and guidance
 - **Cooler3D** — deko3d help and performance work
 - **AMD GPUOpen** — FidelityFX FSR 1.0 EASU / RCAS reference (MIT)
-- **9SpeedRoll** — Artemis Switch fork maintainer
+- **9SpeedRoll** — AriaNX maintainer
 
 ### Moonlight-Switch community feature ideas
 

@@ -866,7 +866,7 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
                                             path)) {
                                         auto* manualDlg = new brls::Dialog(
                                             "Update installed. Please restart "
-                                            "Artemis Switch manually.");
+                                            "AriaNX manually.");
                                         manualDlg->addButton("OK", [] {});
                                         manualDlg->open();
                                     }
