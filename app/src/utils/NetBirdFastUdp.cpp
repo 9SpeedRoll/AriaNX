@@ -190,11 +190,31 @@ void artemis_fast_udp_stats(unsigned* active_out, unsigned* push_out,
     if (drop_out) *drop_out = __atomic_exchange_n(&g_fastDrop, 0, __ATOMIC_RELAXED);
 }
 
+static unsigned g_enetTxCount = 0;
+static unsigned g_enetTxUs = 0;
+static unsigned g_enetTxMaxUs = 0;
+
+void artemis_fast_udp_enet_tx_stats(unsigned* cnt_out, unsigned* ms_out, unsigned* max_ms_out) {
+    if (cnt_out) *cnt_out = __atomic_exchange_n(&g_enetTxCount, 0, __ATOMIC_RELAXED);
+    if (ms_out) *ms_out = __atomic_exchange_n(&g_enetTxUs, 0, __ATOMIC_RELAXED) / 1000u;
+    if (max_ms_out) *max_ms_out = __atomic_exchange_n(&g_enetTxMaxUs, 0, __ATOMIC_RELAXED) / 1000u;
+}
+
 int artemis_fast_udp_enet_send(int fd, uint16_t local_port, const void* data, size_t len) {
     if (fd < 0 || !data || len == 0 || !netbird_is_ready())
         return -2;
     artemis_fast_udp_register(fd, local_port);
-    if (netbird_fast_udp_tx(local_port, data, len))
+    const u64 t0 = armGetSystemTick();
+    const int ok = netbird_fast_udp_tx(local_port, data, len);
+    const unsigned dt = static_cast<unsigned>((armGetSystemTick() - t0) * 10ULL / 192ULL);
+    __atomic_fetch_add(&g_enetTxCount, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_enetTxUs, dt, __ATOMIC_RELAXED);
+    unsigned cur = __atomic_load_n(&g_enetTxMaxUs, __ATOMIC_RELAXED);
+    while (dt > cur &&
+           !__atomic_compare_exchange_n(&g_enetTxMaxUs, &cur, dt, true,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
+    if (ok)
         return static_cast<int>(len);
     return -2;
 }

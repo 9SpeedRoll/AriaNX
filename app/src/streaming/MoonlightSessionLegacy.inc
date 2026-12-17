@@ -12,6 +12,9 @@
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
 #include "../vpn/VpnFileLogger.hpp"
 extern "C" void netbird_ice_diag(char* out, size_t cap);
+extern "C" void artemis_fast_udp_enet_tx_stats(unsigned* cnt_out,
+                                               unsigned* ms_out,
+                                               unsigned* max_ms_out);
 #endif
 
 static void stream_diag_log(
@@ -673,17 +676,25 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
             auto& holder = AVFrameHolder::instance();
             char line[1024];
             char iceBuf[512] = {0};
-            if (m_netbird.load())
+            unsigned etxCnt = 0, etxMs = 0, etxMax = 0;
+            if (m_netbird.load()) {
                 netbird_ice_diag(iceBuf, sizeof(iceBuf));
+                artemis_fast_udp_enet_tx_stats(&etxCnt, &etxMs, &etxMax);
+            }
+            const auto& ds = m_session_stats.video_decode_stats;
             snprintf(line, sizeof(line),
-                     "tick rx=%.1f ren=%.1f q=%zu drop=%zu(ovf=%zu,skip=%zu) empty=%zu hold=%zu "
-                     "jit=%.1fms rtt=%u+%ums poor=%d nb=%d%s%s",
-                     m_session_stats.video_decode_stats.current_host_fps,
+                     "tick rx=%.1f dfps=%.1f ren=%.1f dec=%.1fms ddly=%.0fms reasm=%.1fms "
+                     "q=%zu drop=%zu(ovf=%zu,skip=%zu) empty=%zu hold=%zu "
+                     "jit=%.1fms rtt=%u+%ums etx=%u/%ums(m%ums) poor=%d nb=%d%s%s",
+                     ds.current_host_fps, ds.current_decoded_fps,
                      m_session_stats.video_render_stats.rendered_fps,
+                     ds.current_decoding_time, ds.current_decoder_delay,
+                     ds.current_receive_time,
                      holder.getFrameQueueSize(), holder.getFrameDropStat(),
                      holder.getFrameQueueOverflowDropStat(), holder.getFrameQueuePacingSkipStat(),
                      holder.getFrameQueueEmptyStat(), holder.getFrameQueueScheduledHoldStat(),
                      holder.getFrameQueueJitterMs(), rtt, rttVar,
+                     etxCnt, etxMs, etxMax,
                      m_connection_status_is_poor ? 1 : 0,
                      m_netbird.load() ? 1 : 0,
                      iceBuf[0] ? " | " : "", iceBuf);
