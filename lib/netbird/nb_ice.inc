@@ -38,6 +38,9 @@ extern bool signal_candidate(SignalClient *, const char *, const char *);
 int netbird_direct_path(void) { return atomic_load(&ice_path); }
 int netbird_direct_rtt(void) { return atomic_load(&ice_rtt); }
 extern unsigned wg_ring_drops(void);
+extern unsigned wg_ring_depth(void);
+extern unsigned wg_relay_rx_pkts(void);
+extern unsigned wg_relay_rx_kb(void);
 static uint64_t ice_now(void) { return armGetSystemTick() / 19200; }
 unsigned netbird_forward_drops(void) {
     return atomic_load(&ice_drops) + atomic_load(&ice_sendq_drops) + atomic_load(&ice_udp_drops) +
@@ -58,12 +61,11 @@ void netbird_ice_diag(char *out, size_t cap) {
         consent_age = (long long)(ice_now() - ice.consent);
     mutexUnlock(&ice_lock);
     snprintf(out, cap,
-             "fd=%d sel=%d pairs=%d direct=%d rtt=%d drops=%u(sq=%u,udp=%u,ring=%u) "
-             "wg_rx=%u wg_tx=%u err=%d",
-             fd, sel, cnt, atomic_load(&ice_path), atomic_load(&ice_rtt),
-             netbird_forward_drops(), atomic_load(&ice_sendq_drops), atomic_load(&ice_udp_drops),
-             wg_ring_drops(), atomic_load(&ice_wg_rx), atomic_load(&ice_wg_tx),
-             atomic_load(&ice_last_err));
+             "direct=%d drops=%u(sq=%u,udp=%u,ring=%u) rel_pkt=%u rel_kb=%u ring=%u err=%d",
+             atomic_load(&ice_path), netbird_forward_drops(),
+             atomic_load(&ice_sendq_drops), atomic_load(&ice_udp_drops),
+             wg_ring_drops(), wg_relay_rx_pkts(), wg_relay_rx_kb(),
+             wg_ring_depth(), atomic_load(&ice_last_err));
 }
 static bool ice_equal(const struct sockaddr_in *a, const struct sockaddr_in *b) {
     return a->sin_addr.s_addr == b->sin_addr.s_addr && a->sin_port == b->sin_port;

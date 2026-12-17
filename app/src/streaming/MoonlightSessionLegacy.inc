@@ -22,7 +22,7 @@ static void stream_diag_log(
 #endif
     const std::string& message) {
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
-    if (!Settings::instance().write_log())
+    if (!Settings::instance().record_diag_logs())
         return;
     VpnFileLogger::append(Settings::instance().working_dir() + "/stream_diag.log",
                           "Stream", severity, message);
@@ -178,7 +178,7 @@ void MoonlightSession::connection_log_message(const char* format, ...) {
     if (size > 0) {
         brls::Logger::info("{}", buffer);
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
-        if (Settings::instance().write_log()) {
+        if (Settings::instance().record_diag_logs()) {
             std::string line(buffer, strcspn(buffer, "\r\n"));
             if (!line.empty()) {
                 const bool isSpam =
@@ -395,6 +395,10 @@ void MoonlightSession::start(ServerCallback<bool> callback, bool is_sunshine) {
             artemis::stream::AdvancedStreamOptionsStore::instance().get();
         m_config.packetSize =
             artemis::stream::resolveStreamPacketSize(advanced);
+        // NetBird WireGuard default MTU is 1280; cap packetSize to 1024 so
+        // video packets never IPv4-fragment into 2x WireGuard/TLS frames.
+        if (uses_netbird() && m_config.packetSize > 1024)
+            m_config.packetSize = 1024;
     }
     m_config.streamingRemotely = STREAM_CFG_AUTO;
     m_config.bitrate = Settings::instance().bitrate();
@@ -660,7 +664,7 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
         }
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
         static uint64_t lastDiagMs = 0;
-        if (Settings::instance().write_log() && (lastDiagMs == 0 || now - lastDiagMs >= 1000)) {
+        if (Settings::instance().record_diag_logs() && (lastDiagMs == 0 || now - lastDiagMs >= 1000)) {
             lastDiagMs = now;
             uint32_t rtt = 0, rttVar = 0;
             LiGetEstimatedRttInfo(&rtt, &rttVar);

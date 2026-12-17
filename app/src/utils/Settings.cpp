@@ -606,6 +606,11 @@ void Settings::load() {
                 m_write_log = json_typeof(write_log) == JSON_TRUE;
             }
 
+            if (json_t* record_diag_logs =
+                    json_object_get(settings, "record_diag_logs")) {
+                m_record_diag_logs = json_typeof(record_diag_logs) == JSON_TRUE;
+            }
+
             if (json_t* show_performance_tab =
                     json_object_get(settings, "show_performance_tab")) {
                 m_show_performance_tab =
@@ -948,6 +953,8 @@ void Settings::save() {
                                 m_terminate_app_on_disconnect ? json_true()
                                                              : json_false());
             json_object_set_new(settings, "write_log", m_write_log ? json_true() : json_false());
+            json_object_set_new(settings, "record_diag_logs",
+                                m_record_diag_logs ? json_true() : json_false());
             json_object_set_new(settings, "show_performance_tab",
                                 m_show_performance_tab ? json_true()
                                                        : json_false());

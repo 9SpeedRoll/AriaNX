@@ -146,7 +146,8 @@ _artemis_nb_replace("${_core}" "publish relay recovery"
 
 # Normalize the staged copy and patch so Windows checkouts work in Docker.
 foreach(_file source/netbird_core.c source/signal_client.c source/netbird_login.c
-              include/netbird_login.h library/wg-nx/src/platform_switch.c)
+              source/relay_client.c include/netbird_login.h
+              library/wg-nx/src/platform_switch.c library/wg-nx/src/wg_thread.c)
     file(READ "${NETBIRD_STAGE}/${_file}" _text)
     if(_file MATCHES "platform_switch.c$")
         string(REGEX REPLACE " +\n" "\n" _text "${_text}")

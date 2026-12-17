@@ -841,6 +841,13 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
         return true;
     });
 
+    recordDiagLogs->init(
+        "Record Diagnostic Logs", Settings::instance().record_diag_logs(),
+        [](bool value) {
+            Settings::instance().set_record_diag_logs(value);
+            Settings::instance().save();
+        });
+
     uploadLogs->setText("Push Diagnostic Logs");
     uploadLogs->setDetailText("stream_diag + vpn");
     uploadLogs->registerClickAction([this](View*) {
@@ -891,6 +898,7 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
     tailscaleBackendStatus->removeFromSuperView(true);
     maintenanceHeader->removeFromSuperView(true);
     checkUpdate->removeFromSuperView(true);
+    recordDiagLogs->removeFromSuperView(true);
     uploadLogs->removeFromSuperView(true);
 #endif
 

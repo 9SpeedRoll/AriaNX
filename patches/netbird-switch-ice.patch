@@ -180,7 +180,7 @@
      uint16_t signal_port;
 --- a/library/wg-nx/src/platform_switch.c
 +++ b/library/wg-nx/src/platform_switch.c
-@@ -20,48 +20,50 @@
+@@ -20,48 +20,59 @@
  static void (*g_relay_send)(const uint8_t*, const void*, size_t) = NULL;
 
 -// ─── 512-slot blocking ring buffer ──────────────────────────
@@ -202,10 +202,17 @@
  static struct ring_slot g_ring[RING_SLOTS];
 -static volatile uint32_t g_wseq_local = 0;
 -static volatile uint32_t g_wseq __attribute__((aligned(64))) = 0;
-+static atomic_uint g_write, g_read, g_overflow;
++static atomic_uint g_write, g_read, g_overflow, g_rx_pkts, g_rx_bytes;
 +static Mutex producer_lock;
 +
 +unsigned wg_ring_drops(void) { return atomic_load(&g_overflow); }
++unsigned wg_ring_depth(void) {
++    unsigned w = atomic_load_explicit(&g_write, memory_order_acquire);
++    unsigned r = atomic_load_explicit(&g_read, memory_order_acquire);
++    return w - r;
++}
++unsigned wg_relay_rx_pkts(void) { return atomic_load_explicit(&g_rx_pkts, memory_order_relaxed); }
++unsigned wg_relay_rx_kb(void) { return atomic_load_explicit(&g_rx_bytes, memory_order_relaxed) / 1024u; }
 
  void wg_set_relay_send(void (*send_fn)(const uint8_t*, const void*, size_t)) {
 +    mutexLock(&producer_lock);
@@ -244,7 +251,7 @@
 +        atomic_fetch_add(&g_overflow,1);
 +        return;
 +    }
-+    for (int tries = 0; tries < 2000; tries++) {
++    for (int tries = 0; tries < 40; tries++) {
 +        mutexLock(&producer_lock);
 +        unsigned w=atomic_load_explicit(&g_write,memory_order_relaxed);
 +        unsigned r=atomic_load_explicit(&g_read,memory_order_acquire);
@@ -253,6 +260,8 @@
 +            slot->len=len;
 +            memcpy(slot->data,data,len);
 +            atomic_store_explicit(&g_write,w+1,memory_order_release);
++            atomic_fetch_add_explicit(&g_rx_pkts, 1, memory_order_relaxed);
++            atomic_fetch_add_explicit(&g_rx_bytes, (unsigned)len, memory_order_relaxed);
 +            mutexUnlock(&producer_lock);
 +            return;
 +        }
@@ -360,3 +369,14 @@
      if (R_FAILED(rc2)) { rc->running = false; NB_INFO("[RELAY] thread create failed\n"); return; }
      threadStart(&rc->thread);
  }
+--- a/library/wg-nx/src/wg_thread.c
++++ b/library/wg-nx/src/wg_thread.c
+@@ -40,6 +40,7 @@ void wg_thread_set_affinity(WgThreadName name) {
+     switch (name) {
+         case WG_THREAD_NAME_RECV:
+-            svcSetThreadCoreMask(-3, 3, 0x4);  // Core 2
++            svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, 0x4);  // Core 2
++            svcSetThreadPriority(CUR_THREAD_HANDLE, 0x24);
+             break;
+         default:
+             break;
