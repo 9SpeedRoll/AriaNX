@@ -236,21 +236,87 @@ static bool ice_write(const void *data, size_t n, const struct sockaddr_in *dst)
     return false;
 }
 
+#define ICE_TX_SLOTS 128
+typedef struct {
+    struct sockaddr_in dst;
+    uint16_t len;
+    uint8_t data[1600];
+} IceTxSlot;
+static IceTxSlot ice_tx_ring[ICE_TX_SLOTS];
+static Mutex ice_tx_mu;
+static CondVar ice_tx_cv;
+static bool ice_tx_sync_init;
+static unsigned ice_tx_head, ice_tx_tail;
+static Thread ice_tx_thread;
+static bool ice_tx_started;
+
+static void ice_tx_worker(void *arg) {
+    (void)arg;
+    while (atomic_load(&ice_running)) {
+        mutexLock(&ice_tx_mu);
+        while (ice_tx_head == ice_tx_tail && atomic_load(&ice_running))
+            condvarWaitTimeout(&ice_tx_cv, &ice_tx_mu, 50000000ULL);
+        if (!atomic_load(&ice_running)) {
+            mutexUnlock(&ice_tx_mu);
+            break;
+        }
+        IceTxSlot slot = ice_tx_ring[ice_tx_tail & (ICE_TX_SLOTS - 1)];
+        ice_tx_tail++;
+        mutexUnlock(&ice_tx_mu);
+        int fd = ice.fd;
+        if (fd >= 0) {
+            ssize_t r = bsdSendTo(fd, slot.data, slot.len, MSG_DONTWAIT,
+                                  (const struct sockaddr *)&slot.dst, sizeof slot.dst);
+            if (r == (ssize_t)slot.len)
+                atomic_fetch_add(&ice_wg_tx, 1);
+            else {
+#ifdef __SWITCH__
+                atomic_store(&ice_last_err, g_bsdErrno);
+#else
+                atomic_store(&ice_last_err, errno);
+#endif
+                atomic_fetch_add(&ice_wg_tx_fail, 1);
+            }
+        }
+    }
+}
+
 // Never put another peer's WireGuard packet on the nominated socket.
+// Enqueues onto the async TX ring so callers (InputSend / lwIP) never block on
+// Switch bsd:u bsdSendTo() while holding enetMutex + g_lwip_mutex + ice_lock.
 static bool ice_send(const uint8_t *hash, const void *data, size_t n) {
-    if (!hash || !atomic_load(&ice_path))
+    if (!hash || !data || n == 0 || n > 1600 || !atomic_load(&ice_path))
         return false;
+    struct sockaddr_in dst;
     mutexLock(&ice_lock);
     bool match = ice.selected >= 0 && !memcmp(hash, ice.hash, 36);
-    bool sent = match && ice_write(data, n, &ice.pairs[ice.selected].dst);
+    if (match)
+        dst = ice.pairs[ice.selected].dst;
     mutexUnlock(&ice_lock);
-    if (match) {
+    if (!match)
+        return false;
+    if (!ice_tx_started) {
+        bool sent = ice_write(data, n, &dst);
         if (sent)
             atomic_fetch_add(&ice_wg_tx, 1);
         else
             atomic_fetch_add(&ice_wg_tx_fail, 1);
+        return sent;
     }
-    return sent;
+    mutexLock(&ice_tx_mu);
+    if (ice_tx_head - ice_tx_tail >= ICE_TX_SLOTS) {
+        // Drop oldest queued packet to keep input latency bounded.
+        ice_tx_tail++;
+        atomic_fetch_add(&ice_wg_tx_fail, 1);
+    }
+    IceTxSlot *slot = &ice_tx_ring[ice_tx_head & (ICE_TX_SLOTS - 1)];
+    slot->dst = dst;
+    slot->len = (uint16_t)n;
+    memcpy(slot->data, data, n);
+    ice_tx_head++;
+    condvarWakeOne(&ice_tx_cv);
+    mutexUnlock(&ice_tx_mu);
+    return true;
 }
 
 static void ice_check(NbPair *p, uint64_t now) {
@@ -515,6 +581,14 @@ static void ice_start(void) {
         bsdClose(fd);
         return;
     }
+    if (!ice_tx_sync_init) {
+        mutexInit(&ice_tx_mu);
+        condvarInit(&ice_tx_cv);
+        ice_tx_sync_init = true;
+    }
+    mutexLock(&ice_tx_mu);
+    ice_tx_head = ice_tx_tail = 0;
+    mutexUnlock(&ice_tx_mu);
     mutexLock(&ice_lock);
     ice.host = addr;
     ice.fd = fd;
@@ -524,6 +598,14 @@ static void ice_start(void) {
     if (ice_started && R_FAILED(threadStart(&ice_thread))) {
         threadClose(&ice_thread);
         ice_started = false;
+    }
+    if (ice_started) {
+        ice_tx_started =
+            R_SUCCEEDED(threadCreate(&ice_tx_thread, ice_tx_worker, NULL, NULL, 0x8000, 0x28, 1));
+        if (ice_tx_started && R_FAILED(threadStart(&ice_tx_thread))) {
+            threadClose(&ice_tx_thread);
+            ice_tx_started = false;
+        }
     }
     if (!ice_started) {
         bsdClose(fd);
@@ -535,6 +617,16 @@ static void ice_start(void) {
 
 static void ice_stop(void) {
     atomic_store(&ice_running, false);
+    if (ice_tx_sync_init) {
+        mutexLock(&ice_tx_mu);
+        condvarWakeAll(&ice_tx_cv);
+        mutexUnlock(&ice_tx_mu);
+    }
+    if (ice_tx_started) {
+        threadWaitForExit(&ice_tx_thread);
+        threadClose(&ice_tx_thread);
+        ice_tx_started = false;
+    }
     if (ice_started) {
         threadWaitForExit(&ice_thread);
         threadClose(&ice_thread);
