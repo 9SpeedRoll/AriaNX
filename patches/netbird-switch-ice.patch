@@ -79,7 +79,7 @@
 +    ice_stop();
      // Teardown order: stop every traffic PRODUCER before the layer it feeds,
      // or still-running threads call into freed state (UAF → permanent wedge).
-@@ -1540,6 +1551,49 @@
+@@ -1540,6 +1551,51 @@
                  len, ur->local_port, ntohs(ur->client_port), vid_count);
 -    if (sendto(ur->local_fd, buf, len, 0, (struct sockaddr*)&dest, sizeof(dest)) < 0) {
 -        // Drop silently on error (lwIP already handled the PCB, data is lost)
@@ -120,6 +120,8 @@
 +        if (!ip4addr_aton(ur->remote_host, &dest)) return 0;
 +        mutexLock(&g_lwip_mutex);
 +        if (ur->running && ur->pcb) {
++            if (ur->client_port == 0)
++                ur->client_port = htons(local_port);
 +            struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)len, PBUF_RAM);
 +            if (p) {
 +                memcpy(p->payload, data, len);
