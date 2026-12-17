@@ -29,3 +29,7 @@ artemis_*.json
 
 # Local archive of exported stashes / scratch patches (never committed)
 .archive/
+
+# Local build-time updater secrets (never committed)
+.env.updater.local
+.env*.local

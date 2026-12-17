@@ -1,4 +1,5 @@
 #include "about_tab.hpp"
+#include "SwitchAutoUpdater.hpp"
 #include <fmt/core.h>
 
 #include <utility>
@@ -22,6 +23,116 @@ AboutTab::AboutTab() {
 
     versionLabel->setSubtitle(fmt::format(
         fmt::runtime("about/version"_i18n), APP_VERSION));
+
+#ifdef __SWITCH__
+    checkUpdate->setText("Check for Update");
+    checkUpdate->setDetailText(fmt::format("v{}", APP_VERSION));
+    checkUpdate->addGestureRecognizer(new TapGestureRecognizer(checkUpdate));
+    checkUpdate->registerClickAction([this](View*) {
+        if (updateBusy) {
+            return true;
+        }
+        updateBusy = true;
+        checkUpdate->setDetailText("Checking...");
+        auto aliveGuard = alive;
+
+        artemis::updater::checkForUpdateAsync(
+            [this, aliveGuard](const artemis::updater::ReleaseInfo& info) {
+                if (!*aliveGuard) {
+                    return;
+                }
+                if (!info.error.empty()) {
+                    updateBusy = false;
+                    checkUpdate->setDetailText("Check failed");
+                    auto* dlg = new brls::Dialog(
+                        fmt::format("Update check failed:\n{}", info.error));
+                    dlg->addButton("OK", [] {});
+                    dlg->open();
+                    return;
+                }
+                if (!info.available) {
+                    updateBusy = false;
+                    checkUpdate->setDetailText(
+                        fmt::format("Up to date ({})", info.tag));
+                    return;
+                }
+
+                updateBusy = false;
+                checkUpdate->setDetailText(
+                    fmt::format("Available: {}", info.tag));
+
+                std::string prompt = fmt::format(
+                    "Update {} is available (current: v{}).\n"
+                    "Target: {}\n\n"
+                    "Download and install now?",
+                    info.tag, APP_VERSION, artemis::updater::currentNroPath());
+                auto* dlg = new brls::Dialog(prompt);
+                dlg->addButton("Cancel", [] {});
+                dlg->addButton("Install", [this, aliveGuard, info]() {
+                    if (*aliveGuard) {
+                        if (updateBusy) {
+                            return;
+                        }
+                        updateBusy = true;
+                        checkUpdate->setDetailText("Downloading 0%");
+                    }
+                    artemis::updater::downloadAndInstallAsync(
+                        info,
+                        [this, aliveGuard](int pct) {
+                            if (*aliveGuard) {
+                                checkUpdate->setDetailText(
+                                    fmt::format("Downloading {}%", pct));
+                            }
+                        },
+                        [this, aliveGuard, tag = info.tag](
+                            const artemis::updater::InstallResult& res) {
+                            if (*aliveGuard) {
+                                updateBusy = false;
+                            }
+                            if (!res.ok) {
+                                if (*aliveGuard) {
+                                    checkUpdate->setDetailText("Install failed");
+                                }
+                                auto* errDlg = new brls::Dialog(fmt::format(
+                                    "Update install failed:\n{}", res.error));
+                                errDlg->addButton("OK", [] {});
+                                errDlg->open();
+                                return;
+                            }
+
+                            if (*aliveGuard) {
+                                checkUpdate->setDetailText(
+                                    fmt::format("Installed {}", tag));
+                            }
+                            auto* doneDlg = new brls::Dialog(fmt::format(
+                                "Installed {} to:\n{}\n\n"
+                                "Relaunch now to load the new version?",
+                                tag, res.installedPath));
+                            doneDlg->addButton("Later", [] {});
+                            doneDlg->addButton(
+                                "Relaunch",
+                                [path = res.installedPath]() {
+                                    if (!artemis::updater::relaunchUpdatedNro(
+                                            path)) {
+                                        auto* manualDlg = new brls::Dialog(
+                                            "Update installed, but your loader "
+                                            "does not support auto-relaunch.\n"
+                                            "Please close and reopen Artemis "
+                                            "Switch manually.");
+                                        manualDlg->addButton("OK", [] {});
+                                        manualDlg->open();
+                                    }
+                                });
+                            doneDlg->open();
+                        });
+                });
+                dlg->open();
+            });
+        return true;
+    });
+#else
+    checkUpdate->setVisibility(brls::Visibility::GONE);
+#endif
 
     std::string githubLink = "https://github.com/antoinebou12/Artemis-Switch";
     github->addGestureRecognizer(new TapGestureRecognizer(github));
@@ -88,5 +199,7 @@ AboutTab::AboutTab() {
         return true;
     });
 }
+
+AboutTab::~AboutTab() { *alive = false; }
 
 brls::View* AboutTab::create() { return new AboutTab(); }
