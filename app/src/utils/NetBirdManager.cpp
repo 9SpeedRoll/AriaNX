@@ -13,6 +13,7 @@
 #include "client.h"
 extern "C" {
 #include "netbird.h"
+void netbird_set_direct_udp(bool enabled);
 }
 #endif
 
@@ -140,6 +141,7 @@ bool NetBirdManager::ensure_connected() {
     }
 
     char error[256]{};
+    netbird_set_direct_udp(Settings::instance().netbird_direct_udp());
     const int result = netbird_init(config.server.c_str(), config.setupKey.c_str(),
                                     error, sizeof(error));
     if (result != 0) {

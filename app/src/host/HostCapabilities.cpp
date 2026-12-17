@@ -186,7 +186,11 @@ HostCapabilities HostCapabilityPolicy::detect(const HostMetadata& metadata) {
             contains(metadata.appVersion, "foundation") ||
             contains(metadata.gfeVersion, "foundation") ||
             contains(metadata.gsVersion, "foundation") ||
-            extension(metadata.advertisedExtensions, "foundation");
+            contains(metadata.appVersion, "alkaloid") ||
+            contains(metadata.gfeVersion, "alkaloid") ||
+            contains(metadata.gsVersion, "alkaloid") ||
+            extension(metadata.advertisedExtensions, "foundation") ||
+            extension(metadata.advertisedExtensions, "alkaloid");
         if (explicitFoundation)
             return foundationSunshine();
 

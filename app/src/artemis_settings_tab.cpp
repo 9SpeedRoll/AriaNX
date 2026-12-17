@@ -43,6 +43,10 @@
 #include "vpn/WireGuardManager.hpp"
 #endif
 
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+extern "C" void netbird_set_direct_udp(bool enabled);
+#endif
+
 #if defined(__SWITCH__) && (defined(ENABLE_NETBIRD) || defined(ENABLE_WIREGUARD) || defined(ENABLE_TAILSCALE))
 #include <borealis/core/task.hpp>
 #include <fstream>
@@ -624,6 +628,16 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
         return true;
     });
 
+    netbirdDirectUdp->init(
+        "NetBird Direct UDP (ICE)", Settings::instance().netbird_direct_udp(),
+        [](bool enabled) {
+            Settings::instance().set_netbird_direct_udp(enabled);
+            Settings::instance().save();
+#if defined(ENABLE_NETBIRD)
+            netbird_set_direct_udp(enabled);
+#endif
+        });
+
     const auto showTailscaleKeyPath = [this](const std::string& configured) {
         const auto loaded = artemis::tailscale::loadAuthKeyFile(
             Settings::instance().working_dir(), configured);
@@ -883,6 +897,7 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
     wireguardConfigPath->removeFromSuperView(true);
     netbirdServer->removeFromSuperView(true);
     netbirdSetupKey->removeFromSuperView(true);
+    netbirdDirectUdp->removeFromSuperView(true);
     tailscaleAuthKeyPath->removeFromSuperView(true);
     tailscaleDirectConnections->removeFromSuperView(true);
     remoteAccessPreferLan->removeFromSuperView(true);
@@ -981,6 +996,7 @@ void ArtemisSettingsTab::refreshRemoteAccessRows() {
     show(wireguardConfigPath, visible.wireGuard);
     show(netbirdServer, visible.netBird);
     show(netbirdSetupKey, visible.netBird);
+    show(netbirdDirectUdp, visible.netBird);
     show(tailscaleAuthKeyPath, visible.tailscale);
     show(tailscaleDirectConnections, visible.tailscale);
 

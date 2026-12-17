@@ -151,3 +151,79 @@
 +
      return s;
  }
+--- a/enet/unix.c
++++ b/enet/unix.c
+@@ -612,17 +612,41 @@
++extern void artemis_fast_udp_unregister(int fd);
++extern int artemis_fast_udp_enet_send(int fd, uint16_t local_port, const void* data, size_t len);
++extern int artemis_fast_udp_enet_recv(int fd, char* buf, int size);
++extern int artemis_fast_udp_enet_wait(int fd, uint32_t* condition, uint32_t timeout_ms);
++
+ void
+ enet_socket_destroy (ENetSocket socket)
+ {
+-    if (socket != -1)
++    if (socket != -1) {
++      artemis_fast_udp_unregister((int)socket);
+       close (socket);
++    }
+ }
+ 
+ int
+ enet_socket_send (ENetSocket socket,
+                   const ENetAddress * peerAddress,
+                   const ENetAddress * localAddress,
+                   const ENetBuffer * buffers,
+                   size_t bufferCount)
+ {
+     int sentLength;
++
++    if (peerAddress != NULL && peerAddress->address.ss_family == AF_INET) {
++        const struct sockaddr_in *sin = (const struct sockaddr_in *)&peerAddress->address;
++        if (sin->sin_addr.s_addr == htonl(INADDR_LOOPBACK) && ntohs(sin->sin_port) == 47999) {
++            unsigned char flat[2048];
++            size_t total = 0, bi;
++            for (bi = 0; bi < bufferCount; bi++) {
++                if (total + buffers[bi].dataLength > sizeof(flat)) { total = 0; break; }
++                memcpy(flat + total, buffers[bi].data, buffers[bi].dataLength);
++                total += buffers[bi].dataLength;
++            }
++            if (total > 0) {
++                int fast = artemis_fast_udp_enet_send((int)socket, 47999, flat, total);
++                if (fast >= 0) return fast;
++            }
++        }
++    }
+ 
+ #ifdef NO_MSGAPI
+@@ -771,4 +795,19 @@
+ {
+     int recvLength;
+ 
++    if (bufferCount >= 1) {
++        int fast = artemis_fast_udp_enet_recv((int)socket, (char*)buffers[0].data, (int)buffers[0].dataLength);
++        if (fast != -2) {
++            if (fast > 0 && peerAddress != NULL) {
++                struct sockaddr_in *sin = (struct sockaddr_in *)&peerAddress->address;
++                memset(sin, 0, sizeof(*sin));
++                sin->sin_family = AF_INET;
++                sin->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++                sin->sin_port = htons(47999);
++                peerAddress->addressLength = sizeof(*sin);
++            }
++            return fast;
++        }
++    }
++
+ #ifdef NO_MSGAPI
+@@ -891,4 +930,10 @@
+ int
+ enet_socket_wait (ENetSocket socket, enet_uint32 * condition, enet_uint32 timeout)
+ {
++    {
++        int fast = artemis_fast_udp_enet_wait((int)socket, (uint32_t*)condition, (uint32_t)timeout);
++        if (fast != -2)
++            return fast;
++    }
++
+ #ifdef HAS_POLL

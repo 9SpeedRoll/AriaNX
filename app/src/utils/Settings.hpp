@@ -389,6 +389,13 @@ class Settings : public Singleton<Settings> {
         return m_tailscale_direct_connections;
     }
 
+    void set_netbird_direct_udp(bool enabled) {
+        m_netbird_direct_udp = enabled;
+    }
+    [[nodiscard]] bool netbird_direct_udp() const {
+        return m_netbird_direct_udp;
+    }
+
     void set_remote_access_prefer_lan(bool prefer) {
         m_remote_access_prefer_lan = prefer;
     }
@@ -638,6 +645,7 @@ class Settings : public Singleton<Settings> {
     std::string m_tailscale_auth_key_path;
     bool m_remote_access_prefer_lan = true;
     bool m_tailscale_direct_connections = false;
+    bool m_netbird_direct_udp = false;
     bool m_remote_access_auto_connect = false;
     bool m_show_host_web_config = true;
     bool m_show_performance_tab = true;

@@ -45,6 +45,20 @@ extern unsigned wg_prof_take_decrypt_us(void);
 extern unsigned wg_prof_take_ws_us(void);
 extern void artemis_fast_udp_stats(unsigned*, unsigned*, unsigned*, unsigned*);
 static atomic_uint prof_lwip_us, prof_send_us, prof_udp_out, prof_udp_retries;
+static atomic_bool ice_enabled = false;
+static void ice_start(void);
+static void ice_stop(void);
+void netbird_set_direct_udp(bool enabled) {
+    bool prev = atomic_exchange(&ice_enabled, enabled);
+    if (enabled == prev)
+        return;
+    if (g_ready) {
+        if (enabled)
+            ice_start();
+        else
+            ice_stop();
+    }
+}
 static uint64_t ice_now(void) { return armGetSystemTick() / 19200; }
 unsigned netbird_forward_drops(void) {
     return atomic_load(&ice_drops) + atomic_load(&ice_sendq_drops) + atomic_load(&ice_udp_drops) +
@@ -75,8 +89,8 @@ void netbird_ice_diag(char *out, size_t cap) {
     unsigned fast_act = 0, fast_push = 0, fast_pop = 0, fast_drop = 0;
     artemis_fast_udp_stats(&fast_act, &fast_push, &fast_pop, &fast_drop);
     snprintf(out, cap,
-             "drops=%u(sq=%u,udp=%u,ring=%u) ring=%u fast=%u(%u/%u/d%u) | 1s: pkt=%u kb=%u out=%u ret=%u ws=%ums wg=%ums lwip=%ums send=%ums",
-             netbird_forward_drops(), atomic_load(&ice_sendq_drops),
+             "direct=%d drops=%u(sq=%u,udp=%u,ring=%u) ring=%u fast=%u(%u/%u/d%u) | 1s: pkt=%u kb=%u out=%u ret=%u ws=%ums wg=%ums lwip=%ums send=%ums",
+             atomic_load(&ice_path), netbird_forward_drops(), atomic_load(&ice_sendq_drops),
              atomic_load(&ice_udp_drops), wg_ring_drops(), wg_ring_depth(),
              fast_act, fast_push, fast_pop, fast_drop,
              rx_pkt, rx_kb, udp_out, udp_ret, ws_ms, wg_ms, lwip_ms, send_ms);
@@ -459,9 +473,8 @@ static void ice_worker(void *unused) {
 }
 
 static void ice_start(void) {
-    // Keep NetBird on the TCP/TLS relay: direct UDP ICE suffered ~95% packet
-    // loss (35-55 pkt/s, 23s ENet RTT, 0/4 STUN replies) on real Switch hardware.
-    return;
+    if (!atomic_load(&ice_enabled) || ice_started)
+        return;
     int fd = bsdSocket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (fd < 0)
         return;

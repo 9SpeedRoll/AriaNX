@@ -551,6 +551,11 @@ void Settings::load() {
                 m_tailscale_direct_connections = json_typeof(direct) == JSON_TRUE;
             }
 
+            if (json_t* nb_direct = json_object_get(
+                    settings, "netbird_direct_udp")) {
+                m_netbird_direct_udp = json_typeof(nb_direct) == JSON_TRUE;
+            }
+
             if (json_t* remote_access_prefer_lan =
                     json_object_get(settings, "remote_access_prefer_lan")) {
                 m_remote_access_prefer_lan =
@@ -935,6 +940,9 @@ void Settings::save() {
             json_object_set_new(settings, "tailscale_direct_connections",
                                 m_tailscale_direct_connections ? json_true()
                                                                : json_false());
+            json_object_set_new(settings, "netbird_direct_udp",
+                                m_netbird_direct_udp ? json_true()
+                                                     : json_false());
             json_object_set_new(settings, "remote_access_prefer_lan",
                                 m_remote_access_prefer_lan ? json_true() : json_false());
             json_object_set_new(settings, "remote_access_auto_connect",

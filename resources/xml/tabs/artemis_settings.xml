@@ -40,6 +40,7 @@
     <brls:DetailCell id="wireguard_config_path"/>
     <brls:DetailCell id="netbird_server"/>
     <brls:DetailCell id="netbird_setup_key"/>
+    <brls:BooleanCell id="netbird_direct_udp"/>
     <brls:DetailCell id="tailscale_auth_key_path"/>
     <brls:BooleanCell id="tailscale_direct_connections"/>
     <brls:BooleanCell id="remote_access_prefer_lan"/>

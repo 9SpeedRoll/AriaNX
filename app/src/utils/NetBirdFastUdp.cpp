@@ -6,6 +6,7 @@
 #include <switch.h>
 
 extern "C" bool netbird_is_ready(void);
+extern "C" int netbird_fast_udp_tx(uint16_t local_port, const void* data, size_t len);
 
 namespace {
 
@@ -189,6 +190,77 @@ void artemis_fast_udp_stats(unsigned* active_out, unsigned* push_out,
     if (drop_out) *drop_out = __atomic_exchange_n(&g_fastDrop, 0, __ATOMIC_RELAXED);
 }
 
+int artemis_fast_udp_enet_send(int fd, uint16_t local_port, const void* data, size_t len) {
+    if (fd < 0 || !data || len == 0 || !netbird_is_ready())
+        return -2;
+    artemis_fast_udp_register(fd, local_port);
+    if (netbird_fast_udp_tx(local_port, data, len))
+        return static_cast<int>(len);
+    return -2;
+}
+
+int artemis_fast_udp_enet_recv(int fd, char* buf, int size) {
+    if (fd < 0 || !buf || size <= 0 || !g_tableInit)
+        return -2;
+    FastUdpChannel* target = nullptr;
+    for (auto& ch : g_channels) {
+        if (ch.active && ch.fd == fd) {
+            target = &ch;
+            break;
+        }
+    }
+    if (!target)
+        return -2;
+    mutexLock(&target->mu);
+    if (!target->active || target->fd != fd || !target->ring) {
+        mutexUnlock(&target->mu);
+        return -2;
+    }
+    if (target->head == target->tail) {
+        mutexUnlock(&target->mu);
+        return 0;
+    }
+    const FastUdpSlot& slot = target->ring[target->tail & (kRingSlots - 1)];
+    const int n = slot.len <= static_cast<uint16_t>(size) ? static_cast<int>(slot.len) : size;
+    std::memcpy(buf, slot.data, static_cast<size_t>(n));
+    target->tail++;
+    __atomic_fetch_add(&g_fastPop, 1, __ATOMIC_RELAXED);
+    mutexUnlock(&target->mu);
+    return n;
+}
+
+int artemis_fast_udp_enet_wait(int fd, uint32_t* condition, uint32_t timeout_ms) {
+    if (fd < 0 || !condition || !g_tableInit)
+        return -2;
+    FastUdpChannel* target = nullptr;
+    for (auto& ch : g_channels) {
+        if (ch.active && ch.fd == fd) {
+            target = &ch;
+            break;
+        }
+    }
+    if (!target)
+        return -2;
+    const uint32_t want = *condition;
+    uint32_t ready = 0;
+    if (want & 1u) // ENET_SOCKET_WAIT_SEND
+        ready |= 1u;
+    if (want & 2u) { // ENET_SOCKET_WAIT_RECEIVE
+        mutexLock(&target->mu);
+        if (target->active && target->fd == fd) {
+            if (target->head == target->tail && timeout_ms > 0 && ready == 0) {
+                condvarWaitTimeout(&target->cv, &target->mu,
+                                   static_cast<u64>(timeout_ms) * 1000000ULL);
+            }
+            if (target->active && target->fd == fd && target->head != target->tail)
+                ready |= 2u;
+        }
+        mutexUnlock(&target->mu);
+    }
+    *condition = ready;
+    return 0;
+}
+
 } // extern "C"
 
 #else
@@ -204,6 +276,9 @@ void artemis_fast_udp_stats(unsigned* a, unsigned* p, unsigned* o, unsigned* d) 
     if (o) *o = 0;
     if (d) *d = 0;
 }
+int artemis_fast_udp_enet_send(int, uint16_t, const void*, size_t) { return -2; }
+int artemis_fast_udp_enet_recv(int, char*, int) { return -2; }
+int artemis_fast_udp_enet_wait(int, uint32_t*, uint32_t) { return -2; }
 } // extern "C"
 
 #endif

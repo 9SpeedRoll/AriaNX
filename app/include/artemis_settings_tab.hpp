@@ -46,6 +46,7 @@ private:
     BRLS_BIND(brls::DetailCell, wireguardConfigPath, "wireguard_config_path");
     BRLS_BIND(brls::DetailCell, netbirdServer, "netbird_server");
     BRLS_BIND(brls::DetailCell, netbirdSetupKey, "netbird_setup_key");
+    BRLS_BIND(brls::BooleanCell, netbirdDirectUdp, "netbird_direct_udp");
     BRLS_BIND(brls::DetailCell, tailscaleAuthKeyPath, "tailscale_auth_key_path");
     BRLS_BIND(brls::BooleanCell, tailscaleDirectConnections, "tailscale_direct_connections");
     BRLS_BIND(brls::BooleanCell, remoteAccessPreferLan, "remote_access_prefer_lan");

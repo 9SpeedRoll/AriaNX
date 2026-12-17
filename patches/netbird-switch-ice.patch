@@ -79,7 +79,7 @@
 +    ice_stop();
      // Teardown order: stop every traffic PRODUCER before the layer it feeds,
      // or still-running threads call into freed state (UAF → permanent wedge).
-@@ -1540,5 +1551,25 @@
+@@ -1540,6 +1551,49 @@
                  len, ur->local_port, ntohs(ur->client_port), vid_count);
 -    if (sendto(ur->local_fd, buf, len, 0, (struct sockaddr*)&dest, sizeof(dest)) < 0) {
 -        // Drop silently on error (lwIP already handled the PCB, data is lost)
@@ -108,6 +108,30 @@
 +    else
 +        atomic_fetch_add(&ice_udp_drops, 1);
      pbuf_free(p);
++}
++
++int netbird_fast_udp_tx(uint16_t local_port, const void *data, size_t len) {
++    if (!g_ready || !data || len == 0 || len > 2048) return 0;
++    for (int i = 0; i < UDP_RELAY_COUNT; i++) {
++        UdpRelay *ur = &g_udp_relays[i];
++        if (!ur->running || ur->local_port != local_port || !ur->pcb) continue;
++        uint16_t dst_port = nb_destination(&g_proxy.ports, local_port);
++        ip4_addr_t dest;
++        if (!ip4addr_aton(ur->remote_host, &dest)) return 0;
++        mutexLock(&g_lwip_mutex);
++        if (ur->running && ur->pcb) {
++            struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)len, PBUF_RAM);
++            if (p) {
++                memcpy(p->payload, data, len);
++                udp_sendto(ur->pcb, p, &dest, dst_port);
++                pbuf_free(p);
++            }
++        }
++        mutexUnlock(&g_lwip_mutex);
++        return 1;
++    }
++    return 0;
+ }
 --- a/source/signal_client.c
 +++ b/source/signal_client.c
 @@ -105,7 +105,10 @@
