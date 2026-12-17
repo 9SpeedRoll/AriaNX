@@ -84,8 +84,8 @@
 -    if (sendto(ur->local_fd, buf, len, 0, (struct sockaddr*)&dest, sizeof(dest)) < 0) {
 -        // Drop silently on error (lwIP already handled the PCB, data is lost)
 -    }
-+    extern int artemis_fast_udp_push(uint16_t client_port_net, const void *data, size_t len);
-+    if (artemis_fast_udp_push(ur->client_port, buf, len)) {
++    extern int artemis_fast_udp_push(uint16_t local_port, const void *data, size_t len);
++    if (artemis_fast_udp_push(ur->local_port, buf, len)) {
 +        atomic_fetch_add_explicit(&prof_udp_out, 1, memory_order_relaxed);
 +        pbuf_free(p);
 +        return;

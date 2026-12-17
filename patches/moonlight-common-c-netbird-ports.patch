@@ -139,18 +139,15 @@
  #if defined(LC_WINDOWS) && !defined(NXDK)
      closesocket(s);
  #else
-@@ -403,5 +413,16 @@
+@@ -403,5 +413,13 @@
  #endif
      }
  
 +#if defined(__SWITCH__)
 +    if (addressFamily == AF_INET &&
-+        (socketQosType == SOCK_QOS_TYPE_VIDEO || socketQosType == SOCK_QOS_TYPE_AUDIO)) {
-+        struct sockaddr_in bound;
-+        SOCKADDR_LEN blen = sizeof(bound);
-+        if (getsockname(s, (struct sockaddr*)&bound, &blen) == 0 && bound.sin_port != 0) {
-+            artemis_fast_udp_register((int)s, bound.sin_port);
-+        }
++        (socketQosType == SOCK_QOS_TYPE_VIDEO || socketQosType == SOCK_QOS_TYPE_AUDIO) &&
++        ((const struct sockaddr_in*)&RemoteAddr)->sin_addr.s_addr == htonl(INADDR_LOOPBACK)) {
++        artemis_fast_udp_register((int)s, socketQosType == SOCK_QOS_TYPE_VIDEO ? 47998 : 48000);
 +    }
 +#endif
 +

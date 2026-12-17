@@ -43,6 +43,7 @@ extern unsigned wg_prof_take_rx_pkts(void);
 extern unsigned wg_prof_take_rx_kb(void);
 extern unsigned wg_prof_take_decrypt_us(void);
 extern unsigned wg_prof_take_ws_us(void);
+extern void artemis_fast_udp_stats(unsigned*, unsigned*, unsigned*, unsigned*);
 static atomic_uint prof_lwip_us, prof_send_us, prof_udp_out, prof_udp_retries;
 static uint64_t ice_now(void) { return armGetSystemTick() / 19200; }
 unsigned netbird_forward_drops(void) {
@@ -71,10 +72,13 @@ void netbird_ice_diag(char *out, size_t cap) {
     unsigned ws_ms = wg_prof_take_ws_us() / 1000u;
     unsigned rx_pkt = wg_prof_take_rx_pkts();
     unsigned rx_kb = wg_prof_take_rx_kb();
+    unsigned fast_act = 0, fast_push = 0, fast_pop = 0, fast_drop = 0;
+    artemis_fast_udp_stats(&fast_act, &fast_push, &fast_pop, &fast_drop);
     snprintf(out, cap,
-             "drops=%u(sq=%u,udp=%u,ring=%u) ring=%u | 1s: pkt=%u kb=%u out=%u ret=%u ws=%ums wg=%ums lwip=%ums send=%ums",
+             "drops=%u(sq=%u,udp=%u,ring=%u) ring=%u fast=%u(%u/%u/d%u) | 1s: pkt=%u kb=%u out=%u ret=%u ws=%ums wg=%ums lwip=%ums send=%ums",
              netbird_forward_drops(), atomic_load(&ice_sendq_drops),
              atomic_load(&ice_udp_drops), wg_ring_drops(), wg_ring_depth(),
+             fast_act, fast_push, fast_pop, fast_drop,
              rx_pkt, rx_kb, udp_out, udp_ret, ws_ms, wg_ms, lwip_ms, send_ms);
 }
 static bool ice_equal(const struct sockaddr_in *a, const struct sockaddr_in *b) {

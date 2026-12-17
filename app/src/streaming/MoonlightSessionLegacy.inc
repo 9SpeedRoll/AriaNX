@@ -469,6 +469,8 @@ void MoonlightSession::start(ServerCallback<bool> callback, bool is_sunshine) {
                     auto m_data = GameStreamClient::instance().server_data(m_address);
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
                     m_netbird = m_data.netbirdProxy;
+                    if (m_netbird && m_config.packetSize > 1024)
+                        m_config.packetSize = 1024;
 #endif
 
                     // Advisory: if the host does not advertise the requested

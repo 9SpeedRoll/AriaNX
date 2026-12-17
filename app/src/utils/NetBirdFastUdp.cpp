@@ -33,6 +33,9 @@ struct FastUdpChannel {
 Mutex g_tableMutex;
 bool g_tableInit = false;
 FastUdpChannel g_channels[kMaxChannels];
+uint32_t g_fastPush = 0;
+uint32_t g_fastPop = 0;
+uint32_t g_fastDrop = 0;
 
 void ensureInit() {
     if (!g_tableInit) {
@@ -117,11 +120,13 @@ int artemis_fast_udp_push(uint16_t client_port_net, const void* data, size_t len
         if (ch.head - ch.tail >= kRingSlots) {
             // Never block the WireGuard receive thread; drop the oldest unread packet.
             ch.tail++;
+            __atomic_fetch_add(&g_fastDrop, 1, __ATOMIC_RELAXED);
         }
         FastUdpSlot& slot = ch.ring[ch.head & (kRingSlots - 1)];
         slot.len = static_cast<uint16_t>(len);
         std::memcpy(slot.data, data, len);
         ch.head++;
+        __atomic_fetch_add(&g_fastPush, 1, __ATOMIC_RELAXED);
         condvarWakeOne(&ch.cv);
         mutexUnlock(&ch.mu);
         return 1;
@@ -164,8 +169,24 @@ int artemis_fast_udp_recv(int fd, char* buf, int size, int timeout_ms) {
     const int n = slot.len <= static_cast<uint16_t>(size) ? static_cast<int>(slot.len) : size;
     std::memcpy(buf, slot.data, static_cast<size_t>(n));
     target->tail++;
+    __atomic_fetch_add(&g_fastPop, 1, __ATOMIC_RELAXED);
     mutexUnlock(&target->mu);
     return n;
+}
+
+void artemis_fast_udp_stats(unsigned* active_out, unsigned* push_out,
+                            unsigned* pop_out, unsigned* drop_out) {
+    unsigned act = 0;
+    if (g_tableInit) {
+        for (const auto& ch : g_channels) {
+            if (ch.active)
+                act++;
+        }
+    }
+    if (active_out) *active_out = act;
+    if (push_out) *push_out = __atomic_exchange_n(&g_fastPush, 0, __ATOMIC_RELAXED);
+    if (pop_out) *pop_out = __atomic_exchange_n(&g_fastPop, 0, __ATOMIC_RELAXED);
+    if (drop_out) *drop_out = __atomic_exchange_n(&g_fastDrop, 0, __ATOMIC_RELAXED);
 }
 
 } // extern "C"
@@ -177,6 +198,12 @@ void artemis_fast_udp_register(int, uint16_t) {}
 void artemis_fast_udp_unregister(int) {}
 int artemis_fast_udp_push(uint16_t, const void*, size_t) { return 0; }
 int artemis_fast_udp_recv(int, char*, int, int) { return -2; }
+void artemis_fast_udp_stats(unsigned* a, unsigned* p, unsigned* o, unsigned* d) {
+    if (a) *a = 0;
+    if (p) *p = 0;
+    if (o) *o = 0;
+    if (d) *d = 0;
+}
 } // extern "C"
 
 #endif
