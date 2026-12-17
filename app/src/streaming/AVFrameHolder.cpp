@@ -218,6 +218,18 @@ bool AVFrameQueue::push(AVFrame* item) {
                 }
                 if (lowLatency) {
                     resetLLFilterLocked();
+                    const auto step = std::chrono::nanoseconds(static_cast<int64_t>(
+                        streamFps > 0 ? 1.0e9 / streamFps : 1.0e9 / 60.0));
+                    for (size_t i = 0; i < queue.size(); ++i) {
+                        queue[i].timeEstimate = now + step * static_cast<int64_t>(i);
+                    }
+                    if (!queue.empty()) {
+                        ll_firstArrival = false;
+                        ll_lastArrival = now;
+                        ll_smoothedIntervalNs = static_cast<double>(step.count());
+                        ll_jitterNs = ll_smoothedIntervalNs * 0.1;
+                        ll_lastDeadline = queue.back().timeEstimate;
+                    }
                 } else {
                     resetArrivalRateEstimatorLocked();
                     playoutResyncNeeded = true;
@@ -723,6 +735,18 @@ bool AVFrameQueue::pushTransferredLocked(AVFrame* item,
         }
         if (lowLatency) {
             resetLLFilterLocked();
+            const auto step = std::chrono::nanoseconds(static_cast<int64_t>(
+                streamFps > 0 ? 1.0e9 / streamFps : 1.0e9 / 60.0));
+            for (size_t i = 0; i < queue.size(); ++i) {
+                queue[i].timeEstimate = now + step * static_cast<int64_t>(i);
+            }
+            if (!queue.empty()) {
+                ll_firstArrival = false;
+                ll_lastArrival = now;
+                ll_smoothedIntervalNs = static_cast<double>(step.count());
+                ll_jitterNs = ll_smoothedIntervalNs * 0.1;
+                ll_lastDeadline = queue.back().timeEstimate;
+            }
         } else {
             resetArrivalRateEstimatorLocked();
             playoutResyncNeeded = true;
@@ -829,6 +853,21 @@ void AVFrameQueue::updateLLFilterLocked(
         std::chrono::duration_cast<std::chrono::nanoseconds>(now - ll_lastArrival).count());
     ll_lastArrival = now;
 
+    const double nominalNs = streamFps > 0
+        ? 1.0e9 / static_cast<double>(streamFps)
+        : 1.0e9 / 60.0;
+    // A multi-hundred-ms or multi-second cellular stall must not poison the
+    // interval/jitter estimator for dozens of subsequent frames.
+    if (measuredNs > std::max(250.0e6, nominalNs * 4.0)) {
+        const auto step = std::chrono::nanoseconds(static_cast<int64_t>(nominalNs));
+        ll_smoothedIntervalNs = nominalNs;
+        ll_intervalVelocityNs = 0.0;
+        ll_jitterNs           = nominalNs * 0.1;
+        ll_lastDeadline       = now + step;
+        outNextEstimate       = ll_lastDeadline;
+        return;
+    }
+
     // Predict where we expected the interval to be.
     const double predictedInterval = ll_smoothedIntervalNs + ll_intervalVelocityNs;
     const double predError         = measuredNs - predictedInterval;
@@ -866,8 +905,15 @@ void AVFrameQueue::updateLLFilterLocked(
     const auto step = std::chrono::nanoseconds(static_cast<int64_t>(
         streamFps > 0 ? 1.0e9 / streamFps : ll_smoothedIntervalNs));
     const auto predicted = ll_lastDeadline + step;
-    ll_lastDeadline = outNextEstimate =
-        (predicted < now - step || predicted > now + step * 2) ? now : predicted;
+    if (predicted < now - step || predicted > now + step * 2) {
+        ll_lastDeadline = now;
+    } else if (std::abs(predError) < static_cast<double>(step.count()) * 0.25 &&
+               predicted < now + step) {
+        ll_lastDeadline = predicted + (now + step - predicted) / 16;
+    } else {
+        ll_lastDeadline = predicted;
+    }
+    outNextEstimate = ll_lastDeadline;
 }
 
 void AVFrameQueue::resetLLFilterLocked() {

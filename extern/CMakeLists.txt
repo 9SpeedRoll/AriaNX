@@ -37,13 +37,13 @@ foreach(ARTEMIS_COMMON_C_PATCH IN LISTS ARTEMIS_COMMON_C_PATCHES)
     get_filename_component(ARTEMIS_COMMON_C_PATCH_NAME
                            "${ARTEMIS_COMMON_C_PATCH}" NAME)
     execute_process(
-        COMMAND "${GIT_EXECUTABLE}" apply --check "${ARTEMIS_COMMON_C_PATCH}"
+        COMMAND "${GIT_EXECUTABLE}" apply --ignore-whitespace --check "${ARTEMIS_COMMON_C_PATCH}"
         WORKING_DIRECTORY "${ARTEMIS_COMMON_C_PATCHED}"
         RESULT_VARIABLE ARTEMIS_PATCH_CHECK
         OUTPUT_QUIET ERROR_QUIET)
     if(ARTEMIS_PATCH_CHECK EQUAL 0)
         execute_process(
-            COMMAND "${GIT_EXECUTABLE}" apply "${ARTEMIS_COMMON_C_PATCH}"
+            COMMAND "${GIT_EXECUTABLE}" apply --ignore-whitespace "${ARTEMIS_COMMON_C_PATCH}"
             WORKING_DIRECTORY "${ARTEMIS_COMMON_C_PATCHED}"
             RESULT_VARIABLE ARTEMIS_PATCH_RESULT)
         if(NOT ARTEMIS_PATCH_RESULT EQUAL 0)
@@ -52,7 +52,7 @@ foreach(ARTEMIS_COMMON_C_PATCH IN LISTS ARTEMIS_COMMON_C_PATCHES)
         endif()
     else()
         execute_process(
-            COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${ARTEMIS_COMMON_C_PATCH}"
+            COMMAND "${GIT_EXECUTABLE}" apply --ignore-whitespace --reverse --check "${ARTEMIS_COMMON_C_PATCH}"
             WORKING_DIRECTORY "${ARTEMIS_COMMON_C_PATCHED}"
             RESULT_VARIABLE ARTEMIS_PATCH_ALREADY_APPLIED
             OUTPUT_QUIET ERROR_QUIET)

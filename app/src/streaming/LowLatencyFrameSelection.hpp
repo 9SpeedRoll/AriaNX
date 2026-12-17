@@ -26,10 +26,10 @@ bool prepareLatestFrame(std::deque<Frame>& queue,
         return false;
     }
 
-    // At matched refresh rates the next arrival often precedes the draw by
-    // a few ms. Consuming it early alternates skips with repeated frames.
-    while (queue.size() > 1 &&
-           (backlogged || now >= queue[1].timeEstimate - lead)) {
+    // Trim only excess backlog past targetBufferedFrames so a transient burst
+    // keeps its jitter cushion instead of draining to empty and starving the
+    // very next refresh.
+    while (queue.size() - 1 > targetBufferedFrames) {
         dropFrame(queue.front());
         queue.pop_front();
     }

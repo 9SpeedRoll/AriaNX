@@ -170,7 +170,7 @@
      uint16_t signal_port;
 --- a/library/wg-nx/src/platform_switch.c
 +++ b/library/wg-nx/src/platform_switch.c
-@@ -20,48 +20,42 @@
+@@ -20,48 +20,50 @@
  static void (*g_relay_send)(const uint8_t*, const void*, size_t) = NULL;
 
 -// ─── 512-slot blocking ring buffer ──────────────────────────
@@ -230,23 +230,31 @@
 -    __asm__ __volatile__("" ::: "memory");  // compiler barrier
 -    g_wseq = g_wseq_local;
 -}
-+    mutexLock(&producer_lock);
-+    unsigned w=atomic_load_explicit(&g_write,memory_order_relaxed);
-+    unsigned r=atomic_load_explicit(&g_read,memory_order_acquire);
-+    if (!len || len > RING_DATA_MAX || w-r >= RING_SLOTS) {
++    if (!len || len > RING_DATA_MAX) {
 +        atomic_fetch_add(&g_overflow,1);
-+    } else {
-+        struct ring_slot *slot=&g_ring[w % RING_SLOTS];
-+        slot->len=len;
-+        memcpy(slot->data,data,len);
-+        atomic_store_explicit(&g_write,w+1,memory_order_release);
++        return;
 +    }
-+    mutexUnlock(&producer_lock);
++    for (int tries = 0; tries < 40; tries++) {
++        mutexLock(&producer_lock);
++        unsigned w=atomic_load_explicit(&g_write,memory_order_relaxed);
++        unsigned r=atomic_load_explicit(&g_read,memory_order_acquire);
++        if (w-r < RING_SLOTS) {
++            struct ring_slot *slot=&g_ring[w % RING_SLOTS];
++            slot->len=len;
++            memcpy(slot->data,data,len);
++            atomic_store_explicit(&g_write,w+1,memory_order_release);
++            mutexUnlock(&producer_lock);
++            return;
++        }
++        mutexUnlock(&producer_lock);
++        svcSleepThread(50000);
++    }
++    atomic_fetch_add(&g_overflow,1);
 +}
 +void wg_relay_commit(void) {}
 
  int wg_socket_open(WgTunnel* tun) {
-@@ -117,35 +111,16 @@
+@@ -117,35 +119,16 @@
  int wg_socket_recv(WgTunnel* tun, void* buf, size_t len, int timeout_ms) {
      if (g_relay_send) {
 -        // Full FIFO drain: consume ALL packets in order from g_wseq.

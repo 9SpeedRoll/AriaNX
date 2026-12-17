@@ -9,9 +9,9 @@
 #define NB_PAIRS 16
 typedef struct {
     struct sockaddr_in dst;
-    uint8_t tx[12];
+    uint8_t tx[12], prev_tx[12];
     uint64_t sent;
-    bool valid, nominated, pending;
+    bool valid, nominated, pending, has_prev;
 } NbPair;
 
 typedef struct {
@@ -173,6 +173,10 @@ static void ice_check(NbPair *p, uint64_t now) {
     char username[160];
     snprintf(username, sizeof username, "%s:%s", ice.remote, ice.local);
     uint8_t msg[NB_STUN_MAX];
+    if (p->pending) {
+        memcpy(p->prev_tx, p->tx, 12);
+        p->has_prev = true;
+    }
     csrngGetRandomBytes(p->tx, 12);
     p->nominated = ice.controller && p->valid;
     size_t n =
@@ -191,30 +195,37 @@ static void ice_nominate(int i, uint64_t now) {
     ice.consent = now;
 }
 
-static void ice_input(uint8_t *data, size_t n, struct sockaddr_in from, uint64_t now) {
+static bool ice_input_locked(uint8_t *data, size_t n, struct sockaddr_in from, uint64_t now) {
     if (n < 4 || !*ice.remote)
-        return;
+        return false;
     if (data[0] >= 1 && data[0] <= 4 && !data[1] && !data[2] && !data[3]) {
-        if (ice.selected >= 0 && ice_equal(&from, &ice.pairs[ice.selected].dst))
-            wg_relay_input(data, n);
-        return;
+        if (ice.selected >= 0 && ice_equal(&from, &ice.pairs[ice.selected].dst)) {
+            ice.consent = now;
+            return true;
+        }
+        for (int i = 0; i < ice.count; i++) {
+            if (ice.pairs[i].valid && ice_equal(&from, &ice.pairs[i].dst))
+                return true;
+        }
+        return false;
     }
     if (n < 20 || nb_u32(data + 4) != NB_COOKIE)
-        return;
+        return false;
     NbBinding binding;
     if (nb_u16(data) == 1) {
         char username[160];
         snprintf(username, sizeof username, "%s:%s", ice.local, ice.remote);
-        if (!nb_parse_binding(data, n, username, ice.key, &binding) ||
-            binding.controlling == ice.controller)
-            return;
+        if (!nb_parse_binding(data, n, username, ice.key, &binding))
+            return false;
+        if (binding.controlling == ice.controller)
+            ice.controller = !binding.controlling;
         int i = ice_pair(from, true);
         if (i < 0)
-            return;
+            return false;
         uint8_t reply[NB_STUN_MAX];
         size_t size = nb_binding(reply, data + 8, NULL, ice.key, false, false, NULL, &from);
         if (!ice_write(reply, size, &from))
-            return;
+            return false;
         if (binding.use && !ice.controller)
             ice_nominate(i, now);
         if (!ice.pairs[i].pending && ice.selected < 0)
@@ -222,22 +233,33 @@ static void ice_input(uint8_t *data, size_t n, struct sockaddr_in from, uint64_t
     } else if (nb_u16(data) == 0x101) {
         for (int i = 0; i < ice.count; i++) {
             NbPair *p = &ice.pairs[i];
-            if (!p->pending || !ice_equal(&p->dst, &from) || memcmp(p->tx, data + 8, 12))
+            bool match_cur = p->pending && !memcmp(p->tx, data + 8, 12);
+            bool match_prev = p->has_prev && !memcmp(p->prev_tx, data + 8, 12);
+            if ((!match_cur && !match_prev) || !ice_equal(&p->dst, &from))
                 continue;
             if (!nb_parse_binding(data, n, NULL, ice.password, &binding))
-                return;
-            p->pending = false;
+                return false;
+            if (match_cur)
+                p->pending = false;
+            p->has_prev = false;
             p->valid = true;
             if (ice.selected < 0 && p->nominated)
                 ice_nominate(i, now);
             if (ice.selected == i) {
                 ice.consent = now;
-                atomic_store(&ice_rtt, (int)(now - p->sent));
+                if (match_cur)
+                    atomic_store(&ice_rtt, (int)(now - p->sent));
             } else if (ice.selected < 0 && ice.controller)
                 ice_check(p, now);
-            return;
+            return false;
         }
     }
+    return false;
+}
+
+static void ice_input(uint8_t *data, size_t n, struct sockaddr_in from, uint64_t now) {
+    if (ice_input_locked(data, n, from, now))
+        wg_relay_input(data, n);
 }
 
 #ifdef __SWITCH__
@@ -294,9 +316,9 @@ static void ice_worker(void *unused) {
             outstanding = false;
         }
         if (*ice.peer && ice.host.sin_addr.s_addr) {
-            if (ice.selected >= 0 && now - ice.consent > 4500) {
+            if (ice.selected >= 0 && now - ice.consent > 15000) {
                 NB_INFO("[ICE] consent expired, reverting to relay\n");
-                ice_new_session();
+                ice_clear_path();
             }
             if (stun.sin_port && now >= nextStun) {
                 uint8_t msg[NB_STUN_MAX];
@@ -308,11 +330,11 @@ static void ice_worker(void *unused) {
             strcpy(peer, ice.peer);
             local = ice.host;
             mapped = ice.mapped;
-            if (ice.selected < 0 && now >= ice.nextOffer) {
-                if (ice.nextOffer)
-                    ice_new_session();
+            // Send at most one offer per session; periodic re-offers with new
+            // credentials tear down the remote peer's active stream.
+            if (ice.selected < 0 && ice.nextOffer == 0) {
                 offer = true;
-                ice.nextOffer = now + 25000;
+                ice.nextOffer = 1;
             }
             // Signal RPCs can block. Never do them on an active UDP path.
             if (ice.selected < 0 && ice.announce && *ice.remote) {
@@ -325,7 +347,7 @@ static void ice_worker(void *unused) {
                 else
                     for (int i = 0; i < ice.count; i++)
                         ice_check(&ice.pairs[i], now);
-                ice.nextCheck = now + (ice.selected >= 0 ? 1000 : 450);
+                ice.nextCheck = now + (ice.selected >= 0 ? 2000 : 450);
             }
         }
         mutexUnlock(&ice_lock);
@@ -352,6 +374,7 @@ static void ice_worker(void *unused) {
                 bsdRecvFrom(ice.fd, buf, sizeof buf, MSG_DONTWAIT, (struct sockaddr *)&from, &len);
             if (n <= 0)
                 break;
+            bool deliver_wg = false;
             mutexLock(&ice_lock);
             if (outstanding && n >= 20 && ice_equal(&from, &stun) && !memcmp(buf + 8, stunID, 12)) {
                 NbBinding result;
@@ -363,8 +386,10 @@ static void ice_worker(void *unused) {
                     }
                 }
             } else
-                ice_input(buf, n, from, ice_now());
+                deliver_wg = ice_input_locked(buf, n, from, ice_now());
             mutexUnlock(&ice_lock);
+            if (deliver_wg)
+                wg_relay_input(buf, n);
         }
     }
 }
@@ -388,7 +413,7 @@ static void ice_start(void) {
     ice.fd = fd;
     atomic_store(&ice_running, true);
     atomic_store(&ice_drops, 0);
-    ice_started = R_SUCCEEDED(threadCreate(&ice_thread, ice_worker, NULL, NULL, 0x10000, 0x2c, -2));
+    ice_started = R_SUCCEEDED(threadCreate(&ice_thread, ice_worker, NULL, NULL, 0x10000, 0x2c, 1));
     if (ice_started && R_FAILED(threadStart(&ice_thread))) {
         threadClose(&ice_thread);
         ice_started = false;

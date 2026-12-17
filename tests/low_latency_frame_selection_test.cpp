@@ -74,8 +74,8 @@ int main() {
     std::deque<Frame> queue{{now + 100ms, 1}, {now + 116ms, 2}, {now + 132ms, 3}};
     check(prepareLatestFrame(queue, now, 3ms, 1, recycle),
           "three-frame backlog must bypass even a future deadline");
-    check(queue.size() == 1 && queue.front().id == 3 && dropped == std::vector<int>({1, 2}),
-          "backlog must recycle in order and retain newest");
+    check(queue.size() == 2 && queue.front().id == 2 && dropped == std::vector<int>({1}),
+          "backlog must trim excess in order while preserving the jitter cushion");
 
     queue = {{now + 100ms, 4}, {now + 116ms, 5}};
     dropped.clear();
