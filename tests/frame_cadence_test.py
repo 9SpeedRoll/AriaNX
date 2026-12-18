@@ -4,11 +4,11 @@ import tempfile
 from pathlib import Path
 
 src = Path(__file__).resolve().parents[1] / "app/src/streaming"
-header = (src / "AVFrameHolder.hpp").read_text().split("class AVFrameHolder :")[0]
+header = (src / "AVFrameHolder.hpp").read_text(encoding="utf-8").split("class AVFrameHolder :")[0]
 header = header[:header.index('extern "C"')] + header[header.index("struct TimedFrame"):]
 header = "\n".join(line for line in header.splitlines()
                    if not line.startswith(('#include "', '#pragma')))
-body = (src / "AVFrameHolder.cpp").read_text().split('#include "LowLatencyFrameSelection.hpp"')[1]
+body = (src / "AVFrameHolder.cpp").read_text(encoding="utf-8").split('#include "LowLatencyFrameSelection.hpp"')[1]
 fixture = r'''
 #include <cstdint>
 #include <iostream>
@@ -23,7 +23,6 @@ namespace artemis::streaming {
 struct FramePipelineTelemetry {
     static auto instance(){return FramePipelineTelemetry{};}
     bool consumePendingDecodeTiming(auto&,auto&) {return false;}
-    void noteFrameQueued(auto){}
     void noteFrameSelected(auto,auto,auto){}
 };
 }
@@ -189,6 +188,6 @@ int main() {
 with tempfile.TemporaryDirectory() as work:
     cpp = Path(work) / "cadence.cpp"
     exe = Path(work) / "cadence.exe"
-    cpp.write_text(fixture + header + body.replace("std::chrono::steady_clock::now()", "tick") + test)
-    subprocess.run(["g++", "-std=c++20", "-I", str(src), str(cpp), "-o", str(exe)], check=True)
+    cpp.write_text(fixture + header + body.replace("std::chrono::steady_clock::now()", "tick") + test, encoding="utf-8")
+    subprocess.run(["g++", "-std=c++20", "-I", str(src), "-I", str(src.parents[2] / "extern/moonlight-common-c/src"), str(cpp), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

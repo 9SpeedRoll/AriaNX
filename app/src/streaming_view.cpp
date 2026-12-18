@@ -450,6 +450,9 @@ void StreamingView::draw(NVGcontext* vg, float x, float y, float width,
     }
 
     session->processPendingRestart();
+    // Dispatch controls before the GPU work, then sample the newest frame.
+    if (!tempInputLock && session->is_active() && !session->is_terminated())
+        handleInput();
     if (artemis::streaming::shouldPresentStreamFrame(session->is_terminated(),
                                                      session->is_active())) {
 #if defined(PLATFORM_SWITCH)
@@ -464,8 +467,6 @@ void StreamingView::draw(NVGcontext* vg, float x, float y, float width,
 #endif
     }
 
-    if (!tempInputLock && session->is_active())
-        handleInput();
     handleOverlayCombo();
     handleMouseInputCombo();
 

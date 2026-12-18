@@ -805,7 +805,8 @@ int FFmpegVideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
         using clock = std::chrono::steady_clock;
         const auto packetArrival = clock::now();
         artemis::streaming::FramePipelineTelemetry::instance().noteFirstPacket(
-            static_cast<size_t>(decode_unit->fullLength));
+            static_cast<size_t>(decode_unit->fullLength),
+            decode_unit->receiveTimeUs, decode_unit->enqueueTimeUs);
 
         if (!m_stats_window_started) {
             m_stats_window_start = packetArrival;
@@ -1109,13 +1110,16 @@ int FFmpegVideoDecoder::drain_frames(
             continue;
         }
 
+        TimedFrame timing{};
+        timing.networkComplete = packetArrival;
+        timing.decodeDone = std::chrono::steady_clock::now();
         artemis::streaming::FramePipelineTelemetry::instance()
-            .noteDecodedFrame(packetArrival, std::chrono::steady_clock::now());
+            .noteDecodedFrame(packetArrival, timing.decodeDone);
 
         if (m_use_zero_copy_holder) {
-            AVFrameHolder::instance().pushTransferred(frame);
+            AVFrameHolder::instance().pushTransferred(frame, timing);
         } else {
-            AVFrameHolder::instance().push(frame);
+            AVFrameHolder::instance().push(frame, timing);
         }
 
         decoded_frames++;

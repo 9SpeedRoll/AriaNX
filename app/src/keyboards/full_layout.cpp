@@ -31,7 +31,8 @@ void KeyboardView::createFullLayout() {
     std::vector<KeyboardKeys> row1Keys = { VK_ESCAPE, VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12, VK_DELETE };
 
     for (int i = 0; i < row1Keys.size(); i++) {
-        float margin = i % 4 == 0 ? funcMargins : 4;
+        float margin = (extended ? (i == 1 || i == 5 || i == 9 || i == 13)
+                                 : i % 4 == 0) ? funcMargins : 4;
 
         ButtonView* button = new ButtonView(this);
         button->setKey(row1Keys[i]);
@@ -120,15 +121,17 @@ void KeyboardView::createFullLayout() {
     std::vector<KeyboardKeys> row5Keys = { VK_OEM_102, VK_KEY_Z, VK_KEY_X, VK_KEY_C, VK_KEY_V, VK_KEY_B, VK_KEY_N, VK_KEY_M, VK_OEM_COMMA, VK_OEM_PERIOD, VK_OEM_2 };
 
     ButtonView* lshiftButton = new ButtonView(this);
-    lshiftButton->setKey(VK_RSHIFT);
+    const bool ansi = extended && Settings::instance().get_keyboard_locale() == 0;
+    lshiftButton->setKey(extended ? VK_LEFT_SHIFT : VK_RSHIFT);
     lshiftButton->triggerType = true;
     lshiftButton->charLabel->setFontSize(21);
     lshiftButton->setMargins(4, 4, 4, 4);
-    lshiftButton->setWidth(shiftButtonWidth);
+    lshiftButton->setWidth(shiftButtonWidth + (ansi ? baseButtonWidth + 8 : 0));
     lshiftButton->event = [] { KeyboardView::shiftUpdated.fire(); };
     row5->addView(lshiftButton);
 
     for (int i = 0; i < row5Keys.size(); i++) {
+        if (ansi && row5Keys[i] == VK_OEM_102) continue;
         ButtonView* button = new ButtonView(this);
         button->setKey(row5Keys[i]);
         button->setMargins(4, 4, 4, 4);
@@ -148,6 +151,30 @@ void KeyboardView::createFullLayout() {
     // ROW 6
     Box* row6 = new Box(Axis::ROW);
     addView(row6);
+
+    if (extended) {
+        auto addKey = [this, row6](KeyboardKeys key, float width, bool toggle) {
+            auto* button = new ButtonView(this);
+            button->setKey(key);
+            button->triggerType = toggle;
+            button->charLabel->setFontSize(21);
+            button->setMargins(4, 4, 4, 4);
+            button->setWidth(width);
+            if (key == VK_RMENU)
+                button->event = [] { KeyboardView::shiftUpdated.fire(); };
+            row6->addView(button);
+        };
+        addKey(VK_LEFT_CTRL, menuButtonWidth, true);
+        addKey(VK_LWIN, menuButtonWidth, true);
+        addKey(VK_LEFT_ALT, menuButtonWidth, true);
+        addKey(VK_SPACE, 366, false);
+        addKey(VK_RMENU, menuButtonWidth, true);
+        addKey(VK_RCONTROL, menuButtonWidth, true);
+        row6->addView(createLocaleSelectorButton(menuButtonWidth));
+        for (auto key : {VK_LEFT, VK_UP, VK_DOWN, VK_RIGHT})
+            addKey(key, menuButtonWidth, false);
+        return;
+    }
 
     ButtonView* langButton = new ButtonView(this);
     langButton->charLabel->setText("\ue01d");

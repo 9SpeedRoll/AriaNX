@@ -2,6 +2,7 @@
 
 #include "Singleton.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -13,6 +14,30 @@ namespace artemis::streaming {
 class FramePipelineTelemetry : public Singleton<FramePipelineTelemetry> {
 public:
     using clock = std::chrono::steady_clock;
+
+    // One sample per completed frame, not per individual UDP datagram.
+    struct Gaps {
+        unsigned shortGaps = 0, longGaps = 0;
+        double maxMs = 0;
+        void sample(double gapMs) {
+            if (gapMs < 0) return;
+            shortGaps += gapMs <= 5.0;
+            longGaps += gapMs >= 25.0;
+            maxMs = std::max(maxMs, gapMs);
+        }
+    };
+    struct Cadence {
+        Gaps received, assembled, decoded, draws;
+        unsigned frames = 0, outputs = 0, fresh = 0, repeats = 0;
+        double assemblyMaxMs = 0, ageMaxMs = 0;
+    };
+
+    Cadence takeCadence() {
+        std::lock_guard lock(m_mutex);
+        const auto result = m_.cadence;
+        m_.cadence = {};
+        return result;
+    }
 
     void reset() {
         std::lock_guard lock(m_mutex);
@@ -26,9 +51,20 @@ public:
         m_.streamStarted = true;
     }
 
-    void noteFirstPacket(size_t bytes) {
+    void noteFirstPacket(size_t bytes, uint64_t firstUs, uint64_t readyUs) {
         std::lock_guard lock(m_mutex);
         ensureStreamLocked();
+        auto& c = m_.cadence;
+        ++c.frames;
+        if (firstUs && readyUs >= firstUs) {
+            if (m_.firstUs && firstUs >= m_.firstUs)
+                c.received.sample((firstUs - m_.firstUs) / 1000.0);
+            if (m_.readyUs && readyUs >= m_.readyUs)
+                c.assembled.sample((readyUs - m_.readyUs) / 1000.0);
+            c.assemblyMaxMs = std::max(c.assemblyMaxMs, (readyUs - firstUs) / 1000.0);
+            m_.firstUs = firstUs;
+            m_.readyUs = readyUs;
+        }
         if (!m_.hasFirstPacket) {
             m_.firstPacket = clock::now();
             m_.hasFirstPacket = true;
@@ -44,29 +80,13 @@ public:
             m_.firstDecode = decodeDone;
             m_.hasFirstDecode = true;
         }
-        m_.pendingNetworkComplete = networkComplete;
-        m_.pendingDecodeDone = decodeDone;
-        m_.hasPendingTiming = true;
+        if (m_.previousDecode != clock::time_point{})
+            m_.cadence.decoded.sample(msBetween(m_.previousDecode, decodeDone));
+        ++m_.cadence.outputs;
+        m_.previousDecode = decodeDone;
 
         const double decodeMs = msBetween(networkComplete, decodeDone);
         updateEma(m_.decodeMsEma, decodeMs);
-    }
-
-    // Called by AVFrameQueue on push; returns pending timing if any.
-    bool consumePendingDecodeTiming(clock::time_point& networkComplete,
-                                    clock::time_point& decodeDone) {
-        std::lock_guard lock(m_mutex);
-        if (!m_.hasPendingTiming)
-            return false;
-        networkComplete = m_.pendingNetworkComplete;
-        decodeDone = m_.pendingDecodeDone;
-        m_.hasPendingTiming = false;
-        return true;
-    }
-
-    void noteFrameQueued(clock::time_point queuedAt) {
-        std::lock_guard lock(m_mutex);
-        (void)queuedAt;
     }
 
     void noteFrameSelected(clock::time_point networkComplete,
@@ -93,10 +113,16 @@ public:
         }
 
         if (m_.hasLastNetworkComplete) {
+            // A repeat is a draw, not another sample of pipeline latency.
+            m_.hasLastNetworkComplete = false;
+            ++m_.cadence.fresh;
             const double clientMs =
                 msBetween(m_.lastNetworkCompleteForSelected, presentedAt);
+            m_.cadence.ageMaxMs = std::max(m_.cadence.ageMaxMs, clientMs);
             updateEma(m_.clientPipelineMsEma, clientMs);
             updateP95(m_.clientPipelineMsP95, clientMs);
+        } else {
+            ++m_.cadence.repeats;
         }
 
         if (std::isfinite(renderMs) && renderMs >= 0.0) {
@@ -112,6 +138,7 @@ public:
 
         if (m_.hasLastPresent) {
             const double intervalMs = msBetween(m_.lastPresentAt, presentedAt);
+            m_.cadence.draws.sample(intervalMs);
             if (intervalMs > 0.0 && intervalMs < 250.0) {
                 updateEma(m_.presentIntervalMsEma, intervalMs);
             }
@@ -170,6 +197,8 @@ public:
 
 private:
     struct State {
+        Cadence cadence{};
+        uint64_t firstUs = 0, readyUs = 0;
         bool streamStarted = false;
         clock::time_point streamStart{};
         bool hasFirstPacket = false;
@@ -179,9 +208,7 @@ private:
         bool hasFirstPresent = false;
         clock::time_point firstPresent{};
 
-        bool hasPendingTiming = false;
-        clock::time_point pendingNetworkComplete{};
-        clock::time_point pendingDecodeDone{};
+        clock::time_point previousDecode{};
 
         bool hasLastSelected = false;
         clock::time_point lastSelectedAt{};

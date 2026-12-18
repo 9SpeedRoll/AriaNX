@@ -4,8 +4,7 @@
 //
 // Dual-path frame queue:
 //   Legacy path  – occupancy/frameCredit pacing (original Artemis behavior).
-//   Low-latency path – alpha-beta filtered arrival estimation with a present-gate
-//                      (ported from nyanpasu64/Moonlight-Switch frame-rate-sync).
+//   Low-latency path – select the newest decoded frame on every draw.
 //
 
 #include "AVFrameHolder.hpp"
@@ -86,24 +85,16 @@ void pushOverflowFrame(AVFrame* frame, AVFrame** overflowFrames,
     }
 }
 
-TimedFrame makeTimedFrame(AVFrame* frame,
+TimedFrame makeTimedFrame(TimedFrame tf, AVFrame* frame,
                           std::chrono::steady_clock::time_point timeEstimate,
                           std::chrono::steady_clock::time_point now) {
-    TimedFrame tf;
     tf.timeEstimate = timeEstimate;
     tf.queued = now;
     tf.frame = frame;
-    std::chrono::steady_clock::time_point networkComplete{};
-    std::chrono::steady_clock::time_point decodeDone{};
-    if (artemis::streaming::FramePipelineTelemetry::instance()
-            .consumePendingDecodeTiming(networkComplete, decodeDone)) {
-        tf.networkComplete = networkComplete;
-        tf.decodeDone = decodeDone;
-    } else {
+    if (tf.decodeDone == std::chrono::steady_clock::time_point{}) {
         tf.networkComplete = now;
         tf.decodeDone = now;
     }
-    artemis::streaming::FramePipelineTelemetry::instance().noteFrameQueued(now);
     return tf;
 }
 
@@ -166,7 +157,7 @@ void AVFrameQueue::configure(size_t queueLimit, int configuredStreamFps,
 // push  (copy-ref variant)
 // ---------------------------------------------------------------------------
 
-bool AVFrameQueue::push(AVFrame* item) {
+bool AVFrameQueue::push(AVFrame* item, TimedFrame timing) {
     constexpr size_t kMaxDeferredUnrefs = 16;
     AVFrame* deferredUnrefs[kMaxDeferredUnrefs];
     size_t deferredCount = 0;
@@ -185,7 +176,7 @@ bool AVFrameQueue::push(AVFrame* item) {
 
         if (transferOwnership) {
             result = pushTransferredLocked(item, deferredUnrefs, deferredCount,
-                                           kMaxDeferredUnrefs);
+                                           kMaxDeferredUnrefs, timing);
         } else {
             AVFrame* queuedFrame = acquireFrameLocked();
             if (!queuedFrame) {
@@ -205,7 +196,7 @@ bool AVFrameQueue::push(AVFrame* item) {
                 recordArrivalLocked(now);
             }
 
-            queue.push_back(makeTimedFrame(queuedFrame, timeEstimate, now));
+            queue.push_back(makeTimedFrame(timing, queuedFrame, timeEstimate, now));
             pushesSincePop++;
             maxPushBurstStat = std::max(maxPushBurstStat, pushesSincePop);
 
@@ -254,7 +245,7 @@ bool AVFrameQueue::push(AVFrame* item) {
 // pushTransferred  (public lock wrapper)
 // ---------------------------------------------------------------------------
 
-bool AVFrameQueue::pushTransferred(AVFrame* item) {
+bool AVFrameQueue::pushTransferred(AVFrame* item, TimedFrame timing) {
     constexpr size_t kMaxDeferredUnrefs = 16;
     AVFrame* deferredUnrefs[kMaxDeferredUnrefs];
     size_t deferredCount = 0;
@@ -267,7 +258,7 @@ bool AVFrameQueue::pushTransferred(AVFrame* item) {
         artemis::latency::recordLock(artemis::latency::pushUs, beforeLock);
         gen = poolGeneration;
         result = pushTransferredLocked(item, deferredUnrefs, deferredCount,
-                                       kMaxDeferredUnrefs);
+                                       kMaxDeferredUnrefs, timing);
     }
 
     if (deferredCount > 0) {
@@ -287,6 +278,8 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
     size_t deferredCount = 0;
     uint64_t gen = 0;
     AVFrame* resultFrame = nullptr;
+    TimedFrame selected{};
+    std::chrono::steady_clock::time_point selectedAt{};
 
     {
         const auto beforeLock = artemis::latency::Clock::now();
@@ -330,11 +323,9 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
                 pacingSkipStat++;
             });
 
-            TimedFrame selected = queue.front();
+            selected = queue.front();
             queue.pop_front();
-            artemis::streaming::FramePipelineTelemetry::instance()
-                .noteFrameSelected(selected.networkComplete,
-                                   selected.decodeDone, now);
+            selectedAt = now;
             pushOverflowFrame(bufferFrame, deferredUnrefs, deferredCount,
                               kMaxDeferredUnrefs, freeQueue);
             bufferFrame = selected.frame;
@@ -457,7 +448,6 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
 
             pushOverflowFrame(bufferFrame, deferredUnrefs, deferredCount,
                               kMaxDeferredUnrefs, freeQueue);
-            TimedFrame selected{};
             for (size_t i = 0; i < consumeCount; i++) {
                 TimedFrame tf = queue.front();
                 queue.pop_front();
@@ -473,9 +463,7 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
                 }
             }
 
-            artemis::streaming::FramePipelineTelemetry::instance()
-                .noteFrameSelected(selected.networkComplete,
-                                   selected.decodeDone, now);
+            selectedAt = now;
             consumedFrameSeq++;
             if (consumed) {
                 *consumed = true;
@@ -489,6 +477,9 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
         unrefFramesOutsideLock(deferredUnrefs, deferredCount);
         returnUnreffedFrames(deferredUnrefs, deferredCount, gen);
     }
+    if (selected.frame)
+        artemis::streaming::FramePipelineTelemetry::instance().noteFrameSelected(
+            selected.networkComplete, selected.decodeDone, selectedAt);
     return resultFrame;
 }
 
@@ -690,7 +681,7 @@ void AVFrameQueue::returnUnreffedFrames(AVFrame** frames, size_t count,
 bool AVFrameQueue::pushTransferredLocked(AVFrame* item,
                                          AVFrame** overflowFrames,
                                          size_t& overflowCount,
-                                         size_t overflowCap) {
+                                         size_t overflowCap, TimedFrame timing) {
     if (!item) {
         return false;
     }
@@ -703,7 +694,7 @@ bool AVFrameQueue::pushTransferredLocked(AVFrame* item,
         recordArrivalLocked(now);
     }
 
-    queue.push_back(makeTimedFrame(item, timeEstimate, now));
+    queue.push_back(makeTimedFrame(timing, item, timeEstimate, now));
     pushesSincePop++;
     maxPushBurstStat = std::max(maxPushBurstStat, pushesSincePop);
 

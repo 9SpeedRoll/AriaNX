@@ -24,6 +24,7 @@ enum KeyboardKeys
     // de-de and `<`/`>` on fr-fr, and has no US equivalent.
     VK_OEM_102,
     VK_LEFT_ALT,
+    VK_LEFT_CTRL, VK_LEFT_SHIFT,
     _VK_KEY_MAX
 };
 
@@ -92,7 +93,7 @@ class KeyboardView : public brls::Box {
     int keyboardLangLock = -1;
     KeyboardState sent{};
     bool extended = false;
-    void addFunctionRow();
+    void createCompactPlus();
     bool needFocus = false;
     void createEnglishLayout();
     void createNumpadLayout();

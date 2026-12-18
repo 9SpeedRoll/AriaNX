@@ -16,8 +16,7 @@ extern "C" {
 
 // Shared frame-storage entry for both pacing paths.
 // The legacy path writes a zero-initialised timeEstimate and never reads it.
-// The low-latency path writes the predicted arrival time of the *next* frame
-// so that pop() can release this frame at the right moment.
+// Low-latency mode keeps the old deadline for comparison in diagnostics only.
 struct TimedFrame {
     std::chrono::steady_clock::time_point timeEstimate{};
     std::chrono::steady_clock::time_point networkComplete{};
@@ -31,8 +30,8 @@ public:
     explicit AVFrameQueue();
     ~AVFrameQueue();
 
-    bool push(AVFrame* item);
-    bool pushTransferred(AVFrame* item);
+    bool push(AVFrame* item, TimedFrame timing = {});
+    bool pushTransferred(AVFrame* item, TimedFrame timing = {});
     AVFrame* pop(bool* consumed = nullptr);
     AVFrame* acquireWriteFrame();
     void recycleWriteFrame(AVFrame*& frame);
@@ -47,6 +46,15 @@ public:
 
     // --- Stats getters (all existing names preserved) ---
     [[nodiscard]] size_t size() const;
+    struct QueueStats {
+        size_t depth, dropped, overflow, skipped, empty, holds;
+        double jitterMs;
+    };
+    [[nodiscard]] QueueStats diagnosticStats() const {
+        std::lock_guard lock(m_mutex);
+        return {queue.size(), framesDroppedStat, overflowDropStat, pacingSkipStat,
+                emptyQueueStat, scheduledHoldStat, ll_jitterNs / 1.0e6};
+    }
     [[nodiscard]] size_t targetDepth() const;
     [[nodiscard]] size_t capacity() const;
     [[nodiscard]] size_t getFakeFrameUsage() const;
@@ -81,7 +89,7 @@ private:
 
     // Shared push helper (no copy, caller transfers ownership of item)
     bool pushTransferredLocked(AVFrame* item, AVFrame** overflowFrames,
-                               size_t& overflowCount, size_t overflowCap);
+                               size_t& overflowCount, size_t overflowCap, TimedFrame timing);
 
     // Legacy arrival-rate estimator
     void recordArrivalLocked(std::chrono::steady_clock::time_point now);
@@ -153,12 +161,12 @@ private:
 
 class AVFrameHolder : public Singleton<AVFrameHolder> {
   public:
-    void push(AVFrame* frame) {
-        m_frame_queue.push(frame);
+    void push(AVFrame* frame, TimedFrame timing = {}) {
+        m_frame_queue.push(frame, timing);
     }
 
-    void pushTransferred(AVFrame* frame) {
-        m_frame_queue.pushTransferred(frame);
+    void pushTransferred(AVFrame* frame, TimedFrame timing = {}) {
+        m_frame_queue.pushTransferred(frame, timing);
     }
 
     void get(const std::function<void(AVFrame*)>& fn) {
@@ -189,6 +197,7 @@ class AVFrameHolder : public Singleton<AVFrameHolder> {
     [[nodiscard]] size_t getFakeFrameStat() const { return m_frame_queue.getFakeFrameUsage(); }
     [[nodiscard]] size_t getFrameDropStat() const { return m_frame_queue.getFramesDropStat(); }
     [[nodiscard]] size_t getFrameQueueSize() const { return m_frame_queue.size(); }
+    [[nodiscard]] auto diagnosticStats() const { return m_frame_queue.diagnosticStats(); }
     [[nodiscard]] size_t getFrameQueueTargetDepth() const { return m_frame_queue.targetDepth(); }
     [[nodiscard]] size_t getFrameQueueCapacity() const { return m_frame_queue.capacity(); }
     [[nodiscard]] size_t getFrameQueueEmptyStat() const { return m_frame_queue.getEmptyQueueStat(); }

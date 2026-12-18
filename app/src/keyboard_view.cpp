@@ -28,6 +28,7 @@ short KeyboardCodes[_VK_KEY_MAX]
     0x25, 0x27, 0x26, 0x14,
     0xE2, // VK_OEM_102
     0xA4, // VK_LEFT_ALT
+    0xA2, 0xA0, // left Ctrl and left Shift
 };
 
 std::chrono::high_resolution_clock::time_point rumbleLastButtonClicked;
@@ -64,7 +65,7 @@ ButtonView::ButtonView(KeyboardView* keyboardView)
         setBorderThickness(1);
     }
     setWidth(90);
-    setHeight(56);
+    setHeight(keyboardView->extended ? 48 : 56);
 
     setAlignItems(AlignItems::CENTER);
     setJustifyContent(JustifyContent::CENTER);
@@ -163,6 +164,32 @@ void ButtonView::applyTitle() {
     if (dummy)
         return;
 
+    if (keyboardView->extended) {
+        if (key >= VK_F1 && key <= VK_F12) {
+            charLabel->setText("F" + std::to_string(key - VK_F1 + 1));
+            return;
+        }
+        const char* name = nullptr;
+        switch (key) {
+        case VK_LEFT_CTRL: case VK_RCONTROL: name = "Ctrl"; break;
+        case VK_LEFT_SHIFT: case VK_RSHIFT: name = "Shift"; break;
+        case VK_LEFT_ALT: name = "Alt"; break;
+        case VK_RMENU: name = "AltGr"; break;
+        case VK_LWIN: name = "Win"; break;
+        case VK_ESCAPE: name = "Esc"; break;
+        case VK_DELETE: name = "Del"; break;
+        case VK_TAB: name = "Tab"; break;
+        case VK_CAPITAL: name = "Caps Lock"; break;
+        case VK_BACK: name = "Backspace"; break;
+        case VK_RETURN: name = "Enter"; break;
+        default: break;
+        }
+        if (name) {
+            charLabel->setText(name);
+            return;
+        }
+    }
+
     // We need to map only key title, virtual keys are constant (which could be a bug in Sunshine)
     KeyboardKeys mappedKey = key;
     auto selectedLang = getCurrentLocale();
@@ -171,7 +198,8 @@ void ButtonView::applyTitle() {
     }
 
     // AltGr wins over Shift when the layout defines a glyph for it.
-    int level = keysState[VK_RSHIFT] ? KEYBOARD_LABEL_SHIFT : KEYBOARD_LABEL_BASE;
+    int level = (keysState[VK_RSHIFT] || keysState[VK_LEFT_SHIFT])
+        ? KEYBOARD_LABEL_SHIFT : KEYBOARD_LABEL_BASE;
     if (keysState[VK_RMENU] &&
         !selectedLang.localization[mappedKey][KEYBOARD_LABEL_ALTGR].empty())
         level = KEYBOARD_LABEL_ALTGR;
@@ -250,6 +278,14 @@ void KeyboardView::ensureLocales() {
     }
 }
 
+void KeyboardView::createCompactPlus() {
+    extended = true;
+    setBackgroundColor(nvgRGBA(249, 160, 194, 240));
+    setPaddingTop(10);
+    setPaddingBottom(10);
+    createFullLayout();
+}
+
 KeyboardView::KeyboardView(bool focusable)
     : Box(Axis::COLUMN), needFocus(focusable) {
     createLocales();
@@ -267,9 +303,7 @@ KeyboardView::KeyboardView(bool focusable)
 
     switch (Settings::instance().get_keyboard_type()) {
     case COMPACT_PLUS:
-        extended = true;
-        setBackgroundColor(nvgRGBA(249, 160, 194, 240));
-        createEnglishLayout();
+        createCompactPlus();
         break;
     case COMPACT:
         createEnglishLayout();
@@ -320,6 +354,7 @@ void KeyboardView::sendChanges(bool releaseAll) {
             const auto key = static_cast<KeyboardKeys>(i);
             const bool down = !releaseAll && keysState[i];
             const bool modifier = key == VK_RCONTROL || key == VK_RSHIFT ||
+                key == VK_LEFT_CTRL || key == VK_LEFT_SHIFT ||
                 key == VK_LEFT_ALT || key == VK_RMENU || key == VK_LWIN;
             if (sent.keys[i] == down || phase != (modifier ? (down ? 0 : 2) : 1))
                 continue;

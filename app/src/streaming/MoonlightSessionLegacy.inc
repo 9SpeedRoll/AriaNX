@@ -12,6 +12,15 @@
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
 #include "../vpn/VpnFileLogger.hpp"
 #include "LatencyDiagnostics.hpp"
+#include "DiagnosticQueue.hpp"
+namespace {
+struct StreamLogRecord {
+    std::string path;
+    VpnFileLogger::Severity severity;
+    std::string message;
+};
+artemis::streaming::DiagnosticQueue<StreamLogRecord, 32> streamLogs;
+}
 extern "C" void artemis_input_timing(unsigned*, unsigned*, unsigned*);
 extern "C" void netbird_ice_diag(char* out, size_t cap);
 extern "C" void artemis_fast_udp_enet_tx_stats(unsigned* cnt_out,
@@ -30,8 +39,14 @@ static void stream_diag_log(
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
     if (!Settings::instance().record_diag_logs())
         return;
-    VpnFileLogger::append(Settings::instance().working_dir() + "/stream_diag.log",
-                          "Stream", severity, message);
+    if (streamLogs.submit({Settings::instance().working_dir() + "/stream_diag.log",
+                           severity, message.substr(0, 1024)})) {
+        brls::async([] {
+            streamLogs.drain([](const StreamLogRecord& line) {
+                VpnFileLogger::append(line.path, "Stream", line.severity, line.message);
+            });
+        });
+    }
 #else
     (void)message;
 #endif
@@ -659,11 +674,6 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
                 m_video_renderer->draw(vg, width, height, frame, m_video_format);
             });
 
-        const auto pipe =
-            artemis::streaming::FramePipelineTelemetry::instance().snapshot();
-        AVFrameHolder::instance().updatePresentCostMs(
-            pipe.renderMsP95, pipe.gpuSubmitMsP95, pipe.havePresentCostSamples);
-
         const uint64_t now = LiGetMillis();
         if (m_last_stats_update_ms == 0 || now - m_last_stats_update_ms >= 250) {
             m_session_stats.video_decode_stats = *m_video_decoder->video_decode_stats();
@@ -677,6 +687,9 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
             uint32_t rtt = 0, rttVar = 0;
             LiGetEstimatedRttInfo(&rtt, &rttVar);
             auto& holder = AVFrameHolder::instance();
+            const auto pipe = artemis::streaming::FramePipelineTelemetry::instance().snapshot();
+            holder.updatePresentCostMs(pipe.renderMsP95, pipe.gpuSubmitMsP95,
+                                       pipe.havePresentCostSamples);
             char line[1024];
             char iceBuf[512] = {0};
             unsigned etxCnt = 0, etxMs = 0, etxMax = 0;
@@ -687,6 +700,7 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
                 artemis_fast_udp_enet_tx_stats(&etxCnt, &etxMs, &etxMax);
             }
             const auto& ds = m_session_stats.video_decode_stats;
+            const auto stats = holder.diagnosticStats();
             snprintf(line, sizeof(line),
                      "tick rx=%.1f dfps=%.1f ren=%.1f dec=%.1fms ddly=%.0fms reasm=%.1fms "
                      "q=%zu drop=%zu(ovf=%zu,skip=%zu) empty=%zu hold=%zu "
@@ -695,10 +709,8 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
                      m_session_stats.video_render_stats.rendered_fps,
                      ds.current_decoding_time, ds.current_decoder_delay,
                      ds.current_receive_time,
-                     holder.getFrameQueueSize(), holder.getFrameDropStat(),
-                     holder.getFrameQueueOverflowDropStat(), holder.getFrameQueuePacingSkipStat(),
-                     holder.getFrameQueueEmptyStat(), holder.getFrameQueueScheduledHoldStat(),
-                     holder.getFrameQueueJitterMs(), rtt, rttVar,
+                     stats.depth, stats.dropped, stats.overflow, stats.skipped,
+                     stats.empty, stats.holds, stats.jitterMs, rtt, rttVar,
                      inqCur, inqPeak, etxCnt, etxMs, etxMax,
                      m_connection_status_is_poor ? 1 : 0,
                      m_netbird.load() ? 1 : 0,
@@ -707,16 +719,26 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
             using namespace artemis::latency;
             unsigned sends, maxUs, overflow;
             artemis_input_timing(&sends, &maxUs, &overflow);
+            const auto c = artemis::streaming::FramePipelineTelemetry::instance().takeCadence();
             snprintf(line, sizeof(line),
                      "latency immediate=%u beforeGate=%u queueEmaMs=%.2f clientEmaMs=%.2f "
                      "renderEstMs=%.2f gpuSubmitEstMs=%.2f pushLockMaxUs=%u popLockMaxUs=%u "
                      "gpuWaits=%u gpuWaitMaxUs=%u inputSends=%u inputWaitMaxUs=%u inputOverflow=%u "
-                     "cleanups=%u releasedKeys=%u keyErrors=%u",
+                     "cleanups=%u releasedKeys=%u keyErrors=%u "
+                     "logSkipped=%u cadence in=%u decoded=%u fresh=%u repeat=%u "
+                     "assemblyMaxMs=%.2f freshMaxMs=%.2f "
+                     "gaps(short/long/maxMs) rx=%u/%u/%.1f ready=%u/%u/%.1f out=%u/%u/%.1f draw=%u/%u/%.1f",
                      selected.exchange(0), early.exchange(0), pipe.queueWaitMs,
                      pipe.clientPipelineMs, pipe.renderMsP95, pipe.gpuSubmitMsP95,
                      pushUs.exchange(0), popUs.exchange(0), gpuWaits.exchange(0),
                      gpuWaitUs.exchange(0), sends, maxUs, overflow,
-                     cleanups.exchange(0), releases.exchange(0), keyErrors.exchange(0));
+                     cleanups.exchange(0), releases.exchange(0), keyErrors.exchange(0),
+                     streamLogs.takeSkipped(), c.frames, c.outputs, c.fresh, c.repeats,
+                     c.assemblyMaxMs, c.ageMaxMs,
+                     c.received.shortGaps, c.received.longGaps, c.received.maxMs,
+                     c.assembled.shortGaps, c.assembled.longGaps, c.assembled.maxMs,
+                     c.decoded.shortGaps, c.decoded.longGaps, c.decoded.maxMs,
+                     c.draws.shortGaps, c.draws.longGaps, c.draws.maxMs);
             stream_diag_log(VpnFileLogger::Severity::Info, line);
             if (m_audio_renderer) {
                 const auto audio = m_audio_renderer->takeDiagnostics();
