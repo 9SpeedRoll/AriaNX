@@ -55,17 +55,7 @@ void StreamingInputOverlay::draw(NVGcontext* vg, float x, float y, float width,
 
     // Keyboard
     if (keyboard) {
-        static KeyboardState oldKeyboardState;
-        KeyboardState keyboardState = keyboard->getKeyboardState();
-
-        for (int i = 0; i < _VK_KEY_MAX; i++) {
-            if (keyboardState.keys[i] != oldKeyboardState.keys[i]) {
-                oldKeyboardState.keys[i] = keyboardState.keys[i];
-                LiSendKeyboardEvent(
-                    keyboard->getKeyCode((KeyboardKeys)i),
-                    keyboardState.keys[i] ? KEY_ACTION_DOWN : KEY_ACTION_UP, 0);
-            }
-        }
+        keyboard->sendChanges();
     }
 
     if (!isKeyboardOpen) {
@@ -181,6 +171,7 @@ void StreamingInputOverlay::refreshKeyboard() {
 
     // Show/Hide keyboard
     if (!isKeyboardOpen) {
+        if (keyboard) keyboard->sendChanges(true);
         inner->removeView(keyboard);
         keyboard = nullptr;
         Application::giveFocus(this);

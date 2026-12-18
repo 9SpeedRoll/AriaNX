@@ -23,6 +23,7 @@ enum KeyboardKeys
     // ISO-only key left of Z on non-US keyboards. It carries `<`/`>`/`|` on
     // de-de and `<`/`>` on fr-fr, and has no US equivalent.
     VK_OEM_102,
+    VK_LEFT_ALT,
     _VK_KEY_MAX
 };
 
@@ -79,7 +80,7 @@ class KeyboardView : public brls::Box {
 
     explicit KeyboardView(bool focusable);
     ~KeyboardView() override;
-    KeyboardState getKeyboardState();
+    void sendChanges(bool releaseAll = false);
     short getKeyCode(KeyboardKeys key);
 
     View* getParentNavigationDecision(View* from, View* newFocus,
@@ -89,6 +90,9 @@ class KeyboardView : public brls::Box {
 
   private:
     int keyboardLangLock = -1;
+    KeyboardState sent{};
+    bool extended = false;
+    void addFunctionRow();
     bool needFocus = false;
     void createEnglishLayout();
     void createNumpadLayout();

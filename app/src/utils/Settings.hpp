@@ -39,7 +39,7 @@ enum AudioBackend : int {
 #endif
 };
 
-enum KeyboardType : int { COMPACT, FULLSIZED, NUMPAD };
+enum KeyboardType : int { COMPACT, FULLSIZED, NUMPAD, COMPACT_PLUS };
 
 enum class DebugStatsCorner : int {
     TOP_LEFT = 0,

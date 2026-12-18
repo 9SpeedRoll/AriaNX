@@ -6,6 +6,7 @@
 //
 
 #include "keyboard_view.hpp"
+#include <Limelight.h>
 #include "Settings.hpp"
 #include <chrono>
 #include <cmath>
@@ -25,6 +26,7 @@ short KeyboardCodes[_VK_KEY_MAX]
     0xBA, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE, 0xBD, 0xBB, 0x28,
     0x25, 0x27, 0x26, 0x14,
     0xE2, // VK_OEM_102
+    0xA4, // VK_LEFT_ALT
 };
 
 std::chrono::high_resolution_clock::time_point rumbleLastButtonClicked;
@@ -55,6 +57,11 @@ ButtonView::ButtonView(KeyboardView* keyboardView)
         inputManager = Application::getPlatform()->getInputManager();
 
     setBackgroundColor(nvgRGB(60, 60, 60));
+    if (keyboardView->extended) {
+        setBackgroundColor(nvgRGB(255, 208, 227));
+        setBorderColor(nvgRGB(0, 0, 0));
+        setBorderThickness(1);
+    }
     setWidth(90);
     setHeight(56);
 
@@ -64,7 +71,7 @@ ButtonView::ButtonView(KeyboardView* keyboardView)
     charLabel = new Label();
     charLabel->setHorizontalAlign(HorizontalAlign::CENTER);
     charLabel->setVerticalAlign(VerticalAlign::CENTER);
-    charLabel->setTextColor(nvgRGB(255, 255, 255));
+    charLabel->setTextColor(keyboardView->extended ? nvgRGB(0, 0, 0) : nvgRGB(255, 255, 255));
     charLabel->setFontSize(27);
     addView(charLabel);
 
@@ -91,6 +98,8 @@ ButtonView::~ButtonView() {
 void ButtonView::draw(NVGcontext* vg, float x, float y, float width,
                       float height, brls::Style style,
                       brls::FrameContext* ctx) {
+    if (keyboardView->extended && triggerType && !dummy)
+        setBackgroundColor(keysState[key] ? nvgRGB(255, 106, 164) : nvgRGB(255, 208, 227));
     Box::draw(vg, x, y, width, height, style, ctx);
     if (!focused)
         return;
@@ -166,7 +175,7 @@ void ButtonView::applyTitle() {
         !selectedLang.localization[mappedKey][KEYBOARD_LABEL_ALTGR].empty())
         level = KEYBOARD_LABEL_ALTGR;
 
-    charLabel->setText(selectedLang.localization[mappedKey][level]);
+    charLabel->setText(key == VK_LEFT_ALT ? "Alt" : selectedLang.localization[mappedKey][level]);
 }
 
 void ButtonView::setKey(KeyboardKeys key) {
@@ -256,6 +265,11 @@ KeyboardView::KeyboardView(bool focusable)
     setPaddingBottom(24);
 
     switch (Settings::instance().get_keyboard_type()) {
+    case COMPACT_PLUS:
+        extended = true;
+        setBackgroundColor(nvgRGBA(249, 160, 194, 240));
+        createEnglishLayout();
+        break;
     case COMPACT:
         createEnglishLayout();
         break;
@@ -298,13 +312,22 @@ void KeyboardView::draw(NVGcontext* vg, float x, float y, float width,
     }
 }
 
-KeyboardState KeyboardView::getKeyboardState() {
-    KeyboardState state{};
-
-    for (int i = 0; i < _VK_KEY_MAX; i++)
-        state.keys[i] = keysState[i];
-
-    return state;
+void KeyboardView::sendChanges(bool releaseAll) {
+    // Press modifiers first and release them last for simultaneous touches.
+    for (int phase = 0; phase < 3; ++phase) {
+        for (int i = 0; i < _VK_KEY_MAX; ++i) {
+            const auto key = static_cast<KeyboardKeys>(i);
+            const bool down = !releaseAll && keysState[i];
+            const bool modifier = key == VK_RCONTROL || key == VK_RSHIFT ||
+                key == VK_LEFT_ALT || key == VK_RMENU || key == VK_LWIN;
+            if (sent.keys[i] == down || phase != (modifier ? (down ? 0 : 2) : 1))
+                continue;
+            LiSendKeyboardEvent(getKeyCode(key), down ? KEY_ACTION_DOWN : KEY_ACTION_UP, 0);
+            sent.keys[i] = down;
+        }
+    }
+    if (releaseAll)
+        std::fill_n(keysState, _VK_KEY_MAX, false);
 }
 
 short KeyboardView::getKeyCode(KeyboardKeys key) {

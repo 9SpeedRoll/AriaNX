@@ -113,7 +113,7 @@ void KeyboardView::createNumpadLayout() {
     fourthRow->addView(ctrlButton);
 
     ButtonView* returnButton = new ButtonView(this);
-    returnButton->setKey(VK_RMENU);
+    returnButton->setKey(extended ? VK_LEFT_ALT : VK_RMENU);
     returnButton->triggerType = true;
     returnButton->charLabel->setFontSize(21);
     returnButton->setMargins(4, 4, 4, 4);

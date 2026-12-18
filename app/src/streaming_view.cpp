@@ -597,6 +597,7 @@ void StreamingView::removeKeyboard() {
     if (!keyboard)
         return;
 
+    if (keyboard) keyboard->sendChanges(true);
     keyboard->removeFromSuperView();
     keyboard = nullptr;
     Application::giveFocus(this);
@@ -805,17 +806,7 @@ void StreamingView::handleInput() {
     }
 
     if (keyboard) {
-        static KeyboardState oldKeyboardState;
-        KeyboardState keyboardState = keyboard->getKeyboardState();
-
-        for (int i = 0; i < _VK_KEY_MAX; i++) {
-            if (keyboardState.keys[i] != oldKeyboardState.keys[i]) {
-                oldKeyboardState.keys[i] = keyboardState.keys[i];
-                LiSendKeyboardEvent(
-                    keyboard->getKeyCode((KeyboardKeys)i),
-                    keyboardState.keys[i] ? KEY_ACTION_DOWN : KEY_ACTION_UP, 0);
-            }
-        }
+        keyboard->sendChanges();
 
         // Drop input if keyboard overlay presented
 //        MoonlightInputManager::instance().dropInput();

@@ -16,9 +16,25 @@ KeyboardKeys ENG_BUTTONS[] = {
     VK_KEY_C, VK_KEY_V, VK_KEY_B, VK_KEY_N, VK_KEY_M,
 };
 
+void KeyboardView::addFunctionRow() {
+    auto* row = new Box(Axis::ROW);
+    addView(row);
+    for (auto key : {VK_ESCAPE, VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6,
+                     VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12, VK_TAB}) {
+        auto* button = new ButtonView(this);
+        button->setKey(key);
+        button->charLabel->setFontSize(21);
+        button->setWidth(62);
+        button->setMargins(4, 4, 4, 4);
+        row->addView(button);
+    }
+}
+
 void KeyboardView::createEnglishLayout() {
     clearViews();
     keyboardLangLock = 0;
+    if (extended)
+        addFunctionRow();
 
     Box* firstRow = new Box(Axis::ROW);
     addView(firstRow);
@@ -90,13 +106,23 @@ void KeyboardView::createEnglishLayout() {
     winButton->setWidth(120);
     fourthRow->addView(winButton);
 
+    if (extended) {
+        auto* alt = new ButtonView(this);
+        alt->setKey(VK_LEFT_ALT);
+        alt->triggerType = true;
+        alt->charLabel->setFontSize(21);
+        alt->setMargins(4, 4, 4, 4);
+        alt->setWidth(100);
+        fourthRow->addView(alt);
+    }
+
     fourthRow->addView(createLocaleSelectorButton(80));
 
     ButtonView* spaceButton = new ButtonView(this);
     spaceButton->setKey(VK_SPACE);
     spaceButton->charLabel->setFontSize(21);
     spaceButton->setMargins(4, 4, 4, 4);
-    spaceButton->setWidth(384);
+    spaceButton->setWidth(extended ? 276 : 384);
     fourthRow->addView(spaceButton);
 
     ButtonView* ctrlButton = new ButtonView(this);

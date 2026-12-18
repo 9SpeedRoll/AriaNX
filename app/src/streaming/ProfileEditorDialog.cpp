@@ -328,6 +328,8 @@ std::string keyboardTypeLabel(KeyboardType type) {
         return "settings/keyboard_fullsized"_i18n;
     case NUMPAD:
         return "settings/keyboard_numpad"_i18n;
+    case COMPACT_PLUS:
+        return "Compact+";
     case COMPACT:
     default:
         return "settings/keyboard_compact"_i18n;
@@ -1035,15 +1037,15 @@ void openProfileEditor(const std::string& profileId,
     kbType->registerClickAction([draft, kbType](brls::View*) {
         const std::vector<std::string> options = {
             "settings/keyboard_compact"_i18n, "settings/keyboard_fullsized"_i18n,
-            "settings/keyboard_numpad"_i18n};
-        int selected = draft->keyboardType == FULLSIZED ? 1
-                       : draft->keyboardType == NUMPAD  ? 2
-                                                        : 0;
+            "settings/keyboard_numpad"_i18n, "Compact+"};
+        int selected = draft->keyboardType == COMPACT_PLUS ? 3
+                       : draft->keyboardType == FULLSIZED ? 1
+                       : draft->keyboardType == NUMPAD ? 2 : 0;
         auto* dropdown = new brls::Dropdown(
             "settings/keyboard_type"_i18n, options,
             [draft, kbType](int index) {
                 draft->keyboardType =
-                    index == 1 ? FULLSIZED : (index == 2 ? NUMPAD : COMPACT);
+                    index == 3 ? COMPACT_PLUS : index == 1 ? FULLSIZED : index == 2 ? NUMPAD : COMPACT;
                 kbType->setDetailText(keyboardTypeLabel(draft->keyboardType));
             },
             selected);
