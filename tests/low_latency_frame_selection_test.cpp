@@ -87,6 +87,18 @@ int main() {
         check(prepareImmediateFrame(pending, [&](Frame& f) { recycled.push_back(f.id); })
               && pending.size() == 1 && pending.front().id == 3
               && recycled == std::vector<int>({1, 2}), "recycle stale frames exactly once");
+
+        // 1-frame jitter cushion (maxQueued = 2): keep one extra frame on a burst.
+        pending = {{start, 10}, {start + 1ms, 11}};
+        recycled.clear();
+        check(prepareImmediateFrame(pending, [&](Frame& f) { recycled.push_back(f.id); }, 2)
+              && pending.size() == 2 && pending.front().id == 10 && recycled.empty(),
+              "jitter cushion keeps second frame without dropping");
+        pending.push_back({start + 2ms, 12});
+        check(prepareImmediateFrame(pending, [&](Frame& f) { recycled.push_back(f.id); }, 2)
+              && pending.size() == 2 && pending.front().id == 11
+              && recycled == std::vector<int>{10},
+              "jitter cushion trims backlog past two frames");
     }
     checkCadence(16666667ns); // 60 fps
     checkCadence(33333333ns); // 30 fps

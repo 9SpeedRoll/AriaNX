@@ -295,7 +295,10 @@ KeyboardView::KeyboardView(bool focusable)
     setPaddingTop(24);
     setPaddingBottom(24);
 
-    switch (Settings::instance().get_keyboard_type()) {
+    const KeyboardType keyboardType = Settings::instance().get_keyboard_type();
+    artemis::latency::lastKeyboardType.store(static_cast<int>(keyboardType),
+                                             std::memory_order_relaxed);
+    switch (keyboardType) {
     case COMPACT_PLUS:
         extended = true;
         setBackgroundColor(nvgRGBA(249, 160, 194, 240));
@@ -316,6 +319,8 @@ KeyboardView::KeyboardView(bool focusable)
         createEnglishLayout();
         break;
     }
+    brls::Logger::info("KeyboardView: type={} extended={}",
+                       static_cast<int>(keyboardType), extended);
 
     addGestureRecognizer(
         new TapGestureRecognizer([](TapGestureStatus status, Sound* sound) {}));

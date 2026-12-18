@@ -1062,6 +1062,11 @@ int FFmpegVideoDecoder::decode(
 
 //    m_decoder_context->skip_frame = AVDISCARD_ALL;
 
+    struct DecodeInFlightGuard {
+        DecodeInFlightGuard() { AVFrameHolder::instance().beginDecode(); }
+        ~DecodeInFlightGuard() { AVFrameHolder::instance().endDecode(); }
+    } decodeGuard;
+
     int decoded_frames = 0;
     int err = avcodec_send_packet(m_decoder_context, m_packet);
     if (err == AVERROR(EAGAIN)) {

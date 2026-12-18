@@ -34,6 +34,8 @@ class StreamingView : public brls::Box {
 
     void terminate(bool terminateApp);
     void showKeyboard() { addKeyboard(); }
+    void onKeyboardTypeChanged(KeyboardType type);
+    void onPacingOptionsChanged(bool jitterBuffer, bool decodeGraceWait);
     void applyVirtualDisplay(
         const artemis::apollo::ApolloHostOptions& options);
 
@@ -54,6 +56,10 @@ class StreamingView : public brls::Box {
     bool terminated = false;
     bool teardownStarted = false;
     bool appliedProfileToRuntime = false;
+    std::string activeProfileId;
+    std::optional<KeyboardType> pendingGlobalKeyboardType;
+    std::optional<bool> pendingGlobalJitterBuffer;
+    std::optional<bool> pendingGlobalDecodeGraceWait;
     bool tempInputLock = false;
     bool pendingSuspendTerminate = false;
     bool pendingTeardownTerminateApp = false;

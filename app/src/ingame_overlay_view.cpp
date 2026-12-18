@@ -29,6 +29,7 @@
 #include "features/video/ZoomPanStore.hpp"
 #include "features/video/ZoomPanState.hpp"
 #include "host/GameStreamHostCapabilities.hpp"
+#include "streaming/AVFrameHolder.hpp"
 #include "streaming/InputManager.hpp"
 #include "Limelight.h"
 #include "libgamestream/client.h"
@@ -928,6 +929,25 @@ OptionsTab::OptionsTab(StreamingView* streamView) : streamView(streamView) {
             Settings::instance().set_low_latency_pacing(value);
             Settings::instance().save();
         });
+    optionsLowLatencyJitterBuffer->init(
+        "artemis/settings/low_latency_jitter_buffer"_i18n,
+        Settings::instance().low_latency_jitter_buffer(),
+        [streamView](bool value) {
+            Settings::instance().set_low_latency_jitter_buffer(value);
+            Settings::instance().save();
+            const bool grace = Settings::instance().decode_grace_wait();
+            AVFrameHolder::instance().setLowLatencyOptions(value, grace);
+            streamView->onPacingOptionsChanged(value, grace);
+        });
+    optionsDecodeGraceWait->init(
+        "artemis/settings/decode_grace_wait"_i18n,
+        Settings::instance().decode_grace_wait(), [streamView](bool value) {
+            Settings::instance().set_decode_grace_wait(value);
+            Settings::instance().save();
+            const bool jb = Settings::instance().low_latency_jitter_buffer();
+            AVFrameHolder::instance().setLowLatencyOptions(jb, value);
+            streamView->onPacingOptionsChanged(jb, value);
+        });
 
     {
         auto options =
@@ -1044,7 +1064,7 @@ OptionsTab::OptionsTab(StreamingView* streamView) : streamView(streamView) {
         GET_SETTINGS(keyboardType, COMPACT_PLUS, 3)
         DEFAULT
     }
-    keyboardType->getEvent()->subscribe([](int selected) {
+    keyboardType->getEvent()->subscribe([streamView](int selected) {
         switch (selected) {
             SET_SETTING(0, set_keyboard_type(COMPACT))
             SET_SETTING(1, set_keyboard_type(FULLSIZED))
@@ -1052,6 +1072,9 @@ OptionsTab::OptionsTab(StreamingView* streamView) : streamView(streamView) {
             SET_SETTING(3, set_keyboard_type(COMPACT_PLUS))
             DEFAULT
         }
+        Settings::instance().save();
+        streamView->onKeyboardTypeChanged(
+            Settings::instance().get_keyboard_type());
     });
 
     std::vector<std::string> keyboardFingersOptions = {

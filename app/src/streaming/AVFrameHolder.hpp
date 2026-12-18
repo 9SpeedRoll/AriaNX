@@ -1,8 +1,10 @@
 #pragma once
 
 #include "Singleton.hpp"
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <optional>
@@ -40,7 +42,13 @@ public:
     // Defaults to false so all existing call-sites stay compatible.
     void configure(size_t queueLimit, int streamFps,
                    bool transferOwnershipEnabled,
-                   bool lowLatency = false);
+                   bool lowLatency = false,
+                   bool jitterBuffer = false,
+                   bool decodeGraceWait = false);
+    void setLowLatencyOptions(bool jitterBufferEnabled,
+                              bool decodeGraceWaitEnabled);
+    void beginDecode();
+    void endDecode();
 
     static size_t capacityFor(size_t configuredQueueSize);
 
@@ -116,6 +124,8 @@ private:
     // Shared push helper (no copy, caller transfers ownership of item)
     bool pushTransferredLocked(AVFrame* item, AVFrame** overflowFrames,
                                size_t& overflowCount, size_t overflowCap, TimedFrame timing);
+    void waitForDecodeGraceLocked(std::unique_lock<std::mutex>& lock,
+                                  std::chrono::steady_clock::time_point now);
 
     // Legacy arrival-rate estimator
     void recordArrivalLocked(std::chrono::steady_clock::time_point now);
@@ -138,6 +148,9 @@ private:
     int    streamFps           = 0;
     bool   transferOwnership   = false;
     bool   lowLatency          = false;
+    bool   jitterBuffer        = false;
+    bool   decodeGraceWait     = false;
+    bool   stopping            = false;
 
     // ---- Legacy pacing state ----
     std::chrono::nanoseconds              adaptiveFrameInterval{0};
@@ -168,6 +181,9 @@ private:
     bool   ll_havePresentCost = false;
 
     mutable std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::atomic<uint32_t> m_decodeInFlight{0};
+    std::atomic<uint32_t> m_waiters{0};
 
     // ---- Statistics ----
     size_t fakeFrameUsedStat       = 0;
@@ -214,8 +230,17 @@ class AVFrameHolder : public Singleton<AVFrameHolder> {
     void prepare(int streamFps, bool transferOwnership = false) {
         m_frame_queue.configure(Settings::instance().frames_queue_size(),
                                 streamFps, transferOwnership,
-                                Settings::instance().low_latency_pacing());
+                                Settings::instance().low_latency_pacing(),
+                                Settings::instance().low_latency_jitter_buffer(),
+                                Settings::instance().decode_grace_wait());
     }
+
+    void setLowLatencyOptions(bool jitterBuffer, bool decodeGraceWait) {
+        m_frame_queue.setLowLatencyOptions(jitterBuffer, decodeGraceWait);
+    }
+
+    void beginDecode() { m_frame_queue.beginDecode(); }
+    void endDecode() { m_frame_queue.endDecode(); }
 
     void cleanup() {
         m_frame_queue.cleanup();

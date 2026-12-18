@@ -176,7 +176,7 @@ void StreamingInputOverlay::refreshKeyboard() {
         inner->removeView(keyboard);
         keyboard = nullptr;
         Application::giveFocus(this);
-    } else {
+    } else if (!keyboard) {
         keyboard = new KeyboardView(true);
         inner->addView(keyboard);
     }

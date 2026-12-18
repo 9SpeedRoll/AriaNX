@@ -12,6 +12,7 @@ using namespace brls;
 using namespace brls::literals;
 
 void KeyboardView::createFullLayout() {
+    clearViews();
     keyboardLangLock = -1;
 
     float menuButtonWidth = 74.0f;
@@ -30,8 +31,7 @@ void KeyboardView::createFullLayout() {
     std::vector<KeyboardKeys> row1Keys = { VK_ESCAPE, VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12, VK_DELETE };
 
     for (int i = 0; i < row1Keys.size(); i++) {
-        float margin = (extended ? (i == 1 || i == 5 || i == 9 || i == 13)
-                                 : i % 4 == 0) ? funcMargins : 4;
+        float margin = (i % 4 == 0) ? funcMargins : 4;
 
         ButtonView* button = new ButtonView(this);
         button->setKey(row1Keys[i]);

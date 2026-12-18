@@ -8,6 +8,8 @@ namespace artemis::latency {
 inline std::atomic<unsigned> pushUs{}, popUs{}, cleanups{}, releases{}, keyErrors{};
 inline std::atomic<unsigned> early{}, selected{};
 inline std::atomic<unsigned> gpuWaitUs{}, gpuWaits{};
+inline std::atomic<unsigned> graceWaits{}, graceHits{}, graceWaitUs{};
+inline std::atomic<int> lastKeyboardType{-1};
 using Clock = std::chrono::steady_clock;
 inline void recordLock(std::atomic<unsigned>& peak, Clock::time_point started) {
     const unsigned us = std::chrono::duration_cast<std::chrono::microseconds>(

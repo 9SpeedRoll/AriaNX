@@ -329,6 +329,12 @@ class Settings : public Singleton<Settings> {
     void set_low_latency_pacing(bool value) { m_low_latency_pacing = value; }
     [[nodiscard]] bool low_latency_pacing() const { return m_low_latency_pacing; }
 
+    void set_low_latency_jitter_buffer(bool value) { m_low_latency_jitter_buffer = value; }
+    [[nodiscard]] bool low_latency_jitter_buffer() const { return m_low_latency_jitter_buffer; }
+
+    void set_decode_grace_wait(bool value) { m_decode_grace_wait = value; }
+    [[nodiscard]] bool decode_grace_wait() const { return m_decode_grace_wait; }
+
     void set_sops(bool sops) { m_sops = sops; }
     [[nodiscard]] bool sops() const { return m_sops; }
 
@@ -630,6 +636,8 @@ class Settings : public Singleton<Settings> {
     int m_decoder_threads = 4;
     int m_frames_queue_size = 3;
     bool m_low_latency_pacing = false;
+    bool m_low_latency_jitter_buffer = false;
+    bool m_decode_grace_wait = false;
     bool m_sops = false;
     bool m_play_audio = false;
     bool m_wireguard_enabled = false;

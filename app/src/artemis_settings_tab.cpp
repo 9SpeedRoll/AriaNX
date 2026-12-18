@@ -5,6 +5,7 @@
 #include "Settings.hpp"
 #include "SwitchAutoUpdater.hpp"
 #include "helper.hpp"
+#include "streaming/AVFrameHolder.hpp"
 #include "streaming/StreamProfileStore.hpp"
 
 #if __has_include("features/stream/AdvancedStreamOptionsStore.hpp")
@@ -272,6 +273,22 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
                                    enabled);
                                Settings::instance().save();
                            });
+    lowLatencyJitterBuffer->init(
+        "artemis/settings/low_latency_jitter_buffer"_i18n,
+        Settings::instance().low_latency_jitter_buffer(), [](bool enabled) {
+            Settings::instance().set_low_latency_jitter_buffer(enabled);
+            Settings::instance().save();
+            AVFrameHolder::instance().setLowLatencyOptions(
+                enabled, Settings::instance().decode_grace_wait());
+        });
+    decodeGraceWait->init(
+        "artemis/settings/decode_grace_wait"_i18n,
+        Settings::instance().decode_grace_wait(), [](bool enabled) {
+            Settings::instance().set_decode_grace_wait(enabled);
+            Settings::instance().save();
+            AVFrameHolder::instance().setLowLatencyOptions(
+                Settings::instance().low_latency_jitter_buffer(), enabled);
+        });
 
     {
         int queueSize = Settings::instance().frames_queue_size();
@@ -346,6 +363,22 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
                                    enabled);
                                Settings::instance().save();
                            });
+    lowLatencyJitterBuffer->init(
+        "artemis/settings/low_latency_jitter_buffer"_i18n,
+        Settings::instance().low_latency_jitter_buffer(), [](bool enabled) {
+            Settings::instance().set_low_latency_jitter_buffer(enabled);
+            Settings::instance().save();
+            AVFrameHolder::instance().setLowLatencyOptions(
+                enabled, Settings::instance().decode_grace_wait());
+        });
+    decodeGraceWait->init(
+        "artemis/settings/decode_grace_wait"_i18n,
+        Settings::instance().decode_grace_wait(), [](bool enabled) {
+            Settings::instance().set_decode_grace_wait(enabled);
+            Settings::instance().save();
+            AVFrameHolder::instance().setLowLatencyOptions(
+                Settings::instance().low_latency_jitter_buffer(), enabled);
+        });
     framesQueueSize->init("artemis/settings/frames_queue_size"_i18n,
                           {"1", "2", "3", "4", "5"},
                           std::clamp(Settings::instance().frames_queue_size(),

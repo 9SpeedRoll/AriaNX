@@ -32,6 +32,9 @@ struct StreamConfigProfile {
     bool forceFullRangeVideo = false;
     bool preventPacketLoss = false;
     bool lowLatencyPacing = false;
+    bool lowLatencyJitterBuffer = false;
+    bool decodeGraceWait = false;
+    bool pacingOptionsOverride = false;
     // Frame queue depth (1–5). Default 3 matches Settings.
     int framesQueueSize = 3;
     // 0 = Auto (see artemis::stream::resolveStreamPacketSize).
@@ -80,6 +83,7 @@ struct StreamConfigProfile {
 
     // Keyboard
     KeyboardType keyboardType = COMPACT;
+    bool keyboardTypeOverride = false;
     int keyboardLocale = 0;
     int keyboardFingers = 3;
 

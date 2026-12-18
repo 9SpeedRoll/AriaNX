@@ -856,6 +856,16 @@ void openProfileEditor(const std::string& profileId,
     addBool(content, "artemis/settings/low_latency_pacing"_i18n,
             draft->lowLatencyPacing,
             [draft](bool v) { draft->lowLatencyPacing = v; });
+    addBool(content, "artemis/settings/low_latency_jitter_buffer"_i18n,
+            draft->lowLatencyJitterBuffer, [draft](bool v) {
+                draft->lowLatencyJitterBuffer = v;
+                draft->pacingOptionsOverride = true;
+            });
+    addBool(content, "artemis/settings/decode_grace_wait"_i18n,
+            draft->decodeGraceWait, [draft](bool v) {
+                draft->decodeGraceWait = v;
+                draft->pacingOptionsOverride = true;
+            });
     {
         auto* queueCell =
             addDetail(content, "artemis/settings/frames_queue_size"_i18n,
@@ -1046,6 +1056,7 @@ void openProfileEditor(const std::string& profileId,
             [draft, kbType](int index) {
                 draft->keyboardType =
                     index == 3 ? COMPACT_PLUS : index == 1 ? FULLSIZED : index == 2 ? NUMPAD : COMPACT;
+                draft->keyboardTypeOverride = true;
                 kbType->setDetailText(keyboardTypeLabel(draft->keyboardType));
             },
             selected);
