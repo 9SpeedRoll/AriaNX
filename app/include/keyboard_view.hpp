@@ -69,14 +69,14 @@ class ButtonView : public brls::Box {
     bool focusJustGained = false;
 
     void applyTitle();
-    KeyboardLocale getCurrentLocale();
+    const KeyboardLocale& getCurrentLocale();
     KeyboardView* keyboardView;
 };
 
 class KeyboardView : public brls::Box {
   public:
     inline static brls::VoidEvent shiftUpdated;
-    inline static std::vector<KeyboardLocale> getLocales() { return locales; }
+    inline static const std::vector<KeyboardLocale>& getLocales() { return locales; }
     static void ensureLocales();
 
     explicit KeyboardView(bool focusable);
@@ -93,7 +93,6 @@ class KeyboardView : public brls::Box {
     int keyboardLangLock = -1;
     KeyboardState sent{};
     bool extended = false;
-    void createCompactPlus();
     bool needFocus = false;
     void createEnglishLayout();
     void createNumpadLayout();

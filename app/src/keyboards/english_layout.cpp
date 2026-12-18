@@ -90,27 +90,13 @@ void KeyboardView::createEnglishLayout() {
     winButton->setWidth(120);
     fourthRow->addView(winButton);
 
-    auto* pc = new ButtonView(this);
-    pc->charLabel->setText("Compact+");
-    pc->charLabel->setFontSize(20);
-    pc->setMargins(4, 4, 4, 4);
-    pc->setWidth(128);
-    pc->event = [this] {
-        sync([this] {
-            sendChanges(true);
-            createCompactPlus();
-            if (needFocus) Application::giveFocus(this);
-        });
-    };
-    fourthRow->addView(pc);
-
     fourthRow->addView(createLocaleSelectorButton(80));
 
     ButtonView* spaceButton = new ButtonView(this);
     spaceButton->setKey(VK_SPACE);
     spaceButton->charLabel->setFontSize(21);
     spaceButton->setMargins(4, 4, 4, 4);
-    spaceButton->setWidth(248);
+    spaceButton->setWidth(384);
     fourthRow->addView(spaceButton);
 
     ButtonView* ctrlButton = new ButtonView(this);

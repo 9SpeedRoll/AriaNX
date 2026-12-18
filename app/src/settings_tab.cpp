@@ -839,6 +839,7 @@ SettingsTab::SettingsTab(Page page) {
             SET_SETTING(3, set_keyboard_type(COMPACT_PLUS));
             DEFAULT;
         }
+        Settings::instance().save();
     });
 
     {

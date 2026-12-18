@@ -148,7 +148,7 @@ void ButtonView::onFocusLost() {
     }
 }
 
-KeyboardLocale ButtonView::getCurrentLocale() {
+const KeyboardLocale& ButtonView::getCurrentLocale() {
     int selectedLang = keyboardView->keyboardLangLock != -1
                            ? keyboardView->keyboardLangLock
                            : Settings::instance().get_keyboard_locale();
@@ -192,9 +192,11 @@ void ButtonView::applyTitle() {
 
     // We need to map only key title, virtual keys are constant (which could be a bug in Sunshine)
     KeyboardKeys mappedKey = key;
-    auto selectedLang = getCurrentLocale();
+    if (key == VK_LEFT_CTRL) mappedKey = VK_RCONTROL;
+    if (key == VK_LEFT_SHIFT) mappedKey = VK_RSHIFT;
+    const auto& selectedLang = getCurrentLocale();
     if (selectedLang.keyMapper.contains(key)) {
-        mappedKey = selectedLang.keyMapper[key];
+        mappedKey = selectedLang.keyMapper.at(key);
     }
 
     // AltGr wins over Shift when the layout defines a glyph for it.
@@ -236,7 +238,7 @@ void ButtonView::registerCallback() {
                     if (!dummy)
                         keysState[key] = false;
 
-                    if (event != nullptr)
+                    if (status.state == brls::GestureState::END && event != nullptr)
                         event();
                     break;
                 default:
@@ -278,14 +280,6 @@ void KeyboardView::ensureLocales() {
     }
 }
 
-void KeyboardView::createCompactPlus() {
-    extended = true;
-    setBackgroundColor(nvgRGBA(249, 160, 194, 240));
-    setPaddingTop(10);
-    setPaddingBottom(10);
-    createFullLayout();
-}
-
 KeyboardView::KeyboardView(bool focusable)
     : Box(Axis::COLUMN), needFocus(focusable) {
     createLocales();
@@ -303,7 +297,11 @@ KeyboardView::KeyboardView(bool focusable)
 
     switch (Settings::instance().get_keyboard_type()) {
     case COMPACT_PLUS:
-        createCompactPlus();
+        extended = true;
+        setBackgroundColor(nvgRGBA(249, 160, 194, 240));
+        setPaddingTop(10);
+        setPaddingBottom(10);
+        createFullLayout();
         break;
     case COMPACT:
         createEnglishLayout();
