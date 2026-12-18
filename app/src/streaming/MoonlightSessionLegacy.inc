@@ -204,20 +204,30 @@ void MoonlightSession::connection_log_message(const char* format, ...) {
             if (!line.empty()) {
                 const bool isSpam =
                     line.rfind("Control message took over", 0) == 0 ||
-                    line == "Waiting for IDR frame";
+                    line == "Waiting for IDR frame" ||
+                    line.rfind("Unrecoverable frame ", 0) == 0 ||
+                    line.rfind("Network dropped ", 0) == 0 ||
+                    line == "IDR frame request sent";
                 bool emit = true;
+                unsigned suppressed = 0;
                 if (isSpam) {
                     static std::atomic<uint64_t> lastSpamMs{0};
+                    static std::atomic<unsigned> suppressedSpam{0};
                     const uint64_t nowMs = LiGetMillis();
                     uint64_t prev = lastSpamMs.load(std::memory_order_relaxed);
                     if (nowMs - prev < 1000) {
+                        suppressedSpam.fetch_add(1, std::memory_order_relaxed);
                         emit = false;
                     } else {
                         lastSpamMs.store(nowMs, std::memory_order_relaxed);
+                        suppressed = suppressedSpam.exchange(0, std::memory_order_relaxed);
                     }
                 }
-                if (emit)
+                if (emit) {
+                    if (suppressed > 0)
+                        line += " (suppressed=" + std::to_string(suppressed) + ")";
                     stream_diag_log(VpnFileLogger::Severity::Info, "limelight: " + line);
+                }
             }
         }
 #endif
@@ -728,8 +738,7 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
                      "logSkipped=%u cadence in=%u decoded=%u fresh=%u repeat=%u "
                      "assemblyMaxMs=%.2f freshMaxMs=%.2f "
                      "gaps(short/long/maxMs) rx=%u/%u/%.1f ready=%u/%u/%.1f out=%u/%u/%.1f draw=%u/%u/%.1f "
-                     "refillTotal(<=2ms/2-5ms/>5ms)=%zu/%zu/%zu assembledAtMiss=%zu decodedAtMiss=%zu starvationMaxMs=%.2f "
-                     "jb=%u gw=%u grace(hit/wait/maxUs)=%u/%u/%u kbType=%d",
+                     "refillTotal(<=2ms/2-5ms/>5ms)=%zu/%zu/%zu assembledAtMiss=%zu decodedAtMiss=%zu starvationMaxMs=%.2f kbType=%d",
                      selected.exchange(0), early.exchange(0), pipe.queueWaitMs,
                      pipe.clientPipelineMs, pipe.renderMsP95, pipe.gpuSubmitMsP95,
                      pushUs.exchange(0), popUs.exchange(0), gpuWaits.exchange(0),
@@ -743,10 +752,6 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
                      c.draws.shortGaps, c.draws.longGaps, c.draws.maxMs,
                      stats.misses.within2, stats.misses.within5, stats.misses.later,
                      stats.misses.assembled, stats.misses.decoded, stats.misses.longestMs,
-                     Settings::instance().low_latency_jitter_buffer() ? 1u : 0u,
-                     Settings::instance().decode_grace_wait() ? 1u : 0u,
-                     graceHits.exchange(0), graceWaits.exchange(0),
-                     graceWaitUs.exchange(0),
                      lastKeyboardType.load(std::memory_order_relaxed));
             stream_diag_log(VpnFileLogger::Severity::Info, line);
             if (m_audio_renderer) {

@@ -24,8 +24,6 @@ private:
     BRLS_BIND(brls::BooleanCell, forceFullRange, "force_full_range");
     BRLS_BIND(brls::BooleanCell, preventPacketLoss, "prevent_packet_loss");
     BRLS_BIND(brls::BooleanCell, lowLatencyPacing, "low_latency_pacing");
-    BRLS_BIND(brls::BooleanCell, lowLatencyJitterBuffer, "low_latency_jitter_buffer");
-    BRLS_BIND(brls::BooleanCell, decodeGraceWait, "decode_grace_wait");
     BRLS_BIND(brls::SelectorCell, framesQueueSize, "frames_queue_size");
     BRLS_BIND(brls::SelectorCell, packetSize, "packet_size");
 

@@ -1,0 +1,60 @@
+diff --git a/library/include/borealis/extern/nanovg/dk_renderer.hpp b/library/include/borealis/extern/nanovg/dk_renderer.hpp
+--- a/library/include/borealis/extern/nanovg/dk_renderer.hpp
++++ b/library/include/borealis/extern/nanovg/dk_renderer.hpp
+@@ -156,7 +156,7 @@ namespace nvg {
+                 SamplerType_Total     = 0x10,
+             };
+         private:
+-            static constexpr size_t DynamicCmdSize = 0x20000;
++            static constexpr size_t DynamicCmdSize = 0x40000;
+             static constexpr size_t FragmentUniformSize = sizeof(DKNVGfragUniforms) + 4 - sizeof(DKNVGfragUniforms) % 4;
+             static constexpr size_t MaxImages = 0x1000;
+ 
+diff --git a/library/lib/extern/nanovg/deko3d/dk_renderer.cpp b/library/lib/extern/nanovg/deko3d/dk_renderer.cpp
+--- a/library/lib/extern/nanovg/deko3d/dk_renderer.cpp
++++ b/library/lib/extern/nanovg/deko3d/dk_renderer.cpp
+@@ -268,11 +268,14 @@ namespace nvg {
+ 
+         /* Create a new buffer if needed. */
+         if (!m_vertex_buffer) {
+-            m_vertex_buffer = m_data_mem_pool.allocate(size);
++            auto handle = m_data_mem_pool.allocate(size);
++            if (handle) {
++                m_vertex_buffer = handle;
++            }
+         }
+ 
+         /* Copy data to the vertex buffer if it exists. */
+-        if (m_vertex_buffer) {
++        if (m_vertex_buffer && *m_vertex_buffer && m_vertex_buffer->getCpuAddr()) {
+             memcpy(m_vertex_buffer->getCpuAddr(), data, size);
+         }
+     }
+@@ -564,6 +567,15 @@ namespace nvg {
+             /* Update buffers with data. */
+             this->UpdateVertexBuffer(ctx.verts, ctx.nverts * sizeof(NVGvertex));
+ 
++            if (!m_vertex_buffer || !*m_vertex_buffer) {
++                m_queue.submitCommands(m_dyn_cmd_mem.end(m_dyn_cmd_buf));
++                ctx.nverts = 0;
++                ctx.npaths = 0;
++                ctx.ncalls = 0;
++                ctx.nuniforms = 0;
++                return;
++            }
++
+             /* Enable blending. */
+             m_dyn_cmd_buf.bindColorState(dk::ColorState{}.setBlendEnable(0, true));
+ 
+diff --git a/library/lib/platforms/switch/switch_video.cpp b/library/lib/platforms/switch/switch_video.cpp
+--- a/library/lib/platforms/switch/switch_video.cpp
++++ b/library/lib/platforms/switch/switch_video.cpp
+@@ -30,7 +30,7 @@
+ 
+ #define IMAGES_POOL_SIZE 4 * 1024 * 1024
+ #define CODE_POOL_SIZE 128 * 1024
+-#define DATA_POOL_SIZE 1 * 1024 * 1024
++#define DATA_POOL_SIZE 2 * 1024 * 1024
+ 
+ namespace brls
+ {

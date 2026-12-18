@@ -9,7 +9,8 @@ set(ARTEMIS_BOREALIS_PATCHES
     ${CMAKE_CURRENT_SOURCE_DIR}/patches/borealis-split-swap-ab-xy.patch
     ${CMAKE_CURRENT_SOURCE_DIR}/patches/borealis-clear-vibration-zero.patch
     ${CMAKE_CURRENT_SOURCE_DIR}/patches/borealis-docked-native-1080.patch
-    ${CMAKE_CURRENT_SOURCE_DIR}/patches/borealis-bsd-session-pool.patch)
+    ${CMAKE_CURRENT_SOURCE_DIR}/patches/borealis-bsd-session-pool.patch
+    ${CMAKE_CURRENT_SOURCE_DIR}/patches/borealis-dk-vertex-buffer-null-check.patch)
 
 # The source submodule stays pinned and clean. Apply Artemis Borealis patches to
 # a build-directory copy, just like the common-C protocol patch.
@@ -176,7 +177,7 @@ endif ()
 
 set(VERSION_MAJOR "1")
 set(VERSION_MINOR "5")
-set(VERSION_ALTER "39")
+set(VERSION_ALTER "40")
 set(VERSION_BUILD "1")
 set(PACKAGE_NAME "ru.xitrix.Moonlight")
 set(PSN_TITLE_ID  "MNTL00000")

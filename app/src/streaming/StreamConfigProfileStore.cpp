@@ -152,12 +152,6 @@ json_t* profileToJson(const StreamConfigProfile& profile) {
                         profile.preventPacketLoss ? json_true() : json_false());
     json_object_set_new(item, "low_latency_pacing",
                         profile.lowLatencyPacing ? json_true() : json_false());
-    json_object_set_new(item, "low_latency_jitter_buffer",
-                        profile.lowLatencyJitterBuffer ? json_true() : json_false());
-    json_object_set_new(item, "decode_grace_wait",
-                        profile.decodeGraceWait ? json_true() : json_false());
-    json_object_set_new(item, "pacing_options_override",
-                        profile.pacingOptionsOverride ? json_true() : json_false());
     json_object_set_new(item, "frames_queue_size",
                         json_integer(profile.framesQueueSize));
     json_object_set_new(item, "packet_size",
@@ -306,12 +300,6 @@ StreamConfigProfile profileFromJson(json_t* object) {
         profile.preventPacketLoss = jsonToBool(loss);
     if (json_t* lowLatency = json_object_get(object, "low_latency_pacing"))
         profile.lowLatencyPacing = jsonToBool(lowLatency);
-    if (json_t* jitterBuf = json_object_get(object, "low_latency_jitter_buffer"))
-        profile.lowLatencyJitterBuffer = jsonToBool(jitterBuf);
-    if (json_t* graceWait = json_object_get(object, "decode_grace_wait"))
-        profile.decodeGraceWait = jsonToBool(graceWait);
-    if (json_t* pacingOverride = json_object_get(object, "pacing_options_override"))
-        profile.pacingOptionsOverride = jsonToBool(pacingOverride);
     if (json_t* framesQueue = json_object_get(object, "frames_queue_size");
         json_is_integer(framesQueue)) {
         int size = static_cast<int>(json_integer_value(framesQueue));
@@ -506,10 +494,6 @@ void applyProfileToSettings(const StreamConfigProfile& profile, bool persist) {
     settings.set_rumble_force(profile.rumbleForce);
     settings.set_swap_joycon_stick_to_dpad(profile.swapStickToDpad);
     settings.set_low_latency_pacing(profile.lowLatencyPacing);
-    if (profile.pacingOptionsOverride) {
-        settings.set_low_latency_jitter_buffer(profile.lowLatencyJitterBuffer);
-        settings.set_decode_grace_wait(profile.decodeGraceWait);
-    }
     {
         int size = profile.framesQueueSize;
         if (size < 1)
@@ -692,8 +676,6 @@ StreamConfigProfileStore::snapshotFromSettings(const std::string& name) {
     profile.forceFullRangeVideo = advanced.forceFullRangeVideo;
     profile.preventPacketLoss = advanced.preventPacketLoss;
     profile.lowLatencyPacing = settings.low_latency_pacing();
-    profile.lowLatencyJitterBuffer = settings.low_latency_jitter_buffer();
-    profile.decodeGraceWait = settings.decode_grace_wait();
     profile.framesQueueSize = settings.frames_queue_size();
     profile.packetSize =
         artemis::stream::clampPacketSize(advanced.packetSize);

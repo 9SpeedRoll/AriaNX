@@ -9,6 +9,7 @@
 
 #include <borealis.hpp>
 #include <map>
+#include <memory>
 
 enum KeyboardKeys
 {
@@ -54,7 +55,7 @@ class ButtonView : public brls::Box {
     void setKey(KeyboardKeys key);
     void registerCallback();
     bool triggerType = false;
-    KeyboardKeys key;
+    KeyboardKeys key = _VK_KEY_MAX;
     std::function<void(void)> event = nullptr;
 
     void draw(NVGcontext* vg, float x, float y, float width, float height,
@@ -94,6 +95,8 @@ class KeyboardView : public brls::Box {
     KeyboardState sent{};
     bool extended = false;
     bool needFocus = false;
+    bool loggedFirstDraw = false;
+    std::shared_ptr<bool> alive = std::make_shared<bool>(true);
     void createEnglishLayout();
     void createNumpadLayout();
     void createFullLayout();

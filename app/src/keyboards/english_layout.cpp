@@ -74,8 +74,10 @@ void KeyboardView::createEnglishLayout() {
     altButton->charLabel->setFontSize(21);
     altButton->setMargins(4, 4, 4, 4);
     altButton->setWidth(120);
-    altButton->event = [this] {
-        sync([this] {
+    altButton->event = [this, token = alive] {
+        sync([this, token] {
+            if (!*token)
+                return;
             createNumpadLayout();
             if (needFocus)
                 Application::giveFocus(this);

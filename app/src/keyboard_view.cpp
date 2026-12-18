@@ -9,6 +9,9 @@
 #include <Limelight.h>
 #include "streaming/LatencyDiagnostics.hpp"
 #include "Settings.hpp"
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+#include "vpn/VpnFileLogger.hpp"
+#endif
 #include <chrono>
 #include <cmath>
 #include <libretro-common/retro_timers.h>
@@ -38,9 +41,20 @@ bool keysState[_VK_KEY_MAX];
 bool keysStateInited = false;
 brls::InputManager* inputManager = nullptr;
 
+void logKeyboardDiag(const std::string& msg) {
+#if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
+    if (Settings::instance().record_diag_logs()) {
+        VpnFileLogger::append(Settings::instance().working_dir() + "/stream_diag.log",
+                              "Stream", VpnFileLogger::Severity::Info, msg);
+    }
+#else
+    (void)msg;
+#endif
+}
+
 void startRumbling() {
     rumbleLastButtonClicked = std::chrono::high_resolution_clock::now();
-    if (!rumblingActive) {
+    if (!rumblingActive && inputManager) {
         rumblingActive = true;
         inputManager->sendRumble(0, 20000, 20000);
     }
@@ -60,9 +74,9 @@ ButtonView::ButtonView(KeyboardView* keyboardView)
 
     setBackgroundColor(nvgRGB(60, 60, 60));
     if (keyboardView->extended) {
-        setBackgroundColor(nvgRGB(255, 208, 227));
-        setBorderColor(nvgRGB(0, 0, 0));
-        setBorderThickness(1);
+        // Avoid NVG_STENCIL_STROKES borders and per-key shadows across ~78 keys on deko3d;
+        // rely on backdrop/key contrast instead so we stay well inside NanoVG pool limits.
+        setBackgroundColor(nvgRGB(255, 224, 236));
     }
     setWidth(90);
     setHeight(keyboardView->extended ? 48 : 56);
@@ -78,11 +92,13 @@ ButtonView::ButtonView(KeyboardView* keyboardView)
     addView(charLabel);
 
     setCornerRadius(8);
-    setShadowVisibility(true);
-    setShadowType(ShadowType::GENERIC);
+    if (!keyboardView->extended) {
+        setShadowVisibility(true);
+        setShadowType(ShadowType::GENERIC);
+    }
 
     shiftSubscription = KeyboardView::shiftUpdated.subscribe([this] {
-        if (!dummy) {
+        if (!dummy && key < _VK_KEY_MAX) {
             if ((this->getClickAlpha() == 0 && keysState[this->key]) ||
                 (this->getClickAlpha() > 0 && !keysState[this->key]))
                 this->playClickAnimation(!keysState[this->key], false, true);
@@ -100,10 +116,10 @@ ButtonView::~ButtonView() {
 void ButtonView::draw(NVGcontext* vg, float x, float y, float width,
                       float height, brls::Style style,
                       brls::FrameContext* ctx) {
-    if (keyboardView->extended && triggerType && !dummy)
-        setBackgroundColor(keysState[key] ? nvgRGB(255, 106, 164) : nvgRGB(255, 208, 227));
+    if (keyboardView->extended && triggerType && !dummy && key < _VK_KEY_MAX)
+        setBackgroundColor(keysState[key] ? nvgRGB(255, 106, 164) : nvgRGB(255, 224, 236));
     Box::draw(vg, x, y, width, height, style, ctx);
-    if (!focused)
+    if (!focused || !inputManager)
         return;
 
     static ControllerState oldController;
@@ -114,11 +130,11 @@ void ButtonView::draw(NVGcontext* vg, float x, float y, float width,
     if (oldController.buttons[button] != controller.buttons[button]) {
         bool pressed = controller.buttons[button];
         if (!triggerType) {
-            if (!dummy) {
+            if (!dummy && key < _VK_KEY_MAX) {
                 keysState[key] = pressed;
                 this->playClickAnimation(!pressed, false, true);
             }
-        } else if (pressed) {
+        } else if (pressed && !dummy && key < _VK_KEY_MAX) {
             keysState[key] = !keysState[key];
             this->playClickAnimation(!keysState[key], false, true);
         }
@@ -141,7 +157,7 @@ void ButtonView::onFocusGained() {
 
 void ButtonView::onFocusLost() {
     Box::onFocusLost();
-    if (!triggerType && !dummy) {
+    if (!triggerType && !dummy && key < _VK_KEY_MAX) {
         keysState[key] = false;
         if (this->getClickAlpha() > 0)
             this->playClickAnimation(true, false, true);
@@ -149,19 +165,21 @@ void ButtonView::onFocusLost() {
 }
 
 const KeyboardLocale& ButtonView::getCurrentLocale() {
+    KeyboardView::ensureLocales();
     int selectedLang = keyboardView->keyboardLangLock != -1
                            ? keyboardView->keyboardLangLock
                            : Settings::instance().get_keyboard_locale();
-    if (KeyboardView::getLocales().size() <= selectedLang) {
+    if (selectedLang < 0 ||
+        static_cast<size_t>(selectedLang) >= KeyboardView::getLocales().size()) {
         Settings::instance().set_keyboard_locale(0);
         selectedLang = 0;
     }
 
-    return KeyboardView::getLocales()[selectedLang];
+    return KeyboardView::getLocales()[static_cast<size_t>(selectedLang)];
 }
 
 void ButtonView::applyTitle() {
-    if (dummy)
+    if (dummy || key >= _VK_KEY_MAX)
         return;
 
     if (keyboardView->extended) {
@@ -230,23 +248,23 @@ void ButtonView::registerCallback() {
                 case brls::GestureState::START:
                     startRumbling();
 
-                    if (!dummy)
+                    if (!dummy && key < _VK_KEY_MAX)
                         keysState[key] = true;
                     break;
                 case brls::GestureState::END:
                 case brls::GestureState::FAILED:
-                    if (!dummy)
+                    if (!dummy && key < _VK_KEY_MAX)
                         keysState[key] = false;
 
                     if (status.state == brls::GestureState::END && event != nullptr)
                         event();
                     break;
                 default:
-                    if (!dummy)
+                    if (!dummy && key < _VK_KEY_MAX)
                         keysState[key] = false;
                     break;
                 }
-            } else {
+            } else if (!dummy && key < _VK_KEY_MAX) {
                 switch (status.state) {
                 case brls::GestureState::START:
                     startRumbling();
@@ -282,7 +300,7 @@ void KeyboardView::ensureLocales() {
 
 KeyboardView::KeyboardView(bool focusable)
     : Box(Axis::COLUMN), needFocus(focusable) {
-    createLocales();
+    ensureLocales();
 
     if (!keysStateInited) {
         keysStateInited = true;
@@ -298,10 +316,14 @@ KeyboardView::KeyboardView(bool focusable)
     const KeyboardType keyboardType = Settings::instance().get_keyboard_type();
     artemis::latency::lastKeyboardType.store(static_cast<int>(keyboardType),
                                              std::memory_order_relaxed);
+    logKeyboardDiag("KeyboardView: enter type=" +
+                    std::to_string(static_cast<int>(keyboardType)) +
+                    " focusable=" + std::to_string(focusable ? 1 : 0) +
+                    " locale=" + std::to_string(Settings::instance().get_keyboard_locale()));
     switch (keyboardType) {
     case COMPACT_PLUS:
         extended = true;
-        setBackgroundColor(nvgRGBA(249, 160, 194, 240));
+        setBackgroundColor(nvgRGBA(215, 118, 158, 240));
         setPaddingTop(10);
         setPaddingBottom(10);
         createFullLayout();
@@ -321,6 +343,10 @@ KeyboardView::KeyboardView(bool focusable)
     }
     brls::Logger::info("KeyboardView: type={} extended={}",
                        static_cast<int>(keyboardType), extended);
+    logKeyboardDiag("KeyboardView: ready type=" +
+                    std::to_string(static_cast<int>(keyboardType)) +
+                    " extended=" + std::to_string(extended ? 1 : 0) +
+                    " rows=" + std::to_string(getChildren().size()));
 
     addGestureRecognizer(
         new TapGestureRecognizer([](TapGestureStatus status, Sound* sound) {}));
@@ -329,16 +355,24 @@ KeyboardView::KeyboardView(bool focusable)
 }
 
 KeyboardView::~KeyboardView() {
-    if (rumblingActive)
+    if (alive)
+        *alive = false;
+    if (rumblingActive && inputManager) {
         inputManager->sendRumble(0, 0, 0);
+        rumblingActive = false;
+    }
 }
 
 void KeyboardView::draw(NVGcontext* vg, float x, float y, float width,
                         float height, brls::Style style,
                         brls::FrameContext* ctx) {
+    if (!loggedFirstDraw) {
+        loggedFirstDraw = true;
+        logKeyboardDiag("KeyboardView: firstDraw");
+    }
     Box::draw(vg, x, y, width, height, style, ctx);
 
-    if (rumblingActive) {
+    if (rumblingActive && inputManager) {
         auto timeNow = std::chrono::high_resolution_clock::now();
         auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
                             timeNow - rumbleLastButtonClicked)
@@ -382,16 +416,24 @@ View* KeyboardView::getParentNavigationDecision(View* from, View* newFocus,
     if (newFocus && (direction == FocusDirection::UP ||
                      direction == FocusDirection::DOWN)) {
         View* source = Application::getCurrentFocus();
-        void* currentparentUserData = source->getParentUserData();
+        void* currentparentUserData = source ? source->getParentUserData() : nullptr;
 
-        Box* sourceParent = source->getParent();
+        Box* sourceParent = source ? source->getParent() : nullptr;
         Box* newParent = newFocus->getParent();
 
-        size_t currentFocusIndex = *((size_t*)currentparentUserData);
-        size_t targetFocusIndex =
-            round((float)currentFocusIndex /
-                  (float)(sourceParent->getChildren().size() - 1) *
-                  (float)(newParent->getChildren().size() - 1));
+        if (!currentparentUserData || !sourceParent || !newParent ||
+            sourceParent->getChildren().size() <= 1 ||
+            newParent->getChildren().empty()) {
+            return Box::getParentNavigationDecision(from, newFocus, direction);
+        }
+
+        const size_t currentFocusIndex = *((size_t*)currentparentUserData);
+        const size_t srcMax = sourceParent->getChildren().size() - 1;
+        const size_t dstMax = newParent->getChildren().size() - 1;
+        const size_t clampedIndex = std::min(currentFocusIndex, srcMax);
+        const size_t targetFocusIndex = std::min<size_t>(
+            dstMax,
+            static_cast<size_t>(round((float)clampedIndex / (float)srcMax * (float)dstMax)));
 
         return newParent->getChildren()[targetFocusIndex];
     }
@@ -410,14 +452,15 @@ ButtonView* KeyboardView::createLocaleSelectorButton(float width) {
     button->charLabel->setFontSize(21);
     button->setMargins(4, 4, 4, 4);
     button->setWidth(width);
-    button->event = [this] {
+    button->event = [] {
+        KeyboardView::ensureLocales();
         std::vector<std::string> names;
         names.reserve(locales.size());
         std::transform(locales.begin(), locales.end(), std::back_inserter(names),
                        [](const KeyboardLocale& locale) { return locale.name; });
         auto* dropdown = new Dropdown(
             "settings/select_language"_i18n, names,
-            [this](int selected) { changeLang(selected); },
+            [](int selected) { KeyboardView::changeLang(selected); },
             Settings::instance().get_keyboard_locale());
         Application::pushActivity(new Activity(dropdown));
     };

@@ -640,22 +640,6 @@ void StreamingView::onKeyboardTypeChanged(KeyboardType type) {
     pendingGlobalKeyboardType = type;
 }
 
-void StreamingView::onPacingOptionsChanged(bool jitterBuffer,
-                                           bool decodeGraceWait) {
-    if (!appliedProfileToRuntime)
-        return;
-    auto& store = artemis::streaming::StreamConfigProfileStore::instance();
-    if (auto profile = store.get(activeProfileId);
-        profile && profile->pacingOptionsOverride) {
-        profile->lowLatencyJitterBuffer = jitterBuffer;
-        profile->decodeGraceWait = decodeGraceWait;
-        store.update(*profile);
-        return;
-    }
-    pendingGlobalJitterBuffer = jitterBuffer;
-    pendingGlobalDecodeGraceWait = decodeGraceWait;
-}
-
 void StreamingView::restoreGlobalSettingsIfNeeded() {
     if (!appliedProfileToRuntime)
         return;
@@ -663,26 +647,11 @@ void StreamingView::restoreGlobalSettingsIfNeeded() {
     activeProfileId.clear();
     restoreGlobalSettingsFiles();
     Settings::instance().load();
-    bool resaveGlobal = false;
     if (pendingGlobalKeyboardType) {
         Settings::instance().set_keyboard_type(*pendingGlobalKeyboardType);
         pendingGlobalKeyboardType.reset();
-        resaveGlobal = true;
-    }
-    if (pendingGlobalJitterBuffer) {
-        Settings::instance().set_low_latency_jitter_buffer(
-            *pendingGlobalJitterBuffer);
-        pendingGlobalJitterBuffer.reset();
-        resaveGlobal = true;
-    }
-    if (pendingGlobalDecodeGraceWait) {
-        Settings::instance().set_decode_grace_wait(
-            *pendingGlobalDecodeGraceWait);
-        pendingGlobalDecodeGraceWait.reset();
-        resaveGlobal = true;
-    }
-    if (resaveGlobal)
         Settings::instance().save();
+    }
     brls::Application::setSwapABInputKeys(Settings::instance().swap_ui_ab());
     brls::Application::setSwapXYInputKeys(Settings::instance().swap_ui_xy());
     artemis::stream::AdvancedStreamOptionsStore::instance().reload();

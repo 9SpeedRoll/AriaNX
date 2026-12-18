@@ -9,13 +9,9 @@ namespace artemis::streaming {
 
 // A queued frame has already finished decoding. On the low-latency path
 // use the newest available frame at this draw, without predicting a deadline.
-// When maxQueued > 1, keep up to (maxQueued - 1) newest extra frames as a
-// bounded jitter cushion so a burst does not starve the following draw.
 template <class Frame, class DropFrame>
-bool prepareImmediateFrame(std::deque<Frame>& queue, DropFrame&& dropFrame,
-                           std::size_t maxQueued = 1) {
-    const std::size_t keep = maxQueued < 1 ? 1 : maxQueued;
-    while (queue.size() > keep) {
+bool prepareImmediateFrame(std::deque<Frame>& queue, DropFrame&& dropFrame) {
+    while (queue.size() > 1) {
         dropFrame(queue.front());
         queue.pop_front();
     }

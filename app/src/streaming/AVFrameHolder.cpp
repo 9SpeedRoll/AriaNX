@@ -121,17 +121,12 @@ size_t AVFrameQueue::capacityFor(size_t configuredQueueSize) {
 
 void AVFrameQueue::configure(size_t queueLimit, int configuredStreamFps,
                              bool transferOwnershipEnabled,
-                             bool lowLatencyEnabled,
-                             bool jitterBufferEnabled,
-                             bool decodeGraceWaitEnabled) {
+                             bool lowLatencyEnabled) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
     const size_t configuredDepth = std::max<size_t>(queueLimit, 1);
-    limit           = capacityFor(configuredDepth);
-    lowLatency      = lowLatencyEnabled;
-    jitterBuffer    = jitterBufferEnabled;
-    decodeGraceWait = decodeGraceWaitEnabled;
-    stopping        = false;
+    limit         = capacityFor(configuredDepth);
+    lowLatency    = lowLatencyEnabled;
 
     if (lowLatency) {
         // Cap buffering at 1 to minimise presentation latency.
@@ -158,60 +153,6 @@ void AVFrameQueue::configure(size_t queueLimit, int configuredStreamFps,
     resetLLFilterLocked();
 }
 
-void AVFrameQueue::setLowLatencyOptions(bool jitterBufferEnabled,
-                                        bool decodeGraceWaitEnabled) {
-    bool wake = false;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        jitterBuffer = jitterBufferEnabled;
-        decodeGraceWait = decodeGraceWaitEnabled;
-        wake = !decodeGraceWait && m_waiters.load(std::memory_order_relaxed) > 0;
-    }
-    if (wake) {
-        m_cv.notify_all();
-    }
-}
-
-void AVFrameQueue::beginDecode() {
-    m_decodeInFlight.fetch_add(1, std::memory_order_release);
-}
-
-void AVFrameQueue::endDecode() {
-    uint32_t current = m_decodeInFlight.load(std::memory_order_acquire);
-    while (current > 0 &&
-           !m_decodeInFlight.compare_exchange_weak(current, current - 1,
-                                                   std::memory_order_seq_cst,
-                                                   std::memory_order_acquire)) {
-    }
-    if (current == 1 && m_waiters.load(std::memory_order_seq_cst) > 0) {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_cv.notify_all();
-    }
-}
-
-void AVFrameQueue::waitForDecodeGraceLocked(
-    std::unique_lock<std::mutex>& lock,
-    std::chrono::steady_clock::time_point now) {
-    if (!decodeGraceWait || stopping) {
-        return;
-    }
-    constexpr auto kGraceWait = std::chrono::milliseconds(3);
-    m_waiters.fetch_add(1, std::memory_order_seq_cst);
-    if (m_decodeInFlight.load(std::memory_order_seq_cst) > 0 && !stopping) {
-        ++artemis::latency::graceWaits;
-        const auto waitStart = artemis::latency::Clock::now();
-        m_cv.wait_until(lock, now + kGraceWait, [this] {
-            return !queue.empty() || stopping || !decodeGraceWait ||
-                   m_decodeInFlight.load(std::memory_order_acquire) == 0;
-        });
-        artemis::latency::recordLock(artemis::latency::graceWaitUs, waitStart);
-        if (!queue.empty()) {
-            ++artemis::latency::graceHits;
-        }
-    }
-    m_waiters.fetch_sub(1, std::memory_order_relaxed);
-}
-
 // ---------------------------------------------------------------------------
 // push  (copy-ref variant)
 // ---------------------------------------------------------------------------
@@ -222,7 +163,6 @@ bool AVFrameQueue::push(AVFrame* item, TimedFrame timing) {
     size_t deferredCount = 0;
     uint64_t gen = 0;
     bool result = false;
-    bool notify = false;
 
     {
         const auto beforeLock = artemis::latency::Clock::now();
@@ -262,9 +202,7 @@ bool AVFrameQueue::push(AVFrame* item, TimedFrame timing) {
             maxPushBurstStat = std::max(maxPushBurstStat, pushesSincePop);
 
             if (queue.size() > limit) {
-                const size_t keepFrames = std::max(
-                    targetBufferedFrames + 1,
-                    (lowLatency && jitterBuffer) ? size_t{2} : size_t{1});
+                const size_t keepFrames = targetBufferedFrames + 1;
                 while (queue.size() > keepFrames) {
                     AVFrame* dropped = queue.front().frame;
                     queue.pop_front();
@@ -295,11 +233,6 @@ bool AVFrameQueue::push(AVFrame* item, TimedFrame timing) {
 
             result = true;
         }
-        notify = result && m_waiters.load(std::memory_order_relaxed) > 0;
-    }
-
-    if (notify) {
-        m_cv.notify_one();
     }
 
     if (deferredCount > 0) {
@@ -319,7 +252,6 @@ bool AVFrameQueue::pushTransferred(AVFrame* item, TimedFrame timing) {
     size_t deferredCount = 0;
     uint64_t gen = 0;
     bool result = false;
-    bool notify = false;
 
     {
         const auto beforeLock = artemis::latency::Clock::now();
@@ -328,11 +260,6 @@ bool AVFrameQueue::pushTransferred(AVFrame* item, TimedFrame timing) {
         gen = poolGeneration;
         result = pushTransferredLocked(item, deferredUnrefs, deferredCount,
                                        kMaxDeferredUnrefs, timing);
-        notify = result && m_waiters.load(std::memory_order_relaxed) > 0;
-    }
-
-    if (notify) {
-        m_cv.notify_one();
     }
 
     if (deferredCount > 0) {
@@ -357,7 +284,7 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
 
     {
         const auto beforeLock = artemis::latency::Clock::now();
-        std::unique_lock<std::mutex> lock(m_mutex);
+        std::lock_guard<std::mutex> lock(m_mutex);
         artemis::latency::recordLock(artemis::latency::popUs, beforeLock);
         gen = poolGeneration;
 
@@ -367,22 +294,17 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
             *consumed = false;
         }
 
-        const auto missAt = std::chrono::steady_clock::now();
-        auto now = missAt;
+        const auto now = std::chrono::steady_clock::now();
 
         // ====================================================================
         // LOW-LATENCY PATH
         // ====================================================================
         if (lowLatency) {
-            if (queue.empty() && bufferFrame) {
-                waitForDecodeGraceLocked(lock, now);
-                now = std::chrono::steady_clock::now();
-            }
             if (queue.empty()) {
                 if (bufferFrame) {
                     fakeFrameUsedStat++;
                     emptyQueueStat++;
-                    misses.miss(missAt);
+                    misses.miss(now);
                 }
                 return bufferFrame;
             }
@@ -396,13 +318,12 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
                 now < queue.front().timeEstimate - gate)
                 ++artemis::latency::early;
             ++artemis::latency::selected;
-            const size_t maxKeep = jitterBuffer ? 2 : 1;
             artemis::streaming::prepareImmediateFrame(queue, [&](TimedFrame& dropped) {
                 pushOverflowFrame(dropped.frame, deferredUnrefs, deferredCount,
                                   kMaxDeferredUnrefs, freeQueue);
                 framesDroppedStat++;
                 pacingSkipStat++;
-            }, maxKeep);
+            });
 
             selected = queue.front();
             queue.pop_front();
@@ -514,16 +435,11 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
                 return bufferFrame;
             }
 
-            if (queue.empty() && bufferFrame) {
-                waitForDecodeGraceLocked(lock, now);
-                now = std::chrono::steady_clock::now();
-            }
-
             if (queue.empty()) {
                 if (bufferFrame) {
                     fakeFrameUsedStat++;
                     emptyQueueStat++;
-                    misses.miss(missAt);
+                    misses.miss(now);
                 }
                 frameCredit         = 0.0;
                 playoutResyncNeeded = true;
@@ -689,10 +605,9 @@ void AVFrameQueue::updatePresentCostMs(double renderP95Ms, double gpuSubmitP95Ms
 // ---------------------------------------------------------------------------
 
 void AVFrameQueue::cleanup() {
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        stopping = true;
-        fakeFrameUsedStat        = 0;
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    fakeFrameUsedStat        = 0;
     framesDroppedStat        = 0;
     emptyQueueStat           = 0;
     misses                   = {};
@@ -730,8 +645,6 @@ void AVFrameQueue::cleanup() {
     freeTimedFrameDeque(queue);
     freeFrameQueue(freeQueue);
     freeQueue = {};
-    }
-    m_cv.notify_all();
 }
 
 // ---------------------------------------------------------------------------
@@ -791,9 +704,7 @@ bool AVFrameQueue::pushTransferredLocked(AVFrame* item,
     maxPushBurstStat = std::max(maxPushBurstStat, pushesSincePop);
 
     if (queue.size() > limit) {
-        const size_t keepFrames = std::max(
-            targetBufferedFrames + 1,
-            (lowLatency && jitterBuffer) ? size_t{2} : size_t{1});
+        const size_t keepFrames = targetBufferedFrames + 1;
         while (queue.size() > keepFrames) {
             AVFrame* dropped = queue.front().frame;
             queue.pop_front();

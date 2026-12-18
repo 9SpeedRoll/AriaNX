@@ -16,8 +16,6 @@
     <brls:BooleanCell id="force_full_range"/>
     <brls:BooleanCell id="prevent_packet_loss"/>
     <brls:BooleanCell id="low_latency_pacing"/>
-    <brls:BooleanCell id="low_latency_jitter_buffer"/>
-    <brls:BooleanCell id="decode_grace_wait"/>
     <brls:SelectorCell id="frames_queue_size"/>
     <brls:SelectorCell id="packet_size"/>
 
