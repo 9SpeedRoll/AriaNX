@@ -197,6 +197,7 @@ bool AVFrameQueue::push(AVFrame* item, TimedFrame timing) {
             }
 
             queue.push_back(makeTimedFrame(timing, queuedFrame, timeEstimate, now));
+            misses.recover(queue.back());
             pushesSincePop++;
             maxPushBurstStat = std::max(maxPushBurstStat, pushesSincePop);
 
@@ -303,6 +304,7 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
                 if (bufferFrame) {
                     fakeFrameUsedStat++;
                     emptyQueueStat++;
+                    misses.miss(now);
                 }
                 return bufferFrame;
             }
@@ -437,6 +439,7 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
                 if (bufferFrame) {
                     fakeFrameUsedStat++;
                     emptyQueueStat++;
+                    misses.miss(now);
                 }
                 frameCredit         = 0.0;
                 playoutResyncNeeded = true;
@@ -607,6 +610,7 @@ void AVFrameQueue::cleanup() {
     fakeFrameUsedStat        = 0;
     framesDroppedStat        = 0;
     emptyQueueStat           = 0;
+    misses                   = {};
     rebufferHoldStat         = 0;
     overflowDropStat         = 0;
     pacingSkipStat           = 0;
@@ -695,6 +699,7 @@ bool AVFrameQueue::pushTransferredLocked(AVFrame* item,
     }
 
     queue.push_back(makeTimedFrame(timing, item, timeEstimate, now));
+    misses.recover(queue.back());
     pushesSincePop++;
     maxPushBurstStat = std::max(maxPushBurstStat, pushesSincePop);
 

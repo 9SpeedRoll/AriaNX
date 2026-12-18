@@ -46,14 +46,40 @@ public:
 
     // --- Stats getters (all existing names preserved) ---
     [[nodiscard]] size_t size() const;
+    // Cumulative per queue. One recovery per run of empty draws, even across log ticks.
+    struct MissTiming {
+        using Time = std::chrono::steady_clock::time_point;
+        Time first{}, last{};
+        size_t within2 = 0, within5 = 0, later = 0;
+        size_t assembled = 0, decoded = 0;
+        double longestMs = 0;
+
+        void miss(Time now) {
+            if (first == Time{}) first = now;
+            last = now;
+        }
+        void recover(const TimedFrame& frame) {
+            if (first == Time{}) return;
+            const auto delay = frame.queued - last;
+            if (delay <= std::chrono::milliseconds(2)) ++within2;
+            else if (delay <= std::chrono::milliseconds(5)) ++within5;
+            else ++later;
+            if (frame.networkComplete != Time{} && frame.networkComplete <= last) ++assembled;
+            if (frame.decodeDone != Time{} && frame.decodeDone <= last) ++decoded;
+            const double span = std::chrono::duration<double, std::milli>(frame.queued - first).count();
+            if (span > longestMs) longestMs = span;
+            first = last = {};
+        }
+    };
     struct QueueStats {
         size_t depth, dropped, overflow, skipped, empty, holds;
         double jitterMs;
+        MissTiming misses;
     };
     [[nodiscard]] QueueStats diagnosticStats() const {
         std::lock_guard lock(m_mutex);
         return {queue.size(), framesDroppedStat, overflowDropStat, pacingSkipStat,
-                emptyQueueStat, scheduledHoldStat, ll_jitterNs / 1.0e6};
+                emptyQueueStat, scheduledHoldStat, ll_jitterNs / 1.0e6, misses};
     }
     [[nodiscard]] size_t targetDepth() const;
     [[nodiscard]] size_t capacity() const;
@@ -152,6 +178,7 @@ private:
     size_t pacingSkipStat          = 0;
     size_t scheduledHoldStat       = 0;
     size_t pushesSincePop          = 0;
+    MissTiming misses{};
     size_t maxPushBurstStat        = 0;
     size_t localClockPacedFrameStat = 0;
     size_t playoutResyncStat       = 0;

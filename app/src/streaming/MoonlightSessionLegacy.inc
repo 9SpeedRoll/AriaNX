@@ -727,7 +727,8 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
                      "cleanups=%u releasedKeys=%u keyErrors=%u "
                      "logSkipped=%u cadence in=%u decoded=%u fresh=%u repeat=%u "
                      "assemblyMaxMs=%.2f freshMaxMs=%.2f "
-                     "gaps(short/long/maxMs) rx=%u/%u/%.1f ready=%u/%u/%.1f out=%u/%u/%.1f draw=%u/%u/%.1f",
+                     "gaps(short/long/maxMs) rx=%u/%u/%.1f ready=%u/%u/%.1f out=%u/%u/%.1f draw=%u/%u/%.1f "
+                     "refillTotal(<=2ms/2-5ms/>5ms)=%zu/%zu/%zu assembledAtMiss=%zu decodedAtMiss=%zu starvationMaxMs=%.2f",
                      selected.exchange(0), early.exchange(0), pipe.queueWaitMs,
                      pipe.clientPipelineMs, pipe.renderMsP95, pipe.gpuSubmitMsP95,
                      pushUs.exchange(0), popUs.exchange(0), gpuWaits.exchange(0),
@@ -738,7 +739,9 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
                      c.received.shortGaps, c.received.longGaps, c.received.maxMs,
                      c.assembled.shortGaps, c.assembled.longGaps, c.assembled.maxMs,
                      c.decoded.shortGaps, c.decoded.longGaps, c.decoded.maxMs,
-                     c.draws.shortGaps, c.draws.longGaps, c.draws.maxMs);
+                     c.draws.shortGaps, c.draws.longGaps, c.draws.maxMs,
+                     stats.misses.within2, stats.misses.within5, stats.misses.later,
+                     stats.misses.assembled, stats.misses.decoded, stats.misses.longestMs);
             stream_diag_log(VpnFileLogger::Severity::Info, line);
             if (m_audio_renderer) {
                 const auto audio = m_audio_renderer->takeDiagnostics();
