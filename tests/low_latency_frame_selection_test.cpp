@@ -65,6 +65,29 @@ void checkCadence(std::chrono::nanoseconds interval) {
 } // namespace
 
 int main() {
+    using artemis::streaming::prepareImmediateFrame;
+    {
+        std::deque<Frame> pending;
+        auto recycle = [](Frame&) {};
+        check(!prepareImmediateFrame(pending, recycle), "empty immediate queue");
+        const auto start = std::chrono::steady_clock::time_point{};
+        int held = 0;
+        for (int i = 0; i < 600; ++i) {
+            const auto arrival = start + i * 16666667ns;
+            pending.push_back({arrival + 16666667ns, i});
+            if (!prepareLatestFrame(pending, arrival + 2ms, 5833333ns, 1, recycle))
+                ++held;
+            check(prepareImmediateFrame(pending, recycle) && pending.front().id == i,
+                  "ready frame should be selected on this draw");
+            pending.pop_front();
+        }
+        check(held == 600, "old gate should defer every isolated early draw");
+        pending = {{start, 1}, {start + 1ms, 2}, {start + 2ms, 3}};
+        std::vector<int> recycled;
+        check(prepareImmediateFrame(pending, [&](Frame& f) { recycled.push_back(f.id); })
+              && pending.size() == 1 && pending.front().id == 3
+              && recycled == std::vector<int>({1, 2}), "recycle stale frames exactly once");
+    }
     checkCadence(16666667ns); // 60 fps
     checkCadence(33333333ns); // 30 fps
 

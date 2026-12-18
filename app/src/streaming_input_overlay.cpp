@@ -7,6 +7,7 @@
 
 #include "streaming_input_overlay.hpp"
 #include <Limelight.h>
+#include "streaming/LatencyDiagnostics.hpp"
 
 using namespace brls;
 
@@ -221,9 +222,9 @@ void StreamingInputOverlay::populateHintWithDefaultItems() {
 }
 
 void sendClick(char key) {
-    LiSendKeyboardEvent(key, KEY_ACTION_DOWN, 0);
+    artemis::latency::sendKey(key, KEY_ACTION_DOWN, 0);
     brls::delay(100, [key]() {
-    LiSendKeyboardEvent(key, KEY_ACTION_UP, 0);
+        artemis::latency::sendKey(key, KEY_ACTION_UP, 0);
     });
 }
 

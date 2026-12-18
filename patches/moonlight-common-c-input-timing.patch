@@ -1,0 +1,150 @@
+--- a/src/InputStream.c
++++ b/src/InputStream.c
+@@ -48,5 +48,6 @@
+
+ // Contains input stream packets
+-typedef struct _PACKET_HOLDER {
++typedef struct _PACKET_HOLDER {
++    uint64_t queuedUs;
+     LINKED_BLOCKING_QUEUE_ENTRY entry;
+     uint32_t enetPacketFlags;
+@@ -233,5 +234,26 @@
+ }
+
+-static bool sendInputPacket(PPACKET_HOLDER holder, bool moreData) {
++static unsigned inputSendMaxUs, inputSendCount, inputOverflow;
++
++void artemis_input_timing(unsigned* count, unsigned* maxUs, unsigned* overflow) {
++    *count = __atomic_exchange_n(&inputSendCount, 0, __ATOMIC_RELAXED);
++    *maxUs = __atomic_exchange_n(&inputSendMaxUs, 0, __ATOMIC_RELAXED);
++    *overflow = __atomic_exchange_n(&inputOverflow, 0, __ATOMIC_RELAXED);
++}
++
++static int queueTimedInput(PPACKET_HOLDER holder) {
++    holder->queuedUs = PltGetMicroseconds();
++    int result = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++    if (result == LBQ_BOUND_EXCEEDED)
++        __atomic_fetch_add(&inputOverflow, 1, __ATOMIC_RELAXED);
++    return result;
++}
++
++static bool sendInputPacket(PPACKET_HOLDER holder, bool moreData) {
++    unsigned age = (unsigned)(PltGetMicroseconds() - holder->queuedUs);
++    unsigned peak = __atomic_load_n(&inputSendMaxUs, __ATOMIC_RELAXED);
++    while (age > peak && !__atomic_compare_exchange_n(&inputSendMaxUs, &peak, age,
++            false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
++    __atomic_fetch_add(&inputSendCount, 1, __ATOMIC_RELAXED);
+     SOCK_RET err;
+
+@@ -655,5 +677,5 @@
+     holder->packet.haptics.enable = LE16(1);
+
+-    err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++    err = queueTimedInput(holder);
+     if (err != LBQ_SUCCESS) {
+         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -769,5 +791,5 @@
+         // Remaining fields are set in the input thread based on the latest currentRelativeMouseState values
+
+-        err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++        err = queueTimedInput(holder);
+         if (err != LBQ_SUCCESS) {
+             LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -829,5 +851,5 @@
+         // Remaining fields are set in the input thread based on the latest currentAbsoluteMouseState values
+
+-        err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++        err = queueTimedInput(holder);
+         if (err != LBQ_SUCCESS) {
+             LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -890,5 +912,5 @@
+     holder->packet.mouseButton.button = (uint8_t)button;
+
+-    err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++    err = queueTimedInput(holder);
+     if (err != LBQ_SUCCESS) {
+         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -968,5 +990,5 @@
+     holder->packet.keyboard.zero2 = 0;
+
+-    err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++    err = queueTimedInput(holder);
+     if (err != LBQ_SUCCESS) {
+         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -1003,5 +1025,5 @@
+     memcpy(holder->packet.unicode.text, text, length);
+
+-    err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++    err = queueTimedInput(holder);
+     if (err != LBQ_SUCCESS) {
+         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -1164,5 +1186,5 @@
+     if (enqueueHolder) {
+         // Enqueue the new packet holder
+-        err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++        err = queueTimedInput(holder);
+         if (err != LBQ_SUCCESS) {
+             LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -1248,5 +1270,5 @@
+             holder->packet.scroll.zero3 = 0;
+
+-            err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++            err = queueTimedInput(holder);
+             if (err != LBQ_SUCCESS) {
+                 LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -1281,5 +1303,5 @@
+         holder->packet.scroll.zero3 = 0;
+
+-        err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++        err = queueTimedInput(holder);
+         if (err != LBQ_SUCCESS) {
+             LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -1327,5 +1349,5 @@
+     holder->packet.hscroll.scrollAmount = BE16(scrollAmount);
+
+-    err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++    err = queueTimedInput(holder);
+     if (err != LBQ_SUCCESS) {
+         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -1378,5 +1400,5 @@
+     floatToNetfloat(contactAreaMinor, holder->packet.touch.contactAreaMinor);
+
+-    err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++    err = queueTimedInput(holder);
+     if (err != LBQ_SUCCESS) {
+         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -1431,5 +1453,5 @@
+     floatToNetfloat(contactAreaMinor, holder->packet.pen.contactAreaMinor);
+
+-    err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++    err = queueTimedInput(holder);
+     if (err != LBQ_SUCCESS) {
+         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -1476,5 +1498,5 @@
+         holder->packet.controllerArrival.supportedButtonFlags = LE32(supportedButtonFlags);
+
+-        err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++        err = queueTimedInput(holder);
+         if (err != LBQ_SUCCESS) {
+             LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -1528,5 +1550,5 @@
+     floatToNetfloat(pressure, holder->packet.controllerTouch.pressure);
+
+-    err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++    err = queueTimedInput(holder);
+     if (err != LBQ_SUCCESS) {
+         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -1594,5 +1616,5 @@
+         // Remaining fields are set in the input thread based on the latest currentGamepadSensorState values
+
+-        err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++        err = queueTimedInput(holder);
+         if (err != LBQ_SUCCESS) {
+             LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+@@ -1645,5 +1667,5 @@
+     memset(holder->packet.controllerBattery.zero, 0, sizeof(holder->packet.controllerBattery.zero));
+
+-    err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
++    err = queueTimedInput(holder);
+     if (err != LBQ_SUCCESS) {
+         LC_ASSERT(err == LBQ_BOUND_EXCEEDED);

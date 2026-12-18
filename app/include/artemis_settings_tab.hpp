@@ -11,6 +11,7 @@ public:
     ~ArtemisSettingsTab() override;
 
     static brls::View* create();
+    void startStatusUpdates();
 
 private:
     void refreshValues();
@@ -27,8 +28,6 @@ private:
     BRLS_BIND(brls::SelectorCell, packetSize, "packet_size");
 
     BRLS_BIND(brls::SelectorCell, scaleMode, "scale_mode");
-    BRLS_BIND(brls::Header, mouseSpeedHeader, "mouse_speed_header");
-    BRLS_BIND(brls::Slider, mouseSpeedSlider, "mouse_speed_slider");
     BRLS_BIND(brls::Header, zoomHeader, "zoom_header");
     BRLS_BIND(brls::Slider, zoomSlider, "zoom_slider");
     BRLS_BIND(brls::Header, panXHeader, "pan_x_header");

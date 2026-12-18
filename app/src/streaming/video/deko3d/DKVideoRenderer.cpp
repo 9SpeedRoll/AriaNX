@@ -1,6 +1,7 @@
 #if defined(PLATFORM_SWITCH) && defined(BOREALIS_USE_DEKO3D)
 
 #include "ArtemisDKVideoRenderer.hpp"
+#include "../../LatencyDiagnostics.hpp"
 #include "../../../video/VideoScale.hpp"
 #include "../../../video/VideoScaleStore.hpp"
 #include "../../../features/stream/AdvancedStreamOptionsStore.hpp"
@@ -149,7 +150,7 @@ public:
         if (!customPathActive || !legacy.m_is_initialized)
             return;
 
-        legacy.queue.waitIdle();
+        artemis::latency::measureGpuWait([&] { legacy.queue.waitIdle(); });
         legacy.m_screen_width = width;
         legacy.m_screen_height = height;
         legacy.recordStaticCommands(frame);
@@ -184,7 +185,7 @@ public:
             legacy.m_frame_height != frame->height;
 
         if (frameSizeChanged) {
-            legacy.queue.waitIdle();
+            artemis::latency::measureGpuWait([&] { legacy.queue.waitIdle(); });
             legacy.m_frame_width = frame->width;
             legacy.m_frame_height = frame->height;
             legacy.releaseInFlightHwFrames();
@@ -389,7 +390,7 @@ public:
 
         if (customStateChanged(width, height, frame, scaleMode, zoomPan,
                                forceFullRange, rotation, colorSpace, colorFull)) {
-            legacy.queue.waitIdle();
+            artemis::latency::measureGpuWait([&] { legacy.queue.waitIdle(); });
             if (!recordCustomCommands(width, height, frame, scaleMode, zoomPan,
                                       forceFullRange, rotation, colorSpace,
                                       colorFull)) {

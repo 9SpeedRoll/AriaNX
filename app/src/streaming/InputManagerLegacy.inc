@@ -4,6 +4,7 @@
 #endif
 
 #include "InputManager.hpp"
+#include "LatencyDiagnostics.hpp"
 #include "Limelight.h"
 #include "Settings.hpp"
 #include <borealis.hpp>
@@ -68,7 +69,7 @@ MoonlightInputManager::MoonlightInputManager() {
 
             int vkKey = MoonlightInputManager::glfwKeyToVKKey(state.key);
             char modifiers = state.mods;
-            LiSendKeyboardEvent(vkKey,
+            artemis::latency::sendKey(vkKey,
                                 state.pressed ? KEY_ACTION_DOWN : KEY_ACTION_UP,
                                 modifiers);
         });
@@ -295,6 +296,8 @@ void MoonlightInputManager::stopAllRumble() {
 }
 
 void MoonlightInputManager::resetForNewSession() {
+    artemis::latency::held.reset();
+    inputDropped = false;
 #ifdef __SWITCH__
     resetConsoleMotionForHost();
 #endif
@@ -377,11 +380,7 @@ void MoonlightInputManager::dropInput() {
     }
     activeTouchIDs.clear();
 
-    // Drop keyboard state
-    for (int i = BRLS_KBD_KEY_SPACE; i < BrlsKeyboardScancode::BRLS_KBD_KEY_LAST; i++)  {
-        short vkKey = MoonlightInputManager::glfwKeyToVKKey((BrlsKeyboardScancode)i);
-        LiSendKeyboardEvent(vkKey, KEY_ACTION_UP, 0);
-    }
+    res &= artemis::latency::releaseHeld();
 
     inputDropped = res;
 }
@@ -873,9 +872,9 @@ bool MoonlightInputManager::sendKeyboardShortcut(const std::vector<short>& keys)
     std::vector<short> pressed;
     pressed.reserve(keys.size());
     for (const short key : keys) {
-        if (LiSendKeyboardEvent(key, KEY_ACTION_DOWN, 0) != 0) {
+        if (artemis::latency::sendKey(key, KEY_ACTION_DOWN, 0) != 0) {
             for (auto it = pressed.rbegin(); it != pressed.rend(); ++it)
-                LiSendKeyboardEvent(*it, KEY_ACTION_UP, 0);
+                artemis::latency::sendKey(*it, KEY_ACTION_UP, 0);
             return false;
         }
         pressed.push_back(key);
@@ -886,7 +885,7 @@ bool MoonlightInputManager::sendKeyboardShortcut(const std::vector<short>& keys)
     // safety net if the delayed callback cannot run.
     brls::delay(50, [pressed] {
         for (auto it = pressed.rbegin(); it != pressed.rend(); ++it)
-            LiSendKeyboardEvent(*it, KEY_ACTION_UP, 0);
+            artemis::latency::sendKey(*it, KEY_ACTION_UP, 0);
     });
     return true;
 }

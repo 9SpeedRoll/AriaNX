@@ -3,6 +3,7 @@
     height="auto"
     axis="column"
     alignItems="stretch">
+    <brls:Box id="video_extra" axis="column" width="100%" height="auto">
     <brls:Header
         title="@i18n/artemis/settings/title"
         paddingTop="60"
@@ -20,8 +21,6 @@
 
     <brls:Header title="@i18n/artemis/settings/presentation" paddingTop="60" lineTop="1px"/>
     <brls:SelectorCell id="scale_mode"/>
-    <brls:Header id="mouse_speed_header" paddingTop="24" title="@i18n/settings/mouse_speed"/>
-    <brls:Slider id="mouse_speed_slider" width="auto" height="84" grow="1"/>
     <brls:Header id="zoom_header" paddingTop="24" title="@i18n/artemis/overlay/zoom"/>
     <brls:Slider id="zoom_slider" width="auto" height="84" grow="1"/>
     <brls:Header id="pan_x_header" paddingTop="24" title="@i18n/artemis/overlay/pan_x"/>
@@ -31,11 +30,15 @@
     <brls:BooleanCell id="remember_zoom_pan"/>
     <brls:DetailCell id="reset_zoom_pan"/>
 
+    </brls:Box>
+    <brls:Box id="input_extra" axis="column" width="100%" height="auto">
     <brls:Header title="@i18n/artemis/settings/switch_motion" paddingTop="60" lineTop="1px"/>
     <brls:BooleanCell id="forward_motion"/>
     <brls:BooleanCell id="console_motion_fallback"/>
 
-    <brls:Header title="@i18n/settings/remote_access" paddingTop="60" lineTop="1px"/>
+    </brls:Box>
+    <brls:Box id="mesh_section" axis="column" width="100%" height="auto">
+    <brls:Header title="@i18n/settings/remote_access" paddingTop="0" lineTop="1px"/>
     <brls:SelectorCell id="remote_access_provider"/>
     <brls:DetailCell id="wireguard_config_path"/>
     <brls:DetailCell id="netbird_server"/>
@@ -57,12 +60,16 @@
     <brls:DetailCell id="netbird_ice_status"/>
     <brls:DetailCell id="tailscale_backend_status"/>
 
-    <brls:Header id="maintenance_header" title="Updates &amp; Diagnostics" paddingTop="24"/>
+    </brls:Box>
+    <brls:Box id="developer_extra" axis="column" width="100%" height="auto">
+    <brls:Header id="maintenance_header" title="Updates &amp; Logs" paddingTop="24"/>
     <brls:DetailCell id="check_update"/>
     <brls:BooleanCell id="record_diag_logs"/>
     <brls:DetailCell id="upload_logs"/>
     <brls:DetailCell id="clear_logs"/>
 
+    </brls:Box>
+    <brls:Box id="video_notes" axis="column" width="100%" height="auto">
     <brls:Header title="@i18n/artemis/settings/notes" paddingTop="60" lineTop="1px"/>
     <brls:Label
         text="@i18n/artemis/settings/notes_text"
@@ -72,4 +79,5 @@
         lineHeight="1.25"
         marginTop="16"
         marginBottom="24"/>
+    </brls:Box>
 </brls:Box>

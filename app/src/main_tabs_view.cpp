@@ -61,7 +61,13 @@ void MainTabs::refillTabs(bool keepFocus) {
         addSeparator();
 
     addTab("tabs/add_host"_i18n, AddHostTab::create);
-    addTab("tabs/settings"_i18n, SettingsTab::create);
+    addSeparator();
+    addTab("Video", SettingsTab::create);
+    addTab("Controls & Input", [] { return new SettingsTab(SettingsTab::Page::Controls); });
+#if defined(__SWITCH__) && (defined(ENABLE_NETBIRD) || defined(ENABLE_WIREGUARD) || defined(ENABLE_TAILSCALE))
+    addTab("Mesh Network", [] { return new SettingsTab(SettingsTab::Page::Mesh); });
+#endif
+    addTab("Developer Options", [] { return new SettingsTab(SettingsTab::Page::Developer); });
     addSeparator();
     addTab("tabs/about"_i18n, AboutTab::create);
     sidebar->setContentOffsetY(-40, false);

@@ -7,6 +7,17 @@
 
 namespace artemis::streaming {
 
+// A queued frame has already finished decoding. On the low-latency path
+// use the newest available frame at this draw, without predicting a deadline.
+template <class Frame, class DropFrame>
+bool prepareImmediateFrame(std::deque<Frame>& queue, DropFrame&& dropFrame) {
+    while (queue.size() > 1) {
+        dropFrame(queue.front());
+        queue.pop_front();
+    }
+    return !queue.empty();
+}
+
 // Preserve the oldest deadline until a frame can actually be released. Moving
 // to the newest frame before checking the gate can continually move that
 // deadline forward as new frames arrive, starving presentation.

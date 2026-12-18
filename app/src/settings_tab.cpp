@@ -10,6 +10,7 @@
 #endif
 
 #include "settings_tab.hpp"
+#include "artemis_settings_tab.hpp"
 #include "Settings.hpp"
 #include "helper.hpp"
 #include "button_selecting_dialog.hpp"
@@ -88,9 +89,22 @@ std::vector<std::string> audio_backends;
 #endif
 
 
-SettingsTab::SettingsTab() {
+SettingsTab::SettingsTab(Page page) {
     // Inflate the tab from the XML file
     this->inflateFromXMLRes("xml/tabs/settings.xml");
+    auto show = [this, page](const char* id, Page owner) {
+        if (page != owner) getView(id)->setVisibility(brls::Visibility::GONE);
+    };
+    show("video_section", Page::Video);
+    show("input_section", Page::Controls);
+    show("developer_section", Page::Developer);
+    show("video_extra", Page::Video);
+    show("input_extra", Page::Controls);
+    show("mesh_section", Page::Mesh);
+    show("developer_extra", Page::Developer);
+    show("video_notes", Page::Video);
+    if (page == Page::Mesh)
+        static_cast<ArtemisSettingsTab*>(getView("extra_settings"))->startStatusUpdates();
 
     {
         const auto locales = artemis::i18n::available_app_locales();

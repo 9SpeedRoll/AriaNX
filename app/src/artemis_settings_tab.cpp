@@ -424,23 +424,7 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
     consoleMotionFallback->setEnabled(false);
 #endif
 
-    {
-        float mouseProgress =
-            static_cast<float>(Settings::instance().get_mouse_speed_multiplier()) /
-            100.0f;
-        mouseSpeedSlider->getProgressEvent()->subscribe([this](float value) {
-            Settings::instance().set_mouse_speed_multiplier(int(value * 100));
-            std::stringstream stream;
-            stream << std::fixed << std::setprecision(1)
-                   << Settings::instance().mouse_speed_scale();
-            mouseSpeedHeader->setSubtitle(stream.str() + "x");
-        });
-        mouseSpeedSlider->setProgress(mouseProgress);
-        std::stringstream stream;
-        stream << std::fixed << std::setprecision(1)
-               << Settings::instance().mouse_speed_scale();
-        mouseSpeedHeader->setSubtitle(stream.str() + "x");
-    }
+
 
 #if ARTEMIS_HAS_ZOOM_PAN
     const auto zoom = artemis::video::ZoomPanStore::instance().get();
@@ -785,11 +769,8 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
 
     refreshRemoteAccessRows();
 
-    remoteAccessStatusTask_ =
-        new RemoteAccessStatusTask([this]() { refreshRemoteAccessStatus(); });
-    remoteAccessStatusTask_->start();
 
-    checkUpdate->setText("Check for Update");
+    checkUpdate->setText("Check for Updates");
     checkUpdate->setDetailText(fmt::format("v{}", APP_VERSION));
     checkUpdate->registerClickAction([this](View*) {
         if (updateBusy_)
@@ -798,7 +779,7 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
         checkUpdate->setDetailText("Checking...");
         auto aliveGuard = alive_;
         artemis::updater::checkForUpdateAsync(
-            [this, aliveGuard](const artemis::updater::ReleaseInfo& info) {
+            [this, aliveGuard](const artemis::updater::ReleaseList& info) {
                 if (!aliveGuard->load())
                     return;
                 updateBusy_ = false;
@@ -810,26 +791,12 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
                     dlg->open();
                     return;
                 }
-                if (!info.available) {
-                    checkUpdate->setDetailText(
-                        fmt::format("Up to date ({})", info.tag));
-                    return;
-                }
-
-                checkUpdate->setDetailText(
-                    fmt::format("Available: {}", info.tag));
-                auto* dlg = new brls::Dialog(fmt::format(
-                    "Update {} is available (current: v{}).\n"
-                    "Target: {}\n\nDownload and install now?",
-                    info.tag, APP_VERSION, artemis::updater::currentNroPath()));
-                dlg->addButton("Cancel", [] {});
-                dlg->addButton("Install", [this, aliveGuard, info]() {
-                    if (aliveGuard->load()) {
-                        if (updateBusy_)
-                            return;
-                        updateBusy_ = true;
-                        checkUpdate->setDetailText("Downloading 0%");
-                    }
+                updateBusy_ = false;
+                checkUpdate->setDetailText(fmt::format("v{}", APP_VERSION));
+                artemis::updater::chooseVersion(info, [this, aliveGuard](const auto& info) {
+                    if (!*aliveGuard || updateBusy_) return;
+                    updateBusy_ = true;
+                    checkUpdate->setDetailText("Downloading 0%");
                     artemis::updater::downloadAndInstallAsync(
                         info,
                         [this, aliveGuard](int pct) {
@@ -874,7 +841,6 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
                             doneDlg->open();
                         });
                 });
-                dlg->open();
             });
         return true;
     });
@@ -979,6 +945,15 @@ ArtemisSettingsTab::~ArtemisSettingsTab() {
 }
 
 View* ArtemisSettingsTab::create() { return new ArtemisSettingsTab(); }
+
+void ArtemisSettingsTab::startStatusUpdates() {
+#if defined(__SWITCH__) && (defined(ENABLE_NETBIRD) || defined(ENABLE_WIREGUARD) || defined(ENABLE_TAILSCALE))
+    if (remoteAccessStatusTask_) return;
+    remoteAccessStatusTask_ =
+        new RemoteAccessStatusTask([this]() { refreshRemoteAccessStatus(); });
+    remoteAccessStatusTask_->start();
+#endif
+}
 
 void ArtemisSettingsTab::refreshValues() {
     const auto stored = artemis::streaming::StreamProfileStore::instance().get();

@@ -13,7 +13,8 @@
 
 class SettingsTab : public brls::Box {
   public:
-    SettingsTab();
+    enum class Page { Video, Controls, Mesh, Developer };
+    explicit SettingsTab(Page page = Page::Video);
     ~SettingsTab();
 
     BRLS_BIND(brls::SelectorCell, resolution, "resolution");

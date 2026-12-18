@@ -11,6 +11,8 @@
 #include "../features/host/CodecCapabilities.hpp"
 #if defined(__SWITCH__) && defined(ENABLE_NETBIRD)
 #include "../vpn/VpnFileLogger.hpp"
+#include "LatencyDiagnostics.hpp"
+extern "C" void artemis_input_timing(unsigned*, unsigned*, unsigned*);
 extern "C" void netbird_ice_diag(char* out, size_t cap);
 extern "C" void artemis_fast_udp_enet_tx_stats(unsigned* cnt_out,
                                                unsigned* ms_out,
@@ -701,6 +703,20 @@ void MoonlightSession::draw(NVGcontext* vg, int width, int height) {
                      m_connection_status_is_poor ? 1 : 0,
                      m_netbird.load() ? 1 : 0,
                      iceBuf[0] ? " | " : "", iceBuf);
+            stream_diag_log(VpnFileLogger::Severity::Info, line);
+            using namespace artemis::latency;
+            unsigned sends, maxUs, overflow;
+            artemis_input_timing(&sends, &maxUs, &overflow);
+            snprintf(line, sizeof(line),
+                     "latency immediate=%u beforeGate=%u queueEmaMs=%.2f clientEmaMs=%.2f "
+                     "renderEstMs=%.2f gpuSubmitEstMs=%.2f pushLockMaxUs=%u popLockMaxUs=%u "
+                     "gpuWaits=%u gpuWaitMaxUs=%u inputSends=%u inputWaitMaxUs=%u inputOverflow=%u "
+                     "cleanups=%u releasedKeys=%u keyErrors=%u",
+                     selected.exchange(0), early.exchange(0), pipe.queueWaitMs,
+                     pipe.clientPipelineMs, pipe.renderMsP95, pipe.gpuSubmitMsP95,
+                     pushUs.exchange(0), popUs.exchange(0), gpuWaits.exchange(0),
+                     gpuWaitUs.exchange(0), sends, maxUs, overflow,
+                     cleanups.exchange(0), releases.exchange(0), keyErrors.exchange(0));
             stream_diag_log(VpnFileLogger::Severity::Info, line);
             if (m_audio_renderer) {
                 const auto audio = m_audio_renderer->takeDiagnostics();

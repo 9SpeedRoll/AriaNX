@@ -305,7 +305,7 @@ DKVideoRenderer::DKVideoRenderer() {}
 
 DKVideoRenderer::~DKVideoRenderer() {
     if (vctx != nullptr) {
-        queue.waitIdle();
+        artemis::latency::measureGpuWait([&] { queue.waitIdle(); });
     }
 
     releaseInFlightHwFrames();
@@ -1134,7 +1134,7 @@ void DKVideoRenderer::updateRenderState(int width, int height, AVFrame* frame) {
         return;
     }
 
-    queue.waitIdle();
+    artemis::latency::measureGpuWait([&] { queue.waitIdle(); });
 
     if (frameSizeChanged) {
         m_frame_width = frame->width;
@@ -1168,7 +1168,7 @@ bool DKVideoRenderer::ensureSoftwareUploadResources(int width, int height) {
         return true;
     }
 
-    queue.waitIdle();
+    artemis::latency::measureGpuWait([&] { queue.waitIdle(); });
     releaseSoftwareUploadResources();
 
     const auto layout = artemis::video::computeSoftwarePlaneLayout(
@@ -1296,7 +1296,7 @@ void DKVideoRenderer::uploadSoftwareFrame(AVFrame* frame) {
     const unsigned slotIdx = swUploadSlotIndex;
     auto& slot = swUploadSlots[slotIdx];
     if (slot.fencePending) {
-        slot.fence.wait();
+        artemis::latency::measureGpuWait([&] { slot.fence.wait(); });
         slot.fencePending = false;
     }
 
@@ -1374,7 +1374,7 @@ void DKVideoRenderer::signalFrameCompletion(AVFrame* frame) {
         frame->buf[0] != nullptr) {
         auto& slot = inFlightHwFrames[inFlightHwSlotIndex];
         if (slot.fencePending) {
-            slot.fence.wait();
+            artemis::latency::measureGpuWait([&] { slot.fence.wait(); });
             slot.fencePending = false;
         }
         if (!slot.frame) {
@@ -1435,7 +1435,7 @@ void DKVideoRenderer::updateFrameMapping(AVFrame* frame) {
     if (mappingIndex < 0) {
         constexpr size_t kMaxCachedNvtegraMappings = 32;
         if (frameMappings.size() >= kMaxCachedNvtegraMappings) {
-            queue.waitIdle();
+            artemis::latency::measureGpuWait([&] { queue.waitIdle(); });
             releaseInFlightHwFrames();
             frameMappings.clear();
             currentMappingIndex = -1;

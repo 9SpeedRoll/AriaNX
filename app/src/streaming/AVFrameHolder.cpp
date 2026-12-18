@@ -12,6 +12,7 @@
 #include "FramePipelineTelemetry.hpp"
 #include "LowLatencyFrameSelection.hpp"
 #include "PresentDeadline.hpp"
+#include "LatencyDiagnostics.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -173,7 +174,9 @@ bool AVFrameQueue::push(AVFrame* item) {
     bool result = false;
 
     {
+        const auto beforeLock = artemis::latency::Clock::now();
         std::lock_guard<std::mutex> lock(m_mutex);
+        artemis::latency::recordLock(artemis::latency::pushUs, beforeLock);
         gen = poolGeneration;
 
         if (!item) {
@@ -259,7 +262,9 @@ bool AVFrameQueue::pushTransferred(AVFrame* item) {
     bool result = false;
 
     {
+        const auto beforeLock = artemis::latency::Clock::now();
         std::lock_guard<std::mutex> lock(m_mutex);
+        artemis::latency::recordLock(artemis::latency::pushUs, beforeLock);
         gen = poolGeneration;
         result = pushTransferredLocked(item, deferredUnrefs, deferredCount,
                                        kMaxDeferredUnrefs);
@@ -284,7 +289,9 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
     AVFrame* resultFrame = nullptr;
 
     {
+        const auto beforeLock = artemis::latency::Clock::now();
         std::lock_guard<std::mutex> lock(m_mutex);
+        artemis::latency::recordLock(artemis::latency::popUs, beforeLock);
         gen = poolGeneration;
 
         pushesSincePop = 0;
@@ -307,44 +314,21 @@ AVFrame* AVFrameQueue::pop(bool* consumed) {
                 return bufferFrame;
             }
 
-            if (!bufferFrame) {
-                // Preserve a coalesced pair for two distinct refreshes.
-                if (queue.size() == 2 && streamFps > 0 &&
-                    queue.back().queued - queue.front().queued <
-                        std::chrono::milliseconds(500 / streamFps)) {
-                    const auto step = std::chrono::nanoseconds(1000000000 / streamFps);
-                    ll_lastDeadline = queue.back().timeEstimate = now + step;
-                }
-                while (queue.size() > targetBufferedFrames + 1) {
-                    pushOverflowFrame(queue.front().frame, deferredUnrefs,
-                                      deferredCount, kMaxDeferredUnrefs,
-                                      freeQueue);
-                    queue.pop_front();
-                    framesDroppedStat++;
-                    pacingSkipStat++;
-                }
-            } else {
-                const double jitterMs = ll_jitterNs / 1.0e6;
-                const double leadMs = artemis::streaming::presentGateLeadMs(
-                    ll_renderP95Ms, ll_gpuSubmitP95Ms, ll_havePresentCost,
-                    jitterMs);
-                const double maxLead = streamFps > 0 ? 350.0 / streamFps : 8.0;
-                const auto gateNs = std::chrono::nanoseconds(
-                    static_cast<int64_t>(std::clamp(leadMs, 0.0, maxLead) * 1.0e6));
-
-                if (!artemis::streaming::prepareLatestFrame(
-                        queue, now, gateNs, targetBufferedFrames,
-                        [&](TimedFrame& dropped) {
-                            pushOverflowFrame(dropped.frame, deferredUnrefs,
-                                              deferredCount, kMaxDeferredUnrefs,
-                                              freeQueue);
-                            framesDroppedStat++;
-                            pacingSkipStat++;
-                        })) {
-                    scheduledHoldStat++;
-                    return bufferFrame;
-                }
-            }
+            // Keep the old timing prediction as a diagnostic only.
+            const double lead = artemis::streaming::presentGateLeadMs(
+                ll_renderP95Ms, ll_gpuSubmitP95Ms, ll_havePresentCost, ll_jitterNs / 1.0e6);
+            const auto gate = std::chrono::nanoseconds(static_cast<int64_t>(
+                std::min(lead, streamFps > 0 ? 350.0 / streamFps : 8.0) * 1.0e6));
+            if (bufferFrame && queue.size() <= targetBufferedFrames + 1 &&
+                now < queue.front().timeEstimate - gate)
+                ++artemis::latency::early;
+            ++artemis::latency::selected;
+            artemis::streaming::prepareImmediateFrame(queue, [&](TimedFrame& dropped) {
+                pushOverflowFrame(dropped.frame, deferredUnrefs, deferredCount,
+                                  kMaxDeferredUnrefs, freeQueue);
+                framesDroppedStat++;
+                pacingSkipStat++;
+            });
 
             TimedFrame selected = queue.front();
             queue.pop_front();

@@ -25,7 +25,7 @@ AboutTab::AboutTab() {
         fmt::runtime("about/version"_i18n), APP_VERSION));
 
 #ifdef __SWITCH__
-    checkUpdate->setText("Check for Update");
+    checkUpdate->setText("Check for Updates");
     checkUpdate->setDetailText(fmt::format("v{}", APP_VERSION));
     checkUpdate->registerClickAction([this](View*) {
         if (updateBusy) {
@@ -36,7 +36,7 @@ AboutTab::AboutTab() {
         auto aliveGuard = alive;
 
         artemis::updater::checkForUpdateAsync(
-            [this, aliveGuard](const artemis::updater::ReleaseInfo& info) {
+            [this, aliveGuard](const artemis::updater::ReleaseList& info) {
                 if (!*aliveGuard) {
                     return;
                 }
@@ -49,32 +49,12 @@ AboutTab::AboutTab() {
                     dlg->open();
                     return;
                 }
-                if (!info.available) {
-                    updateBusy = false;
-                    checkUpdate->setDetailText(
-                        fmt::format("Up to date ({})", info.tag));
-                    return;
-                }
-
                 updateBusy = false;
-                checkUpdate->setDetailText(
-                    fmt::format("Available: {}", info.tag));
-
-                std::string prompt = fmt::format(
-                    "Update {} is available (current: v{}).\n"
-                    "Target: {}\n\n"
-                    "Download and install now?",
-                    info.tag, APP_VERSION, artemis::updater::currentNroPath());
-                auto* dlg = new brls::Dialog(prompt);
-                dlg->addButton("Cancel", [] {});
-                dlg->addButton("Install", [this, aliveGuard, info]() {
-                    if (*aliveGuard) {
-                        if (updateBusy) {
-                            return;
-                        }
-                        updateBusy = true;
-                        checkUpdate->setDetailText("Downloading 0%");
-                    }
+                checkUpdate->setDetailText(fmt::format("v{}", APP_VERSION));
+                artemis::updater::chooseVersion(info, [this, aliveGuard](const auto& info) {
+                    if (!*aliveGuard || updateBusy) return;
+                    updateBusy = true;
+                    checkUpdate->setDetailText("Downloading 0%");
                     artemis::updater::downloadAndInstallAsync(
                         info,
                         [this, aliveGuard](int pct) {
@@ -125,7 +105,6 @@ AboutTab::AboutTab() {
                             doneDlg->open();
                         });
                 });
-                dlg->open();
             });
         return true;
     });

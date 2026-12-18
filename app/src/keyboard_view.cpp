@@ -7,6 +7,7 @@
 
 #include "keyboard_view.hpp"
 #include <Limelight.h>
+#include "streaming/LatencyDiagnostics.hpp"
 #include "Settings.hpp"
 #include <chrono>
 #include <cmath>
@@ -322,8 +323,8 @@ void KeyboardView::sendChanges(bool releaseAll) {
                 key == VK_LEFT_ALT || key == VK_RMENU || key == VK_LWIN;
             if (sent.keys[i] == down || phase != (modifier ? (down ? 0 : 2) : 1))
                 continue;
-            LiSendKeyboardEvent(getKeyCode(key), down ? KEY_ACTION_DOWN : KEY_ACTION_UP, 0);
-            sent.keys[i] = down;
+            if (artemis::latency::sendKey(getKeyCode(key), down ? KEY_ACTION_DOWN : KEY_ACTION_UP, 0) == 0)
+                sent.keys[i] = down;
         }
     }
     if (releaseAll)

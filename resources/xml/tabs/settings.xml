@@ -19,6 +19,7 @@
             paddingBottom="@style/brls/tab_details/padding_bottom"
             paddingLeft="@style/brls/tab_details/padding_left">
             
+            <brls:Box id="video_section" axis="column" width="100%" height="auto">
             <brls:Header
                 title="@i18n/settings/language"/>
 
@@ -112,9 +113,11 @@
             <brls:BooleanCell
                 id="volume_amplification"/>
 
+            </brls:Box>
+            <brls:Box id="input_section" axis="column" width="100%" height="auto">
             <brls:Header
                 title="@i18n/settings/host_device"
-                paddingTop="60"/>
+                paddingTop="0"/>
 
             <brls:SelectorCell
                 id="host_device_os"/>
@@ -242,9 +245,11 @@
                 height="84"
                 grow="1"/>
                 
+            </brls:Box>
+            <brls:Box id="developer_section" axis="column" width="100%" height="auto">
             <brls:Header
-                title="@i18n/settings/debug"
-                paddingTop="60"
+                title="Developer Options"
+                paddingTop="0"
                 lineTop="1px"/>
 
             <brls:BooleanCell
@@ -256,7 +261,8 @@
             <brls:BooleanCell
                 id="writeLog"/>
 
-            <ArtemisSettingsTab
+            </brls:Box>
+            <ArtemisSettingsTab id="extra_settings"
                 width="100%"
                 height="auto"/>
             
