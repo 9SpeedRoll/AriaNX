@@ -60,7 +60,8 @@ impl Page {
             return (!self.rows[i].disabled).then_some(Action::Activate(i));
         }
         if self.layout == Layout::Grid && down & 4 != 0 {
-            return (!self.rows[i].disabled).then_some(Action::Favorite(i));
+            return (!self.rows[i].disabled && !self.rows[i].hide_star)
+                .then_some(Action::Favorite(i));
         }
         Some(Action::Buttons(down))
     }

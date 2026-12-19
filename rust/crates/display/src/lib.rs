@@ -44,6 +44,8 @@ pub struct Row {
     pub detail: String,
     pub art: Option<Art>,
     pub favorite: bool,
+    /// Grid navigation tiles stay selectable without a favorite action.
+    pub hide_star: bool,
     pub running: bool,
     pub disabled: bool,
     /// Slider position, clamped to 0..=100 on display.

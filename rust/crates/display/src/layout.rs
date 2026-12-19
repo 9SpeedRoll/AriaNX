@@ -52,10 +52,17 @@ impl Page {
             .enumerate()
             .map(|(n, i)| (i, Rect(40, 110 + n * 65, 260, 60)))
     }
+    /// Indices of rows rendered in the current viewport.
+    pub fn visible_rows(&self) -> std::ops::Range<usize> {
+        let start = self.first_line() * self.columns();
+        start
+            ..self
+                .rows
+                .len()
+                .min(start + self.visible_lines() * self.columns())
+    }
     pub(crate) fn boxes(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
         let cols = self.columns();
-        let lines = self.visible_lines();
-        let start = self.first_line() * cols;
         let left = if self.tabs_visible() { 340 } else { 48 };
         let right = if self.layout == Layout::List && self.qr.is_some() {
             834
@@ -63,19 +70,14 @@ impl Page {
             1232
         };
         let step = (right - left + 16) / cols;
-        (start..self.rows.len())
-            .take(lines * cols)
-            .enumerate()
-            .map(move |(n, i)| {
-                let rect = match self.layout {
-                    Layout::Grid => {
-                        Rect(left + n % cols * step, 110 + n / cols * 264, step - 16, 248)
-                    }
-                    Layout::List => Rect(left, 110 + n * 75, right - left, 69),
-                    Layout::Overlay => Rect(54, 116 + n * 71, 474, 65),
-                };
-                (i, rect)
-            })
+        self.visible_rows().enumerate().map(move |(n, i)| {
+            let rect = match self.layout {
+                Layout::Grid => Rect(left + n % cols * step, 110 + n / cols * 264, step - 16, 248),
+                Layout::List => Rect(left, 110 + n * 75, right - left, 69),
+                Layout::Overlay => Rect(54, 116 + n * 71, 474, 65),
+            };
+            (i, rect)
+        })
     }
 
     pub fn hit_test(&self, x: usize, y: usize) -> Option<Action> {
@@ -103,7 +105,8 @@ impl Page {
         }
         for (i, r) in self.boxes() {
             if r.contains(x, y) && !self.rows[i].disabled {
-                if self.layout == Layout::Grid && star(r).contains(x, y) {
+                if self.layout == Layout::Grid && !self.rows[i].hide_star && star(r).contains(x, y)
+                {
                     return Some(Action::Favorite(i));
                 }
                 return Some(Action::Activate(i));

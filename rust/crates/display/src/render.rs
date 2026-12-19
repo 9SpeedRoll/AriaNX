@@ -174,12 +174,14 @@ impl Renderer {
         if row.disabled {
             f.shade(r.inset(6), [74, 74, 74, 160]);
         }
-        let badge = star(r);
-        if row.favorite {
-            f.image(badge.inset(4), &self.star);
-        } else {
-            f.fill(badge.inset(6), FOCUS);
-            self.text.draw(f, badge.inset(9), "☆", 32, MUTED);
+        if !row.hide_star {
+            let badge = star(r);
+            if row.favorite {
+                f.image(badge.inset(4), &self.star);
+            } else {
+                f.fill(badge.inset(6), FOCUS);
+                self.text.draw(f, badge.inset(9), "☆", 32, MUTED);
+            }
         }
         if row.running {
             f.image(Rect(x + 10, y + 12, 44, 44), &self.play)
