@@ -1,0 +1,140 @@
+#![cfg(all(
+    feature = "native-stream",
+    target_arch = "x86_64",
+    target_pointer_width = "64",
+    any(windows, target_os = "linux")
+))]
+
+mod control;
+mod media;
+mod rtsp;
+
+use artemis_client::connection::{Command, Connection, Request};
+use artemis_client::control::Endpoint;
+use artemis_host::App;
+use artemis_stream::{Event, Input, H264};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Protocol {
+    EncryptedControl,
+    SeparateInput,
+}
+
+fn session(protocol: Protocol) {
+    let audio = media::Socket::bind();
+    let video = media::Socket::bind();
+    let mut control = control::Control::bind(protocol);
+    let mut rtsp = rtsp::Server::bind([audio.port(), video.port(), control.port()], protocol);
+    let client = Endpoint::direct("127.0.0.1".parse().unwrap())
+        .connect(rtsp::Fixture(rtsp.port(), protocol))
+        .unwrap();
+    let req = Request {
+        app: App {
+            id: 11,
+            name: "Loopback".into(),
+            uuid: String::new(),
+            server_order: 0,
+        },
+        profile: Default::default(),
+        encrypted: false,
+        screen: (1280, 720),
+        controllers: 1,
+    };
+    let probe = media::Probe::default();
+    let mut owner = Connection::start(client, req, probe.clone(), probe.clone()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut events = Vec::new();
+    let mut wait = |stage: &str,
+                    control: &mut control::Control,
+                    condition: &mut dyn FnMut(&control::Control) -> bool| {
+        loop {
+            events.extend(owner.events());
+            if owner.finished() || Instant::now() >= deadline {
+                let callbacks = format!("{:?}", probe.0.lock().unwrap());
+                panic!(
+                    "{protocol:?} {stage} failed. Events {events:?}, callbacks {callbacks}, control {:?}, keys {}",
+                    control.started, control.keys
+                );
+            }
+            control.poll();
+            if condition(control) {
+                break;
+            }
+        }
+    };
+    wait("RTSP negotiation", &mut control, &mut |_| rtsp.poll());
+    let mut audio_peer = None;
+    let mut video_peer = None;
+    wait("stream startup", &mut control, &mut |server| {
+        audio_peer = audio_peer.or_else(|| audio.ping());
+        video_peer = video_peer.or_else(|| video.ping());
+        audio_peer.is_some()
+            && video_peer.is_some()
+            && server.started == [true, true]
+            && owner.features().is_some()
+    });
+    let mut seq = 0_u16;
+    let start = Instant::now();
+    let mut frame = 0_u16;
+    wait("media delivery", &mut control, &mut |_| {
+        let elapsed = start.elapsed();
+        if elapsed.as_micros() * 60 >= u128::from(frame) * 1_000_000 {
+            frame += 1;
+            video.video(video_peer.unwrap(), frame);
+        }
+        if elapsed.as_millis() >= u128::from(seq) * 5 {
+            audio.audio(audio_peer.unwrap(), seq);
+            seq += 1;
+        }
+        let seen = probe.0.lock().unwrap();
+        seen.idr && seen.silence
+    });
+    for (before, pressed) in [true, false].into_iter().enumerate() {
+        assert_eq!(control.keys, before);
+        assert!(owner.send(Command::Input(Input::Key {
+            code: 0x41,
+            pressed,
+            modifiers: 0
+        })));
+        wait("keyboard packet", &mut control, &mut |server| {
+            server.keys == before + 1
+        });
+    }
+    control.terminate();
+    wait("termination callback", &mut control, &mut |_| {
+        owner.terminated().is_some()
+    });
+    let reason = match protocol {
+        Protocol::EncryptedControl => -1, // unexpected ENet disconnect
+        Protocol::SeparateInput => 0,     // graceful host shutdown
+    };
+    assert_eq!(owner.terminated(), Some(reason));
+    assert_eq!(control.keys, 2);
+    assert!(!owner.send(Command::Input(Input::MouseMove(1, 1))));
+    owner.stop().unwrap();
+    assert!(owner.finished());
+    owner.stop().unwrap();
+    events.extend(owner.events());
+    assert!(events.contains(&Event::Started));
+    assert!(events.contains(&Event::Terminated(reason)));
+    let seen = probe.0.lock().unwrap();
+    assert_eq!(seen.video, ["setup", "start", "stop", "cleanup"]);
+    assert_eq!(seen.audio, ["init", "start", "stop", "cleanup"]);
+    let format = seen.format.as_ref().unwrap();
+    assert_eq!(
+        (format.format, format.width, format.height, format.fps),
+        (H264, 1280, 720, 60)
+    );
+    let opus = seen.opus.unwrap();
+    assert_eq!(
+        (opus.channel_count, opus.sample_rate, opus.samples_per_frame),
+        (2, 48000, 240)
+    );
+}
+
+#[test]
+fn native_stream_delivers_media_input_and_reconnects() {
+    session(Protocol::EncryptedControl);
+    session(Protocol::SeparateInput);
+}
