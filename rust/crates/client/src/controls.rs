@@ -9,7 +9,9 @@
 //! This drains feedback, handles local actions and submits gameplay. Use
 //! Size::default() for frame until decoded dimensions are known. Keep
 //! pumping video and call observe with fresh statistics even while hidden.
-//! Use input.mode and input.transform for presentation. Draw page() over video.
+//! Use input.mode and input.transform for presentation. After a change from
+//! layer.update(mode, menu.page()), upload the frame returned by
+//! menu.keyboard_frame(mode).or_else(|| layer.draw()). Clear on None.
 //!
 //! Apply live() volume, full range and pacing in media. Consume changes()
 //! for persistence. Call set_quit_allowed(false) and mute for input-only.
@@ -29,15 +31,16 @@ use artemis_display as display;
 use artemis_input::{Button, Buttons, Gesture, Pad};
 use artemis_overlay::{Action, Capabilities, Effect, Live, Overlay, Page};
 use artemis_pad::{Backend, LocalEvent};
-use artemis_settings::{Profile, Settings};
+use artemis_settings::{Profile, Settings, ZoomPan};
 use artemis_stream::{Event, Input};
-use artemis_video::presentation::{DisplayTransform, ScaleMode, Size};
+use artemis_video::presentation::{Rotation, ScaleMode, Size};
 use std::{
     path::{Path, PathBuf},
     thread::JoinHandle,
 };
 
 mod jobs;
+mod keyboard;
 mod view;
 use jobs::Job;
 #[cfg(test)]
@@ -85,6 +88,7 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     owner: Option<u32>,
     changes: Vec<Action>,
     opening: bool,
+    initial_rotation: Option<Rotation>,
     wait_neutral: bool,
     outcome: Outcome,
     view: view::View,
@@ -119,6 +123,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             owner: None,
             changes: vec![],
             opening: false,
+            initial_rotation: None,
             wait_neutral: false,
             outcome: Outcome::Continue,
             view: Default::default(),
@@ -161,6 +166,17 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
     pub fn page(&self) -> Option<display::Page> {
         self.view.page(&self.model)
+    }
+    /// Draw the keyboard on the existing stream layer. Call on page or mode
+    /// changes only. Other panels (including the language picker) use Layer.
+    pub fn keyboard_frame(&mut self, mode: display::Mode) -> Option<&display::Frame> {
+        self.view.keyboard_frame(mode, &self.model.live().profile)
+    }
+    /// Call before the first frame. Restore rotation without changing the
+    /// current zoom or producing a settings edit. Input adopts it on frame().
+    pub fn set_initial_rotation(&mut self, rotation: Rotation) {
+        self.initial_rotation = Some(rotation);
+        self.model.sync_view(rotation, self.live().zoom);
     }
     pub fn set_upscaling_supported(&mut self, enabled: bool) {
         self.model.caps.upscaling = enabled;
@@ -220,25 +236,18 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.model.platform = rows;
     }
 
-    // PlayingInput owns pinch and remembered zoom. Refresh the overlay's
-    // slider model on entry without applying UI edits to the session.
-    fn sync_zoom(&mut self, transform: DisplayTransform) {
-        let z = self.live().zoom;
-        if self.model.page() != Page::Quick
-            || (transform.zoom == z.zoom && transform.pan == [z.pan_x, z.pan_y])
-        {
-            return;
-        }
-        self.model.select_tab(Page::Display);
-        self.model.slide(Action::Zoom, (transform.zoom - 1.) / 3.);
-        self.model.slide(Action::PanX, (transform.pan[0] + 1.) / 2.);
-        self.model.slide(Action::PanY, (transform.pan[1] + 1.) / 2.);
-        self.model.select_tab(Page::Quick);
-    }
-
     fn begin_overlay<B: Backend>(&mut self, input: &mut PlayingInput<B>) {
         self.opening = false;
-        self.sync_zoom(input.transform);
+        let t = input.transform;
+        self.model.sync_view(
+            t.rotation,
+            ZoomPan {
+                zoom: t.zoom,
+                pan_x: t.pan[0],
+                pan_y: t.pan[1],
+            },
+        );
+        self.view.sync_keyboard(&self.model);
         input.set_keyboard_open(self.model.page() == Page::Keyboard);
         input.pause_gameplay();
     }
@@ -256,6 +265,17 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         if self.outcome != Outcome::Continue {
             return self.outcome;
         }
+        if let Some(rotation) = self.initial_rotation.take() {
+            let t = input.transform;
+            input.set_view(
+                ZoomPan {
+                    zoom: t.zoom,
+                    pan_x: t.pan[0],
+                    pan_y: t.pan[1],
+                },
+                rotation,
+            );
+        }
         self.stop_rumble(now);
         for event in q.events() {
             input.feedback(event, now);
@@ -268,7 +288,13 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             input.pause(|packet| q.input(packet));
             return self.outcome;
         }
-        if !self.visible() && !self.wait_neutral && (capture.overlay || capture.mouse) {
+        if capture.overlay && matches!(self.model.page(), Page::Keyboard | Page::Mouse) {
+            let effects = self.model.interrupt_input();
+            self.apply(effects, input, q, now);
+            self.owner = capture.opener;
+            self.view = Default::default();
+            input.set_keyboard_open(false);
+        } else if !self.visible() && !self.wait_neutral && (capture.overlay || capture.mouse) {
             self.show(if capture.overlay {
                 Page::Quick
             } else {
@@ -280,6 +306,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             self.begin_overlay(input);
         }
         if !input.flush_release(|packet| q.input(packet)) {
+            return self.outcome;
+        }
+        if self.view.take_text_request() {
+            self.edit(None, q);
             return self.outcome;
         }
         let raw = input.menu_pad(self.owner);
@@ -327,9 +357,17 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 input.peripherals(),
                 now,
             );
+            if self.model.page() == Page::Keyboard {
+                if let Some(keys) = self.view.held_keys() {
+                    if !input.screen_keys(&keys, |packet| q.input(packet)) {
+                        self.view.notice("Key input pending");
+                    }
+                }
+            }
             self.apply(effects, input, q, now);
             if before != self.model.page() {
                 input.set_keyboard_open(self.model.page() == Page::Keyboard);
+                self.view.sync_keyboard(&self.model);
                 self.view.reset_touch();
             }
             if self.model.page() == Page::Mouse && !self.wait_neutral {
@@ -411,9 +449,6 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 Effect::Clipboard { action, request } => self.clipboard(action, request),
                 Effect::SaveBenchmark => self.export(),
             }
-        }
-        if self.view.take_text_request() {
-            self.edit(None, q);
         }
     }
 

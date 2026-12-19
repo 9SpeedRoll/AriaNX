@@ -67,8 +67,8 @@ impl Overlay {
             return self.slide(a, next);
         }
         match a {
-            Pointer | GuideSystem | MouseHold | KeyboardType | KeyboardFingers | Upscaling
-            | Slot | Rotate | Scale => self.change(a, forward),
+            Pointer | GuideSystem | MouseHold | KeyboardType | KeyboardLocale | KeyboardFingers
+            | Upscaling | Slot | Rotate | Scale => self.change(a, forward),
             _ => vec![],
         }
     }
@@ -122,6 +122,11 @@ impl Overlay {
             }
             MouseHold => l.mouse_hold = cycle(l.mouse_hold, &[0, 1, 2, 3, 4, 5], forward),
             KeyboardType => p.keyboard_type = cycle(p.keyboard_type, &[0, 1, 2, 3], forward),
+            KeyboardLocale => {
+                let len = artemis_locale::KEYBOARD_LOCALES.len();
+                let i = p.keyboard_locale as usize;
+                p.keyboard_locale = adjacent(if i < len { i } else { 0 }, len, forward) as i32;
+            }
             KeyboardFingers => {
                 p.keyboard_fingers = cycle(p.keyboard_fingers, &[3, 4, 5, -1], forward)
             }

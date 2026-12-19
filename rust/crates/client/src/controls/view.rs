@@ -12,7 +12,7 @@ pub(super) struct View {
     capture: Option<BindingCapture>,
     players: Option<usize>,
     text: bool,
-    key: usize,
+    keyboard: Option<keyboard::KeyboardView>,
     scroll: Option<usize>,
 }
 struct BindingCapture {
@@ -55,27 +55,18 @@ fn binding(ids: &[i32]) -> String {
         .join(" + ")
 }
 
-fn keys(layout: i32) -> Vec<u16> {
-    let mut keys = match layout {
-        2 => "7894561230",
-        _ => "QWERTYUIOPASDFGHJKLZXCVBNM1234567890",
-    }
-    .encode_utf16()
-    .collect::<Vec<_>>();
-    keys.extend([13, 32, 8, 0x1b, 9, 0x25, 0x26, 0x27, 0x28]);
-    if layout != 2 {
-        keys.extend([0xbe, 0xbc, 0xba, 0xbf, 0xbd, 0xbb, 0xde, 0xdb, 0xdd, 0xdc]);
-    }
-    if matches!(layout, 1 | 3) {
-        keys.extend(0x70..=0x7b);
-    }
-    if layout == 1 {
-        keys.extend([0x2e, 0x24, 0x23, 0x21, 0x22, 0x14, 0x5b]);
-    }
-    keys
-}
-
 impl View {
+    pub fn sync_keyboard(&mut self, m: &Overlay) {
+        self.keyboard =
+            (m.page() == Page::Keyboard).then(|| keyboard::KeyboardView::new(&m.live().profile));
+        self.message = None;
+    }
+    pub fn keyboard_frame(&mut self, mode: display::Mode, p: &Profile) -> Option<&display::Frame> {
+        self.keyboard.as_mut()?.draw(mode, p, self.message)
+    }
+    pub fn held_keys(&self) -> Option<Vec<u16>> {
+        self.keyboard.as_ref().map(|k| k.down())
+    }
     pub fn notice(&mut self, message: &'static str) {
         self.message = Some(message);
     }
@@ -161,15 +152,8 @@ impl View {
                     "Minus  Hide hints".into(),
                 ],
             )
-        } else if page == Page::Keyboard {
-            let mut out = display::Page::rows(
-                title(page),
-                keys(live.profile.keyboard_type).into_iter().map(|key| {
-                    artemis_input::key_symbol(key).unwrap_or_else(|| format!("{key:X}"))
-                }),
-            );
-            out.selected = self.key;
-            out
+        } else if let Some(keyboard) = &self.keyboard {
+            return Some(keyboard.page(&live.profile, self.message));
         } else {
             let rows = m.rows();
             let focus = m.focused();
@@ -202,8 +186,6 @@ impl View {
         out.layout = display::Layout::Overlay;
         let footer = if self.capture.is_some() || self.players.is_some() {
             format!("{back} Back     {accept} OK")
-        } else if page == Page::Keyboard {
-            format!("{back} Back   {accept} Key   ZL Type   {keyboard} Delete")
         } else if page == Page::Mouse {
             format!("{back} Back   {keyboard} Keyboard")
         } else if m.tabs().contains(&page) {
@@ -232,7 +214,7 @@ impl View {
                         }
             })
             .collect();
-        let edge = [B, A, X, Y, Lb, Rb, Back, Lt, Up, Down, Left, Right]
+        let edge = [B, A, X, Y, Lb, Rb, Back, Lt, Start, Up, Down, Left, Right]
             .into_iter()
             .find(|&b| {
                 held.has(b)
@@ -248,6 +230,12 @@ impl View {
             return edge;
         }
         if now >= self.repeat {
+            if self.keyboard.is_some() {
+                if let Some(key) = [Lb, Rb, X, Y].into_iter().find(|&b| held.has(b)) {
+                    self.repeat = now.saturating_add(120);
+                    return Some(key);
+                }
+            }
             self.repeat = now.saturating_add(85);
             return [Up, Down, Left, Right].into_iter().find(|&b| held.has(b));
         }
@@ -270,6 +258,9 @@ impl View {
         let cancel = if p.swap_ui_ab { A } else { B };
         if edge.is_some() {
             self.message = None;
+        }
+        if let Some(keyboard) = &mut self.keyboard {
+            return keyboard.update(m, edge, pad, peripherals, &mut self.text);
         }
         if let Some(c) = &mut self.capture {
             if !c.ready {
@@ -327,19 +318,6 @@ impl View {
         let Some(button) = edge else {
             return vec![];
         };
-        if page == Page::Keyboard {
-            let codes = keys(p.keyboard_type);
-            match button {
-                Up => self.key = self.key.checked_sub(1).unwrap_or(codes.len() - 1),
-                Down => self.key = (self.key + 1) % codes.len(),
-                Left => self.key = self.key.saturating_sub(7),
-                Right => self.key = (self.key + 7).min(codes.len() - 1),
-                Lt => self.text = true,
-                b if b == accept => return vec![Effect::Key(codes[self.key])],
-                _ => return m.press(button),
-            }
-            return vec![];
-        }
         if (self.scroll.is_some() || matches!(page, Page::Performance | Page::Diagnostics))
             && matches!(button, Up | Down)
         {
@@ -372,14 +350,6 @@ impl View {
                 } else {
                     Button::X
                 });
-            }
-            Activate(i) | Focus(i) if m.page() == Page::Keyboard => {
-                if let Some(&code) = keys(m.live().profile.keyboard_type).get(i) {
-                    self.key = i;
-                    if matches!(action, Activate(_)) {
-                        return vec![Effect::Key(code)];
-                    }
-                }
             }
             Activate(i) | Focus(i) => {
                 let rows = m.rows();

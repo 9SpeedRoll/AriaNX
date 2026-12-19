@@ -274,6 +274,179 @@ fn live_touch_gesture_and_pinch_use_playing_input_view() {
 }
 
 #[test]
+fn restore_rotation_before_first_frame_and_preserve_zoom() {
+    let mut s = Settings::default();
+    s.stream.remember_zoom_pan = true;
+    s.zoom_pan.zoom = 2.;
+    let mut r = Rig::new(s);
+    r.menu.set_initial_rotation(Rotation::Deg270);
+    assert_eq!(r.menu.live().rotation, Rotation::Deg270);
+    r.frame([]);
+    assert_eq!(r.input.transform.rotation, Rotation::Deg270);
+    assert_eq!(r.input.transform.zoom, 2.);
+    assert_eq!(r.menu.changes().count(), 0);
+    r.open();
+    r.press(Rb);
+    r.press(Rb);
+    r.press(A);
+    assert_eq!(r.input.transform.rotation, Rotation::Deg0);
+    assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Rotate]);
+}
+
+fn key_packets(r: &Rig) -> Vec<(u16, bool)> {
+    r.sink
+        .packets
+        .borrow()
+        .iter()
+        .filter_map(|p| match p {
+            Input::Key { code, pressed, .. } => Some((*code, *pressed)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn keyboard_language_selector_and_physical_key_holds() {
+    let mut s = Settings::default();
+    s.stream.keyboard_type = 1;
+    let mut r = Rig::new(s);
+    r.open();
+    r.press(A);
+    r.press(Start);
+    assert_eq!(r.menu.page().unwrap().rows.len(), 10);
+    assert!(r.menu.keyboard_frame(display::Mode::Handheld).is_none());
+    r.press(Down);
+    r.press(Down);
+    r.press(A);
+    assert_eq!(r.menu.live().profile.keyboard_locale, 2);
+    assert_eq!(
+        r.menu.changes().collect::<Vec<_>>(),
+        [Action::KeyboardLocale]
+    );
+    r.press(Down);
+    r.press(Down);
+    r.press(Right);
+    assert!(r.menu.page().unwrap().rows[2].label.contains("[a]"));
+    r.frame([A]);
+    r.now += 200;
+    r.frame([A]);
+    assert_eq!(key_packets(&r), [(0x51, true)]);
+    r.frame([]);
+    assert_eq!(key_packets(&r), [(0x51, true), (0x51, false)]);
+    assert!(r.menu.keyboard_frame(display::Mode::Docked).is_some());
+}
+
+#[test]
+fn sticky_modifier_and_touch_handoff_retry_before_gameplay() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.press(A);
+    r.press(Down);
+    r.press(Down);
+    r.press(A);
+    assert_eq!(key_packets(&r), [(0xa1, true)]);
+    let grid = artemis_overlay::keyboard::Grid::new(0, 0);
+    let [x, y, _, _] = grid.rows[0][0].rect;
+    let mut sample = Peripherals {
+        touch_count: 1,
+        ..Default::default()
+    };
+    sample.touches[0] = artemis_pad::Finger {
+        id: 2,
+        x: x as u32 + 12,
+        y: y as u32 + 12,
+    };
+    r.pad.1.set(sample);
+    r.frame([]);
+    r.frame([]);
+    assert_eq!(key_packets(&r), [(0xa1, true), (0x51, true)]);
+    r.sink.block.set(true);
+    r.frame([B]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    r.sink.block.set(false);
+    r.frame([]);
+    assert_eq!(
+        key_packets(&r),
+        [(0xa1, true), (0x51, true), (0x51, false), (0xa1, false)]
+    );
+    assert!(!r.menu.visible());
+    assert!(r.menu.keyboard_frame(display::Mode::Handheld).is_none());
+}
+
+#[test]
+fn simultaneous_touch_release_latches_both_modifiers() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.press(A);
+    let grid = artemis_overlay::keyboard::Grid::new(0, 0);
+    let mut sample = Peripherals {
+        touch_count: 2,
+        ..Default::default()
+    };
+    for (i, cap) in [grid.rows[2][0], grid.rows[3][4]].iter().enumerate() {
+        let [x, y, _, _] = cap.rect;
+        sample.touches[i] = artemis_pad::Finger {
+            id: i as u32,
+            x: x as u32 + 12,
+            y: y as u32 + 12,
+        };
+    }
+    r.pad.1.set(sample);
+    r.frame([]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    let mut keys = key_packets(&r);
+    keys.sort();
+    assert_eq!(keys, [(0xa1, true), (0xa3, true)]);
+}
+
+#[test]
+fn text_applet_waits_for_pending_modifier_release() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.press(A);
+    r.press(Down);
+    r.press(Down);
+    r.press(A);
+    r.sink.block.set(true);
+    r.press(Lt);
+    assert!(!r.menu.take_applet_returned());
+    r.sink.block.set(false);
+    r.frame([]);
+    assert!(r.menu.take_applet_returned());
+    assert_eq!(key_packets(&r), [(0xa1, true), (0xa1, false)]);
+    assert_eq!(r.menu.model.page(), Page::Keyboard);
+    r.frame([]);
+    assert!(!r.menu.take_applet_returned());
+}
+
+#[test]
+fn holding_usb_escape_interrupts_keyboard_once_and_releases_keys() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.press(A);
+    r.frame([A]);
+    let mut sample = Peripherals {
+        key_count: 1,
+        ..Default::default()
+    };
+    sample.keys[0].bits[0] = 1 << 41;
+    r.pad.1.set(sample);
+    r.frame([A]);
+    r.now += 2000;
+    r.frame([A]);
+    assert_eq!(r.menu.model.page(), Page::Quick);
+    assert_eq!(key_packets(&r), [(0x51, true), (0x51, false)]);
+    r.frame([]);
+    r.press(B);
+    r.now += 2050;
+    r.frame([]);
+    assert!(!r.menu.visible());
+    assert_eq!(key_packets(&r), [(0x51, true), (0x51, false)]);
+}
+
+#[test]
 fn controller_queue_releases_and_resumes_without_dismissing_button() {
     let mut r = Rig::new(Settings::default());
     r.frame([A]);

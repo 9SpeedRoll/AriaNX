@@ -208,6 +208,11 @@ impl Overlay {
                         },
                     ),
                     row(
+                        KeyboardLocale,
+                        "Keyboard language",
+                        crate::keyboard::locale_name(p.keyboard_locale as usize),
+                    ),
+                    row(
                         KeyboardFingers,
                         "Keyboard gesture",
                         match p.keyboard_fingers {

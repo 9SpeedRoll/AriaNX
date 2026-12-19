@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 mod controls;
 mod input;
+pub mod keyboard;
 mod rows;
 
 use artemis_benchmark::{Benchmark, LiteStatus};
@@ -57,6 +58,7 @@ pub enum Action {
     MouseButtons,
     MouseHold,
     KeyboardType,
+    KeyboardLocale,
     KeyboardFingers,
     SwapMouseButtons,
     SwapMouseSticks,
@@ -224,6 +226,30 @@ impl Overlay {
 
     pub fn live(&self) -> &Live {
         &self.live
+    }
+    /// Import the current presentation without navigating or marking settings dirty.
+    pub fn sync_view(&mut self, rotation: Rotation, zoom: ZoomPan) {
+        self.live.rotation = rotation;
+        self.live.zoom = zoom.normalized();
+    }
+
+    pub fn select_keyboard_locale(&mut self, index: usize) -> Vec<Effect> {
+        if self.page != Page::Keyboard || index >= artemis_locale::KEYBOARD_LOCALES.len() {
+            return vec![];
+        }
+        self.live.profile.keyboard_locale = index as i32;
+        vec![Effect::Changed(Action::KeyboardLocale)]
+    }
+
+    /// The stream menu chord or a held USB Escape can interrupt either input panel.
+    pub fn interrupt_input(&mut self) -> Vec<Effect> {
+        if !matches!(self.page, Page::Mouse | Page::Keyboard) {
+            return vec![];
+        }
+        self.history.clear();
+        self.focus = None;
+        self.page = Page::Quick;
+        vec![Effect::ReleaseInput]
     }
     pub fn page(&self) -> Page {
         self.page
