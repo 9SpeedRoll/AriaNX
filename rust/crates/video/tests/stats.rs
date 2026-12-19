@@ -34,7 +34,7 @@ fn loss_uses_deltas_and_health_thresholds_are_inclusive() {
 }
 
 #[test]
-fn decode_windows_include_loss_and_retain_previous_totals() {
+fn decode_windows_include_loss_and_retain_previous_timing_averages() {
     let mut d = DecoderStats::new(60);
     d.received(ms(0), 1, 100_000, 4);
     assert!(d.decoded(ms(10), 0, 500).is_none());
@@ -52,7 +52,7 @@ fn decode_windows_include_loss_and_retain_previous_totals() {
     d.received(ms(300), 4, 125_000, 1);
     assert!(d.decoded(ms(499), 0, 200).is_none());
     let second = d.decoded(ms(500), 2, 5000).unwrap();
-    assert_eq!(second.total_received_frames, 2);
+    assert_eq!(second.total_received_frames, 3);
     assert_eq!(second.network_dropped_frames, 1);
     near(second.host_fps, 4.);
     near(second.video_mbps, 4.);
@@ -60,6 +60,24 @@ fn decode_windows_include_loss_and_retain_previous_totals() {
     near(second.current.decoder_delay_ms, 0.);
     near(second.session.decoding_ms, 1.25);
     near(second.session.decoder_delay_ms, 16.);
+}
+
+#[test]
+fn loss_deltas_use_received_and_dropped_counts_from_the_same_window() {
+    let mut d = DecoderStats::new(60);
+    d.received(ms(0), 1, 100, 0);
+    let first = d.decoded(ms(250), 1, 500).unwrap();
+    for number in 3..=11 {
+        d.received(ms(300), number, 100, 0);
+    }
+    let second = d.decoded(ms(500), 9, 4500).unwrap();
+    near(second.loss_percent_since(&first), 10.);
+    assert_eq!(first.total_received_frames, 1);
+    assert_eq!(second.total_received_frames, 10);
+    d.received(ms(600), 13, 100, 0);
+    let third = d.decoded(ms(750), 1, 500).unwrap();
+    near(third.loss_percent_since(&second), 50.);
+    near(third.loss_percent_since(&first), 100. / 6.);
 }
 
 #[test]
@@ -126,7 +144,7 @@ fn renderer_counts_intervals_and_only_averages_measured_passes() {
     let next = r
         .rendered(ms(499), ms(500), false, PassTimes::default())
         .unwrap();
-    near(next.rendered_fps, 0.);
+    near(next.rendered_fps, 4.);
     assert_eq!(next.gpu.frames, 0);
     let mut direct = RendererStats::default();
     assert!(direct
@@ -139,6 +157,24 @@ fn renderer_counts_intervals_and_only_averages_measured_passes() {
     assert!(direct
         .rendered(ms(600), ms(602), true, PassTimes::default())
         .is_none());
+}
+
+#[test]
+fn continuous_filtered_windows_count_the_interval_from_the_previous_draw() {
+    let mut r = RendererStats::default();
+    let mut windows = Vec::new();
+    for frame in 0..=45 {
+        let time = Duration::from_nanos(frame * 1_000_000_000 / 60);
+        if let Some(stats) = r.rendered(time, time, false, PassTimes::default()) {
+            windows.push(stats);
+        }
+    }
+    assert_eq!(windows.len(), 3);
+    assert_eq!(windows[0].render.frames, 16);
+    assert_eq!(windows[1].render.frames, 15);
+    for stats in windows {
+        near(stats.rendered_fps, 60.);
+    }
 }
 
 #[test]
