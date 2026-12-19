@@ -1,6 +1,7 @@
 #include <switch.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -53,10 +54,90 @@ bool artemis_docked(void) {
     return appletGetOperationMode() == AppletOperationMode_Console;
 }
 
+// Defaults mirror the full-memory Switch client. Each optimization is local
+// to the process and can be compiled out independently. No clock changes.
+#ifndef ARTEMIS_END_STREAM_ON_FOCUS_LOSS
+#define ARTEMIS_END_STREAM_ON_FOCUS_LOSS 1
+#endif
+#ifndef ARTEMIS_SWITCH_RECORDING
+#define ARTEMIS_SWITCH_RECORDING 1
+#endif
+#ifndef ARTEMIS_SWITCH_WIFI_PRIORITY
+#define ARTEMIS_SWITCH_WIFI_PRIORITY 1
+#endif
+#ifndef ARTEMIS_SWITCH_UI_PRIORITY
+#define ARTEMIS_SWITCH_UI_PRIORITY 1
+#endif
+
+// Shared with client/src/lifecycle.rs. libnx dispatches these callbacks while
+// pumping applet messages. Never release input, stop a stream or touch the
+// default window from inside the callback.
+enum {
+    EventExit = 1,
+    EventBackground = 2,
+    EventLibraryApplet = 4,
+    EventResume = 8,
+    KeepStream = 16
+};
+static u32 events;
+
+static void on_applet_event(AppletHookType hook, void *unused) {
+    (void)unused;
+    switch (hook) {
+        case AppletHookType_OnExitRequest:
+            events |= EventExit;
+            break;
+        case AppletHookType_OnFocusState:
+            switch (appletGetFocusState()) {
+                case AppletFocusState_Background: events |= EventBackground; break;
+                case AppletFocusState_OutOfFocus: events |= EventLibraryApplet; break;
+                default: break;
+            }
+            break;
+        case AppletHookType_OnResume:
+            events |= EventResume;
+            break;
+        default:
+            // appletGetOperationMode() exposes the new display size to Rust.
+            break;
+    }
+}
+
+// The application may be suspended while HOME is up. Wait for the foreground
+// before returning to any HID or GPU code. Keep a loss even when the loss and
+// return notifications are drained together. An exit request remains sticky.
+static u32 pump_events(void) {
+    while (!(events & EventExit)) {
+        if (!appletMainLoop() || (events & EventExit)) {
+            events |= EventExit;
+            break;
+        }
+        AppletFocusState focus = appletGetFocusState();
+        if (focus == AppletFocusState_Background)
+            events |= EventBackground;
+        else if (focus == AppletFocusState_OutOfFocus)
+            events |= EventLibraryApplet;
+        else
+            break;
+        svcSleepThread(16 * 1000 * 1000);
+    }
+    u32 batch = events;
+    events &= EventExit;
+    if (!(batch & EventExit) && console)
+        consoleUpdate(console);
+    return batch;
+}
+
+uint32_t artemis_lifecycle_poll(void) {
+    u32 batch = pump_events();
+#if !ARTEMIS_END_STREAM_ON_FOCUS_LOSS
+    batch |= KeepStream;
+#endif
+    return batch;
+}
+
 bool artemis_stream_tick(void) {
-    if (!appletMainLoop()) return false;
-    if (console) consoleUpdate(console);
-    return true;
+    return !(pump_events() & EventExit);
 }
 
 bool artemis_network(uint8_t *ip, uint8_t *mask) {
@@ -89,6 +170,8 @@ bool artemis_console_ready(void) {
 }
 
 bool artemis_resume_console(void) {
+    if (events & EventExit)
+        return false;
     if (!console) {
         console = consoleInit(NULL);
         if (console && !console->consoleInitialised)
@@ -111,33 +194,103 @@ bool artemis_host_keyboard(const char *title, const char *initial, char *out, si
 }
 
 uint64_t artemis_poll_input(void) {
-    if (!appletMainLoop())
+    u32 batch = pump_events();
+    if (batch & EventExit)
         return UINT64_MAX;
-    if (console)
-        consoleUpdate(console);
     padUpdate(&pad);
+    // Consume the button that dismissed a keyboard or returned from HOME.
+    if (batch & (EventBackground | EventLibraryApplet | EventResume))
+        return 0;
     return padGetButtonsDown(&pad);
 }
 
-int main(int argc, char **argv) {
-    artemis_resume_console();
-    if (!console)
+static int run_client(int argc, char **argv, AppletType type) {
+    // padConfigureInput aborts on service failure. Use the fallible APIs and
+    // leave additional stream controllers to artemis_pad_open().
+    const HidNpadIdType ids[] = {HidNpadIdType_No1, HidNpadIdType_Handheld};
+    if (R_FAILED(hidSetSupportedNpadStyleSet(HidNpadStyleSet_NpadStandard)) ||
+        R_FAILED(hidSetSupportedNpadIdType(ids, 2)))
         return EXIT_FAILURE;
+    padInitializeDefault(&pad);
 
-    if (R_FAILED(socketInitializeDefault())) {
-        artemis_suspend_console();
+    if (type != AppletType_Application && type != AppletType_SystemApplication) {
+        printf("Applet mode is unsupported.\n\n"
+               "Hold R while starting a game, then launch Artemis from hbmenu.\n\n"
+               "Press B or + to close.\n");
+        for (;;) {
+            u64 buttons = artemis_poll_input();
+            if (buttons == UINT64_MAX || (buttons & (HidNpadButton_B | HidNpadButton_Plus)))
+                break;
+            svcSleepThread(8 * 1000 * 1000);
+        }
         return EXIT_FAILURE;
     }
+    if (R_FAILED(socketInitializeDefault()))
+        return EXIT_FAILURE;
 
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    padInitializeDefault(&pad);
+    if (type == AppletType_Application) {
+        appletSetFocusHandlingMode(AppletFocusHandlingMode_SuspendHomeSleepNotify);
+        appletSetRestartMessageEnabled(true);
+#if ARTEMIS_SWITCH_RECORDING
+        // Only on supported titles. libnx owns the transfer memory until exit.
+        bool supported = false;
+        if (hosversionAtLeast(4, 0, 0) &&
+            R_SUCCEEDED(appletIsGamePlayRecordingSupported(&supported)) && supported)
+            appletInitializeGamePlayRecording();
+#endif
+    }
+#if ARTEMIS_SWITCH_WIFI_PRIORITY
+    bool optimized = hosversionAtLeast(4, 0, 0) &&
+        R_SUCCEEDED(appletSetWirelessPriorityMode(AppletWirelessPriorityMode_OptimizedForWlan));
+#endif
+#if ARTEMIS_SWITCH_UI_PRIORITY
+    // Prefer the first allowed core while keeping the entire original mask.
+    // Never lower the priority of an already higher-priority thread.
+    s32 core = -1, priority = -1;
+    u64 mask = 0;
+    bool moved = false;
+    if (R_SUCCEEDED(svcGetThreadCoreMask(&core, &mask, CUR_THREAD_HANDLE)) &&
+        mask && mask <= UINT32_MAX) {
+        s32 preferred = __builtin_ctz((u32)mask);
+        if (core != preferred)
+            moved = R_SUCCEEDED(svcSetThreadCoreMask(CUR_THREAD_HANDLE, preferred, (u32)mask));
+    }
+    bool raised = R_SUCCEEDED(svcGetThreadPriority(&priority, CUR_THREAD_HANDLE)) &&
+        priority > 0x20 && R_SUCCEEDED(svcSetThreadPriority(CUR_THREAD_HANDLE, 0x20));
+#endif
 
     // Only redirect stderr on netloader launches. Keep stdout on the Switch.
     int debug = __nxlink_host.s_addr ? nxlinkStdioForDebug() : -1;
     int status = artemis_main(argc, (const char *const *)argv);
     if (debug >= 0)
         close(debug);
+#if ARTEMIS_SWITCH_UI_PRIORITY
+    if (raised)
+        svcSetThreadPriority(CUR_THREAD_HANDLE, (u32)priority);
+    if (moved)
+        svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, (u32)mask);
+#endif
+#if ARTEMIS_SWITCH_WIFI_PRIORITY
+    if (optimized)
+        appletSetWirelessPriorityMode(AppletWirelessPriorityMode_Default);
+#endif
     socketExit();
+    return status;
+}
+
+int main(int argc, char **argv) {
+    if (!artemis_resume_console())
+        return EXIT_FAILURE;
+    AppletType type = appletGetAppletType();
+    AppletHookCookie hook = {0};
+    appletHook(&hook, on_applet_event, NULL);
+    // Delay forced exit while Rust joins workers and retires GPU resources.
+    // The OS still enforces a 15-second limit after an exit request.
+    bool locked = R_SUCCEEDED(appletLockExit());
+    int status = run_client(argc, argv, type);
+    appletUnhook(&hook);
     artemis_suspend_console();
+    if (locked)
+        appletUnlockExit();
     return status;
 }
