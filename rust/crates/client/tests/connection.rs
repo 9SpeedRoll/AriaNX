@@ -1,5 +1,5 @@
 #![cfg(feature = "native-stream")]
-use artemis_client::connection::{Connection, Request};
+use artemis_client::connection::{Connection, Discard, Request};
 use artemis_client::control::{Endpoint, Result, Transport};
 use artemis_host::App;
 use artemis_stream::{
@@ -49,7 +49,7 @@ impl Transport for Fixture {
 
 #[test]
 fn rejected_native_start_is_joined_and_can_be_retried() {
-    for _ in 0..2 {
+    for input_only in [false, true] {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         assert_ne!(port, 48010);
@@ -68,7 +68,12 @@ fn rejected_native_start_is_joined_and_can_be_retried() {
             screen: (1280, 720),
             controllers: 1,
         };
-        let mut owner = Connection::start(client, req, Probe, Probe).unwrap();
+        let mut owner = if input_only {
+            Connection::start(client, req, Discard, Discard)
+        } else {
+            Connection::start(client, req, Probe, Probe)
+        }
+        .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut options = false;
         while !owner.finished() {

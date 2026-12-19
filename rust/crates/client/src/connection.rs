@@ -7,9 +7,38 @@ use crate::{
 };
 use artemis_host::App;
 use artemis_settings::Profile;
-use artemis_stream::{AudioRenderer, Event, Input, InterruptHandle, Startup, VideoRenderer};
+use artemis_stream::{
+    AudioRenderer, DecodeResult, DecodeUnit, Error as StreamError, Event, Input, InterruptHandle,
+    OpusConfig, Startup, TouchPhase, VideoFormat, VideoRenderer, UNSUPPORTED,
+};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
 use std::thread::{Builder, JoinHandle};
+use std::time::{Duration, Instant};
+
+#[cfg(test)]
+mod tests;
+
+/// Acknowledge media on an input-only session without starting any devices.
+pub struct Discard;
+
+impl VideoRenderer for Discard {
+    fn setup(&self, _: VideoFormat) -> i32 {
+        0
+    }
+
+    fn submit(&self, _: DecodeUnit<'_>) -> DecodeResult {
+        DecodeResult::Ok
+    }
+}
+
+impl AudioRenderer for Discard {
+    fn init(&self, _: u32, _: OpusConfig) -> i32 {
+        0
+    }
+
+    fn play(&self, _: Option<&[u8]>) {}
+}
 
 pub struct Request {
     pub app: App,
@@ -25,10 +54,149 @@ pub enum Command {
     Server(u8),
 }
 
+impl Command {
+    fn release(&self) -> bool {
+        use TouchPhase::{Cancel, CancelAll, HoverLeave, Up};
+        match self {
+            Self::Input(Input::Controller(c)) => {
+                c.buttons == 0 && c.triggers == [0; 2] && c.left == [0; 2] && c.right == [0; 2]
+            }
+            Self::Input(
+                Input::Key { pressed: false, .. }
+                | Input::RawKey { pressed: false, .. }
+                | Input::MouseButton { pressed: false, .. }
+                | Input::Touch {
+                    phase: Up | Cancel | CancelAll | HoverLeave,
+                    ..
+                }
+                | Input::ControllerTouch {
+                    phase: Up | Cancel | CancelAll | HoverLeave,
+                    ..
+                }
+                | Input::Pen {
+                    phase: Up | Cancel | CancelAll | HoverLeave,
+                    ..
+                },
+            ) => true,
+            _ => false,
+        }
+    }
+}
+
+// Leave space for disconnect even if the UI is already ahead of the owner.
+// One FIFO preserves ordering between accepted presses and releases.
+const CAPACITY: usize = 256;
+const RELEASE_RESERVE: usize = 64;
+
+struct Sender {
+    tx: mpsc::SyncSender<Command>,
+    pending: Arc<AtomicUsize>,
+}
+
+struct Receiver {
+    rx: mpsc::Receiver<Command>,
+    pending: Arc<AtomicUsize>,
+}
+
+impl Sender {
+    fn channel() -> (Self, Receiver) {
+        let (tx, rx) = mpsc::sync_channel(CAPACITY + RELEASE_RESERVE);
+        let pending = Arc::new(AtomicUsize::new(0));
+        (
+            Self {
+                tx,
+                pending: pending.clone(),
+            },
+            Receiver { rx, pending },
+        )
+    }
+
+    fn offer(&self, command: Command) -> bool {
+        let queued = self.pending.fetch_add(1, Ordering::Relaxed);
+        if (queued < CAPACITY || command.release()) && self.tx.try_send(command).is_ok() {
+            true
+        } else {
+            self.pending.fetch_sub(1, Ordering::Relaxed);
+            false
+        }
+    }
+}
+
+// LinkedBlockingQueue.h in moonlight-common-c 206c79c. Apollo server commands
+// use the control channel directly and never return input queue status.
+const INTERRUPTED: i32 = 1;
+const FULL: i32 = 2;
+const DRAIN: Duration = Duration::from_millis(32);
+
+// 206c79c caches a controller packet *before* offering it and recycles it
+// on failure. The cache even survives reinitialization. Never let another
+// controller call touch that stale entry, including on a later connection.
+static CONTROLLER_CACHE_INVALID: AtomicBool = AtomicBool::new(false);
+const RESTART: StreamError = StreamError::Invalid("controller queue, restart Artemis");
+
+impl Receiver {
+    fn run(
+        self,
+        cancel: &Cancellation,
+        cache_invalid: &AtomicBool,
+        mut send: impl FnMut(&Command) -> std::result::Result<(), StreamError>,
+    ) -> std::result::Result<(), StreamError> {
+        let mut deadline = None;
+        for command in self.rx {
+            self.pending.fetch_sub(1, Ordering::Relaxed);
+            let controller = matches!(
+                command,
+                Command::Input(Input::Controller(_) | Input::ControllerArrival { .. })
+            );
+            loop {
+                if cancel.cancelled() {
+                    if !command.release() {
+                        break;
+                    }
+                    // One deadline across the entire FIFO, even if every
+                    // accepted release encounters a full native queue.
+                    let now = Instant::now();
+                    if now >= *deadline.get_or_insert(now + DRAIN) {
+                        return Ok(());
+                    }
+                }
+                if controller && cache_invalid.load(Ordering::Acquire) {
+                    return Err(RESTART);
+                }
+                match send(&command) {
+                    Ok(()) | Err(StreamError::Input(UNSUPPORTED)) => break,
+                    Err(StreamError::Input(INTERRUPTED | FULL)) if controller => {
+                        cache_invalid.store(true, Ordering::Release);
+                        return Err(RESTART);
+                    }
+                    Err(StreamError::Input(INTERRUPTED)) if cancel.cancelled() => return Ok(()),
+                    Err(StreamError::Input(FULL)) if !matches!(command, Command::Server(_)) => {
+                        // Relative moves update the native accumulator/cursor before
+                        // queueing. Vertical scroll can already have sent some ticks.
+                        if matches!(
+                            command,
+                            Command::Input(
+                                Input::MouseMove(..)
+                                    | Input::MouseMoveAsPosition { .. }
+                                    | Input::Scroll(_)
+                            )
+                        ) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct Connection {
     cancel: Cancellation,
     interrupt: InterruptHandle,
-    commands: Option<mpsc::SyncSender<Command>>,
+    commands: Option<Sender>,
     events: mpsc::Receiver<Event>,
     ready: Arc<OnceLock<u32>>,
     lost: Arc<OnceLock<i32>>,
@@ -43,11 +211,15 @@ impl Connection {
         video: impl VideoRenderer,
         audio: impl AudioRenderer,
     ) -> Result<Self> {
+        // Refuse before launching a remote app that we cannot safely control.
+        if request.controllers != 0 && CONTROLLER_CACHE_INVALID.load(Ordering::Acquire) {
+            return Err(RESTART.into());
+        }
         let startup = Startup::new();
         let interrupt = startup.interrupt_handle();
         let cancel = Cancellation::default();
         let token = cancel.clone();
-        let (tx, commands) = mpsc::sync_channel(256);
+        let (tx, commands) = Sender::channel();
         let (report, events) = mpsc::sync_channel(64);
         // These notifications cannot be lost even if the UI is behind.
         let ready = Arc::new(OnceLock::new());
@@ -76,27 +248,18 @@ impl Connection {
                 },
             )?;
             let _ = connected.set(stream.host_features());
-            while let Ok(command) = commands.recv() {
-                let sent = match command {
-                    Command::Input(input) => stream.send(input),
-                    Command::Text(text) => stream.send_text(&text),
-                    Command::Server(index) => {
-                        if !client.info().can_send_commands()
-                            || index as usize >= client.info().server_commands.len()
-                        {
-                            return Err("Host did not grant this command".into());
-                        }
-                        stream.send_server_command(index)
+            commands.run(&token, &CONTROLLER_CACHE_INVALID, |command| match command {
+                Command::Input(input) => stream.send(*input),
+                Command::Text(text) => stream.send_text(text),
+                Command::Server(index) => {
+                    if !client.info().can_send_commands()
+                        || *index as usize >= client.info().server_commands.len()
+                    {
+                        return Err(StreamError::Invalid("server command permission or index"));
                     }
-                };
-                // Optional input extensions are negotiated independently.
-                if !matches!(
-                    sent,
-                    Err(artemis_stream::Error::Input(artemis_stream::UNSUPPORTED))
-                ) {
-                    sent?;
+                    stream.send_server_command(*index)
                 }
-            }
+            })?;
             stream.stop();
             Ok(())
         })?;
@@ -130,13 +293,10 @@ impl Connection {
     pub fn send(&self, command: Command) -> bool {
         self.features().is_some()
             && self.terminated().is_none()
-            && self
-                .commands
-                .as_ref()
-                .is_some_and(|tx| tx.try_send(command).is_ok())
+            && self.commands.as_ref().is_some_and(|tx| tx.offer(command))
     }
 
-    /// Drop the only sender so the owner flushes accepted releases before stop.
+    /// Drop the only sender. The owner gives releases one shared retry budget.
     /// Cancelling startup interrupts both the control plane and RTSP handshake.
     pub fn stop(&mut self) -> Result<()> {
         self.cancel.cancel();
