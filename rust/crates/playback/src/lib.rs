@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 extern crate alloc;
+#[cfg(feature = "stream")]
+extern crate std;
 
 use alloc::{
     collections::VecDeque,
@@ -18,6 +20,8 @@ use spin::Mutex;
 mod player;
 #[cfg(feature = "stream")]
 mod stream;
+#[cfg(feature = "stream")]
+pub mod telemetry;
 #[cfg(feature = "ffmpeg")]
 pub use player::*;
 mod upload;
@@ -34,6 +38,8 @@ pub struct Packet {
 }
 
 struct State {
+    #[cfg(feature = "stream")]
+    telemetry: telemetry::Telemetry,
     capacity: usize,
     pending: VecDeque<Packet>,
     config: Option<Config>,
@@ -45,6 +51,8 @@ struct State {
 
 impl State {
     fn reset(&mut self) {
+        #[cfg(feature = "stream")]
+        self.telemetry.discard(self.pending.len());
         self.generation = self.generation.wrapping_add(1);
         self.pending.clear();
         self.copying = false;
@@ -68,6 +76,8 @@ pub fn channel(capacity: usize) -> Option<(Renderer, Receiver)> {
         return None;
     }
     let state = Arc::new(Mutex::new(State {
+        #[cfg(feature = "stream")]
+        telemetry: telemetry::Telemetry::new(),
         capacity,
         pending: VecDeque::with_capacity(capacity),
         config: None,
@@ -108,6 +118,8 @@ impl Renderer {
         let mut config = Config::new(format, width as u32, height as u32);
         config.fps = fps as u32;
         config.queue_depth = state.capacity as u16;
+        #[cfg(feature = "stream")]
+        state.telemetry.configure(config.fps);
         state.config = Some(config);
         true
     }
@@ -128,11 +140,35 @@ impl Renderer {
         presentation_us: u64,
         fragments: impl Iterator<Item = &'a [u8]>,
     ) -> bool {
+        self.enqueue_unit(
+            number,
+            idr,
+            presentation_us,
+            fragments,
+            #[cfg(feature = "stream")]
+            None,
+        )
+    }
+
+    fn enqueue_unit<'a>(
+        &self,
+        number: i32,
+        idr: bool,
+        presentation_us: u64,
+        fragments: impl Iterator<Item = &'a [u8]>,
+        #[cfg(feature = "stream")] mut metadata: Option<telemetry::Transport>,
+    ) -> bool {
         let Some(state) = self.0.upgrade() else {
             return false;
         };
         let (generation, config) = {
             let mut state = state.lock();
+            #[cfg(feature = "stream")]
+            if state.running {
+                if let Some(unit) = metadata.as_mut() {
+                    state.telemetry.received(unit);
+                }
+            }
             // Two overlapping copies could complete in reverse decode order.
             // Abandon the old chain instead of queuing an out-of-order delta.
             if state.copying {
@@ -169,6 +205,20 @@ impl Renderer {
             }
         }
         state.need_idr = false;
+        #[cfg(feature = "stream")]
+        {
+            let unit = metadata.unwrap_or_else(|| {
+                let mut unit = telemetry::Transport {
+                    number,
+                    presentation_us,
+                    bytes: bytes.len() as u64,
+                    ..Default::default()
+                };
+                state.telemetry.received(&mut unit);
+                unit
+            });
+            state.telemetry.accept(unit);
+        }
         let generation = state.generation;
         state.pending.push_back(Packet {
             config,
@@ -226,6 +276,8 @@ impl Receiver {
         if state.generation != generation {
             return false;
         }
+        #[cfg(feature = "stream")]
+        state.telemetry.failed();
         state.reset();
         true
     }

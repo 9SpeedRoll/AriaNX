@@ -6,10 +6,12 @@ publish = false
 
 [features]
 default = ["stream"]
-stream = ["dep:artemis-stream"]
+stream = ["dep:artemis-stream", "dep:artemis-video", "dep:artemis-benchmark"]
 ffmpeg = ["artemis-decoder/ffmpeg"]
 
 [dependencies]
 artemis-stream = { path = "../stream", optional = true }
+artemis-video = { path = "../video", optional = true }
+artemis-benchmark = { path = "../benchmark", optional = true }
 artemis-decoder = { path = "../decoder" }
 spin = { version = "0.10", default-features = false, features = ["spin_mutex"] }

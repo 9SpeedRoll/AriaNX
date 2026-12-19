@@ -49,7 +49,9 @@ impl Picture {
 /// Poll on the owner thread. No callback waits for decoder creation, frame
 /// download, rendering, or native teardown.
 pub struct Player {
-    receiver: Receiver,
+    pub(crate) receiver: Receiver,
+    #[cfg(feature = "stream")]
+    pub(crate) owner: crate::telemetry::owner::Owner,
     options: Options,
     active: Option<(u64, Decoder)>,
 }
@@ -57,6 +59,8 @@ pub struct Player {
 impl Player {
     pub fn new(receiver: Receiver, options: Options) -> Self {
         Self {
+            #[cfg(feature = "stream")]
+            owner: crate::telemetry::owner::Owner::new(&receiver),
             receiver,
             options,
             active: None,
@@ -90,6 +94,8 @@ impl Player {
     fn fail(&mut self, generation: u64) -> bool {
         // Opening can fail before there is an active decoder.
         let current = self.receiver.invalidate(generation);
+        #[cfg(feature = "stream")]
+        self.owner.clear();
         if current {
             self.options.hardware = false;
         }
@@ -116,15 +122,24 @@ impl Player {
         output: impl FnOnce(Vec<Frame>, u64) -> Result<Vec<T>, Error>,
     ) -> Result<Option<Vec<T>>, Error> {
         let Some(packet) = self.receiver.pop() else {
+            #[cfg(feature = "stream")]
+            self.owner.batch.clear();
             if !self.is_live() {
+                #[cfg(feature = "stream")]
+                self.owner.clear();
                 self.active = None;
             }
             return Ok(None);
         };
         let generation = packet.generation;
-        let result = self
-            .decode(packet)
-            .and_then(|frames| output(frames, generation));
+        #[cfg(feature = "stream")]
+        let start = self.owner.begin(generation, packet.config);
+        let result = self.decode(packet).and_then(|frames| {
+            #[cfg(feature = "stream")]
+            self.owner
+                .decoded(&self.receiver, generation, start, &frames);
+            output(frames, generation)
+        });
         self.complete(generation, result).map(Some)
     }
 
@@ -156,6 +171,8 @@ impl Player {
             Err(error) if self.fail(generation) => Err(error),
             // A concurrent stop or reset supersedes both frames and errors.
             _ => {
+                #[cfg(feature = "stream")]
+                self.owner.clear();
                 self.active = None;
                 Ok(Vec::new())
             }
@@ -173,6 +190,8 @@ impl Player {
             let mut state = self.receiver.state.lock();
             if generation != state.generation {
                 drop(state);
+                #[cfg(feature = "stream")]
+                self.owner.clear();
                 self.active = None;
                 return Ok(Vec::new());
             }
@@ -181,9 +200,14 @@ impl Player {
             }
             state.need_idr = true;
         }
-        let frames = decoder
-            .finish()
-            .and_then(|frames| Picture::pack(frames, generation, self.options.force_full));
+        #[cfg(feature = "stream")]
+        let start = self.owner.begin_drain();
+        let frames = decoder.finish().and_then(|frames| {
+            #[cfg(feature = "stream")]
+            self.owner
+                .decoded(&self.receiver, generation, start, &frames);
+            Picture::pack(frames, generation, self.options.force_full)
+        });
         let result = self.complete(generation, frames);
         self.active = None;
         result

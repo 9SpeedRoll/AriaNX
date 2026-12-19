@@ -20,11 +20,12 @@ impl VideoRenderer for Renderer {
     }
 
     fn submit(&self, frame: DecodeUnit<'_>) -> DecodeResult {
-        if self.enqueue(
+        if self.enqueue_unit(
             frame.number,
             frame.idr,
             frame.presentation_us,
             frame.fragments.iter().map(|fragment| fragment.bytes),
+            Some(crate::telemetry::Transport::from(&frame)),
         ) {
             DecodeResult::Ok
         } else {
