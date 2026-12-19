@@ -1,0 +1,439 @@
+use super::*;
+use crate::{
+    bitrate_from_progress, bitrate_progress, setup_key_actions, setup_key_from_file, Control, Edit,
+    Error, Screen,
+};
+use std::{fs, io::Read};
+
+fn slider(f: Field, progress: f32, forward: bool, profile: bool) -> f32 {
+    let direction = if forward { 1. } else { -1. };
+    if f == Field::Bitrate {
+        let kbps = bitrate_from_progress(progress);
+        let fine = kbps < 20000 || (!forward && kbps == 20000);
+        let step = if fine { 500 } else { 1000 };
+        return bitrate_progress(kbps + step * direction as i32);
+    }
+    let steps = match f {
+        Field::DitheringStrength if profile => 90.,
+        Field::DitheringStrength => 9.,
+        Field::Zoom => 30.,
+        _ => 100.,
+    };
+    // Mouse speed and volume convert progress to integer percent by truncation.
+    let bias = if matches!(f, Field::Volume | Field::MouseSpeed) {
+        0.0001
+    } else {
+        0.
+    };
+    (((progress * steps).round() + direction + bias) / steps).clamp(0., 1.)
+}
+
+impl Menu {
+    fn model(&mut self) -> Option<Screen> {
+        match &mut self.source {
+            Source::Global { draft, page, .. } => {
+                let mut tab = SettingsPage::new(draft, *page, self.caps);
+                tab.mesh = self.mesh.clone();
+                Some(tab.screen())
+            }
+            Source::Host { editor, .. } => editor.as_ref().map(|ed| ed.screen()),
+        }
+    }
+    pub(super) fn form(&mut self, focus: Option<Field>) {
+        let Some(screen) = self.model() else { return };
+        let mut rows = Vec::new();
+        for section in &screen.sections {
+            let title = section
+                .title
+                .as_ref()
+                .map(|s| s.resolve(&self.catalog))
+                .unwrap_or("");
+            for row in &section.rows {
+                let detail = match &row.control {
+                    Control::Toggle(v) => self
+                        .catalog
+                        .get(if *v { "hints/on" } else { "hints/off" })
+                        .to_owned(),
+                    Control::Buttons { current: None, .. } => "Back + Start".into(),
+                    Control::Buttons {
+                        current: Some(buttons),
+                        ..
+                    } if !buttons.is_empty() => buttons
+                        .iter()
+                        .take(32)
+                        .map(|b| b.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" + "),
+                    _ => row.detail(&self.catalog).unwrap_or_default(),
+                };
+                let mut item = Item::new(Op::Field(row.field), row.title.resolve(&self.catalog))
+                    .value(&detail);
+                item.enabled = row.enabled;
+                item.section = title.into();
+                rows.push(item);
+            }
+        }
+        if matches!(self.source, Source::Global { .. }) {
+            rows.push(Item::new(
+                Op::Field(Field::Confirm),
+                self.catalog.get("common/confirm"),
+            ));
+            rows.push(Item::new(
+                Op::Field(Field::Cancel),
+                self.catalog.get("common/cancel"),
+            ));
+        }
+        self.panel = Panel::new(screen.title.resolve(&self.catalog), rows);
+        if let Some(field) = focus {
+            self.panel.focus(&Op::Field(field))
+        }
+    }
+
+    pub(super) fn form_command(&mut self, cmd: Command, live: &mut Live<'_>) -> io::Result<Signal> {
+        if matches!(cmd, Command::Next | Command::Previous) {
+            if let Source::Global { page, .. } = &mut self.source {
+                let pages: Vec<_> = Page::available(self.caps).collect();
+                let index = pages.iter().position(|p| p == page).ok_or_else(invalid)?;
+                let offset = if matches!(cmd, Command::Next) {
+                    1
+                } else {
+                    pages.len() - 1
+                };
+                *page = pages[(index + offset) % pages.len()];
+                self.form(None);
+            }
+            return Ok(Signal::Stay);
+        }
+        let Some(field) = self.focused_field() else {
+            return Ok(Signal::Stay);
+        };
+        let accept = matches!(cmd, Command::Accept);
+        if matches!(cmd, Command::Save) || (accept && field == Field::Confirm) {
+            return self.save(live);
+        }
+        if accept && field == Field::Cancel {
+            return Ok(self.back(live.store));
+        }
+        if !matches!(
+            cmd,
+            Command::Accept | Command::Left | Command::Right | Command::Edit
+        ) {
+            return Ok(Signal::Stay);
+        }
+        let Some(screen) = self.model() else {
+            return Err(invalid());
+        };
+        let Some(row) = screen.row(field) else {
+            return Ok(Signal::Stay);
+        };
+        let title = row.title.resolve(&self.catalog).to_owned();
+        let activate = accept || matches!(cmd, Command::Edit);
+        let forward = !matches!(cmd, Command::Left);
+        let edit = match &row.control {
+            Control::Choice { selected, options } if activate => {
+                let items = options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| Item::new(Op::Select(field, i), v.resolve(&self.catalog)))
+                    .collect();
+                let mut panel = Panel::new(&title, items);
+                panel.focus = *selected;
+                self.modal = Some(panel);
+                return Ok(Signal::Stay);
+            }
+            Control::Choice { selected, options } => {
+                let offset = if forward { 1 } else { options.len() - 1 };
+                Edit::Select((selected + offset) % options.len())
+            }
+            Control::Toggle(v) => Edit::Toggle(if activate { !*v } else { forward }),
+            Control::Slider { progress, .. } => Edit::Slide(slider(
+                field,
+                *progress,
+                forward,
+                matches!(self.source, Source::Host { .. }),
+            )),
+            Control::Number {
+                current, digits, ..
+            } if !activate => {
+                let max = 10_i32.pow(*digits as u32) - 1;
+                let min =
+                    if *digits == 5 && matches!(field, Field::CustomWidth | Field::CustomHeight) {
+                        160
+                    } else {
+                        0
+                    };
+                Edit::Number((*current + if forward { 1 } else { -1 }).clamp(min, max))
+            }
+            Control::Number {
+                current,
+                digits,
+                hint,
+            } => {
+                return Ok(self.keyboard(
+                    field,
+                    title,
+                    hint.as_ref()
+                        .map(|h| h.resolve(&self.catalog).to_owned())
+                        .unwrap_or_default(),
+                    current.to_string(),
+                    *digits as usize,
+                    true,
+                ))
+            }
+            Control::Text {
+                current,
+                limit,
+                hint,
+            } if activate => {
+                return Ok(self.keyboard(
+                    field,
+                    title,
+                    hint.as_ref()
+                        .map(|h| h.resolve(&self.catalog).to_owned())
+                        .unwrap_or_default(),
+                    current
+                        .chars()
+                        .filter(|ch| !ch.is_control())
+                        .take(*limit)
+                        .collect(),
+                    *limit,
+                    false,
+                ))
+            }
+            Control::Buttons { current, prompt } if activate => {
+                self.pending = Some(Pending::Buttons(field));
+                return Ok(Signal::Buttons(ButtonRequest {
+                    title,
+                    prompt: prompt.resolve(&self.catalog).into(),
+                    current: current.clone(),
+                    can_clear: field != Field::OverlayButtons,
+                }));
+            }
+            Control::Action(_) if activate => Edit::Activate,
+            _ => return Ok(Signal::Stay),
+        };
+        self.change(field, edit)
+    }
+
+    fn keyboard(
+        &mut self,
+        field: Field,
+        title: String,
+        hint: String,
+        initial: String,
+        limit: usize,
+        numeric: bool,
+    ) -> Signal {
+        self.pending = Some(Pending::Text(field));
+        Signal::Keyboard(KeyboardRequest {
+            title,
+            hint,
+            initial,
+            limit,
+            numeric,
+            sensitive: field == Field::NetBirdKey,
+        })
+    }
+
+    fn change(&mut self, field: Field, edit: Edit) -> io::Result<Signal> {
+        let result = match &mut self.source {
+            Source::Host {
+                editor: Some(ed), ..
+            } => ed.apply(field, edit),
+            Source::Global { draft, page, .. } => {
+                let mut tab = SettingsPage::new(draft, *page, self.caps);
+                tab.mesh = self.mesh.clone();
+                match tab.apply(field, edit) {
+                    Ok(Effect::Action(Field::MappingLayout)) => tab.create_layout(&self.catalog),
+                    result => result,
+                }
+            }
+            _ => return Err(invalid()),
+        };
+        let effect = match result {
+            Ok(effect) => effect,
+            Err(Error::DuplicateSystemButton) => {
+                self.message = self
+                    .catalog
+                    .get("settings/system_button_duplication_error")
+                    .into();
+                return Ok(Signal::Stay);
+            }
+            Err(_) => return Err(invalid()),
+        };
+        self.form(Some(field));
+        match effect {
+            Effect::None => Ok(Signal::Stay),
+            Effect::PacketPrompt { current } => Ok(self.keyboard(
+                field,
+                self.catalog.get("artemis/settings/packet_size").into(),
+                self.catalog.get("artemis/settings/packet_size_hint").into(),
+                current.to_string(),
+                5,
+                true,
+            )),
+            Effect::Action(Field::NetBirdKey) => {
+                let Source::Global { draft, .. } = &self.source else {
+                    return Err(invalid());
+                };
+                let ops = [Op::LoadKey, Op::TypeKey, Op::ClearKey];
+                let rows = setup_key_actions(!draft.global.netbird_setup_key.is_empty())
+                    .iter()
+                    .zip(ops)
+                    .map(|(label, op)| Item::new(op, label.resolve(&self.catalog)))
+                    .collect();
+                self.modal = Some(Panel::new(
+                    self.catalog.get("settings/netbird_setup_key"),
+                    rows,
+                ));
+                Ok(Signal::Stay)
+            }
+            Effect::Action(Field::WireGuardPath) => Ok(self.file(FileKind::WireGuard)),
+            Effect::Action(Field::TailscalePath) => Ok(self.file(FileKind::Tailscale)),
+            Effect::Action(_) | Effect::EditLayout(_) => Ok(Signal::Effect(effect)),
+            _ => {
+                let Source::Global { effects, .. } = &mut self.source else {
+                    return Err(invalid());
+                };
+                // Coalesce repeated changes to avoid e.g. opening every
+                // provider visited while cycling a selector with the D-pad.
+                effects.retain(|e| !same_effect(e, &effect));
+                effects.push(effect);
+                Ok(Signal::Stay)
+            }
+        }
+    }
+    pub(super) fn edit_layout(&mut self, op: Op) -> io::Result<Signal> {
+        let Op::Select(Field::MappingLayout, index) = op else {
+            return Err(invalid());
+        };
+        if let Source::Global { draft, page, .. } = &mut self.source {
+            if let Ok(effect) = SettingsPage::new(draft, *page, self.caps).edit_layout(index) {
+                self.modal = None;
+                return Ok(Signal::Effect(effect));
+            }
+        }
+        Ok(Signal::Stay)
+    }
+    pub(super) fn activate(&mut self, op: Op, live: &mut Live<'_>) -> io::Result<Signal> {
+        match op {
+            Op::Cancel => Ok(Signal::Stay),
+            Op::Select(field, index) => self.change(field, Edit::Select(index)),
+            Op::ClearKey => self.change(Field::NetBirdKey, Edit::SetupKey(String::new())),
+            Op::LoadKey => Ok(self.file(FileKind::NetBird)),
+            Op::TypeKey => Ok(self.keyboard(
+                Field::NetBirdKey,
+                self.catalog.get("settings/netbird_setup_key").into(),
+                String::new(),
+                String::new(),
+                120,
+                false,
+            )),
+            other => self.profile_action(other, live),
+        }
+    }
+    pub(super) fn file(&mut self, kind: FileKind) -> Signal {
+        self.pending = Some(Pending::File(kind));
+        let (title, extensions, suggested): (&str, &'static [&'static str], &'static str) =
+            match kind {
+                FileKind::Import => (
+                    "artemis/settings/import_profiles",
+                    &[".json"],
+                    "profile.json",
+                ),
+                FileKind::Export => (
+                    "artemis/settings/export_profiles",
+                    &[".json"],
+                    "profile_export.json",
+                ),
+                FileKind::NetBird => (
+                    "settings/netbird_setup_key_from_file",
+                    &[".key", ".txt", ".conf"],
+                    "",
+                ),
+                FileKind::Tailscale => (
+                    "settings/tailscale_auth_key_file_title",
+                    &[".key", ".txt", ".conf"],
+                    "",
+                ),
+                FileKind::WireGuard => ("settings/wireguard_config_path_title", &[".conf"], ""),
+            };
+        Signal::File(FileRequest {
+            kind,
+            title: self.catalog.get(title).into(),
+            extensions,
+            suggested,
+        })
+    }
+
+    pub(super) fn reply(&mut self, cmd: Command, live: &mut Live<'_>) -> io::Result<Signal> {
+        let pending = self.pending.take().ok_or_else(invalid)?;
+        match (pending, cmd) {
+            (_, Command::Back) => Ok(Signal::Stay),
+            (Pending::Text(f), Command::Text(text)) => {
+                if text.is_empty() {
+                    return Ok(Signal::Stay);
+                }
+                let edit = match f {
+                    Field::NetBirdKey if text.chars().count() <= 120 => Edit::SetupKey(text),
+                    Field::NetBirdServer | Field::ProfileName => Edit::Text(text),
+                    _ => {
+                        if !text.bytes().all(|b| b.is_ascii_digit()) || text.len() > 5 {
+                            return Err(invalid());
+                        }
+                        Edit::Number(text.parse().map_err(|_| invalid())?)
+                    }
+                };
+                self.change(f, edit)
+            }
+            (Pending::Buttons(field), Command::Buttons(buttons)) => {
+                self.change(field, Edit::Buttons(buttons))
+            }
+            (Pending::Rename(id), Command::Text(name)) => self.rename(id, name, live),
+            (Pending::File(kind), Command::File(path)) => match kind {
+                FileKind::Import | FileKind::Export => self.transfer(kind, path, live),
+                FileKind::WireGuard | FileKind::Tailscale => {
+                    let field = if kind == FileKind::WireGuard {
+                        Field::WireGuardPath
+                    } else {
+                        Field::TailscalePath
+                    };
+                    self.change(
+                        field,
+                        Edit::VerifiedPath(path.to_str().ok_or_else(invalid)?.into()),
+                    )
+                }
+                FileKind::NetBird => {
+                    let mut data = String::new();
+                    fs::File::open(path)?
+                        .take(65537)
+                        .read_to_string(&mut data)?;
+                    if data.len() > 65536 {
+                        return Err(invalid());
+                    }
+                    let key = setup_key_from_file(&data).ok_or_else(invalid)?;
+                    self.change(Field::NetBirdKey, Edit::SetupKey(key.into()))
+                }
+            },
+            (pending, _) => {
+                self.pending = Some(pending);
+                Ok(Signal::Stay)
+            }
+        }
+    }
+}
+
+fn same_effect(a: &Effect, b: &Effect) -> bool {
+    use Effect::*;
+    matches!(
+        (a, b),
+        (Restart, Restart)
+            | (SwapAb(_), SwapAb(_))
+            | (SwapXy(_), SwapXy(_))
+            | (DebugView(_), DebugView(_))
+            | (
+                Connect(_) | Disconnect | ReconnectNetBird,
+                Connect(_) | Disconnect | ReconnectNetBird
+            )
+    )
+}

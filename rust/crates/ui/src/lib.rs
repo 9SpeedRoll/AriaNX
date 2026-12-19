@@ -2,11 +2,13 @@
 //!
 //! A renderer can cache the screen until an edit or platform status change.
 //! Apply edits by field, never by row position. Visibility and permissions
-//! are rechecked against the current model. Persistence belongs to the caller.
+//! are rechecked against the current model. The presentation menu handles
+//! persistence. Lower-level editors leave saving to the caller.
 #![forbid(unsafe_code)]
 mod controls;
 mod global;
 mod mesh;
+pub mod presentation;
 mod profile;
 mod stream;
 pub use controls::*;
