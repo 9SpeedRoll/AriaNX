@@ -1,0 +1,11 @@
+[package]
+name = "artemis-render"
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+artemis-video = { path = "../video" }
+
+[target.'cfg(all(target_arch = "aarch64", target_os = "horizon"))'.dependencies]
+artemis-decoder = { path = "../decoder", features = ["ffmpeg"] }
