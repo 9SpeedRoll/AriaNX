@@ -1,31 +1,56 @@
-//! Button-driven libnx front end. Blocking network work stays outside draw().
-use crate::control::Result;
+//! Switch host browser. Only the platform shell handles keyboard, settings,
+//! streaming and web applets. The browser owns navigation and confirmations.
+use crate::control::{Connected, Result};
+use crate::desktop::Desktop;
 use crate::hosts::{self, Applications, Library};
 use crate::pair::{generate_pin, Cancellation};
+use artemis_discovery::{
+    mdns,
+    wol::{self, Broadcast, WakeOnLanOverridesStore},
+    DiscoveryCandidate,
+};
+use artemis_host::App;
+pub use artemis_host_ui::keys::{B, PLUS};
+use artemis_host_ui::{Browser, Effect, Model, ProfileAction};
 use artemis_library::Host;
-use std::fmt::Write;
+use artemis_settings::Profile;
+use std::net::Ipv4Addr;
 use std::thread::{Builder, JoinHandle};
+use std::time::Duration;
 
-pub const A: u64 = 1;
-pub const B: u64 = 2;
-pub const X: u64 = 4;
-pub const Y: u64 = 8;
-pub const R: u64 = 1 << 7;
-pub const PLUS: u64 = 1 << 10;
-const UP: u64 = 1 << 13;
-const DOWN: u64 = 1 << 15;
+#[allow(clippy::large_enum_variant)] // Moved directly into the platform worker.
+pub enum Action {
+    Keyboard {
+        title: String,
+        initial: String,
+    },
+    Preferences {
+        host: Option<usize>,
+    },
+    Launch {
+        host: Connected<Desktop>,
+        app: App,
+        profile: Profile,
+        encrypted: bool,
+        input_only: bool,
+    },
+    Web(String),
+}
 
-#[derive(Clone, Copy, PartialEq)]
-enum Page {
-    Hosts,
-    Profiles,
-    Apps,
+enum Text {
+    Address,
+    Search,
+    Host(usize),
+    Profile(String),
 }
 
 enum Reply {
     Found(Host),
-    Paired,
-    Apps(Box<Applications>),
+    Discovered(Vec<DiscoveryCandidate>),
+    Wake(usize),
+    Paired(usize),
+    Apps(usize, Box<Applications>),
+    Quit,
 }
 
 struct Pending {
@@ -35,95 +60,240 @@ struct Pending {
 
 pub struct Console {
     library: Library,
-    page: Page,
-    host: usize,
-    row: usize,
+    browser: Browser,
     apps: Option<Box<Applications>>,
+    wol: Option<WakeOnLanOverridesStore>,
+    network: Option<(Ipv4Addr, Ipv4Addr)>,
     pending: Option<Pending>,
+    action: Option<Action>,
+    profile_action: Option<ProfileAction>,
+    text: Option<Text>,
     message: String,
 }
 
-/// The libnx text console accepts single bytes. Host strings must not be
-/// allowed to move the cursor or inject control sequences.
-fn label(value: &str, width: usize) -> String {
-    value
-        .chars()
-        .filter(|c| !c.is_control())
-        .map(|c| if c.is_ascii() { c } else { '?' })
-        .take(width)
-        .collect()
+fn model<'a>(
+    library: &'a Library,
+    apps: Option<&'a Applications>,
+    wol: Option<&'a WakeOnLanOverridesStore>,
+) -> Model<'a> {
+    Model {
+        hosts: &library.hosts,
+        profiles: &library.profiles,
+        apps: apps.map(|a| artemis_host_ui::Connected {
+            info: a.host.info(),
+            apps: &a.apps,
+            // The web service has its own port, independent of GameStream.
+            address: a.host.address().host(),
+        }),
+        wol,
+        show_web_config: library.settings.global.show_host_web_config,
+    }
 }
 
 impl Console {
     pub fn new(library: Library) -> Self {
+        let wol = WakeOnLanOverridesStore::load(library.home()).ok();
         Self {
             library,
-            page: Page::Hosts,
-            host: 0,
-            row: 0,
+            browser: Browser::default(),
             apps: None,
+            wol,
+            network: None,
             pending: None,
+            action: None,
+            profile_action: None,
+            text: None,
             message: String::new(),
         }
     }
 
-    pub fn can_add(&self) -> bool {
-        self.page == Page::Hosts && self.pending.is_none()
+    pub fn library_mut(&mut self) -> &mut Library {
+        &mut self.library
+    }
+
+    pub fn network(&mut self, ip: [u8; 4], netmask: [u8; 4]) {
+        let ip = Ipv4Addr::from(ip);
+        let mask = Ipv4Addr::from(netmask);
+        let bits = u32::from(mask);
+        self.network = (!ip.is_unspecified()
+            && !ip.is_multicast()
+            && !ip.is_broadcast()
+            && bits != 0
+            && bits.leading_ones() == bits.count_ones())
+        .then_some((ip, mask));
+    }
+
+    pub fn take_action(&mut self) -> Option<Action> {
+        self.action.take()
+    }
+
+    pub fn take_profile_action(&mut self) -> Option<ProfileAction> {
+        self.profile_action.take()
+    }
+
+    fn keyboard(&mut self, text: Text, title: &str, initial: String) {
+        let initial = initial
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(256)
+            .collect();
+        self.text = Some(text);
+        self.action = Some(Action::Keyboard {
+            title: title.into(),
+            initial,
+        });
+    }
+
+    /// None dismisses the keyboard without changing the model.
+    pub fn text(&mut self, value: Option<&str>) -> Result<()> {
+        let field = self.text.take().ok_or("No active keyboard")?;
+        let Some(value) = value else { return Ok(()) };
+        match field {
+            Text::Address => self.add(value)?,
+            Text::Search => self.browser.search(value),
+            Text::Host(host) => self.library.rename(host, value)?,
+            Text::Profile(id) => self.library.rename_profile(&id, value)?,
+        }
+        Ok(())
     }
 
     fn start(
         &mut self,
-        message: String,
+        message: impl Into<String>,
         work: impl FnOnce(Cancellation) -> Result<Reply> + Send + 'static,
     ) -> Result<()> {
+        if self.pending.is_some() {
+            return Err("Already busy".into());
+        }
         let cancel = Cancellation::default();
         let token = cancel.clone();
         let task = Builder::new()
             .stack_size(2 * 1024 * 1024)
             .spawn(move || work(token))?;
         self.pending = Some(Pending { task, cancel });
-        self.message = message;
+        self.message = message.into();
         Ok(())
     }
 
-    pub fn add(&mut self, text: &str) -> Result<()> {
-        if !self.can_add() {
-            return Err("Already busy".into());
-        }
+    fn add(&mut self, text: &str) -> Result<()> {
         let address = text.parse()?;
-        self.start("Checking host...    B  Cancel".into(), move |cancel| {
+        self.start("Checking host...    B  Cancel", move |cancel| {
             Ok(Reply::Found(hosts::lookup_cancellable(address, &cancel)?))
         })
     }
 
-    fn connect(&mut self, re_pair: bool) -> Result<()> {
+    fn discover(&mut self) -> Result<()> {
+        let (local, mask) = self
+            .network
+            .ok_or("Connect to a local network to discover hosts")?;
+        self.start("Discovering hosts...    B  Cancel", move |cancel| {
+            cancel.check()?;
+            Ok(Reply::Discovered(mdns::discover(
+                local,
+                mask,
+                Duration::from_secs(2),
+            )?))
+        })
+    }
+
+    fn wake(&mut self, index: usize) -> Result<()> {
+        let host = self.library.hosts.list().get(index).ok_or("Unknown host")?;
+        let settings = self
+            .wol
+            .as_ref()
+            .ok_or("Cannot read Wake-on-LAN settings")?
+            .get(host.profile_key(""));
+        let addresses = host
+            .connection_addresses()
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let mac = host.mac.clone();
+        let broadcast =
+            self.network
+                .map_or(Broadcast::Limited, |(address, mask)| Broadcast::Subnet {
+                    address,
+                    mask,
+                });
+        self.start("Sending wake packets...", move |cancel| {
+            cancel.check()?;
+            Ok(Reply::Wake(wol::wake_up_host(
+                &mac, &addresses, &settings, broadcast,
+            )?))
+        })
+    }
+
+    fn connect(&mut self, index: usize, renew: bool) -> Result<()> {
         if cfg!(all(target_os = "horizon", not(feature = "switch-tls"))) {
             return Err("This build needs switch-tls for pairing and apps".into());
         }
-        let target = self.library.target(self.host)?;
-        if !re_pair && target.has_pin()? {
-            self.start(
-                "Loading applications...    B  Cancel".into(),
-                move |cancel| {
-                    Ok(Reply::Apps(Box::new(
-                        target.applications_cancellable(&cancel)?,
-                    )))
-                },
-            )
-        } else {
-            let pin = generate_pin()?;
-            self.start(
-                format!("Enter {pin} on the host.  B  Cancel"),
-                move |cancel| {
-                    target.pair(&pin, cancel)?;
-                    Ok(Reply::Paired)
-                },
-            )
+        let target = self.library.target(index)?;
+        if !renew && target.has_pin()? {
+            return self.load_apps(index);
         }
+        let pin = generate_pin()?;
+        self.start(
+            format!("Enter {pin} on the host.    B  Cancel"),
+            move |cancel| {
+                if renew {
+                    target.pair_again(&pin, cancel)?;
+                } else {
+                    target.pair(&pin, cancel)?;
+                }
+                Ok(Reply::Paired(index))
+            },
+        )
+    }
+
+    fn load_apps(&mut self, index: usize) -> Result<()> {
+        let target = self.library.target(index)?;
+        self.start("Loading applications...    B  Cancel", move |cancel| {
+            Ok(Reply::Apps(
+                index,
+                Box::new(target.applications_cancellable(&cancel)?),
+            ))
+        })
+    }
+
+    /// After launching or quitting, stale session metadata is no longer safe
+    /// for a new command. Failed refresh leaves the saved host selected.
+    pub fn refresh(&mut self) -> Result<()> {
+        if self.apps.is_some() {
+            let index = self.browser.host_index();
+            self.browser.saved(index);
+            self.apps = None;
+            self.load_apps(index)?;
+        }
+        Ok(())
+    }
+
+    fn quit(&mut self, index: usize, app_id: i32) -> Result<()> {
+        let info = self.apps.as_ref().ok_or("Not connected")?.host.info();
+        if app_id <= 0 || app_id != info.current_game {
+            return Err("Running application changed".into());
+        }
+        let uuid = info.current_game_uuid.clone();
+        let target = self.library.target(index)?;
+        self.start("Checking the running app and quitting...", move |cancel| {
+            // Cancel requests have no app ID. Recheck over the pinned channel
+            // immediately before sending, not just against the cached model.
+            let mut host = target.connect_cancellable(&cancel)?;
+            if host.info().current_game != app_id || host.info().current_game_uuid != uuid {
+                return Err("Running app changed. Refresh and try again.".into());
+            }
+            cancel.check()?;
+            host.cancel()?;
+            Ok(Reply::Quit)
+        })
     }
 
     pub fn error(&mut self, err: &str) {
-        self.message = label(err, 70);
+        self.message = err
+            .chars()
+            .filter(|c| !c.is_control())
+            .map(|c| if c.is_ascii() { c } else { '?' })
+            .take(74)
+            .collect();
     }
 
     pub fn poll(&mut self) -> bool {
@@ -136,7 +306,8 @@ impl Console {
             .task
             .join()
             .unwrap_or_else(|_| Err("Network worker stopped".into()));
-        if pending.cancel.cancelled() {
+        // A quit that reached the server cannot be undone by pressing B.
+        if pending.cancel.cancelled() && !matches!(result, Ok(Reply::Quit)) {
             return true;
         }
         if let Err(err) = result.and_then(|reply| self.apply(reply)) {
@@ -147,49 +318,51 @@ impl Console {
 
     fn apply(&mut self, reply: Reply) -> Result<()> {
         match reply {
-            Reply::Paired => self.connect(false)?,
             Reply::Found(host) => {
-                self.host = self.library.remember(host)?;
+                self.browser.saved(self.library.remember(host)?);
                 self.message = "Saved host".into();
             }
-            Reply::Apps(apps) => {
+            Reply::Discovered(candidates) => self.browser.discovered(candidates),
+            Reply::Wake(n) => self.message = format!("Sent {n} wake packets."),
+            Reply::Paired(index) => self.load_apps(index)?,
+            Reply::Apps(index, apps) => {
+                if self.apps.is_none() {
+                    self.browser.connected(index);
+                }
                 self.apps = Some(apps);
-                self.page = Page::Apps;
-                self.row = 0;
+            }
+            Reply::Quit => self.refresh()?,
+        }
+        Ok(())
+    }
+
+    fn profile(&mut self, index: usize, action: ProfileAction) -> Result<()> {
+        let host = self.library.hosts.list().get(index).ok_or("Unknown host")?;
+        match action {
+            ProfileAction::Rename | ProfileAction::Delete => {
+                let profile = self
+                    .library
+                    .profiles
+                    .selected_for_host(host.profile_key(""))
+                    .ok_or("Select a profile first")?;
+                let id = profile.id.clone();
+                if action == ProfileAction::Rename {
+                    self.keyboard(Text::Profile(id), "Rename profile", profile.name.clone());
+                } else {
+                    self.library.delete_profile(&id)?;
+                }
+            }
+            action => {
+                self.profile_action = Some(action);
+                self.action = Some(Action::Preferences { host: Some(index) });
             }
         }
         Ok(())
     }
 
-    fn profiles(&self) -> Vec<&artemis_settings::Profile> {
-        let key = self.library.hosts.list()[self.host].profile_key("");
-        self.library.profiles.picker(key).collect()
-    }
-
-    fn move_row(&mut self, keys: u64) {
-        let count = match self.page {
-            Page::Hosts => self.library.hosts.list().len(),
-            Page::Apps => self.apps.as_ref().map_or(0, |a| a.apps.len()),
-            Page::Profiles => self.profiles().len() + 1,
-        };
-        if count == 0 {
-            return;
-        }
-        let row = if self.page == Page::Hosts {
-            &mut self.host
-        } else {
-            &mut self.row
-        };
-        *row = if keys & UP != 0 {
-            (*row + count - 1) % count
-        } else {
-            (*row + 1) % count
-        };
-    }
-
-    /// False exits the event loop. The caller owns platform keyboard entry.
+    /// False exits the event loop. Consume platform actions before the next input.
     pub fn input(&mut self, keys: u64) -> Result<bool> {
-        if keys == u64::MAX || keys & PLUS != 0 {
+        if keys & PLUS != 0 {
             return Ok(false);
         }
         if let Some(pending) = &self.pending {
@@ -198,121 +371,93 @@ impl Console {
             }
             return Ok(true);
         }
+        if self.action.is_some() || self.text.is_some() || keys == 0 {
+            return Ok(true);
+        }
         self.message.clear();
-        if keys & B != 0 {
-            if self.page == Page::Hosts {
-                return Ok(false);
+        let model = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
+        let Some(effect) = self.browser.input(keys, model) else {
+            return Ok(true);
+        };
+        match effect {
+            Effect::Exit => return Ok(false),
+            Effect::Settings => {
+                self.profile_action = None;
+                self.action = Some(Action::Preferences { host: None });
             }
-            if self.page == Page::Profiles && self.apps.is_some() {
-                self.page = Page::Apps;
-            } else {
-                self.page = Page::Hosts;
-                self.apps = None;
-            }
-            self.row = 0;
-        } else if keys & (UP | DOWN) != 0 {
-            self.move_row(keys);
-        } else if !self.library.hosts.list().is_empty() {
-            if keys & R != 0 && self.page != Page::Profiles {
-                let key = self.library.hosts.list()[self.host].profile_key("");
-                let active = self.library.profiles.selected_for_host(key);
-                self.row = self
-                    .profiles()
-                    .iter()
-                    .position(|p| Some(*p) == active)
-                    .map_or(0, |i| i + 1);
-                self.page = Page::Profiles;
-            } else {
-                match self.page {
-                    Page::Hosts if keys & A != 0 => self.connect(false)?,
-                    Page::Hosts if keys & Y != 0 => self.connect(true)?,
-                    Page::Apps if keys & Y != 0 => self.connect(false)?,
-                    Page::Apps if keys & X != 0 => {
-                        if let Some(app) = self.apps.as_ref().and_then(|a| a.apps.get(self.row)) {
-                            let on = !self.library.hosts.list()[self.host].is_favorite(app.id);
-                            self.library.favorite(self.host, app, on)?;
-                        }
-                    }
-                    Page::Profiles if keys & A != 0 => {
-                        let id = self
-                            .row
-                            .checked_sub(1)
-                            .map(|i| self.profiles()[i].id.clone());
-                        self.library.select_profile(self.host, id.as_deref())?;
-                        self.message = "Stream profile saved for this host".into();
-                    }
-                    _ => (),
+            Effect::AddHost => self.keyboard(Text::Address, "Host address or IP", String::new()),
+            Effect::Discover => self.discover()?,
+            Effect::SaveCandidate(candidate) => {
+                if !candidate.is_direct() {
+                    return Err("This host needs a VPN connection".into());
                 }
+                self.add(&candidate.target_address)?;
             }
+            Effect::Connect(i) => self.connect(i, false)?,
+            Effect::Pair(i) => self.connect(i, true)?,
+            Effect::Wake(i) => self.wake(i)?,
+            Effect::RenameHost(i) => {
+                let name = self
+                    .library
+                    .hosts
+                    .list()
+                    .get(i)
+                    .ok_or("Unknown host")?
+                    .hostname
+                    .clone();
+                self.keyboard(Text::Host(i), "Rename host", name);
+            }
+            Effect::DeleteHost(i) => {
+                self.library.forget(i)?;
+                self.browser
+                    .saved(i.min(self.library.hosts.list().len().saturating_sub(1)));
+            }
+            Effect::Disconnect => self.apps = None,
+            Effect::Refresh(i) => self.load_apps(i)?,
+            Effect::Search => self.keyboard(
+                Text::Search,
+                "Search applications",
+                self.browser.query().into(),
+            ),
+            Effect::ShowWebConfig(url) => self.action = Some(Action::Web(url)),
+            Effect::Favorite { host, app, on } => self.library.favorite(host, &app, on)?,
+            Effect::Profile { host, action } => self.profile(host, action)?,
+            Effect::Launch(request) => {
+                let apps = self.apps.as_ref().ok_or("Not connected")?;
+                let host = self
+                    .library
+                    .hosts
+                    .list()
+                    .get(request.host)
+                    .ok_or("Unknown host")?;
+                let profile = self
+                    .library
+                    .settings
+                    .effective_profile(&self.library.profiles, host.profile_key(""));
+                self.action = Some(Action::Launch {
+                    host: apps.host.clone(),
+                    app: request.app,
+                    profile,
+                    encrypted: self.library.settings.global.stream_encryption,
+                    input_only: request.input_only,
+                });
+            }
+            Effect::Quit { host, app_id } => self.quit(host, app_id)?,
         }
         Ok(true)
     }
 
     pub fn render(&self) -> String {
-        let mut text = String::from("\x1b[2J\x1b[HArtemis Switch  |  Rust preview\n\n");
-        let hosts = self.library.hosts.list();
-        let selected = if self.page == Page::Hosts {
-            self.host
-        } else {
-            self.row
-        };
-        let first = selected.saturating_sub(12);
-        let mut item = |i: usize, name: &str| {
-            let cursor = if i == selected { ">" } else { " " };
-            let _ = writeln!(text, "{cursor} {}", label(name, 60));
-        };
-        match self.page {
-            Page::Hosts => {
-                for (i, h) in hosts.iter().enumerate().skip(first).take(13) {
-                    item(i, &format!("{}  {}", h.hostname, h.preferred_address()));
-                }
-                if hosts.is_empty() {
-                    text.push_str("No saved hosts. Press X to add a host.\n");
-                }
-                text.push_str("\nA  Apps    X  Add host    Y  Pair    R  Profile    +  Exit\n");
-            }
-            Page::Profiles => {
-                let profiles = self.profiles();
-                if first == 0 {
-                    item(0, "Use global settings");
-                }
-                for (i, p) in profiles
-                    .iter()
-                    .enumerate()
-                    .skip(first.saturating_sub(1))
-                    .take(if first == 0 { 12 } else { 13 })
-                {
-                    item(i + 1, &p.name);
-                }
-                if let Some(p) = self.row.checked_sub(1).and_then(|i| profiles.get(i)) {
-                    let (w, h) = p.dimensions(1280, 720);
-                    let _ = writeln!(
-                        text,
-                        "\nHandheld  {w}x{h}    {} fps    {} kbps    {:?}",
-                        p.fps, p.bitrate_kbps, p.video_codec
-                    );
-                    if h >= 1440 {
-                        text.push_str("High resolutions may cause lag.\n");
-                    }
-                }
-                text.push_str("\nA  Select profile    B  Back\n");
-            }
-            Page::Apps => {
-                if let Some(apps) = &self.apps {
-                    for (i, app) in apps.apps.iter().enumerate().skip(first).take(13) {
-                        let star = if hosts[self.host].is_favorite(app.id) {
-                            "* "
-                        } else {
-                            ""
-                        };
-                        item(i, &format!("{star}{}", app.name));
-                    }
-                }
-                text.push_str("\nY  Refresh    X  Favorite    R  Stream profile    B  Back\n");
-            }
+        let mut result = self.browser.render_console(model(
+            &self.library,
+            self.apps.as_deref(),
+            self.wol.as_ref(),
+        ));
+        if !self.message.is_empty() {
+            result.push('\n');
+            result.push_str(&self.message);
         }
-        let _ = writeln!(text, "\n{}", self.message);
-        text
+        result
     }
 }
 
@@ -320,7 +465,7 @@ impl Drop for Console {
     fn drop(&mut self) {
         if let Some(pending) = self.pending.take() {
             pending.cancel.cancel();
-            // Do not allow libnx to close sockets while a worker still owns them.
+            // libnx must close sockets only after workers have stopped.
             let _ = pending.task.join();
         }
     }
@@ -329,16 +474,76 @@ impl Drop for Console {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use artemis_host_ui::keys::*;
+    use std::{fs, path::PathBuf, thread, time::Instant};
+
+    struct Home(PathBuf);
+
+    impl Home {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("artemis-ui-{name}-{}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+        fn open(&self) -> Console {
+            Console::new(Library::open(&self.0).unwrap())
+        }
+    }
+    impl Drop for Home {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn wait(ui: &mut Console) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while ui.pending.is_some() {
+            ui.poll();
+            assert!(Instant::now() < end, "{}", ui.render());
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
 
     #[test]
-    fn host_profile_picker_and_network_errors() {
-        let home = std::env::temp_dir().join(format!("artemis-ui-{}", std::process::id()));
-        fs::create_dir(&home).unwrap();
-        let mut ui = Console::new(Library::open(&home).unwrap());
-        assert!(ui.can_add() && ui.render().contains("No saved hosts"));
-        assert!(ui.add("https://pc").is_err());
+    fn keyboard_discovery_and_settings_handoff() {
+        let home = Home::new("keyboard");
+        let mut ui = home.open();
+        assert!(ui.render().contains("No hosts found"));
+        ui.input(X).unwrap();
+        let Some(Action::Keyboard { title, initial }) = ui.take_action() else {
+            panic!()
+        };
+        assert!(title.contains("address") && initial.is_empty());
+        ui.text(None).unwrap();
+        ui.input(X).unwrap();
+        ui.take_action();
+        assert!(ui.text(Some("https://pc")).is_err());
         assert!(!ui.poll());
+        ui.network([10, 0, 0, 1], [255, 0, 255, 0]);
+        assert!(ui.input(Y).is_err());
+        ui.apply(Reply::Discovered(vec![DiscoveryCandidate {
+            provider_id: "netbird".into(),
+            ..DiscoveryCandidate::direct("peer")
+        }]))
+        .unwrap();
+        assert!(ui.input(A).is_err());
+        assert!(ui.pending.is_none());
+        ui.input(B).unwrap();
+        ui.input(MINUS).unwrap();
+        assert!(matches!(
+            ui.take_action(),
+            Some(Action::Preferences { host: None })
+        ));
+        assert_eq!(ui.take_profile_action(), None);
+        assert!(!ui.input(PLUS).unwrap());
+        assert!(!ui.input(u64::MAX).unwrap());
+    }
+
+    #[test]
+    fn host_and_profile_shortcuts_survive_reload_and_list_changes() {
+        let home = Home::new("shortcuts");
+        let mut ui = home.open();
         ui.apply(Reply::Found(Host {
             hostname: "Room\x1b[2J".into(),
             address: "pc.local".into(),
@@ -346,21 +551,234 @@ mod tests {
         }))
         .unwrap();
         assert!(!ui.render().contains("Room\x1b"));
+        let credential = ui.library.hosts.list()[0].credential_id();
         ui.input(R).unwrap();
-        assert!(!ui.can_add());
-        assert!(ui.render().contains("Use global settings"));
-        ui.input(DOWN).unwrap();
-        let name = ui.profiles()[0].name.clone();
+        ui.input(R).unwrap();
+        assert!(matches!(
+            ui.take_action(),
+            Some(Action::Preferences { host: Some(0) })
+        ));
+        assert_eq!(ui.take_profile_action(), Some(ProfileAction::New));
+        let lib = ui.library_mut();
+        let hidden = lib.profiles.create("Hidden", None);
+        let mut p = lib.profiles.get(&hidden).unwrap().clone();
+        p.hidden = true;
+        lib.profiles.update(p);
+        lib.select_profile(0, Some(&hidden)).unwrap();
+        let visible = lib.profiles.create("Last", None);
+        lib.select_profile(0, Some(&visible)).unwrap();
+        assert!(ui.render().contains("Last"));
+        ui.input(Y).unwrap();
+        ui.take_action();
+        assert_eq!(ui.take_profile_action(), Some(ProfileAction::Edit));
+        ui.input(L).unwrap();
+        assert!(matches!(ui.take_action(),Some(Action::Keyboard{initial,..}) if initial=="Last"));
+        ui.text(Some("Renamed")).unwrap();
+        assert_eq!(
+            home.open().library.profiles.get(&visible).unwrap().name,
+            "Renamed"
+        );
+        ui.input(X).unwrap();
+        ui.input(B).unwrap();
+        assert!(ui.render().contains("Renamed"));
+        ui.input(X).unwrap();
         ui.input(A).unwrap();
-        ui.input(B).unwrap();
-        ui.input(R).unwrap();
-        assert!(ui.render().contains(&format!("> {name}")));
-        ui.input(B).unwrap();
-        assert!(!ui.input(PLUS).unwrap());
-        assert!(!ui.input(u64::MAX).unwrap());
-        for file in fs::read_dir(&home).unwrap() {
-            fs::remove_file(file.unwrap().path()).unwrap();
+        assert!(home.open().library.profiles.get(&visible).is_none());
+        for _ in 0..5 {
+            ui.input(DOWN).unwrap();
         }
-        fs::remove_dir(home).unwrap();
+        ui.input(A).unwrap();
+        assert!(
+            matches!(ui.take_action(),Some(Action::Keyboard{initial,..}) if !initial.contains('\x1b'))
+        );
+        ui.text(Some("Studio")).unwrap();
+        let reloaded = home.open();
+        let saved = &reloaded.library.hosts.list()[0];
+        assert_eq!(saved.hostname, "Studio");
+        assert_eq!(saved.credential_id(), credential);
+        ui.input(DOWN).unwrap();
+        ui.input(A).unwrap();
+        assert!(ui.render().contains("Delete this saved host"));
+        ui.input(A).unwrap();
+        assert!(home.open().library.hosts.list().is_empty());
+        assert!(!ui.input(B).unwrap());
+    }
+
+    #[test]
+    fn cancellation_discards_results_and_drop_joins_worker() {
+        let home = Home::new("cancel");
+        let mut ui = home.open();
+        let worker = |token: Cancellation| {
+            while !token.cancelled() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Ok(Reply::Found(Host {
+                address: "pc.local".into(),
+                ..Default::default()
+            }))
+        };
+        ui.start("lookup", worker).unwrap();
+        assert!(ui.start("duplicate", worker).is_err());
+        ui.input(B).unwrap();
+        wait(&mut ui);
+        assert!(ui.library.hosts.list().is_empty());
+        let (done, rx) = std::sync::mpsc::channel();
+        ui.start("lookup", move |cancel| {
+            let result = worker(cancel);
+            done.send(()).unwrap();
+            result
+        })
+        .unwrap();
+        drop(ui);
+        rx.try_recv().unwrap();
+    }
+
+    #[test]
+    fn pinned_app_browser_launch_qr_and_quit_on_loopback() {
+        use crate::credentials;
+        use rustls::{
+            pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
+            ServerConfig, ServerConnection, StreamOwned,
+        };
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::{TcpListener, TcpStream},
+            sync::Arc,
+        };
+        fn accept(listener: &TcpListener) -> TcpStream {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Ok((s, _)) = listener.accept() {
+                    s.set_nonblocking(false).unwrap();
+                    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    return s;
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        fn respond(mut socket: impl Read + Write, path: &str, xml: &str) {
+            let mut lines = BufReader::new(&mut socket)
+                .lines()
+                .map(|line| line.unwrap());
+            assert!(lines.next().unwrap().starts_with(&format!("GET /{path}?")));
+            while !lines.next().unwrap().is_empty() {}
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}",
+                xml.len()
+            )
+            .unwrap();
+            socket.flush().unwrap();
+        }
+        let home = Home::new("loopback");
+        let mut ui = home.open();
+        let http = TcpListener::bind("127.0.0.1:0").unwrap();
+        let https = TcpListener::bind("127.0.0.1:0").unwrap();
+        http.set_nonblocking(true).unwrap();
+        https.set_nonblocking(true).unwrap();
+        ui.apply(Reply::Found(Host {
+            address: http.local_addr().unwrap().to_string(),
+            ..Default::default()
+        }))
+        .unwrap();
+        let dir = home
+            .0
+            .join("key")
+            .join(ui.library.hosts.list()[0].credential_id());
+        let id = credentials::load_or_create(&dir).unwrap();
+        let cert = CertificateDer::from_pem_slice(id.cert_pem()).unwrap();
+        credentials::save_pin(&dir, &cert).unwrap();
+        let key = PrivateKeyDer::from_pem_slice(id.key_pem()).unwrap();
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = Arc::new(
+            ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert], key)
+                .unwrap(),
+        );
+        let server = thread::spawn(move || {
+            let tls = || {
+                StreamOwned::new(
+                    ServerConnection::new(config.clone()).unwrap(),
+                    accept(&https),
+                )
+            };
+            let info = include_str!("../../host/tests/server.xml")
+                .replace("47984", &https.local_addr().unwrap().port().to_string());
+            for (round, game) in [7, 8, 7, 7, 0].into_iter().enumerate() {
+                let data = info.replace("0</currentgame>", &format!("{game}</currentgame>"));
+                respond(accept(&http), "serverinfo", &data);
+                respond(tls(), "serverinfo", &data);
+                match round {
+                    1 => (), // App changed after confirmation. No /cancel.
+                    3 => respond(
+                        tls(),
+                        "cancel",
+                        r#"<root status_code="200"><cancel>1</cancel></root>"#,
+                    ),
+                    _ => respond(
+                        tls(),
+                        "applist",
+                        r#"<root status_code="200"><App><ID>7</ID><AppTitle>Desktop</AppTitle></App></root>"#,
+                    ),
+                }
+            }
+        });
+        ui.library.settings.global.stream_encryption = true;
+        let id = ui.library.profiles.create("App profile", None);
+        ui.library.select_profile(0, Some(&id)).unwrap();
+        ui.input(A).unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("Resume"), "{}", ui.render());
+        ui.input(X).unwrap();
+        assert!(home.open().library.hosts.list()[0].is_favorite(7));
+        ui.input(L).unwrap();
+        ui.take_action();
+        ui.text(Some("Desk")).unwrap();
+        ui.input(A).unwrap();
+        assert!(ui.take_action().is_none());
+        ui.input(A).unwrap();
+        let Some(Action::Launch {
+            host,
+            app,
+            profile,
+            encrypted,
+            input_only,
+        }) = ui.take_action()
+        else {
+            panic!("{}", ui.render())
+        };
+        assert_eq!(host.info().current_game, 7);
+        assert_eq!(app.id, 7);
+        assert_eq!(profile.id, id);
+        assert!(encrypted && !input_only);
+        ui.input(RIGHT).unwrap();
+        ui.input(A).unwrap();
+        assert!(
+            matches!(ui.take_action(),Some(Action::Web(url)) if url.starts_with("https://127.0.0.1:"))
+        );
+        ui.error("Web unavailable");
+        assert!(ui.render().contains("https://127.0.0.1:"));
+        ui.input(B).unwrap();
+        ui.input(B).unwrap();
+        ui.input(MINUS).unwrap();
+        ui.input(A).unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("Running app changed"));
+        ui.input(Y).unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("Search  Desk"));
+        ui.input(MINUS).unwrap();
+        ui.input(A).unwrap();
+        wait(&mut ui);
+        server.join().unwrap();
+        assert!(ui.render().contains("Desktop"));
+        assert!(!ui.render().contains("Resume"));
+        ui.input(B).unwrap();
+        assert!(ui.apps.is_none());
     }
 }

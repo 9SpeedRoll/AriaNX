@@ -49,6 +49,54 @@ impl Library {
         Ok(index)
     }
 
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    pub fn rename(&mut self, index: usize, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err("Invalid host name".into());
+        }
+        let mut next = self.settings.clone();
+        // Serialized rows carry the stable credential ID even for legacy hosts.
+        // Editing this row never goes through untrusted discovery merge logic.
+        self.hosts.write_to(&mut next)?;
+        let row = next.hosts.get_mut(index).ok_or("Unknown host")?;
+        row["hostname"] = name.into();
+        self.commit_hosts(HostLibrary::from_settings(&next)?)
+    }
+
+    /// Forget the saved row and favorites. Keep pins and profile data intact.
+    pub fn forget(&mut self, index: usize) -> Result<()> {
+        let host = self.hosts.list().get(index).ok_or("Unknown host")?;
+        let mut next = self.hosts.clone();
+        if !next.remove(host) {
+            return Err("Unknown host".into());
+        }
+        self.commit_hosts(next)
+    }
+
+    pub fn rename_profile(&mut self, id: &str, name: &str) -> Result<()> {
+        let mut next = self.profiles.clone();
+        if name.chars().any(char::is_control) || !next.rename(id, name.trim()) {
+            return Err("Invalid profile name or ID".into());
+        }
+        next.save(&self.home)?;
+        self.profiles = next;
+        Ok(())
+    }
+
+    pub fn delete_profile(&mut self, id: &str) -> Result<()> {
+        let mut next = self.profiles.clone();
+        if !next.remove(id) {
+            return Err("Unknown profile".into());
+        }
+        next.save(&self.home)?;
+        self.profiles = next;
+        Ok(())
+    }
+
     pub fn favorite(&mut self, index: usize, app: &App, on: bool) -> Result<()> {
         let host = self.hosts.list().get(index).ok_or("Unknown host")?;
         let mut hosts = self.hosts.clone();
@@ -103,6 +151,14 @@ impl Target {
     }
 
     pub fn applications_cancellable(&self, cancel: &Cancellation) -> Result<Applications> {
+        let host = self.connect_cancellable(cancel)?;
+        Ok(Applications {
+            apps: host.apps_cancellable(cancel)?,
+            host,
+        })
+    }
+
+    pub(crate) fn connect_cancellable(&self, cancel: &Cancellation) -> Result<Connected<Desktop>> {
         cancel.check()?;
         let identity = credentials::load(&self.dir)?;
         let pin = credentials::load_pin(&self.dir)?;
@@ -114,12 +170,7 @@ impl Target {
                 continue;
             };
             match Endpoint::direct(address).connect_cancellable(authenticated.clone(), cancel) {
-                Ok(host) => {
-                    return Ok(Applications {
-                        apps: host.apps_cancellable(cancel)?,
-                        host,
-                    })
-                }
+                Ok(host) => return Ok(host),
                 Err(err) => last_error = Some(err),
             }
         }
@@ -127,8 +178,22 @@ impl Target {
     }
 
     pub fn pair(&self, pin: &str, cancel: Cancellation) -> Result<()> {
+        self.pair_inner(pin, cancel, false)
+    }
+
+    /// Only call after an explicit user request to replace an existing pin.
+    pub fn pair_again(&self, pin: &str, cancel: Cancellation) -> Result<()> {
+        self.pair_inner(pin, cancel, true)
+    }
+
+    fn pair_inner(&self, pin: &str, cancel: Cancellation, renew: bool) -> Result<()> {
+        cancel.check()?;
         let endpoint = Endpoint::direct(self.host.preferred_address().parse()?);
-        let identity = credentials::load_or_create(&self.dir)?;
+        let identity = if renew {
+            credentials::for_pairing(&self.dir)?
+        } else {
+            credentials::load_or_create(&self.dir)?
+        };
         let peer = endpoint.pair(&Desktop::plain(), &identity, pin, cancel, |der| {
             Desktop::paired(identity.cert_pem(), identity.key_pem(), der)
         })?;
