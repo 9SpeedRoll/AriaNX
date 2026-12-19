@@ -1,6 +1,10 @@
 //! Main-thread settings presentation. Keep raw pad input separate from touch:
 //! translating A/B or Plus before capture would change the saved binding.
 use super::*;
+use crate::logging::Logging;
+use artemis_ui::Field;
+#[path = "maintenance.rs"]
+mod maintenance;
 use std::time::Duration;
 
 #[cfg(test)]
@@ -17,7 +21,8 @@ use crate::{
 pub(crate) fn run(
     ui: &mut Console,
     host: Option<usize>,
-    mut handle: impl FnMut(Effect) -> Result<()>,
+    mut handle: impl FnMut(Effect, &mut Library) -> Result<bool>,
+    logging: Option<&mut Logging>,
 ) -> Result<bool> {
     let action = ui.take_profile_action().unwrap_or(ProfileAction::Pick);
     let library = ui.library_mut();
@@ -25,7 +30,13 @@ pub(crate) fn run(
         Some(index) => Preferences::profiles_at(library, index, action)?,
         None => Preferences::settings(library)?,
     };
-    drive(&mut preferences, library, &mut Window::open(), &mut handle)
+    drive(
+        &mut preferences,
+        library,
+        &mut Window::open(),
+        logging,
+        &mut handle,
+    )
 }
 
 trait Surface: Applets {
@@ -136,7 +147,8 @@ fn drive(
     menu: &mut Preferences,
     library: &mut Library,
     screen: &mut impl Surface,
-    handle: &mut impl FnMut(Effect) -> Result<()>,
+    mut logging: Option<&mut Logging>,
+    handle: &mut impl FnMut(Effect, &mut Library) -> Result<bool>,
 ) -> Result<bool> {
     let home = library.home().to_owned();
     // Keep cleanup outside the fallible loop: failed keyboards, file I/O or
@@ -163,14 +175,24 @@ fn drive(
                 Outcome::Stay => (),
                 Outcome::Exit => return Ok(false),
                 Outcome::Close => return Ok(true),
+                Outcome::Effect(Effect::Action(field @ (Field::ClearLogs | Field::UploadLogs))) => {
+                    if !maintenance::open(menu, screen, field, logging.as_deref()) {
+                        return Ok(false);
+                    }
+                }
                 Outcome::Effect(effect) => {
                     if !screen.restore_console() {
                         return Ok(false);
                     }
-                    handle(effect)?;
+                    if !handle(effect, library)? {
+                        return Ok(false);
+                    }
                     screen.reopen();
                 }
                 Outcome::Saved(effects) => {
+                    if let Some(logs) = logging.as_deref_mut() {
+                        logs.sync(library);
+                    }
                     if !screen.restore_console() {
                         return Ok(false);
                     }
@@ -180,12 +202,16 @@ fn drive(
                     for action in effects {
                         let result = match action {
                             Effect::Connect(_) | Effect::Disconnect | Effect::ReconnectNetBird => {
-                                library.mesh_effect(&action)
+                                library.mesh_effect(&action).map(|_| true)
                             }
-                            _ => handle(action),
+                            _ => handle(action, library),
                         };
-                        if let Err(error) = result {
-                            failure.get_or_insert(error);
+                        match result {
+                            Ok(true) => (),
+                            Ok(false) => return Ok(false),
+                            Err(error) => {
+                                failure.get_or_insert(error);
+                            }
                         }
                     }
                     // Refresh the live WireGuard flag and preferred route even

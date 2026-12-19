@@ -320,14 +320,23 @@ impl<'a> SettingsPage<'a> {
             Row::toggle(DebugView, "settings/debugging_view", g.write_log),
         ]);
         screen.section(Some(L("Updates & Logs"))).extend([
-            Row::action(CheckUpdate, L("Check for Updates")),
+            Row::action(CheckUpdate, L("Check for Updates")).with_detail(Some(
+                crate::Label::Value(format!(
+                    "v{}",
+                    option_env!("ARTEMIS_VERSION")
+                        .unwrap_or(env!("CARGO_PKG_VERSION"))
+                        .trim_start_matches('v')
+                )),
+            )),
             Row::new(
                 RecordLogs,
                 L("Record Diagnostic Logs"),
                 Control::Toggle(g.record_diag_logs),
             ),
-            Row::action(UploadLogs, L("Push Diagnostic Logs")),
-            Row::action(ClearLogs, L("Clear Diagnostic Logs")),
+            Row::action(UploadLogs, L("Review Diagnostic Logs"))
+                .with_detail(Some(L("stream_diag + vpn"))),
+            Row::action(ClearLogs, L("Clear Diagnostic Logs"))
+                .with_detail(Some(L("Delete local logs"))),
         ]);
         screen
     }

@@ -20,6 +20,8 @@ pub(super) enum Op {
     Hide(String),
     Delete(String),
     Remove(String),
+    BrowseConfig,
+    ViewConfig(std::path::PathBuf),
     LoadKey,
     TypeKey,
     ClearKey,

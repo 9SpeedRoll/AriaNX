@@ -262,6 +262,7 @@ fn explicit_disconnect_survives_netbird_direct_udp_edits() {
 fn profile_export_cannot_replace_settings_or_sidecars() {
     let mut h = Harness::new("reserved");
     h.s.save(&h.home).unwrap();
+    fs::write(h.home.join("artemis_wol_overrides.json"), "{}").unwrap();
     let mut m = h.profiles();
     h.stay(&mut m, [Down, Accept, Up, Up]);
     for name in [
@@ -272,6 +273,7 @@ fn profile_export_cannot_replace_settings_or_sidecars() {
         "artemis_video_scale.json",
         "artemis_zoom_pan.json",
         "artemis_input.json",
+        "artemis_wol_overrides.json",
     ] {
         let original = fs::read(h.home.join(name)).unwrap();
         for target in [

@@ -7,7 +7,8 @@ use artemis_remote::config::{parse_auth_key, WireGuardConfig};
 use artemis_ui::presentation::BUTTON_NAMES;
 use artemis_ui::{
     presentation::{
-        ButtonRequest, Command, FileKind, FileRequest, KeyboardRequest, Menu, ProfileStart, Signal,
+        settings_document, ButtonRequest, Command, FileKind, FileRequest, KeyboardRequest, Menu,
+        ProfileStart, Signal,
     },
     Capabilities, Effect,
 };
@@ -18,6 +19,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use zeroize::{Zeroize, Zeroizing};
+
+mod reader;
+use reader::Reader;
 
 #[cfg(any(test, target_os = "horizon"))]
 mod runner;
@@ -316,20 +320,6 @@ fn check_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
-// Keep global settings and sidecar documents out of the profile picker.
-fn settings_document(lower: &str) -> bool {
-    matches!(
-        lower,
-        "settings.json"
-            | "artemis_stream.json"
-            | "artemis_input.json"
-            | "artemis_advanced_stream.json"
-            | "artemis_motion.json"
-            | "artemis_video_scale.json"
-            | "artemis_zoom_pan.json"
-    )
-}
-
 fn export_path(dir: &Path, name: &str) -> Result<PathBuf> {
     if !valid_name(name) || name.chars().count() > 64 {
         return Err("Invalid profile filename".into());
@@ -338,7 +328,7 @@ fn export_path(dir: &Path, name: &str) -> Result<PathBuf> {
     if !name.to_ascii_lowercase().ends_with(".json") {
         filename.push_str(".json")
     }
-    if settings_document(&filename.to_ascii_lowercase()) {
+    if settings_document(Path::new(&filename)) {
         return Err("Choose a filename outside the settings documents".into());
     }
     let path = dir.join(filename);
@@ -396,12 +386,16 @@ struct Picker {
     entries: Vec<Entry>,
     row: usize,
 }
+fn picker_root(home: &Path) -> PathBuf {
+    if cfg!(target_os = "horizon") {
+        PathBuf::from("sdmc:/")
+    } else {
+        home.to_owned()
+    }
+}
 impl Picker {
     fn open(request: FileRequest, home: &Path) -> Result<Self> {
-        #[cfg(target_os = "horizon")]
-        let root = PathBuf::from("sdmc:/");
-        #[cfg(not(target_os = "horizon"))]
-        let root = home.to_owned();
+        let root = picker_root(home);
         let mut picker = Self {
             request,
             root,
@@ -445,7 +439,7 @@ impl Picker {
                 entries.push(Entry::Folder(name))
             } else if !export && ty.is_file() {
                 let lower = name.to_ascii_lowercase();
-                if settings_document(&lower) {
+                if settings_document(Path::new(&name)) {
                     continue;
                 }
                 if self
@@ -637,6 +631,9 @@ impl Chord {
 
 fn console_page(page: &Page) -> String {
     let mut text = format!("{}\n", label(&page.title, WIDTH));
+    if let Some(tab) = page.tabs.get(page.tab) {
+        let _ = writeln!(text, "{}", label(tab, WIDTH));
+    }
     if let Some(confirm) = &page.confirmation {
         for line in confirm.message.lines().take(3) {
             let _ = writeln!(text, "{}", label(line, WIDTH));
@@ -852,6 +849,7 @@ impl LayoutEditor {
 }
 
 enum Dialog {
+    Reader(Reader),
     Layout(LayoutEditor),
     Files(Picker),
     Buttons(Chord),
@@ -907,6 +905,7 @@ impl Preferences {
 
     pub fn display(&self) -> Page {
         match &self.dialog {
+            Some(Dialog::Reader(reader)) => reader.display(&self.menu),
             Some(Dialog::Files(picker)) => picker.display(&self.menu),
             Some(Dialog::Buttons(chord)) => chord.display(&self.menu),
             Some(Dialog::Layout(editor)) => editor.display(&self.menu),
@@ -968,6 +967,11 @@ impl Preferences {
         home: &Path,
         applets: &mut impl Applets,
     ) -> Result<Outcome> {
+        if let Some(Dialog::Reader(reader)) = &mut self.dialog {
+            if reader.touch(action) {
+                return Ok(Outcome::Stay);
+            }
+        }
         let cmd = match action {
             Action::Buttons(keys) => return self.input_with(keys, library, home, applets),
             Action::Back => Command::Back,
@@ -985,7 +989,7 @@ impl Preferences {
                         p.row = i;
                         true
                     }
-                    Some(Dialog::Files(_)) => false,
+                    Some(Dialog::Files(_) | Dialog::Reader(_)) => false,
                     Some(Dialog::Buttons(c)) => c.focus(i),
                     Some(Dialog::Layout(editor)) => editor.focus(i),
                     None if matches!(action, Action::Focus(_)) => {
@@ -1018,8 +1022,10 @@ impl Preferences {
         home: &Path,
         applets: &mut impl Applets,
     ) -> Result<Outcome> {
+        let current_file = self.menu.pending_file();
         let result = self.dispatch(cmd, library, home, applets);
         if result.is_err() {
+            let failed_file = current_file.or_else(|| self.menu.pending_file());
             self.dialog = None;
             if self.menu.waiting() {
                 // Never strand the menu in a cancelled file or keyboard request.
@@ -1029,6 +1035,22 @@ impl Preferences {
                     &mut library.profiles,
                     home,
                 );
+            }
+            if let Some(kind) = failed_file {
+                // Reject a bad selection without discarding other settings.
+                // Raw parse errors may contain fragments of a credential.
+                let message = self.menu.text(match kind {
+                    FileKind::WireGuard => "artemis/settings/wireguard_error_unreadable",
+                    FileKind::Tailscale => "settings/tailscale_auth_key_file_invalid",
+                    FileKind::NetBird => "settings/netbird_setup_key_file_empty",
+                    FileKind::Import => "artemis/settings/import_profiles_error",
+                    FileKind::Export => "artemis/settings/export_profiles_error",
+                });
+                self.dialog = Some(Dialog::Reader(Reader::notice(
+                    self.menu.text("error/dialog_header"),
+                    message,
+                )));
+                return Ok(Outcome::Stay);
             }
         }
         result
@@ -1043,6 +1065,12 @@ impl Preferences {
     ) -> Result<Outcome> {
         if let Some(dialog) = &mut self.dialog {
             let reply = match dialog {
+                Dialog::Reader(reader) => {
+                    if !reader.respond(cmd) {
+                        self.dialog = None;
+                    }
+                    return Ok(Outcome::Stay);
+                }
                 Dialog::Layout(editor) => {
                     let outcome = editor.respond(&mut self.menu, cmd, applets)?;
                     if outcome == Outcome::Close {
@@ -1094,6 +1122,10 @@ impl Preferences {
                         next: None,
                         row: 0,
                     }));
+                    return Ok(Outcome::Stay);
+                }
+                Signal::Preview(path) => {
+                    self.dialog = Some(Dialog::Reader(Reader::config(&path, home, &self.menu)));
                     return Ok(Outcome::Stay);
                 }
                 Signal::File(request) => {
@@ -1272,6 +1304,7 @@ mod tests {
             "bad\n",
             "SETTINGS.JSON",
             "artemis_input",
+            "Artemis_WOL_Overrides.JSON",
             "..",
         ] {
             assert!(export_path(&t.home, bad).is_err(), "{bad}");
@@ -1457,6 +1490,75 @@ mod tests {
         assert_eq!(t.send(&mut p, PLUS).unwrap(), Outcome::Saved(vec![]));
         assert_eq!(t.lib.settings.global.current_mapping_layout, 2);
         assert_eq!(t.lib.settings.mapping_layouts[0].title, "Second");
+    }
+
+    #[test]
+    fn wireguard_view_is_redacted_read_only_and_browse_keeps_the_draft() {
+        let mut t = Test::new("vpn-preview");
+        t.lib.settings.global.remote_access_provider = 1;
+        let caps = Capabilities {
+            wireguard: Some(true),
+            ..Default::default()
+        };
+        let mut p = Preferences::settings_with(&t.lib, caps, "en-US").unwrap();
+        p.menu.select_tab(2);
+        t.tap(&mut p, 1);
+        assert_eq!(p.display().rows[1].label, "View config");
+        t.tap(&mut p, 1);
+        assert!(p.render().contains("Config file not found."));
+        t.stay(&mut p, &[B]);
+        let file = t.home.join("wg0.conf");
+        fs::write(&file,"[Interface]\nPrivateKey = sensitive-fixture\nAddress = 10.0.0.1/32\n[Peer]\nPresharedKey = another-secret").unwrap();
+        t.tap(&mut p, 1);
+        t.tap(&mut p, 1);
+        let text = p.render();
+        assert!(text.contains("PrivateKey = [REDACTED]"), "{text}");
+        assert!(text.contains("10.0.0.1/32"));
+        assert!(!text.contains("sensitive-fixture") && !text.contains("another-secret"));
+        t.stay(&mut p, &[B]);
+        fs::write(&file, include_str!("../../remote/tests/fixtures/wg0.conf")).unwrap();
+        t.tap(&mut p, 1);
+        t.tap(&mut p, 0);
+        assert_eq!(p.display().rows[0].label, "wg0.conf");
+        t.tap(&mut p, 0);
+        assert_eq!(p.menu.focused_field(), Some(Field::WireGuardPath));
+        assert!(t.lib.settings.global.wireguard_config_path.is_empty());
+        assert_eq!(
+            t.send(&mut p, PLUS).unwrap(),
+            Outcome::Saved(vec![Effect::Connect(1)])
+        );
+        assert_eq!(
+            Path::new(&t.lib.settings.global.wireguard_config_path),
+            file
+        );
+    }
+
+    #[test]
+    fn invalid_config_does_not_close_the_editor_or_publish_the_draft() {
+        let mut t = Test::new("vpn-invalid");
+        let caps = Capabilities {
+            wireguard: Some(true),
+            ..Default::default()
+        };
+        let mut p = Preferences::settings_with(&t.lib, caps, "en-US").unwrap();
+        fs::write(
+            t.home.join("damaged.conf"),
+            "PrivateKey=fixture-sensitive-value",
+        )
+        .unwrap();
+        p.menu.select_tab(2);
+        t.touch(&mut p, Action::Adjust(0, 1));
+        t.tap(&mut p, 1);
+        t.tap(&mut p, 0);
+        t.tap(&mut p, 0);
+        assert!(!p.menu.waiting());
+        assert!(!p.render().contains("fixture-sensitive-value"));
+        assert!(p.render().contains("Cannot read the config file"));
+        t.stay(&mut p, &[B]);
+        assert_eq!(p.menu.focused_field(), Some(Field::WireGuardPath));
+        assert_eq!(t.lib.settings.global.remote_access_provider, 0);
+        assert_eq!(t.send(&mut p, B).unwrap(), Outcome::Close);
+        assert!(t.lib.settings.global.wireguard_config_path.is_empty());
     }
 
     #[test]

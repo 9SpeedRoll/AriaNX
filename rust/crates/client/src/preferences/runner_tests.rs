@@ -49,7 +49,14 @@ impl Surface for FakeWindow {
     fn needs_resize(&self) -> bool {
         self.resized.replace(false)
     }
-    fn next(&mut self, _: &mut Page) -> Option<Action> {
+    fn next(&mut self, page: &mut Page) -> Option<Action> {
+        if matches!(
+            page.title.as_str(),
+            "Preparing log preview" | "Clearing local logs"
+        ) {
+            std::thread::sleep(Duration::from_millis(1));
+            return None;
+        }
         Some(self.actions.pop_front().expect("unexpected extra input"))
     }
     fn restore_console(&mut self) -> bool {
@@ -76,17 +83,41 @@ fn switch_to_console_for_effects_then_return_to_touch_input() {
     w.resized.set(true);
     let graphics = w.graphics.clone();
     let mut effects = Vec::new();
-    assert!(drive(&mut menu, &mut fixture.lib, &mut w, &mut |effect| {
-        assert!(!graphics.get());
-        effects.push(effect);
-        Ok(())
-    })
+    assert!(drive(
+        &mut menu,
+        &mut fixture.lib,
+        &mut w,
+        None,
+        &mut |effect, _| {
+            assert!(!graphics.get());
+            effects.push(effect);
+            Ok(true)
+        }
+    )
     .unwrap());
     assert_eq!(effects, [Effect::Action(Field::CheckUpdate)]);
     assert!(!graphics.get());
     assert_eq!(w.writes.get(), 0);
     assert_eq!(w.frames.len(), 4);
     assert!(w.frames.last().unwrap().starts_with("Video"));
+
+    let mut menu = Preferences::settings(&fixture.lib).unwrap();
+    menu.menu.select_tab(2);
+    let mut w = FakeWindow::new([Action::Activate(i)]);
+    let home = fixture.lib.home().to_owned();
+    assert!(!drive(
+        &mut menu,
+        &mut fixture.lib,
+        &mut w,
+        None,
+        &mut |effect, lib| {
+            assert_eq!(effect, Effect::Action(Field::CheckUpdate));
+            assert_eq!(lib.home(), home);
+            Ok(false)
+        }
+    )
+    .unwrap());
+    assert!(!w.graphics.get());
 }
 
 #[test]
@@ -97,20 +128,41 @@ fn exit_and_errors_never_leave_display_owned_or_print_after_restore_failure() {
         let mut w = FakeWindow::new([Action::Buttons(u64::MAX)]);
         w.graphics.set(false);
         w.detached = detached;
-        assert!(!drive(&mut menu, &mut fixture.lib, &mut w, &mut |_| unreachable!()).unwrap());
+        assert!(!drive(
+            &mut menu,
+            &mut fixture.lib,
+            &mut w,
+            None,
+            &mut |_, _| unreachable!()
+        )
+        .unwrap());
         assert_eq!(w.writes.get(), usize::from(!detached));
         assert_eq!(w.actions.len(), usize::from(detached));
     }
     let mut menu = Preferences::profiles_at(&fixture.lib, 0, ProfileAction::New).unwrap();
     let mut w = FakeWindow::new([Action::Activate(0)]);
-    assert!(drive(&mut menu, &mut fixture.lib, &mut w, &mut |_| unreachable!()).is_err());
+    assert!(drive(
+        &mut menu,
+        &mut fixture.lib,
+        &mut w,
+        None,
+        &mut |_, _| unreachable!()
+    )
+    .is_err());
     assert!(!w.graphics.get());
     assert_eq!(w.writes.get(), 0);
 
     let mut menu = Preferences::settings(&fixture.lib).unwrap();
     let mut w = FakeWindow::new([Action::Back]);
     w.detached = true;
-    assert!(!drive(&mut menu, &mut fixture.lib, &mut w, &mut |_| unreachable!()).unwrap());
+    assert!(!drive(
+        &mut menu,
+        &mut fixture.lib,
+        &mut w,
+        None,
+        &mut |_, _| unreachable!()
+    )
+    .unwrap());
     assert_eq!(w.writes.get(), 0);
 }
 
@@ -161,6 +213,128 @@ fn countdown_keeps_one_deadline_and_allows_app_exit() {
 }
 
 #[test]
+fn recording_uses_commit_and_review_stays_local() {
+    let mut fixture = Test::new("logging-ui");
+    let mut logging = Logging::open(&fixture.lib).unwrap();
+    for save in [false, true] {
+        let mut menu = Preferences::settings(&fixture.lib).unwrap();
+        menu.menu.select_tab(2);
+        let index = menu
+            .display()
+            .rows
+            .iter()
+            .position(|r| r.label == "Record Diagnostic Logs")
+            .unwrap();
+        let mut w = FakeWindow::new([
+            Action::Activate(index),
+            if save {
+                Action::Buttons(1 << 10)
+            } else {
+                Action::Back
+            },
+        ]);
+        assert!(drive(
+            &mut menu,
+            &mut fixture.lib,
+            &mut w,
+            Some(&mut logging),
+            &mut |_, _| unreachable!()
+        )
+        .unwrap());
+        assert_eq!(logging.enabled(), save);
+    }
+    fs::write(
+        fixture.lib.home().join("stream_diag.log"),
+        "stream sample\ntoken=fixture-secret\n",
+    )
+    .unwrap();
+    fs::write(fixture.lib.home().join("vpn.log"), "tunnel sample\n").unwrap();
+    let mut menu = Preferences::settings(&fixture.lib).unwrap();
+    let mut w = FakeWindow::new([]);
+    assert!(maintenance::open(
+        &mut menu,
+        &mut w,
+        Field::UploadLogs,
+        Some(&logging)
+    ));
+    assert_eq!(menu.display().tabs, ["stream_diag.log", "vpn.log"]);
+    assert!(menu.render().contains("stream sample"));
+    assert!(menu.render().contains("<redacted>"));
+    assert!(!menu.render().contains("fixture-secret"));
+    assert!(menu.display().footer.contains("Upload unavailable"));
+    let home = fixture.lib.home().to_owned();
+    assert_eq!(
+        menu.touch(Action::Tab(1), &mut fixture.lib, &home).unwrap(),
+        Outcome::Stay
+    );
+    assert!(menu.render().contains("tunnel sample"));
+    assert_eq!(
+        menu.input(2, &mut fixture.lib, &home).unwrap(),
+        Outcome::Stay
+    );
+    assert!(menu.dialog.is_none());
+    assert!(home.join("stream_diag.log").exists());
+    assert!(home.join("vpn.log").exists());
+    assert_eq!(w.writes.get(), 0);
+}
+
+#[test]
+fn clear_requires_separate_unambiguous_confirmation_and_honors_swaps() {
+    let mut fixture = Test::new("logging-clear");
+    fixture.lib.settings.stream.swap_ui_xy = true;
+    let logging = Logging::open(&fixture.lib).unwrap();
+    let mut menu = Preferences::settings(&fixture.lib).unwrap();
+    let files = [
+        "stream_diag.log",
+        "vpn.log",
+        "stream_diag.log.1",
+        "vpn.log.1",
+    ]
+    .map(|file| fixture.lib.home().join(file));
+    for file in &files {
+        fs::write(file, "sample").unwrap();
+    }
+    let mut w = FakeWindow::new([
+        Action::Buttons(1),
+        Action::Buttons(4),
+        Action::Buttons(9),
+        Action::Back,
+    ]);
+    assert!(maintenance::open(
+        &mut menu,
+        &mut w,
+        Field::ClearLogs,
+        Some(&logging)
+    ));
+    assert!(menu.dialog.is_none());
+    assert!(files.iter().all(|p| p.exists()));
+    let mut w = FakeWindow::new([Action::Buttons(u64::MAX)]);
+    assert!(!maintenance::open(
+        &mut menu,
+        &mut w,
+        Field::ClearLogs,
+        Some(&logging)
+    ));
+    assert!(files.iter().all(|p| p.exists()));
+    for confirm in [Action::Buttons(8), Action::Confirm] {
+        for file in &files {
+            fs::write(file, "sample").unwrap();
+        }
+        let mut w = FakeWindow::new([confirm]);
+        assert!(maintenance::open(
+            &mut menu,
+            &mut w,
+            Field::ClearLogs,
+            Some(&logging)
+        ));
+        assert!(menu.render().contains("Local logs cleared"));
+        assert!(files.iter().all(|p| !p.exists()));
+        assert!(fixture.lib.home().join("settings.json").is_file());
+        menu.dialog = None;
+    }
+}
+
+#[test]
 fn dirty_mesh_status_refreshes_the_visible_page_before_next_input() {
     let mut fixture = Test::new("runner-status");
     fixture.lib.settings.global.remote_access_provider = 1;
@@ -182,7 +356,14 @@ fn dirty_mesh_status_refreshes_the_visible_page_before_next_input() {
     let before = detail(&menu);
     fixture.lib.mesh_effect(&Effect::Connect(1)).unwrap();
     let mut w = FakeWindow::new([Action::Back]);
-    assert!(drive(&mut menu, &mut fixture.lib, &mut w, &mut |_| unreachable!()).unwrap());
+    assert!(drive(
+        &mut menu,
+        &mut fixture.lib,
+        &mut w,
+        None,
+        &mut |_, _| unreachable!()
+    )
+    .unwrap());
     assert!(w.frames.len() >= 2);
     assert_ne!(detail(&menu), before);
 }
@@ -196,7 +377,14 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
     };
     let mut menu = Preferences::settings_with(&fixture.lib, caps, "en-US").unwrap();
     let mut w = FakeWindow::new([Action::Tab(2), Action::Adjust(0, 1), Action::Back]);
-    assert!(drive(&mut menu, &mut fixture.lib, &mut w, &mut |_| unreachable!()).unwrap());
+    assert!(drive(
+        &mut menu,
+        &mut fixture.lib,
+        &mut w,
+        None,
+        &mut |_, _| unreachable!()
+    )
+    .unwrap());
     assert_eq!(fixture.lib.settings.global.remote_access_provider, 0);
     assert!(fixture.lib.mesh.status().status.is_none());
 
@@ -210,12 +398,18 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
         Action::Buttons(1 << 10),
     ]);
     let mut called = false;
-    let err = drive(&mut menu, &mut fixture.lib, &mut w, &mut |effect| {
-        assert_eq!(effect, Effect::Restart);
-        assert_eq!(Settings::load(&home)?.global.remote_access_provider, 1);
-        called = true;
-        Err("restart notice".into())
-    })
+    let err = drive(
+        &mut menu,
+        &mut fixture.lib,
+        &mut w,
+        None,
+        &mut |effect, _| {
+            assert_eq!(effect, Effect::Restart);
+            assert_eq!(Settings::load(&home)?.global.remote_access_provider, 1);
+            called = true;
+            Err("restart notice".into())
+        },
+    )
     .unwrap_err();
     assert!(called);
     assert_eq!(err.to_string(), "restart notice");

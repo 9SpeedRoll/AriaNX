@@ -303,7 +303,34 @@ impl Menu {
                 ));
                 Ok(Signal::Stay)
             }
-            Effect::Action(Field::WireGuardPath) => Ok(self.file(FileKind::WireGuard)),
+            Effect::Action(Field::WireGuardPath) => {
+                let Source::Global { draft, .. } = &self.source else {
+                    return Err(invalid());
+                };
+                let configured = &draft.global.wireguard_config_path;
+                let path = if configured.is_empty() {
+                    &self.mesh.default_wireguard_path
+                } else {
+                    configured
+                };
+                if path.is_empty() {
+                    return Ok(self.file(FileKind::WireGuard));
+                }
+                self.modal = Some(Panel::new(
+                    self.catalog.get("settings/wireguard_config_path_title"),
+                    vec![
+                        Item::new(
+                            Op::BrowseConfig,
+                            self.catalog.get("settings/vpn_config_browse"),
+                        ),
+                        Item::new(
+                            Op::ViewConfig(path.into()),
+                            self.catalog.get("settings/vpn_config_view"),
+                        ),
+                    ],
+                ));
+                Ok(Signal::Stay)
+            }
             Effect::Action(Field::TailscalePath) => Ok(self.file(FileKind::Tailscale)),
             Effect::Action(_) | Effect::EditLayout(_) => Ok(Signal::Effect(effect)),
             _ => {
@@ -387,6 +414,8 @@ impl Menu {
                 Ok(result)
             }
             Op::ClearKey => self.change(Field::NetBirdKey, Edit::SetupKey(String::new())),
+            Op::BrowseConfig => Ok(self.file(FileKind::WireGuard)),
+            Op::ViewConfig(path) => Ok(Signal::Preview(path)),
             Op::LoadKey => Ok(self.file(FileKind::NetBird)),
             Op::TypeKey => Ok(self.keyboard(
                 Field::NetBirdKey,

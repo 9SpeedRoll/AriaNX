@@ -11,6 +11,7 @@ mod render;
 use crate::{Capabilities, Effect, Field, MeshStatus, Page, ProfileEditor, SettingsPage};
 use artemis_locale::Catalog;
 use artemis_settings::{MappingLayout, ProfileStore, Settings};
+pub use profiles::settings_document;
 pub use render::{Item, View};
 use render::{Op, Panel};
 use std::{
@@ -146,6 +147,8 @@ pub enum Signal {
     Close,
     Keyboard(KeyboardRequest),
     File(FileRequest),
+    /// Open a bounded redacted read-only view of the configured WireGuard file.
+    Preview(PathBuf),
     Buttons(ButtonRequest),
     /// Open an auxiliary action such as a mapping editor or update dialog.
     Effect(Effect),
@@ -306,6 +309,12 @@ impl Menu {
     pub fn focused_field(&self) -> Option<Field> {
         match self.panel.selected() {
             Some(Op::Field(f)) => Some(*f),
+            _ => None,
+        }
+    }
+    pub fn pending_file(&self) -> Option<FileKind> {
+        match self.pending {
+            Some(Pending::File(kind)) => Some(kind),
             _ => None,
         }
     }
