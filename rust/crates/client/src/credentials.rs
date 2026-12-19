@@ -9,11 +9,9 @@ use zeroize::Zeroizing;
 
 const MAX_FILE: u64 = 64 * 1024;
 
-fn read(path: &Path) -> Result<Vec<u8>> {
+fn read(file: File) -> Result<Vec<u8>> {
     let mut value = Vec::new();
-    File::open(path)?
-        .take(MAX_FILE + 1)
-        .read_to_end(&mut value)?;
+    file.take(MAX_FILE + 1).read_to_end(&mut value)?;
     if value.len() as u64 > MAX_FILE {
         return Err("Credential file too large".into());
     }
@@ -38,12 +36,29 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn load(dir: &Path) -> Result<Identity> {
-    let key = Zeroizing::new(read(&dir.join("key.pem"))?);
-    Ok(Identity::from_pem(&read(&dir.join("client.pem"))?, &key)?)
+    let key = Zeroizing::new(read(File::open(dir.join("key.pem"))?)?);
+    Ok(Identity::from_pem(
+        &read(File::open(dir.join("client.pem"))?)?,
+        &key,
+    )?)
+}
+
+pub fn has_pin(dir: &Path) -> Result<bool> {
+    Ok(artemis_settings::open_saved(&dir.join("server.der"))?.is_some())
+}
+
+/// Explicit re-pair only. Validate the existing identity without changing its
+/// pin. A failed or cancelled handshake must never call save_pin.
+pub fn for_pairing(dir: &Path) -> Result<Identity> {
+    if has_pin(dir)? {
+        load(dir)
+    } else {
+        load_or_create(dir)
+    }
 }
 
 pub fn load_or_create(dir: &Path) -> Result<Identity> {
-    if dir.join("server.der").try_exists()? {
+    if has_pin(dir)? {
         return Err("Directory already has a paired host".into());
     }
     if dir.join("client.pem").try_exists()? || dir.join("key.pem").try_exists()? {
@@ -60,15 +75,21 @@ pub fn load_or_create(dir: &Path) -> Result<Identity> {
     Ok(identity)
 }
 
+/// Commit only the authenticated server leaf returned by successful pairing.
 pub fn save_pin(dir: &Path, der: &[u8]) -> Result<()> {
     if der.is_empty() || der.len() as u64 > MAX_FILE {
         return Err("Invalid host certificate length".into());
     }
-    write_new(&dir.join("server.der"), der)
+    Ok(artemis_settings::replace_file(
+        &dir.join("server.der"),
+        der,
+    )?)
 }
 
 pub fn load_pin(dir: &Path) -> Result<Vec<u8>> {
-    read(&dir.join("server.der"))
+    let file =
+        artemis_settings::open_saved(&dir.join("server.der"))?.ok_or("Missing host certificate")?;
+    read(file)
 }
 
 #[cfg(test)]
@@ -96,7 +117,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_overwrites_and_partial_keys() {
+    fn refuses_partial_keys_even_during_explicit_repair() {
         let dir = std::env::temp_dir().join(format!("artemis-keytest-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let key = dir.join("key.pem");
@@ -104,10 +125,53 @@ mod tests {
         assert!(load_or_create(&dir).is_err());
         assert_eq!(fs::read(&key).unwrap(), b"existing");
         save_pin(&dir, b"first").unwrap();
-        assert!(save_pin(&dir, b"replacement").is_err());
+        assert!(for_pairing(&dir).is_err());
+        assert!(load_or_create(&dir).is_err());
         assert_eq!(load_pin(&dir).unwrap(), b"first");
         fs::remove_file(key).unwrap();
         fs::remove_file(dir.join("server.der")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn repair_reuses_identity_and_only_commits_after_success() {
+        let dir = std::env::temp_dir().join(format!("artemis-repair-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let first = for_pairing(&dir).unwrap();
+        assert!(!has_pin(&dir).unwrap());
+        save_pin(&dir, b"old").unwrap();
+        assert!(has_pin(&dir).unwrap());
+        assert!(load_or_create(&dir).is_err());
+        // A cancelled attempt drops the identity without calling save_pin.
+        let retry = for_pairing(&dir).unwrap();
+        assert!(retry.cert_pem() == first.cert_pem());
+        assert!(retry.key_pem() == first.key_pem());
+        drop(retry);
+        assert!(save_pin(&dir, b"").is_err());
+        assert!(save_pin(&dir, &vec![0; MAX_FILE as usize + 1]).is_err());
+        assert_eq!(load_pin(&dir).unwrap(), b"old");
+
+        // Simulate power loss just before the new pin is installed.
+        let swap = dir.join("server.der.artemis-swap");
+        fs::create_dir(&swap).unwrap();
+        File::create_new(swap.join("artemis-v1")).unwrap();
+        fs::write(swap.join("next"), b"pending").unwrap();
+        fs::rename(dir.join("server.der"), swap.join("previous")).unwrap();
+        assert!(has_pin(&dir).unwrap());
+        assert!(load_or_create(&dir).is_err());
+        assert_eq!(load_pin(&dir).unwrap(), b"old");
+        assert!(for_pairing(&dir).unwrap().key_pem() == first.key_pem());
+        save_pin(&dir, b"verified").unwrap();
+        assert_eq!(load_pin(&dir).unwrap(), b"verified");
+        assert!(!swap.exists());
+        fs::write(dir.join("key.pem"), b"malformed").unwrap();
+        assert!(for_pairing(&dir).is_err());
+        assert_eq!(load_pin(&dir).unwrap(), b"verified");
+        assert_eq!(fs::read(dir.join("key.pem")).unwrap(), b"malformed");
+        assert_eq!(fs::read(dir.join("client.pem")).unwrap(), first.cert_pem());
+        for name in ["client.pem", "key.pem", "server.der"] {
+            fs::remove_file(dir.join(name)).unwrap();
+        }
         fs::remove_dir(dir).unwrap();
     }
 }
