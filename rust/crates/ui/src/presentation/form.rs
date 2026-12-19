@@ -54,20 +54,23 @@ impl Menu {
                         .catalog
                         .get(if *v { "hints/on" } else { "hints/off" })
                         .to_owned(),
-                    Control::Buttons { current: None, .. } => "Back + Start".into(),
+                    Control::Buttons { current: None, .. } => "Minus + Plus".into(),
                     Control::Buttons {
                         current: Some(buttons),
                         ..
                     } if !buttons.is_empty() => buttons
                         .iter()
-                        .take(32)
-                        .map(|b| b.to_string())
+                        .take(BUTTON_NAMES.len())
+                        .map(|b| BUTTON_NAMES.get(*b as usize).copied().unwrap_or("?"))
                         .collect::<Vec<_>>()
                         .join(" + "),
                     _ => row.detail(&self.catalog).unwrap_or_default(),
                 };
                 let mut item = Item::new(Op::Field(row.field), row.title.resolve(&self.catalog))
                     .value(&detail);
+                if let Control::Slider { progress, .. } = row.control {
+                    item.percent = Some((progress * 100.).round() as u8);
+                }
                 item.enabled = row.enabled;
                 item.section = title.into();
                 rows.push(item);
@@ -131,11 +134,23 @@ impl Menu {
         let forward = !matches!(cmd, Command::Left);
         let edit = match &row.control {
             Control::Choice { selected, options } if activate => {
-                let items = options
+                let mut items: Vec<_> = options
                     .iter()
                     .enumerate()
                     .map(|(i, v)| Item::new(Op::Select(field, i), v.resolve(&self.catalog)))
                     .collect();
+                // The physical Y shortcut has no touch event. Expose each
+                // editable layout separately after the normal selector rows.
+                if field == Field::MappingLayout {
+                    if let Source::Global { draft, .. } = &self.source {
+                        for (i, layout) in draft.mapping_layouts.iter().enumerate() {
+                            items.push(
+                                Item::new(Op::EditLayout(i + 2), self.catalog.get("common/edit"))
+                                    .value(&layout.title),
+                            );
+                        }
+                    }
+                }
                 let mut panel = Panel::new(&title, items);
                 panel.focus = *selected;
                 self.modal = Some(panel);
@@ -314,6 +329,30 @@ impl Menu {
             }
         }
     }
+    /// Touch activation of a slider needs both directions, while physical A
+    /// retains its normal one-step increment.
+    pub fn open_slider(&mut self) -> bool {
+        if self.closed || self.waiting() || self.modal.is_some() {
+            return false;
+        }
+        let Some(item) = self.panel.rows.get(self.panel.focus) else {
+            return false;
+        };
+        if !item.enabled || item.percent.is_none() {
+            return false;
+        }
+        let title = format!("{} / {}", item.title, item.value);
+        self.modal = Some(Panel::new(
+            &title,
+            vec![
+                Item::new(Op::Adjust(false), "−"),
+                Item::new(Op::Adjust(true), "+"),
+                Item::new(Op::Cancel, self.catalog.get("hints/submit")),
+            ],
+        ));
+        true
+    }
+
     pub(super) fn edit_layout(&mut self, op: Op) -> io::Result<Signal> {
         let Op::Select(Field::MappingLayout, index) = op else {
             return Err(invalid());
@@ -330,6 +369,23 @@ impl Menu {
         match op {
             Op::Cancel => Ok(Signal::Stay),
             Op::Select(field, index) => self.change(field, Edit::Select(index)),
+            Op::EditLayout(index) => self.edit_layout(Op::Select(Field::MappingLayout, index)),
+            Op::Adjust(forward) => {
+                let result = self.form_command(
+                    if forward {
+                        Command::Right
+                    } else {
+                        Command::Left
+                    },
+                    live,
+                )?;
+                if result == Signal::Stay && self.open_slider() {
+                    if let Some(modal) = &mut self.modal {
+                        modal.focus = usize::from(forward);
+                    }
+                }
+                Ok(result)
+            }
             Op::ClearKey => self.change(Field::NetBirdKey, Edit::SetupKey(String::new())),
             Op::LoadKey => Ok(self.file(FileKind::NetBird)),
             Op::TypeKey => Ok(self.keyboard(

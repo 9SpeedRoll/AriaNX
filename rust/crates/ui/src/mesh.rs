@@ -75,7 +75,7 @@ fn file_path(path: &str, default: &str, side: usize) -> Label {
 }
 
 pub(crate) fn screen(g: &GlobalSettings, caps: Capabilities, m: &MeshStatus) -> Screen {
-    let mut screen = Screen::new(L("Mesh Network"));
+    let mut screen = Screen::new(L(crate::Page::Mesh.title()));
     if caps.wireguard.is_none() && !caps.netbird && !caps.tailscale {
         return screen;
     }

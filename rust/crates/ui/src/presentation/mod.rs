@@ -11,11 +11,18 @@ mod render;
 use crate::{Capabilities, Effect, Field, MeshStatus, Page, ProfileEditor, SettingsPage};
 use artemis_locale::Catalog;
 use artemis_settings::{MappingLayout, ProfileStore, Settings};
-use render::{Item, Op, Panel};
+pub use render::{Item, View};
+use render::{Op, Panel};
 use std::{
     io,
     path::{Path, PathBuf},
 };
+
+/// Pinned Borealis ControllerButton ordinals, including the Guide override.
+pub const BUTTON_NAMES: [&str; 17] = [
+    "ZL", "L", "LS", "Up", "Right", "Down", "Left", "Minus", "Guide", "Plus", "RS", "Y", "B", "A",
+    "X", "R", "ZR",
+];
 
 /// Input events can carry a setup key and intentionally omit Debug.
 pub enum Command {
@@ -25,6 +32,8 @@ pub enum Command {
     Left,
     Right,
     Accept,
+    /// Explicit acceptance of a two-button confirmation dialog.
+    Confirm,
     Back,
     Edit,
     Delete,
@@ -151,6 +160,14 @@ enum Pending {
     Buttons(Field),
     File(FileKind),
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileStart {
+    Pick,
+    Manage,
+    New,
+    Edit,
+}
+
 enum Source {
     Global {
         draft: Box<Settings>,
@@ -159,6 +176,7 @@ enum Source {
     },
     Host {
         host: String,
+        start: ProfileStart,
         manage: bool,
         editor: Option<Box<ProfileEditor>>,
     },
@@ -166,6 +184,7 @@ enum Source {
 
 pub struct Menu {
     source: Source,
+    buttons: [&'static str; 4],
     caps: Capabilities,
     catalog: Catalog,
     mesh: MeshStatus,
@@ -208,19 +227,48 @@ impl Menu {
         caps: Capabilities,
         system_locale: &str,
     ) -> io::Result<Self> {
+        Self::profiles_at(
+            settings,
+            store,
+            host_key,
+            caps,
+            system_locale,
+            ProfileStart::Pick,
+        )
+    }
+
+    pub fn profiles_at(
+        settings: &Settings,
+        store: &ProfileStore,
+        host_key: &str,
+        caps: Capabilities,
+        system_locale: &str,
+        start: ProfileStart,
+    ) -> io::Result<Self> {
         if host_key.is_empty() {
             return Err(invalid());
         }
+        let selected = store.selected_for_host(host_key).map(|p| p.id.as_str());
+        let editor = match start {
+            ProfileStart::Edit => Some(
+                ProfileEditor::edit(settings, store, selected.ok_or_else(invalid)?, caps)
+                    .map_err(|_| invalid())?,
+            ),
+            ProfileStart::New => Some(ProfileEditor::create(settings, caps)),
+            _ => None,
+        };
         let source = Source::Host {
             host: host_key.into(),
-            manage: false,
-            editor: None,
+            start,
+            manage: start == ProfileStart::Manage,
+            editor: editor.map(Box::new),
         };
         let mut menu = Self::new(settings, caps, system_locale, source)?;
-        menu.browser(
-            store,
-            store.selected_for_host(host_key).map(|p| p.id.as_str()),
-        );
+        if matches!(start, ProfileStart::New | ProfileStart::Edit) {
+            menu.form(None);
+        } else {
+            menu.browser(store, selected);
+        }
         Ok(menu)
     }
     fn new(
@@ -229,8 +277,19 @@ impl Menu {
         system_locale: &str,
         source: Source,
     ) -> io::Result<Self> {
+        let [a, b] = if settings.stream.swap_ui_ab {
+            ["B", "A"]
+        } else {
+            ["A", "B"]
+        };
+        let [x, y] = if settings.stream.swap_ui_xy {
+            ["Y", "X"]
+        } else {
+            ["X", "Y"]
+        };
         Ok(Self {
             source,
+            buttons: [a, b, x, y],
             caps,
             catalog: Catalog::new(&settings.global.app_locale, system_locale)?,
             panel: Panel::default(),
@@ -272,6 +331,30 @@ impl Menu {
         };
         draft.mapping_layouts.get_mut(index.checked_sub(2)?)
     }
+    pub fn layout(&self, index: usize) -> Option<&MappingLayout> {
+        let Source::Global { draft, .. } = &self.source else {
+            return None;
+        };
+        draft.mapping_layouts.get(index.checked_sub(2)?)
+    }
+    /// Keep the current layout's identity when removing an earlier user layout.
+    pub fn remove_layout(&mut self, index: usize) -> io::Result<()> {
+        if self.layout(index).is_none() {
+            return Err(invalid());
+        }
+        let Source::Global { draft, .. } = &mut self.source else {
+            return Err(invalid());
+        };
+        draft.mapping_layouts.remove(index - 2);
+        let current = &mut draft.global.current_mapping_layout;
+        if *current == index as i32 {
+            *current = 0;
+        } else if *current > index as i32 {
+            *current -= 1;
+        }
+        self.refresh_layouts();
+        Ok(())
+    }
     pub fn refresh_layouts(&mut self) {
         if matches!(
             self.source,
@@ -305,6 +388,12 @@ impl Menu {
         self.message.clear();
         let signal = if self.pending.is_some() {
             self.reply(cmd, &mut live)?
+        } else if matches!(cmd, Command::Confirm) {
+            if !self.confirming() {
+                return Ok(Signal::Stay);
+            }
+            let dialog = self.modal.take().ok_or_else(invalid)?;
+            self.activate(dialog.rows[1].op.clone(), &mut live)?
         } else if matches!(cmd, Command::Back) {
             if self.modal.take().is_some() {
                 Signal::Stay
@@ -353,12 +442,21 @@ impl Menu {
         Ok(signal)
     }
     fn back(&mut self, store: &ProfileStore) -> Signal {
-        if let Source::Host { editor, manage, .. } = &mut self.source {
+        if let Source::Host {
+            editor,
+            manage,
+            start,
+            ..
+        } = &mut self.source
+        {
+            if matches!(start, ProfileStart::New | ProfileStart::Edit) {
+                return Signal::Close;
+            }
             if let Some(ed) = editor.take() {
                 self.browser(store, Some(&ed.draft().id));
                 return Signal::Stay;
             }
-            if *manage {
+            if *manage && *start == ProfileStart::Pick {
                 *manage = false;
                 self.browser(store, None);
                 return Signal::Stay;

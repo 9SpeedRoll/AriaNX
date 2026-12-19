@@ -5,6 +5,8 @@ use std::fmt::Write;
 pub(super) enum Op {
     Field(Field),
     Select(Field, usize),
+    EditLayout(usize),
+    Adjust(bool),
     Profile(String),
     Manage,
     Create,
@@ -23,24 +25,27 @@ pub(super) enum Op {
     ClearKey,
     Cancel,
 }
-pub(super) struct Item {
-    pub op: Op,
+/// A sanitized presentation row. The operation stays private to the menu.
+pub struct Item {
+    pub(super) op: Op,
+    pub percent: Option<u8>,
     pub title: String,
     pub value: String,
     pub section: String,
     pub enabled: bool,
 }
 impl Item {
-    pub fn new(op: Op, title: &str) -> Self {
+    pub(super) fn new(op: Op, title: &str) -> Self {
         Self {
             op,
+            percent: None,
             title: clean(title, 256, false),
             value: String::new(),
             section: String::new(),
             enabled: true,
         }
     }
-    pub fn value(mut self, value: &str) -> Self {
+    pub(super) fn value(mut self, value: &str) -> Self {
         self.value = clean(value, 256, false);
         self
     }
@@ -125,7 +130,137 @@ fn line(row: &Item, selected: bool, width: usize, ascii: bool) -> String {
     }
 }
 
+/// Active list and footer for a graphical renderer. A destructive confirmation
+/// sits above its original list. Other selectors are navigable lists themselves.
+pub struct View<'a> {
+    pub title: String,
+    pub rows: &'a [Item],
+    pub selected: usize,
+    pub tabs: Vec<&'static str>,
+    pub tab: usize,
+    pub footer: String,
+    /// Prompt, cancel caption, accept caption.
+    pub confirm: Option<(&'a str, &'a str, &'a str)>,
+}
+
 impl Menu {
+    /// Physical A/B/X/Y labels for confirm, back, delete, and edit.
+    /// UI swaps in a draft become active only after dismissal.
+    pub fn buttons(&self) -> [&'static str; 4] {
+        self.buttons
+    }
+
+    pub fn text<'a>(&'a self, key: &'a str) -> &'a str {
+        self.catalog.get(key)
+    }
+    pub fn confirming(&self) -> bool {
+        matches!(
+            self.modal.as_ref().map(|m| m.rows.as_slice()),
+            Some([
+                Item { op: Op::Cancel, .. },
+                Item {
+                    op: Op::Remove(_) | Op::Overwrite(_),
+                    ..
+                }
+            ])
+        )
+    }
+    pub fn view(&self) -> View<'_> {
+        let active = self.active();
+        let confirm = self.confirming().then(|| {
+            (
+                active.title.as_str(),
+                active.rows[0].title.as_str(),
+                active.rows[1].title.as_str(),
+            )
+        });
+        let panel = if confirm.is_some() {
+            &self.panel
+        } else {
+            active
+        };
+        let mut title = panel.title.clone();
+        if let Some(row) = panel.rows.get(panel.focus) {
+            if !row.section.is_empty() && row.section != title {
+                let _ = write!(title, " / {}", row.section);
+            }
+        }
+        let mut tabs = Vec::new();
+        let mut tab = 0;
+        if let Source::Global { page, .. } = &self.source {
+            if self.modal.is_none() {
+                for p in crate::Page::available(self.caps) {
+                    if p == *page {
+                        tab = tabs.len();
+                    }
+                    tabs.push(p.title());
+                }
+            }
+        }
+        let footer = if self.message.is_empty() {
+            self.help()
+        } else {
+            clean(&self.message, 256, false)
+        };
+        View {
+            title,
+            rows: &panel.rows,
+            selected: panel.focus,
+            tabs,
+            tab,
+            footer,
+            confirm,
+        }
+    }
+
+    /// A stale/disabled row must not activate the previous selection.
+    pub fn focus_row(&mut self, index: usize) -> bool {
+        if self.closed || self.waiting() || self.confirming() {
+            return false;
+        }
+        let panel = self.modal.as_mut().unwrap_or(&mut self.panel);
+        if !panel.rows.get(index).is_some_and(|item| item.enabled) {
+            return false;
+        }
+        panel.focus = index;
+        self.message.clear();
+        true
+    }
+
+    /// Keep swipe scrolling usable across groups of read-only status rows.
+    pub fn scroll_to(&mut self, index: usize) {
+        let panel = self.active();
+        if index >= panel.rows.len() {
+            return;
+        }
+        let i = if index >= panel.focus {
+            panel.rows[index..]
+                .iter()
+                .position(|r| r.enabled)
+                .map(|offset| index + offset)
+        } else {
+            panel.rows[..=index].iter().rposition(|r| r.enabled)
+        };
+        if let Some(i) = i {
+            self.focus_row(i);
+        }
+    }
+
+    pub fn select_tab(&mut self, index: usize) {
+        if self.closed || self.waiting() || self.modal.is_some() {
+            return;
+        }
+        let Source::Global { page, .. } = &mut self.source else {
+            return;
+        };
+        if let Some(next) = crate::Page::available(self.caps).nth(index) {
+            if *page != next {
+                *page = next;
+                self.message.clear();
+                self.form(None);
+            }
+        }
+    }
     /// Plain UTF-8 text without a clear-screen prefix. Width counts scalars.
     pub fn render(&self, width: usize, height: usize) -> String {
         self.draw(width, height, false)
@@ -169,35 +304,32 @@ impl Menu {
             .join("\n")
     }
     fn help(&self) -> String {
+        let [a, b, x, y] = self.buttons;
         let get = |key| self.catalog.get(key);
         let cancel = get("common/cancel");
         let confirm = get("common/confirm");
         let edit = get("common/edit");
         if self.pending.is_some() {
-            return format!("B {cancel}");
+            return format!("{b} {cancel}");
         }
         if let Some(panel) = &self.modal {
-            if matches!(self.source, Source::Global { .. })
-                && matches!(
-                    panel.selected(),
-                    Some(Op::Select(Field::MappingLayout, 2..))
-                )
+            if matches!(panel.selected(),Some(Op::Select(Field::MappingLayout,index)) if self.layout(*index).is_some())
             {
-                return format!("A {confirm}  Y {edit}  B {cancel}");
+                return format!("{b} {cancel}  {a} {confirm}  {y} {edit}");
             }
-            return format!("A {confirm}  B {cancel}");
+            return format!("{b} {cancel}  {a} {confirm}");
         }
         match &self.source {
-            Source::Global { .. } => format!("L/R  < >  A {edit}  + {confirm}  B {cancel}"),
+            Source::Global { .. } => format!("{b} {cancel}  L/R  < >  {a} {edit}  + {confirm}"),
             Source::Host {
                 editor: Some(_), ..
-            } => format!("< >  A {edit}  + {confirm}  B {cancel}"),
+            } => format!("{b} {cancel}  < >  {a} {edit}  + {confirm}"),
             Source::Host { .. } => {
-                let mut hint = format!("A {confirm}  B {}", get("hints/back"));
+                let mut hint = format!("{b} {}  {a} {confirm}", get("hints/back"));
                 if matches!(self.panel.selected(),Some(Op::Profile(id)) if !id.is_empty()) {
                     let _ = write!(
                         hint,
-                        "  Y {edit}  X {}  + {}",
+                        "  {y} {edit}  {x} {}  + {}",
                         get("host/delete_profile"),
                         get("host/rename_profile")
                     );

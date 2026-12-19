@@ -1,9 +1,14 @@
-//! Console adapter for settings and per-host profile menus. All applet calls
+//! Display and console adapter for settings and per-host profile menus. All applet calls
 //! are synchronous on the application's input thread. The caller owns services.
 use crate::{control::Result, hosts::Library};
+use artemis_display::{Action, Confirmation, Page, Row};
+use artemis_host_ui::ProfileAction;
 use artemis_remote::config::{parse_auth_key, WireGuardConfig};
+use artemis_ui::presentation::BUTTON_NAMES;
 use artemis_ui::{
-    presentation::{ButtonRequest, Command, FileKind, FileRequest, KeyboardRequest, Menu, Signal},
+    presentation::{
+        ButtonRequest, Command, FileKind, FileRequest, KeyboardRequest, Menu, ProfileStart, Signal,
+    },
     Capabilities, Effect,
 };
 use std::{
@@ -174,29 +179,29 @@ fn label(value: &str, width: usize) -> String {
 
 // Pinned Borealis 8c1f1093 ControllerButton enum and Switch full-pad mapping.
 // Slot 8 is the dedicated Guide/system override, not a physical button.
-const KEYS: [(u64, &str); 17] = [
-    (1 << 8, "ZL"),
-    (1 << 6, "L"),
-    (1 << 4, "LS"),
-    (1 << 13, "Up"),
-    (1 << 14, "Right"),
-    (1 << 15, "Down"),
-    (1 << 12, "Left"),
-    (1 << 11, "Minus"),
-    (0, "Guide"),
-    (1 << 10, "Plus"),
-    (1 << 5, "RS"),
-    (8, "Y"),
-    (2, "B"),
-    (1, "A"),
-    (4, "X"),
-    (1 << 7, "R"),
-    (1 << 9, "ZR"),
+const KEYS: [u64; BUTTON_NAMES.len()] = [
+    1 << 8,
+    1 << 6,
+    1 << 4,
+    1 << 13,
+    1 << 14,
+    1 << 15,
+    1 << 12,
+    1 << 11,
+    0,
+    1 << 10,
+    1 << 5,
+    8,
+    2,
+    1,
+    4,
+    1 << 7,
+    1 << 9,
 ];
 fn captured(mask: u64) -> Vec<i32> {
     KEYS.iter()
         .enumerate()
-        .filter(|(_, key)| mask & key.0 != 0)
+        .filter(|(_, key)| mask & **key != 0)
         .map(|(i, _)| i as i32)
         .collect()
 }
@@ -206,7 +211,7 @@ fn names(keys: &[i32]) -> String {
     }
     keys.iter()
         .take(KEYS.len())
-        .map(|&i| KEYS.get(i as usize).map_or("?", |k| k.1))
+        .map(|&i| BUTTON_NAMES.get(i as usize).copied().unwrap_or("?"))
         .collect::<Vec<_>>()
         .join(" + ")
 }
@@ -224,33 +229,30 @@ fn physical_command(mut keys: u64, library: &Library) -> Command {
 struct Chord {
     request: ButtonRequest,
     next: Option<Vec<i32>>,
+    row: usize,
 }
 impl Chord {
-    fn draw(&self) -> String {
-        let current = self.request.current.as_deref().unwrap_or(&[7, 9]);
-        let mut s = format!(
-            "{}\n\n{}\n\nCurrent  {}\n",
-            label(&self.request.title, WIDTH),
-            label(&self.request.prompt, WIDTH),
-            names(current)
-        );
-        if let Some(next) = &self.next {
-            let _ = write!(s, "New      {}\n\nA  Confirm    Y  Retry", names(next));
-        } else {
-            s.push_str("\nA  Record for 4 seconds")
-        }
-        if self.request.can_clear {
-            s.push_str("    X  Clear")
-        }
-        s.push_str("    B  Cancel");
-        s
-    }
     fn respond(
         &mut self,
         cmd: Command,
         applets: &mut impl Applets,
     ) -> Result<Option<Reply<Command>>> {
+        let cmd = if matches!(cmd, Command::Accept) {
+            let cmd = match (self.next.is_some(), self.row) {
+                (true, 0) => Command::Accept,
+                (true, 1) | (false, 0) => Command::Edit,
+                _ => Command::Delete,
+            };
+            self.row = 0;
+            cmd
+        } else {
+            cmd
+        };
         match cmd {
+            Command::Up => self.row = self.row.saturating_sub(1),
+            Command::Down => {
+                self.focus(self.row + 1);
+            }
             Command::Back => return Ok(Some(Reply::Cancelled)),
             Command::Accept if self.next.is_some() => {
                 return Ok(self
@@ -258,12 +260,16 @@ impl Chord {
                     .take()
                     .map(|v| Reply::Submitted(Command::Buttons(v))))
             }
-            Command::Delete if self.request.can_clear => self.next = Some(Vec::new()),
+            Command::Delete if self.request.can_clear => {
+                self.row = 0;
+                self.next = Some(Vec::new())
+            }
             Command::Accept | Command::Edit => match applets.capture()? {
                 Reply::Exit | Reply::Submitted(u64::MAX) => return Ok(Some(Reply::Exit)),
                 Reply::Cancelled => return Ok(Some(Reply::Cancelled)),
                 Reply::Submitted(mask) => {
                     let keys = captured(mask);
+                    self.row = 0;
                     self.next = (!keys.is_empty()).then_some(keys);
                 }
             },
@@ -443,29 +449,6 @@ impl Picker {
         Ok(())
     }
 
-    fn draw(&self) -> String {
-        let mut s = format!(
-            "{}\n{}\n\n",
-            label(&self.request.title, WIDTH),
-            label(&self.dir.to_string_lossy(), WIDTH)
-        );
-        let first = self.row.saturating_sub(7);
-        for (i, entry) in self.entries.iter().enumerate().skip(first).take(14) {
-            let title = match entry {
-                Entry::Parent => "..".into(),
-                Entry::Export => "Save here...".into(),
-                Entry::Folder(name) => format!("{}/", label(name, WIDTH - 3)),
-                Entry::File(name) => label(name, WIDTH - 2),
-            };
-            let _ = writeln!(s, "{} {title}", if i == self.row { ">" } else { " " });
-        }
-        if self.entries.is_empty() {
-            s.push_str("No matching files\n")
-        }
-        s.push_str("\nA  Select    B  Cancel    ZL/ZR  Page");
-        s
-    }
-
     fn respond(
         &mut self,
         cmd: Command,
@@ -525,7 +508,334 @@ impl Picker {
     }
 }
 
+// Clean names from external settings without reducing translated text to ASCII.
+fn clean(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(*c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        })
+        .take(256)
+        .collect()
+}
+
+fn menu_display(menu: &Menu) -> Page {
+    let view = menu.view();
+    let mut page = Page::rows(
+        view.title,
+        view.rows.iter().map(|item| Row {
+            label: item.title.clone(),
+            detail: item.value.clone(),
+            disabled: !item.enabled,
+            percent: item.percent,
+            ..Row::default()
+        }),
+    );
+    page.selected = view.selected;
+    page.tabs = view.tabs.into_iter().map(String::from).collect();
+    page.tab = view.tab;
+    page.footer = view.footer;
+    if let Some((message, cancel, accept)) = view.confirm {
+        page.confirmation = Some(Confirmation {
+            message: message.replacen(" / ", "\n", 1),
+            cancel: cancel.into(),
+            accept: accept.into(),
+        });
+        let [a, b, ..] = menu.buttons();
+        page.footer = format!("{b} {cancel}    {a} {accept}");
+    }
+    page
+}
+
+impl Picker {
+    fn display(&self, menu: &Menu) -> Page {
+        let mut page = Page::rows(
+            format!(
+                "{} / {}",
+                self.request.title,
+                clean(&self.dir.to_string_lossy())
+            ),
+            self.entries.iter().map(|entry| match entry {
+                Entry::Parent => "..".into(),
+                Entry::Export => format!(
+                    "{}  {}",
+                    menu.text("artemis/settings/export_here"),
+                    self.request.suggested
+                ),
+                Entry::Folder(name) => format!("{name}/"),
+                Entry::File(name) => name.clone(),
+            }),
+        );
+        if page.rows.is_empty() {
+            page.rows.push(Row {
+                disabled: true,
+                ..Row::new("No matching files")
+            })
+        }
+        page.selected = self.row;
+        let [a, b, ..] = menu.buttons();
+        page.footer = format!(
+            "{b} {}    {a} {}    ZL/ZR",
+            menu.text("common/cancel"),
+            menu.text("common/confirm")
+        );
+        page
+    }
+}
+impl Chord {
+    fn display(&self, menu: &Menu) -> Page {
+        let mut record = Row::new(format!("{} (4 s)", self.request.prompt.trim()));
+        record.detail = names(self.request.current.as_deref().unwrap_or(&[7, 9]));
+        let mut page = Page::rows(&self.request.title, [record]);
+        if let Some(next) = &self.next {
+            let mut r = Row::new(menu.text("common/confirm"));
+            r.detail = names(next);
+            page.rows.insert(0, r);
+        }
+        if self.request.can_clear {
+            page.rows.push(Row::new(menu.text("hints/off")));
+        }
+        let [a, b, x, y] = menu.buttons();
+        page.footer = format!(
+            "{b} {}    {a} {}    {y} {} (4 s)",
+            menu.text("common/cancel"),
+            menu.text("common/confirm"),
+            menu.text("common/edit")
+        );
+        if self.request.can_clear {
+            page.footer
+                .push_str(&format!("    {x} {}", menu.text("hints/off")));
+        }
+        page.selected = self.row;
+        page
+    }
+    fn focus(&mut self, row: usize) -> bool {
+        if row > usize::from(self.next.is_some()) + usize::from(self.request.can_clear) {
+            return false;
+        }
+        self.row = row;
+        true
+    }
+}
+
+fn console_page(page: &Page) -> String {
+    let mut text = format!("{}\n", label(&page.title, WIDTH));
+    if let Some(confirm) = &page.confirmation {
+        for line in confirm.message.lines().take(3) {
+            let _ = writeln!(text, "{}", label(line, WIDTH));
+        }
+    } else {
+        let start = page.selected.saturating_sub(HEIGHT / 2);
+        for (i, row) in page.rows.iter().enumerate().skip(start).take(HEIGHT - 3) {
+            let _ = writeln!(
+                text,
+                "{} {}",
+                if page.selected == i { ">" } else { " " },
+                label(&format!("{}  {}", row.label, row.detail), WIDTH - 2)
+            );
+        }
+    }
+    text.push_str(&label(&page.footer, WIDTH));
+    text
+}
+
+// Original MappingLayoutEditor order (columns of four). The stored keys and
+// values are decimal Borealis ordinals, never libnx bit positions.
+const LAYOUT_KEYS: [usize; 16] = [0, 1, 7, 2, 6, 3, 4, 5, 13, 12, 14, 11, 16, 15, 9, 10];
+const RENAME: usize = LAYOUT_KEYS.len();
+const REMOVE: usize = RENAME + 1;
+
+enum LayoutMode {
+    List,
+    Binding { source: usize },
+    ConfirmRemove,
+}
+
+struct LayoutEditor {
+    index: usize,
+    row: usize,
+    mode: LayoutMode,
+}
+
+impl LayoutEditor {
+    fn display(&self, menu: &Menu) -> Page {
+        let Some(layout) = menu.layout(self.index) else {
+            return Page::rows("Layout", ["Unavailable"]);
+        };
+        let title = format!(
+            "{} / {}",
+            menu.text("mapping_layout_editor/title"),
+            clean(&layout.title)
+        );
+        let cancel = menu.text("common/cancel");
+        if let LayoutMode::Binding { source } = self.mode {
+            let mut p = Page::rows(
+                format!(
+                    "{} {}",
+                    menu.text("mapping_layout_editor/selection_dialog_title"),
+                    BUTTON_NAMES[source]
+                ),
+                LAYOUT_KEYS.map(|i| {
+                    let mut r = Row::new(BUTTON_NAMES[i]);
+                    if source == i {
+                        r.detail = menu.text("mapping_layout_editor/reset").into();
+                    }
+                    r
+                }),
+            );
+            p.footer = cancel.into();
+            p.selected = self.row;
+            return p;
+        }
+        let mut p = Page::rows(
+            title,
+            LAYOUT_KEYS.map(|i| {
+                let mut r = Row::new(BUTTON_NAMES[i]);
+                if let Some(mapped) = layout.mapping.get(&i.to_string()) {
+                    r.detail = mapped
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|n| BUTTON_NAMES.get(n))
+                        .copied()
+                        .unwrap_or("?")
+                        .into();
+                }
+                r
+            }),
+        );
+        let rename = menu.text("host/rename");
+        let remove = menu.text("mapping_layout_editor/remove");
+        p.rows.push(Row::new(rename));
+        p.rows.push(Row::new(remove));
+        p.selected = self.row;
+        let [a, b, _, y] = menu.buttons();
+        p.footer = format!(
+            "{b} {}    {a} {}    R {rename}    {y} {}    − {remove}",
+            menu.text("hints/back"),
+            menu.text("common/edit"),
+            menu.text("mapping_layout_editor/reset")
+        );
+        if matches!(self.mode, LayoutMode::ConfirmRemove) {
+            p.confirmation = Some(Confirmation {
+                message: format!(
+                    "{}\n{}",
+                    menu.text("mapping_layout_editor/remove_dialog_title"),
+                    clean(&layout.title)
+                ),
+                cancel: cancel.into(),
+                accept: menu.text("common/remove").into(),
+            });
+            p.footer = format!("{b} {cancel}    {a} {remove}");
+        }
+        p
+    }
+
+    fn focus(&mut self, row: usize) -> bool {
+        let valid = match self.mode {
+            LayoutMode::List => row <= REMOVE,
+            LayoutMode::Binding { .. } => row < LAYOUT_KEYS.len(),
+            LayoutMode::ConfirmRemove => false,
+        };
+        if valid {
+            self.row = row;
+        }
+        valid
+    }
+
+    fn bind(&mut self, menu: &mut Menu, source: usize, target: usize) -> Result<()> {
+        let layout = menu.layout_mut(self.index).ok_or("Layout unavailable")?;
+        let key = source.to_string();
+        if source == target {
+            layout.mapping.remove(&key);
+        } else {
+            layout.mapping.insert(key, target.to_string());
+        }
+        self.row = LAYOUT_KEYS
+            .iter()
+            .position(|&i| i == source)
+            .ok_or("Invalid source button")?;
+        self.mode = LayoutMode::List;
+        Ok(())
+    }
+
+    fn respond(
+        &mut self,
+        menu: &mut Menu,
+        cmd: Command,
+        applets: &mut impl Applets,
+    ) -> Result<Outcome> {
+        match self.mode {
+            LayoutMode::Binding { source } => match cmd {
+                Command::Back => {
+                    self.mode = LayoutMode::List;
+                    self.row = LAYOUT_KEYS
+                        .iter()
+                        .position(|&i| i == source)
+                        .ok_or("Invalid source button")?;
+                }
+                Command::Accept => self.bind(menu, source, LAYOUT_KEYS[self.row])?,
+                _ => {}
+            },
+            LayoutMode::ConfirmRemove => match cmd {
+                Command::Back => self.mode = LayoutMode::List,
+                Command::Accept | Command::Confirm => {
+                    menu.remove_layout(self.index)?;
+                    return Ok(Outcome::Close);
+                }
+                _ => {}
+            },
+            LayoutMode::List => match cmd {
+                Command::Back => return Ok(Outcome::Close),
+                Command::Up => self.row = (self.row + REMOVE) % (REMOVE + 1),
+                Command::Down => self.row = (self.row + 1) % (REMOVE + 1),
+                Command::Left | Command::Right if self.row < RENAME => {
+                    let offset = if matches!(cmd, Command::Right) { 4 } else { 12 };
+                    self.row = (self.row + offset) % 16;
+                }
+                Command::PageUp => self.row = 0,
+                Command::PageDown => self.row = REMOVE,
+                Command::Edit if self.row < RENAME => {
+                    let key = LAYOUT_KEYS[self.row];
+                    self.bind(menu, key, key)?;
+                }
+                Command::Accept if self.row < RENAME => {
+                    self.mode = LayoutMode::Binding {
+                        source: LAYOUT_KEYS[self.row],
+                    }
+                }
+                Command::Accept if self.row == REMOVE => self.mode = LayoutMode::ConfirmRemove,
+                Command::Delete => self.mode = LayoutMode::ConfirmRemove,
+                Command::Next | Command::Accept => {
+                    let Some(layout) = menu.layout(self.index) else {
+                        return Err("Layout unavailable".into());
+                    };
+                    let req = KeyboardRequest {
+                        title: menu.text("mapping_layout_editor/rename_title").into(),
+                        hint: String::new(),
+                        initial: clean(&layout.title).chars().take(20).collect(),
+                        limit: 20,
+                        numeric: false,
+                        sensitive: false,
+                    };
+                    match keyboard(applets, &req)? {
+                        Reply::Exit => return Ok(Outcome::Exit),
+                        Reply::Cancelled => (),
+                        Reply::Submitted(name) => {
+                            menu.layout_mut(self.index)
+                                .ok_or("Layout unavailable")?
+                                .title = name
+                        }
+                    }
+                }
+                _ => {}
+            },
+        }
+        Ok(Outcome::Stay)
+    }
+}
+
 enum Dialog {
+    Layout(LayoutEditor),
     Files(Picker),
     Buttons(Chord),
 }
@@ -545,28 +855,54 @@ impl Preferences {
         })
     }
     pub fn profiles(library: &Library, host_index: usize) -> Result<Self> {
+        Self::profiles_at(library, host_index, ProfileAction::Pick)
+    }
+    pub fn profiles_at(
+        library: &Library,
+        host_index: usize,
+        action: ProfileAction,
+    ) -> Result<Self> {
         let host = library.hosts.list().get(host_index).ok_or("Unknown host")?;
+        let start = match action {
+            ProfileAction::Pick => ProfileStart::Pick,
+            ProfileAction::Manage => ProfileStart::Manage,
+            ProfileAction::New => ProfileStart::New,
+            ProfileAction::Edit => ProfileStart::Edit,
+            ProfileAction::Rename | ProfileAction::Delete => {
+                return Err("Use the host profile action".into())
+            }
+        };
         Ok(Self {
-            menu: Menu::profiles(
+            menu: Menu::profiles_at(
                 &library.settings,
                 &library.profiles,
                 host.profile_key(""),
                 Capabilities::default(),
                 &native::locale(),
+                start,
             )?,
             dialog: None,
         })
     }
-    /// For live status snapshots and auxiliary layout-editing effects.
+    /// For live status snapshots.
     pub fn menu_mut(&mut self) -> &mut Menu {
         &mut self.menu
     }
 
+    pub fn display(&self) -> Page {
+        match &self.dialog {
+            Some(Dialog::Files(picker)) => picker.display(&self.menu),
+            Some(Dialog::Buttons(chord)) => chord.display(&self.menu),
+            Some(Dialog::Layout(editor)) => editor.display(&self.menu),
+            None => menu_display(&self.menu),
+        }
+    }
+
     pub fn render(&self) -> String {
-        let text = match &self.dialog {
-            Some(Dialog::Files(picker)) => picker.draw(),
-            Some(Dialog::Buttons(chord)) => chord.draw(),
-            None => self.menu.render_ascii(WIDTH, HEIGHT),
+        let text = if self.dialog.is_some() || self.menu.confirming() {
+            console_page(&self.display())
+        } else {
+            self.menu.render_ascii(WIDTH, HEIGHT)
         };
         format!("\x1b[2J\x1b[HArtemis Switch\n\n{text}\n")
     }
@@ -585,7 +921,88 @@ impl Preferences {
         if keys == u64::MAX {
             return Ok(Outcome::Exit);
         }
-        let result = self.dispatch(physical_command(keys, library), library, home, applets);
+        let mut cmd = physical_command(keys, library);
+        if let Some(Dialog::Layout(editor)) = &mut self.dialog {
+            // Capture one physical button before applying UI swaps or shortcuts.
+            if let LayoutMode::Binding { source } = editor.mode {
+                if let Some(target) = captured(keys).first() {
+                    editor.bind(&mut self.menu, source, *target as usize)?;
+                }
+                return Ok(Outcome::Stay);
+            }
+            if keys & (1 << 11) != 0 {
+                cmd = Command::Delete;
+            }
+        } else if self.menu.confirming() && matches!(cmd, Command::Accept) {
+            cmd = Command::Confirm;
+        }
+        self.command(cmd, library, home, applets)
+    }
+
+    /// Feed the action emitted by artemis_display::Touch for the current page.
+    /// Physical buttons should go to input() for controller capture and swaps.
+    pub fn touch(&mut self, action: Action, library: &mut Library, home: &Path) -> Result<Outcome> {
+        self.touch_with(action, library, home, &mut Native)
+    }
+
+    fn touch_with(
+        &mut self,
+        action: Action,
+        library: &mut Library,
+        home: &Path,
+        applets: &mut impl Applets,
+    ) -> Result<Outcome> {
+        let cmd = match action {
+            Action::Buttons(keys) => return self.input_with(keys, library, home, applets),
+            Action::Back => Command::Back,
+            Action::Confirm => Command::Confirm,
+            Action::Tab(i) => {
+                if self.dialog.is_none() {
+                    self.menu.select_tab(i);
+                }
+                return Ok(Outcome::Stay);
+            }
+            Action::Favorite(_) => return Ok(Outcome::Stay),
+            Action::Focus(i) | Action::Activate(i) | Action::Adjust(i, _) => {
+                let enabled = match &mut self.dialog {
+                    Some(Dialog::Files(p)) if i < p.entries.len() => {
+                        p.row = i;
+                        true
+                    }
+                    Some(Dialog::Files(_)) => false,
+                    Some(Dialog::Buttons(c)) => c.focus(i),
+                    Some(Dialog::Layout(editor)) => editor.focus(i),
+                    None if matches!(action, Action::Focus(_)) => {
+                        self.menu.scroll_to(i);
+                        return Ok(Outcome::Stay);
+                    }
+                    None => self.menu.focus_row(i),
+                };
+                if !enabled {
+                    return Ok(Outcome::Stay);
+                }
+                match action {
+                    Action::Activate(_) if self.dialog.is_none() && self.menu.open_slider() => {
+                        return Ok(Outcome::Stay)
+                    }
+                    Action::Activate(_) => Command::Accept,
+                    Action::Adjust(_, dir) if dir > 0 => Command::Right,
+                    Action::Adjust(_, dir) if dir < 0 => Command::Left,
+                    _ => return Ok(Outcome::Stay),
+                }
+            }
+        };
+        self.command(cmd, library, home, applets)
+    }
+
+    fn command(
+        &mut self,
+        cmd: Command,
+        library: &mut Library,
+        home: &Path,
+        applets: &mut impl Applets,
+    ) -> Result<Outcome> {
+        let result = self.dispatch(cmd, library, home, applets);
         if result.is_err() {
             self.dialog = None;
             if self.menu.waiting() {
@@ -610,6 +1027,15 @@ impl Preferences {
     ) -> Result<Outcome> {
         if let Some(dialog) = &mut self.dialog {
             let reply = match dialog {
+                Dialog::Layout(editor) => {
+                    let outcome = editor.respond(&mut self.menu, cmd, applets)?;
+                    if outcome == Outcome::Close {
+                        self.dialog = None;
+                        self.menu.refresh_layouts();
+                        return Ok(Outcome::Stay);
+                    }
+                    return Ok(outcome);
+                }
                 Dialog::Files(picker) => picker.respond(cmd, applets)?,
                 Dialog::Buttons(chord) => chord.respond(cmd, applets)?,
             };
@@ -628,6 +1054,15 @@ impl Preferences {
             match signal {
                 Signal::Stay => return Ok(Outcome::Stay),
                 Signal::Close => return Ok(Outcome::Close),
+                Signal::Effect(Effect::EditLayout(index)) => {
+                    self.menu.layout(index).ok_or("Layout unavailable")?;
+                    self.dialog = Some(Dialog::Layout(LayoutEditor {
+                        index,
+                        row: 0,
+                        mode: LayoutMode::List,
+                    }));
+                    return Ok(Outcome::Stay);
+                }
                 Signal::Effect(effect) => return Ok(Outcome::Effect(effect)),
                 Signal::Saved(effects) => return Ok(Outcome::Saved(effects)),
                 Signal::Keyboard(req) => {
@@ -641,6 +1076,7 @@ impl Preferences {
                     self.dialog = Some(Dialog::Buttons(Chord {
                         request,
                         next: None,
+                        row: 0,
                     }));
                     return Ok(Outcome::Stay);
                 }
@@ -836,6 +1272,175 @@ mod tests {
         check_file(FileKind::Tailscale, &file).unwrap();
         fs::write(&file, vec![b'x'; 4097]).unwrap();
         assert!(check_file(FileKind::Tailscale, &file).is_err());
+    }
+
+    impl Test {
+        fn touch(&mut self, p: &mut Preferences, action: Action) -> Outcome {
+            p.touch_with(action, &mut self.lib, &self.home, &mut self.platform)
+                .unwrap()
+        }
+        fn tap(&mut self, p: &mut Preferences, row: usize) {
+            assert_eq!(self.touch(p, Action::Activate(row)), Outcome::Stay);
+        }
+    }
+
+    #[test]
+    fn profile_shortcuts_open_exact_pages_and_keep_pending_changes_local() {
+        let mut t = Test::new("shortcuts");
+        let before = t.lib.profiles.list().len();
+        let mut p = Preferences::profiles_at(&t.lib, 0, ProfileAction::New).unwrap();
+        assert_eq!(p.menu.focused_field(), Some(Field::ProfileName));
+        assert!(p.display().title.contains("Create profile"));
+        t.platform.keyboard = Some(Reply::Submitted("테스트 🎮".into()));
+        t.tap(&mut p, 0);
+        assert_eq!(p.display().rows[0].detail, "테스트 🎮");
+        assert_eq!(t.lib.profiles.list().len(), before);
+        assert_eq!(t.send(&mut p, PLUS).unwrap(), Outcome::Saved(vec![]));
+        assert_eq!(t.lib.profiles.list().len(), before + 1);
+        let mut p = Preferences::profiles_at(&t.lib, 0, ProfileAction::Edit).unwrap();
+        assert_eq!(p.display().rows[0].detail, "테스트 🎮");
+        t.platform.keyboard = Some(Reply::Submitted("Unsaved".into()));
+        t.tap(&mut p, 0);
+        assert_eq!(t.touch(&mut p, Action::Back), Outcome::Close);
+
+        let mut p = Preferences::profiles_at(&t.lib, 0, ProfileAction::Pick).unwrap();
+        let page = p.display();
+        assert_eq!(page.rows[page.selected].label, "테스트 🎮");
+        assert!(page.rows[0].label.contains("Global"));
+        assert_eq!(t.send(&mut p, B).unwrap(), Outcome::Close);
+        let mut p = Preferences::profiles_at(&t.lib, 0, ProfileAction::Manage).unwrap();
+        let page = p.display();
+        assert_eq!(page.title, "Manage profiles");
+        assert_eq!(page.rows[page.selected].label, "테스트 🎮");
+        t.tap(&mut p, page.selected);
+        t.tap(&mut p, 4); // Remove
+        let page = p.display();
+        assert!(page.confirmation.unwrap().message.contains("테스트 🎮"));
+        t.tap(&mut p, 1); // underlying list is inaccessible
+        assert_eq!(t.touch(&mut p, Action::Back), Outcome::Stay);
+        assert_eq!(t.lib.profiles.list().len(), before + 1);
+        t.stay(&mut p, &[X]);
+        assert_eq!(t.touch(&mut p, Action::Confirm), Outcome::Stay);
+        assert_eq!(t.lib.profiles.list().len(), before);
+        assert_eq!(t.touch(&mut p, Action::Back), Outcome::Close);
+        assert_eq!(ProfileStore::load(&t.home).unwrap(), t.lib.profiles);
+    }
+
+    #[test]
+    fn real_touch_hitboxes_translated_labels_slider_and_input_boundaries() {
+        let mut t = Test::new("touch");
+        t.lib.settings.global.app_locale = "ja".into();
+        t.lib.settings.stream.rumble_force = 0.5;
+        let mut p = Preferences::settings(&t.lib).unwrap();
+        let mut page = p.display();
+        // Japanese resources omit settings/language, so its label falls back.
+        assert_eq!(page.rows[0].label, "Language");
+        assert_eq!(page.rows[0].detail, "日本語");
+        assert!(page.rows.iter().any(|r| !r.label.is_ascii()));
+        assert_eq!(
+            page.tabs,
+            ["Video", "Controls & Input", "Developer Options"]
+        );
+        let mut touch = artemis_display::Touch::default();
+        assert!(touch.sample(&mut page, Some((90, 190))).is_none());
+        let action = touch.sample(&mut page, None).unwrap();
+        assert_eq!(t.touch(&mut p, action), Outcome::Stay);
+        assert_eq!(p.display().tab, 1);
+        t.tap(&mut p, 0);
+        assert!(p.display().tabs.is_empty());
+        assert_eq!(t.touch(&mut p, Action::Tab(0)), Outcome::Stay);
+        t.tap(&mut p, usize::MAX);
+        assert!(p.display().tabs.is_empty());
+        t.stay(&mut p, &[B]);
+        assert_eq!(p.display().tab, 1);
+        t.focus(&mut p, Field::Rumble);
+        let page = p.display();
+        let i = page.selected;
+        let start = page.rows[i].percent.unwrap();
+        t.tap(&mut p, i);
+        t.tap(&mut p, 1); // +
+        t.tap(&mut p, 2); // Done
+        assert_eq!(p.display().rows[i].percent, Some(start + 1));
+        assert_eq!(t.touch(&mut p, Action::Adjust(i, -1)), Outcome::Stay);
+        assert_eq!(p.display().rows[i].percent, Some(start));
+        assert_eq!(t.touch(&mut p, Action::Back), Outcome::Close);
+    }
+
+    #[test]
+    fn custom_layout_remaps_physical_buttons_and_can_reset_rename_delete() {
+        let mut t = Test::new("layout");
+        t.lib.settings.stream.swap_ui_ab = true;
+        let mut p = Preferences::settings(&t.lib).unwrap();
+        t.stay(&mut p, &[R]);
+        t.focus(&mut p, Field::MappingLayout);
+        t.stay(&mut p, &[B, Y]); // built-ins are immutable
+        assert_eq!(p.display().rows.len(), 3);
+        t.tap(&mut p, 2); // create
+        assert_eq!(p.display().rows.len(), 18);
+        assert_eq!(p.display().rows[0].label, "ZL");
+        t.stay(&mut p, &[B, A]); // physical A remains A during capture
+        assert_eq!(p.display().rows[0].detail, "A");
+        assert_eq!(p.menu.layout(2).unwrap().mapping["0"], "13");
+        t.stay(&mut p, &[Y]);
+        assert!(p.menu.layout(2).unwrap().mapping.is_empty());
+        t.tap(&mut p, 2);
+        t.tap(&mut p, 14); // Minus -> Plus
+        assert_eq!(p.menu.layout(2).unwrap().mapping["7"], "9");
+        t.stay(&mut p, &[B, 1 << 11]); // same physical key resets
+        assert!(p.menu.layout(2).unwrap().mapping.is_empty());
+        t.platform.keyboard = Some(Reply::Submitted("パッド".into()));
+        t.stay(&mut p, &[R]);
+        assert!(p.display().title.contains("パッド"));
+        t.stay(&mut p, &[B, PLUS, A]); // Back leaves layout, settings still unsaved
+        assert!(t.lib.settings.mapping_layouts.is_empty());
+        assert_eq!(t.send(&mut p, PLUS).unwrap(), Outcome::Saved(vec![]));
+        let settings = Settings::load(&t.home).unwrap();
+        assert_eq!(settings.mapping_layouts[0].mapping["7"], "9");
+        assert_eq!(settings.global.current_mapping_layout, 2);
+        let mut p = Preferences::settings(&t.lib).unwrap();
+        t.stay(&mut p, &[R]);
+        t.focus(&mut p, Field::MappingLayout);
+        t.stay(&mut p, &[B, Y, 1 << 11]);
+        assert!(p.display().confirmation.is_some());
+        assert!(p.display().footer.starts_with("A Cancel    B Remove"));
+        assert_eq!(t.touch(&mut p, Action::Back), Outcome::Stay);
+        t.tap(&mut p, REMOVE);
+        assert_eq!(t.touch(&mut p, Action::Confirm), Outcome::Stay);
+        assert!(p.menu.layout(2).is_none());
+        assert_eq!(t.lib.settings.mapping_layouts.len(), 1);
+        assert_eq!(t.send(&mut p, PLUS).unwrap(), Outcome::Saved(vec![]));
+        let settings = Settings::load(&t.home).unwrap();
+        assert_eq!(settings.global.current_mapping_layout, 0);
+        assert!(settings.mapping_layouts.is_empty());
+    }
+
+    #[test]
+    fn touch_layout_edit_keeps_later_selection_and_navigation_safe() {
+        let mut t = Test::new("layout-shift");
+        t.lib.settings.mapping_layouts = ["First", "Second"]
+            .map(|title| artemis_settings::MappingLayout {
+                title: title.into(),
+                mapping: Default::default(),
+            })
+            .to_vec();
+        t.lib.settings.global.current_mapping_layout = 3;
+        let mut p = Preferences::settings(&t.lib).unwrap();
+        assert!(p.menu.remove_layout(1).is_err());
+        t.stay(&mut p, &[R]);
+        t.focus(&mut p, Field::MappingLayout);
+        t.stay(&mut p, &[A]);
+        let page = p.display();
+        let edit = page
+            .rows
+            .iter()
+            .position(|r| r.label == "Edit" && r.detail == "First")
+            .unwrap();
+        t.tap(&mut p, edit);
+        t.tap(&mut p, REMOVE);
+        t.stay(&mut p, &[A]);
+        assert_eq!(t.send(&mut p, PLUS).unwrap(), Outcome::Saved(vec![]));
+        assert_eq!(t.lib.settings.global.current_mapping_layout, 2);
+        assert_eq!(t.lib.settings.mapping_layouts[0].title, "Second");
     }
 
     #[test]

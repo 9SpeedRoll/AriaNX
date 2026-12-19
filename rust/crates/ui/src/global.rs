@@ -17,6 +17,14 @@ pub enum Page {
     Developer,
 }
 impl Page {
+    pub(crate) const fn title(self) -> &'static str {
+        match self {
+            Self::Video => "Video",
+            Self::Controls => "Controls & Input",
+            Self::Mesh => "Mesh Network",
+            Self::Developer => "Developer Options",
+        }
+    }
     pub fn available(caps: Capabilities) -> impl Iterator<Item = Self> {
         [Self::Video, Self::Controls, Self::Mesh, Self::Developer]
             .into_iter()
@@ -68,7 +76,7 @@ impl<'a> SettingsPage<'a> {
         }
     }
     fn video(&self) -> Screen {
-        let mut screen = Screen::new(L("Video"));
+        let mut screen = Screen::new(L(self.page.title()));
         let g = &self.settings.global;
         let s = self.stream();
         let selected = APP_LOCALES
@@ -170,7 +178,7 @@ impl<'a> SettingsPage<'a> {
         screen
     }
     fn controls(&self) -> Screen {
-        let mut screen = Screen::new(L("Controls & Input"));
+        let mut screen = Screen::new(L(self.page.title()));
         let g = &self.settings.global;
         let s = self.stream();
         screen
@@ -296,7 +304,7 @@ impl<'a> SettingsPage<'a> {
         screen
     }
     fn developer(&self) -> Screen {
-        let mut screen = Screen::new(L("Developer Options"));
+        let mut screen = Screen::new(L(self.page.title()));
         let g = &self.settings.global;
         screen.section(Some(L("Developer Options"))).extend([
             Row::toggle(

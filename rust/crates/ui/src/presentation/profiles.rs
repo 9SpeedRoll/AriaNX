@@ -117,13 +117,21 @@ impl Menu {
                 *live.settings = next;
                 Ok(Signal::Saved(std::mem::take(effects)))
             }
-            Source::Host { editor, host, .. } => {
+            Source::Host {
+                editor,
+                host,
+                start,
+                ..
+            } => {
                 let mut next = live.store.clone();
                 // Keep the editor available to retry if validation or SD I/O fails.
                 let draft = editor.as_deref().ok_or_else(invalid)?;
                 let id = draft.stage(&mut next, host).map_err(|_| invalid())?;
                 persist(live, next)?;
                 *editor = None;
+                if matches!(start, ProfileStart::New | ProfileStart::Edit) {
+                    return Ok(Signal::Saved(Vec::new()));
+                }
                 self.browser(live.store, Some(&id));
                 Ok(Signal::Stay)
             }
@@ -151,6 +159,7 @@ impl Menu {
             host,
             manage,
             editor,
+            ..
         } = &mut self.source
         else {
             return Err(invalid());
