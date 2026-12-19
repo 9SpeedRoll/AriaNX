@@ -1,0 +1,346 @@
+use super::*;
+use artemis_settings::Profile;
+
+// Reserve live settings filenames irrespective of path spelling. The SD
+// card may be case-insensitive and the selected directory may alias home.
+fn protected(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return true;
+    };
+    [
+        "settings.json",
+        "artemis_stream.json",
+        "artemis_advanced_stream.json",
+        "artemis_motion.json",
+        "artemis_video_scale.json",
+        "artemis_zoom_pan.json",
+        "artemis_input.json",
+    ]
+    .iter()
+    .any(|reserved| name.eq_ignore_ascii_case(reserved))
+}
+
+fn profile<'a>(store: &'a ProfileStore, id: &str) -> io::Result<&'a Profile> {
+    store
+        .get(id)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Profile no longer exists"))
+}
+
+fn persist(live: &mut Live<'_>, next: ProfileStore) -> io::Result<()> {
+    next.save(live.home)?;
+    *live.store = next;
+    Ok(())
+}
+
+impl Menu {
+    pub(super) fn browser(&mut self, store: &ProfileStore, focus: Option<&str>) {
+        let Source::Host { host, manage, .. } = &self.source else {
+            return;
+        };
+        let c = &self.catalog;
+        let selected = store.selected_for_host(host).map_or("", |p| p.id.as_str());
+        let mut rows = Vec::new();
+        let title = if *manage {
+            if store.list().is_empty() {
+                let mut empty = Item::new(Op::Cancel, c.get("host/manage_profile_none"));
+                empty.enabled = false;
+                rows.push(empty);
+            }
+            "artemis/settings/manage_profiles"
+        } else {
+            rows.push(
+                Item::new(
+                    Op::Profile(String::new()),
+                    c.get("host/stream_profile_global"),
+                )
+                .value(if selected.is_empty() {
+                    c.get("hints/on")
+                } else {
+                    ""
+                }),
+            );
+            "host/stream_profile"
+        };
+        for p in store.list() {
+            let active = selected == p.id;
+            if !*manage && p.hidden && !active {
+                continue;
+            }
+            let (width, height) = p.dimensions(1280, 720);
+            let mut detail = format!(
+                "{}{}x{} {}fps",
+                if active { "* " } else { "" },
+                width,
+                height,
+                p.fps
+            );
+            if p.hidden {
+                detail.push_str(" / ");
+                detail.push_str(c.get("artemis/settings/profile_hidden"));
+            }
+            if p.high_resolution_may_lag() {
+                detail.push_str(" / ");
+                detail.push_str(c.get("settings/may_lag"));
+            }
+            rows.push(Item::new(Op::Profile(p.id.clone()), &p.name).value(&detail));
+        }
+        if *manage {
+            for (op, key) in [
+                (Op::Create, "artemis/settings/create_profile"),
+                (Op::Defaults, "artemis/settings/add_missing_defaults"),
+                (Op::Export, "artemis/settings/export_profiles"),
+                (Op::Import, "artemis/settings/import_profiles"),
+            ] {
+                rows.push(Item::new(op, c.get(key)));
+            }
+        } else {
+            rows.push(Item::new(
+                Op::Manage,
+                c.get("artemis/settings/manage_profiles"),
+            ));
+        }
+        self.panel = Panel::new(c.get(title), rows);
+        self.panel
+            .focus(&Op::Profile(focus.unwrap_or(selected).to_owned()));
+    }
+
+    pub(super) fn save(&mut self, live: &mut Live<'_>) -> io::Result<Signal> {
+        match &mut self.source {
+            Source::Global { draft, effects, .. } => {
+                // Preserve host and endpoint changes made outside the menu.
+                let mut next = live.settings.clone();
+                next.global = draft.global.clone();
+                next.stream = draft.stream.clone();
+                next.zoom_pan = draft.zoom_pan;
+                next.mapping_layouts = draft.mapping_layouts.clone();
+                next.save(live.home)?;
+                *live.settings = next;
+                Ok(Signal::Saved(std::mem::take(effects)))
+            }
+            Source::Host { editor, host, .. } => {
+                let mut next = live.store.clone();
+                // Keep the editor available to retry if validation or SD I/O fails.
+                let draft = editor.as_deref().ok_or_else(invalid)?;
+                let id = draft.stage(&mut next, host).map_err(|_| invalid())?;
+                persist(live, next)?;
+                *editor = None;
+                self.browser(live.store, Some(&id));
+                Ok(Signal::Stay)
+            }
+        }
+    }
+
+    pub(super) fn browser_command(
+        &mut self,
+        cmd: Command,
+        live: &mut Live<'_>,
+    ) -> io::Result<Signal> {
+        let selected = self.panel.selected().cloned().ok_or_else(invalid)?;
+        let op = match (selected, cmd) {
+            (Op::Profile(id), Command::Edit) if !id.is_empty() => Op::Edit(id),
+            (Op::Profile(id), Command::Delete) if !id.is_empty() => Op::Delete(id),
+            (Op::Profile(id), Command::Save) if !id.is_empty() => Op::Rename(id),
+            (op, Command::Accept) => op,
+            _ => return Ok(Signal::Stay),
+        };
+        self.profile_action(op, live)
+    }
+
+    pub(super) fn profile_action(&mut self, op: Op, live: &mut Live<'_>) -> io::Result<Signal> {
+        let Source::Host {
+            host,
+            manage,
+            editor,
+        } = &mut self.source
+        else {
+            return Err(invalid());
+        };
+        let c = &self.catalog;
+        match op {
+            Op::Profile(id) if *manage => {
+                let p = profile(live.store, &id)?;
+                self.modal = Some(Panel::new(
+                    &format!("{} / {}", c.get("host/manage_profile"), p.name),
+                    vec![
+                        Item::new(Op::Edit(id.clone()), c.get("common/edit")),
+                        Item::new(Op::Rename(id.clone()), c.get("host/rename_profile")),
+                        Item::new(
+                            Op::Duplicate(id.clone()),
+                            c.get("artemis/settings/duplicate_profile"),
+                        ),
+                        Item::new(
+                            Op::Hide(id.clone()),
+                            c.get(if p.hidden {
+                                "artemis/settings/show_profile"
+                            } else {
+                                "artemis/settings/hide_profile"
+                            }),
+                        ),
+                        Item::new(Op::Delete(id), c.get("common/remove")),
+                    ],
+                ));
+            }
+            Op::Profile(id) => {
+                if !id.is_empty() {
+                    profile(live.store, &id)?;
+                }
+                let mut next = live.store.clone();
+                next.select_for_host(host, &id);
+                persist(live, next)?;
+                return Ok(Signal::Saved(Vec::new()));
+            }
+            Op::Manage => {
+                *manage = true;
+                self.browser(live.store, None)
+            }
+            Op::Create | Op::Edit(_) => {
+                let ed = if let Op::Edit(id) = op {
+                    ProfileEditor::edit(live.settings, live.store, &id, self.caps)
+                        .map_err(|_| invalid())?
+                } else {
+                    ProfileEditor::create(live.settings, self.caps)
+                };
+                *editor = Some(Box::new(ed));
+                self.form(None)
+            }
+            Op::Rename(id) => {
+                let p = profile(live.store, &id)?;
+                self.pending = Some(Pending::Rename(id));
+                return Ok(Signal::Keyboard(KeyboardRequest {
+                    title: c.get("host/rename_profile_title").into(),
+                    hint: String::new(),
+                    initial: p.name.chars().take(40).collect(),
+                    limit: 40,
+                    numeric: false,
+                    sensitive: false,
+                }));
+            }
+            Op::Duplicate(id) => {
+                let mut next = live.store.clone();
+                let copy = next.duplicate(&id, "").ok_or_else(invalid)?;
+                persist(live, next)?;
+                self.browser(live.store, Some(&copy));
+            }
+            Op::Hide(id) => {
+                let mut next = live.store.clone();
+                let mut p = profile(&next, &id)?.clone();
+                p.hidden = !p.hidden;
+                next.update(p);
+                persist(live, next)?;
+                self.browser(live.store, Some(&id));
+            }
+            Op::Delete(id) => {
+                let name = &profile(live.store, &id)?.name;
+                self.modal = Some(Panel::new(
+                    &format!("{} / {name}", c.get("host/delete_profile_message")),
+                    vec![
+                        Item::new(Op::Cancel, c.get("common/cancel")),
+                        Item::new(Op::Remove(id), c.get("common/remove")),
+                    ],
+                ));
+            }
+            Op::Remove(id) => {
+                let mut next = live.store.clone();
+                if !next.remove(&id) {
+                    return Err(invalid());
+                }
+                persist(live, next)?;
+                self.browser(live.store, None);
+            }
+            Op::Defaults => {
+                let mut next = live.store.clone();
+                let count = next.add_missing_defaults();
+                if count == 0 {
+                    self.message = c.get("artemis/settings/add_missing_defaults_none").into()
+                } else {
+                    persist(live, next)?;
+                    self.message = format!(
+                        "{} ({count})",
+                        c.get("artemis/settings/add_missing_defaults_done")
+                    );
+                    self.browser(live.store, None);
+                }
+            }
+            Op::Import => return Ok(self.file(FileKind::Import)),
+            Op::Overwrite(path) => self.export(live.store, &path)?,
+            Op::Export => return Ok(self.file(FileKind::Export)),
+            _ => return Err(invalid()),
+        }
+        Ok(Signal::Stay)
+    }
+
+    pub(super) fn rename(
+        &mut self,
+        id: String,
+        name: String,
+        live: &mut Live<'_>,
+    ) -> io::Result<Signal> {
+        if name.is_empty() {
+            return Ok(Signal::Stay);
+        }
+        if name.contains('\0') || name.chars().count() > 40 {
+            return Err(invalid());
+        }
+        let mut next = live.store.clone();
+        if !next.rename(&id, &name) {
+            return Err(invalid());
+        }
+        persist(live, next)?;
+        self.browser(live.store, Some(&id));
+        Ok(Signal::Stay)
+    }
+
+    fn export(&mut self, store: &ProfileStore, path: &Path) -> io::Result<()> {
+        store.export_json(path)?;
+        self.message = format!(
+            "{} {}",
+            self.catalog.get("artemis/settings/export_profiles_done"),
+            path.display()
+        );
+        Ok(())
+    }
+
+    pub(super) fn transfer(
+        &mut self,
+        kind: FileKind,
+        path: PathBuf,
+        live: &mut Live<'_>,
+    ) -> io::Result<Signal> {
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            return Err(invalid());
+        }
+        match kind {
+            FileKind::Import => {
+                let mut next = live.store.clone();
+                let count = next.import_json(path, true)?;
+                persist(live, next)?;
+                self.browser(live.store, None);
+                self.message = format!(
+                    "{} ({count})",
+                    self.catalog.get("artemis/settings/import_profiles_done")
+                );
+            }
+            FileKind::Export if protected(&path) => return Err(invalid()),
+            FileKind::Export if path.try_exists()? => {
+                let name = path.file_name().ok_or_else(invalid)?.to_string_lossy();
+                let title = format!(
+                    "{} / {name}",
+                    self.catalog.get("artemis/settings/export_profiles")
+                );
+                self.modal = Some(Panel::new(
+                    &title,
+                    vec![
+                        Item::new(Op::Cancel, self.catalog.get("common/cancel")),
+                        Item::new(Op::Overwrite(path), self.catalog.get("common/confirm")),
+                    ],
+                ));
+            }
+            FileKind::Export => self.export(live.store, &path)?,
+            _ => return Err(invalid()),
+        }
+        Ok(Signal::Stay)
+    }
+}

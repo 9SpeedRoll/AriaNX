@@ -1,0 +1,14 @@
+[package]
+name = "artemis-migration"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+artemis-library = { path = "../library" }
+artemis-pairing = { path = "../pairing" }
+artemis-settings = { path = "../settings" }
+zeroize = "1"
+
+[dev-dependencies]
+serde_json = "1"

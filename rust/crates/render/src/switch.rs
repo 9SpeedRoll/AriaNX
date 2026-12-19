@@ -1,0 +1,472 @@
+use super::{DisplayTransform, Draw, Error, Geometry, ScaleMode, Size};
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicPtr, Ordering};
+
+// Only the main thread reads/writes this slot. It owns a complete renderer
+// if a timed-out GPU fence prevented release of its swapchain and mappings.
+static QUARANTINE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+const VERTEX: &[u8] = include_bytes!("../../../../resources/shaders/basic_vsh.dksh");
+const FRAGMENT: &[u8] = include_bytes!("../../../../resources/shaders/texture_fsh.dksh");
+
+/// Metadata for the block-linear NV12 backing store. These are addresses,
+/// never dereferenced by Rust. The decoder's AVFrame owns the storage.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Mapping {
+    base: usize,
+    y: usize,
+    uv: usize,
+    size: u32,
+    pitch: [i32; 2],
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<Mapping>() == 40);
+    assert!(std::mem::offset_of!(Mapping, pitch) == 28);
+};
+
+impl Mapping {
+    /// deko3d video images have two 64-byte x 8-row GOBs per tile.
+    /// Reject cropped, padded-to-a-different-pitch or truncated surfaces.
+    fn chroma_offset(self, g: Geometry) -> Option<u32> {
+        let Size { width, height } = g.source();
+        if width % 2 != 0
+            || height % 2 != 0
+            || self.base == 0
+            || self.y != self.base
+            || !self.base.is_multiple_of(4096)
+            || !self.size.is_multiple_of(4096)
+        {
+            return None;
+        }
+        self.base.checked_add(self.size as usize)?;
+        let offset = u32::try_from(self.uv.checked_sub(self.y)?).ok()?;
+        let stride = (width as u32).next_multiple_of(64);
+        if self
+            .pitch
+            .iter()
+            .any(|&line| line != 0 && !(width..=stride as i32).contains(&line))
+        {
+            return None;
+        }
+        let plane_size = |rows: i32| stride * (rows as u32).next_multiple_of(16);
+        if !offset.is_multiple_of(512)
+            || offset < plane_size(height)
+            || self.size.checked_sub(offset)? < plane_size(height / 2)
+        {
+            return None;
+        }
+        Some(offset)
+    }
+}
+
+#[cfg(not(test))]
+mod ffi {
+    use super::{c_void, Draw, Mapping};
+
+    unsafe extern "C" {
+        pub fn threadGetCurHandle() -> u32;
+        pub fn envGetMainThreadHandle() -> u32;
+        pub fn artemis_suspend_console() -> bool;
+        pub fn artemis_resume_console();
+        pub fn ar_video_open(
+            w: u32,
+            h: u32,
+            screen_w: u32,
+            screen_h: u32,
+            vs: *const u8,
+            vs_size: u32,
+            fs: *const u8,
+            fs_size: u32,
+        ) -> *mut c_void;
+        pub fn ar_video_mapping(frame: *const c_void, mapping: *mut Mapping) -> bool;
+        pub fn ar_video_present_nvtegra(
+            handle: *mut c_void,
+            frame: *const c_void,
+            offset: u32,
+            draw: *const Draw,
+        ) -> i32;
+        pub fn ar_video_close(handle: *mut c_void, timeout_ns: i64) -> bool;
+        pub fn ar_video_present(
+            handle: *mut c_void,
+            y: *const u8,
+            uv: *const u8,
+            draw: *const Draw,
+        ) -> bool;
+    }
+}
+
+/// Exclusive access to the application's default window. A suspended console
+/// cannot be suspended again, including during a partially failed open.
+struct Display {
+    resume: bool,
+}
+
+impl Display {
+    fn acquire() -> Result<Self, Error> {
+        // SAFETY: libnx initializes thread handles before app entry. Only the main
+        // thread may read or change the process-wide console in main.c.
+        if Renderer::recover_display() && unsafe { ffi::artemis_suspend_console() } {
+            Ok(Self { resume: true })
+        } else {
+            Err(Error::DisplayBusy)
+        }
+    }
+}
+
+impl Drop for Display {
+    fn drop(&mut self) {
+        // SAFETY: Only the main thread can acquire this guard. Renderer is !Send.
+        if self.resume {
+            unsafe { ffi::artemis_resume_console() }
+        }
+    }
+}
+
+/// The renderer must be opened, used and dropped on the libnx main thread.
+/// Drop and reopen when the video resolution or docking state changes.
+pub struct Renderer {
+    handle: NonNull<c_void>,
+    geometry: Geometry,
+    failed: bool,
+    display: Display,
+}
+
+impl Renderer {
+    /// Call on the main thread after dropping a failed renderer. Returns false
+    /// while a GPU timeout still prevents returning the window to the console.
+    /// In that state keep console output suspended and poll again from the
+    /// applet loop. Opening another renderer also checks for a late fence.
+    pub fn recover_display() -> bool {
+        // SAFETY: libnx initializes these handles before application entry.
+        if unsafe { ffi::threadGetCurHandle() != ffi::envGetMainThreadHandle() } {
+            return false;
+        }
+        let handle = QUARANTINE.load(Ordering::Relaxed);
+        if handle.is_null() {
+            return true;
+        }
+        // SAFETY: only this thread uses the quarantine slot. Failed close
+        // retains full ownership there. Never wait a second time on a stall.
+        if !unsafe { ffi::ar_video_close(handle, 0) } {
+            return false;
+        }
+        QUARANTINE.store(std::ptr::null_mut(), Ordering::Relaxed);
+        // SAFETY: the swapchain has released its window and no other renderer
+        // can open until the console has resumed.
+        unsafe { ffi::artemis_resume_console() }
+        true
+    }
+
+    pub fn open(source: Size, docked: bool) -> Result<Self, Error> {
+        let geometry = Geometry::new(source, docked)?;
+        let display = Display::acquire()?;
+        let screen = geometry.screen();
+        // SAFETY: dimensions are positive, bounded by Geometry, and the bundled
+        // DKSH blobs are static. Native open cleans up partial allocations on error.
+        let ptr = unsafe {
+            ffi::ar_video_open(
+                source.width as u32,
+                source.height as u32,
+                screen.width as u32,
+                screen.height as u32,
+                VERTEX.as_ptr(),
+                VERTEX.len() as u32,
+                FRAGMENT.as_ptr(),
+                FRAGMENT.len() as u32,
+            )
+        };
+        Ok(Self {
+            handle: NonNull::new(ptr).ok_or(Error::Device)?,
+            geometry,
+            failed: false,
+            display,
+        })
+    }
+
+    pub fn geometry(&self) -> Geometry {
+        self.geometry
+    }
+
+    /// Sample a block-linear NVTEGRA frame directly. Ok(false) asks the caller
+    /// to fall back to Frame::to_nv12. The native renderer keeps a separate
+    /// AVFrame reference until its GPU work has completed.
+    #[cfg(not(test))]
+    pub fn present_nvtegra(
+        &mut self,
+        frame: &artemis_decoder::ffmpeg::Frame,
+        force_full: bool,
+        mode: ScaleMode,
+        transform: DisplayTransform,
+    ) -> Result<bool, Error> {
+        if self.failed {
+            return Err(Error::Device);
+        }
+        let size = self.geometry.source();
+        if frame.width() != size.width as usize || frame.height() != size.height as usize {
+            return Err(Error::InvalidDimensions);
+        }
+        let mut mapping = Mapping::default();
+        // SAFETY: frame owns the AVFrame for both calls. The native query checks
+        // the hardware format and backing references before filling metadata.
+        if !frame.hardware() || !unsafe { ffi::ar_video_mapping(frame.as_ptr(), &mut mapping) } {
+            return Ok(false);
+        }
+        let Some(offset) = mapping.chroma_offset(self.geometry) else {
+            return Ok(false);
+        };
+        let color = frame.color(force_full).transform();
+        let draw = Draw::new(
+            self.geometry.plan(mode, transform),
+            color.matrix,
+            color.offset,
+        )?;
+        // SAFETY: the checked offset and dimensions describe this same frame.
+        // C additionally checks both DK image extents before binding any storage.
+        match unsafe {
+            ffi::ar_video_present_nvtegra(self.handle.as_ptr(), frame.as_ptr(), offset, &draw)
+        } {
+            1 => Ok(true),
+            0 => Ok(false),
+            _ => {
+                self.failed = true;
+                Err(Error::Device)
+            }
+        }
+    }
+
+    /// Upload tightly packed NV12. Plane bytes are copied before return. A device
+    /// error is terminal for this instance, including a fence wait timeout.
+    pub fn present(
+        &mut self,
+        y: &[u8],
+        uv: &[u8],
+        matrix: [[f32; 3]; 3],
+        offset: [f32; 3],
+        mode: ScaleMode,
+        transform: DisplayTransform,
+    ) -> Result<(), Error> {
+        if self.failed {
+            return Err(Error::Device);
+        }
+        self.geometry.validate(y, uv)?;
+        let draw = Draw::new(self.geometry.plan(mode, transform), matrix, offset)?;
+        // SAFETY: handle is unique and live, plane sizes match the native allocation.
+        // C copies both planes and the uniform bytes. No input pointers escape.
+        if unsafe { ffi::ar_video_present(self.handle.as_ptr(), y.as_ptr(), uv.as_ptr(), &draw) } {
+            Ok(())
+        } else {
+            self.failed = true;
+            Err(Error::Device)
+        }
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        // SAFETY: this is the unique live handle. If the GPU hasn't retired
+        // its commands, keep every allocation and the window together.
+        let timeout = if self.failed { 0 } else { 1_000_000_000 };
+        let handle = self.handle.as_ptr();
+        if !unsafe { ffi::ar_video_close(handle, timeout) } {
+            self.display.resume = false;
+            QUARANTINE.store(handle, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod ffi {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+    static CONSOLE: AtomicBool = AtomicBool::new(true);
+    static OPEN: AtomicBool = AtomicBool::new(false);
+    static SIGNALED: AtomicBool = AtomicBool::new(true);
+    static FRAME_HELD: AtomicBool = AtomicBool::new(false);
+    static FAIL: AtomicBool = AtomicBool::new(true);
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    pub unsafe fn threadGetCurHandle() -> u32 {
+        1
+    }
+    pub unsafe fn envGetMainThreadHandle() -> u32 {
+        1
+    }
+    pub unsafe fn artemis_suspend_console() -> bool {
+        CONSOLE.swap(false, SeqCst)
+    }
+    pub unsafe fn artemis_resume_console() {
+        assert!(!OPEN.load(SeqCst));
+        assert!(!CONSOLE.swap(true, SeqCst));
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn ar_video_open(
+        w: u32,
+        h: u32,
+        sw: u32,
+        sh: u32,
+        _: *const u8,
+        _: u32,
+        _: *const u8,
+        _: u32,
+    ) -> *mut c_void {
+        assert!(!CONSOLE.load(SeqCst));
+        assert_eq!((w, h, sw, sh), (2, 2, 1280, 720));
+        if FAIL.load(SeqCst) {
+            return std::ptr::null_mut();
+        }
+        assert!(!OPEN.swap(true, SeqCst));
+        NonNull::dangling().as_ptr()
+    }
+    pub unsafe fn ar_video_close(_: *mut c_void, timeout_ns: i64) -> bool {
+        assert!(OPEN.load(SeqCst));
+        assert!(!CONSOLE.load(SeqCst));
+        if !SIGNALED.load(SeqCst) {
+            assert_eq!(timeout_ns, 0);
+            return false;
+        }
+        FRAME_HELD.store(false, SeqCst);
+        OPEN.store(false, SeqCst);
+        true
+    }
+    pub unsafe fn ar_video_present(
+        _: *mut c_void,
+        _: *const u8,
+        _: *const u8,
+        _: *const Draw,
+    ) -> bool {
+        assert!(OPEN.load(SeqCst));
+        FRAME_HELD.store(true, SeqCst);
+        CALLS.fetch_add(1, SeqCst);
+        !FAIL.load(SeqCst)
+    }
+
+    #[test]
+    fn display_ownership_and_error_recovery() {
+        let open = || Renderer::open(Size::new(2, 2), false);
+        assert!(matches!(open(), Err(Error::Device)));
+        assert!(CONSOLE.load(SeqCst));
+        FAIL.store(false, SeqCst);
+        let mut renderer = open().unwrap();
+        assert!(matches!(open(), Err(Error::DisplayBusy)));
+        let mut present = |uv: &[u8]| {
+            renderer.present(
+                &[0; 4],
+                uv,
+                [[0.; 3]; 3],
+                [0.; 3],
+                ScaleMode::Fit,
+                DisplayTransform::default(),
+            )
+        };
+        assert_eq!(present(&[]), Err(Error::InvalidPlanes));
+        assert_eq!(present(&[0; 2]), Ok(()));
+        FAIL.store(true, SeqCst);
+        assert_eq!(present(&[0; 2]), Err(Error::Device));
+        assert_eq!(present(&[0; 2]), Err(Error::Device));
+        assert_eq!(CALLS.load(SeqCst), 2);
+        SIGNALED.store(false, SeqCst);
+        drop(renderer);
+        assert!(!Renderer::recover_display());
+        assert!(matches!(open(), Err(Error::DisplayBusy)));
+        assert!(OPEN.load(SeqCst));
+        assert!(FRAME_HELD.load(SeqCst));
+        assert!(!CONSOLE.load(SeqCst));
+
+        SIGNALED.store(true, SeqCst);
+        assert!(Renderer::recover_display());
+        assert!(Renderer::recover_display());
+        assert!(!OPEN.load(SeqCst));
+        assert!(!FRAME_HELD.load(SeqCst));
+        assert!(CONSOLE.load(SeqCst));
+        FAIL.store(false, SeqCst);
+        drop(open().unwrap());
+        assert!(CONSOLE.load(SeqCst));
+    }
+
+    #[test]
+    fn validates_nvtegra_video_tile_extents() {
+        let width = 1920;
+        let g = Geometry::new(Size::new(width, 1080), true).unwrap();
+        let base = 4096;
+        let offset = 1920 * 1088;
+        let map = Mapping {
+            base,
+            y: base,
+            uv: base + offset,
+            size: (offset + 1920 * 544).next_multiple_of(4096) as u32,
+            pitch: [1920; 2],
+        };
+        assert_eq!(map.chroma_offset(g), Some(offset as u32));
+        for bad in [
+            Mapping {
+                size: map.size - 4096,
+                ..map
+            },
+            Mapping {
+                size: map.size - 1,
+                ..map
+            },
+            Mapping {
+                base: base + 1,
+                y: base + 1,
+                ..map
+            },
+            Mapping {
+                y: base + 64,
+                ..map
+            },
+            Mapping {
+                uv: map.uv + 1,
+                ..map
+            },
+            Mapping {
+                uv: map.uv - 512,
+                ..map
+            },
+            Mapping {
+                uv: base - 512,
+                ..map
+            },
+            Mapping {
+                uv: usize::MAX,
+                ..map
+            },
+            Mapping {
+                pitch: [3840; 2],
+                ..map
+            },
+        ] {
+            assert_eq!(bad.chroma_offset(g), None);
+        }
+        let handheld = Geometry::new(Size::new(1280, 720), false).unwrap();
+        let padded = 1280 * 736;
+        let map = Mapping {
+            base,
+            y: base,
+            uv: base + padded,
+            size: (padded + 1280 * 368).next_multiple_of(4096) as u32,
+            pitch: [1280; 2],
+        };
+        assert_eq!(map.chroma_offset(handheld), Some(padded as u32));
+        let odd = Geometry::new(Size::new(1919, 1080), false).unwrap();
+        assert_eq!(map.chroma_offset(odd), None);
+    }
+
+    #[test]
+    fn embedded_shader_sizes_include_control_and_code() {
+        for shader in [VERTEX, FRAGMENT] {
+            assert_eq!(&shader[..4], b"DKSH");
+            let control = u32::from_le_bytes(shader[8..12].try_into().unwrap());
+            let code = u32::from_le_bytes(shader[12..16].try_into().unwrap());
+            assert_eq!(shader.len(), control as usize + code as usize);
+            assert_eq!(control % 256, 0);
+            assert_eq!(code % 256, 0);
+        }
+    }
+}

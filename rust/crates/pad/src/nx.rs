@@ -1,4 +1,4 @@
-use crate::{sample::hid::Raw, Backend, Pads, Peripherals, Sample};
+use crate::{sample::hid::Raw, Backend, Pads, Sample};
 use artemis_input::{Motors, MAX_CONTROLLERS};
 use std::{
     marker::PhantomData,
@@ -9,7 +9,6 @@ use std::{
 extern "C" {
     fn artemis_pad_open() -> u32;
     fn artemis_pad_sample(out: *mut Raw, capacity: u32) -> u32;
-    fn artemis_pad_peripherals(out: *mut Peripherals);
     fn artemis_pad_rumble(device: u32, low: u16, high: u16, left: u16, right: u16) -> u32;
     fn artemis_pad_suspend() -> u32;
     fn artemis_pad_close();
@@ -39,14 +38,6 @@ impl Pads<Libnx> {
 }
 
 impl Backend for Libnx {
-    fn peripherals(&mut self) -> Peripherals {
-        let mut frame = Peripherals::default();
-        // SAFETY: the shim writes one matching repr(C) record and retains no pointer.
-        unsafe {
-            artemis_pad_peripherals(&mut frame);
-        }
-        frame
-    }
     fn sample(&mut self, out: &mut [Sample; MAX_CONTROLLERS]) -> usize {
         let mut raw = [Raw::default(); MAX_CONTROLLERS];
         // SAFETY: the shim writes at most capacity Raw records and retains no pointer.
