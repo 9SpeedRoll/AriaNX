@@ -8,12 +8,31 @@ use std::{
 
 use crate::{Cancellation, Error, Request, Transport, CANCEL_POLL};
 
+mod workers;
+static NETWORK: workers::Network = workers::Network::new();
+
+/// Permanently stop the Switch transport, wait for active requests to release
+/// their sockets and join every resolver. Safe to call more than once.
+///
+/// Call on the main thread after signalling cancellation and before returning
+/// to libnx for socketExit(). Never call from a request's cancellation callback.
+/// A pending OS lookup may delay shutdown beyond its original request deadline.
+pub fn shutdown_switch_transport() {
+    NETWORK.shutdown();
+}
+
+const MAX_INFORMATIONAL: usize = 8;
+const MAX_HEAD_BYTES: usize = 32 * 1024;
+
 impl Transport {
     pub(super) fn send_inner(
         &self,
         request: Request<'_>,
         cancelled: Cancellation<'_>,
     ) -> Result<Vec<u8>, Error> {
+        // Declared first so all sockets and channel receivers drop before
+        // shutdown is allowed to return, including on errors and cancellation.
+        let guard = NETWORK.begin()?;
         let start = Instant::now();
         let deadline = start + Duration::from_millis(request.timeout_ms.into());
         let connect_ms = request.connect_timeout_ms.unwrap_or(request.timeout_ms);
@@ -26,7 +45,7 @@ impl Transport {
             return Err(Error::InvalidRequest);
         }
         let stream = Socket {
-            tcp: connect(host, port, connect_by, cancelled)?,
+            tcp: connect(&guard, host, port, connect_by, cancelled)?,
             deadline,
             cancelled,
         };
@@ -62,6 +81,7 @@ impl Transport {
 }
 
 fn connect(
+    guard: &workers::RequestGuard<'_>,
     host: &str,
     port: u16,
     deadline: Instant,
@@ -72,20 +92,29 @@ fn connect(
             return dial([SocketAddr::new(ip, port)], deadline);
         }
     }
-    // Neither getaddrinfo nor connect_timeout can poll our callback. The
-    // worker owns only the address. If abandoned, it drops any late socket
-    // without ever receiving credentials or sending a request.
     let host = host.to_owned();
+    run_worker(guard, deadline, cancelled, move || {
+        let addresses = (host.as_str(), port)
+            .to_socket_addrs()
+            .map_err(|_| Error::Connection)?;
+        dial(addresses, deadline)
+    })
+}
+
+fn run_worker(
+    guard: &workers::RequestGuard<'_>,
+    deadline: Instant,
+    cancelled: Cancellation<'_>,
+    task: impl FnOnce() -> Result<TcpStream, Error> + Send + 'static,
+) -> Result<TcpStream, Error> {
+    poll_timeout(deadline, cancelled)?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    std::thread::Builder::new()
-        .spawn(move || {
-            let result = (host.as_str(), port)
-                .to_socket_addrs()
-                .map_err(|_| Error::Connection)
-                .and_then(|addresses| dial(addresses, deadline));
-            let _ = tx.send(result);
+    guard.spawn(|| {
+        std::thread::Builder::new().spawn(move || {
+            // A late socket is dropped here without receiving any credentials.
+            let _ = tx.send(task());
         })
-        .map_err(|_| Error::Connection)?;
+    })?;
     loop {
         let wait = poll_timeout(deadline, cancelled)?;
         match rx.recv_timeout(wait) {
@@ -237,27 +266,41 @@ fn read_line(input: &mut impl BufRead, buffer: &mut Vec<u8>, cap: usize) -> Resu
 
 fn response(mut input: impl BufRead, max: usize) -> Result<Vec<u8>, Error> {
     let mut head = Vec::new();
-    while read_line(&mut input, &mut head, 32 * 1024)? != 2 {}
-    let mut headers = [httparse::EMPTY_HEADER; 100];
-    let mut response = httparse::Response::new(&mut headers);
-    if !response
-        .parse(&head)
-        .map_err(|_| Error::Http)?
-        .is_complete()
-    {
-        return Err(Error::Http);
+    let mut budget = MAX_HEAD_BYTES;
+    for _ in 0..=MAX_INFORMATIONAL {
+        head.clear();
+        while read_line(&mut input, &mut head, budget)? != 2 {}
+        budget -= head.len();
+        let mut headers = [httparse::EMPTY_HEADER; 100];
+        let mut response = httparse::Response::new(&mut headers);
+        if !response
+            .parse(&head)
+            .map_err(|_| Error::Http)?
+            .is_complete()
+        {
+            return Err(Error::Http);
+        }
+        let status = response.code.ok_or(Error::Http)?;
+        match status {
+            // This transport never switches protocols.
+            101 => return Err(Error::Status(101)),
+            100..=199 => continue,
+            204 => return Ok(Vec::new()),
+            200..=299 => return read_body(input, response.headers, max),
+            _ => return Err(Error::Status(status)),
+        }
     }
-    let status = response.code.ok_or(Error::Http)?;
-    if !(200..300).contains(&status) {
-        return Err(Error::Status(status));
-    }
-    if status == 204 {
-        return Ok(Vec::new());
-    }
+    Err(Error::Http)
+}
 
+fn read_body(
+    mut input: impl BufRead,
+    headers: &[httparse::Header<'_>],
+    max: usize,
+) -> Result<Vec<u8>, Error> {
     let mut length = None;
     let mut chunked = false;
-    for header in response.headers {
+    for header in headers {
         if header.name.eq_ignore_ascii_case("Content-Length") {
             if length.is_some() || !header.value.iter().all(u8::is_ascii_digit) {
                 return Err(Error::Http);
@@ -291,7 +334,7 @@ fn response(mut input: impl BufRead, max: usize) -> Result<Vec<u8>, Error> {
                 };
                 if size == 0 {
                     line.clear();
-                    while read_line(&mut input, &mut line, 32 * 1024)? != 2 {}
+                    while read_line(&mut input, &mut line, MAX_HEAD_BYTES)? != 2 {}
                     break;
                 }
                 append_exact(&mut input, &mut body, size, max)?;
@@ -328,4 +371,25 @@ fn append_exact(
         return Err(Error::Http);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn interim_heads_share_count_and_byte_budgets() {
+        let hints = "HTTP/1.1 103 Early Hints\r\n\r\n";
+        let end = "HTTP/1.1 204 No Content\r\n\r\n";
+        let valid = hints.repeat(MAX_INFORMATIONAL) + end;
+        assert_eq!(response(valid.as_bytes(), 0), Ok(Vec::new()));
+        let excess = hints.to_owned() + &valid;
+        assert_eq!(response(excess.as_bytes(), 0), Err(Error::Http));
+        let large = format!(
+            "HTTP/1.1 103 Early Hints\r\nX: {}\r\n\r\n",
+            "x".repeat(MAX_HEAD_BYTES / 2)
+        );
+        let excess = large.repeat(2) + end;
+        assert_eq!(response(excess.as_bytes(), 0), Err(Error::Http));
+        assert_eq!(response(hints.as_bytes(), 0), Err(Error::Http));
+    }
 }
