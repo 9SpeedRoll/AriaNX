@@ -1,0 +1,461 @@
+use crate::{
+    relay::Relay,
+    state::{Identity, Kdf, StateStore},
+    transport::Network,
+};
+use artemis_remote::{
+    ports::{split_target, Mapping, PortMap},
+    Peer, Provider, ProviderId, Routes, Target,
+};
+use artemis_tailscale::{
+    auth,
+    control::{parse_key, Directory},
+    Key, CAPABILITY,
+};
+use std::{
+    net::Ipv4Addr,
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::{Arc, Mutex},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tsnx_core::{
+    control::{client::ControlConfig, CAPABILITY_VERSION},
+    engine::{Engine, EngineConfig, Event},
+    time::Instant as Tick,
+};
+use zeroize::Zeroizing;
+
+const _: () = assert!(CAPABILITY_VERSION as u32 == CAPABILITY);
+
+/// Explicit application configuration. No environment or account discovery.
+pub struct Config {
+    pub root: PathBuf,
+    pub host: String,
+    pub port: u16,
+    pub hostname: String,
+    /// Canonical mkey. Empty permits fetching over authenticated TLS.
+    pub control_key: String,
+    /// None reuses an existing registration. Some requests login-file loading.
+    pub auth_file: Option<PathBuf>,
+    pub direct: bool,
+}
+
+fn create_engine(cfg: &Config, id: &Identity, auth_key: Option<String>) -> Result<Engine, String> {
+    if cfg.port == 0
+        || cfg.host.is_empty()
+        || cfg.host.len() > 253
+        || !cfg
+            .host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+    {
+        return Err("invalid control host".into());
+    }
+    let pinned_key = if cfg.control_key.is_empty() {
+        None
+    } else {
+        Some(
+            parse_key("mkey:", &cfg.control_key)
+                .filter(|k| *k != [0; 32])
+                .ok_or("invalid control key")?,
+        )
+    };
+    let mut seed = Zeroizing::new([0; 32]);
+    getrandom::fill(&mut *seed).map_err(|_| "entropy unavailable")?;
+    tsnx_core::rng::seed(&seed);
+    let control = ControlConfig {
+        url: format!("https://{}:{}", cfg.host, cfg.port),
+        auth_key,
+        hostname: cfg.hostname.clone(),
+        extra_roots: vec![],
+        pinned_key,
+    };
+    let mut engine = Engine::new(
+        EngineConfig {
+            control,
+            machine_private: *id.machine(),
+            node_private: *id.node(),
+            disco_private: *id.disco(),
+        },
+        Tick::from_nanos(0),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "invalid clock")?,
+    )?;
+    engine.set_accept_routes(true);
+    Ok(engine)
+}
+
+type Reply = Result<(), String>;
+enum Command {
+    Activate(Target, [Mapping; 3]),
+    Ports(Target, Vec<Mapping>),
+    Release(Target),
+}
+struct Request {
+    command: Command,
+    reply: Sender<Reply>,
+}
+// A paused UI must never accumulate a queue of whole peer maps.
+type Snapshot = Arc<Mutex<Option<Vec<Peer>>>>;
+struct Worker {
+    commands: Sender<Request>,
+    snapshots: Snapshot,
+    join: JoinHandle<()>,
+}
+/// Constructing or registering this provider is inert. Only explicit selection
+/// through Manager starts the background driver.
+pub struct RustProvider {
+    config: Config,
+    password: Option<Zeroizing<Vec<u8>>>,
+    peers: Vec<Peer>,
+    worker: Option<Worker>,
+}
+impl RustProvider {
+    pub fn new(config: Config) -> Self {
+        Self {
+            config,
+            password: None,
+            peers: vec![],
+            worker: None,
+        }
+    }
+    pub fn unlock(&mut self, password: Zeroizing<Vec<u8>>) {
+        self.password = Some(password);
+    }
+    fn request(&mut self, command: Command) -> Reply {
+        let worker = self.worker.as_ref().ok_or("Tailscale stopped")?;
+        let (reply, rx) = mpsc::channel();
+        worker
+            .commands
+            .send(Request { command, reply })
+            .map_err(|_| "Tailscale worker exited")?;
+        rx.recv().map_err(|_| "Tailscale worker exited")?
+    }
+}
+impl Drop for RustProvider {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+impl Provider for RustProvider {
+    fn id(&self) -> ProviderId {
+        ProviderId::Tailscale
+    }
+    fn available(&self) -> bool {
+        true
+    }
+    fn start(&mut self) -> Reply {
+        if self.worker.is_some() {
+            return Err("Tailscale already started".into());
+        }
+        let password = self.password.take();
+        let store = StateStore(self.config.root.join("tailscale/state.bin"));
+        let auth = self
+            .config
+            .auth_file
+            .as_ref()
+            .map(|path| auth::load(&self.config.root, Some(path)))
+            .transpose()?;
+        let id = store.load_or_create(password.as_ref().map(|p| p.as_slice()))?;
+        let engine = create_engine(
+            &self.config,
+            &id,
+            auth.as_ref().map(|file| file.key().to_owned()),
+        )?;
+        let direct = self.config.direct;
+        let (commands, rx) = mpsc::channel();
+        let snapshots = Snapshot::default();
+        let tx = Arc::clone(&snapshots);
+        let (started, ready) = mpsc::channel();
+        let join = thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                let Ok(network) = Network::new(direct) else {
+                    return;
+                };
+                let mut driver = Driver {
+                    engine,
+                    network,
+                    dir: Directory::default(),
+                    active: None,
+                    snapshots: tx,
+                };
+                if started.send(()).is_err() {
+                    return;
+                }
+                let mut identity = id;
+                let save = |key: Key| {
+                    let next = Identity::new(identity.machine(), &key, identity.disco());
+                    if next.weak() {
+                        return Err("invalid rotated identity");
+                    }
+                    store.save(
+                        &next,
+                        password.as_ref().map(|p| p.as_slice()),
+                        Kdf::default(),
+                    )?;
+                    identity = next;
+                    Ok(())
+                };
+                driver.run(rx, save);
+            })
+            .map_err(|_| "cannot spawn Tailscale worker")?;
+        if ready.recv().is_err() {
+            let _ = join.join();
+            return Err("Tailscale network initialization failed".into());
+        }
+        self.worker = Some(Worker {
+            commands,
+            snapshots,
+            join,
+        });
+        Ok(())
+    }
+    fn stop(&mut self) {
+        self.password = None;
+        if let Some(w) = self.worker.take() {
+            drop(w.commands);
+            let _ = w.join.join();
+        }
+        self.peers.clear();
+    }
+    fn poll(&mut self) {
+        if let Some(w) = &self.worker {
+            if let Some(peers) = w.snapshots.lock().unwrap().take() {
+                self.peers = peers;
+            }
+            if w.join.is_finished() {
+                self.stop();
+            }
+        }
+    }
+    fn routes(&self) -> Routes<'_> {
+        Routes::Tailscale(&self.peers)
+    }
+    fn activate(&mut self, target: &Target, tcp: [Mapping; 3]) -> Reply {
+        if tcp != PortMap::new(self.id(), split_target(&target.address).1).tcp() {
+            return Err("invalid TCP plan".into());
+        }
+        self.request(Command::Activate(target.clone(), tcp))
+    }
+    fn prepare(&mut self, target: &Target, udp: [Mapping; 6]) -> Reply {
+        if udp != PortMap::new(self.id(), split_target(&target.address).1).udp() {
+            return Err("invalid UDP plan".into());
+        }
+        self.request(Command::Ports(target.clone(), udp.to_vec()))
+    }
+    fn ensure_port(&mut self, target: &Target, port: Mapping) -> Reply {
+        self.request(Command::Ports(target.clone(), vec![port]))
+    }
+    fn deactivate(&mut self, target: &Target) {
+        let _ = self.request(Command::Release(target.clone()));
+    }
+}
+
+struct Driver {
+    engine: Engine,
+    network: Network,
+    dir: Directory,
+    active: Option<(Target, Key, Relay)>,
+    snapshots: Snapshot,
+}
+impl Driver {
+    fn stop_route(&mut self) {
+        if let Some((_, _, mut relay)) = self.active.take() {
+            relay.stop(self.engine.net());
+        }
+    }
+    fn resolve(&self, target: &Target) -> Option<(Ipv4Addr, Key)> {
+        let ip = split_target(&target.address).0.parse::<Ipv4Addr>().ok()?;
+        let route = self.dir.resolve(ip)?;
+        let peer = self.dir.peers().get(&target.peer_id)?;
+        if target.provider != ProviderId::Tailscale
+            || route.peer_id != target.peer_id
+            || route.peer_address != target.peer_address
+            || peer.node_key == [0; 32]
+            || !self.engine.addresses().contains(&self.dir.local()?.into())
+            || self.engine.route_key(ip.into()) != Some(peer.node_key)
+        {
+            return None;
+        }
+        Some((ip, peer.node_key))
+    }
+    fn command(&mut self, c: Command) -> Reply {
+        match c {
+            Command::Activate(target, ports) => {
+                let (host, key) = self.resolve(&target).ok_or("stale Tailscale target")?;
+                if self.active.is_some() {
+                    return Err("route already in use".into());
+                }
+                let mut relay = Relay::new(host);
+                relay.bind(self.engine.net(), &ports)?;
+                self.active = Some((target, key, relay));
+            }
+            Command::Ports(target, ports) => {
+                let (_, key) = self.resolve(&target).ok_or("stale Tailscale peer")?;
+                let (current, k, relay) = self.active.as_mut().ok_or("no active route")?;
+                if *current != target || *k != key {
+                    return Err("stale Tailscale route".into());
+                }
+                relay.bind(self.engine.net(), &ports)?;
+            }
+            Command::Release(target) => {
+                if self
+                    .active
+                    .as_ref()
+                    .is_some_and(|(active, _, _)| active == &target)
+                {
+                    self.stop_route();
+                }
+            }
+        }
+        Ok(())
+    }
+    fn update(&mut self, bytes: &[u8]) -> bool {
+        if self.dir.apply(bytes).is_err() {
+            return false;
+        }
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(target, key, _)| self.resolve(target).is_none_or(|(_, k)| k != *key))
+        {
+            self.stop_route();
+        }
+        let peers = self
+            .dir
+            .peers()
+            .values()
+            .map(|p| Peer {
+                id: p.stable_id.clone(),
+                name: p.hostname.clone(),
+                addresses: p.addresses.clone(),
+                online: p.online,
+                os: p.os.clone(),
+                tcp_ports: (!p.tcp_ports.is_empty()).then(|| p.tcp_ports.clone()),
+                subnets: p
+                    .subnets
+                    .iter()
+                    .map(|s| format!("{}/{}", s.address, s.prefix))
+                    .collect(),
+            })
+            .collect();
+        *self.snapshots.lock().unwrap() = Some(peers);
+        true
+    }
+    fn run(
+        &mut self,
+        rx: Receiver<Request>,
+        mut save: impl FnMut(Key) -> Result<(), &'static str>,
+    ) {
+        let clock = Instant::now();
+        'drive: loop {
+            let now = Tick::from_nanos(clock.elapsed().as_nanos() as u64);
+            self.engine.handle_timeout(now);
+            self.network.pump(&mut self.engine, now);
+            while let Some(event) = self.engine.poll_event() {
+                match event {
+                    Event::Map(json) if !self.update(&json) => break 'drive,
+                    Event::NodeKeyChanged if save(self.engine.node_private_key()).is_err() => {
+                        break 'drive
+                    }
+                    Event::LoginUrl(_) => break 'drive, // file-based registration only
+                    Event::Error(e) if e.starts_with("netmap:") => break 'drive,
+                    _ => {}
+                }
+            }
+            let wait = if let Some((_, _, relay)) = &mut self.active {
+                relay.pump(self.engine.net());
+                self.engine.flush(now);
+                Duration::from_millis(1)
+            } else {
+                Duration::from_millis(10)
+            };
+            match rx.recv_timeout(wait) {
+                Ok(request) => {
+                    let _ = request.reply.send(self.command(request.command));
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        self.stop_route();
+    }
+}
+
+/// Offline link probe. Drain the first work item without performing it.
+pub fn probe() -> bool {
+    let cfg = Config {
+        host: "127.0.0.1".into(),
+        port: 443,
+        root: PathBuf::new(),
+        hostname: "fixture".into(),
+        control_key: String::new(),
+        auth_file: None,
+        direct: false,
+    };
+    // Keep the full provider vtable in the link check without starting a worker.
+    let id = Identity::new(&[1; 32], &[2; 32], &[3; 32]);
+    let Ok(mut e) = create_engine(&cfg, &id, None) else {
+        return false;
+    };
+    let provider: Box<dyn Provider> = Box::new(RustProvider::new(cfg));
+    std::hint::black_box(provider);
+    e.handle_timeout(Tick::from_nanos(1));
+    matches!(e.poll_io(), Some(tsnx_core::engine::Io::Connect {host, port:443, ..}) if host=="127.0.0.1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn real_engine_routes_match_stable_ids_and_retire_on_removal() {
+        let cfg = Config {
+            host: "127.0.0.1".into(),
+            port: 443,
+            root: PathBuf::new(),
+            hostname: "fixture".into(),
+            control_key: String::new(),
+            auth_file: None,
+            direct: false,
+        };
+        let id = Identity::new(&[1; 32], &[2; 32], &[3; 32]);
+        let engine = create_engine(&cfg, &id, None).unwrap();
+        let mut d = Driver {
+            engine,
+            network: Network::new(false).unwrap(),
+            dir: Directory::default(),
+            active: None,
+            snapshots: Snapshot::default(),
+        };
+        let full = br#"{"Node":{"Addresses":["127.0.0.1/32"]},"Peers":[{
+          "ID":42,"StableID":"pc","Name":"game","Online":true,
+          "Key":"nodekey:0707070707070707070707070707070707070707070707070707070707070707",
+          "Addresses":["127.0.0.2/32"],"AllowedIPs":["127.0.1.0/24","0.0.0.0/0"]}]}"#;
+        d.engine.fixture_map(full).unwrap();
+        assert!(d.update(full));
+        let peers = d.snapshots.lock().unwrap().take().unwrap();
+        let routes = Routes::Tailscale(&peers);
+        assert!(routes.resolve("127.0.2.1", None).is_none());
+        let target = routes.resolve("127.0.1.9", None).unwrap();
+        let (ip, key) = d.resolve(&target).unwrap();
+        assert_eq!(key, [7; 32]);
+        let mut stale = target.clone();
+        stale.peer_id = "stale".into();
+        assert!(d.resolve(&stale).is_none());
+        d.active = Some((target, key, Relay::new(ip)));
+        let remove = br#"{"PeersRemoved":[42]}"#;
+        d.engine.fixture_map(remove).unwrap();
+        assert!(d.update(remove));
+        assert!(d.active.is_none());
+        assert!(d.snapshots.lock().unwrap().take().unwrap().is_empty());
+    }
+    #[test]
+    fn initial_control_work_stays_offline() {
+        assert!(super::probe());
+    }
+}

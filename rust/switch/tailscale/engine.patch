@@ -1,0 +1,91 @@
+--- a/crates/tsnx-core/src/control/mod.rs
++++ b/crates/tsnx-core/src/control/mod.rs
+@@ -11,4 +11,4 @@
+ /// Capability version we claim (tailcfg.CurrentCapabilityVersion of the Go
+ /// client whose behaviour we follow). Also the ts2021 Noise protocol version.
+-pub const CAPABILITY_VERSION: u16 = 130;
++pub const CAPABILITY_VERSION: u16 = 68;
+
+--- a/crates/tsnx-core/src/control/client.rs
++++ b/crates/tsnx-core/src/control/client.rs
+@@ -51,5 +51,6 @@
+     /// e.g. `https://controlplane.tailscale.com` or `https://headscale:8443`.
+     pub url: String,
+-    pub auth_key: Option<String>,
++    pub auth_key: Option<String>,
++    pub pinned_key: Option<[u8; 32]>,
+     pub hostname: String,
+     /// Extra DER trust anchors for the control server's TLS (dev setups).
+@@ -166,9 +167,9 @@
+         };
+         Ok(Self {
+-            cfg,
+-            endpoint,
+-            keys,
+-            tls_config,
+-            control_key: None,
++            control_key: cfg.pinned_key,
++            cfg,
++            endpoint,
++            keys,
++            tls_config,
+             phase: Phase::Idle { until: now },
+             next_id: 1,
+@@ -505,5 +506,6 @@
+                     }
+                     if resp.machine_authorized {
+-                        self.authorized = true;
++                        self.authorized = true;
++                        self.cfg.auth_key = None;
+                         self.register_retries = 0;
+                         self.old_node_key = None;
+@@ -593,5 +595,5 @@
+         // A bad /key response or handshake may mean the key rotated.
+         if !matches!(self.phase, Phase::Session { step: Step::Polling { .. }, .. }) {
+-            self.control_key = None;
++            self.control_key = self.cfg.pinned_key;
+         }
+         let delay = self.backoff.next_delay();
+--- a/crates/tsnx-core/src/engine/mod.rs
++++ b/crates/tsnx-core/src/engine/mod.rs
+@@ -57,5 +57,6 @@
+     /// Peer table changed (or the tailnet's own DNS records, which also
+     /// go in the hosts file); current peer count.
+-    Peers(usize),
++    Peers(usize),
++    Map(Vec<u8>),
+     HomeDerp(u32),
+     /// Our advertised direct endpoints changed.
+@@ -611,5 +612,7 @@
+                 Update::Map(json) => {
+                     if let Err(e) = self.apply_map(&json) {
+-                        self.events.push_back(Event::Error(format!("netmap: {e}")));
++                        self.events.push_back(Event::Error(format!("netmap: {e}")));
++                    } else {
++                        self.events.push_back(Event::Map(json));
+                     }
+                 }
+@@ -656,4 +659,13 @@
+
++    #[cfg(feature = "artemis-fixtures")]
++    pub fn fixture_map(&mut self, bytes: &[u8]) -> Result<(), String> {
++        self.apply_map(bytes)
++    }
++
+-    /// Finds the peer whose addresses/allowed IPs contain `dst` (longest prefix).
++    pub fn route_key(&self, dst: IpAddr) -> Option<[u8; 32]> {
++        self.route(dst).map(|peer| key_bytes(&peer.key))
++    }
++
++    /// Finds the peer whose addresses/allowed IPs contain `dst` (longest prefix).
+     fn route(&self, dst: IpAddr) -> Option<&Peer> {
+         self.peers
+@@ -798,6 +810,6 @@
+             let v4 = mine.iter().find(|p| p.addr.is_ipv4());
+             let v6 = mine.iter().find(|p| p.addr.is_ipv6());
+-            if let (Some(v4), Some(v6)) = (v4, v6) {
+-                let addrs = [v4.addr, v6.addr];
++            if let Some(v4) = v4 {
++                let addrs: Vec<_> = core::iter::once(v4.addr).chain(v6.map(|p| p.addr)).collect();
+                 if self.net.addresses() != addrs {
+                     self.net.set_addresses(&addrs);
