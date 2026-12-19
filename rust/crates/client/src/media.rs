@@ -26,6 +26,7 @@ fn docked() -> bool {
 }
 
 struct Video {
+    filters: artemis_video::upscaling::Filters,
     // Drop the renderer (including any fenced frame) before the decoder.
     display: Option<(Renderer, Size, bool)>,
     player: Player,
@@ -42,6 +43,7 @@ impl Video {
             Ok(None) => return Ok(false),
             Err(_) => return self.retry(),
         };
+        let mut presented = false;
         for frame in frames {
             if !self.player.is_live() {
                 break;
@@ -50,7 +52,9 @@ impl Video {
             let tv = docked();
             if !matches!(&self.display, Some((_, old, was_tv)) if *old == size && *was_tv == tv) {
                 self.display = None;
-                let renderer = Renderer::open(size, tv).map_err(|_| "Cannot open video display")?;
+                let mut renderer =
+                    Renderer::open(size, tv).map_err(|_| "Cannot open video display")?;
+                renderer.set_filters(self.filters);
                 self.display = Some((renderer, size, tv));
             }
             let (display, _, _) = self.display.as_mut().ok_or("Display unavailable")?;
@@ -75,8 +79,9 @@ impl Video {
                     .map_err(|_| "Video upload failed")?;
             }
             self.retries = 0;
+            presented = true;
         }
-        Ok(true)
+        Ok(presented)
     }
 
     fn retry(&mut self) -> Result<bool> {
@@ -88,14 +93,20 @@ impl Video {
     }
 }
 
-/// False indicates that libnx has requested application exit.
+#[derive(PartialEq)]
+pub enum End {
+    Exit,
+    Refresh,
+    Quit,
+}
+
 pub fn play(
-    mut host: Connected<Desktop>,
+    host: Connected<Desktop>,
     app: App,
     profile: Profile,
     encrypted: bool,
     input_only: bool,
-) -> Result<bool> {
+) -> Result<End> {
     let mut pads = SwitchPads::open().map_err(|_| "Controller setup failed")?;
     pads.mapping.deadzones = [profile.deadzone_left, profile.deadzone_right];
     pads.input.controllers.motion.enabled = profile.forward_motion;
@@ -112,6 +123,14 @@ pub fn play(
         artemis_playback::channel(profile.frames_queue_size.clamp(1, 16) as usize)
             .ok_or("Invalid video queue length")?;
     let mut video = Video {
+        filters: artemis_render::profile_filters(
+            profile.upscaling_mode,
+            profile.fsr_preset,
+            profile.rcas,
+            profile.rcas_strength,
+            profile.dithering,
+            profile.dithering_strength,
+        ),
         display: None,
         player: Player::new(
             receiver,
@@ -144,13 +163,13 @@ pub fn play(
         ) as u16
     };
     let (audio, control) = StreamAudio::audren(volume);
-    let mut connection = Connection::start(host.clone(), request, renderer, audio)?;
+    let mut connection = Connection::start(host, request, renderer, audio)?;
     let epoch = Instant::now();
     let mut connected = false;
     let mut last_frame = Instant::now();
     let mut disconnect = false;
     println!("\x1b[2J\x1b[HStarting stream...    B  Cancel\nL + R + Minus + Plus  Disconnect");
-    let outcome = (|| loop {
+    let outcome: Result<bool> = (|| loop {
         // SAFETY: only the UI thread advances the applet loop. The console is
         // suspended by Renderer when it takes the window for presentation.
         if !unsafe { artemis_stream_tick() } {
@@ -214,18 +233,22 @@ pub fn play(
     while !Renderer::recover_display() {
         // SAFETY: on the application thread and before libnx teardown.
         if Instant::now() >= deadline || !unsafe { artemis_stream_tick() } {
-            return Ok(false);
+            return Ok(End::Exit);
         }
         std::thread::sleep(Duration::from_millis(8));
     }
-    if disconnect && profile.terminate_app_on_disconnect {
-        host.cancel()?;
-    }
     if outcome.as_ref().is_ok_and(|resume| !*resume) {
-        return Ok(false);
+        return Ok(End::Exit);
     }
     if outcome.is_err() || connected {
         stopped?;
     }
-    outcome
+    outcome?;
+    Ok(
+        if disconnect && profile.terminate_app_on_disconnect && !input_only {
+            End::Quit
+        } else {
+            End::Refresh
+        },
+    )
 }

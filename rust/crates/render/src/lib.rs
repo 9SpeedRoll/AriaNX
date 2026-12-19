@@ -40,6 +40,10 @@ pub fn profile_filters(
 pub enum Error {
     InvalidDimensions,
     InvalidPlanes,
+    /// Malformed overlay input leaves the current image unchanged.
+    InvalidOverlay,
+    /// The overlay could not be allocated. Playback continues without one.
+    OverlayUnavailable,
     DisplayBusy,
     Device,
 }

@@ -85,7 +85,8 @@ mod ffi {
         pub fn threadGetCurHandle() -> u32;
         pub fn envGetMainThreadHandle() -> u32;
         pub fn artemis_suspend_console() -> bool;
-        pub fn artemis_resume_console();
+        pub fn artemis_console_ready() -> bool;
+        pub fn artemis_resume_console() -> bool;
         pub fn ar_video_open(
             w: u32,
             h: u32,
@@ -94,6 +95,7 @@ mod ffi {
             shaders: *const Shader,
             count: u32,
         ) -> *mut c_void;
+        pub fn ar_video_overlay(handle: *mut c_void, rgba: *const u8, w: u32, h: u32) -> i32;
         pub fn ar_video_mapping(frame: *const c_void, mapping: *mut Mapping) -> bool;
         pub fn ar_video_present_nvtegra(
             handle: *mut c_void,
@@ -133,7 +135,7 @@ impl Drop for Display {
     fn drop(&mut self) {
         // SAFETY: Only the main thread can acquire this guard. Renderer is !Send.
         if self.resume {
-            unsafe { ffi::artemis_resume_console() }
+            unsafe { ffi::artemis_resume_console() };
         }
     }
 }
@@ -160,7 +162,8 @@ impl Renderer {
         }
         let handle = QUARANTINE.load(Ordering::Relaxed);
         if handle.is_null() {
-            return true;
+            // A failed console allocation during ordinary Drop is terminal.
+            return unsafe { ffi::artemis_console_ready() };
         }
         // SAFETY: only this thread uses the quarantine slot. Failed close
         // retains full ownership there. Never wait a second time on a stall.
@@ -171,7 +174,6 @@ impl Renderer {
         // SAFETY: the swapchain has released its window and no other renderer
         // can open until the console has resumed.
         unsafe { ffi::artemis_resume_console() }
-        true
     }
 
     pub fn open(source: Size, docked: bool) -> Result<Self, Error> {
@@ -211,6 +213,42 @@ impl Renderer {
     /// Changing filters never changes the active stream profile.
     pub fn set_filters(&mut self, filters: Filters) {
         self.filters = filters;
+    }
+
+    /// Set a tightly packed straight-alpha RGBA8 overlay for subsequent
+    /// frames. The full canvas is scaled to the screen after all video effects,
+    /// independently of video cropping and rotation. Call only when it changes.
+    /// The buffer may be reused immediately after return. None clears the layer.
+    pub fn set_overlay(
+        &mut self,
+        rgba: Option<&[u8]>,
+        width: u32,
+        height: u32,
+    ) -> Result<(), Error> {
+        if self.failed {
+            return Err(Error::Device);
+        }
+        let (ptr, w, h) = match rgba {
+            None => (std::ptr::null(), 0, 0),
+            Some(bytes)
+                if (1..=1920).contains(&width)
+                    && (1..=1080).contains(&height)
+                    && bytes.len() == (width * height * 4) as usize =>
+            {
+                (bytes.as_ptr(), width, height)
+            }
+            Some(_) => return Err(Error::InvalidOverlay),
+        };
+        // SAFETY: dimensions bound the row/stride arithmetic. Native code
+        // retires the previous frame, then copies the slice before returning.
+        match unsafe { ffi::ar_video_overlay(self.handle.as_ptr(), ptr, w, h) } {
+            1 => Ok(()),
+            0 => Err(Error::OverlayUnavailable),
+            _ => {
+                self.failed = true;
+                Err(Error::Device)
+            }
+        }
     }
 
     /// Sample a block-linear NVTEGRA frame directly. Ok(false) asks the caller
@@ -309,7 +347,11 @@ mod ffi {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
+    use std::sync::Mutex;
+    static SESSION: Mutex<()> = Mutex::new(());
+    static OVERLAY: Mutex<Vec<u8>> = Mutex::new(Vec::new());
     static CONSOLE: AtomicBool = AtomicBool::new(true);
+    static RESUME_FAIL: AtomicBool = AtomicBool::new(false);
     static OPEN: AtomicBool = AtomicBool::new(false);
     static SIGNALED: AtomicBool = AtomicBool::new(true);
     static FRAME_HELD: AtomicBool = AtomicBool::new(false);
@@ -325,9 +367,16 @@ mod ffi {
     pub unsafe fn artemis_suspend_console() -> bool {
         CONSOLE.swap(false, SeqCst)
     }
-    pub unsafe fn artemis_resume_console() {
+    pub unsafe fn artemis_console_ready() -> bool {
+        CONSOLE.load(SeqCst)
+    }
+    pub unsafe fn artemis_resume_console() -> bool {
         assert!(!OPEN.load(SeqCst));
+        if RESUME_FAIL.load(SeqCst) {
+            return false;
+        }
         assert!(!CONSOLE.swap(true, SeqCst));
+        true
     }
     pub unsafe fn ar_video_open(
         w: u32,
@@ -353,9 +402,28 @@ mod ffi {
             assert_eq!(timeout_ns, 0);
             return false;
         }
+        OVERLAY.lock().unwrap().clear();
         FRAME_HELD.store(false, SeqCst);
         OPEN.store(false, SeqCst);
         true
+    }
+    pub unsafe fn ar_video_overlay(_: *mut c_void, ptr: *const u8, w: u32, h: u32) -> i32 {
+        assert!(OPEN.load(SeqCst));
+        if !SIGNALED.load(SeqCst) {
+            return -1;
+        }
+        let mut image = OVERLAY.lock().unwrap();
+        image.clear();
+        if !ptr.is_null() {
+            if FAIL.load(SeqCst) {
+                return 0;
+            }
+            // SAFETY: set_overlay passes a validated live slice for this call.
+            image.extend_from_slice(unsafe {
+                std::slice::from_raw_parts(ptr, (w * h * 4) as usize)
+            });
+        }
+        1
     }
     pub unsafe fn ar_video_present(
         _: *mut c_void,
@@ -371,6 +439,8 @@ mod ffi {
 
     #[test]
     fn display_ownership_and_error_recovery() {
+        let _session = SESSION.lock().unwrap();
+        FAIL.store(true, SeqCst);
         let open = || Renderer::open(Size::new(2, 2), false);
         assert!(matches!(open(), Err(Error::Device)));
         assert!(CONSOLE.load(SeqCst));
@@ -411,6 +481,70 @@ mod ffi {
         FAIL.store(false, SeqCst);
         drop(open().unwrap());
         assert!(CONSOLE.load(SeqCst));
+    }
+
+    #[test]
+    fn failed_console_allocation_prevents_reopening_the_display() {
+        let _session = SESSION.lock().unwrap();
+        FAIL.store(false, SeqCst);
+        for delayed in [false, true] {
+            let mut renderer = Renderer::open(Size::new(2, 2), false).unwrap();
+            renderer.failed = delayed;
+            RESUME_FAIL.store(true, SeqCst);
+            SIGNALED.store(!delayed, SeqCst);
+            drop(renderer);
+            SIGNALED.store(true, SeqCst);
+            assert!(!Renderer::recover_display());
+            assert!(!Renderer::recover_display());
+            assert!(!OPEN.load(SeqCst));
+            RESUME_FAIL.store(false, SeqCst);
+            assert!(unsafe { artemis_resume_console() });
+        }
+    }
+
+    #[test]
+    fn overlay_upload_owns_pixels_and_fails_safely() {
+        let _session = SESSION.lock().unwrap();
+        FAIL.store(false, SeqCst);
+        let mut r = Renderer::open(Size::new(2, 2), false).unwrap();
+        let mut src = [11, 22, 33, 0, 255, 0, 0, 128, 3, 2, 1, 255];
+        let expected = src;
+        r.set_overlay(Some(&src), 3, 1).unwrap();
+        src.fill(0);
+        assert_eq!(*OVERLAY.lock().unwrap(), expected);
+        for (width, height) in [
+            (0, 1),
+            (1, 0),
+            (1, 1),
+            (4, 1),
+            (1921, 1),
+            (1, 1081),
+            (u32::MAX, u32::MAX),
+        ] {
+            assert_eq!(
+                r.set_overlay(Some(&src), width, height),
+                Err(Error::InvalidOverlay)
+            );
+        }
+        assert_eq!(*OVERLAY.lock().unwrap(), expected);
+        r.set_overlay(None, 0, 0).unwrap();
+        assert!(OVERLAY.lock().unwrap().is_empty());
+
+        FAIL.store(true, SeqCst);
+        assert_eq!(
+            r.set_overlay(Some(&src), 3, 1),
+            Err(Error::OverlayUnavailable)
+        );
+        FAIL.store(false, SeqCst);
+        r.set_overlay(Some(&expected), 3, 1).unwrap();
+        SIGNALED.store(false, SeqCst);
+        assert_eq!(r.set_overlay(None, 0, 0), Err(Error::Device));
+        drop(r);
+        assert_eq!(*OVERLAY.lock().unwrap(), expected);
+        assert!(!Renderer::recover_display());
+        SIGNALED.store(true, SeqCst);
+        assert!(Renderer::recover_display());
+        assert!(OVERLAY.lock().unwrap().is_empty());
     }
 
     #[test]

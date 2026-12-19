@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Link the Rust client into its own console NRO. Keep the existing release artifact intact.
+# Build a separate Rust NRO. Keep the existing release artifact intact.
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${DEVKITPRO:?Set DEVKITPRO to your devkitPro root}"
@@ -29,8 +29,14 @@ else
 fi
 media_objects=()
 artemis_libs=()
+if [[ $lib == artemis_client ]]; then
+    "$arm-gcc" "${cflags[@]}" -c preferences.c -o "$out-preferences.o"
+    media_objects+=("$out-preferences.o")
+fi
 # Stage the patched connection before Cargo checks for Apollo command support.
-if [[ ${ARTEMIS_SWITCH_MEDIA:-0} == 1 && $lib == artemis_client ]]; then
+export ARTEMIS_SWITCH_MEDIA=${ARTEMIS_SWITCH_MEDIA:-1}
+if [[ $ARTEMIS_SWITCH_MEDIA == 1 && $lib == artemis_client ]]; then
+    [[ ${ARTEMIS_SWITCH_TLS:-1} == 1 ]] || { echo "Streaming requires TLS" >&2; exit 1; }
     source media.sh
 fi
 bash archive.sh "$@"
@@ -50,6 +56,16 @@ fi
 
 undefined=$("$arm-nm" -u "$out.elf")
 if [[ -n "$undefined" ]]; then echo "Unresolved ELF symbols: $undefined" >&2; exit 1; fi
+if [[ $ARTEMIS_SWITCH_MEDIA == 1 && $lib == artemis_client ]]; then
+    "$arm-nm" --defined-only "$out.elf" > "$out.symbols"
+    for entry in ArtemisStartConnection LiSendExecServerCmd ar_audio_open opus_multistream_decoder_create \
+        ar_video_present_nvtegra dkQueuePresentImage ff_h264_nvtegra_hwaccel artemis_pad_open; do
+        grep -Eq "[[:space:]]${entry}[[:space:]]*$" "$out.symbols" || {
+            echo "Missing playback symbol $entry" >&2
+            exit 1
+        }
+    done
+fi
 
 version=$(sed -nE 's/^set\(VERSION_(MAJOR|MINOR|ALTER) "([0-9]+)"\).*/\2/p' ../../CMakeLists.txt | paste -sd . -)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid app version" >&2; exit 1; }

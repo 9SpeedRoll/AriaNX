@@ -141,7 +141,7 @@ pub struct Applications {
 
 impl Target {
     pub fn has_pin(&self) -> Result<bool> {
-        Ok(self.dir.join("server.der").try_exists()?)
+        credentials::has_pin(&self.dir)
     }
 
     /// Try saved addresses in priority order. A pin is mandatory for every

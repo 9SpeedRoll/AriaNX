@@ -273,6 +273,19 @@ impl Console {
             return Err("Running application changed".into());
         }
         let uuid = info.current_game_uuid.clone();
+        self.checked_quit(index, app_id, uuid)
+    }
+
+    /// Only after the media worker joined successfully. Never use an ID-less
+    /// cancel request against a stale, pre-launch application list.
+    pub fn quit_after_stream(&mut self, app_id: i32, uuid: String) -> Result<()> {
+        if self.apps.is_none() || app_id <= 0 {
+            return Err("No stream to quit".into());
+        }
+        self.checked_quit(self.browser.host_index(), app_id, uuid)
+    }
+
+    fn checked_quit(&mut self, index: usize, app_id: i32, uuid: String) -> Result<()> {
         let target = self.library.target(index)?;
         self.start("Checking the running app and quitting...", move |cancel| {
             // Cancel requests have no app ID. Recheck over the pinned channel
@@ -360,6 +373,43 @@ impl Console {
         Ok(())
     }
 
+    pub fn page(&self) -> artemis_display::Page {
+        self.browser.display(
+            model(&self.library, self.apps.as_deref(), self.wol.as_ref()),
+            &self.message,
+        )
+    }
+
+    /// Physical face swaps apply only to pad input. Touch actions are logical.
+    pub fn buttons(&self, mut keys: u64) -> u64 {
+        let profile = &self.library.settings.stream;
+        for (low, enabled) in [(1, profile.swap_ui_ab), (4, profile.swap_ui_xy)] {
+            if enabled && (keys & low != 0) != (keys & (low << 1) != 0) {
+                keys ^= low | (low << 1);
+            }
+        }
+        keys
+    }
+
+    pub fn touch(&mut self, action: artemis_display::Action) -> Result<bool> {
+        use artemis_display::Action;
+        if let Action::Buttons(keys) = action {
+            return self.input(keys);
+        }
+        if action == Action::Back {
+            return self.input(B);
+        }
+        if self.pending.is_some() || self.action.is_some() || self.text.is_some() {
+            return Ok(true);
+        }
+        self.message.clear();
+        let model = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
+        match self.browser.touch(action, model) {
+            Some(effect) => self.dispatch(effect),
+            None => Ok(true),
+        }
+    }
+
     /// False exits the event loop. Consume platform actions before the next input.
     pub fn input(&mut self, keys: u64) -> Result<bool> {
         if keys & PLUS != 0 {
@@ -379,6 +429,10 @@ impl Console {
         let Some(effect) = self.browser.input(keys, model) else {
             return Ok(true);
         };
+        self.dispatch(effect)
+    }
+
+    fn dispatch(&mut self, effect: Effect) -> Result<bool> {
         match effect {
             Effect::Exit => return Ok(false),
             Effect::Settings => {
@@ -709,13 +763,13 @@ mod tests {
             };
             let info = include_str!("../../host/tests/server.xml")
                 .replace("47984", &https.local_addr().unwrap().port().to_string());
-            for (round, game) in [7, 8, 7, 7, 0].into_iter().enumerate() {
+            for (round, game) in [7, 7, 8, 7, 7, 0].into_iter().enumerate() {
                 let data = info.replace("0</currentgame>", &format!("{game}</currentgame>"));
                 respond(accept(&http), "serverinfo", &data);
                 respond(tls(), "serverinfo", &data);
                 match round {
-                    1 => (), // App changed after confirmation. No /cancel.
-                    3 => respond(
+                    1 | 2 => (), // UUID or ID changed. No /cancel.
+                    4 => respond(
                         tls(),
                         "cancel",
                         r#"<root status_code="200"><cancel>1</cancel></root>"#,
@@ -756,6 +810,9 @@ mod tests {
         assert_eq!(app.id, 7);
         assert_eq!(profile.id, id);
         assert!(encrypted && !input_only);
+        ui.quit_after_stream(7, "old session".into()).unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("Running app changed"));
         ui.input(RIGHT).unwrap();
         ui.input(A).unwrap();
         assert!(

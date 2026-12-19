@@ -2,6 +2,7 @@
 //! operations happen here. Pause input while an effect is pending, and supply
 //! fresh model data on completion. Only pass authenticated host responses.
 #![forbid(unsafe_code)]
+mod graphics;
 mod view;
 mod web;
 use artemis_discovery::{

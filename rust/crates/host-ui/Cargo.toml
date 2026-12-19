@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+artemis-display = { path = "../display" }
 artemis-host = { path = "../host" }
 artemis-library = { path = "../library" }
 artemis-settings = { path = "../settings" }
