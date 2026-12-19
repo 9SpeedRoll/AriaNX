@@ -1,59 +1,80 @@
-//! libnx owns console, controller and socket services until artemis_main returns.
-use crate::{
-    console::{Console, B, PLUS, X},
-    hosts::Library,
-};
-use std::ffi::{c_char, CStr};
+//! libnx owns the console, pad and socket services for the duration of this call.
+use artemis_settings::{ProfileStore, Settings};
+use std::ffi::c_char;
 
 extern "C" {
     fn artemis_poll_input() -> u64;
-    fn artemis_host_keyboard(out: *mut c_char, capacity: usize) -> bool;
 }
 
-fn poll() -> u64 {
-    // SAFETY: libnx initialized the console and pad on this thread.
-    unsafe { artemis_poll_input() }
-}
+const HOME: &str = "sdmc:/switch/Artemis-Switch";
+const UP: u64 = 1 << 13;
+const DOWN: u64 = 1 << 15;
+const PLUS: u64 = 1 << 10;
+const BACK: u64 = 1 << 1;
 
 #[no_mangle]
 pub extern "C" fn artemis_main(_argc: i32, _argv: *const *const c_char) -> i32 {
-    let Ok(library) = Library::open("sdmc:/switch/Artemis-Switch") else {
-        println!("Could not load Artemis settings or profiles.\nB / +  Exit");
-        while poll() & (PLUS | B) == 0 {}
-        return 1;
-    };
-    let mut ui = Console::new(library);
+    let settings = Settings::load(HOME);
+    let store = ProfileStore::load(HOME);
+    let profiles = store.as_ref().map(|s| s.list()).unwrap_or_default();
+    let mut selected = store
+        .as_ref()
+        .ok()
+        .and_then(ProfileStore::active)
+        .and_then(|active| profiles.iter().position(|p| p.id == active.id))
+        .unwrap_or(0);
     let mut redraw = true;
     loop {
-        if ui.poll() || redraw {
-            print!("{}", ui.render());
-            redraw = false;
-        }
-        let keys = poll();
-        if keys == 0 {
-            continue;
-        }
-        if keys == u64::MAX || keys & PLUS != 0 {
-            break;
-        }
-        if keys & X != 0 && ui.can_add() {
-            let mut buf = [0u8; 1024];
-            // SAFETY: the applet writes at most buf.len() bytes synchronously.
-            if unsafe { artemis_host_keyboard(buf.as_mut_ptr().cast(), buf.len()) } {
-                if let Ok(text) = CStr::from_bytes_until_nul(&buf) {
-                    if let Err(e) = ui.add(&text.to_string_lossy()) {
-                        ui.error(&e.to_string());
-                    }
+        if redraw {
+            print!("\x1b[2J\x1b[H");
+            println!("Artemis Switch  |  Rust preview\n");
+            match &settings {
+                Ok(settings) => println!("Saved hosts  {}", settings.hosts.len()),
+                Err(_) => println!("Could not read settings.json"),
+            }
+            println!("Stream profiles  {}\n", profiles.len());
+            if store.is_err() {
+                println!("Could not read the stream profile library.");
+            }
+            let first = selected.saturating_sub(12);
+            for (i, p) in profiles.iter().enumerate().skip(first).take(13) {
+                let marker = if i == selected { ">" } else { " " };
+                let name: String = p
+                    .name
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .map(|c| if c.is_ascii() { c } else { '?' })
+                    .take(36)
+                    .collect();
+                println!("{marker} {name}");
+            }
+            if let Some(profile) = profiles.get(selected) {
+                let (w, h) = profile.dimensions(1280, 720);
+                println!(
+                    "\nHandheld  {w}x{h}    {} fps    {} kbps    {:?}",
+                    profile.fps, profile.bitrate_kbps, profile.video_codec
+                );
+                if h >= 1440 {
+                    println!("High resolutions may cause lag.");
                 }
             }
-        } else {
-            match ui.input(keys) {
-                Ok(false) => break,
-                Ok(true) => (),
-                Err(err) => ui.error(&err.to_string()),
-            }
+            println!("\nD-pad  Browse profiles       B / +  Exit");
+            redraw = false;
         }
-        redraw = true;
+        // SAFETY: the platform initializes pad and console before artemis_main,
+        // and destroys them only after this function returns on the same thread.
+        let keys = unsafe { artemis_poll_input() };
+        if keys == u64::MAX || keys & (PLUS | BACK) != 0 {
+            break;
+        }
+        if !profiles.is_empty() && keys & (UP | DOWN) != 0 {
+            selected = if keys & UP != 0 {
+                (selected + profiles.len() - 1) % profiles.len()
+            } else {
+                (selected + 1) % profiles.len()
+            };
+            redraw = true;
+        }
     }
     0
 }

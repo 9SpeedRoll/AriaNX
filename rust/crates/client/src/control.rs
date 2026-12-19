@@ -10,48 +10,11 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 /// and timeouts. Neither request URLs nor response contents should be logged.
 pub trait Transport {
     fn send(&self, url: &str, request: &Request) -> Result<Vec<u8>>;
-    fn send_cancellable(
-        &self,
-        url: &str,
-        request: &Request,
-        cancel: &crate::pair::Cancellation,
-    ) -> Result<Vec<u8>> {
-        cancel.check()?;
-        self.send(url, request)
-    }
-}
-
-pub(crate) struct Interruptible<'a, T>(pub &'a T, pub &'a crate::pair::Cancellation);
-
-impl<T: Transport> Transport for Interruptible<'_, T> {
-    fn send(&self, url: &str, request: &Request) -> Result<Vec<u8>> {
-        self.0.send_cancellable(url, request, self.1)
-    }
 }
 
 /// Holds the route lease. A failed mapping must abort the request before dialing.
 pub trait Relay: Send + Sync {
     fn map_tcp(&self, local: u16, remote: u16) -> Result<()>;
-    fn prepare_for_streaming(&self) -> Result<()> {
-        Ok(())
-    }
-}
-
-impl Relay for artemis_remote::Lease {
-    fn map_tcp(&self, local: u16, remote: u16) -> Result<()> {
-        let actual = self
-            .ensure_port(artemis_remote::ports::Protocol::Tcp, local, remote)
-            .map_err(|_| "Tunnel could not open the host port")?;
-        if actual != local || local == 0 {
-            return Err("Unexpected tunnel listener".into());
-        }
-        Ok(())
-    }
-
-    fn prepare_for_streaming(&self) -> Result<()> {
-        artemis_remote::Lease::prepare_for_streaming(self)
-            .map_err(|_| "Tunnel could not start streaming relays".into())
-    }
 }
 
 #[derive(Clone)]
@@ -62,20 +25,6 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    pub fn from_lease(lease: artemis_remote::Lease) -> Result<Self> {
-        use artemis_remote::ProviderId;
-        let route = match lease.target().provider {
-            ProviderId::Off => return Err("Tunnel is disabled".into()),
-            ProviderId::NetBird => Route::NetBird,
-            ProviderId::WireGuard | ProviderId::Tailscale => Route::Loopback,
-        };
-        let address = lease.target().address.parse()?;
-        lease
-            .connect_address()
-            .map_err(|_| "Tunnel lease expired")?;
-        Self::tunneled(address, route, Arc::new(lease))
-    }
-
     pub fn direct(address: Address) -> Self {
         Self {
             address,
@@ -151,18 +100,9 @@ impl Endpoint {
     }
 
     pub fn connect<T: Transport>(&self, pinned: T) -> Result<Connected<T>> {
-        self.connect_cancellable(pinned, &Default::default())
-    }
-
-    pub fn connect_cancellable<T: Transport>(
-        &self,
-        pinned: T,
-        cancel: &crate::pair::Cancellation,
-    ) -> Result<Connected<T>> {
-        let backend = Interruptible(&pinned, cancel);
-        let probe = self.probe(&backend)?;
+        let probe = self.probe(&pinned)?;
         let xml = self.text(
-            &backend,
+            &pinned,
             Some(probe.https_port),
             Request::server_info(true, self.route),
         )?;
@@ -185,19 +125,6 @@ pub struct Connected<T: Transport> {
 }
 
 impl<T: Transport> Connected<T> {
-    pub fn route(&self) -> Route {
-        self.endpoint.route
-    }
-    pub fn address(&self) -> &Address {
-        &self.endpoint.address
-    }
-    pub fn stream_address(&self) -> &str {
-        if self.endpoint.relay.is_some() {
-            "127.0.0.1"
-        } else {
-            self.address().host()
-        }
-    }
     pub fn info(&self) -> &ServerInfo {
         &self.info
     }
@@ -206,14 +133,9 @@ impl<T: Transport> Connected<T> {
             .text(&self.transport, Some(self.info.https_port), request)
     }
     pub fn apps(&self) -> Result<Vec<App>> {
-        self.apps_cancellable(&Default::default())
-    }
-    pub fn apps_cancellable(&self, cancel: &crate::pair::Cancellation) -> Result<Vec<App>> {
-        Ok(host::parse_app_list(&self.endpoint.text(
-            &Interruptible(&self.transport, cancel),
-            Some(self.info.https_port),
-            Request::app_list(self.endpoint.route),
-        )?)?)
+        Ok(host::parse_app_list(
+            &self.text(Request::app_list(self.endpoint.route))?,
+        )?)
     }
     /// The native streaming engine must receive this same freshly generated key.
     pub fn launch(
@@ -222,27 +144,13 @@ impl<T: Transport> Connected<T> {
         key: &[u8; 16],
         common_query: &str,
     ) -> Result<host::Session> {
-        self.launch_cancellable(options, key, common_query, &Default::default())
-    }
-
-    pub fn launch_cancellable(
-        &mut self,
-        options: &host::LaunchOptions,
-        key: &[u8; 16],
-        common_query: &str,
-        cancel: &crate::pair::Cancellation,
-    ) -> Result<host::Session> {
         let route = self.endpoint.route;
         if self.info.current_game != 0 && self.info.current_game != options.app_id {
             return Err("Quit the current application before launching another".into());
         }
         let request = Request::launch(&self.info, options, key, common_query, route)?;
         let session = host::parse_launch(
-            &self.endpoint.text(
-                &Interruptible(&self.transport, cancel),
-                Some(self.info.https_port),
-                request,
-            )?,
+            &self.text(request)?,
             route,
             self.endpoint.address.http_port(),
         )?;
@@ -265,7 +173,6 @@ impl<T: Transport> Connected<T> {
                 session.remote_rtsp_port
             };
             relay.map_tcp(local, remote)?;
-            relay.prepare_for_streaming()?;
         }
         Ok(session)
     }
