@@ -10,6 +10,11 @@ pub use nx::{Libnx, SwitchPads};
 
 mod sample;
 pub use sample::{MotionSample, Sample};
+mod controls;
+mod peripherals;
+mod usb;
+pub use peripherals::{Finger, FrameOptions, LocalEvent, Peripherals};
+pub use usb::{usb_to_vk, Keys};
 
 /// Match InputManagerLegacy.inc's unknown controller type and rumble,
 /// accelerometer, gyroscope and battery capabilities.
@@ -108,6 +113,9 @@ pub fn stream_input(event: Event) -> Option<Input> {
 /// distinguish physical IDs and controller styles across hot-plug changes.
 pub trait Backend {
     fn sample(&mut self, out: &mut [Sample; MAX_CONTROLLERS]) -> usize;
+    fn peripherals(&mut self) -> Peripherals {
+        Peripherals::default()
+    }
     fn rumble(&mut self, device: u32, motors: Motors) -> bool;
     /// Stop motion and vibration on focus loss or shutdown.
     fn suspend(&mut self) -> bool;
@@ -119,10 +127,13 @@ pub struct Pads<B: Backend> {
     backend: B,
     pub input: input::Input,
     pub mapping: input::Mapping,
+    pub peripherals: Peripherals,
+    state: peripherals::State,
     samples: [Sample; MAX_CONTROLLERS],
     count: usize,
     devices: [Option<u32>; MAX_CONTROLLERS],
     paused: bool,
+    release_pending: bool,
 }
 
 fn route<B: Backend>(
@@ -145,6 +156,8 @@ impl<B: Backend> Pads<B> {
         Self {
             backend,
             input: input::Input::default(),
+            peripherals: Peripherals::default(),
+            state: peripherals::State::default(),
             mapping: input::Mapping {
                 switch: true,
                 ..Default::default()
@@ -153,12 +166,14 @@ impl<B: Backend> Pads<B> {
             count: 0,
             devices: [None; MAX_CONTROLLERS],
             paused: false,
+            release_pending: false,
         }
     }
 
-    /// Read once per UI frame. Inspect raw buttons for menu chords before
-    /// submit, or use poll when no local inspection is needed.
+    /// Read once per UI frame. Inspect buttons and peripherals before
+    /// submit_frame, or use poll_frame when no local inspection is needed.
     pub fn sample(&mut self) -> &[Sample] {
+        self.peripherals = self.backend.peripherals();
         self.count = self.backend.sample(&mut self.samples).min(MAX_CONTROLLERS);
         self.samples()
     }
@@ -167,6 +182,7 @@ impl<B: Backend> Pads<B> {
         &self.samples[..self.count]
     }
 
+    /// Controller-only path with externally managed mouse and keyboard events.
     pub fn poll(&mut self, now_ms: u64, assist: bool, send: impl FnMut(Input) -> bool) -> bool {
         self.sample();
         self.submit(now_ms, assist, send)
@@ -180,14 +196,23 @@ impl<B: Backend> Pads<B> {
         assist: bool,
         mut send: impl FnMut(Input) -> bool,
     ) -> bool {
+        let keys_ok = self
+            .input
+            .keyboard
+            .poll(now_ms, |e| stream_input(e).is_some_and(&mut send));
+        self.submit_controllers(now_ms, assist, send) && keys_ok
+    }
+
+    fn submit_controllers(
+        &mut self,
+        now_ms: u64,
+        assist: bool,
+        mut send: impl FnMut(Input) -> bool,
+    ) -> bool {
         let samples = &self.samples[..self.count];
         let controllers = &mut self.input.controllers;
         let backend = &mut self.backend;
         let devices = &mut self.devices;
-        let keys_ok = self
-            .input
-            .keyboard
-            .poll(now_ms, |e| route(backend, devices, e, &mut send));
         let pads: [Pad; MAX_CONTROLLERS] = self.samples.map(|s| s.pad);
         // If compacting the list would replace a player in place, release
         // the old suffix before binding any feedback to its replacements.
@@ -235,7 +260,7 @@ impl<B: Backend> Pads<B> {
         if ok {
             devices[self.count..].fill(None);
         }
-        ok && keys_ok
+        ok
     }
 
     /// Apply a queued stream callback. Unrelated lifecycle events return false.
@@ -291,10 +316,16 @@ impl<B: Backend> Pads<B> {
     /// Keep the host's subscriptions. Resume by polling another frame.
     pub fn pause(&mut self, mut send: impl FnMut(Input) -> bool) -> bool {
         self.paused = true;
-        let ok = self.input.release_all(self.count, |e| {
+        let count = self.state.count(self.count);
+        let ok = self.input.release_all(count, |e| {
             route(&mut self.backend, &self.devices, e, &mut send)
         });
-        self.backend.suspend() && ok
+        let ok = self.backend.suspend() && ok;
+        self.release_pending = !ok;
+        if ok {
+            self.state.released(count);
+        }
+        ok
     }
 
     /// Call before stopping the owner. A false result can be retried while the
@@ -306,6 +337,9 @@ impl<B: Backend> Pads<B> {
             .disconnect(|e| route(&mut self.backend, &self.devices, e, &mut send));
         if self.backend.suspend() && ok {
             self.count = 0;
+            self.peripherals = Peripherals::default();
+            self.state = peripherals::State::default();
+            self.release_pending = false;
             self.devices.fill(None);
             true
         } else {

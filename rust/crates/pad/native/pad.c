@@ -34,10 +34,25 @@ typedef struct {
 static PadState pads[ID_COUNT];
 static Device devices[ID_COUNT];
 static u32 generation;
+static bool touch_enabled, mouse_enabled, keyboard_enabled;
+static bool mouse_seen, keyboard_seen;
+static u64 mouse_last, keyboard_last;
+
+// libnx hidInitialize{TouchScreen,Mouse,Keyboard} abort on service errors.
+// Use the same Activate commands as hid.c with recoverable results instead.
+static bool activate(u32 command) {
+    u64 aruid = appletGetAppletResourceUserId();
+    Result rc = serviceDispatchIn(hidGetServiceSession(), command, aruid, .in_send_pid = true);
+    return R_SUCCEEDED(rc);
+}
 
 Result artemis_pad_open(void) {
     Result rc = hidSetSupportedNpadIdType(ids, ID_COUNT);
     if (R_FAILED(rc)) return rc;
+    touch_enabled = activate(11);
+    mouse_enabled = activate(21);
+    keyboard_enabled = activate(31);
+    mouse_seen = keyboard_seen = false;
     memset(devices, 0, sizeof(devices));
     for (unsigned i = 0; i < ID_COUNT; ++i)
         padInitialize(&pads[i], ids[i]);
@@ -90,6 +105,7 @@ static Result stop(Device *d) {
 }
 
 Result artemis_pad_suspend(void) {
+    mouse_seen = keyboard_seen = false;
     Result first = 0;
     for (unsigned i = 0; i < ID_COUNT; ++i) {
         Result rc = stop(&devices[i]);
@@ -184,4 +200,67 @@ u32 artemis_pad_sample(PadSample *out, u32 capacity) {
         motion(d, ids[i], sample);
     }
     return count;
+}
+
+// Mirrors Peripherals in peripherals.rs. libnx returns newest records first.
+typedef struct {
+    struct { u64 bits[4], modifiers; } keys[17];
+    struct { u32 id, x, y; } touches[16];
+    s32 dx, dy, wheel_x, wheel_y;
+    u32 buttons, key_count, touch_count;
+} Peripherals;
+_Static_assert(sizeof(Peripherals) == 904, "Rust Peripherals ABI");
+
+static s32 sum_delta(s32 a, s32 b) {
+    s64 sum = (s64)a + b;
+    return sum > INT32_MAX ? INT32_MAX : sum < INT32_MIN ? INT32_MIN : (s32)sum;
+}
+
+void artemis_pad_peripherals(Peripherals *out) {
+    memset(out, 0, sizeof(*out));
+    HidTouchScreenState screen;
+    if (touch_enabled && hidGetTouchScreenStates(&screen, 1)) {
+        for (s32 i = 0; i < screen.count && i < 16; ++i) {
+            const HidTouchState *t = &screen.touches[i];
+            if (t->attributes & HidTouchAttribute_End) continue;
+            u32 index = out->touch_count++;
+            out->touches[index].id = t->finger_id;
+            out->touches[index].x = t->x;
+            out->touches[index].y = t->y;
+        }
+    }
+    HidKeyboardState keys[17];
+    size_t n = keyboard_enabled ? hidGetKeyboardStates(keys, 17) : 0;
+    if (n) {
+        // Always provide the current state so rejected key-downs can retry.
+        size_t fresh = 1;
+        while (keyboard_seen && fresh < n && keys[fresh].sampling_number > keyboard_last)
+            ++fresh;
+        while (fresh) {
+            const HidKeyboardState *k = &keys[--fresh];
+            u32 index = out->key_count++;
+            memcpy(out->keys[index].bits, k->keys, sizeof(k->keys));
+            out->keys[index].modifiers = k->modifiers;
+        }
+        keyboard_last = keys[0].sampling_number;
+    }
+    keyboard_seen = n != 0;
+
+    HidMouseState mouse[17];
+    n = mouse_enabled ? hidGetMouseStates(mouse, 17) : 0;
+    if (n && (mouse[0].attributes & HidMouseAttribute_IsConnected)) {
+        out->buttons = mouse[0].buttons;
+        // Do not replay motion accumulated in menus or before stream start.
+        for (size_t i = 0; mouse_seen && i < n && mouse[i].sampling_number > mouse_last; ++i) {
+            if (!(mouse[i].attributes & HidMouseAttribute_IsConnected)) break;
+            out->dx = sum_delta(out->dx, mouse[i].delta_x);
+            out->dy = sum_delta(out->dy, mouse[i].delta_y);
+            out->wheel_x = sum_delta(out->wheel_x, mouse[i].wheel_delta_x);
+            out->wheel_y = sum_delta(out->wheel_y, mouse[i].wheel_delta_y);
+        }
+        mouse_last = mouse[0].sampling_number;
+        mouse_seen = true;
+    } else {
+        mouse_seen = false;
+    }
 }
