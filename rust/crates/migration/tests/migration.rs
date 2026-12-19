@@ -370,3 +370,58 @@ fn never_follow_links_in_parent_source_or_destination() {
     symlink(&tree.old, &tree.new).unwrap();
     assert!(migrate(&tree.root).is_err());
 }
+
+/// Power was lost between the two libnx renames. The reader uses previous.
+fn interrupted(tree: &Tree, name: &str, contents: &str) {
+    let swap = tree.new.join(format!("{name}.artemis-swap"));
+    fs::create_dir(&swap).unwrap();
+    fs::write(swap.join("artemis-v1"), []).unwrap();
+    fs::write(swap.join("previous"), contents).unwrap();
+    fs::write(swap.join("next"), b"unfinished").unwrap();
+}
+
+#[test]
+fn interrupted_settings_are_already_configured_before_legacy_import() {
+    let tree = Tree::new("interrupted-settings");
+    fs::create_dir(&tree.new).unwrap();
+    fs::write(tree.old.join("settings.json"), "broken").unwrap();
+    interrupted(
+        &tree,
+        "settings.json",
+        r#"{"hosts":[{"address":"current"}]}"#,
+    );
+    assert_eq!(migrate(&tree.root).unwrap(), Migration::AlreadyConfigured);
+    assert!(!tree.new.join("settings.json").exists());
+    let saved = Settings::load(&tree.new).unwrap();
+    assert_eq!(saved.hosts[0]["address"], "current");
+}
+
+#[test]
+fn interrupted_sidecar_and_profile_are_not_masked_by_import() {
+    for name in ["profile.json", "artemis_profiles.json"] {
+        let tree = Tree::new(name);
+        fs::create_dir(&tree.new).unwrap();
+        fs::write(tree.old.join("settings.json"), "{}").unwrap();
+        fs::write(tree.old.join("profile.json"), "{}").unwrap();
+        fs::write(tree.old.join("artemis_motion.json"), "{}").unwrap();
+        interrupted(&tree, name, r#"{"profiles":[{"id":"current"}]}"#);
+        interrupted(&tree, "artemis_motion.json", "{}");
+        assert_eq!(
+            migrate(&tree.root).unwrap(),
+            Migration::Copied {
+                files: vec!["settings.json"],
+                hosts: 0
+            }
+        );
+        assert!(!tree.new.join("profile.json").exists());
+        assert!(!tree.new.join("artemis_motion.json").exists());
+        assert!(artemis_settings::open_saved(&tree.new.join(name))
+            .unwrap()
+            .is_some());
+        assert!(
+            artemis_settings::open_saved(&tree.new.join("artemis_motion.json"))
+                .unwrap()
+                .is_some()
+        );
+    }
+}

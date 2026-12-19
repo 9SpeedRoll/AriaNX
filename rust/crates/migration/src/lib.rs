@@ -48,8 +48,15 @@ fn config_error(e: io::Error) -> io::Error {
     }
 }
 
+// A libnx save can temporarily move the original into the swap directory.
+// Respect the same recovery decision as the loader before publishing a legacy
+// file that would shadow the newer copy. Keep explicit path checks for links.
+fn configured(path: &Path) -> io::Result<bool> {
+    Ok(file(path)? || artemis_settings::open_saved(path)?.is_some())
+}
+
 fn hosts_in(home: &Path) -> io::Result<HostLibrary> {
-    if !directory(home)? || !file(&home.join(SETTINGS))? {
+    if !directory(home)? || !configured(&home.join(SETTINGS))? {
         return Err(io::Error::new(ErrorKind::NotFound, "missing settings.json"));
     }
     for name in SIDECARS {
@@ -66,7 +73,7 @@ fn hosts_in(home: &Path) -> io::Result<HostLibrary> {
 pub fn migrate(parent: impl AsRef<Path>) -> io::Result<Migration> {
     let root = files::parent(parent.as_ref())?;
     let target = root.join(CURRENT);
-    if directory(&target)? && file(&target.join(SETTINGS))? {
+    if directory(&target)? && configured(&target.join(SETTINGS))? {
         return Ok(Migration::AlreadyConfigured);
     }
     let source = root.join(LEGACY);
@@ -77,7 +84,7 @@ pub fn migrate(parent: impl AsRef<Path>) -> io::Result<Migration> {
     let mut names = Vec::new();
     for name in SIDECARS {
         let exists = file(&source.join(name))?;
-        if !file(&target.join(name))? && exists {
+        if !configured(&target.join(name))? && exists {
             names.push(name);
         }
     }
@@ -98,8 +105,8 @@ pub fn migrate(parent: impl AsRef<Path>) -> io::Result<Migration> {
 
     // Treat the two filenames as a single library: a new primary would mask
     // existing legacy bindings. ProfileStore::load would write to the source.
-    let primary = file(&target.join(PROFILES[0]))?;
-    let fallback = file(&target.join(PROFILES[1]))?;
+    let primary = configured(&target.join(PROFILES[0]))?;
+    let fallback = configured(&target.join(PROFILES[1]))?;
     if !primary && !fallback {
         for name in PROFILES {
             let path = source.join(name);
