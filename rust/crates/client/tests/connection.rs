@@ -31,6 +31,10 @@ impl Transport for Fixture {
         if request.path.starts_with("/serverinfo?") {
             return Ok(include_bytes!("../../host/tests/server.xml").to_vec());
         }
+        if request.path.starts_with("/applist?") {
+            assert!(request.https);
+            return Ok(br#"<root status_code="200"><App><ID>11</ID><AppTitle>Test</AppTitle></App></root>"#.to_vec());
+        }
         assert!(request.https && request.path.starts_with("/launch?"));
         assert!(request.path.contains("&appid=11&"));
         assert!(request.path.contains("&rikeyid=0&"));

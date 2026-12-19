@@ -84,8 +84,9 @@ impl<T: Transport> Connected<T> {
         cancel: &Cancellation,
     ) -> Result<Negotiated> {
         cancel.check()?;
+        self.revalidate_launch(launch.app.id, Some(launch.app), None, cancel)?;
         let (options, stream) = launch.plan(self.info(), self.route())?;
-        let session = self.launch_cancellable(&options, &stream.input_key, query, cancel)?;
+        let session = self.issue_launch(&options, &stream.input_key, query, cancel)?;
         cancel.check()?;
         Ok(Negotiated { session, stream })
     }

@@ -198,18 +198,34 @@ impl Target {
     }
 
     pub fn applications_cancellable(&self, cancel: &Cancellation) -> Result<Applications> {
-        let host = self.connect_cancellable(cancel)?;
-        Ok(Applications {
-            apps: host.apps_cancellable(cancel)?,
-            host,
+        let (host, apps) = self.applications_with(&self.authenticated(cancel)?, cancel)?;
+        Ok(Applications { host, apps })
+    }
+
+    // Keep all idempotent reads inside the same route attempt. Failed leases
+    // are dropped before trying the next endpoint. Never retry launch or quit.
+    fn applications_with<T: crate::control::Transport + Clone>(
+        &self,
+        authenticated: &T,
+        cancel: &Cancellation,
+    ) -> Result<(Connected<T>, Vec<App>)> {
+        self.try_routes(cancel, |endpoint| {
+            let host = endpoint.connect_cancellable(authenticated.clone(), cancel)?;
+            let apps = host.apps_cancellable(cancel)?;
+            cancel.check()?;
+            Ok((host, apps))
         })
     }
 
-    pub(crate) fn connect_cancellable(&self, cancel: &Cancellation) -> Result<Connected<Desktop>> {
+    fn authenticated(&self, cancel: &Cancellation) -> Result<Desktop> {
         cancel.check()?;
         let identity = credentials::load(&self.dir)?;
         let pin = credentials::load_pin(&self.dir)?;
-        let authenticated = Desktop::paired(identity.cert_pem(), identity.key_pem(), &pin)?;
+        Desktop::paired(identity.cert_pem(), identity.key_pem(), &pin)
+    }
+
+    pub(crate) fn connect_cancellable(&self, cancel: &Cancellation) -> Result<Connected<Desktop>> {
+        let authenticated = self.authenticated(cancel)?;
         self.try_routes(cancel, |endpoint| {
             endpoint.connect_cancellable(authenticated.clone(), cancel)
         })
@@ -658,6 +674,53 @@ mod tests {
             std::fs::remove_file(item.unwrap().path()).unwrap();
         }
         std::fs::remove_dir(home).unwrap();
+    }
+
+    #[test]
+    fn failed_app_list_falls_back_only_for_idempotent_reads() {
+        #[derive(Clone, Default)]
+        struct Read(std::rc::Rc<RefCell<Vec<String>>>);
+        impl Transport for Read {
+            fn send(&self, url: &str, request: &artemis_host::Request) -> Result<Vec<u8>> {
+                self.0
+                    .borrow_mut()
+                    .push(url.split('?').next().unwrap().to_owned());
+                if request.path.starts_with("/serverinfo?") {
+                    return Ok(include_bytes!("../../host/tests/server.xml").to_vec());
+                }
+                assert!(request.https && request.path.starts_with("/applist?"));
+                if url.starts_with("https://first:") {
+                    return Err("Timed out".into());
+                }
+                Ok(br#"<root status_code="200"><App><ID>7</ID><AppTitle>Desktop</AppTitle></App></root>"#.to_vec())
+            }
+        }
+        let mesh = Mesh::fake(Manager::new(vec![]).unwrap());
+        let mut host = Host::default();
+        host.add_endpoint("Local", "first");
+        host.add_endpoint("Local", "second");
+        let target = Target {
+            host,
+            dir: PathBuf::new(),
+            routes: mesh.routes(),
+        };
+        let read = Read::default();
+        let (connected, apps) = target
+            .applications_with(&read, &Cancellation::default())
+            .unwrap();
+        assert_eq!(connected.address().host(), "second");
+        assert_eq!(apps[0].id, 7);
+        assert_eq!(
+            *read.0.borrow(),
+            [
+                "http://first:47989/serverinfo",
+                "https://first:47984/serverinfo",
+                "https://first:47984/applist",
+                "http://second:47989/serverinfo",
+                "https://second:47984/serverinfo",
+                "https://second:47984/applist",
+            ]
+        );
     }
 
     #[test]

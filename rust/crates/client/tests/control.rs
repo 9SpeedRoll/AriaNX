@@ -116,10 +116,15 @@ fn netbird_routes_metadata_launch_and_resume_to_the_advertised_ports() {
     let endpoint =
         Endpoint::tunneled("pc:50005".parse().unwrap(), Route::NetBird, relay.clone()).unwrap();
     let info = INFO.replace("47984", "50000");
+    let apps = r#"<root status_code="200"><App><ID>9</ID><AppTitle>Game</AppTitle></App></root>"#;
     let mut host=endpoint.connect(Fixture::new(vec![
         ("http://127.0.0.1:47989/serverinfo",info.clone()),
-        ("https://127.0.0.1:47984/serverinfo",info),
+        ("https://127.0.0.1:47984/serverinfo",info.clone()),
+        ("https://127.0.0.1:47984/applist",apps.into()),
+        ("https://127.0.0.1:47984/serverinfo",info.clone()),
         ("https://127.0.0.1:47984/launch",r#"<root status_code="200"><gamesession>1</gamesession><sessionUrl0>rtsp://pc:50026/stream</sessionUrl0></root>"#.into()),
+        ("https://127.0.0.1:47984/applist",apps.into()),
+        ("https://127.0.0.1:47984/serverinfo",info.replace("0</currentgame>", "9</currentgame>")),
         ("https://127.0.0.1:47984/resume",r#"<root status_code="200"><resume>1</resume></root>"#.into()),
     ])).unwrap();
     let options = LaunchOptions {
@@ -139,9 +144,139 @@ fn netbird_routes_metadata_launch_and_resume_to_the_advertised_ports() {
             (47989, 50005),
             (47984, 50000),
             (47984, 50000),
+            (47984, 50000),
+            (47984, 50000),
             (48010, 50026),
+            (47984, 50000),
+            (47984, 50000),
             (47984, 50000),
             (48010, 50026)
         ]
     );
+}
+
+#[test]
+fn changed_session_and_unpaired_host_never_receive_a_launch_or_resume() {
+    use artemis_client::launch::Launch;
+    use artemis_host::App;
+    let endpoint = Endpoint::direct("pc".parse().unwrap());
+    let running = INFO.replace("0</currentgame>", "7</currentgame>").replace(
+        "</root>",
+        "<currentgameuuid>active</currentgameuuid></root>",
+    );
+    let list = r#"<root status_code="200"><App><ID>7</ID><AppTitle>Test</AppTitle><UUID>app-uuid</UUID></App></root>"#;
+    for fresh in [
+        running.replace("7</currentgame>", "8</currentgame>"),
+        running.replace("active", "new"),
+        running.replace("1</PairStatus>", "0</PairStatus>"),
+        INFO.into(),
+    ] {
+        let mut host = endpoint
+            .connect(Fixture::new(vec![
+                ("http://pc:47989/serverinfo", INFO.into()),
+                ("https://pc:47984/serverinfo", running.clone()),
+                ("https://pc:47984/applist", list.into()),
+                ("https://pc:47984/serverinfo", fresh),
+            ]))
+            .unwrap();
+        let launch = Launch {
+            app: &App {
+                id: 7,
+                name: "Test".into(),
+                uuid: "app-uuid".into(),
+                server_order: 5,
+            },
+            profile: &Default::default(),
+            screen: (1280, 720),
+            controllers: 1,
+            encrypted: false,
+        };
+        let error = host
+            .negotiate(&launch, "", &Default::default())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("Host session changed"));
+        assert_eq!(host.info().current_game, 7);
+    }
+}
+
+#[test]
+fn missing_reassigned_or_ambiguous_apps_do_not_launch() {
+    use artemis_client::launch::Launch;
+    use artemis_host::App;
+    let endpoint = Endpoint::direct("pc".parse().unwrap());
+    let app = "<App><ID>7</ID><AppTitle>Selected</AppTitle><UUID>original</UUID></App>";
+    for contents in [
+        String::new(),
+        app.replace("original", "new"),
+        app.replace("Selected", "Other"),
+        app.repeat(2),
+    ] {
+        let mut host = endpoint
+            .connect(Fixture::new(vec![
+                ("http://pc:47989/serverinfo", INFO.into()),
+                ("https://pc:47984/serverinfo", INFO.into()),
+                (
+                    "https://pc:47984/applist",
+                    format!(r#"<root status_code="200">{contents}</root>"#),
+                ),
+            ]))
+            .unwrap();
+        let launch = Launch {
+            app: &App {
+                id: 7,
+                name: "Selected".into(),
+                uuid: "original".into(),
+                server_order: 0,
+            },
+            profile: &Default::default(),
+            screen: (1280, 720),
+            controllers: 1,
+            encrypted: false,
+        };
+        let error = host
+            .negotiate(&launch, "", &Default::default())
+            .err()
+            .unwrap();
+        assert!(error.to_string().starts_with("Application "));
+    }
+}
+
+#[test]
+fn cancellation_after_final_pinned_read_suppresses_the_mutating_command() {
+    use artemis_client::pair::Cancellation;
+    use artemis_host::LaunchOptions;
+    struct CancelOnFreshInfo(Cancellation, std::cell::Cell<usize>);
+    impl Transport for CancelOnFreshInfo {
+        fn send(&self, _: &str, request: &Request) -> Result<Vec<u8>> {
+            if request.path.starts_with("/applist?") {
+                assert!(request.https);
+                return Ok(br#"<root status_code="200"><App><ID>7</ID><AppTitle>Game</AppTitle></App></root>"#.to_vec());
+            }
+            assert!(request.path.starts_with("/serverinfo?"));
+            if request.https {
+                if self.1.get() == 1 {
+                    assert!(self.0.cancel());
+                }
+                self.1.set(self.1.get() + 1);
+            }
+            Ok(INFO.as_bytes().to_vec())
+        }
+    }
+    let token = Cancellation::default();
+    let mut host = Endpoint::direct("pc".parse().unwrap())
+        .connect(CancelOnFreshInfo(token.clone(), Default::default()))
+        .unwrap();
+    let options = LaunchOptions {
+        app_id: 7,
+        width: 1280,
+        height: 720,
+        fps: 60,
+        ..Default::default()
+    };
+    assert!(host
+        .launch_cancellable(&options, &[1; 16], "", &token)
+        .is_err());
+    assert!(token.cancelled());
+    assert_eq!(host.info().current_game, 0);
 }

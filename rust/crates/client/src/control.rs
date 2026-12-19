@@ -233,6 +233,66 @@ impl<T: Transport> Connected<T> {
         common_query: &str,
         cancel: &crate::pair::Cancellation,
     ) -> Result<host::Session> {
+        let uuid = options
+            .apollo
+            .as_ref()
+            .map(|a| a.app_uuid.as_str())
+            .filter(|s| !s.is_empty());
+        self.revalidate_launch(options.app_id, None, uuid, cancel)?;
+        self.issue_launch(options, key, common_query, cancel)
+    }
+
+    /// /resume has no app selector. Recheck the selected entry and then the
+    /// running session over the same pinned channel before sending one command.
+    /// In particular, a stale resume must never turn into a fresh launch.
+    pub(crate) fn revalidate_launch(
+        &mut self,
+        id: i32,
+        expected: Option<&App>,
+        uuid: Option<&str>,
+        cancel: &crate::pair::Cancellation,
+    ) -> Result<()> {
+        cancel.check()?;
+        if id <= 0 || (self.info.current_game != 0 && self.info.current_game != id) {
+            return Err("Invalid app or another app is running".into());
+        }
+        let apps = self.apps_cancellable(cancel)?;
+        let mut matches = apps.iter().filter(|a| a.id == id);
+        let app = matches
+            .next()
+            .ok_or("Application removed. Refresh and try again.")?;
+        if matches.next().is_some()
+            || expected.is_some_and(|a| a.name != app.name || a.uuid != app.uuid)
+            || uuid.is_some_and(|v| v != app.uuid)
+        {
+            return Err("Application changed. Refresh and try again.".into());
+        }
+        cancel.check()?;
+        let xml = self.endpoint.text(
+            &Interruptible(&self.transport, cancel),
+            Some(self.info.https_port),
+            Request::server_info(true, self.endpoint.route),
+        )?;
+        let fresh = host::parse_server_info(&xml)?;
+        cancel.check()?;
+        if !fresh.paired
+            || fresh.current_game != self.info.current_game
+            || fresh.current_game_uuid != self.info.current_game_uuid
+        {
+            return Err("Host session changed. Refresh and try again.".into());
+        }
+        self.info = fresh;
+        Ok(())
+    }
+
+    pub(crate) fn issue_launch(
+        &mut self,
+        options: &host::LaunchOptions,
+        key: &[u8; 16],
+        common_query: &str,
+        cancel: &crate::pair::Cancellation,
+    ) -> Result<host::Session> {
+        cancel.check()?;
         let route = self.endpoint.route;
         if self.info.current_game != 0 && self.info.current_game != options.app_id {
             return Err("Quit the current application before launching another".into());
