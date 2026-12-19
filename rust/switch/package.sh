@@ -16,36 +16,24 @@ case "$*" in
     --probe) lib=artemis_probe; name=Artemis-Probe ;;
     *) echo "Usage: $0 [--probe]" >&2; exit 2 ;;
 esac
+bash archive.sh "$@"
 archive="build/target/aarch64-nintendo-switch-newlib/release/lib$lib.a"
 out="build/$name"
 cflags=(-O2 -Wall -Wextra -Werror -fPIE -march=armv8-a+crc+crypto -D__SWITCH__ "-I$nx/include")
 if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
+    # The portable Windows compiler only builds the bridge, which has no thread-local data.
     # Use the SDK's PIC objects and headers, never the compiler's bare-metal libc.
     libdir="$dk/aarch64-none-elf"
     gcc="$dk/lib/gcc/aarch64-none-elf/15.2.0/pic"
-    cflags+=(-isystem "$libdir/include")
-else
-    cflags+=(-mtp=soft)
-fi
-media_objects=()
-artemis_libs=()
-# Stage the patched connection before Cargo checks for Apollo command support.
-if [[ ${ARTEMIS_SWITCH_MEDIA:-0} == 1 && $lib == artemis_client ]]; then
-    source media.sh
-fi
-bash archive.sh "$@"
-"$arm-gcc" "${cflags[@]}" -c main.c -o "$out.o"
-
-if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
+    "$arm-gcc" "${cflags[@]}" -isystem "$libdir/include" -c main.c -o "$out.o"
     "$arm-ld" -T "$nx/switch.ld" -pie --no-dynamic-linker --gc-sections -z text -z now \
         -z pack-relative-relocs --build-id=sha1 --spare-dynamic-tags=0 --require-defined=main \
-        "$gcc/crti.o" "$gcc/crtbegin.o" "$out.o" "${media_objects[@]}" \
-        --start-group "$archive" "${artemis_libs[@]}" \
+        "$gcc/crti.o" "$gcc/crtbegin.o" "$out.o" --start-group "$archive" \
         "-L$nx/lib" "-L$libdir/lib/pic" "-L$gcc" -lnx -lc -lm -lsysbase -lgcc \
         --end-group "$gcc/crtend.o" "$gcc/crtn.o" -o "$out.elf"
 else
-    "$arm-gcc" "${cflags[@]}" "-specs=$nx/switch.specs" "$out.o" "${media_objects[@]}" \
-        -Wl,--start-group "$archive" "${artemis_libs[@]}" "-L$nx/lib" -lnx -Wl,--end-group -o "$out.elf"
+    "$arm-gcc" "${cflags[@]}" -mtp=soft "-specs=$nx/switch.specs" main.c \
+        "$archive" "-L$nx/lib" -lnx -o "$out.elf"
 fi
 
 undefined=$("$arm-nm" -u "$out.elf")

@@ -52,9 +52,6 @@ __CARGO_TESTS_ONLY_SRC_ROOT=$(native_path "$std/library")
 export CARGO_TARGET_AARCH64_NINTENDO_SWITCH_NEWLIB_RUSTFLAGS='-Ctarget-cpu=cortex-a57 --cfg=getrandom_backend="custom"'
 out="$cache/target"
 args=(--manifest-path "$manifest" --locked -Zjson-target-spec --target "$(native_path "$std/switch/$target.json")")
-if [[ ${ARTEMIS_SWITCH_TLS:-1} == 1 && $lib == artemis_client ]]; then
-    source switch/tls/enable.sh
-fi
 # Only std has the ABI patch. A second libc in the target graph would use incompatible layouts.
 deps=$(rustup run "$nightly" cargo tree "${args[@]}" --edges normal --prefix none)
 if grep -q '^libc v' <<< "$deps"; then
