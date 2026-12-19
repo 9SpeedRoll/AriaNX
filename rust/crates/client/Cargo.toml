@@ -20,7 +20,6 @@ artemis-playback = { path = "../playback", optional = true }
 artemis-render = { path = "../render", optional = true }
 artemis-settings = { path = "../settings" }
 artemis-library = { path = "../library" }
-artemis-migration = { path = "../migration" }
 artemis-video = { path = "../video", optional = true }
 artemis-discovery = { path = "../discovery" }
 artemis-pairing = { path = "../pairing" }
@@ -37,6 +36,9 @@ switch-media = [
     "dep:artemis-pad", "artemis-playback/ffmpeg", "dep:artemis-render",
     "artemis-audio/stream", "dep:artemis-video"
 ]
+
+[target.'cfg(target_os = "horizon")'.dependencies]
+artemis-migration = { path = "../migration" }
 
 [target.'cfg(not(target_os = "horizon"))'.dev-dependencies]
 sha2 = "0.11"

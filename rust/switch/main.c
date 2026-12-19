@@ -92,12 +92,13 @@ void artemis_resume_console(void) {
     }
 }
 
-bool artemis_host_keyboard(char *out, size_t capacity) {
+bool artemis_host_keyboard(const char *title, const char *initial, char *out, size_t capacity) {
     SwkbdConfig keyboard;
     if (R_FAILED(swkbdCreate(&keyboard, 0)))
         return false;
     swkbdConfigMakePresetDefault(&keyboard);
-    swkbdConfigSetHeaderText(&keyboard, "Host address or name, optionally with port");
+    swkbdConfigSetHeaderText(&keyboard, title);
+    swkbdConfigSetInitialText(&keyboard, initial);
     swkbdConfigSetStringLenMax(&keyboard, 254);
     Result result = swkbdShow(&keyboard, out, capacity);
     swkbdClose(&keyboard);

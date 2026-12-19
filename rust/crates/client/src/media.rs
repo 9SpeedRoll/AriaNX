@@ -26,6 +26,7 @@ fn docked() -> bool {
 }
 
 struct Video {
+    filters: artemis_video::upscaling::Filters,
     // Drop the renderer (including any fenced frame) before the decoder.
     display: Option<(Renderer, Size, bool)>,
     player: Player,
@@ -50,7 +51,9 @@ impl Video {
             let tv = docked();
             if !matches!(&self.display, Some((_, old, was_tv)) if *old == size && *was_tv == tv) {
                 self.display = None;
-                let renderer = Renderer::open(size, tv).map_err(|_| "Cannot open video display")?;
+                let mut renderer =
+                    Renderer::open(size, tv).map_err(|_| "Cannot open video display")?;
+                renderer.set_filters(self.filters);
                 self.display = Some((renderer, size, tv));
             }
             let (display, _, _) = self.display.as_mut().ok_or("Display unavailable")?;
@@ -112,6 +115,14 @@ pub fn play(
         artemis_playback::channel(profile.frames_queue_size.clamp(1, 16) as usize)
             .ok_or("Invalid video queue length")?;
     let mut video = Video {
+        filters: artemis_render::profile_filters(
+            profile.upscaling_mode,
+            profile.fsr_preset,
+            profile.rcas,
+            profile.rcas_strength,
+            profile.dithering,
+            profile.dithering_strength,
+        ),
         display: None,
         player: Player::new(
             receiver,

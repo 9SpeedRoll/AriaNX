@@ -2,8 +2,7 @@
 pub mod address;
 #[cfg(feature = "native-stream")]
 pub mod connection;
-#[cfg(any(test, target_os = "horizon"))]
-mod console;
+pub mod console;
 pub mod control;
 pub mod credentials;
 pub mod desktop;
@@ -15,6 +14,7 @@ pub mod launch;
 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
 mod media;
 pub mod pair;
+pub mod preferences;
 pub mod session;
 #[cfg(target_os = "horizon")]
 mod switch;
