@@ -1,2 +1,0 @@
-# Synthetic fixture for local parsing only
-auth_key = "fixture-auth-00000001"
