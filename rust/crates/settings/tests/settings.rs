@@ -1,0 +1,149 @@
+use artemis_settings::*;
+use serde_json::{json, Value};
+use std::fs;
+
+#[test]
+fn global_and_host_settings_stay_independent() {
+    let mut s = Settings::default();
+    s.stream.keyboard_type = 2;
+    let mut store = ProfileStore::default();
+    store.add_missing_defaults();
+    let active = store.active().unwrap().id.clone();
+    let global = s.effective_profile(&store, "pc");
+    assert_eq!(global.video_codec, VideoCodec::H265);
+    store.select_for_host("pc", &active);
+    let mut p = s.effective_profile(&store, "pc");
+    assert_eq!(p.video_codec, VideoCodec::H264);
+    assert_eq!(p.keyboard_type, 2);
+    p.keyboard_type_override = true;
+    p.keyboard_type = 1;
+    p.volume = 10;
+    p.mapping_layout_title = "missing".into();
+    store.update(p);
+    let p = s.effective_profile(&store, "pc");
+    assert_eq!(p.mapping_layout_title, s.builtin_layout_titles[0]);
+    assert_eq!((p.keyboard_type, p.volume), (1, 10));
+    assert_eq!(s.snapshot(), global);
+}
+
+#[test]
+fn migration_preserves_data_and_uses_native_units() {
+    let dir = std::env::temp_dir().join(format!("artemis-globals-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("settings.json");
+    let doc = json!({"hosts":[{"hostname":"pc","favorites":[{"name":"Desktop","id":3}]}],
+        "mapping_layouts":[{"title":"Custom","mapping":{"2":"3"}}],"root_feature":true,
+        "settings":{"resolution":1080,"aspect_ratio":1,"video_codec":2,"bitrate":5000,"audio_backend":0,
+        "swap_ui_keys":true,"swap_ui_ab":false,"host_device_os":1,"stream_volume":77,"enable_upscaling":true,
+        "remote_access_provider":3,"tailscale_control_port":-1,"app_locale":"fr","rcas_strength":37,
+        "deadzone_stick_left":15,"rumble_force":80,"enable_hdr":true,"current_mapping_layout":2,"legacy_feature":"on"}});
+    fs::write(&path, doc.to_string()).unwrap();
+    fs::write(
+        dir.join("artemis_stream.json"),
+        r#"{"width":720,"height":1280,"custom_resolution_enabled":true}"#,
+    )
+    .unwrap();
+    let mut s = Settings::load(&dir).unwrap();
+    let p = s.snapshot();
+    assert_eq!(p.mapping_layout_title, "Custom");
+    assert_eq!(p.dimensions(1280, 720), (720, 1280));
+    assert_eq!(p.aspect_ratio, AspectRatio::Standard);
+    assert_eq!(p.audio_backend, AudioBackend::Audren);
+    assert_eq!(
+        (
+            p.resolution_height,
+            p.bitrate_kbps,
+            p.volume,
+            p.upscaling_mode
+        ),
+        (1080, 5000, 77, 2)
+    );
+    assert_eq!(
+        (p.rcas_strength, p.rumble_force, p.deadzone_left),
+        (0.37, 0.8, 0.15)
+    );
+    assert!(p.swap_ui_xy && !p.swap_ui_ab && p.request_hdr);
+    assert_eq!(s.global.host_device_os, HostDeviceOs::MacOs);
+    assert_eq!(s.global.remote_access_provider, 0);
+    assert_eq!(s.global.tailscale_control_port, 1);
+    s.host_resolutions
+        .insert("pc".into(), CustomResolution::default());
+    s.stream.scale_mode = ScaleMode::Stretch;
+    s.stream.remember_zoom_pan = true;
+    s.zoom_pan = ZoomPan {
+        zoom: 2.,
+        pan_x: 0.9,
+        pan_y: -0.65,
+    };
+    s.pointer.sensitivity_x = 10.;
+    s.shortcuts
+        .push(json!({"id":"custom","name":"Print","keys":["CTRL","P"]}));
+    s.stream.pointer_mode = PointerMode::AbsoluteSwapped;
+    s.stream.force_full_range_video = true;
+    s.stream.packet_size = 1;
+    s.stream.forward_motion = false;
+    s.stream.console_motion_fallback = true;
+    let p = s.snapshot();
+    s.save(&dir).unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for key in ["hosts", "mapping_layouts", "root_feature"] {
+        assert_eq!(saved[key], doc[key]);
+    }
+    assert_eq!(saved["settings"]["legacy_feature"], "on");
+    assert_eq!(saved["settings"]["rcas_strength"], 37);
+    assert_eq!(saved["settings"]["video_codec"], 2);
+    assert!(saved["settings"].get("fsr_preset").is_none());
+    let restored = Settings::load(&dir).unwrap();
+    assert_eq!(restored.snapshot(), p);
+    assert_eq!(restored.pointer.sensitivity_x, 5.);
+    assert_eq!(restored.shortcuts, s.shortcuts);
+    assert_eq!(
+        restored.zoom_pan,
+        ZoomPan {
+            zoom: 2.,
+            pan_x: 0.5,
+            pan_y: -0.5
+        }
+    );
+    let mut changed = restored.clone();
+    changed.stream.remember_zoom_pan = false;
+    changed.save(&dir).unwrap();
+    assert_eq!(Settings::load(&dir).unwrap().zoom_pan, ZoomPan::default());
+    assert!(!restored.custom_resolution("pc").custom_resolution_enabled);
+    assert!(
+        restored
+            .custom_resolution("other")
+            .custom_resolution_enabled
+    );
+    fs::remove_file(path).unwrap();
+    for file in [
+        "artemis_stream.json",
+        "artemis_motion.json",
+        "artemis_input.json",
+        "artemis_zoom_pan.json",
+        "artemis_video_scale.json",
+        "artemis_advanced_stream.json",
+    ] {
+        fs::remove_file(dir.join(file)).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn exporting_a_settings_snapshot_never_includes_remote_access_credentials() {
+    let mut s = Settings::default();
+    s.global.netbird_setup_key = "placeholder-private-value".into();
+    s.global.wireguard_config_path = "placeholder-private-file.conf".into();
+    s.global.tailscale_auth_key_path = "placeholder-private-file.txt".into();
+    let mut store = ProfileStore::default();
+    store.create("shared", Some(&s.snapshot()));
+    let dir = std::env::temp_dir().join(format!("artemis-exports-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    store.save(&dir).unwrap();
+    let path = dir.join("profile.json");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("placeholder-private"));
+    assert!(!text.contains("netbird"));
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
