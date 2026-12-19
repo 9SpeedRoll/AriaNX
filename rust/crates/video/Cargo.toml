@@ -1,5 +1,5 @@
 [package]
-name = "artemis-input"
+name = "artemis-video"
 version = "0.1.0"
 edition = "2021"
 publish = false
