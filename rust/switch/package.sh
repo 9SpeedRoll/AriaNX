@@ -3,10 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${DEVKITPRO:?Set DEVKITPRO to your devkitPro root}"
-if command -v cygpath >/dev/null; then
-    DEVKITPRO=$(cygpath -u "$DEVKITPRO")
-    if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then ARTEMIS_ARM_BIN=$(cygpath -u "$ARTEMIS_ARM_BIN"); fi
-fi
+if command -v cygpath >/dev/null; then DEVKITPRO=$(cygpath -u "$DEVKITPRO"); fi
 nx="$DEVKITPRO/libnx"
 dk="$DEVKITPRO/devkitA64"
 arm="${ARTEMIS_ARM_BIN:-$dk/bin}/aarch64-none-elf"
