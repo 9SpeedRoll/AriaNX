@@ -4,7 +4,7 @@
 enable_switch_tls() {
     local repo="$cache/abi.git" tree=1262d832455d345066842c3b341319e5eadd20bd
     local path=switch/patches/ring-0.17.14
-    local arm dk stage ring cache_key
+    local arm dk stage ring
     : "${DEVKITPRO:?Set DEVKITPRO to your devkitPro root}"
     dk="$DEVKITPRO/devkitA64"
     arm="${ARTEMIS_ARM_BIN:-$dk/bin}/aarch64-none-elf"
@@ -26,15 +26,12 @@ enable_switch_tls() {
     stage=$(mktemp -d "$cache/tls-XXXXXXXX")
     # Keep this workspace separate. A global resolver.lockfile-path also
     # changes dependency resolution for nightly's -Zbuild-std.
-    # The patched crate has a stable absolute path so Cargo can reuse ring.
-    cache_key=$(git hash-object switch/tls/enable.sh)
-    ring="$cache/ring-$tree-$cache_key"
-    mkdir "$stage/app"
-    tar --exclude=target -cf - Cargo.toml crates switch/entropy.rs | tar -xf - -C "$stage/app"
-    tar -C .. -cf - resources/i18n | tar -xf - -C "$stage"
-    printf '\n[patch.crates-io]\nring = { path = "../../%s" }\n' "${ring##*/}" >>"$stage/app/Cargo.toml"
-    if [[ ! -f "$ring/.ready" ]]; then
-    mkdir -p "$ring"
+    tls_stage=$stage
+    trap '[[ $tls_stage == "$cache"/tls-???????? ]] && rm -rf -- "$tls_stage"' EXIT
+    ring="$stage/ring"
+    mkdir "$ring" "$stage/app"
+    tar -cf - Cargo.toml crates/*/Cargo.toml crates/*/src switch/entropy.rs | tar -xf - -C "$stage/app"
+    printf '\n[patch.crates-io]\nring = { path = "../ring" }\n' >>"$stage/app/Cargo.toml"
     git -c core.autocrlf=false -C "$repo" archive "$tree" | tar -x -C "$ring"
     sed -i "s/^\\[dependencies\\.getrandom\\]$/[target.'cfg(not(target_os = \"horizon\"))'.dependencies.getrandom]/" "$ring/Cargo.toml"
     cat >>"$ring/Cargo.toml" <<'TOML'
@@ -49,8 +46,6 @@ TOML
         #[cfg(not(target_os = "horizon"))]\
         use getrandom::getrandom as fill_random;\
         fill_random(dest).map_err(|_| error::Unspecified)' "$ring/src/rand.rs"
-    touch "$ring/.ready"
-    fi
 
     # Derive only the path override and one dependency edge. Cargo --locked
     # validates the result, including every other package version and checksum.

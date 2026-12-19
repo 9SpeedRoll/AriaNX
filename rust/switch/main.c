@@ -1,5 +1,4 @@
 #include <switch.h>
-#include <errno.h>
 #include <netinet/in.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -21,77 +20,23 @@ bool artemis_csrng(uint8_t *dest, size_t len) {
     return len == 0;
 }
 
-// Horizon's Rust std calls these POSIX entries when hashing map keys and
-// configuring worker stacks. They are absent from devkitA64 newlib.
-ssize_t getrandom(void *dest, size_t len, unsigned int flags) {
-    if (flags || len > (size_t)PTRDIFF_MAX) {
-        errno = EINVAL;
-        return -1;
-    }
-    if (!len || artemis_csrng(dest, len))
-        return (ssize_t)len;
-    errno = EIO;
-    return -1;
-}
-
-long sysconf(int key) {
-    if (key == _SC_PAGESIZE)
-        return 4096;
-    if (key == _SC_THREAD_STACK_MIN)
-        return 16384;
-    if (key == _SC_NPROCESSORS_ONLN || key == _SC_NPROCESSORS_CONF)
-        return 3;
-    errno = EINVAL;
-    return -1;
-}
-
 static PadState pad;
-static PrintConsole *console;
-
-bool artemis_suspend_console(void) {
-    if (!console)
-        return false;
-    consoleExit(console);
-    console = NULL;
-    return true;
-}
-
-void artemis_resume_console(void) {
-    if (!console) {
-        console = consoleInit(NULL);
-        if (console && !console->consoleInitialised)
-            console = NULL;
-    }
-}
-
-bool artemis_host_keyboard(char *out, size_t capacity) {
-    SwkbdConfig keyboard;
-    if (R_FAILED(swkbdCreate(&keyboard, 0)))
-        return false;
-    swkbdConfigMakePresetDefault(&keyboard);
-    swkbdConfigSetHeaderText(&keyboard, "Host address or name, optionally with port");
-    swkbdConfigSetStringLenMax(&keyboard, 254);
-    Result result = swkbdShow(&keyboard, out, capacity);
-    swkbdClose(&keyboard);
-    return R_SUCCEEDED(result);
-}
 
 uint64_t artemis_poll_input(void) {
     if (!appletMainLoop())
         return UINT64_MAX;
-    if (console)
-        consoleUpdate(console);
+    consoleUpdate(NULL);
     padUpdate(&pad);
     return padGetButtonsDown(&pad);
 }
 
 int main(int argc, char **argv) {
-    artemis_resume_console();
-    if (!console)
+    PrintConsole *console = consoleInit(NULL);
+    if (!console || !console->consoleInitialised)
         return EXIT_FAILURE;
 
     if (R_FAILED(socketInitializeDefault())) {
-        artemis_suspend_console();
+        consoleExit(console);
         return EXIT_FAILURE;
     }
 
@@ -104,6 +49,6 @@ int main(int argc, char **argv) {
     if (debug >= 0)
         close(debug);
     socketExit();
-    artemis_suspend_console();
+    consoleExit(console);
     return status;
 }

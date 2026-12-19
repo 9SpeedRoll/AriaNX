@@ -163,21 +163,15 @@ impl ProfileEditor {
     /// An empty host key leaves existing assignments alone. Missing/deleted
     /// drafts are rejected before any host assignment changes.
     pub fn confirm(self, store: &mut ProfileStore, host_key: &str) -> Result<String, Error> {
-        self.stage(store, host_key)
-    }
-
-    // Use a temporary store to make disk failures retryable without
-    // duplicating the editor, layout labels, or host assignment.
-    pub(crate) fn stage(&self, store: &mut ProfileStore, host_key: &str) -> Result<String, Error> {
-        let p = &self.draft;
+        let p = self.draft;
         let id = if p.id.is_empty() {
             if store.list().len() >= MAX_PROFILES {
                 return Err(Error::ProfileLimit);
             }
-            store.create(&p.name, Some(p))
+            store.create(&p.name, Some(&p))
         } else {
             let id = p.id.clone();
-            if !store.update(p.clone()) {
+            if !store.update(p) {
                 return Err(Error::MissingProfile);
             }
             id

@@ -1,0 +1,85 @@
+#include <switch.h>
+#include <string.h>
+
+// One default window. Rust enforces exclusive ownership across resize and Drop.
+static Framebuffer fb;
+static bool fonts;
+static PlFontData cache[PlSharedFontType_Total];
+static bool queried[PlSharedFontType_Total];
+
+bool ad_main_thread(void) {
+    return threadGetCurHandle() == envGetMainThreadHandle();
+}
+
+bool ad_docked(void) {
+    return appletGetOperationMode() == AppletOperationMode_Console;
+}
+
+Result ad_open(u32 width, u32 height) {
+    Result rc = framebufferCreate(&fb, nwindowGetDefault(), width, height,
+                                  PIXEL_FORMAT_RGBA_8888, 2);
+    if (R_FAILED(rc)) return rc;
+    rc = framebufferMakeLinear(&fb);
+    if (R_FAILED(rc)) {
+        framebufferClose(&fb);
+        return rc;
+    }
+    hidInitializeTouchScreen();
+    fonts = R_SUCCEEDED(plInitialize(PlServiceType_User));
+    return 0;
+}
+
+void ad_close(void) {
+    framebufferClose(&fb);
+    if (fonts) plExit();
+    fonts = false;
+    memset(queried, 0, sizeof(queried));
+}
+
+const u8 *ad_font(u32 type, u32 *size) {
+    if (!fonts || type >= PlSharedFontType_Total) return NULL;
+    if (!queried[type]) {
+        queried[type] = true;
+        if (R_FAILED(plGetSharedFontByType(&cache[type], type)))
+            cache[type].address = NULL;
+    }
+    *size = cache[type].size;
+    return cache[type].address;
+}
+
+void ad_present(const u8 *rgba, u32 width, u32 height) {
+    u32 stride;
+    u8 *dest = framebufferBegin(&fb, &stride);
+    for (u32 y = 0; y < height; ++y)
+        memcpy(dest + y * stride, rgba + y * width * 4, width * 4);
+    framebufferEnd(&fb);
+}
+
+int ad_touch(u32 *x, u32 *y, u32 *finger) {
+    HidTouchScreenState state;
+    if (!hidGetTouchScreenStates(&state, 1)) return -1;
+    if (state.count == 1) {
+        *x = state.touches[0].x;
+        *y = state.touches[0].y;
+        *finger = state.touches[0].finger_id;
+    }
+    return state.count;
+}
+
+Result ad_keyboard(const char *title, const char *initial, u32 limit,
+                   char *out, size_t size, bool *accepted) {
+    SwkbdConfig config;
+    Result rc = swkbdCreate(&config, 0);
+    if (R_FAILED(rc)) return rc;
+    swkbdConfigMakePresetDefault(&config);
+    swkbdConfigSetType(&config, SwkbdType_Normal);
+    swkbdConfigSetReturnButtonFlag(&config, false);
+    swkbdConfigSetHeaderText(&config, title);
+    swkbdConfigSetInitialText(&config, initial);
+    swkbdConfigSetStringLenMax(&config, limit);
+    rc = swkbdShow(&config, out, size);
+    swkbdClose(&config);
+    *accepted = R_SUCCEEDED(rc);
+    // libnx reports both cancellation and abnormal applet exits as BadExit.
+    return rc == MAKERESULT(Module_Libnx, LibnxError_LibAppletBadExit) ? 0 : rc;
+}
