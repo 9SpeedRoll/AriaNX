@@ -38,6 +38,10 @@ artemis-transport = { path = "../transport" }
 switch-remote = ["artemis-remote/switch-wireguard", "artemis-remote/switch-netbird"]
 switch-tls = ["artemis-transport/switch-tls"]
 native-stream = ["artemis-stream/native"]
+native-loopback-decode = [
+    "native-stream", "artemis-playback/ffmpeg",
+    "artemis-audio/stream", "artemis-audio/opus"
+]
 switch-media = [
     "native-stream", "switch-tls", "artemis-audio/opus", "artemis-audio/audren",
     "artemis-playback/ffmpeg", "dep:artemis-render", "artemis-audio/stream"

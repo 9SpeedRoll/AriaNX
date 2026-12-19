@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 // Annex B, a single 1280x720 black frame. SPS, PPS and IDR only.
 const CLIP: &[u8] = include_bytes!("black.h264");
-const SILENCE: &[u8] = &[0xec, 0xff, 0xfe]; // Opus CELT, stereo, 5 ms
+pub const SILENCE: &[u8] = &[0xec, 0xff, 0xfe]; // Opus CELT, stereo, 5 ms
 
 pub struct Socket(UdpSocket);
 impl Socket {
@@ -48,9 +48,9 @@ impl Socket {
         bytes.extend(&CLIP[39..]);
         self.send(peer, &bytes);
     }
-    pub fn audio(&self, peer: SocketAddr, seq: u16) {
+    pub fn audio(&self, peer: SocketAddr, seq: u16, payload: &[u8]) {
         let mut bytes = rtp(0x80, 97, seq, u32::from(seq) * 240);
-        bytes.extend(SILENCE);
+        bytes.extend(payload);
         self.send(peer, &bytes);
     }
 }

@@ -6,13 +6,15 @@
 ))]
 
 mod control;
+#[cfg(feature = "native-loopback-decode")]
+mod decode;
 mod media;
 mod rtsp;
 
 use artemis_client::connection::{Command, Connection, Request};
 use artemis_client::control::Endpoint;
 use artemis_host::App;
-use artemis_stream::{Event, Input, H264};
+use artemis_stream::{AudioRenderer, Event, Input, VideoRenderer, H264};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +23,14 @@ enum Protocol {
     SeparateInput,
 }
 
-fn session(protocol: Protocol) {
+/// Drive a single native connection. Poll the owner-thread consumer before each
+/// audio packet. None indicates that both renderer checks have completed.
+fn session(
+    protocol: Protocol,
+    video_renderer: impl VideoRenderer,
+    audio_renderer: impl AudioRenderer,
+    mut next_audio: impl FnMut() -> Option<&'static [u8]>,
+) {
     let audio = media::Socket::bind();
     let video = media::Socket::bind();
     let mut control = control::Control::bind(protocol);
@@ -41,8 +50,7 @@ fn session(protocol: Protocol) {
         screen: (1280, 720),
         controllers: 1,
     };
-    let probe = media::Probe::default();
-    let mut owner = Connection::start(client, req, probe.clone(), probe.clone()).unwrap();
+    let mut owner = Connection::start(client, req, video_renderer, audio_renderer).unwrap();
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut events = Vec::new();
     let mut wait = |stage: &str,
@@ -51,9 +59,8 @@ fn session(protocol: Protocol) {
         loop {
             events.extend(owner.events());
             if owner.finished() || Instant::now() >= deadline {
-                let callbacks = format!("{:?}", probe.0.lock().unwrap());
                 panic!(
-                    "{protocol:?} {stage} failed. Events {events:?}, callbacks {callbacks}, control {:?}, keys {}",
+                    "{protocol:?} {stage} failed. Events {events:?}, control {:?}, keys {}",
                     control.started, control.keys
                 );
             }
@@ -84,11 +91,13 @@ fn session(protocol: Protocol) {
             video.video(video_peer.unwrap(), frame);
         }
         if elapsed.as_millis() >= u128::from(seq) * 5 {
-            audio.audio(audio_peer.unwrap(), seq);
+            let Some(payload) = next_audio() else {
+                return true;
+            };
+            audio.audio(audio_peer.unwrap(), seq, payload);
             seq += 1;
         }
-        let seen = probe.0.lock().unwrap();
-        seen.idr && seen.silence
+        false
     });
     for (before, pressed) in [true, false].into_iter().enumerate() {
         assert_eq!(control.keys, before);
@@ -118,6 +127,13 @@ fn session(protocol: Protocol) {
     events.extend(owner.events());
     assert!(events.contains(&Event::Started));
     assert!(events.contains(&Event::Terminated(reason)));
+}
+fn callbacks(protocol: Protocol) {
+    let probe = media::Probe::default();
+    session(protocol, probe.clone(), probe.clone(), || {
+        let seen = probe.0.lock().unwrap();
+        (!(seen.idr && seen.silence)).then_some(media::SILENCE)
+    });
     let seen = probe.0.lock().unwrap();
     assert_eq!(seen.video, ["setup", "start", "stop", "cleanup"]);
     assert_eq!(seen.audio, ["init", "start", "stop", "cleanup"]);
@@ -135,6 +151,12 @@ fn session(protocol: Protocol) {
 
 #[test]
 fn native_stream_delivers_media_input_and_reconnects() {
-    session(Protocol::EncryptedControl);
-    session(Protocol::SeparateInput);
+    // Keep all sessions in one test. The C client is process-wide.
+    callbacks(Protocol::EncryptedControl);
+    callbacks(Protocol::SeparateInput);
+    #[cfg(feature = "native-loopback-decode")]
+    {
+        decode::verify(Protocol::EncryptedControl);
+        decode::verify(Protocol::SeparateInput);
+    }
 }
