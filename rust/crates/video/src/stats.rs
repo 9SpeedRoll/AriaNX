@@ -24,7 +24,7 @@ pub struct DecodeStats {
     pub decoded_fps: f64,
     pub video_mbps: f64,
     pub network_dropped_frames: u64,
-    /// Cumulative through the same window as network_dropped_frames.
+    /// Prior completed windows, as exposed to the performance tab.
     pub total_received_frames: u64,
     pub current: DecodeAverages,
     /// As in FFmpegVideoDecoder, cached session averages cover prior windows.
@@ -134,7 +134,7 @@ impl DecoderStats {
             decoded_fps: c.decoded as f64 / elapsed.as_secs_f64(),
             video_mbps: mbps(self.bytes, elapsed),
             network_dropped_frames: self.session_lost,
-            total_received_frames: self.session.received + c.received,
+            total_received_frames: self.session.received,
             current: c.averages(),
             session: self.session.averages(),
         };
@@ -190,7 +190,6 @@ pub struct RenderStats {
 #[derive(Default)]
 pub struct RendererStats {
     start: Option<Duration>,
-    starts_at_previous_draw: bool,
     window: RenderStats,
 }
 
@@ -211,11 +210,8 @@ impl RendererStats {
         } else {
             (before, after)
         };
-        if self.window.render.frames == 0 {
-            self.starts_at_previous_draw = !direct && self.start.is_some();
-            if direct {
-                self.start = Some(before);
-            }
+        if direct && self.window.render.frames == 0 {
+            self.start = Some(before);
         }
         let elapsed = after.saturating_sub(*self.start.get_or_insert(before));
         let w = &mut self.window;
@@ -234,10 +230,7 @@ impl RendererStats {
         if elapsed < interval {
             return None;
         }
-        // A fresh window needs its first draw as a baseline. Continuous
-        // filtered windows already have one at the previous window's end.
-        let intervals = w.render.frames - u64::from(!self.starts_at_previous_draw);
-        w.rendered_fps = intervals as f64 / elapsed.as_secs_f64();
+        w.rendered_fps = (w.render.frames - 1) as f64 / elapsed.as_secs_f64();
         self.start = (!direct).then_some(after);
         Some(std::mem::take(w))
     }
