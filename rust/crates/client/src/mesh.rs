@@ -4,8 +4,8 @@ use crate::{control::Result, pair::Cancellation};
 use artemis_discovery::{mdns, ordered_candidates, DiscoveryCandidate};
 use artemis_remote::{
     adapters::{NetBirdSettings, WireGuardSettings},
-    config::{wireguard_path, Secret},
-    Manager, PeerVerdict, ProviderId, TunnelStatus,
+    config::{auth_key_paths, wireguard_path, Secret},
+    Manager, PeerVerdict, Provider, ProviderId, TunnelStatus,
 };
 use artemis_settings::GlobalSettings;
 use artemis_ui::{Capabilities, Effect, Label, MeshStatus};
@@ -19,8 +19,27 @@ use std::{
 
 // A selection hands off only one provider's settings. The SDK factory takes
 // them once, then the worker clears any unconsumed key, even on failed login.
-type Inputs = (Option<WireGuardSettings>, Option<NetBirdSettings>);
+#[derive(Default)]
+struct Inputs {
+    wireguard: Option<WireGuardSettings>,
+    netbird: Option<NetBirdSettings>,
+    #[cfg(feature = "switch-tailscale")]
+    tailscale: Option<artemis_tsnx::Config>,
+}
 type Slot = Arc<Mutex<Inputs>>;
+
+fn registry(slot: Slot) -> Manager {
+    let providers = native::providers(slot.clone());
+    #[cfg(feature = "switch-tailscale")]
+    let providers = {
+        let mut all = providers;
+        all.push(Box::new(artemis_tsnx::RustProvider::from_settings(
+            move || slot.lock().unwrap().tailscale.take(),
+        )));
+        all
+    };
+    Manager::new(providers).expect("unique built-in provider IDs")
+}
 
 #[cfg(all(
     target_os = "horizon",
@@ -32,13 +51,12 @@ mod native {
     use super::*;
     use artemis_remote::adapters::{native_netbird, native_wireguard};
 
-    pub fn manager(slot: Slot) -> Manager {
+    pub fn providers(slot: Slot) -> Vec<Box<dyn Provider>> {
         let wg = slot.clone();
-        Manager::new(vec![
-            native_wireguard(move || wg.lock().unwrap().0.take()),
-            native_netbird(move || slot.lock().unwrap().1.take()),
-        ])
-        .expect("unique built-in provider IDs")
+        vec![
+            native_wireguard(move || wg.lock().unwrap().wireguard.take()),
+            native_netbird(move || slot.lock().unwrap().netbird.take()),
+        ]
     }
 
     // Patched lib/netbird/nb_ice.inc. No pointers or callbacks cross this ABI.
@@ -72,8 +90,8 @@ mod native {
 )))]
 mod native {
     use super::*;
-    pub fn manager(_: Slot) -> Manager {
-        Manager::new(vec![]).unwrap()
+    pub fn providers(_: Slot) -> Vec<Box<dyn Provider>> {
+        vec![]
     }
     pub fn direct(_: bool) {}
     pub fn ice() -> (bool, Option<u32>) {
@@ -93,7 +111,7 @@ struct Snapshot {
 type Shared = Arc<Mutex<Snapshot>>;
 
 enum Command {
-    Select(u64, ProviderId, Inputs, bool),
+    Select(u64, ProviderId, Box<Inputs>, bool),
     Link(bool),
     Stop,
 }
@@ -116,7 +134,7 @@ impl Mesh {
 
     pub(crate) fn open(home: &Path, settings: &GlobalSettings) -> Self {
         let slot = Slot::default();
-        let mut mesh = Self::new(home, native::manager(slot.clone()), slot);
+        let mut mesh = Self::new(home, registry(slot.clone()), slot);
         mesh.prefer_lan = settings.remote_access_prefer_lan;
         if settings.remote_access_auto_connect && settings.remote_access_provider != 0 {
             // Auto-connect failure belongs on the status page. Loading the
@@ -130,13 +148,19 @@ impl Mesh {
         let caps = Capabilities {
             wireguard: manager.available(ProviderId::WireGuard).then_some(true),
             netbird: manager.available(ProviderId::NetBird),
+            tailscale: manager.available(ProviderId::Tailscale),
             ..Default::default()
         };
         let snapshot = Shared::default();
-        snapshot.lock().unwrap().status.default_wireguard_path =
-            wireguard_path(home, Path::new(""))
+        {
+            let status = &mut snapshot.lock().unwrap().status;
+            status.default_wireguard_path = wireguard_path(home, Path::new(""))
                 .to_string_lossy()
                 .into_owned();
+            status.default_tailscale_path = auth_key_paths(home, Path::new(""))[0]
+                .to_string_lossy()
+                .into_owned();
+        }
         Self {
             home: home.to_owned(),
             manager,
@@ -236,6 +260,7 @@ impl Mesh {
             state.candidates.clear();
             state.status = MeshStatus {
                 default_wireguard_path: state.status.default_wireguard_path.clone(),
+                default_tailscale_path: state.status.default_tailscale_path.clone(),
                 active_provider: (id != ProviderId::Off).then_some(requested),
                 status: Some(Label::Key(if id == ProviderId::Off {
                     "settings/remote_access_disconnecting"
@@ -246,27 +271,38 @@ impl Mesh {
             };
             state.generation
         };
-        let inputs = match id {
-            ProviderId::WireGuard => (
-                Some(WireGuardSettings {
+        let mut inputs = Inputs::default();
+        match id {
+            ProviderId::WireGuard => {
+                inputs.wireguard = Some(WireGuardSettings {
                     working_dir: self.home.clone(),
                     config_path: g.wireguard_config_path.clone().into(),
-                }),
-                None,
-            ),
-            ProviderId::NetBird => (
-                None,
-                Some(NetBirdSettings {
+                });
+            }
+            ProviderId::NetBird => {
+                inputs.netbird = Some(NetBirdSettings {
                     server: g.netbird_server.trim().to_owned(),
                     setup_key: Secret::new(g.netbird_setup_key.trim().to_owned()),
-                }),
-            ),
-            _ => (None, None),
-        };
+                });
+            }
+            #[cfg(feature = "switch-tailscale")]
+            ProviderId::Tailscale => {
+                inputs.tailscale = Some(artemis_tsnx::Config {
+                    root: self.home.clone(),
+                    host: g.tailscale_control_host.trim().to_owned(),
+                    port: u16::try_from(g.tailscale_control_port).unwrap_or(0),
+                    hostname: g.tailscale_hostname.trim().to_owned(),
+                    control_key: g.tailscale_control_public_key.trim().to_owned(),
+                    auth_file: Some(g.tailscale_auth_key_path.trim().into()),
+                    direct: g.tailscale_direct_connections,
+                });
+            }
+            _ => {}
+        }
         if let Err(err) = self.dispatch(Command::Select(
             generation,
             id,
-            inputs,
+            Box::new(inputs),
             g.netbird_direct_udp,
         )) {
             let mut state = self.snapshot.lock().unwrap();
@@ -321,7 +357,7 @@ fn run(manager: Manager, slot: Slot, snapshot: Shared, rx: mpsc::Receiver<Comman
                 }
                 current = generation;
                 reset_ice(&manager);
-                *slot.lock().unwrap() = settings;
+                *slot.lock().unwrap() = *settings;
                 if id == ProviderId::Off {
                     manager.disconnect(|_| {});
                 } else {
@@ -354,6 +390,7 @@ fn run(manager: Manager, slot: Slot, snapshot: Shared, rx: mpsc::Receiver<Comman
         let mut state = snapshot.lock().unwrap();
         if state.generation == current && !state.closed {
             status.default_wireguard_path = state.status.default_wireguard_path.clone();
+            status.default_tailscale_path = state.status.default_tailscale_path.clone();
             state.dirty |=
                 state.pending || state.status != status || state.candidates != candidates;
             state.pending = false;
@@ -377,6 +414,13 @@ fn inspect(manager: &Manager) -> (MeshStatus, Vec<DiscoveryCandidate>) {
         ..Default::default()
     };
     status.status = Some(Label::Key(match manager.status() {
+        TunnelStatus::Running
+            if active == Some(ProviderId::Tailscale)
+                && !manager.available(ProviderId::Tailscale) =>
+        {
+            status.last_error = Some(Label::Literal("Check Tailscale registration and reconnect"));
+            "artemis/settings/wireguard_status_error"
+        }
         TunnelStatus::Disabled => "settings/remote_access_off",
         TunnelStatus::Stopped => "artemis/settings/wireguard_status_stopped",
         TunnelStatus::MissingProvider | TunnelStatus::Unavailable => {
@@ -490,6 +534,40 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn tailscale_capability_and_selection_are_gated() {
+        let config = GlobalSettings {
+            remote_access_provider: ProviderId::Tailscale as i32,
+            ..Default::default()
+        };
+        let home =
+            std::env::temp_dir().join(format!("artemis-missing-tsnx-{}", std::process::id()));
+        assert!(!home.exists());
+        let mut mesh = Mesh::open(&home, &config);
+        assert_eq!(
+            mesh.capabilities().tailscale,
+            cfg!(feature = "switch-tailscale")
+        );
+        assert!(mesh.worker.is_none());
+        mesh.effect(&config, &Effect::Connect(config.remote_access_provider))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while mesh.routes().manager().is_err() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(mesh.status().active_provider.is_none());
+        assert!(Path::new(&mesh.status().default_tailscale_path).ends_with("tailscale/auth.key"));
+        assert!(!home.exists());
+        #[cfg(feature = "switch-tailscale")]
+        {
+            assert!(matches!(mesh.manager.status(), TunnelStatus::Error(_)));
+            assert!(mesh.slot.lock().unwrap().tailscale.is_none());
+        }
+        #[cfg(not(feature = "switch-tailscale"))]
+        assert_eq!(mesh.manager.status(), TunnelStatus::MissingProvider);
+    }
+
+    #[test]
     fn startup_requires_auto_connect_and_unavailable_sdk_does_not_expose_settings() {
         let mut g = GlobalSettings {
             remote_access_provider: 2,
@@ -515,7 +593,7 @@ mod tests {
             Some(Label::Key("artemis/settings/wireguard_status_unavailable"))
         );
         assert!(!format!("{status:?}").contains(&g.netbird_setup_key));
-        assert!(mesh.slot.lock().unwrap().1.is_none());
+        assert!(mesh.slot.lock().unwrap().netbird.is_none());
         assert!(!mesh.capabilities().netbird);
     }
 }

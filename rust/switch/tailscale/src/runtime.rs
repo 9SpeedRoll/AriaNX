@@ -30,6 +30,7 @@ use zeroize::Zeroizing;
 const _: () = assert!(CAPABILITY_VERSION as u32 == CAPABILITY);
 
 /// Explicit application configuration. No environment or account discovery.
+#[derive(Clone)]
 pub struct Config {
     pub root: PathBuf,
     pub host: String,
@@ -37,7 +38,8 @@ pub struct Config {
     pub hostname: String,
     /// Canonical mkey. Empty permits fetching over authenticated TLS.
     pub control_key: String,
-    /// None reuses an existing registration. Some requests login-file loading.
+    /// None reuses an existing registration. An empty path tries the normal
+    /// Artemis file locations, then an existing registration.
     pub auth_file: Option<PathBuf>,
     pub direct: bool,
 }
@@ -90,6 +92,8 @@ fn create_engine(cfg: &Config, id: &Identity, auth_key: Option<String>) -> Resul
 
 type Reply = Result<(), String>;
 enum Command {
+    Verify(Target),
+    NetworkUp,
     Activate(Target, [Mapping; 3]),
     Ports(Target, Vec<Mapping>),
     Release(Target),
@@ -99,7 +103,11 @@ struct Request {
     reply: Sender<Reply>,
 }
 // A paused UI must never accumulate a queue of whole peer maps.
-type Snapshot = Arc<Mutex<Option<Vec<Peer>>>>;
+struct Update {
+    local: Option<Ipv4Addr>,
+    peers: Vec<Peer>,
+}
+type Snapshot = Arc<Mutex<Option<Update>>>;
 struct Worker {
     commands: Sender<Request>,
     snapshots: Snapshot,
@@ -108,15 +116,22 @@ struct Worker {
 /// Constructing or registering this provider is inert. Only explicit selection
 /// through Manager starts the background driver.
 pub struct RustProvider {
-    config: Config,
+    settings: Box<dyn FnMut() -> Option<Config> + Send>,
+    local: Option<Ipv4Addr>,
     password: Option<Zeroizing<Vec<u8>>>,
     peers: Vec<Peer>,
     worker: Option<Worker>,
 }
 impl RustProvider {
     pub fn new(config: Config) -> Self {
+        Self::from_settings(move || Some(config.clone()))
+    }
+    /// Read the selection exactly once on the lifecycle worker, including
+    /// after a change of settings or a handoff from another provider.
+    pub fn from_settings(settings: impl FnMut() -> Option<Config> + Send + 'static) -> Self {
         Self {
-            config,
+            settings: Box::new(settings),
+            local: None,
             password: None,
             peers: vec![],
             worker: None,
@@ -125,7 +140,7 @@ impl RustProvider {
     pub fn unlock(&mut self, password: Zeroizing<Vec<u8>>) {
         self.password = Some(password);
     }
-    fn request(&mut self, command: Command) -> Reply {
+    fn request(&self, command: Command) -> Reply {
         let worker = self.worker.as_ref().ok_or("Tailscale stopped")?;
         let (reply, rx) = mpsc::channel();
         worker
@@ -145,27 +160,49 @@ impl Provider for RustProvider {
         ProviderId::Tailscale
     }
     fn available(&self) -> bool {
-        true
+        self.worker.as_ref().is_none_or(|w| !w.join.is_finished())
+    }
+    fn local_address(&self) -> Option<Ipv4Addr> {
+        self.local.filter(|_| self.available())
+    }
+    fn ready(&self) -> bool {
+        self.local_address().is_some()
+    }
+    fn authorized(&self, target: &Target) -> bool {
+        self.request(Command::Verify(target.clone())).is_ok()
+    }
+    fn link_changed(&mut self, online: bool) {
+        if online {
+            let _ = self.request(Command::NetworkUp);
+        }
     }
     fn start(&mut self) -> Reply {
         if self.worker.is_some() {
             return Err("Tailscale already started".into());
         }
         let password = self.password.take();
-        let store = StateStore(self.config.root.join("tailscale/state.bin"));
-        let auth = self
-            .config
+        let config = (self.settings)().ok_or("Tailscale settings missing")?;
+        let state_path = config.root.join("tailscale/state.bin");
+        let auth = config
             .auth_file
             .as_ref()
-            .map(|path| auth::load(&self.config.root, Some(path)))
+            .filter(|path| {
+                !path.as_os_str().is_empty()
+                    || !state_path.is_file()
+                    || auth::candidates(&config.root, None)
+                        .iter()
+                        .any(|p| p.is_file())
+            })
+            .map(|path| auth::load(&config.root, Some(path)))
             .transpose()?;
+        let store = StateStore(state_path);
         let id = store.load_or_create(password.as_ref().map(|p| p.as_slice()))?;
         let engine = create_engine(
-            &self.config,
+            &config,
             &id,
             auth.as_ref().map(|file| file.key().to_owned()),
         )?;
-        let direct = self.config.direct;
+        let direct = config.direct;
         let (commands, rx) = mpsc::channel();
         let snapshots = Snapshot::default();
         let tx = Arc::clone(&snapshots);
@@ -221,14 +258,17 @@ impl Provider for RustProvider {
             let _ = w.join.join();
         }
         self.peers.clear();
+        self.local = None;
     }
     fn poll(&mut self) {
         if let Some(w) = &self.worker {
-            if let Some(peers) = w.snapshots.lock().unwrap().take() {
-                self.peers = peers;
+            if let Some(update) = w.snapshots.lock().unwrap().take() {
+                self.local = update.local;
+                self.peers = update.peers;
             }
             if w.join.is_finished() {
-                self.stop();
+                self.local = None;
+                self.peers.clear();
             }
         }
     }
@@ -283,8 +323,16 @@ impl Driver {
         }
         Some((ip, peer.node_key))
     }
-    fn command(&mut self, c: Command) -> Reply {
+    fn command(&mut self, c: Command, now: Tick) -> Reply {
         match c {
+            Command::NetworkUp => self.engine.network_up(now),
+            Command::Verify(target) => {
+                let (_, key) = self.resolve(&target).ok_or("stale Tailscale peer")?;
+                let (active, current, _) = self.active.as_ref().ok_or("no active route")?;
+                if *active != target || *current != key {
+                    return Err("stale Tailscale route".into());
+                }
+            }
             Command::Activate(target, ports) => {
                 let (host, key) = self.resolve(&target).ok_or("stale Tailscale target")?;
                 if self.active.is_some() {
@@ -343,7 +391,11 @@ impl Driver {
                     .collect(),
             })
             .collect();
-        *self.snapshots.lock().unwrap() = Some(peers);
+        let local = self
+            .dir
+            .local()
+            .filter(|ip| self.engine.addresses().contains(&(*ip).into()));
+        *self.snapshots.lock().unwrap() = Some(Update { peers, local });
         true
     }
     fn run(
@@ -376,7 +428,7 @@ impl Driver {
             };
             match rx.recv_timeout(wait) {
                 Ok(request) => {
-                    let _ = request.reply.send(self.command(request.command));
+                    let _ = request.reply.send(self.command(request.command, now));
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {}
@@ -438,8 +490,9 @@ mod tests {
           "Addresses":["127.0.0.2/32"],"AllowedIPs":["127.0.1.0/24","0.0.0.0/0"]}]}"#;
         d.engine.fixture_map(full).unwrap();
         assert!(d.update(full));
-        let peers = d.snapshots.lock().unwrap().take().unwrap();
-        let routes = Routes::Tailscale(&peers);
+        let update = d.snapshots.lock().unwrap().take().unwrap();
+        assert_eq!(update.local, Some(Ipv4Addr::LOCALHOST));
+        let routes = Routes::Tailscale(&update.peers);
         assert!(routes.resolve("127.0.2.1", None).is_none());
         let target = routes.resolve("127.0.1.9", None).unwrap();
         let (ip, key) = d.resolve(&target).unwrap();
@@ -447,12 +500,16 @@ mod tests {
         let mut stale = target.clone();
         stale.peer_id = "stale".into();
         assert!(d.resolve(&stale).is_none());
-        d.active = Some((target, key, Relay::new(ip)));
+        let now = Tick::from_nanos(2);
+        assert!(d.command(Command::Verify(target.clone()), now).is_err());
+        d.active = Some((target.clone(), key, Relay::new(ip)));
+        d.command(Command::Verify(target.clone()), now).unwrap();
         let remove = br#"{"PeersRemoved":[42]}"#;
         d.engine.fixture_map(remove).unwrap();
         assert!(d.update(remove));
         assert!(d.active.is_none());
-        assert!(d.snapshots.lock().unwrap().take().unwrap().is_empty());
+        assert!(d.command(Command::Verify(target), now).is_err());
+        assert!(d.snapshots.lock().unwrap().take().unwrap().peers.is_empty());
     }
     #[test]
     fn initial_control_work_stays_offline() {

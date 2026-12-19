@@ -1,0 +1,30 @@
+--- a/rust/crates/client/Cargo.toml
++++ b/rust/crates/client/Cargo.toml
+@@ -7,4 +7,8 @@
+ [lib]
+ crate-type = ["rlib", "staticlib"]
+
++[lints.rust]
++# Only the opt-in Switch staging workspace declares this feature.
++unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("switch-tailscale"))'] }
++
+ [dependencies]
+--- a/rust/switch/archive.sh
++++ b/rust/switch/archive.sh
+@@ -66,4 +66,7 @@
+     args+=(--features switch-media)
+ fi
++if [[ ${ARTEMIS_SWITCH_TAILSCALE:-0} == 1 && $lib == artemis_client ]]; then
++    source switch/tailscale/enable.sh
++fi
+ # Only std has the ABI patch. A second libc in the target graph would use incompatible layouts.
+ deps=$(rustup run "$nightly" cargo tree "${args[@]}" --edges normal --prefix none)
+--- a/rust/switch/package.sh
++++ b/rust/switch/package.sh
+@@ -45,3 +45,6 @@
+ export ARTEMIS_VERSION="$version"
++if [[ ${ARTEMIS_SWITCH_TAILSCALE:-0} == 1 && $lib == artemis_client ]]; then
++    source tailscale/native.sh
++fi
+ bash archive.sh "$@"
+ "$arm-gcc" "${cflags[@]}" -c main.c -o "$out.o"
