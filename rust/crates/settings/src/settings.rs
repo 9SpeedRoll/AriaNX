@@ -97,10 +97,6 @@ impl Settings {
         fs::create_dir_all(dir)?;
         let mut stream = self.stream.clone();
         stream.normalize();
-        // Global Off uses -1. Named profiles store a normalized 0..=10.
-        if self.stream.keyboard_fingers == -1 {
-            stream.keyboard_fingers = -1;
-        }
         let mut settings = self.extra_settings.clone();
         let Value::Object(fields) = global::encode(&self.global, &stream) else {
             unreachable!()
@@ -175,11 +171,7 @@ impl Settings {
     /// is not a default for unbound hosts. Never writes to global settings.
     pub fn effective_profile(&self, store: &ProfileStore, host: &str) -> Profile {
         let Some(mut p) = store.selected_for_host(host).cloned() else {
-            let mut global = self.snapshot();
-            if self.stream.keyboard_fingers == -1 {
-                global.keyboard_fingers = -1;
-            }
-            return global;
+            return self.snapshot();
         };
         if !p.keyboard_type_override {
             p.keyboard_type = self.stream.keyboard_type;

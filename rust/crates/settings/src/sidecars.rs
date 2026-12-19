@@ -140,9 +140,7 @@ impl Settings {
                 self.shortcuts = list.clone();
             }
         }
-        let fingers = self.stream.keyboard_fingers;
         self.stream = Profile::from_json(p)?;
-        self.stream.keyboard_fingers = fingers;
         Ok(())
     }
 

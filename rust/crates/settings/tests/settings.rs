@@ -68,7 +68,6 @@ fn migration_preserves_data_and_uses_native_units() {
     assert_eq!(s.global.tailscale_control_port, 1);
     s.host_resolutions
         .insert("pc".into(), CustomResolution::default());
-    s.stream.keyboard_fingers = -1;
     s.stream.scale_mode = ScaleMode::Stretch;
     s.stream.remember_zoom_pan = true;
     s.zoom_pan = ZoomPan {
@@ -96,14 +95,6 @@ fn migration_preserves_data_and_uses_native_units() {
     assert!(saved["settings"].get("fsr_preset").is_none());
     let restored = Settings::load(&dir).unwrap();
     assert_eq!(restored.snapshot(), p);
-    assert_eq!(p.keyboard_fingers, 0);
-    assert_eq!(restored.stream.keyboard_fingers, -1);
-    assert_eq!(
-        restored
-            .effective_profile(&ProfileStore::default(), "")
-            .keyboard_fingers,
-        -1
-    );
     assert_eq!(restored.pointer.sensitivity_x, 5.);
     assert_eq!(restored.shortcuts, s.shortcuts);
     assert_eq!(
