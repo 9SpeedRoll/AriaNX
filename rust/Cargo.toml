@@ -1,7 +1,0 @@
-[workspace]
-resolver = "2"
-members = ["crates/*"]
-
-[profile.release]
-panic = "abort"
-lto = "thin"
