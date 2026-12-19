@@ -1,9 +1,0 @@
-[package]
-name = "artemis-pad"
-version = "0.1.0"
-edition = "2021"
-publish = false
-
-[dependencies]
-artemis-input = { path = "../input" }
-artemis-stream = { path = "../stream" }

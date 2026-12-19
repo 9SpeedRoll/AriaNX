@@ -71,22 +71,61 @@ impl Player {
         self.receiver.is_current(picture.generation)
     }
 
+    /// Whether the active decoder still belongs to the current stream. Check
+    /// before presenting a raw batch, before calling pump or finish again.
+    pub fn is_live(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|(generation, _)| self.receiver.is_current(*generation))
+    }
+
+    /// Call if a direct frame also fails CPU download. Drop dependent packets
+    /// and retry in software at the next IDR. A newer session is unaffected.
+    pub fn recover(&mut self) {
+        if let Some((generation, _)) = &self.active {
+            self.fail(*generation);
+        }
+    }
+
+    fn fail(&mut self, generation: u64) -> bool {
+        // Opening can fail before there is an active decoder.
+        let current = self.receiver.invalidate(generation);
+        if current {
+            self.options.hardware = false;
+        }
+        self.active = None;
+        current
+    }
+
     /// Process at most one unit. None indicates an idle queue. A consumed
     /// packet can yield zero pictures while the codec buffers reference frames.
     pub fn pump(&mut self) -> Result<Option<Vec<Picture>>, Error> {
+        let force_full = self.options.force_full;
+        self.pump_with(|frames, generation| Picture::pack(frames, generation, force_full))
+    }
+
+    /// Decode one packet without downloading or packing its surfaces. Frames
+    /// remain on this thread. The renderer must retain a reference through GPU
+    /// completion if it reads the surface asynchronously.
+    pub fn pump_frames(&mut self) -> Result<Option<Vec<Frame>>, Error> {
+        self.pump_with(|frames, _| Ok(frames))
+    }
+
+    fn pump_with<T>(
+        &mut self,
+        output: impl FnOnce(Vec<Frame>, u64) -> Result<Vec<T>, Error>,
+    ) -> Result<Option<Vec<T>>, Error> {
         let Some(packet) = self.receiver.pop() else {
-            if self
-                .active
-                .as_ref()
-                .is_some_and(|(generation, _)| !self.receiver.is_current(*generation))
-            {
+            if !self.is_live() {
                 self.active = None;
             }
             return Ok(None);
         };
         let generation = packet.generation;
-        let frames = self.decode(packet);
-        self.complete(generation, frames).map(Some)
+        let result = self
+            .decode(packet)
+            .and_then(|frames| output(frames, generation));
+        self.complete(generation, result).map(Some)
     }
 
     fn decode(&mut self, packet: Packet) -> Result<Vec<Frame>, Error> {
@@ -107,25 +146,20 @@ impl Player {
         decoder.submit(&packet.bytes, packet.presentation_us.try_into().ok())
     }
 
-    fn complete(
+    fn complete<T>(
         &mut self,
         generation: u64,
-        frames: Result<Vec<Frame>, Error>,
-    ) -> Result<Vec<Picture>, Error> {
-        let result =
-            frames.and_then(|frames| Picture::pack(frames, generation, self.options.force_full));
-        if !self.receiver.is_current(generation) {
-            self.active = None;
-            return Ok(Vec::new());
+        result: Result<Vec<T>, Error>,
+    ) -> Result<Vec<T>, Error> {
+        match result {
+            Ok(batch) if self.receiver.is_current(generation) => Ok(batch),
+            Err(error) if self.fail(generation) => Err(error),
+            // A concurrent stop or reset supersedes both frames and errors.
+            _ => {
+                self.active = None;
+                Ok(Vec::new())
+            }
         }
-        if result.is_err() {
-            self.receiver.request_idr(generation);
-            self.active = None;
-            // Hardware can open successfully but lack a CPU download path.
-            // Retry in software from the next IDR, never on a dependent frame.
-            self.options.hardware = false;
-        }
-        result
     }
 
     /// Drain delayed pictures at end of input after pump returns None. A live
@@ -147,7 +181,9 @@ impl Player {
             }
             state.need_idr = true;
         }
-        let frames = decoder.finish();
+        let frames = decoder
+            .finish()
+            .and_then(|frames| Picture::pack(frames, generation, self.options.force_full));
         let result = self.complete(generation, frames);
         self.active = None;
         result

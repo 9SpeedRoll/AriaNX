@@ -218,9 +218,15 @@ impl Receiver {
 
     /// Ignore a failure from an old decoder after a concurrent reconfiguration.
     pub fn request_idr(&mut self, generation: u64) {
+        self.invalidate(generation);
+    }
+
+    fn invalidate(&mut self, generation: u64) -> bool {
         let mut state = self.state.lock();
-        if state.generation == generation {
-            state.reset();
+        if state.generation != generation {
+            return false;
         }
+        state.reset();
+        true
     }
 }
