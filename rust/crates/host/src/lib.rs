@@ -8,7 +8,18 @@ extern crate alloc;
 use alloc::string::String;
 use core::fmt;
 
+mod info;
+mod launch;
+mod pair;
+mod request;
+mod session;
 mod xml;
+
+pub use info::*;
+pub use launch::*;
+pub use pair::*;
+pub use request::*;
+pub use session::*;
 pub use xml::*;
 
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -35,9 +46,3 @@ impl fmt::Display for Error {
 }
 
 impl core::error::Error for Error {}
-mod info;
-pub use info::*;
-mod request;
-pub use request::*;
-mod pair;
-pub use pair::*;
