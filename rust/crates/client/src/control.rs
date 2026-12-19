@@ -271,8 +271,15 @@ impl<T: Transport> Connected<T> {
         Ok(session)
     }
     pub fn box_art(&self, id: i32) -> Result<Vec<u8>> {
+        self.box_art_cancellable(id, &Default::default())
+    }
+    pub fn box_art_cancellable(
+        &self,
+        id: i32,
+        cancel: &crate::pair::Cancellation,
+    ) -> Result<Vec<u8>> {
         self.endpoint.send(
-            &self.transport,
+            &Interruptible(&self.transport, cancel),
             Some(self.info.https_port),
             Request::box_art(id, self.endpoint.route),
         )

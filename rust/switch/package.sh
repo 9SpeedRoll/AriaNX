@@ -39,6 +39,9 @@ if [[ $ARTEMIS_SWITCH_MEDIA == 1 && $lib == artemis_client ]]; then
     [[ ${ARTEMIS_SWITCH_TLS:-1} == 1 ]] || { echo "Streaming requires TLS" >&2; exit 1; }
     source media.sh
 fi
+version=$(sed -nE 's/^set\(VERSION_(MAJOR|MINOR|ALTER) "([0-9]+)"\).*/\2/p' ../../CMakeLists.txt | paste -sd . -)
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid app version" >&2; exit 1; }
+export ARTEMIS_VERSION="$version"
 bash archive.sh "$@"
 "$arm-gcc" "${cflags[@]}" -c main.c -o "$out.o"
 
@@ -67,8 +70,6 @@ if [[ $ARTEMIS_SWITCH_MEDIA == 1 && $lib == artemis_client ]]; then
     done
 fi
 
-version=$(sed -nE 's/^set\(VERSION_(MAJOR|MINOR|ALTER) "([0-9]+)"\).*/\2/p' ../../CMakeLists.txt | paste -sd . -)
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid app version" >&2; exit 1; }
 "$tools/nacptool" --create "$name" 9SpeedRoll "$version" "$out.nacp"
 "$tools/elf2nro" "$out.elf" "$out.nro" --icon=../../resources/img/moonlight_icon.jpg "--nacp=$out.nacp"
 test "$(dd if="$out.nro" bs=1 skip=16 count=4 2>/dev/null)" = NRO0

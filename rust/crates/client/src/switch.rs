@@ -3,19 +3,17 @@ use crate::{
     console::{Action, Console, B, PLUS},
     control::Result,
     hosts::Library,
-    preferences::{Outcome, Preferences},
 };
 use artemis_display::{Display, Page};
 use artemis_ui::Effect;
 use std::ffi::{c_char, CStr, CString};
-use std::path::Path;
 
 const HOME: &str = "sdmc:/switch/Artemis-Switch";
 
 extern "C" {
     fn artemis_suspend_console() -> bool;
     fn artemis_resume_console() -> bool;
-    fn artemis_console_ready() -> bool;
+    pub(crate) fn artemis_console_ready() -> bool;
     fn artemis_poll_input() -> u64;
     fn artemis_network(ip: *mut u8, mask: *mut u8) -> bool;
     fn artemis_open_web(url: *const c_char) -> bool;
@@ -29,10 +27,10 @@ extern "C" {
 
 /// Exclusive use of the default window. Release before entering playback.
 /// If graphics initialization fails the text browser remains usable.
-struct Window(Option<Display>);
+pub(crate) struct Window(pub(crate) Option<Display>);
 
 impl Window {
-    fn open() -> Self {
+    pub(crate) fn open() -> Self {
         // SAFETY: only called on libnx's main thread with the console active.
         if unsafe { artemis_suspend_console() } {
             if let Ok(display) = Display::new() {
@@ -43,7 +41,7 @@ impl Window {
         Self(None)
     }
 
-    fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         if let Some(display) = self.0.take() {
             drop(display);
             // SAFETY: framebufferClose has released the default window.
@@ -51,9 +49,15 @@ impl Window {
         }
     }
 
-    fn show(&mut self, page: &Page) -> bool {
+    pub(crate) fn show(&mut self, page: &Page) -> bool {
+        self.present(page, true)
+    }
+
+    fn present(&mut self, page: &Page, cancel_touch: bool) -> bool {
         if let Some(display) = &mut self.0 {
-            display.cancel_touch();
+            if cancel_touch {
+                display.cancel_touch();
+            }
             if display.present(page).is_ok() {
                 return true;
             }
@@ -62,7 +66,7 @@ impl Window {
         false
     }
 
-    fn poll(&mut self) -> u64 {
+    pub(crate) fn poll(&mut self) -> u64 {
         if self.0.is_some() {
             std::thread::sleep(std::time::Duration::from_millis(8));
         }
@@ -109,6 +113,8 @@ fn update_network(ui: &mut Console) {
     // SAFETY: nifm writes exactly two IPv4 addresses on success.
     if unsafe { artemis_network(ip.as_mut_ptr(), mask.as_mut_ptr()) } {
         ui.network(ip, mask);
+    } else {
+        ui.network([0; 4], [0; 4]);
     }
 }
 
@@ -123,37 +129,67 @@ fn effect(effect: Effect) -> Result<()> {
     }
 }
 
-fn preferences(ui: &mut Console, host: Option<usize>) -> Result<bool> {
-    let _shortcut = ui.take_profile_action();
-    let mut menu = match host {
-        Some(index) => Preferences::profiles(ui.library_mut(), index)?,
-        None => Preferences::settings(ui.library_mut())?,
-    };
+fn about(ui: &mut Console) -> Result<bool> {
+    use crate::about::{About, Effect};
+    let catalog = artemis_locale::Catalog::new(
+        &ui.library_mut().settings.global.app_locale,
+        &crate::preferences::locale(),
+    )?;
+    let mut menu = About::new(
+        &catalog,
+        option_env!("ARTEMIS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+    );
+    let mut window = Window::open();
+    let mut page = menu.display();
     let mut redraw = true;
+    let mut message = "";
     loop {
-        if redraw {
-            print!("{}", menu.render());
+        if redraw || window.0.as_ref().is_some_and(Display::needs_resize) {
+            page = menu.display();
+            if !message.is_empty() {
+                page.footer = message.to_owned();
+            }
+            if !window.show(&page) {
+                if !unsafe { artemis_console_ready() } {
+                    return Ok(false);
+                }
+                println!("\x1b[2J\x1b[H{}\n{}\n", page.title, page.tabs[page.tab]);
+                for (index, row) in page.rows.iter().enumerate() {
+                    println!(
+                        "{} {}  {}",
+                        if index == page.selected { ">" } else { " " },
+                        row.label,
+                        row.detail
+                    );
+                }
+                println!("\n{}", page.footer);
+            }
             redraw = false;
         }
-        let keys = poll();
+        let keys = window.poll();
         if keys == u64::MAX {
             return Ok(false);
         }
-        if keys == 0 {
-            continue;
-        }
-        let outcome = menu.input(keys, ui.library_mut(), Path::new(HOME))?;
-        match outcome {
-            Outcome::Stay => (),
-            Outcome::Exit => return Ok(false),
-            Outcome::Close => return Ok(true),
-            Outcome::Effect(action) => effect(action)?,
-            Outcome::Saved(effects) => {
-                for action in effects {
-                    effect(action)?;
+        let action = if keys == 0 {
+            let Some(action) = window.0.as_mut().and_then(|d| d.poll_touch(&mut page)) else {
+                continue;
+            };
+            action
+        } else {
+            artemis_display::Action::Buttons(ui.buttons(keys))
+        };
+        message = "";
+        match menu.input(action) {
+            Some(Effect::Back) => return Ok(true),
+            Some(Effect::Web(url)) => {
+                let url = CString::new(url)?;
+                // SAFETY: About supplies a fixed project URL. The applet borrows it synchronously.
+                if !unsafe { artemis_open_web(url.as_ptr()) } {
+                    message = "Browser unavailable. Scan the QR code on another device.";
                 }
-                return Ok(true);
             }
+            Some(Effect::CheckUpdates) => message = "Update checks are unavailable in this build.",
+            None => (),
         }
         redraw = true;
     }
@@ -162,7 +198,8 @@ fn preferences(ui: &mut Console, host: Option<usize>) -> Result<bool> {
 fn perform(ui: &mut Console, action: Action) -> Result<bool> {
     match action {
         Action::Keyboard { title, initial } => ui.text(keyboard(&title, &initial).as_deref())?,
-        Action::Preferences { host } => return preferences(ui, host),
+        Action::Preferences { host } => return crate::preferences::run(ui, host, effect),
+        Action::About => return about(ui),
         Action::Web(url) => {
             let url = CString::new(url)?;
             // SAFETY: the URL is built from the authenticated host address.
@@ -201,15 +238,56 @@ fn perform(ui: &mut Console, action: Action) -> Result<bool> {
     Ok(true)
 }
 
+fn dispatch(window: &mut Window, ui: &mut Console) -> Result<bool> {
+    let Some(action) = ui.take_action() else {
+        return Ok(true);
+    };
+    let transfer = matches!(
+        action,
+        Action::About | Action::Launch { .. } | Action::Preferences { .. }
+    );
+    if transfer {
+        window.close();
+        if !unsafe { artemis_console_ready() } {
+            return Ok(false);
+        }
+    }
+    let result = perform(ui, action);
+    if transfer && !matches!(result, Ok(false)) {
+        if !unsafe { artemis_console_ready() } {
+            return Ok(false);
+        }
+        *window = Window::open();
+    }
+    result
+}
+
+/// # Safety
+/// libnx supplies argc pointers to valid, NUL-terminated C strings.
 #[no_mangle]
-pub extern "C" fn artemis_main(_argc: i32, _argv: *const *const c_char) -> i32 {
-    let status = run();
+pub unsafe extern "C" fn artemis_main(argc: i32, argv: *const *const c_char) -> i32 {
+    let mut packed = Vec::new();
+    if !argv.is_null() && (1..=8).contains(&argc) {
+        for &ptr in unsafe { std::slice::from_raw_parts(argv, argc as usize) } {
+            if ptr.is_null() {
+                packed.clear();
+                break;
+            }
+            let arg = unsafe { CStr::from_ptr(ptr) }.to_bytes_with_nul();
+            if arg.len() > crate::launch_links::MAX_ARGV - packed.len() {
+                packed.clear();
+                break;
+            }
+            packed.extend_from_slice(arg);
+        }
+    }
+    let status = run(&packed);
     // Late OS lookups must release their sockets before libnx socketExit.
     artemis_transport::shutdown_switch_transport();
     status
 }
 
-fn run() -> i32 {
+fn run(args: &[u8]) -> i32 {
     if artemis_migration::migrate("sdmc:/switch").is_err() {
         println!("Could not migrate old settings safely.\nB / +  Exit");
         while poll() & (PLUS | B) == 0 {}
@@ -222,13 +300,43 @@ fn run() -> i32 {
     };
     let mut ui = Console::new(library);
     update_network(&mut ui);
+    if let Err(e) = ui.launch_args(args) {
+        ui.error(&e.to_string());
+    }
     let mut window = Window::open();
+    let mut network_tick = std::time::Instant::now();
     let mut page = ui.page();
     let mut redraw = true;
     loop {
-        if ui.poll() || redraw || window.0.as_ref().is_some_and(Display::needs_resize) {
-            page = ui.page();
-            if !window.show(&page) {
+        if network_tick.elapsed() >= std::time::Duration::from_secs(2) {
+            network_tick = std::time::Instant::now();
+            update_network(&mut ui);
+            match ui.library_mut().poll_mesh() {
+                Ok(changed) => redraw |= changed,
+                Err(e) => {
+                    ui.error(&e.to_string());
+                    redraw = true;
+                }
+            }
+        }
+        if ui.poll() {
+            // A pinned shortcut can complete asynchronously without a button press.
+            match dispatch(&mut window, &mut ui) {
+                Ok(false) => break,
+                Ok(true) => (),
+                Err(e) => ui.error(&e.to_string()),
+            }
+            redraw = true;
+        }
+        let covers = ui.poll_art();
+        let resize = window.0.as_ref().is_some_and(Display::needs_resize);
+        if redraw || resize || covers {
+            page = if window.0.is_some() {
+                ui.graphical_page()
+            } else {
+                ui.page()
+            };
+            if !window.present(&page, redraw || resize) {
                 // SAFETY: a failed framebuffer restore forbids all console I/O.
                 if !unsafe { artemis_console_ready() } {
                     return 1;
@@ -266,24 +374,7 @@ fn run() -> i32 {
             if !active {
                 return Ok(false);
             }
-            match ui.take_action() {
-                Some(action) => {
-                    let transfer =
-                        matches!(action, Action::Launch { .. } | Action::Preferences { .. });
-                    if transfer {
-                        window.close();
-                        if !unsafe { artemis_console_ready() } {
-                            return Ok(false);
-                        }
-                    }
-                    let result = perform(&mut ui, action);
-                    if transfer && !matches!(result, Ok(false)) {
-                        window = Window::open();
-                    }
-                    result
-                }
-                None => Ok(true),
-            }
+            dispatch(&mut window, &mut ui)
         });
         match result {
             Ok(false) => break,

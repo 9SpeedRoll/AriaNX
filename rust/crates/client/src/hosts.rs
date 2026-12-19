@@ -350,6 +350,20 @@ fn binding(saved: &HostEndpoint) -> Result<Binding<'_>> {
     }
 }
 
+/// Wake packets use the LAN socket. Never send a tunnel address to it.
+pub(crate) fn wake_addresses(host: &Host) -> Result<Vec<String>> {
+    let mut addresses = Vec::new();
+    for saved in &host.endpoints {
+        if binding(saved)?.is_none() {
+            addresses.push(saved.address.clone());
+        }
+    }
+    if addresses.is_empty() {
+        return Err("Wake-on-LAN requires a saved LAN address".into());
+    }
+    Ok(addresses)
+}
+
 impl Routes {
     fn endpoint(&self, address: &str, binding: Binding<'_>) -> Result<Endpoint> {
         let address: Address = address.parse()?;

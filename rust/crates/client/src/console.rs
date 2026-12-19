@@ -2,10 +2,9 @@
 //! streaming and web applets. The browser owns navigation and confirmations.
 use crate::control::{Connected, Result};
 use crate::desktop::Desktop;
-use crate::hosts::{self, Applications, Library};
+use crate::hosts::{Applications, Library};
 use crate::pair::{generate_pin, Cancellation};
 use artemis_discovery::{
-    mdns,
     wol::{self, Broadcast, WakeOnLanOverridesStore},
     DiscoveryCandidate,
 };
@@ -16,10 +15,12 @@ use artemis_library::Host;
 use artemis_settings::Profile;
 use std::net::Ipv4Addr;
 use std::thread::{Builder, JoinHandle};
+#[cfg(test)]
 use std::time::Duration;
 
 #[allow(clippy::large_enum_variant)] // Moved directly into the platform worker.
 pub enum Action {
+    About,
     Keyboard {
         title: String,
         initial: String,
@@ -59,6 +60,8 @@ struct Pending {
 }
 
 pub struct Console {
+    art: crate::art::ArtWorker,
+    shortcut: Option<crate::launch_links::Pending>,
     library: Library,
     browser: Browser,
     apps: Option<Box<Applications>>,
@@ -94,6 +97,8 @@ impl Console {
     pub fn new(library: Library) -> Self {
         let wol = WakeOnLanOverridesStore::load(library.home()).ok();
         Self {
+            art: crate::art::ArtWorker::new(library.home()),
+            shortcut: None,
             library,
             browser: Browser::default(),
             apps: None,
@@ -111,16 +116,39 @@ impl Console {
         &mut self.library
     }
 
+    pub fn launch_args(&mut self, args: &[u8]) -> Result<()> {
+        if self.pending.is_some() || self.apps.is_some() {
+            return Err("Already connected or busy".into());
+        }
+        if let Some(link) = crate::launch_links::Pending::parse(args, &self.library.hosts) {
+            let index = link.host();
+            if self.library.target(index)?.has_pin()? {
+                self.load_apps(index)?;
+                self.shortcut = Some(link);
+            }
+        }
+        Ok(())
+    }
+
     pub fn network(&mut self, ip: [u8; 4], netmask: [u8; 4]) {
         let ip = Ipv4Addr::from(ip);
         let mask = Ipv4Addr::from(netmask);
         let bits = u32::from(mask);
+        let old = self.network;
         self.network = (!ip.is_unspecified()
             && !ip.is_multicast()
             && !ip.is_broadcast()
             && bits != 0
             && bits.leading_ones() == bits.count_ones())
         .then_some((ip, mask));
+        if old != self.network {
+            if old.is_some() {
+                self.library.mesh.link_changed(false);
+            }
+            if self.network.is_some() {
+                self.library.mesh.link_changed(true);
+            }
+        }
     }
 
     pub fn take_action(&mut self) -> Option<Action> {
@@ -177,22 +205,20 @@ impl Console {
 
     fn add(&mut self, text: &str) -> Result<()> {
         let address = text.parse()?;
+        let routes = self.library.mesh.routes();
         self.start("Checking host...    B  Cancel", move |cancel| {
-            Ok(Reply::Found(hosts::lookup_cancellable(address, &cancel)?))
+            Ok(Reply::Found(routes.lookup(address, &cancel)?))
         })
     }
 
     fn discover(&mut self) -> Result<()> {
-        let (local, mask) = self
-            .network
-            .ok_or("Connect to a local network to discover hosts")?;
+        let network = self.network;
+        let routes = self.library.mesh.routes();
+        if network.is_none() && routes.candidates(vec![])?.is_empty() {
+            return Err("Connect to a network to discover hosts".into());
+        }
         self.start("Discovering hosts...    B  Cancel", move |cancel| {
-            cancel.check()?;
-            Ok(Reply::Discovered(mdns::discover(
-                local,
-                mask,
-                Duration::from_secs(2),
-            )?))
+            Ok(Reply::Discovered(routes.discover(network, &cancel)?))
         })
     }
 
@@ -203,11 +229,7 @@ impl Console {
             .as_ref()
             .ok_or("Cannot read Wake-on-LAN settings")?
             .get(host.profile_key(""));
-        let addresses = host
-            .connection_addresses()
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
+        let addresses = crate::hosts::wake_addresses(host)?;
         let mac = host.mac.clone();
         let broadcast =
             self.network
@@ -246,6 +268,7 @@ impl Console {
     }
 
     fn load_apps(&mut self, index: usize) -> Result<()> {
+        self.art.clear();
         let target = self.library.target(index)?;
         self.start("Loading applications...    B  Cancel", move |cancel| {
             Ok(Reply::Apps(
@@ -319,6 +342,9 @@ impl Console {
             .task
             .join()
             .unwrap_or_else(|_| Err("Network worker stopped".into()));
+        if pending.cancel.cancelled() || result.is_err() {
+            self.shortcut = None;
+        }
         // A quit that reached the server cannot be undone by pressing B.
         if pending.cancel.cancelled() && !matches!(result, Ok(Reply::Quit)) {
             return true;
@@ -342,7 +368,13 @@ impl Console {
                 if self.apps.is_none() {
                     self.browser.connected(index);
                 }
+                let launch = self.shortcut.take().and_then(|link| {
+                    link.launch(&self.library.hosts, index, apps.host.info(), &apps.apps)
+                });
                 self.apps = Some(apps);
+                if let Some(action) = launch {
+                    self.dispatch(Effect::Launch(action))?;
+                }
             }
             Reply::Quit => self.refresh()?,
         }
@@ -378,6 +410,27 @@ impl Console {
             model(&self.library, self.apps.as_deref(), self.wol.as_ref()),
             &self.message,
         )
+    }
+
+    pub fn poll_art(&mut self) -> bool {
+        self.art.poll()
+    }
+
+    pub fn graphical_page(&mut self) -> artemis_display::Page {
+        let mut page = self.page();
+        if let (Some(apps), Some(host)) = (
+            self.apps.as_deref(),
+            self.library.hosts.list().get(self.browser.host_index()),
+        ) {
+            let rows = self
+                .browser
+                .grid_apps(model(&self.library, Some(apps), self.wol.as_ref()));
+            self.art
+                .populate(&mut page, &host.credential_id(), &apps.host, rows);
+        } else {
+            self.art.clear();
+        }
+        page
     }
 
     /// Physical face swaps apply only to pad input. Touch actions are logical.
@@ -434,6 +487,7 @@ impl Console {
 
     fn dispatch(&mut self, effect: Effect) -> Result<bool> {
         match effect {
+            Effect::About => self.action = Some(Action::About),
             Effect::Exit => return Ok(false),
             Effect::Settings => {
                 self.profile_action = None;
@@ -442,10 +496,11 @@ impl Console {
             Effect::AddHost => self.keyboard(Text::Address, "Host address or IP", String::new()),
             Effect::Discover => self.discover()?,
             Effect::SaveCandidate(candidate) => {
-                if !candidate.is_direct() {
-                    return Err("This host needs a VPN connection".into());
-                }
-                self.add(&candidate.target_address)?;
+                let routes = self.library.mesh.routes();
+                routes.validate_candidate(&candidate)?;
+                self.start("Checking host...    B  Cancel", move |cancel| {
+                    Ok(Reply::Found(routes.lookup_candidate(&candidate, &cancel)?))
+                })?;
             }
             Effect::Connect(i) => self.connect(i, false)?,
             Effect::Pair(i) => self.connect(i, true)?,
@@ -466,17 +521,30 @@ impl Console {
                 self.browser
                     .saved(i.min(self.library.hosts.list().len().saturating_sub(1)));
             }
-            Effect::Disconnect => self.apps = None,
+            Effect::Disconnect => {
+                self.art.clear();
+                self.apps = None;
+            }
             Effect::Refresh(i) => self.load_apps(i)?,
             Effect::Search => self.keyboard(
                 Text::Search,
                 "Search applications",
                 self.browser.query().into(),
             ),
-            Effect::ShowWebConfig(url) => self.action = Some(Action::Web(url)),
+            Effect::ShowWebConfig(url) => {
+                if self
+                    .apps
+                    .as_ref()
+                    .is_some_and(|apps| apps.host.route() != artemis_host::Route::Direct)
+                {
+                    return Err("Scan the QR code from a device on the same VPN.".into());
+                }
+                self.action = Some(Action::Web(url));
+            }
             Effect::Favorite { host, app, on } => self.library.favorite(host, &app, on)?,
             Effect::Profile { host, action } => self.profile(host, action)?,
             Effect::Launch(request) => {
+                self.art.clear();
                 let apps = self.apps.as_ref().ok_or("Not connected")?;
                 let host = self
                     .library
@@ -590,6 +658,8 @@ mod tests {
             Some(Action::Preferences { host: None })
         ));
         assert_eq!(ui.take_profile_action(), None);
+        ui.input(artemis_host_ui::keys::ZL).unwrap();
+        assert!(matches!(ui.take_action(), Some(Action::About)));
         assert!(!ui.input(PLUS).unwrap());
         assert!(!ui.input(u64::MAX).unwrap());
     }

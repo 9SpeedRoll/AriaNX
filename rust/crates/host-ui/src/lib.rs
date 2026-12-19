@@ -73,6 +73,7 @@ pub struct LaunchAction {
 /// until a new PIN exchange succeeds. Refresh after a successful Quit.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
+    About,
     Exit,
     Settings,
     AddHost,
@@ -464,6 +465,9 @@ impl Browser {
         }
         if self.page == Page::Hosts {
             self.host = current;
+            if keys & ZL != 0 {
+                return Some(Effect::About);
+            }
             if keys & MINUS != 0 {
                 return Some(Effect::Settings);
             }

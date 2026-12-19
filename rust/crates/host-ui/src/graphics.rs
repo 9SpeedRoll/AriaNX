@@ -27,6 +27,7 @@ fn sidebar(page: Page) -> &'static [(&'static str, u64)] {
             ("Host options", R),
             ("Wake on LAN", L),
             ("Settings", MINUS),
+            ("About", ZL),
         ],
         Page::Discovery => &[
             ("Discovered hosts", 0),
@@ -256,7 +257,7 @@ impl Browser {
             .collect();
         screen.tab = usize::from(self.page == Page::HostSettings);
         let hints = match self.page {
-            Page::Hosts => "B  Exit     A  Connect     X  Add host     Y  Discover     R  Options     -  Settings",
+            Page::Hosts => "B  Exit    A  Connect    X  Add    Y  Discover    R  Options    -  Settings    ZL  About",
             Page::Discovery => "B  Back     A  Add host     Y  Scan again",
             Page::Applications => "B  Disconnect     A  Select     X  Favorite     Y  Refresh     ZL / ZR  Tabs     L  Search",
             Page::HostOptions | Page::HostSettings => "B  Back     A  Select     R  New profile     Y  Edit     L  Rename     X  Delete profile",

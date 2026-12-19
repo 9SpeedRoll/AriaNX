@@ -124,7 +124,7 @@ impl Browser {
         }
         text.push('\n');
         text.push_str(match self.page {
-            Page::Hosts => "A Connect    X Add host    Y Discover    L Wake    R Host options\n- Settings    + Exit\n",
+            Page::Hosts => "A Connect    X Add host    Y Discover    L Wake    R Host options\n- Settings    ZL About    + Exit\n",
             Page::Discovery => "A Add selected host    Y Scan again    B Back\n",
             Page::HostOptions => "A Select    B Back\nR New profile    Y Edit    L Rename    X Delete profile\n",
             Page::Applications => "A Select    Y Refresh    X Favorite    L Search    - Quit running app\nR Manage profiles    Left/Right Tabs    B Disconnect\n",

@@ -14,6 +14,9 @@ pub struct Art {
 }
 
 impl Art {
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
     pub fn rgba(w: usize, h: usize, pixels: Vec<u8>) -> Option<Self> {
         if !(1..=2048).contains(&w) || !(1..=2048).contains(&h) || pixels.len() != w * h * 4 {
             return None;
