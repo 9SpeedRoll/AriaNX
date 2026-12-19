@@ -1,7 +1,8 @@
 //! Transport-independent remote access policy and lifecycle for Artemis.
 //! Providers are supplied by the embedding application. No provider starts by default.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+pub mod adapters;
 pub mod config;
 mod discovery;
 mod manager;

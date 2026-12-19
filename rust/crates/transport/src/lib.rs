@@ -12,6 +12,8 @@ use std::fmt;
 mod desktop;
 #[cfg(any(target_os = "horizon", test))]
 mod switch;
+#[cfg(any(target_os = "horizon", test))]
+pub use switch::shutdown_switch_transport;
 #[cfg(all(test, not(target_os = "horizon")))]
 extern crate self as artemis_transport;
 #[cfg(all(test, not(target_os = "horizon")))]

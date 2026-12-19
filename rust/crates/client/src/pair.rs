@@ -1,6 +1,6 @@
 //! Five-stage GameStream pairing. The UI owns a clone of the cancellation token.
 //! The worker publishes the authenticated pin only if it wins the completion race.
-use crate::control::{Endpoint, Result, Transport};
+use crate::control::{Endpoint, Interruptible, Result, Transport};
 use artemis_host::{parse_pair, PairStep, Request};
 use artemis_pairing::{Identity, Pairing};
 use std::sync::{Arc, OnceLock};
@@ -24,7 +24,7 @@ impl Cancellation {
             .map_err(|_| "Pairing token already used")?;
         self.check()
     }
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         if self.cancelled() {
             Err("Pairing cancelled".into())
         } else {
@@ -57,7 +57,8 @@ impl Endpoint {
         cancel.claim()?;
         let mut started = false;
         let result = (|| -> Result<Vec<u8>> {
-            let info = self.probe(plain)?;
+            let backend = Interruptible(plain, &cancel);
+            let info = self.probe(&backend)?;
             if info.current_game != 0 {
                 return Err("Close the running game before pairing".into());
             }
@@ -65,7 +66,7 @@ impl Endpoint {
             let mut exchange = |step: PairStep<'_>| -> Result<Vec<u8>> {
                 cancel.check()?;
                 started = true;
-                let xml = self.text(plain, None, Request::pair(step))?;
+                let xml = self.text(&backend, None, Request::pair(step))?;
                 cancel.check()?;
                 Ok(parse_pair(&xml, step)?)
             };
@@ -83,7 +84,7 @@ impl Endpoint {
             let tls = authenticated(der)?;
             cancel.check()?;
             let xml = self.text(
-                &tls,
+                &Interruptible(&tls, &cancel),
                 Some(info.https_port),
                 Request::pair(PairStep::PairChallenge),
             )?;
