@@ -1,0 +1,140 @@
+use crate::{Cancellation, Error, Request, Transport, CANCEL_POLL};
+use http_body_util::{BodyExt, Full};
+use hyper::{
+    body::{Body, Bytes},
+    client::conn::http1,
+    header::{CONTENT_LENGTH, CONTENT_TYPE, HOST},
+};
+use hyper_util::rt::TokioIo;
+use std::time::Duration;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpStream,
+    runtime,
+    time::timeout,
+};
+use tokio_rustls::TlsConnector;
+
+impl Transport {
+    pub(super) fn send_inner(
+        &self,
+        request: Request<'_>,
+        cancelled: Cancellation<'_>,
+    ) -> Result<Vec<u8>, Error> {
+        if runtime::Handle::try_current().is_ok() {
+            // Avoid nesting block_on when called from an existing runtime.
+            return std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, || self.run(request, cancelled))
+                    .map_err(|_| Error::Connection)?
+                    .join()
+                    .map_err(|_| Error::Connection)?
+            });
+        }
+        self.run(request, cancelled)
+    }
+
+    fn run(&self, request: Request<'_>, cancelled: Cancellation<'_>) -> Result<Vec<u8>, Error> {
+        let runtime = runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| Error::Connection)?;
+        let result = runtime.block_on(async {
+            let exchange = timeout(
+                Duration::from_millis(request.timeout_ms.into()),
+                self.execute(request),
+            );
+            // Poll one future. Dropping the runtime closes Hyper's connection
+            // task as well as the outstanding request.
+            tokio::pin!(exchange);
+            if let Some(check) = cancelled {
+                loop {
+                    if check() {
+                        return Err(Error::Cancelled);
+                    }
+                    if let Ok(result) = timeout(CANCEL_POLL, exchange.as_mut()).await {
+                        return result.map_err(|_| Error::Timeout)?;
+                    }
+                }
+            }
+            exchange.await.map_err(|_| Error::Timeout)?
+        });
+        // A timed-out OS resolver may still be running on a blocking worker.
+        runtime.shutdown_background();
+        result
+    }
+
+    async fn execute(&self, request: Request<'_>) -> Result<Vec<u8>, Error> {
+        let uri = request.uri(self.tls.is_some())?;
+        let authority = uri.authority().ok_or(Error::InvalidRequest)?;
+        let (host, port) = crate::address(authority, self.tls.is_some())?;
+        let name = crate::rustls::pki_types::ServerName::try_from(host)
+            .map_err(|_| Error::InvalidRequest)?;
+        let connect = async {
+            let socket = TcpStream::connect((host, port))
+                .await
+                .map_err(|_| Error::Connection)?;
+            match &self.tls {
+                Some(tls) => {
+                    let stream = TlsConnector::from(tls.clone())
+                        .connect(name.to_owned(), socket)
+                        .await
+                        .map_err(|_| Error::Tls)?;
+                    start_http(stream).await
+                }
+                None => start_http(socket).await,
+            }
+        };
+        let limit = request.connect_timeout_ms.unwrap_or(request.timeout_ms);
+        let mut sender = timeout(Duration::from_millis(limit.into()), connect)
+            .await
+            .map_err(|_| Error::Timeout)??;
+
+        let mut builder = hyper::Request::builder()
+            .uri(uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str())
+            .header(HOST, authority.as_str());
+        if let Some(text) = request.body {
+            builder = builder
+                .method("POST")
+                .header(CONTENT_LENGTH, text.len())
+                .header(CONTENT_TYPE, "text/plain; charset=utf-8");
+        }
+        let body = Bytes::copy_from_slice(request.body.unwrap_or_default().as_bytes());
+        let message = builder
+            .body(Full::new(body))
+            .map_err(|_| Error::InvalidRequest)?;
+        let response = sender
+            .send_request(message)
+            .await
+            .map_err(|_| Error::Http)?;
+        if !response.status().is_success() {
+            return Err(Error::Status(response.status().as_u16()));
+        }
+
+        let mut body = response.into_body();
+        let max = request.max_response_bytes;
+        if body.size_hint().lower() > max as u64 {
+            return Err(Error::ResponseTooLarge);
+        }
+        let mut bytes = Vec::new();
+        while let Some(frame) = body.frame().await {
+            if let Ok(chunk) = frame.map_err(|_| Error::Http)?.into_data() {
+                if chunk.len() > max - bytes.len() {
+                    return Err(Error::ResponseTooLarge);
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+        }
+        Ok(bytes)
+    }
+}
+
+async fn start_http(
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+) -> Result<http1::SendRequest<Full<Bytes>>, Error> {
+    let (sender, connection) = http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|_| Error::Http)?;
+    tokio::spawn(connection);
+    Ok(sender)
+}
