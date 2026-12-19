@@ -1,6 +1,11 @@
 use super::{DisplayTransform, Draw, Error, Geometry, ScaleMode, Size};
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicPtr, Ordering};
+
+// Only the main thread reads/writes this slot. It owns a complete renderer
+// if a timed-out GPU fence prevented release of its swapchain and mappings.
+static QUARANTINE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 const VERTEX: &[u8] = include_bytes!("../../../../resources/shaders/basic_vsh.dksh");
 const FRAGMENT: &[u8] = include_bytes!("../../../../resources/shaders/texture_fsh.dksh");
@@ -84,7 +89,7 @@ mod ffi {
             offset: u32,
             draw: *const Draw,
         ) -> i32;
-        pub fn ar_video_close(handle: *mut c_void);
+        pub fn ar_video_close(handle: *mut c_void, timeout_ns: i64) -> bool;
         pub fn ar_video_present(
             handle: *mut c_void,
             y: *const u8,
@@ -96,17 +101,16 @@ mod ffi {
 
 /// Exclusive access to the application's default window. A suspended console
 /// cannot be suspended again, including during a partially failed open.
-struct Display;
+struct Display {
+    resume: bool,
+}
 
 impl Display {
     fn acquire() -> Result<Self, Error> {
         // SAFETY: libnx initializes thread handles before app entry. Only the main
         // thread may read or change the process-wide console in main.c.
-        if unsafe {
-            ffi::threadGetCurHandle() == ffi::envGetMainThreadHandle()
-                && ffi::artemis_suspend_console()
-        } {
-            Ok(Self)
+        if Renderer::recover_display() && unsafe { ffi::artemis_suspend_console() } {
+            Ok(Self { resume: true })
         } else {
             Err(Error::DisplayBusy)
         }
@@ -116,7 +120,9 @@ impl Display {
 impl Drop for Display {
     fn drop(&mut self) {
         // SAFETY: Only the main thread can acquire this guard. Renderer is !Send.
-        unsafe { ffi::artemis_resume_console() }
+        if self.resume {
+            unsafe { ffi::artemis_resume_console() }
+        }
     }
 }
 
@@ -126,10 +132,35 @@ pub struct Renderer {
     handle: NonNull<c_void>,
     geometry: Geometry,
     failed: bool,
-    _display: Display,
+    display: Display,
 }
 
 impl Renderer {
+    /// Call on the main thread after dropping a failed renderer. Returns false
+    /// while a GPU timeout still prevents returning the window to the console.
+    /// In that state keep console output suspended and poll again from the
+    /// applet loop. Opening another renderer also checks for a late fence.
+    pub fn recover_display() -> bool {
+        // SAFETY: libnx initializes these handles before application entry.
+        if unsafe { ffi::threadGetCurHandle() != ffi::envGetMainThreadHandle() } {
+            return false;
+        }
+        let handle = QUARANTINE.load(Ordering::Relaxed);
+        if handle.is_null() {
+            return true;
+        }
+        // SAFETY: only this thread uses the quarantine slot. Failed close
+        // retains full ownership there. Never wait a second time on a stall.
+        if !unsafe { ffi::ar_video_close(handle, 0) } {
+            return false;
+        }
+        QUARANTINE.store(std::ptr::null_mut(), Ordering::Relaxed);
+        // SAFETY: the swapchain has released its window and no other renderer
+        // can open until the console has resumed.
+        unsafe { ffi::artemis_resume_console() }
+        true
+    }
+
     pub fn open(source: Size, docked: bool) -> Result<Self, Error> {
         let geometry = Geometry::new(source, docked)?;
         let display = Display::acquire()?;
@@ -152,7 +183,7 @@ impl Renderer {
             handle: NonNull::new(ptr).ok_or(Error::Device)?,
             geometry,
             failed: false,
-            _display: display,
+            display,
         })
     }
 
@@ -236,8 +267,14 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
-        // SAFETY: wait for the GPU and release the window before Display::drop.
-        unsafe { ffi::ar_video_close(self.handle.as_ptr()) }
+        // SAFETY: this is the unique live handle. If the GPU hasn't retired
+        // its commands, keep every allocation and the window together.
+        let timeout = if self.failed { 0 } else { 1_000_000_000 };
+        let handle = self.handle.as_ptr();
+        if !unsafe { ffi::ar_video_close(handle, timeout) } {
+            self.display.resume = false;
+            QUARANTINE.store(handle, Ordering::Relaxed);
+        }
     }
 }
 
@@ -249,6 +286,8 @@ mod ffi {
 
     static CONSOLE: AtomicBool = AtomicBool::new(true);
     static OPEN: AtomicBool = AtomicBool::new(false);
+    static SIGNALED: AtomicBool = AtomicBool::new(true);
+    static FRAME_HELD: AtomicBool = AtomicBool::new(false);
     static FAIL: AtomicBool = AtomicBool::new(true);
     static CALLS: AtomicUsize = AtomicUsize::new(0);
 
@@ -284,9 +323,16 @@ mod ffi {
         assert!(!OPEN.swap(true, SeqCst));
         NonNull::dangling().as_ptr()
     }
-    pub unsafe fn ar_video_close(_: *mut c_void) {
-        assert!(OPEN.swap(false, SeqCst));
+    pub unsafe fn ar_video_close(_: *mut c_void, timeout_ns: i64) -> bool {
+        assert!(OPEN.load(SeqCst));
         assert!(!CONSOLE.load(SeqCst));
+        if !SIGNALED.load(SeqCst) {
+            assert_eq!(timeout_ns, 0);
+            return false;
+        }
+        FRAME_HELD.store(false, SeqCst);
+        OPEN.store(false, SeqCst);
+        true
     }
     pub unsafe fn ar_video_present(
         _: *mut c_void,
@@ -295,6 +341,7 @@ mod ffi {
         _: *const Draw,
     ) -> bool {
         assert!(OPEN.load(SeqCst));
+        FRAME_HELD.store(true, SeqCst);
         CALLS.fetch_add(1, SeqCst);
         !FAIL.load(SeqCst)
     }
@@ -323,7 +370,22 @@ mod ffi {
         assert_eq!(present(&[0; 2]), Err(Error::Device));
         assert_eq!(present(&[0; 2]), Err(Error::Device));
         assert_eq!(CALLS.load(SeqCst), 2);
+        SIGNALED.store(false, SeqCst);
         drop(renderer);
+        assert!(!Renderer::recover_display());
+        assert!(matches!(open(), Err(Error::DisplayBusy)));
+        assert!(OPEN.load(SeqCst));
+        assert!(FRAME_HELD.load(SeqCst));
+        assert!(!CONSOLE.load(SeqCst));
+
+        SIGNALED.store(true, SeqCst);
+        assert!(Renderer::recover_display());
+        assert!(Renderer::recover_display());
+        assert!(!OPEN.load(SeqCst));
+        assert!(!FRAME_HELD.load(SeqCst));
+        assert!(CONSOLE.load(SeqCst));
+        FAIL.store(false, SeqCst);
+        drop(open().unwrap());
         assert!(CONSOLE.load(SeqCst));
     }
 

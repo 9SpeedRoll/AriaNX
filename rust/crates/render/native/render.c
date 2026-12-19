@@ -105,13 +105,18 @@ static void release_mapping(Video *v) {
     if (v->held) av_frame_free(&v->held);
 }
 
-void ar_video_close(Video *v) {
-    if (!v) return;
-    // Queue wait-idle signals, flushes and waits on a fence before resources are released.
-    if (v->queue) dkQueueWaitIdle(v->queue);
+// False transfers nothing. In particular, never destroy a healthy queue with
+// an outstanding timed-out fence: deko3d's destructor calls waitIdle internally.
+// Once the last draw completes, the SDK still controls its final channel drain.
+bool ar_video_close(Video *v, int64_t timeout_ns) {
+    if (!v) return true;
+    if (v->pending && !dkQueueIsInErrorState(v->queue) &&
+        dkFenceWait(&v->fence, timeout_ns) != DkResult_Success) return false;
+    // Closing an errored queue stops its channel before any backing memory
+    // (including the shared FFmpeg mapping) is released.
+    if (v->queue) dkQueueDestroy(v->queue);
     if (v->swapchain) dkSwapchainDestroy(v->swapchain);
     if (v->cmd) dkCmdBufDestroy(v->cmd);
-    if (v->queue) dkQueueDestroy(v->queue);
     release_mapping(v);
     for (int i = 0; i < 2; ++i) {
         if (v->target[i].memory) dkMemBlockDestroy(v->target[i].memory);
@@ -123,6 +128,7 @@ void ar_video_close(Video *v) {
     if (v->upload) dkMemBlockDestroy(v->upload);
     if (v->device) dkDeviceDestroy(v->device);
     free(v);
+    return true;
 }
 
 Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_h,
@@ -186,7 +192,7 @@ Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_
     if (!(v->swapchain = dkSwapchainCreate(&swap))) goto fail;
     return v;
 fail:
-    ar_video_close(v);
+    ar_video_close(v, 0);
     return NULL;
 }
 
