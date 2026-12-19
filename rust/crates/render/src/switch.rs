@@ -1,4 +1,4 @@
-use super::{DisplayTransform, Draw, Error, Geometry, ScaleMode, Size};
+use super::{effects::FramePlan, DisplayTransform, Error, Filters, Geometry, ScaleMode, Size};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -7,8 +7,22 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 // if a timed-out GPU fence prevented release of its swapchain and mappings.
 static QUARANTINE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
-const VERTEX: &[u8] = include_bytes!("../../../../resources/shaders/basic_vsh.dksh");
-const FRAGMENT: &[u8] = include_bytes!("../../../../resources/shaders/texture_fsh.dksh");
+// Matches effects.rs shader indices. The native side copies these before open returns.
+const SHADERS: [&[u8]; 7] = [
+    include_bytes!("../../../../resources/shaders/basic_vsh.dksh"),
+    include_bytes!("../../../../resources/shaders/texture_fsh.dksh"),
+    include_bytes!("../../../../resources/shaders/upscaling_fsh.dksh"),
+    include_bytes!("../../../../resources/shaders/sgsr1_fsh.dksh"),
+    include_bytes!("../../../../resources/shaders/nis_fsh.dksh"),
+    include_bytes!("../../../../resources/shaders/rcas_fsh.dksh"),
+    include_bytes!("../../../../resources/shaders/upscaling_pass_fsh.dksh"),
+];
+
+#[repr(C)]
+struct Shader {
+    data: *const u8,
+    len: u32,
+}
 
 /// Metadata for the block-linear NV12 backing store. These are addresses,
 /// never dereferenced by Rust. The decoder's AVFrame owns the storage.
@@ -65,7 +79,7 @@ impl Mapping {
 
 #[cfg(not(test))]
 mod ffi {
-    use super::{c_void, Draw, Mapping};
+    use super::{c_void, FramePlan, Mapping, Shader};
 
     unsafe extern "C" {
         pub fn threadGetCurHandle() -> u32;
@@ -77,24 +91,22 @@ mod ffi {
             h: u32,
             screen_w: u32,
             screen_h: u32,
-            vs: *const u8,
-            vs_size: u32,
-            fs: *const u8,
-            fs_size: u32,
+            shaders: *const Shader,
+            count: u32,
         ) -> *mut c_void;
         pub fn ar_video_mapping(frame: *const c_void, mapping: *mut Mapping) -> bool;
         pub fn ar_video_present_nvtegra(
             handle: *mut c_void,
             frame: *const c_void,
             offset: u32,
-            draw: *const Draw,
+            draw: *const FramePlan,
         ) -> i32;
         pub fn ar_video_close(handle: *mut c_void, timeout_ns: i64) -> bool;
         pub fn ar_video_present(
             handle: *mut c_void,
             y: *const u8,
             uv: *const u8,
-            draw: *const Draw,
+            draw: *const FramePlan,
         ) -> bool;
     }
 }
@@ -131,6 +143,7 @@ impl Drop for Display {
 pub struct Renderer {
     handle: NonNull<c_void>,
     geometry: Geometry,
+    filters: Filters,
     failed: bool,
     display: Display,
 }
@@ -165,6 +178,10 @@ impl Renderer {
         let geometry = Geometry::new(source, docked)?;
         let display = Display::acquire()?;
         let screen = geometry.screen();
+        let shaders = SHADERS.map(|shader| Shader {
+            data: shader.as_ptr(),
+            len: shader.len() as u32,
+        });
         // SAFETY: dimensions are positive, bounded by Geometry, and the bundled
         // DKSH blobs are static. Native open cleans up partial allocations on error.
         let ptr = unsafe {
@@ -173,15 +190,14 @@ impl Renderer {
                 source.height as u32,
                 screen.width as u32,
                 screen.height as u32,
-                VERTEX.as_ptr(),
-                VERTEX.len() as u32,
-                FRAGMENT.as_ptr(),
-                FRAGMENT.len() as u32,
+                shaders.as_ptr(),
+                shaders.len() as u32,
             )
         };
         Ok(Self {
             handle: NonNull::new(ptr).ok_or(Error::Device)?,
             geometry,
+            filters: Filters::default(),
             failed: false,
             display,
         })
@@ -189,6 +205,12 @@ impl Renderer {
 
     pub fn geometry(&self) -> Geometry {
         self.geometry
+    }
+
+    /// Applies to the next frame on both packed and direct NVTEGRA paths.
+    /// Changing filters never changes the active stream profile.
+    pub fn set_filters(&mut self, filters: Filters) {
+        self.filters = filters;
     }
 
     /// Sample a block-linear NVTEGRA frame directly. Ok(false) asks the caller
@@ -219,8 +241,11 @@ impl Renderer {
             return Ok(false);
         };
         let color = frame.color(force_full).transform();
-        let draw = Draw::new(
-            self.geometry.plan(mode, transform),
+        let draw = FramePlan::new(
+            self.geometry,
+            self.filters,
+            mode,
+            transform,
             color.matrix,
             color.offset,
         )?;
@@ -253,7 +278,7 @@ impl Renderer {
             return Err(Error::Device);
         }
         self.geometry.validate(y, uv)?;
-        let draw = Draw::new(self.geometry.plan(mode, transform), matrix, offset)?;
+        let draw = FramePlan::new(self.geometry, self.filters, mode, transform, matrix, offset)?;
         // SAFETY: handle is unique and live, plane sizes match the native allocation.
         // C copies both planes and the uniform bytes. No input pointers escape.
         if unsafe { ffi::ar_video_present(self.handle.as_ptr(), y.as_ptr(), uv.as_ptr(), &draw) } {
@@ -304,17 +329,15 @@ mod ffi {
         assert!(!OPEN.load(SeqCst));
         assert!(!CONSOLE.swap(true, SeqCst));
     }
-    #[allow(clippy::too_many_arguments)]
     pub unsafe fn ar_video_open(
         w: u32,
         h: u32,
         sw: u32,
         sh: u32,
-        _: *const u8,
-        _: u32,
-        _: *const u8,
-        _: u32,
+        _: *const Shader,
+        count: u32,
     ) -> *mut c_void {
+        assert_eq!(count, 7);
         assert!(!CONSOLE.load(SeqCst));
         assert_eq!((w, h, sw, sh), (2, 2, 1280, 720));
         if FAIL.load(SeqCst) {
@@ -338,7 +361,7 @@ mod ffi {
         _: *mut c_void,
         _: *const u8,
         _: *const u8,
-        _: *const Draw,
+        _: *const FramePlan,
     ) -> bool {
         assert!(OPEN.load(SeqCst));
         FRAME_HELD.store(true, SeqCst);
@@ -354,6 +377,7 @@ mod ffi {
         FAIL.store(false, SeqCst);
         let mut renderer = open().unwrap();
         assert!(matches!(open(), Err(Error::DisplayBusy)));
+        renderer.set_filters(crate::profile_filters(2, 2, true, 0.35, true, 4.));
         let mut present = |uv: &[u8]| {
             renderer.present(
                 &[0; 4],
@@ -460,7 +484,9 @@ mod ffi {
 
     #[test]
     fn embedded_shader_sizes_include_control_and_code() {
-        for shader in [VERTEX, FRAGMENT] {
+        for (index, shader) in SHADERS.iter().copied().enumerate() {
+            let stage = u32::from_le_bytes(shader[24..28].try_into().unwrap());
+            assert_eq!(stage, u32::from(index != 0));
             assert_eq!(&shader[..4], b"DKSH");
             let control = u32::from_le_bytes(shader[8..12].try_into().unwrap());
             let code = u32::from_le_bytes(shader[12..16].try_into().unwrap());

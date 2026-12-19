@@ -2,9 +2,39 @@
 use artemis_video::presentation::{DisplayTransform, PresentationPlan, ScaleMode, Size};
 
 #[cfg(any(test, all(target_arch = "aarch64", target_os = "horizon")))]
+mod effects;
+#[cfg(any(test, all(target_arch = "aarch64", target_os = "horizon")))]
 mod switch;
 #[cfg(any(test, all(target_arch = "aarch64", target_os = "horizon")))]
 pub use switch::Renderer;
+
+use artemis_video::upscaling::{Filters, FsrPreset, UpscalingMode};
+
+/// Build runtime options without mutating the active profile. A selected FSR
+/// preset overrides manual sharpening, while Off leaves the manual values intact.
+pub fn profile_filters(
+    mode: i32,
+    preset: i32,
+    rcas: bool,
+    rcas_strength: f32,
+    dithering: bool,
+    dithering_strength: f32,
+) -> Filters {
+    let mut filters = Filters {
+        mode: match mode {
+            2 => UpscalingMode::Fsr1,
+            3 => UpscalingMode::Sgsr1,
+            4 => UpscalingMode::Nis,
+            _ => UpscalingMode::Off,
+        },
+        rcas,
+        rcas_strength,
+        dithering,
+        dithering_strength,
+    };
+    FsrPreset::from(preset).apply(&mut filters);
+    filters
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {

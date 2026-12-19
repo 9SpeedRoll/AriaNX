@@ -13,7 +13,25 @@ typedef struct {
 } Draw;
 _Static_assert(sizeof(Draw) == 128 && offsetof(Draw, viewport) == 96, "Rust draw ABI");
 
+enum { DECODE = 1, RCAS = 5, SHADER_COUNT = 7, POST_COUNT = 3 };
 typedef struct {
+    const uint8_t *data;
+    uint32_t len;
+} Shader;
+typedef struct {
+    uint32_t shader, width, height, bytes;
+    uint32_t constants[6][4];
+} Pass;
+typedef struct {
+    Draw direct;
+    Pass passes[POST_COUNT + 1];
+} FramePlan;
+_Static_assert(sizeof(Shader) == 16 && offsetof(Shader, len) == 8, "Rust shader ABI");
+_Static_assert(sizeof(Pass) == 112 && offsetof(Pass, constants) == 16, "Rust pass ABI");
+_Static_assert(sizeof(FramePlan) == 576 && offsetof(FramePlan, passes) == 128, "Rust frame ABI");
+
+typedef struct {
+    void *storage;
     DkImage image;
     DkImageView view;
     DkMemBlock memory;
@@ -25,9 +43,9 @@ typedef struct {
     DkQueue queue;
     DkCmdBuf cmd;
     DkSwapchain swapchain;
-    Surface target[2], plane[2];
+    Surface target[2], plane[2], post[POST_COUNT];
     DkMemBlock commands, code, bindings, upload;
-    DkShader shaders[2];
+    DkShader shaders[SHADER_COUNT];
     DkMemBlock mapping;
     AVFrame *held;
     DkFence fence;
@@ -35,7 +53,9 @@ typedef struct {
     uint32_t y_size, uv_offset, uv_size;
 } Video;
 
-enum { VERTICES = 0, IMAGES = 256, HW_IMAGES = 384, SAMPLERS = 512, UNIFORMS = 768 };
+enum { VERTICES = 0, IMAGES = 256, SAMPLERS = 512, UNIFORMS = 768 };
+enum { HW_IMAGE = 2, POST_IMAGE = 4 };
+_Static_assert(IMAGES + (POST_IMAGE + POST_COUNT) * sizeof(DkImageDescriptor) <= SAMPLERS, "descriptor layout");
 static const float vertices[4][5] = {
     {-1,  1, 0, 0, 0}, {-1, -1, 0, 0, 1},
     { 1, -1, 0, 1, 1}, { 1,  1, 0, 1, 0},
@@ -48,7 +68,8 @@ static DkMemBlock allocate(Video *v, uint32_t size, uint32_t flags) {
     return dkMemBlockCreate(&maker);
 }
 
-static bool surface(Video *v, Surface *s, uint32_t w, uint32_t h, DkImageFormat format, uint32_t flags) {
+static bool surface(Video *v, Surface *s, uint32_t w, uint32_t h, DkImageFormat format,
+                    uint32_t flags, bool optional) {
     DkImageLayoutMaker maker;
     dkImageLayoutMakerDefaults(&maker, v->device);
     maker.format = format;
@@ -58,7 +79,22 @@ static bool surface(Video *v, Surface *s, uint32_t w, uint32_t h, DkImageFormat 
     maker.dimensions[2] = 1;
     DkImageLayout layout;
     dkImageLayoutInitialize(&layout, &maker);
-    s->memory = allocate(v, dkImageLayoutGetSize(&layout), DkMemBlockFlags_Image | DkMemBlockFlags_GpuCached);
+    uint32_t bytes = dkImageLayoutGetSize(&layout);
+    uint32_t access = DkMemBlockFlags_Image | DkMemBlockFlags_GpuCached;
+    if (optional) {
+        // Reserve the large optional allocation outside the SDK so ordinary
+        // heap pressure can fall back to direct presentation.
+        bytes = (bytes + DK_MEMBLOCK_ALIGNMENT - 1) & ~(DK_MEMBLOCK_ALIGNMENT - 1);
+        s->storage = aligned_alloc(DK_MEMBLOCK_ALIGNMENT, bytes);
+        if (!s->storage) return false;
+        DkMemBlockMaker block;
+        dkMemBlockMakerDefaults(&block, v->device, bytes);
+        block.flags = access;
+        block.storage = s->storage;
+        s->memory = dkMemBlockCreate(&block);
+    } else {
+        s->memory = allocate(v, bytes, access);
+    }
     if (!s->memory) return false;
     dkImageInitialize(&s->image, &layout, s->memory, 0);
     dkImageViewDefaults(&s->view, &s->image);
@@ -105,6 +141,12 @@ static void release_mapping(Video *v) {
     if (v->held) av_frame_free(&v->held);
 }
 
+static void release_post(Surface *s) {
+    if (s->memory) dkMemBlockDestroy(s->memory);
+    free(s->storage);
+    *s = (Surface){0};
+}
+
 // False transfers nothing. In particular, never destroy a healthy queue with
 // an outstanding timed-out fence: deko3d's destructor calls waitIdle internally.
 // Once the last draw completes, the SDK still controls its final channel drain.
@@ -122,6 +164,7 @@ bool ar_video_close(Video *v, int64_t timeout_ns) {
         if (v->target[i].memory) dkMemBlockDestroy(v->target[i].memory);
         if (v->plane[i].memory) dkMemBlockDestroy(v->plane[i].memory);
     }
+    for (unsigned i = 0; i < POST_COUNT; ++i) release_post(&v->post[i]);
     if (v->commands) dkMemBlockDestroy(v->commands);
     if (v->code) dkMemBlockDestroy(v->code);
     if (v->bindings) dkMemBlockDestroy(v->bindings);
@@ -132,7 +175,14 @@ bool ar_video_close(Video *v, int64_t timeout_ns) {
 }
 
 Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_h,
-                     const uint8_t *vs, uint32_t vs_size, const uint8_t *fs, uint32_t fs_size) {
+                     const Shader *shaders, uint32_t count) {
+    if (count != SHADER_COUNT) return NULL;
+    uint32_t code_size = DK_SHADER_CODE_UNUSABLE_SIZE;
+    for (unsigned i = 0; i < count; ++i) {
+        if (!shaders[i].len || shaders[i].len % DK_SHADER_CODE_ALIGNMENT ||
+            shaders[i].len > UINT32_MAX - DK_MEMBLOCK_ALIGNMENT - code_size) return NULL;
+        code_size += shaders[i].len;
+    }
     Video *v = calloc(1, sizeof(*v));
     if (!v) return NULL;
     DkDeviceMaker dm;
@@ -151,25 +201,27 @@ Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_
     v->uv_offset = (v->y_size + 255) & ~255u;
     v->uv_size = 2 * cw * ch;
     v->commands = allocate(v, 65536, shared);
-    v->code = allocate(v, vs_size + fs_size + DK_SHADER_CODE_UNUSABLE_SIZE, shared | DkMemBlockFlags_Code);
-    v->bindings = allocate(v, 1024, shared);
+    v->code = allocate(v, code_size, shared | DkMemBlockFlags_Code);
+    v->bindings = allocate(v, UNIFORMS + (POST_COUNT + 1) * DK_UNIFORM_BUF_ALIGNMENT, shared);
     v->upload = allocate(v, v->uv_offset + v->uv_size, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached);
     if (!v->commands || !v->code || !v->bindings || !v->upload) goto fail;
     dkCmdBufAddMemory(v->cmd, v->commands, 0, dkMemBlockGetSize(v->commands));
 
     uint8_t *code = dkMemBlockGetCpuAddr(v->code);
-    memcpy(code, vs, vs_size);
-    memcpy(code + vs_size, fs, fs_size);
+    uint32_t cursor = 0;
     DkShaderMaker sm;
-    for (int i = 0; i < 2; ++i) {
-        dkShaderMakerDefaults(&sm, v->code, i ? vs_size : 0);
+    for (unsigned i = 0; i < count; ++i) {
+        memcpy(code + cursor, shaders[i].data, shaders[i].len);
+        dkShaderMakerDefaults(&sm, v->code, cursor);
         dkShaderInitialize(&v->shaders[i], &sm);
-        if (!dkShaderIsValid(&v->shaders[i])) goto fail;
+        if (!dkShaderIsValid(&v->shaders[i]) ||
+            dkShaderGetStage(&v->shaders[i]) != (i ? DkStage_Fragment : DkStage_Vertex)) goto fail;
+        cursor += shaders[i].len;
     }
 
     const uint32_t flags = DkImageFlags_BlockLinear;
-    if (!surface(v, &v->plane[0], w, h, DkImageFormat_R8_Unorm, flags) ||
-        !surface(v, &v->plane[1], cw, ch, DkImageFormat_RG8_Unorm, flags)) goto fail;
+    if (!surface(v, &v->plane[0], w, h, DkImageFormat_R8_Unorm, flags, false) ||
+        !surface(v, &v->plane[1], cw, ch, DkImageFormat_RG8_Unorm, flags, false)) goto fail;
     uint8_t *binding = dkMemBlockGetCpuAddr(v->bindings);
     memcpy(binding + VERTICES, vertices, sizeof(vertices));
     DkImageDescriptor *images = (DkImageDescriptor *)(binding + IMAGES);
@@ -184,7 +236,7 @@ Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_
     const DkImage *targets[2];
     for (int i = 0; i < 2; ++i) {
         if (!surface(v, &v->target[i], screen_w, screen_h, DkImageFormat_RGBA8_Unorm,
-                     DkImageFlags_UsageRender | DkImageFlags_UsagePresent)) goto fail;
+                     DkImageFlags_UsageRender | DkImageFlags_UsagePresent, false)) goto fail;
         targets[i] = &v->target[i].image;
     }
     DkSwapchainMaker swap;
@@ -196,19 +248,63 @@ fail:
     return NULL;
 }
 
-static void draw(Video *v, const Draw *p, int slot) {
-    DkCmdBuf cmd = v->cmd;
-    Surface *target = &v->target[slot];
+// Called only after retiring the preceding frame. Reuse matching targets, and
+// release obsolete sizes before allocating replacements for e.g. rotation.
+static bool prepare_post(Video *v, const FramePlan *frame, unsigned *skip) {
+    for (unsigned i = 0; i < POST_COUNT; ++i) {
+        Surface *s = &v->post[i];
+        const Pass *pass = &frame->passes[i];
+        if (pass->width != s->rect.width || pass->height != s->rect.height)
+            release_post(s);
+    }
+    if (!frame->passes[0].shader) return false;
+
+    uint8_t *base = dkMemBlockGetCpuAddr(v->bindings);
+    DkImageDescriptor *images = (DkImageDescriptor *)(base + IMAGES);
+    for (unsigned i = 0; i < POST_COUNT; ++i) {
+        const Pass *p = &frame->passes[i];
+        if (!p->width) break;
+        Surface *s = &v->post[i];
+        if (s->memory) continue;
+        if (!surface(v, s, p->width, p->height, DkImageFormat_RGBA8_Unorm,
+                     DkImageFlags_UsageRender, true)) {
+            // RCAS is optional. Its successor is always the presentation pass,
+            // which can sample the preceding RGB target directly.
+            if (i && p->shader == RCAS && !frame->passes[i + 1].width) {
+                release_post(s);
+                *skip = i;
+                return true;
+            }
+            for (unsigned j = 0; j < POST_COUNT; ++j) release_post(&v->post[j]);
+            return false;
+        }
+        dkImageDescriptorInitialize(&images[POST_IMAGE + i], &s->view, false, false);
+    }
+    return true;
+}
+
+static void bind_target(DkCmdBuf cmd, Surface *target, const Draw *screen_rect) {
     dkCmdBufBindRenderTarget(cmd, &target->view, NULL);
     DkViewport screen = {0, 0, target->rect.width, target->rect.height, 0, 1};
-    dkCmdBufSetViewports(cmd, 0, &screen, 1);
     DkScissor full = {0, 0, target->rect.width, target->rect.height};
+    dkCmdBufSetViewports(cmd, 0, &screen, 1);
     dkCmdBufSetScissors(cmd, 0, &full, 1);
     dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0, 0, 0, 1);
-    DkViewport view = {p->viewport[0], p->viewport[1], p->viewport[2], p->viewport[3], 0, 1};
-    DkScissor clip = {p->scissor[0], p->scissor[1], p->scissor[2], p->scissor[3]};
-    dkCmdBufSetViewports(cmd, 0, &view, 1);
-    dkCmdBufSetScissors(cmd, 0, &clip, 1);
+    if (screen_rect) {
+        const float *v = screen_rect->viewport;
+        const uint32_t *s = screen_rect->scissor;
+        DkViewport view = {v[0], v[1], v[2], v[3], 0, 1};
+        DkScissor clip = {s[0], s[1], s[2], s[3]};
+        dkCmdBufSetViewports(cmd, 0, &view, 1);
+        dkCmdBufSetScissors(cmd, 0, &clip, 1);
+    }
+}
+
+static void draw(Video *v, const FramePlan *frame, int slot) {
+    DkCmdBuf cmd = v->cmd;
+    unsigned skip = POST_COUNT + 1;
+    bool filtered = prepare_post(v, frame, &skip);
+    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
     DkRasterizerState raster;
     dkRasterizerStateDefaults(&raster);
     raster.cullMode = DkFace_None;
@@ -223,8 +319,6 @@ static void draw(Video *v, const Draw *p, int slot) {
     DkColorWriteState mask;
     dkColorWriteStateDefaults(&mask);
     dkCmdBufBindColorWriteState(cmd, &mask);
-    const DkShader *shaders[] = {&v->shaders[0], &v->shaders[1]};
-    dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
     const DkVtxAttribState attr[] = {
         {.size = DkVtxAttribSize_3x32, .type = DkVtxAttribType_Float},
         {.offset = 12, .size = DkVtxAttribSize_2x32, .type = DkVtxAttribType_Float},
@@ -234,13 +328,32 @@ static void draw(Video *v, const Draw *p, int slot) {
     dkCmdBufBindVtxBuffer(cmd, 0, base + VERTICES, sizeof(vertices));
     dkCmdBufBindVtxBufferState(cmd, &vertex, 1);
     dkCmdBufBindVtxAttribState(cmd, attr, 2);
-    dkCmdBufBindImageDescriptorSet(cmd, base + (v->mapping ? HW_IMAGES : IMAGES), 2);
+    dkCmdBufBindImageDescriptorSet(cmd, base + IMAGES, POST_IMAGE + POST_COUNT);
     dkCmdBufBindSamplerDescriptorSet(cmd, base + SAMPLERS, 1);
-    dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, dkMakeTextureHandle(0, 0));
-    dkCmdBufBindTexture(cmd, DkStage_Fragment, 1, dkMakeTextureHandle(1, 0));
-    dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, base + UNIFORMS, DK_UNIFORM_BUF_ALIGNMENT);
-    dkCmdBufPushConstants(cmd, base + UNIFORMS, DK_UNIFORM_BUF_ALIGNMENT, 0, sizeof(p->uniform), p->uniform);
-    dkCmdBufDraw(cmd, DkPrimitive_Quads, 4, 1, 0, 0);
+    for (unsigned i = 0; i <= POST_COUNT; ++i) {
+        const Pass *pass = &frame->passes[i == skip ? i + 1 : i];
+        bool screen = !filtered || !pass->width || i == POST_COUNT;
+        Surface *target = screen ? &v->target[slot] : &v->post[i];
+        bind_target(cmd, target, screen ? &frame->direct : NULL);
+        unsigned shader = filtered ? pass->shader : DECODE;
+        const DkShader *shaders[] = {&v->shaders[0], &v->shaders[shader]};
+        dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
+        if (i == 0) {
+            unsigned y = v->mapping ? HW_IMAGE : 0;
+            dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, dkMakeTextureHandle(y, 0));
+            dkCmdBufBindTexture(cmd, DkStage_Fragment, 1, dkMakeTextureHandle(y + 1, 0));
+        } else {
+            dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, dkMakeTextureHandle(POST_IMAGE + i - 1, 0));
+        }
+        DkGpuAddr uniform = base + UNIFORMS + i * DK_UNIFORM_BUF_ALIGNMENT;
+        const void *data = filtered ? (const void *)pass->constants : (const void *)frame->direct.uniform;
+        uint32_t bytes = filtered ? pass->bytes : sizeof(frame->direct.uniform);
+        dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, uniform, DK_UNIFORM_BUF_ALIGNMENT);
+        dkCmdBufPushConstants(cmd, uniform, DK_UNIFORM_BUF_ALIGNMENT, 0, bytes, data);
+        dkCmdBufDraw(cmd, DkPrimitive_Quads, 4, 1, 0, 0);
+        if (screen) break;
+        dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+    }
 }
 
 static bool retire(Video *v) {
@@ -251,10 +364,9 @@ static bool retire(Video *v) {
     return true;
 }
 
-static bool submit(Video *v, const Draw *p) {
+static bool submit(Video *v, const FramePlan *p) {
     int slot = dkQueueAcquireImage(v->queue, v->swapchain);
     if ((unsigned)slot >= 2) return false;
-    dkCmdBufBarrier(v->cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
     draw(v, p, slot);
     dkQueueSubmitCommands(v->queue, dkCmdBufFinishList(v->cmd));
     dkQueueSignalFence(v->queue, &v->fence, true);
@@ -264,7 +376,7 @@ static bool submit(Video *v, const Draw *p) {
     return !dkQueueIsInErrorState(v->queue);
 }
 
-bool ar_video_present(Video *v, const uint8_t *y, const uint8_t *uv, const Draw *p) {
+bool ar_video_present(Video *v, const uint8_t *y, const uint8_t *uv, const FramePlan *p) {
     if (!retire(v)) return false;
     uint8_t *dst = dkMemBlockGetCpuAddr(v->upload);
     memcpy(dst, y, v->y_size);
@@ -278,7 +390,7 @@ bool ar_video_present(Video *v, const uint8_t *y, const uint8_t *uv, const Draw 
 }
 
 // Return 0 for a layout we cannot map, 1 for success and -1 for a device error.
-int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, const Draw *p) {
+int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, const FramePlan *p) {
     AVNVTegraMap *map = av_nvtegra_frame_get_fbuf_map(frame);
     uint32_t size = av_nvtegra_map_get_size(map);
     DkImageLayout layouts[2];
@@ -312,7 +424,7 @@ int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, co
     // Queue flush invalidates CPU-written descriptors. Preserve the first
     // descriptor pair for software fallback and update the second pair here.
     uint8_t *binding = dkMemBlockGetCpuAddr(v->bindings);
-    DkImageDescriptor *images = (DkImageDescriptor *)(binding + HW_IMAGES);
+    DkImageDescriptor *images = (DkImageDescriptor *)(binding + IMAGES) + HW_IMAGE;
     for (int i = 0; i < 2; ++i) {
         DkImage image;
         DkImageView view;
