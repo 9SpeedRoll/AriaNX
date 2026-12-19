@@ -5,6 +5,21 @@
 
 extern int artemis_main(int argc, const char *const *argv);
 
+// Keep IPC requests bounded. Never substitute pseudo-random data on service failure.
+bool artemis_csrng(uint8_t *dest, size_t len) {
+    if (R_FAILED(csrngInitialize()))
+        return false;
+    while (len) {
+        size_t chunk = len < 4096 ? len : 4096;
+        if (R_FAILED(csrngGetRandomBytes(dest, chunk)))
+            break;
+        dest += chunk;
+        len -= chunk;
+    }
+    csrngExit();
+    return len == 0;
+}
+
 static PadState pad;
 
 uint64_t artemis_poll_input(void) {

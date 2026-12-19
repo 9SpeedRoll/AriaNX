@@ -8,3 +8,6 @@ publish = false
 
 [lib]
 crate-type = ["staticlib"]
+
+[dependencies]
+getrandom = "0.4.4"
