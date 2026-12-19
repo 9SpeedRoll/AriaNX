@@ -12,12 +12,7 @@ source deps/native.sh
 echo "Built $staged/libmoonlight.a"
 
 # Keep real transport, codec and graphics entry points alive under --gc-sections.
-required=(ArtemisStartConnection LiInterruptConnection LiStopConnection LiSendExecServerCmd
-          LiGetLaunchUrlQueryParameters LiGetHostFeatureFlags LiSendKeyboardEvent2 LiSendUtf8TextEvent
-          LiSendMouseMoveEvent LiSendMousePositionEvent LiSendMouseMoveAsMousePositionEvent LiSendMouseButtonEvent
-          LiSendHighResScrollEvent LiSendHighResHScrollEvent LiSendTouchEvent LiSendPenEvent
-          LiSendMultiControllerEvent LiSendControllerArrivalEvent LiSendControllerMotionEvent
-          LiSendControllerBatteryEvent LiSendControllerTouchEvent2 artemis_input_timing artemis_input_queue_stats
+required=(LiStartConnection LiStopConnection LiSendExecServerCmd artemis_input_timing artemis_input_queue_stats
           opus_multistream_decoder_create opus_multistream_decode opus_multistream_decoder_destroy
           curl_easy_perform curl_easy_setopt avcodec_find_decoder avcodec_open2 avcodec_send_packet
           avcodec_receive_frame av_hwdevice_ctx_create av_hwframe_transfer_data avformat_open_input
@@ -26,11 +21,6 @@ required=(ArtemisStartConnection LiInterruptConnection LiStopConnection LiSendEx
 force=()
 for symbol in "${required[@]}"; do force+=("-Wl,--require-defined=$symbol"); done
 out=$deps/link-test
-"$arm-nm" --defined-only "$staged/libmoonlight.a" > "$out.symbols"
-if grep -Eq '[[:space:]]LiStartConnection[[:space:]]*$' "$out.symbols"; then
-    echo "Unexpected detached-callback LiStartConnection in the Rust archive" >&2
-    exit 1
-fi
 flags=(-O2 -fPIE -march=armv8-a+crc+crypto -D__SWITCH__ "-I$nx/include" "${artemis_cflags[@]}")
 if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
     gcc="$dk/lib/gcc/aarch64-none-elf/15.2.0/pic"

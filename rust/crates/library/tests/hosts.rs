@@ -7,7 +7,7 @@ use serde_json::json;
 fn legacy_endpoints_and_unknown_metadata_survive_merge() {
     let mut s = Settings::default();
     s.hosts = vec![
-        json!({"address":"lan","remoteAddress":"remote","hostname":"PC","mac":"00:00:00:00:00:00","token":12,
+        json!({"address":"lan","remoteAddress":"remote","hostname":"PC","mac":"AA:BB:CC:DD:EE:FF","token":12,
         "favorites":[{"name":"Desktop","id":42,"custom":"first"}]}),
         json!({"hostname":" pc ","mac":"AA:BB:CC:DD:EE:FF","endpoints":[{"address":"vpn","label":"WG","priority":-5,"route":2}],
         "favorites":[{"name":"Renamed","id":42,"note":"second"},{"name":"Game","id":7}],"version":3}),

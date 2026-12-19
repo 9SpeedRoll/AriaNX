@@ -1,0 +1,433 @@
+use crate::{
+    mesh::{self, MeshStatus},
+    stream::{self, Stream},
+    Capabilities, Control, Edit, Effect, Error,
+    Field::{self, *},
+    Label::{Key as K, Literal as L},
+    Row, Screen,
+};
+use artemis_locale::{Catalog, APP_LOCALES, KEYBOARD_LOCALES};
+use artemis_settings::{self as settings, HostDeviceOs, Settings, ZoomPan};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Video,
+    Controls,
+    Mesh,
+    Developer,
+}
+impl Page {
+    pub fn available(caps: Capabilities) -> impl Iterator<Item = Self> {
+        [Self::Video, Self::Controls, Self::Mesh, Self::Developer]
+            .into_iter()
+            .filter(move |&p| {
+                p != Self::Mesh || caps.wireguard.is_some() || caps.netbird || caps.tailscale
+            })
+    }
+}
+
+pub struct SettingsPage<'a> {
+    settings: &'a mut Settings,
+    page: Page,
+    caps: Capabilities,
+    /// Updated by the platform's remote access manager before redrawing.
+    pub mesh: MeshStatus,
+}
+
+impl<'a> SettingsPage<'a> {
+    pub fn new(settings: &'a mut Settings, page: Page, caps: Capabilities) -> Self {
+        if page == Page::Controls {
+            if settings.stream.keyboard_locale as usize >= KEYBOARD_LOCALES.len() {
+                settings.stream.keyboard_locale = 0;
+            }
+            settings.stream.console_motion_fallback &= caps.console_motion;
+        }
+        Self {
+            settings,
+            page,
+            caps,
+            mesh: MeshStatus::default(),
+        }
+    }
+    pub fn settings(&self) -> &Settings {
+        self.settings
+    }
+    pub fn screen(&self) -> Screen {
+        match self.page {
+            Page::Video => self.video(),
+            Page::Controls => self.controls(),
+            Page::Developer => self.developer(),
+            Page::Mesh => mesh::screen(&self.settings.global, self.caps, &self.mesh),
+        }
+    }
+    fn stream(&self) -> Stream<'_> {
+        Stream {
+            p: &self.settings.stream,
+            caps: self.caps,
+            named: false,
+        }
+    }
+    fn video(&self) -> Screen {
+        let mut screen = Screen::new(L("Video"));
+        let g = &self.settings.global;
+        let s = self.stream();
+        let selected = APP_LOCALES
+            .iter()
+            .position(|l| l.0 == g.app_locale)
+            .unwrap_or(0);
+        screen
+            .section(Some(K("settings/language")))
+            .push(Row::choice(
+                Language,
+                "settings/language",
+                selected,
+                APP_LOCALES.map(|(code, name)| {
+                    if code == "auto" {
+                        K("settings/language_system")
+                    } else {
+                        L(name)
+                    }
+                }),
+            ));
+        let rows = screen.section(Some(K("settings/quality")));
+        s.add(
+            rows,
+            &[
+                Fps,
+                Resolution,
+                LagWarning,
+                AspectRatio,
+                NativeScale,
+                Codec,
+                Hdr,
+                DecoderThreads,
+                Hardware,
+                Bitrate,
+            ],
+        );
+        rows.push(Row::new(
+            Encryption,
+            L("Stream Encryption"),
+            Control::Toggle(g.stream_encryption),
+        ));
+        if self.caps.upscaling {
+            s.add(
+                screen.section(Some(K("settings/image_adjustments"))),
+                stream::IMAGE,
+            );
+        }
+        s.add(
+            screen.section(Some(K("settings/stream_settings"))),
+            &[
+                AudioBackend,
+                Sops,
+                PlayAudio,
+                AudioConfiguration,
+                TerminateApp,
+                Amplification,
+            ],
+        );
+        s.add(
+            screen.section(Some(K("artemis/settings/title"))),
+            stream::CUSTOM,
+        );
+        s.add(
+            screen.section(Some(K("artemis/settings/frame_rate_video"))),
+            stream::ADVANCED,
+        );
+        let rows = screen.section(Some(K("artemis/settings/presentation")));
+        s.add(rows, &[Scale]);
+        let z = self.settings.zoom_pan.normalized();
+        rows.extend([
+            Row::slider(
+                Zoom,
+                "artemis/overlay/zoom",
+                (z.zoom - 1.) / 3.,
+                format!("{:.1}x", z.zoom),
+            ),
+            Row::slider(
+                PanX,
+                "artemis/overlay/pan_x",
+                (z.pan_x + 1.) / 2.,
+                format!("{:.2}", z.pan_x),
+            ),
+            Row::slider(
+                PanY,
+                "artemis/overlay/pan_y",
+                (z.pan_y + 1.) / 2.,
+                format!("{:.2}", z.pan_y),
+            ),
+        ]);
+        s.add(rows, &[RememberZoom]);
+        rows.push(Row::action(ResetZoom, K("artemis/settings/reset_zoom_pan")));
+        screen
+            .section(Some(K("artemis/settings/notes")))
+            .push(Row::new(
+                Notes,
+                K("artemis/settings/notes_text"),
+                Control::ReadOnly(None),
+            ));
+        screen
+    }
+    fn controls(&self) -> Screen {
+        let mut screen = Screen::new(L("Controls & Input"));
+        let g = &self.settings.global;
+        let s = self.stream();
+        screen
+            .section(Some(K("settings/host_device")))
+            .push(Row::choice(
+                HostOs,
+                "settings/host_device",
+                stream::index(&OS, g.host_device_os, 0),
+                [
+                    K("settings/host_device_windows"),
+                    K("settings/host_device_macos"),
+                    K("settings/host_device_linux"),
+                ],
+            ));
+        let rows = screen.section(Some(K("settings/keys")));
+        s.add(rows, &[SwapAb, SwapXy]);
+        let mut layouts = stream::layouts(self.settings);
+        layouts.push(K("settings/keys_mapping_create_new"));
+        rows.push(Row::choice(
+            MappingLayout,
+            "settings/keys_mapping_title",
+            g.current_mapping_layout as usize,
+            layouts,
+        ));
+        s.add(
+            screen.section(Some(K("settings/deadzone/title"))),
+            &[DeadzoneLeft, DeadzoneRight, Rumble],
+        );
+        s.add(
+            screen.section(Some(K("settings/single_joycon"))),
+            &[SwapStick],
+        );
+        let buttons = |field, title, prompt, current| {
+            Row::new(
+                field,
+                K(title),
+                Control::Buttons {
+                    current,
+                    prompt: K(prompt),
+                },
+            )
+        };
+        let system = |field, value: i32| {
+            Row::choice(
+                field,
+                "settings/use_system_button",
+                value as usize,
+                [
+                    K("hints/off"),
+                    K("settings/buttons/screenshot"),
+                    K("settings/buttons/home"),
+                ],
+            )
+        };
+        let hold = |field, value: i32| {
+            Row::choice(
+                field,
+                "settings/overlay_time",
+                value as usize,
+                [
+                    K("settings/overlay_zero_time"),
+                    L("1"),
+                    L("2"),
+                    L("3"),
+                    L("4"),
+                    L("5"),
+                ],
+            )
+        };
+        screen.section(Some(K("settings/guide_key"))).extend([
+            buttons(
+                GuideButtons,
+                "settings/guide_key_buttons",
+                "settings/guide_key_setup_message",
+                Some(g.guide_key_buttons.clone()),
+            ),
+            system(GuideSystem, g.guide_system_button),
+        ]);
+        screen.section(Some(K("settings/overlay"))).extend([
+            hold(OverlayHold, g.overlay_hold_time),
+            buttons(
+                OverlayButtons,
+                "settings/overlay_buttons",
+                "settings/overlay_setup_message",
+                g.overlay_buttons.clone(),
+            ),
+            system(OverlaySystem, g.overlay_system_button),
+            Row::choice(
+                DebugCorner,
+                "settings/debug_stats_corner",
+                g.debug_stats_corner as usize,
+                [
+                    K("settings/corner_top_left"),
+                    K("settings/corner_top_right"),
+                    K("settings/corner_bottom_left"),
+                    K("settings/corner_bottom_right"),
+                ],
+            ),
+            Row::toggle(
+                DisableSwipe,
+                "settings/disable_overlay_swipe",
+                g.disable_overlay_swipe,
+            ),
+        ]);
+        screen.section(Some(K("settings/mouse_input"))).extend([
+            hold(MouseHold, g.mouse_input_hold_time),
+            buttons(
+                MouseButtons,
+                "settings/overlay_buttons",
+                "settings/mouse_input_setup_message",
+                Some(g.mouse_input_buttons.clone()),
+            ),
+        ]);
+        s.add(
+            screen.section(Some(K("settings/keyboard"))),
+            stream::KEYBOARD,
+        );
+        s.add(screen.section(Some(K("settings/mouse"))), stream::MOUSE);
+        s.add(
+            screen.section(Some(K("artemis/settings/switch_motion"))),
+            stream::MOTION,
+        );
+        screen
+    }
+    fn developer(&self) -> Screen {
+        let mut screen = Screen::new(L("Developer Options"));
+        let g = &self.settings.global;
+        screen.section(Some(L("Developer Options"))).extend([
+            Row::toggle(
+                ShowWebConfig,
+                "settings/show_host_web_config",
+                g.show_host_web_config,
+            ),
+            Row::toggle(
+                ShowPerformance,
+                "settings/show_performance_tab",
+                g.show_performance_tab,
+            ),
+            Row::toggle(DebugView, "settings/debugging_view", g.write_log),
+        ]);
+        screen.section(Some(L("Updates & Logs"))).extend([
+            Row::action(CheckUpdate, L("Check for Updates")),
+            Row::new(
+                RecordLogs,
+                L("Record Diagnostic Logs"),
+                Control::Toggle(g.record_diag_logs),
+            ),
+            Row::action(UploadLogs, L("Push Diagnostic Logs")),
+            Row::action(ClearLogs, L("Clear Diagnostic Logs")),
+        ]);
+        screen
+    }
+
+    /// The Y action on a layout selector may only edit user layouts.
+    pub fn edit_layout(&self, index: usize) -> Result<Effect, Error> {
+        if self.page != Page::Controls
+            || index < 2
+            || index - 2 >= self.settings.mapping_layouts.len()
+        {
+            return Err(Error::Disabled);
+        }
+        Ok(Effect::EditLayout(index))
+    }
+    /// Finish "Create new" with the current interface language, then open its editor.
+    pub fn create_layout(&mut self, catalog: &Catalog) -> Result<Effect, Error> {
+        if self.page != Page::Controls {
+            return Err(Error::Hidden);
+        }
+        let index = self.settings.mapping_layouts.len() + 2;
+        self.settings.mapping_layouts.push(settings::MappingLayout {
+            title: catalog.get("settings/keys_mapping_new_title").into(),
+            mapping: Default::default(),
+        });
+        self.settings.global.current_mapping_layout = index as i32;
+        Ok(Effect::EditLayout(index))
+    }
+
+    pub fn apply(&mut self, field: Field, edit: Edit) -> Result<Effect, Error> {
+        self.screen().validate(field, &edit)?;
+        let g = &mut self.settings.global;
+        if self.page == Page::Mesh {
+            return mesh::apply(g, &self.mesh, field, edit);
+        }
+        let z = &mut self.settings.zoom_pan;
+        use Edit::*;
+        match (field, edit) {
+            (Language, Select(i)) => {
+                g.app_locale = APP_LOCALES[i].0.into();
+                return Ok(Effect::Restart);
+            }
+            (Encryption, Toggle(v)) => g.stream_encryption = v,
+            (HostOs, Select(i)) => g.host_device_os = OS[i],
+            (MappingLayout, Select(i)) => {
+                if i == self.settings.mapping_layouts.len() + 2 {
+                    return Ok(Effect::Action(MappingLayout));
+                }
+                g.current_mapping_layout = i as i32;
+            }
+            (GuideButtons, Buttons(v)) => g.guide_key_buttons = v,
+            (OverlayButtons, Buttons(v)) => g.overlay_buttons = Some(v),
+            (MouseButtons, Buttons(v)) => g.mouse_input_buttons = v,
+            (GuideSystem, Select(i)) => system_button(
+                &mut g.guide_system_button,
+                g.overlay_system_button,
+                i as i32,
+            )?,
+            (OverlaySystem, Select(i)) => system_button(
+                &mut g.overlay_system_button,
+                g.guide_system_button,
+                i as i32,
+            )?,
+            (OverlayHold, Select(i)) => g.overlay_hold_time = i as i32,
+            (MouseHold, Select(i)) => g.mouse_input_hold_time = i as i32,
+            (DebugCorner, Select(i)) => g.debug_stats_corner = i as i32,
+            (DisableSwipe, Toggle(v)) => g.disable_overlay_swipe = v,
+            (ShowWebConfig, Toggle(v)) => g.show_host_web_config = v,
+            (ShowPerformance, Toggle(v)) => g.show_performance_tab = v,
+            (RecordLogs, Toggle(v)) => g.record_diag_logs = v,
+            (DebugView, Toggle(v)) => {
+                g.write_log = v;
+                return Ok(Effect::DebugView(v));
+            }
+            (CheckUpdate | UploadLogs | ClearLogs, Activate) => return Ok(Effect::Action(field)),
+            (Zoom | PanX | PanY, Slide(v)) => {
+                if field == Zoom {
+                    z.zoom = 1. + 3. * v;
+                } else if field == PanX {
+                    z.pan_x = v * 2. - 1.;
+                } else {
+                    z.pan_y = v * 2. - 1.;
+                }
+                *z = z.normalized();
+            }
+            (ResetZoom, Activate) => *z = ZoomPan::default(),
+            (f, e) => {
+                let p = &mut self.settings.stream;
+                let effect = stream::edit(p, false, f, e)?;
+                match f {
+                    SwapAb => return Ok(Effect::SwapAb(p.swap_ui_ab)),
+                    SwapXy => return Ok(Effect::SwapXy(p.swap_ui_xy)),
+                    RememberZoom if !p.remember_zoom_pan => *z = ZoomPan::default(),
+                    _ => return Ok(effect),
+                }
+            }
+        }
+        Ok(Effect::None)
+    }
+}
+const OS: [HostDeviceOs; 3] = [
+    HostDeviceOs::Windows,
+    HostDeviceOs::MacOs,
+    HostDeviceOs::Linux,
+];
+fn system_button(target: &mut i32, other: i32, next: i32) -> Result<(), Error> {
+    if next != 0 && next == other {
+        return Err(Error::DuplicateSystemButton);
+    }
+    *target = next;
+    Ok(())
+}

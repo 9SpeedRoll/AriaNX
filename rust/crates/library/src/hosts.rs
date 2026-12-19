@@ -51,6 +51,8 @@ pub(crate) fn mac_key(mac: &str) -> Option<String> {
     )
 }
 
+pub(crate) const CREDENTIAL_ID: &str = "artemis_credential_id";
+
 impl Host {
     pub fn connection_addresses(&self) -> Vec<&str> {
         let mut seen = HashSet::new();
@@ -141,41 +143,71 @@ impl Host {
     pub fn is_favorite(&self, id: i32) -> bool {
         self.favorites.iter().any(|f| f.id == id)
     }
-    pub fn matches(&self, other: &Host) -> bool {
-        let mac = mac_key(&self.mac);
-        let other_mac = mac_key(&other.mac);
-        if mac.is_some() && mac == other_mac {
-            return true;
+    // Existing preview directories use the digest of the original profile key.
+    // Capture that path once when migrating trusted settings. New hosts derive
+    // their directory from the user-entered address, never the HTTP server's MAC.
+    fn digest(value: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+        let mut name = String::with_capacity(64);
+        for byte in Sha256::digest(value) {
+            write!(name, "{byte:02x}").unwrap();
         }
-        if mac.is_some()
-            && other_mac.is_some()
-            && (self.hostname.is_empty() || self.hostname != other.hostname)
-        {
-            return false;
+        name
+    }
+
+    fn saved_id(&self) -> Option<&str> {
+        self.extra.get(CREDENTIAL_ID)?.as_str().filter(|id| {
+            id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    }
+
+    /// Safe path component for a host returned by HostLibrary. Keep this
+    /// separate from the mutable profile lookup and certificate verification.
+    pub fn credential_id(&self) -> String {
+        self.saved_id().map(str::to_owned).unwrap_or_else(|| {
+            Self::digest(format!("artemis-host-v1\0{}", self.preferred_address()).as_bytes())
+        })
+    }
+
+    pub(crate) fn freeze_id(&mut self, loading: bool) -> bool {
+        if self.extra.contains_key(CREDENTIAL_ID) {
+            return self.saved_id().is_some();
         }
+        let id = if loading {
+            Self::digest(self.profile_key("").as_bytes())
+        } else {
+            self.credential_id()
+        };
+        self.extra.insert(CREDENTIAL_ID.into(), Value::String(id));
+        true
+    }
+
+    pub(crate) fn shares_address(&self, other: &Host) -> bool {
         let others = other.connection_addresses();
         self.connection_addresses()
             .iter()
             .any(|a| others.contains(a))
     }
-    pub(crate) fn matches_for_upsert(&self, other: &Host) -> bool {
-        self.matches(other)
-            || (!self.hostname.trim().is_empty()
-                && self
-                    .hostname
-                    .trim()
-                    .eq_ignore_ascii_case(other.hostname.trim()))
+
+    pub fn matches(&self, other: &Host) -> bool {
+        if let (Some(first), Some(second)) = (self.saved_id(), other.saved_id()) {
+            return first == second && mac_key(&self.mac) == mac_key(&other.mac);
+        }
+        match (mac_key(&self.mac), mac_key(&other.mac)) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.shares_address(other),
+        }
     }
-    pub(crate) fn merge(&mut self, source: Host) {
+
+    pub(crate) fn merge(&mut self, mut source: Host) {
         if !source.hostname.is_empty() {
             self.hostname = source.hostname;
         }
-        // Preserve the binding key when discovery changes only MAC formatting.
-        if let Some(key) = mac_key(&source.mac) {
-            if mac_key(&self.mac).as_ref() != Some(&key) {
-                self.mac = source.mac;
-            }
-        }
+        // Neither an address match nor a name is evidence of a new identity.
+        // Preserve the original profile key, including the spelling of a MAC.
+        source.extra.remove(CREDENTIAL_ID);
+
         self.extra.extend(source.extra);
         for endpoint in source.endpoints {
             self.append_endpoint(endpoint);
