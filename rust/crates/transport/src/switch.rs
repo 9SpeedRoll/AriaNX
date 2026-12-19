@@ -3,15 +3,10 @@
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
-    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
 use crate::{Cancellation, Error, Request, Transport, CANCEL_POLL};
-
-const MAX_WORKERS: usize = 4;
-const MAX_INFORMATIONAL: usize = 8;
-const MAX_HEAD_BYTES: usize = 32 * 1024;
 
 impl Transport {
     pub(super) fn send_inner(
@@ -77,45 +72,18 @@ fn connect(
             return dial([SocketAddr::new(ip, port)], deadline);
         }
     }
-    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    // Neither getaddrinfo nor connect_timeout can poll our callback. The
+    // worker owns only the address. If abandoned, it drops any late socket
+    // without ever receiving credentials or sending a request.
     let host = host.to_owned();
-    run_worker(&ACTIVE, deadline, cancelled, move || {
-        let addresses = (host.as_str(), port)
-            .to_socket_addrs()
-            .map_err(|_| Error::Connection)?;
-        dial(addresses, deadline)
-    })
-}
-
-// getaddrinfo can outlive the caller's timeout. Keep the slot in the worker
-// until it actually exits, including after cancellation or a failed send.
-struct WorkerSlot(&'static AtomicUsize);
-
-impl Drop for WorkerSlot {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-fn run_worker(
-    active: &'static AtomicUsize,
-    deadline: Instant,
-    cancelled: Cancellation<'_>,
-    task: impl FnOnce() -> Result<TcpStream, Error> + Send + 'static,
-) -> Result<TcpStream, Error> {
-    poll_timeout(deadline, cancelled)?;
-    active
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-            (n < MAX_WORKERS).then_some(n + 1)
-        })
-        .map_err(|_| Error::Connection)?;
-    let slot = WorkerSlot(active);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
         .spawn(move || {
-            let _slot = slot;
-            // A late socket is dropped here without receiving any credentials.
-            let _ = tx.send(task());
+            let result = (host.as_str(), port)
+                .to_socket_addrs()
+                .map_err(|_| Error::Connection)
+                .and_then(|addresses| dial(addresses, deadline));
+            let _ = tx.send(result);
         })
         .map_err(|_| Error::Connection)?;
     loop {
@@ -269,41 +237,27 @@ fn read_line(input: &mut impl BufRead, buffer: &mut Vec<u8>, cap: usize) -> Resu
 
 fn response(mut input: impl BufRead, max: usize) -> Result<Vec<u8>, Error> {
     let mut head = Vec::new();
-    let mut budget = MAX_HEAD_BYTES;
-    for _ in 0..=MAX_INFORMATIONAL {
-        head.clear();
-        while read_line(&mut input, &mut head, budget)? != 2 {}
-        budget -= head.len();
-        let mut headers = [httparse::EMPTY_HEADER; 100];
-        let mut response = httparse::Response::new(&mut headers);
-        if !response
-            .parse(&head)
-            .map_err(|_| Error::Http)?
-            .is_complete()
-        {
-            return Err(Error::Http);
-        }
-        let status = response.code.ok_or(Error::Http)?;
-        match status {
-            // This transport never switches protocols.
-            101 => return Err(Error::Status(101)),
-            100..=199 => continue,
-            204 => return Ok(Vec::new()),
-            200..=299 => return read_body(input, response.headers, max),
-            _ => return Err(Error::Status(status)),
-        }
+    while read_line(&mut input, &mut head, 32 * 1024)? != 2 {}
+    let mut headers = [httparse::EMPTY_HEADER; 100];
+    let mut response = httparse::Response::new(&mut headers);
+    if !response
+        .parse(&head)
+        .map_err(|_| Error::Http)?
+        .is_complete()
+    {
+        return Err(Error::Http);
     }
-    Err(Error::Http)
-}
+    let status = response.code.ok_or(Error::Http)?;
+    if !(200..300).contains(&status) {
+        return Err(Error::Status(status));
+    }
+    if status == 204 {
+        return Ok(Vec::new());
+    }
 
-fn read_body(
-    mut input: impl BufRead,
-    headers: &[httparse::Header<'_>],
-    max: usize,
-) -> Result<Vec<u8>, Error> {
     let mut length = None;
     let mut chunked = false;
-    for header in headers {
+    for header in response.headers {
         if header.name.eq_ignore_ascii_case("Content-Length") {
             if length.is_some() || !header.value.iter().all(u8::is_ascii_digit) {
                 return Err(Error::Http);
@@ -337,7 +291,7 @@ fn read_body(
                 };
                 if size == 0 {
                     line.clear();
-                    while read_line(&mut input, &mut line, MAX_HEAD_BYTES)? != 2 {}
+                    while read_line(&mut input, &mut line, 32 * 1024)? != 2 {}
                     break;
                 }
                 append_exact(&mut input, &mut body, size, max)?;
@@ -374,60 +328,4 @@ fn append_exact(
         return Err(Error::Http);
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::mpsc;
-
-    #[test]
-    fn timed_out_workers_remain_bounded_and_release_slots_on_exit() {
-        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-        let mut gates = Vec::new();
-        for _ in 0..MAX_WORKERS {
-            let (release, blocked) = mpsc::channel::<()>();
-            gates.push(release);
-            let deadline = Instant::now() + Duration::from_millis(20);
-            let result = run_worker(&ACTIVE, deadline, None, move || {
-                // Stand in for an OS lookup that cannot be interrupted.
-                let _ = blocked.recv_timeout(Duration::from_secs(5));
-                Err(Error::Connection)
-            });
-            assert_eq!(result.unwrap_err(), Error::Timeout);
-        }
-        for _ in 0..20 {
-            let deadline = Instant::now() + Duration::from_secs(1);
-            let retry = run_worker(&ACTIVE, deadline, None, || Err(Error::Http));
-            assert_eq!(retry.unwrap_err(), Error::Connection);
-            assert_eq!(ACTIVE.load(Ordering::Relaxed), MAX_WORKERS);
-        }
-        drop(gates);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while ACTIVE.load(Ordering::Relaxed) != 0 {
-            assert!(Instant::now() < deadline, "worker slots leaked");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let retry = run_worker(&ACTIVE, deadline, None, move || dial([address], deadline));
-        assert_eq!(retry.unwrap().peer_addr().unwrap(), address);
-    }
-
-    #[test]
-    fn interim_heads_share_count_and_byte_budgets() {
-        let hints = "HTTP/1.1 103 Early Hints\r\n\r\n";
-        let end = "HTTP/1.1 204 No Content\r\n\r\n";
-        let valid = hints.repeat(MAX_INFORMATIONAL) + end;
-        assert_eq!(response(valid.as_bytes(), 0), Ok(Vec::new()));
-        let excess = hints.to_owned() + &valid;
-        assert_eq!(response(excess.as_bytes(), 0), Err(Error::Http));
-        let large = format!(
-            "HTTP/1.1 103 Early Hints\r\nX: {}\r\n\r\n",
-            "x".repeat(MAX_HEAD_BYTES / 2)
-        );
-        let excess = large.repeat(2) + end;
-        assert_eq!(response(excess.as_bytes(), 0), Err(Error::Http));
-        assert_eq!(response(hints.as_bytes(), 0), Err(Error::Http));
-    }
 }
