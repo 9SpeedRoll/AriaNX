@@ -1,0 +1,10 @@
+[package]
+name = "artemis-stream"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "native.rs"
+links = "artemis_moonlight"
+
+[features]
+native = []
