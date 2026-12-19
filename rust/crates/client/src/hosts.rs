@@ -4,10 +4,14 @@ use crate::address::Address;
 use crate::control::{Connected, Endpoint, Interruptible, Result};
 use crate::credentials;
 use crate::desktop::Desktop;
+use crate::mesh::{Mesh, Routes};
 use crate::pair::Cancellation;
+use artemis_discovery::{wol::normalize_mac_address, DiscoveryCandidate};
 use artemis_host::App;
-use artemis_library::{Host, HostLibrary};
+use artemis_library::{Host, HostEndpoint, HostLibrary};
+use artemis_remote::ProviderId;
 use artemis_settings::{ProfileStore, Settings};
+use artemis_ui::Effect;
 use std::path::{Path, PathBuf};
 
 pub struct Library {
@@ -15,20 +19,44 @@ pub struct Library {
     pub settings: Settings,
     pub hosts: HostLibrary,
     pub profiles: ProfileStore,
+    pub mesh: Mesh,
 }
 
 impl Library {
     pub fn open(home: impl AsRef<Path>) -> Result<Self> {
         let home = home.as_ref().to_owned();
-        let settings = Settings::load(&home)?;
+        let mut settings = Settings::load(&home)?;
+        // The legacy flag describes a running session, never consent to start.
+        settings.global.wireguard_enabled = false;
         let hosts = HostLibrary::from_settings(&settings)?;
         let profiles = ProfileStore::load(&home)?;
+        let mesh = Mesh::open(&home, &settings.global);
         Ok(Self {
             home,
             settings,
             hosts,
             profiles,
+            mesh,
         })
+    }
+
+    /// Pass effects after the preferences transaction saves its draft.
+    pub fn mesh_effect(&mut self, effect: &Effect) -> Result<()> {
+        self.mesh.effect(&self.settings.global, effect)
+    }
+
+    pub fn poll_mesh(&mut self) -> Result<bool> {
+        self.mesh
+            .prefer_lan(self.settings.global.remote_access_prefer_lan);
+        let changed = self.mesh.poll();
+        let enabled = self.mesh.wireguard_running();
+        if self.settings.global.wireguard_enabled != enabled {
+            let mut next = self.settings.clone();
+            next.global.wireguard_enabled = enabled;
+            next.save(&self.home)?;
+            self.settings = next;
+        }
+        Ok(changed)
     }
 
     fn commit_hosts(&mut self, hosts: HostLibrary) -> Result<()> {
@@ -40,7 +68,24 @@ impl Library {
         Ok(())
     }
 
-    pub fn remember(&mut self, host: Host) -> Result<usize> {
+    pub fn remember(&mut self, mut host: Host) -> Result<usize> {
+        host.ensure_endpoints();
+        // HostLibrary merges endpoint extras by address. Prevent an unauthenticated
+        // lookup from replacing a stored peer ID or converting a LAN target.
+        for (i, endpoint) in host.endpoints.iter().enumerate() {
+            let expected = binding(endpoint)?;
+            let address: Address = endpoint.address.parse()?;
+            let saved = self.hosts.list().iter().flat_map(|h| &h.endpoints);
+            for old in saved.chain(&host.endpoints[..i]) {
+                if old.address.parse::<Address>().is_ok_and(|a| {
+                    a.host().eq_ignore_ascii_case(address.host())
+                        && a.http_port() == address.http_port()
+                }) && binding(old)? != expected
+                {
+                    return Err("Host address already belongs to a different route".into());
+                }
+            }
+        }
         let mut hosts = self.hosts.clone();
         let index = hosts
             .upsert(host)
@@ -125,6 +170,7 @@ impl Library {
         Ok(Target {
             host: host.clone(),
             dir,
+            routes: self.mesh.routes(),
         })
     }
 }
@@ -132,6 +178,7 @@ impl Library {
 pub struct Target {
     host: Host,
     dir: PathBuf,
+    routes: Routes,
 }
 
 pub struct Applications {
@@ -145,7 +192,7 @@ impl Target {
     }
 
     /// Try saved addresses in priority order. A pin is mandatory for every
-    /// attempt. Explicit VPN peers require a lease before using this method.
+    /// attempt. The successful connection keeps its route lease.
     pub fn applications(&self) -> Result<Applications> {
         self.applications_cancellable(&Cancellation::default())
     }
@@ -163,18 +210,43 @@ impl Target {
         let identity = credentials::load(&self.dir)?;
         let pin = credentials::load_pin(&self.dir)?;
         let authenticated = Desktop::paired(identity.cert_pem(), identity.key_pem(), &pin)?;
-        let mut last_error = None;
-        for address in self.host.connection_addresses() {
+        self.try_routes(cancel, |endpoint| {
+            endpoint.connect_cancellable(authenticated.clone(), cancel)
+        })
+    }
+
+    fn try_routes<T>(
+        &self,
+        cancel: &Cancellation,
+        mut attempt: impl FnMut(Endpoint) -> Result<T>,
+    ) -> Result<T> {
+        let mut endpoints: Vec<_> = self.host.endpoints.iter().collect();
+        endpoints.sort_by_key(|e| e.priority);
+        let mut tunnel = false;
+        let mut last = None;
+        for saved in endpoints {
             cancel.check()?;
-            let Ok(address) = address.parse::<Address>() else {
+            let expected = binding(saved)?;
+            // LAN alternatives may precede a tunnel. After choosing a VPN,
+            // only another explicitly bound tunnel may follow a failure.
+            if expected.is_none() && tunnel {
                 continue;
-            };
-            match Endpoint::direct(address).connect_cancellable(authenticated.clone(), cancel) {
-                Ok(host) => return Ok(host),
-                Err(err) => last_error = Some(err),
+            }
+            tunnel |= expected.is_some();
+            let result = self
+                .routes
+                .endpoint(&saved.address, expected)
+                .and_then(|endpoint| {
+                    cancel.check()?;
+                    attempt(endpoint)
+                });
+            match result {
+                Ok(value) => return Ok(value),
+                Err(err) => last = Some(err),
             }
         }
-        Err(last_error.unwrap_or_else(|| "No usable host address".into()))
+        cancel.check()?;
+        Err(last.unwrap_or_else(|| "No usable host address".into()))
     }
 
     pub fn pair(&self, pin: &str, cancel: Cancellation) -> Result<()> {
@@ -188,7 +260,10 @@ impl Target {
 
     fn pair_inner(&self, pin: &str, cancel: Cancellation, renew: bool) -> Result<()> {
         cancel.check()?;
-        let endpoint = Endpoint::direct(self.host.preferred_address().parse()?);
+        // Probe alternatives before consuming the single-use pairing token.
+        // Never replay a PIN exchange against a second endpoint.
+        let endpoint = self.preflight(&Desktop::plain(), &cancel)?;
+        cancel.check()?;
         let identity = if renew {
             credentials::for_pairing(&self.dir)?
         } else {
@@ -199,6 +274,28 @@ impl Target {
         })?;
         credentials::save_pin(&self.dir, &peer)
     }
+
+    fn preflight(
+        &self,
+        transport: &impl crate::control::Transport,
+        cancel: &Cancellation,
+    ) -> Result<Endpoint> {
+        self.try_routes(cancel, |endpoint| {
+            let info = endpoint.probe(&Interruptible(transport, cancel))?;
+            if let (Some(saved), Some(actual)) = (
+                normalize_mac_address(&self.host.mac),
+                normalize_mac_address(&info.mac),
+            ) {
+                if saved != actual {
+                    return Err("Host identity changed".into());
+                }
+            }
+            if info.current_game != 0 {
+                return Err("Close the running game before pairing".into());
+            }
+            Ok(endpoint)
+        })
+    }
 }
 
 pub fn lookup(address: Address) -> Result<Host> {
@@ -206,18 +303,442 @@ pub fn lookup(address: Address) -> Result<Host> {
 }
 
 pub fn lookup_cancellable(address: Address, cancel: &Cancellation) -> Result<Host> {
-    let endpoint = Endpoint::direct(address);
-    let info = endpoint.probe(&Interruptible(&Desktop::plain(), cancel))?;
+    probe(
+        Endpoint::direct(address),
+        None,
+        0,
+        &Desktop::plain(),
+        cancel,
+    )
+}
+
+type Binding<'a> = Option<(ProviderId, &'a str)>;
+
+fn identity<'a>(provider: &str, peer: &'a str) -> Result<Binding<'a>> {
+    if provider.is_empty() && peer.is_empty() {
+        return Ok(None);
+    }
+    let id = [
+        ProviderId::WireGuard,
+        ProviderId::NetBird,
+        ProviderId::Tailscale,
+    ]
+    .into_iter()
+    .find(|id| id.runtime_id() == provider)
+    .ok_or("Unknown VPN provider")?;
+    if peer.trim().is_empty() || peer.chars().any(char::is_control) {
+        return Err("VPN peer identity missing".into());
+    }
+    Ok(Some((id, peer)))
+}
+
+fn binding(saved: &HostEndpoint) -> Result<Binding<'_>> {
+    let invalid = "Incomplete saved VPN route";
+    match (saved.extra.get("provider_id"), saved.extra.get("peer_id")) {
+        (None, None)
+            if !["WireGuard", "NetBird", "Tailscale"]
+                .iter()
+                .any(|id| saved.label.eq_ignore_ascii_case(id)) =>
+        {
+            Ok(None)
+        }
+        (Some(provider), Some(peer)) => {
+            let id = provider.as_str().filter(|s| !s.is_empty()).ok_or(invalid)?;
+            identity(id, peer.as_str().ok_or(invalid)?)
+        }
+        _ => Err(invalid.into()),
+    }
+}
+
+impl Routes {
+    fn endpoint(&self, address: &str, binding: Binding<'_>) -> Result<Endpoint> {
+        let address: Address = address.parse()?;
+        let manager = self.manager()?;
+        match binding {
+            Some((id, peer)) => {
+                let lease = manager
+                    .acquire_peer(id, peer, &address.to_string())
+                    .map_err(|_| "VPN peer unavailable or changed")?;
+                self.manager()?;
+                Endpoint::from_lease(lease)
+            }
+            None => Ok(Endpoint::direct(address)),
+        }
+    }
+
+    /// Manual addresses may resolve to an active WireGuard AllowedIPs route.
+    /// Persist that authenticated binding on the returned host.
+    pub fn lookup(&self, address: Address, cancel: &Cancellation) -> Result<Host> {
+        self.lookup_with(address, &Desktop::plain(), cancel)
+    }
+
+    fn lookup_with(
+        &self,
+        address: Address,
+        transport: &impl crate::control::Transport,
+        cancel: &Cancellation,
+    ) -> Result<Host> {
+        cancel.check()?;
+        let lease = self
+            .manager()?
+            .acquire(&address.to_string())
+            .map_err(|_| "VPN refused the host route")?;
+        self.manager()?;
+        let host = if let Some(lease) = lease {
+            let target = lease.target().clone();
+            probe(
+                Endpoint::from_lease(lease)?,
+                Some((target.provider, &target.peer_id)),
+                0,
+                transport,
+                cancel,
+            )?
+        } else {
+            probe(Endpoint::direct(address), None, 0, transport, cancel)?
+        };
+        self.manager()?;
+        Ok(host)
+    }
+
+    /// Run on the console worker. Pass its result to Library::remember.
+    pub fn lookup_candidate(
+        &self,
+        candidate: &DiscoveryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<Host> {
+        self.probe_candidate(candidate, &Desktop::plain(), cancel)
+    }
+
+    /// Cheap UI validation before spawning a console job. Route acquisition
+    /// on that job separately verifies the current authenticated peer.
+    pub fn validate_candidate(&self, candidate: &DiscoveryCandidate) -> Result<()> {
+        self.manager()?;
+        identity(&candidate.provider_id, &candidate.peer_id)?;
+        candidate.target_address.parse::<Address>()?;
+        Ok(())
+    }
+
+    fn probe_candidate(
+        &self,
+        candidate: &DiscoveryCandidate,
+        transport: &impl crate::control::Transport,
+        cancel: &Cancellation,
+    ) -> Result<Host> {
+        cancel.check()?;
+        let expected = identity(&candidate.provider_id, &candidate.peer_id)?;
+        let endpoint = self.endpoint(&candidate.target_address, expected)?;
+        let host = probe(endpoint, expected, candidate.priority, transport, cancel)?;
+        self.manager()?;
+        Ok(host)
+    }
+}
+
+fn probe(
+    endpoint: Endpoint,
+    binding: Binding<'_>,
+    priority: i32,
+    transport: &impl crate::control::Transport,
+    cancel: &Cancellation,
+) -> Result<Host> {
+    cancel.check()?;
+    let info = endpoint.probe(&Interruptible(transport, cancel))?;
+    cancel.check()?;
     let mut host = Host {
         hostname: info.hostname,
         mac: info.mac,
         ..Host::default()
     };
-    let label = if endpoint.address.is_remote() {
+    let label = if let Some((id, _)) = binding {
+        id.name()
+    } else if endpoint.address.is_remote() {
         "Remote"
     } else {
         "Local"
     };
     host.add_endpoint(label, &endpoint.address.to_string());
+    let saved = &mut host.endpoints[0];
+    saved.priority = priority;
+    if let Some((id, peer)) = binding {
+        saved
+            .extra
+            .insert("provider_id".into(), id.runtime_id().into());
+        saved.extra.insert("peer_id".into(), peer.into());
+    }
     Ok(host)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::Transport;
+    use artemis_remote::{
+        ports::Mapping, Manager, Peer, Provider, Routes as Table, Target as PeerTarget,
+    };
+    use std::{
+        cell::RefCell,
+        sync::{mpsc, Arc, Mutex},
+        time::{Duration, Instant},
+    };
+
+    struct Fake {
+        id: ProviderId,
+        peers: Vec<Peer>,
+        events: Arc<Mutex<Vec<&'static str>>>,
+        gate: Option<mpsc::Receiver<()>>,
+    }
+
+    impl Provider for Fake {
+        fn id(&self) -> ProviderId {
+            self.id
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn start(&mut self) -> std::result::Result<(), String> {
+            self.events.lock().unwrap().push("start");
+            if let Some(gate) = self.gate.take() {
+                gate.recv_timeout(Duration::from_secs(4)).unwrap();
+            }
+            Ok(())
+        }
+        fn stop(&mut self) {
+            self.events.lock().unwrap().push("stop");
+        }
+        fn routes(&self) -> Table<'_> {
+            if self.id == ProviderId::WireGuard {
+                return Table::WireGuard {
+                    peer_id: "stable",
+                    allowed_ips: "192.0.2.0/24",
+                };
+            }
+            Table::NetBird(&self.peers)
+        }
+        fn link_changed(&mut self, online: bool) {
+            if !online {
+                self.peers[0].id = "replacement".into();
+            }
+        }
+        fn authorized(&self, t: &PeerTarget) -> bool {
+            self.id == ProviderId::WireGuard || self.peers[0].id == t.peer_id
+        }
+        fn activate(&mut self, t: &PeerTarget, _: [Mapping; 3]) -> std::result::Result<(), String> {
+            self.events.lock().unwrap().push("activate");
+            if t.address.ends_with(":55555") {
+                return Err("refused".into());
+            }
+            Ok(())
+        }
+        fn prepare(&mut self, _: &PeerTarget, _: [Mapping; 6]) -> std::result::Result<(), String> {
+            Ok(())
+        }
+        fn ensure_port(&mut self, _: &PeerTarget, _: Mapping) -> std::result::Result<(), String> {
+            Ok(())
+        }
+        fn deactivate(&mut self, _: &PeerTarget) {
+            self.events.lock().unwrap().push("deactivate");
+        }
+    }
+
+    #[derive(Default)]
+    struct Probe(RefCell<Vec<String>>);
+    impl Transport for Probe {
+        fn send(&self, url: &str, _: &artemis_host::Request) -> Result<Vec<u8>> {
+            let authority = url.split('/').nth(2).unwrap();
+            self.0.borrow_mut().push(authority.to_owned());
+            if authority.starts_with("offline") {
+                return Err("unreachable".into());
+            }
+            Ok(include_bytes!("../../host/tests/server.xml").to_vec())
+        }
+    }
+
+    fn wait(mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !done() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn mesh(events: Arc<Mutex<Vec<&'static str>>>, gate: Option<mpsc::Receiver<()>>) -> Mesh {
+        let peer = Peer {
+            id: "stable".into(),
+            name: "Studio".into(),
+            online: true,
+            addresses: vec!["192.0.2.80".parse().unwrap()],
+            ..Default::default()
+        };
+        let manager = Manager::new(vec![Box::new(Fake {
+            id: ProviderId::NetBird,
+            peers: vec![peer, Peer::default()],
+            events,
+            gate,
+        })])
+        .unwrap();
+        let mut mesh = Mesh::fake(manager);
+        let settings = artemis_settings::GlobalSettings {
+            remote_access_provider: 2,
+            remote_access_prefer_lan: false,
+            ..Default::default()
+        };
+        assert!(mesh.capabilities().netbird);
+        assert!(mesh.effect(&settings, &Effect::Connect(1)).is_err());
+        mesh.effect(&settings, &Effect::Connect(2)).unwrap();
+        mesh
+    }
+
+    #[test]
+    fn peer_persists_and_recycled_ip_never_reaches_direct_transport() {
+        let events = Arc::default();
+        let mut mesh = mesh(Arc::clone(&events), None);
+        wait(|| mesh.status().online == 1);
+        assert_eq!(mesh.status().peers, 2);
+        assert!(mesh.poll());
+        let routes = mesh.routes();
+        let cancel = Cancellation::default();
+        let mut peers = routes.discover(None, &cancel).unwrap();
+        assert_eq!(peers.len(), 1);
+        let candidate = peers.pop().unwrap();
+        assert_eq!(candidate.provider_id, "netbird");
+        assert_eq!(candidate.peer_id, "stable");
+        assert_eq!(
+            routes
+                .candidates(vec![DiscoveryCandidate::direct("pc")])
+                .unwrap()[0],
+            candidate
+        );
+        let probe = Probe::default();
+        let mut host = routes.probe_candidate(&candidate, &probe, &cancel).unwrap();
+        assert_eq!(*probe.0.borrow(), ["127.0.0.1:47989"]);
+        assert_eq!(*events.lock().unwrap(), ["start", "activate", "deactivate"]);
+        host.add_endpoint("Local", "pc");
+        let home = std::env::temp_dir().join(format!("artemis-mesh-{}", std::process::id()));
+        std::fs::create_dir(&home).unwrap();
+        let mut lib = Library::open(&home).unwrap();
+        let i = lib.remember(host.clone()).unwrap();
+        host.endpoints[0]
+            .extra
+            .insert("peer_id".into(), "replacement".into());
+        assert!(lib.remember(host).is_err());
+        lib.rename(i, "Renamed").unwrap();
+        let reloaded = Library::open(&home).unwrap();
+        let mut saved = reloaded.target(i).unwrap();
+        assert_eq!(
+            binding(&saved.host.endpoints[0]).unwrap(),
+            Some((ProviderId::NetBird, "stable"))
+        );
+        assert!(saved.preflight(&probe, &cancel).is_err()); // provider absent
+        saved.routes = routes.clone();
+        let endpoint = saved.preflight(&probe, &cancel).unwrap();
+        assert_eq!(endpoint.address.host(), "192.0.2.80");
+        mesh.link_changed(false);
+        wait(|| routes.candidates(vec![]).unwrap()[0].peer_id == "replacement");
+        assert!(endpoint.probe(&probe).is_err());
+        assert!(saved.preflight(&probe, &cancel).is_err());
+        assert!(routes.probe_candidate(&candidate, &probe, &cancel).is_err());
+        assert_eq!(*probe.0.borrow(), ["127.0.0.1:47989", "127.0.0.1:47989"]);
+        mesh.shutdown();
+        assert!(routes.manager().is_err());
+        assert_eq!(events.lock().unwrap().last(), Some(&"stop"));
+        for item in std::fs::read_dir(&home).unwrap() {
+            std::fs::remove_file(item.unwrap().path()).unwrap();
+        }
+        std::fs::remove_dir(home).unwrap();
+    }
+
+    #[test]
+    fn priority_preflight_falls_back_before_pin_and_fails_closed_on_refused_tunnel() {
+        let mesh = mesh(Arc::default(), None);
+        wait(|| mesh.status().online == 1);
+        let probe = Probe::default();
+        let cancel = Cancellation::default();
+        let mut host = Host::default();
+        host.add_endpoint("Local", "pc:51000");
+        host.add_endpoint("Local", "offline");
+        host.endpoints[1].priority = -1;
+        let mut target = Target {
+            host,
+            dir: PathBuf::new(),
+            routes: mesh.routes(),
+        };
+        target.preflight(&probe, &cancel).unwrap();
+        assert_eq!(*probe.0.borrow(), ["offline:47989", "pc:51000"]);
+        let route = &mut target.host.endpoints[1];
+        route.address = "192.0.2.80:55555".into();
+        route.extra.insert("provider_id".into(), "netbird".into());
+        assert!(target.preflight(&probe, &cancel).is_err());
+        target.host.endpoints[1]
+            .extra
+            .insert("peer_id".into(), "stable".into());
+        assert!(target.preflight(&probe, &cancel).is_err());
+        cancel.cancel();
+        assert!(target.preflight(&probe, &cancel).is_err());
+        assert_eq!(probe.0.borrow().len(), 2);
+    }
+
+    #[test]
+    fn manual_wireguard_lookup_saves_identity_and_honors_custom_ports() {
+        let manager = Manager::new(vec![Box::new(Fake {
+            id: ProviderId::WireGuard,
+            peers: vec![],
+            events: Arc::default(),
+            gate: None,
+        })])
+        .unwrap();
+        let mut mesh = Mesh::fake(manager);
+        let settings = artemis_settings::GlobalSettings {
+            remote_access_provider: 1,
+            ..Default::default()
+        };
+        mesh.effect(&settings, &Effect::Connect(1)).unwrap();
+        wait(|| mesh.wireguard_running());
+        let routes = mesh.routes();
+        assert!(routes.candidates(vec![]).unwrap().is_empty());
+        let probe = Probe::default();
+        let cancel = Cancellation::default();
+        let host = routes
+            .lookup_with("192.0.2.5:51000".parse().unwrap(), &probe, &cancel)
+            .unwrap();
+        assert_eq!(
+            binding(&host.endpoints[0]).unwrap(),
+            Some((ProviderId::WireGuard, "stable"))
+        );
+        assert_eq!(host.preferred_address(), "192.0.2.5:51000");
+        let lan = routes
+            .lookup_with("10.0.0.1".parse().unwrap(), &probe, &cancel)
+            .unwrap();
+        assert_eq!(binding(&lan.endpoints[0]).unwrap(), None);
+        assert_eq!(*probe.0.borrow(), ["127.0.0.1:51000", "10.0.0.1:47989"]);
+        mesh.effect(&settings, &Effect::Disconnect).unwrap();
+        wait(|| mesh.routes().manager().is_ok());
+        assert!(!mesh.wireguard_running());
+        assert!(routes.manager().is_err());
+        assert!(mesh
+            .routes()
+            .endpoint(
+                host.preferred_address(),
+                binding(&host.endpoints[0]).unwrap()
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn shutdown_joins_blocked_start_and_skips_obsolete_reconnect() {
+        let events = Arc::default();
+        let (tx, rx) = mpsc::channel();
+        let mut mesh = mesh(Arc::clone(&events), Some(rx));
+        wait(|| !events.lock().unwrap().is_empty());
+        let old = mesh.routes();
+        let g = artemis_settings::GlobalSettings {
+            remote_access_provider: 2,
+            ..Default::default()
+        };
+        mesh.effect(&g, &Effect::ReconnectNetBird).unwrap();
+        mesh.effect(&g, &Effect::Disconnect).unwrap();
+        assert!(old.manager().is_err());
+        tx.send(()).unwrap();
+        mesh.shutdown();
+        assert_eq!(*events.lock().unwrap(), ["start", "stop"]);
+        assert!(mesh.effect(&g, &Effect::Connect(2)).is_err());
+    }
 }
