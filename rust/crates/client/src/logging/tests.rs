@@ -101,6 +101,14 @@ fn selection_redaction_and_no_implicit_publisher() {
     let snapshot = logs.review("1").unwrap();
     fs::write(f.0.join("vpn.log"), "changed").unwrap();
     let mut fake = |request: Request| {
+        assert!(request
+            .headers
+            .iter()
+            .all(|(name, _)| !name.eq_ignore_ascii_case("Authorization")));
+        assert_eq!(
+            request.url,
+            "https://api.github.com/repos/9SpeedRoll/AriaNX/issues"
+        );
         assert!(request.json.contains("vpn-only"));
         assert!(!request.json.contains("never-send-this"));
         assert!(!request.json.contains("changed"));
@@ -115,6 +123,58 @@ fn selection_redaction_and_no_implicit_publisher() {
         .unwrap()
         .unwrap();
     assert_eq!(issue.number, 7);
+}
+
+#[test]
+fn graphical_jobs_finish_in_order_before_shutdown_returns() {
+    let f = Fixture::new();
+    let mut library = f.open();
+    library.settings.global.record_diag_logs = true;
+    let logs = Logging::open(&library).unwrap();
+    logs.stream(Severity::Info, "queued record");
+    let before = logs.review_job("1").unwrap();
+    let cleared = logs.clear_confirmed_job().unwrap();
+    let after = logs.review_job("1").unwrap();
+    logs.shutdown(|| {});
+
+    let review = before.try_recv().unwrap().unwrap();
+    assert!(review.body().contains("queued record"));
+    cleared.try_recv().unwrap().unwrap();
+    assert_eq!(
+        after
+            .try_recv()
+            .unwrap()
+            .unwrap()
+            .text(LogFile::Stream)
+            .unwrap(),
+        "(file not found)"
+    );
+    let mut never = |_: Request| -> io::Result<Response> { panic!("revoked preview") };
+    assert!(review
+        .upload(UploadDecision::ConfirmUpload, Some(&mut never))
+        .is_err());
+}
+
+#[test]
+fn dismissed_screens_do_not_block_worker_or_cancel_confirmed_clear() {
+    let f = Fixture::new();
+    let path = f.0.join("vpn.log");
+    fs::write(&path, "synthetic").unwrap();
+    let logs = Logging::open(&f.open()).unwrap();
+    drop(logs.review_job("1").unwrap());
+    drop(logs.clear_confirmed_job().unwrap());
+    let reply = logs.review_job("1").unwrap();
+    drop(logs);
+    assert!(!path.exists());
+    assert_eq!(
+        reply
+            .try_recv()
+            .unwrap()
+            .unwrap()
+            .text(LogFile::Vpn)
+            .unwrap(),
+        "(file not found)"
+    );
 }
 
 fn run(logs: &mut Logging, field: Field, keys: &[u64]) -> (bool, Vec<String>) {

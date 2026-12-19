@@ -1,4 +1,4 @@
-use super::{io, mpsc, Job, Logging, Receiver};
+use super::{io, mpsc, Logging, Receiver};
 use artemis_diagnostics::{Issue, Preview, Request, Response, UploadDecision};
 use artemis_host_ui::keys::{B, DOWN, L, LEFT, PLUS, R, RIGHT, UP, X};
 use artemis_ui::Field;
@@ -132,11 +132,7 @@ impl Logging {
                     }
                 }
                 show(&format!("{HOME}Clearing local logs...\n"));
-                let (tx, rx) = mpsc::channel();
-                self.jobs
-                    .send(Job::Clear(tx))
-                    .map_err(|_| io::ErrorKind::BrokenPipe)?;
-                if wait(rx, &mut poll)?.is_none() {
+                if wait(self.clear_confirmed_job()?, &mut poll)?.is_none() {
                     return Ok(false);
                 }
                 show(&format!("{HOME}Local logs cleared.\n\nB  Back\n"));

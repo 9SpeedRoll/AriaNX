@@ -64,8 +64,8 @@ impl Logging {
         let enabled = library.settings.global.record_diag_logs;
         logs.set_recording(enabled);
         let failed = Arc::new(AtomicBool::new(false));
-        // A burst can enqueue just one Drain. Management operations wait for
-        // their reply before another can be requested by the app thread.
+        // A burst can enqueue just one Drain. UI actions share its FIFO so
+        // previews and clears observe all preceding records.
         let (jobs, rx) = mpsc::channel();
         let sink = Arc::clone(&logs);
         let error = Arc::clone(&failed);
@@ -150,10 +150,22 @@ impl Logging {
         ));
     }
 
-    fn review_job(&self, version: &str) -> io::Result<Receiver<io::Result<Review>>> {
+    /// Start a local review. Poll the receiver once per frame while the
+    /// settings screen is open. Dropping it never authorizes an upload.
+    pub(crate) fn review_job(&self, version: &str) -> io::Result<Receiver<io::Result<Review>>> {
         let (tx, rx) = mpsc::channel();
         self.jobs
             .send(Job::Review(version.to_owned(), tx))
+            .map_err(|_| io::ErrorKind::BrokenPipe)?;
+        Ok(rx)
+    }
+
+    /// Queue only after explicit confirmation. Closing the dialog or dropping
+    /// the receiver does not cancel deletion once it has been requested.
+    pub(crate) fn clear_confirmed_job(&self) -> io::Result<Receiver<io::Result<()>>> {
+        let (tx, rx) = mpsc::channel();
+        self.jobs
+            .send(Job::Clear(tx))
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
         Ok(rx)
     }
@@ -165,14 +177,18 @@ impl Logging {
             .map_err(|_| io::ErrorKind::BrokenPipe)?
     }
 
-    /// Finish pending records before platform services go away.
+    /// Finish all accepted records and UI jobs before platform services go
+    /// away. Retain the handle for Drop to join even if the applet pump exits
+    /// by unwinding. Replies never wait for a screen to consume them.
     pub fn shutdown(mut self, mut pump: impl FnMut()) {
         let _ = self.jobs.send(Job::Stop);
-        if let Some(worker) = self.worker.take() {
+        if let Some(worker) = &self.worker {
             while !worker.is_finished() {
                 pump();
                 thread::sleep(std::time::Duration::from_millis(2));
             }
+        }
+        if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
     }
