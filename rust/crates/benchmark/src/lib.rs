@@ -4,12 +4,14 @@
 #![forbid(unsafe_code)]
 
 mod accumulator;
+mod device;
 mod export;
 mod performance;
 mod runtime;
 mod storage;
 
 pub use accumulator::*;
+pub use device::*;
 pub use export::*;
 pub use performance::*;
 pub use runtime::*;

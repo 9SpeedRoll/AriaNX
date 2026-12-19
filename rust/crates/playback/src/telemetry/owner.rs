@@ -188,7 +188,7 @@ impl Owner {
         t.delay
             .record(t.pending.len(), frames.len(), window.as_mut());
         if let Some(window) = window {
-            t.metrics.snapshot.decode = window;
+            t.metrics.record_window(window);
         }
     }
 
@@ -204,6 +204,13 @@ impl Owner {
             self.next + self.period
         };
         true
+    }
+}
+
+impl Metrics {
+    fn record_window(&mut self, window: artemis_video::stats::DecodeStats) {
+        self.frame_loss_percent = window.loss_percent_since(&self.snapshot.decode);
+        self.snapshot.decode = window;
     }
 }
 
@@ -310,7 +317,10 @@ impl Player {
     }
 
     pub fn refresh_lite(&mut self, settings: DisplaySettings) -> LiteStatus {
-        self.owner.lite.refresh(&self.metrics().snapshot, settings)
+        let metrics = self.metrics();
+        let mut status = self.owner.lite.refresh(&metrics.snapshot, settings);
+        metrics.annotate(&mut status);
+        status
     }
 
     /// Feed the overlay-owned benchmark on every loop, even with the menu
@@ -346,6 +356,28 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_loss_uses_window_deltas_and_ignores_local_queue_discards() {
+        use artemis_video::stats::DecodeStats;
+        let mut metrics = Metrics {
+            discarded_packets: 10,
+            ..Metrics::default()
+        };
+        let mut window = DecodeStats {
+            total_received_frames: 44,
+            network_dropped_frames: 12,
+            ..DecodeStats::default()
+        };
+        metrics.record_window(window);
+        assert_eq!(metrics.frame_loss_percent, 0.0);
+        window.total_received_frames += 19;
+        window.network_dropped_frames += 1;
+        metrics.record_window(window);
+        assert_eq!(metrics.frame_loss_percent, 5.0);
+        metrics.record_window(window);
+        assert_eq!(metrics.frame_loss_percent, 0.0);
+    }
 
     #[test]
     fn polling_never_backfills_missed_refreshes() {

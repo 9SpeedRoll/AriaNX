@@ -1,6 +1,6 @@
 //! Bounded handoff from streaming callbacks to an owner-thread video decoder.
 #![no_std]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 extern crate alloc;
 #[cfg(feature = "stream")]

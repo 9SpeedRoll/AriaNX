@@ -11,6 +11,12 @@ pub use artemis_video::{
 };
 use std::time::{Duration, Instant};
 
+mod diagnostics;
+pub use artemis_benchmark::{DeviceReadings, Link, RuntimeMetadata};
+#[cfg(all(target_os = "horizon", target_arch = "aarch64"))]
+pub use diagnostics::capture_device;
+pub use diagnostics::{NetworkReadings, Probe, RoundTrip};
+
 /// Timing for one complete access unit. A zero host latency is unavailable.
 #[derive(Debug, Default, Copy, Clone)]
 pub struct Transport {
@@ -55,6 +61,11 @@ pub struct Metrics {
     pub decoded: u64,
     pub presented: u64,
     pub host_latency_ms: Option<f64>,
+    pub device: Option<DeviceReadings>,
+    pub network: Option<NetworkReadings>,
+    pub connection_poor: Option<bool>,
+    /// Missing frame numbers as a percentage of expected frames this window.
+    pub frame_loss_percent: f64,
 }
 
 pub(super) struct Telemetry {
@@ -63,6 +74,8 @@ pub(super) struct Telemetry {
     pipeline: Pipeline,
     metrics: Metrics,
     host_samples: u64,
+    #[cfg(feature = "ffmpeg")]
+    last_probe: Option<Duration>,
     // Outstanding presentation timestamps include reorder delay and the
     // bounded input queue. Evict old metadata if a codec silently drops data.
     pending: VecDeque<Transport>,
@@ -80,6 +93,8 @@ impl Telemetry {
             pipeline: Pipeline::default(),
             metrics: Metrics::default(),
             host_samples: 0,
+            #[cfg(feature = "ffmpeg")]
+            last_probe: None,
             pending: VecDeque::with_capacity(64),
             #[cfg(feature = "ffmpeg")]
             delay: Default::default(),
@@ -92,9 +107,14 @@ impl Telemetry {
         // One channel is one session. Keep startup offsets relative to channel
         // creation, including time spent negotiating the initial connection.
         self.decoder = DecoderStats::new(fps);
+        self.metrics.network = None;
+        self.metrics.connection_poor = None;
+        self.metrics.snapshot.decode = Default::default();
+        self.metrics.frame_loss_percent = 0.0;
         #[cfg(feature = "ffmpeg")]
         {
             self.delay = owner::Delay::new(fps);
+            self.last_probe = None;
         }
     }
 
@@ -172,6 +192,7 @@ impl core::fmt::Display for Log {
             Some(ms) => write!(f, "{ms:.2}ms")?,
             None => f.write_str("n/a")?,
         }
+        m.write_diagnostics(f)?;
         write!(
             f,
             " cadence={}/{}/{} max_gap={:.2}ms max_age={:.2}ms",
