@@ -1,0 +1,29 @@
+[package]
+name = "artemis-client"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+artemis-host = { path = "../host" }
+artemis-settings = { path = "../settings" }
+artemis-library = { path = "../library" }
+artemis-discovery = { path = "../discovery" }
+artemis-pairing = { path = "../pairing" }
+getrandom = "0.4.4"
+zeroize = "1"
+
+artemis-transport = { path = "../transport" }
+
+[features]
+switch-tls = ["artemis-transport/switch-tls"]
+
+[target.'cfg(not(target_os = "horizon"))'.dev-dependencies]
+aes = "0.9"
+sha2 = "0.11"
+x509-cert = "0.3"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
