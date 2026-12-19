@@ -36,7 +36,7 @@ fn queue_full_between_press_and_release_preserves_order() {
         Command::Text("a".into()),
     ]);
     let mut attempts = vec![];
-    rx.run(&Cancellation::default(), &AtomicBool::default(), |cmd| {
+    rx.run(&Cancellation::default(), |cmd| {
         attempts.push(match cmd {
             Command::Input(Input::Key { pressed: true, .. }) => "down",
             Command::Input(Input::Key { pressed: false, .. }) => "up",
@@ -74,7 +74,7 @@ fn accumulated_deltas_are_never_replayed() {
         .map(Command::Input),
     );
     let mut attempts = vec![];
-    rx.run(&Cancellation::default(), &AtomicBool::default(), |cmd| {
+    rx.run(&Cancellation::default(), |cmd| {
         let Command::Input(input) = cmd else {
             unreachable!()
         };
@@ -98,26 +98,22 @@ fn control_channel_and_fatal_errors_are_never_retried() {
         (key(true), INTERRUPTED),
     ] {
         let mut calls = 0;
-        let result = queued([key(true), command]).run(
-            &Cancellation::default(),
-            &AtomicBool::default(),
-            |_| {
-                calls += 1;
-                assert!(calls <= 2);
-                Err(StreamError::Input(if calls == 1 {
-                    UNSUPPORTED
-                } else {
-                    code
-                }))
-            },
-        );
+        let result = queued([key(true), command]).run(&Cancellation::default(), |_| {
+            calls += 1;
+            assert!(calls <= 2);
+            Err(StreamError::Input(if calls == 1 {
+                UNSUPPORTED
+            } else {
+                code
+            }))
+        });
         assert_eq!(result, Err(StreamError::Input(code)));
         assert_eq!(calls, 2);
     }
 }
 
 #[test]
-fn failed_controller_offer_cannot_use_recycled_holder_on_reconnect() {
+fn full_queue_preserves_arrival_press_release_and_unplug_order() {
     let arrival = Input::ControllerArrival {
         number: 0,
         active_mask: 1,
@@ -125,21 +121,33 @@ fn failed_controller_offer_cannot_use_recycled_holder_on_reconnect() {
         buttons: 0,
         capabilities: 0,
     };
-    let release = Input::Controller(Controller::default());
-    for first in [arrival, release] {
-        let cache = AtomicBool::default();
-        let mut calls = 0;
-        for input in [first, release, arrival] {
-            let result =
-                queued([Command::Input(input)]).run(&Cancellation::default(), &cache, |_| {
-                    calls += 1;
-                    assert_eq!(calls, 1);
-                    Err(StreamError::Input(FULL))
-                });
-            assert_eq!(result, Err(RESTART));
-            assert_eq!(calls, 1);
+    let press = Input::Controller(Controller {
+        active_mask: 1,
+        buttons: 1,
+        ..Controller::default()
+    });
+    let release = Input::Controller(Controller {
+        active_mask: 1,
+        ..Controller::default()
+    });
+    let unplug = Input::Controller(Controller::default());
+    let rx = queued([arrival, press, release, unplug].map(Command::Input));
+    let mut attempts = vec![];
+    rx.run(&Cancellation::default(), |cmd| {
+        let Command::Input(input) = cmd else {
+            unreachable!()
+        };
+        attempts.push(*input);
+        match attempts.len() {
+            1 | 4 | 5 | 7 => Err(StreamError::Input(FULL)),
+            _ => Ok(()),
         }
-    }
+    })
+    .unwrap();
+    assert_eq!(
+        attempts,
+        [arrival, arrival, press, release, release, release, unplug, unplug]
+    );
 }
 
 #[test]
@@ -156,7 +164,7 @@ fn saturated_ui_still_admits_disconnect_and_skips_stale_work() {
     let cancel = Cancellation::default();
     cancel.cancel();
     let mut calls = 0;
-    rx.run(&cancel, &AtomicBool::default(), |cmd| {
+    rx.run(&cancel, |cmd| {
         assert!(cmd.release());
         calls += 1;
         Ok(())
@@ -171,7 +179,7 @@ fn cancel_mid_retry_bounds_the_whole_drain() {
     let rx = queued(std::iter::once(key(true)).chain((0..64).map(|_| key(false))));
     let start = Instant::now();
     let mut calls = 0;
-    rx.run(&cancel, &AtomicBool::default(), |cmd| {
+    rx.run(&cancel, |cmd| {
         assert!(start.elapsed() < Duration::from_secs(1));
         assert_eq!(cmd.release(), calls > 0);
         calls += 1;

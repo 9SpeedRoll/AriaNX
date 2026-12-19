@@ -11,7 +11,7 @@ use artemis_stream::{
     AudioRenderer, DecodeResult, DecodeUnit, Error as StreamError, Event, Input, InterruptHandle,
     OpusConfig, Startup, TouchPhase, VideoFormat, VideoRenderer, UNSUPPORTED,
 };
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -130,26 +130,15 @@ const INTERRUPTED: i32 = 1;
 const FULL: i32 = 2;
 const DRAIN: Duration = Duration::from_millis(32);
 
-// 206c79c caches a controller packet *before* offering it and recycles it
-// on failure. The cache even survives reinitialization. Never let another
-// controller call touch that stale entry, including on a later connection.
-static CONTROLLER_CACHE_INVALID: AtomicBool = AtomicBool::new(false);
-const RESTART: StreamError = StreamError::Invalid("controller queue, restart Artemis");
-
 impl Receiver {
     fn run(
         self,
         cancel: &Cancellation,
-        cache_invalid: &AtomicBool,
         mut send: impl FnMut(&Command) -> std::result::Result<(), StreamError>,
     ) -> std::result::Result<(), StreamError> {
         let mut deadline = None;
         for command in self.rx {
             self.pending.fetch_sub(1, Ordering::Relaxed);
-            let controller = matches!(
-                command,
-                Command::Input(Input::Controller(_) | Input::ControllerArrival { .. })
-            );
             loop {
                 if cancel.cancelled() {
                     if !command.release() {
@@ -162,17 +151,12 @@ impl Receiver {
                         return Ok(());
                     }
                 }
-                if controller && cache_invalid.load(Ordering::Acquire) {
-                    return Err(RESTART);
-                }
                 match send(&command) {
                     Ok(()) | Err(StreamError::Input(UNSUPPORTED)) => break,
-                    Err(StreamError::Input(INTERRUPTED | FULL)) if controller => {
-                        cache_invalid.store(true, Ordering::Release);
-                        return Err(RESTART);
-                    }
                     Err(StreamError::Input(INTERRUPTED)) if cancel.cancelled() => return Ok(()),
                     Err(StreamError::Input(FULL)) if !matches!(command, Command::Server(_)) => {
+                        // Staged common-c rejects controller arrivals before
+                        // either packet and caches only accepted states.
                         // Relative moves update the native accumulator/cursor before
                         // queueing. Vertical scroll can already have sent some ticks.
                         if matches!(
@@ -214,10 +198,6 @@ impl Connection {
         video: impl VideoRenderer,
         audio: impl AudioRenderer,
     ) -> Result<Self> {
-        // Refuse before launching a remote app that we cannot safely control.
-        if request.controllers != 0 && CONTROLLER_CACHE_INVALID.load(Ordering::Acquire) {
-            return Err(RESTART.into());
-        }
         let startup = Startup::new();
         let interrupt = startup.interrupt_handle();
         let cancel = Cancellation::default();
@@ -256,7 +236,7 @@ impl Connection {
                 },
             )?;
             let _ = connected.set(stream.host_features());
-            commands.run(&token, &CONTROLLER_CACHE_INVALID, |command| match command {
+            commands.run(&token, |command| match command {
                 Command::Input(input) => stream.send(*input),
                 #[cfg(all(target_os="horizon",feature="switch-media"))]
                 Command::Telemetry(probe) => {

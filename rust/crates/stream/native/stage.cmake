@@ -41,7 +41,90 @@ ${after}")
 string(REPLACE "static bool alreadyTerminated;\nstatic PLT_THREAD terminationCallbackThread;\nstatic int terminationCallbackErrorCode;\n" "" conn "${conn}")
 string(REPLACE "    // Disable termination callbacks now\n    alreadyTerminated = true;\n\n" "" conn "${conn}")
 string(REPLACE "    alreadyTerminated = false;\n" "" conn "${conn}")
-# Force a link failure with an unmodified archive.
-string(PREPEND conn "#define LiStartConnection ArtemisStartConnection\n")
+# Accept the pin, the NetBird variant and the Switch NetBird + timing variant.
+file(READ "${src}/InputStream.c" input)
+string(SHA256 input_revision "${input}")
+if(input_revision STREQUAL "e2c25e37d69270ba27de1c2a45db77a532d9ef0841c3a6a96565789053186b68")
+    set(offer "queueTimedInput(holder)")
+elseif(input_revision STREQUAL "9e76a7aef0f5fb06848562e669e72ac751db1ec272d2377281b852dc86b3d23b"
+       OR input_revision STREQUAL "22eb1a0a9a05a6da18cc7ef665ec4cb7bfe2fcbff3c4f3721c9ff1bd84a7fe3a")
+    set(offer "LbqOfferQueueItem(&packetQueue, holder, &holder->entry)")
+else()
+    message(FATAL_ERROR "Unexpected InputStream.c. Recheck controller queue ownership before upgrading.")
+endif()
+
+# A stopped sender may have left packets queued when the old queue was freed.
+string(REPLACE "    memset(currentGamepadSensorState,"
+    "    memset(currentQueuedControllerPacket, 0, sizeof(currentQueuedControllerPacket));
+    memset(currentGamepadSensorState," input "${input}")
+# Do not coalesce unplug/plug transitions that have identical button bits.
+string(REPLACE "if (holder->packet.multiController.buttonFlags !="
+    "if (holder->packet.multiController.activeGamepadMask != LE16(activeGamepadMask) ||
+            holder->packet.multiController.buttonFlags !=" input "${input}")
+
+# Publish a batch only after the queue owns it. The consumer releases the
+# queue mutex before it takes batchedInputMutex to latch the packet.
+string(FIND "${input}" "        if (enqueueHolder) {\n            // Make this new packet" begin)
+string(FIND "${input}" "// Send a controller event to the streaming machine" end)
+if(begin LESS 0 OR end LESS_EQUAL begin)
+    message(FATAL_ERROR "Missing pinned controller enqueue block")
+endif()
+string(SUBSTRING "${input}" 0 ${begin} before)
+string(SUBSTRING "${input}" ${end} -1 after)
+set(input "${before}    }
+
+    if (!enqueueHolder) {
+        PltUnlockMutex(&batchedInputMutex);
+        return LBQ_SUCCESS;
+    }
+    err = ${offer};
+    if (err == LBQ_SUCCESS && AppVersionQuad[0] > 3) {
+        currentQueuedControllerPacket[controllerNumber] = holder;
+    }
+    PltUnlockMutex(&batchedInputMutex);
+    if (err != LBQ_SUCCESS) {
+        freePacketHolder(holder);
+    }
+    return err;
+}
+
+${after}")
+
+# The Rust stream owner is the sole producer. After this locked check the
+# consumer can only increase available space. A full queue must reject both
+# packets before either is sent, so retrying arrival never replays metadata.
+string(REPLACE "    // The arrival event is only supported by Sunshine\n    if (IS_SUNSHINE()) {"
+    "    if (IS_SUNSHINE()) {
+        PltLockMutex(&packetQueue.mutex);
+        bool full = packetQueue.sizeBound - packetQueue.currentSize < 2;
+        PltUnlockMutex(&packetQueue.mutex);
+        if (full) return LBQ_BOUND_EXCEEDED;
+" input "${input}")
+# The neutral fallback belongs after the metadata, never in an earlier batch.
+string(REPLACE "    // Send a MC event just in case"
+    "    PltLockMutex(&batchedInputMutex);
+    currentQueuedControllerPacket[controllerNumber] = NULL;
+    PltUnlockMutex(&batchedInputMutex);
+
+    // Send a MC event just in case" input "${input}")
+
+# Refuse a mix of the new connection owner and the unsafe stock input queue.
+string(PREPEND conn "#define LiStartConnection ArtemisStartConnection\n#define initializeInputStream ArtemisInitializeInputStream\n")
+string(PREPEND input "#define initializeInputStream ArtemisInitializeInputStream\n")
 file(MAKE_DIRECTORY "${dest}")
 file(CONFIGURE OUTPUT "${dest}/ArtemisConnection.c" CONTENT "@conn@" @ONLY)
+file(CONFIGURE OUTPUT "${dest}/ArtemisInputStream.c" CONTENT "@input@" @ONLY)
+
+# Switch native.sh compiles src/InputStream.c from its disposable git archive.
+# Forward that translation unit to the same generated code as the host build.
+# Match only the builder's fresh extraction under rust/switch/build/deps.
+# Normal SDK generation and submodule checkouts remain read-only.
+if(CMAKE_SCRIPT_MODE_FILE AND ML_SOURCE STREQUAL "." AND STAGE_DIR STREQUAL "stage")
+    get_filename_component(deps "${CMAKE_CURRENT_LIST_DIR}/../../../switch/build/deps" REALPATH)
+    get_filename_component(source_file "${src}/InputStream.c" REALPATH)
+    file(RELATIVE_PATH location "${deps}" "${source_file}")
+    if(location MATCHES "^stage-[A-Za-z0-9]+/src/InputStream[.]c$"
+       AND EXISTS "direct.c" AND EXISTS "wrapper.c" AND IS_DIRECTORY ".git")
+        file(CONFIGURE OUTPUT "${source_file}" CONTENT "#include \"../stage/ArtemisInputStream.c\"\n" @ONLY)
+    endif()
+endif()

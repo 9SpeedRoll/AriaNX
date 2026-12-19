@@ -23,9 +23,9 @@ include(stage.cmake)
 add_subdirectory("${tls}" tls EXCLUDE_FROM_ALL)
 add_subdirectory("${ml}" ml EXCLUDE_FROM_ALL)
 get_target_property(sources moonlight-common-c SOURCES)
-list(FILTER sources EXCLUDE REGEX "(^|/)Connection[.]c$")
+list(FILTER sources EXCLUDE REGEX "(^|/)(Connection|InputStream)[.]c$")
 set_property(TARGET moonlight-common-c PROPERTY SOURCES
-    ${sources} "${STAGE_DIR}/ArtemisConnection.c")
+    ${sources} "${STAGE_DIR}/ArtemisConnection.c" "${STAGE_DIR}/ArtemisInputStream.c")
 if(MSVC)
     # 206c79c uses int for Mbed TLS output lengths and enables /WX.
     set_source_files_properties("${ml}/src/PlatformCrypto.c"
@@ -34,3 +34,11 @@ endif()
 # This independent archive is only linked by Rust unit tests.
 add_library(stream_fixture STATIC fixture.c)
 target_link_libraries(stream_fixture PRIVATE moonlight-common-c)
+
+# Exercise the staged packet queue with a paused consumer and no network.
+enable_testing()
+add_executable(controller_queue_test EXCLUDE_FROM_ALL controller_queue_test.c)
+target_include_directories(controller_queue_test PRIVATE "${STAGE_DIR}")
+target_compile_definitions(controller_queue_test PRIVATE USE_MBEDTLS HAS_SOCKLEN_T)
+target_link_libraries(controller_queue_test PRIVATE moonlight-common-c enet mbedcrypto)
+add_test(NAME controller_queue COMMAND controller_queue_test)
