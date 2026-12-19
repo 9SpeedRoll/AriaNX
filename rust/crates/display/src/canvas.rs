@@ -8,9 +8,9 @@ pub(crate) const WHITE: Color = [255; 4];
 /// Straight-alpha RGBA8, shared cheaply between page rebuilds.
 #[derive(Clone)]
 pub struct Art {
-    pixels: Arc<[u8]>,
-    w: usize,
-    h: usize,
+    pub(crate) pixels: Arc<[u8]>,
+    pub(crate) w: usize,
+    pub(crate) h: usize,
 }
 
 impl Art {
@@ -28,17 +28,37 @@ impl Art {
         if bytes.len() > 8 * 1024 * 1024 {
             return None;
         }
-        let mut decoder = png::Decoder::new(Cursor::new(bytes));
+        Self::decode_png(bytes, 2048, 2048, 2048 * 2048)
+    }
+
+    pub(crate) fn decode_png(
+        bytes: &[u8],
+        max_w: u32,
+        max_h: u32,
+        max_pixels: u32,
+    ) -> Option<Self> {
+        let mut decoder = png::Decoder::new_with_limits(
+            Cursor::new(bytes),
+            png::Limits {
+                bytes: 8 * 1024 * 1024,
+            },
+        );
+        decoder.set_ignore_text_chunk(true);
+        decoder.set_ignore_iccp_chunk(true);
         decoder.set_transformations(
             png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
         );
+        let (w, h) = decoder.read_header_info().ok()?.size();
+        if w > max_w || h > max_h || w.checked_mul(h)? > max_pixels {
+            return None;
+        }
         let mut reader = decoder.read_info().ok()?;
-        let (w, h) = reader.info().size();
-        if w > 2048 || h > 2048 || reader.info().animation_control.is_some() {
+        if reader.info().animation_control.is_some() {
             return None;
         }
         let mut pixels = vec![0; reader.output_buffer_size()?];
         let info = reader.next_frame(&mut pixels).ok()?;
+        reader.finish().ok()?;
         let pixels = match info.color_type {
             png::ColorType::Rgba => pixels,
             png::ColorType::GrayscaleAlpha => pixels

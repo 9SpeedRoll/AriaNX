@@ -1,4 +1,6 @@
 //! Main-thread Artemis menus. All hitboxes use 1280x720 touch coordinates.
+#[cfg(feature = "box-art")]
+pub mod box_art;
 mod canvas;
 mod input;
 mod layout;
