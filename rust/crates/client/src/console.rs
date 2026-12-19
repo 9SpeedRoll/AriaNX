@@ -121,6 +121,10 @@ impl Console {
         &mut self.library
     }
 
+    pub fn host_index(&self) -> usize {
+        self.browser.host_index()
+    }
+
     pub fn launch_args(&mut self, args: &[u8]) -> Result<()> {
         if self.pending.is_some() || self.apps.is_some() || self.shortcut.is_some() {
             return Err("Already connected or busy".into());
@@ -133,11 +137,15 @@ impl Console {
         {
             let mut args = packed.split(|&b| b == 0);
             if let Some(name) = args.next().and_then(|s| std::str::from_utf8(s).ok()) {
-                if name.starts_with("sdmc:/")
+                if (name.starts_with("sdmc:/") || name.starts_with("/switch/"))
                     && name.ends_with(".nro")
                     && !name.chars().any(char::is_control)
                 {
-                    let source = PathBuf::from(name);
+                    let source = if name.starts_with('/') {
+                        PathBuf::from(format!("sdmc:{name}"))
+                    } else {
+                        PathBuf::from(name)
+                    };
                     if args.next().is_none() {
                         link = crate::launch_links::from_forwarder(&source, &self.library.hosts);
                     }
@@ -948,11 +956,33 @@ mod tests {
                 }
             }
         });
+        // Auto-connect must finish before the single pinned shortcut lookup.
+        // A cancelled wait must never consume a request on the mock server.
+        let args = format!(
+            "/switch/Artemis-Switch.nro\0--ip={}\0--appid=7\0",
+            ui.library.hosts.list()[0].address
+        );
+        ui.library.mesh.set_pending_for_test(true);
+        ui.launch_args(args.as_bytes()).unwrap();
+        assert!(ui.shortcut.is_some() && ui.pending.is_none());
+        assert!(!ui.poll());
+        assert_eq!(
+            ui.executable(),
+            Some(Path::new("sdmc:/switch/Artemis-Switch.nro"))
+        );
+        ui.input(B).unwrap();
+        assert!(ui.shortcut.is_none());
+        ui.library.mesh.set_pending_for_test(false);
+        assert!(!ui.poll());
         ui.library.settings.global.stream_encryption = true;
         let id = ui.library.profiles.create("App profile", None);
         ui.library.select_profile(0, Some(&id)).unwrap();
-        ui.input(A).unwrap();
+        ui.library.mesh.set_pending_for_test(true);
+        ui.launch_args(args.as_bytes()).unwrap();
+        ui.library.mesh.set_pending_for_test(false);
+        assert!(ui.poll());
         wait(&mut ui);
+        assert!(matches!(ui.take_action(), Some(Action::Launch { .. })));
         assert!(ui.render().contains("Resume"), "{}", ui.render());
         ui.input(X).unwrap();
         assert!(home.open().library.hosts.list()[0].is_favorite(7));
@@ -1001,7 +1031,10 @@ mod tests {
         server.join().unwrap();
         assert!(ui.render().contains("Desktop"));
         assert!(!ui.render().contains("Resume"));
-        ui.input(B).unwrap();
-        assert!(ui.apps.is_none());
+        // A failed refresh after the mock host closed cannot leave a
+        // selectable, stale Desktop row behind.
+        ui.input(Y).unwrap();
+        wait(&mut ui);
+        assert!(ui.apps.is_none() && ui.take_action().is_none());
     }
 }

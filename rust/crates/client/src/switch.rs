@@ -3,6 +3,7 @@ use crate::{
     console::{Action, Console, B, PLUS},
     control::Result,
     hosts::Library,
+    logging::Logging,
 };
 use artemis_display::{Display, Page};
 use artemis_ui::Effect;
@@ -118,12 +119,30 @@ fn update_network(ui: &mut Console) {
     }
 }
 
-fn effect(effect: Effect) -> Result<()> {
+fn version() -> &'static str {
+    option_env!("ARTEMIS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+fn updates(library: &Library, executable: &std::path::Path) -> Result<bool> {
+    #[cfg(feature = "switch-tls")]
+    {
+        crate::updates::run(library, executable, version())
+    }
+    #[cfg(not(feature = "switch-tls"))]
+    {
+        let _ = (library, executable);
+        Err("Update checks require TLS".into())
+    }
+}
+
+fn effect(effect: Effect, library: &mut Library, executable: &std::path::Path) -> Result<bool> {
     match effect {
-        Effect::None | Effect::SwapAb(_) | Effect::SwapXy(_) | Effect::DebugView(_) => Ok(()),
+        Effect::None | Effect::SwapAb(_) | Effect::SwapXy(_) | Effect::DebugView(_) => Ok(true),
+        Effect::Action(artemis_ui::Field::CheckUpdate) => updates(library, executable),
         Effect::Restart => Err("Restart Artemis to apply the change".into()),
         Effect::Connect(_) | Effect::Disconnect | Effect::ReconnectNetBird => {
-            Err("VPN provider unavailable in this build".into())
+            library.mesh_effect(&effect)?;
+            Ok(true)
         }
         _ => Err("This action needs a platform adapter".into()),
     }
@@ -135,10 +154,7 @@ fn about(ui: &mut Console) -> Result<bool> {
         &ui.library_mut().settings.global.app_locale,
         &crate::preferences::locale(),
     )?;
-    let mut menu = About::new(
-        &catalog,
-        option_env!("ARTEMIS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
-    );
+    let mut menu = About::new(&catalog, version());
     let mut window = Window::open();
     let mut page = menu.display();
     let mut redraw = true;
@@ -188,17 +204,41 @@ fn about(ui: &mut Console) -> Result<bool> {
                     message = "Browser unavailable. Scan the QR code on another device.";
                 }
             }
-            Some(Effect::CheckUpdates) => message = "Update checks are unavailable in this build.",
+            Some(Effect::CheckUpdates) => {
+                window.close();
+                if !unsafe { artemis_console_ready() } {
+                    return Ok(false);
+                }
+                let source = ui
+                    .executable()
+                    .unwrap_or_else(|| std::path::Path::new(""))
+                    .to_owned();
+                if !updates(ui.library_mut(), &source)? {
+                    return Ok(false);
+                }
+                window = Window::open();
+            }
             None => (),
         }
         redraw = true;
     }
 }
 
-fn perform(ui: &mut Console, action: Action) -> Result<bool> {
+fn perform(ui: &mut Console, action: Action, logging: Option<&mut Logging>) -> Result<bool> {
     match action {
         Action::Keyboard { title, initial } => ui.text(keyboard(&title, &initial).as_deref())?,
-        Action::Preferences { host } => return crate::preferences::run(ui, host, effect),
+        Action::Preferences { host } => {
+            let source = ui
+                .executable()
+                .unwrap_or_else(|| std::path::Path::new(""))
+                .to_owned();
+            return crate::preferences::run(
+                ui,
+                host,
+                |action, library| effect(action, library, &source),
+                logging,
+            );
+        }
         Action::About => return about(ui),
         Action::Web(url) => {
             let url = CString::new(url)?;
@@ -222,7 +262,22 @@ fn perform(ui: &mut Console, action: Action) -> Result<bool> {
             } else {
                 app.uuid.clone()
             };
-            match crate::media::play(ui.library_mut(), host, app, profile, encrypted, input_only) {
+            let index = ui.host_index();
+            let settings = crate::live_settings::LiveSettings::new(ui.library_mut(), index)?;
+            let result = crate::media::play(
+                ui.library_mut(),
+                settings,
+                logging.as_deref(),
+                host,
+                app,
+                profile,
+                encrypted,
+                input_only,
+            );
+            if let Some(log) = logging {
+                log.sync(ui.library_mut());
+            }
+            match result {
                 Ok(End::Exit) => return Ok(false),
                 Ok(End::Quit) => ui.quit_after_stream(id, uuid)?,
                 Ok(End::Refresh) => ui.refresh()?,
@@ -238,7 +293,7 @@ fn perform(ui: &mut Console, action: Action) -> Result<bool> {
     Ok(true)
 }
 
-fn dispatch(window: &mut Window, ui: &mut Console) -> Result<bool> {
+fn dispatch(window: &mut Window, ui: &mut Console, logging: Option<&mut Logging>) -> Result<bool> {
     let Some(action) = ui.take_action() else {
         return Ok(true);
     };
@@ -252,7 +307,7 @@ fn dispatch(window: &mut Window, ui: &mut Console) -> Result<bool> {
             return Ok(false);
         }
     }
-    let result = perform(ui, action);
+    let result = perform(ui, action, logging);
     if transfer && !matches!(result, Ok(false)) {
         if !unsafe { artemis_console_ready() } {
             return Ok(false);
@@ -298,6 +353,7 @@ fn run(args: &[u8]) -> i32 {
         while poll() & (PLUS | B) == 0 {}
         return 1;
     };
+    let mut logging = Logging::open(&library).ok();
     let mut ui = Console::new(library);
     update_network(&mut ui);
     if let Err(e) = ui.launch_args(args) {
@@ -309,6 +365,10 @@ fn run(args: &[u8]) -> i32 {
     let mut redraw = true;
     loop {
         if network_tick.elapsed() >= std::time::Duration::from_secs(2) {
+            if logging.as_ref().is_some_and(Logging::take_write_error) {
+                ui.error("Cannot write diagnostic logs. Check SD card space.");
+                redraw = true;
+            }
             network_tick = std::time::Instant::now();
             update_network(&mut ui);
             match ui.library_mut().poll_mesh() {
@@ -321,7 +381,7 @@ fn run(args: &[u8]) -> i32 {
         }
         if ui.poll() {
             // A pinned shortcut can complete asynchronously without a button press.
-            match dispatch(&mut window, &mut ui) {
+            match dispatch(&mut window, &mut ui, logging.as_mut()) {
                 Ok(false) => break,
                 Ok(true) => (),
                 Err(e) => ui.error(&e.to_string()),
@@ -374,7 +434,7 @@ fn run(args: &[u8]) -> i32 {
             if !active {
                 return Ok(false);
             }
-            dispatch(&mut window, &mut ui)
+            dispatch(&mut window, &mut ui, logging.as_mut())
         });
         match result {
             Ok(false) => break,

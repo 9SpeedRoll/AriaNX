@@ -155,6 +155,10 @@ impl Mesh {
     pub fn pending(&self) -> bool {
         self.snapshot.lock().unwrap().pending
     }
+    #[cfg(test)]
+    pub(crate) fn set_pending_for_test(&self, pending: bool) {
+        self.snapshot.lock().unwrap().pending = pending;
+    }
     pub fn status(&self) -> MeshStatus {
         self.snapshot.lock().unwrap().status.clone()
     }

@@ -49,7 +49,7 @@ pub struct Request {
 }
 
 pub enum Command {
-    #[cfg(all(target_os="horizon",feature="switch-media"))]
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     Telemetry(artemis_playback::telemetry::Probe),
     Input(Input),
     Text(String),
@@ -180,7 +180,7 @@ impl Receiver {
 }
 
 pub struct Connection {
-    status:Arc<AtomicI32>,
+    status: Arc<AtomicI32>,
     cancel: Cancellation,
     interrupt: InterruptHandle,
     commands: Option<Sender>,
@@ -209,8 +209,8 @@ impl Connection {
         let connected = ready.clone();
         let lost = Arc::new(OnceLock::new());
         let terminated = lost.clone();
-        let status=Arc::new(AtomicI32::new(-1));
-        let quality=status.clone();
+        let status = Arc::new(AtomicI32::new(-1));
+        let quality = status.clone();
         let owner = Builder::new().stack_size(2 * 1024 * 1024).spawn(move || {
             let launch = Launch {
                 app: &request.app,
@@ -229,8 +229,8 @@ impl Connection {
                     if let Event::Terminated(code) = event {
                         let _ = terminated.set(code);
                     }
-                    if let Event::Status(value)=event {
-                        quality.store(value,Ordering::Relaxed);
+                    if let Event::Status(value) = event {
+                        quality.store(value, Ordering::Relaxed);
                     }
                     let _ = report.try_send(event);
                 },
@@ -238,7 +238,7 @@ impl Connection {
             let _ = connected.set(stream.host_features());
             commands.run(&token, |command| match command {
                 Command::Input(input) => stream.send(*input),
-                #[cfg(all(target_os="horizon",feature="switch-media"))]
+                #[cfg(all(target_os = "horizon", feature = "switch-media"))]
                 Command::Telemetry(probe) => {
                     probe.clone().capture(&stream);
                     Ok(())
@@ -272,7 +272,7 @@ impl Connection {
         self.ready.get().copied()
     }
 
-    pub fn status(&self)->i32 {
+    pub fn status(&self) -> i32 {
         self.status.load(Ordering::Relaxed)
     }
 

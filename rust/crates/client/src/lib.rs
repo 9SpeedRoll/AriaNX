@@ -17,6 +17,8 @@ pub mod launch;
 pub mod launch_links;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 mod layer;
+pub mod live_settings;
+pub mod logging;
 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
 mod media;
 pub mod mesh;
@@ -26,3 +28,5 @@ pub mod preferences;
 pub mod session;
 #[cfg(target_os = "horizon")]
 mod switch;
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-tls")))]
+mod updates;

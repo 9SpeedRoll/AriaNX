@@ -18,6 +18,7 @@ case "$*" in
 esac
 archive="build/target/aarch64-nintendo-switch-newlib/release/lib$lib.a"
 out="build/$name"
+mkdir -p build
 cflags=(-O2 -Wall -Wextra -Werror -fPIE -march=armv8-a+crc+crypto -D__SWITCH__ "-I$nx/include")
 if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
     # Use the SDK's PIC objects and headers, never the compiler's bare-metal libc.
@@ -35,6 +36,11 @@ if [[ $lib == artemis_client ]]; then
 fi
 # Stage the patched connection before Cargo checks for Apollo command support.
 export ARTEMIS_SWITCH_MEDIA=${ARTEMIS_SWITCH_MEDIA:-1}
+export ARTEMIS_SWITCH_REMOTE=${ARTEMIS_SWITCH_REMOTE:-0}
+if [[ $ARTEMIS_SWITCH_REMOTE == 1 && $lib == artemis_client && $ARTEMIS_SWITCH_MEDIA != 1 ]]; then
+    echo "Remote playback requires media and TLS" >&2
+    exit 1
+fi
 if [[ $ARTEMIS_SWITCH_MEDIA == 1 && $lib == artemis_client ]]; then
     [[ ${ARTEMIS_SWITCH_TLS:-1} == 1 ]] || { echo "Streaming requires TLS" >&2; exit 1; }
     source media.sh
@@ -43,6 +49,9 @@ version=$(sed -nE 's/^set\(VERSION_(MAJOR|MINOR|ALTER) "([0-9]+)"\).*/\2/p' ../.
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid app version" >&2; exit 1; }
 export ARTEMIS_VERSION="$version"
 bash archive.sh "$@"
+if [[ $ARTEMIS_SWITCH_REMOTE == 1 && $lib == artemis_client ]]; then
+    source remote/combine.sh
+fi
 "$arm-gcc" "${cflags[@]}" -c main.c -o "$out.o"
 
 if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
@@ -61,13 +70,16 @@ undefined=$("$arm-nm" -u "$out.elf")
 if [[ -n "$undefined" ]]; then echo "Unresolved ELF symbols: $undefined" >&2; exit 1; fi
 if [[ $ARTEMIS_SWITCH_MEDIA == 1 && $lib == artemis_client ]]; then
     "$arm-nm" --defined-only "$out.elf" > "$out.symbols"
-    for entry in ArtemisStartConnection LiSendExecServerCmd ar_audio_open opus_multistream_decoder_create \
+    for entry in ArtemisStartConnection ArtemisInitializeInputStream LiSendExecServerCmd ar_audio_open opus_multistream_decoder_create \
         ar_video_present_nvtegra dkQueuePresentImage ff_h264_nvtegra_hwaccel artemis_pad_open; do
         grep -Eq "[[:space:]]${entry}[[:space:]]*$" "$out.symbols" || {
             echo "Missing playback symbol $entry" >&2
             exit 1
         }
     done
+    if [[ $ARTEMIS_SWITCH_REMOTE == 1 ]]; then
+        verify_remote_symbols "$out.symbols"
+    fi
 fi
 
 "$tools/nacptool" --create "$name" 9SpeedRoll "$version" "$out.nacp"

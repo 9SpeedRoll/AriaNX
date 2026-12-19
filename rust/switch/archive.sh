@@ -58,6 +58,9 @@ fi
 if [[ ${ARTEMIS_SWITCH_MEDIA:-0} == 1 && $lib == artemis_client ]]; then
     args+=(--features switch-media)
 fi
+if [[ ${ARTEMIS_SWITCH_REMOTE:-0} == 1 && $lib == artemis_client ]]; then
+    args+=(--features switch-remote)
+fi
 # Only std has the ABI patch. A second libc in the target graph would use incompatible layouts.
 deps=$(rustup run "$nightly" cargo tree "${args[@]}" --edges normal --prefix none)
 if grep -q '^libc v' <<< "$deps"; then

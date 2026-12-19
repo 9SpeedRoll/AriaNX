@@ -114,17 +114,3 @@ string(PREPEND input "#define initializeInputStream ArtemisInitializeInputStream
 file(MAKE_DIRECTORY "${dest}")
 file(CONFIGURE OUTPUT "${dest}/ArtemisConnection.c" CONTENT "@conn@" @ONLY)
 file(CONFIGURE OUTPUT "${dest}/ArtemisInputStream.c" CONTENT "@input@" @ONLY)
-
-# Switch native.sh compiles src/InputStream.c from its disposable git archive.
-# Forward that translation unit to the same generated code as the host build.
-# Match only the builder's fresh extraction under rust/switch/build/deps.
-# Normal SDK generation and submodule checkouts remain read-only.
-if(CMAKE_SCRIPT_MODE_FILE AND ML_SOURCE STREQUAL "." AND STAGE_DIR STREQUAL "stage")
-    get_filename_component(deps "${CMAKE_CURRENT_LIST_DIR}/../../../switch/build/deps" REALPATH)
-    get_filename_component(source_file "${src}/InputStream.c" REALPATH)
-    file(RELATIVE_PATH location "${deps}" "${source_file}")
-    if(location MATCHES "^stage-[A-Za-z0-9]+/src/InputStream[.]c$"
-       AND EXISTS "direct.c" AND EXISTS "wrapper.c" AND IS_DIRECTORY ".git")
-        file(CONFIGURE OUTPUT "${source_file}" CONTENT "#include \"../stage/ArtemisInputStream.c\"\n" @ONLY)
-    endif()
-endif()

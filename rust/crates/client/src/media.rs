@@ -7,6 +7,8 @@ use crate::{
     desktop::Desktop,
     hosts::Library,
     layer::Layer,
+    live_settings::LiveSettings,
+    logging::{Logging, Severity},
     playing_input::PlayingInput,
     switch::Window,
 };
@@ -197,6 +199,8 @@ impl InputScreen {
 
 pub fn play(
     library: &mut Library,
+    mut settings: LiveSettings,
+    logging: Option<&Logging>,
     host: Connected<Desktop>,
     app: App,
     profile: Profile,
@@ -250,7 +254,7 @@ pub fn play(
     let mut connected = false;
     let mut last_frame = epoch;
     let mut input_screen = None;
-    let mut next_sample=0;
+    let mut next_sample = 0;
     println!("\x1b[2J\x1b[HStarting stream...    B  Cancel\nL + R + Minus + Plus  Disconnect");
     let outcome: Result<End> = (|| loop {
         if !tick() {
@@ -282,6 +286,9 @@ pub fn play(
         }
         if !connected {
             connected = true;
+            if let Some(log) = logging {
+                log.stream(Severity::Info, "Stream connected");
+            }
             last_frame = Instant::now();
             if input_only {
                 input_screen = Some(InputScreen {
@@ -309,6 +316,7 @@ pub fn play(
         }
         if menu.take_applet_returned() {
             last_frame = Instant::now();
+            continue;
         }
         if let Some(device) = &mut input_screen {
             if !device.update(&mut video.layer, &menu, output) {
@@ -317,19 +325,24 @@ pub fn play(
             std::thread::sleep(Duration::from_millis(4));
             continue;
         }
-        if now>=next_sample {
-            next_sample=now.saturating_add(artemis_benchmark::SAMPLE_INTERVAL_MS);
+        if now >= next_sample {
+            next_sample = now.saturating_add(artemis_benchmark::SAMPLE_INTERVAL_MS);
             video.player.connection_status(connection.status());
-            if let Some(probe)=video.player.diagnostic_probe() {
+            if let Some(probe) = video.player.diagnostic_probe() {
                 connection.send(Command::Telemetry(probe));
             }
-            let metrics=video.player.metrics();
-            let mut runtime=metrics.runtime();
+            let metrics = video.player.metrics();
+            let mut runtime = metrics.runtime();
             runtime.operation_mode = match output {
                 Mode::Handheld => OperationMode::Handheld,
                 Mode::Docked => OperationMode::Docked,
             };
             menu.observe(now, &metrics.snapshot, &runtime);
+            if let Some(log) = logging.filter(|log| log.enabled()) {
+                if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
+                    log.telemetry(&sample);
+                }
+            }
         }
         if video.pump(&menu, output, pads.mode, pads.transform)? {
             last_frame = Instant::now();
@@ -350,6 +363,8 @@ pub fn play(
     }
     let stopped = connection.stop();
     let mut exiting = matches!(outcome, Ok(End::Exit));
+    let changes: Vec<_> = menu.changes().collect();
+    settings.record(changes.into_iter(), menu.live());
     let joined = menu.shutdown(|| {
         if !exiting {
             exiting = !tick();
@@ -358,6 +373,18 @@ pub fn play(
     drop(input_screen);
     drop(video);
     drop(pads);
+    let saved = if connected {
+        settings.save(library)
+    } else {
+        Ok(())
+    };
+    if let Some(log) = logging {
+        if stopped.is_err() || outcome.is_err() {
+            log.stream(Severity::Warning, "Stream interrupted");
+        } else {
+            log.stream(Severity::Info, "Stream disconnected");
+        }
+    }
     // The renderer retains the complete mapping while the GPU still owns
     // a frame. Do not resume the text console or open another swapchain.
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -374,5 +401,6 @@ pub fn play(
         stopped?;
     }
     joined?;
+    saved?;
     outcome
 }

@@ -15,6 +15,8 @@ artemis-locale = { path = "../locale" }
 artemis-benchmark = { path = "../benchmark" }
 artemis-overlay = { path = "../overlay" }
 artemis-update = { path = "../update" }
+artemis-diagnostics = { path = "../diagnostics" }
+artemis-migration = { path = "../migration" }
 image = {version = "0.25.10", default-features = false, features = ["jpeg"]}
 artemis-ui = { path = "../ui" }
 artemis-input = { path = "../input" }
@@ -36,7 +38,7 @@ artemis-transport = { path = "../transport" }
 
 [features]
 switch-remote = ["artemis-remote/switch-wireguard", "artemis-remote/switch-netbird"]
-switch-tls = ["artemis-transport/switch-tls"]
+switch-tls = ["artemis-transport/switch-tls", "artemis-update/network"]
 native-stream = ["artemis-stream/native"]
 native-loopback-decode = [
     "native-stream", "artemis-playback/ffmpeg",
@@ -47,10 +49,8 @@ switch-media = [
     "artemis-playback/ffmpeg", "dep:artemis-render", "artemis-audio/stream"
 ]
 
-[target.'cfg(target_os = "horizon")'.dependencies]
-artemis-migration = { path = "../migration" }
-
 [target.'cfg(not(target_os = "horizon"))'.dev-dependencies]
+artemis-update = { path = "../update", features = ["network"] }
 sha2 = "0.11"
 aes = "0.9"
 x509-cert = "0.3"
