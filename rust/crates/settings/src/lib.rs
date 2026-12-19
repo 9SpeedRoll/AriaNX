@@ -13,4 +13,4 @@ mod settings;
 pub use settings::*;
 mod sidecars;
 pub use sidecars::*;
-pub use storage::MAX_SETTINGS_BYTES;
+pub use storage::{open_saved, replace_file, MAX_SETTINGS_BYTES};

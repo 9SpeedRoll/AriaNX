@@ -1,9 +1,14 @@
 use serde_json::Value;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs;
+use std::io::{self, Read};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+mod replace;
+
+// Do not let another application worker recover an in-progress fallback.
+static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) fn id() -> String {
     static SEQ: AtomicU32 = AtomicU32::new(0);
@@ -24,11 +29,18 @@ fn too_large() -> io::Error {
     )
 }
 
+/// Open the committed version, including a backup stranded by an interrupted
+/// libnx rename. A read never promotes pending data or modifies the source.
+pub fn open_saved(path: &Path) -> io::Result<Option<fs::File>> {
+    let _guard = STORE
+        .lock()
+        .map_err(|_| io::Error::other("storage lock poisoned"))?;
+    replace::readable(path)?.map(fs::File::open).transpose()
+}
+
 pub(crate) fn read(path: &Path) -> io::Result<Option<Value>> {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+    let Some(file) = open_saved(path)? else {
+        return Ok(None);
     };
     let mut bytes = Vec::new();
     // Limit the underlying reader in case the file grows after opening.
@@ -53,22 +65,14 @@ pub(crate) fn write(path: &Path, value: &Value) -> io::Result<()> {
     if bytes.len() > MAX_SETTINGS_BYTES {
         return Err(too_large());
     }
-    let tmp = path.with_file_name(format!("{}.tmp", id()));
-    let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut f = options.open(&tmp)?;
-    let result = (move || {
-        f.write_all(&bytes)?;
-        f.sync_all()
-    })()
-    .and_then(|()| fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
+    replace_file(path, &bytes)
+}
+
+/// Sync before publishing. Readers must use `open_saved` to see the last
+/// committed file after a power loss between the two FAT renames.
+pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let _guard = STORE
+        .lock()
+        .map_err(|_| io::Error::other("storage lock poisoned"))?;
+    replace::install(path, bytes, |from, to| fs::rename(from, to))
 }

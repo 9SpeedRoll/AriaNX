@@ -5,6 +5,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 extern crate alloc;
+#[cfg(feature = "stream")]
+extern crate std;
 use alloc::{vec, vec::Vec};
 
 #[cfg(all(switch, feature = "audren"))]
@@ -13,6 +15,8 @@ pub mod audren;
 pub mod opus;
 #[cfg(any(feature = "sdl2", feature = "sdl3"))]
 pub mod sdl;
+#[cfg(feature = "stream")]
+pub mod stream;
 
 pub const RATE: usize = 48_000;
 pub const AUDREN_FRAMES: usize = 600; // 5 * 240 i16 samples / 2 channels
@@ -223,6 +227,16 @@ impl<D: Decoder, S: Sink> Renderer<D, S> {
     /// now_ms is a monotonic callback timestamp. pending_ms is the upstream
     /// audio backlog, separate from the number of frames queued on the device.
     pub fn submit(&mut self, packet: &[u8], now_ms: u64, pending_ms: u32) -> Result<Outcome> {
+        self.submit_inner(packet, now_ms, pending_ms, false)
+    }
+
+    fn submit_inner(
+        &mut self,
+        packet: &[u8],
+        now_ms: u64,
+        pending_ms: u32,
+        conceal_loss: bool,
+    ) -> Result<Outcome> {
         if self.failed {
             return Err(Error::NeedsReset);
         }
@@ -233,7 +247,7 @@ impl<D: Decoder, S: Sink> Renderer<D, S> {
         stats.pending_max_ms = stats.pending_max_ms.max(pending_ms);
         if packet.is_empty() {
             stats.missing += 1;
-            if self.output == Output::Audren {
+            if self.output == Output::Audren && !conceal_loss {
                 return Ok(Outcome::Missing);
             }
         } else {

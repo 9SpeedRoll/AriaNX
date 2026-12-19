@@ -1,0 +1,391 @@
+use crate::{
+    controls::{Capture, Virtual},
+    stream_input,
+    usb::Usb,
+    Backend, Keys, Pads, Sample,
+};
+use artemis_input::{Contact, Event, Gesture, PointerMode, TouchContext, TouchPhase, TouchProfile};
+use artemis_stream::{Controller, Input};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Physical screen coordinates in libnx's 1280 x 720 space.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Finger {
+    pub id: u32,
+    pub x: u32,
+    pub y: u32,
+}
+
+impl Finger {
+    fn normalized(self) -> [f32; 2] {
+        [
+            self.x.min(1280) as f32 / 1280.,
+            self.y.min(720) as f32 / 720.,
+        ]
+    }
+}
+
+/// Current contacts and mouse, plus keyboard snapshots in chronological order.
+/// Buttons use the libnx bitmask (left 1, right 2, middle 4).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Peripherals {
+    pub keys: [Keys; 17],
+    pub touches: [Finger; 16],
+    pub movement: [i32; 2],
+    pub wheel: [i32; 2],
+    pub buttons: u32,
+    pub key_count: u32,
+    pub touch_count: u32,
+}
+const _: () = assert!(std::mem::size_of::<Peripherals>() == 904);
+
+pub struct FrameOptions<'a> {
+    pub touch: TouchContext,
+    /// Validated virtual layout, in normalized local coordinates.
+    pub profile: Option<&'a TouchProfile>,
+    pub portrait: bool,
+    /// Reserve two non-control fingers for local zoom and pan.
+    pub pinch: bool,
+    pub map: &'a dyn Fn([f32; 2]) -> Option<[f32; 2]>,
+    pub rotate: &'a dyn Fn([f32; 2]) -> [f32; 2],
+}
+
+impl Default for FrameOptions<'_> {
+    fn default() -> Self {
+        Self {
+            touch: TouchContext::default(),
+            profile: None,
+            portrait: false,
+            pinch: false,
+            map: &Some,
+            rotate: &std::convert::identity,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LocalEvent {
+    Gesture(Gesture),
+    /// Incremental distance ratio, with normalized previous/current centers.
+    Pinch {
+        scale: f32,
+        previous: [f32; 2],
+        center: [f32; 2],
+    },
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    usb: Usb,
+    active: BTreeMap<u32, Finger>,
+    pending: BTreeMap<u32, (Finger, TouchPhase)>,
+    ignored: BTreeSet<u32>,
+    captures: BTreeMap<u32, Capture>,
+    pinching: bool,
+    pair: Option<[Finger; 2]>,
+    previous: Option<(PointerMode, bool, bool, bool, bool, bool)>,
+    // Preserve both sides of the last accepted merge. The physical
+    // controller suppresses unchanged reports even if the virtual pad moved.
+    base: Option<(Controller, Controller)>,
+    synthetic: bool,
+}
+
+impl State {
+    pub fn count(&self, physical: usize) -> usize {
+        physical.max(usize::from(self.synthetic))
+    }
+
+    pub fn released(&mut self, count: usize) {
+        let neutral = Controller {
+            active_mask: artemis_input::connected_mask(count),
+            ..Default::default()
+        };
+        let mut ignored = std::mem::take(&mut self.ignored);
+        ignored.extend(self.active.keys().chain(self.captures.keys()).copied());
+        if let Some(pair) = self.pair {
+            ignored.extend(pair.map(|p| p.id));
+        }
+        *self = Self {
+            ignored,
+            synthetic: self.synthetic,
+            base: (count > 0).then_some((neutral, neutral)),
+            ..Default::default()
+        };
+    }
+
+    fn pinch(&mut self, points: &[Finger], local: &mut impl FnMut(LocalEvent)) {
+        let [a, b] = points else {
+            self.pair = None;
+            return;
+        };
+        let Some([old_a, old_b]) = self.pair.replace([*a, *b]) else {
+            return;
+        };
+        if (old_a.id, old_b.id) != (a.id, b.id) {
+            return;
+        }
+        let span = |a: Finger, b: Finger| {
+            let [x, y] = a.normalized();
+            let [u, v] = b.normalized();
+            ((x - u) * 1280.).hypot((y - v) * 720.)
+        };
+        let center = |a: Finger, b: Finger| {
+            let [x, y] = a.normalized();
+            let [u, v] = b.normalized();
+            [(x + u) * 0.5, (y + v) * 0.5]
+        };
+        let old = span(old_a, old_b);
+        let new = span(*a, *b);
+        let previous = center(old_a, old_b);
+        let center = center(*a, *b);
+        if old >= 1. && new >= 1. && (old != new || previous != center) {
+            local(LocalEvent::Pinch {
+                scale: new / old,
+                previous,
+                center,
+            });
+        }
+    }
+}
+
+impl<B: Backend> Pads<B> {
+    /// Sample and forward the entire frame, including USB and touch.
+    pub fn poll_frame(
+        &mut self,
+        now_ms: u64,
+        options: &FrameOptions<'_>,
+        send: impl FnMut(Input) -> bool,
+        local: impl FnMut(LocalEvent),
+    ) -> bool {
+        self.sample();
+        self.submit_frame(now_ms, options, send, local)
+    }
+
+    /// Use after sample() if the UI needs to inspect or filter the frame.
+    pub fn submit_frame(
+        &mut self,
+        now_ms: u64,
+        options: &FrameOptions<'_>,
+        mut send: impl FnMut(Input) -> bool,
+        mut local: impl FnMut(LocalEvent),
+    ) -> bool {
+        let mut ctx = options.touch;
+        if ctx.size.iter().any(|&s| s <= 0) {
+            return false;
+        }
+        ctx.controller_connected |= self.count > 0;
+        let mode = (
+            ctx.pointer.mode,
+            ctx.native_touch,
+            ctx.keyboard_open,
+            options.profile.is_some(),
+            options.portrait,
+            options.pinch,
+        );
+        if (self.release_pending || self.state.previous.is_some_and(|p| p != mode))
+            && !self.pause(&mut send)
+        {
+            return false;
+        }
+        self.state.previous = Some(mode);
+        let raw = &self.peripherals;
+        let state = &mut self.state;
+        let mut ok = true;
+        let mut emit = |event| match event {
+            Event::Gesture(g) => {
+                local(LocalEvent::Gesture(g));
+                true
+            }
+            _ => stream_input(event).is_some_and(&mut send),
+        };
+        let keyboard = &mut self.input.keyboard;
+        // Expire shortcut modifiers before processing new USB presses.
+        ok &= keyboard.poll(now_ms, &mut emit);
+        if raw.key_count == 0 {
+            ok &= state.usb.update(Keys::default(), keyboard, &mut emit);
+        } else {
+            let mut previous = None;
+            for &keys in raw.keys.iter().take(raw.key_count as usize) {
+                if previous != Some(keys) {
+                    ok &= state.usb.update(keys, keyboard, &mut emit);
+                    previous = Some(keys);
+                }
+            }
+        }
+
+        let points = &raw.touches[..(raw.touch_count as usize).min(raw.touches.len())];
+        state
+            .ignored
+            .retain(|id| points.iter().any(|p| p.id == *id));
+        state
+            .captures
+            .retain(|id, _| points.iter().any(|p| p.id == *id));
+        let mut virtual_pad = Virtual::default();
+        let mut free = Vec::new();
+        for &p in points {
+            if state.ignored.contains(&p.id) {
+                continue;
+            }
+            if let Some(profile) = options.profile.filter(|_| !ctx.keyboard_open) {
+                if !state.active.contains_key(&p.id) && !state.pinching {
+                    if let Some(hit) = profile.hit(options.portrait, p.normalized()) {
+                        state.captures.entry(p.id).or_insert_with(|| hit.into());
+                    }
+                }
+            }
+            if let Some(&control) = state.captures.get(&p.id) {
+                virtual_pad.apply(control, p.normalized());
+            } else {
+                free.push(p);
+            }
+        }
+        free.sort_unstable_by_key(|p| p.id);
+        free.dedup_by_key(|p| p.id);
+        if free.is_empty() {
+            state.pinching = false;
+            state.pair = None;
+        }
+        if options.pinch
+            && !ctx.keyboard_open
+            && ctx.pointer.mode != PointerMode::Disabled
+            && free.len() == 2
+        {
+            state.pinching = true;
+        }
+        let assist =
+            !state.pinching && ctx.pointer.mode.mouse_assist(free.len(), ctx.keyboard_open);
+        let pad = self
+            .samples
+            .first()
+            .filter(|_| self.count != 0 && assist)
+            .map(|s| {
+                let mut pad = s.pad;
+                pad.buttons = pad.buttons.remap(&self.mapping.layout);
+                (pad, self.mapping.deadzones)
+            });
+        let mouse = &mut self.input.mouse;
+        let physical = [1, 4, 2].map(|bit| raw.buttons & bit != 0);
+        ok &= mouse.stream(physical, pad, ctx.mouse, now_ms, &mut emit);
+        let [x, y] = (options.rotate)(raw.movement.map(|v| v as f32 * ctx.mouse.speed()));
+        ok &= mouse.movement(x, y, &mut emit);
+        if raw.wheel != [0, 0] {
+            let [x, y] = raw.wheel.map(|v| v as f32);
+            ok &= mouse.wheel(
+                x,
+                if ctx.mouse.invert_scroll { -y } else { y },
+                now_ms,
+                &mut emit,
+            );
+        }
+
+        let mut contact = |p: Finger, phase| {
+            let [x, y] = p.normalized();
+            let c = Contact {
+                id: p.id,
+                phase,
+                position: [x * ctx.size[0] as f32, y * ctx.size[1] as f32],
+                mapped: (options.map)([x, y]),
+            };
+            self.input
+                .contact(c, ctx, now_ms, options.rotate, &mut emit)
+        };
+        // End missing IDs before admitting new ones. Keep failed releases
+        // until artemis-input has delivered the up or cancellation.
+        let pinching = state.pinching;
+        state.pending.retain(|_, (p, phase)| {
+            let delivered = contact(*p, *phase);
+            ok &= delivered;
+            !delivered
+        });
+        state.active.retain(|id, p| {
+            if !pinching && free.iter().any(|q| q.id == *id) {
+                return true;
+            }
+            let phase = if pinching {
+                TouchPhase::Cancel
+            } else {
+                TouchPhase::Up
+            };
+            if !contact(*p, phase) {
+                state.pending.insert(*id, (*p, phase));
+                ok = false;
+            }
+            false
+        });
+        if pinching {
+            state.pinch(&free, &mut local);
+        } else {
+            for p in free {
+                if state.pending.contains_key(&p.id) {
+                    continue;
+                }
+                let phase = match state.active.get(&p.id) {
+                    Some(old) if old == &p => continue,
+                    Some(_) => TouchPhase::Move,
+                    None => TouchPhase::Down,
+                };
+                if contact(p, phase) {
+                    state.active.insert(p.id, p);
+                } else {
+                    ok = false;
+                }
+            }
+        }
+        self.submit_merged(now_ms, assist, options.profile.is_some(), virtual_pad, send) && ok
+    }
+
+    fn submit_merged(
+        &mut self,
+        now_ms: u64,
+        assist: bool,
+        visible: bool,
+        virtual_pad: Virtual,
+        mut send: impl FnMut(Input) -> bool,
+    ) -> bool {
+        // A visible virtual pad supplies player one when no physical pad exists.
+        let state = &mut self.state;
+        let physical_count = self.count;
+        state.synthetic = visible && self.count == 0;
+        if state.synthetic {
+            self.samples[0] = Sample::default();
+            self.count = 1;
+        }
+        let mut base = state.base;
+        let mut reported = false;
+        let mut accepted = self.submit_controllers(now_ms, assist, |packet| {
+            if let Input::Controller(c) = packet {
+                if c.number == 0 {
+                    reported = true;
+                    let merged = if c.active_mask & 1 != 0 {
+                        virtual_pad.merge(c)
+                    } else {
+                        c
+                    };
+                    if !send(Input::Controller(merged)) {
+                        return false;
+                    }
+                    base = (c.active_mask & 1 != 0).then_some((c, merged));
+                    return true;
+                }
+            }
+            send(packet)
+        });
+        self.count = physical_count;
+        if !reported && self.input.controllers.announced(0) {
+            if let Some((c, last)) = base {
+                let merged = virtual_pad.merge(c);
+                if merged != last {
+                    if send(Input::Controller(merged)) {
+                        base = Some((c, merged));
+                    } else {
+                        accepted = false;
+                    }
+                }
+            }
+        }
+        self.state.base = base;
+        accepted
+    }
+}
