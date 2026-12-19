@@ -353,3 +353,176 @@ fn empty_host_list_can_scan_and_add_but_cannot_connect() {
     ui.input(B, f.model());
     assert_eq!(ui.input(X, f.model()), Some(Effect::AddHost));
 }
+
+mod graphics {
+    use super::*;
+    use artemis_display::{Action, Frame, Layout, Mode, Renderer, Touch};
+
+    fn tap(ui: &mut Browser, model: Model<'_>, x: usize, y: usize) -> Option<Effect> {
+        let mut page = ui.display(model, "");
+        let mut screen = Touch::default();
+        assert_eq!(screen.sample(&mut page, Some((x, y))), None);
+        let action = screen.sample(&mut page, None)?;
+        ui.touch(action, model)
+    }
+
+    #[test]
+    fn hosts_discovery_settings_and_confirmations_are_clickable() {
+        let f = Fixture::new();
+        let m = Model {
+            apps: None,
+            ..f.model()
+        };
+        let mut ui = Browser::default();
+        let hosts = ui.display(m, "配对 0421\x1b\n");
+        assert!(!hosts.rows[0].label.contains('\x1b'));
+        assert!(hosts.footer.contains("配对 0421"));
+        assert!(!hosts.footer.contains('\x1b'));
+        assert_eq!(tap(&mut ui, m, 100, 202), Some(Effect::AddHost));
+        assert_eq!(tap(&mut ui, m, 100, 259), Some(Effect::Discover));
+        let remote = DiscoveryCandidate {
+            provider_id: "VPN".into(),
+            display_name: "Español".into(),
+            ..DiscoveryCandidate::direct("pc.local")
+        };
+        ui.discovered(vec![remote.clone()]);
+        assert!(ui.display(m, "").rows[0].label.contains("Español"));
+        assert_eq!(
+            tap(&mut ui, m, 410, 130),
+            Some(Effect::SaveCandidate(remote))
+        );
+        tap(&mut ui, m, 60, 668);
+        assert_eq!(tap(&mut ui, m, 100, 446), Some(Effect::Settings));
+        assert_eq!(tap(&mut ui, m, 450, 210), Some(Effect::Connect(1)));
+        assert_eq!(tap(&mut ui, m, 100, 400), Some(Effect::Wake(1)));
+        tap(&mut ui, m, 100, 321);
+        assert_eq!(ui.page(), Page::HostOptions);
+        assert_eq!(
+            tap(&mut ui, m, 450, 353),
+            Some(Effect::Profile {
+                host: 1,
+                action: ProfileAction::Pick
+            })
+        );
+        tap(&mut ui, m, 450, 280);
+        assert!(ui.display(m, "").confirmation.is_some());
+        assert!(ui.touch(Action::Activate(2), m).is_none());
+        assert_eq!(tap(&mut ui, m, 805, 433), Some(Effect::Pair(1)));
+        tap(&mut ui, m, 450, 585);
+        assert!(ui.display(m, "").confirmation.is_some());
+        assert_eq!(tap(&mut ui, m, 505, 433), None);
+        assert_eq!(ui.page(), Page::HostOptions);
+        assert!(ui.display(m, "").confirmation.is_none());
+    }
+
+    #[test]
+    fn grid_uses_sorted_ids_and_rechecks_confirmations() {
+        let mut f = Fixture::new();
+        let host = f.hosts.list()[0].clone();
+        f.hosts.set_favorite(&host, &f.apps[7], true);
+        f.info.current_game = 11;
+        f.apps[10].name = "Écran 日本語".into();
+        let mut ui = Browser::default();
+        ui.connected(0);
+        let m = f.model();
+        let mut screen = ui.display(m, "");
+        assert!(screen.layout == Layout::Grid);
+        assert_eq!(screen.rows.len(), 27);
+        assert!(screen.rows[1].running);
+        assert!(screen.rows[2].favorite);
+        assert_eq!(ui.grid_apps(m)[2].unwrap().id, 8);
+        assert_eq!(screen.rows[1].label, "Écran 日本語");
+        assert_eq!(
+            tap(&mut ui, m, 980, 130),
+            Some(Effect::Favorite {
+                host: 0,
+                app: f.apps[7].clone(),
+                on: false
+            })
+        );
+        assert_eq!(
+            tap(&mut ui, m, 400, 224),
+            Some(Effect::Profile {
+                host: 0,
+                action: ProfileAction::Pick
+            })
+        );
+        assert_eq!(ui.touch(Action::Favorite(0), m), None);
+        assert!(ui.touch(Action::Activate(usize::MAX), m).is_none());
+        let down = screen.buttons(DOWN).unwrap();
+        ui.touch(down, m);
+        assert_eq!(ui.display(m, "").selected, 5);
+        ui.touch(Action::Activate(26), m);
+        assert_eq!(ui.display(m, "").rows.len(), 33);
+        assert_eq!(tap(&mut ui, m, 80, 260), Some(Effect::Refresh(0)));
+        assert_eq!(tap(&mut ui, m, 80, 320), Some(Effect::Search));
+        ui.search("Écran");
+        tap(&mut ui, m, 630, 211);
+        let prompt = ui.display(m, "").confirmation.unwrap();
+        assert!(prompt.message.contains("Écran 日本語"));
+        assert_eq!(ui.touch(Action::Tab(1), m), None);
+        assert_eq!(ui.page(), Page::Applications);
+        f.info.current_game = 12;
+        assert_eq!(tap(&mut ui, f.model(), 805, 433), None);
+        assert!(ui.display(f.model(), "").footer.contains("changed"));
+        tap(&mut ui, f.model(), 85, 450);
+        assert_eq!(
+            tap(&mut ui, f.model(), 805, 433),
+            Some(Effect::Quit {
+                host: 0,
+                app_id: 12
+            })
+        );
+    }
+
+    #[test]
+    fn rendered_apps_prompts_and_qr_spans_at_both_resolutions() {
+        let f = Fixture::new();
+        let m = f.model();
+        let mut renderer = Renderer::default();
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut ui = Browser::default();
+            ui.connected(0);
+            let mut frame = Frame::new(mode);
+            let (w, h) = mode.dimensions();
+            renderer.draw(&mut frame, &ui.display(m, ""));
+            assert_eq!(frame.rgba().len(), w * h * 4);
+            let apps = frame.rgba().to_owned();
+            tap(&mut ui, m, 650, 190);
+            renderer.draw(&mut frame, &ui.display(m, ""));
+            assert_ne!(
+                apps[..4],
+                frame.rgba()[..4],
+                "background must dim on confirmation"
+            );
+            tap(&mut ui, m, 500, 430);
+            tap(&mut ui, m, 120, 198);
+            assert_eq!(ui.page(), Page::HostSettings);
+            renderer.draw(&mut frame, &ui.display(m, ""));
+            let open = tap(&mut ui, m, 440, 150);
+            assert!(matches!(open, Some(Effect::ShowWebConfig(_))));
+            assert_eq!(tap(&mut ui, m, 120, 136), open);
+            let screen = ui.display(m, "Browser unavailable");
+            assert!(screen.footer.contains("Browser unavailable"));
+            renderer.draw(&mut frame, &screen);
+            let qr = ui.web_config().unwrap();
+            let scale = |n| n * w / 1280;
+            let pitch = scale(368) / qr.size();
+            let pad = (scale(368) - pitch * qr.size()) / 2;
+            for y in 0..qr.size() {
+                for x in 0..qr.size() {
+                    let dark = qr
+                        .runs()
+                        .iter()
+                        .any(|run| run.y == y && (run.x..run.x + run.width).contains(&x));
+                    let u = scale(860) + pad + pitch * x + pitch / 2;
+                    let v = scale(184) + pad + pitch * y + pitch / 2;
+                    let i = (v * w + u) * 4;
+                    assert_eq!(frame.rgba()[i..i + 3], if dark { [0; 3] } else { [255; 3] });
+                }
+            }
+            tap(&mut ui, m, 72, 670);
+            assert_eq!(tap(&mut ui, m, 450, 356), Some(Effect::Disconnect));
+        }
+    }
+}

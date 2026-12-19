@@ -1,0 +1,324 @@
+//! Graphical front end. Always build a fresh page after a model mutation and
+//! reset active Touch gestures on page replacement. Do not forward activations
+//! while network work or an applet is pending.
+use super::{keys::*, App, Browser, Effect, Model, Page, Row};
+use artemis_display::{Action, Confirmation, Layout, Page as Screen, Row as Item};
+
+/// Keep the user's script. Filter terminal controls and directional overrides
+/// from host strings before embedding them in a command or a confirmation.
+fn label(value: &str, width: usize) -> String {
+    value
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(width)
+        .collect()
+}
+
+// The first entries are page tabs. Remaining sidebar items make controller
+// shortcuts reachable from touch, including on an empty host list.
+fn sidebar(page: Page) -> &'static [(&'static str, u64)] {
+    match page {
+        Page::Hosts => &[
+            ("Saved hosts", 0),
+            ("Add host", X),
+            ("Discover", Y),
+            ("Host options", R),
+            ("Wake on LAN", L),
+            ("Settings", MINUS),
+        ],
+        Page::Discovery => &[
+            ("Discovered hosts", 0),
+            ("Scan again", Y),
+            ("Saved hosts", B),
+        ],
+        Page::HostOptions => &[
+            ("Host options", 0),
+            ("New profile", R),
+            ("Edit profile", Y),
+            ("Rename profile", L),
+            ("Delete profile", X),
+        ],
+        Page::Applications => &[
+            ("Applications", 0),
+            ("Host settings", ZR),
+            ("Refresh", Y),
+            ("Search", L),
+            ("Manage profiles", R),
+            ("Quit running app", MINUS),
+        ],
+        Page::HostSettings => &[
+            ("Applications", ZL),
+            ("Host settings", 0),
+            ("New profile", R),
+            ("Edit profile", Y),
+            ("Rename profile", L),
+            ("Delete profile", X),
+            ("Quit running app", MINUS),
+        ],
+    }
+}
+
+fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
+    // The renderer has three lines. Keep warnings visible even for long names.
+    let message = match &prompt.effect {
+        Effect::Quit { app_id, .. } => {
+            let name = model
+                .apps
+                .and_then(|s| s.apps.iter().find(|a| a.id == *app_id))
+                .map(|a| label(&a.name, 64))
+                .unwrap_or_else(|| format!("App #{app_id}"));
+            format!("Quit this application?\n{name}\nUnsaved work may be lost.")
+        }
+        Effect::Launch(action) => {
+            let verb = if action.resume { "Resume" } else { "Launch" };
+            format!("{verb} this application?\n{}", label(&action.app.name, 64))
+        }
+        Effect::Profile { .. } => {
+            let name = prompt
+                .profile
+                .as_deref()
+                .and_then(|id| model.profiles.get(id))
+                .map(|p| label(&p.name, 64))
+                .unwrap_or_default();
+            format!("Delete this profile?\n{name}")
+        }
+        Effect::Pair(_) => "Pair again with this host?\nVerify the PIN on the host.".into(),
+        Effect::DeleteHost(_) => "Delete this saved host\nand its favorites?".into(),
+        _ => prompt.label.clone(),
+    };
+    Confirmation {
+        message,
+        cancel: "B  Cancel".into(),
+        accept: "A  Confirm".into(),
+    }
+}
+
+impl Browser {
+    /// Applications for optional cover art, in the exact same order as
+    /// display().rows. Controls, the profile row and pagination have no app.
+    pub fn grid_apps<'a>(&self, model: Model<'a>) -> Vec<Option<&'a App>> {
+        if self.page != Page::Applications {
+            return vec![];
+        }
+        self.rows(model)
+            .into_iter()
+            .map(|row| match row {
+                Row::App(app) => Some(app),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn display(&self, model: Model<'_>, status: &str) -> Screen {
+        let status = label(
+            if status.trim().is_empty() {
+                self.notice
+            } else {
+                status
+            },
+            128,
+        );
+        let footer = |default: &str| {
+            if status.is_empty() {
+                default.to_owned()
+            } else {
+                format!("B  Back       {status}")
+            }
+        };
+        if let Some(web) = self.web_config() {
+            let mut screen = Screen::rows("Host web configuration", ["Open in browser"]);
+            // console_url validates an ASCII authority and port. Even if the
+            // platform cannot open a web applet the QR stays on this page.
+            screen
+                .rows
+                .extend(web.url.as_bytes().chunks(46).map(|part| Item {
+                    label: String::from_utf8_lossy(part).into_owned(),
+                    disabled: true,
+                    ..Item::default()
+                }));
+            screen.set_qr(Some(&web.url));
+            screen.footer = footer("B  Back       Scan the code with your phone");
+            return screen;
+        }
+        let rows = self.rows(model);
+        let host = model.hosts.list().get(self.host);
+        let host_name = host
+            .map(|h| {
+                label(
+                    if h.hostname.is_empty() {
+                        h.preferred_address()
+                    } else {
+                        &h.hostname
+                    },
+                    64,
+                )
+            })
+            .unwrap_or_default();
+        let mut title = match self.page {
+            Page::Hosts => "Artemis".to_owned(),
+            Page::Discovery => "Find a host".to_owned(),
+            Page::HostOptions | Page::Applications | Page::HostSettings => {
+                format!("Artemis  /  {host_name}")
+            }
+        };
+        if self.page == Page::Applications {
+            if let Some(selected) =
+                host.and_then(|h| model.profiles.selected_for_host(h.profile_key("")))
+            {
+                title.push_str(&format!("  /  {}", label(&selected.name, 32)));
+            }
+            if !self.filter.is_empty() {
+                title.push_str(&format!("  /  Search  {}", label(&self.filter, 64)));
+            }
+            if rows.len() <= 1 {
+                title.push_str("  /  No matching apps");
+            }
+        }
+        let mut screen = Screen::rows(
+            title,
+            rows.iter().map(|row| {
+                let mut item = Item::default();
+                item.label = match *row {
+                    Row::Host(i) => {
+                        let h = &model.hosts.list()[i];
+                        item.detail = label(h.preferred_address(), 260);
+                        if h.hostname.is_empty() {
+                            "Unnamed host".into()
+                        } else {
+                            label(&h.hostname, 96)
+                        }
+                    }
+                    Row::Candidate(i) => {
+                        let c = &self.candidates[i];
+                        item.detail = label(&c.target_address, 260);
+                        let route = if c.is_direct() { "LAN" } else { &c.provider_id };
+                        format!("{}  {}", label(route, 32), label(&c.display_name, 96))
+                    }
+                    Row::Connect => "Connect".into(),
+                    Row::Wake => "Wake on LAN".into(),
+                    Row::Pair => "Pair again".into(),
+                    Row::Rename => "Rename host".into(),
+                    Row::Delete => "Delete saved host".into(),
+                    Row::Profile => {
+                        let profile = host
+                            .and_then(|h| model.profiles.selected_for_host(h.profile_key("")))
+                            .map(|p| label(&p.name, 96))
+                            .unwrap_or_else(|| "Global settings".into());
+                        if self.page == Page::Applications {
+                            format!("Profile  {profile}")
+                        } else {
+                            item.detail = profile;
+                            "Stream profile".into()
+                        }
+                    }
+                    Row::Manage => {
+                        item.detail = "Import or export profile.json".into();
+                        "Manage profiles".into()
+                    }
+                    Row::App(app) => {
+                        item.favorite = host.is_some_and(|h| h.is_favorite(app.id));
+                        item.running = model
+                            .apps
+                            .is_some_and(|s| s.info.current_game == app.id && app.id > 0);
+                        label(&app.name, 128)
+                    }
+                    Row::More(_) => "Load more apps".into(),
+                    Row::Web => {
+                        item.detail = "Show QR code".into();
+                        "Web configuration".into()
+                    }
+                    Row::Disconnect => "Disconnect".into(),
+                };
+                item
+            }),
+        );
+        if rows.is_empty() {
+            screen.rows.push(Item {
+                label: match self.page {
+                    Page::Hosts => "No saved hosts. Choose Add host or Discover.",
+                    Page::Discovery => "No hosts found. Try Scan again.",
+                    _ => "Connection closed.",
+                }
+                .into(),
+                disabled: true,
+                ..Item::default()
+            });
+        }
+        if self.page == Page::Applications {
+            screen.layout = Layout::Grid;
+        }
+        screen.selected = self.cursor(&rows);
+        screen.tabs = sidebar(self.page)
+            .iter()
+            .map(|entry| entry.0.into())
+            .collect();
+        screen.tab = usize::from(self.page == Page::HostSettings);
+        let hints = match self.page {
+            Page::Hosts => "B  Exit     A  Connect     X  Add host     Y  Discover     R  Options     -  Settings",
+            Page::Discovery => "B  Back     A  Add host     Y  Scan again",
+            Page::Applications => "B  Disconnect     A  Select     X  Favorite     Y  Refresh     ZL / ZR  Tabs     L  Search",
+            Page::HostOptions | Page::HostSettings => "B  Back     A  Select     R  New profile     Y  Edit     L  Rename     X  Delete profile",
+        };
+        screen.footer = footer(hints);
+        screen.confirmation = self.prompt.as_ref().map(|p| confirmation(p, model));
+        screen
+    }
+
+    /// Use the same validation and confirmation path for controller and touch.
+    /// Never turn a second tap on a grid tile into confirmation of its prompt.
+    pub fn touch(&mut self, action: Action, model: Model<'_>) -> Option<Effect> {
+        match action {
+            Action::Back => return self.input(B, model),
+            Action::Buttons(keys) => return self.input(keys, model),
+            Action::Confirm => {
+                self.prompt.as_ref()?;
+                return self.input(A, model);
+            }
+            _ => (),
+        }
+        if self.prompt.is_some() {
+            return None;
+        }
+        if matches!(self.page, Page::Applications | Page::HostSettings)
+            && (self.host >= model.hosts.list().len() || !model.apps.is_some_and(|s| s.info.paired))
+        {
+            self.saved(0);
+            self.notice = "Connection closed.";
+            return Some(Effect::Disconnect);
+        }
+        if let Some(web) = &self.web {
+            return (action == Action::Activate(0) && model.show_web_config)
+                .then(|| Effect::ShowWebConfig(web.url.clone()));
+        }
+        if let Action::Tab(i) = action {
+            let key = sidebar(self.page).get(i)?.1;
+            return self.input(key, model);
+        }
+        let i = match action {
+            Action::Focus(i) | Action::Activate(i) | Action::Favorite(i) => i,
+            _ => return None,
+        };
+        let rows = self.rows(model);
+        let row = rows.get(i)?;
+        if matches!(action, Action::Favorite(_)) && !matches!(row, Row::App(_)) {
+            return None;
+        }
+        self.notice = "";
+        if self.page == Page::Hosts {
+            self.host = i;
+        } else {
+            self.row = i;
+        }
+        self.focus = match row {
+            Row::App(app) => Some(app.id),
+            _ => None,
+        };
+        match action {
+            Action::Activate(_) => self.input(A, model),
+            Action::Favorite(_) => self.input(X, model),
+            _ => None,
+        }
+    }
+}
