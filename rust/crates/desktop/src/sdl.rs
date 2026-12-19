@@ -1,0 +1,269 @@
+//! Main-thread SDL lifetime and event boundary.
+use artemis_client::control::Result;
+use artemis_decoder::{ColorSpace, Nv12Frame};
+use artemis_display::Frame;
+use artemis_input::{Button::*, Motors, Pad, MAX_CONTROLLERS};
+use artemis_pad::{Backend, Sample};
+use artemis_video::presentation::{ScaleMode, Size};
+use std::{
+    ffi::{c_char, c_void, CStr, CString},
+    path::PathBuf,
+    ptr::{self, NonNull},
+};
+use zeroize::Zeroizing;
+
+type Handle = *mut c_void;
+
+#[derive(Default)]
+#[repr(C)]
+struct Raw {
+    code: i32,
+    down: i32,
+    mods: i32,
+    x: f32,
+    y: f32,
+    text: *const c_char,
+}
+
+extern "C" {
+    fn desktop_open(fixture: i32) -> Handle;
+    fn desktop_close(d: Handle);
+    fn desktop_closed() -> i32;
+    fn desktop_dummy() -> i32;
+    fn desktop_focused(d: Handle) -> i32;
+    fn desktop_error() -> *const c_char;
+    fn desktop_home() -> *mut c_char;
+    fn desktop_free(s: *mut c_char);
+    fn desktop_text(d: Handle, enabled: i32) -> i32;
+    fn desktop_mouse(d: Handle, enabled: i32) -> i32;
+    fn desktop_web(url: *const c_char) -> i32;
+    fn desktop_size(d: Handle, w: *mut i32, h: *mut i32) -> i32;
+    fn desktop_upload(
+        d: Handle,
+        w: i32,
+        h: i32,
+        pixels: *const u8,
+        uv: *const u8,
+        bt709: i32,
+        full: i32,
+    ) -> i32;
+    fn desktop_draw(d: Handle, x: f32, y: f32, w: f32, h: f32, probe: *mut u8) -> i32;
+    fn desktop_poll(d: Handle, event: *mut Raw) -> i32;
+    fn desktop_pad(d: Handle, index: i32, buttons: *mut u32, axes: *mut f32) -> u32;
+    fn desktop_rumble(d: Handle, id: u32, low: u16, high: u16);
+}
+
+pub enum Event {
+    Quit,
+    Redraw,
+    Focus(bool),
+    Key {
+        code: i32,
+        down: bool,
+        mods: u8,
+        repeat: bool,
+    },
+    Text(Zeroizing<String>),
+    Motion(f32, f32),
+    Button(i32, bool),
+    Wheel(f32, f32),
+    Gamepad(i32),
+    Click(f32, f32),
+}
+
+fn failure() -> String {
+    // SDL's thread-local string is valid until the next SDL call.
+    let cause = unsafe { CStr::from_ptr(desktop_error()) }.to_string_lossy();
+    format!("SDL3 failed. {cause}")
+}
+fn check(ok: i32) -> Result<()> {
+    if ok == 0 {
+        Err(failure().into())
+    } else {
+        Ok(())
+    }
+}
+
+// NonNull keeps this owner (and references borrowed by Pads) on the UI thread.
+// The handle lives from open until Drop. SDL copies all pixel data on upload.
+pub struct Window(NonNull<c_void>);
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe { desktop_close(self.handle()) }
+    }
+}
+
+impl Window {
+    pub fn open(fixture: bool) -> Result<Self> {
+        Ok(Self(
+            NonNull::new(unsafe { desktop_open(fixture.into()) }).ok_or_else(failure)?,
+        ))
+    }
+    fn handle(&self) -> Handle {
+        self.0.as_ptr()
+    }
+    pub fn closed() -> bool {
+        unsafe { desktop_closed() != 0 }
+    }
+    pub fn dummy(&self) -> bool {
+        unsafe { desktop_dummy() != 0 }
+    }
+    pub fn focused(&self) -> bool {
+        unsafe { desktop_focused(self.handle()) != 0 }
+    }
+    pub fn home(&self) -> Result<PathBuf> {
+        let s = unsafe { desktop_home() };
+        if s.is_null() {
+            return Err(failure().into());
+        }
+        let home = unsafe { CStr::from_ptr(s) }.to_str().map(PathBuf::from);
+        unsafe { desktop_free(s) };
+        Ok(home?)
+    }
+    pub fn text(&self, enabled: bool) -> Result<()> {
+        check(unsafe { desktop_text(self.handle(), enabled.into()) })
+    }
+    pub fn web(&self, url: &str) -> bool {
+        // Action::Web supplies the HTTPS authority checked by host-ui.
+        url.starts_with("https://")
+            && CString::new(url).is_ok_and(|url| unsafe { desktop_web(url.as_ptr()) != 0 })
+    }
+    pub fn mouse(&self, enabled: bool) -> Result<()> {
+        check(unsafe { desktop_mouse(self.handle(), enabled.into()) })
+    }
+    pub fn size(&self) -> Result<Size> {
+        let (mut w, mut h) = (0, 0);
+        check(unsafe { desktop_size(self.handle(), &mut w, &mut h) })?;
+        Ok(Size::new(w, h))
+    }
+    fn rgba(&self, size: Size, bytes: &[u8]) -> Result<()> {
+        if bytes.len() != size.width as usize * size.height as usize * 4 {
+            return Err("Invalid texture size".into());
+        }
+        check(unsafe {
+            desktop_upload(
+                self.handle(),
+                size.width,
+                size.height,
+                bytes.as_ptr(),
+                ptr::null(),
+                0,
+                0,
+            )
+        })
+    }
+    pub fn menu(&self, frame: &Frame) -> Result<()> {
+        let (w, h) = frame.mode().dimensions();
+        let size = Size::new(w as i32, h as i32);
+        self.rgba(size, frame.rgba())?;
+        self.draw(size, ScaleMode::Fit, None)
+    }
+    pub fn video(
+        &self,
+        image: &Nv12Frame,
+        mode: ScaleMode,
+        scratch: &mut Vec<u8>,
+        probe: Option<&mut [u8; 8]>,
+    ) -> Result<()> {
+        let layout = image.layout();
+        let size = Size::new(layout.width.try_into()?, layout.height.try_into()?);
+        // Nv12Frame owns tightly packed Y and interleaved UV with rounded chroma width.
+        let direct = image.color.space != ColorSpace::Bt2020
+            && unsafe {
+                desktop_upload(
+                    self.handle(),
+                    size.width,
+                    size.height,
+                    image.luma().as_ptr(),
+                    image.chroma().as_ptr(),
+                    (image.color.space == ColorSpace::Bt709).into(),
+                    image.color.full_range.into(),
+                ) != 0
+            };
+        if !direct {
+            scratch.resize(
+                layout.luma_bytes.checked_mul(4).ok_or("Image too large")?,
+                0,
+            );
+            image
+                .write_rgba(scratch)
+                .map_err(|_| "Cannot convert video frame")?;
+            self.rgba(size, scratch)?;
+        }
+        self.draw(size, mode, probe)
+    }
+    fn draw(&self, source: Size, mode: ScaleMode, probe: Option<&mut [u8; 8]>) -> Result<()> {
+        let dst = mode.destination_rect(source, self.size()?);
+        if dst.width <= 0. || dst.height <= 0. {
+            return Ok(());
+        }
+        let pixels = probe.map_or(ptr::null_mut(), |p| p.as_mut_ptr());
+        check(unsafe { desktop_draw(self.handle(), dst.x, dst.y, dst.width, dst.height, pixels) })
+    }
+    pub fn poll(&self) -> Option<Event> {
+        let mut e = Raw::default();
+        Some(match unsafe { desktop_poll(self.handle(), &mut e) } {
+            1 => Event::Quit,
+            2 => Event::Redraw,
+            3 => Event::Focus(e.down != 0),
+            tag @ (4 | 5) => Event::Key {
+                code: e.code,
+                down: e.down != 0,
+                mods: e.mods as u8,
+                repeat: tag == 5,
+            },
+            6 if !e.text.is_null() => Event::Text(Zeroizing::new(
+                unsafe { CStr::from_ptr(e.text) }
+                    .to_string_lossy()
+                    .into_owned(),
+            )),
+            7 => Event::Motion(e.x, e.y),
+            8 => Event::Button(e.code, e.down != 0),
+            9 => Event::Wheel(e.x, e.y),
+            10 => Event::Gamepad(e.code),
+            11 => Event::Click(e.x, e.y),
+            _ => return None,
+        })
+    }
+}
+
+impl Backend for &Window {
+    fn sample(&mut self, out: &mut [Sample; MAX_CONTROLLERS]) -> usize {
+        let buttons = [
+            A, B, X, Y, Back, Guide, Start, Lsb, Rsb, Lb, Rb, Up, Down, Left, Right,
+        ];
+        for (i, sample) in out.iter_mut().enumerate() {
+            let mut bits = 0;
+            let mut axes = [0.; 6];
+            let device =
+                unsafe { desktop_pad(self.handle(), i as i32, &mut bits, axes.as_mut_ptr()) };
+            if device == 0 {
+                return i;
+            }
+            *sample = Sample {
+                device,
+                pad: Pad {
+                    buttons: buttons
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(j, b)| (bits & (1 << j) != 0).then_some(*b))
+                        .collect(),
+                    left: [axes[0], axes[1]],
+                    right: [axes[2], axes[3]],
+                    triggers: [axes[4], axes[5]],
+                },
+                ..Default::default()
+            };
+        }
+        MAX_CONTROLLERS
+    }
+    fn rumble(&mut self, device: u32, motors: Motors) -> bool {
+        unsafe { desktop_rumble(self.handle(), device, motors.main[0], motors.main[1]) };
+        true
+    }
+    fn suspend(&mut self) -> bool {
+        unsafe { desktop_rumble(self.handle(), 0, 0, 0) };
+        true
+    }
+}
