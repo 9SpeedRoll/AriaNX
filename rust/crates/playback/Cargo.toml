@@ -1,0 +1,15 @@
+[package]
+name = "artemis-playback"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["stream"]
+stream = ["dep:artemis-stream"]
+ffmpeg = ["artemis-decoder/ffmpeg"]
+
+[dependencies]
+artemis-stream = { path = "../stream", optional = true }
+artemis-decoder = { path = "../decoder" }
+spin = { version = "0.10", default-features = false, features = ["spin_mutex"] }
