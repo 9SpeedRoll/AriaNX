@@ -1,4 +1,4 @@
-use crate::{Cancellation, Error, Request, Transport, CANCEL_POLL};
+use crate::{Error, Request, Transport};
 use http_body_util::{BodyExt, Full};
 use hyper::{
     body::{Body, Bytes},
@@ -16,48 +16,32 @@ use tokio::{
 use tokio_rustls::TlsConnector;
 
 impl Transport {
-    pub(super) fn send_inner(
-        &self,
-        request: Request<'_>,
-        cancelled: Cancellation<'_>,
-    ) -> Result<Vec<u8>, Error> {
+    pub(super) fn send_inner(&self, request: Request<'_>) -> Result<Vec<u8>, Error> {
         if runtime::Handle::try_current().is_ok() {
             // Avoid nesting block_on when called from an existing runtime.
             return std::thread::scope(|scope| {
                 std::thread::Builder::new()
-                    .spawn_scoped(scope, || self.run(request, cancelled))
+                    .spawn_scoped(scope, || self.run(request))
                     .map_err(|_| Error::Connection)?
                     .join()
                     .map_err(|_| Error::Connection)?
             });
         }
-        self.run(request, cancelled)
+        self.run(request)
     }
 
-    fn run(&self, request: Request<'_>, cancelled: Cancellation<'_>) -> Result<Vec<u8>, Error> {
+    fn run(&self, request: Request<'_>) -> Result<Vec<u8>, Error> {
         let runtime = runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|_| Error::Connection)?;
         let result = runtime.block_on(async {
-            let exchange = timeout(
+            timeout(
                 Duration::from_millis(request.timeout_ms.into()),
                 self.execute(request),
-            );
-            // Poll one future. Dropping the runtime closes Hyper's connection
-            // task as well as the outstanding request.
-            tokio::pin!(exchange);
-            if let Some(check) = cancelled {
-                loop {
-                    if check() {
-                        return Err(Error::Cancelled);
-                    }
-                    if let Ok(result) = timeout(CANCEL_POLL, exchange.as_mut()).await {
-                        return result.map_err(|_| Error::Timeout)?;
-                    }
-                }
-            }
-            exchange.await.map_err(|_| Error::Timeout)?
+            )
+            .await
+            .map_err(|_| Error::Timeout)?
         });
         // A timed-out OS resolver may still be running on a blocking worker.
         runtime.shutdown_background();

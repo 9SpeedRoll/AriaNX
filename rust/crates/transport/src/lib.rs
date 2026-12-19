@@ -31,8 +31,6 @@ use std::convert::Infallible as ClientConfig;
 
 // Apollo clipboard is the only GameStream POST endpoint.
 const MAX_POST_BYTES: usize = 64 * 1024;
-const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(30);
-type Cancellation<'a> = Option<&'a (dyn Fn() -> bool + Sync)>;
 
 pub struct Request<'a> {
     pub url: &'a str,
@@ -58,7 +56,6 @@ pub enum Error {
     InvalidRequest,
     RequestTooLarge,
     Timeout,
-    Cancelled,
     Connection,
     Tls,
     TlsUnavailable,
@@ -76,7 +73,6 @@ impl fmt::Display for Error {
             Self::InvalidRequest => "invalid GameStream request",
             Self::RequestTooLarge => "POST exceeds 64 KiB",
             Self::Timeout => "request timed out",
-            Self::Cancelled => "request cancelled",
             Self::Connection => "connection failed",
             Self::Tls => "TLS handshake failed",
             Self::TlsUnavailable => "Switch TLS support is disabled",
@@ -121,27 +117,6 @@ impl Transport {
 
     /// Send one direct HTTP/1.1 request. Use a blocking worker in async applications.
     pub fn send(&self, request: Request<'_>) -> Result<Vec<u8>, Error> {
-        self.send_checked(request, None)
-    }
-
-    /// Abort an in-flight exchange when the callback returns true. The callback
-    /// must be fast and thread-safe. A sent request may already have taken effect.
-    pub fn send_cancellable(
-        &self,
-        request: Request<'_>,
-        cancelled: &(dyn Fn() -> bool + Sync),
-    ) -> Result<Vec<u8>, Error> {
-        self.send_checked(request, Some(cancelled))
-    }
-
-    fn send_checked(
-        &self,
-        request: Request<'_>,
-        cancelled: Cancellation<'_>,
-    ) -> Result<Vec<u8>, Error> {
-        if cancelled.is_some_and(|check| check()) {
-            return Err(Error::Cancelled);
-        }
         if request.timeout_ms == 0 || request.connect_timeout_ms == Some(0) {
             return Err(Error::InvalidRequest);
         }
@@ -149,7 +124,7 @@ impl Transport {
             return Err(Error::RequestTooLarge);
         }
 
-        self.send_inner(request, cancelled)
+        self.send_inner(request)
     }
 }
 
