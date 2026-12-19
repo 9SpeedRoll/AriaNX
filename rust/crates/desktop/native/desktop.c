@@ -5,6 +5,7 @@ typedef struct {
     SDL_Window *window;
     SDL_Renderer *renderer;
     SDL_Texture *texture;
+    SDL_Texture *overlay;
     int width, height;
     SDL_Colorspace color;
     SDL_Gamepad *pads[8];
@@ -17,11 +18,13 @@ typedef struct {
     int code, down, mods;
     float x, y;
     const char *text;
+    Uint64 finger;
 } Event;
 
 void desktop_close(Desktop *d) {
     for (int i = 0; i < d->count; ++i) SDL_CloseGamepad(d->pads[i]);
-    SDL_DestroyTexture(d->texture);
+    if (d->overlay) SDL_DestroyTexture(d->overlay);
+    if (d->texture) SDL_DestroyTexture(d->texture);
     SDL_DestroyRenderer(d->renderer);
     SDL_DestroyWindow(d->window);
     SDL_free(d);
@@ -29,6 +32,7 @@ void desktop_close(Desktop *d) {
 }
 
 Desktop *desktop_open(int fixture) {
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     if (fixture &&
         (!SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE) ||
          !SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE) ||
@@ -71,6 +75,24 @@ int desktop_mouse(Desktop *d, int enabled) {
 int desktop_size(Desktop *d, int *width, int *height) {
     return SDL_GetCurrentRenderOutputSize(d->renderer, width, height);
 }
+int desktop_refresh(Desktop *d) {
+    const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(d->window));
+    return m && m->refresh_rate >= 1 ? (int)(m->refresh_rate + 0.5f) : 60;
+}
+
+int desktop_overlay(Desktop *d, const Uint8 *pixels) {
+    if (!pixels) {
+        if (d->overlay) SDL_DestroyTexture(d->overlay);
+        d->overlay = NULL;
+        return 1;
+    }
+    if (!d->overlay) {
+        d->overlay = SDL_CreateTexture(d->renderer, SDL_PIXELFORMAT_RGBA32,
+                                       SDL_TEXTUREACCESS_STREAMING, 1280, 720);
+        if (!d->overlay || !SDL_SetTextureBlendMode(d->overlay, SDL_BLENDMODE_BLEND)) return 0;
+    }
+    return SDL_UpdateTexture(d->overlay, NULL, pixels, 1280 * 4);
+}
 
 // Pixels are either tightly packed RGBA32 or two planes of NV12.
 int desktop_upload(Desktop *d, int w, int h, const Uint8 *pixels, const Uint8 *uv,
@@ -100,10 +122,19 @@ int desktop_upload(Desktop *d, int w, int h, const Uint8 *pixels, const Uint8 *u
     return SDL_UpdateTexture(d->texture, NULL, pixels, w * 4);
 }
 
-int desktop_draw(Desktop *d, float x, float y, float w, float h, Uint8 *probe) {
-    SDL_FRect rect = {x, y, w, h};
+int desktop_draw(Desktop *d, const float *rects, int degrees, Uint8 *probe) {
+    SDL_FRect src = {rects[0], rects[1], rects[2], rects[3]};
+    SDL_FRect dst = {rects[4], rects[5], rects[6], rects[7]};
     if (!SDL_SetRenderDrawColor(d->renderer, 0, 0, 0, 255) || !SDL_RenderClear(d->renderer) ||
-        !SDL_RenderTexture(d->renderer, d->texture, NULL, &rect)) return 0;
+        !SDL_RenderTextureRotated(d->renderer, d->texture, &src, &dst, degrees, NULL, SDL_FLIP_NONE)) return 0;
+    if (d->overlay) {
+        int w, h;
+        if (!desktop_size(d, &w, &h)) return 0;
+        float scale = SDL_min(w / 1280.0f, h / 720.0f);
+        SDL_FRect area = {(w - scale * 1280) / 2, (h - scale * 720) / 2,
+                          scale * 1280, scale * 720};
+        if (!SDL_RenderTexture(d->renderer, d->overlay, NULL, &area)) return 0;
+    }
     if (probe) {
         SDL_Surface *s = SDL_RenderReadPixels(d->renderer, NULL);
         if (!s) return 0;
@@ -146,6 +177,16 @@ int desktop_poll(Desktop *d, Event *out) {
         case SDL_EVENT_TEXT_INPUT:
             out->text = e.text.text;
             return 6;
+        case SDL_EVENT_FINGER_DOWN:
+        case SDL_EVENT_FINGER_UP:
+        case SDL_EVENT_FINGER_MOTION:
+        case SDL_EVENT_FINGER_CANCELED:
+            out->finger = e.tfinger.fingerID;
+            out->x = e.tfinger.x;
+            out->y = e.tfinger.y;
+            if (e.type == SDL_EVENT_FINGER_CANCELED) out->x = -1;
+            out->down = e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION;
+            return 12;
         case SDL_EVENT_MOUSE_MOTION:
             out->x = e.motion.xrel;
             out->y = e.motion.yrel;

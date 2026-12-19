@@ -1,9 +1,25 @@
 //! A real codec-to-SDL smoke test. Never open the user's library or a host.
-use crate::{settings, ui::Ui, Console, Library, Result, Window};
+use crate::{
+    devices::{Devices, SdlPads},
+    sdl::Event,
+    settings,
+    ui::Ui,
+    Console, Library, Result, Window,
+};
 use artemis_audio::stream::{AudioStatus, StreamAudio};
+use artemis_client::{
+    control::{Endpoint, Transport},
+    controls::{Outcome, Queue, StreamMenu},
+    playing_input::PlayingInput,
+};
+use artemis_pad::Pads;
 use artemis_playback::{Options, Player};
+use artemis_settings::Settings;
+use artemis_stream::Input;
 use artemis_stream::{AudioRenderer, OpusConfig, HEVC_MAIN10, STEREO};
 use artemis_video::presentation::ScaleMode;
+use artemis_video::presentation::{DisplayTransform, Rotation, Size};
+use std::cell::RefCell;
 use std::{
     env, fs,
     thread::sleep,
@@ -36,24 +52,34 @@ pub fn run() -> Result<()> {
     fs::remove_dir(&home)?;
     menus?;
     video(&ui.window)?;
+    controls(&ui)?;
     audio(&ui.window)?;
     drop(ui);
     if !Window::closed() {
         return Err("SDL subsystem still initialized".into());
     }
-    println!("Passed host and settings menus, HEVC playback, letterboxing, Opus, packet loss and SDL shutdown.");
+    println!("Passed menus, scheduled HEVC, video transforms, Quick Actions, input release, Opus, packet loss and SDL shutdown.");
     Ok(())
 }
 
 fn video(window: &Window) -> Result<()> {
     let data = include_bytes!("../../decoder/tests/data/red.hevc");
-    let (renderer, receiver) = artemis_playback::channel(2).ok_or("Fixture queue failed")?;
+    let (renderer, receiver) = artemis_playback::channel(4).ok_or("Fixture queue failed")?;
     if !renderer.configure(HEVC_MAIN10, 64, 48, 60) {
         return Err("HEVC configuration failed".into());
     }
     renderer.begin();
-    if !renderer.enqueue(1, true, 0, std::iter::once(data.as_slice())) {
-        return Err("Fixture rejected".into());
+    // A live decoder retains reference pictures until the next access unit.
+    // Exercise steady-state presentation without explicitly draining FFmpeg.
+    for i in 0..4 {
+        if !renderer.enqueue(
+            i + 1,
+            true,
+            i as u64 * 16667,
+            std::iter::once(data.as_slice()),
+        ) {
+            return Err("Fixture rejected".into());
+        }
     }
     let mut player = Player::new(
         receiver,
@@ -62,29 +88,71 @@ fn video(window: &Window) -> Result<()> {
             ..Default::default()
         },
     );
-    let mut pictures = player
-        .pump()
-        .map_err(|_| "Fixture decode failed")?
-        .ok_or("Missing fixture")?;
-    pictures.extend(player.finish().map_err(|_| "Decoder flush failed")?);
-    if pictures.len() != 1 {
-        return Err("Expected one decoded frame".into());
-    }
+    player.set_pacing(
+        artemis_playback::telemetry::Pacing::LowLatency,
+        window.refresh(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let next = loop {
+        if let Some(frame) = player
+            .pump_scheduled()
+            .map_err(|_| "Scheduled decode failed")?
+        {
+            break frame;
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "Scheduled frame unavailable after {} decoded frames",
+                player.metrics().decoded
+            )
+            .into());
+        }
+        sleep(Duration::from_millis(2));
+    };
+    let image = next
+        .frame
+        .to_nv12(false)
+        .map_err(|_| "Fixture conversion failed")?;
     let mut pixels = [0u8; 8];
     window.video(
-        &pictures[0].image,
+        &image,
         ScaleMode::Fit,
+        Default::default(),
         &mut vec![],
         Some(&mut pixels),
     )?;
     if pixels[0] < 200 || pixels[1] > 40 || pixels[2] > 40 || pixels[4..7] != [0; 3] {
         return Err(format!("Expected red center and black side bar, got {pixels:?}").into());
     }
+    player.presented(next, false, Default::default(), None);
+    if player.metrics().presented != 1 {
+        return Err("Missing scheduler telemetry".into());
+    }
     for mode in [ScaleMode::Fill, ScaleMode::Stretch] {
-        window.video(&pictures[0].image, mode, &mut vec![], Some(&mut pixels))?;
+        window.video(
+            &image,
+            mode,
+            Default::default(),
+            &mut vec![],
+            Some(&mut pixels),
+        )?;
         if pixels[4] < 200 || pixels[5] > 40 || pixels[6] > 40 {
             return Err(format!("Unexpected side bar in {mode:?} mode {pixels:?}").into());
         }
+    }
+    let transform = DisplayTransform {
+        rotation: Rotation::Deg90,
+        zoom: 1.5,
+        pan: [0.2, -0.5],
+    };
+    window.draw(
+        Size::new(64, 48),
+        ScaleMode::Fit,
+        transform,
+        Some(&mut pixels),
+    )?;
+    if pixels[0] < 200 || pixels[4] != 0 {
+        return Err("Rotation and zoom presentation failed".into());
     }
     renderer.halt();
     Ok(())
@@ -130,5 +198,97 @@ fn audio(window: &Window) -> Result<()> {
     {
         return Err(format!("Audio fixture failed {s:?}").into());
     }
+    Ok(())
+}
+
+// Transport and input stay in memory, even when this runs on a connected PC.
+#[derive(Clone)]
+struct Fixture;
+impl Transport for Fixture {
+    fn send(&self, _: &str, request: &artemis_host::Request) -> Result<Vec<u8>> {
+        if !request.path.starts_with("/serverinfo") {
+            return Err("Unexpected test request".into());
+        }
+        Ok(br#"<root status_code="200"><appversion>7.1.0</appversion><GsVersion>Apollo</GsVersion><PairStatus>1</PairStatus><currentgame>1</currentgame><state>BUSY</state><ServerCodecModeSupport>1</ServerCodecModeSupport></root>"#.to_vec())
+    }
+}
+#[derive(Default)]
+struct Packets(RefCell<Vec<Input>>);
+impl Queue for Packets {
+    fn features(&self) -> u32 {
+        0
+    }
+    fn input(&self, packet: Input) -> bool {
+        self.0.borrow_mut().push(packet);
+        true
+    }
+    fn server(&self, _: u8) -> bool {
+        false
+    }
+    fn text(&self, _: String) -> bool {
+        false
+    }
+}
+fn controls(ui: &Ui) -> Result<()> {
+    let host = Endpoint::direct("test.invalid".parse()?).connect(Fixture)?;
+    let settings = Settings::default();
+    let mut menu = StreamMenu::new(&settings, &settings.stream, &host);
+    let events = RefCell::new(Devices::default());
+    let pads = Pads::new(SdlPads {
+        window: &ui.window,
+        events: &events,
+    });
+    let mut input = PlayingInput::new(pads, &settings, &settings.stream);
+    let packets = Packets::default();
+    let size = ui.window.size()?;
+    let source = Size::new(64, 48);
+    let mut tick = |menu: &mut StreamMenu<Fixture>, now: u64| -> Result<()> {
+        let capture = input.sample(now);
+        if menu.frame(&mut input, capture, &packets, now, source, size) != Outcome::Continue {
+            return Err("Unexpected menu exit".into());
+        }
+        Ok(())
+    };
+    let press = |code| Event::Key {
+        code,
+        down: true,
+        mods: 0,
+        repeat: false,
+    };
+    tick(&mut menu, 0)?;
+    events.borrow_mut().apply(press(4), size, false);
+    tick(&mut menu, 10)?;
+    menu.open();
+    events.borrow_mut().reset(true);
+    tick(&mut menu, 20)?;
+    let page = menu.page().ok_or("Missing Quick Actions")?;
+    ui.overlay(Some(&page))?;
+    let mut pixels = [0; 8];
+    ui.window.draw(
+        source,
+        ScaleMode::Fill,
+        Default::default(),
+        Some(&mut pixels),
+    )?;
+    if pixels[0] < 200 || pixels[1] > 40 {
+        return Err("Overlay obscured video".into());
+    }
+    events.borrow_mut().apply(press(41), size, false);
+    tick(&mut menu, 30)?;
+    if menu.visible() {
+        return Err("Overlay failed to dismiss".into());
+    }
+    ui.overlay(None)?;
+    if ![true, false].into_iter().all(|state| {
+        packets
+            .0
+            .borrow()
+            .iter()
+            .any(|p| matches!(p,Input::Key{code:65,pressed,..} if *pressed==state))
+    }) {
+        return Err("Overlay did not release physical keys".into());
+    }
+    input.disconnect(|p| packets.input(p));
+    menu.shutdown(|| {})?;
     Ok(())
 }

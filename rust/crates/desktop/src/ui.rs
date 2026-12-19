@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 pub struct Ui {
     pub window: Window,
     canvas: RefCell<(Renderer, Frame)>,
+    touch: Option<(u64, f32, f32)>,
 }
 
 pub fn menu_key(event: &Event) -> u64 {
@@ -71,12 +72,43 @@ impl Ui {
         Self {
             window,
             canvas: RefCell::new((Renderer::default(), Frame::new(Mode::Handheld))),
+            touch: None,
         }
+    }
+    pub fn menu_event(&mut self) -> Option<Event> {
+        let event = self.window.poll()?;
+        if let Event::Finger(id, down, x, y) = event {
+            let Some([x, y]) = crate::devices::menu_position(self.window.size().ok()?, x, y) else {
+                self.touch = None;
+                return None;
+            };
+            if down {
+                self.touch.get_or_insert((id, x, y));
+            } else if let Some((first, a, b)) = self.touch.take() {
+                if first == id && (x - a).abs() < 16. && (y - b).abs() < 16. {
+                    return Some(Event::Click(x, y));
+                }
+            }
+            return None;
+        }
+        if matches!(event, Event::Focus(false) | Event::Redraw) {
+            self.touch = None;
+        }
+        Some(event)
     }
     pub fn draw(&self, page: &Page) -> Result<()> {
         let (renderer, frame) = &mut *self.canvas.borrow_mut();
         renderer.draw(frame, page);
         self.window.menu(frame)
+    }
+    pub fn overlay(&self, page: Option<&Page>) -> Result<()> {
+        let Some(page) = page else {
+            return self.window.overlay(None);
+        };
+        let (renderer, frame) = &mut *self.canvas.borrow_mut();
+        frame.rgba_mut().fill(0);
+        renderer.draw(frame, page);
+        self.window.overlay(Some(frame))
     }
     pub fn status(&self, title: &str) -> Result<()> {
         self.draw(&Page::rows(

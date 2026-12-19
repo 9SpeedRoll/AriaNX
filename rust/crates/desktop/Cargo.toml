@@ -16,12 +16,13 @@ native = ["artemis-client/native-stream", "artemis-audio/opus", "artemis-audio/s
     "artemis-audio/stream", "artemis-playback/ffmpeg", "dep:artemis-display",
     "dep:artemis-host-ui", "dep:artemis-ui", "dep:artemis-settings", "dep:artemis-input",
     "dep:artemis-stream", "dep:artemis-video", "dep:zeroize", "dep:artemis-pad",
-    "dep:artemis-host", "dep:artemis-decoder", "dep:cc"]
+    "dep:artemis-host", "dep:artemis-decoder", "dep:artemis-locale", "dep:cc"]
 
 [build-dependencies]
 cc = { version = "1", optional = true }
 
 [dependencies]
+artemis-locale = { path = "../locale", optional = true }
 artemis-decoder = { path = "../decoder", optional = true }
 artemis-pad = { path = "../pad", optional = true }
 artemis-host = { path = "../host", optional = true }

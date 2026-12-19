@@ -4,7 +4,7 @@ use artemis_decoder::{ColorSpace, Nv12Frame};
 use artemis_display::Frame;
 use artemis_input::{Button::*, Motors, Pad, MAX_CONTROLLERS};
 use artemis_pad::{Backend, Sample};
-use artemis_video::presentation::{ScaleMode, Size};
+use artemis_video::presentation::{DisplayTransform, PresentationPlan, ScaleMode, Size};
 use std::{
     ffi::{c_char, c_void, CStr, CString},
     path::PathBuf,
@@ -23,6 +23,7 @@ struct Raw {
     x: f32,
     y: f32,
     text: *const c_char,
+    finger: u64,
 }
 
 extern "C" {
@@ -47,7 +48,9 @@ extern "C" {
         bt709: i32,
         full: i32,
     ) -> i32;
-    fn desktop_draw(d: Handle, x: f32, y: f32, w: f32, h: f32, probe: *mut u8) -> i32;
+    fn desktop_draw(d: Handle, rects: *const f32, degrees: i32, probe: *mut u8) -> i32;
+    fn desktop_overlay(d: Handle, pixels: *const u8) -> i32;
+    fn desktop_refresh(d: Handle) -> i32;
     fn desktop_poll(d: Handle, event: *mut Raw) -> i32;
     fn desktop_pad(d: Handle, index: i32, buttons: *mut u32, axes: *mut f32) -> u32;
     fn desktop_rumble(d: Handle, id: u32, low: u16, high: u16);
@@ -69,6 +72,7 @@ pub enum Event {
     Wheel(f32, f32),
     Gamepad(i32),
     Click(f32, f32),
+    Finger(u64, bool, f32, f32),
 }
 
 fn failure() -> String {
@@ -157,12 +161,14 @@ impl Window {
         let (w, h) = frame.mode().dimensions();
         let size = Size::new(w as i32, h as i32);
         self.rgba(size, frame.rgba())?;
-        self.draw(size, ScaleMode::Fit, None)
+        self.overlay(None)?;
+        self.draw(size, ScaleMode::Fit, Default::default(), None)
     }
     pub fn video(
         &self,
         image: &Nv12Frame,
         mode: ScaleMode,
+        transform: DisplayTransform,
         scratch: &mut Vec<u8>,
         probe: Option<&mut [u8; 8]>,
     ) -> Result<()> {
@@ -191,15 +197,35 @@ impl Window {
                 .map_err(|_| "Cannot convert video frame")?;
             self.rgba(size, scratch)?;
         }
-        self.draw(size, mode, probe)
+        self.draw(size, mode, transform, probe)
     }
-    fn draw(&self, source: Size, mode: ScaleMode, probe: Option<&mut [u8; 8]>) -> Result<()> {
-        let dst = mode.destination_rect(source, self.size()?);
-        if dst.width <= 0. || dst.height <= 0. {
+    pub fn refresh(&self) -> u32 {
+        unsafe { desktop_refresh(self.handle()) as u32 }
+    }
+    pub fn overlay(&self, frame: Option<&Frame>) -> Result<()> {
+        let mut data = ptr::null();
+        if let Some(frame) = frame {
+            if frame.mode().dimensions() != (1280, 720) {
+                return Err("Invalid overlay size".into());
+            }
+            data = frame.rgba().as_ptr();
+        }
+        check(unsafe { desktop_overlay(self.handle(), data) })
+    }
+    pub fn draw(
+        &self,
+        size: Size,
+        mode: ScaleMode,
+        transform: DisplayTransform,
+        probe: Option<&mut [u8; 8]>,
+    ) -> Result<()> {
+        let plan = PresentationPlan::new(size, self.size()?, mode, transform, false);
+        if !plan.screen.valid() {
             return Ok(());
         }
-        let pixels = probe.map_or(ptr::null_mut(), |p| p.as_mut_ptr());
-        check(unsafe { desktop_draw(self.handle(), dst.x, dst.y, dst.width, dst.height, pixels) })
+        let rects = rectangles(plan, size);
+        let probe = probe.map_or(ptr::null_mut(), |p| p.as_mut_ptr());
+        check(unsafe { desktop_draw(self.handle(), rects.as_ptr(), plan.rotation as i32, probe) })
     }
     pub fn poll(&self) -> Option<Event> {
         let mut e = Raw::default();
@@ -223,6 +249,7 @@ impl Window {
             9 => Event::Wheel(e.x, e.y),
             10 => Event::Gamepad(e.code),
             11 => Event::Click(e.x, e.y),
+            12 => Event::Finger(e.finger, e.down != 0, e.x, e.y),
             _ => return None,
         })
     }
@@ -248,6 +275,8 @@ impl Backend for &Window {
                         .iter()
                         .enumerate()
                         .filter_map(|(j, b)| (bits & (1 << j) != 0).then_some(*b))
+                        .chain((axes[4] > 0.5).then_some(Lt))
+                        .chain((axes[5] > 0.5).then_some(Rt))
                         .collect(),
                     left: [axes[0], axes[1]],
                     right: [axes[2], axes[3]],
@@ -265,5 +294,60 @@ impl Backend for &Window {
     fn suspend(&mut self) -> bool {
         unsafe { desktop_rumble(self.handle(), 0, 0, 0) };
         true
+    }
+}
+
+// PresentationPlan crops in rotated coordinates. SDL crops the original
+// texture first, then rotates the destination rectangle about its center.
+fn rectangles(plan: PresentationPlan, size: Size) -> [f32; 8] {
+    let src = plan.source;
+    let logical = plan.logical_source;
+    let map = |x: f32, y: f32| {
+        plan.rotation
+            .local_to_stream([x / logical.width as f32, y / logical.height as f32])
+    };
+    let [x, y] = map(src.x, src.y);
+    let [u, v] = map(src.x + src.width, src.y + src.height);
+    let mut dst = plan.destination;
+    if plan.rotation.swaps_dimensions() {
+        let offset = (dst.width - dst.height) / 2.;
+        dst.x += offset;
+        dst.y -= offset;
+        std::mem::swap(&mut dst.width, &mut dst.height);
+    }
+    [
+        x.min(u) * size.width as f32,
+        y.min(v) * size.height as f32,
+        (x - u).abs() * size.width as f32,
+        (y - v).abs() * size.height as f32,
+        dst.x,
+        dst.y,
+        dst.width,
+        dst.height,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use artemis_video::presentation::Rotation;
+    #[test]
+    fn rotated_crop_uses_unrotated_texture_coordinates() {
+        let source = Size::new(800, 400);
+        let plan = PresentationPlan::new(
+            source,
+            Size::new(400, 800),
+            ScaleMode::Fit,
+            DisplayTransform {
+                rotation: Rotation::Deg90,
+                zoom: 2.,
+                pan: [1., -1.],
+            },
+            false,
+        );
+        assert_eq!(
+            rectangles(plan, source),
+            [0., 0., 400., 200., -200., 200., 800., 400.]
+        );
     }
 }

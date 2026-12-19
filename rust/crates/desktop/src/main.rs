@@ -1,3 +1,4 @@
+mod devices;
 mod fixture;
 mod media;
 mod sdl;
@@ -16,10 +17,11 @@ use sdl::{Event, Window};
 use std::{env, fs, net::Ipv4Addr, path::PathBuf, thread::sleep, time::Duration};
 use ui::{menu_key, Ui};
 
-const HELP:&str="artemis-desktop [--home DIRECTORY] [--interface LOCAL_IPV4 NETMASK]\nartemis-desktop --self-test";
+const HELP:&str="artemis-desktop [--home DIRECTORY] [--interface LOCAL_IPV4 NETMASK]\nartemis-desktop --self-test\nartemis-desktop --url moonlightswitch://launch?ip=HOST&appid=ID";
 
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1).peekable();
+    let mut launch = None;
     let mut home = None;
     let mut interface = None;
     while let Some(arg) = args.next() {
@@ -28,6 +30,10 @@ fn main() -> Result<()> {
                 if home.is_none() && interface.is_none() && args.peek().is_none() =>
             {
                 return fixture::run()
+            }
+            Some("--url") if launch.is_none() && args.len() == 1 => {
+                let url = args.next().ok_or(HELP)?.into_string().map_err(|_| HELP)?;
+                launch = Some(launch_url(&url).ok_or(HELP)?);
             }
             Some("--help" | "-h") => {
                 println!("{HELP}");
@@ -54,19 +60,45 @@ fn main() -> Result<()> {
     if let Some((address, mask)) = interface {
         console.network(address.octets(), mask.octets());
     }
+    if let Some(args) = launch {
+        console.launch_args(&args)?;
+    }
     run(&mut ui, &mut console)
+}
+
+// Treat handler input as one opaque argument. Only the shared launcher
+// may resolve the host and it requires an existing certificate pin.
+fn launch_url(url: &str) -> Option<Vec<u8>> {
+    if !url
+        .split_once(':')?
+        .0
+        .eq_ignore_ascii_case("moonlightswitch")
+        || url.chars().any(|c| c.is_control() || c == '"')
+        || url.len() + 17 > artemis_client::launch_links::MAX_ARGV
+    {
+        return None;
+    }
+    Some(format!("artemis-desktop\0{url}\0").into_bytes())
 }
 
 fn run(ui: &mut Ui, console: &mut Console) -> Result<()> {
     let mut page = console.page();
     let mut dirty = true;
     loop {
-        if console.poll() || dirty {
-            page = console.page();
+        if console.poll() {
+            match action(ui, console) {
+                Ok(false) => return Ok(()),
+                Err(e) => console.error(&e.to_string()),
+                _ => {}
+            }
+            dirty = true;
+        }
+        if console.poll_art() || dirty {
+            page = console.graphical_page();
             ui.draw(&page)?;
             dirty = false;
         }
-        let Some(event) = ui.window.poll() else {
+        let Some(event) = ui.menu_event() else {
             sleep(Duration::from_millis(8));
             continue;
         };
@@ -137,6 +169,7 @@ fn action(ui: &mut Ui, console: &mut Console) -> Result<bool> {
                 }
             }
         }
+        Some(Action::About) => return about(ui, console),
         Some(Action::Preferences { host }) => {
             let shortcut = console.take_profile_action();
             return preferences(ui, console.library_mut(), host, shortcut);
@@ -159,7 +192,15 @@ fn action(ui: &mut Ui, console: &mut Console) -> Result<bool> {
             } else {
                 app.uuid.clone()
             };
-            match media::play(ui, host, app, profile, encrypted, input_only) {
+            match media::play(
+                ui,
+                console.library_mut(),
+                host,
+                app,
+                profile,
+                encrypted,
+                input_only,
+            ) {
                 Ok(media::End::Exit) => return Ok(false),
                 Ok(media::End::Quit) => console.quit_after_stream(id, uuid)?,
                 Ok(media::End::Refresh) => console.refresh()?,
@@ -174,15 +215,71 @@ fn action(ui: &mut Ui, console: &mut Console) -> Result<bool> {
     Ok(true)
 }
 
+fn locale() -> String {
+    env::var("LANG")
+        .ok()
+        .and_then(|s| s.split('.').next().map(|s| s.replace('_', "-")))
+        .unwrap_or_else(|| "en-US".into())
+}
+
+fn about(ui: &mut Ui, console: &mut Console) -> Result<bool> {
+    use artemis_client::about::{About, Effect};
+    let catalog =
+        artemis_locale::Catalog::new(&console.library_mut().settings.global.app_locale, &locale())?;
+    let mut about = About::new(
+        &catalog,
+        option_env!("ARTEMIS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+    );
+    let mut notice = None;
+    loop {
+        let mut page = about.display();
+        if let Some(text) = notice.take() {
+            page.footer = text;
+        }
+        ui.draw(&page)?;
+        let event = loop {
+            let Some(event) = ui.menu_event() else {
+                sleep(Duration::from_millis(8));
+                continue;
+            };
+            match event {
+                Event::Quit => return Ok(false),
+                Event::Redraw => break None,
+                Event::Click(x, y) => break click(&page, x, y),
+                _ => {
+                    let mut key = menu_key(&event);
+                    if key == 0 {
+                        continue;
+                    }
+                    if matches!(event, Event::Gamepad(_)) {
+                        key = console.buttons(key)
+                    }
+                    break Some(Gesture::Buttons(key));
+                }
+            }
+        };
+        match event.and_then(|e| about.input(e)) {
+            Some(Effect::Back) => return Ok(true),
+            Some(Effect::Web(url)) if !ui.window.web(url) => {
+                notice = Some("Browser unavailable. Scan the QR code instead.".into())
+            }
+            Some(Effect::CheckUpdates) => {
+                notice = Some("Update checks are unavailable in this build.".into())
+            }
+            _ => {}
+        }
+    }
+}
+
 fn settings(library: &Library) -> Result<Preferences> {
     Preferences::settings_with(
         library,
         Capabilities {
             console_motion: false,
             upscaling: false,
-            ..Default::default()
+            ..library.mesh.capabilities()
         },
-        "en-US",
+        &locale(),
     )
 }
 
@@ -201,13 +298,20 @@ fn preferences(
     };
     let mut notice = None;
     loop {
+        if library.mesh.poll() {
+            menu.menu_mut().set_mesh_status(library.mesh.status());
+        }
         let mut p = menu.display();
         if let Some(text) = notice.take() {
             p.footer = text;
         }
         ui.draw(&p)?;
         let result = loop {
-            let Some(event) = ui.window.poll() else {
+            let Some(event) = ui.menu_event() else {
+                if library.mesh.poll() {
+                    menu.menu_mut().set_mesh_status(library.mesh.status());
+                    break Ok(Outcome::Stay);
+                }
                 sleep(Duration::from_millis(8));
                 continue;
             };
@@ -269,6 +373,23 @@ fn preferences(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_is_one_argument_and_rejects_option_injection() {
+        let url = "moonlightswitch://launch?ip=desktop&appid=7";
+        assert_eq!(
+            launch_url(url).unwrap(),
+            format!("artemis-desktop\0{url}\0").into_bytes()
+        );
+        for bad in [
+            "--home",
+            "https://example.invalid",
+            "moonlightswitch:a\0--home",
+            "moonlightswitch:a\" --self-test",
+        ] {
+            assert!(launch_url(bad).is_none());
+        }
+    }
 
     #[test]
     fn clicks_use_shared_hitboxes_and_ignore_bars_and_disabled_rows() {
