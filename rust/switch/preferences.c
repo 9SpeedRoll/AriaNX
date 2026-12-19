@@ -1,7 +1,6 @@
 // Switch-only preferences bridge. The application's single pad and console
 // remain owned by main.c. Run on the applet thread only.
 #include <switch.h>
-#include <stdio.h>
 #include <string.h>
 
 extern uint64_t artemis_poll_input(void);
@@ -52,21 +51,13 @@ int artemis_preferences_keyboard(const char *title, const char *guide,
     return 1;
 }
 
-// Match ButtonSelectingDialog's four-second window. Even A, B and Plus
-// are valid chord members. The Rust caller displays a confirmation after.
-uint64_t artemis_preferences_capture(void) {
+// Collect physical edges only. Rust owns the countdown and may have
+// suspended the console. artemis_poll_input also checks applet exit.
+uint64_t artemis_preferences_capture(uint32_t millis) {
     const uint64_t start = armGetSystemTick();
+    const uint64_t duration = (millis > 4000 ? 4000 : millis) * 1000000ULL;
     uint64_t mask = 0;
-    unsigned previous = 0;
-    for (;;) {
-        uint64_t elapsed = armTicksToNs(armGetSystemTick() - start);
-        if (elapsed >= 4000000000ULL)
-            break;
-        unsigned left = 4 - (unsigned)(elapsed / 1000000000ULL);
-        if (previous != left) {
-            printf("\x1b[2J\x1b[HArtemis Switch\n\nPress buttons now   %u s\n", left);
-            previous = left;
-        }
+    while (armTicksToNs(armGetSystemTick() - start) < duration) {
         uint64_t keys = artemis_poll_input();
         if (keys == UINT64_MAX)
             return UINT64_MAX;

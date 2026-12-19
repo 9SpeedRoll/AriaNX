@@ -19,6 +19,15 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+#[cfg(any(test, target_os = "horizon"))]
+mod runner;
+#[cfg(target_os = "horizon")]
+pub(crate) use runner::run;
+
+pub(crate) fn locale() -> String {
+    native::locale()
+}
+
 const WIDTH: usize = 76;
 const HEIGHT: usize = 21;
 const MAX_PATH_BYTES: usize = 767;
@@ -45,6 +54,9 @@ pub enum Reply<T> {
 pub trait Applets {
     fn keyboard(&mut self, request: &KeyboardRequest) -> Result<Reply<String>>;
     fn capture(&mut self) -> Result<Reply<u64>>;
+    fn capture_prompt(&mut self, _: &ButtonRequest) -> Result<Reply<u64>> {
+        self.capture()
+    }
 }
 
 struct Native;
@@ -85,9 +97,14 @@ mod native {
             out: *mut c_char,
             capacity: usize,
         ) -> i32;
-        fn artemis_preferences_capture() -> u64;
+        fn artemis_preferences_capture(millis: u32) -> u64;
         fn artemis_preferences_language() -> u64;
     }
+    pub(super) fn capture(millis: u32) -> u64 {
+        // SAFETY: synchronous on the applet thread with main.c's shared pad.
+        unsafe { artemis_preferences_capture(millis) }
+    }
+
     pub(super) fn locale() -> String {
         // SAFETY: set service use is scoped to the synchronous call.
         let language = unsafe { artemis_preferences_language() }.to_le_bytes();
@@ -135,8 +152,7 @@ mod native {
             }
         }
         fn capture(&mut self) -> Result<Reply<u64>> {
-            // SAFETY: called by the console input loop with the pad initialized.
-            match unsafe { artemis_preferences_capture() } {
+            match capture(4000) {
                 u64::MAX => Ok(Reply::Exit),
                 mask => Ok(Reply::Submitted(mask)),
             }
@@ -223,7 +239,8 @@ fn physical_command(mut keys: u64, library: &Library) -> Command {
             keys ^= low | (low << 1)
         }
     }
-    Command::pad(keys)
+    // Fold the right stick into directional navigation only, never into capture.
+    Command::pad(keys | ((keys >> 8) & 0xf000))
 }
 
 struct Chord {
@@ -264,7 +281,7 @@ impl Chord {
                 self.row = 0;
                 self.next = Some(Vec::new())
             }
-            Command::Accept | Command::Edit => match applets.capture()? {
+            Command::Accept | Command::Edit => match applets.capture_prompt(&self.request)? {
                 Reply::Exit | Reply::Submitted(u64::MAX) => return Ok(Some(Reply::Exit)),
                 Reply::Cancelled => return Ok(Some(Reply::Cancelled)),
                 Reply::Submitted(mask) => {
@@ -846,13 +863,12 @@ pub struct Preferences {
 
 impl Preferences {
     pub fn settings(library: &Library) -> Result<Self> {
-        Self::settings_with(library, Capabilities::default(), &native::locale())
+        Self::settings_with(library, library.mesh.capabilities(), &locale())
     }
     pub fn settings_with(library: &Library, caps: Capabilities, locale: &str) -> Result<Self> {
-        Ok(Self {
-            menu: Menu::settings(&library.settings, caps, locale)?,
-            dialog: None,
-        })
+        let mut menu = Menu::settings(&library.settings, caps, locale)?;
+        menu.set_mesh_status(library.mesh.status());
+        Ok(Self { menu, dialog: None })
     }
     pub fn profiles(library: &Library, host_index: usize) -> Result<Self> {
         Self::profiles_at(library, host_index, ProfileAction::Pick)
@@ -878,7 +894,7 @@ impl Preferences {
                 &library.profiles,
                 host.profile_key(""),
                 Capabilities::default(),
-                &native::locale(),
+                &locale(),
                 start,
             )?,
             dialog: None,
@@ -1119,13 +1135,13 @@ mod tests {
             self.capture.take().ok_or("Pad unavailable".into())
         }
     }
-    struct Test {
+    pub(super) struct Test {
         home: PathBuf,
-        lib: Library,
+        pub(super) lib: Library,
         platform: Fake,
     }
     impl Test {
-        fn new(tag: &str) -> Self {
+        pub(super) fn new(tag: &str) -> Self {
             let home = std::env::temp_dir().join(format!("prefs-{tag}-{}", std::process::id()));
             fs::create_dir(&home).unwrap();
             let mut lib = Library::open(&home).unwrap();
