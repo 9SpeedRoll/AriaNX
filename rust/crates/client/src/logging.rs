@@ -1,0 +1,188 @@
+//! Keep one instance beside Console. Refresh from the saved Library on
+//! Outcome::Saved, even when the menu produced no platform effects.
+//! Route UploadLogs and ClearLogs to action() with logical button presses.
+//! The media loop can borrow this instance for the lifetime of play().
+
+use crate::hosts::Library;
+use artemis_diagnostics::Diagnostics;
+pub use artemis_diagnostics::{Provider, Severity};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+        Arc,
+    },
+    thread::{self, JoinHandle},
+};
+
+mod review;
+pub use review::{LogFile, Review};
+#[cfg(test)]
+mod tests;
+
+enum Job {
+    Drain,
+    Review(String, Sender<io::Result<Review>>),
+    Clear(Sender<io::Result<()>>),
+    Stop,
+}
+
+pub struct Logging {
+    home: PathBuf,
+    logs: Arc<Diagnostics>,
+    enabled: bool,
+    failed: Arc<AtomicBool>,
+    jobs: Sender<Job>,
+    worker: Option<JoinHandle<()>>,
+}
+
+fn worker(logs: Arc<Diagnostics>, jobs: Receiver<Job>, failed: Arc<AtomicBool>) {
+    while let Ok(job) = jobs.recv() {
+        match job {
+            Job::Drain => {
+                if logs.drain().is_err() {
+                    failed.store(true, Ordering::Release);
+                }
+            }
+            Job::Review(version, reply) => {
+                let _ = reply.send(logs.preview(&version).map(Review::new));
+            }
+            Job::Clear(reply) => {
+                let _ = reply.send(logs.clear_confirmed());
+            }
+            Job::Stop => break,
+        }
+    }
+}
+
+impl Logging {
+    /// A worker creation failure should disable diagnostics only.
+    pub fn open(library: &Library) -> io::Result<Self> {
+        let logs = Arc::new(Diagnostics::new(library.home())?);
+        let enabled = library.settings.global.record_diag_logs;
+        logs.set_recording(enabled);
+        let failed = Arc::new(AtomicBool::new(false));
+        // A burst can enqueue just one Drain. Management operations wait for
+        // their reply before another can be requested by the app thread.
+        let (jobs, rx) = mpsc::channel();
+        let sink = Arc::clone(&logs);
+        let error = Arc::clone(&failed);
+        let worker = thread::Builder::new()
+            .name("diagnostics".into())
+            .spawn(move || worker(sink, rx, error))?;
+        Ok(Self {
+            home: library.home().to_owned(),
+            logs,
+            enabled,
+            failed,
+            jobs,
+            worker: Some(worker),
+        })
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Apply only committed preferences. Never log into a different library.
+    pub fn sync(&mut self, library: &Library) {
+        self.enabled = self.home == library.home() && library.settings.global.record_diag_logs;
+        self.logs.set_recording(self.enabled);
+    }
+
+    /// Direct toggle for front ends without the preferences draft/save flow.
+    pub fn set_recording(&mut self, library: &mut Library, enabled: bool) -> io::Result<()> {
+        if self.home != library.home() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut next = library.settings.clone();
+        next.global.record_diag_logs = enabled;
+        next.save(library.home())?;
+        library.settings = next;
+        self.sync(library);
+        Ok(())
+    }
+
+    /// Use fixed messages or counters, never user input, raw errors or URLs.
+    pub fn record(&self, provider: Provider, severity: Severity, message: &str) {
+        if self.enabled
+            && self.logs.submit(provider, severity, message)
+            && self.jobs.send(Job::Drain).is_err()
+        {
+            self.failed.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn stream(&self, severity: Severity, message: &str) {
+        self.record(Provider::Stream, severity, message);
+    }
+
+    /// Poll outside the stream loop. Do not feed write failures into the logger.
+    pub fn take_write_error(&self) -> bool {
+        self.failed.swap(false, Ordering::AcqRel)
+    }
+
+    /// Pass Player::take_log(Duration::from_secs(1)) samples. Separate FPS
+    /// values and label host latency explicitly so address redaction does not
+    /// mistake a numeric measurement for identifying network information.
+    #[cfg(feature = "switch-media")]
+    pub fn telemetry(&self, sample: &artemis_playback::telemetry::Log) {
+        if !self.enabled {
+            return;
+        }
+        let m = &sample.metrics;
+        let s = &m.snapshot;
+        let c = &sample.cadence;
+        let latency = m
+            .host_latency_ms
+            .map_or_else(|| "n/a".to_owned(), |ms| format!("{ms:.2}ms"));
+        self.stream(Severity::Info, &format!(
+            "tick t={:.3}s rx={:.1} dfps={:.1} ren={:.1} mbps={:.2} bytes={} lost={} rejected={} discarded={} errors={} q={}/{} skip={} ovf={} empty={} hold={} wait={:.2}ms pipeline={:.2}ms hostLatency={} logSkipped={} cadence in={} decoded={} shown={} fresh={} maxGap={:.2}ms maxAge={:.2}ms",
+            sample.elapsed.as_secs_f64(), s.decode.received_fps, s.decode.decoded_fps,
+            s.render.rendered_fps, s.pipeline.video_mbps, m.bytes, s.decode.network_dropped_frames,
+            m.received.saturating_sub(m.accepted), m.discarded_packets, m.decode_errors,
+            s.queue.depth, s.queue_target, s.queue.skipped, s.queue.overflow, s.queue.empty,
+            s.queue.scheduled_holds, s.pipeline.queue_wait.mean, s.pipeline.client_pipeline.mean,
+            latency, self.logs.take_skipped(), m.received, m.decoded, m.presented, c.fresh,
+            c.draws.max_ms, c.age_max_ms
+        ));
+    }
+
+    fn review_job(&self, version: &str) -> io::Result<Receiver<io::Result<Review>>> {
+        let (tx, rx) = mpsc::channel();
+        self.jobs
+            .send(Job::Review(version.to_owned(), tx))
+            .map_err(|_| io::ErrorKind::BrokenPipe)?;
+        Ok(rx)
+    }
+
+    /// Blocking local snapshot for non-interactive front ends. No upload.
+    pub fn review(&mut self, version: &str) -> io::Result<Review> {
+        self.review_job(version)?
+            .recv()
+            .map_err(|_| io::ErrorKind::BrokenPipe)?
+    }
+
+    /// Finish pending records before platform services go away.
+    pub fn shutdown(mut self, mut pump: impl FnMut()) {
+        let _ = self.jobs.send(Job::Stop);
+        if let Some(worker) = self.worker.take() {
+            while !worker.is_finished() {
+                pump();
+                thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for Logging {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            let _ = self.jobs.send(Job::Stop);
+            let _ = worker.join();
+        }
+    }
+}
