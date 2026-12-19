@@ -1,7 +1,7 @@
 use super::*;
 use crate::control::Endpoint;
-use artemis_input::Button::*;
-use artemis_pad::{Peripherals, Sample};
+use artemis_input::{self as input, Button::*};
+use artemis_pad::{Pads, Peripherals, Sample};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -25,9 +25,6 @@ impl Transport for MockHost {
             .lock()
             .unwrap()
             .push((r.path.clone(), thread::current().id()));
-        if r.path.starts_with("/cancel") {
-            return Ok(br#"<root status_code="200"><cancel>1</cancel></root>"#.to_vec());
-        }
         assert!(r.path.starts_with("/actions/clipboard"));
         if let Some(text) = &r.body {
             assert_eq!(text, "edited");
@@ -38,9 +35,15 @@ impl Transport for MockHost {
 }
 
 #[derive(Default, Clone)]
-struct Device(Rc<Cell<Pad>>, Rc<Cell<Peripherals>>);
+struct Device(
+    Rc<Cell<Pad>>,
+    Rc<Cell<Peripherals>>,
+    Rc<Cell<input::Motors>>,
+    Rc<Cell<usize>>,
+);
 impl Backend for Device {
     fn sample(&mut self, out: &mut [Sample; input::MAX_CONTROLLERS]) -> usize {
+        self.3.set(self.3.get() + 1);
         out[0] = Sample {
             device: 256,
             pad: self.0.get(),
@@ -51,7 +54,8 @@ impl Backend for Device {
     fn peripherals(&mut self) -> Peripherals {
         self.1.get()
     }
-    fn rumble(&mut self, _: u32, _: input::Motors) -> bool {
+    fn rumble(&mut self, _: u32, motors: input::Motors) -> bool {
+        self.2.set(motors);
         true
     }
     fn suspend(&mut self) -> bool {
@@ -64,6 +68,7 @@ struct Sink {
     packets: RefCell<Vec<Input>>,
     commands: RefCell<Vec<u8>>,
     block: Cell<bool>,
+    events: RefCell<Vec<Event>>,
 }
 impl Queue for Sink {
     fn input(&self, p: Input) -> bool {
@@ -83,13 +88,16 @@ impl Queue for Sink {
     fn features(&self) -> u32 {
         0
     }
+    fn events(&self) -> impl Iterator<Item = Event> + '_ {
+        std::mem::take(&mut *self.events.borrow_mut()).into_iter()
+    }
 }
 
 struct Rig {
     host: MockHost,
     menu: StreamMenu<MockHost>,
     pad: Device,
-    pads: Pads<Device>,
+    input: PlayingInput<Device>,
     sink: Sink,
     now: u64,
 }
@@ -104,7 +112,7 @@ impl Rig {
         Self {
             host,
             menu,
-            pads: Pads::new(pad.clone()),
+            input: PlayingInput::new(Pads::new(pad.clone()), &s, &s.stream),
             pad,
             sink: Sink::default(),
             now: 0,
@@ -116,8 +124,15 @@ impl Rig {
             buttons: keys.into(),
             ..Default::default()
         });
-        self.pads.sample();
-        self.menu.frame(&mut self.pads, &self.sink, self.now, None)
+        let capture = self.input.sample(self.now);
+        self.menu.frame(
+            &mut self.input,
+            capture,
+            &self.sink,
+            self.now,
+            Size::default(),
+            Size::new(1280, 720),
+        )
     }
     fn press(&mut self, key: Button) {
         self.frame([key]);
@@ -126,7 +141,7 @@ impl Rig {
     fn activate(&mut self, a: Action) {
         let effects = self.menu.model.activate(a);
         self.menu
-            .apply(effects, &mut self.pads, &self.sink, self.now);
+            .apply(effects, &mut self.input, &self.sink, self.now);
     }
     fn wait_job(&mut self) {
         for _ in 0..500 {
@@ -144,6 +159,118 @@ impl Rig {
         self.frame([]);
         assert_eq!(self.menu.page().unwrap().title, "Quick Actions");
     }
+}
+
+#[test]
+fn sample_and_feedback_are_consumed_once() {
+    let mut s = Settings::default();
+    s.stream.rumble_force = 0.5;
+    let mut r = Rig::new(s);
+    r.frame([]);
+    r.sink.events.borrow_mut().push(Event::Rumble {
+        controller: 0,
+        low: 240,
+        high: 100,
+    });
+    r.frame([]);
+    assert_eq!(r.pad.3.get(), 2);
+    assert_eq!(r.pad.2.get().main, [120, 50]);
+    assert!(r.sink.events.borrow().is_empty());
+    r.open();
+    assert_eq!(r.pad.2.get(), input::Motors::default());
+}
+
+#[test]
+fn held_usb_escape_is_not_replayed_after_dismissal() {
+    let mut r = Rig::new(Settings::default());
+    let mut usb = Peripherals {
+        key_count: 1,
+        ..Default::default()
+    };
+    usb.keys[0].bits[0] = 1 << 41;
+    r.pad.1.set(usb);
+    r.frame([]);
+    r.now += 2000;
+    r.frame([]);
+    assert_eq!(r.menu.model.page(), Page::Quick);
+    r.press(B);
+    r.now += 2500;
+    r.frame([]);
+    assert!(!r.menu.visible());
+    let keys = r
+        .sink
+        .packets
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            Input::Key {
+                code: 27, pressed, ..
+            } => Some(*pressed),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(keys, [true, false]);
+}
+
+#[test]
+fn emergency_chord_wins_over_menu_and_obeys_input_only_quit_policy() {
+    for allowed in [false, true] {
+        let mut s = Settings::default();
+        s.stream.terminate_app_on_disconnect = true;
+        let mut r = Rig::new(s);
+        r.menu.set_quit_allowed(allowed);
+        assert_eq!(
+            r.frame([Lb, Rb, Back, Start]),
+            Outcome::Disconnect { quit: allowed }
+        );
+        assert!(!r.menu.visible());
+        r.menu.shutdown(|| {}).unwrap();
+        assert!(r.host.0.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn live_touch_gesture_and_pinch_use_playing_input_view() {
+    let mut s = Settings::default();
+    s.stream.keyboard_fingers = 2;
+    let mut r = Rig::new(s);
+    let mut sample = Peripherals {
+        touch_count: 2,
+        ..Default::default()
+    };
+    sample.touches[0] = artemis_pad::Finger {
+        id: 1,
+        x: 400,
+        y: 360,
+    };
+    sample.touches[1] = artemis_pad::Finger {
+        id: 2,
+        x: 880,
+        y: 360,
+    };
+    r.pad.1.set(sample);
+    r.frame([]);
+    assert_eq!(r.menu.model.page(), Page::Keyboard);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    r.press(B);
+    r.input.pinch = true;
+    r.pad.1.set(sample);
+    r.frame([]);
+    sample.touches[0].x = 160;
+    sample.touches[1].x = 1120;
+    r.pad.1.set(sample);
+    r.frame([]);
+    assert_eq!(r.input.transform.zoom, 2.);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    r.open();
+    assert_eq!(r.menu.live().zoom.zoom, 2.);
+    r.press(Rb);
+    r.press(Rb);
+    r.press(A);
+    assert_eq!(r.input.transform.zoom, 2.);
+    assert_eq!(r.input.transform.rotation as u16, 90);
 }
 
 #[test]
@@ -199,16 +326,14 @@ fn chord_is_local_and_failed_releases_block_menu_actions_until_retried() {
     let mut r = Rig::new(Settings::default());
     r.frame([A]);
     r.sink.packets.borrow_mut().clear();
-    r.frame([Start, Back]);
-    assert!(r.sink.packets.borrow().is_empty());
     r.sink.block.set(true);
     r.frame([Start, Back]);
+    r.frame([Start, Back]);
     r.press(A);
-    assert!(r.menu.release_pending);
+    assert!(r.sink.packets.borrow().is_empty());
     assert_eq!(r.menu.model.page(), Page::Quick);
     r.sink.block.set(false);
     r.frame([]);
-    assert!(!r.menu.release_pending);
     assert!(r
         .sink
         .packets
@@ -297,7 +422,7 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
     r.press(Rb);
     r.press(Rb);
     r.press(A);
-    assert_eq!(r.menu.transform().rotation as u16, 90);
+    assert_eq!(r.input.transform.rotation as u16, 90);
     assert_ne!(r.menu.live().profile.volume, s.stream.volume);
 }
 
@@ -345,7 +470,7 @@ fn commands_and_clipboard_use_separate_transports_and_stale_paste_is_ignored() {
 }
 
 #[test]
-fn confirmed_quit_runs_once_only_on_shutdown_and_joins() {
+fn confirmed_quit_is_only_an_intent_even_during_shutdown() {
     for quit in [false, true] {
         let mut r = Rig::new(Settings::default());
         r.open();
@@ -359,11 +484,7 @@ fn confirmed_quit_runs_once_only_on_shutdown_and_joins() {
         assert_eq!(r.frame([A]), Outcome::Disconnect { quit });
         assert!(r.host.0.lock().unwrap().is_empty());
         r.menu.shutdown(|| {}).unwrap();
-        let calls = r.host.0.lock().unwrap();
-        assert_eq!(calls.len(), usize::from(quit));
-        assert!(calls
-            .iter()
-            .all(|(path, id)| path.starts_with("/cancel") && *id != thread::current().id()));
+        assert!(r.host.0.lock().unwrap().is_empty());
     }
 }
 

@@ -117,14 +117,6 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         if let Some((_, handle)) = self.worker.take() {
             let _ = wait(handle, &mut pump);
         }
-        if matches!(self.outcome, Outcome::Disconnect { quit: true }) {
-            let mut host = self.host.clone();
-            let handle = spawn(move || {
-                host.cancel()?;
-                Ok(String::new())
-            })?;
-            wait(handle, &mut pump)?;
-        }
         Ok(())
     }
 }

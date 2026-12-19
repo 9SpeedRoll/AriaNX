@@ -2,33 +2,36 @@
 //! pad, display, overlay, video and benchmark dependencies. Only the Connection
 //! implementation needs native-stream. A test queue needs no native libraries.
 //!
-//! Construct StreamMenu::new(&settings, &effective_profile, &host) before play.
-//! Call configure once with the app name and working directory. After startup,
-//! sample pads once, then call frame(&mut pads, &connection, now_ms, plan.as_ref()).
-//! This replaces pads.submit. Route connection events to pads.feedback using the
-//! live rumble force. Keep pumping video and call observe with fresh statistics
-//! even while the menu is hidden. Draw page() over video on the same window.
+//! Construct StreamMenu::new(&settings, &effective_profile, &host) alongside
+//! PlayingInput. Call configure once with app name, working directory and
+//! launch size. Each connected frame, call input.sample(now_ms) once then
+//! menu.frame(&mut input, capture, &connection, now_ms, frame, screen).
+//! This drains feedback, handles local actions and submits gameplay. Use
+//! Size::default() for frame until decoded dimensions are known. Keep
+//! pumping video and call observe with fresh statistics even while hidden.
+//! Use input.mode and input.transform for presentation. Draw page() over video.
 //!
-//! Apply live() audio volume (keep input-only muted), scale(), transform(),
-//! full range and pacing in the media loop. Consume changes() for persistence
-//! or additional renderer options. The effective profile is session-local.
-//! Break playback on Disconnect or Exit. On every exit, disconnect pads, stop
-//! the connection, then call shutdown with an applet pump before dropping pads.
-//! Only confirmed quit runs host.cancel() there. Keep input-only audio muted.
+//! Apply live() volume, full range and pacing in media. Consume changes()
+//! for persistence. Call set_quit_allowed(false) and mute for input-only.
+//! Break playback on Disconnect or Exit. On every exit, disconnect input,
+//! stop the connection, then call shutdown with an applet pump before
+//! dropping input. Forward Disconnect { quit: true } as End::Quit for the
+//! parent's fresh UUID check. This module never cancels a host application.
 //! Link pad/native/pad.c and switch/preferences.c on Switch. A platform text
 //! applet can suspend playback, so reset video stall timers on return.
 use crate::{
     control::{Connected, Result, Transport},
     desktop::Desktop,
+    playing_input::{scale_mode, Capture, PlayingInput, BUTTONS as KEYS},
 };
 use artemis_benchmark::{self as bench, PerformanceLite, RuntimeMetadata, StreamSnapshot};
 use artemis_display as display;
-use artemis_input::{self as input, Button, Buttons, Chord, Gesture, MenuChords, Pad};
+use artemis_input::{Button, Buttons, Gesture, Pad};
 use artemis_overlay::{Action, Capabilities, Effect, Live, Overlay, Page};
-use artemis_pad::{Backend, FrameOptions, LocalEvent, Pads};
+use artemis_pad::{Backend, LocalEvent};
 use artemis_settings::{Profile, Settings};
-use artemis_stream::Input;
-use artemis_video::presentation::{DisplayTransform, PresentationPlan, ScaleMode};
+use artemis_stream::{Event, Input};
+use artemis_video::presentation::{DisplayTransform, ScaleMode, Size};
 use std::{
     path::{Path, PathBuf},
     thread::JoinHandle,
@@ -46,6 +49,9 @@ pub trait Queue {
     fn server(&self, index: u8) -> bool;
     fn text(&self, text: String) -> bool;
     fn features(&self) -> u32;
+    fn events(&self) -> impl Iterator<Item = Event> + '_ {
+        std::iter::empty()
+    }
 }
 #[cfg(feature = "native-stream")]
 impl Queue for crate::connection::Connection {
@@ -61,6 +67,9 @@ impl Queue for crate::connection::Connection {
     fn features(&self) -> u32 {
         self.features().unwrap_or_default()
     }
+    fn events(&self) -> impl Iterator<Item = Event> + '_ {
+        crate::connection::Connection::events(self)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,14 +82,9 @@ pub enum Outcome {
 pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     host: Connected<T>,
     model: Overlay,
-    menu: Chord,
-    chords: [MenuChords; input::MAX_CONTROLLERS],
     owner: Option<u32>,
-    pointer: input::PointerSettings,
-    swipe: bool,
-    layout: Vec<(Button, Button)>,
     changes: Vec<Action>,
-    release_pending: bool,
+    opening: bool,
     wait_neutral: bool,
     outcome: Outcome,
     view: view::View,
@@ -97,30 +101,8 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     _applet: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
-// Borealis settings ordinals, independent of libnx and GameStream bit values.
-const KEYS: [Button; 17] = {
-    use Button::*;
-    [
-        Lt, Lb, Lsb, Up, Right, Down, Left, Back, Guide, Start, Rsb, Y, B, A, X, Rb, Rt,
-    ]
-};
-fn buttons(ids: &[i32]) -> Buttons {
-    // A malformed saved binding must never turn into a shorter chord.
-    if ids.iter().any(|&i| i < 0 || i as usize >= KEYS.len()) {
-        return Buttons::default();
-    }
-    ids.iter().map(|&i| KEYS[i as usize]).collect()
-}
-fn chord(ids: &[i32], seconds: i32) -> Chord {
-    Chord {
-        buttons: buttons(ids),
-        hold_seconds: seconds.clamp(0, 5) as u32,
-    }
-}
-
 impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub fn new(settings: &Settings, profile: &Profile, host: &Connected<T>) -> Self {
-        let g = &settings.global;
         let mut model = Overlay::new(
             settings,
             profile.clone(),
@@ -131,49 +113,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             },
         );
         model.back(); // Begin with game focus, never with a menu on screen.
-        let p = settings.pointer.normalized();
-        let r = p.region;
-        let layout = if profile.mapping_layout_title == settings.builtin_layout_titles[1] {
-            use Button::*;
-            vec![(A, B), (B, A), (X, Y), (Y, X)]
-        } else {
-            settings
-                .mapping_layouts
-                .iter()
-                .find(|m| m.title == profile.mapping_layout_title)
-                .into_iter()
-                .flat_map(|m| &m.mapping)
-                .filter_map(|(from, to)| {
-                    Some((
-                        *KEYS.get(from.parse::<usize>().ok()?)?,
-                        *KEYS.get(to.parse::<usize>().ok()?)?,
-                    ))
-                })
-                .collect()
-        };
         Self {
             host: host.clone(),
             model,
-            menu: chord(
-                g.overlay_buttons.as_deref().unwrap_or(&[7, 9]),
-                g.overlay_hold_time,
-            ),
-            chords: std::array::from_fn(|_| MenuChords::default()),
             owner: None,
-            pointer: input::PointerSettings {
-                natural_scrolling: p.natural_scrolling,
-                tap_to_click: p.tap_to_click,
-                two_finger_right_click: p.two_finger_right_click,
-                sensitivity: [p.sensitivity_x, p.sensitivity_y],
-                scroll_sensitivity: p.scroll_sensitivity,
-                drag_threshold: p.drag_threshold,
-                region: [r.left, r.top, r.right, r.bottom],
-                ..Default::default()
-            },
-            swipe: !g.disable_overlay_swipe,
-            layout,
             changes: vec![],
-            release_pending: false,
+            opening: false,
             wait_neutral: false,
             outcome: Outcome::Continue,
             view: Default::default(),
@@ -205,20 +150,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.changes.drain(..)
     }
     pub fn scale(&self) -> ScaleMode {
-        match self.live().profile.scale_mode {
-            artemis_settings::ScaleMode::Fit => ScaleMode::Fit,
-            artemis_settings::ScaleMode::Fill => ScaleMode::Fill,
-            artemis_settings::ScaleMode::Stretch => ScaleMode::Stretch,
-        }
-    }
-    pub fn transform(&self) -> DisplayTransform {
-        let l = self.live();
-        DisplayTransform {
-            rotation: l.rotation,
-            zoom: l.zoom.zoom,
-            pan: [l.zoom.pan_x, l.zoom.pan_y],
-        }
-        .normalized()
+        scale_mode(&self.live().profile)
     }
     pub fn visible(&self) -> bool {
         self.model.page() != Page::Closed
@@ -246,7 +178,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         }
         self.model.show(page);
         self.owner = None;
-        self.release_pending = true;
+        self.opening = true;
         self.wait_neutral = true;
         self.view = Default::default();
     }
@@ -288,202 +220,161 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.model.platform = rows;
     }
 
-    fn configure_pads<B: Backend>(&self, pads: &mut Pads<B>) {
-        let live = self.live();
-        let p = &live.profile;
-        pads.mapping.deadzones = [p.deadzone_left, p.deadzone_right];
-        pads.mapping.guide = buttons(&live.guide_buttons);
-        if pads.mapping.layout != self.layout {
-            pads.mapping.layout.clone_from(&self.layout);
+    // PlayingInput owns pinch and remembered zoom. Refresh the overlay's
+    // slider model on entry without applying UI edits to the session.
+    fn sync_zoom(&mut self, transform: DisplayTransform) {
+        let z = self.live().zoom;
+        if self.model.page() != Page::Quick
+            || (transform.zoom == z.zoom && transform.pan == [z.pan_x, z.pan_y])
+        {
+            return;
         }
-        pads.input.controllers.motion.enabled = p.forward_motion;
-        pads.input.controllers.motion.allow_console = p.console_motion_fallback;
+        self.model.select_tab(Page::Display);
+        self.model.slide(Action::Zoom, (transform.zoom - 1.) / 3.);
+        self.model.slide(Action::PanX, (transform.pan[0] + 1.) / 2.);
+        self.model.slide(Action::PanY, (transform.pan[1] + 1.) / 2.);
+        self.model.select_tab(Page::Quick);
     }
 
-    fn game<B: Backend>(
-        &mut self,
-        pads: &mut Pads<B>,
-        q: &impl Queue,
-        now: u64,
-        plan: Option<&PresentationPlan>,
-    ) {
-        let l = self.live();
-        let p = &l.profile;
-        let mode = match p.pointer_mode {
-            artemis_settings::PointerMode::Multitouch => input::PointerMode::MultiTouch,
-            artemis_settings::PointerMode::Absolute => input::PointerMode::Absolute,
-            artemis_settings::PointerMode::AbsoluteSwapped => input::PointerMode::AbsoluteSwapped,
-            artemis_settings::PointerMode::NaturalTrackpad => input::PointerMode::TrackpadNatural,
-            artemis_settings::PointerMode::GamingTrackpad => input::PointerMode::TrackpadGaming,
-            artemis_settings::PointerMode::Disabled => input::PointerMode::Disabled,
-        };
-        let options = FrameOptions {
-            map: &|xy| plan.map_or(Some(xy), |plan| plan.local_to_stream(xy)),
-            rotate: &|xy| plan.map_or(xy, |plan| plan.rotation.local_vector_to_stream(xy)),
-            touch: input::TouchContext {
-                mouse: l.mouse_settings(),
-                pointer: input::PointerSettings {
-                    mode,
-                    ..self.pointer
-                },
-                overlay_swipe: self.swipe,
-                native_touch: q.features() & artemis_stream::PEN_TOUCH_EVENTS != 0,
-                keyboard_fingers: usize::try_from(p.keyboard_fingers)
-                    .ok()
-                    .filter(|n| (3..=5).contains(n)),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut open = None;
-        pads.submit_frame(
-            now,
-            &options,
-            |packet| q.input(packet),
-            |event| match event {
-                LocalEvent::Gesture(Gesture::OpenOverlay) => open = Some(Page::Quick),
-                LocalEvent::Gesture(Gesture::ShowKeyboard) => open = Some(Page::Keyboard),
-                _ => {}
-            },
-        );
-        if let Some(page) = open {
-            self.show(page);
-        }
+    fn begin_overlay<B: Backend>(&mut self, input: &mut PlayingInput<B>) {
+        self.opening = false;
+        self.sync_zoom(input.transform);
+        input.set_keyboard_open(self.model.page() == Page::Keyboard);
+        input.pause_gameplay();
     }
 
-    /// Accept an already sampled frame. Never also submit that frame to Pads.
+    /// Consume one capture from PlayingInput::sample. Do not submit again.
     pub fn frame<B: Backend>(
         &mut self,
-        pads: &mut Pads<B>,
+        input: &mut PlayingInput<B>,
+        capture: Capture,
         q: &impl Queue,
         now: u64,
-        plan: Option<&PresentationPlan>,
+        frame: Size,
+        screen: Size,
     ) -> Outcome {
         if self.outcome != Outcome::Continue {
             return self.outcome;
         }
         self.stop_rumble(now);
-        self.configure_pads(pads);
-        self.model.connected = pads.samples().len() as i32;
-        let effects = self.poll_worker();
-        self.apply(effects, pads, q, now);
-        let mouse = chord(&self.live().mouse_buttons, self.live().mouse_hold);
-        let mut trigger = None;
-        let mut pending_chord = false;
-        for (slot, chords) in self.chords.iter_mut().enumerate() {
-            let down = pads
-                .samples()
-                .get(slot)
-                .map(|s| s.pad.buttons)
-                .unwrap_or_default();
-            let open = chords.update(down, self.menu, mouse, false, now);
-            pending_chord |= (self.menu.hold_seconds == 0 && down.matches(self.menu.buttons))
-                || (mouse.hold_seconds == 0 && down.matches(mouse.buttons));
-            if open.overlay {
-                trigger = Some((Page::Quick, slot));
-            } else if open.mouse && trigger.is_none() {
-                trigger = Some((Page::Mouse, slot));
-            }
+        for event in q.events() {
+            input.feedback(event, now);
         }
-        let usb = &pads.peripherals;
-        let escape = usb.keys[..(usb.key_count as usize).min(usb.keys.len())]
-            .last()
-            .is_some_and(|k| k.bits[0] & (1 << 41) != 0);
-        let escape_open = self.chords[0].escape(escape, now);
-        if !self.visible() && !self.wait_neutral {
-            if let Some((page, slot)) = trigger {
-                self.show(page);
-                self.owner = Some(pads.samples()[slot].device);
-            } else if escape_open {
-                self.open();
-            } else if pending_chord {
-                // MenuChords fires on the second sample. Suppress the first
-                // complete zero-hold combination instead of leaking it to play.
-                pads.input
-                    .keyboard
-                    .poll(now, artemis_overlay::stream_sink(|p| q.input(p)));
-                return self.outcome;
-            }
+        self.model.connected = capture.controllers as i32;
+        if capture.quit {
+            self.outcome = Outcome::Disconnect {
+                quit: self.model.caps.can_quit && self.live().profile.terminate_app_on_disconnect,
+            };
+            input.pause(|packet| q.input(packet));
+            return self.outcome;
         }
-        let raw = pads
-            .samples()
-            .iter()
-            .find(|s| Some(s.device) == self.owner)
-            .or_else(|| pads.samples().first())
-            .map(|s| s.pad)
-            .unwrap_or_default();
-        if self.release_pending {
-            self.release_pending = !pads.pause(|packet| q.input(packet));
-            if self.release_pending {
-                return self.outcome;
-            }
+        if !self.visible() && !self.wait_neutral && (capture.overlay || capture.mouse) {
+            self.show(if capture.overlay {
+                Page::Quick
+            } else {
+                Page::Mouse
+            });
+            self.owner = capture.opener;
         }
+        if self.opening {
+            self.begin_overlay(input);
+        }
+        if !input.flush_release(|packet| q.input(packet)) {
+            return self.outcome;
+        }
+        let raw = input.menu_pad(self.owner);
         if self.wait_neutral {
-            if raw.buttons != Buttons::default() || pads.peripherals.touch_count != 0 {
+            if raw.buttons != Buttons::default() || input.peripherals().touch_count != 0 {
+                input.poll_keys(now, |p| q.input(p));
                 return self.outcome;
             }
             self.wait_neutral = false;
             self.view.reset_input();
         }
+        let effects = self.poll_worker();
+        self.apply(effects, input, q, now);
         if !self.visible() {
-            self.game(pads, q, now, plan);
+            let mut open = None;
+            input.submit(
+                now,
+                q.features(),
+                frame,
+                screen,
+                |packet| q.input(packet),
+                |event| match event {
+                    LocalEvent::Gesture(Gesture::OpenOverlay) => open = Some(Page::Quick),
+                    LocalEvent::Gesture(Gesture::ShowKeyboard) if open.is_none() => {
+                        open = Some(Page::Keyboard)
+                    }
+                    // PlayingInput applies pinch directly to its presentation transform.
+                    _ => {}
+                },
+            );
+            if let Some(page) = open {
+                self.show(page);
+                self.begin_overlay(input);
+            }
         } else {
-            pads.input
-                .keyboard
-                .poll(now, artemis_overlay::stream_sink(|p| q.input(p)));
+            input.poll_keys(now, |packet| q.input(packet));
             if self.model.page() == Page::Diagnostics {
-                let mut states = [Pad::default(); input::MAX_CONTROLLERS];
-                for (dest, s) in states.iter_mut().zip(pads.samples()) {
-                    *dest = s.pad;
-                }
-                let count = pads.samples().len();
-                pads.input
-                    .controllers
-                    .sample(&states[..count], &pads.mapping);
-                self.model.diagnostics = pads.input.controllers.diagnostics(self.model.slot());
+                self.model.diagnostics = input.sample_diagnostics(self.model.slot());
             }
             let before = self.model.page();
-            let effects = self
-                .view
-                .update(&mut self.model, raw, &pads.peripherals, now);
-            self.apply(effects, pads, q, now);
+            let effects = self.view.update(
+                &mut self.model,
+                raw,
+                capture.pressed,
+                input.peripherals(),
+                now,
+            );
+            self.apply(effects, input, q, now);
             if before != self.model.page() {
+                input.set_keyboard_open(self.model.page() == Page::Keyboard);
                 self.view.reset_touch();
             }
             if self.model.page() == Page::Mouse && !self.wait_neutral {
                 self.model
-                    .mouse_frame(&mut pads.input.mouse, raw, now, |p| q.input(p));
+                    .mouse_frame(input.mouse(), raw, now, |packet| q.input(packet));
             }
         }
-        if self.release_pending {
-            self.release_pending = !pads.pause(|packet| q.input(packet));
-        }
+        input.flush_release(|packet| q.input(packet));
         self.outcome
     }
 
     fn apply<B: Backend>(
         &mut self,
         effects: Vec<Effect>,
-        pads: &mut Pads<B>,
+        input: &mut PlayingInput<B>,
         q: &impl Queue,
         now: u64,
     ) {
         for effect in effects {
             match effect {
                 Effect::ReleaseInput => {
-                    self.release_pending = true;
+                    input.request_release();
                     self.wait_neutral = true;
                 }
                 Effect::Dismiss => self.view = Default::default(),
                 Effect::Disconnect { quit } => self.outcome = Outcome::Disconnect { quit },
                 Effect::Changed(action) => {
+                    let live = self.live();
+                    match action {
+                        Action::GuideButtons | Action::MouseButtons | Action::MouseHold => input
+                            .set_chords(&live.guide_buttons, &live.mouse_buttons, live.mouse_hold),
+                        Action::Zoom
+                        | Action::PanX
+                        | Action::PanY
+                        | Action::ResetZoom
+                        | Action::Rotate => input.set_view(live.zoom, live.rotation),
+                        _ => input.update_profile(&live.profile),
+                    }
                     if !self.changes.contains(&action) {
                         self.changes.push(action);
                     }
                 }
                 Effect::Key(_) | Effect::Shortcut(_) => {
-                    let ok = effect.send_keys(&mut pads.input.keyboard, now, |p| q.input(p))
-                        == Some(Ok(()));
+                    let ok =
+                        effect.send_keys(input.keyboard(), now, |p| q.input(p)) == Some(Ok(()));
                     self.model.report(effect, ok);
                     if !ok {
                         self.view.notice("Key input failed");
@@ -501,10 +392,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                     duration_ms,
                 } => {
                     self.stop_rumble(u64::MAX);
-                    for (i, s) in pads.samples().iter().enumerate() {
-                        if slot.is_none_or(|slot| slot == i) && view::rumble(s.device, strength) {
+                    for (i, device) in input.devices().enumerate() {
+                        if slot.is_none_or(|slot| slot == i) && view::rumble(device, strength) {
                             self.rumble
-                                .push((s.device, now.saturating_add(duration_ms.into())));
+                                .push((device, now.saturating_add(duration_ms.into())));
                         }
                     }
                     if self.rumble.is_empty() {

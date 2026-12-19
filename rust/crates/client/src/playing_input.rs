@@ -5,7 +5,7 @@ use artemis_input::{
     Button, Buttons, Chord, Diagnostics, Keyboard, MenuChords, Mouse, MouseSettings, Pad,
     PointerMode, PointerSettings, TouchContext, TouchProfile, MAX_CONTROLLERS,
 };
-use artemis_pad::{stream_input, Backend, FrameOptions, LocalEvent, Pads};
+use artemis_pad::{stream_input, Backend, FrameOptions, LocalEvent, Pads, Peripherals};
 use artemis_settings::{self as settings, Profile, Settings, ZoomPan};
 use artemis_stream::{Event, Input, PEN_TOUCH_EVENTS};
 use artemis_video::presentation::{DisplayTransform, PresentationPlan, Rotation, ScaleMode, Size};
@@ -72,6 +72,14 @@ fn view(zoom: ZoomPan, rotation: Rotation) -> DisplayTransform {
     }
 }
 
+pub(crate) fn scale_mode(p: &Profile) -> ScaleMode {
+    match p.scale_mode {
+        settings::ScaleMode::Fit => ScaleMode::Fit,
+        settings::ScaleMode::Fill => ScaleMode::Fill,
+        settings::ScaleMode::Stretch => ScaleMode::Stretch,
+    }
+}
+
 /// Physical buttons before UI swaps. Feed pressed edges to Overlay::press.
 /// Check quit first, and use cancel only while waiting for stream startup.
 #[derive(Default, Debug, Clone, Copy)]
@@ -81,6 +89,8 @@ pub struct Capture {
     pub cancel: bool,
     pub overlay: bool,
     pub mouse: bool,
+    /// Physical device that opened this menu. None for USB Escape.
+    pub opener: Option<u32>,
     pub buttons: Buttons,
     pub pressed: Buttons,
 }
@@ -192,11 +202,7 @@ impl<B: Backend> PlayingInput<B> {
         let old_mode = self.mode;
         let old_pointer = self.touch.pointer.mode;
         let old_force = self.force;
-        self.mode = match p.scale_mode {
-            settings::ScaleMode::Fit => ScaleMode::Fit,
-            settings::ScaleMode::Fill => ScaleMode::Fill,
-            settings::ScaleMode::Stretch => ScaleMode::Stretch,
-        };
+        self.mode = scale_mode(p);
         self.touch.pointer.mode = match p.pointer_mode {
             Mode::Multitouch => PointerMode::MultiTouch,
             Mode::Absolute => PointerMode::Absolute,
@@ -291,6 +297,9 @@ impl<B: Backend> PlayingInput<B> {
             let opened = player
                 .menu
                 .update(b, self.overlay, self.mouse, false, now_ms);
+            if !result.overlay && (opened.overlay || (opened.mouse && !result.mouse)) {
+                result.opener = Some(sample.device);
+            }
             result.overlay |= opened.overlay;
             result.mouse |= opened.mouse;
             // Capture from the first full match through the final member's
@@ -330,6 +339,7 @@ impl<B: Backend> PlayingInput<B> {
         if self.escape.escape(esc, now_ms) {
             self.escape_captured = true;
             result.overlay = true;
+            result.opener = None;
         }
         result.overlay &= !result.quit;
         result.mouse &= !result.quit && !result.overlay;
@@ -357,7 +367,7 @@ impl<B: Backend> PlayingInput<B> {
         {
             self.release_pending = true;
         }
-        if self.release_pending && !self.pause(&mut send) {
+        if !self.flush_release(&mut send) {
             return false;
         }
         self.viewport = Some((frame, screen));
@@ -390,6 +400,19 @@ impl<B: Backend> PlayingInput<B> {
     pub fn feedback(&mut self, event: Event, now_ms: u64) -> bool {
         self.pads.feedback(event, self.force, now_ms)
     }
+    /// A page transition can release overlay-owned keys even while gameplay
+    /// is already paused. Retry a rejected release before accepting new input.
+    pub(crate) fn request_release(&mut self) {
+        self.release_pending = true;
+    }
+    /// A complete chord may already have paused gameplay on its first
+    /// sample. Do not release a second time when the hold threshold fires.
+    pub(crate) fn pause_gameplay(&mut self) {
+        self.release_pending |= !self.paused;
+    }
+    pub(crate) fn flush_release(&mut self, send: impl FnMut(Input) -> bool) -> bool {
+        !self.release_pending || self.pause(send)
+    }
     pub fn pause(&mut self, send: impl FnMut(Input) -> bool) -> bool {
         self.paused = true;
         self.release_pending = !self.pads.pause(send);
@@ -401,6 +424,34 @@ impl<B: Backend> PlayingInput<B> {
 
     pub fn diagnostics(&self, slot: usize) -> Option<Diagnostics> {
         self.pads.input.controllers.diagnostics(slot)
+    }
+    pub(crate) fn sample_diagnostics(&mut self, slot: usize) -> Option<Diagnostics> {
+        let samples = self.pads.samples();
+        let mut states = [Pad::default(); MAX_CONTROLLERS];
+        for (dest, sample) in states.iter_mut().zip(samples) {
+            *dest = sample.pad;
+        }
+        let count = samples.len();
+        let handheld = samples.first().is_some_and(|s| s.handheld);
+        self.pads.input.controllers.handheld = handheld;
+        self.pads
+            .input
+            .controllers
+            .sample(&states[..count], &self.pads.mapping);
+        self.diagnostics(slot)
+    }
+    pub(crate) fn peripherals(&self) -> &Peripherals {
+        &self.pads.peripherals
+    }
+    pub(crate) fn devices(&self) -> impl Iterator<Item = u32> + '_ {
+        self.pads.samples().iter().map(|s| s.device)
+    }
+    pub(crate) fn menu_pad(&self, owner: Option<u32>) -> Pad {
+        self.pads
+            .samples()
+            .iter()
+            .find(|s| Some(s.device) == owner)
+            .map_or_else(|| self.primary(), |s| s.pad)
     }
 
     pub fn primary(&self) -> Pad {

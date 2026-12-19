@@ -9,13 +9,13 @@ pub(super) struct View {
     touching: bool,
     touch_x: usize,
     message: Option<&'static str>,
-    capture: Option<Capture>,
+    capture: Option<BindingCapture>,
     players: Option<usize>,
     text: bool,
     key: usize,
     scroll: Option<usize>,
 }
-struct Capture {
+struct BindingCapture {
     action: Action,
     start: Option<u64>,
     ids: Vec<i32>,
@@ -92,7 +92,7 @@ impl View {
         self.reset_touch();
     }
     pub fn capture(&mut self, action: Action) {
-        self.capture = Some(Capture {
+        self.capture = Some(BindingCapture {
             action,
             start: None,
             ids: vec![],
@@ -164,9 +164,9 @@ impl View {
         } else if page == Page::Keyboard {
             let mut out = display::Page::rows(
                 title(page),
-                keys(live.profile.keyboard_type)
-                    .into_iter()
-                    .map(|key| input::key_symbol(key).unwrap_or_else(|| format!("{key:X}"))),
+                keys(live.profile.keyboard_type).into_iter().map(|key| {
+                    artemis_input::key_symbol(key).unwrap_or_else(|| format!("{key:X}"))
+                }),
             );
             out.selected = self.key;
             out
@@ -215,7 +215,7 @@ impl View {
         Some(out)
     }
 
-    fn edge(&mut self, pad: Pad, now: u64, stick: bool) -> Option<Button> {
+    fn edge(&mut self, pad: Pad, pressed: Buttons, now: u64, stick: bool) -> Option<Button> {
         use Button::*;
         let [x, y] = pad.left;
         let held: Buttons = KEYS
@@ -234,7 +234,14 @@ impl View {
             .collect();
         let edge = [B, A, X, Y, Lb, Rb, Back, Lt, Up, Down, Left, Right]
             .into_iter()
-            .find(|&b| held.has(b) && !self.previous.has(b));
+            .find(|&b| {
+                held.has(b)
+                    && if pad.buttons.has(b) {
+                        pressed.has(b)
+                    } else {
+                        !self.previous.has(b)
+                    }
+            });
         self.previous = held;
         if edge.is_some() {
             self.repeat = now.saturating_add(350);
@@ -251,12 +258,13 @@ impl View {
         &mut self,
         m: &mut Overlay,
         pad: Pad,
+        pressed: Buttons,
         peripherals: &Peripherals,
         now: u64,
     ) -> Vec<Effect> {
         use Button::*;
         let page = m.page();
-        let edge = self.edge(pad, now, page != Page::Mouse);
+        let edge = self.edge(pad, pressed, now, page != Page::Mouse);
         let p = &m.live().profile;
         let accept = if p.swap_ui_ab { B } else { A };
         let cancel = if p.swap_ui_ab { A } else { B };
