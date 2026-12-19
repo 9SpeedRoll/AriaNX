@@ -1,0 +1,202 @@
+// Keep libnx bitfields, inline driver operations and DMA allocation in C.
+// Rust owns packet handling, mixing, buffering and the retry budget.
+#include <switch.h>
+#include <malloc.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { FRAMES = 600, BUFFERS = 5, CHANNELS = 2, BLOCK = FRAMES * CHANNELS * sizeof(s16) };
+typedef struct {
+    AudioDriver driver;
+    AudioDriverWaveBuf waves[BUFFERS];
+    u8 *pool;
+    u32 submitted;
+    bool initialized, created, started, voice, filled;
+} Device;
+
+static void device_close(Device *d) {
+    if (d->voice) {
+        audrvVoiceStop(&d->driver, 0);
+        audrvUpdate(&d->driver);
+    }
+    if (d->started) audrenStopAudioRenderer();
+    if (d->created) audrvClose(&d->driver);
+    if (d->initialized) audrenExit();
+    // Only release the DMA pool once the renderer no longer references it.
+    free(d->pool);
+    free(d);
+}
+
+static Device *device_open(void) {
+    static const AudioRendererConfig config = {
+        .output_rate = AudioRendererOutputRate_48kHz,
+        .num_voices = 24, .num_sinks = 1, .num_mix_objs = 1, .num_mix_buffers = 2,
+    };
+    static const u8 channels[CHANNELS] = {0, 1};
+    Device *d = calloc(1, sizeof(*d));
+    if (!d) return NULL;
+    const size_t align = AUDREN_MEMPOOL_ALIGNMENT;
+    const size_t size = (BUFFERS * BLOCK + align - 1) & ~(align - 1);
+    d->pool = memalign(align, size);
+    if (!d->pool || R_FAILED(audrenInitialize(&config))) goto fail;
+    d->initialized = true;
+    if (R_FAILED(audrvCreate(&d->driver, &config, CHANNELS))) goto fail;
+    d->created = true;
+    for (int i = 0; i < BUFFERS; ++i) {
+        d->waves[i].data_raw = d->pool;
+        d->waves[i].size = size;
+        d->waves[i].start_sample_offset = i * FRAMES;
+        d->waves[i].end_sample_offset = (i + 1) * FRAMES;
+    }
+    int id = audrvMemPoolAdd(&d->driver, d->pool, size);
+    if (id < 0 || !audrvMemPoolAttach(&d->driver, id)) goto fail;
+    if (audrvDeviceSinkAdd(&d->driver, AUDREN_DEFAULT_DEVICE_NAME, CHANNELS, channels) < 0) goto fail;
+    if (R_FAILED(audrenStartAudioRenderer())) goto fail;
+    d->started = true;
+    if (!audrvVoiceInit(&d->driver, 0, CHANNELS, PcmFormat_Int16, 48000)) goto fail;
+    d->voice = true;
+    audrvVoiceSetDestinationMix(&d->driver, 0, AUDREN_FINAL_MIX_ID);
+    for (int i = 0; i < CHANNELS; ++i)
+        for (int j = 0; j < CHANNELS; ++j)
+            audrvVoiceSetMixFactor(&d->driver, 0, i == j ? 1.0f : 0.0f, i, j);
+    audrvVoiceStart(&d->driver, 0);
+    if (R_FAILED(audrvUpdate(&d->driver))) goto fail;
+    return d;
+fail:
+    device_close(d);
+    return NULL;
+}
+
+static bool device_clear(Device *d) {
+    audrvVoiceStop(&d->driver, 0);
+    d->submitted = 0;
+    d->filled = false;
+    if (R_FAILED(audrvUpdate(&d->driver))) return false;
+    audrvVoiceStart(&d->driver, 0);
+    return true;
+}
+
+static int device_queued(Device *d) {
+    if (R_FAILED(audrvUpdate(&d->driver))) return -1;
+    // Both counters wrap at 32 bits. A valid difference fits the pool.
+    u32 queued = d->submitted - audrvVoiceGetPlayedSampleCount(&d->driver, 0);
+    return queued <= BUFFERS * FRAMES ? (int)queued : -1;
+}
+
+static int device_write(Device *d, const s16 *pcm) {
+    if (R_FAILED(audrvUpdate(&d->driver))) return -1;
+    for (int i = 0; i < BUFFERS; ++i) {
+        AudioDriverWaveBuf *wave = &d->waves[i];
+        if (wave->state != AudioDriverWaveBufState_Free &&
+            wave->state != AudioDriverWaveBufState_Done) continue;
+        u8 *dst = d->pool + i * BLOCK;
+        memcpy(dst, pcm, BLOCK);
+        armDCacheFlush(dst, BLOCK);
+        // libnx considers a started voice playing as soon as it has a buffer.
+        // Check for an underrun before attaching the next wave.
+        bool restart = d->filled && !audrvVoiceIsPlaying(&d->driver, 0);
+        if (!audrvVoiceAddWaveBuf(&d->driver, 0, wave)) return -1;
+        d->submitted += FRAMES;
+        if (restart) audrvVoiceStart(&d->driver, 0);
+        if (R_FAILED(audrvUpdate(&d->driver))) return -1;
+        d->filled = true;
+        return restart ? 1 : 0;
+    }
+    return 2;
+}
+
+// One synchronous command slot. Rust serializes requests with &mut self.
+// No caller-owned pointers cross the thread boundary and no PCM can build up
+// behind the five device buffers. The reply carries the actual driver result.
+typedef enum { IDLE, OPEN, QUEUED, WRITE, WAIT, CLEAR, CLOSE } Command;
+typedef struct {
+    Thread thread;
+    Mutex mutex;
+    CondVar changed;
+    Command command;
+    int result;
+    s16 pcm[FRAMES * CHANNELS];
+} Worker;
+
+static void audio_thread(void *arg) {
+    Worker *w = arg;
+    Device *device = device_open();
+    mutexLock(&w->mutex);
+    w->result = device != NULL;
+    w->command = IDLE;
+    condvarWakeOne(&w->changed);
+    while (device) {
+        while (w->command == IDLE) condvarWait(&w->changed, &w->mutex);
+        switch (w->command) {
+        case QUEUED: w->result = device_queued(device); break;
+        case WRITE: w->result = device_write(device, w->pcm); break;
+        case CLEAR: w->result = device_clear(device); break;
+        case WAIT:
+            // Never wait indefinitely for a stalled renderer.
+            eventWait(audrenGetFrameEvent(), 5000000ULL);
+            w->result = 0;
+            break;
+        case CLOSE:
+            device_close(device);
+            device = NULL;
+            w->result = 0;
+            break;
+        default: w->result = -1; break;
+        }
+        w->command = IDLE;
+        condvarWakeOne(&w->changed);
+    }
+    mutexUnlock(&w->mutex);
+}
+
+static int request(Worker *w, Command command, const s16 *pcm) {
+    mutexLock(&w->mutex);
+    if (command != OPEN) {
+        if (pcm) memcpy(w->pcm, pcm, BLOCK);
+        w->command = command;
+        condvarWakeOne(&w->changed);
+    }
+    while (w->command != IDLE) condvarWait(&w->changed, &w->mutex);
+    int result = w->result;
+    mutexUnlock(&w->mutex);
+    return result;
+}
+
+static void join_worker(Worker *w) {
+    // Never release storage while the owner could still reference it.
+    if (R_FAILED(threadWaitForExit(&w->thread))) return;
+    threadClose(&w->thread);
+    free(w);
+}
+
+Worker *ar_audio_open(size_t frames, size_t buffers) {
+    if (frames != FRAMES || buffers != BUFFERS) return NULL;
+    Worker *w = calloc(1, sizeof(*w));
+    if (!w) return NULL;
+    mutexInit(&w->mutex);
+    condvarInit(&w->changed);
+    w->command = OPEN;
+    if (R_FAILED(threadCreate(&w->thread, audio_thread, w, NULL, 0x10000, 0x2b, -2))) {
+        free(w);
+        return NULL;
+    }
+    if (R_FAILED(threadStart(&w->thread))) {
+        threadClose(&w->thread);
+        free(w);
+        return NULL;
+    }
+    if (!request(w, OPEN, NULL)) {
+        join_worker(w);
+        return NULL;
+    }
+    return w;
+}
+
+int ar_audio_queued(Worker *w) { return request(w, QUEUED, NULL); }
+int ar_audio_write(Worker *w, const s16 *pcm) { return request(w, WRITE, pcm); }
+bool ar_audio_clear(Worker *w) { return request(w, CLEAR, NULL) == 1; }
+void ar_audio_wait(Worker *w) { request(w, WAIT, NULL); }
+void ar_audio_close(Worker *w) {
+    request(w, CLOSE, NULL);
+    join_worker(w);
+}

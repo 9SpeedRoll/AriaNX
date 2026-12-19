@@ -1,0 +1,395 @@
+//! Blocking HTTP/1.1 for the Switch's patched std::net. One direct connection
+//! per request, with no environment proxy, redirect or connection reuse.
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
+    time::{Duration, Instant},
+};
+
+use crate::{Cancellation, Error, Request, Transport, CANCEL_POLL};
+
+mod workers;
+static NETWORK: workers::Network = workers::Network::new();
+
+/// Permanently stop the Switch transport, wait for active requests to release
+/// their sockets and join every resolver. Safe to call more than once.
+///
+/// Call on the main thread after signalling cancellation and before returning
+/// to libnx for socketExit(). Never call from a request's cancellation callback.
+/// A pending OS lookup may delay shutdown beyond its original request deadline.
+pub fn shutdown_switch_transport() {
+    NETWORK.shutdown();
+}
+
+const MAX_INFORMATIONAL: usize = 8;
+const MAX_HEAD_BYTES: usize = 32 * 1024;
+
+impl Transport {
+    pub(super) fn send_inner(
+        &self,
+        request: Request<'_>,
+        cancelled: Cancellation<'_>,
+    ) -> Result<Vec<u8>, Error> {
+        // Declared first so all sockets and channel receivers drop before
+        // shutdown is allowed to return, including on errors and cancellation.
+        let guard = NETWORK.begin()?;
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(request.timeout_ms.into());
+        let connect_ms = request.connect_timeout_ms.unwrap_or(request.timeout_ms);
+        let connect_by = deadline.min(start + Duration::from_millis(connect_ms.into()));
+        let uri = request.uri(self.tls.is_some())?;
+        let authority = uri.authority().ok_or(Error::InvalidRequest)?;
+        let (host, port) = crate::address(authority, self.tls.is_some())?;
+        let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
+        if !target.starts_with('/') {
+            return Err(Error::InvalidRequest);
+        }
+        let stream = Socket {
+            tcp: connect(&guard, host, port, connect_by, cancelled)?,
+            deadline,
+            cancelled,
+        };
+
+        #[cfg(any(not(target_os = "horizon"), feature = "switch-tls"))]
+        if let Some(config) = &self.tls {
+            use crate::rustls::{pki_types::ServerName, ClientConnection, StreamOwned};
+
+            let name = ServerName::try_from(host).map_err(|_| Error::InvalidRequest)?;
+            let mut tls =
+                ClientConnection::new(config.clone(), name.to_owned()).map_err(|_| Error::Tls)?;
+            let mut stream = stream;
+            stream.deadline = connect_by;
+            tls.complete_io(&mut stream)
+                .map_err(|e| match io_error(e) {
+                    Error::Timeout => Error::Timeout,
+                    Error::Cancelled => Error::Cancelled,
+                    _ => Error::Tls,
+                })?;
+            if tls.is_handshaking() {
+                return Err(Error::Tls);
+            }
+            stream.deadline = deadline;
+            return exchange(
+                StreamOwned::new(tls, stream),
+                authority.as_str(),
+                target,
+                request,
+            );
+        }
+        exchange(stream, authority.as_str(), target, request)
+    }
+}
+
+fn connect(
+    guard: &workers::RequestGuard<'_>,
+    host: &str,
+    port: u16,
+    deadline: Instant,
+    cancelled: Cancellation<'_>,
+) -> Result<TcpStream, Error> {
+    if cancelled.is_none() {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return dial([SocketAddr::new(ip, port)], deadline);
+        }
+    }
+    let host = host.to_owned();
+    run_worker(guard, deadline, cancelled, move || {
+        let addresses = (host.as_str(), port)
+            .to_socket_addrs()
+            .map_err(|_| Error::Connection)?;
+        dial(addresses, deadline)
+    })
+}
+
+fn run_worker(
+    guard: &workers::RequestGuard<'_>,
+    deadline: Instant,
+    cancelled: Cancellation<'_>,
+    task: impl FnOnce() -> Result<TcpStream, Error> + Send + 'static,
+) -> Result<TcpStream, Error> {
+    poll_timeout(deadline, cancelled)?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    guard.spawn(|| {
+        std::thread::Builder::new().spawn(move || {
+            // A late socket is dropped here without receiving any credentials.
+            let _ = tx.send(task());
+        })
+    })?;
+    loop {
+        let wait = poll_timeout(deadline, cancelled)?;
+        match rx.recv_timeout(wait) {
+            Ok(result) => return result,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(Error::Connection),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+        }
+    }
+}
+
+fn dial(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    deadline: Instant,
+) -> Result<TcpStream, Error> {
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, remaining(deadline)?) {
+            Ok(stream) => return Ok(stream),
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => return Err(Error::Timeout),
+            Err(_) => continue,
+        }
+    }
+    Err(Error::Connection)
+}
+
+fn poll_timeout(deadline: Instant, cancelled: Cancellation<'_>) -> Result<Duration, Error> {
+    match cancelled {
+        Some(check) if check() => Err(Error::Cancelled),
+        Some(_) => Ok(remaining(deadline)?.min(CANCEL_POLL)),
+        None => remaining(deadline),
+    }
+}
+
+fn remaining(deadline: Instant) -> Result<Duration, Error> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or(Error::Timeout)
+}
+
+fn io_error(e: io::Error) -> Error {
+    if let Some(cause) = e.get_ref().and_then(|err| err.downcast_ref::<Error>()) {
+        if *cause == Error::Cancelled {
+            return Error::Cancelled;
+        }
+    }
+    match e.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => Error::Timeout,
+        _ => Error::Http,
+    }
+}
+
+// Recalculate before every syscall so partial reads and TLS records cannot
+// reset the timeout by making incremental progress.
+struct Socket<'a> {
+    tcp: TcpStream,
+    deadline: Instant,
+    cancelled: Cancellation<'a>,
+}
+
+impl Socket<'_> {
+    // Retry only a socket operation that transferred zero bytes on timeout.
+    // HTTP and rustls retain their original state for the entire exchange.
+    fn poll_io(
+        &self,
+        mut operation: impl FnMut(&TcpStream, Duration) -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        loop {
+            let wait = poll_timeout(self.deadline, self.cancelled).map_err(|e| match e {
+                Error::Timeout => io::ErrorKind::TimedOut.into(),
+                _ => io::Error::other(e),
+            })?;
+            match operation(&self.tcp, wait) {
+                Err(e)
+                    if self.cancelled.is_some()
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                        ) =>
+                {
+                    continue
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+impl Read for Socket<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.poll_io(|mut tcp, wait| {
+            tcp.set_read_timeout(Some(wait))?;
+            tcp.read(buf)
+        })
+    }
+}
+
+impl Write for Socket<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.poll_io(|mut tcp, wait| {
+            tcp.set_write_timeout(Some(wait))?;
+            tcp.write(buf)
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
+}
+
+fn exchange(
+    mut stream: impl Read + Write,
+    authority: &str,
+    target: &str,
+    request: Request<'_>,
+) -> Result<Vec<u8>, Error> {
+    let method = if request.body.is_some() {
+        "POST"
+    } else {
+        "GET"
+    };
+    let mut headers =
+        format!("{method} {target} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n");
+    if let Some(body) = request.body {
+        headers.push_str(&format!(
+            "Content-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n",
+            body.len()
+        ));
+    }
+    headers.push_str("\r\n");
+    stream.write_all(headers.as_bytes()).map_err(io_error)?;
+    if let Some(body) = request.body {
+        stream.write_all(body.as_bytes()).map_err(io_error)?;
+    }
+    stream.flush().map_err(io_error)?;
+    response(BufReader::new(stream), request.max_response_bytes)
+}
+
+fn read_line(input: &mut impl BufRead, buffer: &mut Vec<u8>, cap: usize) -> Result<usize, Error> {
+    let available = cap - buffer.len();
+    let n = input
+        .take(available as u64)
+        .read_until(b'\n', buffer)
+        .map_err(io_error)?;
+    if n < 2 || !buffer.ends_with(b"\r\n") {
+        return Err(Error::Http);
+    }
+    Ok(n)
+}
+
+fn response(mut input: impl BufRead, max: usize) -> Result<Vec<u8>, Error> {
+    let mut head = Vec::new();
+    let mut budget = MAX_HEAD_BYTES;
+    for _ in 0..=MAX_INFORMATIONAL {
+        head.clear();
+        while read_line(&mut input, &mut head, budget)? != 2 {}
+        budget -= head.len();
+        let mut headers = [httparse::EMPTY_HEADER; 100];
+        let mut response = httparse::Response::new(&mut headers);
+        if !response
+            .parse(&head)
+            .map_err(|_| Error::Http)?
+            .is_complete()
+        {
+            return Err(Error::Http);
+        }
+        let status = response.code.ok_or(Error::Http)?;
+        match status {
+            // This transport never switches protocols.
+            101 => return Err(Error::Status(101)),
+            100..=199 => continue,
+            204 => return Ok(Vec::new()),
+            200..=299 => return read_body(input, response.headers, max),
+            _ => return Err(Error::Status(status)),
+        }
+    }
+    Err(Error::Http)
+}
+
+fn read_body(
+    mut input: impl BufRead,
+    headers: &[httparse::Header<'_>],
+    max: usize,
+) -> Result<Vec<u8>, Error> {
+    let mut length = None;
+    let mut chunked = false;
+    for header in headers {
+        if header.name.eq_ignore_ascii_case("Content-Length") {
+            if length.is_some() || !header.value.iter().all(u8::is_ascii_digit) {
+                return Err(Error::Http);
+            }
+            length = Some(
+                std::str::from_utf8(header.value)
+                    .map_err(|_| Error::Http)?
+                    .parse::<u64>()
+                    .map_err(|_| Error::Http)?,
+            );
+        } else if header.name.eq_ignore_ascii_case("Transfer-Encoding") {
+            if chunked || !header.value.eq_ignore_ascii_case(b"chunked") {
+                return Err(Error::Http);
+            }
+            chunked = true;
+        }
+    }
+    let mut body = Vec::new();
+    match (length, chunked) {
+        (Some(_), true) => return Err(Error::Http),
+        (Some(size), false) => append_exact(&mut input, &mut body, size, max)?,
+        (None, true) => {
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                read_line(&mut input, &mut line, 1024)?;
+                let httparse::Status::Complete((_, size)) =
+                    httparse::parse_chunk_size(&line).map_err(|_| Error::Http)?
+                else {
+                    return Err(Error::Http);
+                };
+                if size == 0 {
+                    line.clear();
+                    while read_line(&mut input, &mut line, MAX_HEAD_BYTES)? != 2 {}
+                    break;
+                }
+                append_exact(&mut input, &mut body, size, max)?;
+                let mut end = [0; 2];
+                input.read_exact(&mut end).map_err(io_error)?;
+                if &end != b"\r\n" {
+                    return Err(Error::Http);
+                }
+            }
+        }
+        (None, false) => {
+            input
+                .take((max as u64).saturating_add(1))
+                .read_to_end(&mut body)
+                .map_err(io_error)?;
+            if body.len() > max {
+                return Err(Error::ResponseTooLarge);
+            }
+        }
+    }
+    Ok(body)
+}
+
+fn append_exact(
+    input: &mut impl Read,
+    body: &mut Vec<u8>,
+    n: u64,
+    max: usize,
+) -> Result<(), Error> {
+    if n > (max - body.len()) as u64 {
+        return Err(Error::ResponseTooLarge);
+    }
+    if input.take(n).read_to_end(body).map_err(io_error)? as u64 != n {
+        return Err(Error::Http);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn interim_heads_share_count_and_byte_budgets() {
+        let hints = "HTTP/1.1 103 Early Hints\r\n\r\n";
+        let end = "HTTP/1.1 204 No Content\r\n\r\n";
+        let valid = hints.repeat(MAX_INFORMATIONAL) + end;
+        assert_eq!(response(valid.as_bytes(), 0), Ok(Vec::new()));
+        let excess = hints.to_owned() + &valid;
+        assert_eq!(response(excess.as_bytes(), 0), Err(Error::Http));
+        let large = format!(
+            "HTTP/1.1 103 Early Hints\r\nX: {}\r\n\r\n",
+            "x".repeat(MAX_HEAD_BYTES / 2)
+        );
+        let excess = large.repeat(2) + end;
+        assert_eq!(response(excess.as_bytes(), 0), Err(Error::Http));
+        assert_eq!(response(hints.as_bytes(), 0), Err(Error::Http));
+    }
+}
