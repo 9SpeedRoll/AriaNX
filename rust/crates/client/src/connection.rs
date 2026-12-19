@@ -11,7 +11,7 @@ use artemis_stream::{
     AudioRenderer, DecodeResult, DecodeUnit, Error as StreamError, Event, Input, InterruptHandle,
     OpusConfig, Startup, TouchPhase, VideoFormat, VideoRenderer, UNSUPPORTED,
 };
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -49,6 +49,8 @@ pub struct Request {
 }
 
 pub enum Command {
+    #[cfg(all(target_os="horizon",feature="switch-media"))]
+    Telemetry(artemis_playback::telemetry::Probe),
     Input(Input),
     Text(String),
     Server(u8),
@@ -194,6 +196,7 @@ impl Receiver {
 }
 
 pub struct Connection {
+    status:Arc<AtomicI32>,
     cancel: Cancellation,
     interrupt: InterruptHandle,
     commands: Option<Sender>,
@@ -226,6 +229,8 @@ impl Connection {
         let connected = ready.clone();
         let lost = Arc::new(OnceLock::new());
         let terminated = lost.clone();
+        let status=Arc::new(AtomicI32::new(-1));
+        let quality=status.clone();
         let owner = Builder::new().stack_size(2 * 1024 * 1024).spawn(move || {
             let launch = Launch {
                 app: &request.app,
@@ -244,12 +249,20 @@ impl Connection {
                     if let Event::Terminated(code) = event {
                         let _ = terminated.set(code);
                     }
+                    if let Event::Status(value)=event {
+                        quality.store(value,Ordering::Relaxed);
+                    }
                     let _ = report.try_send(event);
                 },
             )?;
             let _ = connected.set(stream.host_features());
             commands.run(&token, &CONTROLLER_CACHE_INVALID, |command| match command {
                 Command::Input(input) => stream.send(*input),
+                #[cfg(all(target_os="horizon",feature="switch-media"))]
+                Command::Telemetry(probe) => {
+                    probe.clone().capture(&stream);
+                    Ok(())
+                }
                 Command::Text(text) => stream.send_text(text),
                 Command::Server(index) => {
                     if !client.info().can_send_commands()
@@ -264,6 +277,7 @@ impl Connection {
             Ok(())
         })?;
         Ok(Self {
+            status,
             cancel,
             interrupt,
             commands: Some(tx),
@@ -276,6 +290,10 @@ impl Connection {
 
     pub fn features(&self) -> Option<u32> {
         self.ready.get().copied()
+    }
+
+    pub fn status(&self)->i32 {
+        self.status.load(Ordering::Relaxed)
     }
 
     pub fn terminated(&self) -> Option<i32> {

@@ -20,6 +20,7 @@ pub struct NetworkReadings {
 
 /// Move one request to the connected Moonlight owner. Does not retain the
 /// decoder, session, or queue. The generation prevents stale replies.
+#[derive(Clone)]
 pub struct Probe {
     state: Weak<Mutex<State>>,
     generation: u64,

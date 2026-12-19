@@ -14,6 +14,7 @@ use artemis_host_ui::{Browser, Effect, Model, ProfileAction};
 use artemis_library::Host;
 use artemis_settings::Profile;
 use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
 use std::thread::{Builder, JoinHandle};
 #[cfg(test)]
 use std::time::Duration;
@@ -46,6 +47,7 @@ enum Text {
 }
 
 enum Reply {
+    Shortcut,
     Found(Host),
     Discovered(Vec<DiscoveryCandidate>),
     Wake(usize),
@@ -57,9 +59,11 @@ enum Reply {
 struct Pending {
     task: JoinHandle<Result<Reply>>,
     cancel: Cancellation,
+    refreshing: bool,
 }
 
 pub struct Console {
+    executable: Option<PathBuf>,
     art: crate::art::ArtWorker,
     shortcut: Option<crate::launch_links::Pending>,
     library: Library,
@@ -97,6 +101,7 @@ impl Console {
     pub fn new(library: Library) -> Self {
         let wol = WakeOnLanOverridesStore::load(library.home()).ok();
         Self {
+            executable: None,
             art: crate::art::ArtWorker::new(library.home()),
             shortcut: None,
             library,
@@ -117,17 +122,45 @@ impl Console {
     }
 
     pub fn launch_args(&mut self, args: &[u8]) -> Result<()> {
-        if self.pending.is_some() || self.apps.is_some() {
+        if self.pending.is_some() || self.apps.is_some() || self.shortcut.is_some() {
             return Err("Already connected or busy".into());
         }
-        if let Some(link) = crate::launch_links::Pending::parse(args, &self.library.hosts) {
+        let mut link = crate::launch_links::Pending::parse(args, &self.library.hosts);
+        self.executable = None;
+        if let Some(packed) = args
+            .strip_suffix(&[0])
+            .filter(|_| args.len() <= crate::launch_links::MAX_ARGV)
+        {
+            let mut args = packed.split(|&b| b == 0);
+            if let Some(name) = args.next().and_then(|s| std::str::from_utf8(s).ok()) {
+                if name.starts_with("sdmc:/")
+                    && name.ends_with(".nro")
+                    && !name.chars().any(char::is_control)
+                {
+                    let source = PathBuf::from(name);
+                    if args.next().is_none() {
+                        link = crate::launch_links::from_forwarder(&source, &self.library.hosts);
+                    }
+                    self.executable = Some(source);
+                }
+            }
+        }
+        if let Some(link) = link {
             let index = link.host();
             if self.library.target(index)?.has_pin()? {
-                self.load_apps(index)?;
+                if self.library.mesh.pending() {
+                    self.message = "Waiting for remote access...    B  Cancel".into();
+                } else {
+                    self.load_apps(index)?;
+                }
                 self.shortcut = Some(link);
             }
         }
         Ok(())
+    }
+
+    pub fn executable(&self) -> Option<&Path> {
+        self.executable.as_deref()
     }
 
     pub fn network(&mut self, ip: [u8; 4], netmask: [u8; 4]) {
@@ -198,7 +231,11 @@ impl Console {
         let task = Builder::new()
             .stack_size(2 * 1024 * 1024)
             .spawn(move || work(token))?;
-        self.pending = Some(Pending { task, cancel });
+        self.pending = Some(Pending {
+            task,
+            cancel,
+            refreshing: false,
+        });
         self.message = message.into();
         Ok(())
     }
@@ -275,7 +312,11 @@ impl Console {
                 index,
                 Box::new(target.applications_cancellable(&cancel)?),
             ))
-        })
+        })?;
+        if let Some(p) = self.pending.as_mut() {
+            p.refreshing = self.apps.is_some();
+        }
+        Ok(())
     }
 
     /// After launching or quitting, stale session metadata is no longer safe
@@ -333,6 +374,18 @@ impl Console {
     }
 
     pub fn poll(&mut self) -> bool {
+        if self.pending.is_none() {
+            if let Some(intent) = &self.shortcut {
+                if !self.library.mesh.pending() {
+                    if let Err(error) = self.load_apps(intent.host()) {
+                        self.shortcut = None;
+                        self.error(&error.to_string());
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
         if !self.pending.as_ref().is_some_and(|p| p.task.is_finished()) {
             return false;
         }
@@ -344,9 +397,15 @@ impl Console {
             .unwrap_or_else(|_| Err("Network worker stopped".into()));
         if pending.cancel.cancelled() || result.is_err() {
             self.shortcut = None;
+            if pending.refreshing {
+                // Do not accept launch/quit from an obsolete list after a failed refresh.
+                self.browser.saved(self.browser.host_index());
+                self.art.clear();
+                self.apps = None;
+            }
         }
         // A quit that reached the server cannot be undone by pressing B.
-        if pending.cancel.cancelled() && !matches!(result, Ok(Reply::Quit)) {
+        if pending.cancel.cancelled() && !matches!(result, Ok(Reply::Quit | Reply::Shortcut)) {
             return true;
         }
         if let Err(err) = result.and_then(|reply| self.apply(reply)) {
@@ -362,6 +421,7 @@ impl Console {
                 self.message = "Saved host".into();
             }
             Reply::Discovered(candidates) => self.browser.discovered(candidates),
+            Reply::Shortcut => self.message = "Created shortcut in the homebrew menu".into(),
             Reply::Wake(n) => self.message = format!("Sent {n} wake packets."),
             Reply::Paired(index) => self.load_apps(index)?,
             Reply::Apps(index, apps) => {
@@ -452,7 +512,11 @@ impl Console {
         if action == Action::Back {
             return self.input(B);
         }
-        if self.pending.is_some() || self.action.is_some() || self.text.is_some() {
+        if self.pending.is_some()
+            || self.shortcut.is_some()
+            || self.action.is_some()
+            || self.text.is_some()
+        {
             return Ok(true);
         }
         self.message.clear();
@@ -471,6 +535,13 @@ impl Console {
         if let Some(pending) = &self.pending {
             if keys & B != 0 && pending.cancel.cancel() {
                 self.message = "Cancelling...".into();
+            }
+            return Ok(true);
+        }
+        if self.shortcut.is_some() {
+            if keys & B != 0 {
+                self.shortcut = None;
+                self.message.clear();
             }
             return Ok(true);
         }
@@ -543,6 +614,31 @@ impl Console {
             }
             Effect::Favorite { host, app, on } => self.library.favorite(host, &app, on)?,
             Effect::Profile { host, action } => self.profile(host, action)?,
+            Effect::Forwarder { host, app } => {
+                let source = self
+                    .executable
+                    .clone()
+                    .ok_or("Launch from the SD card to create shortcuts")?;
+                let hosts = self.library.hosts.clone();
+                let key = hosts
+                    .list()
+                    .get(host)
+                    .ok_or("Unknown host")?
+                    .credential_id();
+                let cover = self.art.cover(&key, &app);
+                self.start("Writing shortcut to SD card...", move |cancel| {
+                    cancel.check()?;
+                    crate::launch_links::create_forwarder(
+                        &source,
+                        Path::new("sdmc:/switch"),
+                        &hosts,
+                        host,
+                        &app,
+                        cover.as_ref().map(|a| a.pixels()),
+                    )?;
+                    Ok(Reply::Shortcut)
+                })?;
+            }
             Effect::Launch(request) => {
                 self.art.clear();
                 let apps = self.apps.as_ref().ok_or("Not connected")?;

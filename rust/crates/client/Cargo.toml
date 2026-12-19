@@ -14,6 +14,8 @@ artemis-display = { path = "../display", features = ["box-art"] }
 artemis-locale = { path = "../locale" }
 artemis-benchmark = { path = "../benchmark" }
 artemis-overlay = { path = "../overlay" }
+artemis-update = { path = "../update" }
+image = {version = "0.25.10", default-features = false, features = ["jpeg"]}
 artemis-ui = { path = "../ui" }
 artemis-input = { path = "../input" }
 artemis-remote = { path = "../remote" }

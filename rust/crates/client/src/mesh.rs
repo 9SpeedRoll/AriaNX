@@ -151,6 +151,10 @@ impl Mesh {
     pub fn capabilities(&self) -> Capabilities {
         self.caps
     }
+
+    pub fn pending(&self) -> bool {
+        self.snapshot.lock().unwrap().pending
+    }
     pub fn status(&self) -> MeshStatus {
         self.snapshot.lock().unwrap().status.clone()
     }

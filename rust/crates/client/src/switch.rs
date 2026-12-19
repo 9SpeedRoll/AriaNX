@@ -222,7 +222,7 @@ fn perform(ui: &mut Console, action: Action) -> Result<bool> {
             } else {
                 app.uuid.clone()
             };
-            match crate::media::play(host, app, profile, encrypted, input_only) {
+            match crate::media::play(ui.library_mut(), host, app, profile, encrypted, input_only) {
                 Ok(End::Exit) => return Ok(false),
                 Ok(End::Quit) => ui.quit_after_stream(id, uuid)?,
                 Ok(End::Refresh) => ui.refresh()?,

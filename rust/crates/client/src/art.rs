@@ -263,6 +263,13 @@ impl ArtWorker {
         self.fetch = None;
         self.key.clear();
     }
+
+    pub(crate) fn cover(&self, key: &str, app: &App) -> Option<Art> {
+        if self.key != key {
+            return None;
+        }
+        self.slots.iter().find(|s| same(&s.app, app))?.art.clone()
+    }
 }
 
 impl Slot {
