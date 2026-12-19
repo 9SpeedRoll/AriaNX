@@ -9,18 +9,8 @@ crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 artemis-host = { path = "../host" }
-artemis-host-ui = { path = "../host-ui" }
-artemis-ui = { path = "../ui" }
-artemis-input = { path = "../input" }
-artemis-remote = { path = "../remote" }
-artemis-stream = { path = "../stream" }
-artemis-audio = { path = "../audio", optional = true }
-artemis-pad = { path = "../pad", optional = true }
-artemis-playback = { path = "../playback", optional = true }
-artemis-render = { path = "../render", optional = true }
 artemis-settings = { path = "../settings" }
 artemis-library = { path = "../library" }
-artemis-video = { path = "../video", optional = true }
 artemis-discovery = { path = "../discovery" }
 artemis-pairing = { path = "../pairing" }
 getrandom = "0.4.4"
@@ -30,19 +20,10 @@ artemis-transport = { path = "../transport" }
 
 [features]
 switch-tls = ["artemis-transport/switch-tls"]
-native-stream = ["artemis-stream/native"]
-switch-media = [
-    "native-stream", "switch-tls", "artemis-audio/opus", "artemis-audio/audren",
-    "dep:artemis-pad", "artemis-playback/ffmpeg", "dep:artemis-render",
-    "artemis-audio/stream", "dep:artemis-video"
-]
-
-[target.'cfg(target_os = "horizon")'.dependencies]
-artemis-migration = { path = "../migration" }
 
 [target.'cfg(not(target_os = "horizon"))'.dev-dependencies]
-sha2 = "0.11"
 aes = "0.9"
+sha2 = "0.11"
 x509-cert = "0.3"
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }

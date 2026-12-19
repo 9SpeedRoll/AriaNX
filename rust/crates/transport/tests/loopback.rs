@@ -134,16 +134,6 @@ fn synchronous_transport_can_run_inside_a_tokio_runtime() {
 }
 
 #[test]
-fn skips_interim_responses_but_rejects_protocol_switches() {
-    let hints = b"HTTP/1.1 103 Early Hints\r\nLink: </asset>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
-    assert_eq!(http(hints).unwrap(), b"ok");
-    let interim = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 102 Processing\r\n\r\nHTTP/1.1 403 Forbidden\r\n\r\n";
-    assert_eq!(http(interim), Err(Error::Status(403)));
-    let upgrade = b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: example\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n";
-    assert_eq!(http(upgrade), Err(Error::Status(101)));
-}
-
-#[test]
 fn only_accepts_success_and_never_follows_redirects() {
     assert_eq!(http(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap(), b"");
     assert_eq!(

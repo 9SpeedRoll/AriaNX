@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a separate Rust NRO. Keep the existing release artifact intact.
+# Link the Rust client into its own console NRO. Keep the existing release artifact intact.
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${DEVKITPRO:?Set DEVKITPRO to your devkitPro root}"
@@ -16,56 +16,28 @@ case "$*" in
     --probe) lib=artemis_probe; name=Artemis-Probe ;;
     *) echo "Usage: $0 [--probe]" >&2; exit 2 ;;
 esac
+bash archive.sh "$@"
 archive="build/target/aarch64-nintendo-switch-newlib/release/lib$lib.a"
 out="build/$name"
 cflags=(-O2 -Wall -Wextra -Werror -fPIE -march=armv8-a+crc+crypto -D__SWITCH__ "-I$nx/include")
 if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
+    # The portable Windows compiler only builds the bridge, which has no thread-local data.
     # Use the SDK's PIC objects and headers, never the compiler's bare-metal libc.
     libdir="$dk/aarch64-none-elf"
     gcc="$dk/lib/gcc/aarch64-none-elf/15.2.0/pic"
-    cflags+=(-isystem "$libdir/include")
-else
-    cflags+=(-mtp=soft)
-fi
-media_objects=()
-artemis_libs=()
-if [[ $lib == artemis_client ]]; then
-    "$arm-gcc" "${cflags[@]}" -c preferences.c -o "$out-preferences.o"
-    media_objects+=("$out-preferences.o")
-fi
-# Stage the patched connection before Cargo checks for Apollo command support.
-export ARTEMIS_SWITCH_MEDIA=${ARTEMIS_SWITCH_MEDIA:-1}
-if [[ $ARTEMIS_SWITCH_MEDIA == 1 && $lib == artemis_client ]]; then
-    [[ ${ARTEMIS_SWITCH_TLS:-1} == 1 ]] || { echo "Streaming requires TLS" >&2; exit 1; }
-    source media.sh
-fi
-bash archive.sh "$@"
-"$arm-gcc" "${cflags[@]}" -c main.c -o "$out.o"
-
-if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
+    "$arm-gcc" "${cflags[@]}" -isystem "$libdir/include" -c main.c -o "$out.o"
     "$arm-ld" -T "$nx/switch.ld" -pie --no-dynamic-linker --gc-sections -z text -z now \
         -z pack-relative-relocs --build-id=sha1 --spare-dynamic-tags=0 --require-defined=main \
-        "$gcc/crti.o" "$gcc/crtbegin.o" "$out.o" "${media_objects[@]}" \
-        --start-group "$archive" "${artemis_libs[@]}" \
+        "$gcc/crti.o" "$gcc/crtbegin.o" "$out.o" --start-group "$archive" \
         "-L$nx/lib" "-L$libdir/lib/pic" "-L$gcc" -lnx -lc -lm -lsysbase -lgcc \
         --end-group "$gcc/crtend.o" "$gcc/crtn.o" -o "$out.elf"
 else
-    "$arm-gcc" "${cflags[@]}" "-specs=$nx/switch.specs" "$out.o" "${media_objects[@]}" \
-        -Wl,--start-group "$archive" "${artemis_libs[@]}" "-L$nx/lib" -lnx -Wl,--end-group -o "$out.elf"
+    "$arm-gcc" "${cflags[@]}" -mtp=soft "-specs=$nx/switch.specs" main.c \
+        "$archive" "-L$nx/lib" -lnx -o "$out.elf"
 fi
 
 undefined=$("$arm-nm" -u "$out.elf")
 if [[ -n "$undefined" ]]; then echo "Unresolved ELF symbols: $undefined" >&2; exit 1; fi
-if [[ $ARTEMIS_SWITCH_MEDIA == 1 && $lib == artemis_client ]]; then
-    "$arm-nm" --defined-only "$out.elf" > "$out.symbols"
-    for entry in ArtemisStartConnection LiSendExecServerCmd ar_audio_open opus_multistream_decoder_create \
-        ar_video_present_nvtegra dkQueuePresentImage ff_h264_nvtegra_hwaccel artemis_pad_open; do
-        grep -Eq "[[:space:]]${entry}[[:space:]]*$" "$out.symbols" || {
-            echo "Missing playback symbol $entry" >&2
-            exit 1
-        }
-    done
-fi
 
 version=$(sed -nE 's/^set\(VERSION_(MAJOR|MINOR|ALTER) "([0-9]+)"\).*/\2/p' ../../CMakeLists.txt | paste -sd . -)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid app version" >&2; exit 1; }
