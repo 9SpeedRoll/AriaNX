@@ -1,6 +1,25 @@
 use super::*;
 use artemis_settings::Profile;
 
+// Reserve live settings filenames irrespective of path spelling. The SD
+// card may be case-insensitive and the selected directory may alias home.
+fn protected(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return true;
+    };
+    [
+        "settings.json",
+        "artemis_stream.json",
+        "artemis_advanced_stream.json",
+        "artemis_motion.json",
+        "artemis_video_scale.json",
+        "artemis_zoom_pan.json",
+        "artemis_input.json",
+    ]
+    .iter()
+    .any(|reserved| name.eq_ignore_ascii_case(reserved))
+}
+
 fn profile<'a>(store: &'a ProfileStore, id: &str) -> io::Result<&'a Profile> {
     store
         .get(id)
@@ -304,6 +323,7 @@ impl Menu {
                     self.catalog.get("artemis/settings/import_profiles_done")
                 );
             }
+            FileKind::Export if protected(&path) => return Err(invalid()),
             FileKind::Export if path.try_exists()? => {
                 let name = path.file_name().ok_or_else(invalid)?.to_string_lossy();
                 let title = format!(

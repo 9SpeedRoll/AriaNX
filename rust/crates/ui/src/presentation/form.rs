@@ -295,6 +295,17 @@ impl Menu {
                 let Source::Global { effects, .. } = &mut self.source else {
                     return Err(invalid());
                 };
+                // A config edit can request an implicit restart from the last
+                // live status. Never replace a pending explicit connect or
+                // disconnect (the new options will already be persisted).
+                if !matches!(field, Field::Provider | Field::Connect)
+                    && matches!(effect, Effect::Connect(_) | Effect::ReconnectNetBird)
+                    && effects
+                        .iter()
+                        .any(|e| matches!(e, Effect::Connect(_) | Effect::Disconnect))
+                {
+                    return Ok(Signal::Stay);
+                }
                 // Coalesce repeated changes to avoid e.g. opening every
                 // provider visited while cycling a selector with the D-pad.
                 effects.retain(|e| !same_effect(e, &effect));

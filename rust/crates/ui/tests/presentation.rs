@@ -229,6 +229,63 @@ fn existing_exports_are_never_overwritten_without_confirmation() {
 }
 
 #[test]
+fn explicit_disconnect_survives_netbird_direct_udp_edits() {
+    let mut h = Harness::new("disconnect");
+    h.s.global.remote_access_provider = 2;
+    let mut m = Menu::settings(
+        &h.s,
+        Capabilities {
+            netbird: true,
+            ..Default::default()
+        },
+        "",
+    )
+    .unwrap();
+    m.set_mesh_status(artemis_ui::MeshStatus {
+        active_provider: Some(2),
+        ..Default::default()
+    });
+    h.stay(&mut m, [Next, Next]);
+    h.focus(&mut m, Connect);
+    h.stay(&mut m, [Accept]);
+    h.focus(&mut m, NetBirdDirect);
+    h.stay(&mut m, [Accept]);
+    assert_eq!(
+        h.send(&mut m, Save),
+        Signal::Saved(vec![Effect::Disconnect])
+    );
+    assert!(h.s.global.netbird_direct_udp);
+    assert_eq!(h.s.global.remote_access_provider, 2);
+}
+
+#[test]
+fn profile_export_cannot_replace_settings_or_sidecars() {
+    let mut h = Harness::new("reserved");
+    h.s.save(&h.home).unwrap();
+    let mut m = h.profiles();
+    h.stay(&mut m, [Down, Accept, Up, Up]);
+    for name in [
+        "settings.json",
+        "artemis_stream.json",
+        "artemis_advanced_stream.json",
+        "artemis_motion.json",
+        "artemis_video_scale.json",
+        "artemis_zoom_pan.json",
+        "artemis_input.json",
+    ] {
+        let original = fs::read(h.home.join(name)).unwrap();
+        for target in [
+            h.home.join(name),
+            h.home.join(".").join(name.to_ascii_uppercase()),
+        ] {
+            assert!(matches!(h.send(&mut m, Accept), Signal::File(_)));
+            assert!(m.input(File(target), &mut h.s, &mut h.p, &h.home).is_err());
+            assert_eq!(fs::read(h.home.join(name)).unwrap(), original);
+        }
+    }
+}
+
+#[test]
 fn secrets_never_echo_and_network_changes_defer() {
     let mut h = Harness::new("mesh");
     h.s.global.remote_access_provider = 2;
