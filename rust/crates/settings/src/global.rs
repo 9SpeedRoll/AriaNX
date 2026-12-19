@@ -199,7 +199,13 @@ pub(crate) fn decode(mut row: Map<String, Value>) -> serde_json::Result<(GlobalS
         row.entry("upscaling_mode").or_insert(json!(2));
     }
     let disable_gesture = row.get("keyboard_fingers").and_then(Value::as_i64) == Some(-1);
+    let volume = row.get("volume").and_then(Value::as_i64);
     let mut p = Profile::from_json(Value::Object(row))?;
+    // Profile normalization caps named presets at 100. A global stream can
+    // retain the amplified overlay slider's full range across launches.
+    if let Some(volume) = volume.filter(|_| p.volume_amplification) {
+        p.volume = volume.clamp(0, 500) as i32;
+    }
     if disable_gesture {
         p.keyboard_fingers = -1;
     }
@@ -221,6 +227,9 @@ pub(crate) fn encode(global: &GlobalSettings, stream: &Profile) -> Value {
     }
     if stream.keyboard_fingers == -1 {
         fields.insert("keyboard_fingers".into(), json!(-1));
+    }
+    if stream.volume_amplification {
+        fields.insert("volume".into(), json!(stream.volume.clamp(0, 500)));
     }
     for key in PERCENTAGES {
         if let Some(v) = fields.get_mut(key) {

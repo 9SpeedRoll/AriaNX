@@ -93,7 +93,36 @@ impl ZoomPan {
 }
 
 impl Settings {
+    /// The legacy display sidecar is independent of zoom preferences and
+    /// profile-session rollback. Preserve other transform data on rotation.
+    pub fn save_display_rotation(&mut self, dir: &Path, degrees: u16) -> io::Result<()> {
+        if !matches!(degrees, 0 | 90 | 180 | 270) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let path = dir.join("artemis_display.json");
+        let mut doc = storage::read(&path)?.unwrap_or_else(|| {
+            json!({
+                "schema_version":1,"zoom":1.0,"pan_x":0.0,"pan_y":0.0
+            })
+        });
+        if doc["schema_version"] != 1 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        doc["rotation"] = json!(degrees);
+        storage::write(&path, &doc)?;
+        self.display_rotation = degrees;
+        Ok(())
+    }
+
     pub(crate) fn load_sidecars(&mut self, dir: &Path) -> io::Result<()> {
+        // Older clients ignore a malformed or unsupported display transform.
+        if let Ok(Some(doc)) = storage::read(&dir.join("artemis_display.json")) {
+            if doc["schema_version"] == 1 {
+                if let Some(degrees @ (90 | 180 | 270)) = doc["rotation"].as_u64() {
+                    self.display_rotation = degrees as u16;
+                }
+            }
+        }
         let mut p = self.stream.to_json();
         if let Some(advanced) = storage::read(&dir.join("artemis_advanced_stream.json"))? {
             self.unlock_all_frame_rates = advanced["unlock_all_frame_rates"] == true;
@@ -141,8 +170,10 @@ impl Settings {
             }
         }
         let fingers = self.stream.keyboard_fingers;
+        let volume = self.stream.volume;
         self.stream = Profile::from_json(p)?;
         self.stream.keyboard_fingers = fingers;
+        self.stream.volume = volume;
         Ok(())
     }
 

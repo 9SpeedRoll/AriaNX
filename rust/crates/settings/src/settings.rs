@@ -29,6 +29,8 @@ struct Document {
 pub struct Settings {
     pub stream: Profile,
     pub zoom_pan: ZoomPan,
+    /// DisplayTransformStore's device-wide rotation in degrees.
+    pub display_rotation: u16,
     pub pointer: PointerSettings,
     /// Wire-format entries, for key symbol validation by the input module.
     pub shortcuts: Vec<Value>,
@@ -46,6 +48,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             zoom_pan: ZoomPan::default(),
+            display_rotation: 0,
             pointer: PointerSettings::default(),
             shortcuts: Vec::new(),
             unlock_all_frame_rates: false,
@@ -97,10 +100,7 @@ impl Settings {
         fs::create_dir_all(dir)?;
         let mut stream = self.stream.clone();
         stream.normalize();
-        // Global Off uses -1. Named profiles store a normalized 0..=10.
-        if self.stream.keyboard_fingers == -1 {
-            stream.keyboard_fingers = -1;
-        }
+        self.restore_global_ranges(&mut stream);
         let mut settings = self.extra_settings.clone();
         let Value::Object(fields) = global::encode(&self.global, &stream) else {
             unreachable!()
@@ -121,6 +121,31 @@ impl Settings {
             &json!({"schema_version":2,"default":stream.custom_resolution(),"hosts":hosts}),
         )?;
         storage::write(&dir.join("settings.json"), &root)
+    }
+
+    // Named snapshots intentionally clamp these fields. Keep the original
+    // global ranges for settings.json and unbound launches only.
+    fn restore_global_ranges(&self, stream: &mut Profile) {
+        if self.stream.keyboard_fingers == -1 {
+            stream.keyboard_fingers = -1;
+        }
+        if self.stream.volume_amplification {
+            stream.volume = self.stream.volume.clamp(0, 500);
+        }
+    }
+
+    /// A profile inheriting the global keyboard is allowed to change only
+    /// this field. Avoid rewriting any other preference or stream sidecar.
+    pub fn save_inherited_keyboard(&mut self, dir: &Path, kind: i32) -> io::Result<()> {
+        let path = dir.join("settings.json");
+        let mut root = storage::read(&path)?.ok_or(io::ErrorKind::NotFound)?;
+        let settings = root["settings"]
+            .as_object_mut()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        settings.insert("keyboard_type".into(), json!(kind));
+        storage::write(&path, &root)?;
+        self.stream.keyboard_type = kind;
+        Ok(())
     }
 
     fn load_resolutions(&mut self, dir: &Path) -> io::Result<()> {
@@ -176,9 +201,7 @@ impl Settings {
     pub fn effective_profile(&self, store: &ProfileStore, host: &str) -> Profile {
         let Some(mut p) = store.selected_for_host(host).cloned() else {
             let mut global = self.snapshot();
-            if self.stream.keyboard_fingers == -1 {
-                global.keyboard_fingers = -1;
-            }
+            self.restore_global_ranges(&mut global);
             return global;
         };
         if !p.keyboard_type_override {
