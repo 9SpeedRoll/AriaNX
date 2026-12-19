@@ -43,7 +43,7 @@ typedef struct {
     DkQueue queue;
     DkCmdBuf cmd;
     DkSwapchain swapchain;
-    Surface target[2], plane[2], post[POST_COUNT];
+    Surface target[2], plane[2], post[POST_COUNT], overlay;
     DkMemBlock commands, code, bindings, upload;
     DkShader shaders[SHADER_COUNT];
     DkMemBlock mapping;
@@ -68,19 +68,27 @@ static DkMemBlock allocate(Video *v, uint32_t size, uint32_t flags) {
     return dkMemBlockCreate(&maker);
 }
 
+static uint32_t overlay_pitch(uint32_t width) {
+    // Pitch-linear RGBA8 rows must begin on a 2D engine stride boundary.
+    return (width * 4 + DK_IMAGE_LINEAR_STRIDE_ALIGNMENT - 1) & ~(DK_IMAGE_LINEAR_STRIDE_ALIGNMENT - 1);
+}
+
 static bool surface(Video *v, Surface *s, uint32_t w, uint32_t h, DkImageFormat format,
                     uint32_t flags, bool optional) {
     DkImageLayoutMaker maker;
     dkImageLayoutMakerDefaults(&maker, v->device);
     maker.format = format;
     maker.flags = flags;
+    if (flags & DkImageFlags_PitchLinear) maker.pitchStride = overlay_pitch(w);
     maker.dimensions[0] = w;
     maker.dimensions[1] = h;
     maker.dimensions[2] = 1;
     DkImageLayout layout;
     dkImageLayoutInitialize(&layout, &maker);
     uint32_t bytes = dkImageLayoutGetSize(&layout);
-    uint32_t access = DkMemBlockFlags_Image | DkMemBlockFlags_GpuCached;
+    uint32_t access = (flags & DkImageFlags_PitchLinear)
+        ? DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached
+        : DkMemBlockFlags_Image | DkMemBlockFlags_GpuCached;
     if (optional) {
         // Reserve the large optional allocation outside the SDK so ordinary
         // heap pressure can fall back to direct presentation.
@@ -141,7 +149,7 @@ static void release_mapping(Video *v) {
     if (v->held) av_frame_free(&v->held);
 }
 
-static void release_post(Surface *s) {
+static void release_optional(Surface *s) {
     if (s->memory) dkMemBlockDestroy(s->memory);
     free(s->storage);
     *s = (Surface){0};
@@ -164,7 +172,8 @@ bool ar_video_close(Video *v, int64_t timeout_ns) {
         if (v->target[i].memory) dkMemBlockDestroy(v->target[i].memory);
         if (v->plane[i].memory) dkMemBlockDestroy(v->plane[i].memory);
     }
-    for (unsigned i = 0; i < POST_COUNT; ++i) release_post(&v->post[i]);
+    for (unsigned i = 0; i < POST_COUNT; ++i) release_optional(&v->post[i]);
+    release_optional(&v->overlay);
     if (v->commands) dkMemBlockDestroy(v->commands);
     if (v->code) dkMemBlockDestroy(v->code);
     if (v->bindings) dkMemBlockDestroy(v->bindings);
@@ -236,7 +245,8 @@ Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_
     const DkImage *targets[2];
     for (int i = 0; i < 2; ++i) {
         if (!surface(v, &v->target[i], screen_w, screen_h, DkImageFormat_RGBA8_Unorm,
-                     DkImageFlags_UsageRender | DkImageFlags_UsagePresent, false)) goto fail;
+                     DkImageFlags_UsageRender | DkImageFlags_UsagePresent |
+                     DkImageFlags_Usage2DEngine, false)) goto fail;
         targets[i] = &v->target[i].image;
     }
     DkSwapchainMaker swap;
@@ -255,7 +265,7 @@ static bool prepare_post(Video *v, const FramePlan *frame, unsigned *skip) {
         Surface *s = &v->post[i];
         const Pass *pass = &frame->passes[i];
         if (pass->width != s->rect.width || pass->height != s->rect.height)
-            release_post(s);
+            release_optional(s);
     }
     if (!frame->passes[0].shader) return false;
 
@@ -271,11 +281,11 @@ static bool prepare_post(Video *v, const FramePlan *frame, unsigned *skip) {
             // RCAS is optional. Its successor is always the presentation pass,
             // which can sample the preceding RGB target directly.
             if (i && p->shader == RCAS && !frame->passes[i + 1].width) {
-                release_post(s);
+                release_optional(s);
                 *skip = i;
                 return true;
             }
-            for (unsigned j = 0; j < POST_COUNT; ++j) release_post(&v->post[j]);
+            for (unsigned j = 0; j < POST_COUNT; ++j) release_optional(&v->post[j]);
             return false;
         }
         dkImageDescriptorInitialize(&images[POST_IMAGE + i], &s->view, false, false);
@@ -364,10 +374,53 @@ static bool retire(Video *v) {
     return true;
 }
 
+// Called on the UI thread only when overlay content changes. Keep one linear
+// GPU-readable surface, never the caller's pointer. The next frame can reuse
+// the image directly without a CPU upload or an extra graphics shader.
+int ar_video_overlay(Video *v, const uint8_t *rgba, uint32_t w, uint32_t h) {
+    Surface *s = &v->overlay;
+    if (!rgba && !s->memory) return 1;
+    if (!retire(v)) return -1;
+    if (!rgba || w != s->rect.width || h != s->rect.height)
+        release_optional(s);
+    if (!rgba) return 1;
+    if (!s->memory && !surface(v, s, w, h, DkImageFormat_RGBA8_Unorm,
+                               DkImageFlags_PitchLinear | DkImageFlags_Usage2DEngine, true)) {
+        release_optional(s);
+        return 0;
+    }
+
+    uint8_t *dst = dkMemBlockGetCpuAddr(s->memory);
+    uint32_t line = w * 4, pitch = overlay_pitch(w);
+    if (line == pitch) {
+        memcpy(dst, rgba, line * h);
+    } else {
+        for (uint32_t y = 0; y < h; ++y) {
+            memcpy(dst + y * pitch, rgba + y * line, line);
+            memset(dst + y * pitch + line, 0, pitch - line);
+        }
+    }
+    return 1;
+}
+
+static void composite(Video *v, Surface *target) {
+    Surface *s = &v->overlay;
+    if (!s->memory) return;
+    // Finish all 3D work before the 2D engine reads the swapchain. Blend in
+    // screen coordinates, including the bars left by Fit. Use nearest filtering
+    // to avoid mixing RGB from fully transparent straight-alpha pixels.
+    dkCmdBufBarrier(v->cmd, DkBarrier_Full, 0);
+    dkCmdBufBlitImage(v->cmd, &s->view, &s->rect, &target->view, &target->rect,
+                      DkBlitFlag_ModeAlphaBlend | DkBlitFlag_FilterNearest, 0);
+    // The frame fence covers both reads of the overlay and writes to the target.
+    dkCmdBufBarrier(v->cmd, DkBarrier_Full, 0);
+}
+
 static bool submit(Video *v, const FramePlan *p) {
     int slot = dkQueueAcquireImage(v->queue, v->swapchain);
     if ((unsigned)slot >= 2) return false;
     draw(v, p, slot);
+    composite(v, &v->target[slot]);
     dkQueueSubmitCommands(v->queue, dkCmdBufFinishList(v->cmd));
     dkQueueSignalFence(v->queue, &v->fence, true);
     v->pending = true;
