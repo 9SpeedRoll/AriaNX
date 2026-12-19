@@ -21,6 +21,7 @@ pub mod keys {
     pub const B: u64 = 2;
     pub const X: u64 = 4;
     pub const Y: u64 = 8;
+    pub const STICK_R: u64 = 1 << 5;
     pub const L: u64 = 1 << 6;
     pub const R: u64 = 1 << 7;
     pub const ZL: u64 = 1 << 8;
@@ -90,6 +91,7 @@ pub enum Effect {
     ShowWebConfig(String),
     Favorite { host: usize, app: App, on: bool },
     Profile { host: usize, action: ProfileAction },
+    Forwarder { host: usize, app: App },
     Launch(LaunchAction),
     Quit { host: usize, app_id: i32 },
 }
@@ -304,6 +306,9 @@ impl Browser {
             && p.game_uuid.as_deref() == info.map(|s| s.current_game_uuid.as_str())
             && match &p.effect {
                 Effect::Quit { app_id, .. } => info.is_some_and(|i| i.current_game == *app_id),
+                Effect::Forwarder { app, .. } => model.apps.is_some_and(|s| {
+                    s.apps.contains(app) && s.apps.iter().filter(|a| a.id == app.id).count() == 1
+                }),
                 Effect::Launch(action) => model.apps.is_some_and(|s| {
                     let expected = if action.resume { action.app.id } else { 0 };
                     s.info.current_game == expected && s.apps.contains(&action.app)
@@ -512,6 +517,27 @@ impl Browser {
             }
             if keys & R != 0 {
                 return self.profile(model, ProfileAction::Manage);
+            }
+            if keys & STICK_R != 0 {
+                let Row::App(app) = row else {
+                    self.notice = "Select an application first.";
+                    return None;
+                };
+                if app.id <= 0 || app.name.trim().is_empty() {
+                    self.notice = "Invalid application.";
+                    return None;
+                }
+                return self.prompt(
+                    model,
+                    format!(
+                        "Create an hbmenu shortcut for {}? Copies Artemis to SD.",
+                        view::label(&app.name, 21)
+                    ),
+                    Effect::Forwarder {
+                        host: self.host,
+                        app: app.clone(),
+                    },
+                );
             }
             if let Row::App(app) = row {
                 if keys & X != 0 {

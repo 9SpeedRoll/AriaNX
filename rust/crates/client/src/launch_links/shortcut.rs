@@ -1,0 +1,398 @@
+//! Install-free hbmenu shortcuts. The program segments and RomFS are copied
+//! verbatim from the running Artemis NRO. Only the copy gets new assets and a
+//! bounded launch record after them. No system title or external key required.
+use super::{forwarder, App, HostLibrary, Pending, MAX_ARGV};
+use artemis_update::verify_nro;
+use image::{codecs::jpeg::JpegEncoder, imageops, ExtendedColorType, Rgb, RgbImage};
+use std::{
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Component, Path, PathBuf},
+};
+
+// libnx switch/nro.h and switch/nacp.h.
+const ASET: usize = 0x38;
+const NACP: usize = 0x4000;
+const MAGIC: &[u8; 16] = b"ArtemisShortcut1";
+const ID_LEN: usize = 64;
+const MAX_FILE: u64 = 256 * 1024 * 1024;
+
+fn invalid() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Invalid Artemis shortcut or NRO",
+    )
+}
+
+struct Layout {
+    program: u64,
+    nacp: u64,
+    romfs: u64,
+    romfs_size: u64,
+    end: u64,
+}
+
+impl Layout {
+    fn read(file: &mut File) -> io::Result<Self> {
+        if file.metadata()?.len() > MAX_FILE {
+            return Err(invalid());
+        }
+        verify_nro(file)?;
+        let mut size = [0u8; 4];
+        file.seek(SeekFrom::Start(0x18))?;
+        file.read_exact(&mut size)?;
+        let program = u64::from(u32::from_le_bytes(size));
+        let mut assets = [0u8; ASET];
+        file.seek(SeekFrom::Start(program))?;
+        file.read_exact(&mut assets)?;
+        // verify_nro already bounded and ordered all sections.
+        let field = |i| u64::from_le_bytes(assets[i..i + 8].try_into().unwrap());
+        if field(32) != NACP as u64 {
+            return Err(invalid());
+        }
+        let nacp = program + field(24);
+        let romfs = program + field(40);
+        let romfs_size = field(48);
+        let end = (nacp + NACP as u64).max(romfs + romfs_size);
+        Ok(Self {
+            program,
+            nacp,
+            romfs,
+            romfs_size,
+            end,
+        })
+    }
+}
+
+fn open(path: &Path) -> io::Result<(File, Layout)> {
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("nro"))
+        || path.components().any(|c| c == Component::ParentDir)
+        || !fs::symlink_metadata(path)?.is_file()
+    {
+        return Err(invalid());
+    }
+    let mut file = File::open(path)?;
+    let layout = Layout::read(&mut file)?;
+    Ok((file, layout))
+}
+
+/// Read only on a normal hbmenu startup with argc == 1. The record is as
+/// untrusted as argv. Opening a shortcut never authorizes pairing or a new host.
+pub fn from_forwarder(source: &Path, hosts: &HostLibrary) -> Option<Pending> {
+    let (file, layout) = open(source).ok()?;
+    read_record(file, layout, hosts)
+}
+
+fn read_record(mut file: File, layout: Layout, hosts: &HostLibrary) -> Option<Pending> {
+    let length = file.metadata().ok()?.len().checked_sub(layout.end)?;
+    let header = MAGIC.len() + ID_LEN + 4;
+    if length <= header as u64 || length > (MAX_ARGV + header) as u64 {
+        return None;
+    }
+    file.seek(SeekFrom::Start(layout.end)).ok()?;
+    let mut bytes = vec![0; length as usize];
+    file.read_exact(&mut bytes).ok()?;
+    let bytes = bytes.strip_prefix(MAGIC)?;
+    let (credential, rest) = bytes.split_at(ID_LEN);
+    let (size, url) = rest.split_at(4);
+    if u32::from_le_bytes(size.try_into().ok()?) as usize != url.len() {
+        return None;
+    }
+    let pending = Pending::from_url(std::str::from_utf8(url).ok()?, hosts)?;
+    (credential == pending.credential.as_bytes()).then_some(pending)
+}
+
+// Match normalizeForwarderIcon (no optional badge on the favorites action).
+// The application cache already decoded the image under its resource limits.
+fn icon(cover: Option<&[u8]>) -> io::Result<Vec<u8>> {
+    let Some(bytes) = cover.filter(|rgba| rgba.len() == 300 * 400 * 4) else {
+        return Ok(include_bytes!("../../../../../resources/img/moonlight_icon.jpg").to_vec());
+    };
+    let square = RgbImage::from_fn(300, 300, |x, y| {
+        let i = ((y + 50) * 300 + x) as usize * 4;
+        Rgb([bytes[i], bytes[i + 1], bytes[i + 2]])
+    });
+    let resized = imageops::resize(&square, 256, 256, imageops::FilterType::Triangle);
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 93)
+        .encode(&resized, 256, 256, ExtendedColorType::Rgb8)
+        .map_err(|_| invalid())?;
+    Ok(jpeg)
+}
+
+fn copy(file: &mut File, offset: u64, len: u64, out: &mut File) -> io::Result<()> {
+    file.seek(SeekFrom::Start(offset))?;
+    if io::copy(&mut file.take(len), out)? != len {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn metadata(file: &mut File, layout: &Layout, app: &App) -> io::Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(layout.nacp))?;
+    let mut bytes = vec![0; NACP];
+    file.read_exact(&mut bytes)?;
+    const AUTHOR: &[u8] = b"9SpeedRoll\0";
+    if !bytes[0x200..].starts_with(AUTHOR) {
+        return Err(invalid());
+    }
+    let title = format!("Artemis  /  {}", app.name);
+    let name = &title.as_bytes()[..title.floor_char_boundary(0x1ff)];
+    for slot in bytes[..0x3000].as_chunks_mut::<0x300>().0 {
+        slot.fill(0);
+        slot[..name.len()].copy_from_slice(name);
+        slot[0x200..0x200 + AUTHOR.len()].copy_from_slice(AUTHOR);
+    }
+    Ok(bytes)
+}
+
+/// After explicit confirmation, run on a joined worker. Pass the running NRO,
+/// an existing hbmenu directory (sdmc:/switch), and optional 300×400 RGBA art.
+/// One exclusive directory per host/app prevents replacement of any shortcut.
+/// The title is display metadata only. No remote strings enter a file path.
+pub fn create_forwarder(
+    source: &Path,
+    output_dir: &Path,
+    hosts: &HostLibrary,
+    index: usize,
+    app: &App,
+    cover: Option<&[u8]>,
+) -> io::Result<PathBuf> {
+    let link = forwarder(hosts, index, app).ok_or_else(invalid)?;
+    let credential = hosts.list().get(index).ok_or_else(invalid)?.credential_id();
+    let (mut file, layout) = open(source)?;
+    let nacp = metadata(&mut file, &layout, app)?;
+    let jpeg = icon(cover)?;
+    let mut assets = [0; ASET];
+    assets[..4].copy_from_slice(b"ASET");
+    let mut offset = ASET as u64;
+    for (i, size) in [
+        (8, jpeg.len() as u64),
+        (24, NACP as u64),
+        (40, layout.romfs_size),
+    ] {
+        if size == 0 {
+            continue;
+        }
+        assets[i..i + 8].copy_from_slice(&offset.to_le_bytes());
+        assets[i + 8..i + 16].copy_from_slice(&size.to_le_bytes());
+        offset += size;
+    }
+    let stem = format!("Artemis-{}-{}", &credential[..16], app.id);
+    let directory = output_dir.join(&stem);
+    fs::create_dir(&directory)?;
+    let path = directory.join(format!("{stem}.nro"));
+    // The exclusive new directory serializes all Artemis writers. Don't
+    // expose partial NROs to hbmenu if the SD card fills or power is lost.
+    let partial = directory.join("shortcut.part");
+    let mut output = File::create_new(&partial).inspect_err(|_| {
+        let _ = fs::remove_dir(&directory);
+    })?;
+    let write = || -> io::Result<()> {
+        copy(&mut file, 0, layout.program, &mut output)?;
+        output.write_all(&assets)?;
+        output.write_all(&jpeg)?;
+        output.write_all(&nacp)?;
+        copy(&mut file, layout.romfs, layout.romfs_size, &mut output)?;
+        output.write_all(MAGIC)?;
+        output.write_all(credential.as_bytes())?;
+        output.write_all(&(link.url.len() as u32).to_le_bytes())?;
+        output.write_all(link.url.as_bytes())?;
+        output.sync_all()?;
+        drop(output);
+        let mut staged = File::open(&partial)?;
+        let built = Layout::read(&mut staged)?;
+        if read_record(staged, built, hosts).is_none_or(|p| {
+            p.host() != index || p.request.app_id != app.id || p.request.app_name != app.name
+        }) {
+            return Err(invalid());
+        }
+        if path.try_exists()? {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(&partial, &path)
+    };
+    if let Err(error) = write() {
+        let _ = fs::remove_file(&partial);
+        let _ = fs::remove_dir(directory);
+        return Err(error);
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use artemis_library::Host;
+    use std::env;
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let path =
+                env::temp_dir().join(format!("artemis-shortcut-{name}-{}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    fn sample() -> (HostLibrary, App) {
+        let mut hosts = HostLibrary::default();
+        hosts
+            .upsert(Host {
+                address: "studio.local".into(),
+                ..Host::default()
+            })
+            .unwrap();
+        (
+            hosts,
+            App {
+                id: 42,
+                name: "Café / 日本".into(),
+                uuid: "test-app".into(),
+                server_order: 1,
+            },
+        )
+    }
+    // libnx NroHeader, NroAssetHeader, language table and a RomFS sentinel.
+    fn fixture(home: &Path) -> PathBuf {
+        let mut bytes = vec![0; 0x3000];
+        bytes[0x10..0x14].copy_from_slice(b"NRO0");
+        bytes[0x18..0x1c].copy_from_slice(&0x3000u32.to_le_bytes());
+        for i in 0..3 {
+            let start = 0x20 + 8 * i;
+            bytes[start..start + 4].copy_from_slice(&(0x1000 * i as u32).to_le_bytes());
+            bytes[start + 4..start + 8].copy_from_slice(&0x1000u32.to_le_bytes());
+        }
+        bytes.extend_from_slice(b"ASET\0\0\0\0");
+        for field in [0u64, 0, 0x38, 0x4000, 0x4038, 7] {
+            bytes.extend_from_slice(&field.to_le_bytes());
+        }
+        let mut nacp = vec![0; NACP];
+        nacp[0x200..0x20a].copy_from_slice(b"9SpeedRoll\0");
+        nacp[0x3060..0x3065].copy_from_slice(b"1.0.0");
+        bytes.extend_from_slice(&nacp);
+        bytes.extend_from_slice(b"romfs!!");
+        let path = home.join("Artemis-Switch.nro");
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn writes_a_new_hbmenu_entry_and_keeps_program_and_romfs() {
+        let scratch = Scratch::new("layout");
+        let (hosts, app) = sample();
+        let source = fixture(&scratch.0);
+        let before = fs::read(&source).unwrap();
+        assert!(from_forwarder(&source, &hosts).is_none());
+        let cover = vec![160u8; 300 * 400 * 4];
+        let path = create_forwarder(&source, &scratch.0, &hosts, 0, &app, Some(&cover)).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let (_, layout) = open(&path).unwrap();
+        assert_eq!(&bytes[..0x3000], &before[..0x3000]);
+        assert_eq!(
+            &bytes[layout.romfs as usize..layout.end as usize],
+            b"romfs!!"
+        );
+        let jpeg = &bytes[0x3038..layout.nacp as usize];
+        let picture = image::load_from_memory(jpeg).unwrap();
+        assert_eq!((picture.width(), picture.height()), (256, 256));
+        let nacp = &bytes[layout.nacp as usize..layout.romfs as usize];
+        for slot in nacp[..0x3000].as_chunks::<0x300>().0 {
+            assert!(slot.starts_with("Artemis  /  Café / 日本\0".as_bytes()));
+            assert!(slot[0x200..].starts_with(b"9SpeedRoll\0"));
+        }
+        assert_eq!(&nacp[0x3060..0x3065], b"1.0.0");
+        let request = from_forwarder(&path, &hosts).unwrap();
+        assert_eq!(request.host(), 0);
+        assert_eq!(request.request.app_name, app.name);
+        assert_eq!(
+            create_forwarder(&source, &scratch.0, &hosts, 0, &app, None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read(&source).unwrap(), before);
+    }
+
+    #[test]
+    fn short_corrupt_or_unbound_launch_records_are_ignored() {
+        let scratch = Scratch::new("bounds");
+        let (hosts, mut app) = sample();
+        app.name = "日本".repeat(150);
+        let source = fixture(&scratch.0);
+        let path = create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).unwrap();
+        assert!(from_forwarder(&path, &HostLibrary::default()).is_none());
+        let (_, layout) = open(&path).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        let offset = layout.nacp as usize;
+        let name = &bytes[offset..offset + 512];
+        assert_eq!(name.last(), Some(&0));
+        assert!(std::str::from_utf8(name).is_ok());
+        let start = layout.end as usize;
+        for len in [
+            0,
+            16,
+            0x3000,
+            start,
+            start + 16,
+            start + 83,
+            bytes.len() - 1,
+        ] {
+            fs::write(&path, &bytes[..len]).unwrap();
+            assert!(from_forwarder(&path, &hosts).is_none());
+        }
+        for index in [start, start + MAGIC.len(), start + MAGIC.len() + ID_LEN] {
+            bytes[index] ^= 1;
+            fs::write(&path, &bytes).unwrap();
+            assert!(from_forwarder(&path, &hosts).is_none());
+            bytes[index] ^= 1;
+        }
+        app.id = 0;
+        assert!(create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).is_err());
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn interrupted_or_existing_shortcuts_are_never_replaced() {
+        let scratch = Scratch::new("interrupted");
+        let (hosts, app) = sample();
+        let source = fixture(&scratch.0);
+        let stem = format!("Artemis-{}-42", &hosts.list()[0].credential_id()[..16]);
+        let directory = scratch.0.join(&stem);
+        fs::create_dir(&directory).unwrap();
+        let partial = directory.join("shortcut.part");
+        fs::write(&partial, b"old work").unwrap();
+        assert_eq!(
+            create_forwarder(&source, &scratch.0, &hosts, 0, &app, None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(partial).unwrap(), b"old work");
+        assert!(!directory.join(format!("{stem}.nro")).exists());
+    }
+
+    #[test]
+    #[ignore = "Run with ARTEMIS_TEST_NRO pointing to a local Rust Switch build"]
+    fn packaged_nro_round_trip() {
+        let scratch = Scratch::new("built");
+        let source = PathBuf::from(env::var_os("ARTEMIS_TEST_NRO").unwrap());
+        let (hosts, app) = sample();
+        let before = fs::read(&source).unwrap();
+        let target = create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).unwrap();
+        let (_, layout) = open(&target).unwrap();
+        let bytes = fs::read(&target).unwrap();
+        let end = layout.program as usize;
+        assert_eq!(before[..end], bytes[..end]);
+        assert_eq!(from_forwarder(&target, &hosts).unwrap().request.app_id, 42);
+        assert_eq!(before, fs::read(&source).unwrap());
+    }
+}

@@ -1,6 +1,9 @@
 //! GameStream launch entry points from main_args.cpp and forwarder_maker.cpp.
 //! This layer never saves a host, initiates pairing or sends a request. Use
 //! Pending::host only for a pinned connection and consume the request once.
+mod shortcut;
+pub use shortcut::{create_forwarder, from_forwarder};
+
 use crate::address::Address;
 use artemis_discovery::wol::normalize_mac_address as mac;
 use artemis_host::{App, ServerInfo};

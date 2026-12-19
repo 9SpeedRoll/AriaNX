@@ -127,7 +127,7 @@ impl Browser {
             Page::Hosts => "A Connect    X Add host    Y Discover    L Wake    R Host options\n- Settings    ZL About    + Exit\n",
             Page::Discovery => "A Add selected host    Y Scan again    B Back\n",
             Page::HostOptions => "A Select    B Back\nR New profile    Y Edit    L Rename    X Delete profile\n",
-            Page::Applications => "A Select    Y Refresh    X Favorite    L Search    - Quit running app\nR Manage profiles    Left/Right Tabs    B Disconnect\n",
+            Page::Applications => "A Select    Y Refresh    X Favorite    L Search    - Quit running app\nR Manage profiles    R3 Shortcut    Left/Right Tabs    B Disconnect\n",
             Page::HostSettings => "A Select    Left/Right Tabs    B Applications\nR New profile    Y Edit    L Rename    X Delete profile\n",
         });
         if !self.notice.is_empty() {

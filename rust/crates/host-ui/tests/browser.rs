@@ -526,3 +526,40 @@ mod graphics {
         }
     }
 }
+
+#[test]
+fn shortcut_from_app_grid_requires_confirmation_and_rechecks_identity() {
+    use artemis_display::Action;
+    let mut fixture = Fixture::new();
+    let mut ui = Browser::default();
+    ui.connected(0);
+    let model = fixture.model();
+    assert_eq!(ui.input(STICK_R, model), None);
+    assert!(ui.render(model).contains("hbmenu shortcut"));
+    assert_eq!(ui.input(B, model), None);
+    assert!(ui.display(model, "").confirmation.is_none());
+    ui.touch(Action::Focus(4), model);
+    let screen = ui.display(model, "");
+    let tap = screen.hit_test(120, 516).unwrap();
+    assert_eq!(ui.touch(tap, model), None);
+    let dialog = ui.display(model, "").confirmation.unwrap();
+    assert!(dialog.message.contains("Title 04"));
+    assert_eq!(
+        ui.touch(Action::Confirm, model),
+        Some(Effect::Forwarder {
+            host: 0,
+            app: fixture.apps[3].clone()
+        })
+    );
+    ui.input(STICK_R, model);
+    fixture.apps.remove(3);
+    assert_eq!(ui.input(A, fixture.model()), None);
+    assert!(ui.render(fixture.model()).contains("changed"));
+    ui.touch(Action::Focus(0), fixture.model());
+    ui.input(STICK_R, fixture.model());
+    assert!(ui.display(fixture.model(), "").confirmation.is_none());
+    ui.touch(Action::Focus(1), fixture.model());
+    ui.input(STICK_R, fixture.model());
+    fixture.info.paired = false;
+    assert_eq!(ui.input(A, fixture.model()), Some(Effect::Disconnect));
+}

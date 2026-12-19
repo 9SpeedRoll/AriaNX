@@ -48,6 +48,7 @@ fn sidebar(page: Page) -> &'static [(&'static str, u64)] {
             ("Search", L),
             ("Manage profiles", R),
             ("Quit running app", MINUS),
+            ("Create shortcut", STICK_R),
         ],
         Page::HostSettings => &[
             ("Applications", ZL),
@@ -72,6 +73,10 @@ fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
                 .unwrap_or_else(|| format!("App #{app_id}"));
             format!("Quit this application?\n{name}\nUnsaved work may be lost.")
         }
+        Effect::Forwarder { app, .. } => format!(
+            "Create an hbmenu shortcut?\n{}\nCopies Artemis to the SD card.",
+            label(&app.name, 64)
+        ),
         Effect::Launch(action) => {
             let verb = if action.resume { "Resume" } else { "Launch" };
             format!("{verb} this application?\n{}", label(&action.app.name, 64))
@@ -259,7 +264,7 @@ impl Browser {
         let hints = match self.page {
             Page::Hosts => "B  Exit    A  Connect    X  Add    Y  Discover    R  Options    -  Settings    ZL  About",
             Page::Discovery => "B  Back     A  Add host     Y  Scan again",
-            Page::Applications => "B  Disconnect     A  Select     X  Favorite     Y  Refresh     ZL / ZR  Tabs     L  Search",
+            Page::Applications => "B  Disconnect     A  Select     X  Favorite     Y  Refresh     ZL / ZR  Tabs     R3  Shortcut",
             Page::HostOptions | Page::HostSettings => "B  Back     A  Select     R  New profile     Y  Edit     L  Rename     X  Delete profile",
         };
         screen.footer = footer(hints);
