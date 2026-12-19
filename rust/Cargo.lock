@@ -15,15 +15,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "artemis-audio"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "artemis-benchmark"
+version = "0.1.0"
+dependencies = [
+ "artemis-video",
+ "chrono",
+]
+
+[[package]]
 name = "artemis-client"
 version = "0.1.0"
 dependencies = [
  "aes",
  "artemis-discovery",
  "artemis-host",
+ "artemis-input",
  "artemis-library",
  "artemis-pairing",
+ "artemis-remote",
  "artemis-settings",
+ "artemis-stream",
  "artemis-transport",
  "getrandom 0.4.4",
  "rsa",
@@ -31,6 +49,13 @@ dependencies = [
  "sha2",
  "x509-cert",
  "zeroize",
+]
+
+[[package]]
+name = "artemis-decoder"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -50,12 +75,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "artemis-input"
+version = "0.1.0"
+
+[[package]]
 name = "artemis-library"
 version = "0.1.0"
 dependencies = [
  "artemis-host",
  "artemis-settings",
  "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "artemis-locale"
+version = "0.1.0"
+dependencies = [
  "serde_json",
 ]
 
@@ -81,12 +118,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "artemis-render"
+version = "0.1.0"
+dependencies = [
+ "artemis-decoder",
+ "artemis-video",
+]
+
+[[package]]
 name = "artemis-settings"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "artemis-stream"
+version = "0.1.0"
 
 [[package]]
 name = "artemis-transport"
@@ -102,6 +151,29 @@ dependencies = [
  "tokio",
  "tokio-rustls",
 ]
+
+[[package]]
+name = "artemis-ui"
+version = "0.1.0"
+dependencies = [
+ "artemis-locale",
+ "artemis-settings",
+]
+
+[[package]]
+name = "artemis-update"
+version = "0.1.0"
+dependencies = [
+ "chacha20",
+ "hmac",
+ "serde_json",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
+name = "artemis-video"
+version = "0.1.0"
 
 [[package]]
 name = "asn1-rs"
@@ -214,11 +286,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "chacha20"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
+dependencies = [
+ "cfg-if",
+ "cipher",
+ "cpufeatures",
+ "zeroize",
+]
+
+[[package]]
+name = "chrono"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "cipher"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
 dependencies = [
+ "block-buffer",
  "crypto-common",
  "inout",
 ]

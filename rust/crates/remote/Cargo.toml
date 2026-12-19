@@ -4,5 +4,10 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+default = []
+switch-wireguard = []
+switch-netbird = []
+
 [dependencies]
 serde_json = "1"

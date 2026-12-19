@@ -13,6 +13,18 @@ pub trait Provider: Send {
     fn start(&mut self) -> Result<(), String>;
     fn stop(&mut self);
     fn poll(&mut self) {}
+    fn refresh_peers(&mut self) {}
+    fn link_changed(&mut self, _online: bool) {}
+    fn local_address(&self) -> Option<std::net::Ipv4Addr> {
+        None
+    }
+    fn ready(&self) -> bool {
+        true
+    }
+    /// Check the current SDK binding, including before sharing an open proxy.
+    fn authorized(&self, _target: &Target) -> bool {
+        true
+    }
     fn routes(&self) -> Routes<'_>;
     fn exclusive(&self) -> bool {
         true
@@ -193,6 +205,78 @@ impl Manager {
         }
     }
 
+    fn with_active<R>(&self, callback: impl FnOnce(&mut dyn Provider) -> R) -> Option<R> {
+        let (id, generation) = {
+            let state = self.0.state.lock().unwrap();
+            (state.active()?, state.generation)
+        };
+        let mut provider = self.0.providers[&id].lock().unwrap();
+        if self.0.state.lock().unwrap().generation != generation {
+            return None;
+        }
+        let result = callback(provider.as_mut());
+        (self.0.state.lock().unwrap().generation == generation).then_some(result)
+    }
+
+    pub fn local_address(&self) -> Option<std::net::Ipv4Addr> {
+        self.with_active(|p| p.local_address()).flatten()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.with_active(|p| p.ready()).unwrap_or(false)
+    }
+
+    pub fn link_changed(&self, online: bool) {
+        self.with_active(|p| p.link_changed(online));
+    }
+
+    /// Blocking. Revoke any proxies whose authenticated owner disappeared.
+    pub fn refresh_peers(&self) {
+        self.with_active(|provider| {
+            provider.refresh_peers();
+            let targets: Vec<_> = self
+                .0
+                .state
+                .lock()
+                .unwrap()
+                .routes
+                .iter()
+                .map(|e| e.target.clone())
+                .collect();
+            for token in targets {
+                self.check_binding(provider, &token).ok();
+            }
+        });
+    }
+
+    fn retire(&self, provider: &mut dyn Provider, token: &Arc<Target>) {
+        self.0
+            .state
+            .lock()
+            .unwrap()
+            .routes
+            .retain(|e| !Arc::ptr_eq(&e.target, token));
+        provider.deactivate(token);
+    }
+
+    fn check_binding(
+        &self,
+        provider: &mut dyn Provider,
+        token: &Arc<Target>,
+    ) -> Result<(), RouteError> {
+        if self.0.state.lock().unwrap().entry(token).is_none() {
+            return Err(RouteError::Stale);
+        }
+        if !provider.authorized(token) {
+            self.retire(provider, token);
+            return Err(RouteError::WrongPeer);
+        }
+        if self.0.state.lock().unwrap().entry(token).is_none() {
+            return Err(RouteError::Stale);
+        }
+        Ok(())
+    }
+
     pub fn peers(&self) -> Vec<Peer> {
         let Some(id) = self.active_provider() else {
             return vec![];
@@ -290,6 +374,11 @@ impl Manager {
                 return Err(RouteError::Stale);
             }
             if let Some(entry) = state.routes.iter_mut().find(|e| e.target == token) {
+                let token = entry.target.clone();
+                drop(state);
+                self.check_binding(provider.as_mut(), &token)?;
+                let mut state = self.0.state.lock().unwrap();
+                let entry = state.entry(&token).ok_or(RouteError::Stale)?;
                 entry.references += 1;
                 return Ok(Some(Lease {
                     manager: self.clone(),
@@ -361,14 +450,17 @@ impl Lease {
             .is_some()
     }
     pub fn connect_address(&self) -> Result<&str, RouteError> {
-        self.is_active()
-            .then_some(self.dial.as_str())
-            .ok_or(RouteError::Stale)
+        let mut provider = self.manager.0.providers[&self.token.provider]
+            .lock()
+            .unwrap();
+        self.manager.check_binding(provider.as_mut(), &self.token)?;
+        Ok(&self.dial)
     }
 
     pub fn prepare_for_streaming(&self) -> Result<(), RouteError> {
         let inner = &self.manager.0;
         let mut provider = inner.providers[&self.token.provider].lock().unwrap();
+        self.manager.check_binding(provider.as_mut(), &self.token)?;
         let udp = {
             let mut state = inner.state.lock().unwrap();
             let entry = state.entry(&self.token).ok_or(RouteError::Stale)?;
@@ -378,9 +470,17 @@ impl Lease {
             }
             entry.ports.udp()
         };
-        provider
-            .prepare(&self.token, udp)
-            .map_err(RouteError::Refused)?;
+        if let Err(reason) = provider.prepare(&self.token, udp) {
+            // wg_nx opens UDP ports sequentially and has no UDP-only rollback.
+            // Retire the whole relay, including every shared lease, on failure.
+            if self.token.provider == ProviderId::WireGuard {
+                self.manager.retire(provider.as_mut(), &self.token);
+            } else {
+                self.manager.check_binding(provider.as_mut(), &self.token)?;
+            }
+            return Err(RouteError::Refused(reason));
+        }
+        self.manager.check_binding(provider.as_mut(), &self.token)?;
         inner
             .state
             .lock()
@@ -389,6 +489,20 @@ impl Lease {
             .ok_or(RouteError::Stale)?
             .prepared = true;
         Ok(())
+    }
+
+    /// Session-scoped counterpart of artemis_proxy_udp_port. A direct address
+    /// must never install a mapping on a concurrently active VPN route.
+    pub fn proxy_udp_port(
+        &self,
+        address: &str,
+        local: u16,
+        remote: u16,
+    ) -> Result<u16, RouteError> {
+        if address != LOOPBACK {
+            return Ok(if remote == 0 { local } else { remote });
+        }
+        self.ensure_port(Protocol::Udp, local, remote)
     }
 
     /// Returns the local listener to dial for a negotiated destination.
@@ -400,6 +514,7 @@ impl Lease {
     ) -> Result<u16, RouteError> {
         let inner = &self.manager.0;
         let mut provider = inner.providers[&self.token.provider].lock().unwrap();
+        self.manager.check_binding(provider.as_mut(), &self.token)?;
         let mut ports = inner
             .state
             .lock()

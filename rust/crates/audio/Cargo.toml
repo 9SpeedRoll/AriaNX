@@ -9,6 +9,10 @@ opus = []
 sdl2 = []
 sdl3 = []
 audren = ["dep:cc"]
+stream = ["dep:artemis-stream"]
+
+[dependencies]
+artemis-stream = { path = "../stream", optional = true }
 
 [build-dependencies]
 cc = { version = "1", optional = true }

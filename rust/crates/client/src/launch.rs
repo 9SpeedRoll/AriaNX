@@ -1,0 +1,160 @@
+//! Prepare both halves of a GameStream launch from one immutable profile.
+use crate::control::{Connected, Result, Transport};
+use crate::pair::Cancellation;
+use artemis_host::{ApolloOptions, App, HostKind, LaunchOptions, Route, ServerInfo};
+use artemis_settings::{Profile, VideoCodec};
+use artemis_stream as stream;
+
+pub struct Launch<'a> {
+    pub app: &'a App,
+    pub profile: &'a Profile,
+    pub screen: (i32, i32),
+    pub controllers: usize,
+    pub encrypted: bool,
+}
+
+/// Own the negotiated URL and options until the native handshake completes.
+/// The Connected owner must also outlive playback to hold any relay lease.
+pub struct Negotiated {
+    pub session: artemis_host::Session,
+    pub stream: stream::StreamOptions,
+}
+
+impl Launch<'_> {
+    fn plan(
+        &self,
+        host: &ServerInfo,
+        route: Route,
+    ) -> Result<(LaunchOptions, stream::StreamOptions)> {
+        if host.codec_mask == 0 {
+            return Err("Missing host codec capabilities".into());
+        }
+        let mut key = [0; 16];
+        getrandom::fill(&mut key).map_err(|_| "Stream key generation failed")?;
+        let mut stream = stream::StreamOptions::new(key, [0; 16]);
+        let p = self.profile;
+        (stream.width, stream.height) = p.dimensions(self.screen.0, self.screen.1);
+        stream.fps = p.fps;
+        stream.refresh_rate_x100 = p.refresh_rate_x100();
+        stream.bitrate_kbps = p.bitrate_kbps;
+        stream.packet_size = p.resolved_packet_size();
+        if route == Route::NetBird {
+            stream.packet_size = stream.packet_size.min(1024);
+        }
+        let surround = p.stream_audio_configuration == 1;
+        if surround {
+            stream.audio_configuration = stream::SURROUND_51;
+        }
+        stream.encryption = match (self.encrypted, host.is_sunshine()) {
+            (false, _) => 0,
+            (true, true) => u32::MAX,
+            (true, false) => 2,
+        };
+        let hdr = p.request_hdr && host.kind == HostKind::Vibepollo;
+        stream.video_formats = match p.video_codec {
+            VideoCodec::H264 => stream::H264,
+            VideoCodec::H265 => stream::HEVC | if hdr { stream::HEVC_MAIN10 } else { 0 },
+            VideoCodec::Av1 => stream::AV1 | if hdr { stream::AV1_MAIN10 } else { 0 },
+        };
+        stream.validate()?;
+        let options = LaunchOptions {
+            app_id: self.app.id,
+            width: stream.width as u32,
+            height: stream.height as u32,
+            fps: stream.fps as u32,
+            client_refresh_rate_x100: stream.refresh_rate_x100 as u32,
+            sops: p.sops,
+            local_audio: p.play_audio_on_pc,
+            surround,
+            gamepad_mask: artemis_input::launch_mask(self.controllers).into(),
+            apollo: host.extended_launch().then(|| ApolloOptions {
+                app_uuid: self.app.uuid.clone(),
+                ..Default::default()
+            }),
+        };
+        Ok((options, stream))
+    }
+}
+
+impl<T: Transport> Connected<T> {
+    pub fn negotiate(
+        &mut self,
+        launch: &Launch<'_>,
+        query: &str,
+        cancel: &Cancellation,
+    ) -> Result<Negotiated> {
+        cancel.check()?;
+        let (options, stream) = launch.plan(self.info(), self.route())?;
+        let session = self.launch_cancellable(&options, &stream.input_key, query, cancel)?;
+        cancel.check()?;
+        Ok(Negotiated { session, stream })
+    }
+
+    pub fn stream_server<'a>(
+        &'a self,
+        session: &'a artemis_host::Session,
+    ) -> stream::ServerInfo<'a> {
+        let info = self.info();
+        stream::ServerInfo {
+            address: self.stream_address(),
+            app_version: &info.app_version,
+            gfe_version: (!info.gfe_version.is_empty()).then_some(&info.gfe_version),
+            session_url: session.url.as_deref(),
+            codec_modes: info.codec_mask,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use artemis_host::parse_server_info;
+
+    #[test]
+    fn paired_options_share_even_resolution_precise_fps_and_audio() {
+        let mut host = parse_server_info(include_str!("../../host/tests/server.xml")).unwrap();
+        let p = Profile {
+            resolution_height: -1,
+            native_resolution_scale: 100,
+            fps: 60,
+            client_refresh_rate_x100: 5994,
+            video_codec: VideoCodec::H265,
+            request_hdr: true,
+            packet_size: 1392,
+            stream_audio_configuration: 1,
+            ..Default::default()
+        };
+        let app = App {
+            id: 5,
+            name: "Test".into(),
+            uuid: "abcd".into(),
+            server_order: 0,
+        };
+        let launch = Launch {
+            app: &app,
+            profile: &p,
+            screen: (1919, 1079),
+            controllers: 2,
+            encrypted: true,
+        };
+        let (http, native) = launch.plan(&host, Route::NetBird).unwrap();
+        assert_eq!(
+            (http.width, http.height, http.gamepad_mask),
+            (1920, 1080, 3)
+        );
+        assert_eq!(native.width, http.width as i32);
+        assert_eq!(native.height, http.height as i32);
+        assert_eq!(native.refresh_rate_x100, 5994);
+        assert_eq!(native.packet_size, 1024);
+        assert_eq!(native.audio_configuration, stream::SURROUND_51);
+        assert!(http.surround);
+        assert_eq!(native.encryption, u32::MAX);
+        assert_eq!(native.input_iv, [0; 16]);
+        assert_eq!(native.video_formats, stream::HEVC);
+        host.kind = HostKind::Vibepollo;
+        let (vibe, retry) = launch.plan(&host, Route::Direct).unwrap();
+        assert!(retry.input_key != native.input_key);
+        assert_eq!(retry.video_formats, stream::HEVC | stream::HEVC_MAIN10);
+        assert_eq!(vibe.apollo.unwrap().app_uuid, app.uuid);
+    }
+}
