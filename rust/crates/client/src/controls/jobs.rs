@@ -1,0 +1,147 @@
+use super::*;
+use std::{thread, time::Duration};
+
+#[derive(Clone, Copy)]
+pub(super) enum Job {
+    Clipboard(u64),
+    Export,
+}
+
+fn spawn(
+    work: impl FnOnce() -> Result<String> + Send + 'static,
+) -> std::io::Result<JoinHandle<Result<String>>> {
+    thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(work)
+}
+
+impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
+    pub(super) fn clipboard(&mut self, action: Action, request: u64) {
+        if self.worker.is_none() {
+            let host = self.host.clone();
+            let text = self.model.clipboard().to_owned();
+            if let Ok(handle) = spawn(move || match action {
+                Action::Fetch => host.clipboard(),
+                Action::Paste | Action::Upload => host.set_clipboard(&text).map(|_| String::new()),
+                _ => Err("Unsupported clipboard operation".into()),
+            }) {
+                self.worker = Some((Job::Clipboard(request), handle));
+                self.view.notice("Transferring clipboard...");
+                return;
+            }
+        }
+        self.model.finish_clipboard(request, Err(()));
+        self.view.notice("Clipboard worker busy or unavailable");
+    }
+
+    pub(super) fn export(&mut self) {
+        let Some(home) = self.home.clone() else {
+            return;
+        };
+        if self.worker.is_some() {
+            self.view.notice("Another operation is in progress");
+            return;
+        }
+        let p = &self.live().profile;
+        let (width, height) = p.dimensions(self.screen.0, self.screen.1);
+        let profile = bench::Profile {
+            width,
+            height,
+            fps: p.fps,
+            bitrate_kbps: p.bitrate_kbps,
+            decoder_threads: p.decoder_threads,
+            codec: match p.video_codec {
+                artemis_settings::VideoCodec::H264 => "H.264",
+                artemis_settings::VideoCodec::H265 => "HEVC",
+                artemis_settings::VideoCodec::Av1 => "AV1",
+            }
+            .into(),
+        };
+        let mut report = bench::Report::new(
+            profile,
+            self.runtime.clone(),
+            self.model.benchmark.snapshot(),
+        );
+        report.host = self.host.info().hostname.clone();
+        report.app = self.app.clone();
+        match spawn(move || {
+            report.save_in(home)?;
+            Ok(String::new())
+        }) {
+            Ok(handle) => {
+                self.worker = Some((Job::Export, handle));
+                self.view.notice("Saving benchmark...");
+            }
+            Err(_) => self.view.notice("Could not start benchmark export"),
+        }
+    }
+
+    pub(super) fn poll_worker(&mut self) -> Vec<Effect> {
+        if !self
+            .worker
+            .as_ref()
+            .is_some_and(|(_, handle)| handle.is_finished())
+        {
+            return vec![];
+        }
+        let (job, handle) = self.worker.take().unwrap();
+        let result = handle.join().ok().and_then(|r| r.ok()).ok_or(());
+        match job {
+            Job::Clipboard(id) => {
+                if self.model.page() == Page::Clipboard {
+                    self.view.notice(if result.is_ok() {
+                        "Clipboard updated"
+                    } else {
+                        "Clipboard transfer failed"
+                    });
+                }
+                self.model.finish_clipboard(id, result)
+            }
+            Job::Export => {
+                self.model.report(Effect::SaveBenchmark, result.is_ok());
+                self.view.notice(if result.is_ok() {
+                    "Benchmark saved"
+                } else {
+                    "Benchmark export failed"
+                });
+                vec![]
+            }
+        }
+    }
+
+    /// After Connection::stop. Pump applet services until the workers have
+    /// exited. Ignore late clipboard results and never send paste during teardown.
+    /// Call once. Drop also joins outstanding transfers on early error paths.
+    pub fn shutdown(mut self, mut pump: impl FnMut()) -> Result<()> {
+        self.stop_rumble(u64::MAX);
+        if let Some((_, handle)) = self.worker.take() {
+            let _ = wait(handle, &mut pump);
+        }
+        if matches!(self.outcome, Outcome::Disconnect { quit: true }) {
+            let mut host = self.host.clone();
+            let handle = spawn(move || {
+                host.cancel()?;
+                Ok(String::new())
+            })?;
+            wait(handle, &mut pump)?;
+        }
+        Ok(())
+    }
+}
+
+fn wait(handle: JoinHandle<Result<String>>, pump: &mut impl FnMut()) -> Result<String> {
+    while !handle.is_finished() {
+        pump();
+        thread::sleep(Duration::from_millis(4));
+    }
+    handle.join().map_err(|_| "Stream menu worker panicked")?
+}
+
+impl<T: Transport + Clone + Send + 'static> Drop for StreamMenu<T> {
+    fn drop(&mut self) {
+        self.stop_rumble(u64::MAX);
+        if let Some((_, handle)) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}

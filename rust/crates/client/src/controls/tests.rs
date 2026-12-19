@@ -1,0 +1,402 @@
+use super::*;
+use crate::control::Endpoint;
+use artemis_input::Button::*;
+use artemis_pad::{Peripherals, Sample};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+
+#[derive(Clone, Default)]
+struct MockHost(Arc<Mutex<Vec<(String, thread::ThreadId)>>>);
+impl Transport for MockHost {
+    fn send(&self, _: &str, r: &artemis_host::Request) -> Result<Vec<u8>> {
+        if r.path.starts_with("/serverinfo") {
+            return Ok(br#"<root status_code="200"><appversion>7.1.0</appversion><GsVersion>Apollo</GsVersion>
+            <PairStatus>1</PairStatus><currentgame>1</currentgame><state>BUSY</state>
+            <ServerCodecModeSupport>1</ServerCodecModeSupport><Permission>0x130000</Permission>
+            <ServerCommand>Custom</ServerCommand><ServerCommand>Restart server</ServerCommand></root>"#.to_vec());
+        }
+        assert!(r.https);
+        self.0
+            .lock()
+            .unwrap()
+            .push((r.path.clone(), thread::current().id()));
+        if r.path.starts_with("/cancel") {
+            return Ok(br#"<root status_code="200"><cancel>1</cancel></root>"#.to_vec());
+        }
+        assert!(r.path.starts_with("/actions/clipboard"));
+        if let Some(text) = &r.body {
+            assert_eq!(text, "edited");
+            return Ok(vec![]);
+        }
+        Ok(b"fetched".to_vec())
+    }
+}
+
+#[derive(Default, Clone)]
+struct Device(Rc<Cell<Pad>>, Rc<Cell<Peripherals>>);
+impl Backend for Device {
+    fn sample(&mut self, out: &mut [Sample; input::MAX_CONTROLLERS]) -> usize {
+        out[0] = Sample {
+            device: 256,
+            pad: self.0.get(),
+            ..Default::default()
+        };
+        1
+    }
+    fn peripherals(&mut self) -> Peripherals {
+        self.1.get()
+    }
+    fn rumble(&mut self, _: u32, _: input::Motors) -> bool {
+        true
+    }
+    fn suspend(&mut self) -> bool {
+        true
+    }
+}
+
+#[derive(Default)]
+struct Sink {
+    packets: RefCell<Vec<Input>>,
+    commands: RefCell<Vec<u8>>,
+    block: Cell<bool>,
+}
+impl Queue for Sink {
+    fn input(&self, p: Input) -> bool {
+        if self.block.get() {
+            return false;
+        }
+        self.packets.borrow_mut().push(p);
+        true
+    }
+    fn server(&self, i: u8) -> bool {
+        self.commands.borrow_mut().push(i);
+        true
+    }
+    fn text(&self, _: String) -> bool {
+        true
+    }
+    fn features(&self) -> u32 {
+        0
+    }
+}
+
+struct Rig {
+    host: MockHost,
+    menu: StreamMenu<MockHost>,
+    pad: Device,
+    pads: Pads<Device>,
+    sink: Sink,
+    now: u64,
+}
+impl Rig {
+    fn new(s: Settings) -> Self {
+        let host = MockHost::default();
+        let client = Endpoint::direct("test.invalid".parse().unwrap())
+            .connect(host.clone())
+            .unwrap();
+        let menu = StreamMenu::new(&s, &s.stream, &client);
+        let pad = Device::default();
+        Self {
+            host,
+            menu,
+            pads: Pads::new(pad.clone()),
+            pad,
+            sink: Sink::default(),
+            now: 0,
+        }
+    }
+    fn frame(&mut self, keys: impl Into<Buttons>) -> Outcome {
+        self.now += 10;
+        self.pad.0.set(Pad {
+            buttons: keys.into(),
+            ..Default::default()
+        });
+        self.pads.sample();
+        self.menu.frame(&mut self.pads, &self.sink, self.now, None)
+    }
+    fn press(&mut self, key: Button) {
+        self.frame([key]);
+        self.frame([]);
+    }
+    fn activate(&mut self, a: Action) {
+        let effects = self.menu.model.activate(a);
+        self.menu
+            .apply(effects, &mut self.pads, &self.sink, self.now);
+    }
+    fn wait_job(&mut self) {
+        for _ in 0..500 {
+            self.frame([]);
+            if self.menu.worker.is_none() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        panic!("worker did not finish");
+    }
+    fn open(&mut self) {
+        self.frame([Back, Start]);
+        self.frame([Back, Start]);
+        self.frame([]);
+        assert_eq!(self.menu.page().unwrap().title, "Quick Actions");
+    }
+}
+
+#[test]
+fn controller_queue_releases_and_resumes_without_dismissing_button() {
+    let mut r = Rig::new(Settings::default());
+    r.frame([A]);
+    r.open();
+    r.sink.packets.borrow_mut().clear();
+    r.press(Down);
+    r.press(Down);
+    r.press(A);
+    r.now += 100;
+    r.frame([]);
+    let events = std::mem::take(&mut *r.sink.packets.borrow_mut());
+    assert_eq!(events.len(), 6);
+    assert!(matches!(
+        events[2],
+        Input::Key {
+            code: 0x25,
+            pressed: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        events[5],
+        Input::Key {
+            code: 0x5b,
+            pressed: false,
+            ..
+        }
+    ));
+    r.frame([B]);
+    assert!(!r.menu.visible());
+    r.frame([B]);
+    assert!(!r
+        .sink
+        .packets
+        .borrow()
+        .iter()
+        .any(|e| matches!(e,Input::Controller(c) if c.buttons!=0)));
+    r.frame([]);
+    r.frame([A]);
+    assert!(r
+        .sink
+        .packets
+        .borrow()
+        .iter()
+        .any(|e| matches!(e,Input::Controller(c) if c.buttons!=0)));
+}
+
+#[test]
+fn chord_is_local_and_failed_releases_block_menu_actions_until_retried() {
+    let mut r = Rig::new(Settings::default());
+    r.frame([A]);
+    r.sink.packets.borrow_mut().clear();
+    r.frame([Start, Back]);
+    assert!(r.sink.packets.borrow().is_empty());
+    r.sink.block.set(true);
+    r.frame([Start, Back]);
+    r.press(A);
+    assert!(r.menu.release_pending);
+    assert_eq!(r.menu.model.page(), Page::Quick);
+    r.sink.block.set(false);
+    r.frame([]);
+    assert!(!r.menu.release_pending);
+    assert!(r
+        .sink
+        .packets
+        .borrow()
+        .iter()
+        .any(|e| matches!(e,Input::Controller(c) if c.buttons==0)));
+    r.press(A);
+    assert_eq!(r.menu.model.page(), Page::Keyboard);
+}
+
+#[test]
+fn binding_capture_uses_borealis_indices_and_waits_for_confirmation() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.press(Rb);
+    r.activate(Action::MouseButtons);
+    r.frame([]);
+    r.frame([Lb, Rb]);
+    r.now += 4000;
+    r.frame([]);
+    assert!(r.menu.live().mouse_buttons.is_empty());
+    r.press(A);
+    assert_eq!(r.menu.live().mouse_buttons, [1, 15]);
+    r.press(B);
+    r.frame([Lb, Rb]);
+    r.frame([Lb, Rb]);
+    r.frame([]);
+    assert_eq!(r.menu.model.page(), Page::Mouse);
+}
+
+#[test]
+fn custom_bindings_raw_pad_mouse_and_keyboard_swaps() {
+    let mut s = Settings::default();
+    s.global.overlay_buttons = Some(vec![]);
+    s.global.mouse_input_buttons = vec![15, 1];
+    s.stream.swap_ui_xy = true;
+    let mut r = Rig::new(s);
+    r.frame([Back, Start]);
+    r.frame([Back, Start]);
+    assert!(!r.menu.visible());
+    r.frame([Lb, Rb]);
+    r.frame([Lb, Rb]);
+    r.frame([]);
+    assert_eq!(r.menu.model.page(), Page::Mouse);
+    r.frame([Rt]);
+    assert!(r.sink.packets.borrow().contains(&Input::MouseButton {
+        button: 1,
+        pressed: true
+    }));
+    r.press(Y);
+    assert_eq!(r.menu.model.page(), Page::Keyboard);
+    assert!(r.sink.packets.borrow().contains(&Input::MouseButton {
+        button: 1,
+        pressed: false
+    }));
+    r.press(A);
+    assert!(r.sink.packets.borrow().contains(&Input::Key {
+        code: 81,
+        pressed: true,
+        modifiers: 0
+    }));
+    r.press(B);
+    assert_eq!(r.menu.model.page(), Page::Mouse);
+}
+
+#[test]
+fn touch_slider_and_live_transform_do_not_edit_settings() {
+    let s = Settings::default();
+    let mut r = Rig::new(s.clone());
+    r.open();
+    let mut sample = Peripherals {
+        touch_count: 1,
+        ..Default::default()
+    };
+    sample.touches[0] = artemis_pad::Finger {
+        id: 1,
+        x: 291,
+        y: 410,
+    };
+    r.pad.1.set(sample);
+    r.frame([]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    assert_eq!(r.menu.live().profile.volume, 50);
+    assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Volume]);
+    r.press(Rb);
+    r.press(Rb);
+    r.press(A);
+    assert_eq!(r.menu.transform().rotation as u16, 90);
+    assert_ne!(r.menu.live().profile.volume, s.stream.volume);
+}
+
+#[test]
+fn commands_and_clipboard_use_separate_transports_and_stale_paste_is_ignored() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.activate(Action::Open(Page::More));
+    let a = r
+        .menu
+        .model
+        .rows()
+        .into_iter()
+        .find(|row| row.title == "Restart server")
+        .unwrap()
+        .action;
+    r.activate(a);
+    assert_eq!(*r.sink.commands.borrow(), [1]);
+    r.press(B);
+    r.press(Rb);
+    r.activate(Action::Open(Page::Clipboard));
+    r.activate(Action::Fetch);
+    r.wait_job();
+    assert_eq!(r.menu.model.clipboard(), "fetched");
+    let [Effect::Clipboard { request, .. }] = r.menu.model.activate(Action::Edit)[..] else {
+        panic!()
+    };
+    r.menu.model.finish_clipboard(request, Ok("edited".into()));
+    r.sink.packets.borrow_mut().clear();
+    r.activate(Action::Paste);
+    r.menu.model.back();
+    r.wait_job();
+    assert!(r.sink.packets.borrow().is_empty());
+    r.activate(Action::Open(Page::Clipboard));
+    r.activate(Action::Paste);
+    r.wait_job();
+    assert!(r.sink.packets.borrow().contains(&Input::Key {
+        code: 0x56,
+        pressed: true,
+        modifiers: 0
+    }));
+    let calls = r.host.0.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|(_, id)| *id != thread::current().id()));
+}
+
+#[test]
+fn confirmed_quit_runs_once_only_on_shutdown_and_joins() {
+    for quit in [false, true] {
+        let mut r = Rig::new(Settings::default());
+        r.open();
+        r.press(Lb);
+        if quit {
+            r.press(Down);
+        }
+        r.press(A);
+        assert_eq!(r.menu.model.page(), Page::Confirm { quit });
+        r.press(Down);
+        assert_eq!(r.frame([A]), Outcome::Disconnect { quit });
+        assert!(r.host.0.lock().unwrap().is_empty());
+        r.menu.shutdown(|| {}).unwrap();
+        let calls = r.host.0.lock().unwrap();
+        assert_eq!(calls.len(), usize::from(quit));
+        assert!(calls
+            .iter()
+            .all(|(path, id)| path.starts_with("/cancel") && *id != thread::current().id()));
+    }
+}
+
+#[test]
+fn benchmark_samples_while_hidden_and_exports_both_files() {
+    let mut r = Rig::new(Settings::default());
+    let dir = std::env::temp_dir().join(format!("artemis-menu-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    r.menu.configure("App", &dir, (1280, 720));
+    r.open();
+    r.menu.model.select_tab(Page::Performance);
+    r.activate(Action::StartBenchmark);
+    r.press(B);
+    let mut snapshot = StreamSnapshot::default();
+    snapshot.pipeline.first_present = Some(Duration::ZERO);
+    for now in [0, 250] {
+        r.menu.observe(now, &snapshot, &RuntimeMetadata::default());
+    }
+    r.open();
+    r.menu.model.select_tab(Page::Performance);
+    r.activate(Action::StopBenchmark);
+    r.activate(Action::SaveBenchmark);
+    r.wait_job();
+    let path = dir.join("benchmarks");
+    let files = std::fs::read_dir(&path)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(files.len(), 2);
+    for file in files {
+        assert!(std::fs::metadata(&file).unwrap().len() > 0);
+        std::fs::remove_file(file).unwrap();
+    }
+    std::fs::remove_dir(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
