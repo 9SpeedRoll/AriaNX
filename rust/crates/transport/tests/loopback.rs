@@ -3,7 +3,10 @@
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -144,6 +147,69 @@ fn only_accepts_success_and_never_follows_redirects() {
 }
 
 #[test]
+fn cancelling_a_stalled_post_drops_the_connection() {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let flag = cancelled.clone();
+    let (address, server) = listen(move |mut stream| {
+        let headers = read_request(&mut stream, b"pair");
+        assert!(headers.starts_with("POST /pair HTTP/1.1"));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\na")
+            .unwrap();
+        thread::sleep(Duration::from_millis(110));
+        let start = Instant::now();
+        flag.store(true, Ordering::Release);
+        assert_closed(&mut stream);
+        assert!(start.elapsed() < Duration::from_millis(120));
+    });
+    let url = format!("http://{address}/pair");
+    let mut req = request(&url);
+    req.body = Some("pair");
+    let result = Transport::plain().send_cancellable(req, &|| cancelled.load(Ordering::Acquire));
+    server.join().unwrap();
+    assert_eq!(result, Err(Error::Cancelled));
+}
+
+fn assert_closed(stream: &mut TcpStream) {
+    match stream.read(&mut [0; 1]) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("expected socket close, got {other:?}"),
+    }
+}
+
+#[test]
+fn pre_cancel_and_slow_success_do_not_start_extra_requests() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/pair", listener.local_addr().unwrap());
+    let transport = Transport::plain();
+    assert_eq!(
+        transport.send_cancellable(request(&url), &|| true),
+        Err(Error::Cancelled)
+    );
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    let (address, server) = listen(|mut stream| {
+        let headers = read_request(&mut stream, b"once");
+        assert!(headers.starts_with("POST /pair HTTP/1.1"));
+        thread::sleep(Duration::from_millis(125));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .unwrap();
+        assert_closed(&mut stream);
+    });
+    let url = format!("http://{address}/pair");
+    let mut req = request(&url);
+    req.body = Some("once");
+    assert_eq!(transport.send_cancellable(req, &|| false).unwrap(), b"ok");
+    server.join().unwrap();
+}
+
+#[test]
 fn total_deadline_applies_during_body_read() {
     let (address, server) = listen(|mut stream| {
         read_request(&mut stream, b"");
@@ -265,6 +331,50 @@ fn requires_exact_leaf_and_proof_of_possession_before_http() {
             assert_eq!(result, Err(Error::Tls));
         }
     }
+}
+
+#[test]
+fn cancelling_a_paired_request_closes_the_tls_socket() {
+    let client = identity();
+    let server = identity();
+    let transport = paired(&client, &server);
+    let config = config(&TLS13, &client, &server.cert, &server.signing_key);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let flag = cancelled.clone();
+    let (address, server) = listen(move |stream| {
+        let mut tls = tls_stream(stream, config);
+        assert!(read_request(&mut tls, b"").starts_with("GET /pair HTTP/1.1"));
+        thread::sleep(Duration::from_millis(110));
+        let start = Instant::now();
+        flag.store(true, Ordering::Release);
+        assert_closed(&mut tls.sock);
+        assert!(start.elapsed() < Duration::from_millis(120));
+    });
+    let url = format!("https://{address}/pair");
+    let result = transport.send_cancellable(request(&url), &|| cancelled.load(Ordering::Acquire));
+    server.join().unwrap();
+    assert_eq!(result, Err(Error::Cancelled));
+}
+
+#[test]
+fn cancellation_interrupts_a_stalled_tls_handshake() {
+    let transport = paired(&identity(), &identity());
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let flag = cancelled.clone();
+    let (address, server) = listen(move |mut stream| {
+        let mut header = [0; 5];
+        stream.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], 22); // TLS handshake
+        let size = u16::from_be_bytes([header[3], header[4]]) as usize;
+        stream.read_exact(&mut vec![0; size]).unwrap();
+        thread::sleep(Duration::from_millis(80));
+        flag.store(true, Ordering::Release);
+        assert_closed(&mut stream);
+    });
+    let url = format!("https://{address}/pair");
+    let result = transport.send_cancellable(request(&url), &|| cancelled.load(Ordering::Acquire));
+    server.join().unwrap();
+    assert_eq!(result, Err(Error::Cancelled));
 }
 
 #[test]

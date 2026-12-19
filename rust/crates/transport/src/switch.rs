@@ -6,10 +6,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{Error, Request, Transport};
+use crate::{Cancellation, Error, Request, Transport, CANCEL_POLL};
 
 impl Transport {
-    pub(super) fn send_inner(&self, request: Request<'_>) -> Result<Vec<u8>, Error> {
+    pub(super) fn send_inner(
+        &self,
+        request: Request<'_>,
+        cancelled: Cancellation<'_>,
+    ) -> Result<Vec<u8>, Error> {
         let start = Instant::now();
         let deadline = start + Duration::from_millis(request.timeout_ms.into());
         let connect_ms = request.connect_timeout_ms.unwrap_or(request.timeout_ms);
@@ -22,8 +26,9 @@ impl Transport {
             return Err(Error::InvalidRequest);
         }
         let stream = Socket {
-            tcp: connect(host, port, connect_by)?,
+            tcp: connect(host, port, connect_by, cancelled)?,
             deadline,
+            cancelled,
         };
 
         #[cfg(any(not(target_os = "horizon"), feature = "switch-tls"))]
@@ -38,6 +43,7 @@ impl Transport {
             tls.complete_io(&mut stream)
                 .map_err(|e| match io_error(e) {
                     Error::Timeout => Error::Timeout,
+                    Error::Cancelled => Error::Cancelled,
                     _ => Error::Tls,
                 })?;
             if tls.is_handshaking() {
@@ -55,26 +61,45 @@ impl Transport {
     }
 }
 
-fn connect(host: &str, port: u16, deadline: Instant) -> Result<TcpStream, Error> {
-    let addresses = if let Ok(ip) = host.parse::<IpAddr>() {
-        vec![SocketAddr::new(ip, port)]
-    } else {
-        // std has no timed getaddrinfo. Numeric discovery probes never spawn.
-        let host = host.to_owned();
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .spawn(move || {
-                let _ = tx.send(
-                    (host.as_str(), port)
-                        .to_socket_addrs()
-                        .map(Iterator::collect),
-                );
-            })
-            .map_err(|_| Error::Connection)?;
-        rx.recv_timeout(remaining(deadline)?)
-            .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::Connection)?
-    };
+fn connect(
+    host: &str,
+    port: u16,
+    deadline: Instant,
+    cancelled: Cancellation<'_>,
+) -> Result<TcpStream, Error> {
+    if cancelled.is_none() {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return dial([SocketAddr::new(ip, port)], deadline);
+        }
+    }
+    // Neither getaddrinfo nor connect_timeout can poll our callback. The
+    // worker owns only the address. If abandoned, it drops any late socket
+    // without ever receiving credentials or sending a request.
+    let host = host.to_owned();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .spawn(move || {
+            let result = (host.as_str(), port)
+                .to_socket_addrs()
+                .map_err(|_| Error::Connection)
+                .and_then(|addresses| dial(addresses, deadline));
+            let _ = tx.send(result);
+        })
+        .map_err(|_| Error::Connection)?;
+    loop {
+        let wait = poll_timeout(deadline, cancelled)?;
+        match rx.recv_timeout(wait) {
+            Ok(result) => return result,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(Error::Connection),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+        }
+    }
+}
+
+fn dial(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    deadline: Instant,
+) -> Result<TcpStream, Error> {
     for address in addresses {
         match TcpStream::connect_timeout(&address, remaining(deadline)?) {
             Ok(stream) => return Ok(stream),
@@ -85,6 +110,14 @@ fn connect(host: &str, port: u16, deadline: Instant) -> Result<TcpStream, Error>
     Err(Error::Connection)
 }
 
+fn poll_timeout(deadline: Instant, cancelled: Cancellation<'_>) -> Result<Duration, Error> {
+    match cancelled {
+        Some(check) if check() => Err(Error::Cancelled),
+        Some(_) => Ok(remaining(deadline)?.min(CANCEL_POLL)),
+        None => remaining(deadline),
+    }
+}
+
 fn remaining(deadline: Instant) -> Result<Duration, Error> {
     deadline
         .checked_duration_since(Instant::now())
@@ -93,6 +126,11 @@ fn remaining(deadline: Instant) -> Result<Duration, Error> {
 }
 
 fn io_error(e: io::Error) -> Error {
+    if let Some(cause) = e.get_ref().and_then(|err| err.downcast_ref::<Error>()) {
+        if *cause == Error::Cancelled {
+            return Error::Cancelled;
+        }
+    }
     match e.kind() {
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => Error::Timeout,
         _ => Error::Http,
@@ -101,30 +139,55 @@ fn io_error(e: io::Error) -> Error {
 
 // Recalculate before every syscall so partial reads and TLS records cannot
 // reset the timeout by making incremental progress.
-struct Socket {
+struct Socket<'a> {
     tcp: TcpStream,
     deadline: Instant,
+    cancelled: Cancellation<'a>,
 }
 
-impl Socket {
-    fn timeout(&self) -> io::Result<Option<Duration>> {
-        remaining(self.deadline)
-            .map(Some)
-            .map_err(|_| io::ErrorKind::TimedOut.into())
+impl Socket<'_> {
+    // Retry only a socket operation that transferred zero bytes on timeout.
+    // HTTP and rustls retain their original state for the entire exchange.
+    fn poll_io(
+        &self,
+        mut operation: impl FnMut(&TcpStream, Duration) -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        loop {
+            let wait = poll_timeout(self.deadline, self.cancelled).map_err(|e| match e {
+                Error::Timeout => io::ErrorKind::TimedOut.into(),
+                _ => io::Error::other(e),
+            })?;
+            match operation(&self.tcp, wait) {
+                Err(e)
+                    if self.cancelled.is_some()
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                        ) =>
+                {
+                    continue
+                }
+                result => return result,
+            }
+        }
     }
 }
 
-impl Read for Socket {
+impl Read for Socket<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.tcp.set_read_timeout(self.timeout()?)?;
-        self.tcp.read(buf)
+        self.poll_io(|mut tcp, wait| {
+            tcp.set_read_timeout(Some(wait))?;
+            tcp.read(buf)
+        })
     }
 }
 
-impl Write for Socket {
+impl Write for Socket<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.tcp.set_write_timeout(self.timeout()?)?;
-        self.tcp.write(buf)
+        self.poll_io(|mut tcp, wait| {
+            tcp.set_write_timeout(Some(wait))?;
+            tcp.write(buf)
+        })
     }
 
     fn flush(&mut self) -> io::Result<()> {
