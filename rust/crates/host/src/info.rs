@@ -1,0 +1,221 @@
+use crate::{
+    xml::{field, required, response, text},
+    Error,
+};
+use alloc::{string::String, vec::Vec};
+
+pub const DEFAULT_HTTPS_PORT: u16 = 47984;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostKind {
+    Sunshine,
+    Apollo,
+    Vibeshine,
+    Punktfunk,
+    Vibepollo,
+    Polaris,
+    SolarFlare,
+    FoundationSunshine,
+}
+
+impl HostKind {
+    pub fn apollo_family(self) -> bool {
+        matches!(self, Self::Apollo | Self::Vibepollo)
+    }
+
+    pub fn web_console_port(self) -> u16 {
+        if self == Self::Punktfunk {
+            47992
+        } else {
+            47990
+        }
+    }
+
+    fn from_versions(versions: [&str; 3]) -> Self {
+        let versions = versions.map(str::to_ascii_lowercase);
+        for (marker, kind) in [
+            ("vibeshine", Self::Vibeshine),
+            ("punktfunk", Self::Punktfunk),
+            ("vibepollo", Self::Vibepollo),
+            ("apollo", Self::Apollo),
+            ("polaris", Self::Polaris),
+            ("solar-flare", Self::SolarFlare),
+            ("solarflare", Self::SolarFlare),
+            ("foundation", Self::FoundationSunshine),
+            ("alkaloid", Self::FoundationSunshine),
+        ] {
+            if versions.iter().any(|v| v.contains(marker)) {
+                return kind;
+            }
+        }
+        Self::Sunshine
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerInfo {
+    pub kind: HostKind,
+    pub hostname: String,
+    pub app_version: String,
+    pub major_version: u32,
+    pub gs_version: String,
+    pub gfe_version: String,
+    pub gpu_type: String,
+    pub mac: String,
+    pub paired: bool,
+    pub current_game: i32,
+    pub current_game_uuid: String,
+    pub codec_mask: u32,
+    /// Remote HTTPS port. Dial Route::https_port(https_port) through a relay.
+    pub https_port: u16,
+    pub virtual_display_capable: bool,
+    pub virtual_display_driver_ready: bool,
+    pub permission: Option<u32>,
+    pub server_commands: Vec<String>,
+}
+
+impl ServerInfo {
+    pub fn is_sunshine(&self) -> bool {
+        self.app_version.split('.').nth(3).is_some_and(|n| {
+            n.starts_with('-')
+                && n[1..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .any(|ch| ch != '0')
+        })
+    }
+
+    pub fn extended_launch(&self) -> bool {
+        self.virtual_display_capable
+            || self.kind.apollo_family()
+            || self.kind == HostKind::Vibeshine
+    }
+
+    pub fn supports_input_only(&self) -> bool {
+        self.kind.apollo_family() && !self.current_game_uuid.is_empty()
+    }
+
+    pub fn can_send_commands(&self) -> bool {
+        self.kind.apollo_family()
+            && !self.server_commands.is_empty()
+            && self.permission.is_none_or(|bits| bits & 0x0010_0000 != 0)
+    }
+
+    pub fn can_read_clipboard(&self) -> bool {
+        self.kind.apollo_family() && self.permission.is_some_and(|bits| bits & 0x0002_0000 != 0)
+    }
+
+    pub fn can_write_clipboard(&self) -> bool {
+        self.kind.apollo_family() && self.permission.is_some_and(|bits| bits & 0x0001_0000 != 0)
+    }
+
+    /// Advisory encode support. H.264 is always available.
+    pub fn codecs(&self) -> Codecs {
+        Codecs {
+            hevc: self.codec_mask & 0x100 != 0,
+            hevc_main10: self.codec_mask & 0x200 != 0,
+            av1: self.codec_mask & 0x10000 != 0,
+            av1_main10: self.codec_mask & 0x20000 != 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Codecs {
+    pub hevc: bool,
+    pub hevc_main10: bool,
+    pub av1: bool,
+    pub av1_main10: bool,
+}
+
+pub fn parse_server_info(xml: &str) -> Result<ServerInfo, Error> {
+    let doc = response(xml)?;
+    let root = doc.root_element();
+    let read = |name| field(root, name);
+    let app_version = required(root, "appversion")?;
+    let major_version = app_version
+        .trim()
+        .split('.')
+        .next()
+        .and_then(|v| v.parse().ok())
+        .ok_or(Error::InvalidField("appversion"))?;
+    if !(3..=7).contains(&major_version) {
+        return Err(Error::Rejected("Unsupported GameStream host version"));
+    }
+    let current_game = required(root, "currentgame")?
+        .trim()
+        .parse()
+        .map_err(|_| Error::InvalidField("currentgame"))?;
+    let state = required(root, "state")?;
+    let paired = required(root, "PairStatus")?.trim() == "1";
+    let codec_mask = required(root, "ServerCodecModeSupport")?
+        .trim()
+        .parse()
+        .map_err(|_| Error::InvalidField("ServerCodecModeSupport"))?;
+    let permission_text = read("Permission");
+    let value = permission_text.trim();
+    let permission = if value.is_empty() {
+        None
+    } else {
+        let parsed = match value
+            .strip_prefix("0x")
+            .or_else(|| value.strip_prefix("0X"))
+        {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => value.parse(),
+        };
+        // A malformed advertised permission must not enable any privileged actions.
+        Some(parsed.unwrap_or(0))
+    };
+    let server_commands = root
+        .descendants()
+        .filter(|n| n.has_tag_name("ServerCommand"))
+        .map(text)
+        .collect::<Vec<_>>();
+    let gs_version = read("GsVersion");
+    let gfe_version = read("GfeVersion");
+    let mut kind = HostKind::from_versions([&app_version, &gfe_version, &gs_version]);
+    if kind == HostKind::Sunshine {
+        if !read("FsCapabilityVersion").is_empty()
+            || read("SunshineVersion")
+                .to_ascii_lowercase()
+                .contains("foundation")
+        {
+            kind = HostKind::FoundationSunshine;
+        } else if permission.is_some() || !server_commands.is_empty() {
+            kind = HostKind::Apollo;
+        }
+    }
+
+    Ok(ServerInfo {
+        kind,
+        app_version,
+        major_version,
+        gs_version,
+        gfe_version,
+        paired,
+        codec_mask,
+        permission,
+        server_commands,
+        hostname: read("hostname"),
+        gpu_type: read("gputype"),
+        mac: read("mac"),
+        current_game: if state == "_SERVER_BUSY" {
+            0
+        } else {
+            current_game
+        },
+        current_game_uuid: read("currentgameuuid"),
+        https_port: read("HttpsPort")
+            .trim()
+            .parse()
+            .ok()
+            .filter(|&p| p != 0)
+            .unwrap_or(DEFAULT_HTTPS_PORT),
+        virtual_display_capable: matches!(read("VirtualDisplayCapable").trim(), "true" | "1"),
+        virtual_display_driver_ready: matches!(
+            read("VirtualDisplayDriverReady").trim(),
+            "true" | "1"
+        ),
+    })
+}
