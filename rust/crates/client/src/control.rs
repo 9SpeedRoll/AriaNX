@@ -495,8 +495,8 @@ impl<T: Transport> Connected<T> {
             .as_ref()
             .map(|a| a.app_uuid.as_str())
             .filter(|s| !s.is_empty());
-        self.revalidate_launch(options.app_id, None, uuid, cancel)?;
-        self.issue_launch(options, key, common_query, cancel, || {})
+        let app_uuid = self.revalidate_launch(options.app_id, None, uuid, cancel)?;
+        self.issue_launch(options, app_uuid, key, common_query, cancel, || {})
     }
 
     /// /resume and /cancel have no app selector. Recheck the selected entry
@@ -508,7 +508,7 @@ impl<T: Transport> Connected<T> {
         expected: Option<&App>,
         uuid: Option<&str>,
         cancel: &crate::pair::Cancellation,
-    ) -> Result<()> {
+    ) -> Result<String> {
         cancel.check()?;
         if id <= 0 || (self.info.current_game != 0 && self.info.current_game != id) {
             return Err("Invalid app or another app is running".into());
@@ -542,12 +542,13 @@ impl<T: Transport> Connected<T> {
         }
         self.info = fresh;
         self.narrow_inferred_apollo();
-        Ok(())
+        Ok(app.uuid.clone())
     }
 
     pub(crate) fn issue_launch(
         &mut self,
         options: &host::LaunchOptions,
+        app_uuid: String,
         key: &[u8; 16],
         common_query: &str,
         cancel: &crate::pair::Cancellation,
@@ -559,19 +560,24 @@ impl<T: Transport> Connected<T> {
             return Err("Quit the current application before launching another".into());
         }
         let request = Request::launch(&self.info, options, key, common_query, route)?;
-        let mut session = host::parse_launch(
-            &self.endpoint.text(
-                &Interruptible(&self.transport, cancel),
-                Some(self.info.https_port),
-                request,
-            )?,
-            route,
-            self.endpoint.address.http_port(),
+        let resuming = self.info.current_game != 0;
+        let xml = self.endpoint.text(
+            &Interruptible(&self.transport, cancel),
+            Some(self.info.https_port),
+            request,
         )?;
-        // The host accepted launch. A retry must resume that app even when
-        // preparing its local RTSP listener fails below.
-        self.info.current_game = options.app_id;
-        accepted();
+        let ack = host::LaunchAck::parse(&xml, resuming)?;
+        let session = ack.session(route, self.endpoint.address.http_port());
+        // A new app was started even if the RTSP URL or local listener fails.
+        // Do not claim an existing session on an unusable /resume response.
+        if !resuming {
+            self.info.current_game = options.app_id;
+            self.info.current_game_uuid = app_uuid;
+        }
+        if !resuming || session.is_ok() {
+            accepted();
+        }
+        let mut session = session?;
         // Connection.c falls back to 48010 without a URL. A direct host
         // or mirrored tunnel with a custom base needs the offset port even
         // when /resume omits sessionUrl0. NetBird keeps its fixed listener.

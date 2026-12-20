@@ -125,9 +125,16 @@ impl<T: Transport> Connected<T> {
         accepted: impl FnOnce(),
     ) -> Result<Negotiated> {
         cancel.check()?;
-        self.revalidate_launch(launch.app.id, Some(launch.app), None, cancel)?;
+        let app_uuid = self.revalidate_launch(launch.app.id, Some(launch.app), None, cancel)?;
         let (options, stream) = launch.plan(self.info(), self.route())?;
-        let session = self.issue_launch(&options, &stream.input_key, query, cancel, accepted)?;
+        let session = self.issue_launch(
+            &options,
+            app_uuid,
+            &stream.input_key,
+            query,
+            cancel,
+            accepted,
+        )?;
         cancel.check()?;
         Ok(Negotiated { session, stream })
     }

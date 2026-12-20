@@ -75,6 +75,15 @@ fn request(app: &App) -> Request {
 }
 
 fn rejected(client: &Connected<Desktop>, app: &App) -> Box<dyn std::error::Error + Send + Sync> {
+    let (error, accepted) = failed_start(client, app);
+    assert!(!accepted);
+    error
+}
+
+fn failed_start(
+    client: &Connected<Desktop>,
+    app: &App,
+) -> (Box<dyn std::error::Error + Send + Sync>, bool) {
     let probe = super::media::Probe::default();
     let mut owner =
         Connection::start(client.clone(), request(app), probe.clone(), probe.clone()).unwrap();
@@ -87,14 +96,71 @@ fn rejected(client: &Connected<Desktop>, app: &App) -> Box<dyn std::error::Error
         thread::sleep(Duration::from_millis(2));
     }
     let error = owner.stop().unwrap_err();
-    assert!(!owner.host_accepted());
+    let accepted = owner.host_accepted();
     assert!(owner.features().is_none() && owner.events().next().is_none());
     assert!(owner.server_info().is_none());
     assert!(!owner.send(Command::Input(Input::MouseMove(1, 1))));
     owner.stop().unwrap();
     let seen = probe.0.lock().unwrap();
     assert!(seen.audio.is_empty() && seen.video.is_empty());
-    error
+    (error, accepted)
+}
+
+#[test]
+fn invalid_launch_url_keeps_verified_exit_available_only_for_a_new_app() {
+    let host = Host::new();
+    let protocol = Protocol::EncryptedControl;
+    // Neither a failed resume of a pre-existing session nor a reply naming
+    // the wrong operation should grant teardown of an existing host app.
+    for (resume, ack, expected) in [
+        (true, "resume", false),
+        (true, "gamesession", false),
+        (false, "resume", false),
+        (false, "gamesession", true),
+    ] {
+        let (client, app, accepted) = thread::scope(|scope| {
+            scope.spawn(|| {
+                host.info(protocol, resume, true);
+                host.info(protocol, resume, false);
+                host.secure("applist", APP);
+                host.secure("applist", APP);
+                host.server_info(protocol, resume, false, true);
+                host.secure(
+                    if resume { "resume" } else { "launch" },
+                    &format!(
+                        "<{ack}>1</{ack}><sessionUrl0>rtsp://127.0.0.1:0/stream</sessionUrl0>"
+                    ),
+                );
+            });
+            let client = host.endpoint.connect(host.desktop.clone()).unwrap();
+            let app = client.apps().unwrap().pop().unwrap();
+            let (error, accepted) = failed_start(&client, &app);
+            assert!(matches!(
+                error.downcast_ref(),
+                Some(artemis_host::Error::InvalidField(_))
+            ));
+            (client, app, accepted)
+        });
+        assert_eq!(accepted, expected, "resume={resume}, ack={ack}");
+        if accepted {
+            // Follow media::play's exit path after joining the failed worker.
+            let mut running = client.after_stream_started(&app).unwrap();
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    host.secure("applist", &APP.replace("Loopback", "Reassigned"));
+                    host.secure("applist", APP);
+                    host.info(protocol, false, false);
+                    host.secure("applist", APP);
+                    host.info(protocol, true, false);
+                    host.secure("cancel", "<cancel>1</cancel>");
+                });
+                assert!(running.cancel_on_exit(&app).is_err());
+                assert!(running.cancel_on_exit(&app).is_err());
+                running.cancel_on_exit(&app).unwrap();
+                assert_eq!(running.info().current_game, 0);
+            });
+        }
+    }
 }
 
 impl Host {

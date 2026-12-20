@@ -50,19 +50,50 @@ fn rtsp_authority_port(authority: &str) -> Result<Option<u16>, Error> {
 /// Handles both launch and resume acknowledgements. Proxy routes must open
 /// the returned remote port before initiating RTSP.
 pub fn parse_launch(xml: &str, route: Route, http_port: u16) -> Result<Session, Error> {
-    let doc = response(xml)?;
-    let root = doc.root_element();
-    let mut ack = field(root, "gamesession");
-    if ack.is_empty() {
-        ack = field(root, "resume");
-    }
-    match ack.trim().parse::<u64>() {
-        Ok(0) => return Err(Error::Rejected("Host refused to start or resume the app")),
-        Err(_) => return Err(Error::InvalidField("gamesession")),
-        _ => {}
+    LaunchAck::parse(xml, true)?.session(route, http_port)
+}
+
+/// The host can start the app even when its RTSP metadata is unusable.
+/// Keep acceptance separate from local endpoint setup and never log the URL.
+pub struct LaunchAck(String);
+
+impl LaunchAck {
+    /// Legacy hosts reply with gamesession for either operation. Only a
+    /// /resume request may accept the alternative resume acknowledgement.
+    pub fn parse(xml: &str, allow_resume: bool) -> Result<Self, Error> {
+        let doc = response(xml)?;
+        let root = doc.root_element();
+        let invalid = Error::InvalidField("gamesession");
+        if root.attribute("status_code") != Some("200") {
+            return Err(Error::InvalidField("status_code"));
+        }
+        let mut fields = root
+            .children()
+            .filter(|n| n.has_tag_name("gamesession") || n.has_tag_name("resume"));
+        let ack = fields.next().ok_or_else(|| invalid.clone())?;
+        if fields.next().is_some()
+            || (!allow_resume && ack.has_tag_name("resume"))
+            || ack.children().any(|n| n.is_element())
+        {
+            return Err(invalid);
+        }
+        let value = crate::xml::text(ack);
+        let number = value.trim();
+        if !number.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid);
+        }
+        if number.parse::<u64>().map_err(|_| invalid)? == 0 {
+            return Err(Error::Rejected("Host refused to start or resume the app"));
+        }
+        Ok(Self(field(root, "sessionUrl0")))
     }
 
-    let url = field(root, "sessionUrl0");
+    pub fn session(self, route: Route, http_port: u16) -> Result<Session, Error> {
+        session(self.0, route, http_port)
+    }
+}
+
+fn session(url: String, route: Route, http_port: u16) -> Result<Session, Error> {
     let default_port = match route {
         Route::NetBird => 0,
         _ if http_port != 0 => http_port

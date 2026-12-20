@@ -143,3 +143,21 @@ fn invalid_or_refused_sessions_do_not_start() {
         assert!(session(url, Route::Loopback).is_err());
     }
 }
+
+#[test]
+fn invalid_launch_acknowledgements_never_confirm_a_session() {
+    for xml in [
+        r#"<root status_code="200"><gamesession>1</gamesession><gamesession>0</gamesession></root>"#,
+        r#"<root status_code="200"><resume>1</resume><resume>1</resume></root>"#,
+        r#"<root status_code="200"><gamesession>1</gamesession><resume>0</resume></root>"#,
+        r#"<root status_code="200"><gamesession>1<error/></gamesession></root>"#,
+        r#"<root status_code="200"><gamesession>+1</gamesession></root>"#,
+        r#"<root status_code="200"><resume>yes</resume></root>"#,
+        r#"<root status_code="200" status_code="403"><gamesession>1</gamesession></root>"#,
+        r#"<root status_code="+200"><gamesession>1</gamesession></root>"#,
+        r#"<root status_code="200oops"><gamesession>1</gamesession></root>"#,
+        r#"<root status_code="403"><gamesession>1</gamesession></root>"#,
+    ] {
+        assert!(parse_launch(xml, Route::Direct, 47989).is_err(), "{xml}");
+    }
+}

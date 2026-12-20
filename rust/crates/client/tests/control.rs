@@ -333,6 +333,42 @@ fn resume_without_a_url_uses_the_selected_rtsp_listener() {
 }
 
 #[test]
+fn unusable_rtsp_after_ack_preserves_the_validated_app_for_retry_and_exit() {
+    let endpoint = Endpoint::direct("pc".parse().unwrap());
+    let list = r#"<root status_code="200"><App><ID>7</ID><AppTitle>Test</AppTitle><UUID>selected</UUID></App></root>"#;
+    let app = artemis_host::parse_app_list(list).unwrap().remove(0);
+    let running = INFO.replace("0</currentgame>", "7</currentgame>").replace(
+        "</root>",
+        "<currentgameuuid>selected</currentgameuuid></root>",
+    );
+    let mut client = endpoint.connect(Fixture::new(vec![
+        ("http://pc:47989/serverinfo", INFO.into()),
+        ("https://pc:47984/serverinfo", INFO.into()),
+        ("https://pc:47984/applist", list.into()),
+        ("https://pc:47984/serverinfo", INFO.into()),
+        ("https://pc:47984/launch", r#"<root status_code="200"><gamesession>1</gamesession><sessionUrl0>rtsp://pc:0</sessionUrl0></root>"#.into()),
+        ("https://pc:47984/applist", list.into()),
+        ("https://pc:47984/serverinfo", running.replace("selected", "replaced")),
+        ("https://pc:47984/applist", list.into()),
+        ("https://pc:47984/serverinfo", running),
+        ("https://pc:47984/resume", r#"<root status_code="200"><gamesession>1</gamesession></root>"#.into()),
+    ])).unwrap();
+    let options = artemis_host::LaunchOptions {
+        app_id: 7,
+        width: 1280,
+        height: 720,
+        ..Default::default()
+    };
+    assert!(client.launch(&options, &[1; 16], "").is_err());
+    assert_eq!(client.info().current_game, 7);
+    assert_eq!(client.info().current_game_uuid, "selected");
+    // A different session UUID never authorizes unscoped /cancel.
+    assert!(client.cancel_on_exit(&app).is_err());
+    // Retry after the original identity is restored must use /resume.
+    client.launch(&options, &[2; 16], "").unwrap();
+}
+
+#[test]
 fn restart_and_exit_reject_idle_reassigned_and_unpaired_apps() {
     use artemis_client::launch::Launch;
     use artemis_host::App;
