@@ -389,6 +389,8 @@ pub fn play(
         waits: StreamWaits::default(),
         layer: Layer::default(),
     };
+    let mut network = crate::lifecycle::network::Refresh::start(crate::switch::read_network)
+        .map_err(|_| "Cannot start network refresh thread")?;
     let (mut connection, control) = if input_only {
         (
             Connection::start(host.clone(), request, Discard, Discard)?,
@@ -436,12 +438,16 @@ pub fn play(
         }
         // The browser's applet loop is suspended during play. Keep link
         // changes flowing to the provider worker, including input-only mode.
-        if network_tick.elapsed() >= Duration::from_secs(2) {
-            network_tick = Instant::now();
-            crate::switch::update_network(ui);
-            if measure {
-                video.waits.network(network_tick.elapsed());
+        let due = network_tick.elapsed() >= Duration::from_secs(2);
+        if let Some(snapshot) = network.poll(due) {
+            let started = measure.then(Instant::now);
+            crate::switch::apply_network(ui, snapshot);
+            if let Some(start) = started {
+                video.waits.network(start.elapsed());
             }
+        }
+        if due {
+            network_tick = Instant::now();
             #[cfg(feature = "switch-remote")]
             if let Some(log) = logging {
                 log.netbird_pump(ui.library_mut());
@@ -545,6 +551,7 @@ pub fn play(
                     system.pause();
                 }
                 if menu.take_applet_returned() {
+                    crate::lifecycle::network::interrupt();
                     video.waits.hid(None);
                     last_frame = Instant::now();
                     continue;
@@ -642,6 +649,11 @@ pub fn play(
     }
     let mut exiting = matches!(outcome, Ok(End::Exit));
     let stopped = connection.stop_with_pump(|| {
+        if !exiting {
+            exiting = !tick();
+        }
+    });
+    network.shutdown_with_pump(|| {
         if !exiting {
             exiting = !tick();
         }

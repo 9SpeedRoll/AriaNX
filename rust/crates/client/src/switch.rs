@@ -127,7 +127,14 @@ fn keyboard(title: &str, initial: &str) -> Option<String> {
         .map(String::from)
 }
 
-pub(crate) fn update_network(ui: &mut Console) -> bool {
+pub(crate) struct Network {
+    ip: [u8; 4],
+    mask: [u8; 4],
+    gateway: [u8; 4],
+    uuid: [u8; 16],
+}
+
+pub(crate) fn read_network() -> Option<Network> {
     let mut ip = [0; 4];
     let mut mask = [0; 4];
     let mut gateway = [0; 4];
@@ -141,7 +148,24 @@ pub(crate) fn update_network(ui: &mut Console) -> bool {
             uuid.as_mut_ptr(),
         )
     } {
-        ui.network_on(ip, mask, gateway, uuid);
+        Some(Network {
+            ip,
+            mask,
+            gateway,
+            uuid,
+        })
+    } else {
+        None
+    }
+}
+
+pub(crate) fn update_network(ui: &mut Console) -> bool {
+    apply_network(ui, read_network())
+}
+
+pub(crate) fn apply_network(ui: &mut Console, snapshot: Option<Network>) -> bool {
+    if let Some(net) = snapshot {
+        ui.network_on(net.ip, net.mask, net.gateway, net.uuid);
         true
     } else {
         ui.network([0; 4], [0; 4]);

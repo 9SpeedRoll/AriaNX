@@ -2,6 +2,8 @@
 //! batch, before sampling controls or submitting a frame. Stopping the session
 //! still follows the ordinary release, join and GPU retirement path.
 
+pub(crate) mod network;
+
 pub(crate) struct GameplayClock {
     interval: std::time::Duration,
     next: std::time::Duration,
@@ -105,6 +107,8 @@ pub(crate) fn before_present(action: Action, current: impl FnOnce() -> bool) -> 
 // Keep these bits in sync with the applet event batch in rust/switch/main.c.
 const EXIT: u32 = 1;
 const BACKGROUND: u32 = 2;
+const LIBRARY_APPLET: u32 = 4;
+const RESUME: u32 = 8;
 const KEEP_STREAM: u32 = 16;
 
 #[cfg(any(feature = "switch-media", feature = "native-loopback-decode"))]
@@ -270,7 +274,12 @@ pub(crate) fn poll() -> Action {
         fn artemis_lifecycle_poll() -> u32;
     }
     // SAFETY: called only by the main stream loop while libnx is initialized.
-    decide(unsafe { artemis_lifecycle_poll() })
+    let events = unsafe { artemis_lifecycle_poll() };
+    // A nested poll before presentation can consume the resume event.
+    if events & (BACKGROUND | LIBRARY_APPLET | RESUME) != 0 {
+        network::interrupt();
+    }
+    decide(events)
 }
 
 #[cfg(test)]
@@ -500,9 +509,6 @@ mod tests {
             trace.clear();
         });
     }
-
-    const LIBRARY_APPLET: u32 = 4;
-    const RESUME: u32 = 8;
 
     #[test]
     fn pending_redraw_rechecks_home_exit_and_stream_liveness_before_submission() {
