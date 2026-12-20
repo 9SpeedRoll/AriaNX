@@ -318,13 +318,9 @@ impl Target {
                 continue;
             }
             tunnel |= expected.is_some();
-            let result = self
-                .routes
-                .endpoint(&saved.address, expected, cancel)
-                .and_then(|endpoint| {
-                    cancel.check()?;
-                    attempt(endpoint)
-                });
+            let result =
+                self.routes
+                    .attempt_endpoint(&saved.address, expected, cancel, &mut attempt);
             match result {
                 Ok(value) => return Ok(value),
                 Err(err) => {
@@ -553,7 +549,12 @@ impl Routes {
         Ok(())
     }
 
-    fn direct(&self, address: Address, cancel: &Cancellation) -> Result<Endpoint> {
+    fn direct<T>(
+        &self,
+        address: Address,
+        cancel: &Cancellation,
+        mut attempt: impl FnMut(Endpoint) -> Result<T>,
+    ) -> Result<T> {
         cancel.check()?;
         if self.manager()?.active_provider().is_none() {
             let mut endpoint = Endpoint::direct(address);
@@ -562,29 +563,51 @@ impl Routes {
                 ip: None,
                 stream_host: endpoint.address.host().to_owned(),
             });
-            return Ok(endpoint);
+            return attempt(endpoint);
         }
         if !self.manager()?.routes_authoritative() {
             return Err("Waiting for VPN routes".into());
         }
         let answers = artemis_transport::resolve_for_route(address.host(), &|| cancel.cancelled())?;
-        self.direct_with_answers(address, &answers)
+        self.direct_with_answers(address, &answers, cancel, attempt)
     }
 
-    fn direct_with_answers(&self, address: Address, answers: &[IpAddr]) -> Result<Endpoint> {
-        // Even one conflicting answer makes the name ambiguous. Pin a single
-        // allowed IP so DNS cannot change between the check and the dial.
+    /// Validate all answers before the first socket. Only preflight and
+    /// idempotent reads use this loop. The successful Endpoint pins one answer
+    /// for subsequent pairing, control requests and native streaming.
+    fn direct_with_answers<T>(
+        &self,
+        address: Address,
+        answers: &[IpAddr],
+        cancel: &Cancellation,
+        mut attempt: impl FnMut(Endpoint) -> Result<T>,
+    ) -> Result<T> {
+        cancel.check()?;
         for &ip in answers {
             self.require_direct(ip)?;
         }
-        let &ip = answers.first().ok_or("No address for host")?;
-        let mut endpoint = Endpoint::direct(address);
-        endpoint.direct_path = Some(DirectPath {
-            routes: self.clone(),
-            ip: Some(ip),
-            stream_host: ip.to_string(),
-        });
-        Ok(endpoint)
+        let mut tried = std::collections::HashSet::new();
+        let mut last = None;
+        for &ip in answers {
+            if !tried.insert(ip) {
+                continue;
+            }
+            cancel.check()?;
+            self.require_direct(ip)?;
+            let mut endpoint = Endpoint::direct(address.clone());
+            endpoint.direct_path = Some(DirectPath {
+                routes: self.clone(),
+                ip: Some(ip),
+                stream_host: ip.to_string(),
+            });
+            match attempt(endpoint) {
+                Ok(value) => return Ok(value),
+                Err(err) if err.is::<TunnelOwned>() => return Err(err),
+                Err(err) => last = Some(err),
+            }
+        }
+        cancel.check()?;
+        Err(last.unwrap_or_else(|| "No address for host".into()))
     }
 
     fn endpoint(
@@ -593,6 +616,17 @@ impl Routes {
         binding: Binding<'_>,
         cancel: &Cancellation,
     ) -> Result<Endpoint> {
+        self.attempt_endpoint(address, binding, cancel, Ok)
+    }
+
+    fn attempt_endpoint<T>(
+        &self,
+        address: &str,
+        binding: Binding<'_>,
+        cancel: &Cancellation,
+        mut attempt: impl FnMut(Endpoint) -> Result<T>,
+    ) -> Result<T> {
+        cancel.check()?;
         let address: Address = address.parse()?;
         let manager = self.manager()?;
         match binding {
@@ -601,9 +635,10 @@ impl Routes {
                     .acquire_peer(id, peer, &address.to_string())
                     .map_err(|_| "VPN peer unavailable or changed")?;
                 self.manager()?;
-                Endpoint::from_lease(lease)
+                cancel.check()?;
+                attempt(Endpoint::from_lease(lease)?)
             }
-            None => self.direct(address, cancel),
+            None => self.direct(address, cancel, attempt),
         }
     }
 
@@ -635,7 +670,9 @@ impl Routes {
                 cancel,
             )?
         } else {
-            probe(self.direct(address, cancel)?, None, 0, transport, cancel)?
+            self.direct(address, cancel, |endpoint| {
+                probe(endpoint, None, 0, transport, cancel)
+            })?
         };
         self.manager()?;
         Ok(host)
@@ -667,8 +704,10 @@ impl Routes {
     ) -> Result<Host> {
         cancel.check()?;
         let expected = identity(&candidate.provider_id, &candidate.peer_id)?;
-        let endpoint = self.endpoint(&candidate.target_address, expected, cancel)?;
-        let host = probe(endpoint, expected, candidate.priority, transport, cancel)?;
+        let host =
+            self.attempt_endpoint(&candidate.target_address, expected, cancel, |endpoint| {
+                probe(endpoint, expected, candidate.priority, transport, cancel)
+            })?;
         self.manager()?;
         Ok(host)
     }
@@ -1015,10 +1054,10 @@ mod tests {
             .probe_candidate(&DiscoveryCandidate::direct("192.0.2.80"), &probe, &cancel)
             .is_err());
         assert!(routes
-            .direct("[::ffff:192.0.2.80]".parse().unwrap(), &cancel)
+            .direct("[::ffff:192.0.2.80]".parse().unwrap(), &cancel, Ok)
             .is_err());
         let loopback = routes
-            .direct("localhost".parse().unwrap(), &cancel)
+            .direct("localhost".parse().unwrap(), &cancel, Ok)
             .unwrap();
         assert!(loopback
             .direct_path
@@ -1030,10 +1069,17 @@ mod tests {
         let name: Address = "host.invalid:50000".parse().unwrap();
         let local = "10.0.0.1".parse().unwrap();
         assert!(routes
-            .direct_with_answers(name.clone(), &[local, "192.0.2.80".parse().unwrap()])
+            .direct_with_answers(
+                name.clone(),
+                &[local, "192.0.2.80".parse().unwrap()],
+                &cancel,
+                Ok
+            )
             .is_err());
         assert!(probe.0.borrow().is_empty());
-        let direct = routes.direct_with_answers(name.clone(), &[local]).unwrap();
+        let direct = routes
+            .direct_with_answers(name.clone(), &[local], &cancel, Ok)
+            .unwrap();
         let connected = direct.connect(probe).unwrap();
         assert_eq!(connected.address(), &name);
         assert_eq!(connected.stream_address(), "10.0.0.1");
@@ -1041,6 +1087,68 @@ mod tests {
         assert_eq!(*events.lock().unwrap(), ["start", "activate"]);
         mesh.set_pending_for_test(true);
         assert!(connected.box_art(1).is_err());
+    }
+
+    #[test]
+    fn dns_preflight_retries_then_keeps_one_checked_address_for_every_request() {
+        #[derive(Clone, Default)]
+        struct ProbeIps(std::rc::Rc<RefCell<Vec<IpAddr>>>);
+        impl Transport for ProbeIps {
+            fn send(&self, _: &str, _: &artemis_host::Request) -> Result<Vec<u8>> {
+                panic!("must never resolve the name a second time")
+            }
+            fn send_resolved(
+                &self,
+                url: &str,
+                _: &artemis_host::Request,
+                ip: IpAddr,
+                _: Option<&Cancellation>,
+            ) -> Result<Vec<u8>> {
+                assert!(url.contains("://desk.invalid:"));
+                self.0.borrow_mut().push(ip);
+                if ip.is_ipv6() {
+                    return Err("unreachable".into());
+                }
+                Ok(include_bytes!("../../host/tests/server.xml").to_vec())
+            }
+        }
+        let mesh = mesh(Arc::default(), None);
+        wait(|| mesh.status().online == 1);
+        let routes = mesh.routes();
+        let name = "desk.invalid:50000".parse::<Address>().unwrap();
+        let first = "2001:db8::1".parse::<IpAddr>().unwrap();
+        let next = "10.0.0.1".parse::<IpAddr>().unwrap();
+        let cancel = Cancellation::default();
+        let probe = ProbeIps::default();
+        let endpoint = routes
+            .direct_with_answers(name.clone(), &[first, first, next], &cancel, |endpoint| {
+                endpoint.probe(&probe)?;
+                Ok(endpoint)
+            })
+            .unwrap();
+        let connected = endpoint.connect(probe.clone()).unwrap();
+        assert_eq!(connected.address(), &name);
+        assert_eq!(connected.stream_address(), "10.0.0.1");
+        assert_eq!(*probe.0.borrow(), [first, next, next, next]);
+        let mut count = 0;
+        let result = routes.direct_with_answers(
+            name.clone(),
+            &[first, "192.0.2.80".parse().unwrap()],
+            &cancel,
+            |_| {
+                count += 1;
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(count, 0);
+        let result: Result<()> = routes.direct_with_answers(name, &[first, next], &cancel, |_| {
+            count += 1;
+            cancel.cancel();
+            Err("failed".into())
+        });
+        assert!(result.is_err());
+        assert_eq!(count, 1);
     }
 
     #[test]
@@ -1117,7 +1225,7 @@ mod tests {
         let probe = Probe::default();
         let cancel = Cancellation::default();
         assert!(routes
-            .direct("192.0.2.5:51000".parse().unwrap(), &cancel)
+            .direct("192.0.2.5:51000".parse().unwrap(), &cancel, Ok)
             .is_err());
         assert!(!routes.manager().unwrap().has_route());
         let host = routes
@@ -1172,7 +1280,7 @@ mod tests {
         );
         let direct = mesh
             .routes()
-            .direct("pc.invalid".parse().unwrap(), &Cancellation::default())
+            .direct("pc.invalid".parse().unwrap(), &Cancellation::default(), Ok)
             .unwrap();
         mesh.set_pending_for_test(true);
         let probe = Probe::default();
