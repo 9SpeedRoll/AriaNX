@@ -398,7 +398,7 @@ impl<T: Transport> Connected<T> {
             .map(|a| a.app_uuid.as_str())
             .filter(|s| !s.is_empty());
         self.revalidate_launch(options.app_id, None, uuid, cancel)?;
-        self.issue_launch(options, key, common_query, cancel)
+        self.issue_launch(options, key, common_query, cancel, || {})
     }
 
     /// /resume has no app selector. Recheck the selected entry and then the
@@ -450,6 +450,7 @@ impl<T: Transport> Connected<T> {
         key: &[u8; 16],
         common_query: &str,
         cancel: &crate::pair::Cancellation,
+        accepted: impl FnOnce(),
     ) -> Result<host::Session> {
         cancel.check()?;
         let route = self.endpoint.route;
@@ -469,6 +470,7 @@ impl<T: Transport> Connected<T> {
         // The host accepted launch. A retry must resume that app even when
         // preparing its local RTSP listener fails below.
         self.info.current_game = options.app_id;
+        accepted();
         if let Some(path) = &self.endpoint.direct_path {
             path.checked_ip()?;
         }

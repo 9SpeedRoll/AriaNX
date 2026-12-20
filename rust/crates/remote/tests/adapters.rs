@@ -631,6 +631,27 @@ fn wireguard_failed_activation_and_authorization_revoke_routes() {
 }
 
 #[test]
+fn existing_control_mapping_survives_netbird_udp_failure_only_while_bound() {
+    let fake = Fake::default();
+    fake.fail("one");
+    let m = fake.nb(SdkOwner::default());
+    assert_eq!(m.select(NetBird, |_| {}), TunnelStatus::Running);
+    let route = m.acquire_peer(NetBird, "pc", "192.0.2.5:48989").unwrap();
+    assert_eq!(route.ensure_port(Protocol::Tcp, HTTPS, 51984), Ok(HTTPS));
+    fake.fail("udp");
+    assert!(route.prepare_for_streaming().is_err());
+    fake.fail("one");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !route.has_stream_tcp(HTTPS, 51984) {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(route.proxy_udp_port(LOOPBACK, 47998, 52000).is_err());
+    m.disconnect(|_| {});
+    assert!(!route.has_stream_tcp(HTTPS, 51984));
+}
+
+#[test]
 fn netbird_pump_fixed_listeners_relaunch_and_shutdown_order() {
     let fake = Fake::default();
     let m = fake.nb(SdkOwner::default());

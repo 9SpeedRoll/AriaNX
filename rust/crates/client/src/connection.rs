@@ -275,17 +275,12 @@ impl Connection {
                 screen: request.screen,
                 controllers: request.controllers,
             };
-            let idle = client.info().current_game == 0;
-            let negotiated = client.negotiate(&launch, artemis_stream::launch_query(), &token);
-            // issue_launch records a successful host response before local
-            // port preparation and the cancellation check. A refusal on an
-            // already-running host must never be mistaken for acceptance.
-            if negotiated.is_ok()
-                || (idle && request.app.id > 0 && client.info().current_game == request.app.id)
-            {
-                launched.store(true, Ordering::Release);
-            }
-            let negotiated = negotiated?;
+            // Both /launch and /resume can succeed before local route setup
+            // fails. The running app ID alone cannot prove resume acceptance.
+            let negotiated =
+                client.negotiate_with(&launch, artemis_stream::launch_query(), &token, || {
+                    launched.store(true, Ordering::Release);
+                })?;
             // SETUP runs synchronously on this thread. Bind the prepared route
             // before connect so the stream always stops before the guard drops.
             #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]

@@ -105,10 +105,26 @@ fn relay_without_a_stream_lease_never_reaches_rtsp() {
 }
 
 #[test]
-fn cancellation_after_launch_reply_preserves_the_accepted_app_for_exit() {
-    struct CancelAfterReply;
+fn cancellation_after_launch_or_resume_preserves_only_accepted_apps_for_exit() {
+    struct CancelAfterReply {
+        resume: bool,
+        accepted: bool,
+    }
     impl Transport for CancelAfterReply {
         fn send(&self, url: &str, request: &artemis_host::Request) -> Result<Vec<u8>> {
+            if self.resume && request.path.starts_with("/serverinfo?") {
+                return Ok(include_str!("../../host/tests/server.xml")
+                    .replace("0</currentgame>", "11</currentgame>")
+                    .into_bytes());
+            }
+            if request.path.starts_with("/resume?") {
+                assert!(self.resume);
+                let ack = u8::from(self.accepted);
+                return Ok(
+                    format!(r#"<root status_code="200"><resume>{ack}</resume></root>"#)
+                        .into_bytes(),
+                );
+            }
             Fixture(48010).send(url, request)
         }
         fn send_cancellable(
@@ -118,24 +134,26 @@ fn cancellation_after_launch_reply_preserves_the_accepted_app_for_exit() {
             cancel: &artemis_client::pair::Cancellation,
         ) -> Result<Vec<u8>> {
             let response = self.send(url, request)?;
-            if request.path.starts_with("/launch?") {
+            if request.path.starts_with("/launch?") || request.path.starts_with("/resume?") {
                 cancel.cancel();
             }
             Ok(response)
         }
     }
-    let client = Endpoint::direct("127.0.0.1".parse().unwrap())
-        .connect(CancelAfterReply)
-        .unwrap();
-    let mut owner = Connection::start(client, request(), Discard, Discard).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !owner.finished() {
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(5));
+    for (resume, accepted) in [(false, true), (true, true), (true, false)] {
+        let client = Endpoint::direct("127.0.0.1".parse().unwrap())
+            .connect(CancelAfterReply { resume, accepted })
+            .unwrap();
+        let mut owner = Connection::start(client, request(), Discard, Discard).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !owner.finished() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(owner.stop().is_err());
+        assert_eq!(owner.host_accepted(), accepted);
+        assert!(owner.features().is_none());
     }
-    assert!(owner.stop().is_err());
-    assert!(owner.host_accepted());
-    assert!(owner.features().is_none());
 }
 
 #[test]

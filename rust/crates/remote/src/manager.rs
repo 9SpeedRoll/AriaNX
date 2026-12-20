@@ -674,10 +674,12 @@ impl Lease {
         let Ok(mut state) = self.manager.0.state.try_lock() else {
             return false;
         };
+        // A successful HTTPS launch may be followed by a failed UDP setup.
+        // Only the matching live TCP mapping is needed for a pinned quit.
         state.active() == Some(self.token.provider)
             && state
                 .entry(&self.token)
-                .is_some_and(|entry| entry.prepared && entry.tcp.get(&local) == Some(&remote))
+                .is_some_and(|entry| entry.tcp.get(&local) == Some(&remote))
     }
 
     fn map_port(

@@ -112,10 +112,20 @@ impl<T: Transport> Connected<T> {
         query: &str,
         cancel: &Cancellation,
     ) -> Result<Negotiated> {
+        self.negotiate_with(launch, query, cancel, || {})
+    }
+
+    pub(crate) fn negotiate_with(
+        &mut self,
+        launch: &Launch<'_>,
+        query: &str,
+        cancel: &Cancellation,
+        accepted: impl FnOnce(),
+    ) -> Result<Negotiated> {
         cancel.check()?;
         self.revalidate_launch(launch.app.id, Some(launch.app), None, cancel)?;
         let (options, stream) = launch.plan(self.info(), self.route())?;
-        let session = self.issue_launch(&options, &stream.input_key, query, cancel)?;
+        let session = self.issue_launch(&options, &stream.input_key, query, cancel, accepted)?;
         cancel.check()?;
         Ok(Negotiated { session, stream })
     }
