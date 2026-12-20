@@ -94,6 +94,18 @@ impl FramePlan {
             frame.passes[next] = Pass::new(RCAS, output, [rcas_constants(f.rcas_strength)]);
             next += 1;
         }
+        // With a pixel-aligned full-screen viewport, the last RGBA8 target
+        // and the swapchain have identical coordinates and precision. Skip
+        // the target and its identity blit. Letterboxing still needs a local
+        // origin for gl_FragCoord (EASU/RCAS), and dithering needs the blit.
+        if !f.dithering
+            && output == plan.screen
+            && frame.direct.viewport == [0., 0., output.width as f32, output.height as f32]
+        {
+            debug_assert!(next > 1);
+            frame.passes[next - 1].target = [0, 0];
+            return Ok(frame);
+        }
         let control = if f.dithering {
             [1., f.dithering_strength, 0., 0.]
         } else {
@@ -170,7 +182,8 @@ mod tests {
         for shader in [FSR, SGSR, NIS] {
             let f = profile_filters(shader as i32, 0, false, 0., false, 0.);
             let frame = plan(Size::new(480, 640), f, ScaleMode::Fill, transform);
-            assert_eq!(shaders(&frame), [DECODE, shader, PRESENT, 0]);
+            assert_eq!(shaders(&frame), [DECODE, shader, 0, 0]);
+            assert_eq!(frame.passes[1].target, [0, 0]);
             assert_eq!(frame.passes[0].target, [640, 480]);
             assert_eq!(frame.passes[0].constants[5][0], 90f32.to_bits());
             let crop = [0., 0.125, 1., 4. / 3.];
@@ -216,6 +229,60 @@ mod tests {
             let f = profile_filters(mode, 0, true, f32::NAN, true, 5.);
             assert_eq!(shaders(&plan(small, f, ScaleMode::Fill, normal)), [0; 4]);
         }
+    }
+
+    #[test]
+    fn only_skip_pixel_aligned_identity_blits() {
+        let input = Size::new(960, 540);
+        for docked in [false, true] {
+            let g = Geometry::new(input, docked).unwrap();
+            for mode in [ScaleMode::Fill, ScaleMode::Stretch, ScaleMode::Fit] {
+                for (upscale, rcas, shaders_used) in [
+                    (0, true, [DECODE, RCAS, 0, 0]),
+                    (2, false, [DECODE, FSR, 0, 0]),
+                    (3, false, [DECODE, SGSR, 0, 0]),
+                    (4, false, [DECODE, NIS, 0, 0]),
+                    (2, true, [DECODE, FSR, RCAS, 0]),
+                ] {
+                    let frame = FramePlan::new(
+                        g,
+                        profile_filters(upscale, 0, rcas, 0.5, false, 0.),
+                        mode,
+                        DisplayTransform::default(),
+                        [[0.; 3]; 3],
+                        [0.; 3],
+                    )
+                    .unwrap();
+                    assert_eq!(shaders(&frame), shaders_used);
+                    let last = shaders_used.iter().position(|&s| s == 0).unwrap() - 1;
+                    assert_eq!(frame.passes[last].target, [0, 0]);
+                    assert!(frame.passes[..last].iter().all(|p| p.target[0] > 0));
+                    // upscaling_pass_fsh samples at the pixel center. With
+                    // linear filtering the maximum channel error on any pair
+                    // of neighboring RGBA8 pixels must round back to zero.
+                    for axis in [0, 1] {
+                        let width = frame.direct.viewport[axis + 2];
+                        for i in 0..width as u32 {
+                            let uv = (i as f32 + 0.5 - frame.direct.viewport[axis]) / width;
+                            let sample = uv * width - 0.5;
+                            assert!((sample - i as f32).abs() * 255. < 0.5);
+                        }
+                    }
+                }
+            }
+        }
+        // A rounded post target can equal the screen while Fit leaves a
+        // fractional offset. The last pass must still apply that viewport.
+        let f = profile_filters(0, 0, true, 0.5, false, 0.);
+        let almost = plan(
+            Size::new(1925, 1083),
+            f,
+            ScaleMode::Fit,
+            DisplayTransform::default(),
+        );
+        assert_eq!(shaders(&almost), [DECODE, RCAS, PRESENT, 0]);
+        assert_eq!(almost.passes[1].target, [1920, 1080]);
+        assert!(almost.direct.viewport[0] > 0.);
     }
 
     #[test]
