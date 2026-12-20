@@ -15,6 +15,14 @@ impl Overlay {
         }
     }
 
+    /// Relative volume in percentage points, including while the menu is closed.
+    pub fn adjust_volume(&mut self, delta: i32) -> bool {
+        let max = self.max_volume() as i32;
+        let volume = &mut self.live.profile.volume;
+        let next = (*volume).clamp(0, max).saturating_add(delta).clamp(0, max);
+        std::mem::replace(volume, next) != next
+    }
+
     /// Direct slider input for touch or graphical frontends.
     pub fn slide(&mut self, a: Action, progress: f32) -> Vec<Effect> {
         use Action::*;
@@ -51,11 +59,7 @@ impl Overlay {
         };
         if let Some(v) = row.progress {
             if a == Volume {
-                let max = self.max_volume() as i32;
-                let volume = &mut self.live.profile.volume;
-                *volume = volume
-                    .saturating_add(if forward { 5 } else { -5 })
-                    .clamp(0, max);
+                self.adjust_volume(if forward { 5 } else { -5 });
                 return vec![Effect::Changed(Volume)];
             }
             let step = match a {

@@ -167,6 +167,44 @@ impl Rig {
 }
 
 #[test]
+fn volume_shortcuts_share_the_amplification_cap_and_persist_the_capped_value() {
+    use crate::{hosts::Library, live_settings::LiveSettings};
+    let home = std::env::temp_dir().join(format!("artemis-volume-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let mut library = Library::open(&home).unwrap();
+    library.settings.stream.volume = 95;
+    library.settings.stream.volume_amplification = false;
+    library
+        .remember(artemis_library::Host {
+            address: "test.invalid".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut pending = LiveSettings::new(&library, 0).unwrap();
+    let mut r = Rig::new(library.settings.clone());
+    r.menu.adjust_volume(5);
+    r.menu.adjust_volume(5);
+    assert!(!r.menu.visible());
+    assert_eq!(r.menu.live().profile.volume, 100);
+    r.open();
+    r.press(Rb);
+    r.activate(Action::Amplification);
+    r.menu.adjust_volume(5);
+    assert_eq!(r.menu.live().profile.volume, 105);
+    r.activate(Action::Amplification);
+    assert_eq!(r.menu.live().profile.volume, 100);
+    assert!(!r.menu.live().profile.volume_amplification);
+    let changes: Vec<_> = r.menu.changes().collect();
+    assert_eq!(changes, [Action::Volume, Action::Amplification]);
+    pending.record(changes.into_iter(), r.menu.live());
+    pending.save(&mut library).unwrap();
+    let saved = Library::open(&home).unwrap().settings.stream;
+    assert_eq!(saved.volume, 100);
+    assert!(!saved.volume_amplification);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn rotation_precedes_first_picture_and_recovery_requires_neutral_menu_input() {
     let mut s = Settings::default();
     s.display_rotation = 270;

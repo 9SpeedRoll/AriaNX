@@ -195,16 +195,10 @@ fn record(
     mut changes: Vec<Action>,
     l: &Live,
     transform: artemis_video::presentation::DisplayTransform,
-    final_volume: Option<u16>,
+    input_only: bool,
 ) {
     let mut profile = l.profile.clone();
-    if let Some(value) = final_volume {
-        // Desktop volume shortcuts go directly to the audio control.
-        if value != volume(&profile, false) {
-            profile.volume = i32::from(value);
-            changes.push(Action::Volume);
-        }
-    } else {
+    if input_only {
         // An input-only session has no display transform to remember.
         profile.remember_zoom_pan = false;
         changes.retain(|action| *action != Action::Remember);
@@ -314,8 +308,6 @@ pub fn play(
     let mut releasing = false;
     let mut typing = false;
     let mut visible = false;
-    let mut extra_volume: i32 = 0;
-    let mut profile_volume = volume(&profile, input_only);
     let send = |packet| conn.input(packet);
     let outcome: Result<End> = (|| 'stream: loop {
         if ui.platform.interrupted() {
@@ -378,7 +370,7 @@ pub fn play(
                             devices.borrow_mut().reset(true);
                             break;
                         }
-                        Shortcut::Volume(delta) if !input_only => extra_volume += delta,
+                        Shortcut::Volume(delta) if !input_only => menu.adjust_volume(delta),
                         Shortcut::Pinch if !input_only => input.pinch = !input.pinch,
                         Shortcut::Guide if ready => input.pulse_guide(now),
                         _ => {}
@@ -497,21 +489,9 @@ pub fn play(
             }
             if let Some(control) = &control {
                 let current = volume(&menu.live().profile, input_only);
-                if current != profile_volume {
+                if current != control.volume() {
                     control.set_volume(current);
-                    profile_volume = current;
                     hud.invalidate();
-                }
-                if extra_volume != 0 {
-                    let maximum = if menu.live().profile.volume_amplification {
-                        500
-                    } else {
-                        100
-                    };
-                    control.set_volume(
-                        (i32::from(control.volume()) + extra_volume).clamp(0, maximum) as u16,
-                    );
-                    extra_volume = 0;
                 }
             }
         } else {
@@ -558,7 +538,7 @@ pub fn play(
             changes,
             menu.live(),
             input.transform,
-            control.as_ref().map(|c| c.volume()),
+            input_only,
         );
     }
     let mut closing = false;
@@ -725,6 +705,7 @@ mod tests {
             hints: false,
         };
         live.profile.keyboard_type = 2;
+        live.profile.volume = 65;
         let transform = DisplayTransform {
             rotation: live.rotation,
             zoom: 2.,
@@ -733,10 +714,10 @@ mod tests {
         let mut pending = LiveSettings::new(&library, 0).unwrap();
         record(
             &mut pending,
-            vec![Action::KeyboardType, Action::Rotate],
+            vec![Action::KeyboardType, Action::Rotate, Action::Volume],
             &live,
             transform,
-            Some(65),
+            false,
         );
         pending.save(&mut library).unwrap();
         let mut reloaded = Library::open(&home).unwrap();
@@ -750,13 +731,13 @@ mod tests {
 
         reloaded.select_profile(0, None).unwrap();
         let mut pending = LiveSettings::new(&reloaded, 0).unwrap();
-        record(&mut pending, vec![Action::Remember], &live, transform, None);
+        record(&mut pending, vec![Action::Remember], &live, transform, true);
         pending.save(&mut reloaded).unwrap();
         let unchanged = Library::open(&home).unwrap();
         assert_eq!(unchanged.settings.zoom_pan, original);
         assert!(unchanged.settings.stream.remember_zoom_pan);
         let mut pending = LiveSettings::new(&reloaded, 0).unwrap();
-        record(&mut pending, vec![], &live, transform, Some(65));
+        record(&mut pending, vec![Action::Volume], &live, transform, false);
         pending.save(&mut reloaded).unwrap();
         let result = Library::open(&home).unwrap();
         assert_eq!(

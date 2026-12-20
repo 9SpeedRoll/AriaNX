@@ -163,6 +163,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub fn changes(&mut self) -> impl Iterator<Item = Action> + '_ {
         self.changes.drain(..)
     }
+    /// Apply a platform shortcut without changing the active page or selection.
+    pub fn adjust_volume(&mut self, delta: i32) {
+        if self.model.adjust_volume(delta) && !self.changes.contains(&Action::Volume) {
+            self.changes.push(Action::Volume);
+        }
+    }
     pub fn scale(&self) -> ScaleMode {
         scale_mode(&self.live().profile)
     }
