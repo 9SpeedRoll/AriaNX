@@ -748,6 +748,7 @@ mod tests {
         let target = create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).unwrap();
         let (_, layout) = open(&target).unwrap();
         let bytes = fs::read(&target).unwrap();
+        assert!(artemis_update::verify_rust_nro(&mut File::open(&target).unwrap()).is_err());
         let end = layout.program as usize;
         assert_eq!(before[..end], bytes[..end]);
         let pending = from_forwarder(&target, &hosts).unwrap();
