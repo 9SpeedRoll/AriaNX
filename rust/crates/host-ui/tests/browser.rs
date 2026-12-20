@@ -610,8 +610,10 @@ mod graphics {
             let (width, _) = mode.dimensions();
             let mut changes = 0;
             for (i, (a, b)) in original
-                .chunks_exact(4)
-                .zip(frame.rgba().chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(frame.rgba().as_chunks::<4>().0)
                 .enumerate()
             {
                 if a != b {
