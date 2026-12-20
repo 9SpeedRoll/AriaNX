@@ -185,9 +185,9 @@ pub struct Pending {
     request: LaunchRequest,
     index: usize,
     credential: String,
-    // Legacy argv and version-one hbmenu shortcuts carry no application UUID.
-    // A new shortcut also records when the original app had no UUID.
-    shortcut_uuid: Option<String>,
+    // Legacy argv, C++ favorites and version-one shortcuts carry no UUID.
+    // New selections also remember when the original app had no UUID.
+    expected_uuid: Option<String>,
     // A saved favorite is stronger than an argv link. Ensure the selected
     // record, including its endpoints, is unchanged through authentication.
     favorite: Option<Box<artemis_library::Host>>,
@@ -227,7 +227,7 @@ impl Pending {
             request,
             index,
             credential: hosts.list().get(index)?.credential_id(),
-            shortcut_uuid: None,
+            expected_uuid: None,
             favorite: None,
         })
     }
@@ -253,6 +253,7 @@ impl Pending {
         if pending.index != index {
             return None;
         }
+        pending.expected_uuid = favorite.uuid.clone();
         pending.favorite = Some(Box::new(host.clone()));
         Some(pending)
     }
@@ -298,7 +299,7 @@ impl Pending {
         let app = App::unique(apps, self.request.app_id)?;
         if (!self.request.app_name.is_empty() && app.name != self.request.app_name)
             || self
-                .shortcut_uuid
+                .expected_uuid
                 .as_ref()
                 .is_some_and(|id| *id != app.uuid)
             || (info.current_game == app.id
@@ -307,12 +308,6 @@ impl Pending {
                 && app.uuid != info.current_game_uuid)
         {
             return None;
-        }
-        if let Some(saved) = &self.favorite {
-            let favorite = only(saved.favorites.iter().filter(|f| f.id == app.id))?;
-            if !favorite.uuid.is_empty() && favorite.uuid != app.uuid {
-                return None;
-            }
         }
         Some(LaunchAction {
             host: index,

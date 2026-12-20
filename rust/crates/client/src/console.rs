@@ -1645,7 +1645,10 @@ mod tests {
         };
         ui.library.favorite(0, &app, true).unwrap();
         let mut ui = home.open();
-        assert_eq!(ui.library.hosts.list()[0].favorites[0].uuid, "ident");
+        assert_eq!(
+            ui.library.hosts.list()[0].favorites[0].uuid.as_deref(),
+            Some("ident")
+        );
         ui.library.settings.global.app_locale = "fr".into();
         ui.input(ZR).unwrap();
         let page = ui.page();

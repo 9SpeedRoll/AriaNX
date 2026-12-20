@@ -19,9 +19,10 @@ pub struct HostEndpoint {
 pub struct Favorite {
     pub id: i32,
     pub name: String,
-    /// C++ favorites only had an ID and display name.
-    #[serde(rename = "artemis_app_uuid", skip_serializing_if = "String::is_empty")]
-    pub uuid: String,
+    /// None means a C++ favorite with no UUID observation. Some("") means
+    /// the authenticated application list explicitly had no UUID for this ID.
+    #[serde(rename = "artemis_app_uuid", skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -62,7 +63,7 @@ impl Favorite {
         App {
             id: self.id,
             name: self.name.clone(),
-            uuid: self.uuid.clone(),
+            uuid: self.uuid.clone().unwrap_or_default(),
             server_order: 0,
         }
     }
@@ -247,7 +248,7 @@ impl Host {
         if on {
             favorite.id = app.id;
             favorite.name = app.name.clone();
-            favorite.uuid = app.uuid.clone();
+            favorite.uuid = Some(app.uuid.clone());
             self.favorites.push(favorite);
         }
     }

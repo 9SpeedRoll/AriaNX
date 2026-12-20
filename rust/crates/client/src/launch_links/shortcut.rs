@@ -151,7 +151,7 @@ fn read_record(mut file: File, layout: Layout, hosts: &HostLibrary) -> Option<Pe
             return None;
         }
         pending.request.app_name = title;
-        pending.shortcut_uuid = uuid;
+        pending.expected_uuid = uuid;
         pending
     } else {
         return None;
@@ -261,11 +261,16 @@ pub(crate) fn create_favorite_forwarder(
     app: &App,
     cover: Option<&[u8]>,
 ) -> io::Result<PathBuf> {
-    Pending::favorite(hosts, index, app).ok_or_else(invalid)?;
-    // C++ favorites stored only ID and title. An absent UUID in that file
-    // says nothing about what a live authenticated application will report.
-    let uuid = (!app.uuid.is_empty()).then_some(app.uuid.as_str());
-    write_forwarder(source, output_dir, hosts, index, app, uuid, cover)
+    let pending = Pending::favorite(hosts, index, app).ok_or_else(invalid)?;
+    write_forwarder(
+        source,
+        output_dir,
+        hosts,
+        index,
+        app,
+        pending.expected_uuid.as_deref(),
+        cover,
+    )
 }
 
 fn write_forwarder(
@@ -349,7 +354,7 @@ fn write_forwarder(
             p.host() != index
                 || p.request.app_id != app.id
                 || p.request.app_name != app.name
-                || p.shortcut_uuid.as_deref() != uuid
+                || p.expected_uuid.as_deref() != uuid
         }) {
             return Err(invalid());
         }
@@ -469,7 +474,7 @@ mod tests {
             .unwrap();
         let pending = from_forwarder(&path, &hosts).unwrap();
         assert_eq!(pending.request.app_name, app.name);
-        assert_eq!(pending.shortcut_uuid.as_deref(), Some(""));
+        assert_eq!(pending.expected_uuid.as_deref(), Some(""));
         assert!(pending
             .launch(&hosts, 0, &info, std::slice::from_ref(&app))
             .is_some());
@@ -481,6 +486,41 @@ mod tests {
     }
 
     #[test]
+    fn saved_favorite_and_its_shortcut_reject_a_replacement_with_a_new_uuid() {
+        let scratch = Scratch::new("reused");
+        let (mut hosts, mut game) = sample();
+        game.uuid.clear();
+        let host = hosts.list()[0].clone();
+        assert!(hosts.set_favorite(&host, &game, true));
+        let mut settings = artemis_settings::Settings::default();
+        hosts.write_to(&mut settings).unwrap();
+        let hosts = HostLibrary::from_settings(&settings).unwrap();
+        let selected = hosts.list()[0].favorites[0].selection();
+        let source = fixture(&scratch.0);
+        let path =
+            create_favorite_forwarder(&source, &scratch.0, &hosts, 0, &selected, None).unwrap();
+        let info = artemis_host::parse_server_info(include_str!("../../../host/tests/server.xml"))
+            .unwrap();
+        let intents = || {
+            [
+                Pending::favorite(&hosts, 0, &selected).unwrap(),
+                from_forwarder(&path, &hosts).unwrap(),
+            ]
+        };
+        for intent in intents() {
+            assert!(intent
+                .launch(&hosts, 0, &info, std::slice::from_ref(&game))
+                .is_some());
+        }
+        game.uuid = "replacement".into();
+        for intent in intents() {
+            assert!(intent
+                .launch(&hosts, 0, &info, std::slice::from_ref(&game))
+                .is_none());
+        }
+    }
+
+    #[test]
     fn offline_shortcut_preserves_migrated_favorites_without_inventing_an_empty_uuid() {
         let scratch = Scratch::new("migrated");
         let (mut hosts, game) = sample();
@@ -488,6 +528,10 @@ mod tests {
         let mut host = hosts.list()[0].clone();
         let saved: artemis_library::Favorite =
             serde_json::from_value(serde_json::json!({"name": game.name, "id": game.id})).unwrap();
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap(),
+            serde_json::json!({"name": game.name, "id": game.id})
+        );
         let selected = saved.selection();
         assert!(selected.uuid.is_empty());
         assert!(
@@ -499,8 +543,12 @@ mod tests {
             create_favorite_forwarder(&source, &scratch.0, &hosts, 0, &selected, None).unwrap();
         let info = artemis_host::parse_server_info(include_str!("../../../host/tests/server.xml"))
             .unwrap();
+        assert!(Pending::favorite(&hosts, 0, &selected)
+            .unwrap()
+            .launch(&hosts, 0, &info, std::slice::from_ref(&game))
+            .is_some());
         let link = || from_forwarder(&path, &hosts).unwrap();
-        assert!(link().shortcut_uuid.is_none());
+        assert!(link().expected_uuid.is_none());
         let launch = link()
             .launch(&hosts, 0, &info, std::slice::from_ref(&game))
             .unwrap();
@@ -534,7 +582,7 @@ mod tests {
                 .unwrap();
         let pending = from_forwarder(&source, &hosts).unwrap();
         assert_eq!(pending.request.app_name, app.name);
-        assert!(pending.shortcut_uuid.is_none());
+        assert!(pending.expected_uuid.is_none());
         assert!(pending
             .launch(&hosts, 0, &info, std::slice::from_ref(&app))
             .is_some());
@@ -694,7 +742,7 @@ mod tests {
         let launch = || Pending::primary(packed.as_bytes(), &hosts, &scratch.0);
         let pending = launch().unwrap();
         assert_eq!(pending.request.app_name, app.name);
-        assert_eq!(pending.shortcut_uuid.as_deref(), Some(app.uuid.as_str()));
+        assert_eq!(pending.expected_uuid.as_deref(), Some(app.uuid.as_str()));
         let server =
             artemis_host::parse_server_info(include_str!("../../../host/tests/server.xml"))
                 .unwrap();
@@ -869,13 +917,13 @@ mod tests {
         assert_eq!(before[..end], bytes[..end]);
         let pending = from_forwarder(&target, &hosts).unwrap();
         assert_eq!(pending.request.app_id, 42);
-        assert_eq!(pending.shortcut_uuid.as_deref(), Some(app.uuid.as_str()));
+        assert_eq!(pending.expected_uuid.as_deref(), Some(app.uuid.as_str()));
         let manifest = fs::read(target.with_file_name("launch.json")).unwrap();
         let packed = manifest_args(&serde_json::from_slice(&manifest).unwrap());
         let via_launcher = Pending::primary(packed.as_bytes(), &hosts, &scratch.0).unwrap();
         assert_eq!(via_launcher.host(), pending.host());
         assert_eq!(via_launcher.request.app_id, pending.request.app_id);
-        assert_eq!(via_launcher.shortcut_uuid, pending.shortcut_uuid);
+        assert_eq!(via_launcher.expected_uuid, pending.expected_uuid);
         assert_eq!(before, fs::read(&source).unwrap());
     }
 }
