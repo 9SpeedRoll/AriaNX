@@ -36,6 +36,36 @@ fn standard_info_and_busy_compatibility() {
 }
 
 #[test]
+fn lost_ack_guard_keeps_legacy_server_info_compatibility() {
+    let info = parse_server_info(XML).unwrap();
+    assert!(info.pairing_fields_unambiguous);
+    let missing_port = XML.replace("<HttpsPort>47984</HttpsPort>", "");
+    assert!(
+        parse_server_info(&missing_port)
+            .unwrap()
+            .pairing_fields_unambiguous
+    );
+    for extra in [
+        "<PairStatus>0</PairStatus>",
+        "<uniqueid>a</uniqueid><uniqueid>b</uniqueid>",
+        "<hostname>Another PC</hostname>",
+        "<mac>00:00:00:00:00:00</mac>",
+        "<appversion>7.1.0.0</appversion>",
+        "<HttpsPort>47984</HttpsPort>",
+        "<uniqueid><id>hidden</id></uniqueid>",
+    ] {
+        let legacy = with(extra);
+        assert!(legacy.paired && legacy.hostname == info.hostname);
+        assert!(!legacy.pairing_fields_unambiguous, "{extra}");
+    }
+    for malformed in ["", "0", "65536", "invalid", "+47984"] {
+        let legacy = parse_server_info(&XML.replace("47984", malformed)).unwrap();
+        assert_eq!(legacy.https_port, DEFAULT_HTTPS_PORT);
+        assert!(!legacy.pairing_fields_unambiguous, "{malformed}");
+    }
+}
+
+#[test]
 fn reject_incomplete_or_unsupported_server_info() {
     for field in [
         "appversion",

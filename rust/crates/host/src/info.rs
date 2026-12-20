@@ -58,6 +58,9 @@ pub struct ServerInfo {
     pub hostname: String,
     /// Optional server identifier, independent of the client's uniqueid.
     pub unique_id: String,
+    /// The wire fields used to recover a lost final pairing reply have no
+    /// duplicates or malformed port. This alone is not proof of pairing.
+    pub pairing_fields_unambiguous: bool,
     pub app_version: String,
     pub major_version: u32,
     pub gs_version: String,
@@ -194,8 +197,32 @@ pub fn parse_server_info(xml: &str) -> Result<ServerInfo, Error> {
         }
     }
 
+    let port = read("HttpsPort");
+    let https_port = port.trim().parse::<u16>().ok().filter(|&p| p != 0);
+    // Discovery and existing connections retain first-value and default-port
+    // compatibility. A missing ACK needs stronger evidence on both responses.
+    let pairing_fields_unambiguous = [
+        "hostname",
+        "uniqueid",
+        "appversion",
+        "mac",
+        "PairStatus",
+        "HttpsPort",
+    ]
+    .into_iter()
+    .all(|name| {
+        let mut fields = root.children().filter(|node| node.has_tag_name(name));
+        let Some(field) = fields.next() else {
+            return true;
+        };
+        fields.next().is_none()
+            && !field.children().any(|child| child.is_element())
+            && (name != "HttpsPort"
+                || (https_port.is_some() && port.trim().bytes().all(|b| b.is_ascii_digit())))
+    });
     Ok(ServerInfo {
         kind,
+        pairing_fields_unambiguous,
         app_version,
         major_version,
         gs_version,
@@ -214,12 +241,7 @@ pub fn parse_server_info(xml: &str) -> Result<ServerInfo, Error> {
             current_game
         },
         current_game_uuid: read("currentgameuuid"),
-        https_port: read("HttpsPort")
-            .trim()
-            .parse()
-            .ok()
-            .filter(|&p| p != 0)
-            .unwrap_or(DEFAULT_HTTPS_PORT),
+        https_port: https_port.unwrap_or(DEFAULT_HTTPS_PORT),
         virtual_display_capable: matches!(read("VirtualDisplayCapable").trim(), "true" | "1"),
         virtual_display_driver_ready: matches!(
             read("VirtualDisplayDriverReady").trim(),

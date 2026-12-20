@@ -548,6 +548,10 @@ fn lost_final_ack_requires_the_same_pinned_client_host_and_positive_status() {
         Paired,
         Unpaired,
         ChangedId,
+        ConflictingStatus,
+        ConflictingId,
+        AmbiguousProbe,
+        AmbiguousProbeWithAck,
         Rejected,
         Partial,
         Rotated,
@@ -560,6 +564,10 @@ fn lost_final_ack_requires_the_same_pinned_client_host_and_positive_status() {
         Case::Paired,
         Case::Unpaired,
         Case::ChangedId,
+        Case::ConflictingStatus,
+        Case::ConflictingId,
+        Case::AmbiguousProbe,
+        Case::AmbiguousProbeWithAck,
         Case::Rejected,
         Case::Partial,
         Case::Rotated,
@@ -578,11 +586,19 @@ fn lost_final_ack_requires_the_same_pinned_client_host_and_positive_status() {
                 );
                 let mut probe = accept(&http);
                 request(&mut probe, "serverinfo", ANONYMOUS);
-                reply(&mut probe, &body);
+                if matches!(case, Case::AmbiguousProbe | Case::AmbiguousProbeWithAck) {
+                    reply(&mut probe, &format!("{body}<uniqueid>host2</uniqueid>"));
+                } else {
+                    reply(&mut probe, &body);
+                }
                 let (cert, id) = exchange(&http, &server, PIN);
                 let config = tls_config(&server, &cert);
                 let mut confirmation = tls(&https, &config);
                 assert!(request(&mut confirmation, "pair", &id) == "phrase=pairchallenge");
+                if matches!(case, Case::AmbiguousProbeWithAck) {
+                    reply(&mut confirmation, ACK);
+                    return;
+                }
                 if matches!(case, Case::Rejected | Case::Partial) {
                     if matches!(case, Case::Rejected) {
                         reply(&mut confirmation, "<paired>0</paired>");
@@ -598,6 +614,9 @@ fn lost_final_ack_requires_the_same_pinned_client_host_and_positive_status() {
                 }
                 // No HTTP bytes returned after the authenticated challenge.
                 drop(confirmation);
+                if matches!(case, Case::AmbiguousProbe) {
+                    return;
+                }
                 if matches!(case, Case::Rotated) {
                     let mut changed = tls(&https, &tls_config(&replacement, &cert));
                     assert!(changed.read(&mut [0; 1]).is_err());
@@ -611,6 +630,8 @@ fn lost_final_ack_requires_the_same_pinned_client_host_and_positive_status() {
                 match case {
                     Case::Paired => reply(&mut check, &paired),
                     Case::ChangedId => reply(&mut check, &paired.replace("host1", "host2")),
+                    Case::ConflictingStatus => reply(&mut check, &format!("{paired}<PairStatus>0</PairStatus>")),
+                    Case::ConflictingId => reply(&mut check, &format!("{paired}<uniqueid>host2</uniqueid>")),
                     Case::Unpaired => reply(&mut check, &body),
                     _ => unreachable!(),
                 }
@@ -624,7 +645,7 @@ fn lost_final_ack_requires_the_same_pinned_client_host_and_positive_status() {
             )
         });
         match case {
-            Case::Paired => assert!(
+            Case::Paired | Case::AmbiguousProbeWithAck => assert!(
                 result.unwrap()
                     == CertificateDer::from_pem_slice(server.cert_pem())
                         .unwrap()

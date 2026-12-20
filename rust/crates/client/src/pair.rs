@@ -120,7 +120,8 @@ pub(crate) fn can_review(error: &(dyn std::error::Error + 'static)) -> bool {
 // conflicting metadata as a veto, including identifiers hidden on one side.
 fn same_host(before: &artemis_host::ServerInfo, after: &artemis_host::ServerInfo) -> bool {
     use artemis_discovery::wol::normalize_mac_address as mac;
-    !before.hostname.trim().is_empty()
+    after.pairing_fields_unambiguous
+        && !before.hostname.trim().is_empty()
         && before.hostname == after.hostname
         && before.unique_id == after.unique_id
         && before.app_version == after.app_version
@@ -225,7 +226,8 @@ impl Endpoint {
                     lost_reply = true;
                     let _ = cancel.progress.lost_reply.set(());
                     cancel.check()?;
-                    let verified = tls.client_id() == Some(id)
+                    let verified = info.pairing_fields_unambiguous
+                        && tls.client_id() == Some(id)
                         && self
                             .connect_probed(tls, info.https_port, &cancel)
                             .is_ok_and(|host| same_host(&info, host.info()));
