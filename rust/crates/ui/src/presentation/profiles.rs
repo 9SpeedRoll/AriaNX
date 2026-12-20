@@ -34,6 +34,9 @@ pub fn profile_export_allowed(path: &Path) -> bool {
         && !raw.split(['/', '\\', ':']).any(|part| {
             let name = part.trim_end_matches(['.', ' ']);
             part.trim_end_matches(' ') == ".."
+                || name
+                    .get(.."Aria-Rust-".len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Aria-Rust-"))
                 || ["Artemis-Switch", "AriaNX", "Artemis-NX", "Moonlight-Switch"]
                     .iter()
                     .any(|legacy| name.eq_ignore_ascii_case(legacy))
@@ -357,7 +360,7 @@ impl Menu {
                 );
             }
             FileKind::Export if !profile_export_allowed(&path) => return Err(invalid()),
-            FileKind::Export if path.try_exists()? => {
+            FileKind::Export if artemis_settings::open_saved(&path)?.is_some() => {
                 let name = path.file_name().ok_or_else(invalid)?.to_string_lossy();
                 let title = format!(
                     "{} / {name}",

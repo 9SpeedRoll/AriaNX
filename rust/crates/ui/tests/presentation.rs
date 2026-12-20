@@ -301,6 +301,35 @@ fn explicit_disconnect_survives_netbird_direct_udp_edits() {
 }
 
 #[test]
+fn export_protects_shortcuts_and_confirms_a_recoverable_document() {
+    let mut h = Harness::new("export-recovery");
+    let mut m = h.profiles();
+    h.stay(&mut m, [Down, Accept, Up, Up]);
+    let link = h.home.join("ARIA-rust-0123456789abcdef-42");
+    fs::create_dir(&link).unwrap();
+    let manifest = link.join("launch.json");
+    assert!(matches!(h.send(&mut m, Accept), Signal::File(_)));
+    assert!(m
+        .input(File(manifest.clone()), &mut h.s, &mut h.p, &h.home)
+        .is_err());
+    assert!(!manifest.exists());
+
+    let file = h.home.join("export.json");
+    let swap = h.home.join("export.json.artemis-swap");
+    fs::create_dir(&swap).unwrap();
+    fs::write(swap.join("artemis-v1"), b"").unwrap();
+    fs::write(swap.join("previous"), b"original").unwrap();
+    assert!(matches!(h.send(&mut m, Accept), Signal::File(_)));
+    h.stay(&mut m, [File(file.clone()), Accept]); // Cancel is selected.
+    assert!(!file.exists());
+    assert_eq!(fs::read(swap.join("previous")).unwrap(), b"original");
+    fs::remove_file(swap.join("previous")).unwrap();
+    fs::remove_file(swap.join("artemis-v1")).unwrap();
+    fs::remove_dir(swap).unwrap();
+    fs::remove_dir(link).unwrap();
+}
+
+#[test]
 fn profile_export_cannot_replace_settings_or_sidecars() {
     let mut h = Harness::new("reserved");
     h.s.save(&h.home).unwrap();

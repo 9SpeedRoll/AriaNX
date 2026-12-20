@@ -334,7 +334,9 @@ fn export_path(dir: &Path, name: &str, suggested: &str) -> Result<PathBuf> {
     let path = dir.join(filename);
     check_path(&path)?;
     if !profile_export_allowed(&path) {
-        return Err("Choose a file outside legacy client folders and settings documents".into());
+        return Err(
+            "Choose a file outside legacy clients, shortcuts and settings documents".into(),
+        );
     }
     match fs::symlink_metadata(&path) {
         Ok(meta) if !meta.is_file() => return Err("Export target is not a regular file".into()),
