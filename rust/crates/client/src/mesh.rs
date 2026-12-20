@@ -585,11 +585,15 @@ impl Routes {
         cancel.check()?;
         let peers = self.candidates(vec![])?;
         let lan = match network {
-            Some((ip, mask)) => match mdns::discover(ip, mask, Duration::from_secs(2)) {
-                Ok(found) => found,
-                Err(e) if peers.is_empty() => return Err(e.into()),
-                Err(_) => vec![],
-            },
+            Some((ip, mask)) => {
+                match mdns::discover_cancellable(ip, mask, Duration::from_secs(2), || {
+                    cancel.cancelled()
+                }) {
+                    Ok(found) => found,
+                    Err(e) if peers.is_empty() => return Err(e.into()),
+                    Err(_) => vec![],
+                }
+            }
             None if peers.is_empty() => return Err("Connect to a network to discover hosts".into()),
             None => vec![],
         };

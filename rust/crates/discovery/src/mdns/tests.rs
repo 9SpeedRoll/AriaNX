@@ -274,6 +274,47 @@ fn flushed_address_sets_cannot_redirect_or_leave_the_previous_ip_active() {
 }
 
 #[test]
+fn loopback_retries_one_lost_question_before_the_original_deadline() {
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let destination = socket.local_addr().unwrap();
+    let task = thread::spawn(move || {
+        let mut packet = [0; 512];
+        let (_, first) = socket.recv_from(&mut packet).unwrap();
+        let (n, second) = socket.recv_from(&mut packet).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(&packet[..n], query(SERVICE, PTR));
+        socket.send_to(&compressed_response(), second).unwrap();
+    });
+    let found = browse_on(
+        Ipv4Addr::LOCALHOST,
+        Ipv4Addr::new(255, 0, 0, 0),
+        destination,
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    task.join().unwrap();
+    assert_eq!(found[0].target_address, "127.0.0.1:49000");
+}
+
+#[test]
+fn silent_responder_allows_cancellation_between_reads() {
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let checked = std::cell::Cell::new(false);
+    let err = browse_until(
+        Ipv4Addr::LOCALHOST,
+        Ipv4Addr::new(255, 0, 0, 0),
+        socket.local_addr().unwrap(),
+        Duration::from_secs(3),
+        || checked.replace(true),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+}
+
+#[test]
 fn loopback_withdrawn_instance_is_not_probed_at_end_of_browse() {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     socket

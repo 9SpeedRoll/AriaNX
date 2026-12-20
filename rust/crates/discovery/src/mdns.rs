@@ -302,11 +302,22 @@ pub fn discover(
     netmask: Ipv4Addr,
     timeout: Duration,
 ) -> io::Result<Vec<DiscoveryCandidate>> {
-    browse_on(
+    discover_cancellable(local, netmask, timeout, || false)
+}
+
+/// Stop listening promptly when Add Host closes or the active link changes.
+pub fn discover_cancellable(
+    local: Ipv4Addr,
+    netmask: Ipv4Addr,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<Vec<DiscoveryCandidate>> {
+    browse_until(
         local,
         netmask,
         SocketAddr::from(([224, 0, 0, 251], 5353)),
         timeout,
+        cancelled,
     )
 }
 
@@ -352,6 +363,16 @@ pub fn browse_on(
     destination: SocketAddr,
     timeout: Duration,
 ) -> io::Result<Vec<DiscoveryCandidate>> {
+    browse_until(local, netmask, destination, timeout, || false)
+}
+
+fn browse_until(
+    local: Ipv4Addr,
+    netmask: Ipv4Addr,
+    destination: SocketAddr,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<Vec<DiscoveryCandidate>> {
     let mask = u32::from(netmask);
     if local.is_unspecified() || mask == 0 || mask.leading_ones() != mask.count_ones() {
         return Err(io::Error::new(
@@ -363,16 +384,28 @@ pub fn browse_on(
     if destination.ip().is_multicast() {
         socket.set_multicast_ttl_v4(255)?;
     }
-    socket.send_to(&query(SERVICE, PTR), destination)?;
+    let question = query(SERVICE, PTR);
+    socket.send_to(&question, destination)?;
     let start = Instant::now();
+    let mut retried = false;
     let mut browse = Browse::default();
     let mut buffer = vec![0; 65535];
     loop {
-        let remaining = timeout.saturating_sub(start.elapsed());
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let elapsed = start.elapsed();
+        let remaining = timeout.saturating_sub(elapsed);
         if remaining.is_zero() {
             break;
         }
-        socket.set_read_timeout(Some(remaining))?;
+        // Give a lost multicast question one more chance within the same
+        // two-second window. Do not keep retransmitting on a quiet network.
+        if !retried && elapsed >= Duration::from_secs(1) && browse.instances.is_empty() {
+            retried = true;
+            socket.send_to(&question, destination)?;
+        }
+        socket.set_read_timeout(Some(remaining.min(Duration::from_millis(100))))?;
         match socket.recv_from(&mut buffer) {
             Ok((len, from)) => {
                 let Some(source) = eligible_source(local, netmask, destination, from) else {
@@ -387,7 +420,7 @@ pub fn browse_on(
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
-                break
+                continue
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),

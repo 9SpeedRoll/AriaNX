@@ -558,7 +558,9 @@ impl Console {
         let Some(scan) = &self.auto_scan else {
             return false;
         };
-        if !scan.task.is_finished() {
+        // Keep completed results around until a manual Add succeeds or
+        // fails. A failed address must not swallow this visit's only scan.
+        if self.pending.is_some() || !scan.task.is_finished() {
             return false;
         }
         #[cfg(target_os = "horizon")]
@@ -569,14 +571,12 @@ impl Console {
             return true;
         }
         self.browser.end_auto_scan();
-        if self.pending.is_none() {
-            match result {
-                Ok(Ok(Reply::Discovered(candidates, subnets))) => {
-                    self.browser.update_discovery(candidates, subnets);
-                }
-                Ok(Err(e)) if self.message.is_empty() => self.error(&e.to_string()),
-                _ => {}
+        match result {
+            Ok(Ok(Reply::Discovered(candidates, subnets))) => {
+                self.browser.update_discovery(candidates, subnets);
             }
+            Ok(Err(e)) if self.message.is_empty() => self.error(&e.to_string()),
+            _ => {}
         }
         true
     }
@@ -1685,6 +1685,25 @@ mod tests {
         assert!(matches!(ui.take_action(), Some(Action::Keyboard { .. })));
         ui.text(None).unwrap();
         assert!(ui.render().contains("192.0.2.10"));
+    }
+
+    #[test]
+    fn failed_manual_add_preserves_an_already_completed_scan() {
+        let home = Home::new("scan-manual-add");
+        let mut ui = home.open();
+        ui.set_discovery(|_| Ok(vec![DiscoveryCandidate::direct("192.0.2.9")]));
+        ui.graphical_page();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ui.auto_scan.as_ref().unwrap().task.is_finished() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        }
+        ui.start("Checking host...", |_| Err("Bad address".into()))
+            .unwrap();
+        wait(&mut ui);
+        wait_scan(&mut ui);
+        assert_eq!(ui.message, "Bad address");
+        assert!(ui.render().contains("192.0.2.9"));
     }
 
     #[test]
