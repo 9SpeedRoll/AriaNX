@@ -78,8 +78,20 @@ impl Drop for StreamPorts {
     }
 }
 
+#[cfg(all(feature = "test-switch-rtsp", not(target_os = "horizon")))]
+static SETUP: std::sync::Mutex<Vec<[u16; 3]>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(all(feature = "test-switch-rtsp", not(target_os = "horizon")))]
+impl StreamPorts {
+    /// Drain actual common-c calls, excluding direct tests of resolve().
+    pub fn take_test_setup() -> Vec<[u16; 3]> {
+        std::mem::take(&mut *SETUP.lock().unwrap())
+    }
+}
+
 #[cfg(any(
     test,
+    all(feature = "test-switch-rtsp", not(target_os = "horizon")),
     all(
         target_os = "horizon",
         target_arch = "aarch64",
@@ -93,6 +105,8 @@ impl Drop for StreamPorts {
 #[allow(unsafe_code)]
 mod callback {
     use super::StreamPorts;
+    #[cfg(all(feature = "test-switch-rtsp", not(target_os = "horizon")))]
+    use super::SETUP;
     use std::ffi::{c_char, CStr};
 
     // SAFETY: common-c supplies the live, NUL-terminated serverInfo->address
@@ -111,7 +125,17 @@ mod callback {
             let Ok(host) = unsafe { CStr::from_ptr(address) }.to_str() else {
                 return 0;
             };
-            StreamPorts::resolve(host, local, remote).unwrap_or(0)
+            let mapped = StreamPorts::resolve(host, local, remote).unwrap_or(0);
+            #[cfg(all(feature = "test-switch-rtsp", not(target_os = "horizon")))]
+            {
+                // One record is expected between RTSP requests. Keep one
+                // extra to detect duplicate calls without unbounded storage.
+                let mut setup = SETUP.lock().unwrap();
+                if setup.len() < 2 {
+                    setup.push([local, remote, mapped]);
+                }
+            }
+            mapped
         })
         .unwrap_or(0)
     }

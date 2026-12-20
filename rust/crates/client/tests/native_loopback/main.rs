@@ -37,9 +37,10 @@ fn session(
     let audio = media::Socket::bind();
     let video = media::Socket::bind();
     let mut control = control::Control::bind(protocol);
-    let mut rtsp = rtsp::Server::bind([audio.port(), video.port(), control.port()], protocol);
+    let advertised = [audio.port(), video.port(), control.port()];
+    let mut rtsp = rtsp::Server::bind(advertised, protocol);
     #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
-    let (endpoint, tunnel) = ports::endpoint(protocol, &host.endpoint);
+    let (endpoint, tunnel) = ports::endpoint(protocol, &host.endpoint, advertised, None);
     #[cfg(not(any(feature = "switch-remote", feature = "switch-tailscale")))]
     let endpoint = host.endpoint.clone();
     let (mut owner, client, app) = host.start(
@@ -127,6 +128,8 @@ fn session(
     assert!(owner.finished());
     owner.stop().unwrap();
     events.extend(owner.events());
+    #[cfg(feature = "test-switch-rtsp")]
+    assert!(artemis_remote::StreamPorts::take_test_setup().is_empty());
     assert!(events.contains(&Event::Started));
     assert!(events.contains(&Event::Terminated(reason)));
     if protocol == Protocol::SeparateInput {
@@ -166,6 +169,10 @@ fn native_stream_delivers_media_input_and_reconnects() {
     // Keep all sessions in one test. The C client is process-wide.
     let host = Host::new();
     callbacks(&host, Protocol::EncryptedControl);
+    #[cfg(feature = "test-switch-rtsp")]
+    for channel in 0..3 {
+        ports::refused(&host, channel);
+    }
     callbacks(&host, Protocol::SeparateInput);
     #[cfg(feature = "native-loopback-decode")]
     {

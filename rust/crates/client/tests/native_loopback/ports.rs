@@ -1,5 +1,5 @@
-//! Desktop common-c has no Switch UDP callback. Exercise the same resolver
-//! in synchronous video setup and cleanup on the real connection owner.
+//! Exercise the connection owner and lease in synchronous renderer callbacks.
+//! test-switch-rtsp additionally exercises the native RTSP callback itself.
 use super::Protocol;
 use artemis_client::control::Endpoint;
 use artemis_remote::{
@@ -15,11 +15,22 @@ pub fn check_binding() -> bool {
     StreamPorts::resolve(LOOPBACK, 47998, 53002).is_err()
 }
 
-pub fn endpoint(protocol: Protocol, direct: &Endpoint) -> (Endpoint, Option<Manager>) {
+pub fn endpoint(
+    protocol: Protocol,
+    direct: &Endpoint,
+    advertised: [u16; 3],
+    refuse: Option<u16>,
+) -> (Endpoint, Option<Manager>) {
     if protocol == Protocol::EncryptedControl {
         return (direct.clone(), None);
     }
     let tunnel = Tunnel {
+        setup: if cfg!(feature = "test-switch-rtsp") {
+            advertised.into()
+        } else {
+            Default::default()
+        },
+        refuse,
         prepared: false,
         peer: Peer {
             id: "fixture".into(),
@@ -42,6 +53,8 @@ pub fn endpoint(protocol: Protocol, direct: &Endpoint) -> (Endpoint, Option<Mana
 }
 
 struct Tunnel {
+    setup: std::collections::VecDeque<u16>,
+    refuse: Option<u16>,
     prepared: bool,
     peer: Peer,
 }
@@ -85,6 +98,16 @@ impl Provider for Tunnel {
         if mapping.protocol == Udp {
             assert!(self.prepared);
             assert_eq!(target.peer_id, "fixture");
+            if let Some(port) = self.setup.pop_front() {
+                // WireGuard mirrors the negotiated listener, unlike NetBird.
+                return if (mapping.local, mapping.remote) != (port, port) {
+                    Err("unexpected SETUP port".into())
+                } else if self.refuse == Some(port) {
+                    Err("fixture refused SETUP".into())
+                } else {
+                    Ok(())
+                };
+            }
             if mapping.remote == 53002 {
                 return Err("fixture refused listener".into());
             }
@@ -93,4 +116,52 @@ impl Provider for Tunnel {
         Ok(())
     }
     fn deactivate(&mut self, _: &Target) {}
+}
+
+#[cfg(feature = "test-switch-rtsp")]
+pub fn refused(host: &super::Host, channel: usize) {
+    use super::{media, rtsp, Duration, Instant};
+    let protocol = Protocol::SeparateInput;
+    let sockets = [
+        media::Socket::bind(),
+        media::Socket::bind(),
+        media::Socket::bind(),
+    ];
+    let ports = sockets.each_ref().map(media::Socket::port);
+    let (endpoint, manager) = endpoint(protocol, &host.endpoint, ports, Some(ports[channel]));
+    let mut server = rtsp::Server::bind(ports, protocol);
+    let probe = media::Probe::default();
+    let (mut owner, client, _) = host.start(
+        endpoint,
+        protocol,
+        server.port(),
+        probe.clone(),
+        probe.clone(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !owner.finished() {
+        assert!(Instant::now() < deadline, "RTSP did not fail closed");
+        assert!(!server.poll(), "refused SETUP reached PLAY");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(owner.host_accepted());
+    assert!(owner.features().is_none());
+    assert_eq!(
+        owner.stop().unwrap_err().downcast_ref(),
+        Some(&artemis_stream::Error::Start(-1))
+    );
+    // STAGE_RTSP_HANDSHAKE in the pinned Limelight.h.
+    assert!(owner
+        .events()
+        .any(|event| event == artemis_stream::Event::StageFailed { stage: 4, code: -1 }));
+    server.check_refused(channel);
+    // The native owner has joined all ping threads. Even the first UDP
+    // packet must not have reached the refused listener or a later one.
+    for socket in &sockets[channel..] {
+        assert!(socket.ping().is_none());
+    }
+    let seen = probe.0.lock().unwrap();
+    assert!(seen.audio.is_empty() && seen.video.is_empty());
+    drop(client);
+    assert!(!manager.unwrap().has_route());
 }

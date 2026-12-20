@@ -23,6 +23,21 @@ impl Server {
     pub fn port(&self) -> u16 {
         self.listener.local_addr().unwrap().port()
     }
+    #[cfg(feature = "test-switch-rtsp")]
+    fn check_setup(&self, channel: usize, mapped: u16) {
+        // Only the actual C ABI records calls. An unpatched or stale archive
+        // cannot pass by merely delivering packets on the advertised ports.
+        let local = [48000, 47998, 47999][channel];
+        assert_eq!(
+            artemis_remote::StreamPorts::take_test_setup(),
+            [[local, self.ports[channel], mapped]]
+        );
+    }
+    #[cfg(feature = "test-switch-rtsp")]
+    pub fn check_refused(&self, channel: usize) {
+        assert_eq!(self.stage, channel + 3);
+        self.check_setup(channel, 0);
+    }
     pub fn poll(&mut self) -> bool {
         let requests: &[(&str, &str)] = match self.protocol {
             Protocol::SeparateInput => &[
@@ -71,6 +86,12 @@ impl Server {
         }
         let header = std::str::from_utf8(&data[..n]).unwrap();
         let mut request = header.lines().next().unwrap().split_whitespace();
+        // SETUP is synchronous. By the next RTSP request, exactly one call
+        // must have completed for the preceding channel on the stream owner.
+        #[cfg(feature = "test-switch-rtsp")]
+        if (3..=5).contains(&self.stage) {
+            self.check_setup(self.stage - 3, self.ports[self.stage - 3]);
+        }
         let (method, target) = requests[self.stage];
         assert_eq!(request.next(), Some(method));
         if !target.is_empty() {

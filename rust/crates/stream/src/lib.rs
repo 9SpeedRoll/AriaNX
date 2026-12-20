@@ -2,6 +2,10 @@
 //! See the crate README for build requirements and session ownership.
 #![cfg_attr(feature = "native", doc = include_str!("../README.md"))]
 
+// Supply the real C callback to the optional desktop RTSP test archive.
+#[cfg(all(feature = "test-switch-rtsp", not(target_os = "horizon")))]
+use artemis_remote as _;
+
 #[cfg(feature = "native")]
 mod native;
 #[cfg(feature = "native")]

@@ -302,6 +302,9 @@ dependencies = [
 [[package]]
 name = "artemis-stream"
 version = "0.1.0"
+dependencies = [
+ "artemis-remote",
+]
 
 [[package]]
 name = "artemis-tailscale"

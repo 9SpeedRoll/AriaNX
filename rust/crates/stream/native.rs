@@ -49,6 +49,13 @@ fn main() {
     let cmake = env::var_os("CMAKE").unwrap_or_else(|| "cmake".into());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut configure = Command::new(&cmake);
+    if env::var_os("CARGO_FEATURE_TEST_SWITCH_RTSP").is_some() {
+        println!("cargo:rerun-if-changed=../../../patches/moonlight-common-c-netbird-ports.patch");
+        println!("cargo:rerun-if-changed=../../switch/remote/rtsp.pl");
+        configure.arg("-DARTEMIS_TEST_SWITCH_RTSP=ON");
+    } else {
+        configure.arg("-DARTEMIS_TEST_SWITCH_RTSP=OFF");
+    }
     configure
         .arg("-S")
         .arg("native")

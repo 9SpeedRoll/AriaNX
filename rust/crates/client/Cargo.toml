@@ -48,6 +48,7 @@ switch-remote = ["artemis-remote/switch-wireguard", "artemis-remote/switch-netbi
 switch-tls = ["artemis-transport/switch-tls", "artemis-update/network", "artemis-diagnostics/upload"]
 native-stream = ["artemis-stream/native"]
 test-switch-transport = ["artemis-transport/test-switch-transport"]
+test-switch-rtsp = ["native-stream", "switch-remote", "artemis-stream/test-switch-rtsp"]
 native-loopback-decode = [
     "native-stream", "artemis-playback/ffmpeg",
     "artemis-audio/stream", "artemis-audio/opus"
