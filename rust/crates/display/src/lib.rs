@@ -13,6 +13,7 @@ pub use input::{Action, Touch};
 pub use render::Renderer;
 #[cfg(switch)]
 pub use switch::{Display, Error};
+pub use text::Labels;
 
 use qrcodegen::{QrCode, QrCodeEcc};
 

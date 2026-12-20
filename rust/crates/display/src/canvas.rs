@@ -100,6 +100,12 @@ impl Frame {
     pub fn rgba_mut(&mut self) -> &mut [u8] {
         &mut self.pixels
     }
+    /// Replace a rectangle in logical 1280 x 720 coordinates, clipping to the canvas.
+    pub fn fill_rect(&mut self, [x, y, w, h]: [usize; 4], color: [u8; 4]) {
+        if x < 1280 && y < 720 {
+            self.fill(Rect(x, y, w.min(1280 - x), h.min(720 - y)), color);
+        }
+    }
     pub(crate) fn physical(&self, Rect(x, y, w, h): Rect) -> Rect {
         let s = |v| self.mode.scale(v);
         Rect(s(x), s(y), s(x + w) - s(x), s(y + h) - s(y))
@@ -132,6 +138,23 @@ impl Frame {
     pub(crate) fn blend(&mut self, x: usize, y: usize, c: Color) {
         let start = (y * self.mode.dimensions().0 + x) * 4;
         let dst = &mut self.pixels[start..start + 4];
+        // An overlay can have transparent pixels. Preserve straight alpha so
+        // antialiased text edges composite correctly over the video.
+        if dst[3] == 0 || c[3] == 255 {
+            dst.copy_from_slice(&c);
+            return;
+        }
+        if dst[3] != 255 {
+            let src = u32::from(c[3]) * 255;
+            let back = u32::from(dst[3]) * (255 - u32::from(c[3]));
+            let alpha = src + back;
+            for i in 0..3 {
+                dst[i] =
+                    ((u32::from(c[i]) * src + u32::from(dst[i]) * back + alpha / 2) / alpha) as u8;
+            }
+            dst[3] = ((alpha + 127) / 255) as u8;
+            return;
+        }
         let a = c[3] as u16;
         for n in 0..3 {
             dst[n] = ((c[n] as u16 * a + dst[n] as u16 * (255 - a) + 127) / 255) as u8
@@ -152,5 +175,22 @@ impl Frame {
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod alpha_tests {
+    use super::*;
+
+    #[test]
+    fn transparent_target_preserves_straight_alpha_and_logical_bounds() {
+        let mut f = Frame::new(Mode::Docked);
+        f.fill_rect([1279, 719, usize::MAX, usize::MAX], [0; 4]);
+        let last = f.rgba().len() - 4;
+        assert_eq!(&f.rgba()[last..], &[0; 4]);
+        f.blend(1919, 1079, [0, 255, 0, 128]);
+        assert_eq!(&f.rgba()[last..], &[0, 255, 0, 128]);
+        f.blend(1919, 1079, [255, 0, 0, 128]);
+        assert_eq!(&f.rgba()[last..], &[170, 85, 0, 192]);
     }
 }

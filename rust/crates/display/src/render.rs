@@ -138,11 +138,16 @@ impl Renderer {
             color,
         );
         if !row.detail.is_empty() {
+            let size = if w <= PANEL.2 {
+                self.text.detail_size(f, end - split, &row.detail)
+            } else {
+                24
+            };
             self.text.draw(
                 f,
                 Rect(split, y + 4, end - split, h - 8),
                 &row.detail,
-                24,
+                size,
                 color,
             );
         }
