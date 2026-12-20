@@ -5,9 +5,12 @@ fn main() {}
 fn main() {
     use std::{env, path::PathBuf};
 
-    // The Horizon packaging toolchain compiles the shim with devkitA64 and
-    // links the Switch archives once, alongside the rest of the native code.
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("horizon") {
+    // Console packaging compiles the shim and links the target archives once,
+    // alongside the rest of the native code.
+    if matches!(
+        env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("horizon" | "vita")
+    ) {
         return;
     }
 

@@ -59,11 +59,18 @@ pub enum Platform {
     Linux,
     Apple,
     Android,
+    #[cfg(any(test, target_os = "vita"))]
+    Vita,
     Other,
 }
 
 impl Platform {
     pub const fn current() -> Self {
+        #[cfg(target_os = "vita")]
+        {
+            Self::Vita
+        }
+        #[cfg(not(target_os = "vita"))]
         if cfg!(all(target_os = "horizon", target_arch = "aarch64")) {
             Self::Switch
         } else if cfg!(target_os = "windows") {
@@ -84,9 +91,13 @@ impl Platform {
     }
 
     /// Switch requires a working NVTEGRA device if hardware is requested.
-    /// Other platforms can retry in software. AV1 is always software.
+    /// Other platforms can retry in software. Vita has no AV1 decoder.
     pub fn candidates(self, format: Format, hardware: bool) -> &'static [Backend] {
         use Backend::*;
+        #[cfg(any(test, target_os = "vita"))]
+        if self == Self::Vita && format.av1() {
+            return &[];
+        }
         if !hardware || format.av1() {
             return &[Software];
         }
@@ -96,6 +107,10 @@ impl Platform {
             Self::Windows => &[D3d11Va, Software],
             Self::Apple => &[VideoToolbox, Software],
             Self::Android => &[MediaCodec, Software],
+            #[cfg(any(test, target_os = "vita"))]
+            Self::Vita if format == Format::H264 => &[VitaH264, Software],
+            #[cfg(any(test, target_os = "vita"))]
+            Self::Vita => &[Software],
             Self::Other => &[Software],
         }
     }
@@ -114,6 +129,8 @@ pub enum Backend {
     Vdpau,
     VideoToolbox,
     MediaCodec,
+    #[cfg(any(test, target_os = "vita"))]
+    VitaH264,
 }
 
 impl Backend {
@@ -211,4 +228,22 @@ impl Config {
         }
         single
     }
+}
+
+#[test]
+fn vita_only_offers_hardware_h264_and_never_spawns_hardware_slice_workers() {
+    use Backend::{Software, VitaH264};
+    let vita = Platform::Vita;
+    assert_eq!(vita.candidates(Format::H264, true), [VitaH264, Software]);
+    assert_eq!(vita.candidates(Format::H264, false), [Software]);
+    assert_eq!(vita.candidates(Format::HevcMain10, true), [Software]);
+    assert!(vita.candidates(Format::Av1, true).is_empty());
+    assert!(vita.candidates(Format::Av1Main10, false).is_empty());
+    let cfg = Config::new(Format::H264, 960, 544);
+    assert_eq!(cfg.threading(vita, VitaH264, true).mode, ThreadMode::Single);
+    assert_eq!(
+        cfg.threading(vita, Software, false).mode,
+        ThreadMode::Single
+    );
+    assert_eq!(cfg.threading(vita, Software, true).mode, ThreadMode::Slice);
 }

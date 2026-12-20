@@ -60,6 +60,8 @@ struct Info {
 
 extern "C" {
     fn art_codec(format: c_int, slice: *mut c_int) -> *const c_void;
+    #[cfg(target_os = "vita")]
+    fn art_vita_h264() -> *const c_void;
     fn art_decoder_open(
         out: *mut *mut c_void,
         codec: *const c_void,
@@ -113,12 +115,22 @@ impl Decoder {
         let mut slice = 0;
         // SAFETY: output points to a live int, codec is a static FFmpeg descriptor.
         let codec = unsafe { art_codec(config.format as i32, &mut slice) };
-        if codec.is_null() {
-            return Err(Error::DecoderUnavailable);
-        }
         let mut last = Error::DecoderUnavailable;
         for &backend in platform.candidates(config.format, config.hardware) {
+            // Vita hardware uses a named codec, not an AVHWDeviceContext.
+            #[cfg(target_os = "vita")]
+            let codec = if backend == Backend::VitaH264 {
+                // SAFETY: codec descriptors are static, or null if unavailable.
+                unsafe { art_vita_h264() }
+            } else {
+                codec
+            };
+            if codec.is_null() {
+                continue;
+            }
             let device = match backend {
+                #[cfg(any(test, target_os = "vita"))]
+                Backend::VitaH264 => ptr::null(),
                 Backend::Software => ptr::null(),
                 Backend::NvTegra => c"nvtegra".as_ptr(),
                 Backend::D3d11Va => c"d3d11va".as_ptr(),

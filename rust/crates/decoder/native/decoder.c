@@ -45,7 +45,12 @@ const AVCodec *art_codec(int format, int *slice) {
         AV_VERSION_MAJOR(avutil_version()) != LIBAVUTIL_VERSION_MAJOR) return NULL;
     const AVCodec *codec = NULL;
     switch (format) {
+#ifdef ARTEMIS_VITA
+        // A by-ID lookup could select h264_vita despite disabled hardware.
+        case 1: codec = avcodec_find_decoder_by_name("h264"); break;
+#else
         case 1: codec = avcodec_find_decoder(AV_CODEC_ID_H264); break;
+#endif
         case 0x100: case 0x200: codec = avcodec_find_decoder(AV_CODEC_ID_HEVC); break;
         case 0x1000: case 0x2000:
             codec = avcodec_find_decoder_by_name("libdav1d");
@@ -55,6 +60,16 @@ const AVCodec *art_codec(int format, int *slice) {
     if (codec) *slice = !!(codec->capabilities & AV_CODEC_CAP_SLICE_THREADS);
     return codec;
 }
+
+#ifdef ARTEMIS_VITA
+// FFmpegVideoDecoder.cpp uses the VitaSDK sceVideodec-backed H.264 decoder.
+// It has its own workers and does not accept an AVHWDeviceContext.
+const AVCodec *art_vita_h264(void) {
+    if (AV_VERSION_MAJOR(avcodec_version()) != LIBAVCODEC_VERSION_MAJOR ||
+        AV_VERSION_MAJOR(avutil_version()) != LIBAVUTIL_VERSION_MAJOR) return NULL;
+    return avcodec_find_decoder_by_name("h264_vita");
+}
+#endif
 
 static int setup_device(Decoder *d, const AVCodec *codec, const char *name) {
     enum AVHWDeviceType type = av_hwdevice_find_type_by_name(name);
@@ -87,6 +102,11 @@ int art_decoder_open(Decoder **out, const AVCodec *codec, const Options *o, cons
     }
     ctx->flags |= AV_CODEC_FLAG_OUTPUT_CORRUPT;
     ctx->flags2 |= AV_CODEC_FLAG2_SHOW_ALL | AV_CODEC_FLAG2_FAST;
+#ifdef ARTEMIS_VITA
+    // Ask sceVideodec for CPU-readable planes for the GLES2 renderer.
+    if (codec->name && strcmp(codec->name, "h264_vita") == 0)
+        ctx->pix_fmt = AV_PIX_FMT_NV12;
+#endif
     ctx->width = o->width;
     ctx->height = o->height;
     ctx->framerate.num = o->fps;
