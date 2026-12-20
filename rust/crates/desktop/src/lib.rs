@@ -151,10 +151,15 @@ fn run(ui: &mut Ui, console: &mut Console) -> Result<()> {
         }
         if console.poll_art() || dirty {
             page = console.graphical_page();
+            if dirty {
+                ui.reset_touch();
+            } else {
+                ui.restore_scroll(&mut page);
+            }
             ui.draw(&page)?;
             dirty = false;
         }
-        let Some(event) = ui.menu_event() else {
+        let Some(event) = ui.menu_event(&mut page, console.buttons(B) == A)? else {
             sleep(Duration::from_millis(8));
             continue;
         };
@@ -164,12 +169,7 @@ fn run(ui: &mut Ui, console: &mut Console) -> Result<()> {
                 dirty = true;
                 continue;
             }
-            Event::Click(x, y) => {
-                let Some(action) = click(&page, x, y) else {
-                    continue;
-                };
-                console.touch(action)
-            }
+            Event::Menu(action) => console.touch(action),
             _ => {
                 let mut key = menu_key(&event);
                 if key == 0 {
@@ -195,13 +195,6 @@ fn run(ui: &mut Ui, console: &mut Console) -> Result<()> {
         }
         dirty = true;
     }
-}
-
-fn click(page: &Page, x: f32, y: f32) -> Option<Gesture> {
-    if !(0.0..1280.0).contains(&x) || !(0.0..720.0).contains(&y) {
-        return None;
-    }
-    page.hit_test(x as usize, y as usize)
 }
 
 fn action(ui: &mut Ui, console: &mut Console) -> Result<bool> {
@@ -289,14 +282,14 @@ fn about(ui: &mut Ui, console: &mut Console) -> Result<bool> {
         }
         ui.draw(&page)?;
         let event = loop {
-            let Some(event) = ui.menu_event() else {
+            let Some(event) = ui.menu_event(&mut page, console.buttons(B) == A)? else {
                 sleep(Duration::from_millis(8));
                 continue;
             };
             match event {
                 Event::Quit => return Ok(false),
                 Event::Redraw => break None,
-                Event::Click(x, y) => break click(&page, x, y),
+                Event::Menu(action) => break Some(action),
                 _ => {
                     let mut key = menu_key(&event);
                     if key == 0 {
@@ -354,8 +347,9 @@ fn preferences(
         }
         ui.draw(&p)?;
         let result = loop {
-            let Some(event) = ui.menu_event() else {
+            let Some(event) = ui.menu_event(&mut p, library.settings.stream.swap_ui_ab)? else {
                 if library.mesh.poll() {
+                    ui.reset_touch();
                     menu.menu_mut().set_mesh_status(library.mesh.status());
                     break Ok(Outcome::Stay);
                 }
@@ -365,10 +359,7 @@ fn preferences(
             match event {
                 Event::Quit => return Ok(false),
                 Event::Redraw => break Ok(Outcome::Stay),
-                Event::Click(x, y) => {
-                    let Some(action) = click(&p, x, y) else {
-                        continue;
-                    };
+                Event::Menu(action) => {
                     // A keyboard or button-picking action must use our SDL applets.
                     if let Gesture::Activate(i) = action {
                         if let Err(e) = menu.touch(Gesture::Focus(i), library, &home) {
@@ -440,10 +431,20 @@ mod tests {
 
     #[test]
     fn clicks_use_shared_hitboxes_and_ignore_bars_and_disabled_rows() {
+        let click = |page: &mut Page, x: f32, y: f32| {
+            let size = artemis_video::presentation::Size {
+                width: 1280,
+                height: 720,
+            };
+            let [x, y] = devices::menu_position(size, x / 1280., y / 720.)?;
+            let mut touch = artemis_display::Touch::default();
+            touch.sample_at(page, Some((x as usize, y as usize)), 0);
+            touch.sample_at(page, None, 16)
+        };
         let mut page = Page::rows("Settings", ["Select"]);
-        assert_eq!(click(&page, 150.0, 138.0), Some(Gesture::Activate(0)));
-        assert_eq!(click(&page, -10.0, 138.0), None);
+        assert_eq!(click(&mut page, 150.0, 138.0), Some(Gesture::Activate(0)));
+        assert_eq!(click(&mut page, -10.0, 138.0), None);
         page.rows[0].disabled = true;
-        assert_eq!(click(&page, 150.0, 138.0), None);
+        assert_eq!(click(&mut page, 150.0, 138.0), None);
     }
 }

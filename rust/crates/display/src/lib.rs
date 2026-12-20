@@ -6,12 +6,14 @@ mod hints;
 mod input;
 mod layout;
 mod render;
+mod scroll;
 #[cfg(any(switch, test))]
 mod switch;
 
 pub use canvas::{Art, Frame};
 pub use input::{Action, Touch};
 pub use render::Renderer;
+pub use scroll::Position as ScrollPosition;
 #[cfg(switch)]
 pub use switch::{Display, Error};
 pub use text::Labels;
@@ -119,6 +121,7 @@ pub struct Page {
     /// Enable the rightmost + Save hint as a touch target.
     pub save_touch: bool,
     library: Vec<(usize, layout::Line)>,
+    scroll: Option<scroll::Position>,
     qr: Option<QrCode>,
 }
 
@@ -142,6 +145,7 @@ impl Page {
             slider_touch: false,
             save_touch: false,
             library: Vec::new(),
+            scroll: None,
             qr: None,
         }
     }

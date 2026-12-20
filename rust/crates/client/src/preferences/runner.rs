@@ -120,7 +120,7 @@ impl Surface for Window {
     }
     fn next(&mut self, page: &mut Page) -> Option<Action> {
         match self.poll() {
-            0 => self.0.as_mut()?.poll_touch(page),
+            0 => self.touch(page, None),
             keys => Some(Action::Buttons(keys)),
         }
     }
@@ -233,6 +233,19 @@ fn drive_with_sidebar<S: Surface>(
                 break Outcome::Stay;
             }
             if let Some(action) = screen.next(&mut page) {
+                let action = match action {
+                    Action::Buttons(keys)
+                        if keys != u64::MAX
+                            && page.scroll_position().is_some()
+                            && !matches!(
+                                physical_command(keys, library),
+                                Command::Back | Command::Save
+                            ) =>
+                    {
+                        page.stop_scroll().unwrap_or(action)
+                    }
+                    _ => action,
+                };
                 #[cfg(feature = "switch-tls")]
                 if let (Some(Dialog::Reader(reader)), Some(logs)) =
                     (&mut menu.dialog, logging.as_deref())

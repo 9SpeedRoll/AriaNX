@@ -195,9 +195,12 @@ impl Renderer {
             crate::hints::draw(&mut self.text, f, page);
             if page.tabs_visible() {
                 f.fill(Rect(0, 90, SIDEBAR_WIDTH, 556), self.palette.sidebar);
+                if let Some(p) = page.tab_scroll() {
+                    f.scroll(122, 612, p.offset);
+                }
                 for (i, r) in page.tab_boxes() {
                     let active = page.current_tab() == i;
-                    if page.focused_tab() == Some(i) {
+                    if page.scroll.is_none() && page.focused_tab() == Some(i) {
                         highlight(self.palette, f, r, 11);
                     } else if active {
                         f.rounded(r, 11, self.palette.focus);
@@ -213,6 +216,7 @@ impl Renderer {
                         self.palette.text,
                     );
                 }
+                f.scroll(0, 720, 0);
             }
             if page.layout == Layout::List {
                 if let Some(code) = &page.qr {
@@ -221,9 +225,37 @@ impl Renderer {
             }
         }
 
+        if let Some(p) = page.content_scroll() {
+            let (top, end) = if overlay {
+                (116, 613)
+            } else if page.library.is_empty() {
+                (
+                    110,
+                    if page.layout == Layout::List {
+                        635
+                    } else {
+                        638
+                    },
+                )
+            } else if matches!(page.library.first(), Some((_, Line::Bar))) {
+                // The profile bar scrolls out before the first grid row.
+                // Never expose a sliver of a third row between viewports.
+                let bar = if p.bottom == 2 {
+                    64usize.saturating_sub(p.offset)
+                } else {
+                    0
+                };
+                (100, 100 + bar + 2 * 234)
+            } else {
+                let header = usize::from(page.library[p.bottom].1 == Line::Host) * 36;
+                (100, 100 + 36 + 2 * 234 + header)
+            };
+            f.scroll(top, end, p.offset);
+        }
         for (i, r) in page.boxes() {
             let row = &page.rows[i];
-            let focused = page.focused_tab().is_none() && page.selected() == Some(i);
+            let focused =
+                page.scroll.is_none() && page.focused_tab().is_none() && page.selected() == Some(i);
             let line = page.line(i);
             let kind = page.library.get(line).map(|&(_, kind)| kind);
             if page.layout == Layout::Grid && kind != Some(Line::Bar) {
@@ -242,15 +274,20 @@ impl Renderer {
                 self.line(f, r, row, focused, page.is_slider(i));
             }
         }
+        f.scroll(0, 720, 0);
         let lines = page.visible_lines();
         let total = page.total_lines();
         if total > lines {
-            let first = page.first_line();
             let (x, h) = if overlay { (534, 486) } else { (1244, 520) };
             let thumb = (h * lines / total).max(12);
+            let fraction = page
+                .content_scroll()
+                .map_or(0., |p| p.offset as f32 / p.pitch(page) as f32);
+            let progress = (page.bottom_line().saturating_sub(page.min_bottom()) as f32 + fraction)
+                / (total - page.min_bottom() - 1) as f32;
             f.fill(Rect(x, 112, 5, h), self.palette.sidebar);
             f.fill(
-                Rect(x, 112 + first * (h - thumb) / (total - lines), 5, thumb),
+                Rect(x, 112 + (progress * (h - thumb) as f32) as usize, 5, thumb),
                 self.palette.text,
             );
         }

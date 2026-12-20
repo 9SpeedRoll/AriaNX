@@ -266,6 +266,7 @@ impl View {
             out
         };
         out.layout = display::Layout::Overlay;
+        self.touch.apply_scroll(&mut out);
         let footer = if self.capture.is_some() || self.players.is_some() {
             format!("{back} Back     {accept} OK")
         } else if page == Page::Mouse {
@@ -334,7 +335,7 @@ impl View {
     ) -> Vec<Effect> {
         use Button::*;
         if let Some(keyboard) = self.keyboard.as_mut().filter(|k| k.gameplay()) {
-            return keyboard.update(m, None, Pad::default(), peripherals, &mut self.text);
+            return keyboard.update(m, None, Pad::default(), peripherals, &mut self.text, now);
         }
         let page = m.page();
         let edge = self.edge(pad, pressed, now, page != Page::Mouse);
@@ -345,7 +346,7 @@ impl View {
             self.message = None;
         }
         if let Some(keyboard) = &mut self.keyboard {
-            return keyboard.update(m, edge, pad, peripherals, &mut self.text);
+            return keyboard.update(m, edge, pad, peripherals, &mut self.text, now);
         }
         if let Some(c) = &mut self.capture {
             if !c.ready {
@@ -380,9 +381,11 @@ impl View {
             }
             return vec![];
         }
-        if let Some(action) = self.touch_action(m, peripherals, edge.is_some()) {
+        if let Some(action) = self.touch_action(m, peripherals, edge.is_some(), now) {
             self.message = None;
-            return self.tap(m, action);
+            if edge != Some(cancel) {
+                return self.tap(m, action);
+            }
         }
         let Some(button) = edge else {
             return vec![];
@@ -414,6 +417,7 @@ impl View {
         m: &Overlay,
         raw: &Peripherals,
         button: bool,
+        now: u64,
     ) -> Option<display::Action> {
         let down = raw.touch_count != 0;
         let finger = raw.touches[0];
@@ -424,19 +428,24 @@ impl View {
             || raw.touch_count > 1
             || (down && self.touch_id.is_some_and(|id| id != finger.id))
         {
+            let stop = self
+                .touch
+                .scrolling()
+                .then(|| self.page(m)?.0.stop_scroll())
+                .flatten();
             self.touch = Default::default();
             self.touch_id = None;
             self.drag_anchor = None;
             self.ignore_touch = down;
-            return None;
+            return stop;
         }
-        if !down && self.touch_id.is_none() {
+        if !down && self.touch_id.is_none() && !self.touch.scrolling() {
             return None;
         }
         self.touch_id = down.then_some(finger.id);
         let point = down.then_some((finger.x as usize, finger.y as usize));
         let (mut visible, _) = self.page(m)?;
-        let action = self.touch.sample(&mut visible, point);
+        let action = self.touch.sample_at(&mut visible, point, now);
         if !down {
             self.drag_anchor = None;
         } else if matches!(action, Some(display::Action::Slide(..))) {

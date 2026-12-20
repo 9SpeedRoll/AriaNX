@@ -3,7 +3,7 @@ use artemis_client::{
     control::Result,
     preferences::{Applets, Reply},
 };
-use artemis_display::{Frame, Mode, Page, Renderer};
+use artemis_display::{Frame, Mode, Page, Renderer, Touch};
 use artemis_host_ui::keys::*;
 use artemis_ui::presentation::KeyboardRequest;
 use std::{
@@ -17,7 +17,9 @@ pub struct Ui<'p> {
     pub platform: &'p dyn crate::Platform,
     pub window: Window,
     canvas: RefCell<(Renderer, Frame)>,
-    touch: Option<(u64, f32, f32)>,
+    touch: Touch,
+    finger: Option<u64>,
+    clock: Instant,
 }
 
 pub fn menu_key(event: &Event) -> u64 {
@@ -74,29 +76,73 @@ impl<'p> Ui<'p> {
             platform,
             window,
             canvas: RefCell::new((Renderer::default(), Frame::new(Mode::Handheld))),
-            touch: None,
+            touch: Touch::default(),
+            finger: None,
+            clock: Instant::now(),
         }
     }
-    pub fn menu_event(&mut self) -> Option<Event> {
-        let event = self.window.poll()?;
-        if let Event::Finger(id, down, x, y) = event {
-            let Some([x, y]) = crate::devices::menu_position(self.window.size().ok()?, x, y) else {
-                self.touch = None;
-                return None;
-            };
-            if down {
-                self.touch.get_or_insert((id, x, y));
-            } else if let Some((first, a, b)) = self.touch.take() {
-                if first == id && (x - a).abs() < 16. && (y - b).abs() < 16. {
-                    return Some(Event::Click(x, y));
+    pub fn reset_touch(&mut self) {
+        self.touch = Touch::default();
+        self.finger = None;
+    }
+
+    pub fn restore_scroll(&self, page: &mut Page) {
+        self.touch.apply_scroll(page);
+    }
+
+    pub fn menu_event(&mut self, page: &mut Page, swap_ab: bool) -> Result<Option<Event>> {
+        let before = page.scroll_position();
+        let now = self.clock.elapsed().as_millis() as u64;
+        let event = self.window.poll_menu();
+        let action = match event {
+            Some(Event::Drag(id, ..)) if self.finger != Some(id) => return Ok(event),
+            Some(Event::Finger(id, _, x, y) | Event::Drag(id, x, y)) => {
+                let pos = crate::devices::menu_position(self.window.size()?, x, y);
+                if self.finger.is_some_and(|first| first != id) || pos.is_none() {
+                    self.reset_touch();
+                    page.stop_scroll()
+                } else if !matches!(event, Some(Event::Finger(_, false, ..))) {
+                    self.finger = Some(id);
+                    self.touch
+                        .sample_at(page, pos.map(|[x, y]| (x as usize, y as usize)), now)
+                } else if self.finger.take() == Some(id) {
+                    // A quick drag can end between motion events.
+                    let last =
+                        self.touch
+                            .sample_at(page, pos.map(|[x, y]| (x as usize, y as usize)), now);
+                    self.touch.sample_at(page, None, now).or(last)
+                } else {
+                    None
                 }
             }
-            return None;
+            Some(Event::Focus(false) | Event::Redraw | Event::InputReset) => {
+                self.reset_touch();
+                self.restore_scroll(page);
+                None
+            }
+            Some(ref e) if menu_key(e) != 0 => {
+                self.reset_touch();
+                let back = if swap_ab && matches!(e, Event::Gamepad(_)) {
+                    A
+                } else {
+                    B
+                };
+                if menu_key(e) & (back | PLUS) != 0 {
+                    self.restore_scroll(page);
+                    return Ok(event);
+                }
+                page.stop_scroll()
+            }
+            None | Some(Event::Motion(..)) if self.finger.is_none() && self.touch.scrolling() => {
+                self.touch.sample_at(page, None, now)
+            }
+            _ => return Ok(event),
+        };
+        if before != page.scroll_position() && action.is_none() {
+            self.draw(page)?;
         }
-        if matches!(event, Event::Focus(false) | Event::Redraw) {
-            self.touch = None;
-        }
-        Some(event)
+        // Keep draining motion events without the idle delay in the menu loop.
+        Ok(action.map(Event::Menu).or(event))
     }
     pub fn draw(&self, page: &Page) -> Result<()> {
         let (renderer, frame) = &mut *self.canvas.borrow_mut();

@@ -73,7 +73,8 @@ pub enum Event {
     Button(i32, bool),
     Wheel(f32, f32),
     Gamepad(i32),
-    Click(f32, f32),
+    Menu(artemis_display::Action),
+    Drag(u64, f32, f32),
     Finger(u64, bool, f32, f32),
 }
 
@@ -233,6 +234,14 @@ impl Window {
         check(unsafe { desktop_fixture_unplug() })
     }
     pub fn poll(&self) -> Option<Event> {
+        // Stream input consumes snapshots. Menus distinguish moves from
+        // fresh contacts so a cancelled finger cannot start another tap.
+        self.poll_menu().map(|e| match e {
+            Event::Drag(id, x, y) => Event::Finger(id, true, x, y),
+            _ => e,
+        })
+    }
+    pub fn poll_menu(&self) -> Option<Event> {
         let mut e = Raw::default();
         Some(match unsafe { desktop_poll(self.handle(), &mut e) } {
             1 => Event::Quit,
@@ -255,6 +264,7 @@ impl Window {
             10 => Event::Gamepad(e.code),
             12 => Event::Finger(e.finger, e.down != 0, e.x, e.y),
             13 => Event::InputReset,
+            14 => Event::Drag(e.finger, e.x, e.y),
             _ => return None,
         })
     }

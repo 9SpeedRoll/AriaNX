@@ -1,4 +1,7 @@
-use crate::{Layout, Page};
+use crate::{
+    scroll::{Pan, Position},
+    Layout, Page,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -30,7 +33,11 @@ impl Page {
             return None;
         }
         if down & 2 != 0 {
+            self.scroll = None;
             return Some(Action::Back);
+        }
+        if let Some(focus) = self.stop_scroll() {
+            return Some(focus);
         }
         if self.pairing.is_some() {
             return None;
@@ -120,12 +127,47 @@ pub struct Touch {
     start: Option<(usize, usize, Option<Action>, TouchMode)>,
     last: (usize, usize),
     motion: Motion,
+    pan: Pan,
 }
 
 impl Touch {
-    /// One sample per poll. Supply None on release. Reset on page replacement.
+    /// Untimed callers get drag and release without a velocity estimate.
     pub fn sample(&mut self, page: &mut Page, point: Option<(usize, usize)>) -> Option<Action> {
+        self.sample_at(page, point, 0)
+    }
+
+    pub fn scrolling(&self) -> bool {
+        self.pan.position.is_some()
+    }
+
+    /// Restore a moving viewport when rebuilding the same page.
+    pub fn apply_scroll(&self, page: &mut Page) {
+        page.scroll = self.pan.position;
+    }
+
+    /// Poll with monotonic milliseconds, including None after lift until
+    /// scrolling stops. Reset on page replacement or controller input.
+    pub fn sample_at(
+        &mut self,
+        page: &mut Page,
+        point: Option<(usize, usize)>,
+        now: u64,
+    ) -> Option<Action> {
+        let action = self.update(page, point, now);
+        self.apply_scroll(page);
+        action
+    }
+
+    fn update(
+        &mut self,
+        page: &mut Page,
+        point: Option<(usize, usize)>,
+        now: u64,
+    ) -> Option<Action> {
         let mode = page.touch_mode();
+        if mode != TouchMode::Page {
+            self.pan = Pan::default();
+        }
         // Latch cancellation until lift, even if the original page returns.
         if self.start.is_some_and(|(_, _, _, start)| start != mode) {
             self.motion = Motion::Cancelled;
@@ -134,7 +176,12 @@ impl Touch {
             self.last = (x, y);
             let Some((sx, sy, target, _)) = self.start else {
                 self.start = Some((x, y, page.hit_test(x, y), mode));
-                self.motion = Motion::Still;
+                self.motion = if self.scrolling() {
+                    Motion::Swipe
+                } else {
+                    Motion::Still
+                };
+                self.pan.begin(now, y.min(720) as i32);
                 return None;
             };
             let (dx, dy) = (sx.abs_diff(x), sy.abs_diff(y));
@@ -142,9 +189,20 @@ impl Touch {
                 Motion::Still if dx.max(dy) <= 16 => return None,
                 Motion::Still if dy >= dx || !matches!(target, Some(Action::Slide(..))) => {
                     self.motion = Motion::Swipe;
+                    if mode == TouchMode::Page && dy >= dx {
+                        let tabs = matches!(target, Some(Action::Tab(_)));
+                        if tabs || page.boxes().any(|(_, r)| r.contains(sx, sy)) {
+                            self.pan.position = Position::start(page, tabs);
+                            self.pan.track(page, now, y.min(720) as i32);
+                        }
+                    }
                     return None;
                 }
-                Motion::Swipe | Motion::Cancelled => return None,
+                Motion::Swipe => {
+                    self.pan.track(page, now, y.min(720) as i32);
+                    return None;
+                }
+                Motion::Cancelled => return None,
                 Motion::Still | Motion::Sliding(_) => {}
             }
             // Once the drag starts, keep its original row even when the finger
@@ -164,49 +222,26 @@ impl Touch {
             self.motion = Motion::Sliding(value);
             return Some(Action::Slide(i, value));
         }
-        let (sx, sy, target, _) = self.start.take()?;
+        let Some((sx, sy, target, _)) = self.start.take() else {
+            return self.pan.tick(page, now);
+        };
         let (x, y) = self.last;
         if matches!(self.motion, Motion::Sliding(_) | Motion::Cancelled) {
             return None;
         }
         if matches!(self.motion, Motion::Swipe) {
+            if self.scrolling() {
+                return self
+                    .pan
+                    .release(page, now, sy.min(720) as i32 - y.min(720) as i32);
+            }
             if mode != TouchMode::Page || sy.abs_diff(y) < 48 || sx.abs_diff(x) > sy.abs_diff(y) {
                 return None;
             }
-            if matches!(target, Some(Action::Tab(_))) {
-                if !page.focus_tab_swipes {
-                    return page.buttons(if y < sy { 0x80 } else { 0x40 });
-                }
-                // The viewport ends at the focused tab. Scroll from the last
-                // visible item even when the selected host is at the top.
-                let (last, _) = page.tab_boxes().last()?;
-                let (first, _) = page.tab_boxes().next()?;
-                let lines = (sy.abs_diff(y) / Page::TAB_SPACING).max(1);
-                let next = if y < sy {
-                    last.saturating_add(lines).min(page.tabs.len() - 1)
-                } else {
-                    last - lines.min(first)
-                };
-                return (next != last).then_some(Action::FocusTab(next));
+            if matches!(target, Some(Action::Tab(_))) && !page.focus_tab_swipes {
+                return page.buttons(if y < sy { 0x80 } else { 0x40 });
             }
-            if !page.boxes().any(|(_, r)| r.contains(sx, sy)) {
-                return None;
-            }
-            let cols = page.columns();
-            let i = page.selected()?;
-            let lines = page.visible_lines();
-            let top = page.first_line();
-            // Overscroll must not change what the next A press activates.
-            if (y > sy && top == 0) || (y < sy && top + lines >= page.total_lines()) {
-                return None;
-            }
-            let delta = (sy.abs_diff(y) / if cols == 1 { 75 } else { 264 }).max(1);
-            let line = if y < sy {
-                (top + lines - 1 + delta).min(page.total_lines() - 1)
-            } else {
-                (top + lines - 1).saturating_sub(delta)
-            };
-            return page.focus(page.vertical(i, line));
+            return None;
         }
         let end = page.hit_test(x, y);
         if let Some(Action::Slide(i, _)) = target {

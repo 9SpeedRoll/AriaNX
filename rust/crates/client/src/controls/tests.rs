@@ -963,6 +963,32 @@ fn overlay_slider_drag_is_live_and_cannot_toggle_another_row() {
 }
 
 #[test]
+fn overlay_coasts_on_empty_samples_and_stops_without_editing() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.press(Rb);
+    let before = r.menu.page().unwrap();
+    assert!(before.rows.len() > 8);
+    r.contact(&[(1, 200, 490)]);
+    r.contact(&[(1, 200, 444)]);
+    r.contact(&[]);
+    let moving = r.menu.page().unwrap();
+    assert!(moving.scroll_position().is_some());
+    r.frame([]);
+    assert_ne!(
+        r.menu.page().unwrap().scroll_position(),
+        moving.scroll_position()
+    );
+    r.now += 1000;
+    r.frame([]);
+    let landed = r.menu.page().unwrap();
+    assert!(landed.scroll_position().is_none());
+    assert!(landed.visible_rows().start >= 2);
+    assert_eq!(landed.title, before.title);
+    assert_eq!(r.menu.changes().count(), 0);
+}
+
+#[test]
 fn scrolled_overlay_drag_keeps_the_original_track_in_view() {
     let mut s = Settings::default();
     s.stream.upscaling_mode = 2;

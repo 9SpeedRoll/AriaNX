@@ -130,19 +130,18 @@ impl Page {
         }
     }
     pub(crate) fn visible_lines(&self) -> usize {
-        if matches!(self.library.first(), Some((0, Line::Bar)))
-            && self.line(self.selected().unwrap_or(0)) <= 2
-        {
-            3
-        } else if self.layout == Layout::Grid {
+        if self.layout == Layout::Grid && self.bottom_line() > self.min_bottom() {
             2
         } else {
-            7
+            self.min_bottom() + 1
         }
     }
+    pub(crate) fn bottom_line(&self) -> usize {
+        self.content_scroll()
+            .map_or_else(|| self.line(self.selected().unwrap_or(0)), |p| p.bottom)
+    }
     pub(crate) fn first_line(&self) -> usize {
-        self.line(self.selected().unwrap_or(0))
-            .saturating_sub(self.visible_lines() - 1)
+        self.bottom_line().saturating_sub(self.visible_lines() - 1)
     }
     pub(crate) fn tabs_visible(&self) -> bool {
         self.layout != Layout::Overlay && !self.tabs.is_empty()
@@ -157,7 +156,9 @@ impl Page {
     pub(crate) const TAB_SPACING: usize = 70;
     pub(crate) fn tab_boxes(&self) -> impl Iterator<Item = (usize, Rect)> {
         let first = self
-            .focused_tab()
+            .tab_scroll()
+            .map(|p| p.bottom)
+            .or_else(|| self.focused_tab())
             .unwrap_or_else(|| self.current_tab())
             .saturating_sub(6);
         let count = if self.tabs_visible() {
@@ -165,7 +166,8 @@ impl Page {
         } else {
             0
         };
-        (first..count).take(7).enumerate().map(|(n, i)| {
+        let extra = usize::from(self.tab_scroll().is_some_and(|p| p.offset > 0));
+        (first..count).take(7 + extra).enumerate().map(|(n, i)| {
             (
                 i,
                 Rect(
@@ -180,7 +182,8 @@ impl Page {
     /// Indices of rows rendered in the current viewport.
     pub fn visible_rows(&self) -> std::ops::Range<usize> {
         let first = self.first_line();
-        self.start(first)..self.start(first + self.visible_lines())
+        let extra = usize::from(self.content_scroll().is_some_and(|p| p.offset > 0));
+        self.start(first)..self.start(first + self.visible_lines() + extra)
     }
     pub(crate) fn boxes(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
         let cols = self.columns();
@@ -234,6 +237,10 @@ impl Page {
     }
 
     pub fn hit_test(&self, x: usize, y: usize) -> Option<Action> {
+        // A contact on a moving viewport brakes the scroll, never activates it.
+        if self.scroll.is_some() {
+            return None;
+        }
         if let Some(pairing) = &self.pairing {
             let (_, cancel) = pairing.bounds();
             return cancel.contains(x, y).then_some(Action::Back);

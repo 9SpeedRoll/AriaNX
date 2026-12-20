@@ -44,6 +44,7 @@ pub struct Display {
     frame: Frame,
     renderer: Renderer,
     touch: Touch,
+    clock: std::time::Instant,
     finger: Option<u32>,
     blocked: bool,
     open: bool,
@@ -113,6 +114,7 @@ impl Display {
             frame: Frame::new(mode()),
             renderer: Renderer::default(),
             touch: Touch::default(),
+            clock: std::time::Instant::now(),
             finger: None,
             blocked: false,
             open: false,
@@ -213,22 +215,28 @@ impl Display {
         self.blocked = true;
     }
 
+    pub fn restore_scroll(&self, page: &mut Page) {
+        self.touch.apply_scroll(page);
+    }
+
     pub fn poll_touch(&mut self, page: &mut Page) -> Option<Action> {
         let (mut x, mut y, mut finger) = (0, 0, 0);
+        let now = self.clock.elapsed().as_millis() as u64;
         match unsafe { ad_touch(&mut x, &mut y, &mut finger) } {
             -1 => None,
             0 => {
                 self.finger = None;
                 self.blocked = false;
-                self.touch.sample(page, None)
+                self.touch.sample_at(page, None, now)
             }
             1 if !self.blocked && self.finger.is_none_or(|prev| prev == finger) => {
                 self.finger = Some(finger);
-                self.touch.sample(page, Some((x as usize, y as usize)))
+                self.touch
+                    .sample_at(page, Some((x as usize, y as usize)), now)
             }
             _ => {
                 self.cancel_touch();
-                None
+                page.stop_scroll()
             }
         }
     }

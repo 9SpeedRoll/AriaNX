@@ -186,8 +186,17 @@ int desktop_poll(Desktop *d, Event *out) {
             out->y = e.tfinger.y;
             if (e.type == SDL_EVENT_FINGER_CANCELED) out->x = -1;
             out->down = e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION;
-            return 12;
+            return e.type == SDL_EVENT_FINGER_MOTION ? 14 : 12;
         case SDL_EVENT_MOUSE_MOTION:
+            if (d->tracking) {
+                int w, h;
+                if (!SDL_GetWindowSize(d->window, &w, &h) || w <= 0 || h <= 0) break;
+                out->finger = (Uint64)SDL_MOUSE_TOUCHID;
+                out->down = 1;
+                out->x = e.motion.x / w;
+                out->y = e.motion.y / h;
+                return 14;
+            }
             out->x = e.motion.xrel;
             out->y = e.motion.yrel;
             return 7;

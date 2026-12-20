@@ -38,6 +38,7 @@ fn same(a: &Page, b: &Page) -> bool {
         && b.confirmation.is_none()
         && a.title == b.title
         && a.selected == b.selected
+        && a.scroll_position() == b.scroll_position()
         && a.footer == b.footer
         && a.tabs == b.tabs
         && a.tab == b.tab

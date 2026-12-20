@@ -78,6 +78,24 @@ impl Window {
         false
     }
 
+    pub(crate) fn touch(
+        &mut self,
+        page: &mut Page,
+        debug: Option<&mut DebugView>,
+    ) -> Option<artemis_display::Action> {
+        let before = page.scroll_position();
+        let action = self.0.as_mut()?.poll_touch(page);
+        if action.is_none() && before != page.scroll_position() {
+            // Only pixels moved. Keep the live gesture and avoid rebuilding
+            // the browser, checking the network or dispatching an action.
+            if !self.present(page, false, debug) {
+                // Let the enclosing loop redraw through the console fallback.
+                return Some(artemis_display::Action::Buttons(0));
+            }
+        }
+        action
+    }
+
     pub(crate) fn poll(&mut self) -> u64 {
         if self.0.is_some() {
             std::thread::sleep(std::time::Duration::from_millis(8));
@@ -277,12 +295,17 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
             return Ok(false);
         }
         let action = if keys == 0 {
-            let Some(action) = window.0.as_mut().and_then(|d| d.poll_touch(&mut page)) else {
+            let Some(action) = window.touch(&mut page, None) else {
                 continue;
             };
             action
         } else {
-            artemis_display::Action::Buttons(ui.buttons(keys))
+            let keys = ui.buttons(keys);
+            if keys & (B | PLUS) != 0 {
+                return Ok(true);
+            }
+            page.stop_scroll()
+                .unwrap_or(artemis_display::Action::Buttons(keys))
         };
         message = "";
         match menu.input(action) {
@@ -549,6 +572,11 @@ fn run(args: &[u8]) -> i32 {
             } else {
                 ui.page()
             };
+            if !redraw && !resize {
+                if let Some(display) = &window.0 {
+                    display.restore_scroll(&mut page);
+                }
+            }
             if !window.present(&page, redraw || resize, Some(&mut debug)) {
                 // SAFETY: a failed framebuffer restore forbids all console I/O.
                 if !unsafe { artemis_console_ready() } {
@@ -569,11 +597,20 @@ fn run(args: &[u8]) -> i32 {
             update_network(&mut ui);
         }
         let input = if keys == 0 {
-            let Some(action) = window.0.as_mut().and_then(|d| d.poll_touch(&mut page)) else {
+            let Some(action) = window.touch(&mut page, Some(&mut debug)) else {
                 continue;
             };
-            update_network(&mut ui);
+            if !matches!(
+                action,
+                artemis_display::Action::Focus(_) | artemis_display::Action::FocusTab(_)
+            ) {
+                update_network(&mut ui);
+            }
             ui.touch(action)
+        } else if keys & (B | PLUS) != 0 {
+            ui.input(keys)
+        } else if let Some(focus) = page.stop_scroll() {
+            ui.touch(focus)
         } else if window.0.is_some() {
             ui.graphical_input(keys, &mut page)
         } else {

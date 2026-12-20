@@ -73,6 +73,7 @@ impl KeyboardView {
                 (0..KEYBOARD_LOCALES.len()).map(|i| self.locale_name(i)),
             );
             p.selected = selected;
+            self.touch.apply_scroll(&mut p);
             p.footer = format!("{back} Back    {accept} Select");
             p
         } else {
@@ -184,13 +185,20 @@ impl KeyboardView {
         m: &mut Overlay,
         edge: Option<Button>,
         point: Option<(usize, usize)>,
+        now: u64,
     ) -> Vec<Effect> {
         let Some(mut selected) = self.choosing else {
             return vec![];
         };
         let p = &m.live().profile;
         let mut page = self.page(p, None);
-        let tap = self.touch.sample(&mut page, point);
+        let tap = if edge.is_some() {
+            self.touch = Default::default();
+            self.blocked = point.is_some();
+            page.stop_scroll()
+        } else {
+            self.touch.sample_at(&mut page, point, now)
+        };
         if edge == Some(if p.swap_ui_ab { Button::A } else { Button::B })
             || tap == Some(display::Action::Back)
         {
@@ -201,7 +209,7 @@ impl KeyboardView {
         if let Some(display::Action::Activate(i) | display::Action::Focus(i)) = tap {
             selected = i;
         }
-        if edge == Some(if p.swap_ui_ab { Button::B } else { Button::A })
+        if (edge == Some(if p.swap_ui_ab { Button::B } else { Button::A }) && tap.is_none())
             || matches!(tap, Some(display::Action::Activate(_)))
         {
             self.grid.set_locale(selected);
@@ -290,6 +298,7 @@ impl KeyboardView {
         pad: Pad,
         raw: &Peripherals,
         text: &mut bool,
+        now: u64,
     ) -> Vec<Effect> {
         use Button::*;
         let p = &m.live().profile;
@@ -302,9 +311,13 @@ impl KeyboardView {
             self.blocked = false;
         }
         if self.choosing.is_some() {
+            if raw.touch_count > 1 {
+                self.clear();
+                return vec![];
+            }
             let point = (raw.touch_count == 1)
                 .then(|| (raw.touches[0].x as usize, raw.touches[0].y as usize));
-            return self.locale(m, edge, point);
+            return self.locale(m, edge, point, now);
         }
         if edge == Some(cancel) || self.touches(raw) {
             return m.back();

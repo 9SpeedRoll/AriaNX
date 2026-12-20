@@ -239,6 +239,20 @@ fn window_lifecycle_keyboard_and_touch() {
     ui.poll_touch(&mut page);
     change(|s| s.touch = None);
     assert_eq!(ui.poll_touch(&mut page), None);
+    // A cover refresh replaces the Page while retaining the same drag.
+    let rows = || Page::rows("Library", (0..30).map(|n| n.to_string()));
+    let mut list = rows();
+    change(|s| s.touch = Some((200, 500, 3)));
+    assert_eq!(ui.poll_touch(&mut list), None);
+    change(|s| s.touch = Some((200, 335, 3)));
+    assert_eq!(ui.poll_touch(&mut list), None);
+    let mut refreshed = rows();
+    ui.restore_scroll(&mut refreshed);
+    assert_eq!(refreshed.visible_rows(), 2..10);
+    assert_eq!(ui.poll(&mut refreshed, 2), Some(Action::Back));
+    assert_eq!(refreshed.visible_rows(), 0..7);
+    change(|s| s.touch = None);
+    assert_eq!(ui.poll_touch(&mut refreshed), None);
     assert_eq!(ui.keyboard("名前", "猫🐾", 3), Ok(Some("猫🐾".into())));
     assert_eq!(ui.keyboard("名前", "猫🐾", 2), Err(Error::InvalidText));
     assert_eq!(ui.keyboard("名前", "a\0b", 5), Err(Error::InvalidText));

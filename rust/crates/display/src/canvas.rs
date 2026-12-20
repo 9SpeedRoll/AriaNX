@@ -80,6 +80,9 @@ impl Art {
 pub struct Frame {
     pub(crate) mode: Mode,
     pub(crate) pixels: Vec<u8>,
+    // Physical source scanlines and translation for partially visible rows.
+    clip: std::ops::Range<usize>,
+    shift: usize,
 }
 impl Frame {
     pub fn new(mode: Mode) -> Self {
@@ -87,6 +90,8 @@ impl Frame {
         let mut frame = Self {
             mode,
             pixels: vec![0; w * h * 4],
+            clip: 0..h,
+            shift: 0,
         };
         frame.fill_px(Rect(0, 0, w, h), BLACK);
         frame
@@ -113,10 +118,20 @@ impl Frame {
     pub(crate) fn fill(&mut self, r: Rect, color: Color) {
         self.fill_px(self.physical(r), color);
     }
+    pub(crate) fn scroll(&mut self, top: usize, bottom: usize, offset: usize) {
+        self.shift = self.mode.scale(offset);
+        self.clip = self.mode.scale(top) + self.shift..self.mode.scale(bottom) + self.shift;
+    }
     pub(crate) fn fill_px(&mut self, Rect(x, y, w, h): Rect, color: Color) {
-        let (width, height) = self.mode.dimensions();
-        debug_assert!(x + w <= width && y + h <= height);
-        for row in self.pixels.chunks_exact_mut(width * 4).skip(y).take(h) {
+        let width = self.mode.dimensions().0;
+        let start = y.max(self.clip.start);
+        let end = (y + h).min(self.clip.end);
+        for row in self
+            .pixels
+            .chunks_exact_mut(width * 4)
+            .skip(start - self.shift)
+            .take(end.saturating_sub(start))
+        {
             row[x * 4..(x + w) * 4].as_chunks_mut::<4>().0.fill(color);
         }
     }
@@ -185,6 +200,10 @@ impl Frame {
     }
 
     pub(crate) fn blend(&mut self, x: usize, y: usize, c: Color) {
+        if !self.clip.contains(&y) {
+            return;
+        }
+        let y = y - self.shift;
         let start = (y * self.mode.dimensions().0 + x) * 4;
         let dst = &mut self.pixels[start..start + 4];
         // An overlay can have transparent pixels. Preserve straight alpha so
@@ -221,7 +240,7 @@ impl Frame {
         let shade = h.saturating_sub(self.mode.scale(caption));
         let dw = w.max((h * art.w).div_ceil(art.h));
         let dh = h.max((w * art.h).div_ceil(art.w));
-        for j in 0..h {
+        for j in self.clip.start.saturating_sub(y)..h.min(self.clip.end.saturating_sub(y)) {
             let sy = (2 * j + 1 + dh - h) * art.h / (2 * dh);
             let edge_y = j.min(h - 1 - j);
             for i in 0..w {
