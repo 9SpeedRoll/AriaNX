@@ -12,7 +12,7 @@ use alloc::{
     sync::{Arc, Weak},
     vec::Vec,
 };
-use artemis_decoder::{Config, Format, MAX_PACKET_BYTES};
+use artemis_decoder::{Config, Format, Platform, MAX_PACKET_BYTES};
 use core::marker::PhantomData;
 use spin::Mutex;
 
@@ -46,6 +46,7 @@ struct State {
     running: bool,
     copying: bool,
     need_idr: bool,
+    software_only: bool,
     generation: u64,
 }
 
@@ -84,6 +85,7 @@ pub fn channel(capacity: usize) -> Option<(Renderer, Receiver)> {
         running: false,
         copying: false,
         need_idr: true,
+        software_only: false,
         generation: 0,
     }));
     Some((
@@ -99,6 +101,17 @@ impl Renderer {
     /// Accept one negotiated VIDEO_FORMAT value. Opening FFmpeg is deferred to
     /// the owner, so native failures are reported by Player::pump.
     pub fn configure(&self, format: u32, width: i32, height: i32, fps: i32) -> bool {
+        self.configure_for(Platform::current(), format, width, height, fps)
+    }
+
+    fn configure_for(
+        &self,
+        platform: Platform,
+        format: u32,
+        width: i32,
+        height: i32,
+        fps: i32,
+    ) -> bool {
         let Some(state) = self.0.upgrade() else {
             return false;
         };
@@ -109,8 +122,15 @@ impl Renderer {
         let Some(format) = u16::try_from(format).ok().and_then(Format::from_negotiated) else {
             return false;
         };
+        // An unknown redraw rate must not drive NVDEC's 10 Hz DFS fallback.
+        let fps = if platform == Platform::Switch && fps == 0 {
+            60
+        } else {
+            fps
+        };
         if !(1..=65535).contains(&width)
             || !(2..=65535).contains(&height)
+            || !platform.supports_dimensions(width as u32, height as u32)
             || !(1..=1000).contains(&fps)
         {
             return false;
@@ -120,6 +140,11 @@ impl Renderer {
         config.queue_depth = state.capacity as u16;
         #[cfg(feature = "stream")]
         state.telemetry.configure(config.fps);
+        // A fresh Switch setup can open NVTEGRA again. Packet loss and
+        // IDR resets within the same setup must keep a software fallback.
+        if platform == Platform::Switch {
+            state.software_only = false;
+        }
         state.config = Some(config);
         true
     }
@@ -266,19 +291,82 @@ impl Receiver {
         self.state.lock().generation == generation
     }
 
-    /// Ignore a failure from an old decoder after a concurrent reconfiguration.
-    pub fn request_idr(&mut self, generation: u64) {
-        self.invalidate(generation);
+    /// Snapshot fallback state only for the packet being opened. A stop or
+    /// reconfiguration may have invalidated it since pop().
+    #[cfg(any(test, feature = "ffmpeg"))]
+    fn hardware_for(&self, generation: u64, requested: bool) -> Option<bool> {
+        let state = self.state.lock();
+        (state.generation == generation).then_some(requested && !state.software_only)
     }
 
-    fn invalidate(&mut self, generation: u64) -> bool {
+    /// Ignore a failure from an old decoder after a concurrent reconfiguration.
+    pub fn request_idr(&mut self, generation: u64) {
+        self.invalidate(generation, false);
+    }
+
+    fn invalidate(&mut self, generation: u64, software_fallback: bool) -> bool {
         let mut state = self.state.lock();
         if state.generation != generation {
             return false;
         }
         #[cfg(feature = "stream")]
         state.telemetry.failed();
+        state.software_only |= software_fallback;
         state.reset();
         true
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    fn idr(tx: &Renderer, rx: &mut Receiver) -> Packet {
+        tx.begin();
+        assert!(tx.enqueue(1, true, 0, [b"key".as_slice()].into_iter()));
+        rx.pop().unwrap()
+    }
+
+    #[test]
+    fn switch_limits_apply_before_decoding_and_unknown_fps_uses_sixty() {
+        let (tx, mut rx) = channel(2).unwrap();
+        for (fps, expected) in [(0, 60), (30, 30), (40, 40), (90, 90), (120, 120)] {
+            assert!(tx.configure_for(Platform::Switch, 0x100, 3840, 2160, fps));
+            assert_eq!(idr(&tx, &mut rx).config.fps, expected);
+        }
+        for (width, height, fps) in [(4097, 720, 60), (720, 4097, 60), (1280, 720, -1)] {
+            assert!(tx.configure_for(Platform::Switch, 1, 4096, 2160, 60));
+            let old = idr(&tx, &mut rx);
+            assert!(!tx.configure_for(Platform::Switch, 1, width, height, fps));
+            assert!(!rx.is_current(old.generation));
+            tx.begin();
+            assert!(!tx.enqueue(2, true, 0, [b"late".as_slice()].into_iter()));
+        }
+    }
+
+    #[test]
+    fn nvtegra_fallback_lasts_through_idr_resets_but_not_a_new_setup() {
+        let (tx, mut rx) = channel(1).unwrap();
+        let setup = || tx.configure_for(Platform::Switch, 1, 1280, 720, 60);
+        assert!(setup());
+        let failed = idr(&tx, &mut rx);
+        assert!(rx.invalidate(failed.generation, true));
+        assert!(!tx.enqueue(2, false, 0, [b"delta".as_slice()].into_iter()));
+        let retry = idr(&tx, &mut rx);
+        assert_eq!(rx.hardware_for(failed.generation, true), None);
+        assert_eq!(rx.hardware_for(retry.generation, true), Some(false));
+        rx.request_idr(retry.generation);
+        let old = idr(&tx, &mut rx);
+        assert_eq!(rx.hardware_for(old.generation, true), Some(false));
+        tx.halt();
+        assert!(setup());
+        let fresh = idr(&tx, &mut rx);
+        assert!(!rx.invalidate(old.generation, true));
+        assert_eq!(rx.hardware_for(old.generation, true), None);
+        assert_eq!(rx.hardware_for(fresh.generation, true), Some(true));
+        assert_eq!(rx.hardware_for(fresh.generation, false), Some(false));
+        rx.request_idr(fresh.generation);
+        let resync = idr(&tx, &mut rx);
+        assert_eq!(rx.hardware_for(resync.generation, true), Some(true));
     }
 }

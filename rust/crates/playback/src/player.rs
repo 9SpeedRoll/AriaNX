@@ -93,12 +93,9 @@ impl Player {
 
     fn fail(&mut self, generation: u64) -> bool {
         // Opening can fail before there is an active decoder.
-        let current = self.receiver.invalidate(generation);
+        let current = self.receiver.invalidate(generation, true);
         #[cfg(feature = "stream")]
         self.owner.clear();
-        if current {
-            self.options.hardware = false;
-        }
         self.active = None;
         current
     }
@@ -152,7 +149,13 @@ impl Player {
             // Release old hardware surfaces before trying to open a new device.
             self.active = None;
             let mut config = packet.config;
-            config.hardware = self.options.hardware;
+            let Some(hardware) = self
+                .receiver
+                .hardware_for(packet.generation, self.options.hardware)
+            else {
+                return Ok(Vec::new());
+            };
+            config.hardware = hardware;
             config.threads = self.options.threads;
             config.low_delay = self.options.low_delay;
             self.active = Some((packet.generation, Decoder::open(config)?));

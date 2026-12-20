@@ -103,15 +103,12 @@ impl Drop for Decoder {
 
 impl Decoder {
     pub fn open(config: Config) -> Result<Self, Error> {
-        if config.width == 0
-            || config.height == 0
-            || [config.width, config.height, config.fps]
-                .iter()
-                .any(|&n| n > i32::MAX as u32)
+        let platform = Platform::current();
+        if !platform.supports_dimensions(config.width, config.height)
+            || config.fps > i32::MAX as u32
         {
             return Err(Error::InvalidConfig);
         }
-        let platform = Platform::current();
         let mut slice = 0;
         // SAFETY: output points to a live int, codec is a static FFmpeg descriptor.
         let codec = unsafe { art_codec(config.format as i32, &mut slice) };
@@ -278,7 +275,7 @@ impl Frame {
             art_info(raw.as_ptr(), &mut info);
         }
         let f = Self { raw, info, ten_bit };
-        if f.info.width <= 0 || f.info.height <= 0 {
+        if !Platform::current().supports_dimensions(f.info.width as u32, f.info.height as u32) {
             return Err(FrameError::InvalidSize.into());
         }
         Ok(f)

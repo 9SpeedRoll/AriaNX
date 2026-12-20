@@ -86,6 +86,18 @@ impl Platform {
         }
     }
 
+    /// Reject unsupported sizes before opening a decoder and again when a
+    /// new sequence header changes the frame size. Switch must fit the
+    /// deko3d renderer's per-axis allocation limit, including rotated video.
+    pub fn supports_dimensions(self, width: u32, height: u32) -> bool {
+        let limit = if self == Self::Switch {
+            4096
+        } else {
+            i32::MAX as u32
+        };
+        (1..=limit).contains(&width) && (1..=limit).contains(&height)
+    }
+
     pub fn direct_submit(self) -> bool {
         self != Self::Switch
     }

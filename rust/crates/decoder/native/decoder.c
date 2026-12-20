@@ -107,6 +107,11 @@ int art_decoder_open(Decoder **out, const AVCodec *codec, const Options *o, cons
     if (codec->name && strcmp(codec->name, "h264_vita") == 0)
         ctx->pix_fmt = AV_PIX_FMT_NV12;
 #endif
+#ifdef ARTEMIS_NVTEGRA
+    // Bound decoder allocations even when an SPS advertises larger dimensions
+    // than SETUP. Rust also checks the individual output axes before upload.
+    ctx->max_pixels = 4096 * 4096;
+#endif
     ctx->width = o->width;
     ctx->height = o->height;
     ctx->framerate.num = o->fps;

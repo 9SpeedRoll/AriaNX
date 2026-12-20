@@ -357,7 +357,7 @@ impl Drop for Renderer {
 #[allow(non_snake_case)]
 mod ffi {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::SeqCst};
 
     use std::sync::Mutex;
     static SESSION: Mutex<()> = Mutex::new(());
@@ -366,6 +366,7 @@ mod ffi {
     static RESUME_FAIL: AtomicBool = AtomicBool::new(false);
     static OPEN: AtomicBool = AtomicBool::new(false);
     static SIGNALED: AtomicBool = AtomicBool::new(true);
+    static EXPECTED_WAIT: AtomicI64 = AtomicI64::new(0);
     static FRAME_HELD: AtomicBool = AtomicBool::new(false);
     static FAIL: AtomicBool = AtomicBool::new(true);
     static CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -411,7 +412,7 @@ mod ffi {
         assert!(OPEN.load(SeqCst));
         assert!(!CONSOLE.load(SeqCst));
         if !SIGNALED.load(SeqCst) {
-            assert_eq!(timeout_ns, 0);
+            assert_eq!(timeout_ns, EXPECTED_WAIT.swap(0, SeqCst));
             return false;
         }
         OVERLAY.lock().unwrap().clear();
@@ -523,6 +524,38 @@ mod ffi {
         assert!(CONSOLE.load(SeqCst));
         FAIL.store(false, SeqCst);
         drop(open().unwrap());
+        assert!(CONSOLE.load(SeqCst));
+    }
+
+    #[test]
+    fn reconnect_waits_for_the_last_successfully_submitted_frame() {
+        let _session = SESSION.lock().unwrap();
+        let open = || Renderer::open(Size::new(2, 2), false);
+        FAIL.store(false, SeqCst);
+        let mut renderer = open().unwrap();
+        renderer
+            .present(
+                &[0; 4],
+                &[0; 2],
+                [[0.; 3]; 3],
+                [0.; 3],
+                ScaleMode::Fit,
+                DisplayTransform::default(),
+            )
+            .unwrap();
+        // A normal disconnect waits once. Reconnect must only poll the fence.
+        EXPECTED_WAIT.store(1_000_000_000, SeqCst);
+        SIGNALED.store(false, SeqCst);
+        drop(renderer);
+        assert!(matches!(open(), Err(Error::DisplayBusy)));
+        assert!(FRAME_HELD.load(SeqCst));
+        assert!(!CONSOLE.load(SeqCst));
+
+        SIGNALED.store(true, SeqCst);
+        let next = open().unwrap();
+        assert!(!FRAME_HELD.load(SeqCst));
+        assert!(!CONSOLE.load(SeqCst));
+        drop(next);
         assert!(CONSOLE.load(SeqCst));
     }
 
