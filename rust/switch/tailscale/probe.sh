@@ -30,7 +30,7 @@ dk="$DEVKITPRO/devkitA64"
 arm="${ARTEMIS_ARM_BIN:-$dk/bin}/aarch64-none-elf"
 tools="$DEVKITPRO/tools/bin"
 archive="target/$target/release/libartemis_tsnx.a"
-out=target/Artemis-Tailscale-Probe
+out=target/Aria-Rust-Tailscale-Probe
 flags=(-O2 -Wall -Wextra -fPIE -march=armv8-a+crc+crypto -D__SWITCH__ "-I$nx/include")
 if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
     libdir="$dk/aarch64-none-elf"
@@ -60,7 +60,7 @@ done
 for component in tsnx_core ts_tunnel artemis_tsnx; do
     grep -q "$component" "$out.symbols" || { echo "Missing Rust component $component"; exit 1; }
 done
-"$tools/nacptool" --create Artemis-Tailscale-Probe 9SpeedRoll 0.1.0 "$out.nacp"
-"$tools/elf2nro" "$out.elf" "$out.nro" --icon=../../../resources/img/moonlight_icon.jpg "--nacp=$out.nacp"
+"$tools/nacptool" --create "Aria-Rust Tailscale Probe" 9SpeedRoll 0.1.0 "$out.nacp"
+"$tools/elf2nro" "$out.elf" "$out.nro" --icon=../assets/aria-rust-probe.jpg "--nacp=$out.nacp"
 test "$(dd if="$out.nro" bs=1 skip=16 count=4 2>/dev/null)" = NRO0
 echo "Built $PWD/$out.nro"

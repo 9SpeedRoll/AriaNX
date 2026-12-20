@@ -248,7 +248,7 @@ impl InputScreen {
             }
         }
         let fallback = Page::rows(
-            "Artemis Switch",
+            "Aria-Rust",
             [
                 "Remote input connected",
                 "L + R + Minus + Plus   Disconnect",

@@ -216,7 +216,7 @@ fn publish(
                 .timeout_per_read(Some(Duration::from_secs(5)))
                 .timeout_per_write(Some(Duration::from_secs(5)))
                 .max_response_header_size(64 * 1024)
-                .user_agent("Artemis-Switch-Diagnostics")
+                .user_agent("Aria-Rust-Diagnostics")
                 .build();
             let mut post = http::Request::post(DESTINATION)
                 .header(header::AUTHORIZATION, auth)

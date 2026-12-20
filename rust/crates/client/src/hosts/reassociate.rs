@@ -190,7 +190,7 @@ impl VerifiedRoute {
         let review = self.review;
         review.check_selection(lib)?;
         if HostLibrary::from_settings(&Settings::load(lib.home())?)? != lib.hosts {
-            return Err("Saved hosts changed. Reopen Artemis.".into());
+            return Err("Saved hosts changed. Reopen Aria-Rust.".into());
         }
         // Modify the selected endpoint only. Keep the original priority, label,
         // credential ID, favorites, profile binding and unknown JSON fields.
@@ -258,7 +258,7 @@ fn stage(dir: &Path, before: &Host, after: &Host, client: &[u8], pin: &[u8]) -> 
         || artemis_settings::open_saved(&path)?.is_some()
         || credentials::has_pin(dir)?
     {
-        return Err("Cannot stage VPN pairing. Reopen Artemis.".into());
+        return Err("Cannot stage VPN pairing. Reopen Aria-Rust.".into());
     }
     let mut record = MAGIC.to_vec();
     record.extend(fingerprint(before, client, pin, false)?);

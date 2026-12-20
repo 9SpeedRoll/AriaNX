@@ -167,7 +167,7 @@ fn effect(
             Ok(true)
         }
         Effect::Action(artemis_ui::Field::CheckUpdate) => updates(library, executable),
-        Effect::Restart => Err("Restart Artemis to apply the change".into()),
+        Effect::Restart => Err("Restart Aria-Rust to apply the change".into()),
         Effect::Connect(_) | Effect::Disconnect | Effect::ReconnectNetBird => {
             library.mesh_effect(&effect)?;
             Ok(true)
