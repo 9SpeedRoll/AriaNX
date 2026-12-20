@@ -200,20 +200,21 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
                 "artemis/overlay/shortcut/move_window_right",
             ]
         };
-        assert_eq!(page.rows[1].label, c.frontend("Use sticks as mouse"));
-        assert_ne!(page.rows[1].label, "Use sticks as mouse", "{code}");
-        for (i, key) in [0, 2, 3].into_iter().zip(keys) {
+        assert_eq!(page.rows[0].label, c.frontend("Disconnect"));
+        assert_eq!(page.rows[2].label, c.frontend("Use sticks as mouse"));
+        assert_ne!(page.rows[2].label, "Use sticks as mouse", "{code}");
+        for (i, key) in [1, 3, 4].into_iter().zip(keys) {
             let row = &page.rows[i];
             assert_eq!(row.label, c.get(key), "{code} {key}");
         }
-        assert_eq!(page.rows[4].label, c.get("streaming/volume"));
-        assert_eq!(page.rows[5].label, c.get("artemis/overlay/touch_controls"));
-        assert_eq!(page.rows[6].label, c.frontend("More"));
+        assert_eq!(page.rows[5].label, c.get("streaming/volume"));
+        assert_eq!(page.rows[6].label, c.get("artemis/overlay/touch_controls"));
+        assert_eq!(page.rows[7].label, c.frontend("More"));
         if *code == "fr" {
-            assert_eq!(page.rows[5].detail, c.get("artemis/overlay/touch_on"));
+            assert_eq!(page.rows[6].detail, c.get("artemis/overlay/touch_on"));
             model.activate(Action::Touch);
             assert_eq!(
-                localized_rows(&c, &model, "Quick Actions").rows[5].detail,
+                localized_rows(&c, &model, "Quick Actions").rows[6].detail,
                 c.get("artemis/overlay/touch_off")
             );
         }

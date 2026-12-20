@@ -109,6 +109,7 @@ fn focused_quick_menu_and_live_audio_are_isolated_from_settings() {
     assert_eq!(
         actions(&m),
         [
+            Confirm { quit: false },
             Open(Page::Keyboard),
             Open(Page::Mouse),
             Shortcut(MOVE_LEFT),
@@ -294,6 +295,7 @@ fn controller_swaps_and_mouse_keyboard_focus_are_independent() {
     m.press(A);
     m.select_tab(Page::Quick);
     m.press(Down);
+    m.press(Down);
     assert_eq!(m.press(B), [Effect::ReleaseInput]);
     assert_eq!(m.page(), Page::Mouse);
     m.press(artemis_input::Button::Back);
@@ -326,6 +328,7 @@ fn controller_swaps_and_mouse_keyboard_focus_are_independent() {
     assert_eq!(m.page(), Page::Mouse);
     assert_eq!(m.press(A), [Effect::ReleaseInput, Effect::Dismiss]);
     m.show(Page::Quick);
+    m.press(Down);
     m.press(B);
     assert_eq!(m.page(), Page::Keyboard);
     m.press(A);
@@ -515,7 +518,9 @@ fn disconnect_acts_on_first_press_and_honors_current_quit_policy() {
         let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
         m.select_tab(Page::Display);
         m.press(Rb);
-        assert_eq!(m.page(), Page::Disconnect);
+        assert_eq!(m.tabs(), [Page::Quick, Page::Options, Page::Display]);
+        assert_eq!(m.page(), Page::Quick);
+        assert_eq!(m.rows()[0].title, "Disconnect");
         m.caps.can_quit = allowed;
         assert!(m.activate(Confirm { quit: !allowed }).is_empty());
         assert_eq!(
@@ -531,7 +536,24 @@ fn disconnect_acts_on_first_press_and_honors_current_quit_policy() {
 fn explicit_quit_is_distinct_from_detaching() {
     let mut m = menu();
     m.caps.can_quit = true;
-    m.select_tab(Page::Disconnect);
+    let quit = Open(Page::ConfirmQuit);
+    assert!(!actions(&m).contains(&quit));
+    assert!(m.activate(Confirm { quit: true }).is_empty());
+    m.activate(Open(Page::More));
+    m.activate(quit);
+    assert_eq!(m.focused(), Some(Action::Back));
+    m.press(A);
+    assert_eq!(m.page(), Page::More);
+    assert_eq!(m.focused(), Some(quit));
+    m.press(A);
+    m.press(Down);
+    m.caps.can_quit = false;
+    assert!(m.activate(Confirm { quit: true }).is_empty());
+    m.press(A);
+    assert_eq!(m.page(), Page::More);
+    assert!(!actions(&m).contains(&quit));
+    m.caps.can_quit = true;
+    m.activate(quit);
     assert_eq!(
         m.activate(Confirm { quit: true }),
         [Effect::ReleaseInput, Effect::Disconnect { quit: true }]

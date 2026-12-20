@@ -36,7 +36,7 @@ fn title(page: Page) -> &'static str {
         Page::Commands => "Server commands",
         Page::Shortcuts => "Host shortcuts",
         Page::Display => "Display",
-        Page::Disconnect => "Disconnect",
+        Page::ConfirmQuit => "Disconnect and quit the host app?",
         Page::Mouse => "Use sticks as mouse",
         Page::Keyboard => "Keyboard",
         Page::Closed => "",

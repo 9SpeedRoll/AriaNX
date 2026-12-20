@@ -549,6 +549,7 @@ fn idle_keyboard_drops_only_the_caption_strip_after_four_seconds() {
         let mut r = Rig::new(settings);
         let mut layer = crate::layer::Layer::default();
         r.open();
+        r.press(Down);
         r.frame([A]);
         let opened = r.now;
         r.frame([]);
@@ -584,6 +585,7 @@ fn idle_keyboard_drops_only_the_caption_strip_after_four_seconds() {
         assert!(r.menu.page().unwrap().footer.is_empty());
         r.press(B);
         r.open();
+        r.press(Down);
         r.press(A);
         assert!(!r.menu.page().unwrap().footer.is_empty());
     }
@@ -618,6 +620,7 @@ fn localized_overlay_and_keyboard_preserve_keycaps_and_selected_layout() {
     let page = r.menu.page().unwrap();
     assert_eq!(page.title, "Rapide");
     assert!(page.footer.contains("Sélectionner"));
+    r.press(Down);
     r.press(A);
     let keyboard = r.menu.page().unwrap();
     assert!(keyboard.footer.contains("Touche"));
@@ -638,6 +641,7 @@ fn keyboard_language_selector_and_physical_key_holds() {
     s.stream.keyboard_type = 1;
     let mut r = Rig::new(s);
     r.open();
+    r.press(Down);
     r.press(A);
     r.press(Start);
     assert_eq!(r.menu.page().unwrap().rows.len(), 10);
@@ -667,6 +671,7 @@ fn keyboard_language_selector_and_physical_key_holds() {
 fn sticky_modifier_and_touch_handoff_retry_before_gameplay() {
     let mut r = Rig::new(Settings::default());
     r.open();
+    r.press(Down);
     r.press(A);
     r.press(Down);
     r.press(Down);
@@ -705,6 +710,7 @@ fn sticky_modifier_and_touch_handoff_retry_before_gameplay() {
 fn simultaneous_touch_release_latches_both_modifiers() {
     let mut r = Rig::new(Settings::default());
     r.open();
+    r.press(Down);
     r.press(A);
     let grid = artemis_overlay::keyboard::Grid::new(0, 0);
     let mut sample = Peripherals {
@@ -732,6 +738,7 @@ fn simultaneous_touch_release_latches_both_modifiers() {
 fn text_applet_waits_for_pending_modifier_release() {
     let mut r = Rig::new(Settings::default());
     r.open();
+    r.press(Down);
     r.press(A);
     r.press(Down);
     r.press(Down);
@@ -752,6 +759,7 @@ fn text_applet_waits_for_pending_modifier_release() {
 fn holding_usb_escape_interrupts_keyboard_once_and_releases_keys() {
     let mut r = Rig::new(Settings::default());
     r.open();
+    r.press(Down);
     r.press(A);
     r.frame([A]);
     let mut sample = Peripherals {
@@ -779,6 +787,7 @@ fn controller_queue_releases_and_resumes_without_dismissing_button() {
     r.frame([A]);
     r.open();
     r.sink.packets.borrow_mut().clear();
+    r.press(Down);
     r.press(Down);
     r.press(Down);
     r.press(A);
@@ -840,6 +849,7 @@ fn chord_is_local_and_failed_releases_block_menu_actions_until_retried() {
         .borrow()
         .iter()
         .any(|e| matches!(e,Input::Controller(c) if c.buttons==0)));
+    r.press(Down);
     r.press(A);
     assert_eq!(r.menu.model.page(), Page::Keyboard);
 }
@@ -919,14 +929,14 @@ fn overlay_slider_drag_is_live_and_cannot_toggle_another_row() {
     let mut r = Rig::new(s);
     r.open();
     // A tap on the label focuses the row without setting a loud volume.
-    r.contact(&[(1, 488, 410)]);
+    r.contact(&[(1, 488, 481)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.volume, 40);
     assert_eq!(r.menu.model.focused(), Some(Action::Volume));
     assert_eq!(r.menu.changes().count(), 0);
 
-    r.contact(&[(2, 291, 456)]);
-    r.contact(&[(2, 510, 456)]);
+    r.contact(&[(2, 291, 527)]);
+    r.contact(&[(2, 510, 527)]);
     assert_eq!(r.menu.live().profile.volume, 500);
     r.contact(&[(2, 0, 527)]);
     assert_eq!(r.menu.live().profile.volume, 0);
@@ -937,7 +947,7 @@ fn overlay_slider_drag_is_live_and_cannot_toggle_another_row() {
     assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Volume]);
 
     // A vertical swipe starting on the same track never edits the value.
-    r.contact(&[(3, 72, 456)]);
+    r.contact(&[(3, 72, 527)]);
     r.contact(&[(3, 74, 309)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.volume, 250);
@@ -986,9 +996,9 @@ fn scrolled_overlay_drag_keeps_the_original_track_in_view() {
 fn interrupted_overlay_drag_ignores_other_fingers_until_release() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    for interruption in [vec![(1, 291, 456), (2, 291, 598)], vec![(2, 291, 598)]] {
-        r.contact(&[(1, 72, 456)]);
-        r.contact(&[(1, 291, 456)]);
+    for interruption in [vec![(1, 291, 527), (2, 291, 598)], vec![(2, 291, 598)]] {
+        r.contact(&[(1, 72, 527)]);
+        r.contact(&[(1, 291, 527)]);
         assert_eq!(r.menu.live().profile.volume, 50);
         r.contact(&interruption);
         r.contact(&[(2, 291, 598)]);
@@ -996,7 +1006,12 @@ fn interrupted_overlay_drag_ignores_other_fingers_until_release() {
         assert_eq!(r.menu.model.page(), Page::Quick);
         assert_eq!(r.menu.live().profile.volume, 50);
     }
+    // The eighth row (More) is reachable with one swipe, then a tap.
     r.contact(&[(3, 291, 598)]);
+    r.contact(&[(3, 291, 470)]);
+    r.contact(&[]);
+    assert_eq!(r.menu.page().unwrap().visible_rows(), 1..8);
+    r.contact(&[(4, 291, 598)]);
     r.contact(&[]);
     assert_eq!(r.menu.model.page(), Page::More);
 }
@@ -1013,7 +1028,7 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
     sample.touches[0] = artemis_pad::Finger {
         id: 1,
         x: 291,
-        y: 456,
+        y: 527,
     };
     r.pad.1.set(sample);
     r.frame([]);
@@ -1143,7 +1158,8 @@ fn mouse_hints_follow_physical_swaps_and_configured_chord() {
     info.permission = Some(0x800);
     r.menu.install_negotiated_info(&info);
     r.open();
-    assert_eq!(r.menu.page().unwrap().rows[1].detail, "\u{e0e4} + \u{e0e5}");
+    assert_eq!(r.menu.page().unwrap().rows[2].detail, "\u{e0e4} + \u{e0e5}");
+    r.press(Down);
     r.press(Down);
     r.press(A);
     let page = r.menu.page().unwrap();
@@ -1238,8 +1254,8 @@ fn apollo_mouse_warning_follows_the_paired_clients_grants() {
         info.permission = permission;
         r.menu.install_negotiated_info(&info);
         let page = r.menu.page().unwrap();
-        assert_eq!(page.rows[1].detail.contains("denies mouse"), denied);
-        assert!(!page.rows[1].disabled);
+        assert_eq!(page.rows[2].detail.contains("denies mouse"), denied);
+        assert!(!page.rows[2].disabled);
     }
 }
 
@@ -1279,11 +1295,11 @@ fn pointer_warnings_follow_actual_packet_type_and_keep_the_controls_usable() {
                 let quick = r.menu.page().unwrap();
                 let state = if mode == Disabled { "Off" } else { "On" };
                 assert_eq!(
-                    quick.rows[5].detail,
+                    quick.rows[6].detail,
                     format!("{state}{suffix}"),
                     "{mode:?} / {features}"
                 );
-                assert!(!quick.rows[5].disabled);
+                assert!(!quick.rows[6].disabled);
                 r.menu.model.select_tab(Page::Options);
                 let options = r.menu.page().unwrap();
                 assert_eq!(
@@ -1307,9 +1323,9 @@ fn denied_pointer_preserves_translated_mode_and_touch_state() {
     r.open();
     let c = r.menu.catalog.clone().unwrap();
     let quick = r.menu.page().unwrap();
-    assert_eq!(quick.rows[1].detail, "Souris bloquée par l’hôte");
+    assert_eq!(quick.rows[2].detail, "Souris bloquée par l’hôte");
     assert_eq!(
-        quick.rows[5].detail,
+        quick.rows[6].detail,
         format!(
             "{} · Tactile bloqué par l’hôte",
             c.overlay_touch_state(true)
@@ -1317,7 +1333,7 @@ fn denied_pointer_preserves_translated_mode_and_touch_state() {
     );
     r.activate(Action::Touch);
     assert_eq!(
-        r.menu.page().unwrap().rows[5].detail,
+        r.menu.page().unwrap().rows[6].detail,
         c.overlay_touch_state(false)
     );
     r.activate(Action::Touch);
@@ -1342,8 +1358,9 @@ fn default_mouse_action_opens_directly_without_a_binding() {
     r.menu.install_negotiated_info(&info);
     r.open();
     let page = r.menu.page().unwrap();
-    assert_eq!(page.rows[1].label, "Use sticks as mouse");
-    assert!(page.rows[1].detail.is_empty());
+    assert_eq!(page.rows[2].label, "Use sticks as mouse");
+    assert!(page.rows[2].detail.is_empty());
+    r.press(Down);
     r.press(Down);
     r.press(A);
     assert_eq!(r.menu.model.page(), Page::Mouse);
@@ -1353,12 +1370,13 @@ fn default_mouse_action_opens_directly_without_a_binding() {
 fn negotiated_server_change_blocks_held_quit_input() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    r.press(Lb);
+    r.activate(Action::Open(Page::More));
+    r.activate(Action::Open(Page::ConfirmQuit));
     r.press(Down);
     let mut info = r.menu.host.info().clone();
     info.hostname = "Fresh host".into();
     r.menu.install_negotiated_info(&info);
-    assert_eq!(r.menu.model.page(), Page::Disconnect);
+    assert_eq!(r.menu.model.page(), Page::ConfirmQuit);
     assert_eq!(r.frame([A]), Outcome::Continue);
     assert!(r.host.0.lock().unwrap().is_empty());
 }
@@ -1407,12 +1425,48 @@ fn commands_and_clipboard_use_separate_transports_and_stale_paste_is_ignored() {
 }
 
 #[test]
+fn opening_chord_with_accept_held_cannot_disconnect_until_neutral() {
+    for (swap, accept) in [(false, A), (true, B)] {
+        let mut s = Settings::default();
+        s.stream.swap_ui_ab = swap;
+        let mut r = Rig::new(s);
+        for _ in 0..2 {
+            assert_eq!(r.frame([Back, Start, accept]), Outcome::Continue);
+        }
+        assert_eq!(r.frame([accept]), Outcome::Continue);
+        assert_eq!(r.menu.model.page(), Page::Quick);
+        assert_eq!(r.menu.page().unwrap().selected, 0);
+        assert_eq!(r.frame([]), Outcome::Continue);
+        assert_eq!(r.frame([accept]), Outcome::Disconnect { quit: false });
+    }
+}
+
+#[test]
+fn disconnect_needs_a_fresh_touch_after_opening() {
+    let mut r = Rig::new(Settings::default());
+    r.contact(&[(1, 291, 140)]);
+    r.frame([Back, Start]);
+    r.frame([Back, Start]);
+    r.frame([]);
+    r.contact(&[]);
+    assert_eq!(r.menu.model.page(), Page::Quick);
+    r.contact(&[(2, 291, 140)]);
+    r.contact(&[]);
+    assert_eq!(r.frame([]), Outcome::Disconnect { quit: false });
+}
+
+#[test]
 fn confirmed_quit_is_only_an_intent_even_during_shutdown() {
     for quit in [false, true] {
         let mut r = Rig::new(Settings::default());
         r.open();
-        r.press(Lb);
         if quit {
+            r.press(Up); // More
+            r.press(A);
+            r.press(Up); // Back
+            r.press(Up); // Disconnect and quit app
+            r.press(A);
+            assert_eq!(r.menu.model.page(), Page::ConfirmQuit);
             r.press(Down);
         }
         assert_eq!(r.frame([A]), Outcome::Disconnect { quit });

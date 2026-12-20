@@ -29,7 +29,7 @@ pub enum Page {
     Clipboard,
     Display,
     Performance,
-    Disconnect,
+    ConfirmQuit,
     Mouse,
     Keyboard,
     Closed,
@@ -382,7 +382,6 @@ impl Overlay {
         if self.performance {
             tabs.push(Page::Performance);
         }
-        tabs.push(Page::Disconnect);
         tabs
     }
 

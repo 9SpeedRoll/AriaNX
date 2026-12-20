@@ -99,24 +99,36 @@ impl Overlay {
         };
         let back = || row(Back, "Back", "");
         match self.page {
-            Page::Quick => vec![
-                row(Open(Page::Keyboard), "Show keyboard", ""),
-                row(Open(Page::Mouse), "Use sticks as mouse", ""),
-                shortcut(pad::MOVE_LEFT),
-                shortcut(pad::MOVE_RIGHT),
-                slider(
-                    Volume,
-                    "Volume",
-                    p.volume as f32 / self.max_volume(),
-                    format!("{}%", p.volume),
-                ),
-                toggle(
-                    Touch,
-                    "Touch screen",
-                    p.pointer_mode != PointerMode::Disabled,
-                ),
-                row(Open(Page::More), "More", "Shortcuts and mouse speed"),
-            ],
+            Page::Quick => {
+                let quit = self.can_quit() && p.terminate_app_on_disconnect;
+                vec![
+                    row(
+                        Confirm { quit },
+                        "Disconnect",
+                        if quit {
+                            "Also quit the host app"
+                        } else {
+                            "Keep the host app running"
+                        },
+                    ),
+                    row(Open(Page::Keyboard), "Show keyboard", ""),
+                    row(Open(Page::Mouse), "Use sticks as mouse", ""),
+                    shortcut(pad::MOVE_LEFT),
+                    shortcut(pad::MOVE_RIGHT),
+                    slider(
+                        Volume,
+                        "Volume",
+                        p.volume as f32 / self.max_volume(),
+                        format!("{}%", p.volume),
+                    ),
+                    toggle(
+                        Touch,
+                        "Touch screen",
+                        p.pointer_mode != PointerMode::Disabled,
+                    ),
+                    row(Open(Page::More), "More", "Shortcuts and mouse speed"),
+                ]
+            }
             Page::More => {
                 let mut rows = vec![
                     slider(
@@ -145,6 +157,9 @@ impl Overlay {
                         "Server commands",
                         "Run a command advertised by the server",
                     ));
+                }
+                if self.can_quit() && !p.terminate_app_on_disconnect {
+                    rows.push(row(Open(Page::ConfirmQuit), "Disconnect and quit app", ""));
                 }
                 rows.push(back());
                 rows
@@ -404,18 +419,10 @@ impl Overlay {
                 ]
             }
             Page::Performance => self.performance_rows(render),
-            Page::Disconnect => {
-                let quit = self.can_quit() && p.terminate_app_on_disconnect;
-                let mut rows = vec![row(
-                    Confirm { quit },
-                    "Disconnect",
-                    if quit {
-                        "Also quit the host app"
-                    } else {
-                        "Keep the host app running"
-                    },
-                )];
-                if self.can_quit() && !quit {
+            Page::ConfirmQuit => {
+                // Default to Back. Recheck the live grant before exposing the action.
+                let mut rows = vec![back()];
+                if self.can_quit() {
                     rows.push(row(Confirm { quit: true }, "Disconnect and quit app", ""));
                 }
                 rows
