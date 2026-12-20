@@ -280,6 +280,61 @@ fn cleared_and_malformed_bindings_never_shorten_and_hold_resets_on_replacement()
 }
 
 #[test]
+fn natural_pan_starts_above_six_pixels_and_sends_the_next_changed_sample() {
+    // Borealis pan_gesture.cpp START interrupts the pending click. Repeated
+    // coordinates can be skipped by the HID adapter, so never wait a frame.
+    let d = Fake::default();
+    let p = Profile {
+        pointer_mode: settings::PointerMode::NaturalTrackpad,
+        ..Default::default()
+    };
+    let mut input = d.session(&Settings::default(), &p);
+    let mut step = |now, points: &[[u32; 2]]| {
+        d.touch(points);
+        input.sample(now);
+        forward(&mut input, 0).0
+    };
+    assert!(step(0, &[[100, 360]]).is_empty());
+    assert!(step(1, &[[107, 360]]).is_empty());
+    assert!(step(2, &[[107, 360]]).is_empty());
+    // A three-pixel reversal at the default 0.993x speed truncates to -2.
+    assert_eq!(step(3, &[[104, 360]]), [Input::MouseMove(-2, 0)]);
+    assert!(step(4, &[]).is_empty());
+}
+
+#[test]
+fn natural_pan_keeps_tap_tolerance_and_explicit_thresholds() {
+    use settings::PointerMode::{GamingTrackpad, NaturalTrackpad};
+    for (mode, threshold, pixels) in [
+        (NaturalTrackpad, 8., 6),
+        (NaturalTrackpad, 12., 11),
+        (GamingTrackpad, 8., 7),
+    ] {
+        let d = Fake::default();
+        let mut s = Settings::default();
+        s.pointer.drag_threshold = threshold;
+        let p = Profile {
+            pointer_mode: mode,
+            ..Default::default()
+        };
+        let mut input = d.session(&s, &p);
+        let mut sent = vec![];
+        for points in [&[[320, 360]][..], &[[320, 360 + pixels]], &[]] {
+            d.touch(points);
+            input.sample(0);
+            sent.extend(forward(&mut input, 0).0);
+        }
+        assert!(matches!(
+            sent.as_slice(),
+            [
+                Input::MouseButton { pressed: true, .. },
+                Input::MouseButton { pressed: false, .. },
+            ]
+        ));
+    }
+}
+
+#[test]
 fn short_trackpad_pans_neither_click_nor_arm_a_drag() {
     use settings::{PointerMode::*, ScaleMode::*};
     for pointer_mode in [NaturalTrackpad, GamingTrackpad] {
@@ -301,7 +356,7 @@ fn short_trackpad_pans_neither_click_nor_arm_a_drag() {
                 };
                 let mut input = d.session(&s, &profile);
                 let mut sent = vec![];
-                // Each motion exceeds the configured pan threshold (8), yet
+                // Each motion crosses the threshold in a single sample, yet
                 // fits inside the tap recognizer's old 15 px tolerance.
                 for now in 0..2 {
                     for points in [&[[320, 360]][..], &[[330, 360]], &[]] {

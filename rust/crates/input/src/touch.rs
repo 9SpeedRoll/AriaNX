@@ -370,7 +370,15 @@ impl Input {
                 let delta = [x - f.current[0], y - f.current[1]];
                 f.current = c.position;
                 if t.count() == 1 && t.peak == 1 {
-                    if !t.panning && distance > p.drag_threshold {
+                    // Borealis starts a pan above 6 px and clears the START
+                    // delta. Keep larger flicks moving immediately: a stationary
+                    // HID sample or lift may be all that follows the crossing.
+                    let natural_start = !t.panning
+                        && p.mode == PointerMode::TrackpadNatural
+                        && p.drag_threshold == PointerSettings::default().drag_threshold
+                        && distance > 6.0
+                        && distance <= p.drag_threshold;
+                    if !t.panning && (natural_start || distance > p.drag_threshold) {
                         t.panning = true;
                         // Borealis interrupts pending click recognizers at
                         // pan start, even within the 15 px tap tolerance.
@@ -392,7 +400,11 @@ impl Input {
                         t.overlay = true;
                         ok &= send(Event::Gesture(Gesture::OpenOverlay));
                     }
-                    if trackpad && t.panning && !ctx.keyboard_open && !self.mouse.raw_left_pressed()
+                    if trackpad
+                        && t.panning
+                        && !natural_start
+                        && !ctx.keyboard_open
+                        && !self.mouse.raw_left_pressed()
                     {
                         let speed = ctx.mouse.speed();
                         let [dx, dy] = rotate([
