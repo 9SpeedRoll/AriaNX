@@ -2,6 +2,10 @@
 #![forbid(unsafe_code)]
 
 mod files;
+#[cfg(feature = "upload")]
+mod publisher;
+#[cfg(feature = "upload")]
+pub use publisher::Publisher;
 mod redact;
 mod upload;
 

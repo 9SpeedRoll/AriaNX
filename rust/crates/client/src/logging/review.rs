@@ -14,11 +14,16 @@ pub enum LogFile {
     Vpn,
 }
 
-pub struct Review(Preview);
+pub struct Review(pub(super) Preview);
 
 impl Review {
     pub(super) fn new(snapshot: Preview) -> Self {
         Self(snapshot)
+    }
+
+    #[cfg(all(feature = "switch-tls", any(test, target_os = "horizon")))]
+    pub(crate) fn can_publish(&self) -> bool {
+        self.0.can_publish()
     }
 
     pub fn title(&self) -> &str {
@@ -50,7 +55,7 @@ impl Review {
 
     /// Front ends must obtain separate explicit consent for this exact snapshot.
     /// The paired GameStream transport cannot authenticate a public issue API.
-    /// The bundled app has no publisher and supplies None. No implicit fallback.
+    /// This injected transport never falls back to the Switch publisher.
     pub fn upload(
         self,
         decision: UploadDecision,
@@ -161,7 +166,7 @@ impl Logging {
                     let start = page * ROWS;
                     let body = rows[start..(start + ROWS).min(rows.len())].join("\n");
                     show(&format!(
-                        "{HOME}{}   {name}   {}/{}\nUpload unavailable in this build. Nothing has been sent.\n\
+                        "{HOME}{}   {name}   {}/{}\nUpload unavailable in this viewer. Nothing has been sent.\n\
                          L/R  Switch log    Up/Down  Page    B  Back\n\n{body}\n",
                         review.title(), page+1, total
                     ));

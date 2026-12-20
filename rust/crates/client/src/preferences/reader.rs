@@ -51,6 +51,7 @@ pub(super) struct Reader {
     title: String,
     sections: Vec<Section>,
     tab: usize,
+    issue: Option<Box<crate::logging::Review>>,
 }
 
 fn preview(
@@ -97,6 +98,7 @@ impl Reader {
             title: title.into(),
             sections: vec![Section::new("", body, 42)],
             tab: 0,
+            issue: None,
         }
     }
 
@@ -123,20 +125,65 @@ impl Reader {
             title,
             sections: vec![Section::new("", &text, 42)],
             tab: 0,
+            issue: None,
         }
     }
 
     #[cfg(any(test, target_os = "horizon"))]
-    pub(super) fn logs(review: &crate::logging::Review) -> std::io::Result<Self> {
+    pub(super) fn logs(review: crate::logging::Review) -> std::io::Result<Self> {
         use crate::logging::LogFile;
-        Ok(Self {
+        let local = Self {
             title: review.title().into(),
             sections: vec![
                 Section::new("stream_diag.log", review.text(LogFile::Stream)?, 32),
                 Section::new("vpn.log", review.text(LogFile::Vpn)?, 32),
             ],
             tab: 0,
-        })
+            issue: None,
+        };
+        #[cfg(feature = "switch-tls")]
+        if review.can_publish() {
+            return Ok(local.with_issue(review));
+        }
+        Ok(local)
+    }
+
+    #[cfg(all(feature = "switch-tls", any(test, target_os = "horizon")))]
+    fn with_issue(mut self, review: crate::logging::Review) -> Self {
+        let text = format!(
+            "PUBLIC GitHub issue\n9SpeedRoll/AriaNX\nPosted as your account.\nAnyone can read both logs.\nCheck for personal details.\n\nTITLE\n{}\n\nBODY\n{}\nPrepare public issue",
+            review.title(), review.body()
+        );
+        self.sections.push(Section::new("Public issue", &text, 28));
+        self.issue = Some(Box::new(review));
+        self
+    }
+
+    fn at_publish(&self) -> bool {
+        let section = &self.sections[self.tab];
+        self.issue.is_some() && self.tab == 2 && section.row + 1 == section.starts.len()
+    }
+
+    #[cfg(all(feature = "switch-tls", any(test, target_os = "horizon")))]
+    pub(super) fn prepare(
+        &mut self,
+        action: Action,
+        menu: &Menu,
+    ) -> Option<crate::logging::Review> {
+        if !self.at_publish() {
+            return None;
+        }
+        let section = &self.sections[self.tab];
+        let activate = match action {
+            Action::Buttons(keys) => keys == if menu.buttons()[2] == "X" { 4 } else { 8 },
+            Action::Activate(i) => section.visible().nth(i) == Some(section.row),
+            _ => false,
+        };
+        if activate {
+            self.issue.take().map(|review| *review)
+        } else {
+            None
+        }
     }
 
     pub(super) fn display(&self, menu: &Menu) -> Page {
@@ -145,7 +192,11 @@ impl Reader {
         let mut page = Page::rows(
             format!(
                 "{}  {}/{}",
-                self.title,
+                if self.tab == 2 {
+                    "Public GitHub issue"
+                } else {
+                    &self.title
+                },
                 section.row + 1,
                 section.starts.len()
             ),
@@ -156,8 +207,18 @@ impl Reader {
         if self.sections.len() > 1 {
             page.tabs = self.sections.iter().map(|s| s.name.clone()).collect();
             page.tab = self.tab;
-            page.footer
-                .push_str("    L/R  Switch log    Local preview only. Upload unavailable.");
+            if self.at_publish() {
+                let _ = write!(
+                    page.footer,
+                    "    {} Prepare public issue",
+                    menu.buttons()[2]
+                );
+            } else if self.issue.is_some() {
+                page.footer.push_str("    L/R  Tabs    Nothing sent");
+            } else {
+                page.footer
+                    .push_str("    L/R  Switch log    Local preview only. Upload unavailable.");
+            }
         }
         page
     }

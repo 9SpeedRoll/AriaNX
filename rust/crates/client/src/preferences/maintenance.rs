@@ -1,4 +1,4 @@
-//! Worker-backed log review and deletion. No data leaves the device.
+//! Worker-backed log review, confirmed deletion and optional public issues.
 use super::*;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -8,17 +8,31 @@ fn show(screen: &mut impl Surface, page: &Page) -> bool {
 }
 
 fn confirm_clear(menu: &Preferences, screen: &mut impl Surface) -> Reply<()> {
+    confirm(
+        menu,
+        screen,
+        menu.menu.buttons()[2],
+        menu.menu.text("common/remove"),
+        "Delete local stream and VPN logs\nand both backups?\nRecording will not change.",
+    )
+}
+
+fn confirm(
+    menu: &Preferences,
+    screen: &mut impl Surface,
+    button: &str,
+    accept: &str,
+    message: &str,
+) -> Reply<()> {
     let mut page = menu.display();
-    let [_, back, delete, ..] = menu.menu.buttons();
+    let back = menu.menu.buttons()[1];
     let cancel = menu.menu.text("common/cancel");
-    let accept = menu.menu.text("common/remove");
-    let message = "Delete local stream and VPN logs\nand both backups?\nRecording will not change.";
     page.confirmation = Some(Confirmation {
         message: message.into(),
         cancel: cancel.into(),
         accept: accept.into(),
     });
-    page.footer = format!("{back} {cancel}    {delete} {accept}");
+    page.footer = format!("{back} {cancel}    {button} {accept}");
     if !show(screen, &page) {
         return Reply::Exit;
     }
@@ -33,17 +47,43 @@ fn confirm_clear(menu: &Preferences, screen: &mut impl Surface) -> Reply<()> {
             Some(Action::Buttons(keys)) => {
                 // Require a distinct button, never a repeated A or a chord.
                 let cancel_bit = if back == "B" { 2 } else { 1 };
-                let delete_bit = if delete == "X" { 4 } else { 8 };
+                let accept_bit = if button == "X" { 4 } else { 8 };
                 if keys & (cancel_bit | (1 << 10)) != 0 {
                     return Reply::Cancelled;
                 }
-                if keys == delete_bit {
+                if keys == accept_bit {
                     return Reply::Submitted(());
                 }
             }
             _ => {}
         }
     }
+}
+
+#[cfg(feature = "switch-tls")]
+pub(super) fn publish(
+    menu: &mut Preferences,
+    screen: &mut impl Surface,
+    review: crate::logging::Review,
+    enqueue: impl FnOnce(
+        crate::logging::Review,
+    ) -> std::io::Result<Receiver<std::io::Result<artemis_diagnostics::Issue>>>,
+) -> bool {
+    // The first explicit choice was X on the final row of this snapshot.
+    // Require a different physical button or the modal's Publish touch target.
+    let message = "PUBLIC GitHub issue\n9SpeedRoll/AriaNX\nShare both logs as you?";
+    let result = match confirm(menu, screen, menu.menu.buttons()[3], "Publish", message) {
+        Reply::Exit => return false,
+        Reply::Cancelled => Reader::notice("Diagnostic logs", "Cancelled. Nothing sent."),
+        Reply::Submitted(()) => match wait(screen, "Publishing public issue", enqueue(review)) {
+            Ok(None) => return false,
+            Ok(Some(issue)) => Reader::notice("Public issue created", &issue.url),
+            Err(_) => Reader::notice("Publication unconfirmed",
+                "Check 9SpeedRoll/AriaNX before retrying.\nThe issue may already exist.\nCheck diagnostics.token and your network."),
+        }
+    };
+    menu.dialog = Some(Dialog::Reader(result));
+    true
 }
 
 fn wait<T>(
@@ -75,7 +115,6 @@ fn wait<T>(
 fn review(screen: &mut impl Surface, logs: &Logging) -> std::io::Result<Option<Reader>> {
     let version = option_env!("ARTEMIS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
     wait(screen, "Preparing log preview", logs.review_job(version))?
-        .as_ref()
         .map(Reader::logs)
         .transpose()
 }

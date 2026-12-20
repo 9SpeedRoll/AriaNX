@@ -57,7 +57,7 @@ pub(super) fn check_directory(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn log_size(path: &Path) -> io::Result<Option<u64>> {
+pub(super) fn file_size(path: &Path) -> io::Result<Option<u64>> {
     match metadata(path)? {
         None => Ok(None),
         Some(meta) if meta.is_file() => Ok(Some(meta.len())),
@@ -66,7 +66,7 @@ fn log_size(path: &Path) -> io::Result<Option<u64>> {
 }
 
 fn remove(path: &Path) -> io::Result<()> {
-    if log_size(path)?.is_some() {
+    if file_size(path)?.is_some() {
         fs::remove_file(path)?;
     }
     Ok(())
@@ -87,7 +87,7 @@ pub(super) fn append(root: &Path, record: Record) -> io::Result<()> {
     check_directory(root)?;
     fs::create_dir_all(root)?;
     let path = root.join(name);
-    if log_size(&path)?.unwrap_or_default() > MAX_LOG_BYTES - line.len() as u64 {
+    if file_size(&path)?.unwrap_or_default() > MAX_LOG_BYTES - line.len() as u64 {
         let backup = root.join(format!("{name}.1"));
         remove(&backup)?;
         fs::rename(&path, backup)?;
@@ -111,7 +111,7 @@ pub(super) fn clear(root: &Path) -> io::Result<()> {
 
 pub(super) fn tail(root: &Path, name: &str, limit: usize) -> io::Result<String> {
     let path = root.join(name);
-    let Some(len) = log_size(&path)? else {
+    let Some(len) = file_size(&path)? else {
         return Ok("(file not found)".into());
     };
     if len == 0 {

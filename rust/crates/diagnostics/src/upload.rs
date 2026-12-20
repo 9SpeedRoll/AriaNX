@@ -7,7 +7,12 @@ use std::{
     time::Duration,
 };
 
+pub(super) const DESTINATION: &str = "https://api.github.com/repos/9SpeedRoll/AriaNX/issues";
+pub(super) const RESPONSE_LIMIT: usize = 256 * 1024;
+
 pub struct Preview {
+    #[cfg(feature = "upload")]
+    pub(super) credential_root: Option<std::path::PathBuf>,
     title: String,
     body: String,
     valid: Weak<()>,
@@ -29,12 +34,29 @@ impl Diagnostics {
             .lock()
             .map_err(|_| io::Error::other("log lock poisoned"))?;
         files::check_directory(&self.root)?;
-        let stream = files::tail(&self.root, files::STREAM, 36_000)?;
-        let vpn = files::tail(&self.root, files::VPN, 20_000)?;
+        const STREAM_LIMIT: usize = 36_000;
+        const VPN_LIMIT: usize = 20_000;
+        let stream = files::tail(&self.root, files::STREAM, STREAM_LIMIT)?;
+        let vpn = files::tail(&self.root, files::VPN, VPN_LIMIT)?;
+        // Both the graphical viewer and the plain libnx console must display
+        // every character exactly as sent, including invisible Unicode.
+        #[cfg(feature = "upload")]
+        let credential_root = super::publisher::configured(&self.root).then(|| self.root.clone());
+        #[cfg(feature = "upload")]
+        let (stream, vpn) = if credential_root.is_some() {
+            (
+                super::publisher::printable(&stream, STREAM_LIMIT),
+                super::publisher::printable(&vpn, VPN_LIMIT),
+            )
+        } else {
+            (stream, vpn)
+        };
         let body = format!(
             "## stream_diag.log (tail)\n```text\n{stream}\n```\n\n## vpn.log (tail)\n```text\n{vpn}\n```\n"
         );
         Ok(Preview {
+            #[cfg(feature = "upload")]
+            credential_root,
             title: format!("Switch logs v{app_version} ({})", timestamp()),
             body,
             valid: Arc::downgrade(&token),
@@ -112,7 +134,7 @@ impl Preview {
         }
         let request = Request {
             method: "POST",
-            url: "https://api.github.com/repos/9SpeedRoll/AriaNX/issues",
+            url: DESTINATION,
             headers: [
                 ("Accept", "application/vnd.github+json"),
                 ("Content-Type", "application/json"),
@@ -126,7 +148,7 @@ impl Preview {
         if response.status != 201 {
             return Err(UploadError::Status(response.status));
         }
-        if response.body.len() > 256 * 1024 {
+        if response.body.len() > RESPONSE_LIMIT {
             return Err(UploadError::InvalidResponse);
         }
         let value: Value =

@@ -26,6 +26,8 @@ enum Job {
     Drain,
     Review(String, Sender<io::Result<Review>>),
     Clear(Sender<io::Result<()>>),
+    #[cfg(all(feature = "switch-tls", any(test, target_os = "horizon")))]
+    Publish(Review, Sender<io::Result<artemis_diagnostics::Issue>>),
     Stop,
 }
 
@@ -39,6 +41,8 @@ pub struct Logging {
 }
 
 fn worker(logs: Arc<Diagnostics>, jobs: Receiver<Job>, failed: Arc<AtomicBool>) {
+    #[cfg(all(feature = "switch-tls", any(test, target_os = "horizon")))]
+    let mut publisher = artemis_diagnostics::Publisher::default();
     while let Ok(job) = jobs.recv() {
         match job {
             Job::Drain => {
@@ -51,6 +55,14 @@ fn worker(logs: Arc<Diagnostics>, jobs: Receiver<Job>, failed: Arc<AtomicBool>) 
             }
             Job::Clear(reply) => {
                 let _ = reply.send(logs.clear_confirmed());
+            }
+            #[cfg(all(feature = "switch-tls", any(test, target_os = "horizon")))]
+            Job::Publish(review, reply) => {
+                let _ = reply.send(
+                    publisher
+                        .publish_confirmed(review.0)
+                        .map_err(io::Error::other),
+                );
             }
             Job::Stop => break,
         }
@@ -166,6 +178,20 @@ impl Logging {
         let (tx, rx) = mpsc::channel();
         self.jobs
             .send(Job::Clear(tx))
+            .map_err(|_| io::ErrorKind::BrokenPipe)?;
+        Ok(rx)
+    }
+
+    /// Requires the completed two-step public issue prompt for this snapshot.
+    /// Once queued, leaving the app cannot reliably retract a public issue.
+    #[cfg(all(feature = "switch-tls", any(test, target_os = "horizon")))]
+    pub(crate) fn publish_confirmed_job(
+        &self,
+        review: Review,
+    ) -> io::Result<Receiver<io::Result<artemis_diagnostics::Issue>>> {
+        let (tx, rx) = mpsc::channel();
+        self.jobs
+            .send(Job::Publish(review, tx))
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
         Ok(rx)
     }

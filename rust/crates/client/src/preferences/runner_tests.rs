@@ -278,6 +278,129 @@ fn recording_uses_commit_and_review_stays_local() {
     assert_eq!(w.writes.get(), 0);
 }
 
+#[cfg(feature = "switch-tls")]
+#[test]
+fn publishing_requires_full_review_and_two_distinct_choices() {
+    let mut fixture = Test::new("publish-consent");
+    fixture.lib.settings.stream.swap_ui_xy = true;
+    fixture.lib.settings.stream.swap_ui_ab = true;
+    let mut logging = Logging::open(&fixture.lib).unwrap();
+    let home = fixture.lib.home();
+    // Generated fixture only. The consent test replaces the entire job queue.
+    fs::write(home.join("diagnostics.token"), "fixture".repeat(6)).unwrap();
+    fs::write(home.join("stream_diag.log"), "frames=999\n日").unwrap();
+    fs::write(home.join("vpn.log"), "latency=88").unwrap();
+
+    for reply in [
+        Action::Buttons(1),
+        Action::Back,
+        Action::Buttons(u64::MAX),
+        Action::Buttons(4),
+        Action::Confirm,
+    ] {
+        let mut menu = Preferences::settings(&fixture.lib).unwrap();
+        let snapshot = logging.review("1").unwrap();
+        let title = snapshot.title().to_owned();
+        let body = snapshot.body().to_owned();
+        let mut reader = Reader::logs(snapshot).unwrap();
+        assert_eq!(reader.display(&menu.menu).tabs[2], "Public issue");
+        assert!(reader.prepare(Action::Buttons(8), &menu.menu).is_none());
+        assert!(reader.touch(Action::Tab(2)));
+        assert!(reader.prepare(Action::Buttons(8), &menu.menu).is_none());
+        let mut labels = String::new();
+        for _ in 0..100 {
+            let page = reader.display(&menu.menu);
+            labels.push_str(&page.rows[page.selected].label);
+            if page.footer.contains("Prepare public issue") {
+                break;
+            }
+            assert!(reader.prepare(Action::Buttons(8), &menu.menu).is_none());
+            assert!(reader.respond(Command::Down));
+        }
+        assert!(labels.contains("PUBLIC GitHub issue"));
+        assert!(labels.contains("9SpeedRoll/AriaNX"));
+        assert!(labels.contains("Anyone can read both logs."));
+        assert!(labels.contains(&format!("TITLE{title}BODY{}", body.replace('\n', ""))));
+        for action in [
+            Action::Buttons(4),
+            Action::Buttons(12),
+            Action::Buttons(2),
+            Action::Activate(0),
+            Action::Confirm,
+        ] {
+            assert!(reader.prepare(action, &menu.menu).is_none());
+        }
+        let first = if reply == Action::Confirm {
+            Action::Activate(reader.display(&menu.menu).selected)
+        } else {
+            Action::Buttons(8)
+        };
+        let review = reader.prepare(first, &menu.menu).unwrap();
+        assert!(reader.prepare(first, &menu.menu).is_none());
+        menu.dialog = Some(Dialog::Reader(reader));
+        let mut w = FakeWindow::new([
+            Action::Buttons(2),
+            Action::Buttons(8),
+            Action::Buttons(12),
+            reply,
+        ]);
+        if reply == Action::Buttons(4) {
+            w.graphics.set(false);
+        }
+        let mut enqueued = false;
+        let keep = maintenance::publish(&mut menu, &mut w, review, |approved| {
+            assert!(matches!(reply, Action::Buttons(4) | Action::Confirm));
+            enqueued = true;
+            assert_eq!(approved.title(), title);
+            assert_eq!(approved.body(), body);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let result = if reply == Action::Confirm {
+                Err(std::io::ErrorKind::TimedOut.into())
+            } else {
+                Ok(artemis_diagnostics::Issue {
+                    number: 9,
+                    url: "https://github.com/9SpeedRoll/AriaNX/issues/9".into(),
+                })
+            };
+            tx.send(result).unwrap();
+            Ok(rx)
+        });
+        assert!(w.actions.is_empty());
+        assert_eq!(keep, reply != Action::Buttons(u64::MAX));
+        assert_eq!(
+            enqueued,
+            matches!(reply, Action::Buttons(4) | Action::Confirm)
+        );
+        match reply {
+            Action::Buttons(4) => {
+                assert!(menu.render().contains("Public issue created"));
+                assert!(w.writes.get() >= 2);
+            }
+            Action::Confirm => assert!(menu.render().contains("issue may already exist")),
+            _ if keep => assert!(menu.render().contains("Nothing sent")),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(not(feature = "switch-tls"))]
+#[test]
+fn token_never_enables_publishing_in_local_builds() {
+    let fixture = Test::new("local-build");
+    fs::write(
+        fixture.lib.home().join("diagnostics.token"),
+        "fixture".repeat(6),
+    )
+    .unwrap();
+    let mut logging = Logging::open(&fixture.lib).unwrap();
+    let menu = Preferences::settings(&fixture.lib).unwrap();
+    let page = Reader::logs(logging.review("1").unwrap())
+        .unwrap()
+        .display(&menu.menu);
+    assert_eq!(page.tabs.len(), 2);
+    assert!(page.footer.contains("Upload unavailable"));
+}
+
 #[test]
 fn clear_requires_separate_unambiguous_confirmation_and_honors_swaps() {
     let mut fixture = Test::new("logging-clear");

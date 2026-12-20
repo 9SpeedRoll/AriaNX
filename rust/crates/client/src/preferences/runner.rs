@@ -168,6 +168,19 @@ fn drive(
                     break Outcome::Stay;
                 }
                 if let Some(action) = screen.next(&mut page) {
+                    #[cfg(feature = "switch-tls")]
+                    if let (Some(Dialog::Reader(reader)), Some(logs)) =
+                        (&mut menu.dialog, logging.as_deref())
+                    {
+                        if let Some(review) = reader.prepare(action, &menu.menu) {
+                            if !maintenance::publish(menu, screen, review, |review| {
+                                logs.publish_confirmed_job(review)
+                            }) {
+                                return Ok(false);
+                            }
+                            break Outcome::Stay;
+                        }
+                    }
                     break menu.touch_with(action, library, &home, screen)?;
                 }
             };
