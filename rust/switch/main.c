@@ -83,6 +83,90 @@ static u32 events;
 static bool playing, background_pending;
 static u64 suppressed_buttons;
 
+// Application-scoped short presses only. Long HOME and long Capture remain
+// available to the OS. These calls run on the applet thread, never in a hook.
+static bool capture_redirected, capture_pressed, home_open, home_redirected;
+static bool restore_pending;
+
+static bool shortcut_foreground(void) {
+    return playing && !(events & EventExit) &&
+        appletGetFocusState() == AppletFocusState_InFocus;
+}
+
+void artemis_playback_activity(void) {
+    // Reset idle detection during foreground playback without changing the
+    // user's sleep settings, taking a sleep lock or preventing manual sleep.
+    if (shortcut_foreground() && hosversionAtLeast(2, 0, 0))
+        appletReportUserIsActive();
+}
+
+void artemis_release_home(void) {
+    if (home_redirected && R_SUCCEEDED(appletEndBlockingHomeButton()))
+        home_redirected = false;
+    if (home_open) {
+        hidsysExit();
+        home_open = false;
+    }
+    if (home_redirected)
+        restore_pending = true;
+}
+
+void artemis_release_shortcuts(void) {
+    artemis_release_home();
+    capture_pressed = false;
+    if (capture_redirected &&
+        R_SUCCEEDED(appletSetRequiresCaptureButtonShortPressedMessage(false)))
+        capture_redirected = false;
+    // Retry failed restores at the next applet poll and during teardown.
+    restore_pending = home_redirected || capture_redirected;
+}
+
+// 0 = unsupported, 1 = ready, 2 = short press.
+u32 artemis_capture_short(void) {
+    if (!shortcut_foreground() || restore_pending || !hosversionAtLeast(3, 0, 0))
+        return 0;
+    if (!capture_redirected) {
+        if (R_FAILED(appletSetRequiresCaptureButtonShortPressedMessage(true)))
+            return 0;
+        capture_redirected = true;
+    }
+    bool pressed = capture_pressed;
+    capture_pressed = false;
+    return pressed ? 2 : 1;
+}
+
+// 0 = unsupported, bit 0 = service open, 1 = fresh data available,
+// 2 = button held, 3 = short HOME redirected. Rust checks sample progression.
+u32 artemis_home_sample(u64 *number) {
+    if (!shortcut_foreground() || restore_pending)
+        return 0;
+    if (!home_open) {
+        if (R_FAILED(hidsysInitialize()))
+            return 0;
+        if (R_FAILED(hidsysActivateHomeButton())) {
+            hidsysExit();
+            return 0;
+        }
+        home_open = true;
+    }
+    HidHomeButtonState state;
+    u32 flags = 1 | (home_redirected ? 8 : 0);
+    if (hidGetHomeButtonStates(&state, 1)) {
+        *number = state.sampling_number;
+        flags |= 2 | (state.buttons ? 4 : 0);
+    }
+    return flags;
+}
+
+bool artemis_redirect_home(void) {
+    if (!shortcut_foreground() || restore_pending || !home_open)
+        return false;
+    // Short presses only. Never block the long-press system menu.
+    if (!home_redirected)
+        home_redirected = R_SUCCEEDED(appletBeginBlockingHomeButton(0));
+    return home_redirected;
+}
+
 static void on_applet_event(AppletHookType hook, void *unused) {
     (void)unused;
     switch (hook) {
@@ -95,6 +179,9 @@ static void on_applet_event(AppletHookType hook, void *unused) {
                 case AppletFocusState_OutOfFocus: events |= EventLibraryApplet; break;
                 default: break;
             }
+            break;
+        case AppletHookType_OnCaptureButtonShortPressed:
+            if (capture_redirected) capture_pressed = true;
             break;
         case AppletHookType_OnResume:
             events |= EventResume;
@@ -122,6 +209,8 @@ static u32 pump_events(void) {
                 break;
             }
         }
+        if (restore_pending || (events & (EventExit | EventBackground | EventLibraryApplet | EventResume)))
+            artemis_release_shortcuts();
         if (events & EventExit)
             break;
         AppletFocusState focus = appletGetFocusState();
@@ -131,6 +220,7 @@ static u32 pump_events(void) {
             events |= EventLibraryApplet;
         else
             break;
+        artemis_release_shortcuts();
         svcSleepThread(16 * 1000 * 1000);
     }
     u32 batch = events;
@@ -150,6 +240,7 @@ void artemis_lifecycle_begin(void) {
 }
 
 void artemis_lifecycle_end(void) {
+    artemis_release_shortcuts();
     playing = false;
     background_pending = false;
     if (events & EventExit)
@@ -328,6 +419,7 @@ int main(int argc, char **argv) {
     // The OS still enforces a 15-second limit after an exit request.
     bool locked = R_SUCCEEDED(appletLockExit());
     int status = run_client(argc, argv, type);
+    artemis_release_shortcuts();
     appletUnhook(&hook);
     artemis_suspend_console();
     if (locked)
