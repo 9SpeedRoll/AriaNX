@@ -4,6 +4,8 @@ use crate::{switch_channel, Options};
 use artemis_stream::{AV1, AV1_MAIN10, H264, HEVC, HEVC_MAIN10};
 use std::{env, format, fs, path::Path, println, thread};
 
+mod recovery;
+
 fn packets(dir: &Path, size: &str, codec: &str) -> Vec<Vec<u8>> {
     let ext = if codec.starts_with("av1") {
         "ivf"

@@ -7,6 +7,39 @@
 #include <string.h>
 #include "storage.h"
 
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdio.h>
+
+#define TRACE_PATH "sdmc:/Artemis-render-trace.log"
+static bool trace_enabled;
+static FILE *trace_file;
+
+static void trace_init(void) {
+    if (!trace_file) trace_file = fopen(TRACE_PATH, "w");
+}
+
+static void trace_line_impl(const char *fmt, ...) {
+    if (!trace_file) return;
+    char text[256];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(text, sizeof(text), fmt, args);
+    va_end(args);
+    uint64_t ns = armTicksToNs(armGetSystemTick());
+    fprintf(trace_file, "[%16llu] %s\n", (unsigned long long)ns, text);
+    fflush(trace_file);
+}
+
+#define trace_line(...) \
+    do { if (trace_enabled) trace_line_impl(__VA_ARGS__); } while (0)
+
+void ar_video_set_trace(bool enabled) {
+    trace_enabled = enabled;
+    if (enabled) trace_init();
+    trace_line(enabled ? "trace enabled" : "trace disabled");
+}
+
 typedef struct {
     float uniform[6][4];
     float viewport[4];
@@ -159,27 +192,38 @@ bool ar_video_mapping(const AVFrame *frame, Mapping *out) {
 // Keep the underlying allocation alive independently of the decoded picture.
 // Only retire unused entries. Destroy the alias before releasing its storage.
 static void release_import(Import *entry) {
+    trace_line("release_import begin entry=%p block=%p map_ref=%p", entry, entry->block, entry->map_ref);
     if (entry->block) dkMemBlockDestroy(entry->block);
+    trace_line("release_import block destroyed entry=%p", entry);
     av_buffer_unref(&entry->map_ref);
+    trace_line("release_import map_ref unreffed entry=%p", entry);
     *entry = (Import){0};
 }
 
 static void clear_cache(Video *v) {
+    trace_line("clear_cache begin v=%p pool=%p", v, v->pool);
     for (unsigned i = 0; i < CACHE_SIZE; ++i) release_import(&v->cache[i]);
+    trace_line("clear_cache imports released v=%p pool=%p", v, v->pool);
     av_buffer_unref(&v->pool);
+    trace_line("clear_cache pool unreffed v=%p", v);
     v->evict = 0;
 }
 
 static void destroy_slot(Submission *s) {
+    trace_line("destroy_slot begin s=%p cmd=%p held=%p", s, s->cmd, s->held);
     if (s->cmd) dkCmdBufDestroy(s->cmd);
     video_block_destroy(&s->commands);
     video_block_destroy(&s->bindings);
+    trace_line("destroy_slot blocks destroyed s=%p", s);
     av_frame_free(&s->held);
+    trace_line("destroy_slot held freed s=%p", s);
     *s = (Submission){0};
 }
 
 static void release_surface(Surface *s) {
+    trace_line("release_surface begin s=%p handle=%p", s, s->memory.handle);
     video_block_destroy(&s->memory);
+    trace_line("release_surface done s=%p", s);
     *s = (Surface){0};
 }
 
@@ -188,16 +232,23 @@ static void release_surface(Surface *s) {
 // Once the last draw completes, the SDK still controls its final channel drain.
 bool ar_video_close(Video *v, int64_t timeout_ns) {
     if (!v) return true;
+    trace_line("close begin v=%p timeout=%lld last=%u acquired=%d", v, (long long)timeout_ns, v->last, v->acquired);
     // Both slots use the same ordered queue. Its last fence covers both
     // submissions and preserves a single timeout budget on disconnect.
     Submission *last = &v->slots[v->last];
     if (last->pending && !dkQueueIsInErrorState(v->queue) &&
-        dkFenceWait(&last->fence, timeout_ns) != DkResult_Success) return false;
+        dkFenceWait(&last->fence, timeout_ns) != DkResult_Success) {
+        trace_line("close fence wait failed v=%p", v);
+        return false;
+    }
     // Closing an errored queue stops its channel before any backing memory
     // (including the shared FFmpeg mapping) is released.
     if (v->queue) dkQueueDestroy(v->queue);
+    trace_line("close queue destroyed v=%p", v);
     if (v->swapchain) dkSwapchainDestroy(v->swapchain);
+    trace_line("close swapchain destroyed v=%p", v);
     for (unsigned i = 0; i < SLOTS; ++i) destroy_slot(&v->slots[i]);
+    trace_line("close slots destroyed v=%p", v);
     clear_cache(v);
     for (int i = 0; i < 2; ++i) {
         release_surface(&v->target[i]);
@@ -205,9 +256,14 @@ bool ar_video_close(Video *v, int64_t timeout_ns) {
     }
     for (unsigned i = 0; i < POST_COUNT; ++i) release_surface(&v->post[i]);
     release_surface(&v->overlay);
+    trace_line("close surfaces released v=%p", v);
     video_block_destroy(&v->code);
+    trace_line("close code destroyed v=%p", v);
     video_block_destroy(&v->upload);
+    trace_line("close upload destroyed v=%p", v);
     if (v->device) dkDeviceDestroy(v->device);
+    trace_line("close device destroyed v=%p", v);
+    trace_line("close freeing v=%p", v);
     free(v);
     return true;
 }
@@ -249,6 +305,8 @@ Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_
     }
     Video *v = calloc(1, sizeof(*v));
     if (!v) return NULL;
+    trace_init();
+    trace_line("open begin v=%p w=%u h=%u screen=%ux%u count=%u", v, w, h, screen_w, screen_h, count);
     DkDeviceMaker dm;
     dkDeviceMakerDefaults(&dm);
     if (!(v->device = dkDeviceCreate(&dm))) goto fail;
@@ -295,6 +353,7 @@ Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_
     DkSwapchainMaker swap;
     dkSwapchainMakerDefaults(&swap, v->device, nwindowGetDefault(), targets, 2);
     if (!(v->swapchain = dkSwapchainCreate(&swap))) goto fail;
+    trace_line("open done v=%p", v);
     return v;
 fail:
     ar_video_close(v, 0);
@@ -462,7 +521,9 @@ static bool retire_slot(Video *v, Submission *s) {
         collect_counters(v, s);
         s->pending = false;
         s->source = NULL;
+        trace_line("retire_slot freeing held v=%p held=%p", v, s->held);
         av_frame_free(&s->held);
+        trace_line("retire_slot held freed v=%p", v);
     }
     return true;
 }
@@ -576,12 +637,17 @@ bool ar_video_present(Video *v, const uint8_t *y, const uint8_t *uv, const Frame
 static Import *import_frame(Video *v, const AVFrame *frame, uint32_t offset) {
     AVNVTegraMap *map = av_nvtegra_frame_get_fbuf_map(frame);
     const AVNVTegraFrame *hw = (const AVNVTegraFrame *)frame->buf[0]->data;
+    trace_line("import_frame begin v=%p frame=%p map=%p hw_map_ref=%p offset=%u",
+               v, frame, map, hw->map_ref, offset);
     // map_ref pins this exact allocation. The matching pool fixes the
     // dimensions, and ar_video_mapping revalidates the plane layout per use.
     for (unsigned i = 0; i < CACHE_SIZE; ++i) {
         Import *entry = &v->cache[i];
         if (entry->map_ref && entry->map_ref->data == hw->map_ref->data &&
-            entry->offset == offset) return entry;
+            entry->offset == offset) {
+            trace_line("import_frame cache hit v=%p entry=%p offset=%u", v, entry, offset);
+            return entry;
+        }
     }
     uint32_t size = av_nvtegra_map_get_size(map);
     DkImageLayout layouts[2];
@@ -618,6 +684,8 @@ static Import *import_frame(Video *v, const AVFrame *frame, uint32_t offset) {
     block.flags = DkMemBlockFlags_Image | DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached;
     block.storage = av_nvtegra_map_get_addr(map);
     entry->block = dkMemBlockCreate(&block);
+    trace_line("import_frame block created v=%p entry=%p block=%p size=%u",
+               v, entry, entry->block, size);
     if (!entry->block) {
         release_import(entry);
         return NULL;
@@ -636,25 +704,41 @@ static Import *import_frame(Video *v, const AVFrame *frame, uint32_t offset) {
 // Return 0 for a layout we cannot map, 1 for success and -1 for a device error.
 int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, const FramePlan *p) {
     bool changed = !v->pool || v->pool->data != frame->hw_frames_ctx->data;
+    if (changed)
+        trace_line("present_nvtegra changed v=%p pool=%p ctx=%p", v, v->pool, frame->hw_frames_ctx->data);
     // Only direct draws may overlap. Software planes, post targets and
     // overlay uploads remain shared and require both fences before mutation.
     if (changed || v->acquired < 0 || p->passes[0].shader || v->post[0].memory.handle) {
-        if (!retire(v)) return -1;
+        if (!retire(v)) {
+            trace_line("present_nvtegra retire failed v=%p", v);
+            return -1;
+        }
     }
     if (changed) {
         clear_cache(v);
         v->pool = av_buffer_ref(frame->hw_frames_ctx);
-        if (!v->pool) return 0;
+        if (!v->pool) {
+            trace_line("present_nvtegra pool ref failed v=%p", v);
+            return 0;
+        }
     }
     Submission *work = v->work;
     Import *entry = import_frame(v, frame, offset);
-    if (!entry) return 0;
+    if (!entry) {
+        trace_line("present_nvtegra import failed v=%p", v);
+        return 0;
+    }
     work->held = av_frame_clone(frame);
-    if (!work->held) return 0;
+    if (!work->held) {
+        trace_line("present_nvtegra clone failed v=%p", v);
+        return 0;
+    }
     work->source = entry;
     uint8_t *binding = dkMemBlockGetCpuAddr(work->bindings.handle);
     DkImageDescriptor *images = (DkImageDescriptor *)(binding + IMAGES) + HW_IMAGE;
     memcpy(images, entry->images, sizeof(entry->images));
     dkCmdBufClear(work->cmd);
-    return submit(v, p) ? 1 : -1;
+    bool ok = submit(v, p);
+    if (!ok) trace_line("present_nvtegra submit failed v=%p", v);
+    return ok ? 1 : -1;
 }
