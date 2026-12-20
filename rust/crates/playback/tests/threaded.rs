@@ -146,7 +146,7 @@ fn threaded_reconnect_and_recovery_skip_queued_old_pictures() {
 
 fn fill_output(tx: &Renderer, player: &Player) {
     // Three GOPs produce eight pictures and one delayed reference frame.
-    // Presentation is deliberately stalled beyond both output slots.
+    // Presentation is deliberately stalled beyond the low-latency output slots.
     for n in [1, 4, 7] {
         let pts = n as u64 * 100;
         packet(tx, n, pts, true, &REORDERED[..486]);
@@ -158,6 +158,25 @@ fn fill_output(tx: &Renderer, player: &Player) {
     assert_eq!(metrics.pending_packets, 0);
     assert_eq!(metrics.discarded_packets, 0);
     assert_eq!(metrics.presented, 0);
+}
+
+#[test]
+fn adaptive_burst_retains_two_pictures_after_the_first_draw() {
+    let (tx, mut player) = threaded();
+    player.set_pacing(Pacing::Adaptive, 60);
+    start(&tx, 32, 24);
+    packet(&tx, 1, 100, true, &REORDERED[..486]);
+    packet(&tx, 2, 300, false, &REORDERED[486..575]);
+    packet(&tx, 3, 200, false, &REORDERED[575..]);
+    packet(&tx, 4, 400, true, &REORDERED[..486]);
+    packet(&tx, 5, 600, false, &REORDERED[486..575]);
+    // The fourth decode guarantees that at least three pictures have been
+    // published. Previously only two could reach the scheduler.
+    wait_decoded(&player, 4);
+    let _picture = scheduled(&mut player);
+    let queue = player.metrics().snapshot.queue;
+    assert_eq!(queue.max_push_burst, 3);
+    assert_eq!(queue.depth, 2);
 }
 
 #[test]

@@ -11,9 +11,12 @@ use core::{
 };
 use std::{sync::mpsc, thread};
 
-pub(crate) const SLOTS: usize = 2;
+// One picture to present plus the maximum two-picture adaptive target.
+// Bound retained GPU surfaces independently of the compressed burst queue.
+pub(crate) const SLOTS: usize = 3;
 
 struct Output {
+    limit: usize,
     ready: VecDeque<Batch>,
     skipped: u64,
 }
@@ -48,6 +51,7 @@ impl Player {
         let state = player.receiver.state.clone();
         let (wake, ready) = mpsc::sync_channel(1);
         let output = Arc::new(Mutex::new(Output {
+            limit: SLOTS,
             ready: VecDeque::with_capacity(SLOTS),
             skipped: 0,
         }));
@@ -104,8 +108,9 @@ impl Player {
                     // chain by filling the compressed queue. Keep a current
                     // error until the owner observes it or a reset supersedes it.
                     let mut output = results.lock();
+                    let limit = output.limit;
                     let ready = &mut output.ready;
-                    let retired = if ready.len() == SLOTS {
+                    let retired = if ready.len() >= limit {
                         let keep_first =
                             ready[0].result.is_err() && ready[0].generation == batch.generation;
                         ready.remove(usize::from(keep_first))
@@ -149,6 +154,12 @@ impl Player {
 }
 
 impl Worker {
+    pub(crate) fn set_limit(&self, limit: usize) {
+        // Keep already published frames on mode changes. The next poll
+        // drains the snapshot and low-latency pacing selects the newest.
+        self.output.lock().limit = limit;
+    }
+
     pub(crate) fn poll(&self) -> Result<[Option<Batch>; SLOTS], Error> {
         if self.thread.as_ref().is_some_and(|t| t.is_finished()) {
             return Err(Error::DecoderUnavailable);

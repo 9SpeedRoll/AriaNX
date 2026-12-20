@@ -256,6 +256,13 @@ impl Player {
     pub fn set_pacing(&mut self, pacing: Pacing, refresh_hz: u32) {
         self.owner.clear();
         self.owner.pacing = pacing;
+        if let Some(worker) = &self.worker {
+            let limit = match pacing {
+                Pacing::LowLatency => 2,
+                Pacing::Adaptive => crate::player::worker::SLOTS,
+            };
+            worker.set_limit(limit);
+        }
         self.owner.period = Duration::from_secs_f64(1.0 / refresh_hz.clamp(1, 1000) as f64);
     }
 
