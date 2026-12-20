@@ -26,7 +26,6 @@ Artemis Switch is based on [Moonlight-Switch](https://github.com/XITRIX/Moonligh
 | Configure the app | Settings documentation |
 | Create stream profiles | Stream profile guide |
 | Build from source | [Developer build](#developer-build) |
-| Build or verify AriaNX-Rust alongside the Switch client | Rust port and verification status |
 | Run checks locally | [Developer validation](#developer-validation) |
 | Check support and open issues | [Project status and limitations](#project-status-and-limitations) |
 

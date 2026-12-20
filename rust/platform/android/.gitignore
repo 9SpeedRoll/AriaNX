@@ -1,6 +1,0 @@
-/.cxx/
-/.gradle/
-/build/
-!build.gradle
-/target/
-/local.properties
