@@ -25,6 +25,22 @@ cmake -DNETBIRD_SRC=sources -DNETBIRD_STAGE=netbird-switch -DNETBIRD_AR="$arm-ar
     -DNETBIRD_NM="$arm-nm" -DNETBIRD_OBJCOPY="$arm-objcopy" -P fork/cmake/stage.cmake
 perl "$remote_dir/abi.pl" "$repo/rust/crates/remote/src/adapters/native.rs" > abi.h
 
+# Only modify the new, private build stage. The pinned SDK has both
+# stdio ("sdmc:/switch/...") and fsFsCreateDirectory ("/switch/...") paths.
+# Require the reviewed number of substitutions per file on every SDK bump.
+(
+    cd netbird-switch
+    perl -0777 -pi -e '
+        my %expected = (
+            "source/netbird_login.c" => 3, "source/netbird_api.c" => 2,
+            "source/debug_log.c" => 2, "source/wg_config.c" => 1,
+            "include/wg_config.h" => 2,
+        );
+        my $count = s{"(sdmc:)?/switch/netbird(?=[/"])}{"$1/switch/Aria-Rust/netbird}g;
+        die "Check SDK storage paths in $ARGV\n" unless $count == $expected{$ARGV};
+    ' source/{netbird_login,netbird_api,debug_log,wg_config}.c include/wg_config.h
+)
+
 build_wg() (
     cd "$1"
     local flags=("${remote_flags[@]}" -Iinclude -Ilibrary/crypto -Isrc -Ilibrary/lwip/src/include

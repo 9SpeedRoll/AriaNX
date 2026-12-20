@@ -51,6 +51,7 @@ fi
 "$arm-gcc" "${flags[@]}" "${force[@]}" remote/check.c "${remote_objects[@]}" \
     "-L$nx/lib" -Wl,--start-group "${remote_libs[@]}" -lnx -lc -lm -lsysbase -lgcc \
     -Wl,--end-group "${tail[@]}" -o "$out.elf"
+perl remote/storage.pl "$out.elf"
 "$arm-nm" -u "$out.elf" > "$out.undefined"
 if [[ -s "$out.undefined" ]]; then cat "$out.undefined" >&2; exit 1; fi
 "$arm-nm" -g --defined-only --format=posix "$out.elf" > "$out.symbols"

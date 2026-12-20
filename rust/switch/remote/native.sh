@@ -60,6 +60,8 @@ if [[ ! -f "$remote_stage/ready" ]]; then
         source remote/build.sh
     )
 fi
+# Recheck warm caches as well as fresh archives, including unused SDK code.
+perl "$remote_dir/storage.pl" "$remote_stage/libnetbird.a" "$remote_stage/libwireguard.a" "$remote_stage/handle_full.o"
 remote_objects=("$remote_stage/handle_full.o")
 remote_libs=("$remote_stage/libwireguard.a" "$remote_stage/libnetbird.a"
              "-L$remote_ports/lib" -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lstdc++)

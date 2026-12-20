@@ -81,6 +81,7 @@ verify_remote_symbols() {
         echo "Verified Tailscale-only playback symbols and checked UDP mapper"
         return 0
     fi
+    perl remote/storage.pl "${table%.symbols}.elf"
     for symbol in __alloc_handle wg_init lwip_init netbird_internal_wg_init netbird_internal_lwip_init \
         netbird_set_direct_udp netbird_direct_path netbird_direct_rtt \
         artemis_fast_udp_register artemis_fast_udp_unregister artemis_fast_udp_recv artemis_fast_udp_push \
