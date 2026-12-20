@@ -269,6 +269,7 @@ pub fn serve_forgotten(
     server: &Identity,
     client_pem: &[u8],
     rotated: bool,
+    restored: bool,
     retry: std::sync::mpsc::Receiver<String>,
 ) {
     let port = https.local_addr().unwrap().port();
@@ -277,19 +278,26 @@ pub fn serve_forgotten(
     let config = tls_config(server, &client);
     info(&mut accept(&http), port, false, ANONYMOUS);
     info(&mut accept(&http), port, false, ANONYMOUS);
-    if rotated {
-        let mut switched = tls(&https, &config);
-        assert!(switched.read(&mut [0; 1]).is_err());
-        assert!(switched.conn.peer_certificates().is_none());
-    } else {
-        let expected = https::client_id(client_pem);
-        info(&mut tls(&https, &config), port, false, &expected);
-    }
+    let check = |paired| {
+        if rotated {
+            let mut switched = tls(&https, &config);
+            assert!(switched.read(&mut [0; 1]).is_err());
+            assert!(switched.conn.peer_certificates().is_none());
+        } else {
+            let expected = https::client_id(client_pem);
+            info(&mut tls(&https, &config), port, paired, &expected);
+        }
+    };
+    check(false);
     let Ok(pin) = retry.recv_timeout(std::time::Duration::from_secs(15)) else {
         return;
     };
     info(&mut accept(&http), port, false, ANONYMOUS);
     info(&mut accept(&http), port, false, ANONYMOUS);
+    check(restored);
+    if restored {
+        return;
+    }
     let (retried, id) = exchange(&http, server, &pin);
     assert_eq!(retried, client);
     let mut confirmation = tls(&https, &config);
@@ -303,11 +311,11 @@ pub fn serve_add_or_pair(
     http: TcpListener,
     https: TcpListener,
     server: &Identity,
-    adding: bool,
+    previous: Option<CertificateDer<'static>>,
     retry: std::sync::mpsc::Receiver<String>,
 ) {
     let port = https.local_addr().unwrap().port();
-    if adding {
+    if previous.is_none() {
         info(&mut accept(&http), port, false, ANONYMOUS);
     }
     let pin = retry
@@ -315,9 +323,67 @@ pub fn serve_add_or_pair(
         .unwrap();
     info(&mut accept(&http), port, false, ANONYMOUS);
     info(&mut accept(&http), port, false, ANONYMOUS);
+    if let Some(client) = previous {
+        let mut switched = tls(&https, &tls_config(server, &client));
+        assert!(switched.read(&mut [0; 1]).is_err());
+        assert!(switched.conn.peer_certificates().is_none());
+    }
     let (client, id) = exchange(&http, server, &pin);
     let config = tls_config(server, &client);
     let mut confirmation = tls(&https, &config);
     assert!(request(&mut confirmation, "pair", &id) == "phrase=pairchallenge");
     reply(&mut confirmation, ACK);
+}
+
+/// The two plaintext port lookups report unpaired as they do on real hosts.
+/// Only the pinned responder can disambiguate an active pairing.
+pub fn guard_repair(
+    http: TcpListener,
+    https: TcpListener,
+    server: &Identity,
+    client: &Identity,
+    disconnect: bool,
+    finished: impl Fn() -> bool,
+) {
+    use rustls::pki_types::pem::PemObject;
+    use std::time::{Duration, Instant};
+    let port = https.local_addr().unwrap().port();
+    info(&mut accept(&http), port, false, ANONYMOUS);
+    info(&mut accept(&http), port, false, ANONYMOUS);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut checked = false;
+    while !finished() {
+        assert!(Instant::now() < deadline, "repair check stalled");
+        if let Ok((mut socket, _)) = http.accept() {
+            socket.set_nonblocking(false).unwrap();
+            let _ = wire_request(&mut socket, "pair");
+            reply(&mut socket, "<paired>0</paired>");
+            let mut cleanup = accept(&http);
+            let _ = wire_request(&mut cleanup, "unpair");
+            reply(&mut cleanup, "<paired>0</paired>");
+            panic!("PIN exchange and unpair reached a saved client");
+        }
+        if let Ok((socket, _)) = https.accept() {
+            assert!(!checked);
+            checked = true;
+            if disconnect {
+                drop(socket);
+            } else {
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let leaf = CertificateDer::from_pem_slice(client.cert_pem()).unwrap();
+                let config = tls_config(server, &leaf);
+                let mut tls = rustls::StreamOwned::new(
+                    rustls::ServerConnection::new(config).unwrap(),
+                    socket,
+                );
+                info(&mut tls, port, true, &https::client_id(client.cert_pem()));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(checked);
+    assert!(http.accept().is_err());
 }

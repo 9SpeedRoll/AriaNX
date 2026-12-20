@@ -1119,6 +1119,7 @@ impl Console {
                 host,
                 app,
                 from_favorite,
+                standalone,
             } => {
                 let source = self
                     .executable
@@ -1136,17 +1137,12 @@ impl Console {
                     "Writing shortcut to SD card...",
                     move |cancel| {
                         cancel.check()?;
-                        let create = if from_favorite {
-                            crate::launch_links::create_favorite_forwarder
-                        } else {
-                            crate::launch_links::create_forwarder
-                        };
-                        create(
-                            &source,
+                        crate::launch_links::ShortcutSource::new(&source, standalone).create(
                             Path::new("sdmc:/switch"),
                             &hosts,
                             host,
                             &app,
+                            from_favorite,
                             cover.as_ref().map(|a| a.pixels()),
                         )?;
                         Ok(Reply::Shortcut)

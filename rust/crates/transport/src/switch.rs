@@ -62,12 +62,16 @@ impl Transport {
                 ClientConnection::new(config.clone(), name.to_owned()).map_err(|_| Error::Tls)?;
             let mut stream = stream;
             stream.deadline = connect_by;
-            tls.complete_io(&mut stream)
-                .map_err(|e| match io_error(e) {
+            tls.complete_io(&mut stream).map_err(|e| {
+                if crate::tls::credential_rejected(&e) {
+                    return Error::CertificateRejected;
+                }
+                match io_error(e) {
                     Error::Timeout => Error::Timeout,
                     Error::Cancelled => Error::Cancelled,
                     _ => Error::Tls,
-                })?;
+                }
+            })?;
             if tls.is_handshaking() {
                 return Err(Error::Tls);
             }

@@ -197,6 +197,8 @@ pub enum Effect {
         host: usize,
         app: App,
         from_favorite: bool,
+        /// Copy the entire client for loaders without next-load support.
+        standalone: bool,
     },
     Launch(LaunchAction),
     Quit {
@@ -510,6 +512,19 @@ impl Browser {
         self.queue_prompt(model, label, effect, None)
     }
 
+    fn shortcut(&mut self, model: Model<'_>, app: App) -> Option<Effect> {
+        self.prompt(
+            model,
+            format!("hbmenu shortcut? {}", view::label(&app.name, 21)),
+            Effect::Forwarder {
+                host: self.host,
+                app,
+                from_favorite: self.page == Page::Favorites,
+                standalone: false,
+            },
+        )
+    }
+
     fn queue_prompt(
         &mut self,
         model: Model<'_>,
@@ -791,11 +806,16 @@ impl Browser {
             }
             return None;
         }
-        if self.prompt.is_some() {
+        if let Some(prompt) = &mut self.prompt {
             if keys & B != 0 {
                 self.prompt = None;
             } else if keys == A {
                 return self.confirm(model);
+            } else if keys == X {
+                // Keep the captured identity and revalidate only on Confirm.
+                if let Effect::Forwarder { standalone, .. } = &mut prompt.effect {
+                    *standalone = !*standalone;
+                }
             }
             return None;
         }
@@ -908,21 +928,12 @@ impl Browser {
                 self.notice = "Invalid application ID.";
                 return None;
             }
-            let name = view::label(&app.name, 40);
             return if keys & X != 0 {
-                self.prompt(
-                    model,
-                    format!("Create an hbmenu shortcut for {name}?"),
-                    Effect::Forwarder {
-                        host,
-                        app,
-                        from_favorite: true,
-                    },
-                )
+                self.shortcut(model, app)
             } else {
                 self.prompt(
                     model,
-                    format!("Launch {name}?"),
+                    format!("Launch {}?", view::label(&app.name, 40)),
                     Effect::OpenFavorite { host, app },
                 )
             };
@@ -948,18 +959,7 @@ impl Browser {
                 // The list may refresh while the launch or shortcut prompt is open.
                 self.focus = Some(app.clone());
                 if keys & STICK_R != 0 {
-                    return self.prompt(
-                        model,
-                        format!(
-                            "Create an hbmenu shortcut for {}? Copies AriaNX-Rust to SD.",
-                            view::label(&app.name, 21)
-                        ),
-                        Effect::Forwarder {
-                            host: self.host,
-                            app: app.clone(),
-                            from_favorite: false,
-                        },
-                    );
+                    return self.shortcut(model, app.clone());
                 }
                 if keys & X != 0 {
                     let on = !model.hosts.list()[self.host].is_favorite(app.id);

@@ -20,6 +20,7 @@ enum Case {
     Cancel,
     CancelPin,
     Reappeared,
+    Restored,
     ChangedLink,
     RaceAtReview,
     RaceBeforeSave,
@@ -50,6 +51,7 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
         Case::Cancel,
         Case::CancelPin,
         Case::Reappeared,
+        Case::Restored,
         Case::ChangedLink,
         Case::RaceAtReview,
         Case::RaceBeforeSave,
@@ -81,7 +83,15 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
         thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             let task = scope.spawn(|| {
-                host::serve_forgotten(http, https, server, identity.cert_pem(), rotated, rx)
+                host::serve_forgotten(
+                    http,
+                    https,
+                    server,
+                    identity.cert_pem(),
+                    rotated,
+                    case == Case::Restored,
+                    rx,
+                )
             });
             ui.input(X).unwrap();
             ui.take_action().unwrap();
@@ -175,7 +185,10 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
                 assert!(saved.hosts.list().is_empty());
                 assert_eq!(pin, b"intervening pin");
             }
-            Case::Cancel | Case::CancelPin | Case::ChangedLink => {
+            Case::Restored | Case::Cancel | Case::CancelPin | Case::ChangedLink => {
+                if case == Case::Restored {
+                    assert!(ui.render_text(false).contains("already paired"));
+                }
                 assert!(saved.hosts.list().is_empty());
                 assert_eq!(pin, cert(&original).as_ref());
             }
@@ -213,7 +226,8 @@ fn changed_link_cannot_publish_a_new_or_replacement_pin_after_server_acceptance(
         let mut ui = Console::with_locale(lib, "en-US".into());
         thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
-            let task = scope.spawn(|| host::serve_add_or_pair(http, https, &server, adding, rx));
+            let previous = (!adding).then(|| cert(&credentials::load(&dir).unwrap()));
+            let task = scope.spawn(|| host::serve_add_or_pair(http, https, &server, previous, rx));
             if adding {
                 ui.input(X).unwrap();
                 ui.take_action().unwrap();
@@ -250,6 +264,39 @@ fn changed_link_cannot_publish_a_new_or_replacement_pin_after_server_acceptance(
                 cert(&original).as_ref()
             );
         }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pair_again_never_unpairs_a_healthy_host_or_an_interrupted_handshake() {
+    let server = Identity::generate().unwrap();
+    let root = std::env::temp_dir().join(format!("aria-check-pair-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for disconnect in [false, true] {
+        let home = root.join(disconnect.to_string());
+        let mut lib = Library::open(&home).unwrap();
+        let http = host::listen();
+        let https = host::listen();
+        lib.remember(Host {
+            address: http.local_addr().unwrap().to_string(),
+            ..Default::default()
+        })
+        .unwrap();
+        let dir = home.join("key").join(lib.hosts.list()[0].credential_id());
+        let identity = credentials::load_or_create(&dir).unwrap();
+        credentials::save_pin(&dir, &cert(&server)).unwrap();
+        let target = lib.target(0).unwrap();
+        thread::scope(|scope| {
+            let attempt = scope.spawn(move || target.pair_again(host::PIN, Default::default()));
+            host::guard_repair(http, https, &server, &identity, disconnect, || {
+                attempt.is_finished()
+            });
+            let error = attempt.join().unwrap().unwrap_err();
+            assert_eq!(error.to_string().contains("already paired"), !disconnect);
+        });
+        assert_eq!(credentials::load_pin(&dir).unwrap(), cert(&server).as_ref());
+        assert!(credentials::load(&dir).unwrap().cert_pem() == identity.cert_pem());
     }
     fs::remove_dir_all(root).unwrap();
 }

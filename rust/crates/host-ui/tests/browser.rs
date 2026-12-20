@@ -428,6 +428,7 @@ fn reorder_alone_preserves_the_selected_app_and_uses_current_server_order() {
                 host: 0,
                 app,
                 from_favorite: false,
+                standalone: false,
             },
             _ => Effect::Launch(LaunchAction {
                 host: 0,
@@ -881,6 +882,7 @@ mod graphics {
             Some(Effect::Forwarder {
                 host: 1,
                 from_favorite: true,
+                standalone: false,
                 ..
             })
         ));
@@ -969,6 +971,54 @@ mod graphics {
 }
 
 #[test]
+fn favorite_shortcut_toggles_without_launching_and_rechecks_on_confirm() {
+    use artemis_display::Action;
+    let mut f = Fixture::new();
+    let host = f.hosts.list()[0].clone();
+    let mut app = f.apps[0].clone();
+    app.name = "Back\n\u{202e}".repeat(21);
+    assert!(f.hosts.set_favorite(&host, &app, true));
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    let mut ui = Browser::default();
+    ui.input(ZR, m);
+    assert_eq!(ui.page(), Page::Favorites);
+    let compact = "Compact link    X  Standalone copy";
+    let standalone = "Standalone copy    X  Compact link";
+    for expected in [compact, standalone, compact, standalone] {
+        assert_eq!(ui.input(X, m), None);
+        let text = ui.render(m);
+        assert!(text.contains(expected));
+        assert!(text.lines().all(|line| line.len() <= 78));
+        let prompt = ui.display(m, "").confirmation.unwrap();
+        assert_eq!(prompt.message.lines().count(), 3);
+        assert!(prompt.message.ends_with(expected));
+        assert!(!prompt.message.contains('\u{202e}'));
+    }
+    assert!(matches!(
+        ui.input(A, m),
+        Some(Effect::Forwarder {
+            host: 0,
+            standalone: true,
+            from_favorite: true,
+            ..
+        })
+    ));
+    assert_eq!(ui.input(X, m), None);
+    assert!(ui.render(m).contains(compact));
+    assert!(f.hosts.set_favorite(&host, &app, false));
+    let removed = Model {
+        apps: None,
+        ..f.model()
+    };
+    assert_eq!(ui.input(X, removed), None);
+    assert_eq!(ui.touch(Action::Confirm, removed), None);
+    assert!(ui.display(removed, "").footer.contains("changed"));
+}
+
+#[test]
 fn shortcut_from_app_grid_requires_confirmation_and_rechecks_identity() {
     use artemis_display::Action;
     let mut fixture = Fixture::new();
@@ -978,7 +1028,13 @@ fn shortcut_from_app_grid_requires_confirmation_and_rechecks_identity() {
     assert_eq!(ui.input(STICK_R, model), None);
     let text = ui.render(model);
     assert!(text.starts_with("AriaNX-Rust\n"));
-    assert!(text.contains("hbmenu shortcut") && text.contains("Copies AriaNX-Rust to SD."));
+    assert!(
+        text.contains("hbmenu shortcut") && text.contains("Compact link    X  Standalone copy")
+    );
+    assert_eq!(ui.input(X, model), None);
+    assert!(ui
+        .render_console(model)
+        .contains("Standalone copy    X  Compact link"));
     assert_eq!(ui.input(B, model), None);
     assert!(ui.display(model, "").confirmation.is_none());
     ui.touch(Action::Focus(4), model);
@@ -990,17 +1046,30 @@ fn shortcut_from_app_grid_requires_confirmation_and_rechecks_identity() {
     assert!(dialog.message.contains("Title 04"));
     assert!(dialog
         .message
-        .contains("Copies AriaNX-Rust to the SD card."));
+        .ends_with("Compact link    X  Standalone copy"));
+    assert_eq!(ui.input(X | A, model), None);
+    assert_eq!(
+        ui.display(model, "").confirmation.unwrap().message,
+        dialog.message
+    );
+    assert_eq!(ui.input(X, model), None);
+    assert_eq!(
+        ui.display(model, "").confirmation.unwrap().message,
+        "Create an hbmenu shortcut?\nTitle 04\nStandalone copy    X  Compact link"
+    );
     assert_eq!(
         ui.touch(Action::Confirm, model),
         Some(Effect::Forwarder {
             host: 0,
             from_favorite: false,
+            standalone: true,
             app: fixture.apps[3].clone()
         })
     );
     ui.input(STICK_R, model);
     fixture.apps.remove(3);
+    assert_eq!(ui.input(X, fixture.model()), None);
+    assert!(ui.render(fixture.model()).contains("Title 04"));
     assert_eq!(ui.input(A, fixture.model()), None);
     assert!(ui.render(fixture.model()).contains("changed"));
     ui.touch(Action::Focus(0), fixture.model());

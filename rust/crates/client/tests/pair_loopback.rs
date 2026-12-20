@@ -61,7 +61,10 @@ fn pairs_over_loopback_then_requires_the_authenticated_leaf_for_apps() {
     assert_eq!(apps[0].id, 17);
     assert_eq!(apps[0].name, "Loopback Desktop");
     let error = connected.apps().unwrap_err();
-    assert_eq!(error.downcast_ref(), Some(&artemis_transport::Error::Tls));
+    assert_eq!(
+        error.downcast_ref(),
+        Some(&artemis_transport::Error::CertificateRejected)
+    );
     worker.join().unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }

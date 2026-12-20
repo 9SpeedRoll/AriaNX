@@ -10,6 +10,14 @@ pub(super) fn label(value: &str, width: usize) -> String {
         .collect()
 }
 
+pub(super) fn shortcut_mode(standalone: bool) -> &'static str {
+    if standalone {
+        "Standalone copy    X  Compact link"
+    } else {
+        "Compact link    X  Standalone copy"
+    }
+}
+
 impl Browser {
     /// Plain ASCII with no terminal escape sequences.
     pub fn render(&self, model: Model<'_>) -> String {
@@ -38,7 +46,13 @@ impl Browser {
             }
         }
         if let Some(p) = &self.prompt {
-            let _ = writeln!(text, "\n{}\n\nA Confirm    B Cancel", label(&p.label, 76));
+            let message = match &p.effect {
+                Effect::Forwarder { standalone, .. } => {
+                    format!("{}    {}", p.label, shortcut_mode(*standalone))
+                }
+                _ => label(&p.label, 76),
+            };
+            let _ = writeln!(text, "\n{message}\n\nA Confirm    B Cancel");
             return text;
         }
         let rows = self.rows(model);

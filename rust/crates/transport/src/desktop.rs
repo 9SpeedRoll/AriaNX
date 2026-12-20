@@ -81,7 +81,13 @@ impl Transport {
                     let stream = TlsConnector::from(tls.clone())
                         .connect(name.to_owned(), socket)
                         .await
-                        .map_err(|_| Error::Tls)?;
+                        .map_err(|error| {
+                            if crate::tls::credential_rejected(&error) {
+                                Error::CertificateRejected
+                            } else {
+                                Error::Tls
+                            }
+                        })?;
                     start_http(stream).await
                 }
                 None => start_http(socket).await,

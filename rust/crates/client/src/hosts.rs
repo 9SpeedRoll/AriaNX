@@ -473,9 +473,9 @@ impl Target {
         } else {
             credentials::load_or_create(&self.dir)?
         };
-        let peer = endpoint.pair(&Desktop::plain(), &identity, pin, cancel, |der| {
-            Desktop::paired(identity.cert_pem(), identity.key_pem(), der)
-        })?;
+        let tls = |der: &[u8]| Desktop::paired(identity.cert_pem(), identity.key_pem(), der);
+        let pinned = previous.as_deref().map(tls).transpose()?;
+        let peer = endpoint.pair_checked(&Desktop::plain(), &identity, pin, cancel, pinned, tls)?;
         Ok(PendingPin {
             dir: self.dir.clone(),
             routes: self.routes.clone(),
