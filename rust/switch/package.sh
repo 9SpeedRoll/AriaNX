@@ -52,7 +52,8 @@ if [[ ${ARTEMIS_SWITCH_TAILSCALE:-0} == 1 && $lib == artemis_client ]]; then
     source tailscale/native.sh
 fi
 bash archive.sh "$@"
-if [[ $ARTEMIS_SWITCH_REMOTE == 1 && $lib == artemis_client ]]; then
+if [[ $lib == artemis_client && $ARTEMIS_SWITCH_MEDIA == 1 &&
+      ( $ARTEMIS_SWITCH_REMOTE == 1 || ${ARTEMIS_SWITCH_TAILSCALE:-0} == 1 ) ]]; then
     source remote/combine.sh
 fi
 "$arm-gcc" "${cflags[@]}" -c main.c -o "$out.o"
@@ -80,7 +81,7 @@ if [[ $ARTEMIS_SWITCH_MEDIA == 1 && $lib == artemis_client ]]; then
             exit 1
         }
     done
-    if [[ $ARTEMIS_SWITCH_REMOTE == 1 ]]; then
+    if [[ $ARTEMIS_SWITCH_REMOTE == 1 || ${ARTEMIS_SWITCH_TAILSCALE:-0} == 1 ]]; then
         verify_remote_symbols "$out.symbols"
     fi
     if [[ ${ARTEMIS_SWITCH_TAILSCALE:-0} == 1 ]]; then

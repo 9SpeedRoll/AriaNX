@@ -18,7 +18,7 @@ enable_switch_tailscale() {
     mkdir -p "$app/$ts"
     tar -cf - "$ts/Cargo.toml" "$ts/src" "$ts/target/tsnx" | tar -xf - -C "$app"
     sed -i '/^\[workspace\]$/a exclude = ["switch/tailscale"]' "$app/Cargo.toml"
-    sed -i '/^\[features\]$/a switch-tailscale = ["dep:artemis-tsnx"]' "$app/crates/client/Cargo.toml"
+    sed -i '/^\[features\]$/a switch-tailscale = ["dep:artemis-tsnx", "artemis-remote/switch-stream-ports"]' "$app/crates/client/Cargo.toml"
     cat >> "$app/crates/client/Cargo.toml" <<'TOML'
 
 [dependencies.artemis-tsnx]

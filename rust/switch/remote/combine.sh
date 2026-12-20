@@ -1,23 +1,33 @@
 #!/usr/bin/env bash
 # Source only after media.sh. Keep the direct-only build cache immutable.
-# With a warm media cache, deps/native.sh may not have looked up CMake.
-if command -v cygpath >/dev/null && ! command -v cmake >/dev/null; then
-    remote_cmake=${CMAKE:-${cmake_exe:-}}
-    if [[ -z $remote_cmake ]]; then
-        remote_vs=$(printenv 'ProgramFiles(x86)' || true)
-        if [[ -n $remote_vs ]]; then
-            remote_vs="$(cygpath -u "$remote_vs")/Microsoft Visual Studio/Installer/vswhere.exe"
-            if [[ -x $remote_vs ]]; then
-                remote_cmake=$("$remote_vs" -latest -products '*' -find \
-                    'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe' | tr -d '\r')
+if [[ $ARTEMIS_SWITCH_REMOTE == 1 ]]; then
+    # With a warm media cache, deps/native.sh may not have looked up CMake.
+    if command -v cygpath >/dev/null && ! command -v cmake >/dev/null; then
+        remote_cmake=${CMAKE:-${cmake_exe:-}}
+        if [[ -z $remote_cmake ]]; then
+            remote_vs=$(printenv 'ProgramFiles(x86)' || true)
+            if [[ -n $remote_vs ]]; then
+                remote_vs="$(cygpath -u "$remote_vs")/Microsoft Visual Studio/Installer/vswhere.exe"
+                if [[ -x $remote_vs ]]; then
+                    remote_cmake=$("$remote_vs" -latest -products '*' -find \
+                        'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe' | tr -d '\r')
+                fi
             fi
         fi
+        if [[ -n $remote_cmake ]]; then
+            export PATH="$(dirname "$(cygpath -u "$remote_cmake")"):$PATH"
+        fi
     fi
-    if [[ -n $remote_cmake ]]; then
-        export PATH="$(dirname "$(cygpath -u "$remote_cmake")"):$PATH"
-    fi
+    source remote/native.sh
+else
+    # Tailscale uses the same checked RTSP mapping, but no NetBird fast
+    # path. Keep ordinary socket I/O callbacks and omit the direct mapper.
+    remote_flags=("${cflags[@]}" "-I$ports/include" -DNDEBUG -ffunction-sections
+                  -fdata-sections -Wno-unused-parameter)
+    "$arm-gcc" "${remote_flags[@]}" -DARTEMIS_TUNNEL_PORTS -c deps/direct.c -o "$out-sockets.o"
+    remote_objects=("$out-sockets.o")
+    remote_libs=()
 fi
-source remote/native.sh
 
 remote_common="$out-remote-common.a"
 [[ ${artemis_libs[0]} == "$staged/libmoonlight.a" ]] || {
@@ -64,8 +74,15 @@ artemis_libs+=("${remote_libs[@]}")
 verify_remote_symbols() {
     local table=$1 symbol
     grep -Eq ' [Tt] .*rustls' "$table" || { echo "Missing Rustls in remote client" >&2; return 1; }
+    grep -Eq ' [Tt] artemis_proxy_udp_port[[:space:]]*$' "$table" || {
+        echo "Missing session UDP mapper" >&2; return 1;
+    }
+    if [[ $ARTEMIS_SWITCH_REMOTE != 1 ]]; then
+        echo "Verified Tailscale-only playback symbols and checked UDP mapper"
+        return 0
+    fi
     for symbol in __alloc_handle wg_init lwip_init netbird_internal_wg_init netbird_internal_lwip_init \
-        netbird_set_direct_udp netbird_direct_path netbird_direct_rtt artemis_proxy_udp_port \
+        netbird_set_direct_udp netbird_direct_path netbird_direct_rtt \
         artemis_fast_udp_register artemis_fast_udp_unregister artemis_fast_udp_recv artemis_fast_udp_push \
         artemis_fast_udp_enet_send artemis_fast_udp_enet_recv artemis_fast_udp_enet_wait; do
         grep -Eq " [Tt] $symbol[[:space:]]*$" "$table" || {
