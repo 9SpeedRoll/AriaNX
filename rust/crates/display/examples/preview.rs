@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     fs::create_dir_all(&dir)?;
     let mut page = Page::rows(
-        "Aria-Rust  /  Living room",
+        "AriaNX-Rust  /  Living room",
         [
             "Desktop",
             "Steam",
@@ -116,7 +116,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         save("overlay", &frame)?;
 
         let mut host = Page::text(
-            "Aria-Rust  /  Living room",
+            "AriaNX-Rust  /  Living room",
             "Stream profile\n> Web configuration\nホスト設定\nParamètres\nEinstellungen\nНастройки",
         );
         host.tabs = page.tabs.clone();

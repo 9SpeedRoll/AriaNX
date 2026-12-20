@@ -90,7 +90,7 @@ impl About {
     pub fn new(catalog: &Catalog, version: &str) -> Self {
         let (updates, summary) = labels(catalog.code());
         let title = format!(
-            "Aria-Rust v{}   /   9SpeedRoll",
+            "AriaNX-Rust v{}   /   9SpeedRoll",
             version.trim_start_matches('v')
         );
         let mut tabs =
@@ -114,9 +114,9 @@ impl About {
         let about = vec![
             Row::new(updates),
             text(summary),
-            text("Aria-Rust  ·  9SpeedRoll"),
+            text("AriaNX-Rust  ·  9SpeedRoll"),
             text("Apollo  ·  Sunshine  ·  Vibepollo"),
-            text("Aria-Rust  ·  GPL-3.0"),
+            text("AriaNX-Rust  ·  GPL-3.0"),
         ];
         let mut credits = [
             ("XITRIX", "Moonlight-Switch"),
@@ -209,7 +209,7 @@ mod tests {
             let catalog = Catalog::new(locale, "en-US").unwrap();
             let mut ui = About::new(&catalog, "v1.2.3");
             let page = ui.display();
-            assert!(page.title.contains("Aria-Rust v1.2.3"));
+            assert!(page.title.contains("AriaNX-Rust v1.2.3"));
             assert!(page.title.contains("9SpeedRoll"));
             assert!(page.rows[0].label.starts_with("XITRIX"));
             assert!(page.rows.iter().all(|r| !r.label.starts_with("about/")));

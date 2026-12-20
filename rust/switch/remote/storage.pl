@@ -13,10 +13,10 @@ for my $path (@ARGV) {
     length($bytes) or die "Empty file: $path\n";
     if ($path !~ /\.elf$/) {
         die "Foreign storage path in $path\n"
-            if $bytes =~ m{sdmc:/(?!switch/Aria-Rust/netbird(?:/|\0))|(?:^|\0)/switch/(?!Aria-Rust/netbird(?:/|\0))}i;
+            if $bytes =~ m{sdmc:/(?!switch/AriaNX-Rust/netbird(?:/|\0))|(?:^|\0)/switch/(?!AriaNX-Rust/netbird(?:/|\0))}i;
     }
     die "Shared VPN storage path in $path\n"
         if $bytes =~ m{/switch/netbird|sdmc:/switch/(?:tailscale|wireguard|wg-nx)}i;
-    $login ||= index($bytes, "sdmc:/switch/Aria-Rust/netbird/key.bin\0") >= 0;
+    $login ||= index($bytes, "sdmc:/switch/AriaNX-Rust/netbird/key.bin\0") >= 0;
 }
 die "Missing isolated NetBird login path\n" unless $login;

@@ -29,7 +29,7 @@ pub fn normalize_app_locale(value: &str) -> &'static str {
 
 /// Only the Rust client owns this preference, including on a shared SD card.
 pub fn settings_path_candidates(home: impl AsRef<Path>) -> [PathBuf; 1] {
-    [home.as_ref().join("Aria-Rust").join("settings.json")]
+    [home.as_ref().join("AriaNX-Rust").join("settings.json")]
 }
 
 /// Read the preference from the supplied paths before opening the UI.

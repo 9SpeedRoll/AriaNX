@@ -1,5 +1,5 @@
 //! Install-free hbmenu shortcuts. The program segments and RomFS are copied
-//! verbatim from the running Aria-Rust NRO. Only the copy gets new assets and a
+//! verbatim from the running AriaNX-Rust NRO. Only the copy gets new assets and a
 //! bounded launch record after them. No system title or external key required.
 use super::{launch_url, App, HostLibrary, Pending, MAX_ARGV, SHORTCUT_PREFIX};
 use artemis_update::verify_nro;
@@ -13,8 +13,8 @@ use std::{
 // libnx switch/nro.h and switch/nacp.h.
 const ASET: usize = 0x38;
 const NACP: usize = 0x4000;
-const MAIN_TITLE: &str = "Aria-Rust";
-const TITLE_PREFIX: &str = "Aria-Rust  /  ";
+const MAIN_TITLE: &str = "AriaNX-Rust";
+const TITLE_PREFIX: &str = "AriaNX-Rust  /  ";
 const AUTHOR: &[u8] = b"9SpeedRoll\0";
 const RUST_ICON: &[u8] = include_bytes!("../../../../switch/assets/aria-rust.jpg");
 const V1: &[u8; 16] = b"ArtemisShortcut1";
@@ -25,7 +25,7 @@ const MAX_FILE: u64 = 256 * 1024 * 1024;
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Invalid Aria-Rust shortcut or NRO",
+        "Invalid AriaNX-Rust shortcut or NRO",
     )
 }
 
@@ -314,7 +314,7 @@ fn write_forwarder(
     // hbmenu can still run the local copy with argc == 1. Both routes check
     // the same host credential, name and UUID without parsing launch.json.
     let manifest = serde_json::to_vec_pretty(&serde_json::json!({
-        "schema": "aria-rust.launch.v1",
+        "schema": "arianx-rust.launch.v1",
         "title": title,
         "author": "9SpeedRoll",
         "path": super::RUST_NRO,
@@ -325,7 +325,7 @@ fn write_forwarder(
     let directory = output_dir.join(&stem);
     fs::create_dir(&directory)?;
     let path = directory.join(format!("{stem}.nro"));
-    // The exclusive new directory serializes all Aria-Rust writers. Don't
+    // The exclusive new directory serializes all AriaNX-Rust writers. Don't
     // expose partial NROs to hbmenu if the SD card fills or power is lost.
     let partial = directory.join("shortcut.part");
     let mut output = File::create_new(&partial).inspect_err(|_| {
@@ -421,7 +421,7 @@ mod tests {
         nacp[0x3060..0x3065].copy_from_slice(b"1.0.0");
         bytes.extend_from_slice(&nacp);
         bytes.extend_from_slice(b"romfs!!");
-        let path = home.join("Aria-Rust.nro");
+        let path = home.join("AriaNX-Rust.nro");
         fs::write(&path, bytes).unwrap();
         path
     }
@@ -516,7 +516,7 @@ mod tests {
     fn version_one_launch_urls_still_open_and_reject_a_conflicting_running_uuid() {
         let scratch = Scratch::new("legacy");
         let (hosts, app) = sample();
-        let stem = format!("Aria-Rust-{}-42", &hosts.list()[0].credential_id()[..16]);
+        let stem = format!("AriaNX-Rust-{}-42", &hosts.list()[0].credential_id()[..16]);
         let dir = scratch.0.join(&stem);
         fs::create_dir(&dir).unwrap();
         let source = dir.join(format!("{stem}.nro"));
@@ -585,7 +585,7 @@ mod tests {
         assert_eq!((picture.width(), picture.height()), (256, 256));
         let nacp = &bytes[layout.nacp as usize..layout.romfs as usize];
         for slot in nacp[..0x3000].as_chunks::<0x300>().0 {
-            assert!(slot.starts_with("Aria-Rust  /  Café / 日本\0".as_bytes()));
+            assert!(slot.starts_with("AriaNX-Rust  /  Café / 日本\0".as_bytes()));
             assert!(slot[0x200..].starts_with(b"9SpeedRoll\0"));
         }
         assert_eq!(&nacp[0x3060..0x3065], b"1.0.0");
@@ -664,8 +664,8 @@ mod tests {
         fs::write(&old_nro, b"original").unwrap();
 
         let path = create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).unwrap();
-        let stem = format!("Aria-Rust-{host}-42");
-        let target = "sdmc:/switch/Aria-Rust/Aria-Rust.nro";
+        let stem = format!("AriaNX-Rust-{host}-42");
+        let target = "sdmc:/switch/AriaNX-Rust/AriaNX-Rust.nro";
         assert_eq!(path, scratch.0.join(&stem).join(format!("{stem}.nro")));
         assert_eq!(fs::read(&old_nro).unwrap(), b"original");
         assert_eq!(fs::read_dir(&old).unwrap().count(), 1);
@@ -678,8 +678,8 @@ mod tests {
         assert_eq!(
             manifest,
             serde_json::json!({
-                "schema": "aria-rust.launch.v1",
-                "title": "Aria-Rust  /  Café / 日本",
+                "schema": "arianx-rust.launch.v1",
+                "title": "AriaNX-Rust  /  Café / 日本",
                 "author": "9SpeedRoll",
                 "path": target,
                 "argv": [target, format!("--aria-shortcut={stem}")],
@@ -720,7 +720,7 @@ mod tests {
         let source = fixture(&scratch.0);
         let record = create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).unwrap();
         let stem = record.file_stem().unwrap().to_str().unwrap();
-        let exe = "/switch/Aria-Rust/Aria-Rust.nro";
+        let exe = "/switch/AriaNX-Rust/AriaNX-Rust.nro";
         let selector = format!("--aria-shortcut={stem}");
         let packed = format!("{exe}\0{selector}\0");
         let resolve = |packed: &str| Pending::primary(packed.as_bytes(), &hosts, &scratch.0);
@@ -761,7 +761,8 @@ mod tests {
         for title in [
             "Artemis-Switch",
             "Artemis  /  Game",
-            "Aria-Rusty",
+            "AriaNX-Rusty",
+            "Aria-Rust",
             "Artemis Rust",
         ] {
             bytes[0x3038..0x3238].fill(0);
@@ -838,7 +839,7 @@ mod tests {
         let scratch = Scratch::new("interrupted");
         let (hosts, app) = sample();
         let source = fixture(&scratch.0);
-        let stem = format!("Aria-Rust-{}-42", &hosts.list()[0].credential_id()[..16]);
+        let stem = format!("AriaNX-Rust-{}-42", &hosts.list()[0].credential_id()[..16]);
         let directory = scratch.0.join(&stem);
         fs::create_dir(&directory).unwrap();
         let partial = directory.join("shortcut.part");

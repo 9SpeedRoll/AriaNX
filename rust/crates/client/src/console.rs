@@ -1904,7 +1904,7 @@ mod tests {
         // Auto-connect must finish before the single pinned shortcut lookup.
         // A cancelled wait must never consume a request on the mock server.
         let args = format!(
-            "/switch/Aria-Rust/Aria-Rust.nro\0--ip={}\0--appid=7\0",
+            "/switch/AriaNX-Rust/AriaNX-Rust.nro\0--ip={}\0--appid=7\0",
             ui.library.hosts.list()[0].address
         );
         ui.library.mesh.set_pending_for_test(true);
@@ -1912,10 +1912,10 @@ mod tests {
             "sdmc:/switch/AriaNX/AriaNX.nro",
             "/switch/Artemis-NX/Artemis-NX.nro",
             "/switch/Artemis-Switch/Artemis-Switch.nro",
-            "sdmc:/switch/Aria-Rust/../AriaNX/AriaNX.nro",
-            "/switch/Aria-Rust-0123456789abcdef-7/Aria-Rust-0123456789abcdef-7.nro",
+            "sdmc:/switch/AriaNX-Rust/../AriaNX/AriaNX.nro",
+            "/switch/AriaNX-Rust-0123456789abcdef-7/AriaNX-Rust-0123456789abcdef-7.nro",
         ] {
-            let foreign = args.replacen("/switch/Aria-Rust/Aria-Rust.nro", path, 1);
+            let foreign = args.replacen("/switch/AriaNX-Rust/AriaNX-Rust.nro", path, 1);
             ui.launch_args(foreign.as_bytes()).unwrap();
             assert!(ui.shortcut.is_none() && ui.executable().is_none(), "{path}");
         }
@@ -1924,7 +1924,7 @@ mod tests {
         assert!(!ui.poll());
         assert_eq!(
             ui.executable(),
-            Some(Path::new("sdmc:/switch/Aria-Rust/Aria-Rust.nro"))
+            Some(Path::new("sdmc:/switch/AriaNX-Rust/AriaNX-Rust.nro"))
         );
         ui.input(B).unwrap();
         assert!(ui.shortcut.is_none());

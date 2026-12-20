@@ -377,12 +377,12 @@ static int run_client(int argc, char **argv, AppletType type) {
 
     if (type != AppletType_Application && type != AppletType_SystemApplication) {
         puts("Applet mode is unsupported.\n\n"
-             "Hold R while starting a game, then launch Aria-Rust from hbmenu.");
+             "Hold R while starting a game, then launch AriaNX-Rust from hbmenu.");
         return startup_error();
     }
     Result socket_result = socketInitializeDefault();
     if (R_FAILED(socket_result)) {
-        printf("Aria-Rust could not start the socket service (0x%08X).\n", (unsigned)socket_result);
+        printf("AriaNX-Rust could not start the socket service (0x%08X).\n", (unsigned)socket_result);
         return startup_error();
     }
 

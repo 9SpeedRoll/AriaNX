@@ -15,8 +15,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const RUST_NRO: &str = "sdmc:/switch/Aria-Rust/Aria-Rust.nro";
-const SHORTCUT_PREFIX: &str = "Aria-Rust-";
+pub const RUST_NRO: &str = "sdmc:/switch/AriaNX-Rust/AriaNX-Rust.nro";
+const SHORTCUT_PREFIX: &str = "AriaNX-Rust-";
 const SHORTCUT_ARG: &str = "--aria-shortcut=";
 
 fn checked_stem(stem: &str) -> Option<&str> {
@@ -497,7 +497,7 @@ mod tests {
                 .ends_with("--appid=7 --appname=Game&#160;&&#160;Café&#160;日本"));
             assert!(target.url.contains("Game%20%26%20Caf%C3%A9"));
             let line = target
-                .switch_target("/switch/Aria-Rust/Aria-Rust.nro")
+                .switch_target("/switch/AriaNX-Rust/AriaNX-Rust.nro")
                 .unwrap();
             assert_eq!(line, format!("{RUST_NRO} {}", target.args));
             assert_eq!(target.switch_target(RUST_NRO).unwrap(), line);
@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn only_canonical_rust_executables_can_be_shortcut_sources() {
         let mut target = forwarder(&hosts(), 0, &app()).unwrap();
-        let stem = "Aria-Rust-0123456789abcdef-7";
+        let stem = "AriaNX-Rust-0123456789abcdef-7";
         let shortcut = format!("/switch/{stem}/{stem}.nro");
         let sd = format!("sdmc:{shortcut}");
         for path in [shortcut.as_str(), &sd] {
@@ -532,12 +532,13 @@ mod tests {
         for path in [
             "sdmc:/switch/Artemis-Switch/Artemis-Switch.nro",
             "sdmc:/switch/Artemis-Rust/Artemis-Rust.nro",
+            "sdmc:/switch/Aria-Rust/Aria-Rust.nro",
             "/switch/Artemis-Switch.nro",
-            "sdmc:/switch/Aria-Rust/../Artemis-Switch.nro",
-            "sdmc:/switch//Aria-Rust/Aria-Rust.nro",
-            "/switch/Aria-Rust/Aria-Rust.nro --appid=8",
-            "/switch/Aria-Rust/Aria-Rust.nro\0",
-            &format!("/switch/{stem}/Aria-Rust.nro"),
+            "sdmc:/switch/AriaNX-Rust/../Artemis-Switch.nro",
+            "sdmc:/switch//AriaNX-Rust/AriaNX-Rust.nro",
+            "/switch/AriaNX-Rust/AriaNX-Rust.nro --appid=8",
+            "/switch/AriaNX-Rust/AriaNX-Rust.nro\0",
+            &format!("/switch/{stem}/AriaNX-Rust.nro"),
             &shortcut.replace("abcdef", "abc/ef"),
             &shortcut.replace("-7", "-2147483648"),
             &shortcut.replace("-7", "-07"),

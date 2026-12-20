@@ -305,7 +305,7 @@ fn export_protects_shortcuts_and_confirms_a_recoverable_document() {
     let mut h = Harness::new("export-recovery");
     let mut m = h.profiles();
     h.stay(&mut m, [Down, Accept, Up, Up]);
-    let link = h.home.join("ARIA-rust-0123456789abcdef-42");
+    let link = h.home.join("ARIANX-rust-0123456789abcdef-42");
     fs::create_dir(&link).unwrap();
     let manifest = link.join("launch.json");
     assert!(matches!(h.send(&mut m, Accept), Signal::File(_)));
@@ -322,7 +322,7 @@ fn export_protects_shortcuts_and_confirms_a_recoverable_document() {
     for folder in [
         swap.clone(),
         h.home.join("SETTINGS.JSON.ARTEMIS-SWAP. /nested"),
-        h.home.join("ARIA-RUST.NRO.UPDATE"),
+        h.home.join("ARIANX-RUST.NRO.UPDATE"),
     ] {
         assert!(matches!(h.send(&mut m, Accept), Signal::File(_)));
         assert!(m

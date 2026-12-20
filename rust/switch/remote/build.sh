@@ -36,7 +36,7 @@ perl "$remote_dir/abi.pl" "$repo/rust/crates/remote/src/adapters/native.rs" > ab
             "source/debug_log.c" => 2, "source/wg_config.c" => 1,
             "include/wg_config.h" => 2,
         );
-        my $count = s{"(sdmc:)?/switch/netbird(?=[/"])}{"$1/switch/Aria-Rust/netbird}g;
+        my $count = s{"(sdmc:)?/switch/netbird(?=[/"])}{"$1/switch/AriaNX-Rust/netbird}g;
         die "Check SDK storage paths in $ARGV\n" unless $count == $expected{$ARGV};
     ' source/{netbird_login,netbird_api,debug_log,wg_config}.c include/wg_config.h
 )

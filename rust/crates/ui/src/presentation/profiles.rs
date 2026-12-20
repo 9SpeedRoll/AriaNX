@@ -37,14 +37,14 @@ pub fn profile_export_allowed(path: &Path) -> bool {
             let name = part.trim_end_matches(['.', ' ']).to_ascii_lowercase();
             part.trim_end_matches(' ') == ".."
                 || name.ends_with(".artemis-swap")
-                || name.starts_with("aria-rust-")
+                || name.starts_with("arianx-rust-")
                 || matches!(
                     name.as_str(),
                     "artemis-switch"
                         | "arianx"
                         | "artemis-nx"
                         | "moonlight-switch"
-                        | "aria-rust.nro.update"
+                        | "arianx-rust.nro.update"
                 )
         })
 }

@@ -5,8 +5,8 @@ $root = (Resolve-Path "$PSScriptRoot/build").Path
 $oldClient = $env:ARTEMIS_TEST_NRO
 $oldProbe = $env:ARTEMIS_TEST_PROBE_NRO
 $files = [ordered]@{
-    'switch/Aria-Rust/Aria-Rust.nro' = Join-Path $root 'Aria-Rust.nro'
-    'switch/Aria-Rust-Probe/Aria-Rust-Probe.nro' = Join-Path $root 'Aria-Rust-Probe.nro'
+    'switch/AriaNX-Rust/AriaNX-Rust.nro' = Join-Path $root 'AriaNX-Rust.nro'
+    'switch/AriaNX-Rust-Probe/AriaNX-Rust-Probe.nro' = Join-Path $root 'AriaNX-Rust-Probe.nro'
 }
 $client, $probe = $files.Values
 $sha = @{}
@@ -59,11 +59,11 @@ try {
 
     $sd = Join-Path $work 'sd'
     $existing = @{}
-    foreach ($app in 'Artemis-NX','AriaNX','Artemis-Switch','Moonlight-Switch','Artemis-Test','Artemis-Probe','Aria-Rust') {
+    foreach ($app in 'Artemis-NX','AriaNX','Artemis-Switch','Moonlight-Switch','Artemis-Test','Artemis-Probe','AriaNX-Rust') {
         $dir = Join-Path $sd "switch/$app"
         [void][IO.Directory]::CreateDirectory((Join-Path $dir 'key'))
         $names = @('settings.json', 'profile.json', 'key/client.pem')
-        if ($app -ne 'Aria-Rust') { $names += "$app.nro" }
+        if ($app -ne 'AriaNX-Rust') { $names += "$app.nro" }
         foreach ($name in $names) {
             $path = Join-Path $dir $name
             [IO.File]::WriteAllText($path, "fixture $app $name")
@@ -83,7 +83,7 @@ try {
     }
     "Verified two NROs and $($existing.Count) pre-existing files"
     $hash = (Get-FileHash -LiteralPath $archive).Hash
-    $dest = Join-Path $root ("Aria-Rust-test-" + $hash.Substring(0,12).ToLowerInvariant() + '.zip')
+    $dest = Join-Path $root ("AriaNX-Rust-test-" + $hash.Substring(0,12).ToLowerInvariant() + '.zip')
     if (Test-Path -LiteralPath $dest) {
         if ((Get-FileHash -LiteralPath $dest).Hash -cne $hash) { throw 'Archive name conflict' }
     } else {
