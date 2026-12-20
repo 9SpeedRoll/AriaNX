@@ -3,6 +3,10 @@
 #include <Limelight.h>
 #include <stdint.h>
 
+#ifndef ARTEMIS_SWITCH_RUNTIME_CLOCKS
+#define ARTEMIS_SWITCH_RUNTIME_CLOCKS 1
+#endif
+
 typedef struct {
     uint32_t mode, battery, charging, cpu_hz, gpu_hz, memory_hz, link, signal;
 } ArtemisDevice;
@@ -23,6 +27,7 @@ void artemis_network_stats(ArtemisNetwork *out) {
     out->audio_ms = LiGetPendingAudioDuration();
 }
 
+#if ARTEMIS_SWITCH_RUNTIME_CLOCKS
 static uint32_t clock_rate(PcvModuleId module) {
     ClkrstSession session = {0};
     if (R_FAILED(clkrstOpenSession(&session, module, 3))) return 0;
@@ -36,9 +41,11 @@ static uint32_t legacy_clock(PcvModule module) {
     u32 hz = 0;
     return R_SUCCEEDED(pcvGetClockRate(module, &hz)) ? hz : 0;
 }
+#endif
 
 void artemis_device_stats(ArtemisDevice *out) {
     *out = (ArtemisDevice){.battery = UINT32_MAX, .charging = UINT32_MAX};
+#if ARTEMIS_SWITCH_RUNTIME_CLOCKS
     switch (appletGetOperationMode()) {
         case AppletOperationMode_Handheld: out->mode = 1; break;
         case AppletOperationMode_Console: out->mode = 2; break;
@@ -64,6 +71,8 @@ void artemis_device_stats(ArtemisDevice *out) {
         out->memory_hz = legacy_clock(PcvModule_EMC);
         pcvExit();
     }
+#endif
+    // Link status is independent of the optional runtime metadata.
     if (R_SUCCEEDED(nifmInitialize(NifmServiceType_User))) {
         NifmInternetConnectionType type;
         NifmInternetConnectionStatus status;

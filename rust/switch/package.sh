@@ -51,7 +51,8 @@ if [[ $ARTEMIS_SWITCH_MEDIA == 1 &&
       ( $ARTEMIS_SWITCH_REMOTE == 1 || $ARTEMIS_SWITCH_TAILSCALE == 1 ) ]]; then
     source remote/combine.sh
 fi
-"$arm-gcc" "${cflags[@]}" -c main.c -o "$out.o"
+"$arm-gcc" "${cflags[@]}" "-DARTEMIS_END_STREAM_ON_FOCUS_LOSS=$ARTEMIS_END_STREAM_ON_FOCUS_LOSS" \
+    -c main.c -o "$out.o"
 
 if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
     "$arm-ld" -T "$nx/switch.ld" -pie --no-dynamic-linker --gc-sections -z text -z now \

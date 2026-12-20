@@ -15,6 +15,7 @@ compile_media() {
 compile_media decoder -DARTEMIS_NVTEGRA
 compile_media render
 "$arm-gcc" "${cflags[@]}" "${artemis_cflags[@]}" -std=gnu11 -ffunction-sections -fdata-sections \
+    "-DARTEMIS_SWITCH_RUNTIME_CLOCKS=$ARTEMIS_SWITCH_RUNTIME_CLOCKS" \
     -c telemetry.c -o "$out-telemetry.o"
 media_objects+=("$out-telemetry.o")
-if [[ -f ../crates/pad/native/pad.c ]]; then compile_media pad; fi
+compile_media pad "-DARTEMIS_CLEAR_RUMBLE_ON_STREAM_START=$ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START"

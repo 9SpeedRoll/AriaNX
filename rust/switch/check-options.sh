@@ -15,6 +15,21 @@ check() (
 )
 
 unset ARTEMIS_SWITCH_TLS ARTEMIS_SWITCH_MEDIA ARTEMIS_SWITCH_REMOTE ARTEMIS_SWITCH_TAILSCALE
+unset ARTEMIS_END_STREAM_ON_FOCUS_LOSS ARTEMIS_SWITCH_RUNTIME_CLOCKS ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START
+(
+    switch_options 1
+    [[ $ARTEMIS_END_STREAM_ON_FOCUS_LOSS$ARTEMIS_SWITCH_RUNTIME_CLOCKS$ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START == 111 ]]
+    for policy in ARTEMIS_END_STREAM_ON_FOCUS_LOSS ARTEMIS_SWITCH_RUNTIME_CLOCKS ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START; do
+        printf -v "$policy" '%s' off
+        check 2 1
+        printf -v "$policy" '%s' 0
+        switch_options 1
+        [[ ${!policy} == 0 ]]
+    done
+    [[ $ARTEMIS_END_STREAM_ON_FOCUS_LOSS$ARTEMIS_SWITCH_RUNTIME_CLOCKS$ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START == 000 ]]
+    switch_options 1 --probe
+    [[ $ARTEMIS_END_STREAM_ON_FOCUS_LOSS$ARTEMIS_SWITCH_RUNTIME_CLOCKS$ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START == 111 ]]
+)
 for default in 0 1; do
     (
         switch_options "$default"
@@ -42,4 +57,4 @@ ARTEMIS_SWITCH_REMOTE=2 check 2 1
 ARTEMIS_SWITCH_TAILSCALE=true check 2 1
 switch_options 1 --probe
 [[ $lib == artemis_probe && $ARTEMIS_SWITCH_TLS$ARTEMIS_SWITCH_MEDIA$ARTEMIS_SWITCH_REMOTE$ARTEMIS_SWITCH_TAILSCALE == 0000 ]]
-echo "Verified Switch defaults, 16 option combinations, invalid flags and isolated probe"
+echo "Verified Switch defaults, 16 feature combinations, three runtime policies, invalid flags and isolated probe"

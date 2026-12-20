@@ -7,6 +7,8 @@ switch_options() {
         # A toolchain probe must never fetch media or VPN dependencies.
         lib=artemis_probe
         export ARTEMIS_SWITCH_TLS=0 ARTEMIS_SWITCH_MEDIA=0 ARTEMIS_SWITCH_REMOTE=0 ARTEMIS_SWITCH_TAILSCALE=0
+        # Ignore client policy overrides for the isolated toolchain probe.
+        export ARTEMIS_END_STREAM_ON_FOCUS_LOSS=1 ARTEMIS_SWITCH_RUNTIME_CLOCKS=1 ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START=1
         return 0
     elif (( $# != 0 )); then
         echo "Usage: $0 [--probe]" >&2
@@ -17,7 +19,12 @@ switch_options() {
     export ARTEMIS_SWITCH_MEDIA=${ARTEMIS_SWITCH_MEDIA-$media_default}
     export ARTEMIS_SWITCH_REMOTE=${ARTEMIS_SWITCH_REMOTE-0}
     export ARTEMIS_SWITCH_TAILSCALE=${ARTEMIS_SWITCH_TAILSCALE-0}
-    for flag in ARTEMIS_SWITCH_TLS ARTEMIS_SWITCH_MEDIA ARTEMIS_SWITCH_REMOTE ARTEMIS_SWITCH_TAILSCALE; do
+    # Match the fork's three Switch CMake policy defaults.
+    export ARTEMIS_END_STREAM_ON_FOCUS_LOSS=${ARTEMIS_END_STREAM_ON_FOCUS_LOSS-1}
+    export ARTEMIS_SWITCH_RUNTIME_CLOCKS=${ARTEMIS_SWITCH_RUNTIME_CLOCKS-1}
+    export ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START=${ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START-1}
+    for flag in ARTEMIS_SWITCH_TLS ARTEMIS_SWITCH_MEDIA ARTEMIS_SWITCH_REMOTE ARTEMIS_SWITCH_TAILSCALE \
+        ARTEMIS_END_STREAM_ON_FOCUS_LOSS ARTEMIS_SWITCH_RUNTIME_CLOCKS ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START; do
         if [[ ${!flag} != 0 && ${!flag} != 1 ]]; then
             echo "$flag must be 0 or 1" >&2
             return 2
