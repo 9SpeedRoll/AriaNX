@@ -45,12 +45,21 @@ impl Decoder for FakeDecoder {
     }
 }
 
+enum Behavior {
+    Healthy,
+    WriteError,
+    BrokenEvent,
+    RestartThenFail,
+}
+
+use Behavior::*;
+
 struct FakeSink {
     owner: ThreadId,
     output: Output,
     tx: Sender<Vec<i16>>,
     block: Option<Receiver<()>>,
-    fail: bool,
+    behavior: Behavior,
 }
 
 impl Drop for FakeSink {
@@ -72,14 +81,18 @@ impl Sink for FakeSink {
         if let Some(rx) = self.block.take() {
             rx.recv_timeout(Duration::from_secs(3)).unwrap();
         }
-        match (self.output, self.fail) {
-            (Output::Audren, true) => Ok(Write::Busy),
-            (_, true) => Err(Error::Device("disconnected")),
-            _ => Ok(Write::Queued),
+        match self.behavior {
+            Healthy => Ok(Write::Queued),
+            BrokenEvent => Ok(Write::Busy),
+            WriteError => Err(Error::Device("disconnected")),
+            RestartThenFail => {
+                self.behavior = WriteError;
+                Ok(Write::Restarted)
+            }
         }
     }
     fn wait_frame(&mut self) -> Result<()> {
-        assert!(self.fail && self.output == Output::Audren);
+        assert!(matches!(self.behavior, BrokenEvent) && self.output == Output::Audren);
         Err(Error::Device("Audren frame wait failed"))
     }
     fn clear(&mut self) -> Result<()> {
@@ -89,7 +102,7 @@ impl Sink for FakeSink {
 
 fn fake(
     output: Output,
-    fail: bool,
+    behavior: Behavior,
     block: Option<Receiver<()>>,
 ) -> (StreamAudio, AudioControl, Receiver<Vec<i16>>) {
     let (tx, rx) = mpsc::channel();
@@ -102,7 +115,7 @@ fn fake(
                 owner: thread::current().id(),
                 output,
                 tx,
-                fail,
+                behavior,
                 block,
             },
         ))
@@ -116,7 +129,7 @@ fn next(rx: &Receiver<Vec<i16>>) -> Vec<i16> {
 
 #[test]
 fn lifecycle_and_volume_from_ui() {
-    let (audio, ui, rx) = fake(Output::sdl(2), false, None);
+    let (audio, ui, rx) = fake(Output::sdl(2), Healthy, None);
     assert_eq!(ui.status(), AudioStatus::Waiting);
     audio.play(Some(&[9]));
     assert_eq!(audio.init(STEREO, wire(2)), 0);
@@ -152,7 +165,7 @@ fn lifecycle_and_volume_from_ui() {
 
 #[test]
 fn surround_loss_is_concealed_before_audren_downmix() {
-    let (audio, ui, rx) = fake(Output::Audren, false, None);
+    let (audio, ui, rx) = fake(Output::Audren, Healthy, None);
     assert_eq!(audio.init(SURROUND_51, wire(6)), 0);
     audio.start();
     audio.play(None);
@@ -221,11 +234,11 @@ fn invalid_negotiation_and_open_failure_do_not_require_cleanup() {
 
 #[test]
 fn cleanup_before_start_and_failure_during_play() {
-    let (audio, _, rx) = fake(Output::sdl(2), false, None);
+    let (audio, _, rx) = fake(Output::sdl(2), Healthy, None);
     assert_eq!(audio.init(STEREO, wire(2)), 0);
     audio.cleanup();
     assert!(rx.recv().is_err());
-    let (audio, ui, rx) = fake(Output::sdl(2), true, None);
+    let (audio, ui, rx) = fake(Output::sdl(2), WriteError, None);
     assert_eq!(audio.init(STEREO, wire(2)), 0);
     audio.start();
     audio.play(Some(&[1]));
@@ -245,8 +258,39 @@ fn cleanup_before_start_and_failure_during_play() {
 }
 
 #[test]
+fn audren_failed_restart_reaches_the_stream_owner_and_survives_cleanup() {
+    let (audio, ui, rx) = fake(Output::Audren, RestartThenFail, None);
+    assert_eq!(audio.init(STEREO, wire(2)), 0);
+    audio.start();
+    // Five 240-frame packets form two 600-frame waves. The first recovers
+    // the voice, then the shim reports that the fresh pool also stalled.
+    for _ in 0..5 {
+        audio.play(Some(&[1]));
+    }
+    for _ in 0..2 {
+        assert_eq!(next(&rx).len(), 600 * 2);
+    }
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(3)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert!(ui.shutdown_requested());
+    audio.stop();
+    audio.cleanup();
+    assert_eq!(
+        ui.status(),
+        AudioStatus::Failed(Error::Device("disconnected"))
+    );
+    let stats = ui.diagnostics();
+    assert_eq!(
+        (stats.restarts, stats.driver_errors, stats.drops),
+        (1, 1, 0)
+    );
+}
+
+#[test]
 fn audren_wait_failure_requests_shutdown_instead_of_retrying() {
-    let (audio, ui, rx) = fake(Output::Audren, true, None);
+    let (audio, ui, rx) = fake(Output::Audren, BrokenEvent, None);
     assert_eq!(audio.init(STEREO, wire(2)), 0);
     audio.start();
     for _ in 0..3 {
@@ -272,7 +316,7 @@ fn audren_wait_failure_requests_shutdown_instead_of_retrying() {
 #[test]
 fn bounded_queue_drops_excess_during_device_stall() {
     let (resume, blocked) = mpsc::channel();
-    let (audio, ui, rx) = fake(Output::sdl(2), false, Some(blocked));
+    let (audio, ui, rx) = fake(Output::sdl(2), Healthy, Some(blocked));
     assert_eq!(audio.init(STEREO, wire(2)), 0);
     audio.start();
     audio.play(Some(&[1]));

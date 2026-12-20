@@ -10,8 +10,9 @@ typedef struct {
     AudioDriver driver;
     AudioDriverWaveBuf waves[BUFFERS];
     u8 *pool;
-    u32 submitted;
-    bool initialized, created, started, voice, filled;
+    u32 submitted, played;
+    u64 busy_since, last_busy;
+    bool initialized, created, started, voice, filled, retried;
 } Device;
 
 static void device_close(Device *d) {
@@ -69,8 +70,9 @@ fail:
 
 static bool device_clear(Device *d) {
     audrvVoiceStop(&d->driver, 0);
-    d->submitted = 0;
-    d->filled = false;
+    d->submitted = d->played = 0;
+    d->busy_since = 0;
+    d->filled = d->retried = false;
     if (R_FAILED(audrvUpdate(&d->driver))) return false;
     audrvVoiceStart(&d->driver, 0);
     return true;
@@ -83,26 +85,58 @@ static int device_queued(Device *d) {
     return queued <= BUFFERS * FRAMES ? (int)queued : -1;
 }
 
+static int free_wave(const Device *d) {
+    for (int i = 0; i < BUFFERS; ++i) {
+        const AudioDriverWaveBuf *wave = &d->waves[i];
+        if (wave->state == AudioDriverWaveBufState_Free ||
+            wave->state == AudioDriverWaveBufState_Done) return i;
+    }
+    return -1;
+}
+
 static int device_write(Device *d, const s16 *pcm) {
     if (R_FAILED(audrvUpdate(&d->driver))) return -1;
-    for (int i = 0; i < BUFFERS; ++i) {
-        AudioDriverWaveBuf *wave = &d->waves[i];
-        if (wave->state != AudioDriverWaveBufState_Free &&
-            wave->state != AudioDriverWaveBufState_Done) continue;
-        u8 *dst = d->pool + i * BLOCK;
-        memcpy(dst, pcm, BLOCK);
-        armDCacheFlush(dst, BLOCK);
-        // libnx considers a started voice playing as soon as it has a buffer.
-        // Check for an underrun before attaching the next wave.
-        bool restart = d->filled && !audrvVoiceIsPlaying(&d->driver, 0);
-        if (!audrvVoiceAddWaveBuf(&d->driver, 0, wave)) return -1;
-        d->submitted += FRAMES;
-        if (restart) audrvVoiceStart(&d->driver, 0);
-        if (R_FAILED(audrvUpdate(&d->driver))) return -1;
-        d->filled = true;
-        return restart ? 1 : 0;
+    // Accepting buffers after a reset does not prove that playback resumed.
+    // Only actual sample progress (including counter wrap) rearms recovery.
+    u32 played = audrvVoiceGetPlayedSampleCount(&d->driver, 0);
+    if (played != d->played) {
+        d->played = played;
+        d->busy_since = 0;
+        d->retried = false;
     }
-    return 2;
+    if (audrvVoiceIsPaused(&d->driver, 0)) {
+        d->busy_since = 0;
+        return 2;
+    }
+    int i = free_wave(d);
+    bool recover = i < 0;
+    if (recover) {
+        // Five waves hold 62.5 ms. Keep ordinary short waits and drops,
+        // but restart once after half a second of continuous backpressure.
+        // Gaps longer than two maximum Opus packets can include suspension.
+        u64 now = armGetSystemTick();
+        if (!d->busy_since || armTicksToNs(now - d->last_busy) > 250000000ULL)
+            d->busy_since = now;
+        d->last_busy = now;
+        if (armTicksToNs(now - d->busy_since) < 500000000ULL) return 2;
+        if (d->retried || !device_clear(d)) return -1;
+        d->retried = true;
+        i = free_wave(d);
+        if (i < 0) return -1;
+    }
+    d->busy_since = 0;
+    u8 *dst = d->pool + i * BLOCK;
+    memcpy(dst, pcm, BLOCK);
+    armDCacheFlush(dst, BLOCK);
+    // libnx considers a started voice playing as soon as it has a buffer.
+    // Check for an underrun before attaching the next wave.
+    bool restart = d->filled && !audrvVoiceIsPlaying(&d->driver, 0);
+    if (!audrvVoiceAddWaveBuf(&d->driver, 0, &d->waves[i])) return -1;
+    d->submitted += FRAMES;
+    if (restart) audrvVoiceStart(&d->driver, 0);
+    if (R_FAILED(audrvUpdate(&d->driver))) return -1;
+    d->filled = true;
+    return restart || recover ? 1 : 0;
 }
 
 // One synchronous command slot. Rust serializes requests with &mut self.

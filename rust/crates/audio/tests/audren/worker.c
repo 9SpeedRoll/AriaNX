@@ -24,6 +24,76 @@ static int submit_and_close(void *arg) {
     return 0;
 }
 
+static int write_after_ms(Worker *w, unsigned ms) {
+    s16 pcm[FRAMES * CHANNELS] = {42};
+    ticks += ms * 1000000ULL;
+    return ar_audio_write(w, pcm);
+}
+
+static void fill(Worker *w, int queued) {
+    for (int i = queued; i < BUFFERS; ++i) assert(write_after_ms(w, 0) == 0);
+    assert(ar_audio_queued(w) == BUFFERS * FRAMES);
+}
+
+static void stall_until_deadline(Worker *w) {
+    // A burst of submissions cannot exhaust the recovery budget.
+    for (int i = 0; i < 30; ++i) assert(write_after_ms(w, 0) == 2);
+    for (int i = 0; i < 4; ++i) assert(write_after_ms(w, 120) == 2);
+    assert(write_after_ms(w, 19) == 2);
+}
+
+static void test_full_pool_recovery(void) {
+    Worker *w = ar_audio_open(FRAMES, BUFFERS);
+    assert(w);
+    unsigned before = stops;
+    fill(w, 0);
+    stall_until_deadline(w);
+    // Applet suspension and an explicitly paused voice do not count.
+    assert(write_after_ms(w, 5000) == 2);
+    paused = true;
+    for (int i = 0; i < 10; ++i) assert(write_after_ms(w, 100) == 2);
+    paused = false;
+    stall_until_deadline(w);
+    assert(stops == before);
+    // A single played sample counts as progress even with no free wave.
+    advance = 1;
+    assert(write_after_ms(w, 1) == 2);
+    assert(ar_audio_queued(w) == BUFFERS * FRAMES - 1);
+    stall_until_deadline(w);
+    assert(stops == before);
+    // Playback progress just before the deadline cancels the stall.
+    assert(ar_audio_wait(w));
+    assert(write_after_ms(w, 1) == 0);
+    stall_until_deadline(w);
+    assert(stops == before);
+    assert(write_after_ms(w, 1) == 1);
+    ++before;
+    assert(stops == before);
+    assert(ar_audio_queued(w) == FRAMES);
+    // Real progress after a restart permits recovery from a future stall.
+    fill(w, 1);
+    assert(ar_audio_wait(w));
+    assert(write_after_ms(w, 5) == 0);
+    stall_until_deadline(w);
+    assert(write_after_ms(w, 1) == 1);
+    ++before;
+    assert(stops == before);
+    // Simply accepting new buffers does not prove the voice is draining.
+    fill(w, 1);
+    stall_until_deadline(w);
+    assert(write_after_ms(w, 1) == -1);
+    assert(stops == before);
+    ar_audio_close(w);
+    assert(stops == before + 1);
+
+    w = ar_audio_open(FRAMES, BUFFERS);
+    assert(w);
+    fill(w, 0);
+    assert(ar_audio_wait(w));
+    assert(ar_audio_queued(w) == (BUFFERS - 1) * FRAMES);
+    ar_audio_close(w);
+}
+
 int main(void) {
     fail_init = true;
     assert(!ar_audio_open(FRAMES, BUFFERS));
@@ -56,4 +126,12 @@ int main(void) {
         assert(thrd_join(caller, NULL) == thrd_success);
         assert(closed == i + 3);
     }
+    sink_id = -1;
+    assert(!ar_audio_open(FRAMES, BUFFERS));
+    sink_id = 0;
+    start_result = 1;
+    assert(!ar_audio_open(FRAMES, BUFFERS));
+    start_result = 0;
+    assert(closed == 24);
+    test_full_pool_recovery();
 }
