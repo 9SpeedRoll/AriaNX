@@ -16,8 +16,10 @@ mod usb;
 pub use peripherals::{Finger, FrameOptions, LocalEvent, MouseRun, Peripherals, TouchSnapshot};
 pub use usb::{usb_to_vk, Keys};
 
-/// Match InputManagerLegacy.inc's unknown controller type and rumble,
-/// accelerometer, gyroscope and battery capabilities.
+// Limelight.h LI_CTYPE_XBOX. Unknown lets automatic host selection infer
+// a PlayStation pad from the Switch's motion sensors.
+const CONTROLLER_XBOX: u8 = 0x01;
+/// Preserve rumble, accelerometer, gyroscope and battery capabilities.
 pub const CONTROLLER_CAPABILITIES: u16 = 0x02 | 0x10 | 0x20 | 0x40;
 
 /// Local gesture and vibration events have no host packet.
@@ -77,7 +79,7 @@ pub fn stream_input(event: Event) -> Option<Input> {
         Event::Arrival { slot, mask } => Input::ControllerArrival {
             number: slot,
             active_mask: mask,
-            kind: 0,
+            kind: CONTROLLER_XBOX,
             buttons: 0,
             capabilities: CONTROLLER_CAPABILITIES,
         },

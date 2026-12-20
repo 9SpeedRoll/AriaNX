@@ -364,6 +364,23 @@ fn frame(pads: &mut Pads<Device>, now: u64) -> Vec<Input> {
 }
 
 #[test]
+fn all_players_request_xbox_without_changing_their_masks_or_sensor_support() {
+    for slot in 0..8 {
+        let mask = 1 | (1 << slot);
+        assert_eq!(
+            stream_input(Event::Arrival { slot, mask }),
+            Some(Input::ControllerArrival {
+                number: slot,
+                active_mask: mask,
+                kind: 1, // LI_CTYPE_XBOX
+                buttons: 0,
+                capabilities: 0x72,
+            })
+        );
+    }
+}
+
+#[test]
 fn sample_inspect_submit_and_deduplicate() {
     let device = Device::default();
     device.0.borrow_mut().frame = vec![player(1)];
@@ -380,7 +397,7 @@ fn sample_inspect_submit_and_deduplicate() {
             Input::ControllerArrival {
                 number: 0,
                 active_mask: 1,
-                kind: 0,
+                kind: 1,
                 buttons: 0,
                 capabilities: 0x72
             },
