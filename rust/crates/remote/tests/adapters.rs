@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, Mutex,
+        mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -24,6 +24,7 @@ struct State {
     recycle_on_map: bool,
     recycle_on_tcp: bool,
     listener: Option<TcpListener>,
+    block_poll: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
 }
 
 #[derive(Clone, Default)]
@@ -175,6 +176,11 @@ impl NetBirdSdk for Fake {
 }
 impl NetBirdSession for Session {
     fn poll(&mut self) {
+        let block = self.0.state.lock().unwrap().block_poll.take();
+        if let Some((entered, release)) = block {
+            let _ = entered.send(());
+            let _ = release.recv_timeout(Duration::from_secs(15));
+        }
         self.0.polls.fetch_add(1, Ordering::Relaxed);
     }
     fn link_changed(&mut self, online: bool) {
@@ -243,6 +249,63 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.0.event("shutdown")
     }
+}
+
+#[test]
+fn stalled_poll_is_visible_without_the_sdk_lock_and_shutdown_retains_ownership() {
+    let sdk = Fake::default();
+    sdk.fail("one");
+    let owner = SdkOwner::default();
+    let manager = sdk.nb(owner.clone());
+    assert_eq!(manager.select(NetBird, |_| {}), TunnelStatus::Running);
+    let lease = manager.acquire_peer(NetBird, "pc", HOST).unwrap();
+    lease.prepare_for_streaming().unwrap();
+    let (entered, started) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    sdk.state.lock().unwrap().block_poll = Some((entered, blocked));
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    let completed = sdk.polls.load(Ordering::Relaxed);
+    assert_eq!(manager.take_netbird_pump_report(), None);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let report = loop {
+        if let Some(report) = manager.take_netbird_pump_report() {
+            break report;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "blocked SDK hid watchdog progress"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(report.polls, completed as u64);
+    assert!(report.warning() && report.max_gap_ms >= 5000);
+    assert_eq!(report.sample, None);
+    assert_eq!(manager.take_netbird_pump_report(), None);
+
+    let stopping = manager.clone();
+    let stop = std::thread::spawn(move || stopping.disconnect(|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while manager.active_provider().is_some() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!stop.is_finished());
+    assert!(matches!(
+        sdk.nb(owner).select(NetBird, |_| {}),
+        TunnelStatus::Error(_)
+    ));
+    assert!(!sdk.events().iter().any(|e| e == "shutdown"));
+    release.send(()).unwrap();
+    stop.join().unwrap();
+    assert!(sdk
+        .events()
+        .ends_with(&["stop udp".into(), "stop tcp".into(), "shutdown".into()]));
+    assert_eq!(manager.take_netbird_pump_report(), None);
+    assert_eq!(manager.select(NetBird, |_| {}), TunnelStatus::Running);
+    drop(lease);
+    assert_eq!(manager.take_netbird_pump_report(), None);
+    manager.disconnect(|_| {});
+    assert_eq!(sdk.events().iter().filter(|e| *e == "shutdown").count(), 2);
 }
 
 #[test]

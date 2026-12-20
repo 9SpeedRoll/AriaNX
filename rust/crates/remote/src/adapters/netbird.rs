@@ -8,8 +8,11 @@ use std::{
     net::Ipv4Addr,
     sync::{mpsc, Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+mod watchdog;
+pub use watchdog::{NetBirdPumpReport, NetBirdWatchdog};
 
 /// Live NetBird uses management login. Static offline bundles are converted
 /// explicitly by config::netbird_static_config and never trigger a login.
@@ -47,6 +50,7 @@ const REFUSED: &str = "artemis/settings/netbird_route_refused";
 
 struct Running<T: NetBirdSession> {
     session: Arc<Mutex<T>>,
+    watchdog: NetBirdWatchdog,
     stop: mpsc::Sender<()>,
     pump: Option<thread::JoinHandle<()>>,
     active: Option<Target>,
@@ -58,19 +62,32 @@ impl<T: NetBirdSession> Running<T> {
     fn start(session: T, permit: Permit) -> Result<Self, String> {
         let session = Arc::new(Mutex::new(session));
         let worker = session.clone();
+        let watchdog = NetBirdWatchdog::new();
+        let monitor = watchdog.clone();
         let (stop, rx) = mpsc::channel();
         let pump = thread::Builder::new()
             .name("netbird-poll".into())
             .spawn(move || {
+                let mut window = Instant::now();
                 while let Err(mpsc::RecvTimeoutError::Timeout) =
                     rx.recv_timeout(Duration::from_millis(5))
                 {
-                    worker.lock().unwrap().poll();
+                    let sample = {
+                        let mut sdk = worker.lock().unwrap();
+                        sdk.poll();
+                        (window.elapsed() >= watchdog::INTERVAL).then(|| {
+                            window = Instant::now();
+                            (sdk.ready(), sdk.peer_count())
+                        })
+                    };
+                    // Never hold the diagnostics lock across an SDK call.
+                    monitor.completed(sample);
                 }
             })
             .map_err(|_| "Could not start NetBird pump")?;
         Ok(Self {
             session,
+            watchdog,
             stop,
             pump: Some(pump),
             active: None,
@@ -184,6 +201,9 @@ impl<S: NetBirdSdk> Provider for NetBirdProvider<S> {
     fn stop(&mut self) {
         self.running = None;
         self.peers.clear();
+    }
+    fn netbird_watchdog(&self) -> Option<NetBirdWatchdog> {
+        self.running.as_ref().map(|r| r.watchdog.clone())
     }
     fn ready(&self) -> bool {
         self.running

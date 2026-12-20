@@ -1,3 +1,4 @@
+use crate::adapters::{NetBirdPumpReport, NetBirdWatchdog};
 use crate::ports::{parse_host, Mapping, PortMap, Protocol, HTTP, LOOPBACK};
 use crate::{Peer, ProviderId, Routes, Selection, Target, TunnelStatus};
 use std::collections::HashMap;
@@ -12,6 +13,10 @@ pub trait Provider: Send {
     fn available(&self) -> bool;
     fn start(&mut self) -> Result<(), String>;
     fn stop(&mut self);
+    /// Only the live NetBird adapter supplies this session's diagnostic handle.
+    fn netbird_watchdog(&self) -> Option<NetBirdWatchdog> {
+        None
+    }
     fn poll(&mut self) {}
     fn refresh_peers(&mut self) {}
     fn link_changed(&mut self, _online: bool) {}
@@ -72,6 +77,7 @@ struct Entry {
 struct State {
     selected: ProviderId,
     status: TunnelStatus,
+    netbird_watchdog: Option<NetBirdWatchdog>,
     generation: u64,
     routes: Vec<Entry>,
 }
@@ -145,6 +151,17 @@ impl Manager {
     pub fn active_provider(&self) -> Option<ProviderId> {
         self.0.state.lock().unwrap().active()
     }
+    /// Nonblocking, including while a peer refresh is waiting for the SDK.
+    /// The session handle is revoked before stopping the old provider.
+    pub fn take_netbird_pump_report(&self) -> Option<NetBirdPumpReport> {
+        self.0
+            .state
+            .try_lock()
+            .ok()?
+            .netbird_watchdog
+            .as_ref()?
+            .take()
+    }
     /// Includes pending activation so discovery probes can yield to user sessions.
     pub fn has_route(&self) -> bool {
         !self.0.state.lock().unwrap().routes.is_empty()
@@ -169,6 +186,7 @@ impl Manager {
         if let Some(old) = previous {
             self.0.providers[&old].lock().unwrap().stop();
         }
+        let mut watchdog = None;
         let status = if id == ProviderId::Off {
             TunnelStatus::Disabled
         } else if let Some(slot) = self.0.providers.get(&id) {
@@ -178,14 +196,23 @@ impl Manager {
             } else {
                 self.0.state.lock().unwrap().status = TunnelStatus::Starting;
                 match provider.start() {
-                    Ok(()) => TunnelStatus::Running,
+                    Ok(()) => {
+                        if id == ProviderId::NetBird {
+                            watchdog = provider.netbird_watchdog();
+                        }
+                        TunnelStatus::Running
+                    }
                     Err(reason) => TunnelStatus::Error(reason),
                 }
             }
         } else {
             TunnelStatus::MissingProvider
         };
-        self.0.state.lock().unwrap().status = status.clone();
+        {
+            let mut state = self.0.state.lock().unwrap();
+            state.status = status.clone();
+            state.netbird_watchdog = watchdog;
+        }
         save(self.selection());
         status
     }
@@ -193,6 +220,7 @@ impl Manager {
     fn invalidate(&self, selected: ProviderId) -> Option<ProviderId> {
         let mut state = self.0.state.lock().unwrap();
         let old = state.active();
+        state.netbird_watchdog = None;
         state.selected = selected;
         state.generation += 1;
         state.status = if selected == ProviderId::Off {
