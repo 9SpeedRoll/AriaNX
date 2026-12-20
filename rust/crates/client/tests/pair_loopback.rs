@@ -24,8 +24,9 @@ fn start(scenario: Scenario) -> (Endpoint, JoinHandle<()>) {
 
 #[test]
 fn pairs_over_loopback_then_requires_the_authenticated_leaf_for_apps() {
-    let dir = std::env::temp_dir().join(format!("aria-paired-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
+    let root = std::env::temp_dir().join(format!("aria-paired-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let dir = root.join("host");
     let client = credentials::load_or_create(&dir).unwrap();
     let replacement = Box::new(Identity::generate().unwrap());
     let (endpoint, worker) = start(Scenario::RotateAfterApps(replacement));
@@ -62,7 +63,7 @@ fn pairs_over_loopback_then_requires_the_authenticated_leaf_for_apps() {
     let error = connected.apps().unwrap_err();
     assert_eq!(error.downcast_ref(), Some(&artemis_transport::Error::Tls));
     worker.join().unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
