@@ -5,10 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#ifndef ARTEMIS_RELAY
 #include "browser-pad.h"
 #include "stream-sockets.h"
-#endif
 
 extern int artemis_main(int argc, const char *const *argv);
 
@@ -51,22 +49,6 @@ long sysconf(int key) {
     return -1;
 }
 
-#ifdef ARTEMIS_RELAY
-extern bool aria_relay(const char *name);
-
-int main(int argc, char **argv) {
-    if (argc == 1 && argv && aria_relay(argv[0]))
-        return EXIT_SUCCESS;
-    if (consoleInit(NULL)) {
-        puts("Could not open the AriaNX-Rust shortcut.\n"
-             "Check switch/AriaNX-Rust/AriaNX-Rust.nro and the hbmenu loader.");
-        for (int i = 0; i < 180 && appletMainLoop(); ++i)
-            consoleUpdate(NULL);
-        consoleExit(NULL);
-    }
-    return EXIT_FAILURE;
-}
-#else
 static BrowserPad browser_pad;
 static PrintConsole *console;
 
@@ -486,4 +468,3 @@ int main(int argc, char **argv) {
         appletUnlockExit();
     return status;
 }
-#endif

@@ -147,12 +147,7 @@ pub fn parse_server_info(xml: &str) -> Result<ServerInfo, Error> {
         .parse()
         .map_err(|_| Error::InvalidField("currentgame"))?;
     let state = required(root, "state")?;
-    // Only an explicit zero authorizes PIN recovery for a retained identity.
-    let paired = match required(root, "PairStatus")?.trim() {
-        "0" => false,
-        "1" => true,
-        _ => return Err(Error::InvalidField("PairStatus")),
-    };
+    let paired = required(root, "PairStatus")?.trim() == "1";
     let codec_mask = required(root, "ServerCodecModeSupport")?
         .trim()
         .parse()

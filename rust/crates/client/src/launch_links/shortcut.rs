@@ -1,5 +1,6 @@
-//! Install-free hbmenu shortcuts. A compact entry point opens the current
-//! client when supported. Older loaders get a standalone copy instead.
+//! Install-free hbmenu shortcuts. The program segments and RomFS are copied
+//! verbatim from the running AriaNX-Rust NRO. Only the copy gets new assets and a
+//! bounded launch record after them. No system title or external key required.
 use super::{launch_url, App, HostLibrary, Pending, MAX_ARGV, SHORTCUT_PREFIX};
 use artemis_update::verify_nro;
 use image::{codecs::jpeg::JpegEncoder, imageops, ExtendedColorType, Rgb, RgbImage};
@@ -191,54 +192,6 @@ fn copy(file: &mut File, offset: u64, len: u64, out: &mut File) -> io::Result<()
     Ok(())
 }
 
-pub(crate) struct ShortcutSource<'a> {
-    path: &'a Path,
-    relay: Option<&'a [u8]>,
-}
-
-impl<'a> ShortcutSource<'a> {
-    pub(crate) fn new(path: &'a Path, standalone: bool) -> Self {
-        #[cfg(not(target_os = "horizon"))]
-        let _ = standalone;
-        Self {
-            path,
-            #[cfg(target_os = "horizon")]
-            relay: if !standalone && path == Path::new(super::RUST_NRO) {
-                super::relay::template()
-            } else {
-                None
-            },
-            #[cfg(not(target_os = "horizon"))]
-            relay: None,
-        }
-    }
-
-    pub(crate) fn create(
-        self,
-        output_dir: &Path,
-        hosts: &HostLibrary,
-        index: usize,
-        app: &App,
-        from_favorite: bool,
-        cover: Option<&[u8]>,
-    ) -> io::Result<PathBuf> {
-        if from_favorite {
-            let pending = Pending::favorite(hosts, index, app).ok_or_else(invalid)?;
-            write_forwarder(
-                self,
-                output_dir,
-                hosts,
-                index,
-                app,
-                pending.expected_uuid.as_deref(),
-                cover,
-            )
-        } else {
-            write_forwarder(self, output_dir, hosts, index, app, Some(&app.uuid), cover)
-        }
-    }
-}
-
 fn metadata(file: &mut File, layout: &Layout, title: &str) -> io::Result<Vec<u8>> {
     file.seek(SeekFrom::Start(layout.nacp))?;
     let mut bytes = vec![0; NACP];
@@ -289,11 +242,39 @@ pub fn create_forwarder(
     app: &App,
     cover: Option<&[u8]>,
 ) -> io::Result<PathBuf> {
-    ShortcutSource::new(source, false).create(output_dir, hosts, index, app, false, cover)
+    write_forwarder(
+        source,
+        output_dir,
+        hosts,
+        index,
+        app,
+        Some(&app.uuid),
+        cover,
+    )
+}
+
+pub(crate) fn create_favorite_forwarder(
+    source: &Path,
+    output_dir: &Path,
+    hosts: &HostLibrary,
+    index: usize,
+    app: &App,
+    cover: Option<&[u8]>,
+) -> io::Result<PathBuf> {
+    let pending = Pending::favorite(hosts, index, app).ok_or_else(invalid)?;
+    write_forwarder(
+        source,
+        output_dir,
+        hosts,
+        index,
+        app,
+        pending.expected_uuid.as_deref(),
+        cover,
+    )
 }
 
 fn write_forwarder(
-    source: ShortcutSource<'_>,
+    source: &Path,
     output_dir: &Path,
     hosts: &HostLibrary,
     index: usize,
@@ -313,17 +294,7 @@ fn write_forwarder(
         return Err(invalid());
     }
     let credential = host.credential_id();
-    let (mut file, mut layout) = open(source.path)?;
-    if let Some(program) = source.relay {
-        artemis_update::verify_rust_nro(&mut file)?;
-        // Only the asset-free program linked into this build may be used.
-        // Its title, icon and record are supplied below.
-        verify_nro(&mut io::Cursor::new(program))?;
-        if program[0x18..0x1c] != (program.len() as u32).to_le_bytes() {
-            return Err(invalid());
-        }
-        layout.romfs_size = 0;
-    }
+    let (mut file, layout) = open(source)?;
     let title = format!("{TITLE_PREFIX}{}", app.name.trim());
     let title = &title[..title.floor_char_boundary(0x1ff)];
     let nacp = metadata(&mut file, &layout, title)?;
@@ -345,7 +316,7 @@ fn write_forwarder(
     }
     let stem = shortcut_stem(&credential, app.id);
     // Launchers start the updated primary and pass only a record selector.
-    // hbmenu can also run a standalone copy with argc == 1. Both routes check
+    // hbmenu can still run the local copy with argc == 1. Both routes check
     // the same host credential, name and UUID without parsing launch.json.
     let manifest = serde_json::to_vec_pretty(&serde_json::json!({
         "schema": "arianx-rust.launch.v1",
@@ -366,11 +337,7 @@ fn write_forwarder(
         let _ = fs::remove_dir(&directory);
     })?;
     let write = || -> io::Result<()> {
-        if let Some(program) = source.relay {
-            output.write_all(program)?;
-        } else {
-            copy(&mut file, 0, layout.program, &mut output)?;
-        }
+        copy(&mut file, 0, layout.program, &mut output)?;
         output.write_all(&assets)?;
         output.write_all(&jpeg)?;
         output.write_all(&nacp)?;
@@ -530,9 +497,8 @@ mod tests {
         let hosts = HostLibrary::from_settings(&settings).unwrap();
         let selected = hosts.list()[0].favorites[0].selection();
         let source = fixture(&scratch.0);
-        let path = ShortcutSource::new(&source, false)
-            .create(&scratch.0, &hosts, 0, &selected, true, None)
-            .unwrap();
+        let path =
+            create_favorite_forwarder(&source, &scratch.0, &hosts, 0, &selected, None).unwrap();
         let info = artemis_host::parse_server_info(include_str!("../../../host/tests/server.xml"))
             .unwrap();
         let intents = || {
@@ -568,14 +534,13 @@ mod tests {
         );
         let selected = saved.selection();
         assert!(selected.uuid.is_empty());
-        assert!(ShortcutSource::new(&source, false)
-            .create(&scratch.0, &hosts, 0, &selected, true, None)
-            .is_err());
+        assert!(
+            create_favorite_forwarder(&source, &scratch.0, &hosts, 0, &selected, None).is_err()
+        );
         host.favorites.push(saved);
         hosts.upsert(host).unwrap();
-        let path = ShortcutSource::new(&source, false)
-            .create(&scratch.0, &hosts, 0, &selected, true, None)
-            .unwrap();
+        let path =
+            create_favorite_forwarder(&source, &scratch.0, &hosts, 0, &selected, None).unwrap();
         let info = artemis_host::parse_server_info(include_str!("../../../host/tests/server.xml"))
             .unwrap();
         assert!(Pending::favorite(&hosts, 0, &selected)
@@ -733,71 +698,6 @@ mod tests {
             .iter()
             .map(|arg| format!("{}\0", arg.as_str().unwrap()))
             .collect()
-    }
-
-    fn exercise_relay(home: &Path, source: &Path, program: &[u8]) {
-        use super::super::{relay::handoff, RUST_NRO};
-        let (hosts, app) = sample();
-        let target = write_forwarder(
-            ShortcutSource {
-                path: source,
-                relay: Some(program),
-            },
-            home,
-            &hosts,
-            0,
-            &app,
-            Some(&app.uuid),
-            None,
-        )
-        .unwrap();
-        let built = fs::read(&target).unwrap();
-        assert!(built.starts_with(program));
-        assert!(built.len() < program.len() + 128 * 1024);
-        assert!(artemis_update::verify_rust_nro(&mut io::Cursor::new(&built)).is_err());
-        let manifest = fs::read(target.with_file_name("launch.json")).unwrap();
-        let packed = manifest_args(&serde_json::from_slice(&manifest).unwrap());
-        let stem = target.file_stem().unwrap().to_str().unwrap();
-        let name = format!("/switch/{stem}/{stem}.nro");
-        let mut primary = File::open(source).unwrap();
-        for name in [&name, &format!("sdmc:{name}")] {
-            assert!(handoff(name, &mut primary, |path, args| {
-                assert_eq!(path.to_str().unwrap(), RUST_NRO);
-                let argv = args.to_str().unwrap().replace(' ', "\0") + "\0";
-                assert_eq!(argv, packed);
-                let pending = Pending::primary(argv.as_bytes(), &hosts, home).unwrap();
-                assert_eq!(pending.request.app_name, app.name);
-                assert_eq!(pending.expected_uuid.as_ref(), Some(&app.uuid));
-                true
-            }));
-        }
-        assert!(!handoff(&name, &mut primary, |_, _| false));
-        for invalid in [
-            RUST_NRO,
-            &format!("{name} --appid=1"),
-            &name.replace("/switch/", "/switch/../"),
-        ] {
-            assert!(!handoff(invalid, &mut primary, |_, _| panic!(
-                "invalid source"
-            )));
-        }
-        assert!(!handoff(&name, &mut io::Cursor::new(built), |_, _| panic!(
-            "recursive target"
-        )));
-    }
-
-    #[test]
-    fn compact_shortcut_starts_only_the_current_primary_with_a_bound_selector() {
-        let scratch = Scratch::new("compact");
-        let source = fixture(&scratch.0);
-        let mut bytes = fs::read(&source).unwrap();
-        bytes.truncate(0x3038 + NACP);
-        bytes[0x3028..0x3038].fill(0);
-        for i in 1..12 {
-            bytes.copy_within(0x3038..0x3338, 0x3038 + 0x300 * i);
-        }
-        fs::write(&source, &bytes).unwrap();
-        exercise_relay(&scratch.0, &source, &bytes[..0x3000]);
     }
 
     #[test]
@@ -1009,22 +909,6 @@ mod tests {
         let source = PathBuf::from(env::var_os("ARTEMIS_TEST_NRO").unwrap());
         let (hosts, app) = sample();
         let before = fs::read(&source).unwrap();
-        let relay = fs::read(source.with_file_name("relay.nro")).unwrap();
-        assert!((0x3000..=1024 * 1024).contains(&relay.len()));
-        assert!(
-            before
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .enumerate()
-                .any(|(i, chunk)| {
-                    *chunk == (relay.len() as u64).to_le_bytes()
-                        && before[(i + 1) * 8..].starts_with(&relay)
-                }),
-            "missing embedded launcher program"
-        );
-        let compact = Scratch::new("built-compact");
-        exercise_relay(&compact.0, &source, &relay);
         let target = create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).unwrap();
         let (_, layout) = open(&target).unwrap();
         let bytes = fs::read(&target).unwrap();

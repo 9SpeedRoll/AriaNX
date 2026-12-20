@@ -65,9 +65,6 @@ pub enum Error {
     Timeout,
     Cancelled,
     Connection,
-    /// A different server leaf or explicit client-certificate rejection.
-    /// Ordinary handshake interruptions must never trigger PIN recovery.
-    CertificateRejected,
     Tls,
     TlsUnavailable,
     Http,
@@ -86,7 +83,6 @@ impl fmt::Display for Error {
             Self::Timeout => "request timed out",
             Self::Cancelled => "request cancelled",
             Self::Connection => "connection failed",
-            Self::CertificateRejected => "TLS certificate rejected",
             Self::Tls => "TLS handshake failed",
             Self::TlsUnavailable => "Switch TLS support is disabled",
             Self::Http => "HTTP exchange failed",

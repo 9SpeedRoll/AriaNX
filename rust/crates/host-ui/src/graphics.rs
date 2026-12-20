@@ -92,10 +92,9 @@ fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
                 .unwrap_or_else(|| format!("App #{app_id}"));
             format!("Quit this application?\n{name}\nUnsaved work may be lost.")
         }
-        Effect::Forwarder { app, standalone, .. } => format!(
-            "Create an hbmenu shortcut?\n{}\n{}",
-            label(&app.name, 64),
-            super::view::shortcut_mode(*standalone)
+        Effect::Forwarder { app, .. } => format!(
+            "Create an hbmenu shortcut?\n{}\nCopies AriaNX-Rust to the SD card.",
+            label(&app.name, 64)
         ),
         Effect::OpenFavorite { app, .. } => {
             let host = prompt.favorite_host.as_deref().map(favorite_host).unwrap_or_default();

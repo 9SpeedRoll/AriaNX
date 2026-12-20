@@ -60,37 +60,17 @@ fi
 "$arm-gcc" "${cflags[@]}" "-DARTEMIS_END_STREAM_ON_FOCUS_LOSS=$ARTEMIS_END_STREAM_ON_FOCUS_LOSS" \
     -c main.c -o "$out.o"
 
-link_program() {
-    local program=$1
-    shift
-    if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
-        "$arm-ld" -T "$nx/switch.ld" -pie --no-dynamic-linker --gc-sections -z text -z now \
-            -z pack-relative-relocs --build-id=sha1 --spare-dynamic-tags=0 --require-defined=main \
-            "$gcc/crti.o" "$gcc/crtbegin.o" "$program.o" "$@" \
-            --start-group "$archive" "${artemis_libs[@]}" \
-            "-L$nx/lib" "-L$libdir/lib/pic" "-L$gcc" -lnx -lc -lm -lsysbase -lgcc \
-            --end-group "$gcc/crtend.o" "$gcc/crtn.o" -o "$program.elf"
-    else
-        "$arm-gcc" "${cflags[@]}" "-specs=$nx/switch.specs" "$program.o" "$@" \
-            -Wl,--start-group "$archive" "${artemis_libs[@]}" "-L$nx/lib" -lnx -Wl,--end-group -o "$program.elf"
-    fi
-}
-
-if [[ $lib == artemis_client ]]; then
-    # Link the same Rust archive with a narrow entry point. No streaming
-    # library, renderer or network service is needed to queue the next NRO.
-    "$arm-gcc" "${cflags[@]}" -DARTEMIS_RELAY -c main.c -o build/relay.o
-    link_program build/relay
-    "$arm-nm" --defined-only build/relay.elf > build/relay.symbols
-    for entry in aria_relay envSetNextLoad; do
-        grep -Eq "[[:space:]]${entry}[[:space:]]*$" build/relay.symbols || exit 1
-    done
-    "$tools/elf2nro" build/relay.elf build/relay.nro
-    test "$(wc -c < build/relay.nro)" -le 1048576
-    "$arm-gcc" "${cflags[@]}" -c relay.S -o build/relay-data.o
-    media_objects+=(build/relay-data.o)
+if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
+    "$arm-ld" -T "$nx/switch.ld" -pie --no-dynamic-linker --gc-sections -z text -z now \
+        -z pack-relative-relocs --build-id=sha1 --spare-dynamic-tags=0 --require-defined=main \
+        "$gcc/crti.o" "$gcc/crtbegin.o" "$out.o" "${media_objects[@]}" \
+        --start-group "$archive" "${artemis_libs[@]}" \
+        "-L$nx/lib" "-L$libdir/lib/pic" "-L$gcc" -lnx -lc -lm -lsysbase -lgcc \
+        --end-group "$gcc/crtend.o" "$gcc/crtn.o" -o "$out.elf"
+else
+    "$arm-gcc" "${cflags[@]}" "-specs=$nx/switch.specs" "$out.o" "${media_objects[@]}" \
+        -Wl,--start-group "$archive" "${artemis_libs[@]}" "-L$nx/lib" -lnx -Wl,--end-group -o "$out.elf"
 fi
-link_program "$out" "${media_objects[@]}"
 
 undefined=$("$arm-nm" -u "$out.elf")
 if [[ -n "$undefined" ]]; then echo "Unresolved ELF symbols: $undefined" >&2; exit 1; fi

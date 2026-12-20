@@ -75,7 +75,7 @@ jobs:
             & ".\$name.exe"
             if ($LASTEXITCODE) { exit 1 }
           }
-          foreach ($source in 'switch\browser-pad-test.c', 'switch\tests\sockets\compare.c', 'switch\remote\worker-test.c', 'crates\render\native\storage-test.c') {
+          foreach ($source in 'switch\browser-pad-test.c', 'switch\tests\sockets\compare.c', 'switch\remote\worker-test.c') {
             $name = "target\aria-" + [IO.Path]::GetFileNameWithoutExtension($source)
             & $env:ComSpec /d /c "call ""$vc"" && cl /nologo /std:c11 /MT /W4 /WX /Fo$name.obj /Fe$name.exe $source"
             if ($LASTEXITCODE) { exit 1 }

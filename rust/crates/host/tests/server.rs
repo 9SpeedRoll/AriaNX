@@ -46,13 +46,6 @@ fn reject_incomplete_or_unsupported_server_info() {
     ] {
         assert!(parse_server_info(&XML.replace(field, "other")).is_err());
     }
-    for status in ["-1", "2", "unknown"] {
-        let invalid = XML.replace("PairStatus>1", &format!("PairStatus>{status}"));
-        assert_eq!(
-            parse_server_info(&invalid).unwrap_err(),
-            Error::InvalidField("PairStatus")
-        );
-    }
     for version in ["2.0", "8.1", "unknown"] {
         assert!(parse_server_info(&XML.replace("7.1.431.-1", version)).is_err());
     }

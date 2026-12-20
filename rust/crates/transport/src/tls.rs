@@ -14,28 +14,6 @@ use crate::rustls::{
 
 use crate::Error;
 
-/// Keep a reset, EOF, invalid TLS response or failed handshake signature
-/// distinct from a changed pin or a host rejecting its former client.
-pub(super) fn credential_rejected(error: &std::io::Error) -> bool {
-    use rustls::{AlertDescription as Alert, Error as Tls};
-    matches!(
-        error
-            .get_ref()
-            .and_then(|cause| cause.downcast_ref::<Tls>()),
-        Some(
-            Tls::InvalidCertificate(CertificateError::UnknownIssuer)
-                | Tls::AlertReceived(
-                    Alert::BadCertificate
-                        | Alert::CertificateRevoked
-                        | Alert::CertificateExpired
-                        | Alert::CertificateUnknown
-                        | Alert::UnknownCA
-                        | Alert::CertificateRequired
-                )
-        )
-    )
-}
-
 pub(super) fn config(
     server_der: Arc<[u8]>,
     client: Option<(&[u8], &[u8])>,

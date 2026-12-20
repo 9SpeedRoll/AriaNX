@@ -1,7 +1,6 @@
 use artemis_input::{Button, Gesture, Motors, PointerMode, TouchProfile, MAX_CONTROLLERS};
 use artemis_pad::{
     usb_to_vk, Backend, Finger, FrameOptions, Keys, LocalEvent, Pads, Peripherals, Sample,
-    TouchSnapshot,
 };
 use artemis_stream::{Input, TouchPhase};
 
@@ -9,7 +8,6 @@ use artemis_stream::{Input, TouchPhase};
 struct Fake {
     pad: Option<Sample>,
     frame: Peripherals,
-    history: Vec<TouchSnapshot>,
 }
 impl Backend for Fake {
     fn sample(&mut self, out: &mut [Sample; MAX_CONTROLLERS]) -> usize {
@@ -22,9 +20,6 @@ impl Backend for Fake {
     }
     fn peripherals(&mut self) -> Peripherals {
         self.frame
-    }
-    fn previous_touch(&self, index: u32) -> Option<TouchSnapshot> {
-        self.history.get(index as usize).copied()
     }
     fn rumble(&mut self, _: u32, _: Motors) -> bool {
         true
@@ -187,169 +182,6 @@ fn keyboard_retries_without_unmodified_shortcut_or_stuck_shift() {
     assert_eq!(
         submit(&mut p, &native()).0,
         [key(66, false, 1), key(0xa0, false, 0)]
-    );
-}
-
-fn history(snapshots: &[&[Finger]]) -> Pads<Fake> {
-    let mut backend = Fake::default();
-    for points in snapshots {
-        let mut snapshot = TouchSnapshot {
-            count: points.len() as u32,
-            ..Default::default()
-        };
-        snapshot.touches[..points.len()].copy_from_slice(points);
-        backend.history.push(snapshot);
-    }
-    Pads::new(backend)
-}
-
-#[test]
-fn brief_one_and_two_finger_taps_survive_without_repeating_other_inputs() {
-    let a = finger(1, 600, 350);
-    let b = finger(2, 720, 400);
-    let mut p = history(&[&[a], &[a], &[], &[a, b], &[b]]);
-    let opts = FrameOptions::default();
-    p.sample();
-    assert!(submit(&mut p, &opts).0.is_empty());
-    p.sample();
-    p.peripherals.key_count = 1;
-    p.peripherals.keys[0].bits[0] = 1 << 4;
-    p.peripherals.wheel = [0, 1];
-    assert_eq!(
-        submit(&mut p, &opts).0,
-        [
-            key(65, true, 0),
-            mouse(1, true),
-            mouse(1, false),
-            mouse(3, true),
-            mouse(3, false),
-            Input::Scroll(120)
-        ]
-    );
-    p.peripherals.wheel = [0, 0];
-    assert!(submit(&mut p, &opts).0.is_empty());
-    p.sample();
-    p.discard_touch_history();
-    assert_eq!(submit(&mut p, &opts).0, [key(65, false, 0)]);
-}
-
-#[test]
-fn historical_lift_precedes_reused_native_id_and_latest_motion() {
-    let a = finger(3, 240, 480);
-    let b = finger(3, 360, 240);
-    let mut p = history(&[&[a], &[], &[b]]);
-    let opts = native();
-    submit(&mut p, &opts);
-    p.sample();
-    touch(&mut p, &[a]);
-    let sent = submit(&mut p, &opts).0;
-    let phases: Vec<_> = sent
-        .into_iter()
-        .map(|packet| match packet {
-            Input::Touch {
-                pointer: 3, phase, ..
-            } => phase,
-            _ => panic!("unexpected packet"),
-        })
-        .collect();
-    assert_eq!(
-        phases,
-        [
-            TouchPhase::Down,
-            TouchPhase::Up,
-            TouchPhase::Down,
-            TouchPhase::Move
-        ]
-    );
-    touch(&mut p, &[]);
-    assert!(matches!(
-        submit(&mut p, &opts).0.as_slice(),
-        [Input::Touch {
-            phase: TouchPhase::Up,
-            ..
-        }]
-    ));
-}
-
-#[test]
-fn historical_up_retries_before_a_second_tap_on_the_same_native_id() {
-    let a = finger(4, 450, 300);
-    let mut p = history(&[&[a], &[], &[a]]);
-    let opts = native();
-    submit(&mut p, &opts);
-    p.sample();
-    let mut attempted = Vec::new();
-    assert!(!p.submit_frame(
-        10,
-        &opts,
-        |packet| {
-            let Input::Touch {
-                pointer: 4, phase, ..
-            } = packet
-            else {
-                panic!("unexpected packet")
-            };
-            attempted.push(phase);
-            attempted.len() != 2
-        },
-        |_| {}
-    ));
-    use TouchPhase::{Down, Up};
-    assert_eq!(attempted, [Down, Up, Up, Down, Up]);
-    assert_eq!(p.input.touch.count(), 0);
-}
-
-#[test]
-fn historical_swipe_opens_overlay_instead_of_clicking_after_lift() {
-    let mut p = history(&[
-        &[finger(0, 40, 150)],
-        &[finger(0, 300, 150)],
-        &[],
-        &[finger(1, 400, 120)],
-    ]);
-    let opts = FrameOptions::default();
-    submit(&mut p, &opts);
-    p.sample();
-    let (sent, events) = submit(&mut p, &opts);
-    assert_eq!(events, [LocalEvent::Gesture(Gesture::OpenOverlay)]);
-    assert!(!sent.iter().any(|i| matches!(i, Input::MouseButton { .. })));
-}
-
-#[test]
-fn historical_gesture_stops_before_following_tap_and_resume_skips_menu_history() {
-    let a = finger(0, 600, 340);
-    let mut p = history(&[&[a, finger(1, 640, 240), finger(2, 740, 300)], &[], &[a]]);
-    let mut opts = FrameOptions::default();
-    submit(&mut p, &opts);
-    p.sample();
-    let (sent, events) = submit(&mut p, &opts);
-    assert_eq!(events, [LocalEvent::Gesture(Gesture::ShowKeyboard)]);
-    assert!(sent.is_empty());
-    assert!(p.pause(|_| true));
-    p.sample();
-    assert_eq!(submit(&mut p, &opts), (vec![], vec![]));
-    opts.touch.keyboard_open = true;
-    for _ in 0..2 {
-        p.sample();
-        assert_eq!(submit(&mut p, &opts), (vec![], vec![]));
-    }
-    p.sample();
-    assert_eq!(submit(&mut p, &native()), (vec![], vec![]));
-}
-
-#[test]
-fn historical_virtual_tap_pulses_controller_without_forwarding_contact() {
-    let mut p = history(&[&[finger(1, 1170, 520)]]);
-    let profile = TouchProfile::default();
-    let opts = FrameOptions {
-        profile: Some(&profile),
-        ..native()
-    };
-    submit(&mut p, &opts);
-    p.sample();
-    assert!(
-        matches!(submit(&mut p, &opts).0.as_slice(), [Input::Controller(press), Input::Controller(release)]
-        if press.buttons == 0x1000 && release.buttons == 0)
     );
 }
 

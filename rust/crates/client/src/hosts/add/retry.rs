@@ -3,6 +3,14 @@
 //! new certificate or borrow a fallback address for the exchange.
 use super::*;
 
+pub(super) fn can_review(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.is::<crate::control::PairingRequired>()
+        || matches!(
+            error.downcast_ref::<artemis_transport::Error>(),
+            Some(artemis_transport::Error::Tls)
+        )
+}
+
 pub(crate) struct Forgotten {
     addition: Addition,
     old_pin: Vec<u8>,
@@ -71,14 +79,7 @@ impl Forgotten {
             return Err("Client identity changed".into());
         }
         let tls = |der: &[u8]| Desktop::paired(identity.cert_pem(), identity.key_pem(), der);
-        let pin = endpoint.pair_checked(
-            &plain,
-            &identity,
-            code,
-            cancel.clone(),
-            Some(tls(&self.old_pin)?),
-            tls,
-        )?;
+        let pin = endpoint.pair(&plain, &identity, code, cancel.clone(), tls)?;
         // Verify the new leaf and the server's paired state over this exact
         // route before offering any local change to the main thread.
         let verified = endpoint.connect_cancellable(tls(&pin)?, &cancel)?;
@@ -116,7 +117,7 @@ impl Recovered {
 
 #[cfg(test)]
 mod tests {
-    use crate::pair::can_review;
+    use super::can_review;
     use artemis_transport::Error;
     #[test]
     fn timeouts_and_connection_failures_do_not_offer_pin_replacement() {
@@ -124,9 +125,7 @@ mod tests {
             Error::Connection,
             Error::Timeout,
             Error::Cancelled,
-            Error::Tls,
             Error::TlsUnavailable,
-            Error::Status(503),
         ] {
             assert!(!can_review(&reason));
         }

@@ -1,4 +1,4 @@
-use crate::{sample::hid::Raw, Backend, Pads, Peripherals, Sample, TouchSnapshot};
+use crate::{sample::hid::Raw, Backend, Pads, Peripherals, Sample};
 use artemis_input::{ConsoleSample, Motors, MAX_CONTROLLERS};
 use std::{
     marker::PhantomData,
@@ -10,7 +10,6 @@ extern "C" {
     fn artemis_pad_open() -> u32;
     fn artemis_pad_sample(out: *mut Raw, capacity: u32) -> u32;
     fn artemis_pad_peripherals(out: *mut Peripherals);
-    fn artemis_pad_previous_touch(index: u32, out: *mut TouchSnapshot) -> u32;
     fn artemis_pad_console_start() -> u32;
     fn artemis_pad_console_read(out: *mut ConsoleSample) -> u32;
     fn artemis_pad_console_stop();
@@ -64,11 +63,6 @@ impl Backend for Libnx {
             artemis_pad_peripherals(&mut frame);
         }
         frame
-    }
-    fn previous_touch(&self, index: u32) -> Option<TouchSnapshot> {
-        let mut snapshot = TouchSnapshot::default();
-        // SAFETY: The Libnx guard owns this UI-thread snapshot until the next poll.
-        (unsafe { artemis_pad_previous_touch(index, &mut snapshot) } != 0).then_some(snapshot)
     }
     fn sample(&mut self, out: &mut [Sample; MAX_CONTROLLERS]) -> usize {
         let mut raw = [Raw::default(); MAX_CONTROLLERS];

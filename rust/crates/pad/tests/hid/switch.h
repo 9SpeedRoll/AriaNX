@@ -106,25 +106,18 @@ static Result hidGetSixAxisSensorHandles(HidSixAxisSensorHandle *h, s32 n,
 // Unused peripherals stay inactive.
 typedef struct { u64 timestamp0, sampling_number; float unk_x18[10]; } HidSevenSixAxisSensorState;
 typedef struct { u32 attributes, finger_id, x, y; } HidTouchState;
-typedef struct { u64 sampling_number; s32 count; HidTouchState touches[16]; } HidTouchScreenState;
+typedef struct { s32 count; HidTouchState touches[16]; } HidTouchScreenState;
 typedef struct { u64 sampling_number, keys[4], modifiers; } HidKeyboardState;
 typedef struct { u64 sampling_number; u32 attributes, buttons; s32 delta_x, delta_y, wheel_delta_x, wheel_delta_y; } HidMouseState;
 #define appletGetOperationMode() 1
 #define appletGetAppletResourceUserId() 1u
-static bool enable_touch;
-#define serviceDispatchIn(service, command, id, ...) ((void)(id), (u32)((command) != 21 && !(enable_touch && (command) == 11)))
+#define serviceDispatchIn(service, command, id, ...) ((void)(id), (u32)((command) != 21))
 #define hidInitializeSevenSixAxisSensor() 1u
 #define hidStartSevenSixAxisSensor() 1u
 #define hidStopSevenSixAxisSensor() ((void)0)
 #define hidFinalizeSevenSixAxisSensor() 0u
 #define hidGetSevenSixAxisSensorStates(out, n, count) 1u
-static HidTouchScreenState touch_ring[17];
-static size_t touch_samples;
-static size_t hidGetTouchScreenStates(HidTouchScreenState *out, size_t n) {
-    assert(touch_samples <= n);
-    memcpy(out, touch_ring, touch_samples * sizeof(*out));
-    return touch_samples;
-}
+#define hidGetTouchScreenStates(out, n) (memset(out, 0, sizeof(*(out))), 0u)
 #define hidGetKeyboardStates(out, n) (memset(out, 0, sizeof(*(out)) * (n)), 0u)
 static HidMouseState mouse_ring[17];
 static size_t mouse_samples;

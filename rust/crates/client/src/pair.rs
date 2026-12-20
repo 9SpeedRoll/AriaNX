@@ -68,16 +68,6 @@ pub fn generate_pin() -> Result<String> {
     }
 }
 
-/// Repair needs evidence from the previous pinned connection. Network
-/// errors, including an interrupted TLS handshake, are never that evidence.
-pub(crate) fn can_review(error: &(dyn std::error::Error + 'static)) -> bool {
-    error.is::<crate::control::PairingRequired>()
-        || matches!(
-            error.downcast_ref::<artemis_transport::Error>(),
-            Some(artemis_transport::Error::CertificateRejected)
-        )
-}
-
 impl Endpoint {
     pub fn pair<T: Transport>(
         &self,
@@ -87,39 +77,16 @@ impl Endpoint {
         cancel: Cancellation,
         authenticated: impl FnOnce(&[u8]) -> Result<T>,
     ) -> Result<Vec<u8>> {
-        self.pair_checked(plain, identity, pin, cancel, None, authenticated)
-    }
-
-    pub(crate) fn pair_checked<T: Transport>(
-        &self,
-        plain: &impl Transport,
-        identity: &Identity,
-        pin: &str,
-        cancel: Cancellation,
-        previous: Option<T>,
-        authenticated: impl FnOnce(&[u8]) -> Result<T>,
-    ) -> Result<Vec<u8>> {
         cancel.claim()?;
         // Bind all five steps and failure cleanup to this exact identity. An
         // unauthenticated /unpair must never target the original Switch client.
         let id = crate::credentials::client_id(identity.cert_pem());
-        let repair = previous.is_some();
         let mut started = false;
         let result = (|| -> Result<Vec<u8>> {
             let backend = Interruptible(plain, &cancel);
             let info = self.probe(&backend)?;
             if info.current_game != 0 {
                 return Err("Close the running game before pairing".into());
-            }
-            if let Some(pinned) = previous {
-                // gs_pair refuses an already-paired host. HTTP deliberately
-                // hides PairStatus, so check the final port over pinned TLS
-                // before any step that can trigger failure cleanup.
-                match self.connect_probed(pinned, info.https_port, &cancel) {
-                    Ok(_) => return Err("This host is already paired. Choose Connect.".into()),
-                    Err(error) if can_review(error.as_ref()) => cancel.check()?,
-                    Err(error) => return Err(error),
-                }
             }
             let mut pairing = Pairing::new(identity, pin, info.major_version)?;
             let mut exchange = |step: PairStep<'_>| -> Result<Vec<u8>> {
@@ -151,15 +118,7 @@ impl Endpoint {
             Ok(der.to_vec())
         })();
         let completed = cancel.outcome.set(false).is_ok();
-        // A lost reply during repair might mean the host accepted the old
-        // identity. Only explicit rejection, failed pairing proof or a user
-        // cancellation warrants unpairing that client.
-        let release = result.as_ref().is_err_and(|error| {
-            !repair
-                || error.is::<artemis_pairing::Error>()
-                || matches!(error.downcast_ref(), Some(artemis_host::Error::Rejected(_)))
-        });
-        if started && (!completed || release) && !cancel.stale_link() {
+        if started && (!completed || result.is_err()) && !cancel.stale_link() {
             // An ordinary Back should release the exchange. Never send cleanup
             // to the same local address on a replacement network.
             let cleanup = cancel.link.token();
@@ -264,37 +223,6 @@ mod tests {
             assert_eq!(*server.paths.borrow(), ["/serverinfo", "/pair", "/unpair"]);
         }
     }
-    #[test]
-    fn repair_does_not_send_unpair_after_a_lost_reply() {
-        struct LostReply;
-        impl Transport for LostReply {
-            fn send(&self, _: &str, request: &Request) -> Result<Vec<u8>> {
-                if request.path.starts_with("/serverinfo") {
-                    return Ok(include_str!("../../host/tests/server.xml")
-                        .replace("PairStatus>1", "PairStatus>0")
-                        .into_bytes());
-                }
-                assert!(request.path.starts_with("/pair?"), "unexpected cleanup");
-                Err(artemis_transport::Error::Timeout.into())
-            }
-        }
-        let endpoint = Endpoint::direct("test".parse().unwrap());
-        let error = endpoint
-            .pair_checked(
-                &LostReply,
-                &Identity::generate().unwrap(),
-                "0123",
-                Cancellation::default(),
-                Some(LostReply),
-                |_| panic!("no certificate received"),
-            )
-            .unwrap_err();
-        assert_eq!(
-            error.downcast_ref(),
-            Some(&artemis_transport::Error::Timeout)
-        );
-    }
-
     #[test]
     fn ui_and_worker_share_one_outcome() {
         let token = Cancellation::default();

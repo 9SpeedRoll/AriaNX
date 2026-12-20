@@ -49,11 +49,8 @@ static u64 retry_at[ID_COUNT];
 static bool first_sample;
 static u32 generation;
 static bool touch_enabled, mouse_enabled, keyboard_enabled;
-static bool mouse_seen, keyboard_seen, touch_seen;
-static u64 mouse_last, keyboard_last, touch_last;
-// One UI-thread owner. Keep libnx's 17 large touch records off the stack.
-static HidTouchScreenState screens[17];
-static size_t earlier_touches;
+static bool mouse_seen, keyboard_seen;
+static u64 mouse_last, keyboard_last;
 
 // The console fallback owns transfer memory from initialize to finalize.
 // A failed finalize leaves ownership uncertain. Do not initialize it twice.
@@ -108,8 +105,7 @@ Result artemis_pad_open(void) {
     touch_enabled = activate(11);
     mouse_enabled = activate(21);
     keyboard_enabled = activate(31);
-    mouse_seen = keyboard_seen = touch_seen = false;
-    earlier_touches = 0;
+    mouse_seen = keyboard_seen = false;
     first_sample = true;
     memset(devices, 0, sizeof(devices));
     for (unsigned i = 0; i < ID_COUNT; ++i)
@@ -198,8 +194,7 @@ static void retry_stop(unsigned i, bool force) {
 
 Result artemis_pad_suspend(void) {
     artemis_pad_console_stop();
-    mouse_seen = keyboard_seen = touch_seen = false;
-    earlier_touches = 0;
+    mouse_seen = keyboard_seen = false;
     Result first = 0;
     for (unsigned i = 0; i < ID_COUNT; ++i) {
         Result rc = pause_device(i);
@@ -318,12 +313,9 @@ typedef struct {
     s32 dx, dy, wheel_x, wheel_y;
     u32 buttons;
 } MouseRun;
-typedef struct { u32 id, x, y; } Finger;
-typedef struct { Finger touches[16]; u32 count; } TouchSnapshot;
-_Static_assert(sizeof(TouchSnapshot) == 196, "Rust TouchSnapshot ABI");
 typedef struct {
     struct { u64 bits[4], modifiers; } keys[17];
-    Finger touches[16];
+    struct { u32 id, x, y; } touches[16];
     s32 dx, dy, wheel_x, wheel_y;
     u32 buttons, key_count, touch_count, previous_count;
     MouseRun previous[16];
@@ -336,36 +328,19 @@ static s32 sum_delta(s32 a, s32 b) {
     return sum > INT32_MAX ? INT32_MAX : sum < INT32_MIN ? INT32_MIN : (s32)sum;
 }
 
-static u32 contacts(const HidTouchScreenState *screen, Finger *out) {
-    u32 count = 0;
-    for (s32 i = 0; i < screen->count && i < 16; ++i) {
-        const HidTouchState *t = &screen->touches[i];
-        if (t->attributes & HidTouchAttribute_End) continue;
-        out[count++] = (Finger){t->finger_id, t->x, t->y};
-    }
-    return count;
-}
-
-// Chronological, excluding screens[0] which is already in Peripherals.
-// A snapshot with zero contacts signals a lift, distinct from no history.
-u32 artemis_pad_previous_touch(u32 index, TouchSnapshot *out) {
-    if (index >= earlier_touches) return 0;
-    out->count = contacts(&screens[earlier_touches - index], out->touches);
-    return 1;
-}
-
 void artemis_pad_peripherals(Peripherals *out) {
     memset(out, 0, sizeof(*out));
-    size_t total = touch_enabled ? hidGetTouchScreenStates(screens, 17) : 0;
-    earlier_touches = 0;
-    if (total) {
-        out->touch_count = contacts(&screens[0], out->touches);
-        while (touch_seen && earlier_touches + 1 < total &&
-               screens[earlier_touches + 1].sampling_number > touch_last)
-            ++earlier_touches;
-        touch_last = screens[0].sampling_number;
+    HidTouchScreenState screen;
+    if (touch_enabled && hidGetTouchScreenStates(&screen, 1)) {
+        for (s32 i = 0; i < screen.count && i < 16; ++i) {
+            const HidTouchState *t = &screen.touches[i];
+            if (t->attributes & HidTouchAttribute_End) continue;
+            u32 index = out->touch_count++;
+            out->touches[index].id = t->finger_id;
+            out->touches[index].x = t->x;
+            out->touches[index].y = t->y;
+        }
     }
-    touch_seen = total != 0;
     HidKeyboardState keys[17];
     size_t n = keyboard_enabled ? hidGetKeyboardStates(keys, 17) : 0;
     if (n) {

@@ -26,21 +26,6 @@ impl Finger {
     }
 }
 
-/// An earlier touch sample. Empty contact lists carry release edges.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct TouchSnapshot {
-    pub touches: [Finger; 16],
-    pub count: u32,
-}
-const _: () = assert!(std::mem::size_of::<TouchSnapshot>() == 196);
-
-impl TouchSnapshot {
-    fn contacts(&self) -> &[Finger] {
-        &self.touches[..(self.count as usize).min(self.touches.len())]
-    }
-}
-
 /// Consecutive samples under the same physical button mask.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -136,11 +121,8 @@ impl State {
     }
 
     pub(super) fn observe_lifts(&mut self, raw: &Peripherals) {
-        self.retain_held(raw.contacts());
-    }
-
-    fn retain_held(&mut self, points: &[Finger]) {
-        self.ignored.retain(|id| points.iter().any(|p| p.id == *id));
+        self.ignored
+            .retain(|id| raw.contacts().iter().any(|p| p.id == *id));
     }
 
     pub fn released(&mut self, count: usize, raw: &Peripherals) {
@@ -229,10 +211,11 @@ impl<B: Backend> Pads<B> {
         mut send: impl FnMut(Input) -> bool,
         mut local: impl FnMut(LocalEvent),
     ) -> bool {
-        let ctx = options.touch;
+        let mut ctx = options.touch;
         if ctx.size.iter().any(|&s| s <= 0) {
             return false;
         }
+        ctx.controller_connected |= self.count > 0;
         let mode = (
             ctx.pointer.mode,
             ctx.native_touch,
@@ -246,15 +229,17 @@ impl<B: Backend> Pads<B> {
         {
             return false;
         }
-        let replay = std::mem::take(&mut self.touch_history_pending)
-            && !self.paused
-            && self.state.previous == Some(mode)
-            && !ctx.keyboard_open;
         self.state.previous = Some(mode);
         let raw = &self.peripherals;
         let state = &mut self.state;
         let mut ok = true;
-        let mut emit = |event| stream_input(event).is_some_and(&mut send);
+        let mut emit = |event| match event {
+            Event::Gesture(g) => {
+                local(LocalEvent::Gesture(g));
+                true
+            }
+            _ => stream_input(event).is_some_and(&mut send),
+        };
         let keyboard = &mut self.input.keyboard;
         // Expire shortcut modifiers before processing new USB presses.
         ok &= keyboard.poll(now_ms, &mut emit);
@@ -270,54 +255,8 @@ impl<B: Backend> Pads<B> {
             }
         }
 
-        // History belongs only to uninterrupted gameplay. A local gesture can
-        // transfer ownership to a menu before the newest sample in the ring.
-        if replay {
-            for index in 0..16 {
-                let Some(snapshot) = self.backend.previous_touch(index) else {
-                    break;
-                };
-                let mut opened = false;
-                ok &= self.submit_contacts(
-                    now_ms,
-                    options,
-                    Some(snapshot.contacts()),
-                    &mut send,
-                    |event| {
-                        opened |= matches!(event, LocalEvent::Gesture(_));
-                        local(event);
-                    },
-                );
-                if opened {
-                    return ok;
-                }
-            }
-        }
-        self.submit_contacts(now_ms, options, None, send, local) && ok
-    }
-
-    fn submit_contacts(
-        &mut self,
-        now_ms: u64,
-        options: &FrameOptions<'_>,
-        earlier: Option<&[Finger]>,
-        mut send: impl FnMut(Input) -> bool,
-        mut local: impl FnMut(LocalEvent),
-    ) -> bool {
-        let mut ctx = options.touch;
-        ctx.controller_connected |= self.count > 0;
-        let raw = &self.peripherals;
-        let state = &mut self.state;
-        let mut ok = true;
-        let mut emit = |event| match event {
-            Event::Gesture(g) => {
-                local(LocalEvent::Gesture(g));
-                true
-            }
-            _ => stream_input(event).is_some_and(&mut send),
-        };
-        let points = earlier.unwrap_or_else(|| raw.contacts());
-        state.retain_held(points);
+        let points = raw.contacts();
+        state.observe_lifts(raw);
         state
             .captures
             .retain(|id, _| points.iter().any(|p| p.id == *id));
@@ -362,54 +301,51 @@ impl<B: Backend> Pads<B> {
         }
         let assist =
             !state.pinching && ctx.pointer.mode.mouse_assist(free.len(), ctx.keyboard_open);
-        if earlier.is_none() {
-            let pad = self
-                .samples
-                .first()
-                .filter(|_| self.count != 0 && assist)
-                .map(|s| {
-                    let mut pad = s.pad;
-                    pad.buttons = pad.buttons.remap(&self.mapping.layout);
-                    (pad, self.mapping.deadzones)
-                });
-            let mouse = &mut self.input.mouse;
-            let mut run = |sample: MouseRun, pad| {
-                let physical = [1, 4, 2].map(|bit| sample.buttons & bit != 0);
-                ok &= mouse.stream(physical, pad, ctx.mouse, now_ms, &mut emit);
-                let [x, y] =
-                    (options.rotate)(sample.movement.map(|v| v as f32 * ctx.mouse.speed()));
-                ok &= mouse.movement(x, y, &mut emit);
-                if sample.wheel != [0, 0] {
-                    let [x, y] = sample.wheel.map(|v| v as f32);
-                    ok &= mouse.wheel(
-                        x,
-                        if ctx.mouse.invert_scroll { -y } else { y },
-                        now_ms,
-                        &mut emit,
-                    );
-                }
-            };
-            // Retain trigger ownership throughout, but sample stick scroll just
-            // once per pad frame. Never replay menu clicks on resume.
-            if !self.paused {
-                let buttons_only = pad.map(|(mut p, dead)| {
-                    p.left = [0.; 2];
-                    p.right = [0.; 2];
-                    (p, dead)
-                });
-                for &earlier in raw.previous.iter().take(raw.previous_count as usize) {
-                    run(earlier, buttons_only);
-                }
+        let pad = self
+            .samples
+            .first()
+            .filter(|_| self.count != 0 && assist)
+            .map(|s| {
+                let mut pad = s.pad;
+                pad.buttons = pad.buttons.remap(&self.mapping.layout);
+                (pad, self.mapping.deadzones)
+            });
+        let mouse = &mut self.input.mouse;
+        let mut run = |sample: MouseRun, pad| {
+            let physical = [1, 4, 2].map(|bit| sample.buttons & bit != 0);
+            ok &= mouse.stream(physical, pad, ctx.mouse, now_ms, &mut emit);
+            let [x, y] = (options.rotate)(sample.movement.map(|v| v as f32 * ctx.mouse.speed()));
+            ok &= mouse.movement(x, y, &mut emit);
+            if sample.wheel != [0, 0] {
+                let [x, y] = sample.wheel.map(|v| v as f32);
+                ok &= mouse.wheel(
+                    x,
+                    if ctx.mouse.invert_scroll { -y } else { y },
+                    now_ms,
+                    &mut emit,
+                );
             }
-            run(
-                MouseRun {
-                    movement: raw.movement,
-                    wheel: raw.wheel,
-                    buttons: raw.buttons,
-                },
-                pad,
-            );
+        };
+        // Retain trigger ownership throughout, but sample stick scroll just
+        // once per pad frame. Never replay menu clicks on resume.
+        if !self.paused {
+            let buttons_only = pad.map(|(mut p, dead)| {
+                p.left = [0.; 2];
+                p.right = [0.; 2];
+                (p, dead)
+            });
+            for &earlier in raw.previous.iter().take(raw.previous_count as usize) {
+                run(earlier, buttons_only);
+            }
         }
+        run(
+            MouseRun {
+                movement: raw.movement,
+                wheel: raw.wheel,
+                buttons: raw.buttons,
+            },
+            pad,
+        );
 
         let mut contact = |p: Finger, phase| {
             let [x, y] = p.normalized();
@@ -464,11 +400,6 @@ impl<B: Backend> Pads<B> {
                 }
             }
         }
-        // Earlier virtual presses merge against the last accepted controller,
-        // without resampling physical controls, motion, USB, or battery state.
-        if earlier.is_some() {
-            return (options.profile.is_none() || self.refresh_virtual(virtual_pad, send)) && ok;
-        }
         self.submit_merged(now_ms, assist, options.profile.is_some(), virtual_pad, send) && ok
     }
 
@@ -490,7 +421,7 @@ impl<B: Backend> Pads<B> {
         }
         let mut base = state.base;
         let mut reported = false;
-        let accepted = self.submit_controllers(now_ms, assist, |packet| {
+        let mut accepted = self.submit_controllers(now_ms, assist, |packet| {
             if let Input::Controller(c) = packet {
                 if c.number == 0 {
                     reported = true;
@@ -509,24 +440,19 @@ impl<B: Backend> Pads<B> {
             send(packet)
         });
         self.count = physical_count;
-        self.state.base = base;
-        (reported || self.refresh_virtual(virtual_pad, send)) && accepted
-    }
-
-    fn refresh_virtual(
-        &mut self,
-        virtual_pad: Virtual,
-        mut send: impl FnMut(Input) -> bool,
-    ) -> bool {
-        if let Some((base, last)) = self.state.base {
-            let merged = virtual_pad.merge(base);
-            if merged != last && self.input.controllers.announced(0) {
-                if !send(Input::Controller(merged)) {
-                    return false;
+        if !reported && self.input.controllers.announced(0) {
+            if let Some((c, last)) = base {
+                let merged = virtual_pad.merge(c);
+                if merged != last {
+                    if send(Input::Controller(merged)) {
+                        base = Some((c, merged));
+                    } else {
+                        accepted = false;
+                    }
                 }
-                self.state.base = Some((base, merged));
             }
         }
-        true
+        self.state.base = base;
+        accepted
     }
 }
