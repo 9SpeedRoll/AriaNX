@@ -20,6 +20,7 @@ enum Case {
     Cancel,
     CancelPin,
     Reappeared,
+    ChangedLink,
     RaceAtReview,
     RaceBeforeSave,
     Revoked,
@@ -49,6 +50,7 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
         Case::Cancel,
         Case::CancelPin,
         Case::Reappeared,
+        Case::ChangedLink,
         Case::RaceAtReview,
         Case::RaceBeforeSave,
         Case::Revoked,
@@ -71,7 +73,10 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
             lib.forget(0).unwrap();
         }
         let mut ui = Console::with_locale(lib, "en-US".into());
-        let rotated = matches!(case, Case::Rotated | Case::RaceBeforeSave);
+        let rotated = matches!(
+            case,
+            Case::Rotated | Case::RaceBeforeSave | Case::ChangedLink
+        );
         let server = if rotated { &replacement } else { &original };
         thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
@@ -140,6 +145,10 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
             assert!(pin.len() == 4 && pin.bytes().all(|c| c.is_ascii_digit()));
             tx.send(pin.to_owned()).unwrap();
             task.join().unwrap();
+            if case == Case::ChangedLink {
+                ui.network([10, 0, 0, 7], [255, 255, 255, 0]);
+                wait(&mut ui); // consume the invalidation, then drain the worker
+            }
             if case == Case::RaceBeforeSave {
                 credentials::save_pin(&dir, b"intervening pin").unwrap();
             }
@@ -165,7 +174,7 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
                 assert!(saved.hosts.list().is_empty());
                 assert_eq!(pin, b"intervening pin");
             }
-            Case::Cancel | Case::CancelPin => {
+            Case::Cancel | Case::CancelPin | Case::ChangedLink => {
                 assert!(saved.hosts.list().is_empty());
                 assert_eq!(pin, cert(&original).as_ref());
             }
@@ -174,6 +183,72 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
             credentials::load(&dir).unwrap().cert_pem(),
             identity.cert_pem()
         );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn changed_link_cannot_publish_a_new_or_replacement_pin_after_server_acceptance() {
+    let original = Identity::generate().unwrap();
+    let server = Identity::generate().unwrap();
+    let root = std::env::temp_dir().join(format!("artemis-link-pair-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for adding in [true, false] {
+        let home = root.join(if adding { "new" } else { "repair" });
+        let mut lib = Library::open(&home).unwrap();
+        let http = host::listen();
+        let https = host::listen();
+        let address = http.local_addr().unwrap().to_string();
+        let host = Host {
+            address: address.clone(),
+            ..Default::default()
+        };
+        let dir = home.join("key").join(host.credential_id());
+        if !adding {
+            lib.remember(host).unwrap();
+            credentials::load_or_create(&dir).unwrap();
+            credentials::save_pin(&dir, &cert(&original)).unwrap();
+        }
+        let mut ui = Console::with_locale(lib, "en-US".into());
+        thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            let task = scope.spawn(|| host::serve_add_or_pair(http, https, &server, adding, rx));
+            if adding {
+                ui.input(X).unwrap();
+                ui.take_action().unwrap();
+                ui.text(Some(&address)).unwrap();
+                wait(&mut ui);
+            } else {
+                for key in [R, DOWN, DOWN, A, A] {
+                    ui.input(key).unwrap();
+                }
+            }
+            let text = ui.render_text(false);
+            let pin = text
+                .split("Enter ")
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap();
+            tx.send(pin.to_owned()).unwrap();
+            task.join().unwrap();
+            ui.network([10, 0, 0, 1], [255, 255, 255, 0]);
+            wait(&mut ui);
+            wait(&mut ui);
+        });
+        assert!(ui.take_action().is_none());
+        let saved = Library::open(&home).unwrap();
+        if adding {
+            assert!(saved.hosts.list().is_empty());
+            assert!(!credentials::has_pin(&dir).unwrap());
+        } else {
+            assert_eq!(saved.hosts.list().len(), 1);
+            assert_eq!(
+                credentials::load_pin(&dir).unwrap(),
+                cert(&original).as_ref()
+            );
+        }
     }
     fs::remove_dir_all(root).unwrap();
 }

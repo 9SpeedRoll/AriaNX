@@ -53,6 +53,7 @@ pub(crate) struct Addition {
 
 pub(crate) enum AddOutcome {
     Host(Host),
+    Paired(Host, Box<PendingPin>),
     Review(Box<Forgotten>),
 }
 
@@ -221,7 +222,8 @@ impl Addition {
         cancel: Cancellation,
     ) -> Result<AddOutcome> {
         if let Some(pin) = pin {
-            self.target.pair(&pin, cancel)?;
+            let pending = self.target.stage_pair(&pin, cancel, false)?;
+            return Ok(AddOutcome::Paired(self.host, Box::new(pending)));
         } else {
             let old = self
                 .forgotten_slot

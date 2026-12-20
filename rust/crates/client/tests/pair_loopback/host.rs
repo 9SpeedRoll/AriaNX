@@ -256,3 +256,26 @@ pub fn serve_forgotten(
     info(&mut accept(&http), port, false);
     info(&mut tls(&https, &config), port, true);
 }
+
+pub fn serve_add_or_pair(
+    http: TcpListener,
+    https: TcpListener,
+    server: &Identity,
+    adding: bool,
+    retry: std::sync::mpsc::Receiver<String>,
+) {
+    let port = https.local_addr().unwrap().port();
+    if adding {
+        info(&mut accept(&http), port, false);
+    }
+    let pin = retry
+        .recv_timeout(std::time::Duration::from_secs(15))
+        .unwrap();
+    info(&mut accept(&http), port, false);
+    info(&mut accept(&http), port, false);
+    let client = exchange(&http, server, &pin);
+    let config = tls_config(server, &client);
+    let mut confirmation = tls(&https, &config);
+    assert!(request(&mut confirmation, "pair") == "phrase=pairchallenge");
+    reply(&mut confirmation, ACK);
+}

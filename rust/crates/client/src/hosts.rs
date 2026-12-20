@@ -272,6 +272,26 @@ pub struct Applications {
     pub identity: Option<artemis_host::HostIdentity>,
 }
 
+/// A successful exchange does not mutate trust until the UI also accepts
+/// the result for the network on which the request began.
+pub(crate) struct PendingPin {
+    dir: PathBuf,
+    routes: Routes,
+    previous: Option<Vec<u8>>,
+    client: Vec<u8>,
+    pin: Vec<u8>,
+}
+
+impl PendingPin {
+    pub(crate) fn save(self) -> Result<()> {
+        self.routes.manager()?;
+        if credentials::client_certificate(&self.dir)? != self.client {
+            return Err("Client identity changed".into());
+        }
+        credentials::install_pin_if(&self.dir, self.previous.as_deref(), &self.pin)
+    }
+}
+
 impl Target {
     pub fn has_pin(&self) -> Result<bool> {
         credentials::has_pin(&self.dir)
@@ -361,16 +381,28 @@ impl Target {
     }
 
     pub fn pair(&self, pin: &str, cancel: Cancellation) -> Result<()> {
-        self.pair_inner(pin, cancel, false)
+        self.stage_pair(pin, cancel, false)?.save()
     }
 
     /// Only call after an explicit user request to replace an existing pin.
     pub fn pair_again(&self, pin: &str, cancel: Cancellation) -> Result<()> {
-        self.pair_inner(pin, cancel, true)
+        self.stage_pair(pin, cancel, true)?.save()
     }
 
-    fn pair_inner(&self, pin: &str, cancel: Cancellation, renew: bool) -> Result<()> {
+    pub(crate) fn stage_pair(
+        &self,
+        pin: &str,
+        cancel: Cancellation,
+        renew: bool,
+    ) -> Result<PendingPin> {
         cancel.check()?;
+        let previous = self
+            .has_pin()?
+            .then(|| credentials::load_pin(&self.dir))
+            .transpose()?;
+        if !renew && previous.is_some() {
+            return Err("Directory already has a paired host".into());
+        }
         // Probe alternatives before consuming the single-use pairing token.
         // Never replay a PIN exchange against a second endpoint.
         let endpoint = self.preflight(&Desktop::plain(), &cancel)?;
@@ -383,7 +415,13 @@ impl Target {
         let peer = endpoint.pair(&Desktop::plain(), &identity, pin, cancel, |der| {
             Desktop::paired(identity.cert_pem(), identity.key_pem(), der)
         })?;
-        credentials::save_pin(&self.dir, &peer)
+        Ok(PendingPin {
+            dir: self.dir.clone(),
+            routes: self.routes.clone(),
+            previous,
+            client: identity.cert_pem().to_vec(),
+            pin: peer,
+        })
     }
 
     fn preflight(

@@ -478,6 +478,20 @@ impl Browser {
         true
     }
 
+    pub fn network_confirmation(&self) -> bool {
+        matches!(
+            self.prompt.as_ref().map(|p| &p.effect),
+            Some(
+                Effect::Pair(_)
+                    | Effect::RetryForgotten(_)
+                    | Effect::VerifyRoute { .. }
+                    | Effect::OpenFavorite { .. }
+                    | Effect::Launch(_)
+                    | Effect::Quit { .. }
+            )
+        )
+    }
+
     pub fn reviewing_forgotten(&self) -> bool {
         matches!(
             self.prompt.as_ref().map(|p| &p.effect),

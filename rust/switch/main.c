@@ -267,15 +267,34 @@ bool artemis_stream_tick(void) {
     return !(pump_events() & EventExit);
 }
 
-bool artemis_network(uint8_t *ip, uint8_t *mask) {
+// Keep IP and profile checks in one nifm session. Only the opaque profile
+// identifier leaves this function. Some firmware/services may omit it.
+bool artemis_browser_network(uint8_t *ip, uint8_t *mask, uint8_t *gateway, uint8_t *uuid) {
     if (R_FAILED(nifmInitialize(NifmServiceType_User))) return false;
-    uint32_t address, subnet;
-    Result rc = nifmGetCurrentIpConfigInfo(&address, &subnet, NULL, NULL, NULL);
+    uint32_t address, subnet, router;
+    Result rc = nifmGetCurrentIpConfigInfo(&address, &subnet, gateway ? &router : NULL, NULL, NULL);
+    if (R_SUCCEEDED(rc) && uuid) {
+        NifmNetworkProfileData profile;
+        _Static_assert(sizeof(profile.uuid) == 16, "Unexpected nifm profile UUID size");
+        if (R_SUCCEEDED(nifmGetCurrentNetworkProfile(&profile)))
+            memcpy(uuid, &profile.uuid, sizeof(profile.uuid));
+        else
+            memset(uuid, 0, sizeof(profile.uuid));
+        // Do not retain any other profile fields on the stack.
+        volatile uint8_t *bytes = (volatile uint8_t *)&profile;
+        for (size_t i = 0; i < sizeof(profile); i++) bytes[i] = 0;
+    }
     nifmExit();
     if (R_FAILED(rc)) return false;
     memcpy(ip, &address, sizeof(address));
     memcpy(mask, &subnet, sizeof(subnet));
+    if (gateway) memcpy(gateway, &router, sizeof(router));
     return true;
+}
+
+// Transport users need only the IPv4 subnet. Avoid extra IPC on that path.
+bool artemis_network(uint8_t *ip, uint8_t *mask) {
+    return artemis_browser_network(ip, mask, NULL, NULL);
 }
 
 bool artemis_open_web(const char *url) {

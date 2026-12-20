@@ -5,8 +5,28 @@ use artemis_host::{parse_pair, PairStep, Request};
 use artemis_pairing::{Identity, Pairing};
 use std::sync::{Arc, OnceLock};
 
+/// A new generation is installed on every observed network transition. A
+/// reconnect to the same address cannot make an older token current again.
+#[derive(Clone, Default)]
+pub(crate) struct Link(Arc<OnceLock<()>>);
+
+impl Link {
+    pub(crate) fn retire(&mut self) {
+        let _ = self.0.set(());
+        *self = Self::default();
+    }
+
+    pub(crate) fn token(&self) -> Cancellation {
+        Cancellation {
+            link: self.clone(),
+            ..Default::default()
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Cancellation {
+    link: Link,
     claimed: Arc<OnceLock<()>>,
     outcome: Arc<OnceLock<bool>>,
 }
@@ -15,8 +35,11 @@ impl Cancellation {
     pub fn cancel(&self) -> bool {
         self.outcome.set(true).is_ok()
     }
+    pub(crate) fn stale_link(&self) -> bool {
+        self.link.0.get().is_some()
+    }
     pub fn cancelled(&self) -> bool {
-        self.outcome.get() == Some(&true)
+        self.stale_link() || self.outcome.get() == Some(&true)
     }
     fn claim(&self) -> Result<()> {
         self.claimed
@@ -92,11 +115,13 @@ impl Endpoint {
             Ok(der.to_vec())
         })();
         let completed = cancel.outcome.set(false).is_ok();
-        if started && (!completed || result.is_err()) {
-            // Match gs_pair_cleanup: release the host's in-progress PIN exchange.
-            let _ = self.text(plain, None, Request::unpair());
+        if started && (!completed || result.is_err()) && !cancel.stale_link() {
+            // An ordinary Back should release the exchange. Never send cleanup
+            // to the same local address on a replacement network.
+            let cleanup = cancel.link.token();
+            let _ = self.text(&Interruptible(plain, &cleanup), None, Request::unpair());
         }
-        if !completed {
+        if !completed || cancel.stale_link() {
             return Err("Pairing cancelled".into());
         }
         result
@@ -128,6 +153,39 @@ mod tests {
                 _ => panic!("unexpected request"),
             })
         }
+    }
+
+    #[test]
+    fn link_change_suppresses_cleanup_on_the_new_lan() {
+        struct Switch(RefCell<Link>);
+        impl Transport for Switch {
+            fn send(&self, _: &str, req: &Request) -> Result<Vec<u8>> {
+                if req.path.starts_with("/serverinfo") {
+                    return Ok(include_bytes!("../../host/tests/server.xml").to_vec());
+                }
+                assert!(
+                    req.path.starts_with("/pair?"),
+                    "unexpected cleanup on a replacement LAN"
+                );
+                self.0.borrow_mut().retire();
+                Ok(Vec::new())
+            }
+        }
+        let server = Switch(RefCell::new(Link::default()));
+        let token = server.0.borrow().token();
+        let identity = Identity::generate().unwrap();
+        let endpoint = Endpoint::direct("test".parse().unwrap());
+        assert!(endpoint
+            .pair(
+                &server,
+                &identity,
+                "0472",
+                token.clone(),
+                |_| -> Result<Switch> { panic!() }
+            )
+            .is_err());
+        assert!(token.stale_link() && token.cancelled());
+        assert!(!server.0.borrow().token().cancelled());
     }
 
     #[test]

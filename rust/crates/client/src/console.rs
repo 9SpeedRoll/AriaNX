@@ -2,8 +2,10 @@
 //! streaming and web applets. The browser owns navigation and confirmations.
 use crate::control::{Connected, Result};
 use crate::desktop::Desktop;
-use crate::hosts::{AddInput, AddOutcome, Addition, Applications, Forgotten, Library, Recovered};
-use crate::pair::{generate_pin, Cancellation};
+use crate::hosts::{
+    AddInput, AddOutcome, Addition, Applications, Forgotten, Library, PendingPin, Recovered,
+};
+use crate::pair::{generate_pin, Cancellation, Link};
 use artemis_discovery::wol::{Broadcast, WakeOnLanOverridesStore};
 pub use artemis_discovery::DiscoveryCandidate;
 use artemis_host::App;
@@ -40,6 +42,7 @@ pub enum Action {
 mod integration;
 
 enum Text {
+    Retired,
     Address,
     Subnet(Subnet),
     Search,
@@ -55,7 +58,8 @@ enum Reply {
     Recovered(Box<Recovered>),
     Discovered(Vec<DiscoveryCandidate>, Vec<Subnet>),
     Checked(usize, artemis_host_ui::HostStatus),
-    Paired(usize),
+    PairAdded(Host, Box<PendingPin>),
+    Paired(usize, Box<PendingPin>),
     RouteReview(Box<crate::hosts::RouteReview>),
     RouteVerified(Box<crate::hosts::VerifiedRoute>),
     Apps(usize, Box<Applications>),
@@ -85,10 +89,13 @@ pub struct Console {
     apps: Option<Box<Applications>>,
     wol: Option<WakeOnLanOverridesStore>,
     network: Option<(Ipv4Addr, Ipv4Addr)>,
+    gateway: [u8; 4],
+    network_profile: Option<[u8; 16]>,
     pending: Option<Pending>,
     // A saved row number alone can refer to a different host after deletion.
     watched: Option<(usize, crate::hosts::Target)>,
     network_invalidated: bool,
+    link: Link,
     action: Option<Action>,
     profile_action: Option<ProfileAction>,
     text: Option<Text>,
@@ -136,10 +143,13 @@ impl Console {
             apps: None,
             wol,
             network: None,
+            gateway: [0; 4],
+            network_profile: None,
             discovery: None,
             pending: None,
             watched: None,
             network_invalidated: false,
+            link: Link::default(),
             action: None,
             profile_action: None,
             text: None,
@@ -218,6 +228,16 @@ impl Console {
     }
 
     pub fn network(&mut self, ip: [u8; 4], netmask: [u8; 4]) {
+        self.network_on(ip, netmask, [0; 4], [0; 16]);
+    }
+
+    pub(crate) fn network_on(
+        &mut self,
+        ip: [u8; 4],
+        netmask: [u8; 4],
+        gateway: [u8; 4],
+        uuid: [u8; 16],
+    ) {
         let ip = Ipv4Addr::from(ip);
         let mask = Ipv4Addr::from(netmask);
         let bits = u32::from(mask);
@@ -228,11 +248,43 @@ impl Console {
             && bits != 0
             && bits.leading_ones() == bits.count_ones())
         .then_some((ip, mask));
-        if old != self.network {
+        // Two saved networks can assign the very same IPv4 configuration.
+        // If the optional UUID is unavailable, remember the last known one
+        // only until disconnect or another definite interface change.
+        let profile = (self.network.is_some() && uuid != [0; 16]).then_some(uuid);
+        let gateway = if self.network.is_some() {
+            gateway
+        } else {
+            [0; 4]
+        };
+        let changed = old != self.network
+            || self.gateway != gateway
+            || self
+                .network_profile
+                .zip(profile)
+                .is_some_and(|(a, b)| a != b);
+        self.gateway = gateway;
+        if changed || profile.is_some() {
+            self.network_profile = profile;
+        }
+        if changed {
+            self.link.retire();
             self.browser.clear_status();
-            if self.watched.is_some() || self.forgotten.is_some() {
+            if self.watched.is_some()
+                || self.pending.as_ref().is_some_and(|p| p.cancel.stale_link())
+                || self.shortcut.is_some()
+                || self.browser.network_confirmation()
+                || self.browser.page() == artemis_host_ui::Page::Discovery
+                || matches!(self.text, Some(Text::Address | Text::Subnet(_)))
+            {
                 self.forgotten = None;
+                self.route_review = None;
+                let keyboard_open = self.text.is_some() && self.action.is_none();
                 self.expire_connection();
+                if keyboard_open {
+                    // Drain the applet's result without acting on stale text.
+                    self.text = Some(Text::Retired);
+                }
                 // update_network can run between hit testing the old app grid
                 // and input dispatch. Do not reinterpret that tap on Hosts.
                 self.network_invalidated = true;
@@ -276,6 +328,7 @@ impl Console {
         let field = self.text.take().ok_or("No active keyboard")?;
         let Some(value) = value else { return Ok(()) };
         match field {
+            Text::Retired => (),
             Text::Address => self.add(AddInput::typed(value)?)?,
             Text::Subnet(network) => self.add(AddInput::subnet(value, network)?)?,
             Text::Search => self.browser.search(value),
@@ -290,10 +343,18 @@ impl Console {
         message: impl Into<String>,
         work: impl FnOnce(Cancellation) -> Result<Reply> + Send + 'static,
     ) -> Result<()> {
+        self.start_with(self.link.token(), message, work)
+    }
+
+    fn start_with(
+        &mut self,
+        cancel: Cancellation,
+        message: impl Into<String>,
+        work: impl FnOnce(Cancellation) -> Result<Reply> + Send + 'static,
+    ) -> Result<()> {
         if self.pending.is_some() {
             return Err("Already busy".into());
         }
-        let cancel = Cancellation::default();
         let token = cancel.clone();
         let task = Builder::new()
             .stack_size(2 * 1024 * 1024)
@@ -407,17 +468,18 @@ impl Console {
             return self.load_apps(index);
         }
         let pin = generate_pin()?;
+        let snapshot = target.clone();
         self.start(
             format!("Enter {pin} on the host.    B  Cancel"),
             move |cancel| {
-                if renew {
-                    target.pair_again(&pin, cancel)?;
-                } else {
-                    target.pair(&pin, cancel)?;
-                }
-                Ok(Reply::Paired(index))
+                Ok(Reply::Paired(
+                    index,
+                    Box::new(target.stage_pair(&pin, cancel, renew)?),
+                ))
             },
-        )
+        )?;
+        self.watched = Some((index, snapshot));
+        Ok(())
     }
 
     fn load_apps(&mut self, index: usize) -> Result<()> {
@@ -549,12 +611,22 @@ impl Console {
         if !self.pending.as_ref().is_some_and(|p| p.task.is_finished()) {
             return false;
         }
+        // A fast operation can finish between the platform's periodic polls.
+        // Read the live interface before consuming any new route or pin.
+        #[cfg(target_os = "horizon")]
+        crate::switch::update_network(self);
         let pending = self.pending.take().unwrap();
-        self.message.clear();
         let result = pending
             .task
             .join()
             .unwrap_or_else(|_| Err("Network worker stopped".into()));
+        if pending.cancel.stale_link() {
+            // Even an exchange that won the Back/cancel race belongs to the
+            // previous network. Do not save, reopen Apps, or follow up Quit.
+            self.network_invalidated = false;
+            return true;
+        }
+        self.message.clear();
         if pending.cancel.cancelled() || result.is_err() {
             self.shortcut = None;
             if pending.refreshing {
@@ -599,6 +671,7 @@ impl Console {
                 self.start(message, move |cancel| {
                     Ok(match addition.authenticate(pin, cancel)? {
                         AddOutcome::Host(host) => Reply::Found(host),
+                        AddOutcome::Paired(host, pin) => Reply::PairAdded(host, pin),
                         AddOutcome::Review(review) => Reply::Forgotten(review),
                     })
                 })?;
@@ -624,7 +697,21 @@ impl Console {
                 self.browser
                     .checked(model(&self.library, None, self.wol.as_ref()), index, status);
             }
-            Reply::Paired(index) => self.load_apps(index)?,
+            Reply::PairAdded(host, pin) => {
+                pin.save()?;
+                self.apply(Reply::Found(host))?;
+            }
+            Reply::Paired(index, pin) => {
+                if !self
+                    .watched
+                    .as_ref()
+                    .is_some_and(|(i, target)| *i == index && target.current(&self.library, index))
+                {
+                    return Err("Host no longer available.".into());
+                }
+                pin.save()?;
+                self.load_apps(index)?;
+            }
             Reply::RouteReview(review) => {
                 review.check_selection(&self.library)?;
                 if self.browser.host_index() != review.host
@@ -961,18 +1048,22 @@ impl Console {
                     .ok_or("Unknown host")?
                     .credential_id();
                 let cover = self.art.cover(&key, &app);
-                self.start("Writing shortcut to SD card...", move |cancel| {
-                    cancel.check()?;
-                    crate::launch_links::create_forwarder(
-                        &source,
-                        Path::new("sdmc:/switch"),
-                        &hosts,
-                        host,
-                        &app,
-                        cover.as_ref().map(|a| a.pixels()),
-                    )?;
-                    Ok(Reply::Shortcut)
-                })?;
+                self.start_with(
+                    Cancellation::default(),
+                    "Writing shortcut to SD card...",
+                    move |cancel| {
+                        cancel.check()?;
+                        crate::launch_links::create_forwarder(
+                            &source,
+                            Path::new("sdmc:/switch"),
+                            &hosts,
+                            host,
+                            &app,
+                            cover.as_ref().map(|a| a.pixels()),
+                        )?;
+                        Ok(Reply::Shortcut)
+                    },
+                )?;
             }
             Effect::Launch(request) => {
                 self.art.clear();
@@ -1073,6 +1164,111 @@ mod tests {
             assert!(Instant::now() < end, "{}", ui.render());
             thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn link_change_retires_completed_scan_and_old_discovery_taps() {
+        let home = Home::new("discovery-link");
+        let mut ui = home.open();
+        let first = [10, 0, 0, 1];
+        let next = [10, 0, 1, 2];
+        let mask = [255, 255, 255, 0];
+        ui.network(first, mask);
+        ui.set_discovery(|_| Ok(vec![DiscoveryCandidate::direct("192.0.2.9:47989")]));
+        ui.discover().unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ui.pending.as_ref().unwrap().task.is_finished() {
+            assert!(Instant::now() < end);
+            thread::sleep(Duration::from_millis(2));
+        }
+        ui.network(next, mask);
+        ui.network(first, mask);
+        wait(&mut ui);
+        assert!(!ui.render().contains("192.0.2.9"));
+        assert!(ui.message.contains("Connection closed"));
+        ui.discover().unwrap();
+        ui.network(first, mask);
+        wait(&mut ui);
+        assert!(ui.render().contains("192.0.2.9"));
+        ui.network(next, mask);
+        ui.touch(artemis_display::Action::Activate(0)).unwrap();
+        assert!(!ui.render().contains("192.0.2.9"));
+        assert!(ui.pending.is_none() && ui.take_action().is_none());
+    }
+
+    #[test]
+    fn same_ip_link_checks_ignore_missing_profile_but_reject_profile_or_gateway_changes() {
+        let home = Home::new("network-profile");
+        let mut ui = home.open();
+        let ip = [10, 0, 0, 4];
+        let mask = [255, 255, 255, 0];
+        let router = [10, 0, 0, 1];
+        ui.network_on(ip, mask, router, [0; 16]);
+        let token = ui.link.token();
+        for id in [1, 0, 1, 0] {
+            ui.network_on(ip, mask, router, [id; 16]);
+            assert!(!token.stale_link());
+        }
+        ui.apply(Reply::Discovered(
+            vec![DiscoveryCandidate::direct("10.0.0.2:47989")],
+            vec![],
+        ))
+        .unwrap();
+        ui.network_on(ip, mask, router, [2; 16]);
+        assert!(token.stale_link());
+        ui.input(A).unwrap();
+        assert!(ui.pending.is_none() && ui.take_action().is_none());
+        assert!(!ui.render().contains("10.0.0.2"));
+        let token = ui.link.token();
+        ui.network_on(ip, mask, [10, 0, 0, 2], [0; 16]);
+        assert!(token.stale_link());
+        let token = ui.link.token();
+        ui.network_on(ip, mask, [10, 0, 0, 2], [3; 16]);
+        assert!(!token.stale_link());
+    }
+
+    #[test]
+    fn link_change_drains_only_network_keyboard_and_discards_pair_confirmation() {
+        let home = Home::new("keyboard-link");
+        let mut ui = home.open();
+        let mask = [255, 255, 255, 0];
+        let ip = [10, 0, 0, 4];
+        ui.input(X).unwrap();
+        ui.take_action().unwrap();
+        ui.network(ip, mask);
+        ui.text(Some("10.0.0.99")).unwrap();
+        assert!(ui.pending.is_none() && ui.text.is_none());
+        assert!(ui.poll());
+        let subnet = Subnet {
+            cidr: "10.0.0.0/8".into(),
+            input_prefix: "10.".into(),
+            peer_id: "router".into(),
+            via: "Router".into(),
+        };
+        ui.apply(Reply::Discovered(vec![], vec![subnet])).unwrap();
+        ui.input(A).unwrap();
+        ui.take_action().unwrap();
+        ui.network([0; 4], [0; 4]);
+        ui.text(None).unwrap();
+        assert!(ui.poll());
+        assert!(ui.pending.is_none() && ui.text.is_none());
+        ui.apply(Reply::Found(Host {
+            address: "127.0.0.1".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+        for key in [R, DOWN, DOWN, A] {
+            ui.input(key).unwrap();
+        }
+        assert!(ui.page().confirmation.is_some());
+        ui.network(ip, mask);
+        ui.touch(artemis_display::Action::Confirm).unwrap();
+        assert!(ui.page().confirmation.is_none() && ui.pending.is_none());
+        ui.keyboard(Text::Host(0), "Rename host", String::new());
+        ui.take_action().unwrap();
+        ui.network([0; 4], [0; 4]);
+        ui.text(Some("Local rename")).unwrap();
+        assert_eq!(ui.library.hosts.list()[0].hostname, "Local rename");
     }
 
     #[test]

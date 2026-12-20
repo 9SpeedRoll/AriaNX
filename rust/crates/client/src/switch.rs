@@ -17,7 +17,8 @@ extern "C" {
     fn artemis_resume_console() -> bool;
     pub(crate) fn artemis_console_ready() -> bool;
     fn artemis_poll_input() -> u64;
-    fn artemis_network(ip: *mut u8, mask: *mut u8) -> bool;
+    fn artemis_browser_network(ip: *mut u8, mask: *mut u8, gateway: *mut u8, uuid: *mut u8)
+        -> bool;
     fn artemis_open_web(url: *const c_char) -> bool;
     fn artemis_host_keyboard(
         title: *const c_char,
@@ -118,9 +119,18 @@ fn keyboard(title: &str, initial: &str) -> Option<String> {
 pub(crate) fn update_network(ui: &mut Console) -> bool {
     let mut ip = [0; 4];
     let mut mask = [0; 4];
-    // SAFETY: nifm writes exactly two IPv4 addresses on success.
-    if unsafe { artemis_network(ip.as_mut_ptr(), mask.as_mut_ptr()) } {
-        ui.network(ip, mask);
+    let mut gateway = [0; 4];
+    let mut uuid = [0; 16];
+    // SAFETY: the native helper writes three IPv4 addresses and a 16-byte UUID.
+    if unsafe {
+        artemis_browser_network(
+            ip.as_mut_ptr(),
+            mask.as_mut_ptr(),
+            gateway.as_mut_ptr(),
+            uuid.as_mut_ptr(),
+        )
+    } {
+        ui.network_on(ip, mask, gateway, uuid);
         true
     } else {
         ui.network([0; 4], [0; 4]);
@@ -249,7 +259,11 @@ fn perform(
     debug: &mut DebugView,
 ) -> Result<bool> {
     match action {
-        Action::Keyboard { title, initial } => ui.text(keyboard(&title, &initial).as_deref())?,
+        Action::Keyboard { title, initial } => {
+            let text = keyboard(&title, &initial);
+            update_network(ui);
+            ui.text(text.as_deref())?;
+        }
         Action::Preferences { host } => {
             let source = ui
                 .executable()
@@ -473,6 +487,11 @@ fn run(args: &[u8]) -> i32 {
             break;
         }
         let keys = ui.buttons(keys);
+        use artemis_host_ui::keys::{A, L, R, X, Y, ZL};
+        // Back and Plus may also release a pending PIN exchange.
+        if keys & (A | B | L | R | X | Y | ZL | PLUS) != 0 {
+            update_network(&mut ui);
+        }
         let input = if keys == 0 {
             let Some(action) = window.0.as_mut().and_then(|d| d.poll_touch(&mut page)) else {
                 continue;
@@ -488,9 +507,6 @@ fn run(args: &[u8]) -> i32 {
                 None => Ok(true),
             }
         } else {
-            if keys & (artemis_host_ui::keys::Y | artemis_host_ui::keys::L) != 0 {
-                update_network(&mut ui);
-            }
             ui.input(keys | ((keys >> 4 | keys >> 8) & 0xf000))
         };
         let result = input.and_then(|active| {
