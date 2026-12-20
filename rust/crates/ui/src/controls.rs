@@ -81,6 +81,7 @@ pub enum Field {
     ShowWebConfig,
     ShowPerformance,
     DebugView,
+    RenderTrace,
     CheckUpdate,
     RecordLogs,
     UploadLogs,
@@ -349,6 +350,7 @@ pub enum Effect {
     SwapAb(bool),
     SwapXy(bool),
     DebugView(bool),
+    RenderTrace(bool),
     PacketPrompt {
         current: i32,
     },

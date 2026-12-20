@@ -27,6 +27,7 @@ extern "C" {
         out: *mut c_char,
         capacity: usize,
     ) -> bool;
+    fn ar_video_set_trace(enabled: bool);
 }
 
 /// Exclusive use of the default window. Release before entering playback.
@@ -240,6 +241,11 @@ fn effect(
         Effect::None | Effect::SwapAb(_) | Effect::SwapXy(_) => Ok(true),
         Effect::DebugView(enabled) => {
             debug.set_enabled(enabled);
+            Ok(true)
+        }
+        Effect::RenderTrace(enabled) => {
+            // SAFETY: libnx exposes the native renderer trace setter globally.
+            unsafe { ar_video_set_trace(enabled) };
             Ok(true)
         }
         Effect::Action(artemis_ui::Field::CheckUpdate) => updates(library, executable, window),
@@ -514,6 +520,8 @@ fn run(args: &[u8]) -> i32 {
     let mut logging = Logging::open(&library).ok();
     let mut debug = DebugView::default();
     debug.set_enabled(library.settings.global.write_log);
+    // SAFETY: libnx exposes the native renderer trace setter globally.
+    unsafe { ar_video_set_trace(library.settings.global.render_trace) };
     let mut ui = Console::new(library);
     debug.network(update_network(&mut ui));
     if let Err(e) = ui.launch_args(args) {
