@@ -10,7 +10,31 @@ use artemis_discovery::wol::normalize_mac_address as mac;
 use artemis_host::{App, ServerInfo};
 use artemis_host_ui::LaunchAction;
 use artemis_library::{forwarder_args, HostLibrary, LaunchRequest, DEEP_LINK_SCHEME};
-use std::fmt::Write;
+use std::{fmt::Write, path::PathBuf};
+
+pub const RUST_NRO: &str = "sdmc:/switch/Aria-Rust/Aria-Rust.nro";
+const SHORTCUT_PREFIX: &str = "Aria-Rust-";
+
+/// Accept the two argv[0] forms used by libnx launchers. Do not turn a
+/// different NRO, alias or path traversal into a shortcut source.
+pub(crate) fn switch_executable(name: &str) -> Option<PathBuf> {
+    let relative = name.strip_prefix("sdmc:").unwrap_or(name);
+    if relative == RUST_NRO.strip_prefix("sdmc:")? {
+        return Some(RUST_NRO.into());
+    }
+    let (stem, file) = relative.strip_prefix("/switch/")?.split_once('/')?;
+    let (host, id) = stem.strip_prefix(SHORTCUT_PREFIX)?.split_once('-')?;
+    if file.strip_suffix(".nro")? != stem
+        || host.len() != 16
+        || !host.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        || !id.bytes().all(|b| b.is_ascii_digit())
+        || id.starts_with('0')
+        || id.parse::<i32>().is_err()
+    {
+        return None;
+    }
+    Some(format!("sdmc:{relative}").into())
+}
 
 pub const MAX_ARGV: usize = 8192;
 const INPUT_ONLY: &str = "8CB5C136-DA67-4F99-B4A1-F9CD35005CF4";
@@ -309,7 +333,7 @@ pub fn forwarder(hosts: &HostLibrary, index: usize, app: &App) -> Option<Forward
         return None;
     }
     let url = format!("{}&appname={}", launch_url(host, app.id), encode(&app.name));
-    let argv = std::iter::once("Artemis-Switch.nro")
+    let argv = std::iter::once(RUST_NRO)
         .chain(args.split_ascii_whitespace())
         .collect::<Vec<_>>();
     let parsed = parse_args(&argv)?;
@@ -323,26 +347,21 @@ pub fn forwarder(hosts: &HostLibrary, index: usize, app: &App) -> Option<Forward
 }
 
 impl Forwarder {
-    /// Format the target stored by Switch forwarders, retaining paths with spaces.
+    /// A libnx argument string for an existing launcher targeting the primary
+    /// Rust NRO. Never pass this string through a command shell.
     pub fn switch_target(&self, nro: &str) -> Option<String> {
-        let path = nro.strip_prefix("sdmc:").unwrap_or(nro);
-        if !path.starts_with('/')
-            || !path.ends_with(".nro")
-            || path.contains(['"', ':', '\\'])
-            || path.chars().any(char::is_control)
-            || path
-                .split('/')
-                .skip(1)
-                .any(|p| matches!(p, "" | "." | ".."))
+        if switch_executable(nro)?.to_str()? != RUST_NRO
+            || self.args.len() > MAX_ARGV - RUST_NRO.len() - 2
+            || self.args.contains('"')
         {
             return None;
         }
-        let mut executable = format!("sdmc:{path}");
-        if path.contains(' ') {
-            executable = format!("\"{executable}\"");
-        }
-        let target = format!("{executable} {}", self.args);
-        (target.len() < MAX_ARGV).then_some(target)
+        // The fields are public. Recheck that argv and the URL describe the
+        // same selection before handing either to a launcher.
+        let target = format!("{RUST_NRO} {}", self.args);
+        let args = target.split(' ').take(9).collect::<Vec<_>>();
+        let request = parse_args(&args)?;
+        (request.app_id > 0 && request == parse_url(&self.url)?).then_some(target)
     }
 }
 
@@ -445,14 +464,12 @@ mod tests {
                 .ends_with("--appid=7 --appname=Game&#160;&&#160;Café&#160;日本"));
             assert!(target.url.contains("Game%20%26%20Caf%C3%A9"));
             let line = target
-                .switch_target("/switch/My Apps/Artemis-Switch.nro")
+                .switch_target("/switch/Aria-Rust/Aria-Rust.nro")
                 .unwrap();
-            assert!(line.starts_with("\"sdmc:/switch/My Apps/Artemis-Switch.nro\" "));
-            assert!(target.switch_target("/switch/../bad.nro").is_none());
-            let packed = format!(
-                "sdmc:/switch/My Apps/Artemis-Switch.nro\0{}\0",
-                target.args.replace(' ', "\0")
-            );
+            assert_eq!(line, format!("{RUST_NRO} {}", target.args));
+            assert_eq!(target.switch_target(RUST_NRO).unwrap(), line);
+            // argvSetup splits this exact unquoted libnx format on spaces.
+            let packed = format!("{}\0", line.replace(' ', "\0"));
             for request in [
                 Pending::parse(packed.as_bytes(), &hosts),
                 Pending::from_url(&target.url, &hosts),
@@ -465,6 +482,46 @@ mod tests {
                 assert_eq!(action.app, app);
                 assert!(action.input_only && !action.resume);
             }
+        }
+    }
+
+    #[test]
+    fn only_canonical_rust_executables_can_be_shortcut_sources() {
+        let mut target = forwarder(&hosts(), 0, &app()).unwrap();
+        let stem = "Aria-Rust-0123456789abcdef-7";
+        let shortcut = format!("/switch/{stem}/{stem}.nro");
+        let sd = format!("sdmc:{shortcut}");
+        for path in [shortcut.as_str(), &sd] {
+            assert_eq!(switch_executable(path), Some(PathBuf::from(&sd)));
+            // Existing shortcuts already bind a host/app. Don't override it.
+            assert!(target.switch_target(path).is_none());
+        }
+        for path in [
+            "sdmc:/switch/Artemis-Switch/Artemis-Switch.nro",
+            "sdmc:/switch/Artemis-Rust/Artemis-Rust.nro",
+            "/switch/Artemis-Switch.nro",
+            "sdmc:/switch/Aria-Rust/../Artemis-Switch.nro",
+            "sdmc:/switch//Aria-Rust/Aria-Rust.nro",
+            "/switch/Aria-Rust/Aria-Rust.nro --appid=8",
+            "/switch/Aria-Rust/Aria-Rust.nro\0",
+            &format!("/switch/{stem}/Aria-Rust.nro"),
+            &shortcut.replace("abcdef", "abc/ef"),
+            &shortcut.replace("-7", "-2147483648"),
+            &shortcut.replace("-7", "-07"),
+            &shortcut.replace("-7", "-0"),
+        ] {
+            assert_eq!(switch_executable(path), None, "{path:?}");
+            assert!(target.switch_target(path).is_none());
+        }
+        let original = target.args.clone();
+        for args in [
+            original.replace("appid=7", "appid=8"),
+            format!("{original} --appid=7"),
+            format!("{original}\0"),
+            "x".repeat(MAX_ARGV),
+        ] {
+            target.args = args;
+            assert!(target.switch_target(RUST_NRO).is_none());
         }
     }
 

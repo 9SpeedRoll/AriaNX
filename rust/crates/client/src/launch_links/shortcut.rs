@@ -1,7 +1,7 @@
 //! Install-free hbmenu shortcuts. The program segments and RomFS are copied
-//! verbatim from the running Artemis NRO. Only the copy gets new assets and a
+//! verbatim from the running Aria-Rust NRO. Only the copy gets new assets and a
 //! bounded launch record after them. No system title or external key required.
-use super::{launch_url, App, HostLibrary, Pending, MAX_ARGV};
+use super::{launch_url, App, HostLibrary, Pending, MAX_ARGV, SHORTCUT_PREFIX};
 use artemis_update::verify_nro;
 use image::{codecs::jpeg::JpegEncoder, imageops, ExtendedColorType, Rgb, RgbImage};
 use std::{
@@ -13,6 +13,10 @@ use std::{
 // libnx switch/nro.h and switch/nacp.h.
 const ASET: usize = 0x38;
 const NACP: usize = 0x4000;
+const MAIN_TITLE: &str = "Aria-Rust";
+const TITLE_PREFIX: &str = "Aria-Rust  /  ";
+const AUTHOR: &[u8] = b"9SpeedRoll\0";
+const RUST_ICON: &[u8] = include_bytes!("../../../../switch/assets/artemis-rust.jpg");
 const V1: &[u8; 16] = b"ArtemisShortcut1";
 const MAGIC: &[u8; 16] = b"ArtemisShortcut2";
 const ID_LEN: usize = 64;
@@ -21,7 +25,7 @@ const MAX_FILE: u64 = 256 * 1024 * 1024;
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Invalid Artemis shortcut or NRO",
+        "Invalid Aria-Rust shortcut or NRO",
     )
 }
 
@@ -52,6 +56,25 @@ impl Layout {
             return Err(invalid());
         }
         let nacp = program + field(24);
+        // Both clients share an author. Check the title as well so a renamed
+        // C++ NRO cannot become a Rust shortcut. This is a namespace check,
+        // not a trust decision about the program or its launch record.
+        let mut slot = [0; 0x300];
+        file.seek(SeekFrom::Start(nacp))?;
+        file.read_exact(&mut slot)?;
+        let end = slot[..0x200]
+            .iter()
+            .position(|&v| v == 0)
+            .ok_or_else(invalid)?;
+        let title = std::str::from_utf8(&slot[..end]).map_err(|_| invalid())?;
+        if !slot[0x200..].starts_with(AUTHOR)
+            || (title != MAIN_TITLE
+                && !title
+                    .strip_prefix(TITLE_PREFIX)
+                    .is_some_and(|s| valid_identity(s, "")))
+        {
+            return Err(invalid());
+        }
         let romfs = program + field(40);
         let romfs_size = field(48);
         let end = (nacp + NACP as u64).max(romfs + romfs_size);
@@ -136,7 +159,7 @@ fn valid_identity(title: &str, uuid: &str) -> bool {
 // The application cache already decoded the image under its resource limits.
 fn icon(cover: Option<&[u8]>) -> io::Result<Vec<u8>> {
     let Some(bytes) = cover.filter(|rgba| rgba.len() == 300 * 400 * 4) else {
-        return Ok(include_bytes!("../../../../../resources/img/moonlight_icon.jpg").to_vec());
+        return Ok(RUST_ICON.to_vec());
     };
     let square = RgbImage::from_fn(300, 300, |x, y| {
         let i = ((y + 50) * 300 + x) as usize * 4;
@@ -158,22 +181,42 @@ fn copy(file: &mut File, offset: u64, len: u64, out: &mut File) -> io::Result<()
     Ok(())
 }
 
-fn metadata(file: &mut File, layout: &Layout, app: &App) -> io::Result<Vec<u8>> {
+fn metadata(file: &mut File, layout: &Layout, title: &str) -> io::Result<Vec<u8>> {
     file.seek(SeekFrom::Start(layout.nacp))?;
     let mut bytes = vec![0; NACP];
     file.read_exact(&mut bytes)?;
-    const AUTHOR: &[u8] = b"9SpeedRoll\0";
-    if !bytes[0x200..].starts_with(AUTHOR) {
-        return Err(invalid());
-    }
-    let title = format!("Artemis  /  {}", app.name);
-    let name = &title.as_bytes()[..title.floor_char_boundary(0x1ff)];
+    let name = title.as_bytes();
     for slot in bytes[..0x3000].as_chunks_mut::<0x300>().0 {
         slot.fill(0);
         slot[..name.len()].copy_from_slice(name);
         slot[0x200..0x200 + AUTHOR.len()].copy_from_slice(AUTHOR);
     }
     Ok(bytes)
+}
+
+/// Publish the NRO last. Track only files we created, including a sidecar that
+/// failed to flush. Leave any pre-existing files alone on failure.
+fn publish(partial: &Path, path: &Path, jpeg: &[u8], manifest: &[u8]) -> io::Result<()> {
+    let mut created = Vec::with_capacity(2);
+    let result = (|| {
+        for (name, data) in [("icon.jpg", jpeg), ("launch.json", manifest)] {
+            let sidecar = path.with_file_name(name);
+            let mut out = File::create_new(&sidecar)?;
+            created.push(sidecar);
+            out.write_all(data)?;
+            out.sync_all()?;
+        }
+        if path.try_exists()? {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(partial, path)
+    })();
+    if result.is_err() {
+        for file in created {
+            let _ = fs::remove_file(file);
+        }
+    }
+    result
 }
 
 /// After explicit confirmation, run on a joined worker. Pass the running NRO,
@@ -236,7 +279,9 @@ fn write_forwarder(
     }
     let credential = host.credential_id();
     let (mut file, layout) = open(source)?;
-    let nacp = metadata(&mut file, &layout, app)?;
+    let title = format!("{TITLE_PREFIX}{}", app.name.trim());
+    let title = &title[..title.floor_char_boundary(0x1ff)];
+    let nacp = metadata(&mut file, &layout, title)?;
     let jpeg = icon(cover)?;
     let mut assets = [0; ASET];
     assets[..4].copy_from_slice(b"ASET");
@@ -253,11 +298,25 @@ fn write_forwarder(
         assets[i + 8..i + 16].copy_from_slice(&size.to_le_bytes());
         offset += size;
     }
-    let stem = format!("Artemis-{}-{}", &credential[..16], app.id);
+    let stem = format!("{SHORTCUT_PREFIX}{}-{}", &credential[..16], app.id);
+    // An existing launcher can start this copy with argc == 1, just like
+    // hbmenu. This preserves credential and UUID binding, even for names
+    // that can't be represented by legacy --appname arguments. The manifest
+    // is for export only. The client never executes or imports it.
+    let target = format!("sdmc:/switch/{stem}/{stem}.nro");
+    let manifest = serde_json::to_vec_pretty(&serde_json::json!({
+        "schema": "aria-rust.launch.v1",
+        "title": title,
+        "author": "9SpeedRoll",
+        "path": target,
+        "argv": [target],
+        "icon": "icon.jpg"
+    }))
+    .map_err(|_| invalid())?;
     let directory = output_dir.join(&stem);
     fs::create_dir(&directory)?;
     let path = directory.join(format!("{stem}.nro"));
-    // The exclusive new directory serializes all Artemis writers. Don't
+    // The exclusive new directory serializes all Aria-Rust writers. Don't
     // expose partial NROs to hbmenu if the SD card fills or power is lost.
     let partial = directory.join("shortcut.part");
     let mut output = File::create_new(&partial).inspect_err(|_| {
@@ -285,10 +344,7 @@ fn write_forwarder(
         }) {
             return Err(invalid());
         }
-        if path.try_exists()? {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        fs::rename(&partial, &path)
+        publish(&partial, &path, &jpeg, &manifest)
     };
     if let Err(error) = write() {
         let _ = fs::remove_file(&partial);
@@ -351,11 +407,12 @@ mod tests {
             bytes.extend_from_slice(&field.to_le_bytes());
         }
         let mut nacp = vec![0; NACP];
+        nacp[..MAIN_TITLE.len()].copy_from_slice(MAIN_TITLE.as_bytes());
         nacp[0x200..0x20a].copy_from_slice(b"9SpeedRoll\0");
         nacp[0x3060..0x3065].copy_from_slice(b"1.0.0");
         bytes.extend_from_slice(&nacp);
         bytes.extend_from_slice(b"romfs!!");
-        let path = home.join("Artemis-Switch.nro");
+        let path = home.join("Aria-Rust.nro");
         fs::write(&path, bytes).unwrap();
         path
     }
@@ -510,11 +567,12 @@ mod tests {
             b"romfs!!"
         );
         let jpeg = &bytes[0x3038..layout.nacp as usize];
+        assert_eq!(fs::read(path.with_file_name("icon.jpg")).unwrap(), jpeg);
         let picture = image::load_from_memory(jpeg).unwrap();
         assert_eq!((picture.width(), picture.height()), (256, 256));
         let nacp = &bytes[layout.nacp as usize..layout.romfs as usize];
         for slot in nacp[..0x3000].as_chunks::<0x300>().0 {
-            assert!(slot.starts_with("Artemis  /  Café / 日本\0".as_bytes()));
+            assert!(slot.starts_with("Aria-Rust  /  Café / 日本\0".as_bytes()));
             assert!(slot[0x200..].starts_with(b"9SpeedRoll\0"));
         }
         assert_eq!(&nacp[0x3060..0x3065], b"1.0.0");
@@ -529,6 +587,97 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert_eq!(fs::read(&source).unwrap(), before);
+    }
+
+    #[test]
+    fn rust_shortcuts_preserve_other_clients_and_bind_the_manifest_to_the_copy() {
+        let scratch = Scratch::new("side-by-side");
+        let (hosts, mut app) = sample();
+        let source = fixture(&scratch.0);
+        let host = &hosts.list()[0].credential_id()[..16];
+        let old = scratch.0.join(format!("Artemis-{host}-42"));
+        fs::create_dir(&old).unwrap();
+        let old_nro = old.join(format!("Artemis-{host}-42.nro"));
+        fs::write(&old_nro, b"original").unwrap();
+
+        let path = create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).unwrap();
+        let stem = format!("Aria-Rust-{host}-42");
+        let target = format!("sdmc:/switch/{stem}/{stem}.nro");
+        assert_eq!(path, scratch.0.join(&stem).join(format!("{stem}.nro")));
+        assert_eq!(fs::read(&old_nro).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&old).unwrap().count(), 1);
+        assert_eq!(
+            fs::read(path.with_file_name("icon.jpg")).unwrap(),
+            RUST_ICON
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(path.with_file_name("launch.json")).unwrap()).unwrap();
+        assert_eq!(
+            manifest,
+            serde_json::json!({
+                "schema": "aria-rust.launch.v1",
+                "title": "Aria-Rust  /  Café / 日本",
+                "author": "9SpeedRoll",
+                "path": target,
+                "argv": [target],
+                "icon": "icon.jpg"
+            })
+        );
+        assert_eq!(
+            super::super::switch_executable(manifest["argv"][0].as_str().unwrap()),
+            Some(PathBuf::from(&target)),
+        );
+        let copy = fs::read(&path).unwrap();
+        app.id += 1;
+        let next = create_forwarder(&path, &scratch.0, &hosts, 0, &app, None).unwrap();
+        assert_eq!(
+            from_forwarder(&next, &hosts).unwrap().request.app_id,
+            app.id
+        );
+        assert_eq!(fs::read(&path).unwrap(), copy);
+    }
+
+    #[test]
+    fn a_renamed_original_is_never_repackaged_as_a_rust_shortcut() {
+        let scratch = Scratch::new("other-client");
+        let (hosts, app) = sample();
+        let source = fixture(&scratch.0);
+        let mut bytes = fs::read(&source).unwrap();
+        for title in [
+            "Artemis-Switch",
+            "Artemis  /  Game",
+            "Aria-Rusty",
+            "Artemis Rust",
+        ] {
+            bytes[0x3038..0x3238].fill(0);
+            bytes[0x3038..0x3038 + title.len()].copy_from_slice(title.as_bytes());
+            fs::write(&source, &bytes).unwrap();
+            assert!(create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).is_err());
+            assert_eq!(fs::read(&source).unwrap(), bytes);
+            assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn publication_failure_removes_own_sidecars_only() {
+        let scratch = Scratch::new("sidecar-conflict");
+        let partial = scratch.0.join("shortcut.part");
+        let target = scratch.0.join("target.nro");
+        let icon = scratch.0.join("icon.jpg");
+        let manifest = scratch.0.join("launch.json");
+        fs::write(&partial, b"staged").unwrap();
+        for conflict in [&manifest, &target] {
+            fs::write(conflict, b"other").unwrap();
+            assert!(publish(&partial, &target, b"icon", b"json").is_err());
+            assert_eq!(fs::read(conflict).unwrap(), b"other");
+            assert_eq!(fs::read(&partial).unwrap(), b"staged");
+            assert!(!icon.exists());
+            assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
+            fs::remove_file(conflict).unwrap();
+        }
+        fs::remove_file(&partial).unwrap();
+        assert!(publish(&partial, &target, b"icon", b"json").is_err());
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
     }
 
     #[test]
@@ -574,7 +723,7 @@ mod tests {
         let scratch = Scratch::new("interrupted");
         let (hosts, app) = sample();
         let source = fixture(&scratch.0);
-        let stem = format!("Artemis-{}-42", &hosts.list()[0].credential_id()[..16]);
+        let stem = format!("Aria-Rust-{}-42", &hosts.list()[0].credential_id()[..16]);
         let directory = scratch.0.join(&stem);
         fs::create_dir(&directory).unwrap();
         let partial = directory.join("shortcut.part");
