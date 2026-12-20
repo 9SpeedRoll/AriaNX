@@ -130,6 +130,7 @@ dependencies = [
  "artemis-host",
  "artemis-host-ui",
  "artemis-input",
+ "artemis-locale",
  "artemis-pad",
  "artemis-playback",
  "artemis-settings",
@@ -226,9 +227,11 @@ dependencies = [
 name = "artemis-overlay"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "artemis-benchmark",
  "artemis-host",
  "artemis-input",
+ "artemis-locale",
  "artemis-settings",
  "artemis-stream",
  "artemis-video",

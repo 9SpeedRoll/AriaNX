@@ -7,6 +7,10 @@ publish = false
 [lib]
 crate-type = ["rlib", "staticlib"]
 
+[lints.rust]
+# Only the opt-in Switch staging workspace declares this feature.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("switch-tailscale"))'] }
+
 [dependencies]
 artemis-host = { path = "../host" }
 artemis-host-ui = { path = "../host-ui" }

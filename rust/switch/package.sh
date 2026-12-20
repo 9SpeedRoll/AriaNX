@@ -48,6 +48,9 @@ fi
 version=$(sed -nE 's/^set\(VERSION_(MAJOR|MINOR|ALTER) "([0-9]+)"\).*/\2/p' ../../CMakeLists.txt | paste -sd . -)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid app version" >&2; exit 1; }
 export ARTEMIS_VERSION="$version"
+if [[ ${ARTEMIS_SWITCH_TAILSCALE:-0} == 1 && $lib == artemis_client ]]; then
+    source tailscale/native.sh
+fi
 bash archive.sh "$@"
 if [[ $ARTEMIS_SWITCH_REMOTE == 1 && $lib == artemis_client ]]; then
     source remote/combine.sh
