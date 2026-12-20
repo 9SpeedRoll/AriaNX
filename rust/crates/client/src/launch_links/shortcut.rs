@@ -16,7 +16,7 @@ const MAIN_TITLE: &str = "AriaNX-Rust";
 const TITLE_PREFIX: &str = "AriaNX-Rust  /  ";
 const COPY_TITLE: &str = "AriaNX-Rust (copy)  /  ";
 const AUTHOR: &[u8] = b"9SpeedRoll\0";
-const RUST_ICON: &[u8] = include_bytes!("../../../../switch/assets/arianx-rust.jpg");
+const CLIENT_ICON: &[u8] = include_bytes!("../../../../../resources/img/moonlight_icon.jpg");
 const V1: &[u8; 16] = b"ArtemisShortcut1";
 const MAGIC: &[u8; 16] = b"ArtemisShortcut2";
 const ID_LEN: usize = 64;
@@ -178,7 +178,7 @@ fn valid_identity(title: &str, uuid: &str) -> bool {
 // The application cache already decoded the image under its resource limits.
 fn icon(cover: Option<&[u8]>) -> io::Result<Vec<u8>> {
     let Some(bytes) = cover.filter(|rgba| rgba.len() == 300 * 400 * 4) else {
-        return Ok(RUST_ICON.to_vec());
+        return Ok(CLIENT_ICON.to_vec());
     };
     let square = RgbImage::from_fn(300, 300, |x, y| {
         let i = ((y + 50) * 300 + x) as usize * 4;
@@ -879,7 +879,7 @@ mod tests {
         assert_eq!(fs::read_dir(&old).unwrap().count(), 1);
         assert_eq!(
             fs::read(path.with_file_name("icon.jpg")).unwrap(),
-            RUST_ICON
+            CLIENT_ICON
         );
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(path.with_file_name("launch.json")).unwrap()).unwrap();

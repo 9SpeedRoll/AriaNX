@@ -6,7 +6,7 @@ source ./options.sh
 switch_options 1 "$@"
 name=AriaNX-Rust
 title="AriaNX-Rust"
-icon=assets/arianx-rust.jpg
+icon=../../resources/img/moonlight_icon.jpg
 if [[ $lib == artemis_probe ]]; then
     name=AriaNX-Rust-Probe
     title="AriaNX-Rust Probe"
