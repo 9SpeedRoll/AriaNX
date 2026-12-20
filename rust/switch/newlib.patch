@@ -32,7 +32,16 @@
          pub sin6_port: crate::in_port_t,
 --- a/library/std/src/sys/net/connection/socket/mod.rs
 +++ b/library/std/src/sys/net/connection/socket/mod.rs
-@@ -238,4 +238,19 @@
+@@ -126,6 +126,8 @@
+         target_os = "illumos",
+         target_os = "nto",
+         target_os = "qnx",
++        // libnx netinet/in.h specifies u_char for IP_MULTICAST_TTL and LOOP.
++        all(target_os = "horizon", target_arch = "aarch64"),
+     ) => {
+         use crate::ffi::c_uchar;
+         type IpV4MultiCastType = c_uchar;
+@@ -238,4 +240,19 @@
  ) -> io::Result<SocketAddr> {
 -    match (*storage).ss_family as c_int {
 +    // libnx puts sin6_family at byte zero. The generic ss_family

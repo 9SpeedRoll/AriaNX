@@ -80,6 +80,20 @@ fn udp() -> io::Result<()> {
     Ok(())
 }
 
+// Exercise the same TTL option as mDNS, without joining a group or sending
+// any multicast packets. Both options take one byte in the libnx ABI.
+fn multicast_options() -> io::Result<()> {
+    let socket = UdpSocket::bind(LOCAL)?;
+    socket.set_multicast_ttl_v4(255)?;
+    socket.set_multicast_loop_v4(true)?;
+    if socket.multicast_ttl_v4()? != 255 || !socket.multicast_loop_v4()? {
+        return Err(io::Error::other(
+            "IPv4 multicast options did not round trip",
+        ));
+    }
+    Ok(())
+}
+
 // Exercise overlapping BSD calls without reaching a LAN host. The sender
 // must still be able to send while the receive workers wait on separate ports.
 fn concurrent_udp() -> io::Result<()> {
@@ -142,6 +156,7 @@ const CHECKS: &[Check] = &[
     ("SD directory (read only)", || storage(Path::new(ROOT))),
     ("TCP loopback", tcp),
     ("UDP loopback", udp),
+    ("IPv4 multicast options", multicast_options),
     ("Concurrent UDP loopback", concurrent_udp),
 ];
 
