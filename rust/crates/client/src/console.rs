@@ -1806,6 +1806,59 @@ mod tests {
     }
 
     #[test]
+    fn stream_error_renders_and_consumes_a_fresh_tap_in_both_screen_modes() {
+        use artemis_display::{Action as Tap, Frame, Mode, Renderer, Touch};
+        let home = Home::new("stream-error-touch");
+        let mut renderer = Renderer::default();
+        for (mode, center, expected) in [
+            (Mode::Handheld, (801, 443), Tap::Confirm),
+            (Mode::Docked, (479, 443), Tap::Back),
+        ] {
+            let mut ui = home.open();
+            let mut touch = Touch::default();
+            // A contact already held on the old page cannot dismiss an error.
+            assert_eq!(touch.sample(&mut ui.graphical_page(), Some(center)), None);
+            ui.stream_failed("The host stopped sending video");
+            let mut page = ui.graphical_page();
+            assert_eq!(touch.sample(&mut page, None), None);
+            assert_eq!(page.hit_test(30, 120), None);
+            let mut frame = Frame::new(mode);
+            renderer.draw(&mut frame, &page);
+            let mut blank = Frame::new(mode);
+            let dialog = page.confirmation.as_mut().unwrap();
+            dialog.message.clear();
+            dialog.accept.clear();
+            dialog.cancel.clear();
+            renderer.draw(&mut blank, &page);
+            // Compare against the same empty panel, so a background color
+            // or border alone cannot count as visible text.
+            let (w, _) = mode.dimensions();
+            let px = |n: usize| n * w / 1280;
+            for (x, y, width, height) in [
+                (332, 242, 616, 46),
+                (332, 288, 616, 46),
+                (344, 423, 270, 40),
+                (666, 423, 270, 40),
+            ] {
+                assert!(
+                    (px(y)..px(y + height)).any(|line| {
+                        let row = (line * w + px(x)) * 4..(line * w + px(x + width)) * 4;
+                        frame.rgba()[row.clone()] != blank.rgba()[row]
+                    }),
+                    "missing dialog text in {mode:?} at {x},{y}"
+                );
+            }
+            let mut page = ui.graphical_page();
+            assert_eq!(touch.sample(&mut page, Some(center)), None);
+            let action = touch.sample(&mut page, None).unwrap();
+            assert_eq!(action, expected);
+            assert!(ui.touch(action).unwrap());
+            assert!(ui.graphical_page().confirmation.is_none());
+            assert!(ui.take_action().is_none());
+        }
+    }
+
+    #[test]
     fn stream_error_owns_the_pad_touch_and_text_console_across_a_link_change() {
         use artemis_display::Action as Tap;
         let home = Home::new("stream-error");
