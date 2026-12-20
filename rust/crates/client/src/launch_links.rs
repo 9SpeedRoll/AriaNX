@@ -19,14 +19,16 @@ use std::{
 
 pub const RUST_NRO: &str = "sdmc:/switch/AriaNX-Rust/AriaNX-Rust.nro";
 const SHORTCUT_PREFIX: &str = "AriaNX-Rust-";
+const COPY_SUFFIX: &str = "-copy";
 const SHORTCUT_ARG: &str = "--aria-shortcut=";
 
 fn checked_stem(stem: &str) -> Option<&str> {
-    // 16 lowercase hex host digits, one separator and a positive i32 app ID.
-    if stem.len() > SHORTCUT_PREFIX.len() + 16 + 1 + 10 {
+    // Explicit standalone copies have their own slot next to a compact link.
+    let base = stem.strip_suffix(COPY_SUFFIX).unwrap_or(stem);
+    if base.len() > SHORTCUT_PREFIX.len() + 16 + 1 + 10 {
         return None;
     }
-    let (host, id) = stem.strip_prefix(SHORTCUT_PREFIX)?.split_once('-')?;
+    let (host, id) = base.strip_prefix(SHORTCUT_PREFIX)?.split_once('-')?;
     (host.len() == 16
         && host.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         && id.bytes().all(|b| b.is_ascii_digit())
@@ -540,6 +542,10 @@ mod tests {
             &shortcut.replace("-7", "-2147483648"),
             &shortcut.replace("-7", "-07"),
             &shortcut.replace("-7", "-0"),
+            &shortcut.replace("-7", "-7-copy-copy"),
+            &shortcut.replace("-7", "-07-copy"),
+            &shortcut.replace("-7", "-7-COPY"),
+            &format!("/switch/{stem}-copy/{stem}.nro"),
         ] {
             assert_eq!(switch_executable(path), None, "{path:?}");
             assert!(target.switch_target(path).is_none());

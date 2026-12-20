@@ -16,6 +16,7 @@ pub(super) fn handoff(
         .file_stem()
         .and_then(|s| s.to_str())
         .and_then(checked_stem)
+        .filter(|s| !s.ends_with(super::COPY_SUFFIX))
     else {
         return false;
     };

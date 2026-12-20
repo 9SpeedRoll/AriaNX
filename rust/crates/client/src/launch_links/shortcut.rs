@@ -14,6 +14,7 @@ const ASET: usize = 0x38;
 const NACP: usize = 0x4000;
 const MAIN_TITLE: &str = "AriaNX-Rust";
 const TITLE_PREFIX: &str = "AriaNX-Rust  /  ";
+const COPY_TITLE: &str = "AriaNX-Rust (copy)  /  ";
 const AUTHOR: &[u8] = b"9SpeedRoll\0";
 const RUST_ICON: &[u8] = include_bytes!("../../../../switch/assets/arianx-rust.jpg");
 const V1: &[u8; 16] = b"ArtemisShortcut1";
@@ -29,6 +30,7 @@ fn invalid() -> io::Error {
 }
 
 struct Layout {
+    explicit_copy: bool,
     program: u64,
     nacp: u64,
     romfs: u64,
@@ -66,11 +68,11 @@ impl Layout {
             .position(|&v| v == 0)
             .ok_or_else(invalid)?;
         let title = std::str::from_utf8(&slot[..end]).map_err(|_| invalid())?;
+        let shortcut_title = title
+            .strip_prefix(TITLE_PREFIX)
+            .or_else(|| title.strip_prefix(COPY_TITLE));
         if !slot[0x200..].starts_with(AUTHOR)
-            || (title != MAIN_TITLE
-                && !title
-                    .strip_prefix(TITLE_PREFIX)
-                    .is_some_and(|s| valid_identity(s, "")))
+            || (title != MAIN_TITLE && !shortcut_title.is_some_and(|s| valid_identity(s, "")))
         {
             return Err(invalid());
         }
@@ -78,6 +80,7 @@ impl Layout {
         let romfs_size = field(48);
         let end = (nacp + NACP as u64).max(romfs + romfs_size);
         Ok(Self {
+            explicit_copy: title.starts_with(COPY_TITLE),
             program,
             nacp,
             romfs,
@@ -101,19 +104,25 @@ fn open(path: &Path) -> io::Result<(File, Layout)> {
     Ok((file, layout))
 }
 
-fn shortcut_stem(credential: &str, app_id: i32) -> String {
+fn shortcut_stem(credential: &str, app_id: i32, explicit_copy: bool) -> String {
     // HostLibrary supplies a validated 64-character hex credential ID.
-    format!("{SHORTCUT_PREFIX}{}-{app_id}", &credential[..16])
+    let suffix = if explicit_copy {
+        super::COPY_SUFFIX
+    } else {
+        ""
+    };
+    format!("{SHORTCUT_PREFIX}{}-{app_id}{suffix}", &credential[..16])
 }
 
 /// Read only on a normal hbmenu startup with argc == 1. The record is as
 /// untrusted as argv. Opening a shortcut never authorizes pairing or a new host.
 pub fn from_forwarder(source: &Path, hosts: &HostLibrary) -> Option<Pending> {
     let (file, layout) = open(source).ok()?;
+    let explicit_copy = layout.explicit_copy;
     let pending = read_record(file, layout, hosts)?;
     // A launcher retains the exported path even if two valid shortcuts
     // trade places on the SD card. Check both components against the record.
-    let stem = shortcut_stem(&pending.credential, pending.request.app_id);
+    let stem = shortcut_stem(&pending.credential, pending.request.app_id, explicit_copy);
     let directory = source.parent()?.file_name()?.to_str()?;
     let filename = source.file_name()?.to_str()?.strip_suffix(".nro")?;
     (directory == stem && filename == stem).then_some(pending)
@@ -194,14 +203,16 @@ fn copy(file: &mut File, offset: u64, len: u64, out: &mut File) -> io::Result<()
 pub(crate) struct ShortcutSource<'a> {
     path: &'a Path,
     relay: Option<&'a [u8]>,
+    // An automatic fallback keeps the original shortcut name. Only a user
+    // selecting Standalone copy requests the additional, independent slot.
+    explicit_copy: bool,
 }
 
 impl<'a> ShortcutSource<'a> {
     pub(crate) fn new(path: &'a Path, standalone: bool) -> Self {
-        #[cfg(not(target_os = "horizon"))]
-        let _ = standalone;
         Self {
             path,
+            explicit_copy: standalone,
             #[cfg(target_os = "horizon")]
             relay: if !standalone && path == Path::new(super::RUST_NRO) {
                 super::relay::template()
@@ -279,7 +290,7 @@ fn publish(partial: &Path, path: &Path, jpeg: &[u8], manifest: &[u8]) -> io::Res
 
 /// After explicit confirmation, run on a joined worker. Pass the running NRO,
 /// an existing hbmenu directory (sdmc:/switch), and optional 300×400 RGBA art.
-/// One exclusive directory per host/app prevents replacement of any shortcut.
+/// Each host/app and shortcut choice gets an exclusive directory.
 /// The title is display metadata only. No remote strings enter a file path.
 pub fn create_forwarder(
     source: &Path,
@@ -324,7 +335,12 @@ fn write_forwarder(
         }
         layout.romfs_size = 0;
     }
-    let title = format!("{TITLE_PREFIX}{}", app.name.trim());
+    let prefix = if source.explicit_copy {
+        COPY_TITLE
+    } else {
+        TITLE_PREFIX
+    };
+    let title = format!("{prefix}{}", app.name.trim());
     let title = &title[..title.floor_char_boundary(0x1ff)];
     let nacp = metadata(&mut file, &layout, title)?;
     let jpeg = icon(cover)?;
@@ -343,7 +359,7 @@ fn write_forwarder(
         assets[i + 8..i + 16].copy_from_slice(&size.to_le_bytes());
         offset += size;
     }
-    let stem = shortcut_stem(&credential, app.id);
+    let stem = shortcut_stem(&credential, app.id, source.explicit_copy);
     // Launchers start the updated primary and pass only a record selector.
     // hbmenu can also run a standalone copy with argc == 1. Both routes check
     // the same host credential, name and UUID without parsing launch.json.
@@ -383,12 +399,14 @@ fn write_forwarder(
         drop(output);
         let mut staged = File::open(&partial)?;
         let built = Layout::read(&mut staged)?;
-        if read_record(staged, built, hosts).is_none_or(|p| {
-            p.host() != index
-                || p.request.app_id != app.id
-                || p.request.app_name != app.name
-                || p.expected_uuid.as_deref() != uuid
-        }) {
+        if built.explicit_copy != source.explicit_copy
+            || read_record(staged, built, hosts).is_none_or(|p| {
+                p.host() != index
+                    || p.request.app_id != app.id
+                    || p.request.app_name != app.name
+                    || p.expected_uuid.as_deref() != uuid
+            })
+        {
             return Err(invalid());
         }
         publish(&partial, &path, &jpeg, &manifest)
@@ -742,6 +760,7 @@ mod tests {
             ShortcutSource {
                 path: source,
                 relay: Some(program),
+                explicit_copy: false,
             },
             home,
             &hosts,
@@ -774,6 +793,7 @@ mod tests {
         assert!(!handoff(&name, &mut primary, |_, _| false));
         for invalid in [
             RUST_NRO,
+            &format!("/switch/{stem}-copy/{stem}-copy.nro"),
             &format!("{name} --appid=1"),
             &name.replace("/switch/", "/switch/../"),
         ] {
@@ -784,6 +804,46 @@ mod tests {
         assert!(!handoff(&name, &mut io::Cursor::new(built), |_, _| panic!(
             "recursive target"
         )));
+        // The fallback must work after the user discovers their loader drops
+        // next-load arguments. Neither entry may overwrite the other.
+        let fallback =
+            || ShortcutSource::new(source, true).create(home, &hosts, 0, &app, false, None);
+        let copy = fallback().unwrap();
+        assert_eq!(fallback().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        let copy_stem = format!("{stem}-copy");
+        assert_eq!(copy, home.join(&copy_stem).join(format!("{copy_stem}.nro")));
+        assert_eq!(
+            super::super::switch_executable(&format!("/switch/{copy_stem}/{copy_stem}.nro")),
+            Some(format!("sdmc:/switch/{copy_stem}/{copy_stem}.nro").into())
+        );
+        assert_eq!(
+            fs::read(target.with_file_name("launch.json")).unwrap(),
+            manifest
+        );
+        assert!(fs::read(&target).unwrap().starts_with(program));
+        let copy_manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(copy.with_file_name("launch.json")).unwrap()).unwrap();
+        assert!(copy_manifest["title"].as_str().unwrap().contains("(copy)"));
+        let args = manifest_args(&copy_manifest);
+        assert_ne!(args, packed);
+        assert_eq!(
+            Pending::primary(args.as_bytes(), &hosts, home)
+                .unwrap()
+                .request
+                .app_id,
+            app.id
+        );
+        assert_eq!(
+            from_forwarder(&copy, &hosts).unwrap().expected_uuid,
+            Some(app.uuid)
+        );
+        assert!(artemis_update::verify_rust_nro(&mut File::open(&copy).unwrap()).is_err());
+        let swapped = home.join("swap.tmp");
+        fs::rename(&target, &swapped).unwrap();
+        fs::rename(&copy, &target).unwrap();
+        fs::rename(swapped, &copy).unwrap();
+        assert!(Pending::primary(args.as_bytes(), &hosts, home).is_none());
+        assert!(Pending::primary(packed.as_bytes(), &hosts, home).is_none());
     }
 
     #[test]
