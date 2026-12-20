@@ -5,7 +5,7 @@ use crate::desktop::Desktop;
 use crate::hosts::{Applications, Library};
 use crate::pair::{generate_pin, Cancellation};
 use artemis_discovery::{
-    wol::{self, Broadcast, WakeOnLanOverridesStore},
+    wol::{Broadcast, WakeOnLanOverridesStore},
     DiscoveryCandidate,
 };
 use artemis_host::App;
@@ -274,8 +274,7 @@ impl Console {
             .as_ref()
             .ok_or("Cannot read Wake-on-LAN settings")?
             .get(host.profile_key(""));
-        let addresses = crate::hosts::wake_addresses(host)?;
-        let mac = host.mac.clone();
+        let plan = self.library.wake_plan(index, settings)?;
         let broadcast =
             self.network
                 .map_or(Broadcast::Limited, |(address, mask)| Broadcast::Subnet {
@@ -283,10 +282,7 @@ impl Console {
                     mask,
                 });
         self.start("Sending wake packets...", move |cancel| {
-            cancel.check()?;
-            Ok(Reply::Wake(wol::wake_up_host(
-                &mac, &addresses, &settings, broadcast,
-            )?))
+            Ok(Reply::Wake(plan.send(broadcast, &cancel)?))
         })
     }
 

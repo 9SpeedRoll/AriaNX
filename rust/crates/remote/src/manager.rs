@@ -293,6 +293,24 @@ impl Manager {
         }
     }
 
+    /// Read-only route ownership check for direct host sockets and Wake-on-LAN.
+    /// Never start a proxy here: an exclusive provider would evict the stream.
+    pub fn owns_ip(&self, ip: std::net::IpAddr) -> Result<bool, RouteError> {
+        let Some(active) = self.active_provider() else {
+            return Ok(false);
+        };
+        self.with_active(|provider| {
+            let routes = provider.routes();
+            if routes.provider() != active {
+                return Err(RouteError::WrongProvider);
+            }
+            Ok(routes
+                .resolve(&ip.to_canonical().to_string(), None)
+                .is_some())
+        })
+        .ok_or(RouteError::Stale)?
+    }
+
     /// Ordinary host lookup only. Ok(None) permits a direct connection.
     /// For a saved or explicitly selected VPN peer, use acquire_peer instead.
     pub fn acquire(&self, address: &str) -> Result<Option<Lease>, RouteError> {

@@ -10,6 +10,16 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 /// and timeouts. Neither request URLs nor response contents should be logged.
 pub trait Transport {
     fn send(&self, url: &str, request: &Request) -> Result<Vec<u8>>;
+    /// A checked DNS answer must never fall back to another resolution.
+    fn send_resolved(
+        &self,
+        _url: &str,
+        _request: &Request,
+        _ip: std::net::IpAddr,
+        _cancel: Option<&crate::pair::Cancellation>,
+    ) -> Result<Vec<u8>> {
+        Err("Transport cannot dial a verified address".into())
+    }
     fn send_cancellable(
         &self,
         url: &str,
@@ -26,6 +36,17 @@ pub(crate) struct Interruptible<'a, T>(pub &'a T, pub &'a crate::pair::Cancellat
 impl<T: Transport> Transport for Interruptible<'_, T> {
     fn send(&self, url: &str, request: &Request) -> Result<Vec<u8>> {
         self.0.send_cancellable(url, request, self.1)
+    }
+
+    fn send_resolved(
+        &self,
+        url: &str,
+        request: &Request,
+        ip: std::net::IpAddr,
+        _cancel: Option<&crate::pair::Cancellation>,
+    ) -> Result<Vec<u8>> {
+        self.1.check()?;
+        self.0.send_resolved(url, request, ip, Some(self.1))
     }
 }
 
@@ -59,6 +80,7 @@ pub struct Endpoint {
     pub address: Address,
     route: Route,
     relay: Option<Arc<dyn Relay>>,
+    pub(crate) direct_path: Option<crate::hosts::DirectPath>,
 }
 
 impl Endpoint {
@@ -81,6 +103,7 @@ impl Endpoint {
             address,
             route: Route::Direct,
             relay: None,
+            direct_path: None,
         }
     }
 
@@ -92,6 +115,7 @@ impl Endpoint {
             address,
             route,
             relay: Some(relay),
+            direct_path: None,
         })
     }
 
@@ -123,7 +147,17 @@ impl Endpoint {
             self.address.authority(local)
         };
         let url = format!("{scheme}://{authority}{}", request.path);
-        let bytes = backend.send(&url, &request)?;
+        let checked = self
+            .direct_path
+            .as_ref()
+            .map(|p| p.checked_ip())
+            .transpose()?
+            .flatten();
+        let bytes = if let Some(ip) = checked {
+            backend.send_resolved(&url, &request, ip, None)?
+        } else {
+            backend.send(&url, &request)?
+        };
         if bytes.len() > request.max_response_bytes {
             return Err(host::Error::ResponseTooLarge.into());
         }
@@ -195,6 +229,8 @@ impl<T: Transport> Connected<T> {
     pub fn stream_address(&self) -> &str {
         if self.endpoint.relay.is_some() {
             "127.0.0.1"
+        } else if let Some(path) = &self.endpoint.direct_path {
+            path.stream_host()
         } else {
             self.address().host()
         }
@@ -310,6 +346,9 @@ impl<T: Transport> Connected<T> {
         // The host accepted launch. A retry must resume that app even when
         // preparing its local RTSP listener fails below.
         self.info.current_game = options.app_id;
+        if let Some(path) = &self.endpoint.direct_path {
+            path.checked_ip()?;
+        }
         if let Some(relay) = &self.endpoint.relay {
             let local = if route == Route::NetBird {
                 48010

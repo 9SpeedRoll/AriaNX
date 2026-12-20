@@ -168,6 +168,26 @@ pub fn wake_up_host(
     settings: &WakeOnLanOverride,
     broadcast: Broadcast,
 ) -> io::Result<usize> {
+    wake_up_host_checked(
+        stored_mac,
+        addresses,
+        settings,
+        broadcast,
+        |host, base| Ok((host, base).to_socket_addrs()?.collect()),
+        |_| Ok(()),
+    )
+}
+
+/// Use a controlled resolver and check each actual destination before sending.
+/// A denied route aborts the operation, including queued broadcasts and retries.
+pub fn wake_up_host_checked(
+    stored_mac: &str,
+    addresses: &[String],
+    settings: &WakeOnLanOverride,
+    broadcast: Broadcast,
+    mut resolve: impl FnMut(&str, u16) -> io::Result<Vec<SocketAddr>>,
+    mut permit: impl FnMut(SocketAddr) -> io::Result<()>,
+) -> io::Result<usize> {
     let mac = if settings.has_usable_override_mac() {
         &settings.mac
     } else {
@@ -186,13 +206,16 @@ pub fn wake_up_host(
         let Some((host, base)) = split_address(&address) else {
             continue;
         };
-        let resolved = match (host, base).to_socket_addrs() {
+        let resolved = match resolve(host, base) {
             Ok(addrs) => addrs,
             Err(e) => {
                 last_error = e;
                 continue;
             }
         };
+        for &target in &resolved {
+            permit(target)?;
+        }
         let ports = wake_target_ports(settings, base);
         for mut target in resolved {
             let socket = match wake_socket(target) {
@@ -208,6 +231,7 @@ pub fn wake_up_host(
                     continue;
                 }
                 for _ in 0..=settings.resend_attempts {
+                    permit(target)?;
                     match socket.send_to(&payload, target) {
                         Ok(_) => sent += 1,
                         Err(e) => last_error = e,

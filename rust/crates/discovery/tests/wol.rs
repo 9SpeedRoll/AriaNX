@@ -137,6 +137,46 @@ fn send_secure_on_to_loopback_only() {
 }
 
 #[test]
+fn mixed_dns_answers_are_checked_before_the_first_packet() {
+    let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+    receiver.set_nonblocking(true).unwrap();
+    let address = receiver.local_addr().unwrap();
+    let settings = WakeOnLanOverride {
+        address: "override.invalid".into(),
+        port: address.port(),
+        resend_attempts: 1,
+        ..Default::default()
+    };
+    let mut count = 0;
+    let attempt = artemis_discovery::wol::wake_up_host_checked(
+        MAC,
+        &[],
+        &settings,
+        Broadcast::Disabled,
+        |name, _| {
+            assert_eq!(name, "override.invalid");
+            Ok(vec![address, "127.0.0.2:9".parse().unwrap()])
+        },
+        |_| {
+            count += 1;
+            if count == 2 {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        },
+    );
+    assert_eq!(
+        attempt.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(count, 2);
+    assert_eq!(
+        receiver.recv_from(&mut [0; 128]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
 fn cpp_store_round_trip() {
     let dir = std::env::temp_dir().join(format!("artemis-wol-test-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();

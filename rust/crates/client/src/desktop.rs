@@ -23,7 +23,7 @@ impl Desktop {
 
 impl Transport for Desktop {
     fn send(&self, url: &str, request: &Request) -> Result<Vec<u8>> {
-        self.exchange(url, request, None)
+        self.exchange(url, request, None, None)
     }
 
     fn send_cancellable(
@@ -32,7 +32,17 @@ impl Transport for Desktop {
         request: &Request,
         cancel: &crate::pair::Cancellation,
     ) -> Result<Vec<u8>> {
-        self.exchange(url, request, Some(cancel))
+        self.exchange(url, request, Some(cancel), None)
+    }
+
+    fn send_resolved(
+        &self,
+        url: &str,
+        request: &Request,
+        ip: std::net::IpAddr,
+        cancel: Option<&crate::pair::Cancellation>,
+    ) -> Result<Vec<u8>> {
+        self.exchange(url, request, cancel, Some(ip))
     }
 }
 
@@ -42,6 +52,7 @@ impl Desktop {
         url: &str,
         request: &Request,
         cancel: Option<&crate::pair::Cancellation>,
+        ip: Option<std::net::IpAddr>,
     ) -> Result<Vec<u8>> {
         let plain = http::Transport::plain();
         let backend = if request.https {
@@ -56,9 +67,11 @@ impl Desktop {
             connect_timeout_ms: request.connect_timeout_ms,
             max_response_bytes: request.max_response_bytes,
         };
-        Ok(match cancel {
-            Some(token) => backend.send_cancellable(request, &|| token.cancelled())?,
-            None => backend.send(request)?,
+        let cancelled = || cancel.is_some_and(crate::pair::Cancellation::cancelled);
+        Ok(match (ip, cancel) {
+            (Some(ip), _) => backend.send_resolved(request, ip, cancel.map(|_| &cancelled as _))?,
+            (None, Some(_)) => backend.send_cancellable(request, &cancelled)?,
+            (None, None) => backend.send(request)?,
         })
     }
 }

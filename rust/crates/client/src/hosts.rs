@@ -6,12 +6,16 @@ use crate::credentials;
 use crate::desktop::Desktop;
 use crate::mesh::{Mesh, Routes};
 use crate::pair::Cancellation;
-use artemis_discovery::{wol::normalize_mac_address, DiscoveryCandidate};
+use artemis_discovery::{
+    wol::{self, normalize_mac_address, Broadcast, WakeOnLanOverride},
+    DiscoveryCandidate,
+};
 use artemis_host::App;
 use artemis_library::{Host, HostEndpoint, HostLibrary};
 use artemis_remote::ProviderId;
 use artemis_settings::{ProfileStore, Settings};
 use artemis_ui::Effect;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 pub struct Library {
@@ -198,6 +202,33 @@ impl Library {
         Ok(())
     }
 
+    pub(crate) fn wake_plan(&self, index: usize, settings: WakeOnLanOverride) -> Result<WakePlan> {
+        let host = self.hosts.list().get(index).ok_or("Unknown host")?;
+        let mut blocked = std::collections::HashSet::new();
+        // Overrides may name a different host or port. Protect explicitly
+        // bound peers even when their provider is currently disconnected.
+        for endpoint in self.hosts.list().iter().flat_map(|h| &h.endpoints) {
+            if !matches!(binding(endpoint), Ok(None)) {
+                if let Ok(address) = endpoint.address.parse::<Address>() {
+                    blocked.insert(wake_key(address.host()));
+                }
+            }
+        }
+        let addresses = wake_addresses(host)?;
+        if !settings.address.is_empty()
+            && blocked.contains(&wake_key(settings.address.parse::<Address>()?.host()))
+        {
+            return Err("Wake address belongs to a saved VPN peer".into());
+        }
+        Ok(WakePlan {
+            mac: host.mac.clone(),
+            settings,
+            addresses,
+            blocked,
+            routes: self.mesh.routes(),
+        })
+    }
+
     pub fn target(&self, index: usize) -> Result<Target> {
         let host = self.hosts.list().get(index).ok_or("Unknown host")?;
         // Neither host-controlled names nor addresses are path components.
@@ -286,14 +317,17 @@ impl Target {
             tunnel |= expected.is_some();
             let result = self
                 .routes
-                .endpoint(&saved.address, expected)
+                .endpoint(&saved.address, expected, cancel)
                 .and_then(|endpoint| {
                     cancel.check()?;
                     attempt(endpoint)
                 });
             match result {
                 Ok(value) => return Ok(value),
-                Err(err) => last = Some(err),
+                Err(err) => {
+                    tunnel |= err.is::<TunnelOwned>();
+                    last = Some(err);
+                }
             }
         }
         cancel.check()?;
@@ -387,9 +421,9 @@ fn binding(saved: &HostEndpoint) -> Result<Binding<'_>> {
     let invalid = "Incomplete saved VPN route";
     match (saved.extra.get("provider_id"), saved.extra.get("peer_id")) {
         (None, None)
-            if !["WireGuard", "NetBird", "Tailscale"]
+            if !["WireGuard", "NetBird", "Tailscale", "VPN"]
                 .iter()
-                .any(|id| saved.label.eq_ignore_ascii_case(id)) =>
+                .any(|id| saved.label.trim().eq_ignore_ascii_case(id)) =>
         {
             Ok(None)
         }
@@ -401,11 +435,61 @@ fn binding(saved: &HostEndpoint) -> Result<Binding<'_>> {
     }
 }
 
+fn wake_key(host: &str) -> String {
+    host.parse::<IpAddr>()
+        .map(|ip| ip.to_canonical().to_string())
+        .unwrap_or_else(|_| host.trim_end_matches('.').to_ascii_lowercase())
+}
+
+pub(crate) struct WakePlan {
+    mac: String,
+    settings: WakeOnLanOverride,
+    addresses: Vec<String>,
+    blocked: std::collections::HashSet<String>,
+    routes: Routes,
+}
+
+impl WakePlan {
+    pub(crate) fn send(self, broadcast: Broadcast, cancel: &Cancellation) -> Result<usize> {
+        use std::io;
+        use std::net::SocketAddr;
+        cancel.check()?;
+        self.routes.manager()?;
+        let sent = wol::wake_up_host_checked(
+            &self.mac,
+            &self.addresses,
+            &self.settings,
+            broadcast,
+            |host, port| {
+                let ips = artemis_transport::resolve_for_route(host, &|| cancel.cancelled())
+                    .map_err(io::Error::other)?;
+                Ok(ips
+                    .into_iter()
+                    .map(|ip| SocketAddr::new(ip, port))
+                    .collect())
+            },
+            |target| {
+                cancel.check().map_err(io::Error::other)?;
+                if self
+                    .blocked
+                    .contains(&target.ip().to_canonical().to_string())
+                {
+                    return Err(io::Error::other("Wake address belongs to a saved VPN peer"));
+                }
+                self.routes
+                    .require_direct(target.ip())
+                    .map_err(io::Error::other)
+            },
+        )?;
+        Ok(sent)
+    }
+}
+
 /// Wake packets use the LAN socket. Never send a tunnel address to it.
-pub(crate) fn wake_addresses(host: &Host) -> Result<Vec<String>> {
+fn wake_addresses(host: &Host) -> Result<Vec<String>> {
     let mut addresses = Vec::new();
     for saved in &host.endpoints {
-        if binding(saved)?.is_none() {
+        if matches!(binding(saved), Ok(None)) {
             addresses.push(saved.address.clone());
         }
     }
@@ -415,8 +499,91 @@ pub(crate) fn wake_addresses(host: &Host) -> Result<Vec<String>> {
     Ok(addresses)
 }
 
+#[derive(Debug)]
+struct TunnelOwned;
+
+impl std::fmt::Display for TunnelOwned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Address belongs to the VPN. Select its verified peer.")
+    }
+}
+
+impl std::error::Error for TunnelOwned {}
+
+/// A checked DNS answer shared by HTTP, TLS and libmoonlight. Keep the
+/// original name in the URL, saved address and authenticated host identity.
+#[derive(Clone)]
+pub(crate) struct DirectPath {
+    routes: Routes,
+    ip: Option<IpAddr>,
+    stream_host: String,
+}
+
+impl DirectPath {
+    pub(crate) fn checked_ip(&self) -> Result<Option<IpAddr>> {
+        // Changing VPN selection also invalidates sessions opened while off.
+        self.routes.manager()?;
+        if let Some(ip) = self.ip {
+            self.routes.require_direct(ip)?;
+        }
+        Ok(self.ip)
+    }
+
+    pub(crate) fn stream_host(&self) -> &str {
+        &self.stream_host
+    }
+}
+
 impl Routes {
-    fn endpoint(&self, address: &str, binding: Binding<'_>) -> Result<Endpoint> {
+    fn require_direct(&self, ip: IpAddr) -> Result<()> {
+        if self
+            .manager()?
+            .owns_ip(ip)
+            .map_err(|_| "VPN route changed")?
+        {
+            return Err(TunnelOwned.into());
+        }
+        self.manager()?;
+        Ok(())
+    }
+
+    fn direct(&self, address: Address, cancel: &Cancellation) -> Result<Endpoint> {
+        cancel.check()?;
+        if self.manager()?.active_provider().is_none() {
+            let mut endpoint = Endpoint::direct(address);
+            endpoint.direct_path = Some(DirectPath {
+                routes: self.clone(),
+                ip: None,
+                stream_host: endpoint.address.host().to_owned(),
+            });
+            return Ok(endpoint);
+        }
+        let answers = artemis_transport::resolve_for_route(address.host(), &|| cancel.cancelled())?;
+        self.direct_with_answers(address, &answers)
+    }
+
+    fn direct_with_answers(&self, address: Address, answers: &[IpAddr]) -> Result<Endpoint> {
+        // Even one conflicting answer makes the name ambiguous. Pin a single
+        // allowed IP so DNS cannot change between the check and the dial.
+        for &ip in answers {
+            self.require_direct(ip)?;
+        }
+        let &ip = answers.first().ok_or("No address for host")?;
+        let mut endpoint = Endpoint::direct(address);
+        endpoint.direct_path = Some(DirectPath {
+            routes: self.clone(),
+            ip: Some(ip),
+            stream_host: ip.to_string(),
+        });
+        Ok(endpoint)
+    }
+
+    fn endpoint(
+        &self,
+        address: &str,
+        binding: Binding<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Endpoint> {
         let address: Address = address.parse()?;
         let manager = self.manager()?;
         match binding {
@@ -427,7 +594,7 @@ impl Routes {
                 self.manager()?;
                 Endpoint::from_lease(lease)
             }
-            None => Ok(Endpoint::direct(address)),
+            None => self.direct(address, cancel),
         }
     }
 
@@ -459,7 +626,7 @@ impl Routes {
                 cancel,
             )?
         } else {
-            probe(Endpoint::direct(address), None, 0, transport, cancel)?
+            probe(self.direct(address, cancel)?, None, 0, transport, cancel)?
         };
         self.manager()?;
         Ok(host)
@@ -491,7 +658,7 @@ impl Routes {
     ) -> Result<Host> {
         cancel.check()?;
         let expected = identity(&candidate.provider_id, &candidate.peer_id)?;
-        let endpoint = self.endpoint(&candidate.target_address, expected)?;
+        let endpoint = self.endpoint(&candidate.target_address, expected, cancel)?;
         let host = probe(endpoint, expected, candidate.priority, transport, cancel)?;
         self.manager()?;
         Ok(host)
@@ -607,10 +774,21 @@ mod tests {
     #[derive(Default)]
     struct Probe(RefCell<Vec<String>>);
     impl Transport for Probe {
+        fn send_resolved(
+            &self,
+            url: &str,
+            request: &artemis_host::Request,
+            ip: IpAddr,
+            _cancel: Option<&Cancellation>,
+        ) -> Result<Vec<u8>> {
+            assert!(matches!(ip, IpAddr::V4(v4) if v4.is_private() || v4.is_loopback()));
+            self.send(url, request)
+        }
+
         fn send(&self, url: &str, _: &artemis_host::Request) -> Result<Vec<u8>> {
             let authority = url.split('/').nth(2).unwrap();
             self.0.borrow_mut().push(authority.to_owned());
-            if authority.starts_with("offline") {
+            if authority.starts_with("offline") || authority.starts_with("10.0.0.9:") {
                 return Err("unreachable".into());
             }
             Ok(include_bytes!("../../host/tests/server.xml").to_vec())
@@ -688,6 +866,18 @@ mod tests {
         lib.rename(i, "Renamed").unwrap();
         let reloaded = Library::open(&home).unwrap();
         let mut saved = reloaded.target(i).unwrap();
+        assert_eq!(wake_addresses(&saved.host).unwrap(), ["pc"]);
+        for address in ["192.0.2.80:12345", "[::ffff:192.0.2.80]"] {
+            assert!(reloaded
+                .wake_plan(
+                    i,
+                    WakeOnLanOverride {
+                        address: address.into(),
+                        ..Default::default()
+                    }
+                )
+                .is_err());
+        }
         assert_eq!(
             binding(&saved.host.endpoints[0]).unwrap(),
             Some((ProviderId::NetBird, "stable"))
@@ -765,8 +955,8 @@ mod tests {
         let probe = Probe::default();
         let cancel = Cancellation::default();
         let mut host = Host::default();
-        host.add_endpoint("Local", "pc:51000");
-        host.add_endpoint("Local", "offline");
+        host.add_endpoint("Local", "10.0.0.1:51000");
+        host.add_endpoint("Local", "10.0.0.9");
         host.endpoints[1].priority = -1;
         let mut target = Target {
             host,
@@ -774,7 +964,7 @@ mod tests {
             routes: mesh.routes(),
         };
         target.preflight(&probe, &cancel).unwrap();
-        assert_eq!(*probe.0.borrow(), ["offline:47989", "pc:51000"]);
+        assert_eq!(*probe.0.borrow(), ["10.0.0.9:47989", "10.0.0.1:51000"]);
         let route = &mut target.host.endpoints[1];
         route.address = "192.0.2.80:55555".into();
         route.extra.insert("provider_id".into(), "netbird".into());
@@ -786,6 +976,59 @@ mod tests {
         cancel.cancel();
         assert!(target.preflight(&probe, &cancel).is_err());
         assert_eq!(probe.0.borrow().len(), 2);
+    }
+
+    #[test]
+    fn active_peer_cannot_be_dialed_directly_or_displaced_by_route_checks() {
+        let events = Arc::default();
+        let mesh = mesh(Arc::clone(&events), None);
+        wait(|| mesh.status().online == 1);
+        let routes = mesh.routes();
+        let manager = routes.manager().unwrap();
+        let lease = manager
+            .acquire_peer(ProviderId::NetBird, "stable", "192.0.2.80")
+            .unwrap();
+        let cancel = Cancellation::default();
+        let probe = Probe::default();
+        let mut host = Host::default();
+        host.add_endpoint("Remote", "192.0.2.80:50000");
+        host.add_endpoint("Local", "10.0.0.1");
+        let target = Target {
+            host,
+            dir: PathBuf::new(),
+            routes: routes.clone(),
+        };
+        assert!(target.preflight(&probe, &cancel).is_err());
+        assert!(routes
+            .probe_candidate(&DiscoveryCandidate::direct("192.0.2.80"), &probe, &cancel)
+            .is_err());
+        assert!(routes
+            .direct("[::ffff:192.0.2.80]".parse().unwrap(), &cancel)
+            .is_err());
+        let loopback = routes
+            .direct("localhost".parse().unwrap(), &cancel)
+            .unwrap();
+        assert!(loopback
+            .direct_path
+            .unwrap()
+            .checked_ip()
+            .unwrap()
+            .unwrap()
+            .is_loopback());
+        let name: Address = "host.invalid:50000".parse().unwrap();
+        let local = "10.0.0.1".parse().unwrap();
+        assert!(routes
+            .direct_with_answers(name.clone(), &[local, "192.0.2.80".parse().unwrap()])
+            .is_err());
+        assert!(probe.0.borrow().is_empty());
+        let direct = routes.direct_with_answers(name.clone(), &[local]).unwrap();
+        let connected = direct.connect(probe).unwrap();
+        assert_eq!(connected.address(), &name);
+        assert_eq!(connected.stream_address(), "10.0.0.1");
+        assert!(lease.connect_address().is_ok());
+        assert_eq!(*events.lock().unwrap(), ["start", "activate"]);
+        mesh.set_pending_for_test(true);
+        assert!(connected.box_art(1).is_err());
     }
 
     #[test]
@@ -808,6 +1051,10 @@ mod tests {
         assert!(routes.candidates(vec![]).unwrap().is_empty());
         let probe = Probe::default();
         let cancel = Cancellation::default();
+        assert!(routes
+            .direct("192.0.2.5:51000".parse().unwrap(), &cancel)
+            .is_err());
+        assert!(!routes.manager().unwrap().has_route());
         let host = routes
             .lookup_with("192.0.2.5:51000".parse().unwrap(), &probe, &cancel)
             .unwrap();
@@ -829,9 +1076,43 @@ mod tests {
             .routes()
             .endpoint(
                 host.preferred_address(),
-                binding(&host.endpoints[0]).unwrap()
+                binding(&host.endpoints[0]).unwrap(),
+                &cancel
             )
             .is_err());
+    }
+
+    #[test]
+    fn wake_checks_resolved_loopback_against_an_offline_peer_before_sending() {
+        let mesh = Mesh::fake(Manager::new(vec![]).unwrap());
+        let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let plan = WakePlan {
+            mac: "00:11:22:33:44:55".into(),
+            settings: WakeOnLanOverride {
+                address: "localhost".into(),
+                port: listener.local_addr().unwrap().port(),
+                ..Default::default()
+            },
+            addresses: vec!["127.0.0.1".into()],
+            blocked: ["127.0.0.1".to_owned(), "::1".to_owned()].into(),
+            routes: mesh.routes(),
+        };
+        assert!(plan
+            .send(Broadcast::Disabled, &Cancellation::default())
+            .is_err());
+        assert_eq!(
+            listener.recv_from(&mut [0; 128]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let direct = mesh
+            .routes()
+            .direct("pc.invalid".parse().unwrap(), &Cancellation::default())
+            .unwrap();
+        mesh.set_pending_for_test(true);
+        let probe = Probe::default();
+        assert!(direct.probe(&probe).is_err());
+        assert!(probe.0.borrow().is_empty());
     }
 
     #[test]
