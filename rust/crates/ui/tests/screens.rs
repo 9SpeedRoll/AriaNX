@@ -158,6 +158,7 @@ fn global_tabs_match_switch_defaults() {
             HostOs,
             SwapAb,
             SwapXy,
+            InputPolling,
             MappingLayout,
             DeadzoneLeft,
             DeadzoneRight,

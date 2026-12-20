@@ -17,6 +17,26 @@ fn tailscale_has_a_distinct_switch_name_and_preserves_custom_names() {
 }
 
 #[test]
+fn device_polling_rate_survives_reload_and_defaults_for_existing_users() {
+    let dir = std::env::temp_dir().join(format!("artemis-hid-rate-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("settings.json"), r#"{"settings":{}}"#).unwrap();
+    let mut settings = Settings::load(&dir).unwrap();
+    assert_eq!(settings.global.input_poll_hz, 250);
+    for invalid in [json!(-1), json!(123), json!(100000), json!("bad")] {
+        let data = json!({"settings":{"rust_input_poll_hz":invalid}});
+        fs::write(dir.join("settings.json"), data.to_string()).unwrap();
+        assert_eq!(Settings::load(&dir).unwrap().global.input_poll_hz, 250);
+    }
+    for rate in INPUT_RATES {
+        settings.global.input_poll_hz = rate;
+        settings.save(&dir).unwrap();
+        assert_eq!(Settings::load(&dir).unwrap().global.input_poll_hz, rate);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn device_theme_defaults_to_pink_and_preserves_foreign_settings() {
     let dir = std::env::temp_dir().join(format!("artemis-device-theme-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();

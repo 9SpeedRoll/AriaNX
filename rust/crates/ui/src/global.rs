@@ -203,6 +203,14 @@ impl<'a> SettingsPage<'a> {
             ));
         let rows = screen.section(Some(K("settings/keys")));
         s.add(rows, &[SwapAb, SwapXy]);
+        rows.push(Row::new(
+            InputPolling,
+            Frontend("Input polling cap"),
+            Control::Choice {
+                selected: stream::index(&settings::INPUT_RATES, g.input_poll_hz, 1),
+                options: vec![L("125 Hz"), L("250 Hz"), L("500 Hz"), Frontend("Uncapped")],
+            },
+        ));
         let mut layouts = stream::layouts(self.settings);
         layouts.push(K("settings/keys_mapping_create_new"));
         rows.push(Row::choice(
@@ -390,6 +398,7 @@ impl<'a> SettingsPage<'a> {
                 g.theme = [settings::Theme::Pink, settings::Theme::BorealisGrey][i]
             }
             (Encryption, Toggle(v)) => g.stream_encryption = v,
+            (InputPolling, Select(i)) => g.input_poll_hz = settings::INPUT_RATES[i],
             (HostOs, Select(i)) => g.host_device_os = OS[i],
             (MappingLayout, Select(i)) => {
                 if i == self.settings.mapping_layouts.len() + 2 {

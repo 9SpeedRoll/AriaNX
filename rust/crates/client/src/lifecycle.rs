@@ -2,6 +2,34 @@
 //! batch, before sampling controls or submitting a frame. Stopping the session
 //! still follows the ordinary release, join and GPU retirement path.
 
+pub(crate) struct GameplayClock {
+    interval: std::time::Duration,
+    next: std::time::Duration,
+}
+
+impl GameplayClock {
+    pub(crate) fn new(hz: u16) -> Self {
+        use std::time::Duration;
+        Self {
+            interval: if hz == 0 {
+                Duration::ZERO
+            } else {
+                Duration::from_secs_f64(1.0 / f64::from(hz))
+            },
+            next: Duration::ZERO,
+        }
+    }
+
+    pub(crate) fn due(&mut self, now: std::time::Duration) -> bool {
+        if now < self.next {
+            return false;
+        }
+        // Rebase after a stall. Never replay missed HID reads.
+        self.next = now.saturating_add(self.interval);
+        true
+    }
+}
+
 // Smaller numbers run first on Horizon. Keep the browser / HID thread
 // (0x20) and audren service (0x2b) ahead of video, even during a burst.
 const DECODER_PRIORITY: i32 = 0x2c;
@@ -248,6 +276,21 @@ pub(crate) fn poll() -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gameplay_sampling_caps_real_intervals_without_catch_up() {
+        let us = std::time::Duration::from_micros;
+        for (hz, gap) in [(125, 8000), (250, 4000), (500, 2000)] {
+            let mut clock = GameplayClock::new(hz);
+            assert!(clock.due(us(999)));
+            assert!(!clock.due(us(998 + gap)));
+            assert!(clock.due(us(999 + gap)));
+            assert!(clock.due(us(100_000)));
+            assert!(!clock.due(us(100_001)));
+        }
+        let mut free = GameplayClock::new(0);
+        assert!(free.due(us(0)) && free.due(us(0)));
+    }
 
     #[test]
     fn decoder_prefers_last_allowed_core_without_pinning() {

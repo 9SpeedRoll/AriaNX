@@ -324,6 +324,7 @@ pub fn play(
     let mut system = StreamSystem::new(library.settings.global.overlay_system_button);
     let resuming = recovery.resuming();
     let mut gate = recovery.input_gate();
+    let mut hid_clock = crate::lifecycle::GameplayClock::new(library.settings.global.input_poll_hz);
     let mut pads = PlayingInput::open(&library.settings, &profile)?;
     let mut menu = StreamMenu::from_preferences(&library.settings, preferences, host);
     menu.set_initial_rotation(pads.transform.rotation);
@@ -442,91 +443,102 @@ pub fn play(
         video
             .virtual_controls
             .sync(&mut pads, output, menu.live().profile.pointer_mode)?;
-        let mut capture = pads.sample(now);
-        let Some(server) = connection.server_info() else {
-            if gate.sample(false, capture.cancel, capture.quit) == InputState::Cancel {
-                break Ok(End::Refresh);
-            }
-            if let Some(screen) = &mut input_screen {
-                if !screen.starting(status) {
-                    break Ok(End::Exit);
-                }
-            }
-            std::thread::sleep(Duration::from_millis(8));
-            continue;
-        };
-        if !connected {
-            menu.install_negotiated_info(server);
-            connected = true;
-            if let Some(log) = logging {
-                log.stream(Severity::Info, "Stream connected");
-            }
-            last_frame = Instant::now();
-            if let Some(screen) = &mut input_screen {
-                screen.first = true;
-            }
-        }
         let visible = input_only
             || video
                 .retained
                 .as_ref()
                 .is_some_and(|f| video.player.can_redraw(f));
-        let state = gate.sample(visible, capture.cancel, capture.quit);
-        let gameplay = state == InputState::Ready
-            && menu.gameplay_focus()
-            && !capture.quit
-            && !capture.overlay
-            && !capture.mouse;
-        match system.tick(now, menu.live().guide_system, gameplay) {
-            Some(Shortcut::Overlay) => capture.overlay = true,
-            Some(Shortcut::Guide) => pads.pulse_guide(now),
-            None => (),
-        }
-        if state == InputState::Ready {
-            if capture.overlay || capture.mouse {
-                system.pause();
-            }
-            let frame = video
-                .display
-                .as_ref()
-                .map(|(_, size, _)| *size)
-                .unwrap_or_default();
-            match menu.frame(&mut pads, capture, &connection, now, frame, screen(output)) {
-                Outcome::Disconnect { quit } => {
-                    break Ok(if quit && !input_only {
-                        End::Quit
-                    } else {
-                        End::Refresh
-                    })
-                }
-                Outcome::Exit => break Ok(End::Exit),
-                Outcome::Continue => (),
-            }
-            if !menu.gameplay_focus() {
-                system.pause();
-            }
-            if menu.take_applet_returned() {
-                last_frame = Instant::now();
-                continue;
-            }
-            if let Some(device) = &mut input_screen {
-                if !connection.can_present() {
-                    continue;
-                }
-                if !device.update(&mut video.layer, &mut menu, output) {
-                    break Ok(End::Exit);
-                }
+        // Only throttle gameplay reads. Startup, recovery, overlay and
+        // teardown bypass the clock. Presentation still runs every pass.
+        if connected && visible && !menu.visible() && !hid_clock.due(epoch.elapsed()) {
+            pads.flush_release(|packet| connection.send(Command::Input(packet)));
+            // Input-only sessions have no video pump or frame timeout.
+            if input_only {
                 std::thread::sleep(Duration::from_millis(4));
                 continue;
             }
         } else {
-            if state == InputState::Cancel {
-                break Ok(End::Refresh);
+            let mut capture = pads.sample(now);
+            let Some(server) = connection.server_info() else {
+                if gate.sample(false, capture.cancel, capture.quit) == InputState::Cancel {
+                    break Ok(End::Refresh);
+                }
+                if let Some(screen) = &mut input_screen {
+                    if !screen.starting(status) {
+                        break Ok(End::Exit);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(8));
+                continue;
+            };
+            if !connected {
+                menu.install_negotiated_info(server);
+                connected = true;
+                if let Some(log) = logging {
+                    log.stream(Severity::Info, "Stream connected");
+                }
+                last_frame = Instant::now();
+                if let Some(screen) = &mut input_screen {
+                    screen.first = true;
+                }
             }
-            if state == InputState::Release {
-                menu.suspend_input(&mut pads);
+            let state = gate.sample(visible, capture.cancel, capture.quit);
+            let gameplay = state == InputState::Ready
+                && menu.gameplay_focus()
+                && !capture.quit
+                && !capture.overlay
+                && !capture.mouse;
+            match system.tick(now, menu.live().guide_system, gameplay) {
+                Some(Shortcut::Overlay) => capture.overlay = true,
+                Some(Shortcut::Guide) => pads.pulse_guide(now),
+                None => (),
             }
-            pads.flush_release(|packet| connection.send(Command::Input(packet)));
+            if state == InputState::Ready {
+                if capture.overlay || capture.mouse {
+                    system.pause();
+                }
+                let frame = video
+                    .display
+                    .as_ref()
+                    .map(|(_, size, _)| *size)
+                    .unwrap_or_default();
+                match menu.frame(&mut pads, capture, &connection, now, frame, screen(output)) {
+                    Outcome::Disconnect { quit } => {
+                        break Ok(if quit && !input_only {
+                            End::Quit
+                        } else {
+                            End::Refresh
+                        })
+                    }
+                    Outcome::Exit => break Ok(End::Exit),
+                    Outcome::Continue => (),
+                }
+                if !menu.gameplay_focus() {
+                    system.pause();
+                }
+                if menu.take_applet_returned() {
+                    last_frame = Instant::now();
+                    continue;
+                }
+                if let Some(device) = &mut input_screen {
+                    if !connection.can_present() {
+                        continue;
+                    }
+                    if !device.update(&mut video.layer, &mut menu, output) {
+                        break Ok(End::Exit);
+                    }
+                    std::thread::sleep(Duration::from_millis(4));
+                    continue;
+                }
+            } else {
+                if state == InputState::Cancel {
+                    break Ok(End::Refresh);
+                }
+                if state == InputState::Release {
+                    menu.suspend_input(&mut pads);
+                }
+                pads.flush_release(|packet| connection.send(Command::Input(packet)));
+            }
         }
         if now >= next_sample {
             next_sample = now.saturating_add(artemis_benchmark::SAMPLE_INTERVAL_MS);

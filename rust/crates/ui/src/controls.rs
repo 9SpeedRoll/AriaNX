@@ -56,6 +56,7 @@ pub enum Field {
     Rumble,
     SwapStick,
     GuideButtons,
+    InputPolling,
     GuideSystem,
     OverlayHold,
     OverlayButtons,

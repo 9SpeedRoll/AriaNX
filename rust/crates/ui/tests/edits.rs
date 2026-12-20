@@ -197,6 +197,18 @@ fn localized_layouts_select_the_same_buttons_in_every_editor_language() {
 }
 
 #[test]
+fn gameplay_polling_defaults_to_250_and_accepts_all_rates() {
+    let mut s = Settings::default();
+    assert_eq!(s.global.input_poll_hz, 250);
+    for (index, rate) in [125, 250, 500, 0].into_iter().enumerate() {
+        SettingsPage::new(&mut s, Page::Controls, Capabilities::default())
+            .apply(InputPolling, Select(index))
+            .unwrap();
+        assert_eq!(s.global.input_poll_hz, rate);
+    }
+}
+
+#[test]
 fn controller_conflicts_and_layout_actions_are_checked() {
     let mut s = Settings::default();
     let mut page = SettingsPage::new(&mut s, Page::Controls, Capabilities::default());

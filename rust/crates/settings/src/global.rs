@@ -2,6 +2,9 @@ use crate::{AudioBackend, Profile, VideoCodec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+/// Zero leaves gameplay sampling uncapped.
+pub const INPUT_RATES: [u16; 4] = [125, 250, 500, 0];
+
 const TAILSCALE_HOSTNAME: &str = "arianx-rust";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -58,6 +61,8 @@ pub struct GlobalSettings {
     pub theme: Theme,
     pub debug_stats_corner: i32,
     pub overlay_system_button: i32,
+    #[serde(rename = "rust_input_poll_hz")]
+    pub input_poll_hz: u16,
     pub guide_system_button: i32,
     /// Absent means the platform default (Back + Start). An empty list disables it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -99,6 +104,7 @@ impl Default for GlobalSettings {
             theme: Theme::default(),
             debug_stats_corner: 0,
             overlay_system_button: 0,
+            input_poll_hz: 250,
             guide_system_button: 0,
             overlay_buttons: None,
             mouse_input_buttons: Vec::new(),
@@ -109,6 +115,9 @@ impl Default for GlobalSettings {
 
 impl GlobalSettings {
     pub fn normalize(&mut self) {
+        if !INPUT_RATES.contains(&self.input_poll_hz) {
+            self.input_poll_hz = 250;
+        }
         if !matches!(self.remote_access_provider, 0 | 1 | 2 | 4) {
             self.remote_access_provider = 0;
         }
@@ -194,6 +203,12 @@ pub(crate) fn decode(mut row: Map<String, Value>) -> serde_json::Result<(GlobalS
         } else {
             json!("windows")
         };
+    }
+    if row
+        .get("rust_input_poll_hz")
+        .is_some_and(|v| u16::deserialize(v).is_err())
+    {
+        row.remove("rust_input_poll_hz");
     }
     // Unrecognized palettes must not prevent opening an otherwise valid library.
     if row
