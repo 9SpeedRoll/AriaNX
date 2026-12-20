@@ -125,6 +125,22 @@ impl Text {
             .sum()
     }
 
+    /// Sizes for draw_run use physical pixels and reserve ellipsis space
+    /// only when the smallest size still overflows.
+    pub(crate) fn run_size(
+        &mut self,
+        frame: &Frame,
+        width: usize,
+        text: &str,
+        sizes: &[usize],
+    ) -> usize {
+        sizes
+            .iter()
+            .map(|&size| frame.mode.scale(size))
+            .find(|&px| self.run_width(text, px) <= width)
+            .unwrap_or_else(|| frame.mode.scale(17))
+    }
+
     pub(crate) fn draw_run(
         &mut self,
         frame: &mut Frame,
@@ -325,8 +341,18 @@ mod tests {
         for mode in [crate::Mode::Handheld, crate::Mode::Docked] {
             let frame = Frame::new(mode);
             let sizes = [27, 24, 21, 19];
-            assert_eq!(text.fit(&frame, 220, "Mouse", &sizes), 27);
-            assert!(text.fit(&frame, 220, "Langue du clavier et de la souris", &sizes) < 27);
+            let px = mode.scale(27);
+            let width = text.run_width("Mouse", px);
+            assert_eq!(text.run_size(&frame, width, "Mouse", &sizes), px);
+            assert!(text.run_size(&frame, width - 1, "Mouse", &sizes) < px);
+            assert!(
+                text.run_size(
+                    &frame,
+                    mode.scale(220),
+                    "Langue du clavier et de la souris",
+                    &sizes
+                ) < px
+            );
         }
     }
 }

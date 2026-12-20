@@ -232,32 +232,31 @@ impl Renderer {
             left += 68;
         }
         let end = x + w - 18;
-        let split = if row.detail.is_empty() {
-            end
+        let bounds = Rect(left, y + 4, end - left, h - 8);
+        if w <= PANEL.2 {
+            self.overlay_row(f, bounds, row, color);
         } else {
-            end - (end - left) * 45 / 100
-        };
-        let width = split - left - 8;
-        let size = if w <= PANEL.2 {
-            self.text.fit(f, width, &row.label, &[27, 24, 21, 19])
-        } else {
-            27
-        };
-        self.text
-            .draw(f, Rect(left, y + 4, width, h - 8), &row.label, size, color);
-        if !row.detail.is_empty() {
-            let size = if w <= PANEL.2 {
-                self.text.detail_size(f, end - split, &row.detail)
+            let detail = if row.detail.is_empty() {
+                0
             } else {
-                24
+                bounds.2 * 45 / 100
             };
             self.text.draw(
                 f,
-                Rect(split, y + 4, end - split, h - 8),
-                &row.detail,
-                size,
+                Rect(left, bounds.1, bounds.2 - detail - 8, bounds.3),
+                &row.label,
+                27,
                 color,
             );
+            if detail > 0 {
+                self.text.draw(
+                    f,
+                    Rect(end - detail, bounds.1, detail, bounds.3),
+                    &row.detail,
+                    24,
+                    color,
+                );
+            }
         }
         if let Some(percent) = row.percent {
             let mut track = r.track(row.art.is_some());
@@ -269,6 +268,43 @@ impl Renderer {
             }
         }
     }
+
+    // Overlay rows share the panel width. Measure in physical pixels so the
+    // docked font's rounded advances match the eventual draw exactly.
+    fn overlay_row(&mut self, f: &mut Frame, bounds: Rect, row: &Row, color: Color) {
+        let Rect(x, y, w, h) = f.physical(bounds);
+        let gap = f.mode.scale(12);
+        let mut label = Rect(x, y, w, h);
+        if row.percent.is_some() {
+            // Keep descenders above the slider and its thumb.
+            label.3 -= f.mode.scale(11);
+        }
+        if !row.detail.is_empty() {
+            let natural = self.text.run_width(&row.label, f.mode.scale(27));
+            let value = self.text.run_width(&row.detail, f.mode.scale(24));
+            let mut detail = label;
+            if row.percent.is_none() && natural + gap + value > w {
+                // Give descriptions and long translated labels a full line
+                // each before reducing either font size.
+                label.3 = f.mode.scale(30);
+                detail.1 += label.3;
+                detail.3 -= label.3;
+            } else {
+                // A slider also has to fit its track. Preserve its numeric
+                // value and leave room for a localized label.
+                detail.2 = value.min(w - gap - natural.min(w / 2));
+                detail.0 += w - detail.2;
+                label.2 = w - gap - detail.2;
+            }
+            let px = self.text.run_size(f, detail.2, &row.detail, &[24, 21, 19]);
+            self.text.draw_run(f, detail, &row.detail, px, color);
+        }
+        let px = self
+            .text
+            .run_size(f, label.2, &row.label, &[27, 24, 21, 19]);
+        self.text.draw_run(f, label, &row.label, px, color);
+    }
+
     fn tile(&mut self, f: &mut Frame, r: Rect, row: &Row, focused: bool, section: bool) {
         let Rect(x, y, w, h) = r;
         // resources/xml/cells/app_cell.xml uses a 12px face and 15px highlight.
@@ -340,6 +376,78 @@ fn qr(f: &mut Frame, code: &QrCode) {
                     Rect(x + margin + i * pitch, y + margin + j * pitch, pitch, pitch),
                     BLACK,
                 )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Mode;
+
+    // Compare the painted pixels with full-size runs. A long label beside a
+    // toggle and a long value beside a short label both need the unused space.
+    #[test]
+    fn overlay_shares_width_without_shrinking_or_truncating_either_column() {
+        let mut renderer = Renderer::default();
+        for mode in [Mode::Handheld, Mode::Docked] {
+            for (label, value, stacked) in [
+                ("Volume amplification", "Off", false),
+                ("Low-latency pacing", "On", false),
+                ("More", "Shortcuts and mouse speed", false),
+                ("Pointer mode", "Natural trackpad", false),
+                (
+                    "Host shortcuts",
+                    "Send keyboard shortcuts to the host",
+                    true,
+                ),
+                (
+                    "Server commands",
+                    "Run a command advertised by the server",
+                    true,
+                ),
+            ] {
+                let mut page = Page::rows("Options", [Row::new(label)]);
+                page.layout = Layout::Overlay;
+                page.rows[0].detail = value.into();
+                let mut frame = Frame::new(mode);
+                renderer.draw(&mut frame, &page);
+                let bounds = frame.physical(Rect(72, 120, 438, 57));
+                let Rect(x, y, w, h) = bounds;
+                let title = mode.scale(27);
+                let detail = if renderer.text.run_width(value, mode.scale(24)) > w {
+                    assert!(stacked);
+                    mode.scale(21)
+                } else {
+                    mode.scale(24)
+                };
+                let right = renderer.text.run_width(value, detail);
+                let (label_area, value_area) = if stacked {
+                    let split = mode.scale(30);
+                    (Rect(x, y, w, split), Rect(x, y + split, w, h - split))
+                } else {
+                    (bounds, Rect(x + w - right, y, right, h))
+                };
+                assert!(renderer.text.run_width(label, title) <= label_area.2);
+                assert!(right <= value_area.2);
+                let mut expected = Frame::new(mode);
+                expected.fill_px(bounds, FOCUS);
+                renderer
+                    .text
+                    .draw_run(&mut expected, label_area, label, title, BLACK);
+                renderer
+                    .text
+                    .draw_run(&mut expected, value_area, value, detail, BLACK);
+                let stride = mode.dimensions().0;
+                for line in y..y + h {
+                    let offset = (line * stride + x) * 4;
+                    let range = offset..offset + w * 4;
+                    assert!(
+                        frame.rgba()[range.clone()] == expected.rgba()[range],
+                        "{label}, {mode:?}, line {line}"
+                    );
+                }
             }
         }
     }
