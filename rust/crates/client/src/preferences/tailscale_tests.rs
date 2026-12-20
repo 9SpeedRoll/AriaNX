@@ -7,6 +7,7 @@ struct Screen {
     events: VecDeque<Action>,
     answers: VecDeque<Reply<String>>,
     frames: Vec<String>,
+    themes: Vec<bool>,
     console: bool,
 }
 impl Screen {
@@ -26,6 +27,7 @@ impl Surface for Screen {
         let text = console_page(page);
         assert!(!text.contains("private-fixture"));
         self.frames.push(text);
+        self.themes.push(page.borealis_grey);
         !self.console
     }
     fn print_console(&self, text: &str) -> bool {
@@ -58,6 +60,7 @@ impl Applets for Screen {
 #[test]
 fn settings_save_opens_local_choices_before_any_connection() {
     let mut t = Test::new("ts-connect-menu");
+    t.lib.settings.global.theme = artemis_settings::Theme::BorealisGrey;
     t.lib.settings.global.remote_access_provider = 4;
     let mut menu = Preferences::settings_with(&t.lib, t.lib.mesh.capabilities(), "en-US").unwrap();
     menu.menu_mut().select_tab(2);
@@ -82,6 +85,7 @@ fn settings_save_opens_local_choices_before_any_connection() {
     )
     .unwrap());
     assert!(screen.frames.iter().any(|s| s.contains("New device")));
+    assert!(screen.themes.iter().all(|&grey| grey));
     assert!(!screen.console && screen.answers.is_empty());
     assert!(!t.lib.mesh.pending() && t.lib.mesh.status().active_provider.is_none());
     assert_eq!(artemis_tsnx::saved_protection(t.lib.home()), Ok(None));

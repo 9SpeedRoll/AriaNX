@@ -75,7 +75,7 @@ pub(super) fn publish(
     let result = match confirm(menu, screen, menu.menu.buttons()[3], "Publish", message) {
         Reply::Exit => return false,
         Reply::Cancelled => Reader::notice("Diagnostic logs", "Cancelled. Nothing sent."),
-        Reply::Submitted(()) => match wait(screen, "Publishing public issue", enqueue(review)) {
+        Reply::Submitted(()) => match wait(menu, screen, "Publishing public issue", enqueue(review)) {
             Ok(None) => return false,
             Ok(Some(issue)) => Reader::notice("Public issue created", &issue.url),
             Err(_) => Reader::notice("Publication unconfirmed",
@@ -87,12 +87,14 @@ pub(super) fn publish(
 }
 
 fn wait<T>(
+    menu: &Preferences,
     screen: &mut impl Surface,
     title: &str,
     job: std::io::Result<Receiver<std::io::Result<T>>>,
 ) -> std::io::Result<Option<T>> {
     let rx = job?;
     let mut page = Page::rows(title, ["Working…"]);
+    page.borealis_grey = menu.borealis_grey();
     page.footer.clear();
     if !show(screen, &page) {
         return Ok(None);
@@ -112,11 +114,20 @@ fn wait<T>(
     }
 }
 
-fn review(screen: &mut impl Surface, logs: &Logging) -> std::io::Result<Option<Reader>> {
+fn review(
+    menu: &Preferences,
+    screen: &mut impl Surface,
+    logs: &Logging,
+) -> std::io::Result<Option<Reader>> {
     let version = option_env!("ARTEMIS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
-    wait(screen, "Preparing log preview", logs.review_job(version))?
-        .map(Reader::logs)
-        .transpose()
+    wait(
+        menu,
+        screen,
+        "Preparing log preview",
+        logs.review_job(version),
+    )?
+    .map(Reader::logs)
+    .transpose()
 }
 
 pub(super) fn open(
@@ -133,13 +144,18 @@ pub(super) fn open(
                 Reply::Cancelled => return true,
                 Reply::Submitted(()) => {}
             }
-            match wait(screen, "Clearing local logs", logs.clear_confirmed_job()) {
+            match wait(
+                menu,
+                screen,
+                "Clearing local logs",
+                logs.clear_confirmed_job(),
+            ) {
                 Ok(None) => return false,
                 Ok(Some(())) => Reader::notice("Diagnostic logs", "Local logs cleared."),
                 Err(_) => Reader::notice("Diagnostic logs", "Could not clear all local logs."),
             }
         }
-        Some(logs) => match review(screen, logs) {
+        Some(logs) => match review(menu, screen, logs) {
             Ok(None) => return false,
             Ok(Some(reader)) => reader,
             Err(_) => Reader::notice("Diagnostic logs", "Could not read the local logs."),

@@ -34,6 +34,7 @@ fn show(screen: &mut impl Surface, page: &Page) -> Ui<()> {
 
 fn page(lib: &Library, title: &str, rows: &[&str]) -> Page {
     let mut p = Page::rows(title, rows.iter().copied());
+    p.borealis_grey = lib.settings.global.theme == artemis_settings::Theme::BorealisGrey;
     let (back, select) = if lib.settings.stream.swap_ui_ab {
         ("A", "B")
     } else {
@@ -114,10 +115,11 @@ fn new_password(screen: &mut impl Surface) -> Ui<Password> {
 // Keep the applet thread pumping while SD I/O and the password KDF run.
 // Always join before returning, including on applet exit or display loss.
 fn work<T: Send + 'static>(
+    lib: &Library,
     screen: &mut impl Surface,
     task: impl FnOnce() -> std::result::Result<T, &'static str> + Send + 'static,
 ) -> Ui<T> {
-    let mut view = Page::rows("Tailscale device", ["Checking saved device…"]);
+    let mut view = page(lib, "Tailscale device", &["Checking saved device…"]);
     view.footer.clear();
     show(screen, &view)?;
     let worker = thread::Builder::new()
@@ -164,7 +166,7 @@ fn change(lib: &Library, screen: &mut impl Surface, protected: bool, remove: boo
         Some(new_password(screen)?)
     };
     let home = lib.home().to_owned();
-    work(screen, move || {
+    work(lib, screen, move || {
         artemis_tsnx::change_protection(&home, current, new)
     })
 }
@@ -172,7 +174,7 @@ fn change(lib: &Library, screen: &mut impl Surface, protected: bool, remove: boo
 fn options(lib: &Library, screen: &mut impl Surface) -> Ui<(Launch, Option<LoginHandle>)> {
     loop {
         let home = lib.home().to_owned();
-        let state = work(screen, move || artemis_tsnx::saved_protection(&home))?;
+        let state = work(lib, screen, move || artemis_tsnx::saved_protection(&home))?;
         let mut rows = vec![
             "Use key file or saved device",
             "Enter a one-time key",
@@ -297,7 +299,9 @@ fn approve(
                 }
             }
             LoginStatus::Authorized => {
-                show(screen, &Page::rows("Tailscale", ["Device approved"]))?;
+                let mut approved = page(lib, "Tailscale", &["Device approved"]);
+                approved.footer.clear();
+                show(screen, &approved)?;
                 return Ok(());
             }
             LoginStatus::Cancelled | LoginStatus::Stopped => return Err(Stop::Back),

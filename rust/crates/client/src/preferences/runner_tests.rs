@@ -10,6 +10,7 @@ struct FakeWindow {
     detached: bool,
     resized: Cell<bool>,
     frames: Vec<String>,
+    themes: Vec<bool>,
     slider_values: Vec<Option<u8>>,
     writes: Cell<usize>,
     actions: VecDeque<Action>,
@@ -35,6 +36,7 @@ impl Applets for FakeWindow {
 impl Surface for FakeWindow {
     fn show_page(&mut self, page: &Page) -> bool {
         self.frames.push(page.title.clone());
+        self.themes.push(page.borealis_grey);
         self.graphics
     }
     fn redraw_slider(&mut self, page: &Page) -> bool {
@@ -237,6 +239,7 @@ fn countdown_keeps_one_deadline_and_allows_app_exit() {
     let result = countdown(
         &mut w,
         &request,
+        true,
         || {
             // Each redraw consumes 10 ms of the current second.
             elapsed.set(elapsed.get() + 5);
@@ -254,16 +257,23 @@ fn countdown_keeps_one_deadline_and_allows_app_exit() {
     assert_eq!(mask, 3 | (1 << 10));
     assert_eq!(elapsed.get(), 4000);
     assert_eq!(w.frames.len(), 4);
+    assert_eq!(w.themes, [true; 4]);
     assert_eq!(w.writes.get(), 0);
     w.graphics = false;
     assert!(matches!(
-        countdown(&mut w, &request, || Duration::ZERO, |_| u64::MAX),
+        countdown(&mut w, &request, false, || Duration::ZERO, |_| u64::MAX),
         Reply::Exit
     ));
     assert_eq!(w.writes.get(), 1);
     w.detached = true;
     assert!(matches!(
-        countdown(&mut w, &request, || Duration::ZERO, |_| unreachable!()),
+        countdown(
+            &mut w,
+            &request,
+            false,
+            || Duration::ZERO,
+            |_| unreachable!()
+        ),
         Reply::Exit
     ));
     assert_eq!(w.writes.get(), 1);
@@ -306,6 +316,20 @@ fn recording_uses_commit_and_review_stays_local() {
     .unwrap();
     fs::write(fixture.lib.home().join("vpn.log"), "tunnel sample\n").unwrap();
     let mut menu = Preferences::settings(&fixture.lib).unwrap();
+    let home = fixture.lib.home().to_owned();
+    // Preview Grey without committing. Even the worker progress page follows it.
+    for cmd in [Command::Down, Command::Right] {
+        assert_eq!(
+            menu.dispatch(cmd, &mut fixture.lib, &home, &mut Native)
+                .unwrap(),
+            Outcome::Stay
+        );
+    }
+    assert!(menu.display().borealis_grey);
+    assert_eq!(
+        fixture.lib.settings.global.theme,
+        artemis_settings::Theme::Pink
+    );
     let mut w = FakeWindow::new([]);
     assert!(maintenance::open(
         &mut menu,
@@ -313,6 +337,8 @@ fn recording_uses_commit_and_review_stays_local() {
         Field::UploadLogs,
         Some(&logging)
     ));
+    assert_eq!(w.themes, [true]);
+    assert!(menu.display().borealis_grey);
     assert_eq!(menu.display().tabs, ["stream_diag.log", "vpn.log"]);
     assert!(menu.render().contains("stream sample"));
     assert!(menu.render().contains("<redacted>"));

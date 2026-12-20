@@ -63,6 +63,13 @@ pub trait Applets {
     fn capture_prompt(&mut self, _: &ButtonRequest) -> Result<Reply<u64>> {
         self.capture()
     }
+    fn capture_prompt_themed(
+        &mut self,
+        request: &ButtonRequest,
+        _grey: bool,
+    ) -> Result<Reply<u64>> {
+        self.capture_prompt(request)
+    }
 }
 
 struct Native;
@@ -270,6 +277,7 @@ impl Chord {
         &mut self,
         cmd: Command,
         applets: &mut impl Applets,
+        grey: bool,
     ) -> Result<Option<Reply<Command>>> {
         let cmd = if matches!(cmd, Command::Accept) {
             let cmd = match (self.next.is_some(), self.row) {
@@ -298,15 +306,17 @@ impl Chord {
                 self.row = 0;
                 self.next = Some(Vec::new())
             }
-            Command::Accept | Command::Edit => match applets.capture_prompt(&self.request)? {
-                Reply::Exit | Reply::Submitted(u64::MAX) => return Ok(Some(Reply::Exit)),
-                Reply::Cancelled => return Ok(Some(Reply::Cancelled)),
-                Reply::Submitted(mask) => {
-                    let keys = captured(mask);
-                    self.row = 0;
-                    self.next = (!keys.is_empty()).then_some(keys);
+            Command::Accept | Command::Edit => {
+                match applets.capture_prompt_themed(&self.request, grey)? {
+                    Reply::Exit | Reply::Submitted(u64::MAX) => return Ok(Some(Reply::Exit)),
+                    Reply::Cancelled => return Ok(Some(Reply::Cancelled)),
+                    Reply::Submitted(mask) => {
+                        let keys = captured(mask);
+                        self.row = 0;
+                        self.next = (!keys.is_empty()).then_some(keys);
+                    }
                 }
-            },
+            }
             _ => {}
         }
         Ok(None)
@@ -919,6 +929,10 @@ impl Preferences {
         &mut self.menu
     }
 
+    fn borealis_grey(&self) -> bool {
+        self.menu.draft_theme().unwrap_or(self.saved_theme) == artemis_settings::Theme::BorealisGrey
+    }
+
     pub fn display(&self) -> Page {
         let mut page = match &self.dialog {
             Some(Dialog::Reader(reader)) => reader.display(&self.menu),
@@ -930,8 +944,7 @@ impl Preferences {
         if let Some(c) = &self.catalog {
             crate::localized::settings(c, &mut page);
         }
-        page.borealis_grey = self.menu.draft_theme().unwrap_or(self.saved_theme)
-            == artemis_settings::Theme::BorealisGrey;
+        page.borealis_grey = self.borealis_grey();
         page
     }
 
@@ -1098,6 +1111,7 @@ impl Preferences {
         home: &Path,
         applets: &mut impl Applets,
     ) -> Result<Outcome> {
+        let grey = self.borealis_grey();
         if let Some(dialog) = &mut self.dialog {
             let reply = match dialog {
                 Dialog::Reader(reader) => {
@@ -1116,7 +1130,7 @@ impl Preferences {
                     return Ok(outcome);
                 }
                 Dialog::Files(picker) => picker.respond(cmd, applets, &self.menu)?,
-                Dialog::Buttons(chord) => chord.respond(cmd, applets)?,
+                Dialog::Buttons(chord) => chord.respond(cmd, applets, grey)?,
             };
             cmd = match reply {
                 None => return Ok(Outcome::Stay),
