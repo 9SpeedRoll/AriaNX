@@ -39,14 +39,17 @@ pub fn accept(listener: &TcpListener) -> TcpStream {
 }
 
 pub fn reply(socket: &mut impl Write, body: &str) {
+    try_reply(socket, body).unwrap();
+}
+
+pub fn try_reply(socket: &mut impl Write, body: &str) -> std::io::Result<()> {
     let xml = format!(r#"<root status_code="200">{body}</root>"#);
     write!(
         socket,
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}",
         xml.len()
-    )
-    .unwrap();
-    socket.flush().unwrap();
+    )?;
+    socket.flush()
 }
 
 pub fn tls_config(host: &Identity, client: &CertificateDer<'static>) -> Arc<ServerConfig> {

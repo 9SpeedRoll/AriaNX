@@ -182,7 +182,18 @@ pub fn serve(http: TcpListener, https: TcpListener, server: Identity, scenario: 
         Scenario::CancelBeforeAck(token) => {
             // Make the cancellation win deterministically while the final request is in flight.
             assert!(token.cancel());
-            reply(&mut confirmation, ACK);
+            // The client can close the cancelled TLS exchange before this
+            // late ACK reaches the wire. Either way it must still unpair.
+            if let Err(error) = https::try_reply(&mut confirmation, ACK) {
+                use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+                assert!(
+                    matches!(
+                        error.kind(),
+                        BrokenPipe | ConnectionAborted | ConnectionReset
+                    ),
+                    "unexpected error sending late confirmation: {error}"
+                );
+            }
             let mut cleanup = accept(&http);
             request(&mut cleanup, "unpair");
             reply(&mut cleanup, "<paired>0</paired>");

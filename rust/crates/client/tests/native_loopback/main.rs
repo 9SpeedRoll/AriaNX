@@ -172,4 +172,19 @@ fn native_stream_delivers_media_input_and_reconnects() {
         decode::verify(&host, Protocol::EncryptedControl);
         decode::verify(&host, Protocol::SeparateInput);
     }
+    #[cfg(feature = "test-switch-transport")]
+    {
+        // Shutdown is process-wide. Exercise it only after the last session
+        // and prove the client and route resolver used the same adapter.
+        use artemis_transport::{resolve_for_route, shutdown_switch_transport, Error};
+        shutdown_switch_transport();
+        let result = host
+            .endpoint
+            .probe(&artemis_client::desktop::Desktop::plain());
+        assert_eq!(result.unwrap_err().downcast_ref(), Some(&Error::Cancelled));
+        assert_eq!(
+            resolve_for_route("localhost", &|| false),
+            Err(Error::Cancelled)
+        );
+    }
 }

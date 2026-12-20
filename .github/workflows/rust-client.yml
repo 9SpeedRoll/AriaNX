@@ -101,3 +101,8 @@ jobs:
           cargo test --locked -p artemis-client --features native-stream --test connection --test native_loopback
           if ($LASTEXITCODE) { exit 1 }
           cargo test --locked -p artemis-client --features native-stream,switch-remote --test connection --test pair_loopback --test native_loopback
+      - name: Repeat pairing and native sessions with the Switch blocking transport
+        shell: pwsh
+        run: |
+          $env:ARTEMIS_MBEDTLS_DIR = (Resolve-Path target/mbedtls).Path
+          cargo test --locked -p artemis-client --features native-stream,switch-remote,test-switch-transport --test connection --test pair_loopback --test native_loopback

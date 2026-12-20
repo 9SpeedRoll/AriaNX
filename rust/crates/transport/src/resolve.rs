@@ -19,9 +19,9 @@ pub fn resolve_for_route(
         return Ok(vec![ip.to_canonical()]);
     }
     let deadline = Instant::now() + Duration::from_secs(4);
-    #[cfg(any(target_os = "horizon", test))]
+    #[cfg(any(target_os = "horizon", test, feature = "test-switch-transport"))]
     let ips = crate::switch::resolve(host.to_owned(), deadline, Some(cancelled))?;
-    #[cfg(all(not(target_os = "horizon"), not(test)))]
+    #[cfg(not(any(target_os = "horizon", test, feature = "test-switch-transport")))]
     let ips = lookup(host, deadline, cancelled)?;
     if cancelled() {
         return Err(Error::Cancelled);
@@ -32,7 +32,7 @@ pub fn resolve_for_route(
     Ok(ips.into_iter().map(|ip| ip.to_canonical()).collect())
 }
 
-#[cfg(all(not(target_os = "horizon"), not(test)))]
+#[cfg(not(any(target_os = "horizon", test, feature = "test-switch-transport")))]
 fn lookup(
     host: &str,
     deadline: Instant,

@@ -8,13 +8,13 @@ use std::{fmt, sync::Arc};
 mod resolve;
 pub use resolve::resolve_for_route;
 
-// Desktop integration tests exercise Hyper. The same suite runs as unit
-// tests against the Switch socket adapter using the desktop standard library.
-#[cfg(all(not(target_os = "horizon"), not(test)))]
+// Unit tests and opt-in desktop loopbacks use the Switch socket adapter
+// with the desktop standard library. Ordinary desktop consumers use Hyper.
+#[cfg(not(any(target_os = "horizon", test, feature = "test-switch-transport")))]
 mod desktop;
-#[cfg(any(target_os = "horizon", test))]
+#[cfg(any(target_os = "horizon", test, feature = "test-switch-transport"))]
 mod switch;
-#[cfg(any(target_os = "horizon", test))]
+#[cfg(any(target_os = "horizon", test, feature = "test-switch-transport"))]
 pub use switch::shutdown_switch_transport;
 #[cfg(all(test, not(target_os = "horizon")))]
 extern crate self as artemis_transport;

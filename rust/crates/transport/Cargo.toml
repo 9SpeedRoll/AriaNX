@@ -7,6 +7,8 @@ publish = false
 [features]
 # Requires the Switch SDK patches for ring, getrandom and libc.
 switch-tls = ["dep:rustls"]
+# Opt-in desktop integration tests of the same blocking adapter used on Switch.
+test-switch-transport = ["dep:httparse"]
 
 [dependencies]
 http = "1"
@@ -16,6 +18,7 @@ httparse = "1.10"
 rustls = { version = "0.23", optional = true, default-features = false, features = ["std", "ring", "tls12"] }
 
 [target.'cfg(not(target_os = "horizon"))'.dependencies]
+httparse = { version = "1.10", optional = true }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
