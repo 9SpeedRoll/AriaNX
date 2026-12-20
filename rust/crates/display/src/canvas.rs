@@ -210,6 +210,42 @@ impl Frame {
         }
         dst[3] = 255;
     }
+    /// Center-crop a cover in physical pixels. Apply the same corner mask to
+    /// the caption shade so it never extends outside the artwork.
+    pub(crate) fn cover(&mut self, r: Rect, art: &Art, radius: usize, caption: usize) {
+        let Rect(x, y, w, h) = self.physical(r);
+        if w == 0 || h == 0 {
+            return;
+        }
+        let rad = self.mode.scale(radius).min(w / 2).min(h / 2);
+        let shade = h.saturating_sub(self.mode.scale(caption));
+        let dw = w.max((h * art.w).div_ceil(art.h));
+        let dh = h.max((w * art.h).div_ceil(art.w));
+        for j in 0..h {
+            let sy = (2 * j + 1 + dh - h) * art.h / (2 * dh);
+            let edge_y = j.min(h - 1 - j);
+            for i in 0..w {
+                let sx = (2 * i + 1 + dw - w) * art.w / (2 * dw);
+                let start = 4 * (sy * art.w + sx);
+                let mut ink: Color = art.pixels[start..start + 4].try_into().unwrap();
+                if j >= shade {
+                    for channel in &mut ink[..3] {
+                        *channel = (u16::from(*channel) * 95 / 255) as u8;
+                    }
+                    ink[3] = 160 + (u16::from(ink[3]) * 95 / 255) as u8;
+                }
+                let edge_x = i.min(w - 1 - i);
+                if edge_x < rad && edge_y < rad {
+                    let dx = (rad - edge_x) as f32 - 0.5;
+                    let dy = (rad - edge_y) as f32 - 0.5;
+                    let mask = (rad as f32 + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.);
+                    ink[3] = (mask * f32::from(ink[3])).round() as u8;
+                }
+                self.blend(x + i, y + j, ink);
+            }
+        }
+    }
+
     pub(crate) fn image(&mut self, r: Rect, art: &Art) {
         let Rect(x, y, w, h) = self.physical(r);
         let dw = w.min(h * art.w / art.h).max(1);
@@ -230,6 +266,37 @@ impl Frame {
 #[cfg(test)]
 mod alpha_tests {
     use super::*;
+
+    #[test]
+    fn covers_fill_both_axes_and_clip_the_caption_at_each_corner() {
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut f = Frame::new(mode);
+            for (w, h) in [(8, 2), (2, 8)] {
+                let mut pixels = vec![255; w * h * 4];
+                for i in 0..w * h {
+                    if (if w > h { i % w } else { i / w }) < 2 {
+                        pixels[i * 4] = 0;
+                    }
+                }
+                let art = Art::rgba(w, h, pixels).unwrap();
+                let rect = Rect(10, 10, 100, 100);
+                f.fill(rect, BLACK);
+                f.cover(rect, &art, 12, 20);
+                let Rect(x, y, w, h) = f.physical(rect);
+                let pixel = |i: usize, j: usize| {
+                    let start = 4 * ((y + j) * mode.dimensions().0 + x + i);
+                    &f.rgba()[start..start + 4]
+                };
+                for i in [0, w - 1] {
+                    assert_eq!(pixel(i, 0), BLACK);
+                    assert_eq!(pixel(i, h - 1), BLACK);
+                    assert_eq!(pixel(i, h / 2), WHITE);
+                }
+                assert_eq!(pixel(w / 2, 0), WHITE);
+                assert_eq!(pixel(w / 2, h - 1), [95, 95, 95, 255]);
+            }
+        }
+    }
 
     #[test]
     fn combined_layers_blend_fractional_opacity_and_ignore_other_modes() {

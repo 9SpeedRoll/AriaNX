@@ -62,8 +62,10 @@ impl Default for Renderer {
             palette: PINK,
             text: Text::default(),
             #[cfg(feature = "box-art")]
-            logo: crate::box_art::jpeg(include_bytes!("../../../switch/assets/arianx-rust.jpg"))
-                .unwrap(),
+            logo: crate::box_art::jpeg(include_bytes!(
+                "../../../../resources/img/moonlight_icon.jpg"
+            ))
+            .unwrap(),
             #[cfg(not(feature = "box-art"))]
             logo: Art::png(include_bytes!("../../../../resources/img/moonlight_96.png")).unwrap(),
             star: Art::png(include_bytes!("../../../../resources/img/star.png")).unwrap(),
@@ -386,10 +388,18 @@ impl Renderer {
         } else {
             32
         };
-        f.image(
-            Rect(x + 10, y + 10, w - 20, h - 64 - detail_h),
-            row.art.as_ref().unwrap_or(&self.logo),
-        );
+        if let Some(art) = &row.art {
+            let (face, radius) = if focused { (r.inset(4), 11) } else { (r, 12) };
+            f.cover(face, art, radius, 54 + detail_h);
+        } else {
+            // Keep the entire square logo visible until the cover arrives.
+            f.image(Rect(x, y, w, h - 54 - detail_h), &self.logo);
+            f.rounded(
+                Rect(x + 6, y + h - 54 - detail_h, w - 12, 48 + detail_h),
+                9,
+                [0, 0, 0, 160],
+            );
+        }
         if row.disabled {
             f.rounded(r.inset(6), 9, [74, 74, 74, 160]);
         }
@@ -406,11 +416,6 @@ impl Renderer {
         if row.running {
             f.image(Rect(x + 10, y + 12, 44, 44), &self.play)
         }
-        f.rounded(
-            Rect(x + 6, y + h - 54 - detail_h, w - 12, 48 + detail_h),
-            9,
-            [0, 0, 0, 160],
-        );
         if detail_h != 0 {
             let size = self.text.detail_size(f, w - 28, &row.detail).min(20);
             self.text.draw(
@@ -418,7 +423,7 @@ impl Renderer {
                 Rect(x + 14, y + h - 41, w - 28, 32),
                 &row.detail,
                 size,
-                self.palette.muted,
+                WHITE,
             );
         }
         let size = self.text.fit(f, w - 28, &row.label, &[26, 23, 20, 18]);
