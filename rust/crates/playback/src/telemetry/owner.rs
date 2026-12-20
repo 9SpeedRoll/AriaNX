@@ -72,7 +72,9 @@ pub struct ScheduledFrame {
     pub decoded: Decoded,
     pub selected: Duration,
     recorded: core::cell::Cell<bool>,
-    generation: u64,
+    /// Decoder generation this picture belongs to. Copy it out before a
+    /// long-lived borrow of the queue or retained frame would block a reset.
+    pub generation: u64,
 }
 
 struct Queue {
@@ -520,6 +522,13 @@ impl Player {
     /// never cross a decoder reset or stream reconfiguration.
     pub fn can_redraw(&self, frame: &ScheduledFrame) -> bool {
         self.receiver.is_current(frame.generation) && self.is_live()
+    }
+
+    /// Same currency check as `can_redraw`, for a generation copied out
+    /// before a blocking GPU wait. The presentation thread revalidates the
+    /// picture it is submitting without holding a borrow across the wait.
+    pub fn is_current_generation(&self, generation: u64) -> bool {
+        self.receiver.is_current(generation) && self.is_live()
     }
 
     /// Call only for the initial presentation. Changing a menu over the

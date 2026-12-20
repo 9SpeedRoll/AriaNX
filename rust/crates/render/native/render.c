@@ -108,6 +108,11 @@ typedef struct {
     uint32_t reports_offset, stages[MAX_PASSES], count;
 } Submission;
 
+// Owned by the UI thread. The native side re-evaluates it after any blocking
+// fence wait and immediately before submission, so a disconnect or a
+// generation reset during the wait can never present an obsolete picture.
+typedef bool (*StaleProbe)(const void *context);
+
 typedef struct {
     DkDevice device;
     DkQueue queue;
@@ -601,8 +606,13 @@ static void composite(Video *v, Surface *target) {
     dkCmdBufBarrier(v->work->cmd, DkBarrier_Full, 0);
 }
 
-static bool submit(Video *v, const FramePlan *p) {
-    if (!acquire(v)) return false;
+// 1 = submitted, 0 = device error, 2 = stale. The probe runs after every
+// blocking wait and immediately before the first GPU command, so an
+// interrupted draw keeps its reserved image until the next submission.
+static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *context) {
+    if (!acquire(v)) return 0;
+    // Acquire waits for the display pipeline when both images are in use.
+    if (stale && stale(context)) return 2;
     int slot = v->acquired;
     Submission *work = v->work;
     draw(v, p, slot);
@@ -613,16 +623,22 @@ static bool submit(Video *v, const FramePlan *p) {
     v->timings.submit_ns = armTicksToNs(armGetSystemTick() - start);
     work->pending = true;
     v->last = (unsigned)(work - v->slots);
-    if (dkQueueIsInErrorState(v->queue)) return false;
+    if (dkQueueIsInErrorState(v->queue)) return 0;
     const uint64_t present = armGetSystemTick();
     dkQueuePresentImage(v->queue, v->swapchain, slot);
     v->acquired = -1;
     v->timings.present_ns = armTicksToNs(armGetSystemTick() - present);
-    return !dkQueueIsInErrorState(v->queue);
+    return !dkQueueIsInErrorState(v->queue) ? 1 : 0;
 }
 
-bool ar_video_present(Video *v, const uint8_t *y, const uint8_t *uv, const FramePlan *p) {
-    if (!retire(v)) return false;
+// 1 = submitted, 0 = device error, 2 = stale: the probe outlived a fence
+// wait and nothing was submitted. An interrupted draw keeps its reserved
+// image until the next submission.
+int ar_video_present(Video *v, const uint8_t *y, const uint8_t *uv, const FramePlan *p,
+                     StaleProbe stale, const void *context) {
+    if (!retire(v)) return 0;
+    // The retire fence may have outlived the caller's last validity check.
+    if (stale && stale(context)) return 2;
     if (v->pool) clear_cache(v);
     uint8_t *dst = dkMemBlockGetCpuAddr(v->upload.handle);
     memcpy(dst, y, v->y_size);
@@ -632,7 +648,7 @@ bool ar_video_present(Video *v, const uint8_t *y, const uint8_t *uv, const Frame
         DkCopyBuf src = {dkMemBlockGetGpuAddr(v->upload.handle) + (i ? v->uv_offset : 0), 0, 0};
         dkCmdBufCopyBufferToImage(v->work->cmd, &src, &v->plane[i].view, &v->plane[i].rect, 0);
     }
-    return submit(v, p);
+    return submit(v, p, stale, context);
 }
 
 // The pool reference prevents decoder teardown from invalidating cached
@@ -704,8 +720,11 @@ static Import *import_frame(Video *v, const AVFrame *frame, uint32_t offset) {
     return entry;
 }
 
-// Return 0 for a layout we cannot map, 1 for success and -1 for a device error.
-int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, const FramePlan *p) {
+// Return 0 for a layout we cannot map, 1 for success, 2 for a picture the
+// probe invalidated during a blocking wait (nothing submitted) and -1 for a
+// device error.
+int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, const FramePlan *p,
+                             StaleProbe stale, const void *context) {
     bool changed = !v->pool || v->pool->data != frame->hw_frames_ctx->data;
     if (changed)
         trace_line("present_nvtegra changed v=%p pool=%p ctx=%p", v, v->pool, frame->hw_frames_ctx->data);
@@ -715,6 +734,12 @@ int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, co
         if (!retire(v)) {
             trace_line("present_nvtegra retire failed v=%p", v);
             return -1;
+        }
+        // The retire fence may have outlived the caller's last validity
+        // check. Skip the submission instead of showing an obsolete picture.
+        if (stale && stale(context)) {
+            trace_line("present_nvtegra stale after retire v=%p", v);
+            return 2;
         }
     }
     if (changed) {
@@ -741,7 +766,16 @@ int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, co
     DkImageDescriptor *images = (DkImageDescriptor *)(binding + IMAGES) + HW_IMAGE;
     memcpy(images, entry->images, sizeof(entry->images));
     dkCmdBufClear(work->cmd);
-    bool ok = submit(v, p);
-    if (!ok) trace_line("present_nvtegra submit failed v=%p", v);
-    return ok ? 1 : -1;
+    int submitted = submit(v, p, stale, context);
+    if (submitted == 2) {
+        // The probe fired after the slot reserved its picture. Restore the
+        // clean state a non-pending slot must keep, or the next clone would
+        // overwrite this reference without freeing it.
+        trace_line("present_nvtegra stale before submit v=%p", v);
+        work->source = NULL;
+        art_frame_free(&work->held);
+    } else if (!submitted) {
+        trace_line("present_nvtegra submit failed v=%p", v);
+    }
+    return submitted ? submitted : -1;
 }

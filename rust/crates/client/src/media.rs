@@ -18,7 +18,7 @@ use artemis_display::{Mode, Page};
 use artemis_host::App;
 use artemis_overlay::StreamPreferences;
 use artemis_playback::{telemetry::ScheduledFrame, Options, Player};
-use artemis_render::Renderer;
+use artemis_render::{Renderer, Submission};
 use artemis_settings::Profile;
 use artemis_video::{
     pacing::Pacing,
@@ -226,10 +226,23 @@ impl Video<'_> {
         if let Some(reason) = check() {
             return Ok(Progress::Interrupted(reason));
         }
+        // Copy the generation before the submission borrows anything the
+        // decoder reset or teardown may touch. Each probe re-runs the same
+        // currency check inside the native call after every blocking fence
+        // wait, so a disconnect or generation reset mid-wait can never
+        // present an obsolete picture. A fresh probe per call keeps the
+        // borrow of the player confined to the synchronous submission.
+        let generation = picture.generation;
         display.set_filters(view.filters);
-        let direct = display
-            .present_nvtegra(frame, view.full_range, scale, transform)
-            .map_err(|_| "Hardware presentation failed")?;
+        let direct =
+            match display.present_nvtegra(frame, view.full_range, scale, transform, &|| {
+                !connection.can_present() || !self.player.is_current_generation(generation)
+            }) {
+                Ok(Submission::Drawn) => true,
+                Ok(Submission::Fallback) => false,
+                Ok(Submission::Stale) => return Ok(Progress::Interrupted(FrameStop::Stale)),
+                Err(_) => return Err("Hardware presentation failed".into()),
+            };
         if !direct {
             let conversion = self.measure.then(Instant::now);
             let image = frame.to_nv12(view.full_range);
@@ -249,16 +262,19 @@ impl Video<'_> {
                 });
             };
             let color = image.color.transform();
-            display
-                .present(
-                    image.luma(),
-                    image.chroma(),
-                    color.matrix,
-                    color.offset,
-                    scale,
-                    transform,
-                )
-                .map_err(|_| "Video upload failed")?;
+            match display.present(
+                image.luma(),
+                image.chroma(),
+                color.matrix,
+                color.offset,
+                scale,
+                transform,
+                &|| !connection.can_present() || !self.player.is_current_generation(generation),
+            ) {
+                Ok(Submission::Drawn) | Ok(Submission::Fallback) => {}
+                Ok(Submission::Stale) => return Ok(Progress::Interrupted(FrameStop::Stale)),
+                Err(_) => return Err("Video upload failed".into()),
+            }
         }
         if let Some(start) = draw_start {
             self.waits.draw(direct, start.elapsed());

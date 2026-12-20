@@ -94,6 +94,63 @@ static void test_full_pool_recovery(void) {
     ar_audio_close(w);
 }
 
+static void test_stalled_close(void) {
+    Worker *w = ar_audio_open(FRAMES, BUFFERS);
+    assert(w);
+    s16 pcm[FRAMES * CHANNELS] = {42};
+    assert(ar_audio_write(w, pcm) == 0);
+    int before = closed;
+    stall_update = true;
+    // The close budget expires while the driver call is stalled. The caller
+    // returns instead of pinning the audio worker, the stream owner or the
+    // applet loop. Nothing has been released yet.
+    ar_audio_close(w);
+    assert(closed == before);
+    // Once the driver recovers, the next open drains the parked worker. Its
+    // teardown finishes exactly once: the pool is freed and the renderer
+    // exits exactly once before anything new initializes.
+    release_update = true;
+    Worker *next = ar_audio_open(FRAMES, BUFFERS);
+    assert(next);
+    stall_update = false;
+    release_update = false;
+    assert(closed == before + 1);
+    // The reopened worker is fully usable and closes normally.
+    assert(ar_audio_write(next, pcm) == 0);
+    assert(ar_audio_wait(next));
+    ar_audio_close(next);
+    assert(closed == before + 2);
+}
+
+static void test_stalled_request(bool during_open) {
+    int before = closed;
+    stall_update = during_open;
+    Worker *w = ar_audio_open(FRAMES, BUFFERS);
+    if (during_open) {
+        assert(!w);
+    } else {
+        assert(w);
+        s16 pcm[FRAMES * CHANNELS] = {42};
+        stall_update = true;
+        assert(ar_audio_write(w, pcm) == -1);
+        pcm[0] = 99;
+        assert(ar_audio_write(w, pcm) == -1);
+        assert(w->pcm[0] == 42);
+        assert(!ar_audio_wait(w));
+        assert(!ar_audio_clear(w));
+        assert(ar_audio_queued(w) == -1);
+        ar_audio_close(w);
+    }
+    assert(parked && closed == before);
+    release_update = true;
+    Worker *next = ar_audio_open(FRAMES, BUFFERS);
+    assert(next && !parked && closed == before + 1);
+    stall_update = false;
+    release_update = false;
+    ar_audio_close(next);
+    assert(closed == before + 2);
+}
+
 int main(void) {
     fail_init = true;
     assert(!ar_audio_open(FRAMES, BUFFERS));
@@ -134,4 +191,7 @@ int main(void) {
     start_result = 0;
     assert(closed == 24);
     test_full_pool_recovery();
+    test_stalled_close();
+    test_stalled_request(false);
+    test_stalled_request(true);
 }

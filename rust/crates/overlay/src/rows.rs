@@ -44,8 +44,35 @@ fn slider(a: Action, title: &str, value: f32, text: String) -> Row {
 fn percent(a: Action, title: &str, value: f32) -> Row {
     slider(a, title, value, format!("{:.0}%", value * 100.))
 }
-fn shortcut(s: Shortcut) -> Row {
-    row(Action::Shortcut(s), s.name, "")
+fn shortcut(s: Shortcut, os: pad::HostDeviceOs) -> Row {
+    use pad::HostDeviceOs::*;
+    let mut keys = String::new();
+    for &key in s.keys {
+        if !keys.is_empty() {
+            keys.push('+');
+        }
+        let label = match (os, key) {
+            (MacOS, 0x5b) => "Command",
+            (Linux, 0x5b) => "Super",
+            (_, 0x5b) => "Win",
+            (MacOS, 0xa4) => "Option",
+            (_, 0xa4) => "Alt",
+            (_, 0xa2) => "Ctrl",
+            (_, 0xa0) => "Shift",
+            (_, 0x25) => "Left",
+            (_, 0x27) => "Right",
+            (_, 0x1b) => "Esc",
+            (_, 0x09) => "Tab",
+            (_, 0x0d) => "Enter",
+            (_, 0x20) => "Space",
+            _ => {
+                keys.push_str(&pad::key_symbol(key).unwrap_or_else(|| format!("0x{key:X}")));
+                continue;
+            }
+        };
+        keys.push_str(label);
+    }
+    row(Action::Shortcut(s), s.name, keys)
 }
 fn buttons(values: &[i32]) -> String {
     if values.is_empty() {
@@ -112,9 +139,14 @@ impl Overlay {
                         },
                     ),
                     row(Open(Page::Keyboard), "Show keyboard", ""),
-                    row(Open(Page::Mouse), "Use sticks as mouse", ""),
-                    shortcut(pad::MOVE_LEFT),
-                    shortcut(pad::MOVE_RIGHT),
+                    row(Open(Page::Mouse), "Mouse mode", ""),
+                    row(
+                        Open(Page::Shortcuts),
+                        "Host shortcuts",
+                        "Send keyboard shortcuts to the host",
+                    ),
+                    shortcut(pad::MOVE_LEFT, self.os),
+                    shortcut(pad::MOVE_RIGHT, self.os),
                     slider(
                         Volume,
                         "Volume",
@@ -126,23 +158,16 @@ impl Overlay {
                         "Touch screen",
                         p.pointer_mode != PointerMode::Disabled,
                     ),
-                    row(Open(Page::More), "More", "Shortcuts and mouse speed"),
+                    row(Open(Page::More), "More", "Mouse speed"),
                 ]
             }
             Page::More => {
-                let mut rows = vec![
-                    slider(
-                        MouseSpeed,
-                        "Mouse speed",
-                        p.mouse_speed_multiplier as f32 / 100.,
-                        format!("{:.1}x", l.mouse_settings().speed()),
-                    ),
-                    row(
-                        Open(Page::Shortcuts),
-                        "Host shortcuts",
-                        "Send keyboard shortcuts to the host",
-                    ),
-                ];
+                let mut rows = vec![slider(
+                    MouseSpeed,
+                    "Mouse speed",
+                    p.mouse_speed_multiplier as f32 / 100.,
+                    format!("{:.1}x", l.mouse_settings().speed()),
+                )];
                 if server.paired && server.can_send_commands() {
                     for (kind, title) in [
                         (CommandShortcut::Restart, "Restart server"),
@@ -166,7 +191,7 @@ impl Overlay {
             }
             Page::Shortcuts => pad::shortcut_menu(self.os)
                 .into_iter()
-                .map(shortcut)
+                .map(|s| shortcut(s, self.os))
                 .chain([back()])
                 .collect(),
             Page::Commands => server
@@ -224,7 +249,7 @@ impl Overlay {
                     ));
                 }
                 rows.extend([
-                    row(Open(Page::Mouse), "Use sticks as mouse", ""),
+                    row(Open(Page::Mouse), "Mouse mode", ""),
                     row(
                         MouseHold,
                         "Mouse hold time",

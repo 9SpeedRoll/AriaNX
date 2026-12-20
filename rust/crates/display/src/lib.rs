@@ -98,6 +98,7 @@ pub struct Pairing {
 }
 
 pub struct Page {
+    pub mouse_hints: bool,
     pub borealis_grey: bool,
     pub title: String,
     pub tabs: Vec<String>,
@@ -128,6 +129,7 @@ pub struct Page {
 impl Page {
     pub fn rows<R: Into<Row>>(title: impl Into<String>, rows: impl IntoIterator<Item = R>) -> Self {
         Self {
+            mouse_hints: false,
             borealis_grey: false,
             title: title.into(),
             tabs: vec![],

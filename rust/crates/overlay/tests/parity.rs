@@ -112,6 +112,7 @@ fn focused_quick_menu_and_live_audio_are_isolated_from_settings() {
             Confirm { quit: false },
             Open(Page::Keyboard),
             Open(Page::Mouse),
+            Open(Page::Shortcuts),
             Shortcut(MOVE_LEFT),
             Shortcut(MOVE_RIGHT),
             Volume,
@@ -148,8 +149,17 @@ fn menu_uses_host_os_for_labels_and_real_timed_key_events() {
         let mut s = Settings::default();
         s.global.host_device_os = os;
         let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
-        m.activate(Open(Page::More));
+        let (meta_key, paste_keys) = match os {
+            HostDeviceOs::MacOs => ("Command", "Command+V"),
+            HostDeviceOs::Windows => ("Win", "Ctrl+V"),
+            HostDeviceOs::Linux => ("Super", "Ctrl+V"),
+        };
+        assert_eq!(m.rows()[4].detail, format!("{meta_key}+Shift+Left"));
         m.activate(Open(Page::Shortcuts));
+        assert!(m
+            .rows()
+            .iter()
+            .any(|r| r.title == "Paste" && r.detail == paste_keys));
         assert!(!actions(&m).contains(&Shortcut(MOVE_LEFT)));
         assert!(m.rows().iter().any(|r| r.title == meta));
         assert_eq!(
@@ -163,7 +173,7 @@ fn menu_uses_host_os_for_labels_and_real_timed_key_events() {
             .unwrap()
             .action;
         let effects = m.activate(paste);
-        assert_eq!(m.page(), Page::More);
+        assert_eq!(m.page(), Page::Quick);
         assert_eq!(m.focused(), Some(Open(Page::Shortcuts)));
         let mut events = Vec::new();
         let mut keyboard = Keyboard::default();

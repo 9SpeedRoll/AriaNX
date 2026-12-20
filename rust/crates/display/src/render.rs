@@ -158,6 +158,33 @@ impl Renderer {
     /// Reserve the right side of the title bar without moving any hitboxes.
     pub(crate) fn draw_with_header(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
         self.palette = if page.borealis_grey { GREY } else { PINK };
+        if page.mouse_hints {
+            // Keyboard is already in the localized footer.
+            f.rgba_mut().fill(0);
+            f.fill(Rect(0, 660, 1280, 60), [18, 22, 28, 222]);
+            let mut x = 14;
+            for (label, width) in [(page.title.as_str(), 156), (page.footer.as_str(), 234)]
+                .into_iter()
+                .chain(
+                    page.rows
+                        .iter()
+                        .skip(1)
+                        .zip([135, 135, 240, 192, 170])
+                        .map(|(row, w)| (row.label.as_str(), w)),
+                )
+            {
+                let size = self.text.fit(f, width - 8, label, &[18, 16, 14]);
+                self.text.draw(
+                    f,
+                    Rect(x, 660, width - 8, 60),
+                    label,
+                    size,
+                    [255, 255, 255, 255],
+                );
+                x += width;
+            }
+            return;
+        }
         self.draw_background(f, page, reserve);
         if let Some(pairing) = &page.pairing {
             self.pairing(f, pairing);

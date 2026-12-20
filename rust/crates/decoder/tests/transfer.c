@@ -1,9 +1,12 @@
 // Standalone desktop test of the Switch shim. Mock only the hardware
 // transfer calls. Frame allocation, metadata and ownership use FFmpeg.
+// The mutex header is the tests/switch/kernel shim: it exposes codec_locked
+// so every transfer can be verified to run under the codec mutex.
 #include <assert.h>
 #include <errno.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/mem.h>
+#include <switch/kernel/mutex.h>
 
 static enum AVPixelFormat listed[4], reject;
 static int failure, calls;
@@ -19,6 +22,9 @@ static int test_formats(AVBufferRef *ref, enum AVHWFrameTransferDirection direct
 
 static int test_transfer(AVFrame *dst, const AVFrame *src, int flags) {
     assert(src->hw_frames_ctx && flags == 0);
+    // A fallback download can overlap decoding. It must never touch the
+    // shared hardware backend outside the codec mutex.
+    assert(codec_locked);
     ++calls;
     return dst->format == reject ? failure : 0;
 }
@@ -44,6 +50,8 @@ int main(void) {
     hw.sw_format = AV_PIX_FMT_NV12;
     art_info(src, &info);
     assert(info.depth == 8);
+    // Metadata reads never take the codec mutex.
+    assert(!codec_locked);
 
     listed[0] = AV_PIX_FMT_NV12;
     listed[1] = AV_PIX_FMT_YUV420P10LE;
@@ -68,6 +76,8 @@ int main(void) {
     av_frame_free(&dst);
     listed[0] = AV_PIX_FMT_RGBA;
     assert(art_download(src, 1, &dst) == AVERROR(ENOSYS) && !dst && calls == 6);
+    // Every download path releases the codec mutex exactly once.
+    assert(!codec_locked);
     src->hw_frames_ctx = NULL;
     av_frame_free(&src);
     return 0;

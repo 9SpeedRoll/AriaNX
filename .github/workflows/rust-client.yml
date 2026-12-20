@@ -83,7 +83,7 @@ jobs:
             if ($LASTEXITCODE) { exit 1 }
           }
           $name = 'target\aria-audren-worker'
-          & $env:ComSpec /d /c "call ""$vc"" && cl /nologo /std:c11 /MT /W4 /WX /Icrates\audio\tests\audren /Fo$name.obj /Fe$name.exe crates\audio\tests\audren\worker.c"
+          & $env:ComSpec /d /c "call ""$vc"" && cl /nologo /std:c11 /experimental:c11atomics /MT /W4 /WX /Icrates\audio\tests\audren /Fo$name.obj /Fe$name.exe crates\audio\tests\audren\worker.c"
           if ($LASTEXITCODE) { exit 1 }
           & ".\$name.exe"
           if ($LASTEXITCODE) { exit 1 }

@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <threads.h>
+#include <time.h>
+#include <stdatomic.h>
 
 typedef uint8_t u8;
 typedef uint32_t u32;
@@ -52,9 +54,19 @@ enum { AudioRendererOutputRate_48kHz, AUDREN_MEMPOOL_ALIGNMENT = 4096 };
 static thrd_t owner;
 static AudioDriver *current;
 static bool fail_init, fail_update, paused;
+// Simulate a driver call that never returns until the test releases it.
+static atomic_bool stall_update, release_update;
 static unsigned stops;
 static Result wait_result;
-static int closed;
+static atomic_int closed;
+static Result condvarWaitTimeout(CondVar *cv, Mutex *mutex, u64 ns) {
+    struct timespec deadline;
+    timespec_get(&deadline, TIME_UTC);
+    ns += deadline.tv_nsec;
+    deadline.tv_sec += ns / 1000000000;
+    deadline.tv_nsec = (long)(ns % 1000000000);
+    return cnd_timedwait(cv, mutex, &deadline) == thrd_success ? 0 : KernelError_TimedOut;
+}
 #define on_owner() assert(thrd_equal(owner, thrd_current()))
 #define audrenInitialize(config) ((void)(config), owner = thrd_current(), fail_init)
 #define audrvCreate(d, ...) (current = (d), 0)
@@ -71,6 +83,9 @@ static Result start_result;
 static u32 advance;
 static Result audrvUpdate(AudioDriver *d) {
     on_owner();
+    if (stall_update) {
+        while (!release_update) thrd_sleep(&(struct timespec){0, 1000000}, NULL);
+    }
     d->played += advance;
     advance = 0;
     return fail_update;

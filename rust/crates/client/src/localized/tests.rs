@@ -201,49 +201,49 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
             ]
         };
         assert_eq!(page.rows[0].label, c.frontend("Disconnect"));
-        assert_eq!(page.rows[2].label, c.frontend("Use sticks as mouse"));
-        assert_ne!(page.rows[2].label, "Use sticks as mouse", "{code}");
-        for (i, key) in [1, 3, 4].into_iter().zip(keys) {
+        assert_eq!(page.rows[2].label, c.frontend("Mouse mode"));
+        assert_ne!(page.rows[2].label, "Mouse mode", "{code}");
+        for (i, key) in [1, 4, 5].into_iter().zip(keys) {
             let row = &page.rows[i];
             assert_eq!(row.label, c.get(key), "{code} {key}");
         }
-        assert_eq!(page.rows[5].label, c.get("streaming/volume"));
-        assert_eq!(page.rows[6].label, c.get("artemis/overlay/touch_controls"));
-        assert_eq!(page.rows[7].label, c.frontend("More"));
+        assert_eq!(page.rows[6].label, c.get("streaming/volume"));
+        assert_eq!(page.rows[7].label, c.get("artemis/overlay/touch_controls"));
+        assert_eq!(page.rows[8].label, c.frontend("More"));
         if *code == "fr" {
-            assert_eq!(page.rows[6].detail, c.get("artemis/overlay/touch_on"));
+            assert_eq!(page.rows[7].detail, c.get("artemis/overlay/touch_on"));
             model.activate(Action::Touch);
             assert_eq!(
-                localized_rows(&c, &model, "Quick Actions").rows[6].detail,
+                localized_rows(&c, &model, "Quick Actions").rows[7].detail,
                 c.get("artemis/overlay/touch_off")
             );
         }
 
+        assert_ne!(page.rows[3].label, "Host shortcuts", "{code}");
+        assert_ne!(
+            page.rows[3].detail, "Send keyboard shortcuts to the host",
+            "{code}"
+        );
         model.activate(Action::Open(OverlayPage::More));
         let page = localized_rows(&c, &model, "More");
         assert_eq!(page.rows[0].label, c.get("streaming/mouse_speed"));
-        assert_ne!(page.rows[1].label, "Host shortcuts", "{code}");
+        assert_ne!(page.rows[3].label, "Server commands", "{code}");
         assert_ne!(
-            page.rows[1].detail, "Send keyboard shortcuts to the host",
-            "{code}"
-        );
-        assert_ne!(page.rows[4].label, "Server commands", "{code}");
-        assert_ne!(
-            page.rows[4].detail, "Run a command advertised by the server",
+            page.rows[3].detail, "Run a command advertised by the server",
             "{code}"
         );
         for (index, name) in host.server_commands[..2].iter().enumerate() {
-            let matched = &page.rows[2 + index];
+            let matched = &page.rows[1 + index];
             assert_ne!(&matched.label, name, "{code}");
             assert_eq!(&matched.detail, name, "{code}");
-            let action = model.rows()[2 + index].action;
+            let action = model.rows()[1 + index].action;
             let effect = Effect::ServerCommand(index as u8);
             assert_eq!(model.activate(action), [effect]);
             model.report(effect, index == 0);
             let status = if index == 0 { "Sent" } else { "Send failed" };
             let updated = localized_rows(&c, &model, "More");
-            assert_eq!(updated.rows[2 + index].detail, c.frontend(status));
-            assert_ne!(updated.rows[2 + index].detail, status, "{code}");
+            assert_eq!(updated.rows[1 + index].detail, c.frontend(status));
+            assert_ne!(updated.rows[1 + index].detail, status, "{code}");
         }
         model.activate(Action::Open(OverlayPage::Commands));
         let page = localized_rows(&c, &model, "Server commands");
@@ -275,7 +275,6 @@ fn shortcut_labels_follow_the_host_os() {
                 &host,
                 Default::default(),
             );
-            model.activate(Action::Open(OverlayPage::More));
             model.activate(Action::Open(OverlayPage::Shortcuts));
             let page = localized_rows(&c, &model, "Host shortcuts");
             for (row, source) in page.rows.iter().zip(model.rows()) {

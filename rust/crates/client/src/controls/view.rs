@@ -38,7 +38,7 @@ fn title(page: Page) -> &'static str {
         Page::Shortcuts => "Host shortcuts",
         Page::Display => "Display",
         Page::ConfirmQuit => "Disconnect and quit the host app?",
-        Page::Mouse => "Use sticks as mouse",
+        Page::Mouse => "Mouse mode",
         Page::Keyboard => "Keyboard",
         Page::Closed => "",
     }
@@ -266,6 +266,7 @@ impl View {
             out.selected = self.drag_anchor.or(self.scroll).unwrap_or(selected);
             out
         };
+        out.mouse_hints = page == Page::Mouse && self.capture.is_none() && self.players.is_none();
         out.layout = display::Layout::Overlay;
         self.touch.apply_scroll(&mut out);
         let footer = if self.capture.is_some() || self.players.is_some() {
@@ -469,6 +470,10 @@ impl View {
         button: bool,
         now: u64,
     ) -> Option<display::Action> {
+        // The strip has no invisible menu targets.
+        if m.page() == Page::Mouse {
+            return None;
+        }
         let down = raw.touch_count != 0;
         let finger = raw.touches[0];
         // A second finger or a controller interruption cancels this gesture.

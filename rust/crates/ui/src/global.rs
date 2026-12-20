@@ -334,7 +334,11 @@ impl<'a> SettingsPage<'a> {
                 g.show_performance_tab,
             ),
             Row::toggle(DebugView, "settings/debugging_view", g.write_log),
-            Row::new(RenderTrace, L("Render trace"), Control::Toggle(g.render_trace)),
+            Row::new(
+                RenderTrace,
+                L("Render trace"),
+                Control::Toggle(g.render_trace),
+            ),
         ]);
         screen.section(Some(L("Updates & Logs"))).extend([
             Row::action(CheckUpdate, L("Check for Updates")).with_detail(Some(

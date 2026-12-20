@@ -305,7 +305,7 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "Press buttons for 4 seconds" => ["Maintenez les boutons 4 secondes","Tasten 4 Sekunden halten","Mantén los botones 4 segundos","Tieni premuti i pulsanti per 4 secondi","ボタンを4秒間押してください","버튼을 4초 동안 누르세요","Segure os botões por 4 segundos","Удерживайте кнопки 4 секунды","按住按键 4 秒","按住按鍵 4 秒"],
         "Host denies mouse input" => ["Souris bloquée par l’hôte","Host blockiert Maus","Ratón bloqueado por el host","Mouse bloccato dall’host","ホストがマウス入力を拒否","호스트가 마우스 차단","Mouse bloqueado pelo host","Хост блокирует мышь","主机已禁用鼠标","主機已停用滑鼠"],
         "Host denies touch input" => ["Tactile bloqué par l’hôte","Host blockiert Touch","Toque bloqueado por el host","Tocco bloccato dall’host","ホストがタッチ入力を拒否","호스트가 터치 차단","Toque bloqueado pelo host","Хост блокирует касания","主机已禁用触控","主機已停用觸控"],
-        "Use sticks as mouse" => ["Utiliser les sticks comme souris","Sticks als Maus verwenden","Usar palancas como ratón","Usa le levette come mouse","スティックでマウス操作","스틱으로 마우스 조작","Usar analógicos como mouse","Управлять мышью стиками","用摇杆控制鼠标","用搖桿控制滑鼠"],
+        "Mouse mode" => ["Mode souris","Mausmodus","Modo ratón","Modalità mouse","マウスモード","마우스 모드","Modo mouse","Режим мыши","鼠标模式","滑鼠模式"],
         "Video codec" => ["Codec vidéo","Videocodec","Códec de vídeo","Codec video","映像コーデック","비디오 코덱","Codec de vídeo","Видеокодек","视频编码","影片編碼"],
         "Left stick" => ["Stick gauche","Linker Stick","Palanca izquierda","Levetta sinistra","左スティック","왼쪽 스틱","Analógico esquerdo","Левый стик","左摇杆","左搖桿"],
         "Right stick" => ["Stick droit","Rechter Stick","Palanca derecha","Levetta destra","右スティック","오른쪽 스틱","Analógico direito","Правый стик","右摇杆","右搖桿"],

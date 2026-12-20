@@ -49,6 +49,18 @@ pub enum Error {
     Device,
 }
 
+/// Outcome of a native submission that may block on GPU fences.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Submission {
+    /// The picture was submitted and presented.
+    Drawn,
+    /// The hardware layout cannot be sampled directly; upload software planes.
+    Fallback,
+    /// The picture or the connection was invalidated during a fence wait.
+    /// Nothing was submitted; the reserved image stays reusable.
+    Stale,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Geometry {
     source: Size,

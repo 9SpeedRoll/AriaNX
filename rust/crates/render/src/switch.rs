@@ -1,5 +1,7 @@
 use super::timings::{RawTimings, Timings};
-use super::{effects::FramePlan, DisplayTransform, Error, Filters, Geometry, ScaleMode, Size};
+use super::{
+    effects::FramePlan, DisplayTransform, Error, Filters, Geometry, ScaleMode, Size, Submission,
+};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -82,6 +84,11 @@ impl Mapping {
 mod ffi {
     use super::{c_void, FramePlan, Mapping, RawTimings, Shader};
 
+    /// Re-evaluated by the native side after any blocking fence wait and
+    /// immediately before submission. True means the picture is obsolete and
+    /// nothing may be submitted.
+    pub type StaleProbe = unsafe extern "C" fn(*const c_void) -> bool;
+
     unsafe extern "C" {
         pub fn threadGetCurHandle() -> u32;
         pub fn envGetMainThreadHandle() -> u32;
@@ -104,6 +111,8 @@ mod ffi {
             frame: *const c_void,
             offset: u32,
             draw: *const FramePlan,
+            stale: StaleProbe,
+            context: *const c_void,
         ) -> i32;
         pub fn ar_video_close(handle: *mut c_void, timeout_ns: i64) -> bool;
         pub fn ar_video_timings(handle: *mut c_void, out: *mut RawTimings);
@@ -112,8 +121,21 @@ mod ffi {
             y: *const u8,
             uv: *const u8,
             draw: *const FramePlan,
-        ) -> bool;
+            stale: StaleProbe,
+            context: *const c_void,
+        ) -> i32;
     }
+}
+
+/// The native side calls this synchronously on the calling thread between a
+/// blocking fence wait and the GPU submission. The context is the address of
+/// the borrowed predicate that present_nvtegra/present keep alive for that
+/// same synchronous call.
+unsafe extern "C" fn stale_trampoline(context: *const c_void) -> bool {
+    // SAFETY: libnx never invokes the probe off-thread or after return. The
+    // cast reconstructs the &dyn Fn the caller stored at this address.
+    let stale = unsafe { &*(context as *const &dyn Fn() -> bool) };
+    stale()
 }
 
 /// Exclusive access to the application's default window. A suspended console
@@ -276,9 +298,11 @@ impl Renderer {
         }
     }
 
-    /// Sample a block-linear NVTEGRA frame directly. Ok(false) asks the caller
-    /// to fall back to Frame::to_nv12. The native renderer keeps a separate
-    /// AVFrame reference until its GPU work has completed.
+    /// Sample a block-linear NVTEGRA frame directly. Submission::Fallback asks
+    /// the caller to fall back to Frame::to_nv12. The native renderer keeps a
+    /// separate AVFrame reference until its GPU work has completed. The stale
+    /// probe is re-evaluated by C after every blocking fence wait and returns
+    /// Submission::Stale without submitting an obsolete picture.
     #[cfg(not(test))]
     pub fn present_nvtegra(
         &mut self,
@@ -286,7 +310,8 @@ impl Renderer {
         force_full: bool,
         mode: ScaleMode,
         transform: DisplayTransform,
-    ) -> Result<bool, Error> {
+        stale: &dyn Fn() -> bool,
+    ) -> Result<Submission, Error> {
         if self.failed {
             return Err(Error::Device);
         }
@@ -298,10 +323,10 @@ impl Renderer {
         // SAFETY: frame owns the AVFrame for both calls. The native query checks
         // the hardware format and backing references before filling metadata.
         if !frame.hardware() || !unsafe { ffi::ar_video_mapping(frame.as_ptr(), &mut mapping) } {
-            return Ok(false);
+            return Ok(Submission::Fallback);
         }
         let Some(offset) = mapping.chroma_offset(self.geometry) else {
-            return Ok(false);
+            return Ok(Submission::Fallback);
         };
         let color = frame.color(force_full).transform();
         let draw = FramePlan::new(
@@ -314,11 +339,21 @@ impl Renderer {
         )?;
         // SAFETY: the checked offset and dimensions describe this same frame.
         // C additionally checks both DK image extents before binding any storage.
+        // The probe context outlives this synchronous call.
+        let context: &dyn Fn() -> bool = stale;
         match unsafe {
-            ffi::ar_video_present_nvtegra(self.handle.as_ptr(), frame.as_ptr(), offset, &draw)
+            ffi::ar_video_present_nvtegra(
+                self.handle.as_ptr(),
+                frame.as_ptr(),
+                offset,
+                &draw,
+                stale_trampoline,
+                core::ptr::addr_of!(context) as *const c_void,
+            )
         } {
-            1 => Ok(true),
-            0 => Ok(false),
+            1 => Ok(Submission::Drawn),
+            0 => Ok(Submission::Fallback),
+            2 => Ok(Submission::Stale),
             _ => {
                 self.failed = true;
                 Err(Error::Device)
@@ -327,7 +362,10 @@ impl Renderer {
     }
 
     /// Upload tightly packed NV12. Plane bytes are copied before return. A device
-    /// error is terminal for this instance, including a fence wait timeout.
+    /// error is terminal for this instance, including a fence wait timeout. C
+    /// re-evaluates the stale probe after every blocking fence wait and returns
+    /// Submission::Stale without uploading or submitting an obsolete picture.
+    #[allow(clippy::too_many_arguments)]
     pub fn present(
         &mut self,
         y: &[u8],
@@ -336,7 +374,8 @@ impl Renderer {
         offset: [f32; 3],
         mode: ScaleMode,
         transform: DisplayTransform,
-    ) -> Result<(), Error> {
+        stale: &dyn Fn() -> bool,
+    ) -> Result<Submission, Error> {
         if self.failed {
             return Err(Error::Device);
         }
@@ -344,11 +383,24 @@ impl Renderer {
         let draw = FramePlan::new(self.geometry, self.filters, mode, transform, matrix, offset)?;
         // SAFETY: handle is unique and live, plane sizes match the native allocation.
         // C copies both planes and the uniform bytes. No input pointers escape.
-        if unsafe { ffi::ar_video_present(self.handle.as_ptr(), y.as_ptr(), uv.as_ptr(), &draw) } {
-            Ok(())
-        } else {
-            self.failed = true;
-            Err(Error::Device)
+        // The probe context outlives this synchronous call.
+        let context: &dyn Fn() -> bool = stale;
+        match unsafe {
+            ffi::ar_video_present(
+                self.handle.as_ptr(),
+                y.as_ptr(),
+                uv.as_ptr(),
+                &draw,
+                stale_trampoline,
+                core::ptr::addr_of!(context) as *const c_void,
+            )
+        } {
+            1 => Ok(Submission::Drawn),
+            2 => Ok(Submission::Stale),
+            _ => {
+                self.failed = true;
+                Err(Error::Device)
+            }
         }
     }
 }
@@ -370,7 +422,7 @@ impl Drop for Renderer {
 #[allow(non_snake_case)]
 mod ffi {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering::SeqCst};
 
     use std::sync::Mutex;
     static SESSION: Mutex<()> = Mutex::new(());
@@ -383,6 +435,9 @@ mod ffi {
     static FRAME_HELD: AtomicBool = AtomicBool::new(false);
     static FAIL: AtomicBool = AtomicBool::new(true);
     static CALLS: AtomicUsize = AtomicUsize::new(0);
+    // Simulated retire fence delay for the next present. One-shot so a stale
+    // test never leaks its wait into the following assertions.
+    static PRESENT_DELAY_MS: AtomicU64 = AtomicU64::new(0);
 
     pub unsafe fn threadGetCurHandle() -> u32 {
         1
@@ -461,11 +516,28 @@ mod ffi {
         _: *const u8,
         _: *const u8,
         _: *const FramePlan,
-    ) -> bool {
+        stale: unsafe extern "C" fn(*const c_void) -> bool,
+        context: *const c_void,
+    ) -> i32 {
         assert!(OPEN.load(SeqCst));
+        // Simulate a retire fence that outlives the caller's last check. The
+        // probe runs only after this wait, exactly as native code does.
+        let delay = PRESENT_DELAY_MS.swap(0, SeqCst);
+        if delay > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
+        // SAFETY: the caller always passes a live probe and keeps the
+        // predicate alive for this synchronous call.
+        if unsafe { stale(context) } {
+            return 2;
+        }
         FRAME_HELD.store(true, SeqCst);
         CALLS.fetch_add(1, SeqCst);
-        !FAIL.load(SeqCst)
+        if FAIL.load(SeqCst) {
+            0
+        } else {
+            1
+        }
     }
 
     pub unsafe fn ar_video_timings(_: *mut c_void, out: *mut RawTimings) {
@@ -504,6 +576,7 @@ mod ffi {
                 [0.; 3],
                 ScaleMode::Fit,
                 DisplayTransform::default(),
+                &|| false,
             )
             .unwrap();
         let timing = renderer.timings();
@@ -532,10 +605,11 @@ mod ffi {
                 [0.; 3],
                 ScaleMode::Fit,
                 DisplayTransform::default(),
+                &|| false,
             )
         };
         assert_eq!(present(&[]), Err(Error::InvalidPlanes));
-        assert_eq!(present(&[0; 2]), Ok(()));
+        assert_eq!(present(&[0; 2]), Ok(Submission::Drawn));
         FAIL.store(true, SeqCst);
         assert_eq!(present(&[0; 2]), Err(Error::Device));
         assert_eq!(present(&[0; 2]), Err(Error::Device));
@@ -573,6 +647,7 @@ mod ffi {
                 [0.; 3],
                 ScaleMode::Fit,
                 DisplayTransform::default(),
+                &|| false,
             )
             .unwrap();
         // A normal disconnect waits once. Reconnect must only poll the fence.
@@ -589,6 +664,56 @@ mod ffi {
         assert!(!CONSOLE.load(SeqCst));
         drop(next);
         assert!(CONSOLE.load(SeqCst));
+    }
+
+    #[test]
+    fn a_disconnect_during_the_fence_wait_prevents_a_stale_submission() {
+        let _session = SESSION.lock().unwrap();
+        FAIL.store(false, SeqCst);
+        let mut renderer = Renderer::open(Size::new(2, 2), false).unwrap();
+        let calls = CALLS.load(SeqCst);
+        FRAME_HELD.store(false, SeqCst);
+        // The generation is invalidated while a delayed retire still blocks.
+        // The probe is only re-evaluated after the wait, so an obsolete
+        // picture must never reach the GPU.
+        let stale = AtomicBool::new(false);
+        PRESENT_DELAY_MS.store(150, SeqCst);
+        let flag = &stale;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                flag.store(true, SeqCst);
+            });
+            assert_eq!(
+                renderer.present(
+                    &[0; 4],
+                    &[0; 2],
+                    [[0.; 3]; 3],
+                    [0.; 3],
+                    ScaleMode::Fit,
+                    DisplayTransform::default(),
+                    &|| flag.load(SeqCst),
+                ),
+                Ok(Submission::Stale)
+            );
+        });
+        // Zero stale presentations: nothing was submitted or held.
+        assert_eq!(CALLS.load(SeqCst), calls);
+        assert!(!FRAME_HELD.load(SeqCst));
+        // The renderer stays usable: a current picture still submits.
+        assert_eq!(
+            renderer.present(
+                &[0; 4],
+                &[0; 2],
+                [[0.; 3]; 3],
+                [0.; 3],
+                ScaleMode::Fit,
+                DisplayTransform::default(),
+                &|| false,
+            ),
+            Ok(Submission::Drawn)
+        );
+        assert_eq!(CALLS.load(SeqCst), calls + 1);
     }
 
     #[test]

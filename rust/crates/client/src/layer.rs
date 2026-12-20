@@ -36,6 +36,7 @@ fn same(a: &Page, b: &Page) -> bool {
         && b.layout == Layout::Overlay
         && a.confirmation.is_none()
         && b.confirmation.is_none()
+        && a.mouse_hints == b.mouse_hints
         && a.title == b.title
         && a.selected == b.selected
         && a.scroll_position() == b.scroll_position()
@@ -87,8 +88,10 @@ impl Layer {
             self.frame = Some(Frame::new(self.mode));
         }
         let frame = self.frame.as_mut()?;
-        for px in frame.rgba_mut().as_chunks_mut::<4>().0 {
-            px.copy_from_slice(&[0, 0, 0, 160]);
+        if !page.mouse_hints {
+            for px in frame.rgba_mut().as_chunks_mut::<4>().0 {
+                px.copy_from_slice(&[0, 0, 0, 160]);
+            }
         }
         self.renderer
             .get_or_insert_with(Renderer::default)

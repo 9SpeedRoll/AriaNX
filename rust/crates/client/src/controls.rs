@@ -90,6 +90,7 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     changes: Vec<Action>,
     opening: bool,
     initial_rotation: Option<Rotation>,
+    cursor: Option<[i32; 2]>,
     wait_neutral: bool,
     outcome: Outcome,
     view: view::View,
@@ -144,6 +145,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             changes: vec![],
             opening: false,
             initial_rotation: None,
+            cursor: None,
             wait_neutral: false,
             outcome: Outcome::Continue,
             view: Default::default(),
@@ -539,10 +541,57 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 input.request_release();
                 self.wait_neutral = true;
             }
-            if self.model.page() == Page::Mouse && !self.wait_neutral {
+            if self.model.page() == Page::Mouse && !self.wait_neutral && screen.valid() {
+                let plan = artemis_video::presentation::PresentationPlan::new(
+                    if frame.valid() { frame } else { screen },
+                    screen,
+                    self.scale(),
+                    input.transform,
+                    false,
+                );
+                let cursor = &mut self.cursor;
+                let mut position = |dx: i16, dy: i16| {
+                    let d = plan.destination;
+                    let [x, y] = cursor.unwrap_or([screen.width / 2, screen.height / 2]);
+                    let bound = |v: i32, start: f32, len: f32| {
+                        let lo = start.ceil() as i32;
+                        v.clamp(lo, lo.max((start + len).ceil() as i32 - 1))
+                    };
+                    let next = [
+                        bound(x + i32::from(dx), d.x, d.width),
+                        bound(y + i32::from(dy), d.y, d.height),
+                    ];
+                    if *cursor == Some(next) {
+                        return true;
+                    }
+                    let Some([u, v]) = plan.local_to_stream([
+                        next[0] as f32 / screen.width as f32,
+                        next[1] as f32 / screen.height as f32,
+                    ]) else {
+                        return false;
+                    };
+                    let sent = q.input(Input::MousePosition {
+                        x: (u * 32766.).round() as i16,
+                        y: (v * 32766.).round() as i16,
+                        width: 32767,
+                        height: 32767,
+                    });
+                    if sent {
+                        *cursor = Some(next);
+                    }
+                    sent
+                };
+                // Send the initial host position before the first click.
+                position(0, 0);
                 self.model
-                    .mouse_frame(input.mouse(), raw, now, |packet| q.input(packet));
+                    .mouse_frame(input.mouse(), raw, now, |packet| match packet {
+                        Input::MouseMove(x, y) => position(x, y),
+                        _ => q.input(packet),
+                    });
             }
+        }
+        if self.model.page() != Page::Mouse {
+            self.cursor = None;
         }
         // A pinch updates the presentation even if the menu is never opened
         // again. Capture it before a disconnect drains the overlay settings.

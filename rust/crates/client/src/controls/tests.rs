@@ -819,6 +819,7 @@ fn controller_queue_releases_and_resumes_without_dismissing_button() {
     r.press(Down);
     r.press(Down);
     r.press(Down);
+    r.press(Down);
     r.press(A);
     r.now += 100;
     r.frame([]);
@@ -958,25 +959,25 @@ fn overlay_slider_drag_is_live_and_cannot_toggle_another_row() {
     let mut r = Rig::new(s);
     r.open();
     // A tap on the label focuses the row without setting a loud volume.
-    r.contact(&[(1, 488, 481)]);
+    r.contact(&[(1, 488, 552)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.volume, 40);
     assert_eq!(r.menu.model.focused(), Some(Action::Volume));
     assert_eq!(r.menu.changes().count(), 0);
 
-    r.contact(&[(2, 291, 527)]);
-    r.contact(&[(2, 510, 527)]);
-    assert_eq!(r.menu.live().profile.volume, 500);
-    r.contact(&[(2, 0, 527)]);
-    assert_eq!(r.menu.live().profile.volume, 0);
     r.contact(&[(2, 291, 598)]);
+    r.contact(&[(2, 510, 598)]);
+    assert_eq!(r.menu.live().profile.volume, 500);
+    r.contact(&[(2, 0, 598)]);
+    assert_eq!(r.menu.live().profile.volume, 0);
+    r.contact(&[(2, 291, 456)]);
     assert_eq!(r.menu.live().profile.volume, 250);
     r.contact(&[]);
     assert_eq!(r.menu.model.page(), Page::Quick);
     assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Volume]);
 
     // A vertical swipe starting on the same track never edits the value.
-    r.contact(&[(3, 72, 527)]);
+    r.contact(&[(3, 72, 598)]);
     r.contact(&[(3, 74, 309)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.volume, 250);
@@ -1051,21 +1052,21 @@ fn scrolled_overlay_drag_keeps_the_original_track_in_view() {
 fn interrupted_overlay_drag_ignores_other_fingers_until_release() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    for interruption in [vec![(1, 291, 527), (2, 291, 598)], vec![(2, 291, 598)]] {
-        r.contact(&[(1, 72, 527)]);
-        r.contact(&[(1, 291, 527)]);
+    for interruption in [vec![(1, 291, 598), (2, 291, 456)], vec![(2, 291, 456)]] {
+        r.contact(&[(1, 72, 598)]);
+        r.contact(&[(1, 291, 598)]);
         assert_eq!(r.menu.live().profile.volume, 50);
         r.contact(&interruption);
-        r.contact(&[(2, 291, 598)]);
+        r.contact(&[(2, 291, 456)]);
         r.contact(&[]);
         assert_eq!(r.menu.model.page(), Page::Quick);
         assert_eq!(r.menu.live().profile.volume, 50);
     }
-    // The eighth row (More) is reachable with one swipe, then a tap.
+    // The ninth row (More) is reachable with one swipe, then a tap.
     r.contact(&[(3, 291, 598)]);
-    r.contact(&[(3, 291, 470)]);
+    r.contact(&[(3, 291, 390)]);
     r.contact(&[]);
-    assert_eq!(r.menu.page().unwrap().visible_rows(), 1..8);
+    assert_eq!(r.menu.page().unwrap().visible_rows(), 2..9);
     r.contact(&[(4, 291, 598)]);
     r.contact(&[]);
     assert_eq!(r.menu.model.page(), Page::More);
@@ -1083,7 +1084,7 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
     sample.touches[0] = artemis_pad::Finger {
         id: 1,
         x: 291,
-        y: 527,
+        y: 598,
     };
     r.pad.1.set(sample);
     r.frame([]);
@@ -1350,11 +1351,11 @@ fn pointer_warnings_follow_actual_packet_type_and_keep_the_controls_usable() {
                 let quick = r.menu.page().unwrap();
                 let state = if mode == Disabled { "Off" } else { "On" };
                 assert_eq!(
-                    quick.rows[6].detail,
+                    quick.rows[7].detail,
                     format!("{state}{suffix}"),
                     "{mode:?} / {features}"
                 );
-                assert!(!quick.rows[6].disabled);
+                assert!(!quick.rows[7].disabled);
                 r.menu.model.select_tab(Page::Options);
                 let options = r.menu.page().unwrap();
                 assert_eq!(
@@ -1380,7 +1381,7 @@ fn denied_pointer_preserves_translated_mode_and_touch_state() {
     let quick = r.menu.page().unwrap();
     assert_eq!(quick.rows[2].detail, "Souris bloquée par l’hôte");
     assert_eq!(
-        quick.rows[6].detail,
+        quick.rows[7].detail,
         format!(
             "{} · Tactile bloqué par l’hôte",
             c.overlay_touch_state(true)
@@ -1388,7 +1389,7 @@ fn denied_pointer_preserves_translated_mode_and_touch_state() {
     );
     r.activate(Action::Touch);
     assert_eq!(
-        r.menu.page().unwrap().rows[6].detail,
+        r.menu.page().unwrap().rows[7].detail,
         c.overlay_touch_state(false)
     );
     r.activate(Action::Touch);
@@ -1413,12 +1414,47 @@ fn default_mouse_action_opens_directly_without_a_binding() {
     r.menu.install_negotiated_info(&info);
     r.open();
     let page = r.menu.page().unwrap();
-    assert_eq!(page.rows[2].label, "Use sticks as mouse");
+    assert_eq!(page.rows[2].label, "Mouse mode");
     assert!(page.rows[2].detail.is_empty());
     r.press(Down);
     r.press(Down);
     r.press(A);
     assert_eq!(r.menu.model.page(), Page::Mouse);
+    r.frame([]);
+    assert_eq!(r.menu.cursor, Some([640, 360]));
+    let mut layer = crate::layer::Layer::default();
+    let mode = display::Mode::Handheld;
+    assert!(layer.update(mode, r.menu.page()));
+    let pixels = layer.draw().unwrap().rgba();
+    assert!(pixels[..1280 * 660 * 4].iter().all(|&v| v == 0));
+    assert!(pixels[1280 * 660 * 4..].iter().any(|&v| v != 0));
+    r.press(Back);
+    assert!(r.menu.page().is_none());
+    r.pad.0.set(Pad {
+        left: [1.0, 0.0],
+        ..Default::default()
+    });
+    r.now += 10;
+    let capture = r.input.sample(r.now);
+    r.menu.frame(
+        &mut r.input,
+        capture,
+        &r.sink,
+        r.now,
+        Size::new(1280, 720),
+        Size::new(1280, 720),
+    );
+    let [x, y] = r.menu.cursor.unwrap();
+    assert!(x > 640);
+    assert_eq!(y, 360);
+    assert!(r.sink.packets.borrow().contains(&Input::MousePosition {
+        x: (x as f32 / 1280. * 32766.).round() as i16,
+        y: 16383,
+        width: 32767,
+        height: 32767
+    }));
+    r.press(B);
+    assert_eq!(r.menu.cursor, None);
 }
 
 #[test]

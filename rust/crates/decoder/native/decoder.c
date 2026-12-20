@@ -294,6 +294,10 @@ int art_download(const AVFrame *src, int ten_bit, AVFrame **out) {
         {AV_PIX_FMT_P010LE, AV_PIX_FMT_YUV420P10LE,
          AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUVJ420P},
     };
+    // A fallback download reads the shared hardware backend while the
+    // decoder may still send and receive on the same context. Serialize
+    // every transfer attempt with the codec calls, like frame retirement.
+    codec_lock();
     ret = AVERROR(ENOSYS);
     for (size_t i = 0; i < sizeof(order[0]) / sizeof(order[0][0]); ++i) {
         enum AVPixelFormat fmt = order[!!ten_bit][i];
@@ -316,6 +320,7 @@ int art_download(const AVFrame *src, int ten_bit, AVFrame **out) {
         av_frame_free(&dst);
         if (ret != AVERROR(ENOSYS) && ret != AVERROR(EINVAL)) break;
     }
+    codec_unlock();
     av_free(formats);
     return ret;
 }

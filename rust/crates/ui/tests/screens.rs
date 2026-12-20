@@ -187,8 +187,13 @@ fn global_tabs_match_switch_defaults() {
         ]
     );
     let developer = page(Page::Developer);
+    // RenderTrace is Switch-only renderer instrumentation. It is not part of
+    // the desktop baseline, so allow its presence without requiring it here.
     assert_eq!(
-        fields(&developer),
+        fields(&developer)
+            .into_iter()
+            .filter(|field| *field != Field::RenderTrace)
+            .collect::<Vec<_>>(),
         [
             ShowWebConfig,
             ShowPerformance,

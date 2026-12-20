@@ -6,6 +6,7 @@
 #include <string.h>
 
 enum { FRAMES = 600, BUFFERS = 5, CHANNELS = 2, BLOCK = FRAMES * CHANNELS * sizeof(s16) };
+enum { REQUEST_BUDGET_NS = 1000000000 };
 typedef struct {
     AudioDriver driver;
     AudioDriverWaveBuf waves[BUFFERS];
@@ -148,52 +149,85 @@ typedef struct {
     Mutex mutex;
     CondVar changed;
     Command command;
+    bool cancelled;
     int result;
     s16 pcm[FRAMES * CHANNELS];
 } Worker;
 
 static void audio_thread(void *arg) {
     Worker *w = arg;
-    Device *device = device_open();
+    Device *device = NULL;
     mutexLock(&w->mutex);
-    w->result = device != NULL;
-    w->command = IDLE;
-    condvarWakeOne(&w->changed);
-    while (device) {
+    for (;;) {
         while (w->command == IDLE) condvarWait(&w->changed, &w->mutex);
-        switch (w->command) {
-        case QUEUED: w->result = device_queued(device); break;
-        case WRITE: w->result = device_write(device, w->pcm); break;
-        case CLEAR: w->result = device_clear(device); break;
+        Command command = w->command;
+        // The slot stays busy until completion. Only the worker touches the
+        // copied PCM while the driver runs, even after the caller times out.
+        mutexUnlock(&w->mutex);
+        int result = -1;
+        switch (command) {
+        case OPEN:
+            device = device_open();
+            result = device != NULL;
+            break;
+        case QUEUED: result = device_queued(device); break;
+        case WRITE: result = device_write(device, w->pcm); break;
+        case CLEAR: result = device_clear(device); break;
         case WAIT: {
-            // A missed frame consumes one retry. A failed event is a device
-            // error, otherwise we silently drop every block on a dead sink.
             Result rc = eventWait(audrenGetFrameEvent(), 5000000ULL);
-            w->result = R_SUCCEEDED(rc) || R_VALUE(rc) == KERNELRESULT(TimedOut);
+            result = R_SUCCEEDED(rc) || R_VALUE(rc) == KERNELRESULT(TimedOut);
             break;
         }
         case CLOSE:
-            device_close(device);
+            result = 0;
+            if (device) device_close(device);
             device = NULL;
-            w->result = 0;
             break;
-        default: w->result = -1; break;
+        default: break;
         }
+        mutexLock(&w->mutex);
+        if (w->cancelled && device) {
+            w->command = CLOSE;
+            continue;
+        }
+        w->result = result;
         w->command = IDLE;
         condvarWakeOne(&w->changed);
+        if (!device) break;
     }
     mutexUnlock(&w->mutex);
 }
 
+// Called with the slot locked. libnx reacquires the mutex on timeout.
+static bool wait_idle(Worker *w) {
+    u64 start = armGetSystemTick();
+    while (w->command != IDLE) {
+        u64 elapsed = armTicksToNs(armGetSystemTick() - start);
+        if (elapsed >= REQUEST_BUDGET_NS) return false;
+        Result rc = condvarWaitTimeout(&w->changed, &w->mutex, REQUEST_BUDGET_NS - elapsed);
+        if (R_FAILED(rc)) return w->command == IDLE;
+    }
+    return true;
+}
+
 static int request(Worker *w, Command command, const s16 *pcm) {
     mutexLock(&w->mutex);
+    if (w->cancelled) {
+        mutexUnlock(&w->mutex);
+        return -1;
+    }
     if (command != OPEN) {
         if (pcm) memcpy(w->pcm, pcm, BLOCK);
         w->command = command;
         condvarWakeOne(&w->changed);
     }
-    while (w->command != IDLE) condvarWait(&w->changed, &w->mutex);
-    int result = w->result;
+    if (!wait_idle(w)) {
+        // Replace an unstarted request or close immediately after an
+        // in-flight call. Never reuse this worker for another request.
+        w->cancelled = true;
+        w->command = CLOSE;
+    }
+    int result = w->cancelled ? -1 : w->result;
     mutexUnlock(&w->mutex);
     return result;
 }
@@ -205,8 +239,32 @@ static void join_worker(Worker *w) {
     free(w);
 }
 
+// A worker whose CLOSE outlived the budget. The driver still owns its DMA
+// pool and the process-wide renderer until the stall clears. Never join or
+// free it here. Only the closing thread writes this slot, and the next open
+// happens after that close returned, so no extra lock is required.
+static Worker *parked;
+
+static bool drain_parked(void) {
+    Worker *w = parked;
+    if (!w) return true;
+    mutexLock(&w->mutex);
+    bool done = wait_idle(w);
+    mutexUnlock(&w->mutex);
+    if (!done) return false;
+    // Only non-blocking cleanup remains between IDLE and thread exit.
+    if (R_FAILED(threadWaitForExit(&w->thread))) return false;
+    parked = NULL;
+    threadClose(&w->thread);
+    free(w);
+    return true;
+}
+
 Worker *ar_audio_open(size_t frames, size_t buffers) {
     if (frames != FRAMES || buffers != BUFFERS) return NULL;
+    // Finish any parked teardown first. Audren is process-wide: a new device
+    // must not initialize while the previous driver call is still unwinding.
+    if (!drain_parked()) return NULL;
     Worker *w = calloc(1, sizeof(*w));
     if (!w) return NULL;
     mutexInit(&w->mutex);
@@ -221,7 +279,12 @@ Worker *ar_audio_open(size_t frames, size_t buffers) {
         free(w);
         return NULL;
     }
-    if (!request(w, OPEN, NULL)) {
+    int opened = request(w, OPEN, NULL);
+    if (opened < 0) {
+        parked = w;
+        return NULL;
+    }
+    if (!opened) {
         join_worker(w);
         return NULL;
     }
@@ -233,6 +296,11 @@ int ar_audio_write(Worker *w, const s16 *pcm) { return request(w, WRITE, pcm); }
 bool ar_audio_clear(Worker *w) { return request(w, CLEAR, NULL) == 1; }
 bool ar_audio_wait(Worker *w) { return request(w, WAIT, NULL) == 1; }
 void ar_audio_close(Worker *w) {
-    request(w, CLOSE, NULL);
+    // A previous timeout already requested teardown. Do not spend a
+    // second budget waiting for the same driver call.
+    if (request(w, CLOSE, NULL) < 0) {
+        parked = w;
+        return;
+    }
     join_worker(w);
 }
