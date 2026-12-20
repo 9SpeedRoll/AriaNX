@@ -8,6 +8,8 @@ publish = false
 default = []
 switch-wireguard = []
 switch-netbird = []
+# The standalone Tailscale build needs the RTSP mapper without either SDK.
+switch-stream-ports = []
 
 [dependencies]
 serde_json = "1"

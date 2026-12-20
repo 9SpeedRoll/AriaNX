@@ -83,7 +83,11 @@ impl Drop for StreamPorts {
     all(
         target_os = "horizon",
         target_arch = "aarch64",
-        any(feature = "switch-wireguard", feature = "switch-netbird")
+        any(
+            feature = "switch-wireguard",
+            feature = "switch-netbird",
+            feature = "switch-stream-ports"
+        )
     )
 ))]
 #[allow(unsafe_code)]
