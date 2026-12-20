@@ -24,7 +24,7 @@ pub fn verify_rust_nro(file: &mut (impl Read + Seek)) -> io::Result<()> {
     let mismatch = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "Expected an Aria-Rust client NRO",
+            "Expected an AriaNX-Rust client NRO",
         )
     };
     let offset = layout(file)?.ok_or_else(mismatch)?;
@@ -37,7 +37,8 @@ pub fn verify_rust_nro(file: &mut (impl Read + Seek)) -> io::Result<()> {
         if i >= 12 && slot.iter().all(|&b| b == 0) {
             continue;
         }
-        if !slot[..0x200].starts_with(b"Aria-Rust\0") || !slot[0x200..].starts_with(b"9SpeedRoll\0")
+        if !slot[..0x200].starts_with(b"AriaNX-Rust\0")
+            || !slot[0x200..].starts_with(b"9SpeedRoll\0")
         {
             return Err(mismatch());
         }
