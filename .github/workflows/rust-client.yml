@@ -95,6 +95,17 @@ jobs:
           git clone --branch mbedtls-3.6.5 --depth 1 https://github.com/Mbed-TLS/mbedtls.git target/mbedtls
           test "$(git -C target/mbedtls rev-parse HEAD)" = e185d7fd85499c8ce5ca2a54f5cf8fe7dbe3f8df
           git -C target/mbedtls submodule update --init framework
+      - name: Check the native controller queue with a paused consumer
+        shell: pwsh
+        run: |
+          $env:ML_SOURCE = (Resolve-Path ../extern/moonlight-common-c).Path
+          $env:TLS_SOURCE = (Resolve-Path target/mbedtls).Path
+          $build = Join-Path $env:RUNNER_TEMP 'artemis-queue'
+          cmake -S crates/stream/native -B $build -A x64
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build $build --parallel 2 --config Release --target controller_queue_test
+          if ($LASTEXITCODE) { exit 1 }
+          ctest --test-dir $build -C Release --no-tests=error -R '^controller_queue$' --output-on-failure
       - name: Exercise native control, audio, video, input and reconnect on loopback
         shell: pwsh
         run: |
