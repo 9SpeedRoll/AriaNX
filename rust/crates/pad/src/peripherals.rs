@@ -41,6 +41,12 @@ pub struct Peripherals {
 }
 const _: () = assert!(std::mem::size_of::<Peripherals>() == 904);
 
+impl Peripherals {
+    fn contacts(&self) -> &[Finger] {
+        &self.touches[..(self.touch_count as usize).min(self.touches.len())]
+    }
+}
+
 pub struct FrameOptions<'a> {
     pub touch: TouchContext,
     /// Validated virtual layout, in normalized local coordinates.
@@ -99,15 +105,22 @@ impl State {
         physical.max(usize::from(self.synthetic))
     }
 
-    pub fn released(&mut self, count: usize) {
+    pub(super) fn observe_lifts(&mut self, raw: &Peripherals) {
+        self.ignored
+            .retain(|id| raw.contacts().iter().any(|p| p.id == *id));
+    }
+
+    pub fn released(&mut self, count: usize, raw: &Peripherals) {
         let neutral = Controller {
             active_mask: artemis_input::connected_mask(count),
             ..Default::default()
         };
         let mut ignored = std::mem::take(&mut self.ignored);
         ignored.extend(self.active.keys().chain(self.captures.keys()).copied());
-        if let Some(pair) = self.pair {
-            ignored.extend(pair.map(|p| p.id));
+        if self.pinching {
+            // The pinch keeps all free touches local until the last lift.
+            // The tracking pair is absent with one or three fingers down.
+            ignored.extend(raw.contacts().iter().map(|p| p.id));
         }
         *self = Self {
             ignored,
@@ -115,6 +128,7 @@ impl State {
             base: (count > 0).then_some((neutral, neutral)),
             ..Default::default()
         };
+        self.observe_lifts(raw);
     }
 
     fn pinch(&mut self, points: &[Finger], local: &mut impl FnMut(LocalEvent)) {
@@ -226,10 +240,8 @@ impl<B: Backend> Pads<B> {
             }
         }
 
-        let points = &raw.touches[..(raw.touch_count as usize).min(raw.touches.len())];
-        state
-            .ignored
-            .retain(|id| points.iter().any(|p| p.id == *id));
+        let points = raw.contacts();
+        state.observe_lifts(raw);
         state
             .captures
             .retain(|id, _| points.iter().any(|p| p.id == *id));

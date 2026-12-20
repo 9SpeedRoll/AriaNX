@@ -188,6 +188,11 @@ impl<B: Backend> Pads<B> {
     /// submit_frame, or use poll_frame when no local inspection is needed.
     pub fn sample(&mut self) -> &[Sample] {
         self.peripherals = self.backend.peripherals();
+        if self.paused {
+            // The menu and decoder recovery still sample HID while gameplay
+            // is suspended. Finger IDs can be reused after an observed lift.
+            self.state.observe_lifts(&self.peripherals);
+        }
         self.count = self.backend.sample(&mut self.samples).min(MAX_CONTROLLERS);
         self.samples()
     }
@@ -386,7 +391,7 @@ impl<B: Backend> Pads<B> {
         let ok = self.backend.suspend() && ok;
         self.release_pending = !ok;
         if ok {
-            self.state.released(count);
+            self.state.released(count, &self.peripherals);
         }
         ok
     }

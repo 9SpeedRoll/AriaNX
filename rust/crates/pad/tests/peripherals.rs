@@ -297,6 +297,62 @@ fn local_pinch_cancels_native_touch_and_consumes_remaining_finger() {
 }
 
 #[test]
+fn interrupted_pinch_does_not_become_a_click_or_virtual_button() {
+    let profile = TouchProfile::default();
+    for (virtual_pad, native_touch) in [(false, true), (false, false), (true, true)] {
+        let mut p = Pads::new(Fake::default());
+        let mut opts = FrameOptions {
+            profile: virtual_pad.then_some(&profile),
+            pinch: true,
+            ..native()
+        };
+        opts.touch.native_touch = native_touch;
+        let a = finger(2, 520, 360);
+        touch(&mut p, &[a, finger(3, 760, 360)]);
+        submit(&mut p, &opts);
+        // Lift just one finger and drag the other over the virtual A button.
+        let held = finger(2, 1170, 520);
+        touch(&mut p, &[held]);
+        assert!(submit(&mut p, &opts).0.is_empty());
+        assert!(p.pause(|_| true));
+        assert!(submit(&mut p, &opts).0.is_empty());
+        touch(&mut p, &[]);
+        submit(&mut p, &opts);
+        touch(&mut p, &[held]);
+        let sent = submit(&mut p, &opts).0;
+        if virtual_pad {
+            assert!(matches!(sent.as_slice(), [Input::Controller(c)] if c.buttons == 0x1000));
+        } else if !native_touch {
+            assert_eq!(sent.last(), Some(&mouse(1, true)));
+        } else {
+            assert!(matches!(
+                sent.as_slice(),
+                [Input::Touch {
+                    pointer: 2,
+                    phase: TouchPhase::Down,
+                    ..
+                }]
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_lift_seen_while_paused_allows_reuse_of_the_touch_id() {
+    let mut p = Pads::new(Fake::default());
+    let first = finger(0, 640, 360);
+    touch(&mut p, &[first]);
+    let down = submit(&mut p, &native()).0;
+    assert!(!down.is_empty());
+    assert!(p.pause(|_| true));
+    // A modal view keeps sampling HID without submitting gameplay frames.
+    p.sample();
+    assert_eq!(p.peripherals.touch_count, 0);
+    touch(&mut p, &[first]);
+    assert_eq!(submit(&mut p, &native()).0, down);
+}
+
+#[test]
 fn physical_mouse_rotates_and_taps_still_work_in_trackpad_mode() {
     let mut p = Pads::new(Fake::default());
     let opts = FrameOptions {
