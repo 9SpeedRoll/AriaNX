@@ -59,6 +59,9 @@ switch-media = [
     "artemis-playback/ffmpeg", "dep:artemis-render", "artemis-audio/stream"
 ]
 
+[target.'cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))'.dev-dependencies]
+socket2 = { version = "0.6.7", features = ["all"] }
+
 [target.'cfg(not(target_os = "horizon"))'.dev-dependencies]
 artemis-playback = { path = "../playback" }
 artemis-update = { path = "../update", features = ["network"] }

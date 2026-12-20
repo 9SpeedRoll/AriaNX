@@ -25,6 +25,8 @@ use std::{
 };
 
 pub struct Host {
+    #[cfg(feature = "test-switch-rtsp")]
+    pub fixed: Option<super::netbird::Fixed>,
     http: TcpListener,
     https: TcpListener,
     pub(super) endpoint: Endpoint,
@@ -94,6 +96,11 @@ fn rejected(client: &Connected<Desktop>, app: &App) -> Box<dyn std::error::Error
 }
 
 impl Host {
+    #[cfg(feature = "test-switch-rtsp")]
+    pub fn https_port(&self) -> u16 {
+        self.https.local_addr().unwrap().port()
+    }
+
     pub fn new() -> Self {
         let http = listen();
         let endpoint = Endpoint::direct(http.local_addr().unwrap().to_string().parse().unwrap());
@@ -105,6 +112,8 @@ impl Host {
         Self {
             http,
             https: listen(),
+            #[cfg(feature = "test-switch-rtsp")]
+            fixed: None,
             endpoint,
             desktop,
             config: tls_config(&server, &client),

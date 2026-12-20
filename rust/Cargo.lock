@@ -109,6 +109,7 @@ dependencies = [
  "rustls",
  "serde_json",
  "sha2",
+ "socket2",
  "x509-cert",
  "zeroize",
 ]

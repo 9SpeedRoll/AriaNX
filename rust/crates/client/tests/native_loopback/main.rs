@@ -10,6 +10,8 @@ mod control;
 mod decode;
 mod host;
 mod media;
+#[cfg(feature = "test-switch-rtsp")]
+mod netbird;
 #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
 mod ports;
 mod rtsp;
@@ -39,8 +41,13 @@ fn session(
     let mut control = control::Control::bind(protocol);
     let advertised = [audio.port(), video.port(), control.port()];
     let mut rtsp = rtsp::Server::bind(advertised, protocol);
+    #[cfg(feature = "test-switch-rtsp")]
+    let mut relays = host.fixed.as_ref().map(|fixed| {
+        rtsp.expect_fixed();
+        fixed.relays(advertised)
+    });
     #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
-    let (endpoint, tunnel) = ports::endpoint(protocol, &host.endpoint, advertised, None);
+    let (endpoint, tunnel) = ports::endpoint(protocol, host, rtsp.port(), advertised, None);
     #[cfg(not(any(feature = "switch-remote", feature = "switch-tailscale")))]
     let endpoint = host.endpoint.clone();
     let (mut owner, client, app) = host.start(
@@ -63,6 +70,12 @@ fn session(
                     control.started, control.keys
                 );
             }
+            #[cfg(feature = "test-switch-rtsp")]
+            if let Some(relays) = &mut relays {
+                for relay in relays {
+                    relay.poll();
+                }
+            }
             control.poll();
             if condition(control) {
                 break;
@@ -80,6 +93,11 @@ fn session(
             && server.started == [true, true]
             && owner.features().is_some()
     });
+    #[cfg(feature = "test-switch-rtsp")]
+    if host.fixed.is_some() {
+        assert_eq!(audio_peer.unwrap().port(), ports::UDP[0]);
+        assert_eq!(video_peer.unwrap().port(), ports::UDP[1]);
+    }
     let mut seq = 0_u16;
     let start = Instant::now();
     let mut frame = 0_u16;
@@ -129,7 +147,14 @@ fn session(
     owner.stop().unwrap();
     events.extend(owner.events());
     #[cfg(feature = "test-switch-rtsp")]
-    assert!(artemis_remote::StreamPorts::take_test_setup().is_empty());
+    {
+        assert!(artemis_remote::StreamPorts::take_test_setup().is_empty());
+        if let Some(relays) = relays {
+            for relay in relays {
+                relay.check();
+            }
+        }
+    }
     assert!(events.contains(&Event::Started));
     assert!(events.contains(&Event::Terminated(reason)));
     if protocol == Protocol::SeparateInput {
@@ -167,6 +192,18 @@ fn callbacks(host: &Host, protocol: Protocol) {
 #[test]
 fn native_stream_delivers_media_input_and_reconnects() {
     // Keep all sessions in one test. The C client is process-wide.
+    if let Some(request) = std::env::var_os("ARTEMIS_TEST_NETBIRD_UDP") {
+        assert_eq!(request, "1", "set ARTEMIS_TEST_NETBIRD_UDP=1 or unset it");
+        #[cfg(not(feature = "test-switch-rtsp"))]
+        panic!("ARTEMIS_TEST_NETBIRD_UDP requires the test-switch-rtsp feature");
+        #[cfg(feature = "test-switch-rtsp")]
+        {
+            let mut netbird = Host::new();
+            netbird.fixed = Some(netbird::Fixed::reserve());
+            callbacks(&netbird, Protocol::SeparateInput);
+            eprintln!("NetBird fixed loopback UDP translation passed");
+        }
+    }
     let host = Host::new();
     callbacks(&host, Protocol::EncryptedControl);
     #[cfg(feature = "test-switch-rtsp")]

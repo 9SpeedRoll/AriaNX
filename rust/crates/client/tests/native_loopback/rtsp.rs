@@ -6,6 +6,8 @@ use std::time::Duration;
 pub struct Server {
     listener: TcpListener,
     ports: [u16; 3],
+    #[cfg(feature = "test-switch-rtsp")]
+    expected: [u16; 3],
     stage: usize,
     protocol: Protocol,
 }
@@ -16,9 +18,15 @@ impl Server {
         Self {
             listener,
             ports,
+            #[cfg(feature = "test-switch-rtsp")]
+            expected: ports,
             stage: 0,
             protocol,
         }
+    }
+    #[cfg(feature = "test-switch-rtsp")]
+    pub fn expect_fixed(&mut self) {
+        self.expected = super::ports::UDP;
     }
     pub fn port(&self) -> u16 {
         self.listener.local_addr().unwrap().port()
@@ -27,7 +35,7 @@ impl Server {
     fn check_setup(&self, channel: usize, mapped: u16) {
         // Only the actual C ABI records calls. An unpatched or stale archive
         // cannot pass by merely delivering packets on the advertised ports.
-        let local = [48000, 47998, 47999][channel];
+        let local = super::ports::UDP[channel];
         assert_eq!(
             artemis_remote::StreamPorts::take_test_setup(),
             [[local, self.ports[channel], mapped]]
@@ -90,7 +98,7 @@ impl Server {
         // must have completed for the preceding channel on the stream owner.
         #[cfg(feature = "test-switch-rtsp")]
         if (3..=5).contains(&self.stage) {
-            self.check_setup(self.stage - 3, self.ports[self.stage - 3]);
+            self.check_setup(self.stage - 3, self.expected[self.stage - 3]);
         }
         let (method, target) = requests[self.stage];
         assert_eq!(request.next(), Some(method));
