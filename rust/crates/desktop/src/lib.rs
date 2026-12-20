@@ -48,7 +48,7 @@ use artemis_client::{
     hosts::Library,
     preferences::{Applets, Outcome, Preferences, Reply},
 };
-use artemis_display::{Action as Gesture, Layout, Page};
+use artemis_display::{Action as Gesture, Layout};
 use artemis_host_ui::{keys::*, ProfileAction};
 use artemis_ui::{presentation::KeyboardRequest, Effect};
 use sdl::{Event, Window};
@@ -411,6 +411,7 @@ fn preferences(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use artemis_display::Page;
 
     #[test]
     fn url_is_one_argument_and_rejects_option_injection() {
