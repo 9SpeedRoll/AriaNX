@@ -49,19 +49,23 @@ fn system_selection_and_startup_paths() {
     }
     let root = std::env::temp_dir().join(format!("artemis-locale-{}", std::process::id()));
     let paths = settings_path_candidates(&root);
-    for path in &paths {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+    assert_eq!(paths, [root.join("Aria-Rust/settings.json")]);
+    for name in ["Artemis-Switch", "AriaNX", "Artemis-NX", "Moonlight-Switch"] {
+        let legacy = root.join(name);
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(
+            legacy.join("settings.json"),
+            r#"{"settings":{"app_locale":"ru"}}"#,
+        )
+        .unwrap();
     }
-    fs::write(&paths[1], r#"{"settings":{"app_locale":"ru"}}"#).unwrap();
+    assert_eq!(peek_app_locale(&paths), "auto");
+    fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
     fs::write(&paths[0], "invalid").unwrap();
-    assert_eq!(peek_app_locale(&paths), "ru");
+    assert_eq!(peek_app_locale(&paths), "auto");
     fs::write(&paths[0], r#"{"settings":{"app_locale":"fr"}}"#).unwrap();
     assert_eq!(peek_app_locale(&paths), "fr");
     fs::write(&paths[0], "{}").unwrap();
     assert_eq!(peek_app_locale(&paths), "auto");
-    for path in &paths {
-        fs::remove_file(path).unwrap();
-        fs::remove_dir(path.parent().unwrap()).unwrap();
-    }
-    fs::remove_dir(root).unwrap();
+    fs::remove_dir_all(root).unwrap();
 }

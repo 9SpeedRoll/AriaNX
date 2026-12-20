@@ -1,30 +1,38 @@
-use artemis_migration::{import_identity, migrate, Migration, Source};
+use artemis_migration::{import_identity, migrate_from, Migration, Source};
 use std::{env, io, process::ExitCode};
+
+fn source(name: &std::ffi::OsStr) -> io::Result<Source> {
+    match name.to_str() {
+        Some("artemis" | "Artemis-Switch") => Ok(Source::Artemis),
+        Some("arianx" | "AriaNX") => Ok(Source::AriaNx),
+        Some("artemis-nx" | "Artemis-NX") => Ok(Source::ArtemisNx),
+        Some("moonlight" | "Moonlight-Switch") => Ok(Source::Moonlight),
+        _ => Err(io::ErrorKind::InvalidInput.into()),
+    }
+}
 
 fn run() -> io::Result<()> {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
-        [command, parent] if command == "migrate" => match migrate(parent)? {
-            Migration::AlreadyConfigured => println!("Artemis settings already exist. No files changed."),
-            Migration::NoLegacySettings => println!("No legacy settings found. No files changed."),
-            Migration::Copied { files, hosts } => println!(
-                "Copied {} configuration files with {hosts} saved hosts. Pair unpinned hosts before connecting.",
-                files.len()
-            ),
-        },
+        [command, parent, rest @ ..] if command == "migrate" && rest.len() <= 1 => {
+            let from = rest.first().map(|s| source(s)).transpose()?.unwrap_or(Source::Moonlight);
+            match migrate_from(parent, from)? {
+                Migration::AlreadyConfigured => println!("Aria-Rust settings already exist. No files changed."),
+                Migration::NoLegacySettings => println!("No settings found in {}. No files changed.", from.directory()),
+                Migration::Copied { files, hosts } => println!(
+                    "Copied {} configuration files from {} to Aria-Rust with {hosts} saved hosts. Pair before connecting.",
+                    files.len(), from.directory()
+                ),
+            }
+        }
         [command, parent, origin, host] if command == "import-identity" => {
-            let source = match origin.to_str() {
-                Some("artemis") => Source::Artemis,
-                Some("moonlight") => Source::Moonlight,
-                _ => return Err(io::ErrorKind::InvalidInput.into()),
-            };
             let host = host.to_str().ok_or(io::ErrorKind::InvalidInput)?;
-            let dir = import_identity(parent, source, host)?;
+            let dir = import_identity(parent, source(origin)?, host)?;
             let id = dir.file_name().and_then(|s| s.to_str()).ok_or(io::ErrorKind::InvalidData)?;
-            println!("Imported client identity into Artemis-Switch/key/{id}. Pair this host before use.");
+            println!("Imported client identity into Aria-Rust/key/{id}. Pair this host before use.");
         }
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput,
-            "usage: artemis-migration migrate PARENT | import-identity PARENT artemis|moonlight HOST")),
+            "usage: artemis-migration migrate PARENT [SOURCE] | import-identity PARENT SOURCE HOST\nSOURCE: Artemis-Switch, AriaNX, Artemis-NX or Moonlight-Switch (default for migrate)")),
     }
     Ok(())
 }

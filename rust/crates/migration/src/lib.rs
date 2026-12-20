@@ -1,5 +1,5 @@
-//! One-way migration from the C++ directory layout. Run before loading profiles
-//! and with both clients closed. Configuration never establishes host trust.
+//! Explicit, one-way import from a selected C++ directory. Never run during
+//! startup. Configuration and client credentials never establish host trust.
 #![forbid(unsafe_code)]
 
 mod files;
@@ -14,11 +14,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const CURRENT: &str = "Artemis-Switch";
-const LEGACY: &str = "Moonlight-Switch";
+pub const CURRENT: &str = "Aria-Rust";
 const SETTINGS: &str = "settings.json";
 const PROFILES: [&str; 2] = ["profile.json", "artemis_profiles.json"];
-// Settings::load opens exactly these additional documents.
+// Only import the sidecars validated by Settings::load.
 const SIDECARS: [&str; 6] = [
     "artemis_stream.json",
     "artemis_advanced_stream.json",
@@ -27,7 +26,29 @@ const SIDECARS: [&str; 6] = [
     "artemis_zoom_pan.json",
     "artemis_input.json",
 ];
+// Optional metadata is read best-effort by Settings::load. Check its path
+// as well, even though these documents are never copied.
+const OPTIONAL: [&str; 2] = ["artemis_display.json", "artemis_apollo_hosts.json"];
 const MAX_PEM: usize = 64 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Artemis,
+    AriaNx,
+    ArtemisNx,
+    Moonlight,
+}
+
+impl Source {
+    pub const fn directory(self) -> &'static str {
+        match self {
+            Self::Artemis => "Artemis-Switch",
+            Self::AriaNx => "AriaNX",
+            Self::ArtemisNx => "Artemis-NX",
+            Self::Moonlight => "Moonlight-Switch",
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Migration {
@@ -59,7 +80,7 @@ fn hosts_in(home: &Path) -> io::Result<HostLibrary> {
     if !directory(home)? || !configured(&home.join(SETTINGS))? {
         return Err(io::Error::new(ErrorKind::NotFound, "missing settings.json"));
     }
-    for name in SIDECARS {
+    for name in SIDECARS.into_iter().chain(OPTIONAL) {
         file(&home.join(name))?;
     }
     let settings = Settings::load(home).map_err(config_error)?;
@@ -67,16 +88,83 @@ fn hosts_in(home: &Path) -> io::Result<HostLibrary> {
         .map_err(|_| io::Error::new(ErrorKind::InvalidData, "invalid saved host"))
 }
 
-/// Supply the existing parent of the two application folders, e.g. sdmc:/switch.
-/// Like app/src/main.cpp, leave an existing Artemis configuration alone.
-/// Validate via read-only loaders and preserve original bytes, including unknown fields.
+/// Explicit compatibility entry point for the original Moonlight importer.
 pub fn migrate(parent: impl AsRef<Path>) -> io::Result<Migration> {
+    migrate_from(parent, Source::Moonlight)
+}
+
+/// Read only the selected legacy folder. Keep any existing Rust profiles or
+/// sidecars and never merge a second settings file into an existing library.
+pub fn migrate_from(parent: impl AsRef<Path>, source: Source) -> io::Result<Migration> {
     let root = files::parent(parent.as_ref())?;
+    copy_settings(&root, source)
+}
+
+/// The Switch UI only offers a first-install import. An executable, logs or
+/// cache may already be present, but settings, profiles and key slots must not.
+pub fn import_into_empty(parent: impl AsRef<Path>, source: Source) -> io::Result<Migration> {
+    let root = files::parent(parent.as_ref())?;
+    let target = root.join(CURRENT);
+    if directory(&target)? {
+        if directory(&target.join("key"))? {
+            return Ok(Migration::AlreadyConfigured);
+        }
+        for name in [SETTINGS]
+            .into_iter()
+            .chain(PROFILES)
+            .chain(SIDECARS)
+            .chain(OPTIONAL)
+        {
+            if configured(&target.join(name))? {
+                return Ok(Migration::AlreadyConfigured);
+            }
+        }
+    }
+    copy_settings(&root, source)
+}
+
+// A legacy settings document may contain a setup key, config paths pointing
+// into another app's tree and consent to connect to a VPN at startup. Keep
+// that state with the old client. The user can configure the provider anew.
+fn isolate_network_settings(bytes: &mut Vec<u8>) -> io::Result<()> {
+    let mut document: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| config_error(e.into()))?;
+    let Some(settings) = document.get_mut("settings").and_then(|v| v.as_object_mut()) else {
+        return Ok(());
+    };
+    let mut changed = false;
+    for key in [
+        "wireguard_enabled",
+        "wireguard_config_path",
+        "remote_access_auto_connect",
+        "remote_access_provider",
+        "netbird_setup_key",
+        "netbird_config_path",
+        "netbird_server",
+        "tailscale_auth_key_path",
+        "tailscale_control_host",
+        "tailscale_control_port",
+        "tailscale_control_public_key",
+    ] {
+        changed |= settings.remove(key).is_some();
+    }
+    if changed {
+        use zeroize::Zeroize;
+        bytes.zeroize();
+        serde_json::to_writer(&mut *bytes, &document)?;
+        if bytes.len() > MAX_SETTINGS_BYTES {
+            return Err(ErrorKind::InvalidData.into());
+        }
+    }
+    Ok(())
+}
+
+fn copy_settings(root: &Path, source: Source) -> io::Result<Migration> {
     let target = root.join(CURRENT);
     if directory(&target)? && configured(&target.join(SETTINGS))? {
         return Ok(Migration::AlreadyConfigured);
     }
-    let source = root.join(LEGACY);
+    let source = root.join(source.directory());
     if !directory(&source)? || !file(&source.join(SETTINGS))? {
         return Ok(Migration::NoLegacySettings);
     }
@@ -124,7 +212,10 @@ pub fn migrate(parent: impl AsRef<Path>) -> io::Result<Migration> {
     ensure_dir(&target)?;
     let mut created = NewFiles::default();
     for name in &names {
-        let bytes = read(&source.join(name), MAX_SETTINGS_BYTES)?;
+        let mut bytes = read(&source.join(name), MAX_SETTINGS_BYTES)?;
+        if *name == SETTINGS {
+            isolate_network_settings(&mut bytes)?;
+        }
         created.write(target.join(name), &bytes)?;
     }
     created.commit();
@@ -132,12 +223,6 @@ pub fn migrate(parent: impl AsRef<Path>) -> io::Result<Migration> {
         files: names,
         hosts,
     })
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum Source {
-    Artemis,
-    Moonlight,
 }
 
 /// Select a saved host by its exact preferred address, validate a C++ shared
@@ -210,10 +295,7 @@ fn import(
     if directory(&credentials)? && directory(&destination)? {
         return Err(ErrorKind::AlreadyExists.into());
     }
-    let home = root.join(match source {
-        Source::Artemis => CURRENT,
-        Source::Moonlight => LEGACY,
-    });
+    let home = root.join(source.directory());
     let keys = home.join("key");
     if !directory(&home)? || !directory(&keys)? {
         return Err(ErrorKind::NotFound.into());

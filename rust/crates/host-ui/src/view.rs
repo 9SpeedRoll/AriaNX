@@ -26,7 +26,7 @@ impl Browser {
             return web.render(ansi);
         }
         let host = model.hosts.list().get(self.host);
-        let mut text = String::from("Artemis Switch\n");
+        let mut text = String::from("Aria-Rust\n");
         if !matches!(self.page, Page::Hosts | Page::Discovery | Page::Favorites) {
             if let Some(h) = host {
                 let _ = writeln!(
@@ -45,6 +45,7 @@ impl Browser {
         let current = self.cursor(&rows);
         let title = match self.page {
             Page::Hosts => "Saved hosts",
+            Page::ImportSettings => "Import settings",
             Page::Favorites => "Favorites",
             Page::HostOptions => "Host options",
             Page::Discovery => "Discovered hosts",
@@ -109,6 +110,7 @@ impl Browser {
                 }
                 Row::Connect => self.connect_label(),
                 Row::Pair => "Pair again".into(),
+                Row::ImportSettings(source) => source.directory().into(),
                 Row::ImportIdentity(source) => {
                     format!("Import identity from {}", source.directory())
                 }
@@ -148,6 +150,8 @@ impl Browser {
         }
         text.push('\n');
         text.push_str(match self.page {
+            Page::ImportSettings => "A Select    B Back\n",
+            Page::Hosts if rows.is_empty() => "X Add host    Y Discover    R Import settings\n- Settings    ZL About    ZR Favorites    + Exit\n",
             Page::Hosts => "A Connect    X Add host    Y Discover    L Wake    R Host options\n- Settings    ZL About    ZR Favorites    + Exit\n",
             Page::Favorites => "A Launch    X Shortcut    Y Unstar    B Back\n",
             Page::Discovery => "A Add selected host    X Add addresses    Y Scan again    B Back\n",

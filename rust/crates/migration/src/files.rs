@@ -48,7 +48,7 @@ pub fn parent(root: &Path) -> io::Result<PathBuf> {
     let root = std::path::absolute(root)?;
     #[cfg(target_os = "horizon")]
     let root = {
-        if !root.starts_with("sdmc:/switch") {
+        if root != Path::new("sdmc:/switch") {
             return Err(ErrorKind::InvalidInput.into());
         }
         root.to_path_buf()

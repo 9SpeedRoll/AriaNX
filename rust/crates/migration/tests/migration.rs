@@ -22,7 +22,7 @@ impl Tree {
         let root = parent.join(format!("migration-{}-{name}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let old = root.join("Moonlight-Switch");
-        let new = root.join("Artemis-Switch");
+        let new = root.join("Aria-Rust");
         fs::create_dir(&old).unwrap();
         Self { root, old, new }
     }
@@ -200,7 +200,11 @@ fn validated_identity_never_imports_a_pin_or_overwrites_an_existing_slot() {
     let library = HostLibrary::from_settings(&Settings::load(&tree.new).unwrap()).unwrap();
     for (dir, source, slot) in [
         (&tree.old, Source::Moonlight, "desk"),
-        (&tree.new, Source::Artemis, "office:47989"),
+        (
+            &tree.root.join("Artemis-Switch"),
+            Source::Artemis,
+            "office:47989",
+        ),
     ] {
         let key = dir.join("key");
         fs::create_dir_all(&key).unwrap();
@@ -458,4 +462,41 @@ fn interrupted_sidecar_and_profile_are_not_masked_by_import() {
                 .is_some()
         );
     }
+}
+
+#[test]
+fn first_install_import_refuses_partial_rust_configuration_and_never_tries_other_sources() {
+    use artemis_migration::import_into_empty;
+    let tree = Tree::new("first-install");
+    fs::write(tree.old.join("settings.json"), "{}").unwrap();
+    assert_eq!(
+        import_into_empty(&tree.root, Source::Artemis).unwrap(),
+        Migration::NoLegacySettings
+    );
+    assert!(!tree.new.exists());
+    fs::create_dir(&tree.new).unwrap();
+    for name in [
+        "profile.json",
+        "artemis_profiles.json",
+        "artemis_motion.json",
+        "settings.json",
+    ] {
+        let path = tree.new.join(name);
+        fs::write(&path, b"preserve").unwrap();
+        assert_eq!(
+            import_into_empty(&tree.root, Source::Moonlight).unwrap(),
+            Migration::AlreadyConfigured
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"preserve");
+        fs::remove_file(path).unwrap();
+    }
+    let slot = tree.new.join("key").join("c".repeat(64));
+    fs::create_dir_all(&slot).unwrap();
+    fs::write(slot.join("server.der"), b"pin").unwrap();
+    assert_eq!(
+        import_into_empty(&tree.root, Source::Moonlight).unwrap(),
+        Migration::AlreadyConfigured
+    );
+    assert!(!tree.new.join("settings.json").exists());
+    assert_eq!(fs::read(slot.join("server.der")).unwrap(), b"pin");
 }

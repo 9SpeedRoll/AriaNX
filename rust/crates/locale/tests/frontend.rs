@@ -34,6 +34,10 @@ fn existing_keys_and_missing_translations_use_the_correct_fallback() {
     for (code, _) in APP_LOCALES {
         let c = Catalog::new(code, "en-US").unwrap();
         for label in [
+            "Import settings",
+            "Copy settings, hosts and profiles?",
+            "No keys copied. PIN required.",
+            "Settings imported. Pair hosts with a PIN.",
             "Create shortcut",
             "Show keyboard",
             "Quit this application?",

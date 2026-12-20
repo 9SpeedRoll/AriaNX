@@ -1010,6 +1010,11 @@ impl Console {
                     move |cancel| Ok(Reply::Recovered(Box::new(review.pair(&pin, cancel)?))),
                 )?;
             }
+            Effect::ImportSettings(source) => {
+                self.library.import_settings(source)?;
+                self.browser.saved(0);
+                self.message = "Settings imported. Pair hosts with a PIN.".into();
+            }
             Effect::ImportIdentity { host, source } => {
                 self.library.import_identity(host, source)?;
                 self.message = "Identity imported. Choose Connect to pair with a PIN.".into();

@@ -101,13 +101,24 @@ pub enum ProfileAction {
 pub enum IdentitySource {
     Artemis,
     Moonlight,
+    AriaNx,
+    ArtemisNx,
 }
 
 impl IdentitySource {
-    fn directory(&self) -> &'static str {
+    pub const ALL: [Self; 4] = [
+        Self::Artemis,
+        Self::Moonlight,
+        Self::AriaNx,
+        Self::ArtemisNx,
+    ];
+
+    pub fn directory(&self) -> &'static str {
         match self {
             Self::Artemis => "Artemis-Switch",
             Self::Moonlight => "Moonlight-Switch",
+            Self::AriaNx => "AriaNX",
+            Self::ArtemisNx => "Artemis-NX",
         }
     }
 }
@@ -156,6 +167,7 @@ pub enum Effect {
         pair: bool,
     },
     /// Local copy only. Connecting and entering a PIN are separate actions.
+    ImportSettings(IdentitySource),
     ImportIdentity {
         host: usize,
         source: IdentitySource,
@@ -199,6 +211,7 @@ pub enum Page {
     Hosts,
     Favorites,
     HostOptions,
+    ImportSettings,
     Discovery,
     Applications,
     HostSettings,
@@ -213,6 +226,7 @@ enum Row<'a> {
     Connect,
     Pair,
     ReviewRoute(usize, &'a str),
+    ImportSettings(IdentitySource),
     ImportIdentity(IdentitySource),
     Wake,
     Rename,
@@ -409,6 +423,10 @@ impl Browser {
                 .map(Row::Candidate)
                 .chain((0..self.subnets.len()).map(Row::Subnet))
                 .collect(),
+            Page::ImportSettings => IdentitySource::ALL
+                .into_iter()
+                .map(Row::ImportSettings)
+                .collect(),
             Page::HostOptions => {
                 let mut rows = vec![
                     Row::Connect,
@@ -418,9 +436,8 @@ impl Browser {
                     Row::Manage,
                     Row::Rename,
                     Row::Delete,
-                    Row::ImportIdentity(IdentitySource::Artemis),
-                    Row::ImportIdentity(IdentitySource::Moonlight),
                 ];
+                rows.extend(IdentitySource::ALL.into_iter().map(Row::ImportIdentity));
                 if let Some(host) = model.hosts.list().get(self.host) {
                     for (index, endpoint) in host.endpoints.iter().enumerate() {
                         // The VPN route tables support literal IPv4 targets.
@@ -603,6 +620,12 @@ impl Browser {
 
     fn confirm(&mut self, model: Model<'_>) -> Option<Effect> {
         let mut p = self.prompt.take()?;
+        if matches!(p.effect, Effect::ImportSettings(_)) {
+            return (self.page == Page::ImportSettings
+                && model.hosts.list().is_empty()
+                && model.apps.is_none())
+            .then_some(p.effect);
+        }
         if matches!(p.effect, Effect::RetryForgotten(_)) {
             return (matches!(self.page, Page::Hosts | Page::Discovery) && model.apps.is_none())
                 .then_some(p.effect);
@@ -834,8 +857,12 @@ impl Browser {
             if keys & L != 0 {
                 return self.wake(model);
             }
-            if keys & R != 0 && !rows.is_empty() {
-                self.go(Page::HostOptions);
+            if keys & R != 0 {
+                self.go(if rows.is_empty() {
+                    Page::ImportSettings
+                } else {
+                    Page::HostOptions
+                });
                 return None;
             }
         }
@@ -924,7 +951,7 @@ impl Browser {
                     return self.prompt(
                         model,
                         format!(
-                            "Create an hbmenu shortcut for {}? Copies Artemis to SD.",
+                            "Create an hbmenu shortcut for {}? Copies Aria-Rust to SD.",
                             view::label(&app.name, 21)
                         ),
                         Effect::Forwarder {
@@ -977,6 +1004,23 @@ impl Browser {
                 "Pair again with this host? Verify the PIN on the host.".into(),
                 Effect::Pair(self.host),
             ),
+            Row::ImportSettings(source) => {
+                if model.hosts.list().is_empty() && model.apps.is_none() {
+                    self.prompt = Some(Prompt {
+                        label: format!(
+                            "Import settings from {}? No keys copied. PIN required.",
+                            source.directory()
+                        ),
+                        identity: String::new(),
+                        favorite_host: None,
+                        quit_app: None,
+                        game_uuid: None,
+                        profile: None,
+                        effect: Effect::ImportSettings(source),
+                    });
+                }
+                None
+            }
             Row::ImportIdentity(source) => self.prompt(
                 model,
                 format!(

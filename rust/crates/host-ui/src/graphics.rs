@@ -30,6 +30,7 @@ fn sidebar(page: Page) -> &'static [(&'static str, u64)] {
             ("About", ZL),
             ("Favorites", ZR),
         ],
+        Page::ImportSettings => &[("Import settings", 0), ("Saved hosts", B)],
         Page::Favorites => &[
             ("Favorites", 0),
             ("Saved hosts", B),
@@ -92,7 +93,7 @@ fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
             format!("Quit this application?\n{name}\nUnsaved work may be lost.")
         }
         Effect::Forwarder { app, .. } => format!(
-            "Create an hbmenu shortcut?\n{}\nCopies Artemis to the SD card.",
+            "Create an hbmenu shortcut?\n{}\nCopies Aria-Rust to the SD card.",
             label(&app.name, 64)
         ),
         Effect::OpenFavorite { app, .. } => {
@@ -120,6 +121,10 @@ fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
             "Save this VPN route?\n{}  /  {}\n{}",
             label(provider, 16), label(address, 24),
             if *pair { "Pair by PIN on this host." } else { "Verify the saved certificate." }
+        ),
+        Effect::ImportSettings(source) => format!(
+            "Copy settings, hosts and profiles?\n{}\nNo keys copied. PIN required.",
+            source.directory()
         ),
         Effect::ImportIdentity { source, .. } => format!(
             "Copy the {} private key\nand certificate for this host?\nPairing still requires a PIN.",
@@ -197,11 +202,12 @@ impl Browser {
             })
             .unwrap_or_default();
         let mut title = match self.page {
-            Page::Hosts => "Artemis".to_owned(),
+            Page::Hosts => "Aria-Rust".to_owned(),
+            Page::ImportSettings => "Import settings".to_owned(),
             Page::Favorites => "Favorites".to_owned(),
             Page::Discovery => "Find a host".to_owned(),
             Page::HostOptions | Page::Applications | Page::HostSettings => {
-                format!("Artemis  /  {host_name}")
+                format!("Aria-Rust  /  {host_name}")
             }
         };
         if self.page == Page::Applications {
@@ -266,6 +272,7 @@ impl Browser {
                     }
                     Row::Wake => "Wake on LAN".into(),
                     Row::Pair => "Pair again".into(),
+                    Row::ImportSettings(source) => source.directory().into(),
                     Row::ImportIdentity(source) => {
                         item.detail = "Before first pairing".into();
                         format!("Import identity from {}", source.directory())
@@ -326,8 +333,13 @@ impl Browser {
             .iter()
             .map(|entry| entry.0.into())
             .collect();
+        if self.page == Page::Hosts && rows.is_empty() {
+            screen.tabs[3] = "Import settings".into();
+        }
         screen.tab = usize::from(self.page == Page::HostSettings);
         let hints = match self.page {
+            Page::ImportSettings => "B  Back     A  Select",
+            Page::Hosts if rows.is_empty() => "B  Exit    X  Add    Y  Discover    R  Import settings    -  Settings    ZL  About",
             Page::Hosts => "B  Exit    A  Connect    X  Add    Y  Discover    ZR  Favorites    R  Options    -  Settings    ZL  About",
             Page::Favorites => "B  Back     A  Launch     X  Shortcut     Y  Unstar",
             Page::Discovery => "B  Back     A  Add host     X  Add addresses     Y  Scan again",

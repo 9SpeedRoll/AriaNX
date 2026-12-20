@@ -95,6 +95,7 @@ pub fn host(c: &Catalog, b: &Browser, m: Model<'_>, page: &mut Page) {
                 }
             }
         }
+        Section::ImportSettings => translate(c, &mut page.title),
         Section::Applications => {
             search_title(c, b, page);
             let apps = b.grid_apps(m);

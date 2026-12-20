@@ -55,6 +55,23 @@ fn check_bindings(hosts: &HostLibrary, host: &Host) -> Result<()> {
 impl Library {
     pub fn open(home: impl AsRef<Path>) -> Result<Self> {
         let home = home.as_ref().to_owned();
+        // This loader can recover credentials or publish default profiles.
+        // A legacy directory is only ever a source for the read-only importer.
+        #[cfg(target_os = "horizon")]
+        if home != Path::new("sdmc:/switch").join(artemis_migration::CURRENT) {
+            return Err("Invalid Rust configuration folder".into());
+        }
+        if home
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|name| {
+                artemis_host_ui::IdentitySource::ALL
+                    .iter()
+                    .any(|source| name.eq_ignore_ascii_case(source.directory()))
+            })
+        {
+            return Err("Open Aria-Rust and import legacy settings explicitly".into());
+        }
         let mut settings = Settings::load(&home)?;
         // The legacy flag describes a running session, never consent to start.
         settings.global.wireguard_enabled = false;
@@ -64,7 +81,19 @@ impl Library {
         for host in hosts.list() {
             let _ = reassociate::recover(&home.join("key").join(host.credential_id()), host);
         }
-        let profiles = ProfileStore::load(&home)?;
+        // Keep first-run presets in memory. Creating profile.json here would
+        // mask a subsequent explicit profile import into an empty installation.
+        let profiles = if home.ends_with(artemis_migration::CURRENT)
+            && artemis_settings::open_saved(&home.join("settings.json"))?.is_none()
+            && artemis_settings::open_saved(&home.join("profile.json"))?.is_none()
+            && artemis_settings::open_saved(&home.join("artemis_profiles.json"))?.is_none()
+        {
+            let mut defaults = ProfileStore::default();
+            defaults.add_missing_defaults();
+            defaults
+        } else {
+            ProfileStore::load(&home)?
+        };
         let mesh = Mesh::open(&home, &settings.global);
         Ok(Self {
             home,
@@ -183,6 +212,47 @@ impl Library {
         Ok(())
     }
 
+    fn import_paths(
+        &self,
+        source: artemis_host_ui::IdentitySource,
+    ) -> Result<(&Path, artemis_migration::Source)> {
+        use artemis_host_ui::IdentitySource;
+        use artemis_migration::Source;
+        let parent = self
+            .home
+            .parent()
+            .filter(|path| self.home == path.join(artemis_migration::CURRENT))
+            .ok_or("Import requires the Aria-Rust configuration folder")?;
+        let source = match source {
+            IdentitySource::Artemis => Source::Artemis,
+            IdentitySource::AriaNx => Source::AriaNx,
+            IdentitySource::ArtemisNx => Source::ArtemisNx,
+            IdentitySource::Moonlight => Source::Moonlight,
+        };
+        Ok((parent, source))
+    }
+
+    pub(crate) fn import_settings(
+        &mut self,
+        source: artemis_host_ui::IdentitySource,
+    ) -> Result<()> {
+        use artemis_migration::{import_into_empty, Migration};
+        let (parent, source) = self.import_paths(source)?;
+        if !self.hosts.list().is_empty() {
+            return Err("Rust settings already exist. No files changed.".into());
+        }
+        match import_into_empty(parent, source)
+            .map_err(|_| "Could not import settings. Check the files and SD card.")?
+        {
+            Migration::AlreadyConfigured => {
+                return Err("Rust settings, profiles or keys already exist.".into())
+            }
+            Migration::NoLegacySettings => return Err("No settings.json in this folder.".into()),
+            Migration::Copied { .. } => *self = Self::open(&self.home)?,
+        }
+        Ok(())
+    }
+
     /// Explicit Host options action only. Resolve the source relative to the
     /// application folder and leave trust establishment to Pair.
     pub fn import_identity(
@@ -190,18 +260,9 @@ impl Library {
         index: usize,
         source: artemis_host_ui::IdentitySource,
     ) -> Result<()> {
-        use artemis_host_ui::IdentitySource;
-        use artemis_migration::{import_identity_for_host, Source};
+        use artemis_migration::import_identity_for_host;
         let host = self.hosts.list().get(index).ok_or("Unknown host")?;
-        let parent = self
-            .home
-            .parent()
-            .filter(|path| self.home == path.join("Artemis-Switch"))
-            .ok_or("Identity import requires the Artemis-Switch configuration folder")?;
-        let source = match source {
-            IdentitySource::Artemis => Source::Artemis,
-            IdentitySource::Moonlight => Source::Moonlight,
-        };
+        let (parent, source) = self.import_paths(source)?;
         import_identity_for_host(parent, source, host).map_err(|err| match err.kind() {
             std::io::ErrorKind::AlreadyExists => {
                 "Host credentials or an interrupted import already exist"

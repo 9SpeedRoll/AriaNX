@@ -27,13 +27,12 @@ pub fn normalize_app_locale(value: &str) -> &'static str {
         .map_or("auto", |option| option.0)
 }
 
-pub fn settings_path_candidates(home: impl AsRef<Path>) -> [PathBuf; 2] {
-    ["Artemis-Switch", "Moonlight-Switch"]
-        .map(|folder| home.as_ref().join(folder).join("settings.json"))
+/// Only the Rust client owns this preference, including on a shared SD card.
+pub fn settings_path_candidates(home: impl AsRef<Path>) -> [PathBuf; 1] {
+    [home.as_ref().join("Aria-Rust").join("settings.json")]
 }
 
-/// Read the preference before opening the UI, falling back to the legacy path
-/// only if the newer document is missing or unreadable.
+/// Read the preference from the supplied paths before opening the UI.
 pub fn peek_app_locale(paths: impl IntoIterator<Item = impl AsRef<Path>>) -> &'static str {
     for path in paths {
         let Ok(file) = File::open(path) else {
