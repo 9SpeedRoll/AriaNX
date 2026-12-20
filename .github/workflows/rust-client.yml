@@ -68,11 +68,11 @@ jobs:
           cargo fetch --locked
           if ($LASTEXITCODE) { exit 1 }
           ./parity/differential/run.ps1 -Check -VcVars $vc
-      - name: Replay Switch frame scheduling, benchmark and HUD traces
+      - name: Compare Switch frame scheduling, benchmark, HUD and QR output
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          foreach ($case in 'frames', 'benchmark', 'hud') {
+          foreach ($case in 'frames', 'benchmark', 'hud', 'web-config') {
             $manifest = "parity/$case/Cargo.toml"
             cargo test --locked --manifest-path $manifest -- --test-threads=2
             if ($LASTEXITCODE) { exit 1 }
