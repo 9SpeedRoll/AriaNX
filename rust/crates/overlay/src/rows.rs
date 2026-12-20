@@ -169,18 +169,17 @@ impl Overlay {
                 .chain([back()])
                 .collect(),
             Page::Options => {
-                let mode = match p.pointer_mode {
-                    PointerMode::Multitouch => "Multi-touch",
-                    PointerMode::Absolute => "Absolute",
-                    PointerMode::AbsoluteSwapped => "Absolute (swapped)",
-                    PointerMode::NaturalTrackpad => "Natural trackpad",
-                    PointerMode::GamingTrackpad => "Gaming trackpad",
-                    PointerMode::Disabled => "Off",
-                };
-                let mut rows = vec![
-                    row(Pointer, "Pointer mode", mode),
-                    row(Open(Page::Controllers), "Controllers", count),
-                ];
+                let mode =
+                    ["Touchpad", "Touchscreen", "Direct mouse", "Off"][p.pointer_mode.choice()];
+                let mut rows = vec![row(Pointer, "Pointer mode", mode)];
+                if matches!(p.pointer_mode.choice(), 0 | 2) {
+                    rows.push(row(
+                        Open(Page::PointerOptions),
+                        "Advanced pointer options",
+                        "",
+                    ));
+                }
+                rows.push(row(Open(Page::Controllers), "Controllers", count));
                 if server.paired && server.capabilities().clipboard_sync {
                     rows.push(row(
                         Open(Page::Clipboard),
@@ -282,6 +281,22 @@ impl Overlay {
                     }
                 }
                 rows
+            }
+            Page::PointerOptions => {
+                let option = match p.pointer_mode {
+                    PointerMode::NaturalTrackpad | PointerMode::GamingTrackpad => toggle(
+                        TrackpadGaming,
+                        "Gaming trackpad",
+                        p.pointer_mode == PointerMode::GamingTrackpad,
+                    ),
+                    PointerMode::Absolute | PointerMode::AbsoluteSwapped => toggle(
+                        SwapDirectButtons,
+                        "Swap direct mouse buttons",
+                        p.pointer_mode == PointerMode::AbsoluteSwapped,
+                    ),
+                    _ => return vec![back()],
+                };
+                vec![option, back()]
             }
             Page::Controllers => vec![
                 row(Connected, "Connected controllers", count),

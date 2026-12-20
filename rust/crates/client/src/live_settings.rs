@@ -179,7 +179,9 @@ impl Edits {
         use Action::*;
         let p = &live.profile;
         match action {
-            Touch | Pointer => self.pointer_mode = Some(p.pointer_mode),
+            Touch | Pointer | TrackpadGaming | SwapDirectButtons => {
+                self.pointer_mode = Some(p.pointer_mode)
+            }
             Volume | Amplification => {
                 if action == Amplification {
                     // Controls deduplicates actions. Toggling off and on can

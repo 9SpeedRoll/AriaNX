@@ -28,6 +28,7 @@ fn title(page: Page) -> &'static str {
         Page::Quick => "Quick Actions",
         Page::More => "More",
         Page::Options => "Options",
+        Page::PointerOptions => "Advanced pointer options",
         Page::Controllers => "Controllers",
         Page::Diagnostics => "Diagnostics",
         Page::Clipboard => "Clipboard",

@@ -111,6 +111,35 @@ fn live(l: &Library) -> Live {
 }
 
 #[test]
+fn advanced_pointer_edits_save_the_active_mode_without_changing_stick_buttons_or_named_profiles() {
+    use PointerMode::*;
+    for (action, mode) in [
+        (Action::TrackpadGaming, GamingTrackpad),
+        (Action::SwapDirectButtons, AbsoluteSwapped),
+    ] {
+        let (home, mut library) = Home::open();
+        let mut current = live(&library);
+        current.profile.pointer_mode = mode;
+        current.profile.swap_mouse_keys = true; // unrelated live value
+        let mut pending = LiveSettings::new(&library, 0).unwrap();
+        pending.record([action].into_iter(), &current);
+        pending.save(&mut library).unwrap();
+        let saved = home.reload().settings.stream;
+        assert_eq!(saved.pointer_mode, mode);
+        assert!(!saved.swap_mouse_keys);
+
+        bind(&mut library, true);
+        let before = home.files();
+        let mut pending = LiveSettings::new(&library, 0).unwrap();
+        let mut current = live(&library);
+        current.profile.pointer_mode = mode;
+        pending.record([action].into_iter(), &current);
+        pending.save(&mut library).unwrap();
+        assert_eq!(before, home.files());
+    }
+}
+
+#[test]
 fn unbound_writes_only_changed_fields_across_drains() {
     let (home, mut l) = Home::open();
     let mut session = LiveSettings::new(&l, 0).unwrap();

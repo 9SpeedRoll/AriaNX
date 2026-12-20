@@ -93,28 +93,29 @@ impl Overlay {
         match a {
             Touch => {
                 p.pointer_mode = if p.pointer_mode == Disabled {
-                    self.last_pointer
+                    self.pointer.last
                 } else {
-                    self.last_pointer = p.pointer_mode;
+                    self.pointer.last = p.pointer_mode;
                     Disabled
                 }
             }
             Pointer => {
                 if p.pointer_mode != Disabled {
-                    self.last_pointer = p.pointer_mode;
+                    self.pointer.last = p.pointer_mode;
                 }
-                p.pointer_mode = cycle(
-                    p.pointer_mode,
-                    &[
-                        Multitouch,
-                        Absolute,
-                        AbsoluteSwapped,
-                        NaturalTrackpad,
-                        GamingTrackpad,
-                        Disabled,
-                    ],
-                    forward,
-                )
+                p.pointer_mode = p
+                    .pointer_mode
+                    .with_choice(adjacent(p.pointer_mode.choice(), 4, forward))
+                    .with_gaming(self.pointer.gaming)
+                    .with_swapped(self.pointer.swapped);
+            }
+            TrackpadGaming => {
+                self.pointer.gaming = p.pointer_mode != GamingTrackpad;
+                p.pointer_mode = p.pointer_mode.with_gaming(self.pointer.gaming);
+            }
+            SwapDirectButtons => {
+                self.pointer.swapped = p.pointer_mode != AbsoluteSwapped;
+                p.pointer_mode = p.pointer_mode.with_swapped(self.pointer.swapped);
             }
             LowLatency => p.low_latency_pacing ^= true,
             FullRange => p.force_full_range_video ^= true,
@@ -178,7 +179,10 @@ impl Overlay {
         if matches!(a, Upscaling | Rcas) {
             p.clear_mismatched_fsr_preset();
         }
-        if matches!(a, Touch | Pointer | Rotate) {
+        if matches!(
+            a,
+            Touch | Pointer | TrackpadGaming | SwapDirectButtons | Rotate
+        ) {
             vec![Effect::ReleaseInput, Effect::Changed(a)]
         } else {
             vec![Effect::Changed(a)]

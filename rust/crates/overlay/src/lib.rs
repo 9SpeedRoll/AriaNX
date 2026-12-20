@@ -23,6 +23,7 @@ pub enum Page {
     Shortcuts,
     Commands,
     Options,
+    PointerOptions,
     Controllers,
     Diagnostics,
     Clipboard,
@@ -49,6 +50,8 @@ pub enum Action {
     Volume,
     MouseSpeed,
     Pointer,
+    TrackpadGaming,
+    SwapDirectButtons,
     LowLatency,
     FullRange,
     Amplification,
@@ -150,28 +153,42 @@ pub struct Live {
     pub hints: bool,
 }
 
+// The profile stores only the active mode. Keep both advanced choices while
+// cycling modes in this stream, including after an automatic decoder restart.
+#[derive(Clone, Copy, PartialEq)]
+struct PointerMemory {
+    last: artemis_settings::PointerMode,
+    gaming: bool,
+    swapped: bool,
+}
+
 /// The only overlay state transferred when the decoder restarts the same
 /// stream. Never carry over a dialog, row focus, input owner or host grants.
 #[derive(PartialEq)]
 pub struct StreamPreferences {
     pub profile: Profile,
     last_tab: Page,
-    last_pointer: artemis_settings::PointerMode,
+    pointer: PointerMemory,
 }
 
 impl StreamPreferences {
     pub fn new(profile: Profile) -> Self {
+        use artemis_settings::PointerMode::*;
         Self {
+            pointer: PointerMemory {
+                last: NaturalTrackpad,
+                gaming: profile.pointer_mode == GamingTrackpad,
+                swapped: profile.pointer_mode == AbsoluteSwapped,
+            },
             profile,
             last_tab: Page::Quick,
-            last_pointer: artemis_settings::PointerMode::NaturalTrackpad,
         }
     }
 }
 
 pub struct Overlay {
     live: Live,
-    last_pointer: artemis_settings::PointerMode,
+    pointer: PointerMemory,
     os: pad::HostDeviceOs,
     performance: bool,
     overlay_system: i32,
@@ -216,7 +233,7 @@ impl Overlay {
     ) -> Self {
         let g = &settings.global;
         Self {
-            last_pointer: preferences.last_pointer,
+            pointer: preferences.pointer,
             live: Live {
                 profile: preferences.profile,
                 zoom: settings.zoom_pan.normalized(),
@@ -261,7 +278,7 @@ impl Overlay {
         StreamPreferences {
             profile: self.live.profile.clone(),
             last_tab: self.last_tab,
-            last_pointer: self.last_pointer,
+            pointer: self.pointer,
         }
     }
 

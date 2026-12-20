@@ -1248,11 +1248,11 @@ fn pointer_warnings_follow_actual_packet_type_and_keep_the_controls_usable() {
     use artemis_settings::PointerMode::*;
     use artemis_stream::PEN_TOUCH_EVENTS;
     for (mode, name) in [
-        (Absolute, "Absolute"),
-        (AbsoluteSwapped, "Absolute (swapped)"),
-        (NaturalTrackpad, "Natural trackpad"),
-        (GamingTrackpad, "Gaming trackpad"),
-        (Multitouch, "Multi-touch"),
+        (Absolute, "Direct mouse"),
+        (AbsoluteSwapped, "Direct mouse"),
+        (NaturalTrackpad, "Touchpad"),
+        (GamingTrackpad, "Touchpad"),
+        (Multitouch, "Touchscreen"),
         (Disabled, "Off"),
     ] {
         for features in [0, PEN_TOUCH_EVENTS] {
@@ -1325,18 +1325,12 @@ fn denied_pointer_preserves_translated_mode_and_touch_state() {
     r.press(Rb);
     assert_eq!(
         r.menu.page().unwrap().rows[0].detail,
-        format!(
-            "{} · Tactile bloqué par l’hôte",
-            c.get("artemis/overlay/touch_multitouch")
-        )
+        format!("{} · Tactile bloqué par l’hôte", c.frontend("Touchscreen"))
     );
     r.press(Right);
     assert_eq!(
         r.menu.page().unwrap().rows[0].detail,
-        format!(
-            "{} · Souris bloquée par l’hôte",
-            c.get("artemis/overlay/touch_absolute")
-        )
+        format!("{} · Souris bloquée par l’hôte", c.frontend("Direct mouse"))
     );
 }
 

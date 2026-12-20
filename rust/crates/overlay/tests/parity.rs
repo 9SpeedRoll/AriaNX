@@ -31,6 +31,76 @@ fn actions(m: &Overlay) -> Vec<Action> {
 }
 
 #[test]
+fn pointer_cycle_uses_four_choices_and_only_the_current_advanced_control() {
+    use PointerMode::*;
+    let mut m = menu();
+    m.press(Rb);
+    assert_eq!(m.live().profile.pointer_mode, NaturalTrackpad);
+    for (label, mode, option) in [
+        ("Touchpad", NaturalTrackpad, Some(TrackpadGaming)),
+        ("Touchscreen", Multitouch, None),
+        ("Direct mouse", Absolute, Some(SwapDirectButtons)),
+        ("Off", Disabled, None),
+    ] {
+        assert_eq!(m.live().profile.pointer_mode, mode);
+        assert_eq!(m.rows()[0].detail, label);
+        let advanced = Open(Page::PointerOptions);
+        assert_eq!(actions(&m).contains(&advanced), option.is_some());
+        if let Some(action) = option {
+            m.activate(advanced);
+            assert_eq!(actions(&m), [action, Action::Back]);
+            assert_eq!(m.rows()[0].detail, "Off");
+            assert_eq!(m.press(A), [Effect::ReleaseInput, Effect::Changed(action)]);
+            assert_eq!(m.rows()[0].detail, "On");
+            assert!(!m.live().profile.swap_mouse_keys);
+            m.press(B);
+            assert_eq!(m.focused(), Some(advanced));
+            m.press(Up);
+        } else {
+            m.activate(advanced);
+            assert_eq!(m.page(), Page::Options);
+        }
+        assert_eq!(
+            m.press(Right),
+            [Effect::ReleaseInput, Effect::Changed(Pointer)]
+        );
+    }
+    assert_eq!(m.live().profile.pointer_mode, GamingTrackpad);
+    m.press(Left);
+    m.press(Left);
+    assert_eq!(m.live().profile.pointer_mode, AbsoluteSwapped);
+    m.activate(SwapMouseButtons);
+    assert!(m.live().profile.swap_mouse_keys);
+    assert_eq!(m.live().profile.pointer_mode, AbsoluteSwapped);
+    m.activate(Open(Page::PointerOptions));
+    m.press(A);
+    assert_eq!(m.live().profile.pointer_mode, Absolute);
+    assert!(m.live().profile.swap_mouse_keys);
+}
+
+#[test]
+fn advanced_profile_modes_survive_cycling_and_decoder_restart() {
+    for mode in [PointerMode::GamingTrackpad, PointerMode::AbsoluteSwapped] {
+        let mut settings = Settings::default();
+        settings.stream.pointer_mode = mode;
+        let mut m = Overlay::new(
+            &settings,
+            settings.stream.clone(),
+            &host(),
+            Default::default(),
+        );
+        m.select_tab(Page::Options);
+        m.press(Right);
+        let snapshot = m.restart_preferences();
+        let mut resumed =
+            Overlay::from_preferences(&settings, snapshot, &host(), Default::default());
+        resumed.select_tab(Page::Options);
+        resumed.press(Left);
+        assert_eq!(resumed.live().profile.pointer_mode, mode);
+    }
+}
+
+#[test]
 fn focused_quick_menu_and_live_audio_are_isolated_from_settings() {
     let mut s = Settings::default();
     s.stream.volume_amplification = true;
