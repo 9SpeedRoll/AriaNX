@@ -87,6 +87,15 @@ impl Browser {
         self.main_tabs = next;
     }
 
+    /// Settings occupy a contiguous part of the graphical root sidebar.
+    /// Never identify a destination by its localized label or a host name.
+    pub fn switch_settings_tabs(&self) -> Option<std::ops::Range<usize>> {
+        let tabs = self.main_tabs?;
+        let first = tabs.items().position(|t| matches!(t, Tab::Settings(..)))?;
+        let about = tabs.items().position(|t| t == Tab::About)?;
+        Some(first..about)
+    }
+
     pub fn host_name_tab(&self, index: usize) -> bool {
         self.main_tabs.is_some_and(|tabs| {
             let start = usize::from(tabs.favorites);

@@ -4,6 +4,9 @@ use artemis_settings::Settings;
 use artemis_ui::Field;
 use std::{cell::Cell, collections::VecDeque};
 
+#[path = "sidebar_tests.rs"]
+mod sidebar_tests;
+
 #[derive(Default)]
 struct FakeWindow {
     graphics: bool,

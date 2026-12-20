@@ -370,6 +370,12 @@ impl Console {
         self.action.take()
     }
 
+    #[cfg(any(test, target_os = "horizon"))]
+    pub(crate) fn settings_sidebar(&self) -> Option<(Vec<String>, std::ops::Range<usize>)> {
+        let range = self.browser.switch_settings_tabs()?;
+        Some((self.page().tabs, range))
+    }
+
     pub fn take_settings_tab(&mut self) -> Option<usize> {
         self.settings_tab.take()
     }

@@ -5,6 +5,9 @@ use crate::logging::Logging;
 use artemis_ui::Field;
 #[path = "maintenance.rs"]
 mod maintenance;
+#[path = "sidebar.rs"]
+mod sidebar;
+use sidebar::{Destination, Sidebar};
 #[cfg(feature = "switch-tailscale")]
 #[path = "tailscale.rs"]
 mod tailscale;
@@ -33,6 +36,11 @@ pub(crate) fn run(
     let key = host
         .map(|index| ui.profile_key(index).map(str::to_owned))
         .transpose()?;
+    let mut sidebar = if host.is_none() && window.0.is_some() {
+        Sidebar::new(ui)
+    } else {
+        Sidebar::default()
+    };
     let library = ui.library_mut();
     let mut preferences = match host.zip(key) {
         Some((index, key)) => Preferences::profiles_for_key(
@@ -51,7 +59,24 @@ pub(crate) fn run(
             settings
         }
     };
-    drive(&mut preferences, library, window, logging, &mut handle)
+    if !drive_with_sidebar(
+        &mut preferences,
+        library,
+        window,
+        logging,
+        &mut handle,
+        &mut sidebar,
+    )? {
+        return Ok(false);
+    }
+    match sidebar.destination {
+        Some(Destination::Browser(index)) => {
+            crate::switch::update_network(ui);
+            ui.touch(Action::Tab(index))
+        }
+        Some(Destination::About) => crate::switch::about(ui, window),
+        None => Ok(true),
+    }
 }
 
 trait Surface: Applets {
@@ -161,19 +186,43 @@ fn countdown(
     Reply::Submitted(mask)
 }
 
+#[cfg(test)]
 fn drive<S: Surface>(
+    menu: &mut Preferences,
+    library: &mut Library,
+    screen: &mut S,
+    logging: Option<&mut Logging>,
+    handle: &mut impl FnMut(Effect, &mut Library, &mut S) -> Result<bool>,
+) -> Result<bool> {
+    drive_with_sidebar(
+        menu,
+        library,
+        screen,
+        logging,
+        handle,
+        &mut Sidebar::default(),
+    )
+}
+
+fn drive_with_sidebar<S: Surface>(
     menu: &mut Preferences,
     library: &mut Library,
     screen: &mut S,
     mut logging: Option<&mut Logging>,
     handle: &mut impl FnMut(Effect, &mut Library, &mut S) -> Result<bool>,
+    sidebar: &mut Sidebar,
 ) -> Result<bool> {
     let home = library.home().to_owned();
     // The browser owns the surface across Back, Save and applet errors.
-    let mut page = menu.display();
+    let mut page = sidebar.display(menu);
     loop {
-        if !screen.show_page(&page) && !screen.print_console(&menu.render()) {
-            return Ok(false);
+        if !screen.show_page(&page) {
+            // Text mode retains its original navigation. Do not leave a
+            // hidden sidebar cursor consuming controller actions.
+            sidebar.disable();
+            if !screen.print_console(&menu.render()) {
+                return Ok(false);
+            }
         }
         let outcome = loop {
             if library.poll_mesh()? {
@@ -197,9 +246,16 @@ fn drive<S: Surface>(
                         break Outcome::Stay;
                     }
                 }
+                let Some(action) = sidebar.route(action, &page, library) else {
+                    break Outcome::Stay;
+                };
                 let outcome = menu.touch_with(action, library, &home, screen)?;
+                if matches!(outcome, Outcome::Stay) && !menu.menu.confirming() {
+                    // A cancelled discard prompt cancels its destination too.
+                    sidebar.destination = None;
+                }
                 if matches!(action, Action::Slide(..)) && matches!(outcome, Outcome::Stay) {
-                    page = menu.display();
+                    page = sidebar.display(menu);
                     if screen.redraw_slider(&page) {
                         continue;
                     }
@@ -256,6 +312,6 @@ fn drive<S: Surface>(
                 return Ok(true);
             }
         }
-        page = menu.display();
+        page = sidebar.display(menu);
     }
 }

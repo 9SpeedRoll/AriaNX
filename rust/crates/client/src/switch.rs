@@ -212,7 +212,7 @@ fn effect(
     }
 }
 
-fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
+pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
     use crate::about::{About, Effect};
     let catalog = artemis_locale::Catalog::new(
         &ui.library_mut().settings.global.app_locale,

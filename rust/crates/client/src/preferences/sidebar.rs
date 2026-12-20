@@ -1,0 +1,139 @@
+//! Keep the root Switch destinations visible while editing global settings.
+//! Only the browser interprets host indices. Settings owns its draft until
+//! leaving the form succeeds, including any discard confirmation.
+use super::*;
+use std::ops::Range;
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(super) enum Destination {
+    Browser(usize),
+    About,
+}
+
+#[derive(Default)]
+pub(super) struct Sidebar {
+    tabs: Vec<String>,
+    settings: Range<usize>,
+    focus: Option<usize>,
+    shown: bool,
+    pub(super) destination: Option<Destination>,
+}
+
+impl Sidebar {
+    pub(super) fn new(ui: &crate::console::Console) -> Self {
+        let Some((tabs, settings)) = ui.settings_sidebar() else {
+            return Self::default();
+        };
+        Self {
+            tabs,
+            settings,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn disable(&mut self) {
+        self.shown = false;
+        self.tabs.clear();
+        self.focus = None;
+    }
+
+    pub(super) fn display(&mut self, menu: &Preferences) -> Page {
+        let mut page = menu.display();
+        self.shown = !self.tabs.is_empty()
+            && self.tabs.len() == self.settings.end + 1
+            && menu.dialog.is_none()
+            && page.confirmation.is_none()
+            && !page.tabs.is_empty()
+            && page.tabs.len() == self.settings.len();
+        if !self.shown {
+            return page;
+        }
+        page.tabs.clone_from(&self.tabs);
+        page.tab += self.settings.start;
+        page.tab_focus = self.focus;
+        page.focus_tab_swipes = true;
+        let [accept, back, ..] = menu.menu.buttons();
+        // Keep the original physical Plus caption and touch region. A
+        // status/error in place of the standard help is left untouched.
+        if let Some((help, save)) = page.footer.rsplit_once("  + ") {
+            let label = |key| menu.catalog.as_deref().map_or(key, |c| c.frontend(key));
+            if self.focus.is_some() {
+                page.footer = format!(
+                    "{back} {}  {accept} {}  + {save}",
+                    label("Back"),
+                    label("Select")
+                );
+            } else if let Some((_, rest)) = help.split_once("  ") {
+                page.footer = format!("{back} {}  {rest}  + {save}", label("Tabs"));
+            }
+        }
+        page
+    }
+
+    /// None consumes a sidebar movement without changing the draft.
+    pub(super) fn route(
+        &mut self,
+        action: Action,
+        page: &Page,
+        library: &Library,
+    ) -> Option<Action> {
+        if !self.shown {
+            return Some(action);
+        }
+        let index = match action {
+            Action::FocusTab(i) => {
+                if i < self.tabs.len() {
+                    self.focus = Some(i);
+                }
+                return None;
+            }
+            Action::Tab(i) => i,
+            Action::Buttons(u64::MAX) => return Some(action),
+            Action::Buttons(_) | Action::Back => {
+                let command = match action {
+                    Action::Buttons(keys) => physical_command(keys, library),
+                    _ => Command::Back,
+                };
+                let Some(current) = self.focus else {
+                    if matches!(command, Command::Back) {
+                        self.focus = Some(page.tab);
+                        return None;
+                    }
+                    return Some(action);
+                };
+                let count = self.tabs.len();
+                match command {
+                    Command::Back | Command::Save => return Some(action),
+                    Command::Up | Command::Previous => {
+                        self.focus = Some((current + count - 1) % count);
+                        return None;
+                    }
+                    Command::Down | Command::Next => {
+                        self.focus = Some((current + 1) % count);
+                        return None;
+                    }
+                    Command::Accept | Command::Right => current,
+                    _ => return None,
+                }
+            }
+            _ => {
+                // A tap/drag on the form immediately returns to content.
+                self.focus = None;
+                return Some(action);
+            }
+        };
+        if index >= self.tabs.len() {
+            return None;
+        }
+        if self.settings.contains(&index) {
+            self.focus = None;
+            return Some(Action::Tab(index - self.settings.start));
+        }
+        self.destination = Some(if index == self.settings.end {
+            Destination::About
+        } else {
+            Destination::Browser(index)
+        });
+        Some(Action::Back)
+    }
+}
