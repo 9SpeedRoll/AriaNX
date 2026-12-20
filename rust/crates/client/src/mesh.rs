@@ -318,7 +318,8 @@ impl Mesh {
                     host: g.tailscale_control_host.trim().to_owned(),
                     port: u16::try_from(g.tailscale_control_port).unwrap_or(0),
                     hostname: g.tailscale_hostname.trim().to_owned(),
-                    control_key: g.tailscale_control_public_key.trim().to_owned(),
+                    // Preserve the distinction between omitted and malformed pins.
+                    control_key: g.tailscale_control_public_key.clone(),
                     auth_file: Some(g.tailscale_auth_key_path.trim().into()),
                     direct: g.tailscale_direct_connections,
                 };

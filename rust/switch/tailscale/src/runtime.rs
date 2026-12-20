@@ -63,7 +63,7 @@ fn create_engine(
         None
     } else {
         Some(
-            parse_key("mkey:", &cfg.control_key)
+            parse_key("mkey:", cfg.control_key.trim())
                 .filter(|k| *k != [0; 32])
                 .ok_or("invalid control key")?,
         )
@@ -530,6 +530,26 @@ pub fn probe() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whitespace_is_a_bad_pin_and_never_disables_pinning() {
+        let mut cfg = Config {
+            host: "127.0.0.1".into(),
+            port: 443,
+            root: PathBuf::new(),
+            hostname: "fixture".into(),
+            control_key: " \t\r\n".into(),
+            auth_file: None,
+            direct: false,
+        };
+        let id = Identity::new(&[1; 32], &[2; 32], &[3; 32]);
+        assert_eq!(
+            create_engine(&cfg, &id, None).err().as_deref(),
+            Some("invalid control key")
+        );
+        cfg.control_key = format!(" mkey:{}\n", "01".repeat(32));
+        assert!(create_engine(&cfg, &id, None).is_ok());
+    }
 
     fn fixture() -> Driver {
         let cfg = Config {
