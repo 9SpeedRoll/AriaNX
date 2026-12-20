@@ -1,0 +1,207 @@
+//! Desktop integration checks for the scheduled FFmpeg worker. No video device required.
+#![cfg(all(feature = "stream", feature = "ffmpeg", not(target_os = "horizon")))]
+
+use artemis_decoder::Backend;
+use artemis_playback::{
+    channel,
+    telemetry::{Pacing, PassTimes, ScheduledFrame},
+    Options, Player, Renderer,
+};
+use artemis_stream::{VideoFormat, VideoRenderer, H264};
+use std::{
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+const REORDERED: &[u8] = include_bytes!("../../decoder/tests/data/test.h264");
+const EXPECTED: &[u8] = include_bytes!("../../decoder/tests/data/expected.nv12");
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+fn start(tx: &Renderer, width: i32, height: i32) {
+    assert_eq!(
+        tx.setup(VideoFormat {
+            format: H264,
+            width,
+            height,
+            fps: 60
+        }),
+        0
+    );
+    tx.start();
+}
+
+fn threaded() -> (Renderer, Player) {
+    let (tx, rx) = channel(9).unwrap();
+    let mut player = Player::threaded(
+        rx,
+        Options {
+            threads: 1,
+            low_delay: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    player.set_pacing(Pacing::LowLatency, 60);
+    (tx, player)
+}
+
+fn packet(tx: &Renderer, number: i32, pts: u64, idr: bool, bytes: &[u8]) {
+    assert!(tx.enqueue(number, idr, pts, [&bytes[..2], &bytes[2..]].into_iter()));
+}
+
+// Do not pump while waiting. This must progress independently of presentation.
+fn wait_decoded(player: &Player, count: u64) {
+    let deadline = Instant::now() + TIMEOUT;
+    while player.metrics().decoded < count {
+        assert!(
+            Instant::now() < deadline,
+            "worker did not decode {count} pictures"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn scheduled(player: &mut Player) -> ScheduledFrame {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        if let Some(output) = player.pump_scheduled().unwrap() {
+            assert!(player.can_redraw(&output));
+            assert_eq!(player.backend(), Some(Backend::Software));
+            let unit = output.decoded.transport.unwrap();
+            assert_eq!(output.frame.pts(), Some(unit.presentation_us as i64));
+            assert_eq!(unit.submitted, output.decoded.timing.network_complete);
+            assert!(unit.submitted <= output.decoded.timing.decode_done);
+            return output;
+        }
+        assert!(Instant::now() < deadline, "missing scheduled picture");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn next(player: &mut Player, number: i32, pts: i64) -> ScheduledFrame {
+    let output = scheduled(player);
+    assert_eq!(output.decoded.transport.unwrap().number, number);
+    assert_eq!(output.frame.pts(), Some(pts));
+    output
+}
+
+#[test]
+fn threaded_decode_preserves_reordered_pixels_and_packet_metadata() {
+    let (tx, mut player) = threaded();
+    start(&tx, 32, 24);
+    packet(&tx, 1, 100, true, &REORDERED[..486]);
+    packet(&tx, 2, 300, false, &REORDERED[486..575]);
+    wait_decoded(&player, 1);
+    let first = next(&mut player, 1, 100);
+    packet(&tx, 3, 200, false, &REORDERED[575..]);
+    let second = next(&mut player, 3, 200);
+    assert!(player.record_presentation(&second, false, PassTimes::default(), None));
+    assert_eq!(player.metrics().presented, 1);
+    tx.stop();
+    drop(player);
+    // The transferred AVFrame references outlive the decoder and its worker.
+    for (picture, bytes) in [first, second].iter().zip(EXPECTED.as_chunks::<1152>().0) {
+        let nv12 = picture.frame.to_nv12(false).unwrap();
+        assert_eq!(nv12.luma(), &bytes[..768]);
+        assert_eq!(nv12.chroma(), &bytes[768..]);
+    }
+}
+
+#[test]
+fn threaded_reconnect_and_recovery_skip_queued_old_pictures() {
+    let (tx, mut player) = threaded();
+    start(&tx, 32, 24);
+    packet(&tx, 1, 100, true, &REORDERED[..486]);
+    packet(&tx, 2, 300, false, &REORDERED[486..575]);
+    let first = next(&mut player, 1, 100);
+    packet(&tx, 3, 200, false, &REORDERED[575..]);
+    wait_decoded(&player, 2);
+    tx.stop();
+    tx.cleanup();
+    assert!(!player.can_redraw(&first));
+    // Reuse the old PTS immediately, before the UI pumps stale output.
+    start(&tx, 32, 24);
+    packet(&tx, 10, 200, true, &REORDERED[..486]);
+    packet(&tx, 11, 400, false, &REORDERED[486..575]);
+    let live = next(&mut player, 10, 200);
+    assert!(!player.record_presentation(&first, false, PassTimes::default(), None));
+    assert_eq!(player.metrics().presented, 0);
+    packet(&tx, 12, 300, false, &REORDERED[575..]);
+    wait_decoded(&player, 4);
+    player.recover();
+    assert!(!player.can_redraw(&live));
+    assert!(!tx.enqueue(13, false, 400, [&REORDERED[575..]].into_iter()));
+    packet(&tx, 14, 500, true, &REORDERED[..486]);
+    packet(&tx, 15, 700, false, &REORDERED[486..575]);
+    let current = next(&mut player, 14, 500);
+    assert!(player.record_presentation(&current, false, PassTimes::default(), None));
+    tx.stop();
+    assert!(player.pump_scheduled().unwrap().is_none());
+    assert!(!player.can_redraw(&current));
+}
+
+fn fill_output(tx: &Renderer, player: &Player) {
+    // Three GOPs produce eight pictures and one delayed reference frame.
+    // Presentation is deliberately stalled beyond both output slots.
+    for n in [1, 4, 7] {
+        let pts = n as u64 * 100;
+        packet(tx, n, pts, true, &REORDERED[..486]);
+        packet(tx, n + 1, pts + 200, false, &REORDERED[486..575]);
+        packet(tx, n + 2, pts + 100, false, &REORDERED[575..]);
+    }
+    wait_decoded(player, 8);
+    let metrics = player.metrics();
+    assert_eq!(metrics.pending_packets, 0);
+    assert_eq!(metrics.discarded_packets, 0);
+    assert_eq!(metrics.presented, 0);
+}
+
+#[test]
+fn threaded_low_latency_skips_stale_output_without_stalling_decode() {
+    let (tx, mut player) = threaded();
+    start(&tx, 32, 24);
+    fill_output(&tx, &player);
+    // The decoded count is updated before the batch is published. Thus the
+    // latest ready frame on the first pump is either #7 or the B-picture #9.
+    let mut current = scheduled(&mut player);
+    if current.frame.pts() == Some(700) {
+        assert_eq!(current.decoded.transport.unwrap().number, 7);
+        current = scheduled(&mut player);
+    }
+    assert_eq!(current.frame.pts(), Some(800));
+    assert_eq!(current.decoded.transport.unwrap().number, 9);
+    assert!(player.metrics().snapshot.queue.skipped >= 1);
+    assert!(player.record_presentation(&current, false, PassTimes::default(), None));
+    assert_eq!(player.metrics().presented, 1);
+}
+
+#[test]
+fn threaded_shutdown_joins_idle_and_full_workers_with_live_renderer() {
+    for (full, pumped) in [(false, false), (false, true), (true, false), (true, true)] {
+        // Bound even a deadlocked join. Keep the player on its owning thread.
+        let (done, result) = mpsc::channel();
+        let owner = thread::spawn(move || {
+            let (tx, mut player) = threaded();
+            start(&tx, 32, 24);
+            assert!(player.pump_scheduled().unwrap().is_none());
+            if full {
+                fill_output(&tx, &player);
+            }
+            if pumped {
+                let caller = thread::current().id();
+                player.shutdown_with_pump(|| assert_eq!(thread::current().id(), caller));
+            } else {
+                drop(player);
+            }
+            // The callback has only a weak handle. No worker may retain the
+            // receiver or keep accepting late packets after shutdown.
+            assert!(!tx.configure(H264, 32, 24, 60));
+            done.send(()).unwrap();
+        });
+        result
+            .recv_timeout(TIMEOUT * 2)
+            .expect("decoder owner failed to shut down");
+        owner.join().unwrap();
+    }
+}

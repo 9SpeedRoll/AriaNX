@@ -33,13 +33,14 @@ impl Sink for Capture {
 
 pub fn verify(host: &crate::Host, protocol: Protocol) {
     let (video, rx) = channel(4).unwrap();
-    let mut player = Player::new(
+    let mut player = Player::threaded(
         rx,
         Options {
             threads: 1,
             ..Options::default()
         },
-    );
+    )
+    .unwrap();
     let (tx, pcm) = mpsc::channel();
     let (audio, control) = StreamAudio::new(100, move |config| {
         Ok((OpusDecoder::new(config)?, Capture(tx)))
@@ -51,13 +52,14 @@ pub fn verify(host: &crate::Host, protocol: Protocol) {
         if let AudioStatus::Failed(error) = control.status() {
             panic!("audio worker failed: {error}");
         }
-        if let Some(frame) = player.pump().unwrap().and_then(|mut frames| frames.pop()) {
-            assert!(player.is_current(&frame));
+        if let Some(frame) = player.pump_scheduled().unwrap() {
+            assert!(player.can_redraw(&frame));
             if picture.is_none() {
-                let layout = frame.image.layout();
+                let image = frame.frame.to_nv12(false).unwrap();
+                let layout = image.layout();
                 assert_eq!((layout.width, layout.height), (1280, 720));
-                assert!(frame.image.luma().iter().all(|&y| y == 16));
-                assert!(frame.image.chroma().iter().all(|&c| c == 128));
+                assert!(image.luma().iter().all(|&y| y == 16));
+                assert!(image.chroma().iter().all(|&c| c == 128));
             }
             if recovered {
                 picture = Some(frame);
@@ -65,7 +67,7 @@ pub fn verify(host: &crate::Host, protocol: Protocol) {
                 // Simulate an unusable surface. The next IDR must open a
                 // new decoder and the old picture must become stale.
                 player.recover();
-                assert!(!player.is_current(&frame));
+                assert!(!player.can_redraw(&frame));
                 recovered = true;
             }
         }
@@ -80,14 +82,15 @@ pub fn verify(host: &crate::Host, protocol: Protocol) {
                 .iter()
                 .any(|pair| pair[0] != 0 && pair[1] != 0);
         }
-        let live = picture.as_ref().is_some_and(|p| player.is_current(p));
+        let live = picture.as_ref().is_some_and(|p| player.can_redraw(p));
         (!(heard_tone && live)).then_some(TONE)
     });
     let stats = control.diagnostics();
     assert!(stats.decode_errors > 0 && stats.packets > stats.decode_errors);
     assert_eq!(stats.driver_errors, 0);
     assert_eq!(control.status(), AudioStatus::Stopped);
-    assert!(!player.is_current(&picture.unwrap()));
-    assert!(player.pump().unwrap().is_none());
+    assert!(!player.can_redraw(&picture.unwrap()));
+    assert!(player.pump_scheduled().unwrap().is_none());
     assert!(player.backend().is_none());
+    player.shutdown_with_pump(|| {});
 }

@@ -348,6 +348,17 @@ pub fn play(
     let (renderer, receiver) =
         artemis_playback::switch_channel(profile.frames_queue_size.clamp(1, 16) as usize)
             .ok_or("Invalid video queue length")?;
+    let options = Options {
+        hardware: profile.use_hw_decoding,
+        threads: profile.decoder_threads,
+        low_delay: true,
+        force_full: profile.force_full_range_video,
+    };
+    let player = if input_only {
+        Player::new(receiver, options)
+    } else {
+        Player::threaded(receiver, options).map_err(|_| "Cannot start video decoder thread")?
+    };
     let mut video = Video {
         display: None,
         retained: None,
@@ -355,15 +366,7 @@ pub fn play(
         hud: Default::default(),
         corner: library.settings.global.debug_stats_corner,
         virtual_controls,
-        player: Player::new(
-            receiver,
-            Options {
-                hardware: profile.use_hw_decoding,
-                threads: profile.decoder_threads,
-                low_delay: true,
-                force_full: profile.force_full_range_video,
-            },
-        ),
+        player,
         recovery,
         low_latency: None,
         layer: Layer::default(),
@@ -605,7 +608,13 @@ pub fn play(
             exiting = !tick();
         }
     });
-    drop(video);
+    drop(video.display.take());
+    drop(video.retained.take());
+    video.player.shutdown_with_pump(|| {
+        if !exiting {
+            exiting = !tick();
+        }
+    });
     drop(pads);
     let saved = if connected {
         settings.save(ui.library_mut())

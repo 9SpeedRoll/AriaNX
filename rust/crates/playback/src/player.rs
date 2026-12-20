@@ -1,4 +1,6 @@
 use crate::{Packet, Receiver};
+#[cfg(feature = "stream")]
+pub(crate) mod worker;
 use alloc::vec::Vec;
 use artemis_decoder::{
     ffmpeg::{Decoder, Error, Frame},
@@ -49,6 +51,10 @@ impl Picture {
 /// Poll on the owner thread. No callback waits for decoder creation, frame
 /// download, rendering, or native teardown.
 pub struct Player {
+    #[cfg(feature = "stream")]
+    pub(crate) worker: Option<worker::Worker>,
+    #[cfg(feature = "stream")]
+    pub(crate) displayed: Option<(u64, Backend)>,
     pub(crate) receiver: Receiver,
     #[cfg(feature = "stream")]
     pub(crate) owner: crate::telemetry::owner::Owner,
@@ -59,6 +65,10 @@ pub struct Player {
 impl Player {
     pub fn new(receiver: Receiver, options: Options) -> Self {
         Self {
+            #[cfg(feature = "stream")]
+            worker: None,
+            #[cfg(feature = "stream")]
+            displayed: None,
             #[cfg(feature = "stream")]
             owner: crate::telemetry::owner::Owner::new(&receiver),
             receiver,
@@ -72,6 +82,10 @@ impl Player {
     }
 
     pub fn backend(&self) -> Option<Backend> {
+        #[cfg(feature = "stream")]
+        if let Some((generation, backend)) = self.displayed {
+            return self.receiver.is_current(generation).then_some(backend);
+        }
         self.active.as_ref().map(|(_, decoder)| decoder.backend())
     }
 
@@ -82,6 +96,10 @@ impl Player {
     /// Whether the active decoder still belongs to the current stream. Check
     /// before presenting a raw batch, before calling pump or finish again.
     pub fn is_live(&self) -> bool {
+        #[cfg(feature = "stream")]
+        if let Some((generation, _)) = self.displayed {
+            return self.receiver.is_current(generation);
+        }
         self.active
             .as_ref()
             .is_some_and(|(generation, _)| self.receiver.is_current(*generation))
@@ -90,6 +108,11 @@ impl Player {
     /// Call if a direct frame also fails CPU download. Drop dependent packets
     /// and retry in software at the next IDR. A newer session is unaffected.
     pub fn recover(&mut self) {
+        #[cfg(feature = "stream")]
+        if let Some((generation, _)) = self.displayed.take() {
+            self.fail(generation);
+            return;
+        }
         if let Some((generation, _)) = &self.active {
             self.fail(*generation);
         }
@@ -122,6 +145,10 @@ impl Player {
         &mut self,
         output: impl FnOnce(Vec<Frame>, u64) -> Result<Vec<T>, Error>,
     ) -> Result<Option<Vec<T>>, Error> {
+        #[cfg(feature = "stream")]
+        if self.worker.is_some() {
+            return Err(Error::InvalidConfig);
+        }
         let Some(packet) = self.receiver.pop() else {
             #[cfg(feature = "stream")]
             self.owner.batch.clear();
@@ -132,6 +159,14 @@ impl Player {
             }
             return Ok(None);
         };
+        self.decode_packet(packet, output).map(Some)
+    }
+
+    fn decode_packet<T>(
+        &mut self,
+        packet: Packet,
+        output: impl FnOnce(Vec<Frame>, u64) -> Result<Vec<T>, Error>,
+    ) -> Result<Vec<T>, Error> {
         let generation = packet.generation;
         #[cfg(feature = "stream")]
         let start = self.owner.begin(generation, packet.config);
@@ -141,7 +176,7 @@ impl Player {
                 .decoded(&self.receiver, generation, start, &frames);
             output(frames, generation)
         });
-        self.complete(generation, result).map(Some)
+        self.complete(generation, result)
     }
 
     fn decode(&mut self, packet: Packet) -> Result<Vec<Frame>, Error> {

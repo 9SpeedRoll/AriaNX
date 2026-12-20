@@ -256,6 +256,29 @@ pub struct Frame {
     ten_bit: bool,
 }
 
+/// Exclusive handoff of a decoded software or Switch NVTEGRA picture.
+/// Keep the decoder, frame borrows and GPU mappings on their owner threads.
+pub struct TransferFrame(Frame);
+
+// SAFETY: art_receive allocates an independent AVFrame with refcounted
+// AVBuffers. Ref/unref is thread-safe, including the NVTEGRA map held by
+// buf[0]. The move consumes the only owner. No decoder context or borrowed
+// plane crosses the channel and this wrapper is deliberately not Sync.
+unsafe impl Send for TransferFrame {}
+
+impl TransferFrame {
+    pub fn new(frame: Frame) -> Result<Self, Error> {
+        if frame.hardware() && !(cfg!(target_os = "horizon") && frame.info.nvtegra != 0) {
+            return Err(Error::HardwareFrame);
+        }
+        Ok(Self(frame))
+    }
+
+    pub fn into_frame(self) -> Frame {
+        self.0
+    }
+}
+
 impl Drop for Frame {
     fn drop(&mut self) {
         let mut ptr = self.raw.as_ptr();

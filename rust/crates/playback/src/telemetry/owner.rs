@@ -262,10 +262,27 @@ impl Player {
     /// Drain at most the backlog present at entry. Select at most one fresh
     /// picture per refresh. None keeps the previous display contents.
     pub fn pump_scheduled(&mut self) -> Result<Option<ScheduledFrame>, Error> {
-        let backlog = self.receiver.state.lock().pending.len();
-        for _ in 0..backlog.max(1) {
-            let Some(frames) = self.pump_frames()? else {
-                break;
+        let limit = if self.worker.is_some() {
+            crate::player::worker::SLOTS
+        } else {
+            self.receiver.state.lock().pending.len().max(1)
+        };
+        for _ in 0..limit {
+            let frames = if let Some(worker) = &self.worker {
+                let Some(batch) = worker.poll()? else { break };
+                if !self.receiver.is_current(batch.generation) {
+                    continue;
+                }
+                let (backend, frames, timings) = batch.result?;
+                self.displayed = Some((batch.generation, backend));
+                self.owner.begin(batch.generation, batch.config);
+                self.owner.batch = timings;
+                frames.into_iter().map(|f| f.into_frame()).collect()
+            } else {
+                let Some(frames) = self.pump_frames()? else {
+                    break;
+                };
+                frames
             };
             let Some(queue) = &mut self.owner.queue else {
                 continue;
@@ -368,6 +385,9 @@ impl Player {
     pub fn metrics(&self) -> Metrics {
         let mut metrics = self.receiver.metrics();
         metrics.snapshot.queue = self.owner.totals();
+        if let Some(worker) = &self.worker {
+            metrics.snapshot.queue.skipped += worker.skipped();
+        }
         if let Some(q) = &self.owner.queue {
             metrics.snapshot.queue_target = q.frames.target_depth();
         }

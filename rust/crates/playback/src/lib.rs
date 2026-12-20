@@ -38,6 +38,8 @@ pub struct Packet {
 }
 
 struct State {
+    #[cfg(all(feature = "stream", feature = "ffmpeg"))]
+    wake: Option<std::sync::mpsc::SyncSender<()>>,
     #[cfg(feature = "stream")]
     telemetry: telemetry::Telemetry,
     capacity: usize,
@@ -75,8 +77,8 @@ pub struct Receiver {
 
 const MAX_CAPACITY: usize = 16;
 
-/// The Switch decoder runs on the UI thread. Admit the same burst that the
-/// callback-thread C++ decoder could pass to AVFrameQueue between draws.
+/// Admit the same burst that the callback-thread C++ decoder could pass
+/// to AVFrameQueue between draws. The worker wakes on the first packet.
 /// Keep the profile depth separate so spare slots do not delay playout.
 #[cfg(feature = "stream")]
 pub fn switch_channel(depth: usize) -> Option<(Renderer, Receiver)> {
@@ -96,6 +98,8 @@ pub fn channel(capacity: usize) -> Option<(Renderer, Receiver)> {
         return None;
     }
     let state = Arc::new(Mutex::new(State {
+        #[cfg(all(feature = "stream", feature = "ffmpeg"))]
+        wake: None,
         #[cfg(feature = "stream")]
         telemetry: telemetry::Telemetry::new(),
         capacity,
@@ -286,6 +290,11 @@ impl Renderer {
             bytes,
             generation,
         });
+        #[cfg(all(feature = "stream", feature = "ffmpeg"))]
+        if let Some(wake) = &state.wake {
+            // Coalesce wakeups, never the packets themselves.
+            let _ = wake.try_send(());
+        }
         true
     }
 
