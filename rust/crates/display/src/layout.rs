@@ -196,7 +196,10 @@ impl Page {
 
     pub(crate) fn is_slider(&self, i: usize) -> bool {
         let row = &self.rows[i];
-        self.slider_touch && self.layout == Layout::List && row.percent.is_some() && !row.disabled
+        self.slider_touch
+            && matches!(self.layout, Layout::List | Layout::Overlay)
+            && row.percent.is_some()
+            && !row.disabled
     }
 
     pub fn hit_test(&self, x: usize, y: usize) -> Option<Action> {

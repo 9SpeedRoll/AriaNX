@@ -127,7 +127,24 @@ fn tracks_opt_in_without_changing_labels_progress_bars_or_disabled_rows() {
     assert_eq!(p.hit_test(786, 169), None);
     p.rows[0].disabled = false;
     p.layout = Layout::Overlay;
+    p.slider_touch = false;
     assert_eq!(p.hit_test(300, 169), Some(Action::Activate(0)));
+}
+
+#[test]
+fn overlay_tracks_use_the_narrow_panel_and_keep_labels_separate() {
+    let mut page = Page::rows("Quick Actions", ["Volume", "Touch screen"]);
+    page.layout = Layout::Overlay;
+    page.rows[0].percent = Some(50);
+    page.slider_touch = true;
+    assert_eq!(page.hit_test(291, 132), Some(Action::Activate(0)));
+    assert_eq!(page.hit_test(72, 172), Some(Action::Slide(0, 0)));
+    assert_eq!(page.hit_test(291, 172), Some(Action::Slide(0, 500)));
+    assert_eq!(page.hit_test(510, 172), Some(Action::Slide(0, 1000)));
+    assert_eq!(page.hit_test(291, 243), Some(Action::Activate(1)));
+    assert_eq!(page.hit_test(640, 172), None);
+    page.rows[0].disabled = true;
+    assert_eq!(page.hit_test(291, 172), None);
 }
 
 #[test]

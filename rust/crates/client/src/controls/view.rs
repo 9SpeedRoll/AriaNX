@@ -6,8 +6,9 @@ pub(super) struct View {
     previous: Buttons,
     repeat: u64,
     touch: display::Touch,
-    touching: bool,
-    touch_x: usize,
+    touch_id: Option<u32>,
+    ignore_touch: bool,
+    drag_anchor: Option<usize>,
     message: Option<&'static str>,
     capture: Option<BindingCapture>,
     players: Option<usize>,
@@ -101,7 +102,8 @@ impl View {
     }
     pub fn reset_touch(&mut self) {
         self.touch = Default::default();
-        self.touching = false;
+        self.touch_id = None;
+        self.drag_anchor = None;
         self.scroll = None;
     }
     pub fn reset_input(&mut self) {
@@ -206,7 +208,8 @@ impl View {
                     }
                 }),
             );
-            out.selected = self.scroll.unwrap_or(selected);
+            out.slider_touch = true;
+            out.selected = self.drag_anchor.or(self.scroll).unwrap_or(selected);
             out
         };
         out.layout = display::Layout::Overlay;
@@ -324,25 +327,9 @@ impl View {
             }
             return vec![];
         }
-        if peripherals.touch_count > 1 || edge.is_some() && self.touching {
-            self.touch = Default::default();
-            self.touching = false;
-        }
-        let point = (peripherals.touch_count == 1 && edge.is_none()).then(|| {
-            let f = peripherals.touches[0];
-            (f.x as usize, f.y as usize)
-        });
-        if point.is_some() || self.touching {
-            self.touching = point.is_some();
-            if let Some((x, _)) = point {
-                self.touch_x = x;
-            }
-            if let Some(mut visible) = self.page(m) {
-                if let Some(action) = self.touch.sample(&mut visible, point) {
-                    self.message = None;
-                    return self.tap(m, action);
-                }
-            }
+        if let Some(action) = self.touch_action(m, peripherals, edge.is_some()) {
+            self.message = None;
+            return self.tap(m, action);
         }
         let Some(button) = edge else {
             return vec![];
@@ -369,6 +356,44 @@ impl View {
         m.press(button)
     }
 
+    fn touch_action(
+        &mut self,
+        m: &Overlay,
+        raw: &Peripherals,
+        button: bool,
+    ) -> Option<display::Action> {
+        let down = raw.touch_count != 0;
+        let finger = raw.touches[0];
+        // A second finger or a controller interruption cancels this gesture.
+        // Never turn its remaining contact into a tap on a different control.
+        if self.ignore_touch
+            || button
+            || raw.touch_count > 1
+            || (down && self.touch_id.is_some_and(|id| id != finger.id))
+        {
+            self.touch = Default::default();
+            self.touch_id = None;
+            self.drag_anchor = None;
+            self.ignore_touch = down;
+            return None;
+        }
+        if !down && self.touch_id.is_none() {
+            return None;
+        }
+        self.touch_id = down.then_some(finger.id);
+        let point = down.then_some((finger.x as usize, finger.y as usize));
+        let mut visible = self.page(m)?;
+        let action = self.touch.sample(&mut visible, point);
+        if !down {
+            self.drag_anchor = None;
+        } else if matches!(action, Some(display::Action::Slide(..))) {
+            // Focusing a slider in a scrolled menu would otherwise move the
+            // original track out from under the finger on the very next frame.
+            self.drag_anchor = Some(visible.selected);
+        }
+        action
+    }
+
     fn tap(&mut self, m: &mut Overlay, action: display::Action) -> Vec<Effect> {
         use display::Action::*;
         match action {
@@ -379,6 +404,16 @@ impl View {
                 } else {
                     Button::X
                 });
+            }
+            Slide(i, value) => {
+                if let Some(row) = m
+                    .rows()
+                    .get(i)
+                    .filter(|r| r.enabled && r.progress.is_some())
+                {
+                    self.scroll = None;
+                    return m.slide(row.action, f32::from(value) / 1000.);
+                }
             }
             Activate(i) | Focus(i) => {
                 let rows = m.rows();
@@ -397,9 +432,6 @@ impl View {
                             m.press(Button::Down);
                         }
                     }
-                } else if row.progress.is_some() {
-                    // Overlay slider track in display's 1280 x 720 touch space.
-                    return m.slide(row.action, (self.touch_x as f32 - 72.) / 438.);
                 } else {
                     return m.activate(row.action);
                 }

@@ -828,6 +828,108 @@ fn custom_bindings_raw_pad_mouse_and_keyboard_swaps() {
     assert_eq!(r.menu.model.page(), Page::Mouse);
 }
 
+impl Rig {
+    fn contact(&mut self, points: &[(u32, u32, u32)]) {
+        let mut sample = Peripherals::default();
+        for &(id, x, y) in points {
+            sample.touches[sample.touch_count as usize] = artemis_pad::Finger { id, x, y };
+            sample.touch_count += 1;
+        }
+        self.pad.1.set(sample);
+        self.frame([]);
+    }
+}
+
+#[test]
+fn overlay_slider_drag_is_live_and_cannot_toggle_another_row() {
+    let mut s = Settings::default();
+    s.stream.volume = 40;
+    s.stream.volume_amplification = true;
+    let mut r = Rig::new(s);
+    r.open();
+    // A tap on the label focuses the row without setting a loud volume.
+    r.contact(&[(1, 488, 410)]);
+    r.contact(&[]);
+    assert_eq!(r.menu.live().profile.volume, 40);
+    assert_eq!(r.menu.model.focused(), Some(Action::Volume));
+    assert_eq!(r.menu.changes().count(), 0);
+
+    r.contact(&[(2, 291, 456)]);
+    r.contact(&[(2, 510, 456)]);
+    assert_eq!(r.menu.live().profile.volume, 500);
+    r.contact(&[(2, 0, 527)]);
+    assert_eq!(r.menu.live().profile.volume, 0);
+    r.contact(&[(2, 291, 598)]);
+    assert_eq!(r.menu.live().profile.volume, 250);
+    r.contact(&[]);
+    assert_eq!(r.menu.model.page(), Page::Quick);
+    assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Volume]);
+
+    // A vertical swipe starting on the same track never edits the value.
+    r.contact(&[(3, 72, 456)]);
+    r.contact(&[(3, 74, 309)]);
+    r.contact(&[]);
+    assert_eq!(r.menu.live().profile.volume, 250);
+
+    r.activate(Action::Open(Page::More));
+    r.contact(&[(4, 72, 172)]);
+    r.contact(&[(4, 291, 172)]);
+    assert_eq!(r.menu.live().profile.mouse_speed_multiplier, 50);
+    r.contact(&[(4, 510, 243)]);
+    r.contact(&[]);
+    assert_eq!(r.menu.live().profile.mouse_speed_multiplier, 100);
+    assert_eq!(r.menu.model.page(), Page::More);
+}
+
+#[test]
+fn scrolled_overlay_drag_keeps_the_original_track_in_view() {
+    let mut s = Settings::default();
+    s.stream.upscaling_mode = 2;
+    s.stream.dithering = true;
+    s.stream.rcas = true;
+    s.stream.rcas_strength = 0.25;
+    let mut r = Rig::new(s);
+    r.menu.set_upscaling_supported(true);
+    r.open();
+    r.press(Rb);
+    r.press(Up); // Wrap to the last row, with dithering two rows above it.
+    assert_eq!(r.menu.model.focused(), Some(Action::RcasStrength));
+    let before = r.menu.page().unwrap().visible_rows();
+    assert!(before.start > 0);
+    r.contact(&[(1, 72, 456)]);
+    r.contact(&[(1, 291, 456)]);
+    assert_eq!(r.menu.live().profile.dithering_strength, 5.5);
+    assert_eq!(r.menu.page().unwrap().visible_rows(), before);
+    r.contact(&[(1, 510, 598)]);
+    assert_eq!(r.menu.live().profile.dithering_strength, 10.);
+    r.contact(&[]);
+    assert_eq!(r.menu.model.focused(), Some(Action::DitherStrength));
+    assert_eq!(r.menu.live().profile.rcas_strength, 0.25);
+    assert_eq!(
+        r.menu.changes().collect::<Vec<_>>(),
+        [Action::DitherStrength]
+    );
+}
+
+#[test]
+fn interrupted_overlay_drag_ignores_other_fingers_until_release() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    for interruption in [vec![(1, 291, 456), (2, 291, 598)], vec![(2, 291, 598)]] {
+        r.contact(&[(1, 72, 456)]);
+        r.contact(&[(1, 291, 456)]);
+        assert_eq!(r.menu.live().profile.volume, 50);
+        r.contact(&interruption);
+        r.contact(&[(2, 291, 598)]);
+        r.contact(&[]);
+        assert_eq!(r.menu.model.page(), Page::Quick);
+        assert_eq!(r.menu.live().profile.volume, 50);
+    }
+    r.contact(&[(3, 291, 598)]);
+    r.contact(&[]);
+    assert_eq!(r.menu.model.page(), Page::More);
+}
+
 #[test]
 fn touch_slider_and_live_transform_do_not_edit_settings() {
     let s = Settings::default();
@@ -840,7 +942,7 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
     sample.touches[0] = artemis_pad::Finger {
         id: 1,
         x: 291,
-        y: 410,
+        y: 456,
     };
     r.pad.1.set(sample);
     r.frame([]);
@@ -852,6 +954,12 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
     r.press(Rb);
     r.press(A);
     assert_eq!(r.input.transform.rotation as u16, 90);
+    r.contact(&[(2, 72, 385)]);
+    r.contact(&[(2, 291, 385)]);
+    assert_eq!(r.menu.live().zoom.zoom, 2.5);
+    r.contact(&[(2, 510, 598)]); // Releasing over Reset must not reset zoom.
+    r.contact(&[]);
+    assert_eq!(r.menu.live().zoom.zoom, 4.);
     assert_ne!(r.menu.live().profile.volume, s.stream.volume);
 }
 
