@@ -8,13 +8,13 @@
 mod control;
 #[cfg(feature = "native-loopback-decode")]
 mod decode;
+mod host;
 mod media;
 mod rtsp;
 
-use artemis_client::connection::{Command, Connection, Request};
-use artemis_client::control::Endpoint;
-use artemis_host::App;
+use artemis_client::connection::Command;
 use artemis_stream::{AudioRenderer, Event, Input, VideoRenderer, H264};
+use host::Host;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +26,7 @@ enum Protocol {
 /// Drive a single native connection. Poll the owner-thread consumer before each
 /// audio packet. None indicates that both renderer checks have completed.
 fn session(
+    host: &Host,
     protocol: Protocol,
     video_renderer: impl VideoRenderer,
     audio_renderer: impl AudioRenderer,
@@ -35,22 +36,8 @@ fn session(
     let video = media::Socket::bind();
     let mut control = control::Control::bind(protocol);
     let mut rtsp = rtsp::Server::bind([audio.port(), video.port(), control.port()], protocol);
-    let client = Endpoint::direct("127.0.0.1".parse().unwrap())
-        .connect(rtsp::Fixture(rtsp.port(), protocol))
-        .unwrap();
-    let req = Request {
-        app: App {
-            id: 11,
-            name: "Loopback".into(),
-            uuid: String::new(),
-            server_order: 0,
-        },
-        profile: Default::default(),
-        encrypted: false,
-        screen: (1280, 720),
-        controllers: 1,
-    };
-    let mut owner = Connection::start(client, req, video_renderer, audio_renderer).unwrap();
+    let (mut owner, client, app) =
+        host.start(protocol, rtsp.port(), video_renderer, audio_renderer);
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut events = Vec::new();
     let mut wait = |stage: &str,
@@ -110,6 +97,10 @@ fn session(
             server.keys == before + 1
         });
     }
+    if protocol == Protocol::SeparateInput {
+        host.remove_app(&client);
+        assert!(!owner.finished() && owner.terminated().is_none());
+    }
     control.terminate();
     wait("termination callback", &mut control, &mut |_| {
         owner.terminated().is_some()
@@ -127,10 +118,13 @@ fn session(
     events.extend(owner.events());
     assert!(events.contains(&Event::Started));
     assert!(events.contains(&Event::Terminated(reason)));
+    if protocol == Protocol::SeparateInput {
+        host.finish(client, &app);
+    }
 }
-fn callbacks(protocol: Protocol) {
+fn callbacks(host: &Host, protocol: Protocol) {
     let probe = media::Probe::default();
-    session(protocol, probe.clone(), probe.clone(), || {
+    session(host, protocol, probe.clone(), probe.clone(), || {
         let seen = probe.0.lock().unwrap();
         (!(seen.idr && seen.silence)).then_some(media::SILENCE)
     });
@@ -152,11 +146,12 @@ fn callbacks(protocol: Protocol) {
 #[test]
 fn native_stream_delivers_media_input_and_reconnects() {
     // Keep all sessions in one test. The C client is process-wide.
-    callbacks(Protocol::EncryptedControl);
-    callbacks(Protocol::SeparateInput);
+    let host = Host::new();
+    callbacks(&host, Protocol::EncryptedControl);
+    callbacks(&host, Protocol::SeparateInput);
     #[cfg(feature = "native-loopback-decode")]
     {
-        decode::verify(Protocol::EncryptedControl);
-        decode::verify(Protocol::SeparateInput);
+        decode::verify(&host, Protocol::EncryptedControl);
+        decode::verify(&host, Protocol::SeparateInput);
     }
 }

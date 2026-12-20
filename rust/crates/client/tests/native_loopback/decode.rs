@@ -31,7 +31,7 @@ impl Sink for Capture {
     }
 }
 
-pub fn verify(protocol: Protocol) {
+pub fn verify(host: &crate::Host, protocol: Protocol) {
     let (video, rx) = channel(4).unwrap();
     let mut player = Player::new(
         rx,
@@ -47,7 +47,7 @@ pub fn verify(protocol: Protocol) {
     let mut recovered = false;
     let mut picture = None;
     let mut heard_tone = false;
-    session(protocol, video, audio, || {
+    session(host, protocol, video, audio, || {
         if let AudioStatus::Failed(error) = control.status() {
             panic!("audio worker failed: {error}");
         }

@@ -1,0 +1,232 @@
+//! A scripted GameStream host on ephemeral ports. Each scope joins its
+//! responder before proceeding, including when the client rejects a request.
+use super::Protocol;
+#[path = "../support/https.rs"]
+mod https;
+use artemis_client::{
+    connection::{Command, Connection, Request},
+    control::{Connected, Endpoint},
+    desktop::Desktop,
+};
+use artemis_host::App;
+use artemis_pairing::Identity;
+use artemis_stream::{AudioRenderer, Input, VideoRenderer};
+use https::{accept, listen, reply, tls, tls_config};
+use rustls::{
+    pki_types::{pem::PemObject, CertificateDer},
+    ServerConfig,
+};
+use std::{
+    io::{BufRead, BufReader, Read},
+    net::TcpListener,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
+
+pub struct Host {
+    http: TcpListener,
+    https: TcpListener,
+    endpoint: Endpoint,
+    desktop: Desktop,
+    client: CertificateDer<'static>,
+    config: Arc<ServerConfig>,
+    replacement: Arc<ServerConfig>,
+}
+
+fn get(socket: &mut impl Read, path: &str) {
+    let mut lines = BufReader::new(socket).lines();
+    let line = lines.next().unwrap().unwrap();
+    // Never print the request line or the generated input key on failure.
+    let args = line
+        .strip_prefix(&format!("GET /{path}?uniqueid=0123456789ABCDEF"))
+        .and_then(|s| s.strip_suffix(" HTTP/1.1"))
+        .expect("unexpected GameStream request");
+    if matches!(path, "launch" | "resume") {
+        assert!(args.contains("&mode=1280x720x60&"));
+        let fields = || args.split('&').filter_map(|p| p.split_once('='));
+        let mut ids = fields()
+            .filter(|(name, _)| *name == "appid")
+            .map(|(_, id)| id);
+        assert_eq!(ids.next(), (path == "launch").then_some("11"));
+        assert!(ids.next().is_none());
+        assert!(fields().any(|(name, value)| name == "rikey"
+            && value.len() == 32
+            && value.bytes().all(|b| b.is_ascii_hexdigit())));
+    } else {
+        assert!(args.is_empty());
+    }
+    while !lines.next().unwrap().unwrap().is_empty() {}
+}
+
+fn request(app: &App) -> Request {
+    Request {
+        app: app.clone(),
+        profile: Default::default(),
+        encrypted: false,
+        screen: (1280, 720),
+        controllers: 1,
+    }
+}
+
+fn rejected(client: &Connected<Desktop>, app: &App) -> Box<dyn std::error::Error + Send + Sync> {
+    let probe = super::media::Probe::default();
+    let mut owner =
+        Connection::start(client.clone(), request(app), probe.clone(), probe.clone()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !owner.finished() {
+        assert!(
+            Instant::now() < deadline,
+            "failed negotiation did not finish"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    let error = owner.stop().unwrap_err();
+    assert!(owner.features().is_none() && owner.events().next().is_none());
+    assert!(!owner.send(Command::Input(Input::MouseMove(1, 1))));
+    owner.stop().unwrap();
+    let seen = probe.0.lock().unwrap();
+    assert!(seen.audio.is_empty() && seen.video.is_empty());
+    error
+}
+
+impl Host {
+    pub fn new() -> Self {
+        let http = listen();
+        let endpoint = Endpoint::direct(http.local_addr().unwrap().to_string().parse().unwrap());
+        let server = Identity::generate().unwrap();
+        let identity = Identity::generate().unwrap();
+        let pin = CertificateDer::from_pem_slice(server.cert_pem()).unwrap();
+        let desktop = Desktop::paired(identity.cert_pem(), identity.key_pem(), &pin).unwrap();
+        let client = CertificateDer::from_pem_slice(identity.cert_pem()).unwrap();
+        Self {
+            http,
+            https: listen(),
+            endpoint,
+            desktop,
+            config: tls_config(&server, &client),
+            replacement: tls_config(&Identity::generate().unwrap(), &client),
+            client,
+        }
+    }
+
+    fn secure(&self, path: &str, body: &str) {
+        let mut stream = tls(&self.https, &self.config);
+        get(&mut stream, path);
+        assert_eq!(
+            stream.conn.peer_certificates().unwrap(),
+            std::slice::from_ref(&self.client)
+        );
+        reply(&mut stream, body);
+    }
+
+    fn info(&self, protocol: Protocol, active: bool, discovery: bool) {
+        let port = self.https.local_addr().unwrap().port();
+        let version = match protocol {
+            Protocol::EncryptedControl => "7.1.431",
+            Protocol::SeparateInput => "7.1.410",
+        };
+        let (game, state) = if active { (11, "BUSY") } else { (0, "FREE") };
+        let body = format!("<hostname>Loopback</hostname><appversion>{version}.-1</appversion>\
+            <GsVersion>{version}.0</GsVersion><GfeVersion>3.23.0.74</GfeVersion>\
+            <PairStatus>{}</PairStatus><currentgame>{game}</currentgame>\
+            <state>SUNSHINE_SERVER_{state}</state><ServerCodecModeSupport>197377</ServerCodecModeSupport>\
+            <HttpsPort>{port}</HttpsPort>", u8::from(!discovery));
+        if discovery {
+            let mut socket = accept(&self.http);
+            get(&mut socket, "serverinfo");
+            reply(&mut socket, &body);
+        } else {
+            self.secure("serverinfo", &body);
+        }
+    }
+
+    pub fn start(
+        &self,
+        protocol: Protocol,
+        port: u16,
+        video: impl VideoRenderer,
+        audio: impl AudioRenderer,
+    ) -> (Connection, Connected<Desktop>, App) {
+        const APP: &str = "<App><ID>11</ID><AppTitle>Loopback</AppTitle></App>";
+        // The abrupt first disconnect leaves game 11 running for the second session.
+        let resume = protocol == Protocol::SeparateInput;
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                self.info(protocol, false, true);
+                self.info(protocol, resume, false);
+                self.secure("applist", APP);
+                if !resume {
+                    self.secure("applist", APP);
+                    let mut rotated = tls(&self.https, &self.replacement);
+                    assert!(rotated.read(&mut [0; 1]).is_err());
+                    assert!(rotated.conn.peer_certificates().is_none());
+                    self.secure("applist", APP);
+                    self.info(protocol, false, false);
+                    self.secure("launch", "<gamesession>0</gamesession>");
+                }
+                self.secure("applist", APP);
+                self.info(protocol, resume, false);
+                let (path, ack) = if resume {
+                    ("resume", "resume")
+                } else {
+                    ("launch", "gamesession")
+                };
+                self.secure(
+                    path,
+                    &format!("<{ack}>1</{ack}><sessionUrl0>rtsp://127.0.0.1:{port}</sessionUrl0>"),
+                );
+            });
+            let client = self.endpoint.connect(self.desktop.clone()).unwrap();
+            assert!(client.info().paired);
+            assert_eq!(client.info().current_game, if resume { 11 } else { 0 });
+            let apps = client.apps().unwrap();
+            assert_eq!(apps.len(), 1);
+            let app = apps.into_iter().next().unwrap();
+            assert_eq!(app.id, 11);
+            if !resume {
+                assert_eq!(
+                    rejected(&client, &app).downcast_ref(),
+                    Some(&artemis_transport::Error::Tls)
+                );
+                assert_eq!(
+                    rejected(&client, &app).downcast_ref(),
+                    Some(&artemis_host::Error::Rejected(
+                        "Host refused to start or resume the app"
+                    ))
+                );
+            }
+            let owner = Connection::start(client.clone(), request(&app), video, audio).unwrap();
+            (owner, client, app)
+        })
+    }
+
+    pub fn remove_app(&self, client: &Connected<Desktop>) {
+        thread::scope(|scope| {
+            scope.spawn(|| self.secure("applist", ""));
+            assert!(client.apps().unwrap().is_empty());
+        });
+    }
+
+    pub fn finish(&self, mut client: Connected<Desktop>, app: &App) {
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                self.secure("applist", "");
+                self.secure("cancel", "<cancel>1</cancel>");
+                self.info(Protocol::SeparateInput, false, true);
+                self.info(Protocol::SeparateInput, false, false);
+                self.secure("applist", "");
+            });
+            assert_eq!(
+                rejected(&client, app).to_string(),
+                "Application removed. Refresh and try again."
+            );
+            assert_eq!(client.info().current_game, 11);
+            client.cancel().unwrap();
+            assert_eq!(client.info().current_game, 0);
+            let refreshed = self.endpoint.connect(self.desktop.clone()).unwrap();
+            assert_eq!(refreshed.info().current_game, 0);
+            assert!(refreshed.apps().unwrap().is_empty());
+        });
+    }
+}

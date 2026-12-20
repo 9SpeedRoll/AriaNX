@@ -2,25 +2,21 @@
 //! from the client to this fixture, via the actual pairing request.
 use std::{
     fmt::Write as _,
-    io::{BufRead, BufReader, ErrorKind, Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    sync::Arc,
-    thread,
-    time::{Duration, Instant},
 };
-
+#[path = "../support/https.rs"]
+mod https;
 use aes::{
     cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit},
     Aes128,
 };
 use artemis_client::pair::Cancellation;
 use artemis_pairing::Identity;
+pub use https::listen;
+use https::{accept, reply, tls, tls_config};
 use rsa::{pkcs1::DecodeRsaPrivateKey, pkcs8::DecodePublicKey, PrivateKey, PublicKey};
-use rustls::{
-    pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
-    server::WebPkiClientVerifier,
-    RootCertStore, ServerConfig, ServerConnection, StreamOwned,
-};
+use rustls::pki_types::CertificateDer;
 use sha2::{Digest, Sha256};
 use x509_cert::{
     der::{DecodePem, Encode},
@@ -28,35 +24,9 @@ use x509_cert::{
 };
 
 pub const PIN: &str = "0472";
-const TIMEOUT: Duration = Duration::from_secs(8);
 const SERVER_CHALLENGE: [u8; 16] = [0x21; 16];
 const SERVER_SECRET: [u8; 16] = [0x83; 16];
 const ACK: &str = "<paired>1</paired>";
-
-pub fn listen() -> TcpListener {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    listener
-}
-
-fn accept(listener: &TcpListener) -> TcpStream {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        match listener.accept() {
-            Ok((socket, _)) => {
-                socket.set_nonblocking(false).unwrap();
-                socket.set_read_timeout(Some(TIMEOUT)).unwrap();
-                socket.set_write_timeout(Some(TIMEOUT)).unwrap();
-                return socket;
-            }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                assert!(Instant::now() < deadline, "client never connected");
-                thread::sleep(Duration::from_millis(2));
-            }
-            Err(e) => panic!("accept failed: {e}"),
-        }
-    }
-}
 
 fn request(socket: &mut impl Read, path: &str) -> String {
     let mut lines = BufReader::new(socket).lines();
@@ -75,17 +45,6 @@ fn request(socket: &mut impl Read, path: &str) -> String {
         assert!(query.is_empty());
         String::new()
     }
-}
-
-fn reply(socket: &mut impl Write, body: &str) {
-    let xml = format!(r#"<root status_code="200">{body}</root>"#);
-    write!(
-        socket,
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}",
-        xml.len()
-    )
-    .unwrap();
-    socket.flush().unwrap();
 }
 
 fn field(socket: &mut TcpStream, name: &str, value: &[u8]) {
@@ -186,36 +145,6 @@ fn exchange(http: &TcpListener, host: &Identity) -> CertificateDer<'static> {
     );
     reply(&mut socket, ACK);
     client.to_der().unwrap().into()
-}
-
-fn tls_config(host: &Identity, client: &CertificateDer<'static>) -> Arc<ServerConfig> {
-    let mut roots = RootCertStore::empty();
-    roots.add(client.clone()).unwrap();
-    #[allow(deprecated)] // Match the transport's explicit provider.
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-        .build()
-        .unwrap();
-    let cert = CertificateDer::from_pem_slice(host.cert_pem()).unwrap();
-    let key = PrivateKeyDer::from_pem_slice(host.key_pem()).unwrap();
-    Arc::new(
-        ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(vec![cert], key)
-            .unwrap(),
-    )
-}
-
-fn tls(
-    listener: &TcpListener,
-    config: &Arc<ServerConfig>,
-) -> StreamOwned<ServerConnection, TcpStream> {
-    StreamOwned::new(
-        ServerConnection::new(config.clone()).unwrap(),
-        accept(listener),
-    )
 }
 
 fn info(socket: &mut (impl Read + Write), port: u16, paired: bool) {

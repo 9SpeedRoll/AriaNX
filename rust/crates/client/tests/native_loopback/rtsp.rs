@@ -1,30 +1,7 @@
 use crate::Protocol;
-use artemis_client::control::{Result, Transport};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::time::Duration;
-
-/// Only /serverinfo, /applist and /launch are canned. Connection::start performs the
-/// complete native RTSP negotiation against the listener below.
-pub struct Fixture(pub u16, pub Protocol);
-impl Transport for Fixture {
-    fn send(&self, _: &str, request: &artemis_host::Request) -> Result<Vec<u8>> {
-        if request.path.starts_with("/serverinfo?") {
-            let info = include_str!("../../../host/tests/server.xml");
-            return Ok(match self.1 {
-                Protocol::EncryptedControl => info.as_bytes().to_vec(),
-                Protocol::SeparateInput => info.replace("7.1.431.", "7.1.410.").into_bytes(),
-            });
-        }
-        if request.path.starts_with("/applist?") {
-            assert!(request.https);
-            return Ok(br#"<root status_code="200"><App><ID>11</ID><AppTitle>Loopback</AppTitle></App></root>"#.to_vec());
-        }
-        assert!(request.https && request.path.starts_with("/launch?"));
-        assert!(request.path.contains("&appid=11&"));
-        Ok(format!(r#"<root status_code="200"><gamesession>1</gamesession><sessionUrl0>rtsp://127.0.0.1:{}</sessionUrl0></root>"#, self.0).into_bytes())
-    }
-}
 
 pub struct Server {
     listener: TcpListener,
