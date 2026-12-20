@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Aria
+Comment=Stream games from a paired PC
+Exec=aria
+Icon=io.github.speedroll9.Aria
+Terminal=false
+Categories=Game;Network;
+StartupNotify=true
