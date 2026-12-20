@@ -56,16 +56,37 @@ fn binding(ids: &[i32]) -> String {
 }
 
 impl View {
-    pub fn sync_keyboard(&mut self, m: &Overlay) {
-        self.keyboard =
-            (m.page() == Page::Keyboard).then(|| keyboard::KeyboardView::new(&m.live().profile));
+    pub fn sync_keyboard(&mut self, m: &Overlay, touch_only: bool) {
+        self.keyboard = (m.page() == Page::Keyboard)
+            .then(|| keyboard::KeyboardView::new(&m.live().profile, touch_only));
         self.message = None;
+    }
+    pub fn gameplay_keyboard(&self) -> bool {
+        self.keyboard
+            .as_ref()
+            .is_some_and(keyboard::KeyboardView::gameplay)
     }
     pub fn keyboard_frame(&mut self, mode: display::Mode, p: &Profile) -> Option<&display::Frame> {
         self.keyboard.as_mut()?.draw(mode, p, self.message)
     }
     pub fn held_keys(&self) -> Option<Vec<u16>> {
         self.keyboard.as_ref().map(|k| k.down())
+    }
+    pub fn forward_gameplay(&mut self, q: &impl Queue, packet: Input) -> bool {
+        if let (
+            Some(k),
+            Input::Key {
+                code,
+                pressed: false,
+                ..
+            },
+        ) = (&mut self.keyboard, &packet)
+        {
+            // PlayingInput retries a rejected release. Do not re-press the
+            // canceled key from the old contact during that retry.
+            k.released_by_gameplay(*code);
+        }
+        q.input(packet)
     }
     pub fn notice(&mut self, message: &'static str) {
         self.message = Some(message);
@@ -251,6 +272,9 @@ impl View {
         now: u64,
     ) -> Vec<Effect> {
         use Button::*;
+        if let Some(keyboard) = self.keyboard.as_mut().filter(|k| k.gameplay()) {
+            return keyboard.update(m, None, Pad::default(), peripherals, &mut self.text);
+        }
         let page = m.page();
         let edge = self.edge(pad, pressed, now, page != Page::Mouse);
         let p = &m.live().profile;

@@ -273,7 +273,19 @@ fn live_touch_gesture_and_pinch_use_playing_input_view() {
     assert_eq!(r.menu.model.page(), Page::Keyboard);
     r.pad.1.set(Peripherals::default());
     r.frame([]);
+    // The non-focusable keyboard leaves B with the game. Touch above it to close.
     r.press(B);
+    assert_eq!(r.menu.model.page(), Page::Keyboard);
+    let mut dismiss = Peripherals {
+        touch_count: 1,
+        ..Default::default()
+    };
+    dismiss.touches[0].id = 3;
+    r.pad.1.set(dismiss);
+    r.frame([]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    assert!(!r.menu.visible());
     r.input.pinch = true;
     r.pad.1.set(sample);
     r.frame([]);
@@ -324,6 +336,160 @@ fn key_packets(r: &Rig) -> Vec<(u16, bool)> {
             _ => None,
         })
         .collect()
+}
+
+fn touch_keyboard() -> Rig {
+    let mut s = Settings::default();
+    s.stream.keyboard_fingers = 3;
+    let mut r = Rig::new(s);
+    let mut sample = Peripherals {
+        touch_count: 3,
+        ..Default::default()
+    };
+    for (i, finger) in sample.touches.iter_mut().take(3).enumerate() {
+        *finger = artemis_pad::Finger {
+            id: i as u32,
+            x: 200 + i as u32 * 100,
+            y: 470,
+        };
+    }
+    r.pad.1.set(sample);
+    r.frame([]);
+    r.frame([]);
+    assert!(r.menu.view.gameplay_keyboard());
+    assert!(key_packets(&r).is_empty());
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    r.sink.packets.borrow_mut().clear();
+    r
+}
+
+fn key_touch(row: usize, col: usize) -> Peripherals {
+    let grid = artemis_overlay::keyboard::Grid::new(0, 0);
+    let [x, y, _, _] = grid.rows[row][col].rect;
+    let mut sample = Peripherals {
+        touch_count: 1,
+        ..Default::default()
+    };
+    sample.touches[0] = artemis_pad::Finger {
+        id: 4,
+        x: x as u32 + 12,
+        y: y as u32 + 12,
+    };
+    sample
+}
+
+#[test]
+fn gesture_keyboard_shares_usb_keys_and_forwards_gamepad_mouse() {
+    let mut r = touch_keyboard();
+    let mut sample = key_touch(0, 0);
+    sample.key_count = 1;
+    sample.keys[0].bits[0] = 1 << 20; // physical Q and a finger on Q
+    sample.buttons = 1;
+    sample.movement = [20, 0];
+    r.pad.1.set(sample);
+    r.frame([X]);
+    sample.movement = [0; 2];
+    sample.key_count = 0;
+    sample.buttons = 0;
+    r.pad.1.set(sample);
+    r.frame([]);
+    assert_eq!(key_packets(&r), [(0x51, true)]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    assert_eq!(key_packets(&r), [(0x51, true), (0x51, false)]);
+    let packets = r.sink.packets.borrow();
+    assert!(packets
+        .iter()
+        .any(|p| matches!(p, Input::Controller(c) if c.buttons != 0)));
+    assert_eq!(
+        packets
+            .iter()
+            .filter(|p| matches!(p, Input::MouseMove(_, _)))
+            .count(),
+        1
+    );
+    for pressed in [true, false] {
+        assert!(packets.contains(&Input::MouseButton { button: 1, pressed }));
+    }
+    assert!(!packets
+        .iter()
+        .any(|p| matches!(p, Input::Touch { .. } | Input::MousePosition { .. })));
+}
+
+#[test]
+fn gesture_language_picker_suspends_gameplay_until_confirm_is_released() {
+    let mut r = touch_keyboard();
+    r.pad.1.set(key_touch(3, 2));
+    r.frame([]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    r.frame([]);
+    assert_eq!(r.menu.page().unwrap().title, "Keyboard language");
+    r.sink.packets.borrow_mut().clear();
+    r.press(Down);
+    r.frame([A]);
+    r.frame([A]);
+    assert_eq!(r.menu.live().profile.keyboard_locale, 1);
+    assert!(r.menu.view.gameplay_keyboard());
+    assert!(!r
+        .sink
+        .packets
+        .borrow()
+        .iter()
+        .any(|p| matches!(p, Input::Controller(c) if c.buttons != 0)));
+    r.frame([]);
+    r.press(A);
+    assert!(r
+        .sink
+        .packets
+        .borrow()
+        .iter()
+        .any(|p| matches!(p, Input::Controller(c) if c.buttons != 0)));
+    assert!(key_packets(&r).is_empty());
+}
+
+#[test]
+fn gesture_keyboard_releases_inputs_on_external_interrupt_and_mouse_chord() {
+    for mouse in [true, false] {
+        let mut r = touch_keyboard();
+        r.input.set_chords(&[], &[2, 10], 0);
+        r.frame([]);
+        r.pad.1.set(key_touch(0, 0));
+        r.frame([]);
+        if mouse {
+            r.frame([Lsb, Rsb]);
+            r.frame([Lsb, Rsb]);
+            assert_eq!(r.menu.model.page(), Page::Mouse);
+        } else {
+            r.menu.open();
+            r.frame([]);
+            assert_eq!(r.menu.model.page(), Page::Quick);
+        }
+        assert_eq!(key_packets(&r), [(0x51, true), (0x51, false)]);
+    }
+}
+
+#[test]
+fn gesture_keyboard_retries_rejected_release_during_escape_hold() {
+    let mut r = touch_keyboard();
+    let mut sample = key_touch(0, 0);
+    sample.key_count = 1;
+    sample.keys[0].bits[0] = 1 << 41;
+    r.pad.1.set(sample);
+    r.frame([]);
+    r.sink.block.set(true);
+    r.now += 2000;
+    r.frame([]);
+    assert_eq!(r.menu.model.page(), Page::Quick);
+    assert_eq!(key_packets(&r), [(27, true), (0x51, true)]);
+    r.sink.block.set(false);
+    r.frame([]);
+    r.frame([]);
+    assert_eq!(
+        key_packets(&r),
+        [(27, true), (0x51, true), (0x51, false), (27, false)]
+    );
 }
 
 #[test]

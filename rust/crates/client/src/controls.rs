@@ -197,14 +197,20 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     /// Forget any contacts and menu button history when video is lost.
     pub fn suspend_input<B: Backend>(&mut self, input: &mut PlayingInput<B>) {
         self.stop_rumble(u64::MAX);
+        let gesture = self.view.gameplay_keyboard();
         self.view = Default::default();
-        self.view.sync_keyboard(&self.model);
+        self.view.sync_keyboard(&self.model, gesture);
         self.wait_neutral = self.visible();
         input.request_release();
     }
     /// Optional external menu trigger, for example a platform system-button edge.
     pub fn open(&mut self) {
-        self.show(Page::Quick);
+        if matches!(self.model.page(), Page::Keyboard | Page::Mouse) {
+            // Interrupt on frame() so held keys and mouse buttons can drain.
+            self.opening = true;
+        } else {
+            self.show(Page::Quick);
+        }
     }
     fn show(&mut self, page: Page) {
         if self.visible() || self.outcome != Outcome::Continue {
@@ -294,8 +300,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     fn begin_overlay<B: Backend>(&mut self, input: &mut PlayingInput<B>) {
         self.opening = false;
         self.sync_view(input);
-        self.view.sync_keyboard(&self.model);
-        input.set_keyboard_open(self.model.page() == Page::Keyboard);
+        // Only a finger gesture can open a keyboard directly from gameplay.
+        // Menu transitions below create a focusable keyboard instead.
+        let gesture = self.model.page() == Page::Keyboard;
+        self.view.sync_keyboard(&self.model, gesture);
+        input.set_keyboard_open(gesture);
+        self.wait_neutral = !gesture;
         input.pause_gameplay();
     }
 
@@ -335,12 +345,19 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             input.pause(|packet| q.input(packet));
             return self.outcome;
         }
-        if capture.overlay && matches!(self.model.page(), Page::Keyboard | Page::Mouse) {
+        if (capture.overlay || self.opening)
+            && matches!(self.model.page(), Page::Keyboard | Page::Mouse)
+        {
             let effects = self.model.interrupt_input();
             self.apply(effects, input, q, now);
             self.owner = capture.opener;
             self.view = Default::default();
             input.set_keyboard_open(false);
+        } else if capture.mouse && self.view.gameplay_keyboard() {
+            let effects = self.model.back();
+            self.apply(effects, input, q, now);
+            self.show(Page::Mouse);
+            self.owner = capture.opener;
         } else if !self.visible() && !self.wait_neutral && (capture.overlay || capture.mouse) {
             self.show(if capture.overlay {
                 Page::Quick
@@ -352,7 +369,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         if self.opening {
             self.begin_overlay(input);
         }
-        if !input.flush_release(|packet| q.input(packet)) {
+        if !input.flush_release(|packet| self.view.forward_gameplay(q, packet)) {
             return self.outcome;
         }
         if self.view.take_text_request() {
@@ -370,14 +387,16 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         }
         let effects = self.poll_worker();
         self.apply(effects, input, q, now);
-        if !self.visible() {
+        let was_visible = self.visible();
+        let gameplay_keyboard = self.view.gameplay_keyboard();
+        if !was_visible || gameplay_keyboard {
             let mut open = None;
             input.submit(
                 now,
                 q.features(),
                 frame,
                 screen,
-                |packet| q.input(packet),
+                |packet| self.view.forward_gameplay(q, packet),
                 |event| match event {
                     LocalEvent::Gesture(Gesture::OpenOverlay) => open = Some(Page::Quick),
                     LocalEvent::Gesture(Gesture::ShowKeyboard) if open.is_none() => {
@@ -387,12 +406,15 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                     _ => {}
                 },
             );
-            if let Some(page) = open {
+            if let Some(page) = open.filter(|_| !gameplay_keyboard) {
                 self.show(page);
                 self.begin_overlay(input);
             }
-        } else {
-            input.poll_keys(now, |packet| q.input(packet));
+        }
+        if was_visible {
+            if !gameplay_keyboard {
+                input.poll_keys(now, |packet| q.input(packet));
+            }
             if self.model.page() == Page::Diagnostics {
                 self.model.diagnostics = input.sample_diagnostics(self.model.slot());
             }
@@ -414,8 +436,17 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             self.apply(effects, input, q, now);
             if before != self.model.page() {
                 input.set_keyboard_open(self.model.page() == Page::Keyboard);
-                self.view.sync_keyboard(&self.model);
+                self.view.sync_keyboard(&self.model, false);
                 self.view.reset_touch();
+                // No controller action dismissed a touch-only keyboard.
+                // Pads::pause already suppresses the dismissing contact.
+                if gameplay_keyboard && !self.visible() {
+                    self.wait_neutral = false;
+                }
+            } else if gameplay_keyboard != self.view.gameplay_keyboard() {
+                // The language picker is modal even on the touch keyboard.
+                input.request_release();
+                self.wait_neutral = true;
             }
             if self.model.page() == Page::Mouse && !self.wait_neutral {
                 self.model

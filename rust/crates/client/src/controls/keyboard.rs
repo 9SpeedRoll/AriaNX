@@ -13,6 +13,9 @@ struct Contact {
 
 pub(super) struct KeyboardView {
     grid: Grid,
+    // StreamingView::addKeyboard creates a non-focusable keyboard. The
+    // StreamingInputOverlay keyboard instead takes over the controller.
+    touch_only: bool,
     controller: Option<Key>,
     contacts: Vec<Contact>,
     choosing: Option<usize>,
@@ -22,16 +25,21 @@ pub(super) struct KeyboardView {
 }
 
 impl KeyboardView {
-    pub fn new(p: &Profile) -> Self {
+    pub fn new(p: &Profile, touch_only: bool) -> Self {
         Self {
             grid: Grid::new(p.keyboard_type, p.keyboard_locale),
+            touch_only,
             controller: None,
             contacts: vec![],
             choosing: None,
             touch: Default::default(),
-            blocked: false,
+            // The fingers which opened this keyboard must never type.
+            blocked: touch_only,
             frame: None,
         }
+    }
+    pub fn gameplay(&self) -> bool {
+        self.touch_only && self.choosing.is_none()
     }
     pub fn page(&self, profile: &Profile, message: Option<&str>) -> display::Page {
         let (accept, back) = if profile.swap_ui_ab {
@@ -55,7 +63,11 @@ impl KeyboardView {
         } else {
             let mut p = display::Page::rows(self.grid.title(), self.grid.lines());
             p.selected = self.grid.focus.0;
-            p.footer=format!("{back} Back    {accept} Key    {delete} Delete    {space} Space    L/R Cursor    + Language    ZL Type");
+            p.footer = if self.touch_only {
+                "Tap above to close    Controller and USB input stay in game".into()
+            } else {
+                format!("{back} Back    {accept} Key    {delete} Delete    {space} Space    L/R Cursor    + Language    ZL Type")
+            };
             p
         };
         if let Some(text) = message {
@@ -85,6 +97,15 @@ impl KeyboardView {
 
     pub fn down(&self) -> Vec<u16> {
         self.grid.held().collect()
+    }
+
+    /// Ordinary USB key-ups are suppressed while a finger owns the key.
+    /// A release for a still-held key means the session has canceled input
+    /// (e.g. the first sample of a menu chord). Require fresh touches.
+    pub fn released_by_gameplay(&mut self, code: u16) {
+        if self.gameplay() && self.grid.held().any(|held| held == code) {
+            self.clear();
+        }
     }
 
     fn clear(&mut self) {
