@@ -15,7 +15,7 @@ pub(super) struct Sidebar {
     tabs: Vec<String>,
     settings: Range<usize>,
     focus: Option<usize>,
-    shown: bool,
+    active: bool,
     pub(super) destination: Option<Destination>,
 }
 
@@ -32,25 +32,29 @@ impl Sidebar {
     }
 
     pub(super) fn disable(&mut self) {
-        self.shown = false;
+        self.active = false;
         self.tabs.clear();
         self.focus = None;
     }
 
     pub(super) fn display(&mut self, menu: &Preferences) -> Page {
         let mut page = menu.display();
-        self.shown = !self.tabs.is_empty()
+        let visible = !self.tabs.is_empty()
             && self.tabs.len() == self.settings.end + 1
             && menu.dialog.is_none()
-            && page.confirmation.is_none()
             && !page.tabs.is_empty()
             && page.tabs.len() == self.settings.len();
-        if !self.shown {
+        self.active = visible && page.confirmation.is_none();
+        if !visible {
             return page;
         }
         page.tabs.clone_from(&self.tabs);
         page.tab += self.settings.start;
         page.tab_focus = self.focus;
+        // Preserve the tab viewport, but leave input and help to the dialog.
+        if !self.active {
+            return page;
+        }
         page.focus_tab_swipes = true;
         let [accept, back, ..] = menu.menu.buttons();
         // Keep the original physical Plus caption and touch region. A
@@ -77,7 +81,7 @@ impl Sidebar {
         page: &Page,
         library: &Library,
     ) -> Option<Action> {
-        if !self.shown {
+        if !self.active {
             return Some(action);
         }
         let index = match action {

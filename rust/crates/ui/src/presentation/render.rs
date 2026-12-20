@@ -192,7 +192,8 @@ impl Menu {
         let mut tabs = Vec::new();
         let mut tab = 0;
         if let Source::Global { page, .. } = &self.source {
-            if self.modal.is_none() {
+            // Leave the global form in place behind the discard dialog.
+            if self.modal.is_none() || self.discard_prompt() {
                 for p in crate::Page::available(self.caps) {
                     if p == *page {
                         tab = tabs.len();
@@ -207,7 +208,7 @@ impl Menu {
             clean(&self.message, 256, false)
         };
         View {
-            save_shortcut: !tabs.is_empty() && self.message.is_empty(),
+            save_shortcut: self.modal.is_none() && !tabs.is_empty() && self.message.is_empty(),
             title,
             rows: &panel.rows,
             selected: panel.focus,
