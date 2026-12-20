@@ -280,6 +280,13 @@ impl Video<'_> {
         {
             return Ok(Progress::Waiting);
         }
+        let (at, rtt) = self.player.last_display();
+        self.hud.fresh(
+            at,
+            next.decoded.transport,
+            rtt,
+            [t.acquire_us, t.fence_us, t.present_us],
+        );
         self.retained = Some(next);
         self.recovery.presented();
         Ok(Progress::Presented)

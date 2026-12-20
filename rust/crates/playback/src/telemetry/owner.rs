@@ -94,6 +94,7 @@ pub(crate) struct Owner {
     empty_slot: bool,
     reuse_after: Duration,
     last_log: Duration,
+    last_display: (Duration, Option<u32>),
     lite: PerformanceLite,
 }
 
@@ -111,6 +112,7 @@ impl Owner {
             empty_slot: false,
             reuse_after: Duration::ZERO,
             last_log: Duration::ZERO,
+            last_display: (Duration::ZERO, None),
             lite: PerformanceLite::default(),
         }
     }
@@ -540,7 +542,16 @@ impl Player {
             t.metrics.snapshot.render = window;
         }
         t.metrics.record_present(frame.decoded.stamp(now));
+        self.owner.last_display = (
+            now,
+            t.metrics.network.and_then(|n| n.round_trip).map(|r| r.ms),
+        );
         true
+    }
+
+    /// Same monotonic timestamp and latest RTT at the last fresh presentation.
+    pub fn last_display(&self) -> (Duration, Option<u32>) {
+        self.owner.last_display
     }
 
     pub fn metrics(&self) -> Metrics {

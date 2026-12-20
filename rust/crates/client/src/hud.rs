@@ -6,6 +6,7 @@ use artemis_overlay::{Overlay, Page};
 use artemis_playback::telemetry::{Link, Metrics, RuntimeMetadata};
 use std::collections::VecDeque;
 
+mod fresh;
 mod graph;
 
 const POINTS: usize = 30;
@@ -27,6 +28,7 @@ enum View {
 
 #[derive(Default)]
 pub struct Hud {
+    fresh: fresh::History,
     log: crate::debug_view::DebugView,
     stats_visible: bool,
     mode: Mode,
@@ -124,6 +126,7 @@ impl Hud {
             let capacity = live.profile.frames_queue_size.clamp(1, 16) as usize + 5;
             if live.debug {
                 self.debug_lines = debug_lines(&self.sample, capacity);
+                self.debug_lines.extend(self.fresh.lines());
             } else {
                 self.debug_lines.clear();
             }
@@ -329,7 +332,22 @@ impl Hud {
             "Memory",
             RuntimeMetadata::clock_label(device.memory_clock_hz),
         );
-        f.fill_rect([596, 486, 620, 1], RULE);
+        for (i, line) in self.fresh.lines().iter().enumerate() {
+            self.labels
+                .draw(f, [596, 475 + 21 * i, 620], line, 17, WHITE, false);
+        }
+        self.labels
+            .draw(f, [596, 550, 128], "Fresh gaps", 18, MUTED, false);
+        self.labels.draw(
+            f,
+            [1084, 550, 132],
+            &format!("0–{:.0} ms", 3000.0 / self.target_fps as f32),
+            17,
+            MUTED,
+            true,
+        );
+        graph::draw(f, 540, GREEN, self.fresh.levels(self.target_fps));
+        f.fill_rect([596, 589, 620, 1], RULE);
         let b = &self.summary;
         let status = if self.running {
             "Recording"
@@ -339,12 +357,12 @@ impl Hud {
             "Ready"
         };
         self.labels
-            .draw(f, [596, 505, 275], "Benchmark", 26, WHITE, false);
+            .draw(f, [596, 597, 180], "Benchmark", 19, WHITE, false);
         self.labels.draw(
             f,
-            [890, 508, 326],
+            [1050, 597, 166],
             status,
-            21,
+            18,
             if self.running { GREEN } else { PINK },
             true,
         );
@@ -354,38 +372,38 @@ impl Hud {
             } else {
                 "Start a benchmark to measure stream stability."
             };
-            self.labels.draw(f, [596, 564, 620], hint, 21, MUTED, false);
+            self.labels.draw(f, [596, 626, 620], hint, 18, MUTED, false);
         } else {
             self.labels.draw(
                 f,
-                [596, 551, 210],
+                [740, 597, 94],
                 &format!("{:.0} / 100", b.stability_score),
-                35,
+                17,
                 PINK,
                 false,
             );
             self.labels.draw(
                 f,
-                [817, 558, 399],
+                [837, 597, 208],
                 &format!("{} samples · {:.1} s", b.sample_count, b.duration_seconds),
-                22,
+                17,
                 WHITE,
                 true,
             );
             self.labels.draw(
                 f,
-                [596, 601, 620],
+                [596, 619, 620],
                 &format!(
                     "Median {:.1} FPS     Decode p99 {:.2} ms     Loss {:.2}%",
                     b.rendered_fps.median, b.decode_ms.p99, b.network_drop_percent
                 ),
-                20,
+                17,
                 WHITE,
                 false,
             );
             self.labels.draw(
                 f,
-                [596, 636, 620],
+                [596, 641, 620],
                 &format!(
                     "Queue skips {}     Underflows {}     Resyncs {}",
                     b.counters.queue_skipped_frames,
@@ -508,6 +526,60 @@ mod tests {
         menu.show(Page::Quick);
         menu.select_tab(Page::Performance);
         menu
+    }
+
+    #[test]
+    #[ignore = "wall-clock 60 Hz HUD replay, run with --release --nocapture"]
+    fn paced_dashboard() {
+        use artemis_playback::telemetry::Transport;
+        use std::time::{Duration, Instant};
+        let overlay = menu();
+        let mode = Mode::Handheld;
+        let mut frame = Frame::new(mode);
+        let mut hud = Hud::default();
+        let mut metrics = Metrics::default();
+        hud.observe(0, &metrics);
+        assert!(hud.update(mode, &overlay, 0));
+        hud.draw(Some(&mut frame)).unwrap();
+        for enabled in [false, true] {
+            let start = Instant::now();
+            let mut previous = start;
+            let mut costs = Vec::with_capacity(600);
+            let mut gaps = Vec::with_capacity(600);
+            let mut draws = 0;
+            for i in 1..=600u64 {
+                let due = start + Duration::from_nanos(i * 1_000_000_000 / 60);
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                let t = Instant::now();
+                if enabled {
+                    metrics.presented = i;
+                    hud.observe(i * 1000 / 60, &metrics);
+                    if hud.update(mode, &overlay, 0) {
+                        hud.draw(Some(&mut frame)).unwrap();
+                        draws += 1;
+                    }
+                }
+                let now = Instant::now();
+                if enabled {
+                    let at = now - start;
+                    let unit = Transport {
+                        submitted: at.saturating_sub(Duration::from_millis(3 + i % 10)),
+                        host_latency_tenths_ms: 32,
+                        receive_us: 100,
+                        enqueue_us: 600,
+                        ..Default::default()
+                    };
+                    hud.fresh(at, Some(unit), Some(4), [i, 2 * i, 3 * i]);
+                }
+                costs.push(t.elapsed().as_micros());
+                gaps.push((now - previous).as_micros());
+                previous = now;
+            }
+            gaps.sort_unstable();
+            costs.sort_unstable();
+            println!("HUD {enabled} draws {draws} work mean/p99/max us {}/{}/{} interval mean/p99/max us {}/{}/{} low1 {:.2} over25ms {}",costs.iter().sum::<u128>()/600,costs[593],costs[599],gaps.iter().sum::<u128>()/600,gaps[593],gaps[599],6e6/gaps[594..].iter().sum::<u128>() as f64,gaps.iter().filter(|&&g|g>25000).count());
+            assert_eq!(draws, if enabled { 40 } else { 0 });
+        }
     }
 
     #[test]
