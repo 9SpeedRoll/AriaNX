@@ -643,7 +643,15 @@ fn netbird_pump_fixed_listeners_relaunch_and_shutdown_order() {
     assert_eq!(route.ensure_port(Protocol::Tcp, HTTPS, 51984), Ok(HTTPS));
     assert!(!route.has_stream_tcp(HTTPS, 51984));
     route.prepare_for_streaming().unwrap();
-    assert!(route.has_stream_tcp(HTTPS, 51984));
+    // The default SDK fixture reports a truncated table. A cached listener
+    // is insufficient until the SDK confirms the complete peer snapshot.
+    assert!(!route.has_stream_tcp(HTTPS, 51984));
+    fake.fail("one");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !route.has_stream_tcp(HTTPS, 51984) {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
     assert!(!route.has_stream_tcp(HTTPS, 51985));
     assert!(!route.has_stream_tcp(51984, 51984));
     assert_eq!(route.proxy_udp_port(LOOPBACK, 47998, 52000), Ok(47998));
@@ -653,6 +661,8 @@ fn netbird_pump_fixed_listeners_relaunch_and_shutdown_order() {
         std::thread::yield_now()
     }
     assert!(fake.polls.load(Ordering::Relaxed) > 0);
+    fake.state.lock().unwrap().recycled = true;
+    assert!(!route.has_stream_tcp(HTTPS, 51984));
     m.disconnect(|_| {});
     drop(route);
     assert_eq!(

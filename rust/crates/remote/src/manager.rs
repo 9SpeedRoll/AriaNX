@@ -652,6 +652,25 @@ impl Lease {
     /// Do not wait on SDK locks or create a new mapping during applet teardown.
     /// The caller must still authenticate the peer over pinned TLS.
     pub fn has_stream_tcp(&self, local: u16, remote: u16) -> bool {
+        let Ok(_selection) = self.manager.0.lifecycle.try_lock() else {
+            return false;
+        };
+        let Ok(provider) = self.manager.0.providers[&self.token.provider].try_lock() else {
+            return false;
+        };
+        // Revalidate the peer, including the subnet router, before reusing a
+        // cached listener. The SDK may have reassigned it since the last poll.
+        let Some((host, port)) = parse_host(&self.token.address) else {
+            return false;
+        };
+        if provider
+            .exit_routes()
+            .and_then(|r| r.resolve(host, port))
+            .as_ref()
+            != Some(self.token.as_ref())
+        {
+            return false;
+        }
         let Ok(mut state) = self.manager.0.state.try_lock() else {
             return false;
         };

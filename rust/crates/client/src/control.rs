@@ -183,9 +183,17 @@ impl Endpoint {
         let checked = self
             .direct_path
             .as_ref()
-            .map(|p| p.checked_ip())
+            .map(|p| if exiting { p.exit_ip() } else { p.checked_ip() })
             .transpose()?
             .flatten();
+        #[cfg(target_os = "horizon")]
+        if exiting
+            && self.relay.is_none()
+            && checked.is_none()
+            && self.address.host().parse::<std::net::IpAddr>().is_err()
+        {
+            return Err("Exit requires an established host address".into());
+        }
         let bytes = if let Some(ip) = checked {
             backend.send_resolved(&url, &request, ip, None)?
         } else {

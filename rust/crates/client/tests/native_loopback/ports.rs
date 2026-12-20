@@ -61,6 +61,10 @@ impl Provider for Tunnel {
         Ok(())
     }
     fn stop(&mut self) {}
+    fn exit_routes(&self) -> Option<Routes<'_>> {
+        // The fixture owns an immutable table with no SDK or pump.
+        Some(self.routes())
+    }
     fn routes(&self) -> Routes<'_> {
         if self.id() == ProviderId::Tailscale {
             return Routes::Tailscale(std::slice::from_ref(&self.peer));
