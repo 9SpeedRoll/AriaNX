@@ -53,13 +53,14 @@ enum Reply {
     RouteReview(Box<crate::hosts::RouteReview>),
     RouteVerified(Box<crate::hosts::VerifiedRoute>),
     Apps(usize, Box<Applications>),
-    Quit,
+    Quit(Result<()>),
 }
 
 struct Pending {
     task: JoinHandle<Result<Reply>>,
     cancel: Cancellation,
     refreshing: bool,
+    notice: Option<String>,
 }
 
 /// A blocking native LAN search run on the same cancellable worker as mDNS.
@@ -278,6 +279,7 @@ impl Console {
             task,
             cancel,
             refreshing: false,
+            notice: None,
         });
         self.message = message.into();
         Ok(())
@@ -408,13 +410,14 @@ impl Console {
         self.start("Checking the running app and quitting...", move |cancel| {
             // Cancel requests have no app ID. Recheck over the pinned channel
             // immediately before sending, not just against the cached model.
-            let mut host = target.connect_cancellable(&cancel)?;
-            if host.info().current_game != app_id || host.info().current_game_uuid != uuid {
-                return Err("Running app changed. Refresh and try again.".into());
-            }
-            cancel.check()?;
-            host.cancel()?;
-            Ok(Reply::Quit)
+            let result = target.connect_cancellable(&cancel).and_then(|mut host| {
+                if host.info().current_game != app_id || host.info().current_game_uuid != uuid {
+                    return Err("Running app changed. Check Applications.".into());
+                }
+                cancel.check()?;
+                host.cancel()
+            });
+            Ok(Reply::Quit(result))
         })
     }
 
@@ -464,11 +467,13 @@ impl Console {
             }
         }
         // A quit that reached the server cannot be undone by pressing B.
-        if pending.cancel.cancelled() && !matches!(result, Ok(Reply::Quit | Reply::Shortcut)) {
+        if pending.cancel.cancelled() && !matches!(result, Ok(Reply::Quit(_) | Reply::Shortcut)) {
             return true;
         }
         if let Err(err) = result.and_then(|reply| self.apply(reply)) {
             self.error(&err.to_string());
+        } else if let Some(notice) = pending.notice {
+            self.error(&notice);
         }
         true
     }
@@ -519,7 +524,19 @@ impl Console {
                     self.dispatch(Effect::Launch(action))?;
                 }
             }
-            Reply::Quit => self.refresh()?,
+            Reply::Quit(result) => {
+                // A failed /cancel may mean the host already deleted the app.
+                // Retain search and focus only when a new list arrives.
+                let index = self.browser.host_index();
+                if let Err(e) = self.load_apps(index) {
+                    self.browser.saved(index);
+                    self.apps = None;
+                    return Err(e);
+                }
+                if let Some(pending) = &mut self.pending {
+                    pending.notice = result.err().map(|e| e.to_string());
+                }
+            }
         }
         Ok(())
     }
@@ -1185,7 +1202,7 @@ mod tests {
             };
             let info = include_str!("../../host/tests/server.xml")
                 .replace("47984", &https.local_addr().unwrap().port().to_string());
-            for (round, game) in [7, 7, 7, 7, 8, 7, 7, 0].into_iter().enumerate() {
+            for (round, game) in [7, 7, 7, 7, 7, 8, 8, 7, 7, 0].into_iter().enumerate() {
                 let data = info.replace("0</currentgame>", &format!("{game}</currentgame>"));
                 respond(accept(&http), "serverinfo", &data);
                 if round == 1 {
@@ -1199,8 +1216,8 @@ mod tests {
                 }
                 respond(tls(), "serverinfo", &data);
                 match round {
-                    3 | 4 => (), // UUID or ID changed. No /cancel.
-                    6 => respond(
+                    3 | 5 => (), // UUID or ID changed. No /cancel.
+                    8 => respond(
                         tls(),
                         "cancel",
                         r#"<root status_code="200"><cancel>1</cancel></root>"#,
@@ -1297,6 +1314,7 @@ mod tests {
         ui.input(A).unwrap();
         wait(&mut ui);
         assert!(ui.render().contains("Running app changed"));
+        assert_eq!(ui.apps.as_ref().unwrap().host.info().current_game, 8);
         ui.input(Y).unwrap();
         wait(&mut ui);
         assert!(ui.render().contains("Search  Desk"));
