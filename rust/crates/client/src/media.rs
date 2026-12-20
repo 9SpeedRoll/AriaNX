@@ -79,6 +79,7 @@ enum Progress {
 impl Video<'_> {
     fn pump(
         &mut self,
+        connection: &Connection,
         menu: &mut StreamMenu,
         output: Mode,
         scale: ScaleMode,
@@ -96,7 +97,14 @@ impl Video<'_> {
             );
             self.low_latency = Some(p.low_latency_pacing);
         }
-        let next = match self.recovery.decode(&mut self.player)? {
+        let decoded = self.recovery.decode(&mut self.player);
+        // A disconnect can arrive while decoding, composing the overlay or
+        // downloading a frame. Let the UI loop handle it before a restart
+        // or another GPU submission. Never stop from the callback thread.
+        if !connection.can_present() {
+            return Ok(Progress::Waiting);
+        }
+        let next = match decoded? {
             std::ops::ControlFlow::Continue(next) => next,
             std::ops::ControlFlow::Break(()) => return Ok(Progress::Restart),
         };
@@ -146,9 +154,15 @@ impl Video<'_> {
                 .keyboard_frame(output)
                 .or_else(|| self.hud.draw(self.layer.draw()));
             let pixels = self.virtual_controls.compose(output, visible, overlay);
+            if !connection.can_present() {
+                return Ok(Progress::Waiting);
+            }
             display
                 .set_overlay(pixels, w as u32, h as u32)
                 .map_err(|_| "Overlay upload failed")?;
+        }
+        if !connection.can_present() || !self.player.can_redraw(picture) {
+            return Ok(Progress::Waiting);
         }
         display.set_filters(view.filters);
         let direct = display
@@ -164,6 +178,9 @@ impl Video<'_> {
                     Progress::Waiting
                 });
             };
+            if !connection.can_present() || !self.player.can_redraw(picture) {
+                return Ok(Progress::Waiting);
+            }
             let color = image.color.transform();
             display
                 .present(
@@ -357,14 +374,14 @@ pub fn play(
                 log.netbird_pump(ui.library_mut());
             }
         }
-        if connection.finished() {
-            break Err("Stream startup or input failed".into());
-        }
         if let Some(code) = connection.terminated() {
             if code == 0 {
                 break Ok(End::Refresh);
             }
             break Err(format!("Host ended the stream ({code})").into());
+        }
+        if connection.finished() {
+            break Err("Stream startup or input failed".into());
         }
         if let Some(audio) = &control {
             if audio.shutdown_requested() {
@@ -442,6 +459,9 @@ pub fn play(
                 continue;
             }
             if let Some(device) = &mut input_screen {
+                if !connection.can_present() {
+                    continue;
+                }
                 if !device.update(&mut video.layer, &mut menu, output) {
                     break Ok(End::Exit);
                 }
@@ -484,7 +504,11 @@ pub fn play(
                 }
             }
         }
-        match video.pump(&mut menu, output, pads.mode, pads.transform)? {
+        let progress = video.pump(&connection, &mut menu, output, pads.mode, pads.transform)?;
+        if !connection.can_present() {
+            continue;
+        }
+        match progress {
             Progress::Presented => last_frame = Instant::now(),
             Progress::Restart => break Ok(End::Restart(Box::new(menu.live().profile.clone()))),
             Progress::Waiting => {

@@ -29,15 +29,50 @@ fn stop_pumps_on_caller_until_owner_returns_and_joins_once() {
         lost: Arc::new(OnceLock::new()),
         owner: Some(owner),
     };
+    assert!(!connection.can_present());
+    connection.ready.set(0).unwrap();
+    assert!(connection.can_present());
     let result = connection.stop_with_pump(|| {
         assert_eq!(std::thread::current().id(), caller);
         let _ = tick.send(());
     });
     assert_eq!(result.unwrap_err().to_string(), "owner failure");
     assert!(connection.owner.is_none());
+    assert!(!connection.can_present());
     connection
         .stop_with_pump(|| panic!("already joined"))
         .unwrap();
+}
+
+#[test]
+fn host_drop_prevents_drawing_even_before_the_ui_reads_the_event() {
+    for code in [0, -1] {
+        let (stop, wait) = mpsc::channel();
+        let owner = std::thread::spawn(move || -> Result<()> {
+            wait.recv_timeout(Duration::from_secs(5))?;
+            Ok(())
+        });
+        let mut connection = Connection {
+            status: Arc::new(AtomicI32::new(-1)),
+            cancel: Cancellation::default(),
+            interrupt: Startup::new().interrupt_handle(),
+            commands: None,
+            events: mpsc::sync_channel(EVENT_CAPACITY).1,
+            feedback: Arc::new(Feedback::new()),
+            ready: Arc::new(OnceLock::from(0)),
+            accepted: Arc::new(AtomicBool::new(true)),
+            lost: Arc::new(OnceLock::new()),
+            owner: Some(owner),
+        };
+        assert!(connection.can_present());
+        connection.lost.set(code).unwrap();
+        assert!(!connection.can_present());
+        assert!(!connection.finished());
+        assert!(connection.features().is_some());
+        stop.send(()).unwrap();
+        connection.stop().unwrap();
+        assert!(!connection.can_present());
+    }
 }
 
 #[test]

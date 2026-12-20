@@ -357,6 +357,12 @@ impl Connection {
         self.owner.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
+    /// The SETUP result remains available after disconnect. A termination
+    /// callback can also precede the owner's return or a full UI event queue.
+    pub fn can_present(&self) -> bool {
+        self.features().is_some() && !self.finished() && self.terminated().is_none()
+    }
+
     /// Controller events yield the latest state per motor pair or sensor.
     pub fn events(&self) -> impl Iterator<Item = Event> + '_ {
         self.events
