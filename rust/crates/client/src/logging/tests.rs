@@ -293,14 +293,34 @@ fn playback_metrics_survive_both_redaction_passes() {
     let mut library = f.open();
     let mut logs = Logging::open(&library).unwrap();
     logs.set_recording(&mut library, true).unwrap();
-    logs.telemetry(&Log {
+    let sample = Log {
         elapsed: std::time::Duration::from_secs(1),
         metrics: Metrics {
             host_latency_ms: Some(2.5),
             ..Metrics::default()
         },
         cadence: Default::default(),
-    });
+    };
+    let mut waits = StreamWaits::default();
+    let ms = std::time::Duration::from_millis;
+    waits.hid(None);
+    waits.hid(Some(ms(100)));
+    waits.hid(Some(ms(126)));
+    waits.hid(Some(ms(130)));
+    waits.hid(None);
+    waits.hid(Some(ms(900)));
+    waits.observe(2100, 17, 0);
+    waits.observe(75, 16715, 35);
+    logs.telemetry_with_waits(&sample, Some(7200), waits.take());
+    waits.hid(Some(ms(904)));
+    logs.telemetry_with_waits(&sample, None, waits.take());
+    assert_eq!(waits.take().hid_gap_us, None);
     let preview = logs.review("1").unwrap();
     assert!(preview.body().contains("hostLatency=2.50ms logSkipped=0"));
+    assert!(preview.body().contains(
+        "hidGapMax=26000us inputQueueMax=7200us fenceMax=2100us acquireMax=16715us presentMax=35us"
+    ));
+    assert!(preview
+        .body()
+        .contains("hidGapMax=4000us inputQueueMax=n/a fenceMax=n/a acquireMax=n/a presentMax=n/a"));
 }

@@ -9,6 +9,10 @@ pub struct Timings {
     pub passes: PassTimes,
     /// CPU time to finish and submit the command list and signal the fence.
     pub gpu_submit_us: Option<u64>,
+    /// CPU time in existing deko3d calls. Independent of sampled GPU passes.
+    pub fence_us: u64,
+    pub acquire_us: u64,
+    pub present_us: u64,
 }
 
 #[derive(Default)]
@@ -19,10 +23,14 @@ pub(super) struct RawTimings {
     stages: [u32; 4],
     count: u32,
     duration_ns: [u64; 4],
+    fence_ns: u64,
+    acquire_ns: u64,
+    present_ns: u64,
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<RawTimings>() == 64);
+    assert!(std::mem::size_of::<RawTimings>() == 88);
+    assert!(std::mem::offset_of!(RawTimings, fence_ns) == 64);
     assert!(std::mem::offset_of!(RawTimings, duration_ns) == 32);
 };
 
@@ -33,6 +41,9 @@ impl From<RawTimings> for Timings {
             direct,
             passes: PassTimes::default(),
             gpu_submit_us: Some(raw.submit_ns / 1000),
+            fence_us: raw.fence_ns / 1000,
+            acquire_us: raw.acquire_ns / 1000,
+            present_us: raw.present_ns / 1000,
         };
         let n = raw.count as usize;
         // A sampled frame may have retired during an overlay upload. Don't
@@ -76,6 +87,7 @@ mod tests {
                 count: 4,
                 stages: [1, shader, 5, 7],
                 duration_ns: [100_000, 201_800, 72_900, 400],
+                ..Default::default()
             });
             assert!(!t.direct);
             assert_eq!(t.passes.gpu_us, Some(375));
@@ -93,6 +105,20 @@ mod tests {
         assert_eq!(t.passes.sharpen_us, None);
         assert_eq!(t.passes.dither_us, None);
         assert_eq!(t.passes.post_process_us, Some(5));
+    }
+
+    #[test]
+    fn cpu_waits_are_reported_even_without_gpu_counters() {
+        let t = Timings::from(RawTimings {
+            submit_ns: 3000,
+            fence_ns: 5_765_321,
+            acquire_ns: 16_667_000,
+            present_ns: 33_100,
+            ..Default::default()
+        });
+        assert_eq!((t.fence_us, t.acquire_us, t.present_us), (5765, 16667, 33));
+        assert_eq!(t.gpu_submit_us, Some(3));
+        assert_eq!(t.passes.gpu_us, None);
     }
 
     #[test]

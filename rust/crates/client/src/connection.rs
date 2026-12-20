@@ -11,7 +11,7 @@ use artemis_stream::{
     AudioRenderer, DecodeResult, DecodeUnit, Error as StreamError, Event, Input, InterruptHandle,
     OpusConfig, Startup, TouchPhase, VideoFormat, VideoRenderer, UNSUPPORTED,
 };
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -90,37 +90,63 @@ impl Command {
 const CAPACITY: usize = 256;
 const RELEASE_RESERVE: usize = 64;
 
+#[derive(Default)]
+struct QueueStats {
+    pending: AtomicUsize,
+    // Zero means no samples this interval. Count only queue dwell, excluding
+    // native send time and any retries of the same accepted command.
+    input_max_ns: AtomicU64,
+}
+
+impl QueueStats {
+    fn observe(&self, dwell: Duration) {
+        let ns = dwell.as_nanos().clamp(1, u64::MAX.into()) as u64;
+        self.input_max_ns.fetch_max(ns, Ordering::Relaxed);
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    fn take_input_us(&self) -> Option<u64> {
+        let ns = self.input_max_ns.swap(0, Ordering::Relaxed);
+        (ns != 0).then_some(ns / 1000)
+    }
+}
+
 struct Sender {
-    tx: mpsc::SyncSender<Command>,
-    pending: Arc<AtomicUsize>,
+    tx: mpsc::SyncSender<(Command, Option<Instant>)>,
+    stats: Arc<QueueStats>,
+    measure_input: bool,
 }
 
 struct Receiver {
-    rx: mpsc::Receiver<Command>,
-    pending: Arc<AtomicUsize>,
+    rx: mpsc::Receiver<(Command, Option<Instant>)>,
+    stats: Arc<QueueStats>,
 }
 
 impl Sender {
     fn channel() -> (Self, Receiver) {
         let (tx, rx) = mpsc::sync_channel(CAPACITY + RELEASE_RESERVE);
-        let pending = Arc::new(AtomicUsize::new(0));
+        let stats = Arc::new(QueueStats::default());
         (
             Self {
                 tx,
-                pending: pending.clone(),
+                stats: stats.clone(),
+                measure_input: false,
             },
-            Receiver { rx, pending },
+            Receiver { rx, stats },
         )
     }
 
     fn offer(&self, command: Command) -> bool {
-        let queued = self.pending.fetch_add(1, Ordering::Relaxed);
-        if (queued < CAPACITY || command.release()) && self.tx.try_send(command).is_ok() {
-            true
-        } else {
-            self.pending.fetch_sub(1, Ordering::Relaxed);
-            false
+        let queued = self.stats.pending.fetch_add(1, Ordering::Relaxed);
+        if queued < CAPACITY || command.release() {
+            let stamp =
+                (self.measure_input && matches!(command, Command::Input(_))).then(Instant::now);
+            if self.tx.try_send((command, stamp)).is_ok() {
+                return true;
+            }
         }
+        self.stats.pending.fetch_sub(1, Ordering::Relaxed);
+        false
     }
 }
 
@@ -137,8 +163,11 @@ impl Receiver {
         mut send: impl FnMut(&Command) -> std::result::Result<(), StreamError>,
     ) -> std::result::Result<(), StreamError> {
         let mut deadline = None;
-        for command in self.rx {
-            self.pending.fetch_sub(1, Ordering::Relaxed);
+        for (command, stamp) in self.rx {
+            self.stats.pending.fetch_sub(1, Ordering::Relaxed);
+            if let Some(start) = stamp {
+                self.stats.observe(start.elapsed());
+            }
             loop {
                 if cancel.cancelled() {
                     if !command.release() {
@@ -406,6 +435,18 @@ impl Connection {
             .try_iter()
             .take(EVENT_CAPACITY)
             .chain(self.feedback.drain())
+    }
+
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    pub(crate) fn measure_input(&mut self, enabled: bool) {
+        if let Some(sender) = &mut self.commands {
+            sender.measure_input = enabled;
+        }
+    }
+
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    pub(crate) fn take_input_dwell_us(&self) -> Option<u64> {
+        self.commands.as_ref()?.stats.take_input_us()
     }
 
     pub fn send(&self, command: Command) -> bool {

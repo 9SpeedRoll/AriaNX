@@ -26,9 +26,11 @@ typedef struct {
     uint32_t direct, stages[MAX_PASSES];
     uint32_t count;
     uint64_t duration_ns[MAX_PASSES];
+    uint64_t fence_ns, acquire_ns, present_ns;
 } Timings;
 _Static_assert(sizeof(Counter) == 16, "deko3d counter layout");
-_Static_assert(sizeof(Timings) == 64 && offsetof(Timings, duration_ns) == 32, "Rust timings ABI");
+_Static_assert(sizeof(Timings) == 88 && offsetof(Timings, duration_ns) == 32 &&
+               offsetof(Timings, fence_ns) == 64, "Rust timings ABI");
 typedef struct {
     const uint8_t *data;
     uint32_t len;
@@ -412,8 +414,10 @@ void ar_video_timings(const Video *v, Timings *out) {
 static bool retire(Video *v) {
     if (dkQueueIsInErrorState(v->queue)) return false;
     if (v->pending) {
-        if (dkFenceWait(&v->fence, 1000000000LL) != DkResult_Success ||
-            dkQueueIsInErrorState(v->queue)) return false;
+        const uint64_t start = armGetSystemTick();
+        if (dkFenceWait(&v->fence, 1000000000LL) != DkResult_Success) return false;
+        v->timings.fence_ns = armTicksToNs(armGetSystemTick() - start);
+        if (dkQueueIsInErrorState(v->queue)) return false;
         // An overlay upload may retire the frame before the next draw. A
         // second retire with no new submission must preserve this sample.
         collect_counters(v);
@@ -466,7 +470,9 @@ static void composite(Video *v, Surface *target) {
 }
 
 static bool submit(Video *v, const FramePlan *p) {
+    const uint64_t acquire = armGetSystemTick();
     int slot = dkQueueAcquireImage(v->queue, v->swapchain);
+    v->timings.acquire_ns = armTicksToNs(armGetSystemTick() - acquire);
     if ((unsigned)slot >= 2) return false;
     draw(v, p, slot);
     composite(v, &v->target[slot]);
@@ -476,7 +482,9 @@ static bool submit(Video *v, const FramePlan *p) {
     v->timings.submit_ns = armTicksToNs(armGetSystemTick() - start);
     v->pending = true;
     if (dkQueueIsInErrorState(v->queue)) return false;
+    const uint64_t present = armGetSystemTick();
     dkQueuePresentImage(v->queue, v->swapchain, slot);
+    v->timings.present_ns = armTicksToNs(armGetSystemTick() - present);
     return !dkQueueIsInErrorState(v->queue);
 }
 

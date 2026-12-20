@@ -198,6 +198,31 @@ fn queued(commands: impl IntoIterator<Item = Command>) -> Receiver {
 }
 
 #[test]
+fn queue_dwell_only_times_opted_in_input_and_resets_between_windows() {
+    let (mut sender, receiver) = Sender::channel();
+    let stats = sender.stats.clone();
+    assert!(sender.offer(key(true)));
+    sender.measure_input = true;
+    assert!(sender.offer(Command::Server(1)));
+    assert!(sender.offer(key(false)));
+    drop(sender);
+    let mut measured = vec![];
+    receiver
+        .run(&Cancellation::default(), |_| {
+            measured.push(stats.take_input_us().is_some());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(measured, [false, false, true]);
+    assert_eq!(stats.take_input_us(), None);
+    stats.observe(Duration::from_micros(7000));
+    stats.observe(Duration::from_micros(460));
+    assert_eq!(stats.take_input_us(), Some(7000));
+    stats.observe(Duration::ZERO);
+    assert_eq!(stats.take_input_us(), Some(0));
+}
+
+#[test]
 fn queue_full_between_press_and_release_preserves_order() {
     let release = Input::MouseButton {
         button: 1,

@@ -31,6 +31,57 @@ enum Job {
     Stop,
 }
 
+/// Record only peak durations. Never retain controller values or input events.
+#[cfg(feature = "switch-media")]
+#[derive(Default)]
+pub(crate) struct StreamWaits {
+    #[cfg(any(test, target_os = "horizon"))]
+    previous_hid: Option<std::time::Duration>,
+    hid_gap_us: Option<u64>,
+    display_us: Option<[u64; 3]>,
+}
+
+#[cfg(all(feature = "switch-media", any(test, target_os = "horizon")))]
+impl StreamWaits {
+    /// Only actual, consecutive gameplay reads count. A menu or applet breaks
+    /// continuity; a skipped poll or the log interval boundary does not.
+    pub(crate) fn hid(&mut self, sample: Option<std::time::Duration>) {
+        if let (Some(previous), Some(now)) = (self.previous_hid, sample) {
+            let gap = now.saturating_sub(previous).as_micros() as u64;
+            self.hid_gap_us = Some(self.hid_gap_us.unwrap_or(0).max(gap));
+        }
+        self.previous_hid = sample;
+    }
+
+    pub(crate) fn take(&mut self) -> Self {
+        Self {
+            hid_gap_us: self.hid_gap_us.take(),
+            display_us: self.display_us.take(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn observe(&mut self, fence_us: u64, acquire_us: u64, present_us: u64) {
+        let peaks = self.display_us.get_or_insert([0; 3]);
+        for (peak, wait) in peaks.iter_mut().zip([fence_us, acquire_us, present_us]) {
+            *peak = (*peak).max(wait);
+        }
+    }
+}
+
+#[cfg(feature = "switch-media")]
+struct Micros(Option<u64>);
+
+#[cfg(feature = "switch-media")]
+impl std::fmt::Display for Micros {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(us) => write!(f, "{us}us"),
+            None => f.write_str("n/a"),
+        }
+    }
+}
+
 pub struct Logging {
     home: PathBuf,
     logs: Arc<Diagnostics>,
@@ -164,6 +215,16 @@ impl Logging {
     /// mistake a numeric measurement for identifying network information.
     #[cfg(feature = "switch-media")]
     pub fn telemetry(&self, sample: &artemis_playback::telemetry::Log) {
+        self.telemetry_with_waits(sample, None, StreamWaits::default());
+    }
+
+    #[cfg(feature = "switch-media")]
+    pub(crate) fn telemetry_with_waits(
+        &self,
+        sample: &artemis_playback::telemetry::Log,
+        input_us: Option<u64>,
+        waits: StreamWaits,
+    ) {
         if !self.enabled {
             return;
         }
@@ -174,14 +235,16 @@ impl Logging {
             .host_latency_ms
             .map_or_else(|| "n/a".to_owned(), |ms| format!("{ms:.2}ms"));
         self.stream(Severity::Info, &format!(
-            "tick t={:.3}s rx={:.1} dfps={:.1} ren={:.1} mbps={:.2} bytes={} lost={} rejected={} discarded={} errors={} q={}/{} skip={} ovf={} empty={} hold={} wait={:.2}ms pipeline={:.2}ms hostLatency={} logSkipped={} cadence in={} decoded={} shown={} fresh={} maxGap={:.2}ms maxAge={:.2}ms",
+            "tick t={:.3}s rx={:.1} dfps={:.1} ren={:.1} mbps={:.2} bytes={} lost={} rejected={} discarded={} errors={} q={}/{} skip={} ovf={} empty={} hold={} wait={:.2}ms pipeline={:.2}ms hostLatency={} logSkipped={} cadence in={} decoded={} shown={} fresh={} maxGap={:.2}ms maxAge={:.2}ms hidGapMax={} inputQueueMax={} fenceMax={} acquireMax={} presentMax={}",
             sample.elapsed.as_secs_f64(), s.decode.received_fps, s.decode.decoded_fps,
             s.render.rendered_fps, s.pipeline.video_mbps, m.bytes, s.decode.network_dropped_frames,
             m.received.saturating_sub(m.accepted), m.discarded_packets, m.decode_errors,
             s.queue.depth, s.queue_target, s.queue.skipped, s.queue.overflow, s.queue.empty,
             s.queue.scheduled_holds, s.pipeline.queue_wait.mean, s.pipeline.client_pipeline.mean,
             latency, self.logs.take_skipped(), m.received, m.decoded, m.presented, c.fresh,
-            c.draws.max_ms, c.age_max_ms
+            c.draws.max_ms, c.age_max_ms, Micros(waits.hid_gap_us), Micros(input_us),
+            Micros(waits.display_us.map(|v| v[0])), Micros(waits.display_us.map(|v| v[1])),
+            Micros(waits.display_us.map(|v| v[2]))
         ));
     }
 

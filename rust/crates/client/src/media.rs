@@ -7,7 +7,7 @@ use crate::{
     desktop::Desktop,
     layer::Layer,
     lifecycle::{before_present, FrameStop, InputState, Recovery},
-    logging::{Logging, Severity},
+    logging::{Logging, Severity, StreamWaits},
     playing_input::PlayingInput,
     switch::Window,
     switch_system::{Shortcut, StreamSystem},
@@ -67,6 +67,7 @@ struct Video<'a> {
     virtual_controls: crate::virtual_controls::VirtualControls,
     recovery: &'a mut Recovery,
     low_latency: Option<bool>,
+    waits: StreamWaits,
     layer: Layer,
 }
 
@@ -211,11 +212,13 @@ impl Video<'_> {
                 .map_err(|_| "Video upload failed")?;
         }
         self.last_view = Some(view);
-        // A local redraw must not advance video metrics, recovery or stall timers.
+        // A local redraw also occupies the HID thread, but must not advance
+        // the stream's video counters, recovery or stall timers.
+        let t = display.timings();
+        self.waits.observe(t.fence_us, t.acquire_us, t.present_us);
         let Some(next) = next else {
             return Ok(Progress::Waiting);
         };
-        let t = display.timings();
         // The network callback can replace the generation during a GPU wait.
         // Commit the timer and recovery state only for a current picture.
         if !connection.can_present()
@@ -371,6 +374,7 @@ pub fn play(
         player,
         recovery,
         low_latency: None,
+        waits: StreamWaits::default(),
         layer: Layer::default(),
     };
     let (mut connection, control) = if input_only {
@@ -385,6 +389,8 @@ pub fn play(
             Some(control),
         )
     };
+    let measure = !input_only && logging.is_some_and(Logging::enabled);
+    connection.measure_input(measure);
     let epoch = Instant::now();
     let mut connected = false;
     let mut last_frame = epoch;
@@ -458,6 +464,7 @@ pub fn play(
                 continue;
             }
         } else {
+            let sampled_at = measure.then(|| epoch.elapsed());
             let mut capture = pads.sample(now);
             let Some(server) = connection.server_info() else {
                 if gate.sample(false, capture.cancel, capture.quit) == InputState::Cancel {
@@ -493,6 +500,11 @@ pub fn play(
                 Some(Shortcut::Guide) => pads.pulse_guide(now),
                 None => (),
             }
+            if measure {
+                video
+                    .waits
+                    .hid(sampled_at.filter(|_| gameplay && !capture.overlay && !capture.mouse));
+            }
             if state == InputState::Ready {
                 if capture.overlay || capture.mouse {
                     system.pause();
@@ -514,9 +526,11 @@ pub fn play(
                     Outcome::Continue => (),
                 }
                 if !menu.gameplay_focus() {
+                    video.waits.hid(None);
                     system.pause();
                 }
                 if menu.take_applet_returned() {
+                    video.waits.hid(None);
                     last_frame = Instant::now();
                     continue;
                 }
@@ -564,7 +578,11 @@ pub fn play(
             );
             if let Some(log) = logging.filter(|log| log.enabled()) {
                 if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
-                    log.telemetry(&sample);
+                    log.telemetry_with_waits(
+                        &sample,
+                        connection.take_input_dwell_us(),
+                        video.waits.take(),
+                    );
                 }
             }
         }
