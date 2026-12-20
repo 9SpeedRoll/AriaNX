@@ -21,6 +21,17 @@ fn row(action: Action, title: impl Into<String>, detail: impl Into<String>) -> R
         progress: None,
     }
 }
+fn battery_label(battery: pad::Battery) -> String {
+    use pad::BatteryState::*;
+    match (battery.state, battery.percentage) {
+        (NotPresent, _) => "No battery".into(),
+        (Unknown, _) | (_, 101..) => "Unknown".into(),
+        (Charging, value) => format!("{value}% · Charging"),
+        (Full, value) => format!("{value}% · Full"),
+        (_, value) => format!("{value}%"),
+    }
+}
+
 fn toggle(a: Action, title: &str, on: bool) -> Row {
     row(a, title, if on { "On" } else { "Off" })
 }
@@ -275,11 +286,8 @@ impl Overlay {
                     ));
                     if let Some(d) = self.diagnostics {
                         rows.extend([
-                            row(
-                                Info,
-                                "Controller",
-                                format!("{:?} · {}%", d.identity, d.battery.percentage),
-                            ),
+                            row(Info, "Controller", format!("{:?}", d.identity)),
+                            row(Info, "Battery", battery_label(d.battery)),
                             row(
                                 Info,
                                 "Buttons and triggers",

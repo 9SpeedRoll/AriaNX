@@ -219,6 +219,18 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
 
     /// Use genuine decoder counters. The benchmark ignores pre-presentation samples.
     pub fn observe(&mut self, now: u64, snapshot: &StreamSnapshot, runtime: &RuntimeMetadata) {
+        self.observe_with_link(now, snapshot, runtime, bench::Link::Unknown);
+    }
+
+    /// Sample the active link together with the rest of the device snapshot.
+    /// An unknown link and Wi-Fi with zero signal are distinct readings.
+    pub fn observe_with_link(
+        &mut self,
+        now: u64,
+        snapshot: &StreamSnapshot,
+        runtime: &RuntimeMetadata,
+        link: bench::Link,
+    ) {
         self.model.benchmark.tick(now, Some(snapshot));
         if self
             .last_refresh
@@ -235,23 +247,36 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             full_range: p.force_full_range_video,
         };
         self.model.metrics = Some(self.lite.refresh(snapshot, display));
-        let mut rows = vec![(
-            "Operation mode".into(),
-            runtime.operation_mode.label().into(),
-        )];
-        for (name, hz) in [
-            ("CPU", runtime.cpu_clock_hz),
-            ("GPU", runtime.gpu_clock_hz),
-            ("Memory", runtime.memory_clock_hz),
-        ] {
-            if hz != 0 {
-                rows.push((name.into(), RuntimeMetadata::clock_label(hz)));
-            }
-        }
-        if let Some(battery) = runtime.battery_percent {
-            rows.push(("Battery".into(), format!("{battery}%")));
-        }
-        self.model.platform = rows;
+        let device = bench::DeviceReadings {
+            battery_percent: runtime.battery_percent.filter(|level| *level <= 100),
+            battery_charging_enabled: runtime.battery_charging_enabled,
+            ..Default::default()
+        };
+        let mode = match runtime.operation_mode {
+            bench::OperationMode::Unknown => "-",
+            mode => mode.label(),
+        };
+        let connection = match link {
+            bench::Link::Wifi(_) => "Wi-Fi signal",
+            _ => "Network",
+        };
+        self.model.platform = vec![
+            (connection.into(), link.label()),
+            ("Operation mode".into(), mode.into()),
+            (
+                "CPU".into(),
+                RuntimeMetadata::clock_label(runtime.cpu_clock_hz),
+            ),
+            (
+                "GPU".into(),
+                RuntimeMetadata::clock_label(runtime.gpu_clock_hz),
+            ),
+            (
+                "Memory".into(),
+                RuntimeMetadata::clock_label(runtime.memory_clock_hz),
+            ),
+            ("Battery".into(), device.battery_label()),
+        ];
     }
 
     fn sync_view<B: Backend>(&mut self, input: &PlayingInput<B>) {

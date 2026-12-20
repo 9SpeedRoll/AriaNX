@@ -715,3 +715,45 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     std::fs::remove_dir(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn performance_indicators_track_link_power_and_mode_changes() {
+    let mut r = Rig::new(Settings::default());
+    let stream = StreamSnapshot::default();
+    let mut runtime = RuntimeMetadata::switch(bench::OperationMode::Handheld);
+    runtime.cpu_clock_hz = 1_020_000_000;
+    runtime.battery_percent = Some(0);
+    runtime.battery_charging_enabled = Some(true);
+    r.menu
+        .observe_with_link(0, &stream, &runtime, bench::Link::Wifi(0));
+    let rows = &r.menu.model.platform;
+    assert!(rows.contains(&("Wi-Fi signal".into(), "0 / 3".into())));
+    assert!(rows.contains(&("Operation mode".into(), "handheld".into())));
+    assert!(rows.contains(&("CPU".into(), "1020 MHz".into())));
+    assert!(rows.contains(&("GPU".into(), "-".into())));
+    assert!(rows.contains(&("Battery".into(), "0% · Charging".into())));
+
+    runtime.battery_percent = Some(65);
+    runtime.battery_charging_enabled = Some(false);
+    runtime.operation_mode = bench::OperationMode::Docked;
+    r.menu.observe_with_link(
+        bench::SAMPLE_INTERVAL_MS,
+        &stream,
+        &runtime,
+        bench::Link::Ethernet,
+    );
+    let rows = &r.menu.model.platform;
+    assert!(rows.contains(&("Network".into(), "LAN".into())));
+    assert!(rows.contains(&("Operation mode".into(), "docked".into())));
+    assert!(rows.contains(&("Battery".into(), "65% · On battery".into())));
+
+    r.menu.observe(
+        2 * bench::SAMPLE_INTERVAL_MS,
+        &stream,
+        &RuntimeMetadata::default(),
+    );
+    let rows = &r.menu.model.platform;
+    assert!(rows.contains(&("Battery".into(), "-".into())));
+    assert!(rows.contains(&("Network".into(), "-".into())));
+    assert!(rows.contains(&("Operation mode".into(), "-".into())));
+}

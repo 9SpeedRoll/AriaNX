@@ -402,3 +402,33 @@ fn explicit_quit_is_distinct_from_detaching() {
         [Effect::ReleaseInput, Effect::Disconnect { quit: true }]
     );
 }
+
+#[test]
+fn controller_battery_rows_distinguish_unavailable_empty_and_charging() {
+    use artemis_input::{Battery, BatteryState::*, Diagnostics};
+    let mut m = menu();
+    m.connected = 1;
+    m.select_tab(Page::Options);
+    m.activate(Open(Page::Controllers));
+    m.activate(Open(Page::Diagnostics));
+    assert_eq!(m.page(), Page::Diagnostics);
+    for (state, percentage, label) in [
+        (Unknown, 0xff, "Unknown"),
+        (Charging, 0xff, "Unknown"),
+        (NotPresent, 0xff, "No battery"),
+        (Discharging, 0, "0%"),
+        (NotCharging, 25, "25%"),
+        (Charging, 75, "75% · Charging"),
+        (Full, 100, "100% · Full"),
+    ] {
+        m.diagnostics = Some(Diagnostics {
+            battery: Battery { state, percentage },
+            ..Default::default()
+        });
+        let rows = m.rows();
+        assert!(rows
+            .iter()
+            .any(|r| r.title == "Battery" && r.detail == label));
+        assert!(rows.iter().all(|r| !r.detail.contains("255%")));
+    }
+}
