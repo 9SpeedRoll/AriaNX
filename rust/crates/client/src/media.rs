@@ -326,17 +326,15 @@ pub fn play(
         "Starting stream...    B  Cancel"
     };
     println!("\x1b[2J\x1b[H{status}\nL + R + Minus + Plus  Disconnect");
+    let mut background = false;
     let outcome: Result<End> = (|| loop {
         match crate::lifecycle::poll() {
             crate::lifecycle::Action::Continue => (),
             crate::lifecycle::Action::Disconnect => {
-                break Ok(
-                    if !input_only && (resuming || connection.features().is_some()) {
-                        End::Quit
-                    } else {
-                        End::Refresh
-                    },
-                );
+                // The host may still accept a launch while the owner is
+                // stopping. Decide after join, separately from B / Cancel.
+                background = true;
+                break Ok(End::Refresh);
             }
             crate::lifecycle::Action::Exit => break Ok(End::Exit),
         }
@@ -537,7 +535,7 @@ pub fn play(
         }
         std::thread::sleep(Duration::from_millis(8));
     }
-    let mut background = false;
+    let confirmed = !input_only && (resuming || connection.host_accepted());
     if !exiting && matches!(outcome, Ok(End::Restart(_))) {
         // A HOME or sleep event may have arrived during the stop/join pumps.
         match crate::lifecycle::poll() {
@@ -547,7 +545,7 @@ pub fn play(
         }
     }
     if exiting {
-        if !input_only && (resuming || connection.features().is_some()) {
+        if confirmed {
             let quit = host
                 .after_stream_started(app)
                 .and_then(|mut h| h.cancel_on_exit());
@@ -566,7 +564,7 @@ pub fn play(
         stopped?;
     }
     joined?;
-    if background || matches!(outcome, Ok(End::Quit)) {
+    if (background && confirmed) || matches!(outcome, Ok(End::Quit)) {
         if saved.is_err() {
             if let Some(log) = logging {
                 log.stream(

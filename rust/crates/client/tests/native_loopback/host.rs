@@ -82,6 +82,7 @@ fn rejected(client: &Connected<Desktop>, app: &App) -> Box<dyn std::error::Error
         thread::sleep(Duration::from_millis(2));
     }
     let error = owner.stop().unwrap_err();
+    assert!(!owner.host_accepted());
     assert!(owner.features().is_none() && owner.events().next().is_none());
     assert!(!owner.send(Command::Input(Input::MouseMove(1, 1))));
     owner.stop().unwrap();

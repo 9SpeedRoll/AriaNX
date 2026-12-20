@@ -11,7 +11,7 @@ use artemis_stream::{
     AudioRenderer, DecodeResult, DecodeUnit, Error as StreamError, Event, Input, InterruptHandle,
     OpusConfig, Startup, TouchPhase, VideoFormat, VideoRenderer, UNSUPPORTED,
 };
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -236,6 +236,7 @@ pub struct Connection {
     commands: Option<Sender>,
     events: mpsc::Receiver<Event>,
     feedback: Arc<Feedback>,
+    accepted: Arc<AtomicBool>,
     ready: Arc<OnceLock<u32>>,
     lost: Arc<OnceLock<i32>>,
     owner: Option<JoinHandle<Result<()>>>,
@@ -258,6 +259,8 @@ impl Connection {
         let feedback = Arc::new(Feedback::new());
         let pending = feedback.clone();
         // These notifications cannot be lost even if the UI is behind.
+        let accepted = Arc::new(AtomicBool::new(false));
+        let launched = accepted.clone();
         let ready = Arc::new(OnceLock::new());
         let connected = ready.clone();
         let lost = Arc::new(OnceLock::new());
@@ -272,7 +275,17 @@ impl Connection {
                 screen: request.screen,
                 controllers: request.controllers,
             };
-            let negotiated = client.negotiate(&launch, artemis_stream::launch_query(), &token)?;
+            let idle = client.info().current_game == 0;
+            let negotiated = client.negotiate(&launch, artemis_stream::launch_query(), &token);
+            // issue_launch records a successful host response before local
+            // port preparation and the cancellation check. A refusal on an
+            // already-running host must never be mistaken for acceptance.
+            if negotiated.is_ok()
+                || (idle && request.app.id > 0 && client.info().current_game == request.app.id)
+            {
+                launched.store(true, Ordering::Release);
+            }
+            let negotiated = negotiated?;
             // SETUP runs synchronously on this thread. Bind the prepared route
             // before connect so the stream always stops before the guard drops.
             #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
@@ -320,10 +333,17 @@ impl Connection {
             commands: Some(tx),
             events,
             feedback,
+            accepted,
             ready,
             lost,
             owner: Some(owner),
         })
+    }
+
+    /// Read after joining the worker when deciding whether to verify and
+    /// quit a host app. RTSP may fail or be interrupted after host acceptance.
+    pub fn host_accepted(&self) -> bool {
+        self.accepted.load(Ordering::Acquire)
     }
 
     pub fn features(&self) -> Option<u32> {

@@ -96,10 +96,46 @@ fn relay_without_a_stream_lease_never_reaches_rtsp() {
         owner.stop().unwrap_err().to_string(),
         "Tunnel does not support UDP mapping"
     );
+    assert!(owner.host_accepted());
+    assert!(owner.features().is_none());
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+}
+
+#[test]
+fn cancellation_after_launch_reply_preserves_the_accepted_app_for_exit() {
+    struct CancelAfterReply;
+    impl Transport for CancelAfterReply {
+        fn send(&self, url: &str, request: &artemis_host::Request) -> Result<Vec<u8>> {
+            Fixture(48010).send(url, request)
+        }
+        fn send_cancellable(
+            &self,
+            url: &str,
+            request: &artemis_host::Request,
+            cancel: &artemis_client::pair::Cancellation,
+        ) -> Result<Vec<u8>> {
+            let response = self.send(url, request)?;
+            if request.path.starts_with("/launch?") {
+                cancel.cancel();
+            }
+            Ok(response)
+        }
+    }
+    let client = Endpoint::direct("127.0.0.1".parse().unwrap())
+        .connect(CancelAfterReply)
+        .unwrap();
+    let mut owner = Connection::start(client, request(), Discard, Discard).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !owner.finished() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(owner.stop().is_err());
+    assert!(owner.host_accepted());
+    assert!(owner.features().is_none());
 }
 
 #[test]
@@ -148,6 +184,7 @@ fn rejected_native_start_is_joined_and_can_be_retried() {
         assert!(options, "no RTSP request after launch");
         assert!(owner.features().is_none());
         assert!(owner.stop().is_err());
+        assert!(owner.host_accepted());
         owner.stop().unwrap();
     }
 }
