@@ -10,6 +10,8 @@ mod control;
 mod decode;
 mod host;
 mod media;
+#[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
+mod ports;
 mod rtsp;
 
 use artemis_client::connection::Command;
@@ -36,8 +38,17 @@ fn session(
     let video = media::Socket::bind();
     let mut control = control::Control::bind(protocol);
     let mut rtsp = rtsp::Server::bind([audio.port(), video.port(), control.port()], protocol);
-    let (mut owner, client, app) =
-        host.start(protocol, rtsp.port(), video_renderer, audio_renderer);
+    #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
+    let (endpoint, tunnel) = ports::endpoint(protocol, &host.endpoint);
+    #[cfg(not(any(feature = "switch-remote", feature = "switch-tailscale")))]
+    let endpoint = host.endpoint.clone();
+    let (mut owner, client, app) = host.start(
+        endpoint,
+        protocol,
+        rtsp.port(),
+        video_renderer,
+        audio_renderer,
+    );
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut events = Vec::new();
     let mut wait = |stage: &str,
@@ -121,6 +132,11 @@ fn session(
     if protocol == Protocol::SeparateInput {
         host.finish(client, &app);
     }
+    // The final pinned HTTPS operation also owns the route until it exits.
+    #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
+    if let Some(manager) = tunnel {
+        assert!(!manager.has_route());
+    }
 }
 fn callbacks(host: &Host, protocol: Protocol) {
     let probe = media::Probe::default();
@@ -129,6 +145,8 @@ fn callbacks(host: &Host, protocol: Protocol) {
         (!(seen.idr && seen.silence)).then_some(media::SILENCE)
     });
     let seen = probe.0.lock().unwrap();
+    #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
+    assert_eq!(seen.tunneled, [protocol == Protocol::SeparateInput; 2]);
     assert_eq!(seen.video, ["setup", "start", "stop", "cleanup"]);
     assert_eq!(seen.audio, ["init", "start", "stop", "cleanup"]);
     let format = seen.format.as_ref().unwrap();

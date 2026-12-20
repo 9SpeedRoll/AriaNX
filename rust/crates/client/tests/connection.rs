@@ -51,6 +51,57 @@ impl Transport for Fixture {
     }
 }
 
+fn request() -> Request {
+    Request {
+        app: App {
+            id: 11,
+            name: "Test".into(),
+            uuid: String::new(),
+            server_order: 0,
+        },
+        profile: Default::default(),
+        encrypted: true,
+        screen: (1280, 720),
+        controllers: 1,
+    }
+}
+
+#[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
+#[test]
+fn relay_without_a_stream_lease_never_reaches_rtsp() {
+    struct TcpOnly;
+    impl artemis_client::control::Relay for TcpOnly {
+        fn map_tcp(&self, _: u16, _: u16) -> Result<()> {
+            Ok(())
+        }
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = Endpoint::tunneled(
+        "192.0.2.1".parse().unwrap(),
+        artemis_host::Route::Loopback,
+        std::sync::Arc::new(TcpOnly),
+    )
+    .unwrap();
+    let client = endpoint
+        .connect(Fixture(listener.local_addr().unwrap().port()))
+        .unwrap();
+    let mut owner = Connection::start(client, request(), Discard, Discard).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !owner.finished() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        owner.stop().unwrap_err().to_string(),
+        "Tunnel does not support UDP mapping"
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
 #[test]
 fn rejected_native_start_is_joined_and_can_be_retried() {
     for input_only in [false, true] {
@@ -60,18 +111,7 @@ fn rejected_native_start_is_joined_and_can_be_retried() {
         listener.set_nonblocking(true).unwrap();
         let endpoint = Endpoint::direct("127.0.0.1".parse().unwrap());
         let client = endpoint.connect(Fixture(port)).unwrap();
-        let req = Request {
-            app: App {
-                id: 11,
-                name: "Test".into(),
-                uuid: String::new(),
-                server_order: 0,
-            },
-            profile: Default::default(),
-            encrypted: true,
-            screen: (1280, 720),
-            controllers: 1,
-        };
+        let req = request();
         let mut owner = if input_only {
             Connection::start(client, req, Discard, Discard)
         } else {

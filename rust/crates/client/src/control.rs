@@ -52,6 +52,11 @@ impl<T: Transport> Transport for Interruptible<'_, T> {
 
 /// Holds the route lease. A failed mapping must abort the request before dialing.
 pub trait Relay: Send + Sync {
+    #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
+    fn stream_ports(self: Arc<Self>) -> Result<artemis_remote::StreamPorts> {
+        Err("Tunnel does not support UDP mapping".into())
+    }
+
     fn map_tcp(&self, local: u16, remote: u16) -> Result<()>;
     fn prepare_for_streaming(&self) -> Result<()> {
         Ok(())
@@ -59,6 +64,11 @@ pub trait Relay: Send + Sync {
 }
 
 impl Relay for artemis_remote::Lease {
+    #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
+    fn stream_ports(self: Arc<Self>) -> Result<artemis_remote::StreamPorts> {
+        artemis_remote::StreamPorts::tunnel(self).map_err(|_| "Tunnel lease expired".into())
+    }
+
     fn map_tcp(&self, local: u16, remote: u16) -> Result<()> {
         let actual = self
             .ensure_port(artemis_remote::ports::Protocol::Tcp, local, remote)
@@ -220,6 +230,19 @@ pub struct Connected<T: Transport> {
 }
 
 impl<T: Transport> Connected<T> {
+    #[cfg(all(
+        feature = "native-stream",
+        any(feature = "switch-remote", feature = "switch-tailscale")
+    ))]
+    pub(crate) fn stream_ports(&self) -> Result<artemis_remote::StreamPorts> {
+        match (&self.endpoint.relay, self.route()) {
+            (None, Route::Direct) => artemis_remote::StreamPorts::direct(self.stream_address())
+                .map_err(|_| "Could not bind stream address".into()),
+            (Some(relay), Route::Loopback | Route::NetBird) => relay.clone().stream_ports(),
+            _ => Err("Inconsistent stream route".into()),
+        }
+    }
+
     pub fn route(&self) -> Route {
         self.endpoint.route
     }

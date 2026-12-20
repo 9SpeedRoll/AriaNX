@@ -27,7 +27,7 @@ use std::{
 pub struct Host {
     http: TcpListener,
     https: TcpListener,
-    endpoint: Endpoint,
+    pub(super) endpoint: Endpoint,
     desktop: Desktop,
     client: CertificateDer<'static>,
     config: Arc<ServerConfig>,
@@ -143,6 +143,7 @@ impl Host {
 
     pub fn start(
         &self,
+        endpoint: Endpoint,
         protocol: Protocol,
         port: u16,
         video: impl VideoRenderer,
@@ -177,7 +178,7 @@ impl Host {
                     &format!("<{ack}>1</{ack}><sessionUrl0>rtsp://127.0.0.1:{port}</sessionUrl0>"),
                 );
             });
-            let client = self.endpoint.connect(self.desktop.clone()).unwrap();
+            let client = endpoint.connect(self.desktop.clone()).unwrap();
             assert!(client.info().paired);
             assert_eq!(client.info().current_game, if resume { 11 } else { 0 });
             let apps = client.apps().unwrap();

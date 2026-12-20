@@ -64,6 +64,8 @@ fn rtp(flags: u8, payload: u8, seq: u16, timestamp: u32) -> Vec<u8> {
 
 #[derive(Debug, Default)]
 pub struct Observed {
+    #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
+    pub tunneled: Vec<bool>,
     pub video: Vec<&'static str>,
     pub audio: Vec<&'static str>,
     pub format: Option<VideoFormat>,
@@ -78,6 +80,8 @@ pub struct Probe(pub Arc<Mutex<Observed>>);
 impl VideoRenderer for Probe {
     fn setup(&self, format: VideoFormat) -> i32 {
         let mut seen = self.0.lock().unwrap();
+        #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
+        seen.tunneled.push(crate::ports::check_binding());
         seen.video.push("setup");
         seen.format = Some(format);
         0
@@ -109,7 +113,10 @@ impl VideoRenderer for Probe {
         self.0.lock().unwrap().video.push("stop");
     }
     fn cleanup(&self) {
-        self.0.lock().unwrap().video.push("cleanup");
+        let mut seen = self.0.lock().unwrap();
+        #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
+        seen.tunneled.push(crate::ports::check_binding());
+        seen.video.push("cleanup");
     }
 }
 impl AudioRenderer for Probe {

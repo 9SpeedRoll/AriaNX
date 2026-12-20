@@ -273,6 +273,10 @@ impl Connection {
                 controllers: request.controllers,
             };
             let negotiated = client.negotiate(&launch, artemis_stream::launch_query(), &token)?;
+            // SETUP runs synchronously on this thread. Bind the prepared route
+            // before connect so the stream always stops before the guard drops.
+            #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
+            let _ports = client.stream_ports()?;
             let stream = startup.connect(
                 client.stream_server(&negotiated.session),
                 negotiated.stream,
