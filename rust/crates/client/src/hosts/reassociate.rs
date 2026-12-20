@@ -2,6 +2,8 @@
 //! peer binding from discovery or an unauthenticated serverinfo reply.
 use super::*;
 use artemis_remote::Target as Owner;
+use sha2::{Digest, Sha256};
+use std::{fs, io::Read};
 
 pub(crate) struct RouteReview {
     target: Target,
@@ -16,6 +18,7 @@ pub(crate) struct RouteReview {
 pub(crate) struct VerifiedRoute {
     review: RouteReview,
     pin: Vec<u8>,
+    client_cert: Vec<u8>,
 }
 
 fn owner(target: &Target, address: &Address) -> Result<Owner> {
@@ -149,7 +152,7 @@ impl RouteReview {
             )
         };
         let pinned = Desktop::paired(client.cert_pem(), client.key_pem(), &pin)?;
-        self.check_server(endpoint, pinned, pin, &cancel)
+        self.check_server(endpoint, pinned, pin, client.cert_pem(), &cancel)
     }
 
     fn check_server(
@@ -157,6 +160,7 @@ impl RouteReview {
         endpoint: Endpoint,
         pinned: impl crate::control::Transport,
         pin: Vec<u8>,
+        client_cert: &[u8],
         cancel: &Cancellation,
     ) -> Result<VerifiedRoute> {
         // Check the same peer, via the same lease, even after PIN exchange.
@@ -165,12 +169,24 @@ impl RouteReview {
         self.check_mac(&connected.info().mac)?;
         self.check_current()?;
         cancel.check()?;
-        Ok(VerifiedRoute { review: self, pin })
+        Ok(VerifiedRoute {
+            review: self,
+            pin,
+            client_cert: client_cert.to_vec(),
+        })
     }
 }
 
 impl VerifiedRoute {
     pub fn save(self, lib: &mut Library) -> Result<usize> {
+        self.save_with(lib, Library::commit_hosts)
+    }
+
+    fn save_with(
+        self,
+        lib: &mut Library,
+        commit: impl FnOnce(&mut Library, HostLibrary) -> Result<()>,
+    ) -> Result<usize> {
         let review = self.review;
         review.check_selection(lib)?;
         if HostLibrary::from_settings(&Settings::load(lib.home())?)? != lib.hosts {
@@ -185,12 +201,121 @@ impl VerifiedRoute {
         endpoint["peer_id"] = review.owner.peer_id.as_str().into();
         let hosts = HostLibrary::from_settings(&next)?;
         review.check_current()?;
-        if review.pair() {
-            credentials::save_pin(&review.target.dir, &self.pin)?;
+        if review.pair() && credentials::client_certificate(&review.target.dir)? != self.client_cert
+        {
+            return Err("Client identity changed. Review the route again.".into());
         }
-        lib.commit_hosts(hosts)?;
+        if !review.pair() {
+            commit(lib, hosts)?;
+        } else if hosts == lib.hosts {
+            // Already bound. There is no settings transition to recover.
+            install_new(&review.target.dir, &self.client_cert, &self.pin)?;
+        } else {
+            let dir = &review.target.dir;
+            let record = stage(
+                dir,
+                &review.target.host,
+                &hosts.list()[review.host],
+                &self.client_cert,
+                &self.pin,
+            )?;
+            if let Err(error) = commit(lib, hosts) {
+                // Nothing in the credential store was made trusted. A failed
+                // cleanup is safe to retry against the old row on next open.
+                let _ = discard(dir, &record);
+                return Err(error);
+            }
+            install_new(dir, &self.client_cert, &self.pin)?;
+            let _ = discard(dir, &record);
+        }
         Ok(review.host)
     }
+}
+
+// settings.json is the commit point. Only a successful first pairing creates
+// this record. Neither an ordinary connect nor a repair reads it as a pin.
+const PENDING: &str = "vpn-pin-v1.pending";
+const MAGIC: &[u8] = b"Artemis VPN pairing v1\0";
+const HEADER: usize = MAGIC.len() + 64;
+
+fn fingerprint(host: &Host, client: &[u8], pin: &[u8], committed: bool) -> Result<[u8; 32]> {
+    // Include the complete normalized host (credential ID, endpoint, peer
+    // and unknown fields) and the exact client certificate used at pairing.
+    Ok(Sha256::new()
+        .chain_update(MAGIC)
+        .chain_update([u8::from(committed)])
+        .chain_update(Sha256::digest(serde_json::to_vec(host)?))
+        .chain_update(Sha256::digest(client))
+        .chain_update(pin)
+        .finalize()
+        .into())
+}
+
+fn stage(dir: &Path, before: &Host, after: &Host, client: &[u8], pin: &[u8]) -> Result<Vec<u8>> {
+    let path = dir.join(PENDING);
+    if pin.is_empty()
+        || pin.len() as u64 > credentials::MAX_FILE
+        || artemis_settings::open_saved(&path)?.is_some()
+        || credentials::has_pin(dir)?
+    {
+        return Err("Cannot stage VPN pairing. Reopen Artemis.".into());
+    }
+    let mut record = MAGIC.to_vec();
+    record.extend(fingerprint(before, client, pin, false)?);
+    record.extend(fingerprint(after, client, pin, true)?);
+    record.extend(pin);
+    artemis_settings::replace_file(&path, &record)?;
+    Ok(record)
+}
+
+fn pending(dir: &Path) -> Result<Option<Vec<u8>>> {
+    let Some(file) = artemis_settings::open_saved(&dir.join(PENDING))? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.take(HEADER as u64 + credentials::MAX_FILE + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+fn discard(dir: &Path, record: &[u8]) -> Result<()> {
+    if pending(dir)?.as_deref() == Some(record) {
+        fs::remove_file(dir.join(PENDING))?;
+    }
+    Ok(())
+}
+
+fn install_new(dir: &Path, client: &[u8], pin: &[u8]) -> Result<()> {
+    if credentials::client_certificate(dir)? != client || credentials::has_pin(dir)? {
+        return Err("Host credentials changed. Review the route again.".into());
+    }
+    credentials::save_pin(dir, pin)
+}
+
+/// Run after settings swap recovery and before starting network workers.
+/// An interrupted first pairing can only finish for the exact committed
+/// row and client identity. Never roll back, replace or remove a live pin.
+pub(super) fn recover(dir: &Path, host: &Host) -> Result<()> {
+    let Some(record) = pending(dir)? else {
+        return Ok(());
+    };
+    if !record.starts_with(MAGIC)
+        || record.len() <= HEADER
+        || record.len() > HEADER + credentials::MAX_FILE as usize
+    {
+        return Ok(());
+    }
+    let pin = &record[HEADER..];
+    let client = credentials::client_certificate(dir)?;
+    let (before, after) = record[MAGIC.len()..HEADER].split_at(32);
+    if fingerprint(host, &client, pin, true)? == after {
+        if !credentials::has_pin(dir)? {
+            install_new(dir, &client, pin)?;
+        }
+    } else if fingerprint(host, &client, pin, false)? != before {
+        return Ok(());
+    }
+    discard(dir, &record)
 }
 
 #[cfg(test)]

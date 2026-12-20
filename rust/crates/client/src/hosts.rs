@@ -36,6 +36,11 @@ impl Library {
         // The legacy flag describes a running session, never consent to start.
         settings.global.wireguard_enabled = false;
         let hosts = HostLibrary::from_settings(&settings)?;
+        // A blocked pin install must not prevent use of unrelated hosts.
+        // Recovery never consumes an uninstalled pin on error.
+        for host in hosts.list() {
+            let _ = reassociate::recover(&home.join("key").join(host.credential_id()), host);
+        }
         let profiles = ProfileStore::load(&home)?;
         let mesh = Mesh::open(&home, &settings.global);
         Ok(Self {

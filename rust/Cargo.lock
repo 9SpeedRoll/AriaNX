@@ -107,6 +107,7 @@ dependencies = [
  "image",
  "rsa",
  "rustls",
+ "serde_json",
  "sha2",
  "x509-cert",
  "zeroize",

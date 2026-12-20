@@ -53,6 +53,31 @@ impl Fixture {
         self.lib.target(0).unwrap().review_route(0, 1).unwrap()
     }
 
+    fn identity(&self) -> PathBuf {
+        let dir = self.lib.target(0).unwrap().dir;
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("client.pem"), b"fixture-client").unwrap();
+        fs::write(dir.join("key.pem"), b"fixture-key").unwrap();
+        dir
+    }
+
+    fn interrupt(&mut self, committed: bool) -> PathBuf {
+        let dir = self.identity();
+        let verified = self.verify(Reply::Paired).unwrap();
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            verified.save_with(&mut self.lib, |lib, hosts| {
+                if committed {
+                    lib.commit_hosts(hosts)?;
+                }
+                panic!("simulated power loss");
+            })
+        }));
+        assert!(stopped.is_err());
+        assert!(dir.join(PENDING).is_file());
+        assert!(!credentials::has_pin(&dir).unwrap());
+        dir
+    }
+
     fn verify(&self, response: Reply) -> Result<VerifiedRoute> {
         let review = self.review();
         review.check_selection(&self.lib)?;
@@ -62,7 +87,151 @@ impl Fixture {
             .old_pin
             .clone()
             .unwrap_or_else(|| b"new-pin".to_vec());
-        review.check_server(endpoint, response, pin, &cancel)
+        let cert = credentials::client_certificate(&review.target.dir).unwrap_or_default();
+        review.check_server(endpoint, response, pin, &cert, &cancel)
+    }
+}
+
+#[test]
+fn settings_failure_never_publishes_a_new_pin_or_changes_existing_trust() {
+    let mut f = Fixture::new("save-failure");
+    let dir = f.identity();
+    let before = f.lib.hosts.clone();
+    for paired in [false, true] {
+        if paired {
+            credentials::save_pin(&dir, b"existing").unwrap();
+        }
+        let verified = f.verify(Reply::Paired).unwrap();
+        let failure = verified.save_with(&mut f.lib, |_, _| {
+            assert_eq!(dir.join(PENDING).is_file(), !paired);
+            assert_eq!(credentials::has_pin(&dir)?, paired);
+            Err("injected settings write failure".into())
+        });
+        assert_eq!(
+            failure.unwrap_err().to_string(),
+            "injected settings write failure"
+        );
+        assert_eq!(Library::open(f.lib.home()).unwrap().hosts, before);
+        assert_eq!(f.lib.hosts, before);
+        assert!(!dir.join(PENDING).exists());
+        assert_eq!(credentials::has_pin(&dir).unwrap(), paired);
+        if paired {
+            assert_eq!(credentials::load_pin(&dir).unwrap(), b"existing");
+        }
+        assert_eq!(fs::read(dir.join("client.pem")).unwrap(), b"fixture-client");
+        assert_eq!(fs::read(dir.join("key.pem")).unwrap(), b"fixture-key");
+    }
+}
+
+#[test]
+fn blocked_install_preserves_the_obstruction_and_retries_after_restart() {
+    let mut f = Fixture::new("blocked");
+    let dir = f.identity();
+    let verified = f.verify(Reply::Paired).unwrap();
+    let obstacle = dir.join("server.der");
+    let result = verified.save_with(&mut f.lib, |lib, hosts| {
+        lib.commit_hosts(hosts)?;
+        fs::create_dir(&obstacle)?;
+        Ok(())
+    });
+    assert!(result.is_err());
+    Library::open(f.lib.home()).unwrap();
+    assert!(obstacle.is_dir());
+    assert!(dir.join(PENDING).is_file());
+    fs::remove_dir(&obstacle).unwrap();
+    Library::open(f.lib.home()).unwrap();
+    assert_eq!(credentials::load_pin(&dir).unwrap(), b"new-pin");
+    assert!(!dir.join(PENDING).exists());
+}
+
+#[test]
+fn publish_rechecks_client_and_never_cleans_a_replaced_record() {
+    let mut f = Fixture::new("replace");
+    let dir = f.identity();
+    let verified = f.verify(Reply::Paired).unwrap();
+    fs::write(dir.join("client.pem"), b"new client").unwrap();
+    assert!(verified.save(&mut f.lib).is_err());
+    assert!(!credentials::has_pin(&dir).unwrap());
+    let verified = f.verify(Reply::Paired).unwrap();
+    let marker = dir.join(PENDING);
+    let failure = verified.save_with(&mut f.lib, |_, _| {
+        fs::write(&marker, b"unrelated")?;
+        Err("injected settings failure".into())
+    });
+    assert!(failure.is_err());
+    assert!(f.verify(Reply::Paired).unwrap().save(&mut f.lib).is_err());
+    assert_eq!(fs::read(marker).unwrap(), b"unrelated");
+    assert!(!credentials::has_pin(&dir).unwrap());
+}
+
+#[test]
+fn interrupted_before_commit_uses_the_previous_settings_swap_and_allows_retry() {
+    let mut f = Fixture::new("recover-previous");
+    let dir = f.interrupt(false);
+    let home = f.lib.home();
+    let swap = home.join("settings.json.artemis-swap");
+    fs::create_dir(&swap).unwrap();
+    fs::write(swap.join("artemis-v1"), []).unwrap();
+    fs::rename(home.join("settings.json"), swap.join("previous")).unwrap();
+    fs::write(swap.join("next"), b"uncommitted").unwrap();
+    let loaded = Library::open(home).unwrap();
+    assert_eq!(loaded.hosts, f.lib.hosts);
+    assert!(!credentials::has_pin(&dir).unwrap());
+    assert!(!dir.join(PENDING).exists());
+    f.verify(Reply::Paired).unwrap().save(&mut f.lib).unwrap();
+    assert_eq!(credentials::load_pin(&dir).unwrap(), b"new-pin");
+}
+
+#[test]
+fn interrupted_after_commit_only_completes_a_missing_pin() {
+    for (name, existing) in [
+        ("absent", None),
+        ("installed", Some("new-pin")),
+        ("replaced", Some("other-pin")),
+    ] {
+        let mut f = Fixture::new(name);
+        let dir = f.interrupt(true);
+        if let Some(value) = existing {
+            credentials::save_pin(&dir, value.as_bytes()).unwrap();
+        }
+        for _ in 0..2 {
+            let loaded = Library::open(f.lib.home()).unwrap();
+            assert_eq!(
+                binding(&loaded.hosts.list()[0].endpoints[1]).unwrap(),
+                Some((ProviderId::NetBird, "stable"))
+            );
+            assert_eq!(
+                credentials::load_pin(&dir).unwrap(),
+                existing.unwrap_or("new-pin").as_bytes()
+            );
+            assert!(!dir.join(PENDING).exists());
+        }
+    }
+}
+
+#[test]
+fn recovery_requires_exact_client_host_and_pin_and_preserves_unknown_files() {
+    let mut f = Fixture::new("unrecognized");
+    let dir = f.interrupt(true);
+    let marker = dir.join(PENDING);
+    let record = fs::read(&marker).unwrap();
+    fs::write(dir.join("client.pem"), b"other client").unwrap();
+    Library::open(f.lib.home()).unwrap();
+    assert!(!credentials::has_pin(&dir).unwrap());
+    assert_eq!(fs::read(&marker).unwrap(), record);
+    fs::write(dir.join("client.pem"), b"fixture-client").unwrap();
+    f.lib.rename(0, "Edited host").unwrap();
+    Library::open(f.lib.home()).unwrap();
+    assert!(!credentials::has_pin(&dir).unwrap());
+    assert_eq!(fs::read(&marker).unwrap(), record);
+    f.lib.rename(0, "Desk").unwrap();
+    let mut damaged = record;
+    *damaged.last_mut().unwrap() ^= 1;
+    for bytes in [damaged, b"other app's file".to_vec()] {
+        fs::write(&marker, &bytes).unwrap();
+        Library::open(f.lib.home()).unwrap();
+        assert!(!credentials::has_pin(&dir).unwrap());
+        assert_eq!(fs::read(&marker).unwrap(), bytes);
     }
 }
 

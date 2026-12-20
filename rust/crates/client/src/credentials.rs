@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use zeroize::Zeroizing;
 
-const MAX_FILE: u64 = 64 * 1024;
+pub(crate) const MAX_FILE: u64 = 64 * 1024;
 
 fn read(file: File) -> Result<Vec<u8>> {
     let mut value = Vec::new();
@@ -35,12 +35,13 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn client_certificate(dir: &Path) -> Result<Vec<u8>> {
+    read(File::open(dir.join("client.pem"))?)
+}
+
 pub fn load(dir: &Path) -> Result<Identity> {
     let key = Zeroizing::new(read(File::open(dir.join("key.pem"))?)?);
-    Ok(Identity::from_pem(
-        &read(File::open(dir.join("client.pem"))?)?,
-        &key,
-    )?)
+    Ok(Identity::from_pem(&client_certificate(dir)?, &key)?)
 }
 
 pub fn has_pin(dir: &Path) -> Result<bool> {
