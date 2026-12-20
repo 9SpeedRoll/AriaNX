@@ -21,6 +21,18 @@ pub trait Provider: Send {
     fn ready(&self) -> bool {
         true
     }
+    /// A negative route lookup permits direct traffic only after the provider
+    /// has a usable table. Dynamic SDKs should also check the live snapshot.
+    fn routes_authoritative(&self) -> bool {
+        self.ready()
+            && match self.routes() {
+                Routes::WireGuard {
+                    peer_id,
+                    allowed_ips,
+                } => !peer_id.trim().is_empty() && !allowed_ips.trim().is_empty(),
+                table => !table.peers().is_empty(),
+            }
+    }
     /// Check the current SDK binding, including before sharing an open proxy.
     fn authorized(&self, _target: &Target) -> bool {
         true
@@ -226,6 +238,11 @@ impl Manager {
         self.with_active(|p| p.ready()).unwrap_or(false)
     }
 
+    pub fn routes_authoritative(&self) -> bool {
+        self.with_active(|p| p.routes_authoritative())
+            .unwrap_or(false)
+    }
+
     pub fn link_changed(&self, online: bool) {
         self.with_active(|p| p.link_changed(online));
     }
@@ -302,10 +319,20 @@ impl Manager {
     /// Snapshot the peer for confirmation without replacing the active relay.
     /// Call acquire_peer with this exact identity after confirmation.
     pub fn route_owner(&self, ip: std::net::IpAddr) -> Result<Option<Target>, RouteError> {
-        let Some(active) = self.active_provider() else {
-            return Ok(None);
+        let active = {
+            let state = self.0.state.lock().unwrap();
+            if state.status == TunnelStatus::Starting {
+                return Err(RouteError::Stale);
+            }
+            let Some(active) = state.active() else {
+                return Ok(None);
+            };
+            active
         };
         self.with_active(|provider| {
+            if !provider.routes_authoritative() {
+                return Err(RouteError::Stale);
+            }
             let routes = provider.routes();
             if routes.provider() != active {
                 return Err(RouteError::WrongProvider);
@@ -354,6 +381,9 @@ impl Manager {
             if expected.is_some_and(|(id, _)| state.active() != Some(id)) {
                 return Err(RouteError::WrongProvider);
             }
+            if state.status == TunnelStatus::Starting {
+                return Err(RouteError::Stale);
+            }
             let Some(id) = state.active() else {
                 return Ok(None);
             };
@@ -368,6 +398,9 @@ impl Manager {
             return Err(RouteError::WrongProvider);
         }
         let Some(target) = routes.resolve(host, port) else {
+            if expected.is_none() && !provider.routes_authoritative() {
+                return Err(RouteError::Stale);
+            }
             // A concurrent disconnect must not turn a route lookup on an
             // obsolete provider into permission to dial directly.
             return if self.0.state.lock().unwrap().generation == generation {

@@ -457,7 +457,10 @@ impl WakePlan {
         use std::io;
         use std::net::SocketAddr;
         cancel.check()?;
-        self.routes.manager()?;
+        let manager = self.routes.manager()?;
+        if manager.active_provider().is_some() && !manager.routes_authoritative() {
+            return Err("Waiting for VPN routes".into());
+        }
         let sent = wol::wake_up_host_checked(
             &self.mac,
             &self.addresses,
@@ -542,7 +545,7 @@ impl Routes {
         if self
             .manager()?
             .owns_ip(ip)
-            .map_err(|_| "VPN route changed")?
+            .map_err(|_| "Waiting for VPN routes")?
         {
             return Err(TunnelOwned.into());
         }
@@ -560,6 +563,9 @@ impl Routes {
                 stream_host: endpoint.address.host().to_owned(),
             });
             return Ok(endpoint);
+        }
+        if !self.manager()?.routes_authoritative() {
+            return Err("Waiting for VPN routes".into());
         }
         let answers = artemis_transport::resolve_for_route(address.host(), &|| cancel.cancelled())?;
         self.direct_with_answers(address, &answers)
@@ -1035,6 +1041,59 @@ mod tests {
         assert_eq!(*events.lock().unwrap(), ["start", "activate"]);
         mesh.set_pending_for_test(true);
         assert!(connected.box_art(1).is_err());
+    }
+
+    #[test]
+    fn pending_peer_table_blocks_manual_saved_and_wake_traffic() {
+        let events = Arc::default();
+        let manager = Manager::new(vec![Box::new(Fake {
+            id: ProviderId::NetBird,
+            peers: vec![],
+            events: Arc::clone(&events),
+            gate: None,
+        })])
+        .unwrap();
+        let mut mesh = Mesh::fake(manager);
+        let settings = artemis_settings::GlobalSettings {
+            remote_access_provider: 2,
+            ..Default::default()
+        };
+        mesh.effect(&settings, &Effect::Connect(2)).unwrap();
+        wait(|| mesh.routes().manager().is_ok());
+        assert!(mesh.pending());
+        let routes = mesh.routes();
+        let cancel = Cancellation::default();
+        let probe = Probe::default();
+        let address = "127.0.0.1";
+        assert!(routes
+            .lookup_with(address.parse().unwrap(), &probe, &cancel)
+            .is_err());
+        assert!(routes
+            .probe_candidate(&DiscoveryCandidate::direct(address), &probe, &cancel)
+            .is_err());
+        let mut host = Host::default();
+        host.add_endpoint("Remote", address);
+        let target = Target {
+            host,
+            dir: PathBuf::new(),
+            routes: routes.clone(),
+        };
+        assert!(target.preflight(&probe, &cancel).is_err());
+        assert!(probe.0.borrow().is_empty());
+        let plan = WakePlan {
+            mac: "00:01:02:03:04:05".into(),
+            addresses: vec![address.to_owned()],
+            settings: WakeOnLanOverride::default(),
+            routes,
+            blocked: Default::default(),
+        };
+        assert_eq!(
+            plan.send(Broadcast::Disabled, &cancel)
+                .unwrap_err()
+                .to_string(),
+            "Waiting for VPN routes"
+        );
+        assert_eq!(*events.lock().unwrap(), ["start"]);
     }
 
     #[test]

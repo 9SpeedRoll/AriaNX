@@ -123,6 +123,43 @@ impl Drop for Tunnel {
     }
 }
 
+#[test]
+fn direct_traffic_needs_a_current_complete_peer_table() {
+    let fake = Fake::default();
+    fake.fail("empty");
+    let manager = fake.nb(SdkOwner::default());
+    manager.select(NetBird, |_| {});
+    let lan = "10.0.0.1";
+    let blocked = || {
+        assert!(!manager.routes_authoritative());
+        assert!(manager.acquire(lan).is_err());
+        assert!(manager.owns_ip(lan.parse().unwrap()).is_err());
+        assert!(!manager.has_route());
+    };
+    blocked();
+    for mode in ["partial", "truncated"] {
+        fake.fail(mode);
+        manager.refresh_peers();
+        blocked();
+    }
+    fake.fail("one");
+    manager.refresh_peers();
+    assert!(manager.routes_authoritative());
+    assert!(manager.acquire(lan).unwrap().is_none());
+    fake.state.lock().unwrap().recycled = true;
+    blocked();
+    manager.refresh_peers();
+    assert!(manager.routes_authoritative());
+    manager.link_changed(false);
+    blocked();
+    manager.refresh_peers();
+    manager.link_changed(true);
+    blocked();
+    manager.refresh_peers();
+    assert!(manager.routes_authoritative());
+    assert!(manager.acquire(lan).unwrap().is_none());
+}
+
 struct Session(Fake);
 impl NetBirdSdk for Fake {
     type Session = Session;
@@ -150,7 +187,12 @@ impl NetBirdSession for Session {
         Some(LOCAL)
     }
     fn peer_count(&self) -> usize {
-        usize::MAX
+        match self.0.state.lock().unwrap().fail {
+            "one" => 1,
+            "empty" => 0,
+            "partial" => 2,
+            _ => usize::MAX,
+        }
     }
     fn peer(&self, i: usize) -> Option<(Ipv4Addr, String, String)> {
         assert!(i < 256);

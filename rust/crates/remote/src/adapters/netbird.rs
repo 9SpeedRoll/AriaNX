@@ -225,6 +225,25 @@ impl<S: NetBirdSdk> Provider for NetBirdProvider<S> {
             });
         }
     }
+    fn routes_authoritative(&self) -> bool {
+        let Some(running) = &self.running else {
+            return false;
+        };
+        let session = running.session.lock().unwrap();
+        // The SDK pump can change ownership between one-second mesh refreshes.
+        // A truncated or partially unreadable table cannot exclude an address.
+        if !session.ready() {
+            return false;
+        }
+        let count = session.peer_count();
+        count > 0
+            && count == self.peers.len()
+            && self.peers.iter().enumerate().all(|(i, peer)| {
+                session
+                    .peer(i)
+                    .is_some_and(|(ip, id, _)| peer.id == id && peer.addresses.as_slice() == [ip])
+            })
+    }
     fn routes(&self) -> Routes<'_> {
         Routes::NetBird(&self.peers)
     }

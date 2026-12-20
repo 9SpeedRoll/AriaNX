@@ -185,6 +185,14 @@ impl Provider for RustProvider {
     fn ready(&self) -> bool {
         self.local_address().is_some()
     }
+    fn routes_authoritative(&self) -> bool {
+        self.ready()
+            && !self.peers.is_empty()
+            && self.worker.as_ref().is_some_and(|worker| {
+                let status = worker.snapshots.lock().unwrap();
+                !status.failed && status.latest.is_none()
+            })
+    }
     fn authorized(&self, target: &Target) -> bool {
         self.request(Command::Verify(target.clone())).is_ok()
     }

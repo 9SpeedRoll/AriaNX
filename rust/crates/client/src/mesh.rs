@@ -103,6 +103,7 @@ mod native {
 struct Snapshot {
     generation: u64,
     pending: bool,
+    waiting_for_routes: bool,
     closed: bool,
     dirty: bool,
     status: MeshStatus,
@@ -177,7 +178,8 @@ impl Mesh {
     }
 
     pub fn pending(&self) -> bool {
-        self.snapshot.lock().unwrap().pending
+        let state = self.snapshot.lock().unwrap();
+        state.pending || state.waiting_for_routes
     }
     #[cfg(test)]
     pub(crate) fn set_pending_for_test(&self, pending: bool) {
@@ -256,6 +258,7 @@ impl Mesh {
             }
             state.generation += 1;
             state.pending = true;
+            state.waiting_for_routes = false;
             state.dirty = true;
             state.candidates.clear();
             state.status = MeshStatus {
@@ -390,7 +393,7 @@ fn run(manager: Manager, slot: Slot, snapshot: Shared, rx: mpsc::Receiver<Comman
             }
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        let (mut status, candidates) = refresh(&manager);
+        let (mut status, candidates, waiting_for_routes) = refresh(&manager);
         let mut state = snapshot.lock().unwrap();
         if state.generation == current && !state.closed {
             status.default_wireguard_path = state.status.default_wireguard_path.clone();
@@ -398,6 +401,7 @@ fn run(manager: Manager, slot: Slot, snapshot: Shared, rx: mpsc::Receiver<Comman
             state.dirty |=
                 state.pending || state.status != status || state.candidates != candidates;
             state.pending = false;
+            state.waiting_for_routes = waiting_for_routes;
             state.status = status;
             state.candidates = candidates;
         }
@@ -407,7 +411,7 @@ fn run(manager: Manager, slot: Slot, snapshot: Shared, rx: mpsc::Receiver<Comman
 }
 
 // Called only by the lifecycle worker, serialized with selection and shutdown.
-fn refresh(manager: &Manager) -> (MeshStatus, Vec<DiscoveryCandidate>) {
+fn refresh(manager: &Manager) -> (MeshStatus, Vec<DiscoveryCandidate>, bool) {
     let active = manager.active_provider();
     if active == Some(ProviderId::Tailscale) && !manager.available(ProviderId::Tailscale) {
         // A terminal failure after startup must also invalidate leases and
@@ -420,10 +424,11 @@ fn refresh(manager: &Manager) -> (MeshStatus, Vec<DiscoveryCandidate>) {
                 ..Default::default()
             },
             vec![],
+            false,
         );
     }
     manager.refresh_peers();
-    let ready = manager.ready();
+    let ready = manager.routes_authoritative();
     let mut status = MeshStatus {
         active_provider: active.map(|id| id as i32),
         address: manager
@@ -486,7 +491,7 @@ fn refresh(manager: &Manager) -> (MeshStatus, Vec<DiscoveryCandidate>) {
             }
         }
     }
-    (status, candidates)
+    (status, candidates, active.is_some() && !ready)
 }
 
 /// Move this into the console job before discovery or adding a host.
@@ -596,7 +601,8 @@ mod tests {
         assert_eq!(manager.select(id, |_| {}), TunnelStatus::Running);
         let lease = manager.acquire_peer(id, "pc", "127.0.0.1").unwrap();
         manager.poll();
-        let (status, peers) = refresh(&manager);
+        let (status, peers, waiting) = refresh(&manager);
+        assert!(!waiting);
         assert_eq!(manager.status(), TunnelStatus::Stopped);
         assert_eq!(manager.active_provider(), None);
         assert_eq!(manager.selection().provider, id);
