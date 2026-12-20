@@ -538,6 +538,12 @@ impl Console {
     }
 
     fn checked_quit(&mut self, index: usize, app_id: i32, uuid: String) -> Result<()> {
+        let apps = self.apps.as_ref().ok_or("Not connected")?;
+        let mut matches = apps.apps.iter().filter(|app| app.id == app_id);
+        let Some(app) = matches.next().filter(|_| matches.next().is_none()).cloned() else {
+            self.refresh()?;
+            return Err("Running app changed. Check Applications.".into());
+        };
         let target = self.library.target(index)?;
         self.start("Checking the running app and quitting...", move |cancel| {
             // Cancel requests have no app ID. Recheck over the pinned channel
@@ -546,6 +552,10 @@ impl Console {
                 if host.info().current_game != app_id || host.info().current_game_uuid != uuid {
                     return Err("Running app changed. Check Applications.".into());
                 }
+                // A host may recycle an ID without publishing a session UUID.
+                // Confirm the unique title and app UUID, then read the running
+                // session once more before issuing the unqualified /cancel.
+                host.revalidate_launch(app_id, Some(&app), None, &cancel)?;
                 cancel.check()?;
                 host.cancel()
             });
@@ -1703,7 +1713,8 @@ mod tests {
             respond(accept(&http), "serverinfo", &info);
             respond(accept(&http), "serverinfo", &info);
             respond(tls(), "serverinfo", &info);
-            for (round, game) in [7, 7, 7, 7, 7, 8, 8, 7, 7, 0].into_iter().enumerate() {
+            let apps = r#"<root status_code="200"><App><ID>7</ID><AppTitle>Desktop</AppTitle></App></root>"#;
+            for (round, game) in [7, 7, 7, 7, 7, 8, 8, 7, 7, 7, 7, 0].into_iter().enumerate() {
                 let data = info.replace("0</currentgame>", &format!("{game}</currentgame>"));
                 respond(accept(&http), "serverinfo", &data);
                 if round == 1 {
@@ -1718,16 +1729,18 @@ mod tests {
                 respond(tls(), "serverinfo", &data);
                 match round {
                     3 | 5 => (), // UUID or ID changed. No /cancel.
-                    8 => respond(
-                        tls(),
-                        "cancel",
-                        r#"<root status_code="200"><cancel>1</cancel></root>"#,
-                    ),
-                    _ => respond(
-                        tls(),
-                        "applist",
-                        r#"<root status_code="200"><App><ID>7</ID><AppTitle>Desktop</AppTitle></App></root>"#,
-                    ),
+                    // Reassigned ID without a session UUID. No /cancel.
+                    8 => respond(tls(), "applist", &apps.replace("Desktop", "Other")),
+                    10 => {
+                        respond(tls(), "applist", apps);
+                        respond(tls(), "serverinfo", &data);
+                        respond(
+                            tls(),
+                            "cancel",
+                            r#"<root status_code="200"><cancel>1</cancel></root>"#,
+                        );
+                    }
+                    _ => respond(tls(), "applist", apps),
                 }
             }
         });
@@ -1857,6 +1870,10 @@ mod tests {
         ui.input(Y).unwrap(); // Do not issue a second manual refresh.
         wait(&mut ui);
         assert!(ui.render().contains("Search  Desk"));
+        ui.input(MINUS).unwrap();
+        ui.input(A).unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("Application changed"));
         ui.input(MINUS).unwrap();
         ui.input(A).unwrap();
         wait(&mut ui);
