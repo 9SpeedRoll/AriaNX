@@ -267,6 +267,14 @@ impl ArtWorker {
         }
     }
 
+    pub(crate) fn pending(&self) -> bool {
+        self.active.is_some()
+            || self
+                .slots
+                .iter()
+                .any(|s| s.visible && s.art.is_none() && s.retry.is_some())
+    }
+
     /// Poll every input tick, including when idle. True means rebuild the page.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;

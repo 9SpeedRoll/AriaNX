@@ -13,7 +13,7 @@ use artemis_client::{
     playing_input::PlayingInput,
 };
 use artemis_pad::Pads;
-use artemis_playback::{Options, Player};
+use artemis_playback::Options;
 use artemis_settings::Settings;
 use artemis_stream::Input;
 use artemis_stream::{AudioRenderer, OpusConfig, HEVC_MAIN10, STEREO};
@@ -81,13 +81,13 @@ fn video(window: &Window) -> Result<()> {
             return Err("Fixture rejected".into());
         }
     }
-    let mut player = Player::new(
+    let mut player = crate::player(
         receiver,
         Options {
             threads: 1,
             ..Default::default()
         },
-    );
+    )?;
     player.set_pacing(
         artemis_playback::telemetry::Pacing::LowLatency,
         window.refresh(),
@@ -107,7 +107,7 @@ fn video(window: &Window) -> Result<()> {
             )
             .into());
         }
-        sleep(Duration::from_millis(2));
+        player.wait_for_video(Duration::from_millis(2));
     };
     let image = next
         .frame
@@ -333,6 +333,8 @@ fn controls(ui: &Ui) -> Result<()> {
     if !hud.refresh(ui, &mut menu, false, false)? {
         return Err("Performance overlay did not clear".into());
     }
+    // Quick Actions opens on Disconnect. Move to Show keyboard first.
+    tap(&mut menu, 81)?;
     tap(&mut menu, 40)?;
     let mode = artemis_display::Mode::Handheld;
     let grid = menu.keyboard_frame(mode).ok_or("Missing keyboard grid")?;
@@ -447,5 +449,86 @@ fn controls(ui: &Ui) -> Result<()> {
     }
     input.disconnect(|p| packets.input(p));
     menu.shutdown(|| {})?;
+    Ok(())
+}
+
+/// Matched local replay for the old SDL loop and the interactive loop.
+/// Includes real software HEVC decoding. No GPU, network or scanout.
+#[cfg(feature = "interactive")]
+pub fn replay() -> Result<()> {
+    use artemis_playback::{
+        channel,
+        telemetry::{Pacing, PassTimes},
+        Player,
+    };
+    use std::thread;
+    // Match the native window lifetime and timer policy without touching a host.
+    let _window = Window::open(true)?;
+
+    const FRAME: &[u8] = include_bytes!("../../decoder/tests/data/red.hevc");
+    for interactive in [false, true, true, false] {
+        let (tx, rx) = channel(4).ok_or("Invalid replay queue")?;
+        let options = Options {
+            threads: 1,
+            low_delay: true,
+            ..Default::default()
+        };
+        let mut player = if interactive {
+            Player::interactive(rx, options)?
+        } else {
+            Player::new(rx, options)
+        };
+        player.set_pacing(Pacing::LowLatency, 60);
+        if !tx.configure(HEVC_MAIN10, 64, 48, 60) {
+            return Err("Replay requires HEVC Main10".into());
+        }
+        tx.begin();
+        let epoch = Instant::now();
+        let producer = thread::spawn(move || {
+            for i in 0..240 {
+                // Repeating 0..3 ms arrival jitter. The same access unit is independently decodable.
+                let target = Duration::from_micros(i * 16667 + (i * 877) % 3001);
+                thread::sleep(target.saturating_sub(epoch.elapsed()));
+                if !tx.enqueue(i as i32 + 1, true, i * 16667, std::iter::once(FRAME)) {
+                    return Err("Replay queue overflow");
+                }
+            }
+            Ok(())
+        });
+        let mut waits = Vec::new();
+        let mut total = Vec::new();
+        let mut gaps = Vec::new();
+        let mut last = Instant::now();
+        while epoch.elapsed() < Duration::from_millis(4150) {
+            gaps.push(last.elapsed().as_micros());
+            last = Instant::now();
+            if let Some(frame) = player
+                .pump_prepared(|_| true)
+                .map_err(|_| "Replay decode failed")?
+            {
+                let timing = frame.decoded.timing;
+                waits.push((frame.selected - timing.decode_done).as_micros());
+                total.push((frame.selected - timing.network_complete).as_micros());
+                player.presented(frame, false, PassTimes::default(), None);
+            } else {
+                player.wait_for_video(Duration::from_millis(2));
+            }
+        }
+        producer.join().map_err(|_| "Replay producer failed")??;
+        if waits.is_empty() {
+            return Err("Replay did not produce a frame".into());
+        }
+        waits.sort_unstable();
+        total.sort_unstable();
+        gaps.sort_unstable();
+        println!(
+            "owner_interval_us p95={} max={}",
+            gaps[gaps.len() * 95 / 100],
+            gaps.last().unwrap()
+        );
+        let n = waits.len();
+        println!("interactive={interactive} selected={n}/240 decode_to_selection_us p50={} p95={} arrival_to_selection_us p50={} p95={}",
+            waits[n/2], waits[n*95/100], total[n/2], total[n*95/100]);
+    }
     Ok(())
 }

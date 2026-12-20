@@ -241,8 +241,16 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         }
         Some(page)
     }
-    /// Draw the keyboard on the existing stream layer. Call on page or mode
-    /// changes only. Other panels (including the language picker) use Layer.
+    /// Accept desktop actions on the stream owner. Consume inside frame() so
+    /// release handling, neutral input and the ordinary effect queue still apply.
+    pub fn frontend_action(&mut self, action: display::Action) {
+        self.view.pending = Some(action);
+    }
+    pub fn frontend_keys(&self) -> Vec<Vec<&'static str>> {
+        self.view.frontend_keys()
+    }
+
+    /// Draw the keyboard for platforms with a native stream layer.
     pub fn keyboard_frame(&mut self, mode: display::Mode) -> Option<&display::Frame> {
         self.view
             .keyboard_frame(mode, &self.model.live().profile, self.catalog.as_deref())

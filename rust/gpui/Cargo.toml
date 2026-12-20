@@ -1,0 +1,28 @@
+[package]
+name = "aria"
+version = "1.5.43"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+artemis-ui = { path = "../crates/ui" }
+artemis-locale = { path = "../crates/locale" }
+zeroize = "1"
+gpui = { package = "gpui-ce", version = "0.2.2" }
+gpui_platform = { package = "gpui_ce_platform", version = "0.1.0" }
+artemis-desktop = { path = "../crates/desktop", features = ["interactive"] }
+artemis-client = { path = "../crates/client" }
+artemis-display = { path = "../crates/display" }
+artemis-host-ui = { path = "../crates/host-ui" }
+
+artemis-discovery = { path = "../crates/discovery" }
+if-addrs = "0.14"
+tempfile = "3"
+async-channel = "2"
+image = { version = "0.25", default-features = false }
+
+[profile.release]
+opt-level = 3
+debug = false

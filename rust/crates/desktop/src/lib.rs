@@ -5,6 +5,9 @@
 /// Mobile launchers can supply platform services without constructing command
 /// line arguments or changing the caller's working directory/environment.
 pub trait Platform {
+    fn frontend(&self) -> Option<&dyn StreamFrontend> {
+        None
+    }
     fn home(&self) -> Option<PathBuf> {
         None
     }
@@ -37,18 +40,21 @@ pub fn run_embedded(platform: &dyn Platform) -> Result<()> {
 mod devices;
 mod fixture;
 use artemis_client::hud;
+#[cfg(feature = "interactive")]
+pub use fixture::replay;
 mod dashboard;
 mod media;
 mod sdl;
 mod ui;
 
 use artemis_client::{
+    about::About,
     console::{Action, Console},
     control::Result,
     hosts::Library,
     preferences::{Applets, Outcome, Preferences, Reply},
 };
-use artemis_display::{Action as Gesture, Layout};
+use artemis_display::{Action as Gesture, Layout, Page};
 use artemis_host_ui::{keys::*, ProfileAction};
 use artemis_ui::{presentation::KeyboardRequest, Effect};
 use sdl::{Event, Window};
@@ -197,9 +203,52 @@ fn run(ui: &mut Ui, console: &mut Console) -> Result<()> {
     }
 }
 
+fn player(
+    receiver: artemis_playback::Receiver,
+    options: artemis_playback::Options,
+) -> Result<artemis_playback::Player> {
+    #[cfg(feature = "interactive")]
+    {
+        let mut player = artemis_playback::Player::interactive(receiver, options)?;
+        player.set_adaptive_reserve(
+            std::env::var_os("ARIA_ADAPTIVE_RESERVE").as_deref() == Some(std::ffi::OsStr::new("1")),
+        );
+        Ok(player)
+    }
+    #[cfg(not(feature = "interactive"))]
+    Ok(artemis_playback::Player::new(receiver, options))
+}
+
 fn action(ui: &mut Ui, console: &mut Console) -> Result<bool> {
-    match console.take_action() {
-        Some(Action::Keyboard { title, initial }) => {
+    let Some(request) = console.take_action() else {
+        return Ok(true);
+    };
+    dispatch(ui, console, request)
+}
+
+/// Distinct from raw controller inputs and from a closed control channel.
+pub const DISCONNECT: u64 = u64::MAX - 1;
+
+/// A frontend may draw the whole stream interface outside SDL. A full channel
+/// must return false, so a slow UI never delays input sampling or presentation.
+pub trait StreamFrontend {
+    fn publish(&self, page: Page, keys: Vec<Vec<&'static str>>, activate: bool) -> bool;
+    fn command(&self) -> Option<Gesture>;
+}
+
+/// The only Aria request allowed to create a native video surface.
+#[cfg(feature = "interactive")]
+pub fn run_stream(console: &mut Console, request: Action, platform: &dyn Platform) -> Result<bool> {
+    if !matches!(request, Action::Launch { .. }) || platform.frontend().is_none() {
+        return Err("Expected an Aria video session".into());
+    }
+    let window = Window::open_titled(false, c"Aria | Video", true)?;
+    let mut ui = Ui::new(window, platform);
+    dispatch(&mut ui, console, request)
+}
+fn dispatch(ui: &mut Ui, console: &mut Console, request: Action) -> Result<bool> {
+    match request {
+        Action::Keyboard { title, initial } => {
             let request = KeyboardRequest {
                 title,
                 initial,
@@ -218,23 +267,24 @@ fn action(ui: &mut Ui, console: &mut Console) -> Result<bool> {
                 }
             }
         }
-        Some(Action::About) => return about(ui, console),
-        Some(Action::Preferences { host }) => {
+        Action::About => return about(ui, console),
+        Action::Preferences { host } => {
             let shortcut = console.take_profile_action();
-            return preferences(ui, console.library_mut(), host, shortcut);
+            let tab = console.take_settings_tab();
+            return preferences(ui, console.library_mut(), host, shortcut, tab);
         }
-        Some(Action::Web(url)) => {
+        Action::Web(url) => {
             if !ui.window.web(&url) {
                 console.error("Browser unavailable. Scan the QR code to open host settings.");
             }
         }
-        Some(Action::Launch {
+        Action::Launch {
             host,
             app,
             profile,
             encrypted,
             input_only,
-        }) => {
+        } => {
             let id = app.id;
             let uuid = if host.info().current_game == id {
                 host.info().current_game_uuid.clone()
@@ -255,7 +305,6 @@ fn action(ui: &mut Ui, console: &mut Console) -> Result<bool> {
                 }
             }
         }
-        None => {}
     }
     Ok(true)
 }
@@ -265,7 +314,7 @@ fn locale() -> String {
 }
 
 fn about(ui: &mut Ui, console: &mut Console) -> Result<bool> {
-    use artemis_client::about::{About, Effect};
+    use artemis_client::about::Effect;
     let catalog = artemis_locale::Catalog::new(
         &console.library_mut().settings.global.app_locale,
         &ui.platform.locale(),
@@ -324,6 +373,7 @@ fn preferences(
     library: &mut Library,
     host: Option<usize>,
     shortcut: Option<ProfileAction>,
+    tab: Option<usize>,
 ) -> Result<bool> {
     let home = library.home().to_owned();
     let mut menu = match host {
@@ -336,6 +386,9 @@ fn preferences(
             &ui.platform.locale(),
         )?,
     };
+    if let (None, Some(index)) = (host, tab) {
+        menu.menu_mut().select_tab(index);
+    }
     let mut notice = None;
     loop {
         if library.mesh.poll() {
@@ -411,7 +464,6 @@ fn preferences(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use artemis_display::Page;
 
     #[test]
     fn url_is_one_argument_and_rejects_option_injection() {

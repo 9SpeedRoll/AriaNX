@@ -366,6 +366,12 @@ impl Console {
         }
     }
 
+    /// Typed navigation for native frontends. Labels can contain host names
+    /// or translated text and must never be used to decide the next action.
+    pub fn browser(&self) -> &Browser {
+        &self.browser
+    }
+
     pub fn take_action(&mut self) -> Option<Action> {
         self.action.take()
     }
@@ -1104,6 +1110,15 @@ impl Console {
             });
         }
         page
+    }
+
+    /// Event-driven frontends can block on user input when all jobs are idle.
+    pub fn needs_poll(&self) -> bool {
+        self.pending.is_some()
+            || self.auto_scan.is_some()
+            || self.shortcut.is_some()
+            || self.network_invalidated
+            || self.art.pending()
     }
 
     pub fn poll_art(&mut self) -> bool {

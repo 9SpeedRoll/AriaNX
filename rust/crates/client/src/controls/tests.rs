@@ -735,6 +735,35 @@ fn simultaneous_touch_release_latches_both_modifiers() {
 }
 
 #[test]
+fn desktop_quick_actions_keyboard_sends_one_press_and_releases_it() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.menu.frontend_action(display::Action::Activate(1));
+    r.frame([]);
+    r.frame([]);
+    assert_eq!(r.menu.model.page(), Page::Keyboard);
+    let keys = r.menu.frontend_keys();
+    let q = keys
+        .iter()
+        .enumerate()
+        .find_map(|(i, row)| {
+            row.iter()
+                .position(|k| k.eq_ignore_ascii_case("q"))
+                .map(|j| 256 * i + j)
+        })
+        .unwrap();
+    r.menu.frontend_action(display::Action::Activate(q));
+    r.frame([]);
+    r.frame([]);
+    assert_eq!(key_packets(&r), [(0x51, true), (0x51, false)]);
+    r.menu.frontend_action(display::Action::Back);
+    r.frame([]);
+    // The keyboard dismisses directly to gameplay.
+    assert_eq!(r.menu.model.page(), Page::Closed);
+    assert!(r.menu.frontend_keys().is_empty());
+}
+
+#[test]
 fn text_applet_waits_for_pending_modifier_release() {
     let mut r = Rig::new(Settings::default());
     r.open();

@@ -88,9 +88,22 @@ fn text(label: impl Into<String>) -> Row {
 
 impl About {
     pub fn new(catalog: &Catalog, version: &str) -> Self {
-        let (updates, summary) = labels(catalog.code());
+        Self::branded(catalog, version, "AriaNX-Rust", labels(catalog.code()).1)
+    }
+
+    pub fn aria(catalog: &Catalog, version: &str) -> Self {
+        Self::branded(
+            catalog,
+            version,
+            "Aria",
+            "Stream games and apps from your PC",
+        )
+    }
+
+    fn branded(catalog: &Catalog, version: &str, name: &str, summary: &str) -> Self {
+        let (updates, _) = labels(catalog.code());
         let title = format!(
-            "AriaNX-Rust v{}   /   9SpeedRoll",
+            "{name} v{}   /   9SpeedRoll",
             version.trim_start_matches('v')
         );
         let mut tabs =
@@ -114,9 +127,9 @@ impl About {
         let about = vec![
             Row::new(updates),
             text(summary),
-            text("AriaNX-Rust  ·  9SpeedRoll"),
+            text(format!("{name}  ·  9SpeedRoll")),
             text("Apollo  ·  Sunshine  ·  Vibepollo"),
-            text("AriaNX-Rust  ·  GPL-3.0"),
+            text(format!("{name}  ·  GPL-3.0")),
         ];
         let mut credits = [
             ("XITRIX", "Moonlight-Switch"),
@@ -203,6 +216,15 @@ mod tests {
     use artemis_host_ui::keys::{A, R};
     use artemis_locale::APP_LOCALES;
 
+    #[test]
+    fn aria_uses_desktop_branding_and_keeps_upstream_attribution() {
+        let mut ui = About::aria(&Catalog::new("en-US", "").unwrap(), "v1.0");
+        let page = ui.display();
+        assert!(page.title.starts_with("Aria v1.0 "));
+        assert!(page.rows[0].label.starts_with("XITRIX"));
+        ui.input(Action::Tab(1));
+        assert!(ui.display().rows[2].label.starts_with("Aria  "));
+    }
     #[test]
     fn bundled_languages_keep_the_fork_publisher_and_upstream_credits() {
         for (locale, _) in APP_LOCALES {

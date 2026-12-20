@@ -120,14 +120,22 @@ impl Video {
             );
             self.pacing = Some(pacing);
         }
-        if !window.size()?.valid() {
+        // Query SDL after draining the decoder. On eligible streams the owner
+        // can pick up a newer picture published during the output-size query.
+        // A minimized window still consumes its normal slots, avoiding a spin.
+        let mut output = None;
+        let scheduled = self.player.pump_prepared(|_| {
+            output = Some(window.size());
+            true
+        });
+        let drawable = output.unwrap_or_else(|| window.size())?.valid();
+        if !drawable {
             // A minimized window cannot produce a draw for the watchdog.
             self.last_frame = Instant::now();
         } else if self.last_frame.elapsed() > Duration::from_secs(15) {
             return Err("Video stopped arriving".into());
         }
         let full = live.profile.force_full_range_video;
-        let scheduled = self.player.pump_scheduled();
         if self.player.is_live() {
             let mut metrics = self.player.metrics();
             metrics.connection_poor = (status >= 0).then_some(status != 0);
@@ -139,13 +147,16 @@ impl Video {
             Ok(_) => return Ok(false),
             Err(_) => return self.retry(),
         };
+        if !drawable {
+            return Ok(false);
+        }
         let Ok(image) = next.frame.to_nv12(full) else {
             self.player.recover();
             return self.retry();
         };
         let layout = image.layout();
         let size = Size::new(layout.width.try_into()?, layout.height.try_into()?);
-        if !self.player.can_redraw(&next) || !window.size()?.valid() {
+        if !self.player.can_redraw(&next) {
             return Ok(false);
         }
         window.video(&image, input.mode, input.transform, &mut self.scratch, None)?;
@@ -245,7 +256,15 @@ pub fn play(
         ],
     );
     page.footer = "Esc  Cancel".into();
-    ui.draw(&page)?;
+    let frontend = ui.platform.frontend();
+    let mut published: Option<(bool, bool, bool)> = None;
+    let mut next_panel = 0;
+    let mut video_shown = frontend.is_none();
+    if let Some(f) = frontend {
+        f.publish(page, vec![], false);
+    } else {
+        ui.draw(&page)?;
+    }
     let window = &ui.window;
     let devices = RefCell::new(Devices::default());
     let pads = Pads::new(SdlPads {
@@ -279,7 +298,7 @@ pub fn play(
             artemis_playback::channel(profile.frames_queue_size.clamp(1, 16) as usize)
                 .ok_or("Invalid video queue length")?;
         let video = Video {
-            player: Player::new(
+            player: crate::player(
                 receiver,
                 Options {
                     hardware: profile.use_hw_decoding,
@@ -287,7 +306,7 @@ pub fn play(
                     low_delay: true,
                     force_full: profile.force_full_range_video,
                 },
-            ),
+            )?,
             source: Size::default(),
             retained: None,
             scratch: vec![],
@@ -326,6 +345,39 @@ pub fn play(
             break Err("Audio device failed".into());
         }
         let now = epoch.elapsed().as_millis() as u64;
+        if let Some(gesture) = frontend.and_then(|f| f.command()) {
+            use artemis_display::Action as G;
+            use artemis_host_ui::keys::{A, B};
+            match gesture {
+                G::Buttons(u64::MAX) => break Ok(End::Exit),
+                G::Buttons(crate::DISCONNECT) => {
+                    break Ok(
+                        if connected
+                            && !input_only
+                            && menu.live().profile.terminate_app_on_disconnect
+                        {
+                            End::Quit
+                        } else {
+                            End::Refresh
+                        },
+                    )
+                }
+                _ if !connected => break Ok(End::Refresh),
+                _ if menu.visible() => {
+                    menu.frontend_action(gesture);
+                    next_panel = 0;
+                }
+                G::Activate(0) | G::Buttons(A) => {
+                    menu.open();
+                    devices.borrow_mut().reset(true);
+                }
+                G::Back | G::Buttons(B) | G::Activate(1) if !video_shown && !input_only => {
+                    break Ok(End::Refresh)
+                }
+                G::Back | G::Buttons(B) | G::Activate(1) => window.raise(),
+                _ => {}
+            }
+        }
         let screen = window.size()?;
         let ready = input_only || video.as_ref().is_some_and(Video::valid);
         if !ready && video.as_mut().is_some_and(|v| v.retained.take().is_some()) {
@@ -336,7 +388,9 @@ pub fn play(
                 window.text(false)?;
                 typing = false;
             }
-            ui.status("Waiting for video")?;
+            if frontend.is_none() {
+                ui.status("Waiting for video")?;
+            }
             hud.invalidate();
         }
         for _ in 0..64 {
@@ -379,7 +433,13 @@ pub fn play(
                 }
             }
             match e {
-                Event::Quit => break 'stream Ok(End::Exit),
+                Event::Quit => {
+                    break 'stream Ok(if frontend.is_some() {
+                        End::Refresh
+                    } else {
+                        End::Exit
+                    })
+                }
                 Event::Redraw => {
                     hud.invalidate();
                 }
@@ -427,6 +487,7 @@ pub fn play(
                     }
                 }
                 _ if typing => {}
+                Event::Finger(..) | Event::Drag(..) if visible && frontend.is_some() => {}
                 _ => {
                     if devices
                         .borrow_mut()
@@ -449,7 +510,7 @@ pub fn play(
             if focused {
                 window.mouse(true)?;
             }
-            if input_only {
+            if input_only && frontend.is_none() {
                 ui.status("Remote input connected")?;
             }
         }
@@ -461,7 +522,11 @@ pub fn play(
             .filter(|v| v.valid())
             .map(|v| v.source)
             .unwrap_or_default();
-        if focused && !typing && !releasing && (ready || menu.visible()) {
+        if (focused || (frontend.is_some() && menu.visible()))
+            && !typing
+            && !releasing
+            && (ready || menu.visible())
+        {
             let capture = input.sample(now);
             match menu.frame(&mut input, capture, &conn, now, frame, screen) {
                 Outcome::Continue => {}
@@ -476,11 +541,20 @@ pub fn play(
             }
             if menu.visible() != visible {
                 visible = menu.visible();
-                window.mouse(!visible)?;
+                window.mouse(focused && !visible)?;
                 devices.borrow_mut().reset(visible);
                 hud.invalidate();
             }
-            if menu.take_applet_returned() && menu.keyboard_frame(Mode::Handheld).is_some() {
+            if menu.take_applet_returned()
+                && (if frontend.is_some() {
+                    !menu.frontend_keys().is_empty()
+                } else {
+                    menu.keyboard_frame(Mode::Handheld).is_some()
+                })
+            {
+                if frontend.is_some() {
+                    window.raise();
+                }
                 window.text(true)?;
                 typing = true;
                 devices.borrow_mut().reset(visible);
@@ -498,12 +572,71 @@ pub fn play(
             // Do not forward gameplay or start rumble while focus is elsewhere.
             for _ in conn.events() {}
         }
-        let redraw = hud.refresh(ui, &mut menu, typing, input_only)?;
+        // The video owner never waits on the frontend. Republish after a
+        // dropped update and limit menu sampling independently of video FPS.
+        let redraw = if let Some(frontend) = frontend {
+            let showing = menu.visible();
+            let diagnostics = menu.live().debug || menu.live().logs;
+            let changed = published != Some((showing, typing, ready));
+            if changed || now >= next_panel && (showing || diagnostics) {
+                let mut page = menu.page().unwrap_or_else(|| {
+                    let title = if typing {
+                        "Typing to host · F9 to finish"
+                    } else if input_only {
+                        "Remote input connected"
+                    } else if ready {
+                        "Streaming"
+                    } else {
+                        "Waiting for video"
+                    };
+                    if showing {
+                        Page::rows("Mouse controls", ["Keyboard"])
+                    } else {
+                        Page::rows(
+                            title,
+                            [
+                                "Quick Actions",
+                                if input_only {
+                                    "Capture keyboard and mouse"
+                                } else if !ready {
+                                    "Cancel connection"
+                                } else {
+                                    "Return to video"
+                                },
+                            ],
+                        )
+                    }
+                });
+                if let Some(v) = &video {
+                    if diagnostics || menu.overlay().page() == artemis_overlay::Page::Performance {
+                        let m = v.player.metrics();
+                        let d = &m.snapshot.decode;
+                        page.footer_status = true;
+                        page.footer=format!("Received {:.1} fps    ·    Decoded {:.1} fps    ·    {:.1} Mbps    ·    {} presented    ·    {} skipped",d.received_fps,d.decoded_fps,d.video_mbps,m.presented,m.snapshot.queue.skipped);
+                    }
+                }
+                let activate = showing && !published.is_some_and(|(prev, _, _)| prev);
+                if frontend.publish(page, menu.frontend_keys(), activate) {
+                    if video_shown && !showing && published.is_some_and(|(prev, _, _)| prev) {
+                        window.raise();
+                    }
+                    published = Some((showing, typing, ready));
+                }
+                next_panel = now + if showing { 80 } else { 500 };
+            }
+            false
+        } else {
+            hud.refresh(ui, &mut menu, typing, input_only)?
+        };
         let presented = if let Some(v) = &mut video {
             v.pump(window, &input, &mut menu, now, &mut hud, conn.status())?
         } else {
             false
         };
+        if presented && !video_shown && !menu.visible() {
+            window.raise();
+            video_shown = true;
+        }
         if !presented {
             if redraw {
                 if frame.valid() && video.as_ref().is_some_and(Video::valid) {
@@ -517,7 +650,12 @@ pub fn play(
                     )?;
                 }
             }
-            sleep(Duration::from_millis(2));
+            let budget = Duration::from_millis(2);
+            if let Some(v) = &video {
+                v.player.wait_for_video(budget);
+            } else {
+                sleep(budget);
+            }
         }
     })();
     if typing {

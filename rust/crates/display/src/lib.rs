@@ -174,6 +174,15 @@ impl Page {
             .and_then(|s| QrCode::encode_text(s, QrCodeEcc::Medium).ok());
         self.qr.is_some()
     }
+    pub fn qr_code(&self) -> Option<&QrCode> {
+        self.qr.as_ref()
+    }
+
+    /// Preserve application bars and host groups in desktop grid layouts.
+    pub fn row_lines(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        (0..self.total_lines()).map(|i| self.start(i)..self.start(i + 1))
+    }
+
     pub fn selected(&self) -> Option<usize> {
         self.rows
             .len()

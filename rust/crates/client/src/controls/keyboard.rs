@@ -291,6 +291,75 @@ impl KeyboardView {
         }
     }
 
+    pub(super) fn frontend_keys(&self) -> Vec<Vec<&'static str>> {
+        if self.choosing.is_some() {
+            return vec![];
+        }
+        self.grid
+            .rows
+            .iter()
+            .map(|row| row.iter().map(|cap| self.grid.label(cap.button)).collect())
+            .collect()
+    }
+    pub(super) fn frontend_action(
+        &mut self,
+        m: &mut Overlay,
+        action: display::Action,
+        text: &mut bool,
+        now: u64,
+    ) -> Vec<Effect> {
+        use artemis_host_ui::keys;
+        use display::Action as A;
+        let accept = if m.live().profile.swap_ui_ab {
+            Button::B
+        } else {
+            Button::A
+        };
+        let edge = match action {
+            A::Back | A::Buttons(keys::B) => {
+                if m.live().profile.swap_ui_ab {
+                    Button::A
+                } else {
+                    Button::B
+                }
+            }
+            A::Buttons(keys::UP) => Button::Up,
+            A::Buttons(keys::DOWN) => Button::Down,
+            A::Buttons(keys::LEFT) => Button::Left,
+            A::Buttons(keys::RIGHT) => Button::Right,
+            A::Buttons(keys::A) => accept,
+            A::Activate(i) if self.choosing.is_some() && i < KEYBOARD_LOCALES.len() => {
+                self.choosing = Some(i);
+                accept
+            }
+            A::Activate(i) if self.choosing.is_none() => {
+                let pos = (i / 256, i % 256);
+                if self
+                    .grid
+                    .rows
+                    .get(pos.0)
+                    .and_then(|r| r.get(pos.1))
+                    .is_none()
+                {
+                    return vec![];
+                }
+                self.grid.focus = pos;
+                self.select(pos);
+                self.merge_holds();
+                return vec![];
+            }
+            _ => return vec![],
+        };
+        self.update(
+            m,
+            Some(edge),
+            Pad::default(),
+            &Peripherals::default(),
+            text,
+            now,
+        )
+    }
+
     pub fn update(
         &mut self,
         m: &mut Overlay,

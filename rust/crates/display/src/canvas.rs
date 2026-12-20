@@ -14,6 +14,10 @@ pub struct Art {
 }
 
 impl Art {
+    pub fn dimensions(&self) -> (usize, usize) {
+        (self.w, self.h)
+    }
+
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
     }

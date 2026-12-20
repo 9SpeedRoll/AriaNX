@@ -3,6 +3,7 @@ use artemis_pad::Peripherals;
 
 #[derive(Default)]
 pub(super) struct View {
+    pub(super) pending: Option<display::Action>,
     previous: Buttons,
     repeat: u64,
     touch: display::Touch,
@@ -325,6 +326,52 @@ impl View {
         None
     }
 
+    pub(super) fn frontend_keys(&self) -> Vec<Vec<&'static str>> {
+        self.keyboard
+            .as_ref()
+            .map(|k| k.frontend_keys())
+            .unwrap_or_default()
+    }
+    fn frontend_action(
+        &mut self,
+        m: &mut Overlay,
+        action: display::Action,
+        now: u64,
+    ) -> Vec<Effect> {
+        use artemis_host_ui::keys;
+        use display::Action as A;
+        if let Some(k) = &mut self.keyboard {
+            return k.frontend_action(m, action, &mut self.text, now);
+        }
+        let action = match action {
+            A::Buttons(keys::B) => A::Back,
+            A::Buttons(keys::A) => A::Activate(self.page(m).map_or(0, |(p, _)| p.selected)),
+            A::Buttons(keys::UP) => return m.press(Button::Up),
+            A::Buttons(keys::DOWN) => return m.press(Button::Down),
+            A::Buttons(keys::LEFT) => return m.press(Button::Left),
+            A::Buttons(keys::RIGHT) => return m.press(Button::Right),
+            A::Adjust(i, d) => {
+                self.tap(m, A::Focus(i));
+                return m.press(if d < 0 { Button::Left } else { Button::Right });
+            }
+            other => other,
+        };
+        if self.players.is_some() {
+            self.players = None;
+            return vec![];
+        }
+        if let Some(c) = &self.capture {
+            if action == A::Back {
+                self.capture = None;
+            } else if c.ready && matches!(action, A::Activate(_)) {
+                let c = self.capture.take().unwrap();
+                return m.set_buttons(c.action, c.ids);
+            }
+            return vec![];
+        }
+        self.tap(m, action)
+    }
+
     pub fn update(
         &mut self,
         m: &mut Overlay,
@@ -334,6 +381,9 @@ impl View {
         now: u64,
     ) -> Vec<Effect> {
         use Button::*;
+        if let Some(action) = self.pending.take() {
+            return self.frontend_action(m, action, now);
+        }
         if let Some(keyboard) = self.keyboard.as_mut().filter(|k| k.gameplay()) {
             return keyboard.update(m, None, Pad::default(), peripherals, &mut self.text, now);
         }

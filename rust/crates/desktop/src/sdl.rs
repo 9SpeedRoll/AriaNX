@@ -27,10 +27,11 @@ struct Raw {
 }
 
 extern "C" {
-    fn desktop_open(fixture: i32) -> Handle;
+    fn desktop_open(fixture: i32, title: *const c_char, hidden: i32) -> Handle;
     fn desktop_close(d: Handle);
     fn desktop_closed() -> i32;
     fn desktop_dummy() -> i32;
+    fn desktop_raise(d: Handle);
     fn desktop_focused(d: Handle) -> i32;
     fn desktop_error() -> *const c_char;
     fn desktop_home() -> *mut c_char;
@@ -103,8 +104,12 @@ impl Drop for Window {
 
 impl Window {
     pub fn open(fixture: bool) -> Result<Self> {
+        Self::open_titled(fixture, c"Artemis", false)
+    }
+    pub fn open_titled(fixture: bool, title: &CStr, hidden: bool) -> Result<Self> {
         Ok(Self(
-            NonNull::new(unsafe { desktop_open(fixture.into()) }).ok_or_else(failure)?,
+            NonNull::new(unsafe { desktop_open(fixture.into(), title.as_ptr(), hidden.into()) })
+                .ok_or_else(failure)?,
         ))
     }
     fn handle(&self) -> Handle {
@@ -115,6 +120,9 @@ impl Window {
     }
     pub fn dummy(&self) -> bool {
         unsafe { desktop_dummy() != 0 }
+    }
+    pub fn raise(&self) {
+        unsafe { desktop_raise(self.handle()) }
     }
     pub fn focused(&self) -> bool {
         unsafe { desktop_focused(self.handle()) != 0 }

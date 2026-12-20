@@ -31,7 +31,7 @@ void desktop_close(Desktop *d) {
     SDL_Quit();
 }
 
-Desktop *desktop_open(int fixture) {
+Desktop *desktop_open(int fixture, const char *title, int hidden) {
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     if (fixture &&
         (!SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE) ||
@@ -43,9 +43,9 @@ Desktop *desktop_open(int fixture) {
     Desktop *d = SDL_calloc(1, sizeof(Desktop));
     if (!d) return NULL;
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    if (fixture) flags |= SDL_WINDOW_HIDDEN;
+    if (fixture || hidden) flags |= SDL_WINDOW_HIDDEN;
     if (!SDL_Init(SDL_INIT_VIDEO | (fixture ? 0 : SDL_INIT_GAMEPAD)) ||
-        !SDL_CreateWindowAndRenderer("Artemis", 1280, 720, flags, &d->window, &d->renderer)) {
+        !SDL_CreateWindowAndRenderer(title, 1280, 720, flags, &d->window, &d->renderer)) {
         desktop_close(d);
         return NULL;
     }
@@ -62,6 +62,7 @@ int desktop_dummy(void) {
     const char *video = SDL_GetCurrentVideoDriver();
     return audio && video && !SDL_strcmp(audio, "dummy") && !SDL_strcmp(video, "dummy");
 }
+void desktop_raise(Desktop *d) { SDL_ShowWindow(d->window); SDL_RaiseWindow(d->window); }
 int desktop_focused(Desktop *d) {
     return (SDL_GetWindowFlags(d->window) & SDL_WINDOW_INPUT_FOCUS) != 0;
 }

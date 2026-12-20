@@ -219,7 +219,7 @@ fn label(value: &str, width: usize) -> String {
 
 // Pinned Borealis 8c1f1093 ControllerButton enum and Switch full-pad mapping.
 // Slot 8 is the dedicated Guide/system override, not a physical button.
-const KEYS: [u64; BUTTON_NAMES.len()] = [
+pub const KEYS: [u64; BUTTON_NAMES.len()] = [
     1 << 8,
     1 << 6,
     1 << 4,
@@ -1003,7 +1003,7 @@ impl Preferences {
         self.touch_with(action, library, home, &mut Native)
     }
 
-    fn touch_with(
+    pub fn touch_with(
         &mut self,
         action: Action,
         library: &mut Library,
