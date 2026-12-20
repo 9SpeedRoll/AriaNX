@@ -134,6 +134,12 @@ const RENAMES: &[(&str, &str)] = &[
     ("deadzone_right", "deadzone_stick_right"),
     ("swap_stick_to_dpad", "swap_joycon_stick_to_dpad"),
 ];
+/// The Switch integer sliders discard fractional percentages. Allow for
+/// float error at whole steps such as 53 / 100 and after controller nudges.
+pub fn whole_percent(progress: f32) -> i32 {
+    ((progress.clamp(0., 1.) + f32::EPSILON) * 100.) as i32
+}
+
 const PERCENTAGES: [&str; 4] = [
     "deadzone_left",
     "deadzone_right",

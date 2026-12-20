@@ -83,6 +83,10 @@ fn global_strength_percentages_match_saved_values_while_profiles_keep_precision(
     }
     assert_eq!(profile.draft().rcas_strength, 0.409);
     assert_eq!(profile.draft().rumble_force, 0.409);
+    profile.apply(Volume, Slide(0.53)).unwrap();
+    profile.apply(MouseSpeed, Slide(0.53)).unwrap();
+    assert_eq!(profile.draft().volume, 53);
+    assert_eq!(profile.draft().mouse_speed_multiplier, 53);
     h.s.save(&h.home).unwrap();
     for settings in [&h.s, &Settings::load(&h.home).unwrap()] {
         assert_eq!(settings.stream.rcas_strength, 0.40);

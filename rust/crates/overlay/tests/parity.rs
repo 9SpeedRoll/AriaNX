@@ -290,6 +290,33 @@ fn display_clamps_pan_and_releases_held_input_before_rotation() {
 }
 
 #[test]
+fn live_strength_and_speed_use_the_same_whole_steps_as_settings() {
+    let mut settings = Settings::default();
+    settings.stream.rcas = true;
+    let mut overlay = Overlay::new(
+        &settings,
+        settings.stream.clone(),
+        &host(),
+        Capabilities::default(),
+    );
+    overlay.caps.upscaling = true;
+    overlay.select_tab(Page::Options);
+    for (input, expected) in [(0.409, 0.40), (0.53, 0.53), (1., 1.)] {
+        overlay.slide(RcasStrength, input);
+        assert_eq!(overlay.live().profile.rcas_strength, expected);
+    }
+    overlay.activate(Open(Page::Controllers));
+    overlay.slide(Rumble, 0.409);
+    assert_eq!(overlay.live().profile.rumble_force, 0.40);
+    let mut quick = menu();
+    quick.activate(Open(Page::More));
+    quick.slide(MouseSpeed, 0.409);
+    assert_eq!(quick.live().profile.mouse_speed_multiplier, 40);
+    quick.slide(MouseSpeed, 0.53);
+    assert_eq!(quick.live().profile.mouse_speed_multiplier, 53);
+}
+
+#[test]
 fn live_controls_clear_only_a_conflicting_fsr_preset() {
     let settings = Settings::default();
     let mut profile = settings.stream.clone();

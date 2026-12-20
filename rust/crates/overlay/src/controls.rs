@@ -1,5 +1,5 @@
 use super::*;
-use artemis_settings::{PointerMode, ScaleMode};
+use artemis_settings::{whole_percent, PointerMode, ScaleMode};
 
 fn cycle<T: Copy + PartialEq>(current: T, values: &[T], forward: bool) -> T {
     let i = values.iter().position(|v| *v == current).unwrap_or(0);
@@ -34,11 +34,11 @@ impl Overlay {
         let zoom = &mut self.live.zoom;
         match a {
             Volume => p.volume = pad::volume_percent(v, p.volume_amplification) as i32,
-            MouseSpeed => p.mouse_speed_multiplier = (v * 100.).round() as i32,
-            Rumble => p.rumble_force = v,
+            MouseSpeed => p.mouse_speed_multiplier = whole_percent(v),
+            Rumble => p.rumble_force = whole_percent(v) as f32 / 100.,
             DitherStrength => p.dithering_strength = 1. + 9. * v,
             RcasStrength => {
-                p.rcas_strength = v;
+                p.rcas_strength = whole_percent(v) as f32 / 100.;
                 p.clear_mismatched_fsr_preset();
             }
             Zoom => zoom.zoom = 1. + 3. * v,

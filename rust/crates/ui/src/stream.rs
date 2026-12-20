@@ -397,7 +397,7 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
         if named {
             v
         } else {
-            ((v + f32::EPSILON) * 100.).floor() / 100.
+            settings::whole_percent(v) as f32 / 100.
         }
     };
     match (f, e) {
@@ -429,7 +429,7 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
                 p.volume = p.volume.min(100)
             }
         }
-        (Volume, Slide(v)) => p.volume = (v * 100.) as i32,
+        (Volume, Slide(v)) => p.volume = settings::whole_percent(v),
         (CustomResolution, Toggle(v)) => p.custom_resolution_enabled = v,
         (CustomWidth | CustomHeight, Number(n)) => {
             let width = f == CustomWidth;
@@ -502,7 +502,7 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
         (SwapMouseKeys, Toggle(v)) => p.swap_mouse_keys = v,
         (SwapScroll, Toggle(v)) => p.swap_mouse_scroll = v,
         (SwapMouseSticks, Toggle(v)) => p.swap_mouse_sticks = v,
-        (MouseSpeed, Slide(v)) => p.mouse_speed_multiplier = (v * 100.) as i32,
+        (MouseSpeed, Slide(v)) => p.mouse_speed_multiplier = settings::whole_percent(v),
         _ => return Err(Error::Invalid),
     }
     if named && matches!(f, Upscaling | Rcas | RcasStrength) {
