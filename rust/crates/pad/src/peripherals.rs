@@ -26,7 +26,16 @@ impl Finger {
     }
 }
 
-/// Current contacts and mouse, plus keyboard snapshots in chronological order.
+/// Consecutive samples under the same physical button mask.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MouseRun {
+    pub movement: [i32; 2],
+    pub wheel: [i32; 2],
+    pub buttons: u32,
+}
+
+/// Current contacts and final mouse run, plus chronological HID history.
 /// Buttons use the libnx bitmask (left 1, right 2, middle 4).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -38,8 +47,14 @@ pub struct Peripherals {
     pub buttons: u32,
     pub key_count: u32,
     pub touch_count: u32,
+    pub previous_count: u32,
+    pub previous: [MouseRun; 16],
 }
-const _: () = assert!(std::mem::size_of::<Peripherals>() == 904);
+const _: () = {
+    assert!(std::mem::size_of::<MouseRun>() == 20);
+    assert!(std::mem::offset_of!(Peripherals, previous) == 904);
+    assert!(std::mem::size_of::<Peripherals>() == 1224);
+};
 
 impl Peripherals {
     fn contacts(&self) -> &[Finger] {
@@ -296,19 +311,41 @@ impl<B: Backend> Pads<B> {
                 (pad, self.mapping.deadzones)
             });
         let mouse = &mut self.input.mouse;
-        let physical = [1, 4, 2].map(|bit| raw.buttons & bit != 0);
-        ok &= mouse.stream(physical, pad, ctx.mouse, now_ms, &mut emit);
-        let [x, y] = (options.rotate)(raw.movement.map(|v| v as f32 * ctx.mouse.speed()));
-        ok &= mouse.movement(x, y, &mut emit);
-        if raw.wheel != [0, 0] {
-            let [x, y] = raw.wheel.map(|v| v as f32);
-            ok &= mouse.wheel(
-                x,
-                if ctx.mouse.invert_scroll { -y } else { y },
-                now_ms,
-                &mut emit,
-            );
+        let mut run = |sample: MouseRun, pad| {
+            let physical = [1, 4, 2].map(|bit| sample.buttons & bit != 0);
+            ok &= mouse.stream(physical, pad, ctx.mouse, now_ms, &mut emit);
+            let [x, y] = (options.rotate)(sample.movement.map(|v| v as f32 * ctx.mouse.speed()));
+            ok &= mouse.movement(x, y, &mut emit);
+            if sample.wheel != [0, 0] {
+                let [x, y] = sample.wheel.map(|v| v as f32);
+                ok &= mouse.wheel(
+                    x,
+                    if ctx.mouse.invert_scroll { -y } else { y },
+                    now_ms,
+                    &mut emit,
+                );
+            }
+        };
+        // Retain trigger ownership throughout, but sample stick scroll just
+        // once per pad frame. Never replay menu clicks on resume.
+        if !self.paused {
+            let buttons_only = pad.map(|(mut p, dead)| {
+                p.left = [0.; 2];
+                p.right = [0.; 2];
+                (p, dead)
+            });
+            for &earlier in raw.previous.iter().take(raw.previous_count as usize) {
+                run(earlier, buttons_only);
+            }
         }
+        run(
+            MouseRun {
+                movement: raw.movement,
+                wheel: raw.wheel,
+                buttons: raw.buttons,
+            },
+            pad,
+        );
 
         let mut contact = |p: Finger, phase| {
             let [x, y] = p.normalized();

@@ -13,7 +13,7 @@ pub use sample::{MotionSample, Sample};
 mod controls;
 mod peripherals;
 mod usb;
-pub use peripherals::{Finger, FrameOptions, LocalEvent, Peripherals};
+pub use peripherals::{Finger, FrameOptions, LocalEvent, MouseRun, Peripherals};
 pub use usb::{usb_to_vk, Keys};
 
 /// Match InputManagerLegacy.inc's unknown controller type and rumble,

@@ -138,7 +138,44 @@ static void unsupported_pad(void) {
     artemis_pad_close();
 }
 
+static void mouse_history(void) {
+    Peripherals frame;
+    assert(!artemis_pad_open());
+    assert(mouse_enabled && !keyboard_enabled && !touch_enabled);
+    mouse_samples = 17;
+    for (size_t i = 0; i < mouse_samples; ++i)
+        mouse_ring[i] = (HidMouseState){.sampling_number = 40 - i,
+            .attributes = HidMouseAttribute_IsConnected, .delta_x = 9};
+    artemis_pad_peripherals(&frame);
+    assert(!frame.previous_count && !frame.dx);
+    // Two held samples between polls, followed by an up and a wheel tick.
+    for (size_t i = 0; i < mouse_samples; ++i) mouse_ring[i].sampling_number += 3;
+    mouse_ring[1].buttons = mouse_ring[2].buttons = 1;
+    mouse_ring[0].wheel_delta_y = -1;
+    artemis_pad_peripherals(&frame);
+    assert(frame.previous_count == 1 && frame.previous[0].buttons == 1);
+    assert(frame.previous[0].dx == 18 && frame.previous[0].wheel_y == 0);
+    assert(!frame.buttons && frame.dx == 9 && frame.wheel_y == -1);
+    artemis_pad_peripherals(&frame);
+    assert(!frame.previous_count && !frame.dx && !frame.wheel_y);
+    for (size_t i = 0; i < mouse_samples; ++i) {
+        mouse_ring[i].sampling_number += 17;
+        mouse_ring[i].buttons = (u32)(i % 2);
+    }
+    artemis_pad_peripherals(&frame);
+    assert(frame.previous_count == 16 && !frame.buttons);
+    for (u32 i = 0; i < 16; ++i)
+        assert(frame.previous[i].buttons == i % 2 && frame.previous[i].dx == 9);
+    assert(!artemis_pad_suspend());
+    mouse_ring[0].sampling_number += 2;
+    mouse_ring[1].sampling_number += 2;
+    artemis_pad_peripherals(&frame);
+    assert(!frame.previous_count && !frame.dx && !frame.wheel_y);
+    artemis_pad_close();
+}
+
 int main(void) {
+    mouse_history();
     start_and_handoff();
     joycon_handoff_and_stop_backoff();
     failed_close_and_reopen();

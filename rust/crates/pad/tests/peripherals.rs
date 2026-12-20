@@ -353,6 +353,53 @@ fn a_lift_seen_while_paused_allows_reuse_of_the_touch_id() {
 }
 
 #[test]
+fn short_mouse_drag_and_release_keep_their_motion_and_wheel_order() {
+    let mut p = Pads::new(Fake::default());
+    let mut opts = native();
+    opts.touch.mouse.speed_percent = 100;
+    opts.touch.mouse.swap_buttons = true;
+    p.peripherals.previous_count = 2;
+    p.peripherals.previous[0].movement = [2, 0];
+    p.peripherals.previous[1].buttons = 1;
+    p.peripherals.previous[1].movement = [3, 0];
+    p.peripherals.previous[1].wheel = [0, 1];
+    p.peripherals.movement = [0, 4];
+    assert_eq!(
+        submit(&mut p, &opts).0,
+        [
+            Input::MouseMove(4, 0),
+            mouse(3, true),
+            Input::MouseMove(6, 0),
+            Input::Scroll(120),
+            mouse(3, false),
+            Input::MouseMove(0, 8)
+        ]
+    );
+    p.peripherals = Peripherals::default();
+    assert!(submit(&mut p, &opts).0.is_empty());
+}
+
+#[test]
+fn mouse_history_releases_on_menu_and_ignores_menu_clicks_on_resume() {
+    let mut p = Pads::new(Fake::default());
+    p.peripherals.previous_count = 1;
+    p.peripherals.previous[0].buttons = 1;
+    p.peripherals.buttons = 2;
+    assert_eq!(
+        submit(&mut p, &native()).0,
+        [mouse(1, true), mouse(1, false), mouse(3, true)]
+    );
+    let mut sent = Vec::new();
+    assert!(p.pause(|packet| {
+        sent.push(packet);
+        true
+    }));
+    assert_eq!(sent, [mouse(3, false)]);
+    p.peripherals.buttons = 0;
+    assert!(submit(&mut p, &native()).0.is_empty());
+}
+
+#[test]
 fn physical_mouse_rotates_and_taps_still_work_in_trackpad_mode() {
     let mut p = Pads::new(Fake::default());
     let opts = FrameOptions {

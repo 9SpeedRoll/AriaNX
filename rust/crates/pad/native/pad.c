@@ -2,6 +2,7 @@
 // run on its UI thread, including queued rumble and motion feedback.
 #include <switch.h>
 #include <string.h>
+#include <stddef.h>
 
 // Match the fork's default in ArtemisPlatformFeatures.hpp.
 #ifndef ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START
@@ -309,12 +310,18 @@ u32 artemis_pad_sample(PadSample *out, u32 capacity) {
 
 // Mirrors Peripherals in peripherals.rs. libnx returns newest records first.
 typedef struct {
+    s32 dx, dy, wheel_x, wheel_y;
+    u32 buttons;
+} MouseRun;
+typedef struct {
     struct { u64 bits[4], modifiers; } keys[17];
     struct { u32 id, x, y; } touches[16];
     s32 dx, dy, wheel_x, wheel_y;
-    u32 buttons, key_count, touch_count;
+    u32 buttons, key_count, touch_count, previous_count;
+    MouseRun previous[16];
 } Peripherals;
-_Static_assert(sizeof(Peripherals) == 904, "Rust Peripherals ABI");
+_Static_assert(sizeof(MouseRun) == 20 && offsetof(Peripherals, previous) == 904 &&
+               sizeof(Peripherals) == 1224, "Rust Peripherals ABI");
 
 static s32 sum_delta(s32 a, s32 b) {
     s64 sum = (s64)a + b;
@@ -356,12 +363,25 @@ void artemis_pad_peripherals(Peripherals *out) {
     if (n && (mouse[0].attributes & HidMouseAttribute_IsConnected)) {
         out->buttons = mouse[0].buttons;
         // Do not replay motion accumulated in menus or before stream start.
-        for (size_t i = 0; mouse_seen && i < n && mouse[i].sampling_number > mouse_last; ++i) {
-            if (!(mouse[i].attributes & HidMouseAttribute_IsConnected)) break;
-            out->dx = sum_delta(out->dx, mouse[i].delta_x);
-            out->dy = sum_delta(out->dy, mouse[i].delta_y);
-            out->wheel_x = sum_delta(out->wheel_x, mouse[i].wheel_delta_x);
-            out->wheel_y = sum_delta(out->wheel_y, mouse[i].wheel_delta_y);
+        size_t fresh = 0;
+        while (mouse_seen && fresh < n && mouse[fresh].sampling_number > mouse_last &&
+               (mouse[fresh].attributes & HidMouseAttribute_IsConnected))
+            ++fresh;
+        // Coalesce motion only while the buttons are unchanged. The 17-slot
+        // ring has at most 16 earlier runs and one final (current) run.
+        if (fresh) out->buttons = mouse[fresh - 1].buttons;
+        while (fresh) {
+            const HidMouseState *m = &mouse[--fresh];
+            if (out->buttons != m->buttons) {
+                out->previous[out->previous_count++] = (MouseRun){
+                    out->dx, out->dy, out->wheel_x, out->wheel_y, out->buttons};
+                out->buttons = m->buttons;
+                out->dx = out->dy = out->wheel_x = out->wheel_y = 0;
+            }
+            out->dx = sum_delta(out->dx, m->delta_x);
+            out->dy = sum_delta(out->dy, m->delta_y);
+            out->wheel_x = sum_delta(out->wheel_x, m->wheel_delta_x);
+            out->wheel_y = sum_delta(out->wheel_y, m->wheel_delta_y);
         }
         mouse_last = mouse[0].sampling_number;
         mouse_seen = true;

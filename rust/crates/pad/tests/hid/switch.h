@@ -26,7 +26,7 @@ enum {
     HidNpadStyleTag_NpadJoyDual = 4, HidNpadStyleTag_NpadJoyLeft = 8,
     HidNpadStyleTag_NpadJoyRight = 16, HidNpadStyleSet_NpadStandard = 31,
     HidNpadAttribute_IsLeftConnected = 4, HidNpadAttribute_IsRightConnected = 16,
-    HidSixAxisSensorAttribute_IsConnected = 1, HidMouseAttribute_IsConnected = 1,
+    HidSixAxisSensorAttribute_IsConnected = 1, HidMouseAttribute_IsConnected = 2,
     HidTouchAttribute_End = 2, AppletOperationMode_Handheld = 0
 };
 
@@ -111,7 +111,7 @@ typedef struct { u64 sampling_number, keys[4], modifiers; } HidKeyboardState;
 typedef struct { u64 sampling_number; u32 attributes, buttons; s32 delta_x, delta_y, wheel_delta_x, wheel_delta_y; } HidMouseState;
 #define appletGetOperationMode() 1
 #define appletGetAppletResourceUserId() 1u
-#define serviceDispatchIn(service, command, id, ...) ((void)(command), (void)(id), 1u)
+#define serviceDispatchIn(service, command, id, ...) ((void)(id), (u32)((command) != 21))
 #define hidInitializeSevenSixAxisSensor() 1u
 #define hidStartSevenSixAxisSensor() 1u
 #define hidStopSevenSixAxisSensor() ((void)0)
@@ -119,4 +119,10 @@ typedef struct { u64 sampling_number; u32 attributes, buttons; s32 delta_x, delt
 #define hidGetSevenSixAxisSensorStates(out, n, count) 1u
 #define hidGetTouchScreenStates(out, n) (memset(out, 0, sizeof(*(out))), 0u)
 #define hidGetKeyboardStates(out, n) (memset(out, 0, sizeof(*(out)) * (n)), 0u)
-#define hidGetMouseStates(out, n) (memset(out, 0, sizeof(*(out)) * (n)), 0u)
+static HidMouseState mouse_ring[17];
+static size_t mouse_samples;
+static size_t hidGetMouseStates(HidMouseState *out, size_t n) {
+    assert(mouse_samples <= n);
+    memcpy(out, mouse_ring, mouse_samples * sizeof(*out));
+    return mouse_samples;
+}
