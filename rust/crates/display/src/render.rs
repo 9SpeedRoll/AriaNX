@@ -40,6 +40,23 @@ fn panel(f: &mut Frame, r: Rect, fill: Color, edge: usize) {
     f.fill(r.inset(edge), fill)
 }
 
+fn rounded_panel(f: &mut Frame, r: Rect, fill: Color, radius: usize, edge: usize) {
+    f.rounded(r, radius, BLACK);
+    f.rounded(r.inset(edge), radius - edge, fill);
+}
+
+fn highlight(f: &mut Frame, r: Rect, radius: usize) {
+    // A short fading shadow fits in the gap before the next item.
+    for (dy, alpha) in [42, 24, 10].into_iter().enumerate() {
+        let inset = radius + dy;
+        f.shade(
+            Rect(r.0 + inset, r.1 + r.3 + dy, r.2 - 2 * inset, 1),
+            [0, 0, 0, alpha],
+        );
+    }
+    rounded_panel(f, r, FOCUS, radius, 4);
+}
+
 impl Renderer {
     /// Lists and grids clear the target. Overlays dim the supplied opaque
     /// background in place, so a video owner can composite without a window.
@@ -85,9 +102,9 @@ impl Renderer {
                 for (i, r) in page.tab_boxes() {
                     let active = page.current_tab() == i;
                     if page.focused_tab() == Some(i) {
-                        panel(f, r, WHITE, 4);
+                        highlight(f, r, 11);
                     } else if active {
-                        f.fill(r, FOCUS);
+                        f.rounded(r, 11, FOCUS);
                     }
                     if active {
                         f.fill(Rect(r.0 + 8, r.1 + 10, 6, r.3 - 20), BLACK);
@@ -146,18 +163,14 @@ impl Renderer {
             .filter(|_| page.pairing.is_none())
         {
             f.dim();
-            panel(f, Rect(302, 213, 676, 292), PINK, 3);
+            rounded_panel(f, Rect(302, 213, 676, 292), PINK, 14, 3);
             for (i, line) in dialog.message.lines().take(3).enumerate() {
                 self.text
                     .draw(f, Rect(332, 242 + i * 46, 616, 46), line, 30, BLACK);
             }
-            for (r, label, bg) in [
-                (CANCEL, &dialog.cancel, FOCUS),
-                (ACCEPT, &dialog.accept, BUTTON),
-            ] {
-                panel(f, r, bg, 2);
-                self.text.draw(f, r.inset(14), label, 26, BLACK);
-            }
+            rounded_panel(f, CANCEL, FOCUS, 10, 2);
+            rounded_panel(f, ACCEPT, BUTTON, 10, 2);
+            crate::hints::confirmation(&mut self.text, f, page, dialog);
         }
     }
 
@@ -208,7 +221,7 @@ impl Renderer {
     fn line(&mut self, f: &mut Frame, r: Rect, row: &Row, focused: bool, slider: bool) {
         let Rect(x, y, w, h) = r;
         if focused {
-            panel(f, r, FOCUS, 4)
+            highlight(f, r, 11)
         } else {
             f.fill(Rect(x + 6, y + h - 1, w - 12, 1), MUTED)
         }
@@ -258,12 +271,12 @@ impl Renderer {
     }
     fn tile(&mut self, f: &mut Frame, r: Rect, row: &Row, focused: bool, section: bool) {
         let Rect(x, y, w, h) = r;
-        panel(
-            f,
-            r,
-            if focused { FOCUS } else { SIDE },
-            if focused { 5 } else { 1 },
-        );
+        // resources/xml/cells/app_cell.xml uses a 12px face and 15px highlight.
+        if focused {
+            highlight(f, r, 15);
+        } else {
+            rounded_panel(f, r, SIDE, 12, 1);
+        }
         let detail_h = if section || row.detail.is_empty() {
             0
         } else {
@@ -274,22 +287,23 @@ impl Renderer {
             row.art.as_ref().unwrap_or(&self.logo),
         );
         if row.disabled {
-            f.shade(r.inset(6), [74, 74, 74, 160]);
+            f.rounded(r.inset(6), 9, [74, 74, 74, 160]);
         }
         if !row.hide_star {
             let badge = star(r);
             if row.favorite {
                 f.image(badge.inset(4), &self.star);
             } else {
-                f.fill(badge.inset(6), FOCUS);
+                f.rounded(badge.inset(6), 8, FOCUS);
                 self.text.draw(f, badge.inset(9), "☆", 32, MUTED);
             }
         }
         if row.running {
             f.image(Rect(x + 10, y + 12, 44, 44), &self.play)
         }
-        f.shade(
+        f.rounded(
             Rect(x + 6, y + h - 54 - detail_h, w - 12, 48 + detail_h),
+            9,
             [0, 0, 0, 160],
         );
         if detail_h != 0 {

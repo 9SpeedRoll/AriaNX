@@ -1,9 +1,9 @@
 //! Graphical bottom bar. Keep the original strings for console output.
 use crate::{
     canvas::BLACK,
-    layout::{Rect, BACK},
+    layout::{Rect, ACCEPT, BACK, CANCEL},
     text::Text,
-    Frame, Layout, Mode, Page,
+    Confirmation, Frame, Layout, Mode, Page,
 };
 
 // Borealis Hint::getKeyIcon, using the bundled Switch icon font.
@@ -174,6 +174,66 @@ impl Style {
     }
 }
 
+// Settings keep bare dialog labels and already put physical buttons in the
+// footer. Maintenance actions can deliberately require X or Y instead of A.
+fn settings_keys<'a>(footer: &'a str, cancel: &str) -> Option<[&'a str; 2]> {
+    let (back, rest) = footer.split_once(' ')?;
+    let actions = rest.strip_prefix(cancel)?.strip_prefix("  ")?;
+    let accept = token(actions.trim_start());
+    matches!((back, accept), ("A" | "B", "A" | "B" | "X" | "Y")).then_some([back, accept])
+}
+
+fn confirmation_hints<'a>(page: &Page, dialog: &'a Confirmation) -> [Hint<'a>; 2] {
+    let keys = settings_keys(&page.footer, &dialog.cancel);
+    let [back, accept] = keys.unwrap_or(["B", "A"]);
+    [
+        (back, dialog.cancel.as_str()),
+        (accept, dialog.accept.as_str()),
+    ]
+    .map(|(key, label)| {
+        // Browser captions retain their logical prefix through localization.
+        let label = if keys.is_some() {
+            label
+        } else if label == key {
+            ""
+        } else {
+            label
+                .strip_prefix(key)
+                .and_then(|tail| tail.strip_prefix(' '))
+                .map_or(label, str::trim_start)
+        };
+        Hint {
+            icons: legend(key, page.footer_swaps).unwrap(),
+            label,
+        }
+    })
+}
+
+pub(crate) fn confirmation(text: &mut Text, f: &mut Frame, page: &Page, dialog: &Confirmation) {
+    let mode = f.mode();
+    for (r, hint) in [CANCEL, ACCEPT]
+        .into_iter()
+        .zip(confirmation_hints(page, dialog))
+    {
+        let Rect(x, y, w, h) = f.physical(r.inset(14));
+        let mut style = Style {
+            icon: mode.scale(30),
+            label: mode.scale(26),
+            margin: mode.scale(10),
+            gap: 0,
+        };
+        let items = &[hint];
+        for size in [24, 22, 20, 18] {
+            if style.width(text, items) <= w {
+                break;
+            }
+            style.label = mode.scale(size);
+        }
+        let pad = w.saturating_sub(style.width(text, items)) / 2;
+        style.row(text, f, Rect(x + pad, y, w - pad, h), items, false);
+    }
+}
+
 pub(crate) fn draw(text: &mut Text, frame: &mut Frame, page: &Page) {
     let (bounds, back_end) = if page.layout == Layout::Overlay {
         (Rect(62, 615, 460, 60), 184)
@@ -281,6 +341,33 @@ mod tests {
         assert_eq!(actions[1].icons, "\u{e0ed}\u{e0ee}");
         assert_eq!(actions[2].label, "Modifier");
         assert_eq!(actions[3].icons, "\u{e0ef}");
+    }
+
+    #[test]
+    fn confirmation_keeps_physical_settings_keys_and_maps_logical_browser_keys_once() {
+        let mut p = page("");
+        let mut dialog = Confirmation {
+            message: String::new(),
+            cancel: "B  Annuler".into(),
+            accept: "A  Confirmer".into(),
+        };
+        for (swap, expected) in [
+            (false, ["\u{e0e1}", "\u{e0e0}"]),
+            (true, ["\u{e0e0}", "\u{e0e1}"]),
+        ] {
+            p.footer_swaps = [swap, true];
+            let hints = confirmation_hints(&p, &dialog);
+            assert_eq!(hints.map(|h| h.icons), expected);
+            assert_eq!(hints.map(|h| h.label), ["Annuler", "Confirmer"]);
+        }
+        dialog.cancel = "戻る".into();
+        dialog.accept = "A ou B".into();
+        for (key, icon) in [("B", "\u{e0e1}"), ("X", "\u{e0e2}"), ("Y", "\u{e0e3}")] {
+            let p = page(&format!("A 戻る    {key} A ou B"));
+            let [back, accept] = confirmation_hints(&p, &dialog);
+            assert_eq!((back.icons, back.label), ("\u{e0e0}", "戻る"));
+            assert_eq!((accept.icons, accept.label), (icon, "A ou B"));
+        }
     }
 
     #[test]

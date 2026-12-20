@@ -346,6 +346,73 @@ fn sidebar_focus_preserves_the_active_marker_and_suppresses_row_focus() {
 }
 
 #[test]
+fn rounded_focus_has_soft_edges_without_changing_touch_corners() {
+    let mut renderer = Renderer::default();
+    let mut page = Page::rows("Apps", ["Desktop"]);
+    for mode in [Mode::Handheld, Mode::Docked] {
+        let mut f = Frame::new(mode);
+        let scale = |n: usize| n * mode.dimensions().0 / 1280;
+        for (layout, sidebar) in [
+            (Layout::List, false),
+            (Layout::Grid, false),
+            (Layout::Grid, true),
+        ] {
+            page.layout = layout;
+            page.tabs = if sidebar { vec!["Apps".into()] } else { vec![] };
+            page.tab_focus = sidebar.then_some(0);
+            renderer.draw(&mut f, &page);
+            let (left, action) = if sidebar {
+                (40, Action::Tab(0))
+            } else {
+                (48, Action::Activate(0))
+            };
+            assert_eq!(page.hit_test(left, 110), Some(action));
+            let x = scale(left);
+            let y = scale(110);
+            assert_eq!(pixel(&f, x, y), pixel(&f, x - 1, y));
+            assert!((x..x + scale(16)).any(|i| (1..240).contains(&pixel(&f, i, y)[0])));
+            assert_eq!(pixel(&f, x + scale(20), y), [0, 0, 0, 255]);
+            assert_eq!(pixel(&f, x + scale(20), y + scale(6)), [255, 228, 238, 255]);
+        }
+    }
+}
+
+#[test]
+fn swapped_browser_and_physical_settings_render_identical_dialog_actions() {
+    let mut renderer = Renderer::default();
+    for mode in [Mode::Handheld, Mode::Docked] {
+        let mut page = Page::rows("Hosts", ["Studio"]);
+        let mut browser = Frame::new(mode);
+        page.footer_swaps = [true, false];
+        page.confirmation = Some(Confirmation {
+            message: "Supprimer ?".into(),
+            cancel: "B  Annuler".into(),
+            accept: "A  Supprimer".into(),
+        });
+        renderer.draw(&mut browser, &page);
+        page.footer_swaps = [false; 2];
+        page.footer = "A Annuler    B Supprimer".into();
+        page.confirmation = Some(Confirmation {
+            message: "Supprimer ?".into(),
+            cancel: "Annuler".into(),
+            accept: "Supprimer".into(),
+        });
+        let mut settings = Frame::new(mode);
+        renderer.draw(&mut settings, &page);
+        let (w, h) = mode.dimensions();
+        let buttons = (409 * h / 720 * w * 4)..(477 * h / 720 * w * 4);
+        assert!(browser.rgba()[buttons.clone()] == settings.rgba()[buttons]);
+        assert_eq!(page.hit_test(330, 409), Some(Action::Back));
+        assert_eq!(page.hit_test(652, 409), Some(Action::Confirm));
+        page.pairing = Some(pairing("0472"));
+        renderer.draw(&mut browser, &page);
+        page.confirmation = None;
+        renderer.draw(&mut settings, &page);
+        assert!(browser.rgba() == settings.rgba());
+    }
+}
+
+#[test]
 fn only_editable_tracks_draw_a_thumb_at_the_touch_position() {
     let mut page = Page::rows("Editor", ["Bitrate"]);
     page.rows[0].percent = Some(50);
@@ -428,7 +495,9 @@ fn glyphs_badges_host_art_and_video_overlay_are_drawn() {
     f.rgba_mut().fill(255);
     renderer.draw(&mut f, &p);
     assert_eq!(pixel(&f, 1100, 300), [95, 95, 95, 255]);
-    assert_eq!(pixel(&f, 54, 116), [0, 0, 0, 255]);
+    assert_eq!(pixel(&f, 54, 116), [255, 209, 226, 255]);
+    assert_eq!(pixel(&f, 70, 116), [0, 0, 0, 255]);
+    assert_eq!(p.hit_test(54, 116), Some(Action::Activate(0)));
     assert_eq!(p.hit_test(70, 120), Some(Action::Activate(0)));
     assert_eq!(p.hit_test(1100, 300), None);
 }

@@ -120,8 +120,43 @@ impl Frame {
             row[x * 4..(x + w) * 4].as_chunks_mut::<4>().0.fill(color);
         }
     }
-    pub(crate) fn shade(&mut self, r: Rect, color: Color) {
+    /// Keep large opaque spans on the bulk fill path. Compute coverage once
+    /// per corner pixel at native resolution and mirror it to all four corners.
+    pub(crate) fn rounded(&mut self, r: Rect, radius: usize, color: Color) {
         let Rect(x, y, w, h) = self.physical(r);
+        let rad = self.mode.scale(radius).min(w / 2).min(h / 2);
+        for band in [
+            Rect(x, y + rad, w, h - 2 * rad),
+            Rect(x + rad, y, w - 2 * rad, rad),
+            Rect(x + rad, y + h - rad, w - 2 * rad, rad),
+        ] {
+            if color[3] == 255 {
+                self.fill_px(band, color);
+            } else {
+                self.shade_px(band, color);
+            }
+        }
+        for j in 0..rad {
+            let dy = (rad - j) as f32 - 0.5;
+            for i in 0..rad {
+                let dx = (rad - i) as f32 - 0.5;
+                let coverage = (rad as f32 + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.);
+                if coverage == 0. {
+                    continue;
+                }
+                let mut ink = color;
+                ink[3] = (coverage * color[3] as f32).round() as u8;
+                for px in [x + i, x + w - 1 - i] {
+                    self.blend(px, y + j, ink);
+                    self.blend(px, y + h - 1 - j, ink);
+                }
+            }
+        }
+    }
+    pub(crate) fn shade(&mut self, r: Rect, color: Color) {
+        self.shade_px(self.physical(r), color);
+    }
+    fn shade_px(&mut self, Rect(x, y, w, h): Rect, color: Color) {
         for j in y..y + h {
             for i in x..x + w {
                 self.blend(i, j, color)
