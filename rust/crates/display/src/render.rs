@@ -48,10 +48,68 @@ const GREY: Palette = Palette {
     separator: [208, 208, 208, 255],
 };
 
+// Match resources/xml/activity/main.xml. The launcher's JPEG has an opaque
+// background. Keep the PNG's alpha until the header is drawn over its theme.
+static LOGO: std::sync::LazyLock<Art> = std::sync::LazyLock::new(|| {
+    Art::png(include_bytes!("../../../../resources/img/moonlight_96.png")).unwrap()
+});
+const HEADER_ICON: Rect = Rect(44, 16, 60, 60);
+
+fn header_icon(mode: crate::Mode) -> &'static Art {
+    use crate::Mode;
+    use std::sync::LazyLock;
+
+    static HANDHELD: LazyLock<Art> =
+        LazyLock::new(|| filter_logo(Mode::Handheld.scale(HEADER_ICON.2)));
+    static DOCKED: LazyLock<Art> = LazyLock::new(|| filter_logo(Mode::Docked.scale(HEADER_ICON.2)));
+    match mode {
+        Mode::Handheld => &HANDHELD,
+        Mode::Docked => &DOCKED,
+    }
+}
+
+// Integrate each destination pixel's exact footprint. In a common integer
+// grid, a source pixel spans `side` units and a destination pixel spans `src`.
+// Weight colors by alpha so transparent black never darkens the outline.
+fn filter_logo(side: usize) -> Art {
+    let logo = &*LOGO;
+    let src = logo.w;
+    assert_eq!(src, logo.h);
+    let data = logo.pixels.as_chunks::<4>().0;
+    let area = (src * src) as u64;
+    let samples = |i: usize| {
+        let lo = i * src;
+        let hi = lo + src;
+        (lo / side..hi.div_ceil(side))
+            .map(move |s| (s, (hi.min((s + 1) * side) - lo.max(s * side)) as u64))
+    };
+    let mut pixels = vec![0; side * side * 4];
+    for (index, out) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let mut color = [0; 3];
+        let mut alpha = 0;
+        for (y, dy) in samples(index / side) {
+            for (x, dx) in samples(index % side) {
+                let pixel = data[y * src + x];
+                let weight = dx * dy * u64::from(pixel[3]);
+                alpha += weight;
+                for (c, sum) in color.iter_mut().enumerate() {
+                    *sum += weight * u64::from(pixel[c]);
+                }
+            }
+        }
+        out[3] = ((alpha + area / 2) / area) as u8;
+        if out[3] != 0 {
+            for c in 0..3 {
+                out[c] = ((color[c] + alpha / 2) / alpha) as u8;
+            }
+        }
+    }
+    Art::rgba(side, side, pixels).unwrap()
+}
+
 pub struct Renderer {
     palette: Palette,
     pub(crate) text: Text,
-    logo: Art,
     star: Art,
     play: Art,
 }
@@ -61,13 +119,6 @@ impl Default for Renderer {
         Self {
             palette: PINK,
             text: Text::default(),
-            #[cfg(feature = "box-art")]
-            logo: crate::box_art::jpeg(include_bytes!(
-                "../../../../resources/img/moonlight_icon.jpg"
-            ))
-            .unwrap(),
-            #[cfg(not(feature = "box-art"))]
-            logo: Art::png(include_bytes!("../../../../resources/img/moonlight_96.png")).unwrap(),
             star: Art::png(include_bytes!("../../../../resources/img/star.png")).unwrap(),
             play: Art::png(include_bytes!("../../../../resources/img/play.png")).unwrap(),
         }
@@ -131,7 +182,7 @@ impl Renderer {
             crate::hints::draw(&mut self.text, f, page);
         } else {
             f.fill(Rect(0, 0, 1280, 720), self.palette.surface);
-            f.image(Rect(44, 16, 60, 60), &self.logo);
+            f.image(HEADER_ICON, header_icon(f.mode));
             self.text.draw(
                 f,
                 Rect(124, 8, 1106 - reserve.min(1105), 74),
@@ -393,7 +444,7 @@ impl Renderer {
             f.cover(face, art, radius, 54 + detail_h);
         } else {
             // Keep the entire square logo visible until the cover arrives.
-            f.image(Rect(x, y, w, h - 54 - detail_h), &self.logo);
+            f.image(Rect(x, y, w, h - 54 - detail_h), &LOGO);
             f.rounded(
                 Rect(x + 6, y + h - 54 - detail_h, w - 12, 48 + detail_h),
                 9,
