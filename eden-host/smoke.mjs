@@ -54,8 +54,9 @@ async function connect(){
   assert.equal(field(await secure('serverinfo?'),'PairStatus'),'1');
   assert((await secure('applist?')).includes('Resize then disconnect'));
 }
-async function stream(resume){
-  const launch=await secure(resume?'resume?':'launch?appid=11');
+async function stream(resume,repeat=false){
+  const target=repeat?660:65;
+  const launch=await secure(resume?'resume?':repeat?'launch?appid=13':'launch?appid=11');
   const url=new URL(field(launch,'sessionUrl0'));
   let seq=0;
   async function rtsp(cmd,target='/',payload=''){
@@ -85,16 +86,19 @@ async function stream(resume){
   try {
     v.send('PING',ports.video,loop);a.send('PING',ports.audio,loop);
     const start=Date.now();
-    while(Date.now()-start<6500 && (resume?frames.length<65:!status.includes('DISCONNECTED'))) {
+    while(Date.now()-start<(repeat?20000:6500) && (resume||repeat?frames.length<target:!status.includes('DISCONNECTED'))) {
       await new Promise(r=>setTimeout(r,25));
     }
     assert(status.includes('CONNECTED') && audio>0);
-    if(!resume){await end;assert.equal(frames.length,120);assert(status.includes('DISCONNECTED'));}
-    else {assert(frames.length>=65);await secure('cancel?');}
+    if(!resume && !repeat){await end;assert.equal(frames.length,120);assert(status.includes('DISCONNECTED'));}
+    else {assert(frames.length>=target);await secure('cancel?');}
     const sizes=execFileSync('ffprobe',['-v','error','-f','h264','-show_entries','frame=width,height','-of','csv=p=0','pipe:0'],
       {input:Buffer.concat(frames),encoding:'ascii'}).trim().split(/\s+/);
     assert.equal(sizes.length,frames.length);
-    assert(sizes.every((s,i)=>s===(resume||i>=60?'2048,1536':'1280,720')));
+    for(const [i,size] of sizes.entries()){
+      const large=repeat ? Math.floor(i/60)%2===1 : resume || i>=60;
+      assert.equal(size,large?'2048,1536':'1280,720','frame '+(i+1));
+    }
     console.log('Decoded',sizes.length,'frames:',[...new Set(sizes)].join(' -> '));
   }finally{c.stdin.end();v.close();a.close();}
 }
@@ -104,6 +108,7 @@ try{
   assert.equal(field(await secure('serverinfo?'),'currentgame'),'11');
   await stream(true);
   assert.equal(field(await secure('serverinfo?'),'currentgame'),'0');
+  if(process.argv.includes('--resize-stress')) await stream(false,true);
   console.log('PASS pairing, launch, resize, ENet disconnect, resume and cancel');
 }finally{lab.close();}
 
