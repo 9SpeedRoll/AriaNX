@@ -106,15 +106,18 @@ fn read_record(mut file: File, layout: Layout, hosts: &HostLibrary) -> Option<Pe
     } else if version == MAGIC {
         // Version two separates display text from the legacy argv encoding
         // (a literal "&#160;" must not silently become a space).
-        let (url, title, uuid): (String, String, String) = serde_json::from_slice(payload).ok()?;
+        let (url, title, uuid): (String, String, Option<String>) =
+            serde_json::from_slice(payload).ok()?;
         let mut pending = Pending::from_url(&url, hosts)?;
         // The original address can remain valid even if its priority changed.
         // Pending verifies that it still selects one matching saved host.
-        if !pending.request.app_name.is_empty() || !valid_identity(&title, &uuid) {
+        if !pending.request.app_name.is_empty()
+            || !valid_identity(&title, uuid.as_deref().unwrap_or_default())
+        {
             return None;
         }
         pending.request.app_name = title;
-        pending.shortcut_uuid = Some(uuid);
+        pending.shortcut_uuid = uuid;
         pending
     } else {
         return None;
@@ -185,6 +188,41 @@ pub fn create_forwarder(
     app: &App,
     cover: Option<&[u8]>,
 ) -> io::Result<PathBuf> {
+    write_forwarder(
+        source,
+        output_dir,
+        hosts,
+        index,
+        app,
+        Some(&app.uuid),
+        cover,
+    )
+}
+
+pub(crate) fn create_favorite_forwarder(
+    source: &Path,
+    output_dir: &Path,
+    hosts: &HostLibrary,
+    index: usize,
+    app: &App,
+    cover: Option<&[u8]>,
+) -> io::Result<PathBuf> {
+    Pending::favorite(hosts, index, app).ok_or_else(invalid)?;
+    // C++ favorites stored only ID and title. An absent UUID in that file
+    // says nothing about what a live authenticated application will report.
+    let uuid = (!app.uuid.is_empty()).then_some(app.uuid.as_str());
+    write_forwarder(source, output_dir, hosts, index, app, uuid, cover)
+}
+
+fn write_forwarder(
+    source: &Path,
+    output_dir: &Path,
+    hosts: &HostLibrary,
+    index: usize,
+    app: &App,
+    uuid: Option<&str>,
+    cover: Option<&[u8]>,
+) -> io::Result<PathBuf> {
     let host = hosts.list().get(index).ok_or_else(invalid)?;
     let url = launch_url(host, app.id);
     if !valid_identity(&app.name, &app.uuid)
@@ -192,7 +230,7 @@ pub fn create_forwarder(
     {
         return Err(invalid());
     }
-    let payload = serde_json::to_vec(&(url, &app.name, &app.uuid)).map_err(|_| invalid())?;
+    let payload = serde_json::to_vec(&(url, &app.name, uuid)).map_err(|_| invalid())?;
     if payload.len() > MAX_ARGV {
         return Err(invalid());
     }
@@ -243,7 +281,7 @@ pub fn create_forwarder(
             p.host() != index
                 || p.request.app_id != app.id
                 || p.request.app_name != app.name
-                || p.shortcut_uuid.as_ref() != Some(&app.uuid)
+                || p.shortcut_uuid.as_deref() != uuid
         }) {
             return Err(invalid());
         }
@@ -374,6 +412,38 @@ mod tests {
             .unwrap()
             .launch(&hosts, 0, &info, &[app])
             .is_none());
+    }
+
+    #[test]
+    fn offline_shortcut_preserves_migrated_favorites_without_inventing_an_empty_uuid() {
+        let scratch = Scratch::new("migrated");
+        let (mut hosts, game) = sample();
+        let source = fixture(&scratch.0);
+        let mut host = hosts.list()[0].clone();
+        let saved: artemis_library::Favorite =
+            serde_json::from_value(serde_json::json!({"name": game.name, "id": game.id})).unwrap();
+        let selected = saved.selection();
+        assert!(selected.uuid.is_empty());
+        assert!(
+            create_favorite_forwarder(&source, &scratch.0, &hosts, 0, &selected, None).is_err()
+        );
+        host.favorites.push(saved);
+        hosts.upsert(host).unwrap();
+        let path =
+            create_favorite_forwarder(&source, &scratch.0, &hosts, 0, &selected, None).unwrap();
+        let info = artemis_host::parse_server_info(include_str!("../../../host/tests/server.xml"))
+            .unwrap();
+        let link = || from_forwarder(&path, &hosts).unwrap();
+        assert!(link().shortcut_uuid.is_none());
+        let launch = link()
+            .launch(&hosts, 0, &info, std::slice::from_ref(&game))
+            .unwrap();
+        assert_eq!(launch.app.uuid, game.uuid);
+        let renamed = App {
+            name: "Changed".into(),
+            ..game
+        };
+        assert!(link().launch(&hosts, 0, &info, &[renamed]).is_none());
     }
 
     #[test]

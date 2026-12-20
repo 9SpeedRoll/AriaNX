@@ -17,7 +17,11 @@ impl Console {
         let prior = self.apps.as_ref().ok_or("Connection closed.")?;
         let (host, selected) = match &effect {
             Effect::Launch(action) => (action.host, Some(&action.app)),
-            Effect::Forwarder { host, app } => (*host, Some(app)),
+            Effect::Forwarder {
+                host,
+                app,
+                from_favorite: false,
+            } => (*host, Some(app)),
             Effect::Quit { host, app_id } => (*host, App::unique(&prior.apps, *app_id)),
             _ => return Err("Unexpected application action".into()),
         };

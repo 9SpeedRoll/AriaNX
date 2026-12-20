@@ -1102,7 +1102,11 @@ impl Console {
                 self.open_link(link)?;
             }
             Effect::Profile { host, action } => self.profile(host, action)?,
-            Effect::Forwarder { host, app } => {
+            Effect::Forwarder {
+                host,
+                app,
+                from_favorite,
+            } => {
                 let source = self
                     .executable
                     .clone()
@@ -1119,7 +1123,12 @@ impl Console {
                     "Writing shortcut to SD card...",
                     move |cancel| {
                         cancel.check()?;
-                        crate::launch_links::create_forwarder(
+                        let create = if from_favorite {
+                            crate::launch_links::create_favorite_forwarder
+                        } else {
+                            crate::launch_links::create_forwarder
+                        };
+                        create(
                             &source,
                             Path::new("sdmc:/switch"),
                             &hosts,

@@ -2,6 +2,7 @@
 //! This layer never saves a host, initiates pairing or sends a request. Use
 //! Pending::host only for a pinned connection and consume the request once.
 mod shortcut;
+pub(crate) use shortcut::create_favorite_forwarder;
 pub use shortcut::{create_forwarder, from_forwarder};
 
 use crate::address::Address;

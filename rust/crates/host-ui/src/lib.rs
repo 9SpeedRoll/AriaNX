@@ -184,6 +184,7 @@ pub enum Effect {
     Forwarder {
         host: usize,
         app: App,
+        from_favorite: bool,
     },
     Launch(LaunchAction),
     Quit {
@@ -885,7 +886,11 @@ impl Browser {
                 self.prompt(
                     model,
                     format!("Create an hbmenu shortcut for {name}?"),
-                    Effect::Forwarder { host, app },
+                    Effect::Forwarder {
+                        host,
+                        app,
+                        from_favorite: true,
+                    },
                 )
             } else {
                 self.prompt(
@@ -925,6 +930,7 @@ impl Browser {
                         Effect::Forwarder {
                             host: self.host,
                             app: app.clone(),
+                            from_favorite: false,
                         },
                     );
                 }

@@ -422,7 +422,11 @@ fn reorder_alone_preserves_the_selected_app_and_uses_current_server_order() {
         let app = f.apps[7].clone();
         let expected = match key {
             MINUS => Effect::Quit { host: 0, app_id: 1 },
-            STICK_R => Effect::Forwarder { host: 0, app },
+            STICK_R => Effect::Forwarder {
+                host: 0,
+                app,
+                from_favorite: false,
+            },
             _ => Effect::Launch(LaunchAction {
                 host: 0,
                 app,
@@ -864,7 +868,11 @@ mod graphics {
         ui.input(X, m);
         assert!(matches!(
             ui.touch(Action::Confirm, m),
-            Some(Effect::Forwarder { host: 1, .. })
+            Some(Effect::Forwarder {
+                host: 1,
+                from_favorite: true,
+                ..
+            })
         ));
         assert!(matches!(
             ui.touch(Action::Favorite(0), m),
@@ -971,6 +979,7 @@ fn shortcut_from_app_grid_requires_confirmation_and_rechecks_identity() {
         ui.touch(Action::Confirm, model),
         Some(Effect::Forwarder {
             host: 0,
+            from_favorite: false,
             app: fixture.apps[3].clone()
         })
     );
