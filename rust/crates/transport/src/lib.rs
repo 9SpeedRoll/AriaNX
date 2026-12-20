@@ -38,7 +38,8 @@ type Cancellation<'a> = Option<&'a (dyn Fn() -> bool + Sync)>;
 
 pub struct Request<'a> {
     pub url: &'a str,
-    /// None sends GET. Some sends UTF-8 text, including an empty clipboard.
+    /// None sends GET. Some sends UTF-8 text over paired HTTPS only,
+    /// including an empty string to clear the remote clipboard.
     pub body: Option<&'a str>,
     /// Nonzero deadline covering resolution through the last body byte.
     pub timeout_ms: u32,
@@ -145,6 +146,11 @@ impl Transport {
             return Err(Error::Cancelled);
         }
         if request.timeout_ms == 0 || request.connect_timeout_ms == Some(0) {
+            return Err(Error::InvalidRequest);
+        }
+        // Discovery, pairing and cleanup use GET. The only GameStream POST
+        // carries clipboard contents and must never reach a plaintext socket.
+        if self.tls.is_none() && request.body.is_some() {
             return Err(Error::InvalidRequest);
         }
         if request.body.is_some_and(|body| body.len() > MAX_POST_BYTES) {

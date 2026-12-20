@@ -157,25 +157,51 @@ fn only_accepts_success_and_never_follows_redirects() {
 }
 
 #[test]
+fn plaintext_transport_rejects_clipboard_writes_before_dialing() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!(
+        "http://{}/actions/clipboard?type=text",
+        listener.local_addr().unwrap()
+    );
+    for text in ["", "synthetic clipboard"] {
+        let mut req = request(&url);
+        req.body = Some(text);
+        req.timeout_ms = 250;
+        assert_eq!(Transport::plain().send(req), Err(Error::InvalidRequest));
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
 fn cancelling_a_stalled_post_drops_the_connection() {
+    let client = identity();
+    let server = identity();
+    let transport = paired(&client, &server);
+    let config = config(&TLS13, &client, &server.cert, &server.signing_key);
     let cancelled = Arc::new(AtomicBool::new(false));
     let flag = cancelled.clone();
-    let (address, server) = listen(move |mut stream| {
-        let headers = read_request(&mut stream, b"pair");
-        assert!(headers.starts_with("POST /pair HTTP/1.1"));
+    let (address, server) = listen(move |stream| {
+        let mut stream = tls_stream(stream, config);
+        let headers = read_request(&mut stream, b"once");
+        assert!(headers.starts_with("POST /actions/clipboard?type=text HTTP/1.1"));
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\na")
             .unwrap();
+        stream.flush().unwrap();
         thread::sleep(Duration::from_millis(110));
         let start = Instant::now();
         flag.store(true, Ordering::Release);
-        assert_closed(&mut stream);
+        assert_closed(&mut stream.sock);
         assert!(start.elapsed() < Duration::from_millis(120));
     });
-    let url = format!("http://{address}/pair");
+    let url = format!("https://{address}/actions/clipboard?type=text");
     let mut req = request(&url);
-    req.body = Some("pair");
-    let result = Transport::plain().send_cancellable(req, &|| cancelled.load(Ordering::Acquire));
+    req.body = Some("once");
+    let result = transport.send_cancellable(req, &|| cancelled.load(Ordering::Acquire));
     server.join().unwrap();
     assert_eq!(result, Err(Error::Cancelled));
 }
@@ -204,8 +230,8 @@ fn pre_cancel_and_slow_success_do_not_start_extra_requests() {
     );
 
     let (address, server) = listen(|mut stream| {
-        let headers = read_request(&mut stream, b"once");
-        assert!(headers.starts_with("POST /pair HTTP/1.1"));
+        let headers = read_request(&mut stream, b"");
+        assert!(headers.starts_with("GET /pair HTTP/1.1"));
         thread::sleep(Duration::from_millis(125));
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
@@ -213,9 +239,12 @@ fn pre_cancel_and_slow_success_do_not_start_extra_requests() {
         assert_closed(&mut stream);
     });
     let url = format!("http://{address}/pair");
-    let mut req = request(&url);
-    req.body = Some("once");
-    assert_eq!(transport.send_cancellable(req, &|| false).unwrap(), b"ok");
+    assert_eq!(
+        transport
+            .send_cancellable(request(&url), &|| false)
+            .unwrap(),
+        b"ok"
+    );
     server.join().unwrap();
 }
 
