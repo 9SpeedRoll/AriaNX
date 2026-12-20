@@ -549,6 +549,7 @@ fn menu_display(menu: &Menu) -> Page {
             ..Row::default()
         }),
     );
+    page.slider_touch = true;
     page.selected = view.selected;
     page.tabs = view.tabs.into_iter().map(String::from).collect();
     page.tab = view.tab;
@@ -1031,6 +1032,12 @@ impl Preferences {
             Action::Tab(i) => {
                 if self.dialog.is_none() {
                     self.menu.select_tab(i);
+                }
+                return Ok(Outcome::Stay);
+            }
+            Action::Slide(index, position) => {
+                if self.dialog.is_none() {
+                    self.menu.slide_to(index, position)?;
                 }
                 return Ok(Outcome::Stay);
             }
@@ -1548,6 +1555,63 @@ mod tests {
         assert_eq!(t.touch(&mut p, Action::Adjust(i, -1)), Outcome::Stay);
         assert_eq!(p.display().rows[i].percent, Some(start));
         assert_eq!(t.touch(&mut p, Action::Back), Outcome::Close);
+    }
+
+    #[test]
+    fn profile_drag_uses_real_track_and_preserves_viewport_and_global_settings() {
+        let mut t = Test::new("profile-track");
+        let global = t.lib.settings.stream.clone();
+        let original = t.lib.profiles.clone();
+        let mut p = Preferences::profiles_at(&t.lib, 0, ProfileAction::New).unwrap();
+        t.focus(&mut p, Field::Bitrate);
+        let index = p.display().selected;
+        t.stay(&mut p, &[DOWN]);
+        let mut page = p.display();
+        let selected = page.selected;
+        let y = 169 + (index - page.visible_rows().start) * 75;
+        let mut touch = artemis_display::Touch::default();
+        assert_eq!(touch.sample(&mut page, Some((640, y))), None);
+        for (x, expected) in [(1214, 100), (66, 0), (181, 10)] {
+            let action = touch.sample(&mut page, Some((x, y))).unwrap();
+            assert_eq!(t.touch(&mut p, action), Outcome::Stay);
+            page = p.display();
+            assert_eq!(page.selected, selected);
+            assert_eq!(page.rows[index].percent, Some(expected));
+        }
+        assert_eq!(touch.sample(&mut page, None), None);
+        assert_eq!(t.lib.profiles, original);
+        assert_eq!(t.send(&mut p, PLUS).unwrap(), Outcome::Saved(vec![]));
+        let saved = t.lib.profiles.selected_for_host("pc.local").unwrap();
+        assert_eq!(saved.bitrate_kbps, 10500);
+        assert_eq!(ProfileStore::load(&t.home).unwrap(), t.lib.profiles);
+        assert_eq!(t.lib.settings.stream, global);
+    }
+
+    #[test]
+    fn setting_track_respects_modal_cancel_and_non_slider_boundaries() {
+        let mut t = Test::new("global-track");
+        let global = t.lib.settings.stream.clone();
+        let mut p = Preferences::settings(&t.lib).unwrap();
+        t.focus(&mut p, Field::Bitrate);
+        let index = p.display().selected;
+        for stale in [0, usize::MAX] {
+            assert_eq!(t.touch(&mut p, Action::Slide(stale, 0)), Outcome::Stay);
+            assert_eq!(p.display().selected, index);
+        }
+        let mut page = p.display();
+        let y = 169 + (index - page.visible_rows().start) * 75;
+        let mut touch = artemis_display::Touch::default();
+        touch.sample(&mut page, Some((786, y)));
+        let tap = touch.sample(&mut page, None).unwrap();
+        assert_eq!(t.touch(&mut p, tap), Outcome::Stay);
+        assert_eq!(p.display().rows[index].percent, Some(50));
+        t.tap(&mut p, index);
+        assert_eq!(p.display().rows.len(), 3);
+        assert_eq!(t.touch(&mut p, Action::Slide(index, 0)), Outcome::Stay);
+        t.stay(&mut p, &[B]);
+        assert_eq!(p.display().rows[index].percent, Some(50));
+        assert_eq!(t.send(&mut p, B).unwrap(), Outcome::Close);
+        assert_eq!(t.lib.settings.stream, global);
     }
 
     #[test]

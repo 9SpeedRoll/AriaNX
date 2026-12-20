@@ -6,6 +6,8 @@ pub enum Action {
     Activate(usize),
     Favorite(usize),
     Adjust(usize, i8),
+    /// Absolute position in thousandths, so 500 kbps bitrate steps remain reachable.
+    Slide(usize, u16),
     Tab(usize),
     Confirm,
     Back,
@@ -68,10 +70,19 @@ impl Page {
 }
 
 #[derive(Default)]
+enum Motion {
+    #[default]
+    Still,
+    Swipe,
+    Sliding(u16),
+    Cancelled,
+}
+
+#[derive(Default)]
 pub struct Touch {
     start: Option<(usize, usize, Option<Action>, bool)>,
     last: (usize, usize),
-    moved: bool,
+    motion: Motion,
 }
 
 impl Touch {
@@ -79,20 +90,47 @@ impl Touch {
     pub fn sample(&mut self, page: &mut Page, point: Option<(usize, usize)>) -> Option<Action> {
         if let Some((x, y)) = point {
             self.last = (x, y);
-            if let Some((sx, sy, ..)) = self.start {
-                self.moved |= sx.abs_diff(x) > 16 || sy.abs_diff(y) > 16;
-            } else {
+            let Some((sx, sy, target, _)) = self.start else {
                 self.start = Some((x, y, page.hit_test(x, y), page.confirmation.is_some()));
-                self.moved = false;
+                self.motion = Motion::Still;
+                return None;
+            };
+            let (dx, dy) = (sx.abs_diff(x), sy.abs_diff(y));
+            match self.motion {
+                Motion::Still if dx.max(dy) <= 16 => return None,
+                Motion::Still if dy >= dx || !matches!(target, Some(Action::Slide(..))) => {
+                    self.motion = Motion::Swipe;
+                    return None;
+                }
+                Motion::Swipe | Motion::Cancelled => return None,
+                Motion::Still | Motion::Sliding(_) => {}
             }
-            return None;
+            // Once the drag starts, keep its original row even when the finger
+            // crosses another control or leaves the visible track.
+            let Some(Action::Slide(i, _)) = target else {
+                return None;
+            };
+            if page.hit_test(sx, sy) != target {
+                self.motion = Motion::Cancelled;
+                return None;
+            }
+            let (_, row) = page.boxes().find(|(index, _)| *index == i)?;
+            let value = row.track(page.rows[i].art.is_some()).progress(x);
+            if matches!(self.motion, Motion::Sliding(previous) if previous == value) {
+                return None;
+            }
+            self.motion = Motion::Sliding(value);
+            return Some(Action::Slide(i, value));
         }
         let (sx, sy, target, dialog) = self.start.take()?;
         let (x, y) = self.last;
         if dialog != page.confirmation.is_some() {
             return None;
         }
-        if self.moved {
+        if matches!(self.motion, Motion::Sliding(_) | Motion::Cancelled) {
+            return None;
+        }
+        if matches!(self.motion, Motion::Swipe) {
             if dialog || sy.abs_diff(y) < 48 || sx.abs_diff(x) > sy.abs_diff(y) {
                 return None;
             }
@@ -114,7 +152,11 @@ impl Touch {
             };
             return page.focus(line * cols + i % cols);
         }
-        if page.hit_test(x, y) != target {
+        let end = page.hit_test(x, y);
+        if let Some(Action::Slide(i, _)) = target {
+            return end.filter(|a| matches!(a, Action::Slide(j, _) if i == *j));
+        }
+        if end != target {
             return None;
         }
         if let Some(Action::Activate(i) | Action::Favorite(i)) = target {

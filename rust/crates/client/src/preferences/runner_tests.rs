@@ -10,6 +10,7 @@ struct FakeWindow {
     detached: bool,
     resized: Cell<bool>,
     frames: Vec<String>,
+    slider_values: Vec<Option<u8>>,
     writes: Cell<usize>,
     actions: VecDeque<Action>,
 }
@@ -35,6 +36,10 @@ impl Applets for FakeWindow {
 impl Surface for FakeWindow {
     fn show_page(&mut self, page: &Page) -> bool {
         self.frames.push(page.title.clone());
+        self.graphics.get()
+    }
+    fn redraw_slider(&mut self, page: &Page) -> bool {
+        self.slider_values.push(page.rows[page.selected].percent);
         self.graphics.get()
     }
     fn print_console(&self, text: &str) -> bool {
@@ -75,6 +80,33 @@ fn developer_settings(lib: &Library) -> Preferences {
         .unwrap();
     menu.menu_mut().select_tab(tab);
     menu
+}
+
+#[test]
+fn live_drag_redraws_in_place_and_saves_the_last_value() {
+    let mut fixture = Test::new("runner-slider");
+    let mut menu = Preferences::settings(&fixture.lib).unwrap();
+    let index = menu
+        .display()
+        .rows
+        .iter()
+        .position(|r| r.percent.is_some())
+        .unwrap();
+    assert!(menu.menu_mut().focus_row(index));
+    assert_eq!(menu.menu_mut().focused_field(), Some(Field::Bitrate));
+    let mut w = FakeWindow::new([
+        Action::Slide(index, 0),
+        Action::Slide(index, 1000),
+        Action::Slide(index, 100),
+        Action::Buttons(1 << 10),
+    ]);
+    let result = drive(&mut menu, &mut fixture.lib, &mut w, None, &mut |_, _| {
+        Ok(true)
+    });
+    assert!(result.unwrap());
+    assert_eq!(w.frames.len(), 1);
+    assert_eq!(w.slider_values, [Some(0), Some(100), Some(10)]);
+    assert_eq!(fixture.lib.settings.stream.bitrate_kbps, 10500);
 }
 
 #[test]

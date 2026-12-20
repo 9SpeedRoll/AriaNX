@@ -95,6 +95,8 @@ pub struct Page {
     pub layout: Layout,
     pub footer: String,
     pub confirmation: Option<Confirmation>,
+    /// Only editor pages may opt into dragging progress tracks.
+    pub slider_touch: bool,
     qr: Option<QrCode>,
 }
 
@@ -109,6 +111,7 @@ impl Page {
             layout: Layout::List,
             footer: "B  Back       A  Select".into(),
             confirmation: None,
+            slider_touch: false,
             qr: None,
         }
     }

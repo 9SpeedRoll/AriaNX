@@ -6,6 +6,14 @@ impl Rect {
     pub fn inset(self, n: usize) -> Self {
         Self(self.0 + n, self.1 + n, self.2 - 2 * n, self.3 - 2 * n)
     }
+    pub(crate) fn track(self, art: bool) -> Rect {
+        let left = self.0 + 18 + if art { 68 } else { 0 };
+        Rect(left, self.1 + self.3 - 11, self.0 + self.2 - 18 - left, 4)
+    }
+    pub(crate) fn progress(self, x: usize) -> u16 {
+        let offset = x.saturating_sub(self.0).min(self.2);
+        ((offset * 1000 + self.2 / 2) / self.2) as u16
+    }
     pub(crate) fn contains(self, x: usize, y: usize) -> bool {
         x >= self.0 && y >= self.1 && x < self.0 + self.2 && y < self.1 + self.3
     }
@@ -80,6 +88,11 @@ impl Page {
         })
     }
 
+    pub(crate) fn is_slider(&self, i: usize) -> bool {
+        let row = &self.rows[i];
+        self.slider_touch && self.layout == Layout::List && row.percent.is_some() && !row.disabled
+    }
+
     pub fn hit_test(&self, x: usize, y: usize) -> Option<Action> {
         if self.confirmation.is_some() {
             return if CANCEL.contains(x, y) {
@@ -108,6 +121,13 @@ impl Page {
                 if self.layout == Layout::Grid && !self.rows[i].hide_star && star(r).contains(x, y)
                 {
                     return Some(Action::Favorite(i));
+                }
+                if self.is_slider(i) {
+                    let track = r.track(self.rows[i].art.is_some());
+                    // Keep the label and detail text as normal activation targets.
+                    if y >= track.1 - 9 && (track.0 - 6..=track.0 + track.2 + 6).contains(&x) {
+                        return Some(Action::Slide(i, track.progress(x)));
+                    }
                 }
                 return Some(Action::Activate(i));
             }

@@ -44,6 +44,9 @@ pub(crate) fn run(
 
 trait Surface: Applets {
     fn show_page(&mut self, page: &Page) -> bool;
+    fn redraw_slider(&mut self, page: &Page) -> bool {
+        self.show_page(page)
+    }
     fn print_console(&self, text: &str) -> bool;
     fn needs_resize(&self) -> bool;
     fn next(&mut self, page: &mut Page) -> Option<Action>;
@@ -55,6 +58,13 @@ trait Surface: Applets {
 impl Surface for Window {
     fn show_page(&mut self, page: &Page) -> bool {
         self.show(page)
+    }
+    fn redraw_slider(&mut self, page: &Page) -> bool {
+        // Window::show cancels outstanding touches on a page replacement.
+        // This is the same form, so keep the finger captured through redraw.
+        self.0
+            .as_mut()
+            .is_some_and(|display| display.present(page).is_ok())
     }
     fn print_console(&self, text: &str) -> bool {
         use std::io::Write as _;
@@ -184,7 +194,14 @@ fn drive(
                             break Outcome::Stay;
                         }
                     }
-                    break menu.touch_with(action, library, &home, screen)?;
+                    let outcome = menu.touch_with(action, library, &home, screen)?;
+                    if matches!(action, Action::Slide(..)) && matches!(outcome, Outcome::Stay) {
+                        page = menu.display();
+                        if screen.redraw_slider(&page) {
+                            continue;
+                        }
+                    }
+                    break outcome;
                 }
             };
             match outcome {

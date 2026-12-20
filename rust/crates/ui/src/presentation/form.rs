@@ -356,7 +356,36 @@ impl Menu {
             }
         }
     }
-    /// Touch activation of a slider needs both directions, while physical A
+    /// Set a visible track from touch, in thousandths of its width. Keep the
+    /// current focus so the viewport does not jump under a held finger.
+    pub fn slide_to(&mut self, index: usize, position: u16) -> io::Result<()> {
+        if self.closed || self.waiting() || self.modal.is_some() || self.confirming() {
+            return Ok(());
+        }
+        let Some(item) = self.panel.rows.get(index) else {
+            return Ok(());
+        };
+        let Op::Field(field) = item.op else {
+            return Ok(());
+        };
+        if !item.enabled || item.percent.is_none() {
+            return Ok(());
+        }
+        let mut value = f32::from(position.min(1000)) / 1000.;
+        if matches!(field, Field::Volume | Field::MouseSpeed) {
+            // Avoid truncating exact percentages like 29% to the previous step.
+            value = (value + f32::EPSILON).min(1.);
+        }
+        let focus = self.focused_field();
+        self.message.clear();
+        self.change(field, Edit::Slide(value))?;
+        if let Some(previous) = focus {
+            self.panel.focus(&Op::Field(previous));
+        }
+        Ok(())
+    }
+
+    /// Tapping the slider label opens fine adjustment, while physical A
     /// retains its normal one-step increment.
     pub fn open_slider(&mut self) -> bool {
         if self.closed || self.waiting() || self.modal.is_some() {

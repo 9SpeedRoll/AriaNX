@@ -95,7 +95,7 @@ impl Renderer {
             if page.layout == Layout::Grid {
                 self.tile(f, r, row, focused);
             } else {
-                self.line(f, r, row, focused);
+                self.line(f, r, row, focused, page.is_slider(i));
             }
         }
         let lines = page.visible_lines();
@@ -126,7 +126,7 @@ impl Renderer {
             }
         }
     }
-    fn line(&mut self, f: &mut Frame, r: Rect, row: &Row, focused: bool) {
+    fn line(&mut self, f: &mut Frame, r: Rect, row: &Row, focused: bool, slider: bool) {
         let Rect(x, y, w, h) = r;
         if focused {
             panel(f, r, FOCUS, 4)
@@ -168,16 +168,13 @@ impl Renderer {
             );
         }
         if let Some(percent) = row.percent {
-            f.fill(Rect(left, y + h - 11, end - left, 4), SIDE);
-            f.fill(
-                Rect(
-                    left,
-                    y + h - 11,
-                    (end - left) * usize::from(percent.min(100)) / 100,
-                    4,
-                ),
-                BLACK,
-            );
+            let mut track = r.track(row.art.is_some());
+            f.fill(track, SIDE);
+            track.2 = track.2 * usize::from(percent.min(100)) / 100;
+            f.fill(track, BLACK);
+            if slider {
+                f.fill(Rect(track.0 + track.2 - 6, track.1 - 4, 12, 12), BLACK);
+            }
         }
     }
     fn tile(&mut self, f: &mut Frame, r: Rect, row: &Row, focused: bool) {

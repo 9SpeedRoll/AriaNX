@@ -60,9 +60,99 @@ fn gestures_cannot_click_through_dialog_or_swipe() {
     assert_eq!(p.buttons(1), Some(Action::Confirm));
 }
 
+#[test]
+fn tracks_opt_in_without_changing_labels_progress_bars_or_disabled_rows() {
+    let mut p = Page::rows("Editor", ["Bitrate", "Save"]);
+    p.rows[0].percent = Some(75);
+    assert_eq!(p.hit_test(640, 169), Some(Action::Activate(0)));
+    p.slider_touch = true;
+    assert_eq!(p.hit_test(640, 145), Some(Action::Activate(0)));
+    assert_eq!(p.hit_test(640, 244), Some(Action::Activate(1)));
+    assert_eq!(p.hit_test(66, 169), Some(Action::Slide(0, 0)));
+    assert_eq!(p.hit_test(1214, 169), Some(Action::Slide(0, 1000)));
+    let mut touch = Touch::default();
+    assert_eq!(touch.sample(&mut p, Some((638, 168))), None);
+    assert_eq!(touch.sample(&mut p, Some((640, 169))), None);
+    assert_eq!(touch.sample(&mut p, None), Some(Action::Slide(0, 500)));
+    p.tabs = vec!["Settings".into()];
+    assert_eq!(p.hit_test(786, 169), Some(Action::Slide(0, 500)));
+    p.rows[0].disabled = true;
+    assert_eq!(p.hit_test(786, 169), None);
+    p.rows[0].disabled = false;
+    p.layout = Layout::Overlay;
+    assert_eq!(p.hit_test(300, 169), Some(Action::Activate(0)));
+}
+
+#[test]
+fn horizontal_drag_owns_one_slider_until_release_even_offscreen() {
+    let mut p = Page::rows("Editor", ["Slider", "Slider 2", "Submit"]);
+    p.slider_touch = true;
+    p.rows[0].percent = Some(50);
+    p.rows[1].percent = Some(50);
+    let mut t = Touch::default();
+    assert_eq!(t.sample(&mut p, Some((640, 169))), None);
+    assert_eq!(
+        t.sample(&mut p, Some((927, 168))),
+        Some(Action::Slide(0, 750))
+    );
+    assert_eq!(t.sample(&mut p, Some((927, 244))), None);
+    assert_eq!(
+        t.sample(&mut p, Some((usize::MAX, usize::MAX))),
+        Some(Action::Slide(0, 1000))
+    );
+    assert_eq!(t.sample(&mut p, Some((0, 244))), Some(Action::Slide(0, 0)));
+    assert_eq!(
+        t.sample(&mut p, Some((640, 322))),
+        Some(Action::Slide(0, 500))
+    );
+    assert_eq!(t.sample(&mut p, None), None);
+    assert_eq!(t.sample(&mut p, Some((640, 320))), None);
+    assert_eq!(t.sample(&mut p, None), Some(Action::Activate(2)));
+}
+
+#[test]
+fn vertical_swipe_and_cancelled_drag_never_change_a_track() {
+    let mut p = Page::rows("Editor", (0..30).map(|n| n.to_string()));
+    p.slider_touch = true;
+    p.rows[4].percent = Some(10);
+    let mut t = Touch::default();
+    assert_eq!(t.sample(&mut p, Some((640, 469))), None);
+    assert_eq!(t.sample(&mut p, Some((643, 428))), None);
+    assert_eq!(t.sample(&mut p, Some((535, 419))), None);
+    assert_eq!(t.sample(&mut p, Some((640, 169))), None);
+    assert_eq!(t.sample(&mut p, None), Some(Action::Focus(10)));
+    assert_eq!(t.sample(&mut p, Some((640, 169))), None);
+    p.rows[4].disabled = true;
+    assert_eq!(t.sample(&mut p, Some((786, 169))), None);
+    p.rows[4].disabled = false;
+    assert_eq!(t.sample(&mut p, Some((960, 169))), None);
+    assert_eq!(t.sample(&mut p, None), None);
+    assert_eq!(p.selected, 10);
+}
+
 fn pixel(f: &Frame, x: usize, y: usize) -> &[u8] {
     let offset = (y * f.mode().dimensions().0 + x) * 4;
     &f.rgba()[offset..offset + 4]
+}
+
+#[test]
+fn only_editable_tracks_draw_a_thumb_at_the_touch_position() {
+    let mut page = Page::rows("Editor", ["Bitrate"]);
+    page.rows[0].percent = Some(50);
+    let mut renderer = Renderer::default();
+    for (mode, x, y) in [(Mode::Handheld, 640, 166), (Mode::Docked, 960, 249)] {
+        let mut frame = Frame::new(mode);
+        for (enabled, disabled, thumb) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            page.slider_touch = enabled;
+            page.rows[0].disabled = disabled;
+            renderer.draw(&mut frame, &page);
+            assert_eq!(pixel(&frame, x, y) == [0, 0, 0, 255], thumb);
+        }
+    }
 }
 
 #[test]
