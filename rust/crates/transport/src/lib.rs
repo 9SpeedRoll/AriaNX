@@ -70,6 +70,9 @@ pub enum Error {
     CertificateRejected,
     Tls,
     TlsUnavailable,
+    /// The final pinned pairing request was flushed, but the response
+    /// stream ended or timed out before the first HTTP byte.
+    PairReplyLost,
     Http,
     Status(u16),
     ResponseTooLarge,
@@ -89,6 +92,7 @@ impl fmt::Display for Error {
             Self::CertificateRejected => "TLS certificate rejected",
             Self::Tls => "TLS handshake failed",
             Self::TlsUnavailable => "Switch TLS support is disabled",
+            Self::PairReplyLost => "No final pairing response",
             Self::Http => "HTTP exchange failed",
             Self::Status(code) => return write!(f, "HTTP status {code}"),
             Self::ResponseTooLarge => "response exceeded configured limit",

@@ -56,6 +56,8 @@ impl HostKind {
 pub struct ServerInfo {
     pub kind: HostKind,
     pub hostname: String,
+    /// Optional server identifier, independent of the client's uniqueid.
+    pub unique_id: String,
     pub app_version: String,
     pub major_version: u32,
     pub gs_version: String,
@@ -203,6 +205,7 @@ pub fn parse_server_info(xml: &str) -> Result<ServerInfo, Error> {
         permission,
         server_commands,
         hostname: read("hostname"),
+        unique_id: read("uniqueid"),
         gpu_type: read("gputype"),
         mac: read("mac"),
         current_game: if state == "_SERVER_BUSY" {

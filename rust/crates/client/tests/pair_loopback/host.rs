@@ -519,3 +519,108 @@ fn fresh_add_shows_only_one_pin_and_reopens_on_the_paired_identity() {
     drop(ui);
     fs::remove_dir_all(home).unwrap();
 }
+
+#[cfg(feature = "test-switch-transport")]
+#[test]
+fn lost_final_ack_requires_the_same_pinned_client_host_and_positive_status() {
+    use artemis_client::{control::Endpoint, desktop::Desktop};
+    use rustls::pki_types::pem::PemObject;
+    use std::thread;
+
+    enum Case {
+        Paired,
+        Unpaired,
+        ChangedId,
+        Rejected,
+        Partial,
+        Rotated,
+    }
+
+    let server = Identity::generate().unwrap();
+    let client = Identity::generate().unwrap();
+    let replacement = Identity::generate().unwrap();
+    for case in [
+        Case::Paired,
+        Case::Unpaired,
+        Case::ChangedId,
+        Case::Rejected,
+        Case::Partial,
+        Case::Rotated,
+    ] {
+        let http = listen();
+        let https = listen();
+        let endpoint = Endpoint::direct(http.local_addr().unwrap().to_string().parse().unwrap());
+        let port = https.local_addr().unwrap().port();
+        let result = thread::scope(|scope| {
+            scope.spawn(|| {
+                let body = format!(
+                    "<hostname>Studio</hostname><uniqueid>host1</uniqueid>\
+                     <appversion>7.1.431.-1</appversion><currentgame>0</currentgame>\
+                     <state>SUNSHINE_SERVER_FREE</state><ServerCodecModeSupport>1</ServerCodecModeSupport>\
+                     <PairStatus>0</PairStatus><HttpsPort>{port}</HttpsPort>"
+                );
+                let mut probe = accept(&http);
+                request(&mut probe, "serverinfo", ANONYMOUS);
+                reply(&mut probe, &body);
+                let (cert, id) = exchange(&http, &server, PIN);
+                let config = tls_config(&server, &cert);
+                let mut confirmation = tls(&https, &config);
+                assert!(request(&mut confirmation, "pair", &id) == "phrase=pairchallenge");
+                if matches!(case, Case::Rejected | Case::Partial) {
+                    if matches!(case, Case::Rejected) {
+                        reply(&mut confirmation, "<paired>0</paired>");
+                    } else {
+                        confirmation.write_all(b"HTTP/1.1 200").unwrap();
+                        confirmation.flush().unwrap();
+                        drop(confirmation);
+                    }
+                    let mut cleanup = accept(&http);
+                    request(&mut cleanup, "unpair", &id);
+                    reply(&mut cleanup, "<paired>0</paired>");
+                    return;
+                }
+                // No HTTP bytes returned after the authenticated challenge.
+                drop(confirmation);
+                if matches!(case, Case::Rotated) {
+                    let mut changed = tls(&https, &tls_config(&replacement, &cert));
+                    assert!(changed.read(&mut [0; 1]).is_err());
+                    assert!(changed.conn.peer_certificates().is_none());
+                    return;
+                }
+                let mut check = tls(&https, &config);
+                request(&mut check, "serverinfo", &id);
+                assert_eq!(check.conn.peer_certificates().unwrap(), std::slice::from_ref(&cert));
+                let paired = body.replace("0</PairStatus>", "1</PairStatus>");
+                match case {
+                    Case::Paired => reply(&mut check, &paired),
+                    Case::ChangedId => reply(&mut check, &paired.replace("host1", "host2")),
+                    Case::Unpaired => reply(&mut check, &body),
+                    _ => unreachable!(),
+                }
+            });
+            endpoint.pair(
+                &Desktop::plain(),
+                &client,
+                PIN,
+                Cancellation::default(),
+                |der| Desktop::paired(client.cert_pem(), client.key_pem(), der),
+            )
+        });
+        match case {
+            Case::Paired => assert!(
+                result.unwrap()
+                    == CertificateDer::from_pem_slice(server.cert_pem())
+                        .unwrap()
+                        .as_ref()
+            ),
+            Case::Rejected => assert_eq!(result.unwrap_err().to_string(), "Pairing failed"),
+            Case::Partial => assert_eq!(
+                result.unwrap_err().downcast_ref(),
+                Some(&artemis_transport::Error::Http)
+            ),
+            _ => assert!(result.unwrap_err().to_string().contains("confirmation")),
+        }
+        // No replay, alternate route, or destructive cleanup on uncertain status.
+        assert!(http.accept().is_err() && https.accept().is_err());
+    }
+}

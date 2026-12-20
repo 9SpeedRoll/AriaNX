@@ -282,11 +282,32 @@ fn exchange(
         stream.write_all(body.as_bytes()).map_err(io_error)?;
     }
     stream.flush().map_err(io_error)?;
-    response(
-        BufReader::new(stream),
-        request.max_response_bytes,
-        identity_only,
-    )
+    let mut input = BufReader::new(stream);
+    // Only a completely missing final reply can trigger a read-only check.
+    // Never turn TLS alerts, invalid HTTP, partial messages or cancellations
+    // into evidence of a dropped acknowledgement.
+    if !identity_only
+        && request.body.is_none()
+        && request.url.starts_with("https://")
+        && target.starts_with("/pair?")
+        && target.ends_with("&phrase=pairchallenge")
+    {
+        use io::ErrorKind::*;
+        match input.fill_buf() {
+            Ok([]) => return Err(Error::PairReplyLost),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    TimedOut | WouldBlock | ConnectionReset | UnexpectedEof
+                ) =>
+            {
+                return Err(Error::PairReplyLost);
+            }
+            Err(e) => return Err(io_error(e)),
+            Ok(_) => {}
+        }
+    }
+    response(input, request.max_response_bytes, identity_only)
 }
 
 fn read_line(input: &mut impl BufRead, buffer: &mut Vec<u8>, cap: usize) -> Result<usize, Error> {

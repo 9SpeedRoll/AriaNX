@@ -39,6 +39,7 @@ pub(crate) struct Progress {
     certificate: OnceLock<()>,
     accepted: OnceLock<()>,
     verified: OnceLock<()>,
+    lost_reply: OnceLock<()>,
     cleanup: OnceLock<()>,
 }
 
@@ -56,7 +57,8 @@ impl Progress {
             "checking host"
         };
         format!(
-            "stage={step} cleanup_requested={}",
+            "stage={step} reply_lost={} cleanup_requested={}",
+            self.lost_reply.get().is_some(),
             self.cleanup.get().is_some()
         )
     }
@@ -114,6 +116,24 @@ pub(crate) fn can_review(error: &(dyn std::error::Error + 'static)) -> bool {
         )
 }
 
+// The TLS leaf and client certificate are verified separately. Treat any
+// conflicting metadata as a veto, including identifiers hidden on one side.
+fn same_host(before: &artemis_host::ServerInfo, after: &artemis_host::ServerInfo) -> bool {
+    use artemis_discovery::wol::normalize_mac_address as mac;
+    !before.hostname.trim().is_empty()
+        && before.hostname == after.hostname
+        && before.unique_id == after.unique_id
+        && before.app_version == after.app_version
+        && before.https_port == after.https_port
+        && match mac(&before.mac) {
+            Some(address) => mac(&after.mac) == Some(address),
+            None => matches!(
+                before.mac.trim(),
+                "" | "00:00:00:00:00:00" | "000000000000" | "00-00-00-00-00-00"
+            ),
+        }
+}
+
 impl Endpoint {
     pub fn pair<T: Transport>(
         &self,
@@ -141,6 +161,7 @@ impl Endpoint {
         let id = crate::credentials::client_id(identity.cert_pem());
         let repair = previous.is_some();
         let mut started = false;
+        let mut lost_reply = false;
         let result = (|| -> Result<Vec<u8>> {
             let backend = Interruptible(plain, &cancel);
             let info = self.probe(&backend)?;
@@ -183,26 +204,55 @@ impl Endpoint {
             let der = pairing.server_der()?;
             let tls = authenticated(der)?;
             cancel.check()?;
-            let xml = self.text(
+            match self.text(
                 &Interruptible(&tls, &cancel),
                 Some(info.https_port),
                 Request::pair(PairStep::PairChallenge).with_client_id(id),
-            )?;
-            parse_pair(&xml, PairStep::PairChallenge)?;
+            ) {
+                Ok(xml) => {
+                    parse_pair(&xml, PairStep::PairChallenge)?;
+                }
+                Err(error)
+                    if !repair
+                        && matches!(
+                            error.downcast_ref(),
+                            Some(artemis_transport::Error::PairReplyLost)
+                        ) =>
+                {
+                    // The proof and client secret were already accepted. Query
+                    // only the original pinned HTTPS endpoint, never replay PIN
+                    // steps, inspect plain HTTP status, or try another route.
+                    lost_reply = true;
+                    let _ = cancel.progress.lost_reply.set(());
+                    cancel.check()?;
+                    let verified = tls.client_id() == Some(id)
+                        && self
+                            .connect_probed(tls, info.https_port, &cancel)
+                            .is_ok_and(|host| same_host(&info, host.info()));
+                    cancel.check()?;
+                    if !verified {
+                        return Err(
+                            "Final host confirmation was inconclusive. Check pairing on the host."
+                                .into(),
+                        );
+                    }
+                }
+                Err(error) => return Err(error),
+            }
             Ok(der.to_vec())
         })();
         let completed = cancel.outcome.set(false).is_ok();
         if result.is_ok() {
             let _ = cancel.progress.verified.set(());
         }
-        // A lost reply during repair might mean the host accepted the old
-        // identity. Only explicit rejection, failed pairing proof or a user
-        // cancellation warrants unpairing that client.
-        let release = result.as_ref().is_err_and(|error| {
-            !repair
-                || error.is::<artemis_pairing::Error>()
-                || matches!(error.downcast_ref(), Some(artemis_host::Error::Rejected(_)))
-        });
+        // Never undo a possible success after losing the final response.
+        // During repair, ambiguous errors also leave the old pairing intact.
+        let release = !lost_reply
+            && result.as_ref().is_err_and(|error| {
+                !repair
+                    || error.is::<artemis_pairing::Error>()
+                    || matches!(error.downcast_ref(), Some(artemis_host::Error::Rejected(_)))
+            });
         if started && (!completed || release) && !cancel.stale_link() {
             // An ordinary Back should release the exchange. Never send cleanup
             // to the same local address on a replacement network.
@@ -245,6 +295,27 @@ mod tests {
                 "/unpair" => vec![],
                 _ => panic!("unexpected request"),
             })
+        }
+    }
+
+    #[test]
+    fn recovery_requires_an_unambiguous_host_after_verifying_the_certificates() {
+        let xml = include_str!("../../host/tests/server.xml");
+        let parse = |s: &str| artemis_host::parse_server_info(s).unwrap();
+        let original = parse(xml);
+        let masked = parse(&xml.replace("00:01:02:03:04:05", "00:00:00:00:00:00"));
+        assert!(same_host(&masked, &original));
+        assert!(!same_host(&original, &masked));
+        let unnamed = parse(&xml.replace("Studio PC", " "));
+        assert!(!same_host(&unnamed, &unnamed));
+        for other in [
+            xml.replace("Studio PC", "Other PC"),
+            xml.replace("00:01:02:03:04:05", "00:01:02:03:04:06"),
+            xml.replace("47984", "50000"),
+            xml.replace("7.1.431.-1", "7.1.412.-1"),
+            xml.replace("</root>", "<uniqueid>new</uniqueid></root>"),
+        ] {
+            assert!(!same_host(&original, &parse(&other)));
         }
     }
 
