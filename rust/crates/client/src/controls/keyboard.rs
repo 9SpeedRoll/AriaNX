@@ -81,11 +81,16 @@ impl KeyboardView {
         mode: display::Mode,
         p: &Profile,
         message: Option<&str>,
+        catalog: Option<&crate::localized::Catalog>,
     ) -> Option<&display::Frame> {
         if self.choosing.is_some() {
             return None;
         }
-        let footer = self.page(p, message).footer;
+        let mut footer = self.page(p, message).footer;
+        // The in-stream keyboard uses the bundled font without Hangul.
+        if let Some(c) = catalog.filter(|c| !matches!(c.code(), "en-US" | "ko")) {
+            footer = crate::localized::hints(c, &footer);
+        }
         if self.frame.as_ref().is_none_or(|f| f.mode() != mode) {
             self.frame = Some(display::Frame::new(mode));
         }

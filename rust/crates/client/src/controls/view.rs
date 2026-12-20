@@ -66,8 +66,13 @@ impl View {
             .as_ref()
             .is_some_and(keyboard::KeyboardView::gameplay)
     }
-    pub fn keyboard_frame(&mut self, mode: display::Mode, p: &Profile) -> Option<&display::Frame> {
-        self.keyboard.as_mut()?.draw(mode, p, self.message)
+    pub fn keyboard_frame(
+        &mut self,
+        mode: display::Mode,
+        p: &Profile,
+        catalog: Option<&crate::localized::Catalog>,
+    ) -> Option<&display::Frame> {
+        self.keyboard.as_mut()?.draw(mode, p, self.message, catalog)
     }
     pub fn held_keys(&self) -> Option<Vec<u16>> {
         self.keyboard.as_ref().map(|k| k.down())

@@ -65,6 +65,7 @@ struct Pending {
 }
 
 pub struct Console {
+    system_locale: String,
     executable: Option<PathBuf>,
     art: crate::art::ArtWorker,
     shortcut: Option<crate::launch_links::Pending>,
@@ -102,8 +103,15 @@ fn model<'a>(
 
 impl Console {
     pub fn new(library: Library) -> Self {
+        Self::with_locale(library, crate::preferences::locale())
+    }
+
+    /// Resolve the system locale once on the UI thread. The saved language
+    /// can change whenever the settings menu returns.
+    pub fn with_locale(library: Library, system_locale: String) -> Self {
         let wol = WakeOnLanOverridesStore::load(library.home()).ok();
         Self {
+            system_locale,
             executable: None,
             art: crate::art::ArtWorker::new(library.home()),
             shortcut: None,
@@ -119,6 +127,13 @@ impl Console {
             text: None,
             message: String::new(),
         }
+    }
+
+    pub fn catalog(&self) -> Option<std::rc::Rc<crate::localized::Catalog>> {
+        crate::localized::catalog(
+            &self.library.settings.global.app_locale,
+            &self.system_locale,
+        )
     }
 
     pub fn library_mut(&mut self) -> &mut Library {
@@ -212,7 +227,11 @@ impl Console {
             .collect();
         self.text = Some(text);
         self.action = Some(Action::Keyboard {
-            title: title.into(),
+            title: self
+                .catalog()
+                .as_deref()
+                .map_or(title, |c| crate::localized::keyboard(c, title))
+                .into(),
             initial,
         });
     }
@@ -492,10 +511,12 @@ impl Console {
     }
 
     pub fn page(&self) -> artemis_display::Page {
-        self.browser.display(
-            model(&self.library, self.apps.as_deref(), self.wol.as_ref()),
-            &self.message,
-        )
+        let snapshot = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
+        let mut page = self.browser.display(snapshot, &self.message);
+        if let Some(catalog) = self.catalog() {
+            crate::localized::host(&catalog, &self.browser, snapshot, &mut page);
+        }
+        page
     }
 
     pub fn poll_art(&mut self) -> bool {
@@ -737,14 +758,25 @@ impl Console {
     }
 
     pub fn render(&self) -> String {
-        let mut result = self.browser.render_console(model(
-            &self.library,
-            self.apps.as_deref(),
-            self.wol.as_ref(),
-        ));
+        self.render_text(true)
+    }
+
+    /// Set ansi for the libnx console. Plain desktop output preserves Unicode.
+    pub fn render_text(&self, ansi: bool) -> String {
+        let snapshot = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
+        let catalog = self.catalog();
+        let mut result = match catalog.as_deref() {
+            Some(c) => crate::localized::host_console(c, &self.browser, snapshot, ansi),
+            None if ansi => self.browser.render_console(snapshot),
+            None => self.browser.render(snapshot),
+        };
         if !self.message.is_empty() {
             result.push('\n');
-            result.push_str(&self.message);
+            if let Some(c) = catalog {
+                result.push_str(&crate::localized::console_status(&c, &self.message, ansi));
+            } else {
+                result.push_str(&self.message);
+            }
         }
         result
     }
@@ -776,7 +808,7 @@ mod tests {
             Self(path)
         }
         fn open(&self) -> Console {
-            Console::new(Library::open(&self.0).unwrap())
+            Console::with_locale(Library::open(&self.0).unwrap(), "en-US".into())
         }
     }
     impl Drop for Home {
@@ -792,6 +824,50 @@ mod tests {
             assert!(Instant::now() < end, "{}", ui.render());
             thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn saved_language_changes_without_reopening_or_translating_host_data() {
+        let home = Home::new("language");
+        let mut ui = Console::with_locale(Library::open(&home.0).unwrap(), "fr_CA.UTF-8".into());
+        ui.library_mut().settings.global.app_locale = "auto".into();
+        assert!(ui.render_text(false).contains("Aucun hôte"));
+        assert!(ui.render().contains("Aucun hote"));
+        assert!(ui.render().is_ascii());
+        assert!(ui
+            .page()
+            .rows
+            .iter()
+            .any(|r| r.label.contains("Aucun hôte")));
+        ui.library_mut()
+            .remember(artemis_library::Host {
+                hostname: "Back".into(),
+                address: "pc.local".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(ui.page().rows.iter().any(|r| r.label == "Back"));
+        ui.keyboard(Text::Host(0), "Rename host", "Back".into());
+        let Some(Action::Keyboard { title, initial }) = ui.take_action() else {
+            panic!()
+        };
+        assert_ne!(title, "Rename host");
+        assert_eq!(initial, "Back");
+        ui.text(None).unwrap();
+
+        ui.message = "Loading applications...    B  Cancel".into();
+        assert!(ui
+            .render_text(false)
+            .contains("Chargement des applications"));
+        ui.library_mut().settings.global.app_locale = "en-US".into();
+        assert!(ui.render_text(false).contains("Loading applications..."));
+        assert!(ui.render_text(false).contains("Back"));
+        ui.input(X).unwrap();
+        assert!(
+            matches!(ui.take_action(), Some(Action::Keyboard {title, ..}) if title == "Host address or IP")
+        );
+        ui.library_mut().settings.global.app_locale = "auto".into();
+        assert_eq!(ui.catalog().unwrap().code(), "fr");
     }
 
     #[test]

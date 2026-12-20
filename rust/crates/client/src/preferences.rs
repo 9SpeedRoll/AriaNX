@@ -28,7 +28,7 @@ mod runner;
 #[cfg(target_os = "horizon")]
 pub(crate) use runner::run;
 
-pub(crate) fn locale() -> String {
+pub fn locale() -> String {
     native::locale()
 }
 
@@ -166,7 +166,14 @@ mod native {
 #[cfg(not(target_os = "horizon"))]
 mod native {
     pub(super) fn locale() -> String {
-        "en-US".into()
+        resolve(|key| std::env::var(key).ok())
+    }
+
+    pub(super) fn resolve(mut lookup: impl FnMut(&str) -> Option<String>) -> String {
+        ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .find_map(|key| lookup(key).filter(|tag| !tag.is_empty()))
+            .unwrap_or_else(|| "en-US".into())
     }
 }
 
@@ -855,6 +862,7 @@ enum Dialog {
     Buttons(Chord),
 }
 pub struct Preferences {
+    catalog: Option<std::rc::Rc<crate::localized::Catalog>>,
     menu: Menu,
     dialog: Option<Dialog>,
 }
@@ -866,7 +874,11 @@ impl Preferences {
     pub fn settings_with(library: &Library, caps: Capabilities, locale: &str) -> Result<Self> {
         let mut menu = Menu::settings(&library.settings, caps, locale)?;
         menu.set_mesh_status(library.mesh.status());
-        Ok(Self { menu, dialog: None })
+        Ok(Self {
+            catalog: crate::localized::catalog(&library.settings.global.app_locale, locale),
+            menu,
+            dialog: None,
+        })
     }
     pub fn profiles(library: &Library, host_index: usize) -> Result<Self> {
         Self::profiles_at(library, host_index, ProfileAction::Pick)
@@ -886,13 +898,15 @@ impl Preferences {
                 return Err("Use the host profile action".into())
             }
         };
+        let system = locale();
         Ok(Self {
+            catalog: crate::localized::catalog(&library.settings.global.app_locale, &system),
             menu: Menu::profiles_at(
                 &library.settings,
                 &library.profiles,
                 host.profile_key(""),
                 Capabilities::default(),
-                &locale(),
+                &system,
                 start,
             )?,
             dialog: None,
@@ -904,18 +918,29 @@ impl Preferences {
     }
 
     pub fn display(&self) -> Page {
-        match &self.dialog {
+        let mut page = match &self.dialog {
             Some(Dialog::Reader(reader)) => reader.display(&self.menu),
             Some(Dialog::Files(picker)) => picker.display(&self.menu),
             Some(Dialog::Buttons(chord)) => chord.display(&self.menu),
             Some(Dialog::Layout(editor)) => editor.display(&self.menu),
             None => menu_display(&self.menu),
+        };
+        if let Some(c) = &self.catalog {
+            crate::localized::settings(c, &mut page);
         }
+        page
     }
 
     pub fn render(&self) -> String {
         let text = if self.dialog.is_some() || self.menu.confirming() {
             console_page(&self.display())
+        } else if let Some(c) = self.catalog.as_ref().filter(|c| c.code() != "en-US") {
+            crate::localized::settings_console(
+                c,
+                &menu_display(&self.menu),
+                &self.menu.render(WIDTH, HEIGHT),
+                true,
+            )
         } else {
             self.menu.render_ascii(WIDTH, HEIGHT)
         };
@@ -1109,7 +1134,10 @@ impl Preferences {
                 }
                 Signal::Effect(effect) => return Ok(Outcome::Effect(effect)),
                 Signal::Saved(effects) => return Ok(Outcome::Saved(effects)),
-                Signal::Keyboard(req) => {
+                Signal::Keyboard(mut req) => {
+                    if let Some(c) = &self.catalog {
+                        req.title = crate::localized::keyboard(c, &req.title).into();
+                    }
                     cmd = match keyboard(applets, &req)? {
                         Reply::Cancelled => Command::Back,
                         Reply::Exit => return Ok(Outcome::Exit),
@@ -1177,6 +1205,8 @@ mod tests {
             let home = std::env::temp_dir().join(format!("prefs-{tag}-{}", std::process::id()));
             fs::create_dir(&home).unwrap();
             let mut lib = Library::open(&home).unwrap();
+            // Navigation fixtures compare English labels on any developer machine.
+            lib.settings.global.app_locale = "en-US".into();
             lib.remember(Host {
                 hostname: "Work".into(),
                 address: "pc.local".into(),
@@ -1375,6 +1405,40 @@ mod tests {
         assert_eq!(ProfileStore::load(&t.home).unwrap(), t.lib.profiles);
     }
 
+    #[cfg(not(target_os = "horizon"))]
+    #[test]
+    fn desktop_locale_uses_message_precedence_and_falls_back_to_english() {
+        let env = |key: &str| {
+            Some(
+                match key {
+                    "LC_ALL" => "",
+                    "LC_MESSAGES" => "zh_TW.UTF-8",
+                    _ => "fr_CA.UTF-8",
+                }
+                .to_string(),
+            )
+        };
+        assert_eq!(native::resolve(env), "zh_TW.UTF-8");
+        assert_eq!(native::resolve(|_| None), "en-US");
+        assert_eq!(native::resolve(|_| Some("C".into())), "C");
+    }
+
+    #[test]
+    fn settings_follow_system_and_explicit_overrides() {
+        let mut t = Test::new("locale");
+        t.lib.settings.global.app_locale = "auto".into();
+        let fr =
+            Preferences::settings_with(&t.lib, Capabilities::default(), "fr_FR.UTF-8").unwrap();
+        assert_eq!(fr.display().tabs[1], "Commandes et saisie");
+        assert!(fr.render().is_ascii());
+        let fallback = Preferences::settings_with(&t.lib, Capabilities::default(), "xx").unwrap();
+        assert_eq!(fallback.display().tabs[1], "Controls & Input");
+        t.lib.settings.global.app_locale = "de".into();
+        let de = Preferences::settings_with(&t.lib, Capabilities::default(), "fr").unwrap();
+        assert_eq!(de.display().tabs[1], "Steuerung und Eingabe");
+        assert_eq!(fr.display().tabs[1], "Commandes et saisie");
+    }
+
     #[test]
     fn real_touch_hitboxes_translated_labels_slider_and_input_boundaries() {
         let mut t = Test::new("touch");
@@ -1386,10 +1450,7 @@ mod tests {
         assert_eq!(page.rows[0].label, "Language");
         assert_eq!(page.rows[0].detail, "日本語");
         assert!(page.rows.iter().any(|r| !r.label.is_ascii()));
-        assert_eq!(
-            page.tabs,
-            ["Video", "Controls & Input", "Developer Options"]
-        );
+        assert_eq!(page.tabs[1..], ["操作と入力", "開発者向けオプション"]);
         let mut touch = artemis_display::Touch::default();
         assert!(touch.sample(&mut page, Some((90, 190))).is_none());
         let action = touch.sample(&mut page, None).unwrap();

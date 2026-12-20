@@ -84,6 +84,7 @@ pub enum Outcome {
 
 pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     host: Connected<T>,
+    catalog: Option<std::rc::Rc<crate::localized::Catalog>>,
     model: Overlay,
     owner: Option<u32>,
     changes: Vec<Action>,
@@ -120,6 +121,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         model.back(); // Begin with game focus, never with a menu on screen.
         Self {
             host: host.clone(),
+            catalog: crate::localized::catalog(
+                &settings.global.app_locale,
+                &crate::preferences::locale(),
+            ),
             model,
             owner: None,
             changes: vec![],
@@ -169,12 +174,17 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         std::mem::take(&mut self.applet_returned)
     }
     pub fn page(&self) -> Option<display::Page> {
-        self.view.page(&self.model)
+        let mut page = self.view.page(&self.model)?;
+        if let Some(c) = &self.catalog {
+            crate::localized::overlay(c, &self.model, &mut page);
+        }
+        Some(page)
     }
     /// Draw the keyboard on the existing stream layer. Call on page or mode
     /// changes only. Other panels (including the language picker) use Layer.
     pub fn keyboard_frame(&mut self, mode: display::Mode) -> Option<&display::Frame> {
-        self.view.keyboard_frame(mode, &self.model.live().profile)
+        self.view
+            .keyboard_frame(mode, &self.model.live().profile, self.catalog.as_deref())
     }
     /// Call before the first frame. Restore rotation without changing the
     /// current zoom or producing a settings edit. Input adopts it on frame().

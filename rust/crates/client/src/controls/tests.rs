@@ -102,7 +102,10 @@ struct Rig {
     now: u64,
 }
 impl Rig {
-    fn new(s: Settings) -> Self {
+    fn new(mut s: Settings) -> Self {
+        if s.global.app_locale == "auto" {
+            s.global.app_locale = "en-US".into();
+        }
         let host = MockHost::default();
         let client = Endpoint::direct("test.invalid".parse().unwrap())
             .connect(host.clone())
@@ -157,7 +160,8 @@ impl Rig {
         self.frame([Back, Start]);
         self.frame([Back, Start]);
         self.frame([]);
-        assert_eq!(self.menu.page().unwrap().title, "Quick Actions");
+        assert_eq!(self.menu.model.page(), Page::Quick);
+        assert!(self.menu.page().is_some());
     }
 }
 
@@ -490,6 +494,30 @@ fn gesture_keyboard_retries_rejected_release_during_escape_hold() {
         key_packets(&r),
         [(27, true), (0x51, true), (0x51, false), (27, false)]
     );
+}
+
+#[test]
+fn localized_overlay_and_keyboard_preserve_keycaps_and_selected_layout() {
+    let mut settings = Settings::default();
+    settings.global.app_locale = "fr".into();
+    settings.stream.keyboard_type = 1;
+    let mut r = Rig::new(settings);
+    r.open();
+    let page = r.menu.page().unwrap();
+    assert_eq!(page.title, "Rapide");
+    assert!(page.footer.contains("Sélectionner"));
+    r.press(A);
+    let keyboard = r.menu.page().unwrap();
+    assert!(keyboard.footer.contains("Touche"));
+    assert!(keyboard.rows.iter().any(|r| r.label.contains('a')));
+    assert!(r.menu.keyboard_frame(display::Mode::Handheld).is_some());
+    r.press(Start);
+    let picker = r.menu.page().unwrap();
+    assert_ne!(picker.title, "Keyboard language");
+    for (i, row) in picker.rows.iter().enumerate() {
+        assert_eq!(row.label, artemis_overlay::keyboard::locale_name(i));
+    }
+    assert!(r.menu.changes().next().is_none());
 }
 
 #[test]

@@ -1,20 +1,47 @@
 //! Translate freshly built pages once, before presentation. The controller and
 //! the displayed page must come from the same snapshot. Never translate model data.
 //!
-//! Construct one Catalog from settings.global.app_locale and the system language.
-//! In Console::page call host before populating cover art. In Preferences::display
-//! call settings after creating the page. In Controls::page call overlay with the
-//! live overlay and the returned page. Rebuild the catalog after a locale change.
-//! For text output use host_console and settings_console with ascii/ansi enabled
-//! on libnx and disabled on desktop. Use console_status for a separate status line.
+//! The host browser and stream menu share a single cached catalog per UI thread.
+//! Text output uses Unicode on desktop and the single-byte fallback on libnx.
 use artemis_display::Page;
 pub use artemis_locale::Catalog;
 use artemis_overlay::{Overlay, Page as OverlayPage};
+use std::{cell::RefCell, rc::Rc};
 
 mod host;
 pub use host::{host, host_console, status};
 #[cfg(test)]
 mod tests;
+
+struct Cached {
+    preference: &'static str,
+    system: String,
+    catalog: Option<Rc<Catalog>>,
+}
+
+/// Cache only app resources. Never keep page, host, or keyboard data here.
+/// Returning None on malformed embedded resources leaves English UI intact.
+pub fn catalog(preference: &str, system: &str) -> Option<Rc<Catalog>> {
+    thread_local! {
+        static LAST: RefCell<Option<Cached>> = const { RefCell::new(None) };
+    }
+    let preference = artemis_locale::normalize_app_locale(preference);
+    let system = if preference == "auto" { system } else { "" };
+    LAST.with_borrow_mut(|last| {
+        if let Some(entry) = last {
+            if entry.preference == preference && entry.system == system {
+                return entry.catalog.clone();
+            }
+        }
+        let catalog = Catalog::new(preference, system).ok().map(Rc::new);
+        *last = Some(Cached {
+            preference,
+            system: system.into(),
+            catalog: catalog.clone(),
+        });
+        catalog
+    })
+}
 
 fn translate(c: &Catalog, text: &mut String) {
     let value = c.frontend(text);
@@ -25,7 +52,7 @@ fn translate(c: &Catalog, text: &mut String) {
 
 // Preserve every physical button caption, including A/B and X/Y swaps, and
 // the original spacing. Only use on fixed UI hints, never on user content.
-fn hints(c: &Catalog, s: &str) -> String {
+pub(crate) fn hints(c: &Catalog, s: &str) -> String {
     let mut result = String::with_capacity(s.len());
     let mut rest = s;
     while !rest.is_empty() {
@@ -49,7 +76,11 @@ fn hints(c: &Catalog, s: &str) -> String {
         }) {
             result.push_str(key);
             result.push(' ');
-            result.push_str(c.frontend(label));
+            result.push_str(if key == "+" && label == "Language" {
+                c.get("settings/language")
+            } else {
+                c.frontend(label)
+            });
         } else {
             result.push_str(c.frontend(part))
         }
