@@ -95,6 +95,44 @@ fn controller(s: &mut PlayingInput<Fake>) -> Controller {
 }
 
 #[test]
+fn guide_pulse_merges_with_solo_directions_and_touch_then_expires_on_replacement() {
+    let d = Fake::default();
+    d.players(&[Buttons::default()]);
+    {
+        let mut devices = d.0.borrow_mut();
+        devices.pads[0].single_joycon = true;
+        devices.pads[0].pad.left = [0.8, -0.9];
+    }
+    let p = Profile {
+        swap_stick_to_dpad: true,
+        ..Default::default()
+    };
+    let mut input = d.session(&Settings::default(), &p);
+    input
+        .set_virtual_pad(Some(TouchProfile::default()))
+        .unwrap();
+    input.sample(0);
+    forward(&mut input, 0);
+    d.touch(&[[1170, 520]]);
+    input.sample(99);
+    input.pulse_guide(99);
+    let pressed = controller(&mut input);
+    assert_eq!(
+        pressed.buttons,
+        Button::Right as u32 | Button::Up as u32 | Button::A as u32 | Button::Guide as u32
+    );
+    assert_eq!(pressed.left, [0, 0]);
+    d.0.borrow_mut().pads[0] = Sample {
+        device: 123,
+        ..Default::default()
+    };
+    let replacement = controller(&mut input);
+    assert_eq!(replacement.buttons, Button::A as u32);
+    d.touch(&[]);
+    assert_eq!(controller(&mut input).buttons, 0);
+}
+
+#[test]
 fn guide_shortcut_tracks_player_one_and_retries_a_congested_release() {
     let d = Fake::default();
     d.players(&[[Button::Lb].into(), [Button::Rb].into()]);
@@ -419,6 +457,9 @@ fn live_solo_joycon_toggle_retries_neutral_before_replacing_directions() {
     let expected = Button::Lb as u32 | Button::Down as u32 | Button::Left as u32;
     assert_eq!(first.buttons, expected);
     assert_eq!(first.left, [0, 0]);
+    let diagnostic = input.sample_diagnostics(0).unwrap().state;
+    assert_eq!(diagnostic.flags as u32, expected);
+    assert_eq!(diagnostic.left, first.left);
     input.update_profile(&p);
     assert!(forward(&mut input, 0).0.is_empty());
 

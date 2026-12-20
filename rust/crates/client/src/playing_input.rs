@@ -445,7 +445,7 @@ impl<B: Backend> PlayingInput<B> {
         let samples = self.pads.samples();
         let mut states = [Pad::default(); MAX_CONTROLLERS];
         for (dest, sample) in states.iter_mut().zip(samples) {
-            *dest = sample.pad;
+            *dest = sample.gameplay(self.pads.single_joycon_dpad);
         }
         let count = samples.len();
         let handheld = samples.first().is_some_and(|s| s.handheld);

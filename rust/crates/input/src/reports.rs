@@ -105,6 +105,7 @@ pub(crate) struct Slot {
     last_gyro: Option<u64>,
     last_battery: Option<u64>,
     motors: Motors,
+    pending_motors: Option<Motors>,
     pub stop_pending: bool,
 }
 
@@ -134,7 +135,30 @@ impl Slot {
         }
     }
 
+    pub fn flush_motors(&mut self, slot: usize, send: &mut impl FnMut(Event) -> bool) -> bool {
+        let Some(motors) = self.pending_motors else {
+            return true;
+        };
+        if !send(Event::Rumble {
+            slot: slot as u8,
+            motors,
+        }) {
+            // Never replay a rejected vibration later or keep retrying an
+            // unsupported actuator. Only reductions to active motors matter.
+            let reduced = Motors {
+                main: std::array::from_fn(|i| self.motors.main[i].min(motors.main[i])),
+                triggers: std::array::from_fn(|i| self.motors.triggers[i].min(motors.triggers[i])),
+            };
+            self.pending_motors = (reduced != self.motors).then_some(reduced);
+            return false;
+        }
+        self.pending_motors = None;
+        self.motors = motors;
+        true
+    }
+
     pub fn stop(&mut self, slot: usize, send: &mut impl FnMut(Event) -> bool) -> bool {
+        self.pending_motors = None;
         let motors = Motors::default();
         if self.motors != motors
             && !send(Event::Rumble {
@@ -199,7 +223,9 @@ impl Controllers {
         if s.stop_pending {
             return false;
         }
-        let mut motors = s.motors;
+        // Callbacks are one-shot. Coalesce against the latest requested state,
+        // so a rejected stop cannot leave the motors running indefinitely.
+        let mut motors = s.pending_motors.unwrap_or(s.motors);
         let scaled = levels.map(|v| (v as f32 * force.clamp(0.0, 1.0)) as u16);
         if triggers {
             motors.triggers = scaled;
@@ -208,13 +234,7 @@ impl Controllers {
             s.snapshot.last_rumble = levels;
             s.snapshot.last_rumble_ms = now_ms;
         }
-        if !send(Event::Rumble {
-            slot: slot as u8,
-            motors,
-        }) {
-            return false;
-        }
-        s.motors = motors;
-        true
+        s.pending_motors = Some(motors);
+        s.flush_motors(slot, &mut send)
     }
 }

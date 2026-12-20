@@ -1,5 +1,5 @@
 use crate::{sample::hid::Raw, Backend, Pads, Peripherals, Sample};
-use artemis_input::{Motors, MAX_CONTROLLERS};
+use artemis_input::{ConsoleSample, Motors, MAX_CONTROLLERS};
 use std::{
     marker::PhantomData,
     rc::Rc,
@@ -10,6 +10,9 @@ extern "C" {
     fn artemis_pad_open() -> u32;
     fn artemis_pad_sample(out: *mut Raw, capacity: u32) -> u32;
     fn artemis_pad_peripherals(out: *mut Peripherals);
+    fn artemis_pad_console_start() -> u32;
+    fn artemis_pad_console_read(out: *mut ConsoleSample) -> u32;
+    fn artemis_pad_console_stop();
     fn artemis_pad_rumble(device: u32, low: u16, high: u16, left: u16, right: u16) -> u32;
     fn artemis_pad_suspend() -> u32;
     fn artemis_pad_close();
@@ -39,6 +42,20 @@ impl Pads<Libnx> {
 }
 
 impl Backend for Libnx {
+    fn start_console_motion(&mut self) -> bool {
+        // SAFETY: Libnx exclusively owns HID on the UI thread.
+        unsafe { artemis_pad_console_start() != 0 }
+    }
+    fn read_console_motion(&mut self) -> Option<ConsoleSample> {
+        const _: () = assert!(std::mem::size_of::<ConsoleSample>() == 56);
+        let mut sample = ConsoleSample::default();
+        // SAFETY: the shim copies one repr(C) record and retains no pointer.
+        (unsafe { artemis_pad_console_read(&mut sample) } != 0).then_some(sample)
+    }
+    fn stop_console_motion(&mut self) {
+        // SAFETY: the UI-thread owner is the only caller. Stop is idempotent.
+        unsafe { artemis_pad_console_stop() }
+    }
     fn peripherals(&mut self) -> Peripherals {
         let mut frame = Peripherals::default();
         // SAFETY: the shim writes one matching repr(C) record and retains no pointer.

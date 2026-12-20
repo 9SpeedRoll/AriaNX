@@ -22,7 +22,7 @@ pub struct Sample {
 impl Sample {
     /// Pinned Borealis switch_input.cpp applies a per-axis threshold before
     /// gameplay remapping. Keep the original axes for menus and mouse assist.
-    pub(crate) fn gameplay(self, digital: bool) -> Pad {
+    pub fn gameplay(self, digital: bool) -> Pad {
         use artemis_input::Button::*;
         let mut pad = self.pad;
         if self.single_joycon && digital {

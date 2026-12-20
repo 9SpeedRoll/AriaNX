@@ -204,6 +204,7 @@ impl Controllers {
         let mut ok = true;
         for (slot, s) in self.slots.iter_mut().enumerate() {
             if slot < count && !pause && !s.stop_pending {
+                ok &= s.flush_motors(slot, send);
                 continue;
             }
             let bit = 1 << slot;

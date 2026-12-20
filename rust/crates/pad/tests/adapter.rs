@@ -114,12 +114,33 @@ struct Fake {
     rumble: Vec<(u32, Motors)>,
     suspended: usize,
     fail_stop: bool,
+    console_attempts: usize,
+    console_failed: bool,
+    console_reads: u64,
+    console_stops: usize,
 }
 
 #[derive(Default, Clone)]
 struct Device(Rc<RefCell<Fake>>);
 
 impl Backend for Device {
+    fn start_console_motion(&mut self) -> bool {
+        let mut f = self.0.borrow_mut();
+        f.console_attempts += 1;
+        !f.console_failed
+    }
+    fn read_console_motion(&mut self) -> Option<artemis_input::ConsoleSample> {
+        let mut f = self.0.borrow_mut();
+        f.console_reads += 1;
+        Some(artemis_input::ConsoleSample {
+            timestamp: f.console_reads * 100,
+            number: f.console_reads,
+            raw: [0., 1., 0., 0.5, 0., 0., 0., 0., 0., 1.],
+        })
+    }
+    fn stop_console_motion(&mut self) {
+        self.0.borrow_mut().console_stops += 1;
+    }
     fn sample(&mut self, out: &mut [Sample; MAX_CONTROLLERS]) -> usize {
         let fake = self.0.borrow();
         out[..fake.frame.len()].copy_from_slice(&fake.frame);
@@ -151,6 +172,128 @@ fn player(device: u32) -> Sample {
         }),
         ..Default::default()
     }
+}
+
+fn gyro_rate(hz: u16) -> Feedback {
+    Feedback::MotionRate {
+        controller: 0,
+        kind: 2,
+        hz,
+    }
+}
+
+fn missing_handheld() -> (Device, Pads<Device>) {
+    let device = Device::default();
+    device.0.borrow_mut().frame.push(Sample {
+        device: 0x100,
+        handheld: true,
+        ..Default::default()
+    });
+    let mut pads = Pads::new(device.clone());
+    pads.input.controllers.motion.allow_console = true;
+    (device, pads)
+}
+
+#[test]
+fn console_fallback_is_opt_in_and_stops_on_native_recovery_or_host_unsubscribe() {
+    let (device, mut pads) = missing_handheld();
+    for now in [0, 250, 500] {
+        frame(&mut pads, now);
+    }
+    assert!(pads.feedback(gyro_rate(60), 1., 501));
+    pads.input.controllers.motion.allow_console = false;
+    for now in [501, 751, 1001] {
+        frame(&mut pads, now);
+    }
+    pads.input.controllers.motion.allow_console = true;
+    for now in [1100, 1350, 1599] {
+        frame(&mut pads, now);
+    }
+    assert_eq!(device.0.borrow().console_attempts, 0);
+    assert!(frame(&mut pads, 1600).is_empty()); // Baseline is discarded.
+    let reports = frame(&mut pads, 1620);
+    assert!(matches!(
+        reports.as_slice(),
+        [Input::ControllerMotion {
+            number: 0,
+            kind: Motion::Gyroscope,
+            axes: [180., 0., 0.]
+        }]
+    ));
+    assert!(
+        pads.input
+            .controllers
+            .diagnostics(0)
+            .unwrap()
+            .handheld_fallback
+    );
+    device.0.borrow_mut().frame[0].motion = player(1).motion;
+    frame(&mut pads, 1640);
+    assert_eq!(device.0.borrow().console_stops, 1);
+    assert!(
+        !pads
+            .input
+            .controllers
+            .diagnostics(0)
+            .unwrap()
+            .handheld_fallback
+    );
+    device.0.borrow_mut().frame[0].motion = None;
+    for now in [1700, 1950, 2200] {
+        frame(&mut pads, now);
+    }
+    assert_eq!(device.0.borrow().console_attempts, 2);
+    assert!(pads.feedback(gyro_rate(0), 1., 2201));
+    assert_eq!(device.0.borrow().console_stops, 2);
+}
+
+#[test]
+fn console_registration_backs_off_and_pause_retains_only_host_subscriptions() {
+    let (device, mut pads) = missing_handheld();
+    device.0.borrow_mut().console_failed = true;
+    assert!(pads.feedback(gyro_rate(60), 1., 0));
+    for now in [0, 250, 500, 750, 1000, 1250, 1499] {
+        frame(&mut pads, now);
+    }
+    assert_eq!(device.0.borrow().console_attempts, 1);
+    assert_eq!(device.0.borrow().console_reads, 0);
+    device.0.borrow_mut().console_failed = false;
+    frame(&mut pads, 1500);
+    assert_eq!(device.0.borrow().console_attempts, 2);
+    assert!(pads.pause(|_| true));
+    assert_eq!(device.0.borrow().console_stops, 1);
+    for now in [1600, 1850, 2100] {
+        frame(&mut pads, now);
+    }
+    assert_eq!(device.0.borrow().console_attempts, 3);
+    assert!(pads.disconnect(|_| true));
+    assert_eq!(device.0.borrow().console_stops, 2);
+    for now in [2200, 2450, 2700] {
+        frame(&mut pads, now);
+    }
+    assert_eq!(device.0.borrow().console_attempts, 3);
+}
+
+#[test]
+fn rejected_host_rumble_stop_is_retried_on_an_unchanged_frame() {
+    let device = Device::default();
+    device.0.borrow_mut().frame.push(player(0x201));
+    let mut pads = Pads::new(device.clone());
+    frame(&mut pads, 0);
+    let rumble = |low| Feedback::Rumble {
+        controller: 0,
+        low,
+        high: 0,
+    };
+    assert!(pads.feedback(rumble(500), 1., 1));
+    device.0.borrow_mut().fail_stop = true;
+    assert!(!pads.feedback(rumble(0), 1., 2));
+    device.0.borrow_mut().fail_stop = false;
+    frame(&mut pads, 3);
+    frame(&mut pads, 4);
+    let fake = device.0.borrow();
+    assert_eq!(fake.rumble.len(), 3);
+    assert_eq!(fake.rumble[2], (0x201, Motors::default()));
 }
 
 fn frame(pads: &mut Pads<Device>, now: u64) -> Vec<Input> {

@@ -30,7 +30,8 @@ pub fn select_motion_handle(
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ConsoleSample {
     pub timestamp: u64,
     pub number: u64,
@@ -150,6 +151,14 @@ impl Motion {
         self.fallback.fresh.is_some()
     }
 
+    /// Registration failed or the ring stopped advancing. Keep the missing
+    /// observation and subscriptions, but defer the next registration.
+    pub fn console_unavailable(&mut self, now: u64) {
+        self.fallback.fresh = None;
+        self.fallback.watermark = None;
+        self.fallback.retry = now.saturating_add(1000);
+    }
+
     /// Same-host suspension retains the host's rate requests.
     pub fn release(&mut self) {
         self.fallback = Fallback::default();
@@ -195,9 +204,7 @@ impl Motion {
             }
         }
         if now.saturating_sub(fresh) >= 1000 {
-            f.fresh = None;
-            f.watermark = None;
-            f.retry = now.saturating_add(1000);
+            self.console_unavailable(now);
         }
         None
     }

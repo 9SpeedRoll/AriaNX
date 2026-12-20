@@ -39,6 +39,45 @@ static bool touch_enabled, mouse_enabled, keyboard_enabled;
 static bool mouse_seen, keyboard_seen;
 static u64 mouse_last, keyboard_last;
 
+// The console fallback owns transfer memory from initialize to finalize.
+// A failed finalize leaves ownership uncertain. Do not initialize it twice.
+static bool console_running, console_usable = true;
+typedef struct {
+    u64 timestamp, number;
+    float raw[10];
+} ConsoleSample;
+_Static_assert(sizeof(ConsoleSample) == 56, "Rust ConsoleSample ABI");
+
+u32 artemis_pad_console_start(void) {
+    if (console_running || !console_usable ||
+        appletGetOperationMode() != AppletOperationMode_Handheld ||
+        R_FAILED(hidInitializeSevenSixAxisSensor())) return 0;
+    if (R_FAILED(hidStartSevenSixAxisSensor())) {
+        console_usable = R_SUCCEEDED(hidFinalizeSevenSixAxisSensor());
+        return 0;
+    }
+    console_running = true;
+    return 1;
+}
+
+void artemis_pad_console_stop(void) {
+    if (!console_running) return;
+    hidStopSevenSixAxisSensor();
+    console_usable = R_SUCCEEDED(hidFinalizeSevenSixAxisSensor());
+    console_running = false;
+}
+
+u32 artemis_pad_console_read(ConsoleSample *out) {
+    HidSevenSixAxisSensorState state = {0};
+    size_t count = 0;
+    if (!console_running || appletGetOperationMode() != AppletOperationMode_Handheld ||
+        R_FAILED(hidGetSevenSixAxisSensorStates(&state, 1, &count)) || count != 1) return 0;
+    out->timestamp = state.timestamp0;
+    out->number = state.sampling_number;
+    memcpy(out->raw, state.unk_x18, sizeof(out->raw));
+    return 1;
+}
+
 // libnx hidInitialize{TouchScreen,Mouse,Keyboard} abort on service errors.
 // Use the same Activate commands as hid.c with recoverable results instead.
 static bool activate(u32 command) {
@@ -106,6 +145,7 @@ static Result stop(Device *d) {
 }
 
 Result artemis_pad_suspend(void) {
+    artemis_pad_console_stop();
     mouse_seen = keyboard_seen = false;
     Result first = 0;
     for (unsigned i = 0; i < ID_COUNT; ++i) {

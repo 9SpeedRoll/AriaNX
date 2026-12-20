@@ -113,6 +113,15 @@ pub fn stream_input(event: Event) -> Option<Input> {
 /// distinguish physical IDs and controller styles across hot-plug changes.
 pub trait Backend {
     fn sample(&mut self, out: &mut [Sample; MAX_CONTROLLERS]) -> usize;
+    /// Optional handheld fallback. Only called after sustained missing native
+    /// samples, with a subscribed host and both motion options enabled.
+    fn start_console_motion(&mut self) -> bool {
+        false
+    }
+    fn read_console_motion(&mut self) -> Option<input::ConsoleSample> {
+        None
+    }
+    fn stop_console_motion(&mut self) {}
     fn peripherals(&mut self) -> Peripherals {
         Peripherals::default()
     }
@@ -134,6 +143,7 @@ pub struct Pads<B: Backend> {
     samples: [Sample; MAX_CONTROLLERS],
     count: usize,
     devices: [Option<u32>; MAX_CONTROLLERS],
+    console_open: bool,
     paused: bool,
     release_pending: bool,
 }
@@ -168,6 +178,7 @@ impl<B: Backend> Pads<B> {
             samples: [Sample::default(); MAX_CONTROLLERS],
             count: 0,
             devices: [None; MAX_CONTROLLERS],
+            console_open: false,
             paused: false,
             release_pending: false,
         }
@@ -212,6 +223,14 @@ impl<B: Backend> Pads<B> {
         assist: bool,
         mut send: impl FnMut(Input) -> bool,
     ) -> bool {
+        let missing = self
+            .samples()
+            .first()
+            .filter(|s| s.handheld && s.motion.is_none())
+            .map(|s| s.device);
+        if self.console_open && (missing.is_none() || self.devices[0] != missing) {
+            self.stop_console();
+        }
         let samples = &self.samples[..self.count];
         let controllers = &mut self.input.controllers;
         let backend = &mut self.backend;
@@ -265,7 +284,42 @@ impl<B: Backend> Pads<B> {
         if ok {
             devices[self.count..].fill(None);
         }
+        if missing.is_some() {
+            controllers.motion.observe_missing(now_ms);
+        }
+        self.poll_console(now_ms, send) && ok
+    }
+
+    fn poll_console(&mut self, now: u64, mut send: impl FnMut(Input) -> bool) -> bool {
+        let controllers = &mut self.input.controllers;
+        let mut failed = false;
+        let ok = controllers.poll_console(
+            now,
+            || {
+                if !self.console_open {
+                    self.console_open = self.backend.start_console_motion();
+                    if !self.console_open {
+                        failed = true;
+                        return None;
+                    }
+                }
+                self.backend.read_console_motion()
+            },
+            |event| stream_input(event).is_some_and(&mut send),
+        );
+        if failed {
+            controllers.motion.console_unavailable(now);
+        }
+        if !controllers.motion.console_active() {
+            self.stop_console();
+        }
         ok
+    }
+
+    fn stop_console(&mut self) {
+        if std::mem::take(&mut self.console_open) {
+            self.backend.stop_console_motion();
+        }
     }
 
     /// Apply a queued stream callback. Unrelated lifecycle events return false.
@@ -288,6 +342,9 @@ impl<B: Backend> Pads<B> {
                     .controllers
                     .motion
                     .request(controller.into(), sensor, hz);
+                if !self.input.controllers.motion.console_active() {
+                    self.stop_console();
+                }
                 return true;
             }
             stream::Event::Rumble {
@@ -320,6 +377,7 @@ impl<B: Backend> Pads<B> {
 
     /// Keep the host's subscriptions. Resume by polling another frame.
     pub fn pause(&mut self, mut send: impl FnMut(Input) -> bool) -> bool {
+        self.stop_console();
         self.paused = true;
         let count = self.state.count(self.count);
         let ok = self.input.release_all(count, |e| {
@@ -336,6 +394,7 @@ impl<B: Backend> Pads<B> {
     /// Call before stopping the owner. A false result can be retried while the
     /// transport is alive. Drop still attempts local shutdown after link loss.
     pub fn disconnect(&mut self, mut send: impl FnMut(Input) -> bool) -> bool {
+        self.stop_console();
         self.paused = true;
         let ok = self
             .input
@@ -355,6 +414,7 @@ impl<B: Backend> Pads<B> {
 
 impl<B: Backend> Drop for Pads<B> {
     fn drop(&mut self) {
+        self.stop_console();
         self.backend.suspend();
     }
 }
