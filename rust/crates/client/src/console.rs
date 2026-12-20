@@ -39,6 +39,21 @@ pub enum Action {
     Web(String),
 }
 
+#[cfg(any(test, target_os = "horizon"))]
+impl Action {
+    /// Only a video renderer may take the browser's default window.
+    pub(crate) fn needs_video_window(&self, media_enabled: bool) -> bool {
+        media_enabled
+            && matches!(
+                self,
+                Self::Launch {
+                    input_only: false,
+                    ..
+                }
+            )
+    }
+}
+
 mod integration;
 mod reload;
 mod stream_error;
@@ -2575,7 +2590,16 @@ mod tests {
         ui.library.mesh.set_pending_for_test(false);
         assert!(ui.poll());
         wait(&mut ui);
-        assert!(matches!(ui.take_action(), Some(Action::Launch { .. })));
+        let mut launch = ui.take_action().unwrap();
+        assert!(launch.needs_video_window(true));
+        assert!(!launch.needs_video_window(false));
+        let Action::Launch { input_only, .. } = &mut launch else {
+            unreachable!()
+        };
+        *input_only = true;
+        assert!(!launch.needs_video_window(true));
+        assert!(!launch.needs_video_window(false));
+        drop(launch);
         assert!(ui.render().contains("Resume"), "{}", ui.render());
         ui.input(X).unwrap();
         assert!(home.open().library.hosts.list()[0].is_favorite(7));

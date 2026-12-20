@@ -241,12 +241,23 @@ pub enum End {
 
 /// Input-only sessions still use the stream menu. Never allocate an audio
 /// device, decoder or deko3d renderer for them.
-struct InputScreen {
-    window: Window,
+struct InputScreen<'a> {
+    window: &'a mut Window,
     first: bool,
 }
 
-impl InputScreen {
+impl InputScreen<'_> {
+    fn starting(&mut self, status: &str) -> bool {
+        if !self.first && !self.window.0.as_ref().is_some_and(|w| w.needs_resize()) {
+            return true;
+        }
+        self.first = false;
+        self.show(&Page::rows(
+            "AriaNX-Rust",
+            [status, "L + R + Minus + Plus   Disconnect"],
+        ))
+    }
+
     fn update(&mut self, layer: &mut Layer, menu: &mut StreamMenu, mode: Mode) -> bool {
         if !layer.update(mode, menu.page())
             && !self.first
@@ -271,7 +282,10 @@ impl InputScreen {
                 "L + R + Minus + Plus   Disconnect",
             ],
         );
-        let page = layer.page().unwrap_or(&fallback);
+        self.show(layer.page().unwrap_or(&fallback))
+    }
+
+    fn show(&mut self, page: &Page) -> bool {
         if !self.window.show(page) {
             if !unsafe { crate::switch::artemis_console_ready() } {
                 return false;
@@ -298,10 +312,11 @@ pub fn play(
     app: &App,
     preferences: StreamPreferences,
     encrypted: bool,
-    input_only: bool,
+    input_window: Option<&mut Window>,
     recovery: &mut Recovery,
 ) -> Result<End> {
     let _lifecycle = crate::lifecycle::Playback::begin();
+    let input_only = input_window.is_some();
     let profile = preferences.profile.clone();
     let mut settings = ui.live_settings(host, &profile)?;
     let library = ui.library_mut();
@@ -367,7 +382,10 @@ pub fn play(
     let epoch = Instant::now();
     let mut connected = false;
     let mut last_frame = epoch;
-    let mut input_screen = None;
+    let mut input_screen = input_window.map(|window| InputScreen {
+        window,
+        first: true,
+    });
     let mut next_sample = 0;
     let mut network_tick = epoch;
     let status = if resuming {
@@ -375,7 +393,10 @@ pub fn play(
     } else {
         "Starting stream...    B  Cancel"
     };
-    println!("\x1b[2J\x1b[H{status}\nL + R + Minus + Plus  Disconnect");
+    // Only a video launch has returned ownership to the text console.
+    if !input_only {
+        println!("\x1b[2J\x1b[H{status}\nL + R + Minus + Plus  Disconnect");
+    }
     let mut background = false;
     let outcome: Result<End> = (|| loop {
         match crate::lifecycle::poll() {
@@ -420,6 +441,11 @@ pub fn play(
             if gate.sample(false, capture.cancel, capture.quit) == InputState::Cancel {
                 break Ok(End::Refresh);
             }
+            if let Some(screen) = &mut input_screen {
+                if !screen.starting(status) {
+                    break Ok(End::Exit);
+                }
+            }
             std::thread::sleep(Duration::from_millis(8));
             continue;
         };
@@ -430,11 +456,8 @@ pub fn play(
                 log.stream(Severity::Info, "Stream connected");
             }
             last_frame = Instant::now();
-            if input_only {
-                input_screen = Some(InputScreen {
-                    window: Window::open(),
-                    first: true,
-                });
+            if let Some(screen) = &mut input_screen {
+                screen.first = true;
             }
         }
         let visible = input_only
@@ -580,7 +603,6 @@ pub fn play(
             exiting = !tick();
         }
     });
-    drop(input_screen);
     drop(video);
     drop(pads);
     let saved = if connected {
@@ -601,7 +623,9 @@ pub fn play(
     // The renderer retains the complete mapping while the GPU still owns
     // a frame. Do not resume the text console or open another swapchain.
     let deadline = Instant::now() + Duration::from_secs(1);
-    while !Renderer::recover_display() {
+    // A borrowed menu framebuffer has no GPU swapchain to retire and
+    // intentionally keeps the console suspended.
+    while !input_only && !Renderer::recover_display() {
         if exiting || Instant::now() >= deadline || !tick() {
             // A display that cannot retire forces process exit. Keep its
             // mapping quarantined and still attempt the verified host quit.

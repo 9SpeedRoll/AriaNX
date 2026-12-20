@@ -326,7 +326,7 @@ fn perform(
                     &app,
                     preferences,
                     encrypted,
-                    input_only,
+                    input_only.then_some(&mut *window),
                     &mut recovery,
                 ) {
                     Ok(End::Restart(next)) => match host.after_stream_started(&app) {
@@ -366,9 +366,8 @@ fn dispatch(
     let Some(action) = ui.take_action() else {
         return Ok(true);
     };
-    // Menu transitions draw on the browser's current framebuffer. Only
-    // playback needs exclusive ownership of the default window.
-    let transfer = matches!(action, Action::Launch { .. });
+    // Input-only sessions use the same framebuffer as the browser.
+    let transfer = action.needs_video_window(cfg!(feature = "switch-media"));
     if transfer {
         window.close();
         if !unsafe { artemis_console_ready() } {
