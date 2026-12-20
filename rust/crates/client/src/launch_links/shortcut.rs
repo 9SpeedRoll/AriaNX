@@ -1,7 +1,7 @@
 //! Install-free hbmenu shortcuts. The program segments and RomFS are copied
 //! verbatim from the running Artemis NRO. Only the copy gets new assets and a
 //! bounded launch record after them. No system title or external key required.
-use super::{forwarder, App, HostLibrary, Pending, MAX_ARGV};
+use super::{launch_url, App, HostLibrary, Pending, MAX_ARGV};
 use artemis_update::verify_nro;
 use image::{codecs::jpeg::JpegEncoder, imageops, ExtendedColorType, Rgb, RgbImage};
 use std::{
@@ -13,7 +13,8 @@ use std::{
 // libnx switch/nro.h and switch/nacp.h.
 const ASET: usize = 0x38;
 const NACP: usize = 0x4000;
-const MAGIC: &[u8; 16] = b"ArtemisShortcut1";
+const V1: &[u8; 16] = b"ArtemisShortcut1";
+const MAGIC: &[u8; 16] = b"ArtemisShortcut2";
 const ID_LEN: usize = 64;
 const MAX_FILE: u64 = 256 * 1024 * 1024;
 
@@ -94,14 +95,38 @@ fn read_record(mut file: File, layout: Layout, hosts: &HostLibrary) -> Option<Pe
     file.seek(SeekFrom::Start(layout.end)).ok()?;
     let mut bytes = vec![0; length as usize];
     file.read_exact(&mut bytes).ok()?;
-    let bytes = bytes.strip_prefix(MAGIC)?;
+    let (version, bytes) = bytes.split_at(MAGIC.len());
     let (credential, rest) = bytes.split_at(ID_LEN);
-    let (size, url) = rest.split_at(4);
-    if u32::from_le_bytes(size.try_into().ok()?) as usize != url.len() {
+    let (size, payload) = rest.split_at(4);
+    if u32::from_le_bytes(size.try_into().ok()?) as usize != payload.len() {
         return None;
     }
-    let pending = Pending::from_url(std::str::from_utf8(url).ok()?, hosts)?;
+    let pending = if version == V1 {
+        Pending::from_url(std::str::from_utf8(payload).ok()?, hosts)?
+    } else if version == MAGIC {
+        // Version two separates display text from the legacy argv encoding
+        // (a literal "&#160;" must not silently become a space).
+        let (url, title, uuid): (String, String, String) = serde_json::from_slice(payload).ok()?;
+        let mut pending = Pending::from_url(&url, hosts)?;
+        // The original address can remain valid even if its priority changed.
+        // Pending verifies that it still selects one matching saved host.
+        if !pending.request.app_name.is_empty() || !valid_identity(&title, &uuid) {
+            return None;
+        }
+        pending.request.app_name = title;
+        pending.shortcut_uuid = Some(uuid);
+        pending
+    } else {
+        return None;
+    };
     (credential == pending.credential.as_bytes()).then_some(pending)
+}
+
+fn valid_identity(title: &str, uuid: &str) -> bool {
+    !title.trim().is_empty()
+        && title.len() <= MAX_ARGV
+        && uuid.len() <= MAX_ARGV
+        && !title.chars().chain(uuid.chars()).any(char::is_control)
 }
 
 // Match normalizeForwarderIcon (no optional badge on the favorites action).
@@ -160,8 +185,18 @@ pub fn create_forwarder(
     app: &App,
     cover: Option<&[u8]>,
 ) -> io::Result<PathBuf> {
-    let link = forwarder(hosts, index, app).ok_or_else(invalid)?;
-    let credential = hosts.list().get(index).ok_or_else(invalid)?.credential_id();
+    let host = hosts.list().get(index).ok_or_else(invalid)?;
+    let url = launch_url(host, app.id);
+    if !valid_identity(&app.name, &app.uuid)
+        || Pending::from_url(&url, hosts).is_none_or(|p| p.host() != index)
+    {
+        return Err(invalid());
+    }
+    let payload = serde_json::to_vec(&(url, &app.name, &app.uuid)).map_err(|_| invalid())?;
+    if payload.len() > MAX_ARGV {
+        return Err(invalid());
+    }
+    let credential = host.credential_id();
     let (mut file, layout) = open(source)?;
     let nacp = metadata(&mut file, &layout, app)?;
     let jpeg = icon(cover)?;
@@ -198,14 +233,17 @@ pub fn create_forwarder(
         copy(&mut file, layout.romfs, layout.romfs_size, &mut output)?;
         output.write_all(MAGIC)?;
         output.write_all(credential.as_bytes())?;
-        output.write_all(&(link.url.len() as u32).to_le_bytes())?;
-        output.write_all(link.url.as_bytes())?;
+        output.write_all(&(payload.len() as u32).to_le_bytes())?;
+        output.write_all(&payload)?;
         output.sync_all()?;
         drop(output);
         let mut staged = File::open(&partial)?;
         let built = Layout::read(&mut staged)?;
         if read_record(staged, built, hosts).is_none_or(|p| {
-            p.host() != index || p.request.app_id != app.id || p.request.app_name != app.name
+            p.host() != index
+                || p.request.app_id != app.id
+                || p.request.app_name != app.name
+                || p.shortcut_uuid.as_ref() != Some(&app.uuid)
         }) {
             return Err(invalid());
         }
@@ -282,6 +320,107 @@ mod tests {
         let path = home.join("Artemis-Switch.nro");
         fs::write(&path, bytes).unwrap();
         path
+    }
+
+    #[test]
+    fn shortcut_rejects_a_reused_id_and_name_even_when_the_host_is_idle() {
+        let scratch = Scratch::new("identity");
+        let (hosts, app) = sample();
+        let source = fixture(&scratch.0);
+        let path = create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).unwrap();
+        let lookup = |info: &artemis_host::ServerInfo, reported: &App| {
+            from_forwarder(&path, &hosts).unwrap().launch(
+                &hosts,
+                0,
+                info,
+                std::slice::from_ref(reported),
+            )
+        };
+        let mut info =
+            artemis_host::parse_server_info(include_str!("../../../host/tests/server.xml"))
+                .unwrap();
+        let mut reported = app.clone();
+        reported.server_order += 1;
+        assert!(!lookup(&info, &reported).unwrap().resume);
+        reported.uuid = "replacement".into();
+        assert!(lookup(&info, &reported).is_none());
+        reported.uuid.clear();
+        assert!(lookup(&info, &reported).is_none());
+        info.current_game = app.id;
+        info.current_game_uuid = "replacement".into();
+        assert!(lookup(&info, &app).is_none());
+        info.current_game_uuid = app.uuid.clone();
+        assert!(lookup(&info, &app).unwrap().resume);
+    }
+
+    #[test]
+    fn record_keeps_literal_title_text_and_a_legacy_host_without_uuids() {
+        let scratch = Scratch::new("literal");
+        let (hosts, mut app) = sample();
+        app.name = r#"Game "A" &#160; + Game B / 日本"#.into();
+        app.uuid.clear();
+        let source = fixture(&scratch.0);
+        let path = create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).unwrap();
+        let info = artemis_host::parse_server_info(include_str!("../../../host/tests/server.xml"))
+            .unwrap();
+        let pending = from_forwarder(&path, &hosts).unwrap();
+        assert_eq!(pending.request.app_name, app.name);
+        assert_eq!(pending.shortcut_uuid.as_deref(), Some(""));
+        assert!(pending
+            .launch(&hosts, 0, &info, std::slice::from_ref(&app))
+            .is_some());
+        app.uuid = "replacement".into();
+        assert!(from_forwarder(&path, &hosts)
+            .unwrap()
+            .launch(&hosts, 0, &info, &[app])
+            .is_none());
+    }
+
+    #[test]
+    fn version_one_launch_urls_still_open_and_reject_a_conflicting_running_uuid() {
+        let scratch = Scratch::new("legacy");
+        let (hosts, app) = sample();
+        let source = fixture(&scratch.0);
+        let url = super::super::forwarder(&hosts, 0, &app).unwrap().url;
+        let mut file = File::options().append(true).open(&source).unwrap();
+        file.write_all(b"ArtemisShortcut1").unwrap();
+        file.write_all(hosts.list()[0].credential_id().as_bytes())
+            .unwrap();
+        file.write_all(&(url.len() as u32).to_le_bytes()).unwrap();
+        file.write_all(url.as_bytes()).unwrap();
+        drop(file);
+        let mut info =
+            artemis_host::parse_server_info(include_str!("../../../host/tests/server.xml"))
+                .unwrap();
+        let pending = from_forwarder(&source, &hosts).unwrap();
+        assert_eq!(pending.request.app_name, app.name);
+        assert!(pending.shortcut_uuid.is_none());
+        assert!(pending
+            .launch(&hosts, 0, &info, std::slice::from_ref(&app))
+            .is_some());
+        info.current_game = app.id;
+        info.current_game_uuid = "another".into();
+        assert!(from_forwarder(&source, &hosts)
+            .unwrap()
+            .launch(&hosts, 0, &info, &[app])
+            .is_none());
+    }
+
+    #[test]
+    fn invalid_shortcut_identity_cannot_leave_a_partial_file() {
+        let scratch = Scratch::new("invalid");
+        let (hosts, mut app) = sample();
+        let source = fixture(&scratch.0);
+        for uuid in ["a\0b".to_owned(), "c\rd".into(), "x".repeat(MAX_ARGV)] {
+            app.uuid = uuid;
+            assert!(create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).is_err());
+        }
+        app.uuid.clear();
+        for title in ["", " ", "\n", "Game\0"] {
+            app.name = title.into();
+            assert!(create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).is_err());
+        }
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
     }
 
     #[test]
@@ -392,7 +531,9 @@ mod tests {
         let bytes = fs::read(&target).unwrap();
         let end = layout.program as usize;
         assert_eq!(before[..end], bytes[..end]);
-        assert_eq!(from_forwarder(&target, &hosts).unwrap().request.app_id, 42);
+        let pending = from_forwarder(&target, &hosts).unwrap();
+        assert_eq!(pending.request.app_id, 42);
+        assert_eq!(pending.shortcut_uuid.as_deref(), Some(app.uuid.as_str()));
         assert_eq!(before, fs::read(&source).unwrap());
     }
 }

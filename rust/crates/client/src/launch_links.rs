@@ -141,6 +141,9 @@ pub struct Pending {
     request: LaunchRequest,
     index: usize,
     credential: String,
+    // Legacy argv and version-one hbmenu shortcuts carry no application UUID.
+    // A new shortcut also records when the original app had no UUID.
+    shortcut_uuid: Option<String>,
     // A saved favorite is stronger than an argv link. Ensure the selected
     // record, including its endpoints, is unchanged through authentication.
     favorite: Option<Box<artemis_library::Host>>,
@@ -166,6 +169,7 @@ impl Pending {
             request,
             index,
             credential: hosts.list().get(index)?.credential_id(),
+            shortcut_uuid: None,
             favorite: None,
         })
     }
@@ -234,19 +238,21 @@ impl Pending {
             }
         }
         let app = App::unique(apps, self.request.app_id)?;
-        if !self.request.app_name.is_empty() && app.name != self.request.app_name {
+        if (!self.request.app_name.is_empty() && app.name != self.request.app_name)
+            || self
+                .shortcut_uuid
+                .as_ref()
+                .is_some_and(|id| *id != app.uuid)
+            || (info.current_game == app.id
+                && !info.current_game_uuid.is_empty()
+                && !app.uuid.is_empty()
+                && app.uuid != info.current_game_uuid)
+        {
             return None;
         }
         if let Some(saved) = &self.favorite {
             let favorite = only(saved.favorites.iter().filter(|f| f.id == app.id))?;
             if !favorite.uuid.is_empty() && favorite.uuid != app.uuid {
-                return None;
-            }
-            if info.current_game == app.id
-                && !info.current_game_uuid.is_empty()
-                && !app.uuid.is_empty()
-                && app.uuid != info.current_game_uuid
-            {
                 return None;
             }
         }
@@ -278,6 +284,18 @@ fn encode(value: &str) -> String {
     output
 }
 
+fn launch_url(host: &artemis_library::Host, id: i32) -> String {
+    let (key, value) = if mac(&host.mac).is_some() {
+        ("host", host.mac.as_str())
+    } else {
+        ("ip", host.preferred_address())
+    };
+    format!(
+        "{DEEP_LINK_SCHEME}://launch?{key}={}&appid={id}",
+        encode(value)
+    )
+}
+
 /// Create a portable link and the corresponding Switch arguments from the
 /// selected app. Installation of native forwarder titles is platform-owned.
 pub fn forwarder(hosts: &HostLibrary, index: usize, app: &App) -> Option<Forwarder> {
@@ -289,17 +307,7 @@ pub fn forwarder(hosts: &HostLibrary, index: usize, app: &App) -> Option<Forward
     if args.len() >= MAX_ARGV || args.contains('"') {
         return None;
     }
-    let (key, value) = if mac(&host.mac).is_some() {
-        ("host", host.mac.as_str())
-    } else {
-        ("ip", host.preferred_address())
-    };
-    let url = format!(
-        "{DEEP_LINK_SCHEME}://launch?{key}={}&appid={}&appname={}",
-        encode(value),
-        app.id,
-        encode(&app.name)
-    );
+    let url = format!("{}&appname={}", launch_url(host, app.id), encode(&app.name));
     let argv = std::iter::once("Artemis-Switch.nro")
         .chain(args.split_ascii_whitespace())
         .collect::<Vec<_>>();
