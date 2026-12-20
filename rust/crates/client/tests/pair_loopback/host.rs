@@ -673,7 +673,19 @@ fn add_and_reopen(client_only: bool) {
                     .unwrap()
                     .as_ref()
         );
-        // Go straight from the reopened saved host to Applications.
+        // Switch reports the network before the first frame. The selected
+        // host gets a passive check using the saved certificate, then waits
+        // for an explicit Connect even though plain HTTP claims unpaired.
+        ui.network([127, 0, 0, 1], [255, 0, 0, 0]);
+        assert!(ui.graphical_page().pairing.is_none());
+        info(&mut accept(&http), port, false, ANONYMOUS);
+        info(&mut tls(&https, &config), port, true, &id);
+        wait_for(&mut ui, |u| {
+            let page = u.graphical_page();
+            assert!(page.pairing.is_none());
+            page.rows[0].label == "Connect  /  Ready"
+        });
+        assert!(ui.pairing_events().next().is_none() && ui.take_action().is_none());
         connect(&mut ui);
         drop(ui);
         fs::remove_dir_all(home).unwrap();
