@@ -9,6 +9,7 @@ typedef struct {
     int width, height;
     SDL_Colorspace color;
     SDL_Gamepad *pads[8];
+    SDL_JoystickID ids[8];
     int count;
     bool tracking;
 } Desktop;
@@ -222,19 +223,39 @@ int desktop_poll(Desktop *d, Event *out) {
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
             out->code = e.gbutton.button;
             return 10;
+        case SDL_EVENT_KEYBOARD_REMOVED:
+        case SDL_EVENT_MOUSE_REMOVED:
+            d->tracking = false;
+            return 13;
+        case SDL_EVENT_GAMEPAD_REMAPPED:
+            return 13;
         case SDL_EVENT_GAMEPAD_ADDED:
             if (d->count < 8) {
+                int i = 0;
+                while (i < d->count && d->ids[i] != e.gdevice.which) ++i;
+                if (i != d->count) break;
                 SDL_Gamepad *pad = SDL_OpenGamepad(e.gdevice.which);
-                if (pad) d->pads[d->count++] = pad;
+                if (pad) {
+                    d->ids[i] = e.gdevice.which;
+                    d->pads[i] = pad;
+                    ++d->count;
+                }
             }
             break;
         case SDL_EVENT_GAMEPAD_REMOVED:
             for (int i = 0; i < d->count; ++i) {
-                if (SDL_GetGamepadID(d->pads[i]) != e.gdevice.which) continue;
+                // Cache the instance ID while attached. A disconnected
+                // handle need not answer any further device queries.
+                if (d->ids[i] != e.gdevice.which) continue;
                 SDL_CloseGamepad(d->pads[i]);
                 --d->count;
-                for (int j = i; j < d->count; ++j) d->pads[j] = d->pads[j+1];
-                break;
+                for (int j = i; j < d->count; ++j) {
+                    d->pads[j] = d->pads[j+1];
+                    d->ids[j] = d->ids[j+1];
+                }
+                d->pads[d->count] = NULL;
+                d->ids[d->count] = 0;
+                return 13;
             }
             break;
         }
@@ -243,18 +264,33 @@ int desktop_poll(Desktop *d, Event *out) {
 }
 
 Uint32 desktop_pad(Desktop *d, int index, Uint32 *buttons, float *axes) {
-    if (index >= d->count) return 0;
+    if (index < 0 || index >= d->count) return 0;
     SDL_Gamepad *pad = d->pads[index];
     *buttons = 0;
     for (int i = 0; i < 15; ++i)
         if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)i)) *buttons |= 1u << i;
     for (int i = 0; i < 6; ++i)
         axes[i] = SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i) / 32768.0f;
-    return SDL_GetGamepadID(pad);
+    return d->ids[index];
 }
 void desktop_rumble(Desktop *d, Uint32 id, Uint16 low, Uint16 high) {
     for (int i = 0; i < d->count; ++i) {
         SDL_Gamepad *pad = d->pads[i];
-        if (!id || SDL_GetGamepadID(pad) == id) SDL_RumbleGamepad(pad, low, high, 500);
+        if (!id || d->ids[i] == id) SDL_RumbleGamepad(pad, low, high, 500);
     }
+}
+
+// Offline smoke test only. Exercise SDL's queue and the same dispatch path
+// used for physical peripherals, without opening any device or window.
+int desktop_fixture_unplug(void) {
+    const char *driver = SDL_GetCurrentVideoDriver();
+    if (!driver || SDL_strcmp(driver, "dummy")) return 0;
+    SDL_Event event;
+    SDL_zero(event);
+    event.type = SDL_EVENT_KEYBOARD_REMOVED;
+    if (!SDL_PushEvent(&event)) return 0;
+    event.type = SDL_EVENT_MOUSE_REMOVED;
+    if (!SDL_PushEvent(&event)) return 0;
+    event.type = SDL_EVENT_GAMEPAD_REMAPPED;
+    return SDL_PushEvent(&event);
 }

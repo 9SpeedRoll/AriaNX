@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$Destination,
     [Parameter(Mandatory)][string[]]$RuntimeFiles,
-    [string]$Executable
+    [string]$Executable,
+    [switch]$Verify
 )
 $ErrorActionPreference = 'Stop'
 $workspace = Split-Path -Parent $PSScriptRoot
@@ -20,6 +21,7 @@ if (-not $Executable) {
     }
 }
 $binary = Get-Item -LiteralPath $Executable
+if ($binary.PSIsContainer -or $binary.Extension -ne '.exe') { throw 'Pass the built artemis-desktop.exe' }
 $files = @(Get-Item -LiteralPath $RuntimeFiles)
 if ($files.Where({ $_.Extension -ne '.dll' -or $_.PSIsContainer })) {
     throw 'Pass only the runtime DLLs required by this build'
@@ -33,4 +35,31 @@ foreach ($dll in $files) {
     Copy-Item -LiteralPath $dll.FullName -Destination $folder.FullName
 }
 Copy-Item -LiteralPath (Join-Path $workspace '../LICENSE'), (Join-Path $workspace 'crates/desktop/README.md'), (Join-Path $PSScriptRoot 'register-handler.ps1') -Destination $folder.FullName
+if ($Verify) {
+    # Keep the caller's drivers and search path intact. Developer DLLs
+    # outside the package must not make an incomplete package look usable.
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = Join-Path $folder.FullName 'artemis-desktop.exe'
+    $start.WorkingDirectory = $folder.FullName
+    $start.Arguments = '--self-test'
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WindowStyle = 'Hidden'
+    $start.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+    $start.EnvironmentVariables['SDL_AUDIO_DRIVER'] = 'dummy'
+    $start.EnvironmentVariables['SDL_VIDEO_DRIVER'] = 'dummy'
+    $start.EnvironmentVariables['SDL_RENDER_DRIVER'] = 'software'
+    $test = [System.Diagnostics.Process]::Start($start)
+    try {
+        if (-not $test.WaitForExit(60000)) {
+            $test.Kill()
+            throw 'Packaged self-test timed out. Check the DLL dependencies.'
+        }
+        if ($test.ExitCode -ne 0) {
+            throw ('Packaged self-test failed with 0x{0:X8}. Check the DLL dependencies.' -f $test.ExitCode)
+        }
+    } finally {
+        $test.Dispose()
+    }
+}
 Write-Output $folder.FullName

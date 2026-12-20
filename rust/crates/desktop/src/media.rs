@@ -14,11 +14,14 @@ use artemis_client::{
     live_settings::LiveSettings,
     playing_input::PlayingInput,
 };
-use artemis_display::{Layout, Mode, Page};
+use artemis_display::{Mode, Page};
 use artemis_host::App;
 use artemis_overlay::{Action, Live};
 use artemis_pad::Pads;
-use artemis_playback::{telemetry::Pacing, Options, Player};
+use artemis_playback::{
+    telemetry::{Pacing, ScheduledFrame},
+    Options, Player,
+};
 use artemis_settings::{Profile, ZoomPan};
 use artemis_video::presentation::{Rotation, ScaleMode, Size};
 use std::{
@@ -33,15 +36,68 @@ pub enum End {
     Refresh,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Shortcut {
+    Disconnect,
+    Typing,
+    Open,
+    Volume(i32),
+    Pinch,
+    Guide,
+    Ignore,
+}
+
+// Esc and B may cancel startup. A transient decoder reset must never make a
+// gameplay button disconnect an already established session.
+fn can_cancel_startup(connected: bool, input_only: bool, presented: bool, menu: bool) -> bool {
+    !menu && (!connected || (!input_only && !presented))
+}
+
+// SDL scancodes are physical, including on non-US layouts. Never let
+// autorepeat toggle a local action, open a second menu or quit the host.
+fn shortcut(event: &Event, typing: bool, visible: bool) -> Option<Shortcut> {
+    use Shortcut::*;
+    let Event::Key {
+        code,
+        down,
+        repeat,
+        mods,
+    } = *event
+    else {
+        return None;
+    };
+    let chord = mods & 7 == 7;
+    let action = match code {
+        20 if chord => Disconnect,
+        66 => Typing,
+        41 if typing => Typing,
+        _ if typing => return None,
+        67 if !visible => Open,
+        67 if repeat => Ignore,
+        45 | 86 if chord => Volume(-5),
+        46 | 87 if chord => Volume(5),
+        19 if chord => Pinch,
+        10 if chord && !visible => Guide,
+        _ => return None,
+    };
+    Some(if repeat || !down { Ignore } else { action })
+}
+
 struct Video {
     player: Player,
     source: Size,
+    retained: Option<ScheduledFrame>,
     scratch: Vec<u8>,
     pacing: Option<(bool, u32)>,
     retries: u8,
     last_frame: Instant,
 }
 impl Video {
+    fn valid(&self) -> bool {
+        self.retained
+            .as_ref()
+            .is_some_and(|frame| self.player.can_redraw(frame))
+    }
     fn pump(
         &mut self,
         window: &Window,
@@ -76,7 +132,7 @@ impl Video {
             let mut metrics = self.player.metrics();
             metrics.connection_poor = (status >= 0).then_some(status != 0);
             menu.observe(now, &metrics.snapshot, &Default::default());
-            hud.observe(now, &metrics);
+            hud.renderer.observe(now, &metrics);
         }
         let next = match scheduled {
             Ok(Some(next)) if self.player.is_live() => next,
@@ -89,11 +145,13 @@ impl Video {
         };
         let layout = image.layout();
         let size = Size::new(layout.width.try_into()?, layout.height.try_into()?);
-        if !self.player.is_live() || !window.size()?.valid() {
+        if !self.player.can_redraw(&next) || !window.size()?.valid() {
             return Ok(false);
         }
         window.video(&image, input.mode, input.transform, &mut self.scratch, None)?;
-        self.player.presented(next, false, Default::default(), None);
+        self.player
+            .record_presentation(&next, false, Default::default(), None);
+        self.retained = Some(next);
         self.source = size;
         self.last_frame = Instant::now();
         self.retries = 0;
@@ -171,19 +229,6 @@ fn record(
     pending.record(changes.into_iter(), &view);
 }
 
-fn key_help() -> Page {
-    let mut page = Page::rows(
-        "Text input",
-        [
-            "Typing sends text directly to the host",
-            "F9 or Esc    Finish typing",
-        ],
-    );
-    page.layout = Layout::Overlay;
-    page.footer = "F9  Done".into();
-    page
-}
-
 pub fn play(
     ui: &mut Ui,
     console: &mut Console,
@@ -218,10 +263,14 @@ pub fn play(
     let screen = (size.width, size.height);
     let mut menu = StreamMenu::new(&library.settings, &profile, &host);
     menu.set_initial_rotation(rotation(library.settings.display_rotation));
-    let mut hud = Dashboard::new(&library.settings, &profile, host.info());
+    let mut hud = Dashboard::new(library.settings.global.debug_stats_corner);
     menu.configure(&app.name, library.home(), screen);
     menu.set_upscaling_supported(false);
-    menu.set_quit_allowed(!input_only && host.info().paired);
+    if input_only {
+        menu.set_input_only();
+    } else {
+        menu.set_quit_allowed(host.info().paired);
+    }
     let request = Request {
         app,
         profile: profile.clone(),
@@ -246,6 +295,7 @@ pub fn play(
                 },
             ),
             source: Size::default(),
+            retained: None,
             scratch: vec![],
             pacing: None,
             retries: 0,
@@ -264,9 +314,7 @@ pub fn play(
     let mut releasing = false;
     let mut typing = false;
     let mut visible = false;
-    let mut updated = Instant::now();
-    let mut overlay_dirty = true;
-    let mut extra_volume = 0;
+    let mut extra_volume: i32 = 0;
     let mut profile_volume = volume(&profile, input_only);
     let send = |packet| conn.input(packet);
     let outcome: Result<End> = (|| 'stream: loop {
@@ -284,21 +332,77 @@ pub fn play(
         }
         let now = epoch.elapsed().as_millis() as u64;
         let screen = window.size()?;
+        let ready = input_only || video.as_ref().is_some_and(Video::valid);
+        if !ready && video.as_mut().is_some_and(|v| v.retained.take().is_some()) {
+            menu.suspend_input(&mut input);
+            devices.borrow_mut().reset(visible);
+            releasing = true;
+            if typing {
+                window.text(false)?;
+                typing = false;
+            }
+            ui.status("Waiting for video")?;
+            hud.invalidate();
+        }
         for _ in 0..64 {
             let Some(e) = window.poll() else { break };
+            if focused {
+                if let Some(action) = shortcut(&e, typing, visible) {
+                    match action {
+                        Shortcut::Disconnect => {
+                            break 'stream Ok(
+                                if connected
+                                    && !input_only
+                                    && menu.live().profile.terminate_app_on_disconnect
+                                {
+                                    End::Quit
+                                } else {
+                                    End::Refresh
+                                },
+                            )
+                        }
+                        _ if !connected || releasing => continue,
+                        Shortcut::Typing if ready => {
+                            typing = !typing;
+                            window.text(typing)?;
+                            devices.borrow_mut().reset(visible);
+                            releasing = true;
+                            hud.invalidate();
+                            break;
+                        }
+                        Shortcut::Open => {
+                            menu.open();
+                            devices.borrow_mut().reset(true);
+                            break;
+                        }
+                        Shortcut::Volume(delta) if !input_only => extra_volume += delta,
+                        Shortcut::Pinch if !input_only => input.pinch = !input.pinch,
+                        Shortcut::Guide if ready => input.pulse_guide(now),
+                        _ => {}
+                    }
+                    continue;
+                }
+            }
             match e {
                 Event::Quit => break 'stream Ok(End::Exit),
                 Event::Redraw => {
-                    hud.renderer.reset();
-                    overlay_dirty = true;
+                    hud.invalidate();
+                }
+                Event::InputReset => {
+                    devices.borrow_mut().apply(e, screen, false);
+                    menu.suspend_input(&mut input);
+                    releasing = connected;
+                    hud.invalidate();
+                    break;
                 }
                 Event::Focus(focus) => {
                     focused = focus;
                     if !focus {
+                        menu.suspend_input(&mut input);
                         if typing {
                             window.text(false)?;
                             typing = false;
-                            overlay_dirty = true;
+                            hud.invalidate();
                         }
                         devices.borrow_mut().reset(visible);
                         releasing = connected;
@@ -311,79 +415,23 @@ pub fn play(
                     ..
                 }
                 | Event::Gamepad(1)
-                    if !connected =>
+                    if focused
+                        && can_cancel_startup(
+                            connected,
+                            input_only,
+                            video.as_ref().is_some_and(|v| v.source.valid()),
+                            visible,
+                        ) =>
                 {
                     break 'stream Ok(End::Refresh)
                 }
-                Event::Key {
-                    code: 20,
-                    down: true,
-                    mods,
-                    ..
-                } if mods & 7 == 7 => {
-                    break 'stream Ok(
-                        if connected
-                            && !input_only
-                            && menu.live().profile.terminate_app_on_disconnect
-                        {
-                            End::Quit
-                        } else {
-                            End::Refresh
-                        },
-                    )
-                }
-                _ if !connected || !focused || releasing => {}
-                Event::Key {
-                    code: 66,
-                    down: true,
-                    repeat: false,
-                    ..
-                } => {
-                    typing = !typing;
-                    window.text(typing)?;
-                    devices.borrow_mut().reset(visible);
-                    releasing = true;
-                    overlay_dirty = true;
-                    break;
-                }
-                Event::Key {
-                    code: 41,
-                    down: true,
-                    ..
-                } if typing => {
-                    window.text(false)?;
-                    typing = false;
-                    overlay_dirty = true;
-                    break;
-                }
+                _ if !connected || !focused || releasing || (!ready && !visible) => {}
                 Event::Text(text) if typing => {
                     if !text.is_empty() && !conn.text(text.to_string()) {
                         return Err("Host text queue unavailable".into());
                     }
                 }
                 _ if typing => {}
-                Event::Key {
-                    code: 67,
-                    down: true,
-                    repeat: false,
-                    ..
-                } if !visible => {
-                    menu.open();
-                    devices.borrow_mut().reset(true);
-                    break;
-                }
-                Event::Key {
-                    code: code @ (45 | 46 | 19),
-                    down: true,
-                    mods,
-                    repeat: false,
-                } if mods & 7 == 7 => {
-                    if code == 19 {
-                        input.pinch = !input.pinch;
-                    } else {
-                        extra_volume = if code == 45 { -5 } else { 5 };
-                    }
-                }
                 _ => {
                     if devices
                         .borrow_mut()
@@ -413,8 +461,12 @@ pub fn play(
         if releasing {
             releasing = !input.pause(send);
         }
-        let frame = video.as_ref().map(|v| v.source).unwrap_or_default();
-        if focused && !typing && !releasing {
+        let frame = video
+            .as_ref()
+            .filter(|v| v.valid())
+            .map(|v| v.source)
+            .unwrap_or_default();
+        if focused && !typing && !releasing && (ready || menu.visible()) {
             let capture = input.sample(now);
             match menu.frame(&mut input, capture, &conn, now, frame, screen) {
                 Outcome::Continue => {}
@@ -431,21 +483,21 @@ pub fn play(
                 visible = menu.visible();
                 window.mouse(!visible)?;
                 devices.borrow_mut().reset(visible);
-                overlay_dirty = true;
+                hud.invalidate();
             }
             if menu.take_applet_returned() && menu.keyboard_frame(Mode::Handheld).is_some() {
                 window.text(true)?;
                 typing = true;
                 devices.borrow_mut().reset(visible);
                 releasing = true;
-                overlay_dirty = true;
+                hud.invalidate();
             }
             if let Some(control) = &control {
                 let current = volume(&menu.live().profile, input_only);
                 if current != profile_volume {
                     control.set_volume(current);
                     profile_volume = current;
-                    overlay_dirty = true;
+                    hud.invalidate();
                 }
                 if extra_volume != 0 {
                     let maximum = if menu.live().profile.volume_amplification {
@@ -463,29 +515,7 @@ pub fn play(
             // Do not forward gameplay or start rumble while focus is elsewhere.
             for _ in conn.events() {}
         }
-        let refresh =
-            overlay_dirty || visible && !typing && updated.elapsed() >= Duration::from_millis(50);
-        let panel = if refresh && visible && !typing {
-            menu.page()
-        } else {
-            None
-        };
-        if refresh {
-            hud.sync(panel.as_ref(), menu.live(), visible || typing || input_only);
-        }
-        let redraw = hud.update() || refresh;
-        if redraw {
-            if typing {
-                ui.overlay(Some(&key_help()), &mut hud.renderer)?;
-            } else if let Some(grid) = menu.keyboard_frame(Mode::Handheld) {
-                window.overlay(Some(grid))?;
-            } else {
-                let page = if refresh { panel } else { menu.page() };
-                ui.overlay(page.as_ref(), &mut hud.renderer)?;
-            }
-            updated = Instant::now();
-            overlay_dirty = false;
-        }
+        let redraw = hud.refresh(ui, &mut menu, typing, input_only)?;
         let presented = if let Some(v) = &mut video {
             v.pump(window, &input, &mut menu, now, &mut hud, conn.status())?
         } else {
@@ -493,9 +523,9 @@ pub fn play(
         };
         if !presented {
             if redraw {
-                if frame.valid() {
+                if frame.valid() && video.as_ref().is_some_and(Video::valid) {
                     window.draw(frame, input.mode, input.transform, None)?;
-                } else {
+                } else if !frame.valid() {
                     window.draw(
                         Size::new(1280, 720),
                         ScaleMode::Fit,
@@ -551,6 +581,44 @@ pub fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_cancel_stays_disabled_through_a_decoder_reset() {
+        assert!(can_cancel_startup(false, true, false, false));
+        assert!(can_cancel_startup(true, false, false, false));
+        assert!(!can_cancel_startup(true, false, true, false));
+        assert!(!can_cancel_startup(true, true, false, false));
+        assert!(!can_cancel_startup(true, false, false, true));
+    }
+
+    #[test]
+    fn local_shortcuts_are_edge_triggered_and_respect_text_and_menu_focus() {
+        use Shortcut::*;
+        let key = |code, mods, repeat| Event::Key {
+            code,
+            mods,
+            repeat,
+            down: true,
+        };
+        for (code, action) in [
+            (20, Disconnect),
+            (45, Volume(-5)),
+            (46, Volume(5)),
+            (19, Pinch),
+            (10, Guide),
+        ] {
+            assert_eq!(shortcut(&key(code, 7, false), false, false), Some(action));
+            assert_eq!(shortcut(&key(code, 3, false), false, false), None);
+            assert_eq!(shortcut(&key(code, 7, true), false, false), Some(Ignore));
+        }
+        assert_eq!(shortcut(&key(66, 0, false), false, true), Some(Typing));
+        assert_eq!(shortcut(&key(41, 0, false), true, true), Some(Typing));
+        assert_eq!(shortcut(&key(67, 0, false), false, false), Some(Open));
+        assert_eq!(shortcut(&key(67, 0, false), false, true), None);
+        assert_eq!(shortcut(&key(67, 0, true), false, true), Some(Ignore));
+        assert_eq!(shortcut(&key(19, 7, false), true, false), None);
+        assert_eq!(shortcut(&key(10, 7, false), false, true), None);
+    }
+
     #[test]
     fn input_only_acknowledges_media_without_sdl_or_decoding() {
         use artemis_stream::{

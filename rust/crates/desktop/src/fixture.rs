@@ -58,7 +58,7 @@ pub fn run() -> Result<()> {
     if !Window::closed() {
         return Err("SDL subsystem still initialized".into());
     }
-    println!("Passed menus, scheduled HEVC, video transforms, Quick Actions, performance dashboard, keyboard grid, key holds and languages, input release, Opus, packet loss and SDL shutdown.");
+    println!("Passed menus, scheduled HEVC, video transforms, Quick Actions, performance dashboard, keyboard grid, key holds and languages, retained-frame redraw, hotplug, input release, Opus, packet loss and SDL shutdown.");
     Ok(())
 }
 
@@ -124,7 +124,7 @@ fn video(window: &Window) -> Result<()> {
     if pixels[0] < 200 || pixels[1] > 40 || pixels[2] > 40 || pixels[4..7] != [0; 3] {
         return Err(format!("Expected red center and black side bar, got {pixels:?}").into());
     }
-    player.presented(next, false, Default::default(), None);
+    player.record_presentation(&next, false, Default::default(), None);
     if player.metrics().presented != 1 {
         return Err("Missing scheduler telemetry".into());
     }
@@ -154,7 +154,13 @@ fn video(window: &Window) -> Result<()> {
     if pixels[0] < 200 || pixels[4] != 0 {
         return Err("Rotation and zoom presentation failed".into());
     }
+    if !player.can_redraw(&next) {
+        return Err("Live frame unexpectedly expired".into());
+    }
     renderer.halt();
+    if player.can_redraw(&next) {
+        return Err("Retained frame outlived its decoder generation".into());
+    }
     Ok(())
 }
 
@@ -238,7 +244,7 @@ fn controls(ui: &Ui) -> Result<()> {
     settings.stream.keyboard_locale = 0;
     let mut menu = StreamMenu::new(&settings, &settings.stream, &host);
     menu.set_initial_rotation(crate::media::rotation(settings.display_rotation));
-    let mut hud = crate::dashboard::Dashboard::new(&settings, &settings.stream, host.info());
+    let mut hud = crate::dashboard::Dashboard::new(settings.global.debug_stats_corner);
     let events = RefCell::new(Devices::default());
     let pads = Pads::new(SdlPads {
         window: &ui.window,
@@ -248,6 +254,19 @@ fn controls(ui: &Ui) -> Result<()> {
     let packets = Packets::default();
     let size = ui.window.size()?;
     let source = Size::new(64, 48);
+    ui.window.fixture_unplug()?;
+    let mut resets = 0;
+    for _ in 0..64 {
+        if matches!(ui.window.poll(), Some(Event::InputReset)) {
+            resets += 1;
+        }
+        if resets == 3 {
+            break;
+        }
+    }
+    if resets != 3 {
+        return Err("SDL hotplug notifications were lost".into());
+    }
     let mut tick = |menu: &mut StreamMenu<Fixture>, now: u64| -> Result<()> {
         let capture = input.sample(now);
         if menu.frame(&mut input, capture, &packets, now, source, size) != Outcome::Continue {
@@ -270,8 +289,9 @@ fn controls(ui: &Ui) -> Result<()> {
     menu.open();
     events.borrow_mut().reset(true);
     tick(&mut menu, 20)?;
-    let page = menu.page().ok_or("Missing Quick Actions")?;
-    ui.overlay(Some(&page), &mut hud.renderer)?;
+    if !hud.refresh(ui, &mut menu, false, false)? {
+        return Err("Missing Quick Actions".into());
+    }
     let mut pixels = [0; 8];
     ui.window.draw(
         source,
@@ -294,12 +314,10 @@ fn controls(ui: &Ui) -> Result<()> {
         tap(&mut menu, 21)?;
     }
     let panel = menu.page().ok_or("Missing performance panel")?;
-    hud.observe(0, &Default::default());
-    hud.sync(Some(&panel), menu.live(), true);
-    if !hud.update() || panel.title != "Performance" {
+    hud.renderer.observe(0, &Default::default());
+    if !hud.refresh(ui, &mut menu, false, false)? || panel.title != "Performance" {
         return Err("Performance overlay did not open".into());
     }
-    ui.overlay(Some(&panel), &mut hud.renderer)?;
     ui.window.draw(
         source,
         ScaleMode::Fill,
@@ -312,8 +330,7 @@ fn controls(ui: &Ui) -> Result<()> {
     for _ in 0..3 {
         tap(&mut menu, 15)?;
     }
-    hud.sync(menu.page().as_ref(), menu.live(), true);
-    if !hud.update() {
+    if !hud.refresh(ui, &mut menu, false, false)? {
         return Err("Performance overlay did not clear".into());
     }
     tap(&mut menu, 40)?;
@@ -368,7 +385,17 @@ fn controls(ui: &Ui) -> Result<()> {
     if menu.visible() {
         return Err("Overlay failed to dismiss".into());
     }
-    ui.overlay(None, &mut hud.renderer)?;
+    hud.invalidate();
+    hud.refresh(ui, &mut menu, false, false)?;
+    ui.window.draw(
+        source,
+        ScaleMode::Fill,
+        Default::default(),
+        Some(&mut pixels),
+    )?;
+    if pixels[0] < 200 || pixels[1] > 40 || pixels[4] < 200 {
+        return Err("Dismissed panel did not restore the retained frame".into());
+    }
     if ![true, false].into_iter().all(|state| {
         packets
             .0
@@ -377,6 +404,46 @@ fn controls(ui: &Ui) -> Result<()> {
             .any(|p| matches!(p,Input::Key{code:65,pressed,..} if *pressed==state))
     }) {
         return Err("Overlay did not release physical keys".into());
+    }
+    // Lose the peripheral before any physical key-up. The release must
+    // still reach the host, and a reattached keyboard must work immediately.
+    events.borrow_mut().reset(false);
+    tick(&mut menu, now + 40)?;
+    events.borrow_mut().apply(press(5), size, false);
+    tick(&mut menu, now + 50)?;
+    events.borrow_mut().apply(Event::InputReset, size, false);
+    menu.suspend_input(&mut input);
+    if !input.pause(|p| packets.input(p)) {
+        return Err("Peripheral removal did not release input".into());
+    }
+    for down in [true, false] {
+        events.borrow_mut().apply(
+            Event::Key {
+                code: 5,
+                down,
+                repeat: false,
+                mods: 0,
+            },
+            size,
+            false,
+        );
+        let time = now + if down { 60 } else { 70 };
+        let capture = input.sample(time);
+        menu.frame(&mut input, capture, &packets, time, source, size);
+    }
+    let held: Vec<_> = packets
+        .0
+        .borrow()
+        .iter()
+        .filter_map(|p| match p {
+            Input::Key {
+                code: 66, pressed, ..
+            } => Some(*pressed),
+            _ => None,
+        })
+        .collect();
+    if held != [true, false, true, false] {
+        return Err(format!("Incorrect key edges after hotplug {held:?}").into());
     }
     input.disconnect(|p| packets.input(p));
     menu.shutdown(|| {})?;

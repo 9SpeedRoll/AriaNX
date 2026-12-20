@@ -51,6 +51,7 @@ extern "C" {
     fn desktop_draw(d: Handle, rects: *const f32, degrees: i32, probe: *mut u8) -> i32;
     fn desktop_overlay(d: Handle, pixels: *const u8) -> i32;
     fn desktop_refresh(d: Handle) -> i32;
+    fn desktop_fixture_unplug() -> i32;
     fn desktop_poll(d: Handle, event: *mut Raw) -> i32;
     fn desktop_pad(d: Handle, index: i32, buttons: *mut u32, axes: *mut f32) -> u32;
     fn desktop_rumble(d: Handle, id: u32, low: u16, high: u16);
@@ -60,6 +61,7 @@ pub enum Event {
     Quit,
     Redraw,
     Focus(bool),
+    InputReset,
     Key {
         code: i32,
         down: bool,
@@ -227,6 +229,9 @@ impl Window {
         let probe = probe.map_or(ptr::null_mut(), |p| p.as_mut_ptr());
         check(unsafe { desktop_draw(self.handle(), rects.as_ptr(), plan.rotation as i32, probe) })
     }
+    pub fn fixture_unplug(&self) -> Result<()> {
+        check(unsafe { desktop_fixture_unplug() })
+    }
     pub fn poll(&self) -> Option<Event> {
         let mut e = Raw::default();
         Some(match unsafe { desktop_poll(self.handle(), &mut e) } {
@@ -249,6 +254,7 @@ impl Window {
             9 => Event::Wheel(e.x, e.y),
             10 => Event::Gamepad(e.code),
             12 => Event::Finger(e.finger, e.down != 0, e.x, e.y),
+            13 => Event::InputReset,
             _ => return None,
         })
     }

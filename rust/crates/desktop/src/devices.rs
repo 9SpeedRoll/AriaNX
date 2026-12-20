@@ -40,6 +40,10 @@ impl Devices {
     // for each key, button and contact edge even during a very short tap.
     pub fn apply(&mut self, event: Event, size: Size, swap: bool) -> bool {
         match event {
+            Event::InputReset => {
+                self.reset(self.menu);
+                return true;
+            }
             Event::Finger(id, down, x, y) => {
                 let pos = if self.menu {
                     menu_position(size, x, y)
@@ -208,6 +212,43 @@ impl Backend for SdlPads<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn removing_peripherals_clears_pressed_keys_contacts_buttons_and_motion() {
+        let mut state = Devices::default();
+        let size = Size::new(1280, 720);
+        for event in [
+            Event::Key {
+                code: 4,
+                down: true,
+                repeat: false,
+                mods: 0,
+            },
+            Event::Button(1, true),
+            Event::Motion(3., 4.),
+            Event::Finger(3, true, 0.1, 0.2),
+        ] {
+            state.apply(event, size, false);
+        }
+        assert!(state.apply(Event::InputReset, size, false));
+        let sample = state.peripherals();
+        assert_eq!(sample.buttons, 0);
+        assert_eq!(sample.movement, [0, 0]);
+        assert_eq!(sample.touch_count, 0);
+        assert_eq!(sample.keys[0].bits, [0; 4]);
+        state.reset(true);
+        state.apply(
+            Event::Key {
+                code: 40,
+                down: true,
+                repeat: false,
+                mods: 0,
+            },
+            size,
+            false,
+        );
+        state.apply(Event::InputReset, size, false);
+        assert!(state.menu && state.nav.is_none());
+    }
     #[test]
     fn held_keys_fractional_motion_and_focus_reset() {
         let mut d = Devices::default();
