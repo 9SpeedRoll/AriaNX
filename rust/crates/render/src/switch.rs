@@ -1,3 +1,4 @@
+use super::timings::{RawTimings, Timings};
 use super::{effects::FramePlan, DisplayTransform, Error, Filters, Geometry, ScaleMode, Size};
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -79,7 +80,7 @@ impl Mapping {
 
 #[cfg(not(test))]
 mod ffi {
-    use super::{c_void, FramePlan, Mapping, Shader};
+    use super::{c_void, FramePlan, Mapping, RawTimings, Shader};
 
     unsafe extern "C" {
         pub fn threadGetCurHandle() -> u32;
@@ -104,6 +105,7 @@ mod ffi {
             draw: *const FramePlan,
         ) -> i32;
         pub fn ar_video_close(handle: *mut c_void, timeout_ns: i64) -> bool;
+        pub fn ar_video_timings(handle: *mut c_void, out: *mut RawTimings);
         pub fn ar_video_present(
             handle: *mut c_void,
             y: *const u8,
@@ -207,6 +209,16 @@ impl Renderer {
 
     pub fn geometry(&self) -> Geometry {
         self.geometry
+    }
+
+    /// Read once immediately after a successful present. This never waits
+    /// for a fence. GPU times come from the previous retired submission.
+    pub fn timings(&self) -> Timings {
+        let mut raw = RawTimings::default();
+        // SAFETY: the main-thread renderer owns this live handle. The shim
+        // synchronously copies only CPU-side data to the repr(C) output.
+        unsafe { ffi::ar_video_timings(self.handle.as_ptr(), &mut raw) };
+        raw.into()
     }
 
     /// Applies to the next frame on both packed and direct NVTEGRA paths.
@@ -437,9 +449,40 @@ mod ffi {
         !FAIL.load(SeqCst)
     }
 
+    pub unsafe fn ar_video_timings(_: *mut c_void, out: *mut RawTimings) {
+        assert!(OPEN.load(SeqCst));
+        // SAFETY: the caller supplies a writable RawTimings value.
+        unsafe {
+            (*out).direct = 1;
+            (*out).submit_ns = 31_000;
+        }
+    }
+
+    #[test]
+    fn cpu_upload_can_still_use_the_direct_shader() {
+        let _session = SESSION.lock().unwrap();
+        FAIL.store(false, SeqCst);
+        let mut renderer = Renderer::open(Size::new(2, 2), false).unwrap();
+        renderer
+            .present(
+                &[0; 4],
+                &[0; 2],
+                [[0.; 3]; 3],
+                [0.; 3],
+                ScaleMode::Fit,
+                DisplayTransform::default(),
+            )
+            .unwrap();
+        let timing = renderer.timings();
+        assert!(timing.direct);
+        assert_eq!(timing.gpu_submit_us, Some(31));
+        assert_eq!(timing.passes.gpu_us, None);
+    }
+
     #[test]
     fn display_ownership_and_error_recovery() {
         let _session = SESSION.lock().unwrap();
+        CALLS.store(0, SeqCst);
         FAIL.store(true, SeqCst);
         let open = || Renderer::open(Size::new(2, 2), false);
         assert!(matches!(open(), Err(Error::Device)));

@@ -6,7 +6,11 @@ mod effects;
 #[cfg(any(test, all(target_arch = "aarch64", target_os = "horizon")))]
 mod switch;
 #[cfg(any(test, all(target_arch = "aarch64", target_os = "horizon")))]
+mod timings;
+#[cfg(any(test, all(target_arch = "aarch64", target_os = "horizon")))]
 pub use switch::Renderer;
+#[cfg(any(test, all(target_arch = "aarch64", target_os = "horizon")))]
+pub use timings::Timings;
 
 use artemis_video::upscaling::{Filters, FsrPreset, UpscalingMode};
 

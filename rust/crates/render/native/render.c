@@ -13,7 +13,21 @@ typedef struct {
 } Draw;
 _Static_assert(sizeof(Draw) == 128 && offsetof(Draw, viewport) == 96, "Rust draw ABI");
 
-enum { DECODE = 1, RCAS = 5, SHADER_COUNT = 7, POST_COUNT = 3 };
+enum { DECODE = 1, RCAS = 5, PRESENT = 6, SHADER_COUNT = 7, POST_COUNT = 3 };
+// The presentation shader optionally performs dithering. Tag it separately
+// for statistics without treating the tag as a shader index.
+enum { DITHER = 7, MAX_PASSES = POST_COUNT + 1, REPORTS = MAX_PASSES + 1 };
+typedef struct {
+    uint64_t payload, timestamp;
+} Counter;
+typedef struct {
+    uint64_t submit_ns;
+    uint32_t direct, stages[MAX_PASSES];
+    uint32_t count;
+    uint64_t duration_ns[MAX_PASSES];
+} Timings;
+_Static_assert(sizeof(Counter) == 16, "deko3d counter layout");
+_Static_assert(sizeof(Timings) == 64 && offsetof(Timings, duration_ns) == 32, "Rust timings ABI");
 typedef struct {
     const uint8_t *data;
     uint32_t len;
@@ -51,6 +65,10 @@ typedef struct {
     DkFence fence;
     bool pending;
     uint32_t y_size, uv_offset, uv_size;
+    // The pending command buffer owns the report slots through its fence.
+    uint32_t reports_offset, stages[MAX_PASSES], count;
+    uint64_t last_sample;
+    Timings timings;
 } Video;
 
 enum { VERTICES = 0, IMAGES = 256, SAMPLERS = 512, UNIFORMS = 768 };
@@ -212,7 +230,11 @@ Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_
     v->commands = allocate(v, 65536, shared);
     v->code = allocate(v, code_size, shared | DkMemBlockFlags_Code);
     v->bindings = allocate(v, UNIFORMS + (POST_COUNT + 1) * DK_UNIFORM_BUF_ALIGNMENT, shared);
-    v->upload = allocate(v, v->uv_offset + v->uv_size, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached);
+    // The upload block is uncached on both processors. Reserve five aligned
+    // counter slots beyond its last visible chroma byte.
+    v->reports_offset = (v->uv_offset + v->uv_size + 15) & ~15u;
+    v->upload = allocate(v, v->reports_offset + REPORTS * sizeof(Counter),
+                         DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached);
     if (!v->commands || !v->code || !v->bindings || !v->upload) goto fail;
     dkCmdBufAddMemory(v->cmd, v->commands, 0, dkMemBlockGetSize(v->commands));
 
@@ -314,6 +336,9 @@ static void draw(Video *v, const FramePlan *frame, int slot) {
     DkCmdBuf cmd = v->cmd;
     unsigned skip = POST_COUNT + 1;
     bool filtered = prepare_post(v, frame, &skip);
+    // A software upload can be filtered or direct, as can an imported frame.
+    // Include any allocation fallback made by prepare_post.
+    v->timings.direct = !filtered;
     dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
     DkRasterizerState raster;
     dkRasterizerStateDefaults(&raster);
@@ -340,6 +365,17 @@ static void draw(Video *v, const FramePlan *frame, int slot) {
     dkCmdBufBindVtxAttribState(cmd, attr, 2);
     dkCmdBufBindImageDescriptorSet(cmd, base + IMAGES, POST_IMAGE + POST_COUNT);
     dkCmdBufBindSamplerDescriptorSet(cmd, base + SAMPLERS, 1);
+    // Each report flushes deko3d's tiled cache. Limit instrumentation to
+    // 10 Hz and never insert a CPU/GPU wait to collect it.
+    const uint64_t now = armGetSystemTick();
+    bool sample = !v->last_sample || armTicksToNs(now - v->last_sample) >= 100000000;
+    DkGpuAddr reports = dkMemBlockGetGpuAddr(v->upload) + v->reports_offset;
+    if (sample) {
+        v->last_sample = now;
+        memset((uint8_t *)dkMemBlockGetCpuAddr(v->upload) + v->reports_offset, 0,
+               REPORTS * sizeof(Counter));
+        dkCmdBufReportCounter(cmd, DkCounter_Timestamp, reports);
+    }
     for (unsigned i = 0; i <= POST_COUNT; ++i) {
         const Pass *pass = &frame->passes[i == skip ? i + 1 : i];
         bool screen = !filtered || !pass->width || i == POST_COUNT;
@@ -361,14 +397,49 @@ static void draw(Video *v, const FramePlan *frame, int slot) {
         dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, uniform, DK_UNIFORM_BUF_ALIGNMENT);
         dkCmdBufPushConstants(cmd, uniform, DK_UNIFORM_BUF_ALIGNMENT, 0, bytes, data);
         dkCmdBufDraw(cmd, DkPrimitive_Quads, 4, 1, 0, 0);
+        if (sample) {
+            v->stages[i] = shader == PRESENT && pass->constants[0][0] ? DITHER : shader;
+            v->count = i + 1;
+            dkCmdBufReportCounter(cmd, DkCounter_Timestamp, reports + v->count * sizeof(Counter));
+        }
         if (screen) break;
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
     }
 }
 
+static void collect_counters(Video *v) {
+    v->timings.count = 0;
+    unsigned count = v->count;
+    v->count = 0;
+    if (!count) return;
+    const volatile Counter *reports = (const volatile Counter *)(
+        (const uint8_t *)dkMemBlockGetCpuAddr(v->upload) + v->reports_offset);
+    uint64_t start = reports[0].timestamp;
+    if (!start) return;
+    for (unsigned i = 0; i < count; ++i) {
+        uint64_t end = reports[i + 1].timestamp;
+        // Ignore incomplete reports, a counter reset or a stalled queue.
+        if (end < start || end - start > dkNsToTimestamp(1000000000)) return;
+        v->timings.duration_ns[i] = dkTimestampToNs(end - start);
+        v->timings.stages[i] = v->stages[i];
+        start = end;
+    }
+    v->timings.count = count;
+}
+
+void ar_video_timings(const Video *v, Timings *out) {
+    *out = v->timings;
+}
+
 static bool retire(Video *v) {
     if (dkQueueIsInErrorState(v->queue)) return false;
-    if (v->pending && dkFenceWait(&v->fence, 1000000000LL) != DkResult_Success) return false;
+    if (v->pending) {
+        if (dkFenceWait(&v->fence, 1000000000LL) != DkResult_Success ||
+            dkQueueIsInErrorState(v->queue)) return false;
+        // An overlay upload may retire the frame before the next draw. A
+        // second retire with no new submission must preserve this sample.
+        collect_counters(v);
+    }
     v->pending = false;
     release_mapping(v);
     return true;
@@ -421,8 +492,10 @@ static bool submit(Video *v, const FramePlan *p) {
     if ((unsigned)slot >= 2) return false;
     draw(v, p, slot);
     composite(v, &v->target[slot]);
+    const uint64_t start = armGetSystemTick();
     dkQueueSubmitCommands(v->queue, dkCmdBufFinishList(v->cmd));
     dkQueueSignalFence(v->queue, &v->fence, true);
+    v->timings.submit_ns = armTicksToNs(armGetSystemTick() - start);
     v->pending = true;
     if (dkQueueIsInErrorState(v->queue)) return false;
     dkQueuePresentImage(v->queue, v->swapchain, slot);
