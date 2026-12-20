@@ -234,10 +234,13 @@ impl<T> FrameQueue<T> {
                 } else {
                     SOURCE_PAUSE
                 };
+                // A 10 fps source can refresh the back of the queue before
+                // every timeout. Bound the oldest picture's wait instead.
+                // The last paced draw below still protects regular cadence.
                 let idle_tail = self
                     .queue
-                    .back()
-                    .is_some_and(|last| now.saturating_sub(last.timing.decode_done) >= tail_age);
+                    .front()
+                    .is_some_and(|first| now.saturating_sub(first.timing.decode_done) >= tail_age);
                 if self.stats.selected == 0 && depth <= self.target.min(1) && !idle_tail {
                     return None;
                 }

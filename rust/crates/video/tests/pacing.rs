@@ -173,6 +173,37 @@ fn adaptive_handles_sparse_desktop_then_resumes_regular_cadence() {
 }
 
 #[test]
+fn adaptive_limits_wait_when_a_busy_desktop_slows_to_ten_fps() {
+    let mut q = FrameQueue::new(3, 60, Pacing::Adaptive);
+    let mut slow = 0;
+    // A 60 Hz display, with the source 4 ms behind the refresh clock.
+    // Switch from 60 to 10 fps for three seconds, then resume 60 fps.
+    // New frames arrive just often enough to keep the newest age below
+    // 100 ms at every draw, even while older pictures wait in the queue.
+    let tick = |i: u64| Duration::from_nanos(i * 1_000_000_000 / 60);
+    let mut previous = None;
+    for i in 1..=480 {
+        let source = i - 1;
+        if source < 420 && (!(120..300).contains(&source) || source % 6 == 0) {
+            q.push(source, tick(source) + ms(4), None);
+        }
+        let now = tick(i);
+        if let Some((frame, timing)) = q.draw(now, None) {
+            assert!(previous.is_none_or(|last| frame > last));
+            previous = Some(frame);
+            if (120..300).contains(&frame) {
+                let age = now - timing.decode_done;
+                assert!(age < ms(117), "frame {frame} waited {age:?}");
+                slow += 1;
+            }
+        }
+    }
+    assert_eq!(slow, 30);
+    assert_eq!(previous, Some(419));
+    assert_eq!(q.stats().depth, 0);
+}
+
+#[test]
 fn sparse_traces_never_strand_the_last_picture() {
     let period = Duration::from_nanos(16_666_667);
     let mut seed = 12987u64;
