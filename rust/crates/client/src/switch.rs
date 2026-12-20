@@ -315,7 +315,7 @@ fn perform(
             let result = loop {
                 // Each attempt joins its connection and releases the display,
                 // HID and audio before another worker can start.
-                match crate::media::play(
+                let error = match crate::media::play(
                     ui,
                     logging.as_deref(),
                     &host,
@@ -325,15 +325,22 @@ fn perform(
                     input_only,
                     &mut recovery,
                 ) {
-                    Ok(End::Restart(next)) => {
-                        host = host.after_stream_started(&app)?;
-                        profile = *next;
-                    }
+                    Ok(End::Restart(next)) => match host.after_stream_started(&app) {
+                        Ok(resuming) => {
+                            host = resuming;
+                            profile = *next;
+                            continue;
+                        }
+                        Err(error) => error,
+                    },
                     Ok(End::Exit) => break Ok(false),
                     Ok(End::Quit) => break ui.quit_after_stream(id, uuid).map(|_| true),
                     Ok(End::Refresh) => break ui.refresh().map(|_| true),
-                    Err(error) => break ui.refresh().and(Err(error)),
-                }
+                    Err(error) => error,
+                };
+                debug.push(Event::ActionFailed);
+                ui.stream_failed(&error.to_string());
+                break Ok(true);
             };
             if let Some(log) = logging {
                 log.sync(ui.library_mut());
@@ -510,7 +517,8 @@ fn run(args: &[u8]) -> i32 {
             };
             update_network(&mut ui);
             ui.touch(action)
-        } else if keys & 0xfff000 != 0
+        } else if keys & PLUS == 0
+            && keys & 0xfff000 != 0
             && window.0.is_some()
             && page.layout == artemis_display::Layout::Grid
         {

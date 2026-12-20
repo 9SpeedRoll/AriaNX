@@ -5,6 +5,8 @@ use super::{App, Console, Effect, Reply, Result};
 pub(super) enum Reload {
     Other,
     Required,
+    /// Discard a superseded reply and any queued command after a failed stream.
+    Retired,
     Manual,
     Queued(Box<Effect>),
 }

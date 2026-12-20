@@ -41,6 +41,7 @@ pub enum Action {
 
 mod integration;
 mod reload;
+mod stream_error;
 use reload::Reload;
 
 enum Text {
@@ -102,6 +103,7 @@ pub struct Console {
     profile_action: Option<ProfileAction>,
     text: Option<Text>,
     message: String,
+    stream_error: Option<String>,
 }
 
 fn model<'a>(
@@ -156,6 +158,7 @@ impl Console {
             profile_action: None,
             text: None,
             message: String::new(),
+            stream_error: None,
         }
     }
 
@@ -522,7 +525,7 @@ impl Console {
     /// After launching or quitting, stale session metadata is no longer safe
     /// for a new command. Failed refresh leaves the saved host selected.
     pub fn refresh(&mut self) -> Result<()> {
-        if !self.stale() && self.apps.is_some() {
+        if self.stream_error.is_none() && !self.stale() && self.apps.is_some() {
             let index = self.browser.host_index();
             self.browser.saved(index);
             self.apps = None;
@@ -653,6 +656,14 @@ impl Console {
             // Even an exchange that won the Back/cancel race belongs to the
             // previous network. Do not save, reopen Apps, or follow up Quit.
             self.network_invalidated = false;
+            return true;
+        }
+        if matches!(pending.reload, Reload::Retired) {
+            // A reply begun before the stream failed cannot describe the
+            // session now. Reap it even while the dialog has focus.
+            if let Err(error) = self.refresh() {
+                self.error(&error.to_string());
+            }
             return true;
         }
         self.message.clear();
@@ -830,6 +841,10 @@ impl Console {
                 details.append_to(&mut page);
             }
         }
+        if let Some(dialog) = self.stream_dialog(false) {
+            page.confirmation = Some(dialog);
+            page.footer.clear();
+        }
         page
     }
 
@@ -839,6 +854,9 @@ impl Console {
 
     pub fn graphical_page(&mut self) -> artemis_display::Page {
         let mut page = self.page();
+        if self.stream_error.is_some() {
+            return page;
+        }
         if let (Some(apps), Some(host)) = (
             self.apps.as_deref(),
             self.library.hosts.list().get(self.browser.host_index()),
@@ -869,6 +887,14 @@ impl Console {
 
     pub fn touch(&mut self, action: artemis_display::Action) -> Result<bool> {
         use artemis_display::Action;
+        if self.stream_error.is_some() {
+            return self.input(match action {
+                Action::Confirm => artemis_host_ui::keys::A,
+                Action::Back => B,
+                Action::Buttons(keys) => keys,
+                _ => 0,
+            });
+        }
         if self.stale() {
             return Ok(true);
         }
@@ -899,6 +925,17 @@ impl Console {
     pub fn input(&mut self, keys: u64) -> Result<bool> {
         if keys & PLUS != 0 {
             return Ok(false);
+        }
+        if self.stream_error.is_some() {
+            if keys & (artemis_host_ui::keys::A | B) != 0 {
+                self.stream_error = None;
+                // A retired job can still be joining. Its poll will start
+                // the one required refresh once this dialog is gone.
+                if self.pending.is_none() {
+                    self.refresh()?;
+                }
+            }
+            return Ok(true);
         }
         if self.stale() {
             return Ok(true);
@@ -1181,6 +1218,13 @@ impl Console {
 
     /// Set ansi for the libnx console. Plain desktop output preserves Unicode.
     pub fn render_text(&self, ansi: bool) -> String {
+        if let Some(dialog) = self.stream_dialog(ansi) {
+            let clear = if ansi { "\x1b[2J\x1b[H" } else { "" };
+            return format!(
+                "{clear}{}\n\n{}    {}\n",
+                dialog.message, dialog.accept, dialog.cancel
+            );
+        }
         let snapshot = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
         let catalog = self.catalog();
         let mut result = match catalog.as_deref() {
@@ -1762,6 +1806,99 @@ mod tests {
     }
 
     #[test]
+    fn stream_error_owns_the_pad_touch_and_text_console_across_a_link_change() {
+        use artemis_display::Action as Tap;
+        let home = Home::new("stream-error");
+        for dismiss in [Tap::Confirm, Tap::Back, Tap::Buttons(A), Tap::Buttons(B)] {
+            let mut ui = home.open();
+            ui.network([127, 0, 0, 1], [255, 0, 0, 0]);
+            ui.apply(Reply::Found(Host {
+                address: "127.0.0.1:9".into(),
+                ..Default::default()
+            }))
+            .unwrap();
+            ui.watched = Some((0, ui.library.target(0).unwrap()));
+            ui.stream_failed("Video\x1b device failed");
+            ui.network([0; 4], [0; 4]);
+            assert!(ui.pending.is_none() && ui.watched.is_none());
+            ui.error("Unrelated background notice");
+            assert!(ui.render().contains("Video device failed"));
+            let page = ui.graphical_page();
+            let dialog = page.confirmation.unwrap();
+            assert!(dialog.message.contains("Video device failed"));
+            assert!(dialog.accept.starts_with("A ") && dialog.cancel.starts_with("B "));
+            for action in [
+                Tap::Activate(0),
+                Tap::Favorite(0),
+                Tap::Tab(1),
+                Tap::Buttons(Y),
+            ] {
+                assert!(ui.touch(action).unwrap());
+                assert!(ui.page().confirmation.is_some());
+            }
+            assert!(ui.touch(dismiss).unwrap());
+            assert!(ui.page().confirmation.is_none());
+            assert!(ui.take_action().is_none() && ui.pending.is_none());
+            assert_eq!(ui.browser.page(), artemis_host_ui::Page::Hosts);
+        }
+        let mut ui = home.open();
+        ui.stream_failed("Audio device failed");
+        assert!(!ui.input(PLUS | A).unwrap());
+        assert!(ui.pending.is_none());
+    }
+
+    // The loopback server expects one new pinned snapshot per dismissal,
+    // irrespective of the arrival order of any pre-failure app reply.
+    fn exercise_stream_error(ui: &mut Console) {
+        enum ReplyTiming {
+            NoReply,
+            BeforeDismissal,
+            AfterDismissal,
+        }
+        use ReplyTiming::*;
+        for (timing, dismiss) in [(NoReply, A), (BeforeDismissal, B), (AfterDismissal, A)] {
+            if !matches!(timing, NoReply) {
+                let live = ui.apps.as_ref().unwrap();
+                let mut fresh = Box::new(Applications {
+                    host: live.host.clone(),
+                    apps: live.apps.clone(),
+                    identity: live.identity.clone(),
+                });
+                fresh.apps[0].name = "Obsolete".into();
+                ui.start("Loading applications...", move |_| {
+                    Ok(Reply::Apps(0, fresh))
+                })
+                .unwrap();
+                ui.pending.as_mut().unwrap().reload = Reload::Manual;
+                ui.touch(artemis_display::Action::Activate(1)).unwrap();
+                ui.touch(artemis_display::Action::Confirm).unwrap();
+                assert!(matches!(
+                    ui.pending.as_ref().unwrap().reload,
+                    Reload::Queued(_)
+                ));
+            }
+            ui.stream_failed("Video stopped arriving");
+            if matches!(timing, BeforeDismissal) {
+                wait(ui);
+            }
+            if !matches!(timing, AfterDismissal) {
+                assert!(ui.pending.is_none());
+                assert!(!ui.poll());
+            }
+            assert!(ui.page().confirmation.is_some());
+            assert!(ui.render().contains("Video stopped arriving"));
+            assert_eq!(ui.browser.page(), artemis_host_ui::Page::Applications);
+            assert_eq!(ui.apps.as_ref().unwrap().apps[0].name, "Desktop");
+            ui.input(dismiss).unwrap();
+            assert!(ui.page().confirmation.is_none());
+            assert!(ui.take_action().is_none() && ui.pending.is_some());
+            wait(ui);
+            assert!(ui.take_action().is_none() && ui.page().confirmation.is_none());
+            assert_eq!(ui.apps.as_ref().unwrap().apps[0].name, "Desktop");
+        }
+    }
+
+    #[test]
     fn pinned_app_browser_launch_qr_and_quit_on_loopback() {
         use crate::credentials;
         use rustls::{
@@ -1846,7 +1983,10 @@ mod tests {
             respond(accept(&http), "serverinfo", &info);
             respond(tls(), "serverinfo", &info);
             let apps = r#"<root status_code="200"><App><ID>7</ID><AppTitle>Desktop</AppTitle></App></root>"#;
-            for (round, game) in [7, 7, 7, 7, 7, 8, 8, 7, 7, 7, 7, 0].into_iter().enumerate() {
+            for (round, game) in [7, 7, 7, 7, 7, 8, 8, 7, 7, 7, 7, 0, 0, 0, 0]
+                .into_iter()
+                .enumerate()
+            {
                 let data = info.replace("0</currentgame>", &format!("{game}</currentgame>"));
                 respond(accept(&http), "serverinfo", &data);
                 if round == 1 {
@@ -2051,6 +2191,7 @@ mod tests {
         ui.input(MINUS).unwrap();
         ui.input(A).unwrap();
         wait(&mut ui);
+        exercise_stream_error(&mut ui);
         server.join().unwrap();
         assert!(ui.render().contains("Desktop"));
         assert!(!ui.render().contains("Resume"));
