@@ -52,6 +52,8 @@ pub struct RuntimeMetadata {
     pub operation_mode: OperationMode,
     pub battery_percent: Option<u8>,
     pub battery_charging_enabled: Option<bool>,
+    /// Live display state. The existing export retains the charging policy field.
+    pub battery_power: crate::BatteryPower,
     pub cpu_clock_hz: u32,
     pub gpu_clock_hz: u32,
     pub memory_clock_hz: u32,
@@ -64,6 +66,7 @@ impl Default for RuntimeMetadata {
             operation_mode: OperationMode::Unknown,
             battery_percent: None,
             battery_charging_enabled: None,
+            battery_power: crate::BatteryPower::Unknown,
             cpu_clock_hz: 0,
             gpu_clock_hz: 0,
             memory_clock_hz: 0,

@@ -327,7 +327,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.model.metrics = Some(self.lite.refresh(snapshot, display));
         let device = bench::DeviceReadings {
             battery_percent: runtime.battery_percent.filter(|level| *level <= 100),
-            battery_charging_enabled: runtime.battery_charging_enabled,
+            battery_power: runtime.battery_power,
             ..Default::default()
         };
         let mode = match runtime.operation_mode {

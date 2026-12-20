@@ -1463,6 +1463,7 @@ fn performance_indicators_track_link_power_and_mode_changes() {
     runtime.cpu_clock_hz = 1_020_000_000;
     runtime.battery_percent = Some(0);
     runtime.battery_charging_enabled = Some(true);
+    runtime.battery_power = bench::BatteryPower::Charging;
     r.menu
         .observe_with_link(0, &stream, &runtime, bench::Link::Wifi(0));
     let rows = &r.menu.model.platform;
@@ -1473,7 +1474,7 @@ fn performance_indicators_track_link_power_and_mode_changes() {
     assert!(rows.contains(&("Battery".into(), "0% · Charging".into())));
 
     runtime.battery_percent = Some(65);
-    runtime.battery_charging_enabled = Some(false);
+    runtime.battery_power = bench::BatteryPower::OnBattery;
     runtime.operation_mode = bench::OperationMode::Docked;
     r.menu.observe_with_link(
         bench::SAMPLE_INTERVAL_MS,

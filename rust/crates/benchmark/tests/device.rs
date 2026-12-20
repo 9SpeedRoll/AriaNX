@@ -8,6 +8,7 @@ fn device_sample_maps_to_both_exports_and_overlay() {
         operation_mode: OperationMode::Docked,
         battery_percent: Some(63),
         battery_charging_enabled: Some(false),
+        battery_power: artemis_benchmark::BatteryPower::OnBattery,
         cpu_clock_hz: 1_020_000_000,
         gpu_clock_hz: 768_000_000,
         memory_clock_hz: 1_600_000_000,

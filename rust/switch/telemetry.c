@@ -8,7 +8,8 @@
 #endif
 
 typedef struct {
-    uint32_t mode, battery, charging, cpu_hz, gpu_hz, memory_hz, link, signal;
+    uint32_t mode, battery, charging_enabled, cpu_hz, gpu_hz, memory_hz, link, signal;
+    uint32_t charger_type, charging;
 } ArtemisDevice;
 
 typedef struct {
@@ -16,7 +17,7 @@ typedef struct {
     int32_t video_frames, audio_ms;
 } ArtemisNetwork;
 
-_Static_assert(sizeof(ArtemisDevice) == 32, "device telemetry ABI");
+_Static_assert(sizeof(ArtemisDevice) == 40, "device telemetry ABI");
 _Static_assert(sizeof(ArtemisNetwork) == 20, "stream telemetry ABI");
 
 // Only called by the connected stream owner, before LiStopConnection.
@@ -44,7 +45,8 @@ static uint32_t legacy_clock(PcvModule module) {
 #endif
 
 void artemis_device_stats(ArtemisDevice *out) {
-    *out = (ArtemisDevice){.battery = UINT32_MAX, .charging = UINT32_MAX};
+    *out = (ArtemisDevice){.battery = UINT32_MAX, .charging_enabled = UINT32_MAX,
+                           .charger_type = UINT32_MAX, .charging = UINT32_MAX};
 #if ARTEMIS_SWITCH_RUNTIME_CLOCKS
     switch (appletGetOperationMode()) {
         case AppletOperationMode_Handheld: out->mode = 1; break;
@@ -55,7 +57,16 @@ void artemis_device_stats(ArtemisDevice *out) {
         u32 battery = 0;
         bool enabled = false;
         if (R_SUCCEEDED(psmGetBatteryChargePercentage(&battery))) out->battery = battery;
-        if (R_SUCCEEDED(psmIsBatteryChargingEnabled(&enabled))) out->charging = enabled;
+        // Charging permission is benchmark metadata, independent of the power source.
+        if (R_SUCCEEDED(psmIsBatteryChargingEnabled(&enabled))) out->charging_enabled = enabled;
+        PsmBatteryChargeInfoFields info = {0};
+        if (R_SUCCEEDED(psmGetBatteryChargeInfoFields(&info))) {
+            out->charger_type = info.charger_type;
+            out->charging = info.battery_charging;
+        } else {
+            PsmChargerType type;
+            if (R_SUCCEEDED(psmGetChargerType(&type))) out->charger_type = type;
+        }
         psmExit();
     }
     if (hosversionAtLeast(8, 0, 0)) {

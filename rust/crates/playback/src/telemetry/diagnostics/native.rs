@@ -1,5 +1,5 @@
 use super::{DeviceReadings, NetworkReadings, RoundTrip};
-use artemis_benchmark::{Link, OperationMode};
+use artemis_benchmark::{BatteryPower, Link, OperationMode};
 
 // Mirrors rust/switch/telemetry.c. Integers only, including optional booleans.
 #[repr(C)]
@@ -7,12 +7,14 @@ use artemis_benchmark::{Link, OperationMode};
 struct Device {
     mode: u32,
     battery: u32,
-    charging: u32,
+    charging_enabled: u32,
     cpu_hz: u32,
     gpu_hz: u32,
     memory_hz: u32,
     link: u32,
     signal: u32,
+    charger_type: u32,
+    charging: u32,
 }
 
 #[repr(C)]
@@ -25,7 +27,7 @@ struct Network {
     audio_ms: i32,
 }
 
-const _: () = assert!(core::mem::size_of::<Device>() == 32);
+const _: () = assert!(core::mem::size_of::<Device>() == 40);
 const _: () = assert!(core::mem::size_of::<Network>() == 20);
 
 impl From<Device> for DeviceReadings {
@@ -37,7 +39,14 @@ impl From<Device> for DeviceReadings {
                 _ => OperationMode::Unknown,
             },
             battery_percent: u8::try_from(raw.battery).ok().filter(|v| *v <= 100),
-            battery_charging_enabled: match raw.charging {
+            // libnx PsmChargerType. An unplugged Switch may still allow charging.
+            battery_power: match (raw.charger_type, raw.charging) {
+                (0, _) => BatteryPower::OnBattery,
+                (1 | 2, 1) => BatteryPower::Charging,
+                (1 | 2, _) => BatteryPower::PluggedIn,
+                _ => BatteryPower::Unknown,
+            },
+            battery_charging_enabled: match raw.charging_enabled {
                 0 => Some(false),
                 1 => Some(true),
                 _ => None,
@@ -106,9 +115,36 @@ pub use switch::capture_device;
 mod tests {
     use super::*;
     #[test]
+    fn charging_requires_a_supported_attached_charger_and_active_charge() {
+        for (charger_type, charging, expected) in [
+            (0, 1, "63% · On battery"),
+            (0, 0, "63% · On battery"),
+            (1, 1, "63% · Charging"),
+            (2, 1, "63% · Charging"),
+            (1, 0, "63% · Plugged in"),
+            (1, u32::MAX, "63% · Plugged in"),
+            (3, 1, "63%"),
+            (u32::MAX, 1, "63%"),
+        ] {
+            let sample = DeviceReadings::from(Device {
+                battery: 63,
+                charging_enabled: 1,
+                charger_type,
+                charging,
+                ..Device::default()
+            });
+            assert_eq!(sample.battery_label(), expected);
+            assert_eq!(sample.runtime().battery_charging_enabled, Some(true));
+            assert_eq!(sample.runtime().battery_power, sample.battery_power);
+        }
+    }
+
+    #[test]
     fn unavailable_services_are_not_zero_readings() {
         let missing: DeviceReadings = Device {
             battery: u32::MAX,
+            charging_enabled: u32::MAX,
+            charger_type: u32::MAX,
             charging: u32::MAX,
             ..Device::default()
         }

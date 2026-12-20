@@ -27,10 +27,20 @@ impl Link {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BatteryPower {
+    #[default]
+    Unknown,
+    OnBattery,
+    PluggedIn,
+    Charging,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeviceReadings {
     pub operation_mode: OperationMode,
     pub battery_percent: Option<u8>,
     pub battery_charging_enabled: Option<bool>,
+    pub battery_power: BatteryPower,
     pub cpu_clock_hz: u32,
     pub gpu_clock_hz: u32,
     pub memory_clock_hz: u32,
@@ -43,6 +53,7 @@ impl DeviceReadings {
         RuntimeMetadata {
             battery_percent: self.battery_percent,
             battery_charging_enabled: self.battery_charging_enabled,
+            battery_power: self.battery_power,
             cpu_clock_hz: self.cpu_clock_hz,
             gpu_clock_hz: self.gpu_clock_hz,
             memory_clock_hz: self.memory_clock_hz,
@@ -54,10 +65,11 @@ impl DeviceReadings {
         let Some(level) = self.battery_percent else {
             return "-".into();
         };
-        match self.battery_charging_enabled {
-            Some(true) => format!("{level}% · Charging"),
-            Some(false) => format!("{level}% · On battery"),
-            None => format!("{level}%"),
+        match self.battery_power {
+            BatteryPower::Charging => format!("{level}% · Charging"),
+            BatteryPower::PluggedIn => format!("{level}% · Plugged in"),
+            BatteryPower::OnBattery => format!("{level}% · On battery"),
+            BatteryPower::Unknown => format!("{level}%"),
         }
     }
 }
