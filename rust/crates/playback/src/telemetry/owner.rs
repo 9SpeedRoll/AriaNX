@@ -88,6 +88,7 @@ pub(crate) struct Owner {
     queue: Option<Queue>,
     retired: QueueStats,
     pacing: Pacing,
+    pub(crate) interactive: bool,
     adaptive_reserve: bool,
     period: Duration,
     next: Duration,
@@ -106,6 +107,7 @@ impl Owner {
             queue: None,
             retired: QueueStats::default(),
             pacing: Pacing::default(),
+            interactive: false,
             adaptive_reserve: false,
             period: Duration::from_secs_f64(1.0 / 60.0),
             next: Duration::ZERO,
@@ -223,7 +225,7 @@ impl Owner {
         }
     }
 
-    /// Earliest time a *queued* Low Latency picture may be selected on Switch.
+    /// Earliest time a queued Low Latency picture may be selected.
     fn picture_due(&self) -> Duration {
         if self.empty_slot {
             self.reuse_after
@@ -247,7 +249,8 @@ impl Owner {
     }
 
     fn draw_due(&mut self, now: Duration, platform: Platform, queued: bool) -> bool {
-        if platform != Platform::Switch || self.pacing != Pacing::LowLatency {
+        let desktop = self.interactive && self.queue.as_ref().is_some_and(|q| q.wake_on_decode);
+        if (!desktop && platform != Platform::Switch) || self.pacing != Pacing::LowLatency {
             return self.due(now);
         }
         // AVFrameQueue::pop immediately selects the newest available picture.
@@ -337,8 +340,8 @@ impl Player {
     /// Bound event-driven waits by the next input/lifecycle deadline. Other
     /// schedules retain their existing two-millisecond poll interval.
     pub fn wait_for_video(&self, budget: Duration) {
-        if self.owner.queue.as_ref().is_some_and(|q| !q.wake_on_decode) {
-            std::thread::sleep(Duration::from_millis(2));
+        if self.worker.is_none() || self.owner.queue.as_ref().is_some_and(|q| !q.wake_on_decode) {
+            std::thread::sleep(budget.min(Duration::from_millis(2)));
             return;
         }
         if budget.is_zero() {
@@ -358,6 +361,13 @@ impl Player {
                 std::thread::sleep(remaining.min(budget));
             }
         } else if let Some(worker) = &self.worker {
+            // Leave a timer tick for the desktop input loop on Windows.
+            #[cfg(windows)]
+            let budget = if self.owner.interactive && budget >= Duration::from_millis(2) {
+                budget - Duration::from_millis(1)
+            } else {
+                budget
+            };
             worker.wait_for_output(budget);
         }
     }
@@ -472,9 +482,9 @@ impl Player {
             return Ok(None);
         };
         let generation = queue.generation;
-        if let Some(start) =
-            regular_start.filter(|_| queue.source_fps == 60 && platform == Platform::Switch)
-        {
+        if let Some(start) = regular_start.filter(|_| {
+            queue.source_fps == 60 && (self.owner.interactive || platform == Platform::Switch)
+        }) {
             // Acquisition cost isn't a queue backlog. A picture that
             // arrived during the wait has no recoverable delay.
             self.owner
@@ -620,7 +630,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn switch_wake_policy_tracks_negotiated_resolution_and_cadence() {
+    fn wake_policy_tracks_negotiated_resolution_and_cadence() {
         let (_tx, receiver) = crate::switch_channel(3).unwrap();
         let mut owner = Owner::new(&receiver);
         owner.pacing = Pacing::LowLatency;
@@ -637,6 +647,12 @@ mod tests {
             config.fps = fps;
             owner.begin(generation as u64, config);
             assert_eq!(owner.queue.as_ref().unwrap().wake_on_decode, expected);
+            owner.interactive = true;
+            assert!(owner.draw_due(Duration::ZERO, Platform::Other, false));
+            assert_eq!(
+                owner.draw_due(Duration::from_millis(1), Platform::Other, true),
+                expected
+            );
         }
     }
 
@@ -829,6 +845,36 @@ mod tests {
         assert!(owner.draw_due(2 * owner.period, Platform::Switch, false));
         assert!(!owner.draw_due(late + Duration::from_millis(2), Platform::Switch, true));
         assert!(owner.draw_due(late + owner.period, Platform::Switch, true));
+    }
+
+    #[test]
+    fn interactive_desktop_reuses_a_missed_refresh_without_drawing_a_burst() {
+        let (_tx, receiver) = crate::channel(3).unwrap();
+        let mut owner = Owner::new(&receiver);
+        owner.interactive = true;
+        owner.pacing = Pacing::LowLatency;
+        let mut config = Config::new(artemis_decoder::Format::Hevc, 1280, 720);
+        config.fps = 60;
+        owner.begin(1, config);
+        let mut baseline = Owner::new(&receiver);
+        baseline.pacing = Pacing::LowLatency;
+        let mut selected = [None, None];
+        for ms in [0, 17, 19, 20, 34, 36, 37, 1200, 1201, 1202, 1218] {
+            let now = Duration::from_millis(ms);
+            let queued = !matches!(ms, 17 | 1200);
+            for (i, clock) in [&mut baseline, &mut owner].into_iter().enumerate() {
+                if clock.draw_due(now, Platform::Other, queued) && queued {
+                    selected[i] = Some(ms);
+                }
+            }
+            match ms {
+                19 | 20 => assert_eq!(selected, [Some(0), Some(19)]),
+                34 => assert_eq!(selected, [Some(34), Some(19)]),
+                36 => assert_eq!(selected, [Some(34), Some(36)]),
+                1202 => assert_eq!(selected[1], Some(1201)),
+                _ => {}
+            }
+        }
     }
 
     #[test]

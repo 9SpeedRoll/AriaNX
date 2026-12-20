@@ -48,6 +48,13 @@ impl Player {
         Self::threaded_with_setup(receiver, options, || {})
     }
 
+    /// Desktop owner with the same publication and selection policy as Switch.
+    pub fn interactive(receiver: Receiver, options: Options) -> std::io::Result<Self> {
+        let mut player = Self::threaded(receiver, options)?;
+        player.owner.interactive = true;
+        Ok(player)
+    }
+
     /// Apply platform scheduling hints on the new thread before opening FFmpeg.
     pub fn threaded_with_setup(
         receiver: Receiver,

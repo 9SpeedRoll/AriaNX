@@ -141,6 +141,35 @@ fn stopping_during_preparation_cannot_present_a_stale_picture() {
 }
 
 #[test]
+fn interactive_worker_wakes_the_owner_and_retires_old_output() {
+    let (tx, rx) = channel(9).unwrap();
+    let mut player = Player::interactive(
+        rx,
+        Options {
+            threads: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    player.set_pacing(Pacing::LowLatency, 60);
+    start(&tx, 32, 24);
+    for (n, data) in [&REORDERED[..486], &REORDERED[486..575], &REORDERED[575..]]
+        .into_iter()
+        .enumerate()
+    {
+        packet(&tx, n as i32 + 1, (n as u64 + 1) * 16667, n == 0, data);
+    }
+    let started = Instant::now();
+    player.wait_for_video(TIMEOUT);
+    assert!(started.elapsed() < TIMEOUT, "missed worker wake");
+    let frame = scheduled(&mut player);
+    tx.stop();
+    assert!(!player.can_redraw(&frame));
+    assert!(player.pump_scheduled().unwrap().is_none());
+    player.shutdown_with_pump(|| {});
+}
+
+#[test]
 fn threaded_adaptive_displays_sparse_desktop_updates_after_sixty_fps() {
     let (tx, rx) = artemis_playback::switch_channel(3).unwrap();
     let mut player = Player::threaded(
