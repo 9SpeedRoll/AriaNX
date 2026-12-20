@@ -1,6 +1,33 @@
-//! Run offline with cargo run --example preview --release -- <output-dir>
+//! Run offline with cargo run -p artemis-display --features box-art --example preview -- <output-dir>
 use artemis_display::{Art, Confirmation, Frame, Layout, Mode, Page, Renderer, Row};
 use std::{fs, io::BufWriter, path::PathBuf};
+
+// Synthetic 3:4 box art makes host and slot mix-ups visible without a server.
+fn cover(i: usize) -> Art {
+    let mut pixels = Vec::with_capacity(300 * 400 * 4);
+    for y in 0..400 {
+        for x in 0..300 {
+            let phase = i as f32 * 0.63;
+            let band = ((x as f32 * 0.017 + phase).sin() * 38. + y as f32) / 400.;
+            let glow = (1. - (band - 0.5).abs() * 2.).max(0.);
+            let sun = (x - 90 - (i % 3) as i32 * 54).pow(2) + (y - 145_i32).pow(2) < 55 * 55;
+            let rgb = if band > 0.66 {
+                [25, 29, 57]
+            } else if sun {
+                [255, 239, 185]
+            } else {
+                [
+                    (70. + 64. * phase.cos() + 120. * glow) as u8,
+                    (80. + 54. * phase.sin() + 80. * glow) as u8,
+                    (135. + 65. * phase.sin()) as u8,
+                ]
+            };
+            pixels.extend_from_slice(&rgb);
+            pixels.push(255);
+        }
+    }
+    Art::rgba(300, 400, pixels).unwrap()
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(
@@ -9,12 +36,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|| "preview".into()),
     );
     fs::create_dir_all(&dir)?;
-    let art = Art::png(include_bytes!(
-        "../../../../resources/img/moonlight_store_logo.png"
-    ))
-    .unwrap();
     let mut page = Page::rows(
-        "Artemis  /  Living room",
+        "Aria-Rust  /  Living room",
         [
             "Desktop",
             "Steam",
@@ -25,20 +48,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Écran",
             "Studio",
             "TV",
+            "Music",
         ]
         .into_iter()
         .enumerate()
         .map(|(i, label)| Row {
-            art: (i % 2 == 0).then(|| art.clone()),
+            art: (i != 8).then(|| cover(i)),
             favorite: i == 1,
             running: i == 0,
             ..Row::new(label)
         }),
     );
-    page.layout = Layout::Grid;
-    page.tabs = vec!["Applications".into(), "Host settings".into()];
+    let mut favorites = Page::rows("Favorites", page.rows.iter().take(7).cloned());
+    for (i, row) in favorites.rows.iter_mut().enumerate() {
+        row.detail = if i < 4 { "Living room" } else { "Studio" }.into();
+        row.favorite = true;
+        row.running = false;
+    }
+    favorites.favorites([4, 3]);
+    favorites.tabs = vec![
+        "Favorites".into(),
+        "Saved hosts".into(),
+        "Create shortcut".into(),
+        "Unstar".into(),
+    ];
+    favorites.footer = "B  Back     A  Launch     X  Shortcut     Y  Unstar".into();
+    favorites.selected = 5;
+    page.rows.insert(0, Row::new("Profile  720p  /  60 fps"));
+    page.applications(false);
+    page.tabs = [
+        "Applications",
+        "Host settings",
+        "Refresh",
+        "Search",
+        "Manage profiles",
+        "Quit running app",
+        "Create shortcut",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
     page.footer =
-        "B  Back       L / R  Tabs       X  Favorite       Y  Refresh       A  Select".into();
+        "B  Back       ZL / ZR  Tabs       X  Favorite       Y  Refresh       A  Select".into();
     page.selected = 1;
     let mut renderer = Renderer::default();
     for mode in [Mode::Handheld, Mode::Docked] {
@@ -53,6 +104,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut frame = Frame::new(mode);
         renderer.draw(&mut frame, &page);
         save("apps", &frame)?;
+        renderer.draw(&mut frame, &favorites);
+        save("favorites", &frame)?;
         let mut menu = Page::text(
             "Quick Actions",
             "Keyboard\nMouse\nMove window left\nMove window right\n> Volume\nTouch screen\nMore",
@@ -63,7 +116,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         save("overlay", &frame)?;
 
         let mut host = Page::text(
-            "Artemis  /  Living room",
+            "Aria-Rust  /  Living room",
             "Stream profile\n> Web configuration\nホスト設定\nParamètres\nEinstellungen\nНастройки",
         );
         host.tabs = page.tabs.clone();

@@ -39,6 +39,53 @@ fn grid_navigation_favorites_and_tabs_use_real_indices() {
 }
 
 #[test]
+fn separate_host_grids_clamp_columns_without_adding_clickable_padding() {
+    let mut p = Page::rows("Favorites", (0..16).map(|i| i.to_string()));
+    p.tabs.push("Favorites".into());
+    for row in &mut p.rows {
+        row.detail = "Same name".into();
+    }
+    p.favorites([0, 7, 0, 3, 6]);
+    assert_eq!(p.visible_rows(), 0..7);
+    p.selected = 4;
+    assert_eq!(p.buttons(1 << 15), Some(Action::Focus(6)));
+    assert_eq!(p.buttons(1 << 14), Some(Action::Focus(6)));
+    assert_eq!(p.buttons(1 << 15), Some(Action::Focus(8)));
+    assert_eq!(p.visible_rows(), 5..10);
+    assert_eq!(p.hit_test(400, 115), None);
+    assert_eq!(p.hit_test(400, 185), Some(Action::Activate(5)));
+    assert_eq!(p.hit_test(910, 185), None);
+    assert_eq!(p.hit_test(660, 435), Some(Action::Favorite(8)));
+    let mut touch = Touch::default();
+    touch.sample(&mut p, Some((400, 472)));
+    touch.sample(&mut p, Some((400, 318)));
+    assert_eq!(touch.sample(&mut p, None), Some(Action::Focus(11)));
+    assert_eq!(p.visible_rows(), 7..15);
+    assert_eq!(p.buttons(1 << 15), Some(Action::Focus(15)));
+    assert_eq!(p.buttons(1 << 13), Some(Action::Focus(10)));
+    assert_eq!(p.buttons(1 << 13), Some(Action::Focus(7)));
+}
+
+#[test]
+fn profile_and_paging_bars_leave_five_full_columns_for_apps() {
+    let mut p = Page::rows("Applications", (0..27).map(|i| i.to_string()));
+    p.applications(true);
+    assert_eq!(p.buttons(4), None);
+    assert_eq!(p.buttons(1 << 15), Some(Action::Focus(1)));
+    p.selected = 5;
+    assert_eq!(p.buttons(1 << 13), Some(Action::Focus(0)));
+    p.selected = 5;
+    for i in [10, 15, 20, 25, 26] {
+        assert_eq!(p.buttons(1 << 15), Some(Action::Focus(i)));
+        assert!(p.visible_rows().contains(&i));
+    }
+    assert_eq!(p.visible_rows(), 21..27);
+    assert_eq!(p.buttons(4), None);
+    assert_eq!(p.hit_test(1200, 364), Some(Action::Activate(26)));
+    assert_eq!(p.buttons(1 << 13), Some(Action::Focus(21)));
+}
+
+#[test]
 fn gestures_cannot_click_through_dialog_or_swipe() {
     let mut p = Page::rows("Host", (0..30).map(|i| i.to_string()));
     let mut touch = Touch::default();

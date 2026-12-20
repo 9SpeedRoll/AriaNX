@@ -170,7 +170,7 @@ pub fn decode(bytes: &[u8]) -> Result<Art, Error> {
     Ok(cover(&image))
 }
 
-fn jpeg(bytes: &[u8]) -> Option<Art> {
+pub(crate) fn jpeg(bytes: &[u8]) -> Option<Art> {
     let options = DecoderOptions::new_safe()
         .set_use_unsafe(false)
         .set_strict_mode(true)

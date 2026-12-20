@@ -2,7 +2,7 @@
 //! reset active Touch gestures on page replacement. Do not forward activations
 //! while network work or an applet is pending.
 use super::{keys::*, App, Browser, Effect, Model, Page, Row};
-use artemis_display::{Action, Confirmation, Layout, Page as Screen, Row as Item};
+use artemis_display::{Action, Confirmation, Page as Screen, Row as Item};
 
 /// Keep the user's script. Filter terminal controls and directional overrides
 /// from host strings before embedding them in a command or a confirmation.
@@ -325,8 +325,10 @@ impl Browser {
                 ..Item::default()
             });
         }
-        if self.page == Page::Applications || (self.page == Page::Favorites && !rows.is_empty()) {
-            screen.layout = Layout::Grid;
+        if self.page == Page::Applications {
+            screen.applications(matches!(rows.last(), Some(Row::More(_))));
+        } else if self.page == Page::Favorites && !rows.is_empty() {
+            screen.favorites(model.hosts.list().iter().map(|h| h.favorites.len()));
         }
         screen.selected = self.cursor(&rows);
         screen.tabs = sidebar(self.page)

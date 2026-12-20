@@ -1701,7 +1701,7 @@ mod tests {
         let mut page = ui.page();
         ui.touch(page.buttons(RIGHT).unwrap()).unwrap();
         assert_eq!(ui.page().selected, 1);
-        let star = ui.page().hit_test(754, 130).unwrap();
+        let star = ui.page().hit_test(660, 160).unwrap();
         assert_eq!(star, Tap::Favorite(1));
         ui.touch(star).unwrap();
         assert_eq!(ui.page().selected, 0);

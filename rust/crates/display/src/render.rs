@@ -24,6 +24,10 @@ impl Default for Renderer {
     fn default() -> Self {
         Self {
             text: Text::default(),
+            #[cfg(feature = "box-art")]
+            logo: crate::box_art::jpeg(include_bytes!("../../../switch/assets/aria-rust.jpg"))
+                .unwrap(),
+            #[cfg(not(feature = "box-art"))]
             logo: Art::png(include_bytes!("../../../../resources/img/moonlight_96.png")).unwrap(),
             star: Art::png(include_bytes!("../../../../resources/img/star.png")).unwrap(),
             play: Art::png(include_bytes!("../../../../resources/img/play.png")).unwrap(),
@@ -92,14 +96,25 @@ impl Renderer {
         for (i, r) in page.boxes() {
             let row = &page.rows[i];
             let focused = page.selected() == Some(i);
-            if page.layout == Layout::Grid {
-                self.tile(f, r, row, focused);
+            let line = page.line(i);
+            let kind = page.library.get(line).map(|&(_, kind)| kind);
+            if page.layout == Layout::Grid && kind != Some(Line::Bar) {
+                let favorite = matches!(kind, Some(Line::Host | Line::Continuation));
+                if favorite
+                    && i == page.start(line)
+                    && (kind == Some(Line::Host) || line == page.first_line())
+                {
+                    let header = Rect(r.0, r.1 - 36, 1232 - r.0, 34);
+                    let size = self.text.fit(f, header.2, &row.detail, &[25, 22, 19]);
+                    self.text.draw(f, header, &row.detail, size, BLACK);
+                }
+                self.tile(f, r, row, focused, favorite);
             } else {
                 self.line(f, r, row, focused, page.is_slider(i));
             }
         }
         let lines = page.visible_lines();
-        let total = page.rows.len().div_ceil(page.columns());
+        let total = page.total_lines();
         if total > lines {
             let first = page.first_line();
             let (x, h) = if overlay { (534, 486) } else { (1244, 520) };
@@ -177,7 +192,7 @@ impl Renderer {
             }
         }
     }
-    fn tile(&mut self, f: &mut Frame, r: Rect, row: &Row, focused: bool) {
+    fn tile(&mut self, f: &mut Frame, r: Rect, row: &Row, focused: bool, section: bool) {
         let Rect(x, y, w, h) = r;
         panel(
             f,
@@ -185,9 +200,11 @@ impl Renderer {
             if focused { FOCUS } else { SIDE },
             if focused { 5 } else { 1 },
         );
-        // Cross-host favorites use a second line for the host. Keep ordinary
-        // application cards at their original cover height.
-        let detail_h = if row.detail.is_empty() { 0 } else { 32 };
+        let detail_h = if section || row.detail.is_empty() {
+            0
+        } else {
+            32
+        };
         f.image(
             Rect(x + 10, y + 10, w - 20, h - 64 - detail_h),
             row.art.as_ref().unwrap_or(&self.logo),
@@ -221,11 +238,12 @@ impl Renderer {
                 MUTED,
             );
         }
+        let size = self.text.fit(f, w - 28, &row.label, &[26, 23, 20, 18]);
         self.text.draw(
             f,
             Rect(x + 14, y + h - 52 - detail_h, w - 28, 44),
             &row.label,
-            26,
+            size,
             if row.disabled { PINK } else { WHITE },
         );
     }

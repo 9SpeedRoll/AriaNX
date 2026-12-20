@@ -97,6 +97,7 @@ pub struct Page {
     pub confirmation: Option<Confirmation>,
     /// Only editor pages may opt into dragging progress tracks.
     pub slider_touch: bool,
+    library: Vec<(usize, layout::Line)>,
     qr: Option<QrCode>,
 }
 
@@ -112,6 +113,7 @@ impl Page {
             footer: "B  Back       A  Select".into(),
             confirmation: None,
             slider_touch: false,
+            library: Vec::new(),
             qr: None,
         }
     }

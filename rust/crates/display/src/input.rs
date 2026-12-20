@@ -44,6 +44,19 @@ impl Page {
         let cols = self.columns();
         // D-pad and both sticks use the same nibble in consecutive groups.
         let dir = (down >> 12 | down >> 16 | down >> 20) & 15;
+        if !self.library.is_empty() && dir != 0 {
+            let line = self.line(i);
+            let next = if dir & 2 != 0 {
+                self.vertical(i, line.saturating_sub(1))
+            } else if dir & 8 != 0 {
+                self.vertical(i, (line + 1).min(self.total_lines() - 1))
+            } else if dir & 1 != 0 {
+                i.saturating_sub(1).max(self.start(line))
+            } else {
+                (i + 1).min(self.start(line + 1) - 1)
+            };
+            return self.focus(next);
+        }
         if dir & 2 != 0 {
             return self.focus(i.saturating_sub(cols));
         }
@@ -150,7 +163,7 @@ impl Touch {
             } else {
                 (top + lines - 1).saturating_sub(delta)
             };
-            return page.focus(line * cols + i % cols);
+            return page.focus(page.vertical(i, line));
         }
         let end = page.hit_test(x, y);
         if let Some(Action::Slide(i, _)) = target {

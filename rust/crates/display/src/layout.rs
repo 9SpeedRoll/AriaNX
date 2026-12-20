@@ -24,23 +24,113 @@ pub(crate) const ACCEPT: Rect = Rect(652, 409, 298, 68);
 pub(crate) const QR: Rect = Rect(860, 184, 368, 368);
 pub(crate) const BACK: Rect = Rect(36, 646, 145, 74);
 
+// Match AppLibraryPaging.hpp and favorite_tab.cpp. Keep the model's flat
+// indices: headers and empty cells are never focus or artwork targets.
+const COLUMNS: usize = 5;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Line {
+    Bar,
+    Apps,
+    Host,
+    Continuation,
+}
+
 impl Page {
+    /// Row zero is the profile action. A pagination action follows the apps.
+    pub fn applications(&mut self, more: bool) {
+        self.layout = Layout::Grid;
+        self.library.clear();
+        let Some(profile) = self.rows.first_mut() else {
+            return;
+        };
+        profile.hide_star = true;
+        self.library.push((0, Line::Bar));
+        let end = self.rows.len() - usize::from(more);
+        self.library
+            .extend((1..end).step_by(COLUMNS).map(|i| (i, Line::Apps)));
+        if more && end > 0 {
+            self.rows[end].hide_star = true;
+            self.library.push((end, Line::Bar));
+        }
+    }
+
+    /// Each nonempty host gets a new grid even when two hosts have the same name.
+    pub fn favorites(&mut self, counts: impl IntoIterator<Item = usize>) {
+        self.layout = Layout::Grid;
+        self.library.clear();
+        let mut start: usize = 0;
+        for count in counts {
+            let end = self.rows.len().min(start.saturating_add(count));
+            for i in (start..end).step_by(COLUMNS) {
+                self.library.push((
+                    i,
+                    if i == start {
+                        Line::Host
+                    } else {
+                        Line::Continuation
+                    },
+                ));
+            }
+            start = end;
+        }
+        if start != self.rows.len() {
+            self.library.clear();
+        }
+    }
+
+    pub(crate) fn line(&self, i: usize) -> usize {
+        if self.library.is_empty() {
+            return i / self.columns();
+        }
+        self.library
+            .partition_point(|(start, _)| *start <= i)
+            .saturating_sub(1)
+    }
+
+    pub(crate) fn start(&self, line: usize) -> usize {
+        if self.library.is_empty() {
+            return self.rows.len().min(line * self.columns());
+        }
+        self.library
+            .get(line)
+            .map_or(self.rows.len(), |&(i, _)| i.min(self.rows.len()))
+    }
+
+    pub(crate) fn total_lines(&self) -> usize {
+        self.library
+            .len()
+            .max(self.rows.len().div_ceil(self.columns()))
+    }
+
+    pub(crate) fn vertical(&self, i: usize, target: usize) -> usize {
+        let column = i - self.start(self.line(i));
+        let last = self.start(target + 1).saturating_sub(1);
+        (self.start(target) + column).min(last)
+    }
+
     pub(crate) fn columns(&self) -> usize {
-        if self.layout == Layout::Grid {
+        if !self.library.is_empty() {
+            COLUMNS
+        } else if self.layout == Layout::Grid {
             4
         } else {
             1
         }
     }
     pub(crate) fn visible_lines(&self) -> usize {
-        if self.layout == Layout::Grid {
+        if matches!(self.library.first(), Some((0, Line::Bar)))
+            && self.line(self.selected().unwrap_or(0)) <= 2
+        {
+            3
+        } else if self.layout == Layout::Grid {
             2
         } else {
             7
         }
     }
     pub(crate) fn first_line(&self) -> usize {
-        (self.selected().unwrap_or(0) / self.columns()).saturating_sub(self.visible_lines() - 1)
+        self.line(self.selected().unwrap_or(0))
+            .saturating_sub(self.visible_lines() - 1)
     }
     pub(crate) fn tabs_visible(&self) -> bool {
         self.layout != Layout::Overlay && !self.tabs.is_empty()
@@ -62,12 +152,8 @@ impl Page {
     }
     /// Indices of rows rendered in the current viewport.
     pub fn visible_rows(&self) -> std::ops::Range<usize> {
-        let start = self.first_line() * self.columns();
-        start
-            ..self
-                .rows
-                .len()
-                .min(start + self.visible_lines() * self.columns())
+        let first = self.first_line();
+        self.start(first)..self.start(first + self.visible_lines())
     }
     pub(crate) fn boxes(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
         let cols = self.columns();
@@ -78,7 +164,27 @@ impl Page {
             1232
         };
         let step = (right - left + 16) / cols;
+        let first = self.first_line();
+        let mut top = 100;
         self.visible_rows().enumerate().map(move |(n, i)| {
+            if !self.library.is_empty() {
+                let line = self.line(i);
+                let (start, kind) = self.library[line];
+                let col = i - start;
+                if col == 0 && (kind == Line::Host || (line == first && kind == Line::Continuation))
+                {
+                    top += 36;
+                }
+                let rect = if kind == Line::Bar {
+                    Rect(left, top, right - left, 54)
+                } else {
+                    Rect(left + col * step, top, step - 16, 224)
+                };
+                if i + 1 == self.start(line + 1) {
+                    top += rect.3 + 10;
+                }
+                return (i, rect);
+            }
             let rect = match self.layout {
                 Layout::Grid => Rect(left + n % cols * step, 110 + n / cols * 264, step - 16, 248),
                 Layout::List => Rect(left, 110 + n * 75, right - left, 69),
