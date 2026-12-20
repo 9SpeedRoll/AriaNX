@@ -318,6 +318,18 @@ impl Browser {
     pub fn web_config(&self) -> Option<&WebConfig> {
         self.web.as_ref()
     }
+
+    fn web_url(&self, model: Model<'_>) -> Option<String> {
+        let session = model.apps?;
+        let address = if session.address.is_empty() {
+            model.hosts.list().get(self.host)?.preferred_address()
+        } else {
+            session.address
+        };
+        let kind = session.identity.map_or(session.info.kind, |i| i.kind);
+        console_url(address, kind)
+    }
+
     pub fn query(&self) -> &str {
         &self.filter
     }
@@ -708,12 +720,6 @@ impl Browser {
             return None;
         }
         self.notice = "";
-        if self.web.is_some() {
-            if keys & B != 0 {
-                self.web = None;
-            }
-            return None;
-        }
         if self.page == Page::HostOptions && self.host >= model.hosts.list().len() {
             self.saved(0);
             self.notice = "Host no longer available.";
@@ -726,6 +732,21 @@ impl Browser {
             self.saved(0);
             self.notice = "Connection closed.";
             return Some(Effect::Disconnect);
+        }
+        if let Some(web) = &self.web {
+            if keys & B != 0 {
+                self.web = None;
+            } else if keys == A && model.show_web_config {
+                // A manual refresh can finish while the applet is open.
+                // Reopening must use the exact address displayed to the user.
+                if self.web_url(model).as_deref() != Some(web.url.as_str()) {
+                    self.web = None;
+                    self.notice = "Host, app or profile changed. Please choose again.";
+                    return None;
+                }
+                return Some(Effect::ShowWebConfig(web.url.clone()));
+            }
+            return None;
         }
         if self.prompt.is_some() {
             if keys & B != 0 {
@@ -957,14 +978,7 @@ impl Browser {
                 Some(Effect::Disconnect)
             }
             Row::Web => {
-                let session = model.apps?;
-                let address = if session.address.is_empty() {
-                    model.hosts.list()[self.host].preferred_address()
-                } else {
-                    session.address
-                };
-                let kind = session.identity.map_or(session.info.kind, |i| i.kind);
-                let Some(url) = console_url(address, kind) else {
+                let Some(url) = self.web_url(model) else {
                     self.notice = "Invalid web configuration address.";
                     return None;
                 };

@@ -278,10 +278,11 @@ fn perform(
         }
         Action::About => return about(ui),
         Action::Web(url) => {
-            let url = CString::new(url)?;
-            // SAFETY: the URL is built from the authenticated host address.
-            if !unsafe { artemis_open_web(url.as_ptr()) } {
-                ui.error("Browser unavailable. Scan the QR code on another device.");
+            if let Err(message) = artemis_host_ui::WebConfig::open(&url, |address| {
+                // SAFETY: the applet borrows this C string synchronously.
+                unsafe { artemis_open_web(address.as_ptr()) }
+            }) {
+                ui.error(message);
             }
         }
         #[cfg(feature = "switch-media")]

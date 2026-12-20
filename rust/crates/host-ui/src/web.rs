@@ -2,6 +2,7 @@
 //! square of side `size()` first, then all runs in a single path/fill.
 use artemis_host::HostKind;
 use qrcodegen::{QrCode, QrCodeEcc};
+use std::ffi::{CStr, CString};
 use std::net::Ipv6Addr;
 
 /// Match HostIdentityProbe.cpp. GameStream port overrides do not select the
@@ -17,9 +18,11 @@ pub fn console_url(address: &str, kind: HostKind) -> Option<String> {
         if !suffix.is_empty() && !port(suffix.strip_prefix(':')?) {
             return None;
         }
-        format!("[{}]", ip.parse::<Ipv6Addr>().ok()?)
-    } else if let Ok(ip) = address.parse::<Ipv6Addr>() {
+        // Validate without reformatting the active host spelling in the QR payload.
+        ip.parse::<Ipv6Addr>().ok()?;
         format!("[{ip}]")
+    } else if address.parse::<Ipv6Addr>().is_ok() {
+        format!("[{address}]")
     } else {
         let name = match address.split_once(':') {
             Some((h, p)) if port(p) => h,
@@ -61,6 +64,17 @@ pub struct WebConfig {
 }
 
 impl WebConfig {
+    /// The applet borrows the URL only during this call. Keep the QR page
+    /// alive on failure so the user can still scan it or retry.
+    pub fn open(url: &str, applet: impl FnOnce(&CStr) -> bool) -> Result<(), &'static str> {
+        let address = CString::new(url).map_err(|_| "Invalid web configuration address.")?;
+        if applet(&address) {
+            Ok(())
+        } else {
+            Err("Browser unavailable. Scan the QR code on another device.")
+        }
+    }
+
     pub(crate) fn new(url: String) -> Self {
         let mut runs = Vec::new();
         let mut size = 0;

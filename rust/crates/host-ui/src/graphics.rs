@@ -362,9 +362,12 @@ impl Browser {
             self.notice = "Connection closed.";
             return Some(Effect::Disconnect);
         }
-        if let Some(web) = &self.web {
-            return (action == Action::Activate(0) && model.show_web_config)
-                .then(|| Effect::ShowWebConfig(web.url.clone()));
+        if self.web.is_some() {
+            return if action == Action::Activate(0) {
+                self.input(A, model)
+            } else {
+                None
+            };
         }
         if let Action::Tab(i) = action {
             let key = sidebar(self.page).get(i)?.1;

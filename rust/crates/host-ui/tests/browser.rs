@@ -562,13 +562,40 @@ fn web_config_stays_visible_without_an_external_browser() {
 }
 
 #[test]
+fn retry_web_config_requires_the_displayed_endpoint_and_a_paired_host() {
+    let f = Fixture::new();
+    let mut ui = Browser::default();
+    ui.connected(0);
+    let mut m = f.model();
+    ui.input(RIGHT, m);
+    let open = ui.input(A, m);
+    assert!(matches!(open, Some(Effect::ShowWebConfig(_))));
+    assert_eq!(ui.input(A, m), open);
+    m.apps.as_mut().unwrap().address = "new.local";
+    assert_eq!(ui.touch(artemis_display::Action::Activate(0), m), None);
+    assert!(ui.web_config().is_none());
+    assert!(ui.display(m, "").footer.contains("changed"));
+    assert!(matches!(ui.input(A, m), Some(Effect::ShowWebConfig(_))));
+    m.apps = None;
+    assert_eq!(ui.input(A, m), Some(Effect::Disconnect));
+    assert!(ui.web_config().is_none());
+}
+
+#[test]
 fn url_authority_is_restricted_to_a_host_and_optional_game_port() {
     let url = |s| console_url(s, HostKind::Sunshine);
     for addr in ["::1", "[::1]", "[::1]:47989"] {
         assert_eq!(url(addr).as_deref(), Some("https://[::1]:47990/"));
     }
+    for addr in ["2001:0DB8::00AB", "[2001:0DB8::00AB]:50000"] {
+        assert_eq!(
+            url(addr).as_deref(),
+            Some("https://[2001:0DB8::00AB]:47990/")
+        );
+    }
     for bad in [
         "",
+        "[2001:db8::GG]",
         "user@host",
         "a/b",
         "host:65536",
