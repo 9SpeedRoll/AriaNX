@@ -489,12 +489,16 @@ impl Console {
     }
 
     fn request_apps(&mut self, index: usize, reload: Reload) -> Result<()> {
-        if !matches!(reload, Reload::Manual) {
+        let status = if matches!(reload, Reload::Manual) {
+            // Back still belongs to the current tab or confirmation.
+            "Loading applications..."
+        } else {
             self.art.clear();
-        }
+            "Loading applications...    B  Cancel"
+        };
         let target = self.library.target(index)?;
         let snapshot = target.clone();
-        self.start("Loading applications...    B  Cancel", move |cancel| {
+        self.start(status, move |cancel| {
             Ok(Reply::Apps(
                 index,
                 Box::new(target.applications_cancellable(&cancel)?),
@@ -1864,12 +1868,43 @@ mod tests {
         assert!(ui.render().contains("Running app changed"));
         assert_eq!(ui.apps.as_ref().unwrap().host.info().current_game, 8);
         ui.input(Y).unwrap();
+        assert_eq!(ui.message, "Loading applications...");
         ui.input(RIGHT).unwrap();
         assert_eq!(ui.browser.page(), artemis_host_ui::Page::HostSettings);
         ui.input(LEFT).unwrap();
         ui.input(Y).unwrap(); // Do not issue a second manual refresh.
         wait(&mut ui);
         assert!(ui.render().contains("Search  Desk"));
+        {
+            // A refresh can finish after Minus but before confirmation.
+            // Neither a missing currentgameuuid nor reuse of the ID allows
+            // the dialog to quit the replacement application.
+            let mut cached = home.open();
+            let live = ui.apps.as_ref().unwrap();
+            let copy = || {
+                Box::new(Applications {
+                    host: live.host.clone(),
+                    apps: live.apps.clone(),
+                    identity: live.identity.clone(),
+                })
+            };
+            cached.watched = Some((0, cached.library.target(0).unwrap()));
+            cached.apply(Reply::Apps(0, copy())).unwrap();
+            let mut replacement = copy();
+            replacement.apps[0].name = "Other app".into();
+            cached
+                .start("Loading applications...", move |_| {
+                    Ok(Reply::Apps(0, replacement))
+                })
+                .unwrap();
+            cached.pending.as_mut().unwrap().reload = Reload::Manual;
+            cached.input(MINUS).unwrap();
+            wait(&mut cached);
+            assert!(cached.render().contains("Quit Desktop?"));
+            cached.input(A).unwrap();
+            assert!(cached.pending.is_none());
+            assert!(cached.render().contains("changed"));
+        }
         ui.input(MINUS).unwrap();
         ui.input(A).unwrap();
         wait(&mut ui);
