@@ -1,6 +1,6 @@
 //! A scripted GameStream host on ephemeral ports. Each scope joins its
 //! responder before proceeding, including when the client rejects a request.
-use super::Protocol;
+use super::{trackpad::InputKey, Protocol};
 #[path = "../support/https.rs"]
 mod https;
 use artemis_client::{
@@ -37,7 +37,7 @@ pub struct Host {
     replacement: Arc<ServerConfig>,
 }
 
-fn get(socket: &mut impl Read, path: &str, id: &str) {
+fn get(socket: &mut impl Read, path: &str, id: &str) -> Option<InputKey> {
     let mut lines = BufReader::new(socket).lines();
     let line = lines.next().unwrap().unwrap();
     // Never print the request line or the generated input key on failure.
@@ -45,7 +45,7 @@ fn get(socket: &mut impl Read, path: &str, id: &str) {
         .strip_prefix(&format!("GET /{path}?uniqueid={id}"))
         .and_then(|s| s.strip_suffix(" HTTP/1.1"))
         .expect("unexpected GameStream request");
-    if matches!(path, "launch" | "resume") {
+    let key = if matches!(path, "launch" | "resume") {
         assert!(args.contains("&mode=1280x720x60&"));
         let fields = || args.split('&').filter_map(|p| p.split_once('='));
         let mut ids = fields()
@@ -53,13 +53,15 @@ fn get(socket: &mut impl Read, path: &str, id: &str) {
             .map(|(_, id)| id);
         assert_eq!(ids.next(), (path == "launch").then_some("11"));
         assert!(ids.next().is_none());
-        assert!(fields().any(|(name, value)| name == "rikey"
-            && value.len() == 32
-            && value.bytes().all(|b| b.is_ascii_hexdigit())));
+        assert!(fields().any(|field| field == ("rikeyid", "0")));
+        let (_, value) = fields().find(|(name, _)| *name == "rikey").unwrap();
+        Some(InputKey::parse(value))
     } else {
         assert!(args.is_empty());
-    }
+        None
+    };
     while !lines.next().unwrap().unwrap().is_empty() {}
+    key
 }
 
 const APP: &str = "<App><ID>11</ID><AppTitle>Loopback</AppTitle></App>";
@@ -192,13 +194,18 @@ impl Host {
     }
 
     fn secure(&self, path: &str, body: &str) {
+        self.respond(path, body);
+    }
+
+    fn respond(&self, path: &str, body: &str) -> Option<InputKey> {
         let mut stream = tls(&self.https, &self.config);
-        get(&mut stream, path, &self.id);
+        let key = get(&mut stream, path, &self.id);
         assert_eq!(
             stream.conn.peer_certificates().unwrap(),
             std::slice::from_ref(&self.client)
         );
         reply(&mut stream, body);
+        key
     }
 
     fn info(&self, protocol: Protocol, active: bool, discovery: bool) {
@@ -253,11 +260,11 @@ impl Host {
         port: u16,
         video: impl VideoRenderer,
         audio: impl AudioRenderer,
-    ) -> (Connection, Connected<Desktop>, App) {
+    ) -> (Connection, Connected<Desktop>, App, InputKey) {
         // The abrupt first disconnect leaves game 11 running for the second session.
         let resume = protocol == Protocol::SeparateInput;
         thread::scope(|scope| {
-            scope.spawn(|| {
+            let responder = scope.spawn(|| {
                 self.info(protocol, false, true);
                 // The UI only has the original, idle server snapshot when
                 // rebuilding playback after decoder recovery.
@@ -279,10 +286,11 @@ impl Host {
                 } else {
                     ("launch", "gamesession")
                 };
-                self.secure(
+                self.respond(
                     path,
                     &format!("<{ack}>1</{ack}><sessionUrl0>rtsp://127.0.0.1:{port}</sessionUrl0>"),
-                );
+                )
+                .expect("missing input key")
             });
             let client = endpoint.connect(self.desktop.clone()).unwrap();
             assert!(client.info().paired);
@@ -312,7 +320,7 @@ impl Host {
             // Change the encoder range when rebuilding the stream for resume.
             request.profile.force_full_range_video = resume;
             let owner = Connection::start(client.clone(), request, video, audio).unwrap();
-            (owner, client, app)
+            (owner, client, app, responder.join().unwrap())
         })
     }
 

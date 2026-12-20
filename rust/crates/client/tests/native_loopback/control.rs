@@ -67,6 +67,7 @@ pub struct Control {
     peer: Option<NonNull<c_void>>,
     pub started: [bool; 2],
     pub keys: usize,
+    pub mouse: Vec<Vec<u8>>,
 }
 
 impl Control {
@@ -94,6 +95,7 @@ impl Control {
             peer: None,
             started: [false; 2],
             keys: 0,
+            mouse: Vec::new(),
         }
     }
 
@@ -108,7 +110,7 @@ impl Control {
     pub fn poll(&mut self) {
         let mut event = Event::default();
         // SAFETY: the host is exclusively serviced here. Each RECEIVE event transfers
-        // a valid packet to us. Extract only the header while it is live.
+        // a valid packet to us. Copy bounded mouse frames before destroying it.
         unsafe {
             assert!(enet_host_service(self.host.as_ptr(), &mut event, 1) >= 0);
             match event.kind {
@@ -130,6 +132,12 @@ impl Control {
                             (Protocol::EncryptedControl, 1, 30, _) => self.started[0] = true,
                             (Protocol::EncryptedControl, 1, 29, _) => self.started[1] = true,
                             (Protocol::EncryptedControl, 1, 42, 2) => self.keys += 1,
+                            (Protocol::SeparateInput, 0x0206, 31 | 34, 3)
+                            | (Protocol::EncryptedControl, 1, 37 | 40, 3) => {
+                                self.mouse.push(
+                                    std::slice::from_raw_parts(packet.data, packet.len).to_vec(),
+                                );
+                            }
                             _ => (),
                         }
                     }

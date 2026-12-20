@@ -615,12 +615,17 @@ fn touchpad_taps_click_immediately_but_a_following_slide_never_double_clicks() {
         submit_at(&mut p, &opts, now).0
     };
     let a = finger(1, 320, 360);
-    for start in [0, 100, 1000] {
+    for start in [0, 100] {
         assert!(step(start, &[a]).is_empty());
-        assert_eq!(step(start + 60, &[]), [mouse(1, true), mouse(1, false)]);
+        assert_eq!(step(start + 60, &[]), [mouse(1, true)]);
+        assert!(step(start + 83, &[]).is_empty());
+        assert_eq!(step(start + 84, &[]), [mouse(1, false)]);
+        assert!(step(start + 85, &[]).is_empty());
     }
     // A second down on a title bar would maximize the window on COSMIC.
-    assert!(step(1100, &[a]).is_empty());
+    assert!(step(1000, &[a]).is_empty());
+    assert_eq!(step(1090, &[]), [mouse(1, true)]);
+    assert_eq!(step(1100, &[a]), [mouse(1, false)]);
     assert!(step(1110, &[finger(1, 326, 360)]).is_empty());
     assert_eq!(
         step(1120, &[finger(1, 327, 360)]),
@@ -628,6 +633,132 @@ fn touchpad_taps_click_immediately_but_a_following_slide_never_double_clicks() {
     );
     assert!(step(1600, &[finger(1, 327, 360)]).is_empty());
     assert!(step(1610, &[]).is_empty());
+}
+
+#[test]
+fn touchpad_history_keeps_two_clicks_and_times_the_last_release_from_delivery() {
+    let a = finger(1, 320, 360);
+    let mut p = history(&[&[a], &[], &[a], &[]]);
+    let opts = FrameOptions::default();
+    p.sample();
+    assert!(submit_at(&mut p, &opts, 0).0.is_empty());
+    p.sample();
+    assert_eq!(
+        submit_at(&mut p, &opts, 150).0,
+        [mouse(1, true), mouse(1, false), mouse(1, true)]
+    );
+    assert!(submit_at(&mut p, &opts, 173).0.is_empty());
+    assert_eq!(submit_at(&mut p, &opts, 174).0, [mouse(1, false)]);
+}
+
+#[test]
+fn touchpad_tap_retries_rejected_release_without_a_duplicate_press() {
+    let mut p = Pads::new(Fake::default());
+    let opts = FrameOptions::default();
+    touch(&mut p, &[finger(1, 320, 360)]);
+    assert!(submit_at(&mut p, &opts, 0).0.is_empty());
+    touch(&mut p, &[]);
+    assert_eq!(submit_at(&mut p, &opts, 30).0, [mouse(1, true)]);
+    let mut failed = vec![];
+    assert!(!p.submit_frame(
+        54,
+        &opts,
+        |e| {
+            failed.push(e);
+            false
+        },
+        |_| panic!()
+    ));
+    assert_eq!(failed, [mouse(1, false)]);
+    assert_eq!(submit_at(&mut p, &opts, 55).0, [mouse(1, false)]);
+    assert!(submit_at(&mut p, &opts, 56).0.is_empty());
+}
+
+#[test]
+fn touchpad_tap_times_from_retried_press_and_yields_to_a_physical_click() {
+    let mut p = Pads::new(Fake::default());
+    let opts = FrameOptions::default();
+    touch(&mut p, &[finger(1, 320, 360)]);
+    assert!(submit_at(&mut p, &opts, 0).0.is_empty());
+    touch(&mut p, &[]);
+    let mut failed = vec![];
+    assert!(!p.submit_frame(
+        30,
+        &opts,
+        |e| {
+            failed.push(e);
+            false
+        },
+        |_| panic!()
+    ));
+    assert_eq!(failed, [mouse(1, true)]);
+    assert_eq!(submit_at(&mut p, &opts, 65).0, [mouse(1, true)]);
+    assert!(submit_at(&mut p, &opts, 82).0.is_empty());
+    p.peripherals.buttons = 1;
+    assert_eq!(
+        submit_at(&mut p, &opts, 83).0,
+        [mouse(1, false), mouse(1, true)]
+    );
+    assert!(submit_at(&mut p, &opts, 100).0.is_empty());
+    p.peripherals.buttons = 0;
+    assert_eq!(submit_at(&mut p, &opts, 105).0, [mouse(1, false)]);
+}
+
+#[test]
+fn a_held_virtual_button_does_not_shorten_a_touchpad_tap() {
+    let profile = TouchProfile::default();
+    let opts = FrameOptions {
+        profile: Some(&profile),
+        ..FrameOptions::default()
+    };
+    let mut p = Pads::new(Fake::default());
+    let held = finger(1, 1170, 520);
+    touch(&mut p, &[held, finger(2, 640, 360)]);
+    submit_at(&mut p, &opts, 0);
+    touch(&mut p, &[held]);
+    assert_eq!(submit_at(&mut p, &opts, 30).0, [mouse(1, true)]);
+    assert_eq!(submit_at(&mut p, &opts, 54).0, [mouse(1, false)]);
+}
+
+#[test]
+fn pinch_consumes_new_contacts_but_still_releases_a_recent_touchpad_tap() {
+    let mut p = Pads::new(Fake::default());
+    let opts = FrameOptions {
+        pinch: true,
+        ..FrameOptions::default()
+    };
+    let a = finger(1, 320, 360);
+    touch(&mut p, &[a]);
+    assert!(submit_at(&mut p, &opts, 0).0.is_empty());
+    touch(&mut p, &[]);
+    assert_eq!(submit_at(&mut p, &opts, 30).0, [mouse(1, true)]);
+    touch(&mut p, &[a, finger(2, 650, 360)]);
+    assert_eq!(submit_at(&mut p, &opts, 31).0, [mouse(1, false)]);
+    assert!(submit_at(&mut p, &opts, 60).0.is_empty());
+}
+
+#[test]
+fn touchpad_tap_releases_on_pause_and_disconnect_even_before_deadline() {
+    for disconnect in [false, true] {
+        let mut p = Pads::new(Fake::default());
+        let opts = FrameOptions::default();
+        touch(&mut p, &[finger(1, 320, 360)]);
+        assert!(submit_at(&mut p, &opts, 0).0.is_empty());
+        touch(&mut p, &[]);
+        assert_eq!(submit_at(&mut p, &opts, 30).0, [mouse(1, true)]);
+        let mut sent = vec![];
+        let collect = |e| {
+            sent.push(e);
+            true
+        };
+        assert!(if disconnect {
+            p.disconnect(collect)
+        } else {
+            p.pause(collect)
+        });
+        assert_eq!(sent, [mouse(1, false)]);
+        assert!(submit_at(&mut p, &opts, 60).0.is_empty());
+    }
 }
 
 #[test]
@@ -727,7 +858,13 @@ fn physical_mouse_rotates_and_taps_still_work_in_trackpad_mode() {
     touch(&mut p, &[finger(0, 610, 310)]);
     assert_eq!(submit(&mut p, &opts).0, [mouse(2, false), mouse(3, false)]);
     touch(&mut p, &[]);
-    assert_eq!(submit(&mut p, &opts).0, [mouse(1, true), mouse(1, false)]);
+    assert_eq!(submit(&mut p, &opts).0, [mouse(1, true)]);
+    p.peripherals.movement = [10, 0];
+    // The first movement left a fractional pixel in the accumulator.
+    assert_eq!(
+        submit_at(&mut p, &opts, 11).0,
+        [mouse(1, false), Input::MouseMove(0, 10)]
+    );
 }
 
 #[test]

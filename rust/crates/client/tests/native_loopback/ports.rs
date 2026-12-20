@@ -160,7 +160,7 @@ pub fn refused(host: &super::Host, channel: usize) {
     let mut server = rtsp::Server::bind(ports, protocol);
     let (endpoint, manager) = endpoint(protocol, host, server.port(), ports, Some(ports[channel]));
     let probe = media::Probe::default();
-    let (mut owner, client, _) = host.start(
+    let (mut owner, client, _, _) = host.start(
         endpoint,
         protocol,
         server.port(),

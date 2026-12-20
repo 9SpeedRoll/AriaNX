@@ -321,6 +321,7 @@ impl<B: Backend> Pads<B> {
         state
             .captures
             .retain(|id, _| points.iter().any(|p| p.id == *id));
+        let previous_captures = state.captures.len();
         let mut virtual_pad = Virtual::default();
         if let Some((device, deadline)) = state.system_guide {
             if now_ms < deadline && self.count > 0 && self.samples[0].device == device {
@@ -463,9 +464,18 @@ impl<B: Backend> Pads<B> {
                     ok = false;
                 }
             }
-            if earlier.is_none() {
+            // A rejected Up is no longer a physical hold. Retry it before
+            // interpreting the outstanding finger as a stationary grab.
+            if earlier.is_none() && state.pending.is_empty() {
                 ok &= self.input.poll_touch_hold(ctx, now_ms, &mut emit);
             }
+        }
+        // Pinches and virtual controls consume new contacts before Input::contact.
+        if pinching || state.captures.len() > previous_captures {
+            ok &= self
+                .input
+                .mouse
+                .release_tap(|event| stream_input(event).is_some_and(&mut send));
         }
         // Earlier virtual presses merge against the last accepted controller,
         // without resampling physical controls, motion, USB, or battery state.

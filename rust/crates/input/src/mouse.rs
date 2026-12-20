@@ -50,6 +50,7 @@ pub struct Mouse {
     raw_left: bool,
     mouse_and_pad: [bool; 3],
     touch: Option<MouseButton>,
+    tap_until: Option<u64>,
     last_tick: Option<u64>,
     movement: [f32; 2],
     wheel: [f32; 2],
@@ -65,11 +66,13 @@ impl Mouse {
     }
 
     fn apply_buttons(&mut self, mut down: [bool; 3], mut send: impl FnMut(Event) -> bool) -> bool {
+        // A physical left press needs its own edge, even during a short tap.
+        let mut ok = !down[0] || self.release_tap(&mut send);
         self.mouse_and_pad = down;
+        down[0] |= self.tap_until.is_some();
         if let Some(button) = self.touch {
             down[button as usize - 1] = true;
         }
-        let mut ok = true;
         for (i, button) in BUTTONS.into_iter().enumerate() {
             if self.held[i] == down[i] {
                 continue;
@@ -97,6 +100,44 @@ impl Mouse {
 
     pub(crate) fn raw_left_pressed(&self) -> bool {
         self.raw_left
+    }
+
+    /// Give a polling host time to observe a Natural touchpad click. Only
+    /// start the timer after the transport actually accepts the press.
+    pub(crate) fn tap(&mut self, now: u64, mut send: impl FnMut(Event) -> bool) -> bool {
+        if self.held[0] {
+            return true;
+        }
+        if !send(Event::MouseButton {
+            button: MouseButton::Left,
+            pressed: true,
+        }) {
+            return false;
+        }
+        self.held[0] = true;
+        self.tap_until = Some(now.saturating_add(24));
+        true
+    }
+
+    pub(crate) fn poll_tap(&mut self, now: u64, send: impl FnMut(Event) -> bool) -> bool {
+        self.tap_until.is_none_or(|end| now < end) || self.release_tap(send)
+    }
+
+    /// Finish only the synthetic tap, never a held drag or physical button.
+    pub fn release_tap(&mut self, mut send: impl FnMut(Event) -> bool) -> bool {
+        if self.tap_until.is_none() {
+            return true;
+        }
+        if !send(Event::MouseButton {
+            button: MouseButton::Left,
+            pressed: false,
+        }) {
+            self.tap_until = Some(0);
+            return false;
+        }
+        self.tap_until = None;
+        self.held[0] = false;
+        true
     }
 
     /// Direct tap clicks are independent of trigger swapping.
@@ -206,7 +247,7 @@ impl Mouse {
         if x == 0 && y == 0 {
             return true;
         }
-        if !send(Event::MouseMove(x, y)) {
+        if !self.release_tap(&mut send) || !send(Event::MouseMove(x, y)) {
             return false;
         }
         self.movement[0] -= x as f32;
@@ -262,6 +303,7 @@ impl Mouse {
 
     pub fn release_all(&mut self, send: impl FnMut(Event) -> bool) -> bool {
         self.touch = None;
+        self.tap_until = None;
         let ok = self.buttons([false; 3], send);
         *self = Self {
             held: self.held,

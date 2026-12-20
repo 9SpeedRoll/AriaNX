@@ -62,10 +62,18 @@ impl Fake {
 const SCREEN: Size = Size::new(1280, 720);
 
 fn forward(s: &mut PlayingInput<Fake>, features: u32) -> (Vec<Input>, Vec<LocalEvent>) {
+    forward_at(s, features, 100)
+}
+
+fn forward_at(
+    s: &mut PlayingInput<Fake>,
+    features: u32,
+    now: u64,
+) -> (Vec<Input>, Vec<LocalEvent>) {
     let mut sent = vec![];
     let mut events = vec![];
     assert!(s.submit(
-        100,
+        now,
         features,
         Size::new(960, 720),
         SCREEN,
@@ -323,6 +331,11 @@ fn natural_pan_keeps_tap_tolerance_and_explicit_thresholds() {
             d.touch(points);
             input.sample(0);
             sent.extend(forward(&mut input, 0).0);
+        }
+        if mode == NaturalTrackpad {
+            assert_eq!(sent.len(), 1);
+            input.sample(124);
+            sent.extend(forward_at(&mut input, 0, 124).0);
         }
         assert!(matches!(
             sent.as_slice(),

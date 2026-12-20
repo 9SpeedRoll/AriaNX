@@ -277,9 +277,12 @@ impl Input {
         &mut self,
         ctx: TouchContext,
         now_ms: u64,
-        send: impl FnMut(Event) -> bool,
+        mut send: impl FnMut(Event) -> bool,
     ) -> bool {
         const HOLD_MS: u64 = 350;
+        if !self.mouse.poll_tap(now_ms, &mut send) {
+            return false;
+        }
         let t = &mut self.touch;
         if ctx.pointer.mode != PointerMode::TrackpadNatural
             || ctx.keyboard_open
@@ -324,6 +327,10 @@ impl Input {
         let id = c.id;
         let mut ok = true;
         if c.phase == Down {
+            // A new touch must not turn the previous tap into a drag.
+            if !self.mouse.release_tap(&mut send) {
+                return false;
+            }
             if t.fingers.contains_key(&id) {
                 return true;
             }
@@ -483,9 +490,15 @@ impl Input {
                 }
                 if trackpad && !ctx.keyboard_open && t.tap && c.phase == Up {
                     match t.peak {
+                        1 if p.tap_to_click && p.mode == PointerMode::TrackpadNatural => {
+                            // Keep this Up retryable until the press is accepted.
+                            if !self.mouse.tap(now, &mut send) {
+                                return false;
+                            }
+                        }
                         1 if p.tap_to_click => {
                             let clicked = self.mouse.click(MouseButton::Left, &mut send);
-                            if clicked && p.mode == PointerMode::TrackpadGaming {
+                            if clicked {
                                 t.last_gaming_click = Some(now);
                             }
                             ok &= clicked;

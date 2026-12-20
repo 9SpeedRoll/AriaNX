@@ -15,6 +15,7 @@ mod netbird;
 #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
 mod ports;
 mod rtsp;
+mod trackpad;
 
 use artemis_client::connection::Command;
 use artemis_stream::{AudioRenderer, Event, Input, VideoRenderer, H264};
@@ -50,7 +51,7 @@ fn session(
     let (endpoint, tunnel) = ports::endpoint(protocol, host, rtsp.port(), advertised, None);
     #[cfg(not(any(feature = "switch-remote", feature = "switch-tailscale")))]
     let endpoint = host.endpoint.clone();
-    let (mut owner, client, app) = host.start(
+    let (mut owner, client, app, mut input_key) = host.start(
         endpoint,
         protocol,
         rtsp.port(),
@@ -142,6 +143,20 @@ fn session(
             server.keys == before + 1
         });
     }
+    trackpad::play(&owner, &client, protocol, |due| {
+        wait("trackpad sample", &mut control, &mut |_| {
+            Instant::now() >= due
+        });
+    });
+    wait("trackpad double click", &mut control, &mut |server| {
+        server
+            .mouse
+            .iter()
+            .filter(|p| matches!(p.len(), 31 | 37))
+            .count()
+            >= 4
+    });
+    input_key.verify(protocol, &mut control.mouse);
     if protocol == Protocol::SeparateInput {
         host.remove_app(&client);
         assert!(!owner.finished() && owner.terminated().is_none());

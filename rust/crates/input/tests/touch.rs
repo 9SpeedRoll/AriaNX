@@ -135,13 +135,14 @@ fn one_and_two_finger_taps_apply_independent_settings() {
             contact(1, Up, 125., 10.),
         ],
     );
-    assert_eq!(
-        events,
-        [
-            button(MouseButton::Left, true),
-            button(MouseButton::Left, false)
-        ]
-    );
+    assert_eq!(events, [button(MouseButton::Left, true)]);
+    assert!(input.poll_touch_hold(ctx, 25, |_| panic!()));
+    let mut released = vec![];
+    assert!(input.poll_touch_hold(ctx, 26, |e| {
+        released.push(e);
+        true
+    }));
+    assert_eq!(released, [button(MouseButton::Left, false)]);
     ctx.pointer.tap_to_click = false;
     let events = feed(
         &mut input,
