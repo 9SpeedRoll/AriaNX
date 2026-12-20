@@ -200,7 +200,59 @@ fn first_run_switch_controls_keep_manual_add_and_import_out_of_discovery_indices
     assert_eq!(browser.add_controls(), 0);
     assert_eq!(pad(&mut browser, B, m), None);
     browser.prepare_switch(m, false);
+    assert_eq!(browser.page(), Page::ImportSettings);
+    assert_eq!(browser.tab_focus(), Some(0));
+    assert_eq!(pad(&mut browser, B, m), None);
+    browser.prepare_switch(m, false);
     assert_eq!(browser.page(), Page::Discovery);
+}
+
+#[test]
+fn switch_root_swipes_reveal_all_tabs_without_activating_them() {
+    use artemis_display::{Action, Touch};
+    let mut f = Fixture::new();
+    for i in 0..16 {
+        f.hosts.upsert(Host {
+            address: format!("pc{i}.local"),
+            ..Default::default()
+        });
+    }
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    let mut ui = Browser::default();
+    ui.prepare_switch(m, false);
+    let mut page = ui.display(m, "");
+    let last = page.tabs.len() - 1;
+    let mut swipe = |page: &mut artemis_display::Page, from, to| {
+        let mut finger = Touch::default();
+        assert_eq!(finger.sample(page, Some((80, from))), None);
+        assert_eq!(finger.sample(page, Some((80, to))), None);
+        if let Some(action) = finger.sample(page, None) {
+            assert_eq!(ui.touch(action, m), None);
+        }
+        assert_eq!((ui.host_index(), ui.page()), (0, Page::HostOptions));
+        *page = ui.display(m, "");
+        assert_eq!(page.tab, 0);
+    };
+    for _ in 0..5 {
+        swipe(&mut page, 590, 125);
+    }
+    assert_eq!(page.tab_focus, Some(last));
+    assert_eq!(page.hit_test(80, 590), Some(Action::Tab(last)));
+    for _ in 0..5 {
+        swipe(&mut page, 125, 590);
+    }
+    assert_eq!(page.hit_test(80, 125), Some(Action::Tab(0)));
+    assert_eq!(
+        ui.touch(page.hit_test(80, 195).unwrap(), m),
+        Some(Effect::InspectHost(1))
+    );
+    assert_eq!(ui.tab_focus(), None);
+    assert_eq!(ui.touch(Action::Back, m), None);
+    assert_eq!(ui.tab_focus(), Some(1));
+    assert_eq!(ui.touch(Action::Back, m), Some(Effect::Exit));
 }
 
 #[test]

@@ -153,6 +153,7 @@ impl Page {
         self.tab_focus
             .filter(|&i| self.tabs_visible() && i < self.tabs.len())
     }
+    pub(crate) const TAB_SPACING: usize = 65;
     pub(crate) fn tab_boxes(&self) -> impl Iterator<Item = (usize, Rect)> {
         let first = self
             .focused_tab()
@@ -166,7 +167,7 @@ impl Page {
         (first..count)
             .take(8)
             .enumerate()
-            .map(|(n, i)| (i, Rect(40, 110 + n * 65, 260, 60)))
+            .map(|(n, i)| (i, Rect(40, 110 + n * Self::TAB_SPACING, 260, 60)))
     }
     /// Indices of rows rendered in the current viewport.
     pub fn visible_rows(&self) -> std::ops::Range<usize> {

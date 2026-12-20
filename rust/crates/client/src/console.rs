@@ -99,6 +99,7 @@ pub struct Console {
     forgotten: Option<Box<Forgotten>>,
     library: Library,
     browser: Browser,
+    first_graphical_frame: bool,
     apps: Option<Box<Applications>>,
     wol: Option<WakeOnLanOverridesStore>,
     network: Option<(Ipv4Addr, Ipv4Addr)>,
@@ -157,6 +158,7 @@ impl Console {
             forgotten: None,
             library,
             browser: Browser::default(),
+            first_graphical_frame: true,
             apps: None,
             wol,
             network: None,
@@ -1026,6 +1028,9 @@ impl Console {
     }
 
     pub fn graphical_page(&mut self) -> artemis_display::Page {
+        // Only inspect the automatically selected saved host on first launch.
+        // Repaints, completed Adds and shortcut returns must not start a job.
+        let startup = std::mem::take(&mut self.first_graphical_frame);
         if self.pending.is_none() && self.shortcut.is_none() && self.stream_error.is_none() {
             let mesh = artemis_ui::Page::available(self.library.mesh.capabilities())
                 .any(|p| p == artemis_ui::Page::Mesh);
@@ -1033,6 +1038,16 @@ impl Console {
                 model(&self.library, self.apps.as_deref(), self.wol.as_ref()),
                 mesh,
             );
+            if startup
+                && self.browser.page() == artemis_host_ui::Page::HostOptions
+                && self.action.is_none()
+                && self.text.is_none()
+                && self.message.is_empty()
+            {
+                if let Err(error) = self.check_host(self.browser.host_index(), true) {
+                    self.error(&error.to_string());
+                }
+            }
         }
         let mut page = self.page();
         if self.stream_error.is_some() {
@@ -1082,9 +1097,6 @@ impl Console {
         if let Action::Buttons(keys) = action {
             return self.input(keys);
         }
-        if action == Action::Back {
-            return self.input(B);
-        }
         if self
             .pending
             .as_ref()
@@ -1093,6 +1105,9 @@ impl Console {
             || self.action.is_some()
             || self.text.is_some()
         {
+            if action == Action::Back {
+                return self.input(B);
+            }
             return Ok(true);
         }
         self.message.clear();
@@ -1785,6 +1800,86 @@ mod tests {
         drop(http);
         wait(&mut ui);
         assert!(ui.library.hosts.list().is_empty() && home.open().library.hosts.list().is_empty());
+    }
+
+    #[test]
+    fn root_touch_back_focuses_then_exits_but_cancels_prompts_and_workers_first() {
+        use artemis_display::Action as Tap;
+        let home = Home::new("sidebar-touch");
+        let mut ui = home.open();
+        ui.graphical_page();
+        ui.touch(Tap::Activate(2)).unwrap();
+        ui.graphical_page();
+        ui.touch(Tap::Activate(0)).unwrap();
+        assert!(ui.graphical_page().confirmation.is_some());
+        assert!(ui.touch(Tap::Back).unwrap());
+        assert!(ui.graphical_page().confirmation.is_none());
+        assert_eq!(ui.browser.tab_focus(), None);
+        assert!(ui.touch(Tap::Back).unwrap());
+        assert_eq!(ui.graphical_page().tab, 0);
+        assert!(ui.touch(Tap::Back).unwrap());
+        assert_eq!(ui.graphical_page().tab_focus, Some(0));
+        ui.start("busy", |token| {
+            while !token.cancelled() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err("cancelled".into())
+        })
+        .unwrap();
+        assert!(ui.touch(Tap::Back).unwrap());
+        wait(&mut ui);
+        assert_eq!(ui.graphical_page().tab_focus, Some(0));
+        assert!(!ui.touch(Tap::Back).unwrap());
+    }
+
+    #[test]
+    fn first_graphical_host_gets_exactly_one_passive_status_request_and_no_pin() {
+        use std::{io::Write, net::TcpListener};
+        let home = Home::new("sidebar-first");
+        let http = TcpListener::bind("127.0.0.1:0").unwrap();
+        http.set_nonblocking(true).unwrap();
+        home.open()
+            .library
+            .remember(Host {
+                address: http.local_addr().unwrap().to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut ui = home.open();
+        ui.network([127, 0, 0, 1], [255, 0, 0, 0]);
+        assert_eq!(ui.graphical_page().tab, 0);
+        assert_eq!(ui.watched.as_ref().map(|(i, _)| *i), Some(0));
+        assert!(ui.graphical_page().pairing.is_none());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut socket = loop {
+            if let Ok((s, _)) = http.accept() {
+                break s;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        };
+        socket.set_nonblocking(false).unwrap();
+        let info = include_str!("../../host/tests/server.xml");
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{info}",
+            info.len()
+        )
+        .unwrap();
+        wait(&mut ui);
+        assert_eq!(
+            ui.message,
+            artemis_host_ui::HostStatus::PairRequired.label()
+        );
+        for _ in 0..4 {
+            assert!(ui.graphical_page().pairing.is_none());
+            assert!(ui.pending.is_none());
+        }
+        assert_eq!(ui.pairing_count, 0);
+        assert_eq!(
+            http.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]

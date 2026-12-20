@@ -101,6 +101,8 @@ pub struct Page {
     pub tab: usize,
     /// Controller focus is independent of the active category.
     pub tab_focus: Option<usize>,
+    /// Swipes focus sidebar items without invoking their actions.
+    pub focus_tab_swipes: bool,
     pub rows: Vec<Row>,
     pub selected: usize,
     pub layout: Layout,
@@ -124,6 +126,7 @@ impl Page {
             tabs: vec![],
             tab: 0,
             tab_focus: None,
+            focus_tab_swipes: false,
             rows: rows.into_iter().map(Into::into).collect(),
             selected: 0,
             layout: Layout::List,

@@ -335,6 +335,8 @@ impl Browser {
             screen.favorites(model.hosts.list().iter().map(|h| h.favorites.len()));
         }
         screen.selected = self.cursor(&rows);
+        screen.focus_tab_swipes = true;
+        screen.tab_focus = self.sidebar_focus;
         screen.tabs = sidebar(self.page)
             .iter()
             .map(|entry| entry.0.into())
@@ -361,7 +363,6 @@ impl Browser {
                 .collect();
             screen.tab = tabs.active(self);
             screen.title = "AriaNX-Rust".into();
-            screen.tab_focus = self.sidebar_focus;
         }
         let hints = match self.page {
             Page::ImportSettings => "B  Back     A  Select",
@@ -415,11 +416,11 @@ impl Browser {
             return self.input(keys, model);
         }
         let current_tab = screen.tab.min(count - 1);
+        if keys & B != 0 && self.main_tabs.is_some() {
+            return self.root_back(current_tab);
+        }
         if let Some(index) = self.sidebar_focus {
             if keys & B != 0 {
-                if self.main_tabs.is_some() {
-                    return Some(Effect::Exit);
-                }
                 // Both panes belong to the same AppListView in Borealis.
                 if self.page == Page::HostSettings {
                     self.go(Page::Applications);
@@ -490,9 +491,22 @@ impl Browser {
         self.input(keys, model)
     }
 
+    fn root_back(&mut self, active: usize) -> Option<Effect> {
+        if self.sidebar_focus.is_some() {
+            return Some(Effect::Exit);
+        }
+        self.sidebar_focus = Some(active);
+        None
+    }
+
     /// Use the same validation and confirmation path for controller and touch.
     /// Never turn a second tap on a grid tile into confirmation of its prompt.
     pub fn touch(&mut self, action: Action, model: Model<'_>) -> Option<Effect> {
+        if action == Action::Back && self.prompt.is_none() && self.web.is_none() {
+            if let Some(tabs) = self.main_tabs {
+                return self.root_back(tabs.active(self));
+            }
+        }
         self.sidebar_focus = None;
         match action {
             Action::Back => return self.input(B, model),
@@ -519,6 +533,13 @@ impl Browser {
             } else {
                 None
             };
+        }
+        if let Action::FocusTab(index) = action {
+            let count = self
+                .main_tabs
+                .map_or_else(|| sidebar(self.page).len(), |tabs| tabs.items().count());
+            self.sidebar_focus = (index < count).then_some(index);
+            return None;
         }
         if let Action::Tab(i) = action {
             if let Some(tabs) = self.main_tabs {

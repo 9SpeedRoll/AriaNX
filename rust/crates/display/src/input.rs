@@ -9,6 +9,8 @@ pub enum Action {
     /// Absolute position in thousandths, so 500 kbps bitrate steps remain reachable.
     Slide(usize, u16),
     Tab(usize),
+    /// Reveal this sidebar destination without selecting it.
+    FocusTab(usize),
     Confirm,
     Back,
     /// Unconsumed libnx buttons, e.g. X, Y or Plus.
@@ -172,7 +174,20 @@ impl Touch {
                 return None;
             }
             if matches!(target, Some(Action::Tab(_))) {
-                return page.buttons(if y < sy { 0x80 } else { 0x40 });
+                if !page.focus_tab_swipes {
+                    return page.buttons(if y < sy { 0x80 } else { 0x40 });
+                }
+                // The viewport ends at the focused tab. Scroll from the last
+                // visible item even when the selected host is at the top.
+                let (last, _) = page.tab_boxes().last()?;
+                let (first, _) = page.tab_boxes().next()?;
+                let lines = (sy.abs_diff(y) / Page::TAB_SPACING).max(1);
+                let next = if y < sy {
+                    last.saturating_add(lines).min(page.tabs.len() - 1)
+                } else {
+                    last - lines.min(first)
+                };
+                return (next != last).then_some(Action::FocusTab(next));
             }
             if !page.boxes().any(|(_, r)| r.contains(sx, sy)) {
                 return None;
