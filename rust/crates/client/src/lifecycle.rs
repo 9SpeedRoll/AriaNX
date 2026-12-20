@@ -152,10 +152,11 @@ impl VideoGate {
 extern "C" {
     fn artemis_lifecycle_begin();
     fn artemis_lifecycle_end();
+    fn artemis_media_playback(enabled: bool) -> bool;
 }
 
 #[cfg(all(test, not(target_os = "horizon")))]
-use tests::mock::{artemis_lifecycle_begin, artemis_lifecycle_end};
+use tests::mock::{artemis_lifecycle_begin, artemis_lifecycle_end, artemis_media_playback};
 
 /// Keep this guard on the UI thread, declared before the stream pad owner.
 /// Reverse drop order restores the browser's pad IDs before resynchronization.
@@ -165,7 +166,12 @@ pub(crate) struct Playback(std::marker::PhantomData<std::rc::Rc<()>>);
 impl Playback {
     pub(crate) fn begin() -> Self {
         // SAFETY: the caller runs on the UI thread with libnx initialized.
-        unsafe { artemis_lifecycle_begin() };
+        // Match StreamingView's full lifetime, including startup and input-only
+        // streams. The native activity fallback remains available on failure.
+        unsafe {
+            artemis_lifecycle_begin();
+            artemis_media_playback(true);
+        }
         Self(std::marker::PhantomData)
     }
 }
@@ -173,7 +179,15 @@ impl Playback {
 impl Drop for Playback {
     fn drop(&mut self) {
         // SAFETY: the guard cannot move to another thread. libnx outlives it.
-        unsafe { artemis_lifecycle_end() }
+        unsafe {
+            // Restore before any exit-specific early return in the native end
+            // hook. Retry one failed restore after releasing the input hooks.
+            let restored = artemis_media_playback(false);
+            artemis_lifecycle_end();
+            if !restored {
+                artemis_media_playback(false);
+            }
+        }
     }
 }
 
@@ -313,9 +327,17 @@ mod tests {
 
     #[cfg(not(target_os = "horizon"))]
     pub(super) mod mock {
-        use std::cell::RefCell;
+        use std::cell::{Cell, RefCell};
         thread_local! {
+            pub(super) static FAIL_RESTORE: Cell<bool> = const { Cell::new(false) };
             pub(super) static TRACE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+        }
+
+        pub(crate) unsafe fn artemis_media_playback(enabled: bool) -> bool {
+            TRACE.with_borrow_mut(|trace| {
+                trace.push(if enabled { "media on" } else { "media off" })
+            });
+            enabled || !FAIL_RESTORE.get()
         }
 
         pub(crate) unsafe fn artemis_lifecycle_begin() {
@@ -346,10 +368,39 @@ mod tests {
         for fail in [true, false] {
             assert_eq!(play(fail).is_err(), fail);
             mock::TRACE.with_borrow_mut(|trace| {
-                assert_eq!(trace.as_slice(), ["begin", "restore IDs", "resync"]);
+                assert_eq!(
+                    trace.as_slice(),
+                    ["begin", "media on", "restore IDs", "media off", "resync"]
+                );
                 trace.clear();
             });
         }
+    }
+
+    #[cfg(not(target_os = "horizon"))]
+    #[test]
+    fn media_restore_is_bounded_and_precedes_reconnect() {
+        mock::FAIL_RESTORE.set(true);
+        drop(Playback::begin());
+        mock::FAIL_RESTORE.set(false);
+        drop(Playback::begin());
+        mock::TRACE.with_borrow_mut(|trace| {
+            assert_eq!(
+                trace.as_slice(),
+                [
+                    "begin",
+                    "media on",
+                    "media off",
+                    "resync",
+                    "media off",
+                    "begin",
+                    "media on",
+                    "media off",
+                    "resync",
+                ]
+            );
+            trace.clear();
+        });
     }
 
     const LIBRARY_APPLET: u32 = 4;

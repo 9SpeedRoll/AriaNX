@@ -94,10 +94,22 @@ static bool shortcut_foreground(void) {
         appletGetFocusState() == AppletFocusState_InFocus;
 }
 
+// The applet's media flag suppresses idle dimming and automatic sleep for
+// this stream. It does not change system preferences or lock manual sleep.
+static bool media_playback;
+
+bool artemis_media_playback(bool enabled) {
+    if (media_playback == enabled)
+        return true;
+    if (R_FAILED(appletSetMediaPlaybackState(enabled)))
+        return false;
+    media_playback = enabled;
+    return true;
+}
+
 void artemis_playback_activity(void) {
-    // Reset idle detection during foreground playback without changing the
-    // user's sleep settings, taking a sleep lock or preventing manual sleep.
-    if (shortcut_foreground() && hosversionAtLeast(2, 0, 0))
+    // Fall back to periodic foreground idle reports only if activation failed.
+    if (!media_playback && shortcut_foreground() && hosversionAtLeast(2, 0, 0))
         appletReportUserIsActive();
 }
 
