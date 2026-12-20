@@ -120,6 +120,39 @@ fn state_layout_authentication_and_migration() {
 }
 
 #[test]
+fn existing_primary_never_falls_back_to_stale_plain_backup() {
+    let dir = tempdir().unwrap();
+    let store = StateStore(dir.path().join("state.bin"));
+    let backup = StateStore(dir.path().join("state.bin.bak"));
+    let id = Identity::new(&[1; 32], &[2; 32], &[3; 32]);
+    let stale = Identity::new(&[4; 32], &[5; 32], &[6; 32]);
+    let kdf = Kdf {
+        memory_kib: 8192,
+        passes: 1,
+    };
+    store.save(&id, Some(b"fixture"), kdf).unwrap();
+    backup.save(&stale, None, kdf).unwrap();
+    let bytes = fs::read(&store.0).unwrap();
+    assert_eq!(
+        store.load_or_create(None).err(),
+        Some("passphrase is required")
+    );
+    assert_eq!(
+        store.load_or_create(Some(b"wrong")).err(),
+        Some("Tailscale state authentication failed")
+    );
+    assert_eq!(fs::read(&store.0).unwrap(), bytes);
+    assert!(store.load(b"fixture").unwrap() == id);
+    fs::write(&store.0, b"damaged").unwrap();
+    assert_eq!(
+        store.load_or_create(None).err(),
+        Some("invalid Tailscale state header")
+    );
+    assert_eq!(fs::read(&store.0).unwrap(), b"damaged");
+    assert!(backup.load(&[]).unwrap() == stale);
+}
+
+#[test]
 fn backup_recovery_weak_identity_and_home_hint() {
     let dir = tempdir().unwrap();
     let store = StateStore(dir.path().join("state.bin"));
@@ -127,6 +160,7 @@ fn backup_recovery_weak_identity_and_home_hint() {
     store.save(&id, None, Kdf::default()).unwrap();
     fs::rename(&store.0, dir.path().join("state.bin.bak")).unwrap();
     fs::write(dir.path().join("state.bin.tmp"), "incomplete").unwrap();
+    assert!(store.has_state());
     assert!(store.load(&[]).unwrap() == id);
     assert!(store.0.exists());
     let fresh = store.load_or_create(None).unwrap();
@@ -135,6 +169,7 @@ fn backup_recovery_weak_identity_and_home_hint() {
     store.save_home_derp(7).unwrap();
     assert_eq!(store.home_derp(), Some(7));
     store.remove().unwrap();
+    assert!(!store.has_state());
     assert!(store.load(&[]).is_err());
 }
 
@@ -191,6 +226,32 @@ fn atomic_directory_updates_keep_derp_and_resolve_numeric_patches() {
     apply(&mut d, json!({"PeersRemoved":[42]})).unwrap();
     assert!(d.peers().is_empty());
     assert_eq!(d.regions().len(), 1);
+}
+
+#[test]
+fn numeric_key_patch_is_independent_of_presence_and_atomic() {
+    let mut d = Directory::default();
+    apply(&mut d, full()).unwrap();
+    let next = typed_key("nodekey:", &[8; 32]);
+    apply(
+        &mut d,
+        json!({"PeersChangedPatch":[{"NodeID":42,"Key":next}]}),
+    )
+    .unwrap();
+    assert_eq!(d.peers()["peer-42"].node_key, [8; 32]);
+    assert!(!d.peers()["peer-42"].online);
+    for invalid in ["invalid".to_string(), typed_key("nodekey:", &[0; 32])] {
+        assert!(apply(
+            &mut d,
+            json!({"PeersChangedPatch":[
+                {"NodeID":42,"Online":true},
+                {"NodeID":42,"Key":invalid}
+            ]})
+        )
+        .is_err());
+        assert_eq!(d.peers()["peer-42"].node_key, [8; 32]);
+        assert!(!d.peers()["peer-42"].online);
+    }
 }
 
 #[test]

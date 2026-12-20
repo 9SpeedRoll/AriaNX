@@ -161,6 +161,9 @@ fn remove_file(path: &Path) -> Result<()> {
 /// One writer per state path. Only a verified primary or backup can be loaded.
 pub struct StateStore(pub PathBuf);
 impl StateStore {
+    pub fn has_state(&self) -> bool {
+        self.0.is_file() || self.sidecar(".bak").is_file()
+    }
     pub(crate) fn sidecar(&self, suffix: &str) -> PathBuf {
         let mut path = self.0.as_os_str().to_owned();
         path.push(suffix);
@@ -216,19 +219,17 @@ impl StateStore {
         remove_file(bak)
     }
     pub fn load(&self, password: &[u8]) -> Result<Identity> {
-        read(&self.0, password).or_else(|primary| {
-            let bak = self.sidecar(".bak");
-            match read(&bak, password) {
-                Ok(identity) => {
-                    if primary == MISSING {
-                        let _ = fs::rename(bak, &self.0);
-                    }
-                    Ok(identity)
-                }
-                Err(MISSING) => Err(primary),
-                Err(err) => Err(err),
+        // Recover only an interrupted rename. An existing primary may have
+        // stronger protection than its backup and must never be bypassed.
+        match read(&self.0, password) {
+            Err(MISSING) => {
+                let bak = self.sidecar(".bak");
+                let identity = read(&bak, password)?;
+                fs::rename(bak, &self.0).map_err(|_| "cannot restore state backup")?;
+                Ok(identity)
             }
-        })
+            result => result,
+        }
     }
     pub fn load_or_create(&self, password: Option<&[u8]>) -> Result<Identity> {
         match self.load(password.unwrap_or_default()) {

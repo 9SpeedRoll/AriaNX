@@ -93,7 +93,7 @@ fn create_engine(cfg: &Config, id: &Identity, auth_key: Option<String>) -> Resul
 type Reply = Result<(), String>;
 enum Command {
     Verify(Target),
-    NetworkUp,
+    Link(bool),
     Activate(Target, [Mapping; 3]),
     Ports(Target, Vec<Mapping>),
     Release(Target),
@@ -107,7 +107,12 @@ struct Update {
     local: Option<Ipv4Addr>,
     peers: Vec<Peer>,
 }
-type Snapshot = Arc<Mutex<Option<Update>>>;
+#[derive(Default)]
+struct Status {
+    latest: Option<Update>,
+    failed: bool,
+}
+type Snapshot = Arc<Mutex<Status>>;
 struct Worker {
     commands: Sender<Request>,
     snapshots: Snapshot,
@@ -160,7 +165,9 @@ impl Provider for RustProvider {
         ProviderId::Tailscale
     }
     fn available(&self) -> bool {
-        self.worker.as_ref().is_none_or(|w| !w.join.is_finished())
+        self.worker
+            .as_ref()
+            .is_none_or(|w| !w.join.is_finished() && !w.snapshots.lock().unwrap().failed)
     }
     fn local_address(&self) -> Option<Ipv4Addr> {
         self.local.filter(|_| self.available())
@@ -172,9 +179,7 @@ impl Provider for RustProvider {
         self.request(Command::Verify(target.clone())).is_ok()
     }
     fn link_changed(&mut self, online: bool) {
-        if online {
-            let _ = self.request(Command::NetworkUp);
-        }
+        let _ = self.request(Command::Link(online));
     }
     fn start(&mut self) -> Reply {
         if self.worker.is_some() {
@@ -182,20 +187,19 @@ impl Provider for RustProvider {
         }
         let password = self.password.take();
         let config = (self.settings)().ok_or("Tailscale settings missing")?;
-        let state_path = config.root.join("tailscale/state.bin");
+        let store = StateStore(config.root.join("tailscale/state.bin"));
         let auth = config
             .auth_file
             .as_ref()
             .filter(|path| {
                 !path.as_os_str().is_empty()
-                    || !state_path.is_file()
+                    || !store.has_state()
                     || auth::candidates(&config.root, None)
                         .iter()
                         .any(|p| p.is_file())
             })
             .map(|path| auth::load(&config.root, Some(path)))
             .transpose()?;
-        let store = StateStore(state_path);
         let id = store.load_or_create(password.as_ref().map(|p| p.as_slice()))?;
         let engine = create_engine(
             &config,
@@ -262,11 +266,12 @@ impl Provider for RustProvider {
     }
     fn poll(&mut self) {
         if let Some(w) = &self.worker {
-            if let Some(update) = w.snapshots.lock().unwrap().take() {
+            let mut status = w.snapshots.lock().unwrap();
+            if let Some(update) = status.latest.take() {
                 self.local = update.local;
                 self.peers = update.peers;
             }
-            if w.join.is_finished() {
+            if status.failed || w.join.is_finished() {
                 self.local = None;
                 self.peers.clear();
             }
@@ -325,7 +330,12 @@ impl Driver {
     }
     fn command(&mut self, c: Command, now: Tick) -> Reply {
         match c {
-            Command::NetworkUp => self.engine.network_up(now),
+            Command::Link(online) => {
+                self.network.advertise(&mut self.engine, online, now);
+                if online {
+                    self.engine.network_up(now);
+                }
+            }
             Command::Verify(target) => {
                 let (_, key) = self.resolve(&target).ok_or("stale Tailscale peer")?;
                 let (active, current, _) = self.active.as_ref().ok_or("no active route")?;
@@ -395,8 +405,30 @@ impl Driver {
             .dir
             .local()
             .filter(|ip| self.engine.addresses().contains(&(*ip).into()));
-        *self.snapshots.lock().unwrap() = Some(Update { peers, local });
+        self.snapshots.lock().unwrap().latest = Some(Update { peers, local });
         true
+    }
+    fn handle_event(
+        &mut self,
+        event: Event,
+        save: &mut impl FnMut(Key) -> Result<(), &'static str>,
+    ) -> bool {
+        let keep_running = match event {
+            Event::Map(json) => self.update(&json),
+            Event::NodeKeyChanged => save(self.engine.node_private_key()).is_ok(),
+            Event::LoginUrl(_) => false, // file-based registration only
+            Event::Error(e) => !e.starts_with("netmap:"),
+            _ => true,
+        };
+        if !keep_running {
+            // Publish failure before shutdown waits on outstanding DNS jobs.
+            // Never pass a login URL or raw SDK text back to the UI.
+            *self.snapshots.lock().unwrap() = Status {
+                latest: None,
+                failed: true,
+            };
+        }
+        keep_running
     }
     fn run(
         &mut self,
@@ -404,19 +436,15 @@ impl Driver {
         mut save: impl FnMut(Key) -> Result<(), &'static str>,
     ) {
         let clock = Instant::now();
+        self.network
+            .advertise(&mut self.engine, true, Tick::from_nanos(0));
         'drive: loop {
             let now = Tick::from_nanos(clock.elapsed().as_nanos() as u64);
             self.engine.handle_timeout(now);
             self.network.pump(&mut self.engine, now);
             while let Some(event) = self.engine.poll_event() {
-                match event {
-                    Event::Map(json) if !self.update(&json) => break 'drive,
-                    Event::NodeKeyChanged if save(self.engine.node_private_key()).is_err() => {
-                        break 'drive
-                    }
-                    Event::LoginUrl(_) => break 'drive, // file-based registration only
-                    Event::Error(e) if e.starts_with("netmap:") => break 'drive,
-                    _ => {}
+                if !self.handle_event(event, &mut save) {
+                    break 'drive;
                 }
             }
             let wait = if let Some((_, _, relay)) = &mut self.active {
@@ -464,8 +492,7 @@ pub fn probe() -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn real_engine_routes_match_stable_ids_and_retire_on_removal() {
+    fn fixture() -> Driver {
         let cfg = Config {
             host: "127.0.0.1".into(),
             port: 443,
@@ -477,20 +504,69 @@ mod tests {
         };
         let id = Identity::new(&[1; 32], &[2; 32], &[3; 32]);
         let engine = create_engine(&cfg, &id, None).unwrap();
-        let mut d = Driver {
+        Driver {
             engine,
             network: Network::new(false).unwrap(),
             dir: Directory::default(),
             active: None,
             snapshots: Snapshot::default(),
+        }
+    }
+
+    #[test]
+    fn direct_endpoint_uses_bound_port_and_tracks_link_changes() {
+        let mut d = fixture();
+        let now = Tick::from_nanos(1);
+        let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let endpoints = |engine: &mut Engine| {
+            std::iter::from_fn(|| engine.poll_event())
+                .filter_map(|event| match event {
+                    Event::Endpoints(list) => Some(list),
+                    _ => None,
+                })
+                .last()
         };
+        let _ = endpoints(&mut d.engine);
+        d.network.advertise(&mut d.engine, true, now);
+        assert!(endpoints(&mut d.engine).is_none());
+        for ip in [Ipv4Addr::new(192, 0, 2, 1), Ipv4Addr::new(192, 0, 2, 2)] {
+            crate::transport::advertise_udp(&mut d.engine, &socket, Some(ip), now);
+            assert_eq!(endpoints(&mut d.engine), Some(vec![(ip, port).into()]));
+        }
+        crate::transport::advertise_udp(&mut d.engine, &socket, None, now);
+        assert_eq!(endpoints(&mut d.engine), Some(vec![]));
+        crate::transport::advertise_udp(&mut d.engine, &socket, Some(Ipv4Addr::UNSPECIFIED), now);
+        assert_eq!(endpoints(&mut d.engine), None);
+    }
+
+    #[test]
+    fn terminal_events_publish_failure_before_worker_exit() {
+        for event in [
+            Event::LoginUrl("fixture".into()),
+            Event::NodeKeyChanged,
+            Event::Map(b"invalid".to_vec()),
+            Event::Error("netmap: bad map".into()),
+        ] {
+            let mut d = fixture();
+            assert!(d.handle_event(Event::Error("control: transient".into()), &mut |_| Ok(())));
+            assert!(d.handle_event(Event::NodeKeyChanged, &mut |_| Ok(())));
+            assert!(!d.snapshots.lock().unwrap().failed);
+            assert!(!d.handle_event(event, &mut |_| Err("write failed")));
+            assert!(d.snapshots.lock().unwrap().failed);
+        }
+    }
+
+    #[test]
+    fn real_engine_routes_reauthorize_after_rotation_and_retire_on_removal() {
+        let mut d = fixture();
         let full = br#"{"Node":{"Addresses":["127.0.0.1/32"]},"Peers":[{
           "ID":42,"StableID":"pc","Name":"game","Online":true,
           "Key":"nodekey:0707070707070707070707070707070707070707070707070707070707070707",
           "Addresses":["127.0.0.2/32"],"AllowedIPs":["127.0.1.0/24","0.0.0.0/0"]}]}"#;
         d.engine.fixture_map(full).unwrap();
         assert!(d.update(full));
-        let update = d.snapshots.lock().unwrap().take().unwrap();
+        let update = d.snapshots.lock().unwrap().latest.take().unwrap();
         assert_eq!(update.local, Some(Ipv4Addr::LOCALHOST));
         let routes = Routes::Tailscale(&update.peers);
         assert!(routes.resolve("127.0.2.1", None).is_none());
@@ -504,12 +580,39 @@ mod tests {
         assert!(d.command(Command::Verify(target.clone()), now).is_err());
         d.active = Some((target.clone(), key, Relay::new(ip)));
         d.command(Command::Verify(target.clone()), now).unwrap();
+        let rotate = br#"{"PeersChangedPatch":[{"NodeID":42,
+          "Key":"nodekey:0808080808080808080808080808080808080808080808080808080808080808"}]}"#;
+        d.engine.fixture_map(rotate).unwrap();
+        assert!(d.update(rotate));
+        assert!(d.active.is_none());
+        assert!(d.command(Command::Verify(target.clone()), now).is_err());
+        let (_, key) = d.resolve(&target).unwrap();
+        assert_eq!(key, [8; 32]);
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mapping = Mapping {
+            protocol: artemis_remote::ports::Protocol::Tcp,
+            local: port,
+            remote: port,
+        };
+        d.command(Command::Activate(target.clone(), [mapping; 3]), now)
+            .unwrap();
+        d.command(Command::Verify(target.clone()), now).unwrap();
         let remove = br#"{"PeersRemoved":[42]}"#;
         d.engine.fixture_map(remove).unwrap();
         assert!(d.update(remove));
         assert!(d.active.is_none());
         assert!(d.command(Command::Verify(target), now).is_err());
-        assert!(d.snapshots.lock().unwrap().take().unwrap().peers.is_empty());
+        assert!(d
+            .snapshots
+            .lock()
+            .unwrap()
+            .latest
+            .take()
+            .unwrap()
+            .peers
+            .is_empty());
     }
     #[test]
     fn initial_control_work_stays_offline() {

@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     io::{self, Read, Write},
-    net::{TcpStream, ToSocketAddrs, UdpSocket},
+    net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket},
     sync::mpsc::{self, Receiver, TryRecvError},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -162,6 +162,34 @@ impl Drop for Network {
     }
 }
 impl Network {
+    #[cfg(target_os = "horizon")]
+    fn interface_ip(&self) -> Option<Ipv4Addr> {
+        extern "C" {
+            fn artemis_network(ip: *mut u8, mask: *mut u8) -> bool;
+        }
+        let mut ip = [0; 4];
+        let mut mask = [0; 4];
+        // SAFETY: the client's libnx shim writes two four-byte arrays.
+        unsafe { artemis_network(ip.as_mut_ptr(), mask.as_mut_ptr()) }.then(|| Ipv4Addr::from(ip))
+    }
+
+    #[cfg(not(target_os = "horizon"))]
+    fn interface_ip(&self) -> Option<Ipv4Addr> {
+        self.streams
+            .values()
+            .find_map(|s| match s.socket.local_addr().ok()? {
+                SocketAddr::V4(addr) => Some(*addr.ip()),
+                _ => None,
+            })
+    }
+
+    pub fn advertise(&self, e: &mut Engine, online: bool, t: Tick) {
+        if let Some(socket) = &self.udp {
+            let ip = if online { self.interface_ip() } else { None };
+            advertise_udp(e, socket, ip, t);
+        }
+    }
+
     pub fn new(direct: bool) -> io::Result<Self> {
         let udp = if direct {
             let socket = UdpSocket::bind(("0.0.0.0", 0))?;
@@ -223,6 +251,8 @@ impl Network {
                 }
             }
         }
+        #[cfg(not(target_os = "horizon"))]
+        let had_stream = !self.streams.is_empty();
         self.pending.retain(|&id, p| {
             match p.result.try_recv() {
                 Err(TryRecvError::Empty) if p.started.elapsed() < Duration::from_secs(10) => {
@@ -239,6 +269,10 @@ impl Network {
             e.handle_closed(id, t);
             false
         });
+        #[cfg(not(target_os = "horizon"))]
+        if !had_stream && !self.streams.is_empty() {
+            self.advertise(e, true, t);
+        }
         self.streams.retain(|&id, s| {
             if s.pump(id, e, t, &mut self.buf).is_ok() {
                 true
@@ -256,4 +290,17 @@ impl Network {
             }
         }
     }
+}
+
+// Direct UDP listens on all interfaces. Advertise the current LAN address
+// with the actual ephemeral port, never the wildcard bind address.
+pub(crate) fn advertise_udp(e: &mut Engine, socket: &UdpSocket, ip: Option<Ipv4Addr>, t: Tick) {
+    let endpoint = ip
+        .filter(|ip| {
+            !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() && !ip.is_broadcast()
+        })
+        .zip(socket.local_addr().ok())
+        .filter(|(_, addr)| addr.port() != 0)
+        .map(|(ip, addr)| SocketAddr::from((ip, addr.port())));
+    e.set_local_endpoints(endpoint.as_slice(), t);
 }

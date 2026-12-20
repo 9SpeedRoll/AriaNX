@@ -380,22 +380,35 @@ impl Directory {
         if projected > MAX_PEERS {
             return Err("peer limit exceeded");
         }
-        let patches: Vec<_> = items(&root["PeersChangedPatch"])
-            .iter()
-            .filter_map(|v| {
-                let id = ids.get(&v["NodeID"].as_u64()?)?;
-                Some((id.to_string(), v["Online"].as_bool()?))
-            })
-            .collect();
+        let mut patches = Vec::new();
+        for v in items(&root["PeersChangedPatch"]) {
+            let Some(id) = v["NodeID"].as_u64().and_then(|n| ids.get(&n)) else {
+                continue;
+            };
+            let key = match &v["Key"] {
+                Value::Null => None,
+                key => Some(
+                    parse_key("nodekey:", text(key))
+                        .filter(|key| *key != [0; 32])
+                        .ok_or("invalid patched node key")?,
+                ),
+            };
+            patches.push((id.to_string(), v["Online"].as_bool(), key));
+        }
 
         let peers = full.as_mut().unwrap_or(&mut self.peers);
         for id in removed {
             peers.remove(&id);
         }
         peers.extend(changed);
-        for (id, online) in patches {
+        for (id, online, key) in patches {
             if let Some(p) = peers.get_mut(&id) {
-                p.online = online;
+                if let Some(online) = online {
+                    p.online = online;
+                }
+                if let Some(key) = key {
+                    p.node_key = key;
+                }
             }
         }
         if let Some(full) = full {

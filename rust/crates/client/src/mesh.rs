@@ -376,7 +376,12 @@ fn run(manager: Manager, slot: Slot, snapshot: Shared, rx: mpsc::Receiver<Comman
                     native::direct(direct);
                 }
             }
-            Ok(Command::Link(online)) => manager.link_changed(online),
+            Ok(Command::Link(online)) => {
+                if manager.active_provider().is_none() {
+                    continue;
+                }
+                manager.link_changed(online);
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if manager.active_provider().is_none() {
                     continue;
@@ -385,8 +390,7 @@ fn run(manager: Manager, slot: Slot, snapshot: Shared, rx: mpsc::Receiver<Comman
             }
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        manager.refresh_peers();
-        let (mut status, candidates) = inspect(&manager);
+        let (mut status, candidates) = refresh(&manager);
         let mut state = snapshot.lock().unwrap();
         if state.generation == current && !state.closed {
             status.default_wireguard_path = state.status.default_wireguard_path.clone();
@@ -402,8 +406,23 @@ fn run(manager: Manager, slot: Slot, snapshot: Shared, rx: mpsc::Receiver<Comman
     manager.disconnect(|_| {});
 }
 
-fn inspect(manager: &Manager) -> (MeshStatus, Vec<DiscoveryCandidate>) {
+// Called only by the lifecycle worker, serialized with selection and shutdown.
+fn refresh(manager: &Manager) -> (MeshStatus, Vec<DiscoveryCandidate>) {
     let active = manager.active_provider();
+    if active == Some(ProviderId::Tailscale) && !manager.available(ProviderId::Tailscale) {
+        // A terminal failure after startup must also invalidate leases and
+        // release the worker. Preserve the selected provider for a retry.
+        manager.disconnect(|_| {});
+        return (
+            MeshStatus {
+                status: Some(Label::Key("artemis/settings/wireguard_status_error")),
+                last_error: Some(Label::Literal("Check Tailscale registration and reconnect")),
+                ..Default::default()
+            },
+            vec![],
+        );
+    }
+    manager.refresh_peers();
     let ready = manager.ready();
     let mut status = MeshStatus {
         active_provider: active.map(|id| id as i32),
@@ -414,13 +433,6 @@ fn inspect(manager: &Manager) -> (MeshStatus, Vec<DiscoveryCandidate>) {
         ..Default::default()
     };
     status.status = Some(Label::Key(match manager.status() {
-        TunnelStatus::Running
-            if active == Some(ProviderId::Tailscale)
-                && !manager.available(ProviderId::Tailscale) =>
-        {
-            status.last_error = Some(Label::Literal("Check Tailscale registration and reconnect"));
-            "artemis/settings/wireguard_status_error"
-        }
         TunnelStatus::Disabled => "settings/remote_access_off",
         TunnelStatus::Stopped => "artemis/settings/wireguard_status_stopped",
         TunnelStatus::MissingProvider | TunnelStatus::Unavailable => {
@@ -531,7 +543,69 @@ impl Routes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use artemis_remote::{ports::Mapping, Peer, Routes as PeerRoutes, Target};
     use std::time::Instant;
+
+    #[test]
+    fn terminal_worker_failure_retires_manager_and_allows_retry() {
+        struct Failing {
+            failed: bool,
+            peer: Peer,
+        }
+        impl Provider for Failing {
+            fn id(&self) -> ProviderId {
+                ProviderId::Tailscale
+            }
+            fn available(&self) -> bool {
+                !self.failed
+            }
+            fn start(&mut self) -> std::result::Result<(), String> {
+                Ok(())
+            }
+            fn stop(&mut self) {
+                self.failed = false;
+            }
+            fn poll(&mut self) {
+                self.failed = true;
+            }
+            fn routes(&self) -> PeerRoutes<'_> {
+                PeerRoutes::Tailscale(std::slice::from_ref(&self.peer))
+            }
+            fn activate(&mut self, _: &Target, _: [Mapping; 3]) -> std::result::Result<(), String> {
+                Ok(())
+            }
+            fn prepare(&mut self, _: &Target, _: [Mapping; 6]) -> std::result::Result<(), String> {
+                Ok(())
+            }
+            fn ensure_port(&mut self, _: &Target, _: Mapping) -> std::result::Result<(), String> {
+                Ok(())
+            }
+            fn deactivate(&mut self, _: &Target) {}
+        }
+        let manager = Manager::new(vec![Box::new(Failing {
+            failed: false,
+            peer: Peer {
+                id: "pc".into(),
+                addresses: vec![Ipv4Addr::LOCALHOST],
+                online: true,
+                ..Default::default()
+            },
+        })])
+        .unwrap();
+        let id = ProviderId::Tailscale;
+        assert_eq!(manager.select(id, |_| {}), TunnelStatus::Running);
+        let lease = manager.acquire_peer(id, "pc", "127.0.0.1").unwrap();
+        manager.poll();
+        let (status, peers) = refresh(&manager);
+        assert_eq!(manager.status(), TunnelStatus::Stopped);
+        assert_eq!(manager.active_provider(), None);
+        assert_eq!(manager.selection().provider, id);
+        assert!(!manager.has_route() && !lease.is_active());
+        assert!(status.last_error.is_some() && status.active_provider.is_none());
+        assert!(peers.is_empty());
+        assert_eq!(manager.select(id, |_| {}), TunnelStatus::Running);
+        assert!(!lease.is_active());
+    }
 
     #[test]
     fn tailscale_capability_and_selection_are_gated() {
