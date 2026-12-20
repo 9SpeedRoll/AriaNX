@@ -122,6 +122,22 @@ impl NewFiles {
         output.sync_all()
     }
 
+    /// Use the same pretty-printed, bounded serializer as ProfileStore::load.
+    /// The settings writer syncs a private temp file before publishing. Under
+    /// exclusive import access, track only the newly published primary.
+    pub fn write_profiles(
+        &mut self,
+        path: PathBuf,
+        store: &artemis_settings::ProfileStore,
+    ) -> io::Result<()> {
+        if super::configured(&path)? {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        store.export_json(&path)?;
+        self.0.push(path);
+        Ok(())
+    }
+
     pub fn commit(mut self) {
         self.0.clear();
     }
@@ -132,5 +148,43 @@ impl Drop for NewFiles {
         for path in self.0.iter().rev() {
             let _ = fs::remove_file(path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use artemis_settings::ProfileStore;
+
+    #[test]
+    fn late_failure_rolls_back_generated_profile_without_removing_existing_files() {
+        let root =
+            std::env::temp_dir().join(format!("aria-import-rollback-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let primary = root.join("profile.json");
+        let settings = root.join("settings.json");
+        fs::write(&settings, b"existing").unwrap();
+        let store = ProfileStore::default();
+        {
+            let mut created = NewFiles::default();
+            created.write_profiles(primary.clone(), &store).unwrap();
+            assert!(primary.is_file());
+            assert_eq!(
+                created.write(settings.clone(), b"new").unwrap_err().kind(),
+                ErrorKind::AlreadyExists
+            );
+        }
+        assert!(!primary.exists());
+        assert_eq!(fs::read(&settings).unwrap(), b"existing");
+        fs::write(&primary, b"preserved").unwrap();
+        assert_eq!(
+            NewFiles::default()
+                .write_profiles(primary.clone(), &store)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(primary).unwrap(), b"preserved");
+        fs::remove_dir_all(root).unwrap();
     }
 }

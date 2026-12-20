@@ -62,7 +62,10 @@ fn cpp_layout_matches_the_original_files_and_rust_decoders() {
     let files = [
         ("settings.json", settings.to_string()),
         ("profile.json", profiles.to_string()),
-        ("artemis_profiles.json", r#"{"profiles":[]}"#.to_string()),
+        (
+            "artemis_profiles.json",
+            r#"{"profiles":[{"id":"shadowed"}]}"#.to_string(),
+        ),
         (
             "artemis_motion.json",
             r#"{"allow_gamepad_motion_sensors":true}"#.to_string(),
@@ -85,7 +88,8 @@ fn cpp_layout_matches_the_original_files_and_rust_decoders() {
     else {
         panic!("expected a fresh migration");
     };
-    assert_eq!((hosts, copied.len()), (1, files.len()));
+    assert_eq!((hosts, copied.len()), (1, files.len() - 1));
+    assert!(!copied.contains(&"artemis_profiles.json"));
     let after = Settings::load(&tree.new).unwrap();
     assert_eq!(before.snapshot(), after.snapshot());
     assert_eq!(after.stream.volume, 82);
@@ -101,11 +105,14 @@ fn cpp_layout_matches_the_original_files_and_rust_decoders() {
         "wide"
     );
     for (name, expected) in &files {
-        for dir in [&tree.old, &tree.new] {
-            assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), *expected);
+        assert_eq!(fs::read_to_string(tree.old.join(name)).unwrap(), *expected);
+        if *name == "artemis_profiles.json" {
+            assert!(!tree.new.join(name).exists());
+        } else {
+            assert_eq!(fs::read_to_string(tree.new.join(name)).unwrap(), *expected);
         }
     }
-    assert_eq!(fs::read_dir(&tree.new).unwrap().count(), files.len());
+    assert_eq!(fs::read_dir(&tree.new).unwrap().count(), copied.len());
     assert_eq!(migrate(&tree.root).unwrap(), Migration::AlreadyConfigured);
 }
 
@@ -157,11 +164,68 @@ fn fallback_does_not_generate_a_profile_file_in_the_source() {
         r#"{"profiles":[{"id":"old"}]}"#,
     )
     .unwrap();
-    migrate(&tree.root).unwrap();
+    let Migration::Copied { files, .. } = migrate(&tree.root).unwrap() else {
+        panic!()
+    };
+    assert!(files.contains(&"profile.json"));
+    let primary = fs::read(tree.new.join("profile.json")).unwrap();
     assert_eq!(
         ProfileStore::load(&tree.new).unwrap().active().unwrap().id,
         "old"
     );
+    assert_eq!(fs::read(tree.new.join("profile.json")).unwrap(), primary);
+    assert!(!tree.old.join("profile.json").exists());
+}
+
+#[test]
+fn primary_profiles_take_precedence_over_an_unreadable_fallback() {
+    let tree = Tree::new("primary");
+    let primary = br#"{"profiles":[{"id":"desk","unknown":"keep"}],"host_profile":{"pc":"desk"}}"#;
+    fs::write(tree.old.join("settings.json"), "{}").unwrap();
+    fs::write(tree.old.join("profile.json"), primary).unwrap();
+    fs::create_dir(tree.old.join("artemis_profiles.json")).unwrap();
+    migrate(&tree.root).unwrap();
+    let store = ProfileStore::load(&tree.new).unwrap();
+    assert_eq!(store.selected_for_host("pc").unwrap().id, "desk");
+    assert_eq!(fs::read(tree.new.join("profile.json")).unwrap(), primary);
+    assert!(!tree.new.join("artemis_profiles.json").exists());
+    assert!(tree.old.join("artemis_profiles.json").is_dir());
+}
+
+#[test]
+fn oversized_normalized_fallback_cannot_publish_a_broken_installation() {
+    let tree = Tree::new("expanded-fallback");
+    fs::create_dir(&tree.new).unwrap();
+    fs::write(tree.new.join("Aria-Rust.nro"), b"existing").unwrap();
+    fs::write(tree.old.join("settings.json"), "{}").unwrap();
+    fs::write(tree.old.join("artemis_motion.json"), "{}").unwrap();
+    let fallback = tree.old.join("artemis_profiles.json");
+    let compact =
+        json!({"profiles":[{"id":"old", "name":"a".repeat(MAX_SETTINGS_BYTES - 256)}]}).to_string();
+    assert!(compact.len() < MAX_SETTINGS_BYTES);
+    fs::write(&fallback, &compact).unwrap();
+    let import = || artemis_migration::import_into_empty(&tree.root, Source::Moonlight);
+    assert_eq!(import().unwrap_err().kind(), ErrorKind::InvalidData);
+    assert_eq!(fs::read_dir(&tree.new).unwrap().count(), 1);
+    assert_eq!(
+        fs::read(tree.new.join("Aria-Rust.nro")).unwrap(),
+        b"existing"
+    );
+    assert_eq!(fs::read_to_string(&fallback).unwrap(), compact);
+    assert!(!tree.old.join("profile.json").exists());
+    fs::write(&fallback, r#"{"profiles":[]}"#).unwrap();
+    assert!(matches!(import(), Ok(Migration::Copied { .. })));
+    assert!(tree.new.join("profile.json").is_file());
+    assert!(ProfileStore::load(&tree.new).unwrap().list().is_empty());
+}
+
+#[test]
+fn settings_without_profiles_publish_defaults_in_the_same_import() {
+    let tree = Tree::new("preset");
+    fs::write(tree.old.join("settings.json"), "{}").unwrap();
+    migrate(&tree.root).unwrap();
+    assert!(tree.new.join("profile.json").is_file());
+    assert!(!ProfileStore::load(&tree.new).unwrap().list().is_empty());
     assert!(!tree.old.join("profile.json").exists());
 }
 

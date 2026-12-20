@@ -191,27 +191,43 @@ fn copy_settings(root: &Path, source: Source) -> io::Result<Migration> {
         }
     }
 
-    // Treat the two filenames as a single library: a new primary would mask
-    // existing legacy bindings. ProfileStore::load would write to the source.
-    let primary = configured(&target.join(PROFILES[0]))?;
-    let fallback = configured(&target.join(PROFILES[1]))?;
-    if !primary && !fallback {
-        for name in PROFILES {
-            let path = source.join(name);
-            if file(&path)? {
-                ProfileStore::default()
-                    .import_json(path, false)
+    // Mirror ProfileStore::load's priority without ever saving to the source.
+    // An existing destination library, including a recoverable swap, wins.
+    let [primary, fallback] = PROFILES;
+    let mut generate = None;
+    if !configured(&target.join(primary))? && !configured(&target.join(fallback))? {
+        let mut store = ProfileStore::default();
+        if file(&source.join(primary))? {
+            store
+                .import_json(source.join(primary), false)
+                .map_err(config_error)?;
+            // Preserve the authoritative document, including unknown fields.
+            // A shadowed fallback is never opened, even if it is malformed.
+        } else {
+            if file(&source.join(fallback))? {
+                store
+                    .import_json(source.join(fallback), false)
                     .map_err(config_error)?;
-                names.push(name);
+            } else {
+                store.add_missing_defaults();
             }
+            generate = Some(store);
         }
+        // Let the real writer check the normalized size before any sidecars.
+        names.insert(0, primary);
     }
 
-    // Publish settings last. An ordinary write failure rolls back new files.
+    // Publish settings last so failures on a full card can still roll back.
     names.push(SETTINGS);
     ensure_dir(&target)?;
     let mut created = NewFiles::default();
     for name in &names {
+        if *name == primary {
+            if let Some(store) = &generate {
+                created.write_profiles(target.join(primary), store)?;
+                continue;
+            }
+        }
         let mut bytes = read(&source.join(name), MAX_SETTINGS_BYTES)?;
         if *name == SETTINGS {
             isolate_network_settings(&mut bytes)?;
