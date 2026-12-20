@@ -3,6 +3,11 @@
 #include <switch.h>
 #include <string.h>
 
+// Match the fork's default in ArtemisPlatformFeatures.hpp.
+#ifndef ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START
+#define ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START 1
+#endif
+
 typedef struct {
     u64 buttons;
     s32 sticks[4];
@@ -18,22 +23,29 @@ static const HidNpadIdType ids[] = {
     HidNpadIdType_Handheld, HidNpadIdType_No1, HidNpadIdType_No2,
     HidNpadIdType_No3, HidNpadIdType_No4, HidNpadIdType_No5,
 };
-enum { ID_COUNT = sizeof(ids) / sizeof(ids[0]) };
+enum { ID_COUNT = sizeof(ids) / sizeof(ids[0]), STOP_RETRY_NS = 250000000 };
 
 typedef struct {
     u32 token;
     HidNpadStyleTag style;
-    bool right_only, retiring;
+    u32 joy_sides;
+    bool clear_on_attach;
     HidSixAxisSensorHandle sensor;
     bool attempted, running, have_sample;
     u64 last;
     HidVibrationDeviceHandle handles[2];
     s32 motors;
     bool vibrating;
+    Result stop_error;
 } Device;
 
 static PadState pads[ID_COUNT];
 static Device devices[ID_COUNT];
+// One failed retirement per physical ID. Replacement pads can report input,
+// but cannot open another actuator or sensor until the old handles stop.
+static Device retiring[ID_COUNT];
+static u64 retry_at[ID_COUNT];
+static bool first_sample;
 static u32 generation;
 static bool touch_enabled, mouse_enabled, keyboard_enabled;
 static bool mouse_seen, keyboard_seen;
@@ -93,6 +105,7 @@ Result artemis_pad_open(void) {
     mouse_enabled = activate(21);
     keyboard_enabled = activate(31);
     mouse_seen = keyboard_seen = false;
+    first_sample = true;
     memset(devices, 0, sizeof(devices));
     for (unsigned i = 0; i < ID_COUNT; ++i)
         padInitialize(&pads[i], ids[i]);
@@ -103,15 +116,8 @@ static u16 louder(u16 a, u16 b) {
     return a > b ? a : b;
 }
 
-Result artemis_pad_rumble(u32 device, u16 low, u16 high, u16 left, u16 right) {
-    unsigned i = device & 0xff;
-    bool active = low || high || left || right;
-    // A retired token has already been stopped. Never address a replacement.
-    if (!device || i >= ID_COUNT || devices[i].token != device)
-        return active ? MAKERESULT(Module_Libnx, LibnxError_BadInput) : 0;
-    Device *d = &devices[i];
-    if (active && d->retiring) return MAKERESULT(Module_Libnx, LibnxError_BadInput);
-    if (!active && !d->vibrating) return 0;
+static Result vibrate(Device *d, u16 low, u16 high, u16 left, u16 right) {
+    unsigned i = d->token & 0xff;
     if (!d->motors) {
         s32 n = (d->style == HidNpadStyleTag_NpadJoyLeft ||
                  d->style == HidNpadStyleTag_NpadJoyRight) ? 1 : 2;
@@ -129,12 +135,34 @@ Result artemis_pad_rumble(u32 device, u16 low, u16 high, u16 left, u16 right) {
         };
     }
     Result rc = hidSendVibrationValues(d->handles, values, d->motors);
-    if (R_SUCCEEDED(rc)) d->vibrating = active;
+    if (R_SUCCEEDED(rc)) d->vibrating = low || high || left || right;
+    return rc;
+}
+
+Result artemis_pad_rumble(u32 device, u16 low, u16 high, u16 left, u16 right) {
+    unsigned i = device & 0xff;
+    bool active = low || high || left || right;
+    // Cleanup of a retired token belongs to the shim. A queued stop for it
+    // must never silence a later pulse on the replacement controller.
+    if (!device || i >= ID_COUNT || devices[i].token != device || retiring[i].token)
+        return active ? MAKERESULT(Module_Libnx, LibnxError_BadInput) : 0;
+    Device *d = &devices[i];
+    if (!active && !d->vibrating) return 0;
+    // Rust retries rejected stops on each frame. Preserve the failure until
+    // a retry is due. Suspend, hotplug and final shutdown bypass this delay.
+    if (!active && R_FAILED(d->stop_error) && armGetSystemTick() < retry_at[i])
+        return d->stop_error;
+    Result rc = vibrate(d, low, high, left, right);
+    if (R_SUCCEEDED(rc)) d->stop_error = 0;
+    else if (!active) {
+        d->stop_error = rc;
+        retry_at[i] = armGetSystemTick() + armNsToTicks(STOP_RETRY_NS);
+    }
     return rc;
 }
 
 static Result stop(Device *d) {
-    Result rc = artemis_pad_rumble(d->token, 0, 0, 0, 0);
+    Result rc = d->vibrating ? vibrate(d, 0, 0, 0, 0) : 0;
     if (d->running) {
         Result sensor_rc = hidStopSixAxisSensor(d->sensor);
         if (R_SUCCEEDED(sensor_rc)) d->running = false;
@@ -144,12 +172,31 @@ static Result stop(Device *d) {
     return rc;
 }
 
+static Result pause_device(unsigned i) {
+    Result rc = stop(&devices[i]);
+    if (R_FAILED(rc)) {
+        // Only a device with active handles can reach this branch. Acquisition
+        // is disabled while retiring[i] is occupied, including across streams.
+        retiring[i] = devices[i];
+        devices[i] = (Device){0};
+        retry_at[i] = armGetSystemTick() + armNsToTicks(STOP_RETRY_NS);
+    }
+    return rc;
+}
+
+static void retry_stop(unsigned i, bool force) {
+    Device *old = &retiring[i];
+    if (!old->token || (!force && armGetSystemTick() < retry_at[i])) return;
+    if (R_SUCCEEDED(stop(old))) *old = (Device){0};
+    else retry_at[i] = armGetSystemTick() + armNsToTicks(STOP_RETRY_NS);
+}
+
 Result artemis_pad_suspend(void) {
     artemis_pad_console_stop();
     mouse_seen = keyboard_seen = false;
     Result first = 0;
     for (unsigned i = 0; i < ID_COUNT; ++i) {
-        Result rc = stop(&devices[i]);
+        Result rc = pause_device(i);
         if (R_SUCCEEDED(first)) first = rc;
     }
     return first;
@@ -157,6 +204,10 @@ Result artemis_pad_suspend(void) {
 
 void artemis_pad_close(void) {
     artemis_pad_suspend();
+    for (unsigned i = 0; i < ID_COUNT; ++i) {
+        retry_stop(i, true);
+        devices[i] = (Device){0};
+    }
     // Restore the app's default handheld + player one configuration.
     hidSetSupportedNpadIdType(ids, 2);
 }
@@ -167,7 +218,7 @@ static void motion(Device *d, HidNpadIdType id, PadSample *out) {
         HidSixAxisSensorHandle handles[2];
         s32 n = d->style == HidNpadStyleTag_NpadJoyDual ? 2 : 1;
         if (R_FAILED(hidGetSixAxisSensorHandles(handles, n, id, d->style))) return;
-        d->sensor = handles[d->right_only ? 1 : 0];
+        d->sensor = handles[d->joy_sides == HidNpadAttribute_IsRightConnected ? 1 : 0];
         d->running = R_SUCCEEDED(hidStartSixAxisSensor(d->sensor));
     }
     if (!d->running) return;
@@ -214,16 +265,18 @@ u32 artemis_pad_sample(PadSample *out, u32 capacity) {
         u32 style = padGetStyleSet(pad) & HidNpadStyleSet_NpadStandard;
         if (!padIsConnected(pad) || count >= capacity) style = 0;
         u32 attrs = padGetAttributes(pad);
-        bool right_only = style == HidNpadStyleTag_NpadJoyDual &&
-            !(attrs & HidNpadAttribute_IsLeftConnected) && (attrs & HidNpadAttribute_IsRightConnected);
-        if (d->retiring || d->style != style || d->right_only != right_only) {
-            // Retry even if the same style reconnects before the next frame.
-            d->retiring = true;
-            if (R_FAILED(stop(d))) continue;
-            *d = (Device){ .style = style, .right_only = right_only };
+        u32 sides = style == HidNpadStyleTag_NpadJoyDual ?
+            attrs & (HidNpadAttribute_IsLeftConnected | HidNpadAttribute_IsRightConnected) : 0;
+        retry_stop(i, first_sample);
+        if (d->style != style || d->joy_sides != sides) {
+            pause_device(i);
+            *d = (Device){ .style = style, .joy_sides = sides };
             if (style) {
                 if (++generation > 0xffffff) generation = 1;
                 d->token = (generation << 8) | i;
+                // StreamingView clears pre-existing rumble at launch. The
+                // Switch backend also clears each subsequent style change.
+                d->clear_on_attach = !first_sample || ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START;
             }
         }
         if (!style) continue;
@@ -241,8 +294,16 @@ u32 artemis_pad_sample(PadSample *out, u32 capacity) {
             .single_joycon = style == HidNpadStyleTag_NpadJoyLeft ||
                              style == HidNpadStyleTag_NpadJoyRight,
         };
-        motion(d, ids[i], sample);
+        if (!retiring[i].token) {
+            if (d->clear_on_attach) {
+                // Best effort once. A pad without rumble must still work.
+                d->clear_on_attach = false;
+                vibrate(d, 0, 0, 0, 0);
+            }
+            motion(d, ids[i], sample);
+        }
     }
+    first_sample = false;
     return count;
 }
 
