@@ -190,6 +190,11 @@ impl Catalog {
 #[rustfmt::skip]
 fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
     let labels:[&'static str;10] = match english {
+        "Touchpad" => ["Pavé tactile","Touchpad","Panel táctil","Touchpad","タッチパッド","터치패드","Touchpad","Тачпад","触控板","觸控板"],
+        "Touchscreen" => ["Écran tactile","Touchscreen","Pantalla táctil","Schermo tattile","タッチスクリーン","터치스크린","Tela sensível ao toque","Сенсорный экран","触摸屏","觸控螢幕"],
+        "Direct mouse" => ["Souris directe","Direkte Maus","Ratón directo","Mouse diretto","マウス直接操作","마우스 직접 제어","Mouse direto","Прямая мышь","鼠标直控","滑鼠直控"],
+        "Advanced pointer options" => ["Options avancées du pointeur","Erweiterte Zeigeroptionen","Opciones avanzadas del puntero","Opzioni avanzate del puntatore","ポインターの詳細設定","고급 포인터 옵션","Opções avançadas do ponteiro","Настройки указателя","高级指针选项","進階指標選項"],
+        "Swap direct mouse buttons" => ["Inverser les boutons de la souris directe","Direkte Maustasten tauschen","Invertir botones del ratón directo","Scambia pulsanti del mouse diretto","マウス直接操作の左右を入れ替え","직접 제어 마우스 버튼 바꾸기","Inverter botões do mouse direto","Поменять кнопки прямой мыши","交换直控鼠标按键","交換直控滑鼠按鍵"],
         "Theme" => ["Thème","Design","Tema","Tema","テーマ","테마","Tema","Тема","主题","主題"],
         "Pink" => ["Rose","Rosa","Rosa","Rosa","ピンク","분홍색","Rosa","Розовая","粉色","粉紅色"],
         "Borealis Grey" => ["Gris Borealis","Borealis-Grau","Gris Borealis","Grigio Borealis","Borealis グレー","Borealis 회색","Cinza Borealis","Серая Borealis","Borealis 灰色","Borealis 灰色"],

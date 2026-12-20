@@ -1,6 +1,28 @@
 use artemis_locale::{Catalog, APP_LOCALES};
 
 #[test]
+fn translated_pointer_modes_stay_distinct_and_quit_is_discoverable() {
+    for (code, _) in APP_LOCALES {
+        let catalog = Catalog::new(code, "en-US").unwrap();
+        let modes =
+            ["Touchpad", "Touchscreen", "Direct mouse", "Off"].map(|key| catalog.frontend(key));
+        for (index, mode) in modes.iter().enumerate() {
+            assert!(!mode.is_empty() && !modes[..index].contains(mode), "{code}");
+        }
+        if !matches!(code, "en-US" | "auto") {
+            for key in [
+                "Direct mouse",
+                "Advanced pointer options",
+                "Swap direct mouse buttons",
+                "Quit app",
+            ] {
+                assert_ne!(catalog.frontend(key), key, "{code}");
+            }
+        }
+    }
+}
+
+#[test]
 fn navigation_matches_the_selected_language_and_preserves_unknown_literals() {
     for (code, expected) in [
         ("en-US", "Saved hosts"),
