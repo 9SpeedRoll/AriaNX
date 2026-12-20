@@ -23,6 +23,23 @@ pub fn settings_document(path: &Path) -> bool {
     .any(|reserved| name.eq_ignore_ascii_case(reserved))
 }
 
+/// Import may read these locations, but no profile export or overwrite may
+/// write into another client. Check the raw path before filesystem access,
+/// including both separators and the case-insensitive SD card spelling.
+pub fn profile_export_allowed(path: &Path) -> bool {
+    let Some(raw) = path.to_str() else {
+        return false;
+    };
+    !settings_document(path)
+        && !raw.split(['/', '\\', ':']).any(|part| {
+            let name = part.trim_end_matches(['.', ' ']);
+            part.trim_end_matches(' ') == ".."
+                || ["Artemis-Switch", "AriaNX", "Artemis-NX", "Moonlight-Switch"]
+                    .iter()
+                    .any(|legacy| name.eq_ignore_ascii_case(legacy))
+        })
+}
+
 fn profile<'a>(store: &'a ProfileStore, id: &str) -> io::Result<&'a Profile> {
     store
         .get(id)
@@ -303,6 +320,10 @@ impl Menu {
     }
 
     fn export(&mut self, store: &ProfileStore, path: &Path) -> io::Result<()> {
+        // Also guard the confirmed overwrite route at the point of writing.
+        if !profile_export_allowed(path) {
+            return Err(invalid());
+        }
         store.export_json(path)?;
         self.message = format!(
             "{} {}",
@@ -335,7 +356,7 @@ impl Menu {
                     self.catalog.get("artemis/settings/import_profiles_done")
                 );
             }
-            FileKind::Export if settings_document(&path) => return Err(invalid()),
+            FileKind::Export if !profile_export_allowed(&path) => return Err(invalid()),
             FileKind::Export if path.try_exists()? => {
                 let name = path.file_name().ok_or_else(invalid)?.to_string_lossy();
                 let title = format!(

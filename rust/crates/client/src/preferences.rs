@@ -7,8 +7,8 @@ use artemis_remote::config::{parse_auth_key, WireGuardConfig};
 use artemis_ui::presentation::BUTTON_NAMES;
 use artemis_ui::{
     presentation::{
-        settings_document, ButtonRequest, Command, FileKind, FileRequest, KeyboardRequest, Menu,
-        ProfileStart, Signal,
+        profile_export_allowed, settings_document, ButtonRequest, Command, FileKind, FileRequest,
+        KeyboardRequest, Menu, ProfileStart, Signal,
     },
     Capabilities, Effect,
 };
@@ -331,11 +331,11 @@ fn export_path(dir: &Path, name: &str, suggested: &str) -> Result<PathBuf> {
     {
         return Err("Invalid profile filename".into());
     }
-    if settings_document(Path::new(&filename)) {
-        return Err("Choose a filename outside the settings documents".into());
-    }
     let path = dir.join(filename);
     check_path(&path)?;
+    if !profile_export_allowed(&path) {
+        return Err("Choose a file outside legacy client folders and settings documents".into());
+    }
     match fs::symlink_metadata(&path) {
         Ok(meta) if !meta.is_file() => return Err("Export target is not a regular file".into()),
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -1413,6 +1413,39 @@ mod tests {
         assert!(store.picker("pc.local").any(|p| p.id == "new" && p.hidden));
         assert!(!store.picker("other").any(|p| p.id == "new"));
         assert_eq!(ProfileStore::load(&t.home).unwrap(), *store);
+    }
+
+    #[test]
+    fn legacy_profile_export_paths_are_read_only() {
+        for source in artemis_host_ui::IdentitySource::ALL {
+            let folder = source.directory();
+            for path in [
+                format!("sdmc:/switch/{folder}"),
+                format!("/SWITCH/{}/profiles/backups", folder.to_ascii_uppercase()),
+                format!(r"sdmc:\switch\{}\sub", folder.to_ascii_lowercase()),
+                format!("sdmc:/switch/{folder}. /child"),
+                format!("sdmc:/switch/Aria-Rust/../{folder}"),
+            ] {
+                assert!(
+                    export_path(Path::new(&path), "profile", "profile.json").is_err(),
+                    "{path}"
+                );
+            }
+        }
+        assert!(export_path(
+            Path::new("sdmc:/switch/Aria-Rust/../other"),
+            "sample",
+            "sample"
+        )
+        .is_err());
+        let t = Test::new("export-safe");
+        for folder in ["Aria-Rust", "AriaNX-copy", "Artemis-Switch-backups"] {
+            let dir = t.home.join(folder);
+            assert_eq!(
+                export_path(&dir, "profile", "sample").unwrap(),
+                dir.join("profile.json")
+            );
+        }
     }
 
     #[test]

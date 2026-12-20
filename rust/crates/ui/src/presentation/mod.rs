@@ -11,7 +11,7 @@ mod render;
 use crate::{Capabilities, Effect, Field, MeshStatus, Page, ProfileEditor, SettingsPage};
 use artemis_locale::Catalog;
 use artemis_settings::{MappingLayout, ProfileStore, Settings};
-pub use profiles::settings_document;
+pub use profiles::{profile_export_allowed, settings_document};
 pub use render::{Item, View};
 use render::{Op, Panel};
 use std::{

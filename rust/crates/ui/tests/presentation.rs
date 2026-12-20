@@ -214,6 +214,48 @@ fn export_import_validation_and_defaults() {
 }
 
 #[test]
+fn legacy_profile_import_is_read_only_even_for_direct_menu_commands() {
+    let mut h = Harness::new("read-only-legacy");
+    struct Legacy(std::path::PathBuf);
+    impl Drop for Legacy {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let legacy = Legacy(h.home.join("switch"));
+    let dir = legacy.0.join("aRtEmIs-Nx").join("saved");
+    fs::create_dir_all(&dir).unwrap();
+    let old = dir.join("profile.json");
+    let bytes = br#"{"profiles":[{"id":"legacy","name":"Imported"}]}"#;
+    fs::write(&old, bytes).unwrap();
+    let new = dir.join("another.json");
+    let attempts = [
+        old.clone(),
+        new.clone(),
+        h.home.join("switch/../traversal.json"),
+    ];
+    let mut m = h.profiles();
+    h.stay(&mut m, [Down, Accept, Up, Up]);
+    for path in attempts {
+        let Signal::File(request) = h.send(&mut m, Accept) else {
+            panic!()
+        };
+        assert_eq!(request.kind, FileKind::Export);
+        assert!(m.input(File(path), &mut h.s, &mut h.p, &h.home).is_err());
+    }
+    h.stay(&mut m, [Down]);
+    let Signal::File(request) = h.send(&mut m, Accept) else {
+        panic!()
+    };
+    assert_eq!(request.kind, FileKind::Import);
+    h.stay(&mut m, [File(old.clone())]);
+    assert_eq!(h.p.get("legacy").unwrap().name, "Imported");
+    assert_eq!(ProfileStore::load(&h.home).unwrap(), h.p);
+    assert_eq!(fs::read(&old).unwrap(), bytes);
+    assert!(!new.exists() && !h.home.join("traversal.json").exists());
+}
+
+#[test]
 fn existing_exports_are_never_overwritten_without_confirmation() {
     let mut h = Harness::new("replacement");
     let mut m = h.profiles();
