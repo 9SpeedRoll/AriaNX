@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
+mod resolve;
+pub use resolve::resolve_for_route;
 
 // Desktop integration tests exercise Hyper. The same suite runs as unit
 // tests against the Switch socket adapter using the desktop standard library.
@@ -92,6 +94,7 @@ impl fmt::Display for Error {
 
 #[derive(Clone)]
 pub struct Transport {
+    dial_ip: Option<std::net::IpAddr>,
     tls: Option<std::sync::Arc<ClientConfig>>,
 }
 
@@ -106,13 +109,17 @@ impl fmt::Debug for Transport {
 impl Transport {
     /// HTTP only, for unauthenticated discovery and pairing.
     pub fn plain() -> Self {
-        Self { tls: None }
+        Self {
+            tls: None,
+            dial_ip: None,
+        }
     }
 
     /// HTTPS only. Supply the exact leaf DER authenticated during pairing.
     #[cfg(any(not(target_os = "horizon"), feature = "switch-tls"))]
     pub fn paired(client_pem: &[u8], key_pem: &[u8], server_der: &[u8]) -> Result<Self, Error> {
         Ok(Self {
+            dial_ip: None,
             tls: Some(tls::config(client_pem, key_pem, server_der)?),
         })
     }
@@ -135,6 +142,19 @@ impl Transport {
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Vec<u8>, Error> {
         self.send_checked(request, Some(cancelled))
+    }
+
+    /// Use a prevalidated DNS answer for this socket only. Preserve the URL,
+    /// Host header, SNI and exact certificate pin. Never resolve a second time.
+    pub fn send_resolved(
+        &self,
+        request: Request<'_>,
+        ip: std::net::IpAddr,
+        cancelled: Option<&(dyn Fn() -> bool + Sync)>,
+    ) -> Result<Vec<u8>, Error> {
+        let mut route = self.clone();
+        route.dial_ip = Some(ip);
+        route.send_checked(request, cancelled)
     }
 
     fn send_checked(

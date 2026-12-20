@@ -311,6 +311,44 @@ fn tls_stream(stream: TcpStream, config: ServerConfig) -> StreamOwned<ServerConn
 }
 
 #[test]
+fn checked_address_keeps_host_sni_and_request_path_without_another_lookup() {
+    use artemis_transport::resolve_for_route;
+    let localhost = "127.0.0.1".parse::<std::net::IpAddr>().unwrap();
+    assert_eq!(
+        resolve_for_route("::ffff:127.0.0.1", &|| false).unwrap(),
+        [localhost]
+    );
+    assert_eq!(
+        resolve_for_route("test.invalid", &|| true),
+        Err(Error::Cancelled)
+    );
+    let client = identity();
+    let server = identity();
+    let transport = paired(&client, &server);
+    let config = config(&TLS13, &client, &server.cert, &server.signing_key);
+    let (address, worker) = listen(move |stream| {
+        let port = stream.local_addr().unwrap().port();
+        let mut tls = tls_stream(stream, config);
+        let headers = read_request(&mut tls, b"").to_lowercase();
+        assert_eq!(tls.conn.server_name(), Some("pc.invalid"));
+        assert!(headers.contains(&format!("host: pc.invalid:{port}\r\n")));
+        assert!(headers.starts_with("get /applist?x=1 http/1.1\r\n"));
+        tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .unwrap();
+        tls.flush().unwrap();
+    });
+    let authority = address.replace("127.0.0.1", "pc.invalid");
+    let url = format!("https://{authority}/applist?x=1");
+    assert_eq!(
+        transport
+            .send_resolved(request(&url), localhost, None)
+            .unwrap(),
+        b"ok"
+    );
+    worker.join().unwrap();
+}
+
+#[test]
 fn mutual_tls_posts_exact_clipboard_bytes_and_bounds_response() {
     let client = identity();
     let server = identity();

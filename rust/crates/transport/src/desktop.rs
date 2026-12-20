@@ -71,9 +71,11 @@ impl Transport {
         let name = crate::rustls::pki_types::ServerName::try_from(host)
             .map_err(|_| Error::InvalidRequest)?;
         let connect = async {
-            let socket = TcpStream::connect((host, port))
-                .await
-                .map_err(|_| Error::Connection)?;
+            let socket = match self.dial_ip {
+                Some(ip) => TcpStream::connect((ip, port)).await,
+                None => TcpStream::connect((host, port)).await,
+            }
+            .map_err(|_| Error::Connection)?;
             match &self.tls {
                 Some(tls) => {
                     let stream = TlsConnector::from(tls.clone())

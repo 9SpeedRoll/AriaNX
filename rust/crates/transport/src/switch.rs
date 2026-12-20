@@ -45,7 +45,10 @@ impl Transport {
             return Err(Error::InvalidRequest);
         }
         let stream = Socket {
-            tcp: connect(&guard, host, port, connect_by, cancelled)?,
+            tcp: match self.dial_ip {
+                Some(ip) => connect(&guard, &ip.to_string(), port, connect_by, cancelled)?,
+                None => connect(&guard, host, port, connect_by, cancelled)?,
+            },
             deadline,
             cancelled,
         };
@@ -107,6 +110,30 @@ fn run_worker(
     cancelled: Cancellation<'_>,
     task: impl FnOnce() -> Result<TcpStream, Error> + Send + 'static,
 ) -> Result<TcpStream, Error> {
+    run_task(guard, deadline, cancelled, task)
+}
+
+pub(crate) fn resolve(
+    host: String,
+    deadline: Instant,
+    cancelled: Cancellation<'_>,
+) -> Result<Vec<IpAddr>, Error> {
+    let guard = NETWORK.begin()?;
+    run_task(&guard, deadline, cancelled, move || {
+        Ok((host.as_str(), 0)
+            .to_socket_addrs()
+            .map_err(|_| Error::Connection)?
+            .map(|a| a.ip())
+            .collect())
+    })
+}
+
+fn run_task<T: Send + 'static>(
+    guard: &workers::RequestGuard<'_>,
+    deadline: Instant,
+    cancelled: Cancellation<'_>,
+    task: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
     poll_timeout(deadline, cancelled)?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     guard.spawn(|| {
