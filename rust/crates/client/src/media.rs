@@ -7,16 +7,18 @@ use crate::{
     desktop::Desktop,
     hosts::Library,
     layer::Layer,
+    lifecycle::{InputState, VideoGate},
     live_settings::LiveSettings,
     logging::{Logging, Severity},
     playing_input::PlayingInput,
     switch::Window,
+    switch_system::{Shortcut, StreamSystem},
 };
 use artemis_audio::stream::StreamAudio;
 use artemis_benchmark::OperationMode;
 use artemis_display::{Mode, Page};
 use artemis_host::App;
-use artemis_playback::{Options, Player};
+use artemis_playback::{telemetry::ScheduledFrame, Options, Player};
 use artemis_render::Renderer;
 use artemis_settings::Profile;
 use artemis_video::{
@@ -58,7 +60,11 @@ fn volume(p: &Profile) -> u16 {
 struct Video {
     // Drop the renderer (including any fenced frame) before the decoder.
     display: Option<(Renderer, Size, Mode)>,
+    retained: Option<ScheduledFrame>,
     player: Player,
+    hud: crate::hud::Hud,
+    corner: i32,
+    virtual_controls: crate::virtual_controls::VirtualControls,
     retries: u8,
     low_latency: Option<bool>,
     layer: Layer,
@@ -67,7 +73,7 @@ struct Video {
 impl Video {
     fn pump(
         &mut self,
-        menu: &StreamMenu,
+        menu: &mut StreamMenu,
         output: Mode,
         scale: ScaleMode,
         transform: DisplayTransform,
@@ -85,15 +91,22 @@ impl Video {
             self.low_latency = Some(p.low_latency_pacing);
         }
         let next = match self.player.pump_scheduled() {
-            Ok(Some(next)) if self.player.is_live() => next,
-            Ok(_) => return Ok(false),
+            Ok(next) => next,
             Err(_) => return self.retry(),
         };
-        let frame = &next.frame;
+        let Some(picture) = next.as_ref().or(self.retained.as_ref()) else {
+            return Ok(false);
+        };
+        if !self.player.can_redraw(picture) {
+            self.retained = None;
+            return Ok(false);
+        }
+        let frame = &picture.frame;
         let size = Size::new(frame.width() as i32, frame.height() as i32);
         if !matches!(&self.display,Some((_,old,old_output)) if *old==size && *old_output==output) {
             self.display = None;
-            self.layer.reset();
+            self.virtual_controls.reset(&mut self.layer);
+            self.hud.reset();
             let renderer = Renderer::open(size, output == Mode::Docked)
                 .map_err(|_| "Cannot open video display")?;
             self.display = Some((renderer, size, output));
@@ -107,18 +120,29 @@ impl Video {
             p.dithering,
             p.dithering_strength,
         ));
-        if self.layer.update(output, menu.page()) {
+        let full_range = p.force_full_range_video;
+        let dirty = self
+            .virtual_controls
+            .refresh(&mut self.layer, output, menu.page());
+        let hud_dirty = self.hud.update(output, menu.overlay(), self.corner);
+        if dirty || hud_dirty {
             let (w, h) = output.dimensions();
-            let pixels = self.layer.draw().map(|f| f.rgba());
+            let visible = self.layer.page().is_some();
+            let overlay = menu
+                .keyboard_frame(output)
+                .or_else(|| self.hud.draw(self.layer.draw()));
+            let pixels = self.virtual_controls.compose(output, visible, overlay);
             display
                 .set_overlay(pixels, w as u32, h as u32)
                 .map_err(|_| "Overlay upload failed")?;
+        } else if next.is_none() {
+            return Ok(false);
         }
         let direct = display
-            .present_nvtegra(frame, p.force_full_range_video, scale, transform)
+            .present_nvtegra(frame, full_range, scale, transform)
             .map_err(|_| "Hardware presentation failed")?;
         if !direct {
-            let Ok(image) = frame.to_nv12(p.force_full_range_video) else {
+            let Ok(image) = frame.to_nv12(full_range) else {
                 self.player.recover();
                 return self.retry();
             };
@@ -134,12 +158,18 @@ impl Video {
                 )
                 .map_err(|_| "Video upload failed")?;
         }
+        let Some(next) = next else {
+            return Ok(false);
+        };
+        let t = display.timings();
         self.player
-            .presented(next, direct, Default::default(), None);
+            .record_presentation(&next, t.direct, t.passes, t.gpu_submit_us);
+        self.retained = Some(next);
         self.retries = 0;
         Ok(true)
     }
     fn retry(&mut self) -> Result<bool> {
+        self.retained = None;
         self.retries += 1;
         if self.retries > 2 {
             return Err("Video decoder could not recover".into());
@@ -163,7 +193,7 @@ struct InputScreen {
 }
 
 impl InputScreen {
-    fn update(&mut self, layer: &mut Layer, menu: &StreamMenu, mode: Mode) -> bool {
+    fn update(&mut self, layer: &mut Layer, menu: &mut StreamMenu, mode: Mode) -> bool {
         if !layer.update(mode, menu.page())
             && !self.first
             && !self.window.0.as_ref().is_some_and(|w| w.needs_resize())
@@ -171,6 +201,15 @@ impl InputScreen {
             return true;
         }
         self.first = false;
+        if let (Some(display), Some(frame)) = (&mut self.window.0, menu.keyboard_frame(mode)) {
+            match display.present_frame(frame) {
+                Ok(drawn) => {
+                    self.first = !drawn;
+                    return true;
+                }
+                Err(_) => self.window.close(),
+            }
+        }
         let fallback = Page::rows(
             "Artemis Switch",
             [
@@ -207,14 +246,22 @@ pub fn play(
     encrypted: bool,
     input_only: bool,
 ) -> Result<End> {
+    let _lifecycle = crate::lifecycle::Playback::begin();
+    let mut system = StreamSystem::new(library.settings.global.overlay_system_button);
+    let mut gate = VideoGate::default();
     let mut pads = PlayingInput::open(&library.settings, &profile)?;
     let mut menu = StreamMenu::new(&library.settings, &profile, &host);
-    let viewport = screen(mode());
+    menu.set_initial_rotation(pads.transform.rotation);
+    let mut virtual_controls =
+        crate::virtual_controls::VirtualControls::load(library.home(), input_only);
+    let initial_mode = mode();
+    virtual_controls.sync(&mut pads, initial_mode, profile.pointer_mode)?;
+    let viewport = screen(initial_mode);
     let screen_size = (viewport.width, viewport.height);
     menu.configure(&app.name, library.home(), screen_size);
     menu.set_upscaling_supported(!input_only);
     if input_only {
-        menu.set_quit_allowed(false);
+        menu.set_input_only();
     }
     let request = Request {
         app,
@@ -228,6 +275,10 @@ pub fn play(
             .ok_or("Invalid video queue length")?;
     let mut video = Video {
         display: None,
+        retained: None,
+        hud: Default::default(),
+        corner: library.settings.global.debug_stats_corner,
+        virtual_controls,
         player: Player::new(
             receiver,
             Options {
@@ -257,8 +308,18 @@ pub fn play(
     let mut next_sample = 0;
     println!("\x1b[2J\x1b[HStarting stream...    B  Cancel\nL + R + Minus + Plus  Disconnect");
     let outcome: Result<End> = (|| loop {
-        if !tick() {
-            break Ok(End::Exit);
+        match crate::lifecycle::poll() {
+            crate::lifecycle::Action::Continue => (),
+            crate::lifecycle::Action::Disconnect => {
+                break Ok(
+                    if connected && !input_only && menu.live().profile.terminate_app_on_disconnect {
+                        End::Quit
+                    } else {
+                        End::Refresh
+                    },
+                );
+            }
+            crate::lifecycle::Action::Exit => break Ok(End::Exit),
         }
         if connection.finished() {
             break Err("Stream startup or input failed".into());
@@ -276,7 +337,11 @@ pub fn play(
             audio.set_volume(volume(&menu.live().profile));
         }
         let now = epoch.elapsed().as_millis() as u64;
-        let capture = pads.sample(now);
+        let output = mode();
+        video
+            .virtual_controls
+            .sync(&mut pads, output, menu.live().profile.pointer_mode)?;
+        let mut capture = pads.sample(now);
         if connection.features().is_none() {
             if capture.cancel || capture.quit {
                 break Ok(End::Refresh);
@@ -297,33 +362,64 @@ pub fn play(
                 });
             }
         }
-        let output = mode();
-        let frame = video
-            .display
-            .as_ref()
-            .map(|(_, size, _)| *size)
-            .unwrap_or_default();
-        match menu.frame(&mut pads, capture, &connection, now, frame, screen(output)) {
-            Outcome::Disconnect { quit } => {
-                break Ok(if quit && !input_only {
-                    End::Quit
-                } else {
-                    End::Refresh
-                })
-            }
-            Outcome::Exit => break Ok(End::Exit),
-            Outcome::Continue => (),
+        let visible = input_only
+            || video
+                .retained
+                .as_ref()
+                .is_some_and(|f| video.player.can_redraw(f));
+        let state = gate.sample(visible, capture.cancel, capture.quit);
+        let gameplay = state == InputState::Ready
+            && !menu.visible()
+            && !capture.quit
+            && !capture.overlay
+            && !capture.mouse;
+        match system.tick(now, menu.live().guide_system, gameplay) {
+            Some(Shortcut::Overlay) => capture.overlay = true,
+            Some(Shortcut::Guide) => pads.pulse_guide(now),
+            None => (),
         }
-        if menu.take_applet_returned() {
-            last_frame = Instant::now();
-            continue;
-        }
-        if let Some(device) = &mut input_screen {
-            if !device.update(&mut video.layer, &menu, output) {
-                break Ok(End::Exit);
+        if state == InputState::Ready {
+            if capture.overlay || capture.mouse {
+                system.pause();
             }
-            std::thread::sleep(Duration::from_millis(4));
-            continue;
+            let frame = video
+                .display
+                .as_ref()
+                .map(|(_, size, _)| *size)
+                .unwrap_or_default();
+            match menu.frame(&mut pads, capture, &connection, now, frame, screen(output)) {
+                Outcome::Disconnect { quit } => {
+                    break Ok(if quit && !input_only {
+                        End::Quit
+                    } else {
+                        End::Refresh
+                    })
+                }
+                Outcome::Exit => break Ok(End::Exit),
+                Outcome::Continue => (),
+            }
+            if menu.visible() {
+                system.pause();
+            }
+            if menu.take_applet_returned() {
+                last_frame = Instant::now();
+                continue;
+            }
+            if let Some(device) = &mut input_screen {
+                if !device.update(&mut video.layer, &mut menu, output) {
+                    break Ok(End::Exit);
+                }
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
+        } else {
+            if state == InputState::Cancel {
+                break Ok(End::Refresh);
+            }
+            if state == InputState::Release {
+                menu.suspend_input(&mut pads);
+            }
+            pads.flush_release(|packet| connection.send(Command::Input(packet)));
         }
         if now >= next_sample {
             next_sample = now.saturating_add(artemis_benchmark::SAMPLE_INTERVAL_MS);
@@ -332,6 +428,7 @@ pub fn play(
                 connection.send(Command::Telemetry(probe));
             }
             let metrics = video.player.metrics();
+            video.hud.observe(now, &metrics);
             let mut runtime = metrics.runtime();
             runtime.operation_mode = match output {
                 Mode::Handheld => OperationMode::Handheld,
@@ -344,7 +441,7 @@ pub fn play(
                 }
             }
         }
-        if video.pump(&menu, output, pads.mode, pads.transform)? {
+        if video.pump(&mut menu, output, pads.mode, pads.transform)? {
             last_frame = Instant::now();
         } else {
             if last_frame.elapsed() > Duration::from_secs(15) {
@@ -353,6 +450,7 @@ pub fn play(
             std::thread::sleep(Duration::from_millis(2));
         }
     })();
+    system.pause();
     let deadline = Instant::now() + Duration::from_millis(32);
     while !pads.disconnect(|packet| connection.send(Command::Input(packet))) {
         if Instant::now() >= deadline || connection.finished() || connection.terminated().is_some()
@@ -361,8 +459,12 @@ pub fn play(
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    let stopped = connection.stop();
     let mut exiting = matches!(outcome, Ok(End::Exit));
+    let stopped = connection.stop_with_pump(|| {
+        if !exiting {
+            exiting = !tick();
+        }
+    });
     let changes: Vec<_> = menu.changes().collect();
     settings.record(changes.into_iter(), menu.live());
     let joined = menu.shutdown(|| {

@@ -135,6 +135,20 @@ impl Frame {
             }
         }
     }
+    /// Composite a cached RGBA layer in physical pixels. Skip stale frames
+    /// from an earlier dock state.
+    pub fn blend_layer(&mut self, top: &Frame) {
+        if self.mode != top.mode {
+            return;
+        }
+        let width = self.mode.dimensions().0;
+        for (i, &pixel) in top.rgba().as_chunks::<4>().0.iter().enumerate() {
+            if pixel[3] != 0 {
+                self.blend(i % width, i / width, pixel);
+            }
+        }
+    }
+
     pub(crate) fn blend(&mut self, x: usize, y: usize, c: Color) {
         let start = (y * self.mode.dimensions().0 + x) * 4;
         let dst = &mut self.pixels[start..start + 4];
@@ -181,6 +195,18 @@ impl Frame {
 #[cfg(test)]
 mod alpha_tests {
     use super::*;
+
+    #[test]
+    fn combined_layers_blend_fractional_opacity_and_ignore_other_modes() {
+        let mut base = Frame::new(Mode::Handheld);
+        base.rgba_mut()[..4].copy_from_slice(&[0, 0, 255, 128]);
+        let mut top = Frame::new(Mode::Handheld);
+        top.rgba_mut()[..4].copy_from_slice(&[255, 0, 0, 128]);
+        base.blend_layer(&top);
+        assert_eq!(base.rgba()[..4], [170, 0, 85, 192]);
+        base.blend_layer(&Frame::new(Mode::Docked));
+        assert_eq!(base.rgba()[..4], [170, 0, 85, 192]);
+    }
 
     #[test]
     fn transparent_target_preserves_straight_alpha_and_logical_bounds() {

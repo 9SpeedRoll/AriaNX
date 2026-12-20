@@ -113,6 +113,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             host.info(),
             Capabilities {
                 can_quit: host.info().paired,
+                switch_system_buttons: cfg!(target_os = "horizon"),
                 ..Default::default()
             },
         );
@@ -151,6 +152,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub fn live(&self) -> &Live {
         self.model.live()
     }
+    pub fn overlay(&self) -> &Overlay {
+        &self.model
+    }
     pub fn changes(&mut self) -> impl Iterator<Item = Action> + '_ {
         self.changes.drain(..)
     }
@@ -183,6 +187,20 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
     pub fn set_quit_allowed(&mut self, allowed: bool) {
         self.model.caps.can_quit = allowed;
+    }
+    pub fn set_input_only(&mut self) {
+        self.set_quit_allowed(false);
+        self.set_upscaling_supported(false);
+        self.model.disable_performance();
+    }
+
+    /// Forget any contacts and menu button history when video is lost.
+    pub fn suspend_input<B: Backend>(&mut self, input: &mut PlayingInput<B>) {
+        self.stop_rumble(u64::MAX);
+        self.view = Default::default();
+        self.view.sync_keyboard(&self.model);
+        self.wait_neutral = self.visible();
+        input.request_release();
     }
     /// Optional external menu trigger, for example a platform system-button edge.
     pub fn open(&mut self) {
@@ -236,8 +254,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.model.platform = rows;
     }
 
-    fn begin_overlay<B: Backend>(&mut self, input: &mut PlayingInput<B>) {
-        self.opening = false;
+    fn sync_view<B: Backend>(&mut self, input: &PlayingInput<B>) {
         let t = input.transform;
         self.model.sync_view(
             t.rotation,
@@ -247,6 +264,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 pan_y: t.pan[1],
             },
         );
+    }
+
+    fn begin_overlay<B: Backend>(&mut self, input: &mut PlayingInput<B>) {
+        self.opening = false;
+        self.sync_view(input);
         self.view.sync_keyboard(&self.model);
         input.set_keyboard_open(self.model.page() == Page::Keyboard);
         input.pause_gameplay();
@@ -374,6 +396,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 self.model
                     .mouse_frame(input.mouse(), raw, now, |packet| q.input(packet));
             }
+        }
+        // A pinch updates the presentation even if the menu is never opened
+        // again. Capture it before a disconnect drains the overlay settings.
+        if input.pinch && !self.visible() {
+            self.sync_view(input);
         }
         input.flush_release(|packet| q.input(packet));
         self.outcome

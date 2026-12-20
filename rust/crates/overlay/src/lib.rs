@@ -307,6 +307,12 @@ impl Overlay {
         self.feedback = Some((action, status));
     }
 
+    /// Input-only sessions have no decoder, presentation metrics or benchmark.
+    pub fn disable_performance(&mut self) {
+        self.performance = false;
+        self.caps.benchmark_export = false;
+    }
+
     pub fn tabs(&self) -> Vec<Page> {
         let mut tabs = vec![Page::Quick, Page::Options, Page::Display];
         if self.performance {

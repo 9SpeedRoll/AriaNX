@@ -14,6 +14,7 @@ pub fn settings_document(path: &Path) -> bool {
         "artemis_motion.json",
         "artemis_video_scale.json",
         "artemis_zoom_pan.json",
+        "artemis_display.json",
         "artemis_input.json",
         "artemis_wol_overrides.json",
     ]

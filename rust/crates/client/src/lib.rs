@@ -13,11 +13,16 @@ pub mod desktop;
 #[path = "../../../switch/entropy.rs"]
 mod entropy;
 pub mod hosts;
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+mod hud;
 pub mod launch;
 pub mod launch_links;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 mod layer;
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+mod lifecycle;
 pub mod live_settings;
+pub mod localized;
 pub mod logging;
 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
 mod media;
@@ -28,5 +33,9 @@ pub mod preferences;
 pub mod session;
 #[cfg(target_os = "horizon")]
 mod switch;
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+mod switch_system;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-tls")))]
 mod updates;
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+mod virtual_controls;

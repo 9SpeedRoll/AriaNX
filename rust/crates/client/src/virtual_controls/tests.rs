@@ -155,6 +155,24 @@ fn held_pad_and_two_free_fingers_coexist_without_host_gestures() {
 }
 
 #[test]
+fn debug_text_and_pad_keep_independent_caches() {
+    let mut controls = enabled();
+    let mut input = Panel::default().session();
+    controls.sync(&mut input, HAND, ON).unwrap();
+    let mut hud = Frame::new(HAND);
+    hud.rgba_mut().fill(0);
+    let pixel = [255, 20, 40, 255];
+    hud.rgba_mut()[..4].copy_from_slice(&pixel);
+    let plain = controls.compose(HAND, false, None).unwrap().to_vec();
+    let composed = controls.compose(HAND, false, Some(&hud)).unwrap();
+    assert_eq!(composed[..4], pixel);
+    assert!(composed[4..] == plain[4..]);
+    assert!(controls.compose(HAND, false, None).unwrap() == plain);
+    assert!(controls.compose(HAND, true, Some(&hud)).unwrap() == hud.rgba());
+    assert!(controls.compose(Mode::Docked, false, None).is_none());
+}
+
+#[test]
 fn menu_replaces_pad_until_dismissal_and_reset_restores_texture() {
     let mut layer = Layer::default();
     let mut input = Panel::default().session();

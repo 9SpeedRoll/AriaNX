@@ -28,6 +28,39 @@ fn decide(events: u32) -> Action {
     }
 }
 
+/// The B button cancels startup only. Decoder recovery must release held
+/// inputs once and leave B available for gameplay when the picture returns.
+#[derive(Default)]
+pub(crate) struct VideoGate {
+    presented: bool,
+    recovering: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InputState {
+    Ready,
+    Release,
+    Wait,
+    Cancel,
+}
+
+impl VideoGate {
+    pub(crate) fn sample(&mut self, visible: bool, cancel: bool, quit: bool) -> InputState {
+        if visible {
+            self.presented = true;
+            self.recovering = false;
+            InputState::Ready
+        } else if quit || (!self.presented && cancel) {
+            InputState::Cancel
+        } else if self.presented && !self.recovering {
+            self.recovering = true;
+            InputState::Release
+        } else {
+            InputState::Wait
+        }
+    }
+}
+
 #[cfg(target_os = "horizon")]
 extern "C" {
     fn artemis_lifecycle_begin();
@@ -69,6 +102,20 @@ pub(crate) fn poll() -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_releases_once_and_held_b_cannot_end_playback() {
+        use InputState::*;
+        let mut gate = VideoGate::default();
+        assert_eq!(gate.sample(false, false, false), Wait);
+        assert_eq!(gate.sample(false, true, false), Cancel);
+        assert_eq!(gate.sample(true, true, false), Ready);
+        assert_eq!(gate.sample(false, true, false), Release);
+        assert_eq!(gate.sample(false, true, false), Wait);
+        assert_eq!(gate.sample(true, false, false), Ready);
+        assert_eq!(gate.sample(false, false, false), Release);
+        assert_eq!(gate.sample(false, false, true), Cancel);
+    }
 
     #[cfg(not(target_os = "horizon"))]
     pub(super) mod mock {

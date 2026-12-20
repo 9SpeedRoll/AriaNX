@@ -288,6 +288,24 @@ impl Player {
         passes: PassTimes,
         gpu_submit_us: Option<u64>,
     ) {
+        self.record_presentation(&frame, direct, passes, gpu_submit_us)
+    }
+
+    /// A retained picture can be redrawn during network stalls, but must
+    /// never cross a decoder reset or stream reconfiguration.
+    pub fn can_redraw(&self, frame: &ScheduledFrame) -> bool {
+        self.receiver.is_current(frame.generation) && self.is_live()
+    }
+
+    /// Call only for the initial presentation. Changing a menu over the
+    /// same picture must not count as new video or change pacing.
+    pub fn record_presentation(
+        &mut self,
+        frame: &ScheduledFrame,
+        direct: bool,
+        passes: PassTimes,
+        gpu_submit_us: Option<u64>,
+    ) {
         let now = self.owner.epoch.elapsed();
         let mut state = self.receiver.state.lock();
         if state.generation != frame.generation {

@@ -60,6 +60,7 @@ impl Options {
 pub(crate) struct VirtualControls {
     options: Options,
     pad: Option<Frame>,
+    combined: Option<Frame>,
     dirty: bool,
 }
 
@@ -107,27 +108,46 @@ impl VirtualControls {
         self.dirty = self.pad.is_some();
     }
 
-    /// None keeps the current texture. Some(None) clears it. A visible menu
-    /// always replaces the pad, including while the on-screen keyboard is open.
-    pub fn update<'a>(
+    pub fn refresh(&mut self, layer: &mut Layer, output: Mode, page: Option<Page>) -> bool {
+        let changed = layer.update(output, page);
+        if layer.page().is_some() {
+            return changed;
+        }
+        std::mem::take(&mut self.dirty) || changed
+    }
+
+    /// A menu or keyboard replaces the pad. When only debug text is active
+    /// composite over the static controls without modifying either cache.
+    pub fn compose<'a>(
+        &'a mut self,
+        mode: Mode,
+        menu_visible: bool,
+        overlay: Option<&'a Frame>,
+    ) -> Option<&'a [u8]> {
+        let Some(pad) = self
+            .pad
+            .as_ref()
+            .filter(|f| f.mode() == mode && !menu_visible)
+        else {
+            return overlay.map(Frame::rgba);
+        };
+        let Some(top) = overlay.filter(|f| f.mode() == mode) else {
+            return Some(pad.rgba());
+        };
+        let out = self.combined.get_or_insert_with(|| Frame::new(mode));
+        out.rgba_mut().copy_from_slice(pad.rgba());
+        out.blend_layer(top);
+        Some(out.rgba())
+    }
+
+    #[cfg(test)]
+    fn update<'a>(
         &'a mut self,
         layer: &'a mut Layer,
         output: Mode,
         page: Option<Page>,
     ) -> Option<Option<&'a [u8]>> {
-        let changed = layer.update(output, page);
-        if layer.page().is_some() {
-            return changed.then(|| layer.draw().map(Frame::rgba));
-        }
-        if !changed && !self.dirty {
-            return None;
-        }
-        self.dirty = false;
-        Some(
-            self.pad
-                .as_ref()
-                .filter(|f| f.mode() == output)
-                .map(Frame::rgba),
-        )
+        self.refresh(layer, output, page)
+            .then(|| self.compose(output, layer.page().is_some(), layer.draw().map(|f| &*f)))
     }
 }

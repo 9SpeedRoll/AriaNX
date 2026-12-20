@@ -135,7 +135,10 @@ mod native {
         assert_eq!(frame.frame.pts(), Some(200));
         assert_eq!(frame.decoded.transport.unwrap().number, 3);
         assert_eq!(player.metrics().presented, 0);
-        player.presented(frame, true, PassTimes::default(), Some(350));
+        player.record_presentation(&frame, true, PassTimes::default(), Some(350));
+        assert!(player.can_redraw(&frame));
+        assert!(player.pump_scheduled().unwrap().is_none());
+        assert!(player.can_redraw(&frame));
         let metrics = player.metrics();
         assert_eq!(metrics.presented, 1);
         assert_eq!(metrics.snapshot.queue.skipped, 1);
@@ -157,9 +160,12 @@ mod native {
             .is_empty());
 
         tx.stop();
+        assert!(!player.can_redraw(&frame));
         setup(&tx);
         burst(&tx, 4);
         let stale = player.pump_scheduled().unwrap().unwrap();
+        assert!(!player.can_redraw(&frame));
+        assert!(player.can_redraw(&stale));
         tx.stop();
         player.presented(stale, false, PassTimes::default(), None);
         assert_eq!(player.metrics().presented, 1);

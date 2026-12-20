@@ -162,6 +162,26 @@ impl Rig {
 }
 
 #[test]
+fn rotation_precedes_first_picture_and_recovery_requires_neutral_menu_input() {
+    let mut s = Settings::default();
+    s.display_rotation = 270;
+    s.global.show_performance_tab = true;
+    let mut r = Rig::new(s);
+    assert_eq!(r.input.transform.rotation, Rotation::Deg270);
+    assert!(r.menu.overlay().tabs().contains(&Page::Performance));
+    r.menu.set_input_only();
+    assert!(!r.menu.overlay().tabs().contains(&Page::Performance));
+    assert!(!r.menu.overlay().caps.can_quit);
+    r.open();
+    r.menu.suspend_input(&mut r.input);
+    r.frame([B]);
+    assert!(r.menu.visible());
+    r.frame([]);
+    r.press(B);
+    assert!(!r.menu.visible());
+}
+
+#[test]
 fn sample_and_feedback_are_consumed_once() {
     let mut s = Settings::default();
     s.stream.rumble_force = 0.5;
@@ -262,6 +282,7 @@ fn live_touch_gesture_and_pinch_use_playing_input_view() {
     r.pad.1.set(sample);
     r.frame([]);
     assert_eq!(r.input.transform.zoom, 2.);
+    assert_eq!(r.menu.live().zoom.zoom, 2.);
     r.pad.1.set(Peripherals::default());
     r.frame([]);
     r.open();

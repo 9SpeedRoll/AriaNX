@@ -192,7 +192,13 @@ impl<B: Backend> PlayingInput<B> {
         } else {
             ZoomPan::default()
         };
-        self.set_view(zoom, Rotation::default());
+        let rotation = match s.display_rotation {
+            90 => Rotation::Deg90,
+            180 => Rotation::Deg180,
+            270 => Rotation::Deg270,
+            _ => Rotation::Deg0,
+        };
+        self.set_view(zoom, rotation);
         self.update_profile(p);
     }
 

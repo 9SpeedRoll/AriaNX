@@ -138,6 +138,10 @@ fn window_lifecycle_keyboard_and_touch() {
     });
     assert_eq!(ui.keyboard("名前", "猫", 2), Ok(None));
     assert!(ui.needs_resize());
+    let keyboard = crate::Frame::new(Mode::Handheld);
+    assert_eq!(ui.present_frame(&keyboard), Ok(false));
+    assert!(!ui.needs_resize());
+    assert_eq!(ui.present_frame(&crate::Frame::new(Mode::Docked)), Ok(true));
     ui.present(&page).unwrap();
     assert_eq!(ui.mode(), Mode::Docked);
     assert_eq!(NX.get().closes, 1);

@@ -59,7 +59,7 @@ impl Layer {
         self.current.as_ref()
     }
 
-    pub fn draw(&mut self) -> Option<&Frame> {
+    pub fn draw(&mut self) -> Option<&mut Frame> {
         let page = self.current.as_ref()?;
         if self.frame.as_ref().is_none_or(|f| f.mode() != self.mode) {
             self.frame = Some(Frame::new(self.mode));

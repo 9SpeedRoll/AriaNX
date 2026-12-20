@@ -138,6 +138,19 @@ impl Display {
         unsafe { ad_present(self.frame.pixels.as_ptr(), w as u32, h as u32) }
         Ok(())
     }
+    /// Present a stream keyboard. Dock changes can race the caller's mode
+    /// sample. Request another draw instead of reading past a smaller frame.
+    pub fn present_frame(&mut self, frame: &Frame) -> Result<bool, Error> {
+        self.resize()?;
+        if self.mode() != frame.mode() {
+            return Ok(false);
+        }
+        self.cancel_touch();
+        let (w, h) = self.mode().dimensions();
+        // SAFETY: Frame owns the complete RGBA plane and ad_present copies it.
+        unsafe { ad_present(frame.rgba().as_ptr(), w as u32, h as u32) }
+        Ok(true)
+    }
     /// Cancel a gesture when replacing the page or accepting gamepad input.
     pub fn cancel_touch(&mut self) {
         self.touch = Touch::default();
