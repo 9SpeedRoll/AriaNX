@@ -484,6 +484,11 @@ fn run(args: &[u8]) -> i32 {
             }
             redraw = true;
         }
+        for event in ui.pairing_events() {
+            if let Some(log) = &logging {
+                log.stream(crate::logging::Severity::Info, &event);
+            }
+        }
         let covers = ui.poll_art();
         let resize = window.0.as_ref().is_some_and(Display::needs_resize);
         if redraw || resize || covers {

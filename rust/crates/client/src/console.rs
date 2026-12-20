@@ -69,6 +69,15 @@ enum Reply {
     Quit(Result<()>),
 }
 
+#[derive(Clone, Copy, Debug)]
+enum PairSource {
+    Add,
+    Connect,
+    Renew,
+    Forgotten,
+    Route,
+}
+
 struct Pending {
     task: JoinHandle<Result<Reply>>,
     cancel: Cancellation,
@@ -96,6 +105,8 @@ pub struct Console {
     gateway: [u8; 4],
     network_profile: Option<[u8; 16]>,
     pending: Option<Pending>,
+    pairing_count: u32,
+    pairing_events: std::collections::VecDeque<String>,
     // A saved row number alone can refer to a different host after deletion.
     watched: Option<(usize, crate::hosts::Target)>,
     network_invalidated: bool,
@@ -152,6 +163,8 @@ impl Console {
             network_profile: None,
             discovery: None,
             pending: None,
+            pairing_count: 0,
+            pairing_events: Default::default(),
             watched: None,
             network_invalidated: false,
             link: Link::default(),
@@ -388,22 +401,39 @@ impl Console {
     fn authenticate(
         &mut self,
         address: String,
-        needs_pin: bool,
+        source: Option<PairSource>,
         work: impl FnOnce(Option<String>, Cancellation) -> Result<Reply> + Send + 'static,
     ) -> Result<()> {
         if self.pending.is_some() {
             return Err("Already busy".into());
         }
-        let pin = needs_pin.then(generate_pin).transpose()?;
+        let pin = source.is_some().then(generate_pin).transpose()?;
         let prompt = pin.as_ref().map(|code| (address, code.clone()));
-        let message = if needs_pin {
+        let message = if source.is_some() {
             ""
         } else {
             "Verifying host certificate...    B  Cancel"
         };
         self.start(message, move |cancel| work(pin, cancel))?;
         self.pending.as_mut().unwrap().pairing = prompt;
+        if let Some(source) = source {
+            self.pairing_count = self.pairing_count.wrapping_add(1);
+            self.pair_event(format!("source={source:?}"));
+        }
         Ok(())
+    }
+
+    fn pair_event(&mut self, summary: String) {
+        if self.pairing_events.len() == 8 {
+            self.pairing_events.pop_front();
+        }
+        self.pairing_events
+            .push_back(format!("Pairing attempt {} {summary}", self.pairing_count));
+    }
+
+    /// Only counters and fixed, app-owned labels may reach the diagnostic log.
+    pub fn pairing_events(&mut self) -> impl Iterator<Item = String> + '_ {
+        self.pairing_events.drain(..)
     }
 
     /// The code is empty once the server replies and verification begins.
@@ -514,7 +544,11 @@ impl Console {
         let snapshot = target.clone();
         self.authenticate(
             target.pairing_address().to_owned(),
-            true,
+            Some(if renew {
+                PairSource::Renew
+            } else {
+                PairSource::Connect
+            }),
             move |pin, cancel| {
                 Ok(Reply::Paired(
                     index,
@@ -698,6 +732,22 @@ impl Console {
             .task
             .join()
             .unwrap_or_else(|_| Err("Network worker stopped".into()));
+        let pairing = pending.pairing.is_some();
+        if pairing {
+            let state = if pending.cancel.stale_link() {
+                "network changed"
+            } else if pending.cancel.cancelled() {
+                "cancelled"
+            } else if result.is_err() {
+                "failed"
+            } else {
+                "saving"
+            };
+            self.pair_event(format!(
+                "{} result={state}",
+                pending.cancel.progress.summary()
+            ));
+        }
         if pending.cancel.stale_link() {
             // Even an exchange that won the Back/cancel race belongs to the
             // previous network. Do not save, reopen Apps, or follow up Quit.
@@ -729,11 +779,17 @@ impl Console {
             }
             return true;
         }
+        let saving = pairing && result.is_ok();
         if let Err(err) = result.and_then(|reply| match pending.reload {
             Reload::Queued(effect) => self.after_reload(reply, *effect),
             _ => self.apply(reply),
         }) {
+            if saving {
+                self.pair_event("local completion failed".into());
+            }
             self.error(&err.to_string());
+        } else if saving {
+            self.pair_event("saved".into());
         } else if let Some(notice) = pending.notice {
             self.error(&notice);
         }
@@ -752,7 +808,7 @@ impl Console {
             Reply::CheckAdd(addition) => {
                 self.authenticate(
                     addition.target.pairing_address().to_owned(),
-                    !addition.target.has_pin()?,
+                    (!addition.target.has_pin()?).then_some(PairSource::Add),
                     move |pin, cancel| {
                         Ok(match addition.authenticate(pin, cancel)? {
                             AddOutcome::Host(host) => Reply::Found(host),
@@ -1120,7 +1176,7 @@ impl Console {
                     return Err("Host address changed".into());
                 }
                 review.check(&self.library)?;
-                self.authenticate(address, true, move |pin, cancel| {
+                self.authenticate(address, Some(PairSource::Forgotten), move |pin, cancel| {
                     Ok(Reply::Recovered(Box::new(
                         review.pair(pin.as_deref().ok_or("Missing PIN")?, cancel)?,
                     )))
@@ -1165,11 +1221,15 @@ impl Console {
                     return Err("VPN route changed".into());
                 }
                 review.check_selection(&self.library)?;
-                self.authenticate(address, pair, move |pin, cancel| {
-                    Ok(Reply::RouteVerified(Box::new(
-                        review.verify(pin.as_deref(), cancel)?,
-                    )))
-                })?;
+                self.authenticate(
+                    address,
+                    pair.then_some(PairSource::Route),
+                    move |pin, cancel| {
+                        Ok(Reply::RouteVerified(Box::new(
+                            review.verify(pin.as_deref(), cancel)?,
+                        )))
+                    },
+                )?;
             }
             Effect::CheckHost(i) => self.check_host(i, false)?,
             Effect::Wake(i) => self.wake(i)?,
@@ -1608,9 +1668,17 @@ mod tests {
         assert_eq!(code.len(), 4);
         assert!(ui.message.is_empty());
         assert!(ui
-            .authenticate(address.clone(), true, |_, _| unreachable!())
+            .authenticate(
+                address.clone(),
+                Some(PairSource::Add),
+                |_, _| unreachable!()
+            )
             .is_err());
-        assert_eq!(ui.pairing().unwrap().1, code);
+        assert!(ui.pairing().unwrap().1 == code);
+        assert_eq!(
+            ui.pairing_events().collect::<Vec<_>>(),
+            ["Pairing attempt 1 source=Add"]
+        );
         assert!(ui.library.hosts.list().is_empty());
         ui.input(B).unwrap();
         assert!(ui.pairing().is_none());

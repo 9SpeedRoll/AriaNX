@@ -28,14 +28,44 @@ impl Link {
 pub struct Cancellation {
     link: Link,
     claimed: Arc<OnceLock<()>>,
-    certificate_received: Arc<OnceLock<()>>,
+    pub(crate) progress: Arc<Progress>,
     outcome: Arc<OnceLock<bool>>,
+}
+
+/// A one-way record for the app thread. No request data or host text.
+#[derive(Default)]
+pub(crate) struct Progress {
+    requested: OnceLock<()>,
+    certificate: OnceLock<()>,
+    accepted: OnceLock<()>,
+    verified: OnceLock<()>,
+    cleanup: OnceLock<()>,
+}
+
+impl Progress {
+    pub(crate) fn summary(&self) -> String {
+        let step = if self.verified.get().is_some() {
+            "verified"
+        } else if self.accepted.get().is_some() {
+            "awaiting HTTPS confirmation"
+        } else if self.certificate.get().is_some() {
+            "checking proof"
+        } else if self.requested.get().is_some() {
+            "requesting certificate"
+        } else {
+            "checking host"
+        };
+        format!(
+            "stage={step} cleanup_requested={}",
+            self.cleanup.get().is_some()
+        )
+    }
 }
 
 impl Cancellation {
     /// Progress only. This is not proof of a successful pairing.
     pub(crate) fn verifying(&self) -> bool {
-        self.certificate_received.get().is_some()
+        self.progress.certificate.get().is_some()
     }
 
     pub fn cancel(&self) -> bool {
@@ -135,19 +165,21 @@ impl Endpoint {
                 cancel.check()?;
                 Ok(parse_pair(&xml, step)?)
             };
+            let _ = cancel.progress.requested.set(());
             let cert = exchange(PairStep::ServerCert {
                 salt: pairing.salt(),
                 client_cert: identity.cert_pem(),
             })?;
             // The host has answered the PIN request. Retire the prompt while
             // we check its proof and wait for the authenticated final reply.
-            let _ = cancel.certificate_received.set(());
+            let _ = cancel.progress.certificate.set(());
             let challenge = pairing.challenge(&cert)?;
             let response = exchange(PairStep::ClientChallenge(&challenge))?;
             let proof = pairing.respond(&response)?;
             let secret = exchange(PairStep::ServerChallengeResponse(&proof))?;
             let client_secret = pairing.finish(&secret)?;
             exchange(PairStep::ClientPairingSecret(&client_secret))?;
+            let _ = cancel.progress.accepted.set(());
             let der = pairing.server_der()?;
             let tls = authenticated(der)?;
             cancel.check()?;
@@ -160,6 +192,9 @@ impl Endpoint {
             Ok(der.to_vec())
         })();
         let completed = cancel.outcome.set(false).is_ok();
+        if result.is_ok() {
+            let _ = cancel.progress.verified.set(());
+        }
         // A lost reply during repair might mean the host accepted the old
         // identity. Only explicit rejection, failed pairing proof or a user
         // cancellation warrants unpairing that client.
@@ -172,6 +207,7 @@ impl Endpoint {
             // An ordinary Back should release the exchange. Never send cleanup
             // to the same local address on a replacement network.
             let cleanup = cancel.link.token();
+            let _ = cancel.progress.cleanup.set(());
             let _ = self.text(
                 &Interruptible(plain, &cleanup),
                 None,
