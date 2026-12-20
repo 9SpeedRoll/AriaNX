@@ -86,6 +86,29 @@ fn profile_and_paging_bars_leave_five_full_columns_for_apps() {
 }
 
 #[test]
+fn swiping_past_the_visible_library_keeps_the_next_activation_target() {
+    let mut p = Page::rows("Applications", (0..17).map(|i| i.to_string()));
+    p.applications(true);
+    let mut touch = Touch::default();
+    let mut swipe = |p: &mut Page, from, to| {
+        assert_eq!(touch.sample(p, Some((400, from))), None);
+        assert_eq!(touch.sample(p, Some((400, to))), None);
+        touch.sample(p, None)
+    };
+    assert_eq!(swipe(&mut p, 200, 300), None);
+    assert_eq!(p.buttons(1), Some(Action::Activate(0)));
+    assert_eq!(swipe(&mut p, 300, 200), Some(Action::Focus(11)));
+    assert_eq!(swipe(&mut p, 200, 300), Some(Action::Focus(6)));
+
+    // A short list can show every app and the pagination action at once.
+    p.rows.truncate(5);
+    p.selected = 2;
+    p.applications(true);
+    assert_eq!(swipe(&mut p, 300, 200), None);
+    assert_eq!(p.buttons(1), Some(Action::Activate(2)));
+}
+
+#[test]
 fn gestures_cannot_click_through_dialog_or_swipe() {
     let mut p = Page::rows("Host", (0..30).map(|i| i.to_string()));
     let mut touch = Touch::default();

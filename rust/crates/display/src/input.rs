@@ -157,9 +157,13 @@ impl Touch {
             let i = page.selected()?;
             let lines = page.visible_lines();
             let top = page.first_line();
+            // Overscroll must not change what the next A press activates.
+            if (y > sy && top == 0) || (y < sy && top + lines >= page.total_lines()) {
+                return None;
+            }
             let delta = (sy.abs_diff(y) / if cols == 1 { 75 } else { 264 }).max(1);
             let line = if y < sy {
-                top + lines - 1 + delta
+                (top + lines - 1 + delta).min(page.total_lines() - 1)
             } else {
                 (top + lines - 1).saturating_sub(delta)
             };
