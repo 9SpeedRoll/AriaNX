@@ -380,12 +380,13 @@ impl Stream<'_> {
 }
 
 pub(crate) fn layouts(s: &settings::Settings) -> Vec<Label> {
-    s.builtin_layout_titles
-        .iter()
-        .chain(s.mapping_layouts.iter().map(|v| &v.title))
-        .cloned()
-        .map(V)
-        .collect()
+    [
+        K("settings/keys_mapping_default"),
+        K("settings/keys_mapping_swap"),
+    ]
+    .into_iter()
+    .chain(s.mapping_layouts.iter().map(|v| V(v.title.clone())))
+    .collect()
 }
 
 /// Call only after Screen::validate. Option indices are the visible order above.

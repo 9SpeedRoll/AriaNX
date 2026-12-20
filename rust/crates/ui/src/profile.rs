@@ -12,6 +12,8 @@ use artemis_settings::{self as settings, Profile, ProfileStore, Settings, MAX_PR
 pub struct ProfileEditor {
     draft: Profile,
     layouts: Vec<Label>,
+    builtin_layout_titles: [String; 2],
+    selected_layout: usize,
     caps: Capabilities,
 }
 
@@ -38,6 +40,8 @@ impl ProfileEditor {
         draft.audio_backend = settings::AudioBackend::Audren;
         draft.console_motion_fallback &= caps.console_motion;
         Self {
+            selected_layout: settings.mapping_layout_index(&draft.mapping_layout_title),
+            builtin_layout_titles: settings.builtin_layout_titles.clone(),
             draft,
             caps,
             layouts: stream::layouts(settings),
@@ -108,15 +112,10 @@ impl ProfileEditor {
         stream.add(rows, stream::ADVANCED);
 
         let rows = screen.section(Some(K("artemis/settings/profile_section_controller")));
-        let layout = self
-            .layouts
-            .iter()
-            .rposition(|l| matches!(l,Label::Value(v) if v==&p.mapping_layout_title))
-            .unwrap_or(0);
         rows.push(Row::choice(
             MappingLayout,
             "settings/keys_mapping_title",
-            layout,
+            self.selected_layout,
             self.layouts.clone(),
         ));
         stream.add(
@@ -151,10 +150,12 @@ impl ProfileEditor {
             (ProfileName, Edit::Text(s)) => self.draft.name = s,
             (Hidden, Edit::Toggle(v)) => self.draft.hidden = v,
             (MappingLayout, Edit::Select(i)) => {
-                let Label::Value(name) = &self.layouts[i] else {
-                    return Err(Error::Invalid);
+                self.draft.mapping_layout_title = match &self.layouts[i] {
+                    Label::Key(_) => self.builtin_layout_titles[i].clone(),
+                    Label::Value(name) => name.clone(),
+                    _ => return Err(Error::Invalid),
                 };
-                self.draft.mapping_layout_title = name.clone();
+                self.selected_layout = i;
             }
             (Confirm | Cancel, Edit::Activate) => return Ok(Effect::Action(field)),
             (f, e) => return stream::edit(&mut self.draft, true, f, e),

@@ -27,6 +27,39 @@ fn global_and_host_settings_stay_independent() {
 }
 
 #[test]
+fn imported_controller_mapping_survives_a_locale_change() {
+    let mut s = Settings::default();
+    s.global.current_mapping_layout = 1;
+    let mut store = ProfileStore::default();
+    let title = "Xbox (défaut)";
+    store
+        .import(
+            json!({
+                "profiles": [{"id":"fr","name":"Salon","mapping_layout_title":title}],
+                "host_profile":{"pc":"fr"}
+            }),
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        s.effective_profile(&store, "pc").mapping_layout_title,
+        s.builtin_layout_titles[0]
+    );
+    assert_eq!(store.get("fr").unwrap().mapping_layout_title, title);
+    assert_eq!(s.global.current_mapping_layout, 1);
+
+    // An exact user layout match takes precedence over a foreign title alias.
+    s.mapping_layouts.push(MappingLayout {
+        title: title.into(),
+        mapping: Default::default(),
+    });
+    assert_eq!(
+        s.effective_profile(&store, "pc").mapping_layout_title,
+        title
+    );
+}
+
+#[test]
 fn migration_preserves_data_and_uses_native_units() {
     let dir = std::env::temp_dir().join(format!("artemis-globals-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();

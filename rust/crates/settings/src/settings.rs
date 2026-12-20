@@ -23,6 +23,33 @@ struct Document {
     extra: serde_json::Map<String, Value>,
 }
 
+// C++ wrote translated labels as profile identifiers. These are historical
+// wire values, independent of future changes to the visible translations.
+fn legacy_builtin_layout(title: &str) -> Option<usize> {
+    match title {
+        "Xbox (Default)"
+        | "Xbox (défaut)"
+        | "Xbox (Standard)"
+        | "Xbox (Por defecto)"
+        | "Xbox (Padrão)"
+        | "Xbox (기본)"
+        | "Xbox (По умолчанию)"
+        | "Xbox（默认）"
+        | "Xbox（預設）" => Some(0),
+        "Switch (Swap \u{e0e2}/\u{e0e3} and \u{e0e0}/\u{e0e1})"
+        | "Switch (inverser \u{e0e2}/\u{e0e3} et \u{e0e0}/\u{e0e1})"
+        | "Switch (\u{e0e2}/\u{e0e3} und \u{e0e0}/\u{e0e1} vertauschen)"
+        | "Switch (Intercambiar \u{e0e2}/\u{e0e3} y \u{e0e0}/\u{e0e1})"
+        | "Switch (Inverti \u{e0e2}/\u{e0e3} e \u{e0e0}/\u{e0e1})"
+        | "Switch (Mudar \u{e0e2}/\u{e0e3} e \u{e0e0}/\u{e0e1})"
+        | "Switch (교체 \u{e0e2}/\u{e0e3} 및 \u{e0e0}/\u{e0e1})"
+        | "Switch (\u{e0e2}/\u{e0e3} и \u{e0e0}/\u{e0e1})"
+        | "Switch（对调\u{e0e2}/\u{e0e3}和\u{e0e0}/\u{e0e1}）"
+        | "Switch（對調\u{e0e2}/\u{e0e3}和\u{e0e0}/\u{e0e1}）" => Some(1),
+        _ => None,
+    }
+}
+
 /// Application state. Hosts stay in their original JSON representation so
 /// host management can maintain endpoint priority, favorites and metadata.
 #[derive(Clone)]
@@ -187,6 +214,22 @@ impl Settings {
         }
     }
 
+    /// A profile first matches the exact installed title, including custom
+    /// layouts. Only then try localized C++ aliases and the global fallback.
+    pub fn mapping_layout_index(&self, title: &str) -> usize {
+        self.builtin_layout_titles
+            .iter()
+            .map(String::as_str)
+            .chain(
+                self.mapping_layouts
+                    .iter()
+                    .map(|layout| layout.title.as_str()),
+            )
+            .position(|name| !title.is_empty() && title == name)
+            .or_else(|| legacy_builtin_layout(title))
+            .unwrap_or(self.global.current_mapping_layout.max(0) as usize)
+    }
+
     pub fn snapshot(&self) -> Profile {
         let mut p = self.stream.clone();
         p.apollo = Default::default();
@@ -213,18 +256,8 @@ impl Settings {
         if !p.keyboard_type_override {
             p.keyboard_type = self.stream.keyboard_type;
         }
-        if p.mapping_layout_title.is_empty()
-            || !self.builtin_layout_titles.contains(&p.mapping_layout_title)
-                && !self
-                    .mapping_layouts
-                    .iter()
-                    .any(|l| l.title == p.mapping_layout_title)
-        {
-            p.mapping_layout_title = self
-                .layout_name(self.global.current_mapping_layout)
-                .unwrap_or_default()
-                .into();
-        }
+        let index = self.mapping_layout_index(&p.mapping_layout_title);
+        p.mapping_layout_title = self.layout_name(index as i32).unwrap_or_default().into();
         if !matches!(p.upscaling_mode, 2..=4) {
             p.upscaling_mode = 0;
         }

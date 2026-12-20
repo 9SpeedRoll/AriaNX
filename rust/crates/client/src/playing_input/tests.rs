@@ -206,6 +206,33 @@ fn named_mapping_beats_global_and_guide_uses_mapped_buttons() {
 }
 
 #[test]
+fn translated_layout_titles_select_physical_buttons_and_respect_custom_names() {
+    let d = Fake::default();
+    let mut s = Settings::default();
+    let [default, swap] = artemis_locale::Catalog::new("fr", "")
+        .unwrap()
+        .builtin_layout_titles();
+    d.players(&[[Button::A].into()]);
+    let mut p = Profile {
+        mapping_layout_title: swap.clone(),
+        ..Default::default()
+    };
+    assert_eq!(controller(&mut d.session(&s, &p)).buttons, Button::A as u32);
+    s.global.current_mapping_layout = 1;
+    p.mapping_layout_title = default;
+    assert_eq!(controller(&mut d.session(&s, &p)).buttons, Button::B as u32);
+    s.mapping_layouts.push(settings::MappingLayout {
+        title: swap.clone(),
+        mapping: [("13".into(), "1".into())].into(),
+    });
+    p.mapping_layout_title = swap;
+    assert_eq!(
+        controller(&mut d.session(&s, &p)).buttons,
+        Button::Lb as u32
+    );
+}
+
+#[test]
 fn raw_chords_do_not_cross_players_and_quit_wins() {
     use Button::*;
     let d = Fake::default();

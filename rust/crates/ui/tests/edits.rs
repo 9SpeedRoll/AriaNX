@@ -142,6 +142,47 @@ fn global_edits_never_change_saved_profiles() {
 }
 
 #[test]
+fn localized_layouts_select_the_same_buttons_in_every_editor_language() {
+    let mut settings = Settings::default();
+    let caps = Capabilities::default();
+    let mut store = ProfileStore::default();
+    let id = store.create("TV", None);
+    store.select_for_host("tv", &id);
+    let mut profile = store.get(&id).unwrap().clone();
+    for (code, _) in artemis_locale::APP_LOCALES {
+        let catalog = Catalog::new(code, "ko").unwrap();
+        let titles = catalog.builtin_layout_titles();
+        for (i, title) in titles.iter().enumerate() {
+            settings.global.current_mapping_layout = 1 - i as i32;
+            profile.mapping_layout_title = title.clone();
+            store.update(profile.clone());
+            let mut editor = ProfileEditor::edit(&settings, &store, &id, caps).unwrap();
+            assert_eq!(
+                settings
+                    .effective_profile(&store, "tv")
+                    .mapping_layout_title,
+                settings.builtin_layout_titles[i],
+                "{code}"
+            );
+            let screen = editor.screen();
+            let Control::Choice { selected, options } = &screen.row(MappingLayout).unwrap().control
+            else {
+                panic!("missing controller mappings");
+            };
+            assert_eq!(*selected, i, "{code}");
+            assert_eq!(options[i].resolve(&catalog), title);
+            editor.apply(SwapXy, Toggle(true)).unwrap();
+            assert_eq!(editor.draft().mapping_layout_title, *title);
+            editor.apply(MappingLayout, Select(1 - i)).unwrap();
+            assert_eq!(
+                editor.draft().mapping_layout_title,
+                settings.builtin_layout_titles[1 - i]
+            );
+        }
+    }
+}
+
+#[test]
 fn controller_conflicts_and_layout_actions_are_checked() {
     let mut s = Settings::default();
     let mut page = SettingsPage::new(&mut s, Page::Controls, Capabilities::default());

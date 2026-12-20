@@ -42,13 +42,7 @@ fn chord(ids: &[i32], hold: i32) -> Chord {
 }
 
 fn layout(s: &Settings, title: &str) -> Vec<(Button, Button)> {
-    let index = s
-        .builtin_layout_titles
-        .iter()
-        .map(String::as_str)
-        .chain(s.mapping_layouts.iter().map(|l| l.title.as_str()))
-        .position(|t| !title.is_empty() && t == title)
-        .unwrap_or(s.global.current_mapping_layout.max(0) as usize);
+    let index = s.mapping_layout_index(title);
     use Button::*;
     match index {
         0 => vec![],
