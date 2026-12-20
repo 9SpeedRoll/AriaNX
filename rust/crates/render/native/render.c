@@ -308,7 +308,7 @@ Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_
     }
     Video *v = calloc(1, sizeof(*v));
     if (!v) return NULL;
-    trace_init();
+    if (trace_enabled) trace_init();
     trace_line("open begin v=%p w=%u h=%u screen=%ux%u count=%u", v, w, h, screen_w, screen_h, count);
     DkDeviceMaker dm;
     dkDeviceMakerDefaults(&dm);
