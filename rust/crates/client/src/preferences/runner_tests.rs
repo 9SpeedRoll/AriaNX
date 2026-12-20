@@ -302,6 +302,9 @@ fn recording_uses_commit_and_review_stays_local() {
                 Action::Back
             },
         ]);
+        if !save {
+            w.actions.push_back(Action::Confirm);
+        }
         assert!(drive(
             &mut menu,
             &mut fixture.lib,
@@ -584,7 +587,12 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
         ..Default::default()
     };
     let mut menu = Preferences::settings_with(&fixture.lib, caps, "en-US").unwrap();
-    let mut w = FakeWindow::new([Action::Tab(2), Action::Adjust(0, 1), Action::Back]);
+    let mut w = FakeWindow::new([
+        Action::Tab(2),
+        Action::Adjust(0, 1),
+        Action::Back,
+        Action::Confirm,
+    ]);
     assert!(drive(
         &mut menu,
         &mut fixture.lib,

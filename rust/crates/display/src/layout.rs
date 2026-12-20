@@ -255,6 +255,9 @@ impl Page {
         if back.contains(x, y) {
             return Some(Action::Back);
         }
+        if self.save_touch && Rect(1100, BACK.1, 144, BACK.3).contains(x, y) {
+            return Some(Action::Buttons(1 << 10));
+        }
         for (i, r) in self.tab_boxes() {
             if r.contains(x, y) {
                 return Some(Action::Tab(i));

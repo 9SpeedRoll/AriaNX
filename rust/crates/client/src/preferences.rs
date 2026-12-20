@@ -520,6 +520,7 @@ fn menu_display(menu: &Menu) -> Page {
     page.tabs = view.tabs.into_iter().map(String::from).collect();
     page.tab = view.tab;
     page.footer = view.footer;
+    page.save_touch = view.save_shortcut;
     if let Some((message, cancel, accept)) = view.confirm {
         page.confirmation = Some(Confirmation {
             message: message.replacen(" / ", "\n", 1),
@@ -1780,7 +1781,9 @@ mod tests {
         assert_eq!(t.touch(&mut p, Action::Slide(index, 0)), Outcome::Stay);
         t.stay(&mut p, &[B]);
         assert_eq!(p.display().rows[index].percent, Some(50));
-        assert_eq!(t.send(&mut p, B).unwrap(), Outcome::Close);
+        t.stay(&mut p, &[B]);
+        assert!(p.display().confirmation.is_some());
+        assert_eq!(t.touch(&mut p, Action::Confirm), Outcome::Close);
         assert_eq!(t.lib.settings.stream, global);
     }
 
@@ -1926,8 +1929,53 @@ mod tests {
         t.stay(&mut p, &[B]);
         assert_eq!(p.menu.focused_field(), Some(Field::WireGuardPath));
         assert_eq!(t.lib.settings.global.remote_access_provider, 0);
-        assert_eq!(t.send(&mut p, B).unwrap(), Outcome::Close);
+        t.stay(&mut p, &[B]);
+        assert_eq!(t.send(&mut p, A).unwrap(), Outcome::Close);
         assert!(t.lib.settings.global.wireguard_config_path.is_empty());
+    }
+
+    #[test]
+    fn global_back_prompts_only_for_unsaved_edits_and_touch_can_save() {
+        const RIGHT: u64 = 1 << 14;
+        let mut t = Test::new("dirty-back");
+        t.lib.settings.stream.swap_ui_ab = true;
+        let mut p = Preferences::settings_with(&t.lib, Capabilities::default(), "en-US").unwrap();
+        let page = p.display();
+        assert!(page.footer.starts_with("A Back"), "{}", page.footer);
+        assert!(page.footer.ends_with("+ Save"));
+        assert!(!page
+            .rows
+            .iter()
+            .any(|r| matches!(r.label.as_str(), "Confirm" | "Cancel")));
+        t.focus(&mut p, Field::Theme);
+        t.stay(&mut p, &[RIGHT, A]);
+        let dialog = p.display();
+        assert_eq!(dialog.footer, "A Keep editing    B Discard");
+        assert_eq!(
+            dialog.confirmation.as_ref().unwrap().message,
+            "Discard unsaved changes?"
+        );
+        assert!(dialog.hit_test(1200, 678).is_none());
+        assert_eq!(t.touch(&mut p, Action::Tab(1)), Outcome::Stay);
+        assert!(p.display().confirmation.is_some());
+        assert_eq!(t.touch(&mut p, Action::Back), Outcome::Stay);
+        let page = p.display();
+        assert!(page.borealis_grey);
+        assert!(page.confirmation.is_none());
+        let save = page.hit_test(1200, 678).unwrap();
+        assert_eq!(t.touch(&mut p, save), Outcome::Saved(vec![]));
+        assert_eq!(
+            Settings::load(&t.home).unwrap().global.theme,
+            artemis_settings::Theme::BorealisGrey
+        );
+        let mut p = Preferences::settings(&t.lib).unwrap();
+        t.focus(&mut p, Field::Theme);
+        t.stay(&mut p, &[RIGHT, A]);
+        assert_eq!(t.send(&mut p, B).unwrap(), Outcome::Close);
+        assert_eq!(
+            t.lib.settings.global.theme,
+            artemis_settings::Theme::BorealisGrey
+        );
     }
 
     #[test]

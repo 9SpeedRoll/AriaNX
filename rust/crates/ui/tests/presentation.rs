@@ -179,7 +179,9 @@ fn theme_picker_previews_only_the_global_draft_and_commits_on_save() {
     assert_eq!(m.focused_field(), Some(Theme));
     assert_eq!(m.draft_theme(), Some(BorealisGrey));
     assert_eq!(h.s.global.theme, Pink);
-    assert_eq!(h.send(&mut m, Back), Signal::Close);
+    h.stay(&mut m, [Back]);
+    assert!(m.confirming());
+    assert_eq!(h.send(&mut m, Command::Confirm), Signal::Close);
     assert_eq!(m.draft_theme(), None);
     assert!(!h.home.join("settings.json").exists());
     let mut m = h.settings();
@@ -229,6 +231,32 @@ fn theme_labels_resolve_in_every_menu_language_including_the_picker() {
 }
 
 #[test]
+fn clean_back_ignores_reverted_edits_and_background_link_changes() {
+    let mut h = Harness::new("clean-back");
+    let mut m = h.settings();
+    h.stay(&mut m, [Down, Right, Left, Next]);
+    h.s.global.wireguard_enabled = !h.s.global.wireguard_enabled;
+    assert_eq!(h.send(&mut m, Back), Signal::Close);
+    assert!(!h.home.join("settings.json").exists());
+}
+
+#[test]
+fn dirty_prompt_keeps_the_edit_on_cancel_and_plus_saves() {
+    let mut h = Harness::new("dirty-back");
+    let mut m = h.settings();
+    h.stay(&mut m, [Down, Right, Back, Accept]);
+    assert!(!m.confirming());
+    assert_eq!(m.focused_field(), Some(Theme));
+    h.stay(&mut m, [Next, Back]);
+    assert!(m.confirming());
+    assert_eq!(h.send(&mut m, Save), Signal::Saved(vec![]));
+    assert_eq!(
+        Settings::load(&h.home).unwrap().global.theme,
+        artemis_settings::Theme::BorealisGrey
+    );
+}
+
+#[test]
 fn global_navigation_keyboard_modal_and_save() {
     let mut h = Harness::new("global");
     let mut m = h.settings();
@@ -245,7 +273,9 @@ fn global_navigation_keyboard_modal_and_save() {
     h.focus(&mut m, Fps);
     h.stay(&mut m, [Command::pad(1 << 14)]);
     assert_eq!(h.s.stream.fps, 60);
-    assert_eq!(h.send(&mut m, Command::key("Escape")), Signal::Close);
+    h.stay(&mut m, [Command::key("Escape")]);
+    assert!(m.confirming());
+    assert_eq!(h.send(&mut m, Command::Confirm), Signal::Close);
     assert!(!h.home.join("settings.json").exists());
     let mut m = h.settings();
     h.stay(&mut m, [Accept, Down, Down, Accept]);

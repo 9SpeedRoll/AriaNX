@@ -116,6 +116,8 @@ pub struct Page {
     pub pairing: Option<Pairing>,
     /// Only editor pages may opt into dragging progress tracks.
     pub slider_touch: bool,
+    /// Enable the rightmost + Save hint as a touch target.
+    pub save_touch: bool,
     library: Vec<(usize, layout::Line)>,
     qr: Option<QrCode>,
 }
@@ -138,6 +140,7 @@ impl Page {
             confirmation: None,
             pairing: None,
             slider_touch: false,
+            save_touch: false,
             library: Vec::new(),
             qr: None,
         }

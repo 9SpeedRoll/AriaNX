@@ -2,7 +2,7 @@
 //!
 //! Keep one menu per open screen. Pass newly pressed keys to [Menu::input].
 //! Supply results only for a matching request. Back cancels a pending
-//! request, closes a modal, or drops an editor without saving. Save commits
+//! request, closes a modal, or asks before discarding global edits. Save commits
 //! the draft to disk before publishing its values through the caller's state.
 mod form;
 mod profiles;
@@ -427,8 +427,10 @@ impl Menu {
             if self.modal.take().is_some() {
                 Signal::Stay
             } else {
-                self.back(live.store)
+                self.back(&live)
             }
+        } else if matches!(cmd, Command::Save) && self.discard_prompt() {
+            self.save(&mut live)?
         } else if matches!(
             cmd,
             Command::Up | Command::Down | Command::PageUp | Command::PageDown
@@ -470,7 +472,44 @@ impl Menu {
         self.closed = matches!(signal, Signal::Close | Signal::Saved(_));
         Ok(signal)
     }
-    fn back(&mut self, store: &ProfileStore) -> Signal {
+    fn discard_prompt(&self) -> bool {
+        matches!(
+            self.modal
+                .as_ref()
+                .and_then(|p| p.rows.last())
+                .map(|i| &i.op),
+            Some(Op::Discard)
+        )
+    }
+
+    fn back(&mut self, live: &Live<'_>) -> Signal {
+        if let Source::Global { draft, effects, .. } = &self.source {
+            // Compare only the values committed by save(). Link status can
+            // change independently while this menu is open.
+            let mut global = live.settings.global.clone();
+            global.wireguard_enabled = draft.global.wireguard_enabled;
+            let pending_connection = effects.iter().any(|effect| match effect {
+                Effect::Connect(id) => self.mesh.active_provider != Some(*id),
+                Effect::Disconnect => self.mesh.active_provider.is_some(),
+                _ => false,
+            });
+            if pending_connection
+                || draft.global != global
+                || draft.stream != live.settings.stream
+                || draft.zoom_pan != live.settings.zoom_pan
+                || draft.mapping_layouts != live.settings.mapping_layouts
+            {
+                self.modal = Some(Panel::new(
+                    self.catalog.frontend("Discard unsaved changes?"),
+                    vec![
+                        Item::new(Op::Cancel, self.catalog.frontend("Keep editing")),
+                        Item::new(Op::Discard, self.catalog.frontend("Discard")),
+                    ],
+                ));
+                return Signal::Stay;
+            }
+        }
+        let store = &*live.store;
         if let Source::Host {
             editor,
             manage,

@@ -101,16 +101,6 @@ impl Menu {
                 rows.push(item);
             }
         }
-        if matches!(self.source, Source::Global { .. }) {
-            rows.push(Item::new(
-                Op::Field(Field::Confirm),
-                self.catalog.get("common/confirm"),
-            ));
-            rows.push(Item::new(
-                Op::Field(Field::Cancel),
-                self.catalog.get("common/cancel"),
-            ));
-        }
         self.panel = Panel::new(screen.title.resolve(&self.catalog), rows);
         if let Some(field) = focus {
             self.panel.focus(&Op::Field(field))
@@ -140,7 +130,7 @@ impl Menu {
             return self.save(live);
         }
         if accept && field == Field::Cancel {
-            return Ok(self.back(live.store));
+            return Ok(self.back(live));
         }
         if !matches!(
             cmd,
@@ -454,6 +444,7 @@ impl Menu {
     pub(super) fn activate(&mut self, op: Op, live: &mut Live<'_>) -> io::Result<Signal> {
         match op {
             Op::Cancel => Ok(Signal::Stay),
+            Op::Discard => Ok(Signal::Close),
             Op::Select(field, index) => self.change(field, Edit::Select(index)),
             Op::EditLayout(index) => self.edit_layout(Op::Select(Field::MappingLayout, index)),
             Op::Adjust(forward) => {

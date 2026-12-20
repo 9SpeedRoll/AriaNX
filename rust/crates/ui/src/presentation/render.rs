@@ -26,6 +26,7 @@ pub(super) enum Op {
     TypeKey,
     ClearKey,
     Cancel,
+    Discard,
 }
 /// A sanitized presentation row. The operation stays private to the menu.
 pub struct Item {
@@ -141,6 +142,7 @@ pub struct View<'a> {
     pub tabs: Vec<&'static str>,
     pub tab: usize,
     pub footer: String,
+    pub save_shortcut: bool,
     /// Prompt, cancel caption, accept caption.
     pub confirm: Option<(&'a str, &'a str, &'a str)>,
 }
@@ -161,7 +163,7 @@ impl Menu {
             Some([
                 Item { op: Op::Cancel, .. },
                 Item {
-                    op: Op::Remove(_) | Op::Overwrite(_),
+                    op: Op::Remove(_) | Op::Overwrite(_) | Op::Discard,
                     ..
                 }
             ])
@@ -205,6 +207,7 @@ impl Menu {
             clean(&self.message, 256, false)
         };
         View {
+            save_shortcut: !tabs.is_empty() && self.message.is_empty(),
             title,
             rows: &panel.rows,
             selected: panel.focus,
@@ -322,7 +325,11 @@ impl Menu {
             return format!("{b} {cancel}  {a} {confirm}");
         }
         match &self.source {
-            Source::Global { .. } => format!("{b} {cancel}  L/R  < >  {a} {edit}  + {confirm}"),
+            Source::Global { .. } => format!(
+                "{b} {}  L/R  < >  {a} {edit}  + {}",
+                get("hints/back"),
+                self.catalog.frontend("Save")
+            ),
             Source::Host {
                 editor: Some(_), ..
             } => format!("{b} {cancel}  < >  {a} {edit}  + {confirm}"),

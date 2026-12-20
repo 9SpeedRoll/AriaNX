@@ -15,6 +15,10 @@ fn translated_pointer_modes_stay_distinct_and_quit_is_discoverable() {
                 "Advanced pointer options",
                 "Swap direct mouse buttons",
                 "Quit app",
+                "Save",
+                "Discard unsaved changes?",
+                "Keep editing",
+                "Discard",
             ] {
                 assert_ne!(catalog.frontend(key), key, "{code}");
             }
