@@ -134,11 +134,12 @@ impl Catalog {
     pub fn code(&self) -> &'static str {
         self.code
     }
+    pub(crate) fn translated(&self, path: &str) -> Option<&str> {
+        self.translation.as_ref().and_then(|doc| find(doc, path))
+    }
     pub fn get<'a>(&'a self, key: &'a str) -> &'a str {
         let path = key.strip_prefix("@i18n/").unwrap_or(key);
-        self.translation
-            .as_ref()
-            .and_then(|doc| find(doc, path))
+        self.translated(path)
             .or_else(|| find(&self.english, path))
             .unwrap_or(key)
     }

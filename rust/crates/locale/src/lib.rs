@@ -10,3 +10,4 @@ pub use keys::Key;
 pub use legends::KEYBOARD_LOCALES;
 mod layout;
 pub use layout::*;
+mod frontend;
