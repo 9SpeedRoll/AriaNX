@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use artemis_benchmark::PerformanceLite;
 use artemis_decoder::{
     ffmpeg::{Error, Frame},
-    Config,
+    Config, Platform,
 };
 use artemis_video::pacing::{FrameQueue, QueueStats};
 
@@ -78,6 +78,8 @@ pub(crate) struct Owner {
     pacing: Pacing,
     period: Duration,
     next: Duration,
+    empty_slot: bool,
+    reuse_after: Duration,
     last_log: Duration,
     lite: PerformanceLite,
 }
@@ -92,6 +94,8 @@ impl Owner {
             pacing: Pacing::default(),
             period: Duration::from_secs_f64(1.0 / 60.0),
             next: Duration::ZERO,
+            empty_slot: false,
+            reuse_after: Duration::ZERO,
             last_log: Duration::ZERO,
             lite: PerformanceLite::default(),
         }
@@ -127,6 +131,8 @@ impl Owner {
         self.retired.depth = 0;
         self.queue = None;
         self.next = Duration::ZERO;
+        self.empty_slot = false;
+        self.reuse_after = Duration::ZERO;
     }
 
     pub(crate) fn begin(&mut self, generation: u64, config: Config) -> Duration {
@@ -192,6 +198,32 @@ impl Owner {
         }
     }
 
+    fn draw_due(&mut self, now: Duration, platform: Platform, queued: bool) -> bool {
+        if platform != Platform::Switch || self.pacing != Pacing::LowLatency {
+            return self.due(now);
+        }
+        // AVFrameQueue::pop immediately selects the newest available picture.
+        // The Switch owner polls faster than refresh and submits no video on an
+        // empty draw. Keep counting misses at refresh rate, but let a newly
+        // decoded picture use that vacant slot. Rebase on actual selection so
+        // a late arrival cannot be followed by a second draw on the old tick.
+        if self.empty_slot && queued {
+            // The preceding selection could itself have been late, just
+            // before the empty tick. Respect that actual presentation too.
+            if now < self.reuse_after {
+                return false;
+            }
+            self.next = now + self.period;
+        } else if !self.due(now) {
+            return false;
+        }
+        self.empty_slot = !queued;
+        if queued {
+            self.reuse_after = now + self.period;
+        }
+        true
+    }
+
     // Ignore excess owner polls. A long stall advances to one real draw,
     // without replaying missed refreshes as a burst of empty draws.
     fn due(&mut self, now: Duration) -> bool {
@@ -251,7 +283,13 @@ impl Player {
             self.owner.clear();
             return Ok(None);
         }
-        if !self.owner.due(now) {
+        let queued = self.owner.pacing == Pacing::LowLatency
+            && self
+                .owner
+                .queue
+                .as_ref()
+                .is_some_and(|q| q.frames.stats().depth != 0);
+        if !self.owner.draw_due(now, Platform::current(), queued) {
             return Ok(None);
         }
         let cost = self
@@ -397,6 +435,98 @@ mod tests {
         assert_eq!(metrics.frame_loss_percent, 5.0);
         metrics.record_window(window);
         assert_eq!(metrics.frame_loss_percent, 0.0);
+    }
+
+    #[test]
+    fn switch_low_latency_reuses_a_missed_slot_once_then_spaces_presentations() {
+        let (_tx, receiver) = crate::switch_channel(3).unwrap();
+        let mut owner = Owner::new(&receiver);
+        owner.pacing = Pacing::LowLatency;
+        let period = owner.period;
+        let mut frames = FrameQueue::new(3, 60, owner.pacing);
+        let mut draw = |now, arriving: &[u32]| {
+            for frame in arriving {
+                frames.push(*frame, now, None);
+            }
+            if !owner.draw_due(now, Platform::Switch, frames.stats().depth != 0) {
+                return None;
+            }
+            frames.draw(now, None).map(|(id, _)| id)
+        };
+        let ms = Duration::from_millis;
+        assert_eq!(draw(Duration::ZERO, &[1]), Some(1));
+        assert_eq!(draw(period, &[]), None);
+        assert_eq!(draw(period + ms(1), &[]), None);
+        // Same immediate selection as AVFrameQueue::pop on the first draw
+        // after a miss. Do not keep the next frame waiting an extra 14.7 ms.
+        let late = period + ms(2);
+        assert_eq!(draw(late, &[2, 3]), Some(3));
+        assert_eq!(draw(late, &[4]), None);
+        assert_eq!(draw(period * 2, &[]), None);
+        assert_eq!(draw(late + period, &[]), Some(4));
+        // After a long stall, arrival just before a nominal tick cannot
+        // produce a back-to-back pair or backfill the skipped refreshes.
+        assert_eq!(draw(ms(1000), &[]), None);
+        let resume = ms(1000) + period - ms(1);
+        assert_eq!(draw(resume, &[5]), Some(5));
+        assert_eq!(draw(resume + ms(1), &[6]), None);
+        assert_eq!(draw(resume + period, &[]), Some(6));
+        let stats = frames.stats();
+        assert_eq!((stats.selected, stats.skipped, stats.empty), (5, 1, 2));
+        assert_eq!(stats.recoveries.within_2_ms, 1);
+    }
+
+    #[test]
+    fn empty_slot_recovery_does_not_retime_adaptive_or_queued_frames() {
+        let ms = Duration::from_millis;
+        for (platform, pacing, always_queued) in [
+            (Platform::Switch, Pacing::Adaptive, false),
+            (Platform::Switch, Pacing::LowLatency, true),
+            (Platform::Other, Pacing::LowLatency, false),
+        ] {
+            let (_tx, receiver) = crate::channel(3).unwrap();
+            let mut owner = Owner::new(&receiver);
+            owner.pacing = pacing;
+            let mut baseline = Owner::new(&receiver);
+            // Exercise jitter, repeated early polls and a stall. The original
+            // refresh clock remains the arbiter in all three cases.
+            for t in [0, 2, 16, 17, 19, 31, 34, 38, 51, 1000, 1002, 1017] {
+                let queued = always_queued || !matches!(t, 17 | 1000);
+                assert_eq!(
+                    owner.draw_due(ms(t), platform, queued),
+                    baseline.due(ms(t)),
+                    "{platform:?} {pacing:?} at {t}"
+                );
+                assert_eq!(owner.next, baseline.next);
+            }
+        }
+    }
+
+    #[test]
+    fn switch_late_selection_before_an_empty_tick_cannot_cause_a_burst() {
+        let (_tx, receiver) = crate::switch_channel(3).unwrap();
+        let mut owner = Owner::new(&receiver);
+        owner.pacing = Pacing::LowLatency;
+        let late = 2 * owner.period - Duration::from_millis(1);
+        assert!(owner.draw_due(Duration::ZERO, Platform::Switch, true));
+        assert!(owner.draw_due(late, Platform::Switch, true));
+        assert!(owner.draw_due(2 * owner.period, Platform::Switch, false));
+        assert!(!owner.draw_due(late + Duration::from_millis(2), Platform::Switch, true));
+        assert!(owner.draw_due(late + owner.period, Platform::Switch, true));
+    }
+
+    #[test]
+    fn switch_empty_slot_does_not_leak_across_a_decoder_reset() {
+        let (_tx, receiver) = crate::switch_channel(3).unwrap();
+        let mut owner = Owner::new(&receiver);
+        owner.pacing = Pacing::LowLatency;
+        assert!(owner.draw_due(Duration::ZERO, Platform::Switch, true));
+        assert!(owner.draw_due(owner.period, Platform::Switch, false));
+        owner.clear();
+        assert!(!owner.empty_slot);
+        assert_eq!(owner.reuse_after, Duration::ZERO);
+        assert!(owner.draw_due(Duration::ZERO, Platform::Switch, true));
+        assert!(!owner.draw_due(Duration::from_millis(1), Platform::Switch, true));
     }
 
     #[test]
