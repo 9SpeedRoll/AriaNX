@@ -17,13 +17,9 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let parent = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap()
-            .join("target");
-        fs::create_dir_all(&parent).unwrap();
-        let root = parent.join(format!("route-review-{}-{name}", std::process::id()));
+        // Native tests can run from another target directory with a read-only checkout.
+        let root =
+            std::env::temp_dir().join(format!("artemis-route-{}-{name}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let old = root.join("Moonlight-Switch");
         fs::create_dir(&old).unwrap();

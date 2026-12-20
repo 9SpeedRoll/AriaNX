@@ -10,6 +10,7 @@ on:
       - 'tests/**'
       - 'resources/**'
       - 'extern/moonlight-common-c'
+      - 'patches/moonlight-common-c-netbird-ports.patch'
       - '.github/workflows/rust-client.yml'
   push:
     branches: [main]
@@ -19,6 +20,7 @@ on:
       - 'tests/**'
       - 'resources/**'
       - 'extern/moonlight-common-c'
+      - 'patches/moonlight-common-c-netbird-ports.patch'
       - '.github/workflows/rust-client.yml'
 
 permissions:
@@ -105,4 +107,9 @@ jobs:
         shell: pwsh
         run: |
           $env:ARTEMIS_MBEDTLS_DIR = (Resolve-Path target/mbedtls).Path
-          cargo test --locked -p artemis-client --features native-stream,switch-remote,test-switch-transport --test connection --test pair_loopback --test native_loopback
+          cargo test --locked -p artemis-client --features native-stream,switch-remote,test-switch-transport --lib --test connection --test control --test pair_loopback --test native_loopback
+      - name: Check patched Switch RTSP port negotiation and refused UDP listeners
+        shell: pwsh
+        run: |
+          $env:ARTEMIS_MBEDTLS_DIR = (Resolve-Path target/mbedtls).Path
+          cargo test --locked -p artemis-client --features test-switch-rtsp,test-switch-transport --test native_loopback
