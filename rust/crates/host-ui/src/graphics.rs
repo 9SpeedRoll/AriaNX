@@ -84,9 +84,9 @@ fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
     // The renderer has three lines. Keep warnings visible even for long names.
     let message = match &prompt.effect {
         Effect::Quit { app_id, .. } => {
-            let name = model
-                .apps
-                .and_then(|s| s.apps.iter().find(|a| a.id == *app_id))
+            let name = prompt
+                .quit_app
+                .as_ref()
                 .map(|a| label(&a.name, 64))
                 .unwrap_or_else(|| format!("App #{app_id}"));
             format!("Quit this application?\n{name}\nUnsaved work may be lost.")

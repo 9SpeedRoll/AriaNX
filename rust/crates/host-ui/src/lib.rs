@@ -43,6 +43,27 @@ pub struct Connected<'a> {
     pub address: &'a str,
 }
 
+impl<'a> Connected<'a> {
+    // Check the full list, including entries hidden by search or title deduplication.
+    fn unique_app(self, id: i32) -> Option<&'a App> {
+        let mut matches = self.apps.iter().filter(|app| app.id == id);
+        let app = matches.next()?;
+        (id > 0 && !app.name.trim().is_empty() && matches.next().is_none()).then_some(app)
+    }
+
+    fn revalidate(self, selected: &mut App) -> bool {
+        let Some(fresh) = self.unique_app(selected.id) else {
+            return false;
+        };
+        if fresh.name != selected.name || fresh.uuid != selected.uuid {
+            return false;
+        }
+        // Apollo command positions may change without changing app identity.
+        selected.server_order = fresh.server_order;
+        true
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Model<'a> {
     pub hosts: &'a HostLibrary,
@@ -212,6 +233,9 @@ struct Prompt {
     label: String,
     identity: String,
     favorite_host: Option<Box<Host>>,
+    // Quit carries only an ID to the backend. Keep the actual presented
+    // identity here until the user accepts or dismisses the prompt.
+    quit_app: Option<App>,
     game_uuid: Option<String>,
     profile: Option<String>,
     effect: Effect,
@@ -440,12 +464,23 @@ impl Browser {
     }
 
     fn prompt(&mut self, model: Model<'_>, label: String, effect: Effect) -> Option<Effect> {
+        self.queue_prompt(model, label, effect, None)
+    }
+
+    fn queue_prompt(
+        &mut self,
+        model: Model<'_>,
+        label: String,
+        effect: Effect,
+        quit_app: Option<App>,
+    ) -> Option<Effect> {
         let host = model.hosts.list().get(self.host)?;
         self.prompt = Some(Prompt {
             label,
             identity: host.credential_id(),
             // The route can change without rotating the saved credential.
             favorite_host: (self.page == Page::Favorites).then(|| Box::new(host.clone())),
+            quit_app,
             game_uuid: model.apps.map(|s| s.info.current_game_uuid.clone()),
             profile: model
                 .profiles
@@ -471,6 +506,7 @@ impl Browser {
             ),
             identity: String::new(),
             favorite_host: None,
+            quit_app: None,
             game_uuid: None,
             profile: None,
             effect: Effect::RetryForgotten(address.to_owned()),
@@ -540,7 +576,7 @@ impl Browser {
     }
 
     fn confirm(&mut self, model: Model<'_>) -> Option<Effect> {
-        let p = self.prompt.take()?;
+        let mut p = self.prompt.take()?;
         if matches!(p.effect, Effect::RetryForgotten(_)) {
             return (matches!(self.page, Page::Hosts | Page::Discovery) && model.apps.is_none())
                 .then_some(p.effect);
@@ -555,14 +591,19 @@ impl Browser {
             && p.favorite_host.as_deref().is_none_or(|saved| saved == host)
             && profile == p.profile.as_deref()
             && p.game_uuid.as_deref() == info.map(|s| s.current_game_uuid.as_str())
-            && match &p.effect {
+            && match &mut p.effect {
                 Effect::VerifyRoute {
                     endpoint, address, ..
                 } => host
                     .endpoints
                     .get(*endpoint)
                     .is_some_and(|e| e.address.trim() == address),
-                Effect::Quit { app_id, .. } => info.is_some_and(|i| i.current_game == *app_id),
+                Effect::Quit { app_id, .. } => model.apps.is_some_and(|s| {
+                    s.info.current_game == *app_id
+                        && p.quit_app
+                            .as_mut()
+                            .is_some_and(|app| app.id == *app_id && s.revalidate(app))
+                }),
                 Effect::OpenFavorite { app, .. } | Effect::Forwarder { app, .. }
                     if p.favorite_host.is_some() =>
                 {
@@ -570,12 +611,10 @@ impl Browser {
                     matches.next().is_some_and(|f| f.selection() == *app)
                         && matches.next().is_none()
                 }
-                Effect::Forwarder { app, .. } => model.apps.is_some_and(|s| {
-                    s.apps.contains(app) && s.apps.iter().filter(|a| a.id == app.id).count() == 1
-                }),
+                Effect::Forwarder { app, .. } => model.apps.is_some_and(|s| s.revalidate(app)),
                 Effect::Launch(action) => model.apps.is_some_and(|s| {
                     let expected = if action.resume { action.app.id } else { 0 };
-                    s.info.current_game == expected && s.apps.contains(&action.app)
+                    s.info.current_game == expected && s.revalidate(&mut action.app)
                 }),
                 _ => true,
             };
@@ -596,19 +635,19 @@ impl Browser {
             self.notice = "No running app.";
             return None;
         }
-        let name = session
-            .apps
-            .iter()
-            .find(|a| a.id == app_id)
-            .map(|a| view::label(&a.name, 40))
-            .unwrap_or_else(|| format!("app #{app_id}"));
-        self.prompt(
+        let Some(app) = session.unique_app(app_id) else {
+            self.notice = "Invalid application ID.";
+            return None;
+        };
+        let name = view::label(&app.name, 40);
+        self.queue_prompt(
             model,
             format!("Quit {name}? Unsaved work may be lost."),
             Effect::Quit {
                 host: self.host,
                 app_id,
             },
+            Some(app.clone()),
         )
     }
 
@@ -837,8 +876,8 @@ impl Browser {
                     self.notice = "Select an application first.";
                     return None;
                 };
-                if app.id <= 0 || app.name.trim().is_empty() {
-                    self.notice = "Invalid application.";
+                if model.apps?.unique_app(app.id).is_none() {
+                    self.notice = "Invalid application ID.";
                     return None;
                 }
                 return self.prompt(
@@ -950,7 +989,7 @@ impl Browser {
                     self.notice = "Another app is running. Press - to quit it first.";
                     return None;
                 }
-                if app.id <= 0 {
+                if model.apps?.unique_app(app.id).is_none() {
                     self.notice = "Invalid application ID.";
                     return None;
                 }

@@ -349,6 +349,99 @@ fn stale_launch_quit_and_deleted_app_confirmations_are_rejected() {
 }
 
 #[test]
+fn refreshed_grid_cannot_change_what_the_user_confirmed() {
+    use artemis_display::Action;
+    // In a manual refresh the prompt can outlive the snapshot used to open it.
+    for (key, running) in [(MINUS, 1), (A, 0), (A, 1), (STICK_R, 0)] {
+        let mut f = Fixture::new();
+        f.info.current_game = running;
+        let original = f.apps[0].clone();
+        let renamed = App {
+            name: "Replacement".into(),
+            ..original.clone()
+        };
+        let new_uuid = App {
+            uuid: "different".into(),
+            ..original.clone()
+        };
+        for replacement in [
+            vec![],
+            vec![renamed.clone()],
+            vec![new_uuid],
+            vec![App {
+                id: 99,
+                ..original.clone()
+            }],
+            vec![original.clone(), renamed.clone()],
+            vec![original.clone(), original.clone()],
+        ] {
+            let mut ui = Browser::default();
+            ui.connected(0);
+            f.apps = vec![original.clone()];
+            assert_eq!(ui.input(key, f.model()), None);
+            let before = ui.display(f.model(), "").confirmation.unwrap().message;
+            assert!(before.contains(&original.name));
+            f.apps = replacement;
+            assert_eq!(
+                ui.display(f.model(), "").confirmation.unwrap().message,
+                before
+            );
+            assert!(ui.render(f.model()).contains(&original.name));
+            assert!(!ui.render_console(f.model()).contains(&renamed.name));
+            assert_eq!(ui.touch(Action::Confirm, f.model()), None);
+            assert!(ui.render(f.model()).contains("changed"));
+            assert!(ui.display(f.model(), "").confirmation.is_none());
+        }
+    }
+}
+
+#[test]
+fn reorder_alone_preserves_the_selected_app_and_uses_current_server_order() {
+    for (key, running) in [(MINUS, 1), (A, 0), (A, 1), (STICK_R, 0)] {
+        let mut f = Fixture::new();
+        f.info.current_game = running;
+        f.apps[0].uuid = "same".into();
+        let mut ui = Browser::default();
+        ui.connected(0);
+        assert_eq!(ui.input(key, f.model()), None);
+        f.apps.swap(0, 7);
+        f.apps[7].server_order = 8;
+        f.apps[0].server_order = 1;
+        let app = f.apps[7].clone();
+        let expected = match key {
+            MINUS => Effect::Quit { host: 0, app_id: 1 },
+            STICK_R => Effect::Forwarder { host: 0, app },
+            _ => Effect::Launch(LaunchAction {
+                host: 0,
+                app,
+                resume: running != 0,
+                input_only: false,
+            }),
+        };
+        assert_eq!(ui.input(A, f.model()), Some(expected));
+    }
+}
+
+#[test]
+fn unknown_or_ambiguous_running_ids_show_an_error_instead_of_a_prompt() {
+    let mut f = Fixture::new();
+    let mut ui = Browser::default();
+    ui.connected(0);
+    f.info.current_game = 99;
+    ui.input(MINUS, f.model());
+    assert!(ui.display(f.model(), "").confirmation.is_none());
+    assert!(ui.render(f.model()).contains("Invalid application ID."));
+    f.info.current_game = 1;
+    f.apps.push(f.apps[0].clone());
+    for key in [MINUS, A, STICK_R] {
+        ui.input(key, f.model());
+        let page = ui.display(f.model(), "");
+        assert!(page.confirmation.is_none());
+        assert!(page.footer.contains("Invalid application ID."));
+    }
+}
+
+#[test]
 fn authenticated_app_launch_resume_and_input_only() {
     let mut f = Fixture::new();
     let mut ui = Browser::default();
