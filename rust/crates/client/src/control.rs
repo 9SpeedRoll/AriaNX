@@ -418,11 +418,21 @@ impl<T: Transport> Connected<T> {
         Ok(running)
     }
 
+    /// Apollo reports the running app's catalog UUID. An ID may be reused
+    /// after a catalog edit. Older hosts can omit either UUID.
+    pub(crate) fn running_matches(&self, app: &App) -> bool {
+        app.id > 0
+            && self.info.current_game == app.id
+            && (self.info.current_game_uuid.is_empty()
+                || app.uuid.is_empty()
+                || self.info.current_game_uuid == app.uuid)
+    }
+
     /// /cancel has no app selector. Recheck the original selection and then
     /// the pinned session on the established route within one shutdown budget.
     pub fn cancel_on_exit(&mut self, app: &App) -> Result<()> {
         use std::time::{Duration, Instant};
-        if app.id <= 0 || self.info.current_game != app.id {
+        if !self.running_matches(app) {
             return Err("No confirmed stream to quit".into());
         }
         let budget = Duration::from_secs(2);

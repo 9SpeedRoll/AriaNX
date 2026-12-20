@@ -474,6 +474,46 @@ fn exit_quit_rejects_removed_renamed_reassigned_and_ambiguous_selections() {
 }
 
 #[test]
+fn exit_quit_requires_matching_running_and_catalog_uuids_when_available() {
+    let endpoint = Endpoint::direct("pc".parse().unwrap());
+    for (running_uuid, app_uuid, allowed) in [
+        ("original", "replacement", false),
+        ("original", "original", true),
+        ("original", "", true),
+        ("", "original", true),
+        ("", "", true),
+    ] {
+        let running = INFO.replace("0</currentgame>", "7</currentgame>").replace(
+            "</root>",
+            &format!("<currentgameuuid>{running_uuid}</currentgameuuid></root>"),
+        );
+        let list = format!(
+            r#"<root status_code="200"><App><ID>7</ID><AppTitle>Desktop</AppTitle><UUID>{app_uuid}</UUID></App></root>"#
+        );
+        let app = artemis_host::parse_app_list(&list).unwrap().remove(0);
+        let mut replies = vec![
+            ("http://pc:47989/serverinfo", running.clone()),
+            ("https://pc:47984/serverinfo", running.clone()),
+        ];
+        // Reused ID, unchanged title, and two different known UUIDs. Refuse
+        // locally before even requesting another catalog, let alone /cancel.
+        if allowed {
+            replies.extend([
+                ("https://pc:47984/applist", list),
+                ("https://pc:47984/serverinfo", running),
+                (
+                    "https://pc:47984/cancel",
+                    r#"<root status_code="200"><cancel>1</cancel></root>"#.into(),
+                ),
+            ]);
+        }
+        let mut host = endpoint.connect(Fixture::new(replies)).unwrap();
+        assert_eq!(host.cancel_on_exit(&app).is_ok(), allowed);
+        assert_eq!(host.info().current_game, if allowed { 0 } else { 7 });
+    }
+}
+
+#[test]
 fn exit_quit_checks_the_lease_on_every_bounded_pinned_request() {
     use artemis_client::control::Relay;
     use artemis_host::{App, Route};
@@ -520,10 +560,7 @@ fn exit_quit_checks_the_lease_on_every_bounded_pinned_request() {
     let running = INFO
         .replace("47984", "50000")
         .replace("0</currentgame>", "7</currentgame>")
-        .replace(
-            "</root>",
-            "<currentgameuuid>session</currentgameuuid></root>",
-        );
+        .replace("</root>", "<currentgameuuid>app</currentgameuuid></root>");
     let selected = App {
         id: 7,
         name: "Selected".into(),
@@ -576,7 +613,7 @@ fn exit_quit_checks_the_lease_on_every_bounded_pinned_request() {
         assert_eq!(host.info().current_game, if accepted { 0 } else { 7 });
         assert_eq!(
             host.info().current_game_uuid,
-            if accepted { "" } else { "session" }
+            if accepted { "" } else { "app" }
         );
     }
 }

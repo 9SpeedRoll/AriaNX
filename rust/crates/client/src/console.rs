@@ -655,7 +655,7 @@ impl Console {
             // Cancel requests have no app ID. Recheck over the pinned channel
             // immediately before sending, not just against the cached model.
             let result = target.connect_cancellable(&cancel).and_then(|mut host| {
-                if host.info().current_game != app_id || host.info().current_game_uuid != uuid {
+                if !host.running_matches(&app) || host.info().current_game_uuid != uuid {
                     return Err("Running app changed. Check Applications.".into());
                 }
                 // A host may recycle an ID without publishing a session UUID.
@@ -2496,11 +2496,21 @@ mod tests {
             respond(accept(&http), "serverinfo", &info);
             respond(tls(), "serverinfo", &info);
             let apps = r#"<root status_code="200"><App><ID>7</ID><AppTitle>Desktop</AppTitle></App></root>"#;
-            for (round, game) in [7, 7, 7, 7, 7, 8, 8, 7, 7, 7, 7, 0, 0, 0, 0]
+            for (round, game) in [7, 7, 7, 7, 7, 7, 7, 8, 8, 7, 7, 7, 7, 0, 0, 0, 0]
                 .into_iter()
                 .enumerate()
             {
                 let data = info.replace("0</currentgame>", &format!("{game}</currentgame>"));
+                // The pinned session still reports the original app. The
+                // catalog now assigns its ID and title to a different UUID.
+                let data = if round == 3 {
+                    data.replace(
+                        "</root>",
+                        "<currentgameuuid>original</currentgameuuid></root>",
+                    )
+                } else {
+                    data
+                };
                 respond(accept(&http), "serverinfo", &data);
                 if round == 1 {
                     // A valid TLS certificate alone is not pairing consent.
@@ -2513,10 +2523,15 @@ mod tests {
                 }
                 respond(tls(), "serverinfo", &data);
                 match round {
-                    3 | 5 => (), // UUID or ID changed. No /cancel.
+                    0 | 2 => respond(
+                        tls(),
+                        "applist",
+                        &apps.replace("</App>", "<UUID>replacement</UUID></App>"),
+                    ),
+                    3 | 5 | 7 => (), // Reused ID, changed session UUID or ID. No /cancel.
                     // Reassigned ID without a session UUID. No /cancel.
-                    8 => respond(tls(), "applist", &apps.replace("Desktop", "Other")),
-                    10 => {
+                    10 => respond(tls(), "applist", &apps.replace("Desktop", "Other")),
+                    12 => {
                         respond(tls(), "applist", apps);
                         respond(tls(), "serverinfo", &data);
                         respond(
@@ -2641,6 +2656,10 @@ mod tests {
         assert_eq!(app.id, 7);
         assert_eq!(profile.id, id);
         assert!(encrypted && !input_only);
+        assert_eq!(app.uuid, "replacement");
+        ui.quit_after_stream(7, "original".into()).unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("Running app changed"));
         ui.quit_after_stream(7, "old session".into()).unwrap();
         wait(&mut ui);
         assert!(ui.render().contains("Running app changed"));
