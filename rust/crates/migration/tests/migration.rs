@@ -22,7 +22,7 @@ impl Tree {
         let root = parent.join(format!("migration-{}-{name}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let old = root.join("Moonlight-Switch");
-        let new = root.join("Aria-Rust");
+        let new = root.join("AriaNX-Rust");
         fs::create_dir(&old).unwrap();
         Self { root, old, new }
     }
@@ -196,7 +196,7 @@ fn primary_profiles_take_precedence_over_an_unreadable_fallback() {
 fn oversized_normalized_fallback_cannot_publish_a_broken_installation() {
     let tree = Tree::new("expanded-fallback");
     fs::create_dir(&tree.new).unwrap();
-    fs::write(tree.new.join("Aria-Rust.nro"), b"existing").unwrap();
+    fs::write(tree.new.join("AriaNX-Rust.nro"), b"existing").unwrap();
     fs::write(tree.old.join("settings.json"), "{}").unwrap();
     fs::write(tree.old.join("artemis_motion.json"), "{}").unwrap();
     let fallback = tree.old.join("artemis_profiles.json");
@@ -208,7 +208,7 @@ fn oversized_normalized_fallback_cannot_publish_a_broken_installation() {
     assert_eq!(import().unwrap_err().kind(), ErrorKind::InvalidData);
     assert_eq!(fs::read_dir(&tree.new).unwrap().count(), 1);
     assert_eq!(
-        fs::read(tree.new.join("Aria-Rust.nro")).unwrap(),
+        fs::read(tree.new.join("AriaNX-Rust.nro")).unwrap(),
         b"existing"
     );
     assert_eq!(fs::read_to_string(&fallback).unwrap(), compact);

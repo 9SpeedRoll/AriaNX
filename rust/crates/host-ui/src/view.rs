@@ -26,7 +26,7 @@ impl Browser {
             return web.render(ansi);
         }
         let host = model.hosts.list().get(self.host);
-        let mut text = String::from("Aria-Rust\n");
+        let mut text = String::from("AriaNX-Rust\n");
         if !matches!(self.page, Page::Hosts | Page::Discovery | Page::Favorites) {
             if let Some(h) = host {
                 let _ = writeln!(

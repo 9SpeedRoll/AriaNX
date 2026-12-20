@@ -93,7 +93,7 @@ fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
             format!("Quit this application?\n{name}\nUnsaved work may be lost.")
         }
         Effect::Forwarder { app, .. } => format!(
-            "Create an hbmenu shortcut?\n{}\nCopies Aria-Rust to the SD card.",
+            "Create an hbmenu shortcut?\n{}\nCopies AriaNX-Rust to the SD card.",
             label(&app.name, 64)
         ),
         Effect::OpenFavorite { app, .. } => {
@@ -202,12 +202,12 @@ impl Browser {
             })
             .unwrap_or_default();
         let mut title = match self.page {
-            Page::Hosts => "Aria-Rust".to_owned(),
+            Page::Hosts => "AriaNX-Rust".to_owned(),
             Page::ImportSettings => "Import settings".to_owned(),
             Page::Favorites => "Favorites".to_owned(),
             Page::Discovery => "Find a host".to_owned(),
             Page::HostOptions | Page::Applications | Page::HostSettings => {
-                format!("Aria-Rust  /  {host_name}")
+                format!("AriaNX-Rust  /  {host_name}")
             }
         };
         if self.page == Page::Applications {

@@ -976,7 +976,9 @@ fn shortcut_from_app_grid_requires_confirmation_and_rechecks_identity() {
     ui.connected(0);
     let model = fixture.model();
     assert_eq!(ui.input(STICK_R, model), None);
-    assert!(ui.render(model).contains("hbmenu shortcut"));
+    let text = ui.render(model);
+    assert!(text.starts_with("AriaNX-Rust\n"));
+    assert!(text.contains("hbmenu shortcut") && text.contains("Copies AriaNX-Rust to SD."));
     assert_eq!(ui.input(B, model), None);
     assert!(ui.display(model, "").confirmation.is_none());
     ui.touch(Action::Focus(4), model);
@@ -984,7 +986,11 @@ fn shortcut_from_app_grid_requires_confirmation_and_rechecks_identity() {
     let tap = screen.hit_test(120, 516).unwrap();
     assert_eq!(ui.touch(tap, model), None);
     let dialog = ui.display(model, "").confirmation.unwrap();
+    assert!(screen.title.starts_with("AriaNX-Rust  /  "));
     assert!(dialog.message.contains("Title 04"));
+    assert!(dialog
+        .message
+        .contains("Copies AriaNX-Rust to the SD card."));
     assert_eq!(
         ui.touch(Action::Confirm, model),
         Some(Effect::Forwarder {

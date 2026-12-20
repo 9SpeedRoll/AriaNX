@@ -951,7 +951,7 @@ impl Browser {
                     return self.prompt(
                         model,
                         format!(
-                            "Create an hbmenu shortcut for {}? Copies Aria-Rust to SD.",
+                            "Create an hbmenu shortcut for {}? Copies AriaNX-Rust to SD.",
                             view::label(&app.name, 21)
                         ),
                         Effect::Forwarder {

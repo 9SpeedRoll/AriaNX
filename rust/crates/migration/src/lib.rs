@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const CURRENT: &str = "Aria-Rust";
+pub const CURRENT: &str = "AriaNX-Rust";
 const SETTINGS: &str = "settings.json";
 const PROFILES: [&str; 2] = ["profile.json", "artemis_profiles.json"];
 // Only import the sidecars validated by Settings::load.

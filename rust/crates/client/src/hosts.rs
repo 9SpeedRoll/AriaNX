@@ -70,7 +70,7 @@ impl Library {
                     .any(|source| name.eq_ignore_ascii_case(source.directory()))
             })
         {
-            return Err("Open Aria-Rust and import legacy settings explicitly".into());
+            return Err("Open AriaNX-Rust and import legacy settings explicitly".into());
         }
         let mut settings = Settings::load(&home)?;
         // The legacy flag describes a running session, never consent to start.
@@ -222,7 +222,7 @@ impl Library {
             .home
             .parent()
             .filter(|path| self.home == path.join(artemis_migration::CURRENT))
-            .ok_or("Import requires the Aria-Rust configuration folder")?;
+            .ok_or("Import requires the AriaNX-Rust configuration folder")?;
         let source = match source {
             IdentitySource::Artemis => Source::Artemis,
             IdentitySource::AriaNx => Source::AriaNx,

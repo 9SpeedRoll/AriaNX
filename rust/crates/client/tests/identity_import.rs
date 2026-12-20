@@ -16,7 +16,7 @@ fn browser_import_requires_consent_and_still_needs_a_pin() {
         .join(format!("identity-ui-{}", std::process::id()));
     fs::create_dir_all(root.parent().unwrap()).unwrap();
     fs::create_dir(&root).unwrap();
-    let home = root.join("Aria-Rust");
+    let home = root.join("AriaNX-Rust");
     let old = root.join("Moonlight-Switch");
     fs::create_dir_all(old.join("key")).unwrap();
     let id = Identity::generate().unwrap();
@@ -88,9 +88,9 @@ fn side_by_side_startup_import_and_subsequent_saves_leave_all_old_clients_untouc
         let root =
             std::env::temp_dir().join(format!("aria-isolated-{}-{index}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        let home = root.join("Aria-Rust");
+        let home = root.join("AriaNX-Rust");
         fs::create_dir(&home).unwrap();
-        fs::write(home.join("Aria-Rust.nro"), b"new binary").unwrap();
+        fs::write(home.join("AriaNX-Rust.nro"), b"new binary").unwrap();
         for old in IdentitySource::ALL {
             let dir = root.join(old.directory());
             fs::create_dir_all(dir.join("key")).unwrap();
@@ -127,7 +127,7 @@ fn side_by_side_startup_import_and_subsequent_saves_leave_all_old_clients_untouc
 
         // Use the same R and touchscreen routes as the Switch browser.
         let page = ui.page();
-        assert_eq!(page.title, "Aria-Rust");
+        assert_eq!(page.title, "AriaNX-Rust");
         assert_eq!(page.tabs[3], "Import settings");
         ui.touch(Action::Tab(3)).unwrap();
         assert_eq!(ui.page().rows[index].label, source.directory());
@@ -194,7 +194,10 @@ fn side_by_side_startup_import_and_subsequent_saves_leave_all_old_clients_untouc
         assert_eq!(reopened.hosts.list()[0].hostname, "New host");
         assert_eq!(reopened.profiles.active().unwrap().name, "New profile");
         assert_eq!(credentials::load_pin(&slot).unwrap(), b"new pin");
-        assert_eq!(fs::read(home.join("Aria-Rust.nro")).unwrap(), b"new binary");
+        assert_eq!(
+            fs::read(home.join("AriaNX-Rust.nro")).unwrap(),
+            b"new binary"
+        );
         drop(reopened);
         assert!(originals() == before);
         fs::remove_dir_all(root).unwrap();
