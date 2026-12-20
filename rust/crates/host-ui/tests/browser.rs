@@ -319,6 +319,18 @@ fn favorites_search_paging_and_apollo_order() {
 }
 
 #[test]
+fn search_preserves_unicode_spaces_when_filtering_the_grid() {
+    let mut f = Fixture::new();
+    f.apps[1].name = "\u{3000}Title 02".into();
+    let mut ui = Browser::default();
+    ui.connected(0);
+    ui.search(" \t\u{3000}Title\x0b");
+    assert_eq!(ui.query(), "\u{3000}Title");
+    assert_eq!(ui.display(f.model(), "").rows.len(), 2); // profile and one match
+    assert!(matches!(ui.input(X, f.model()), Some(Effect::Favorite {app, ..}) if app.id == 2));
+}
+
+#[test]
 fn stale_launch_quit_and_deleted_app_confirmations_are_rejected() {
     let mut f = Fixture::new();
     let mut ui = Browser::default();

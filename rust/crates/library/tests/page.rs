@@ -43,6 +43,28 @@ fn apollo_order_and_running_app_survive_dedup_and_search() {
 }
 
 #[test]
+fn ascii_spacing_folds_only_in_title_keys_and_search_edges() {
+    let apps = [
+        app("Game Name", 1),
+        app("GAME\x0bName", 2),
+        app("Game\u{a0}Name", 3),
+        app("\u{3000}Game Name", 4),
+    ];
+    let host = Host::default();
+    let ids = |query| {
+        app_page(&apps, &host, 2, true, query, 0)
+            .visible
+            .into_iter()
+            .map(|a| a.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(" \t\r\n\x0b\x0c"), [2, 3, 4]);
+    assert_eq!(ids("\x0bGame Name\t"), [1, 4]);
+    assert_eq!(ids("\u{3000}Game"), [4]);
+    assert_eq!(ids("Game\u{a0}"), [3]);
+}
+
+#[test]
 fn pages_extend_in_place_and_respect_exact_boundaries() {
     let apps = (1..=91).map(|n| app("", n)).collect::<Vec<_>>();
     let host = Host::default();

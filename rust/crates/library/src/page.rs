@@ -19,6 +19,16 @@ impl AppPage<'_> {
     }
 }
 
+// AppLibraryPaging.hpp and AppListView use byte-wise std::isspace in
+// the C locale. This includes vertical tab and leaves UTF-8 spaces intact.
+fn app_space(c: char) -> bool {
+    matches!(c, ' ' | '\t'..='\r')
+}
+
+pub fn trim_app_search(query: &str) -> &str {
+    query.trim_matches(app_space)
+}
+
 /// Build the visible prefix of the current search. Apollo keeps host order.
 /// Deduplication picks the running ID, then a favorite, then the first match.
 pub fn app_page<'a>(
@@ -29,7 +39,7 @@ pub fn app_page<'a>(
     query: &str,
     limit: usize,
 ) -> AppPage<'a> {
-    let needle = query.trim().to_ascii_lowercase();
+    let needle = trim_app_search(query).to_ascii_lowercase();
     let favorites: HashSet<i32> = host.favorites.iter().map(|f| f.id).collect();
     let priority = |app: &App| (app.id == current_game, favorites.contains(&app.id));
     let running = apps
@@ -47,7 +57,8 @@ pub fn app_page<'a>(
     for app in matches {
         let mut key = app
             .name
-            .split_ascii_whitespace()
+            .split(app_space)
+            .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" ")
             .to_ascii_lowercase();

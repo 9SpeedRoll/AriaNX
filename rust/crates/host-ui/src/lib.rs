@@ -11,7 +11,7 @@ use artemis_discovery::{
     DiscoveryCandidate,
 };
 use artemis_host::{App, ServerInfo};
-use artemis_library::{app_page, Favorite, Host, HostLibrary, PAGE_SIZE};
+use artemis_library::{app_page, trim_app_search, Favorite, Host, HostLibrary, PAGE_SIZE};
 use artemis_settings::ProfileStore;
 pub use web::{console_url, Run, WebConfig};
 
@@ -353,8 +353,7 @@ impl Browser {
         if self.page != Page::Applications || self.prompt.is_some() {
             return;
         }
-        self.filter = query
-            .trim()
+        self.filter = trim_app_search(query)
             .chars()
             .filter(|c| !c.is_control())
             .take(128)
