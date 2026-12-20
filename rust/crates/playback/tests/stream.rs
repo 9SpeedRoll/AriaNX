@@ -36,6 +36,69 @@ fn submit(tx: &impl VideoRenderer, idr: bool, bytes: &[u8], pts: u64) -> DecodeR
 }
 
 #[test]
+fn switch_burst_room_preserves_depth_and_requires_an_idr_after_real_overflow() {
+    use artemis_playback::switch_channel;
+    assert!(switch_channel(0).is_none() && switch_channel(17).is_none());
+    for (depth, capacity) in [(1, 6), (2, 7), (3, 8), (5, 10), (16, 16)] {
+        let (tx, mut rx) = switch_channel(depth).unwrap();
+        assert_eq!(tx.setup(format()), 0);
+        tx.start();
+        assert!(matches!(submit(&tx, true, b"IDR", 1), DecodeResult::Ok));
+        let first = rx.pop().unwrap();
+        assert_eq!(usize::from(first.config.queue_depth), depth);
+        for n in 0..capacity {
+            assert!(matches!(
+                submit(&tx, false, b"delta", n + 2),
+                DecodeResult::Ok
+            ));
+        }
+        assert!(rx.is_current(first.generation));
+        assert_eq!(rx.metrics().pending_packets as u64, capacity);
+        assert!(matches!(
+            submit(&tx, false, b"delta", 30),
+            DecodeResult::NeedIdr
+        ));
+        assert!(!rx.is_current(first.generation));
+        assert_eq!(rx.metrics().discarded_packets, capacity);
+        assert!(rx.pop().is_none());
+        assert!(matches!(
+            submit(&tx, false, b"delta", 31),
+            DecodeResult::NeedIdr
+        ));
+        assert!(matches!(submit(&tx, true, b"IDR", 32), DecodeResult::Ok));
+        assert_eq!(rx.pop().unwrap().number, 32);
+    }
+}
+
+#[test]
+fn switch_4k_still_rejects_a_fragmented_unit_at_one_mebibyte() {
+    use artemis_decoder::MAX_PACKET_BYTES;
+    let (tx, mut rx) = artemis_playback::switch_channel(1).unwrap();
+    assert_eq!(
+        tx.setup(VideoFormat {
+            width: 3840,
+            height: 2160,
+            fps: 60,
+            ..format()
+        }),
+        0
+    );
+    tx.start();
+    let data = vec![7; MAX_PACKET_BYTES];
+    let valid = &data[..MAX_PACKET_BYTES - 1];
+    assert!(matches!(submit(&tx, true, valid, 1), DecodeResult::Ok));
+    let first = rx.pop().unwrap();
+    assert_eq!(first.bytes, valid);
+    assert!(matches!(
+        submit(&tx, false, &data, 2),
+        DecodeResult::NeedIdr
+    ));
+    assert!(!rx.is_current(first.generation));
+    assert!(rx.pop().is_none());
+    assert!(matches!(submit(&tx, true, valid, 3), DecodeResult::Ok));
+}
+
+#[test]
 fn callback_buffers_are_owned_and_cleanup_invalidates_pending_packets() {
     let (tx, mut rx) = channel(2).unwrap();
     assert_eq!(tx.capabilities() >> 24, 4);

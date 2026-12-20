@@ -99,6 +99,31 @@ mod native {
     }
 
     #[test]
+    fn switch_one_frame_profile_decodes_a_burst_without_buffering_an_extra_picture() {
+        let (tx, rx) = artemis_playback::switch_channel(1).unwrap();
+        setup(&tx);
+        let mut player = Player::new(
+            rx,
+            Options {
+                threads: 1,
+                low_delay: false,
+                ..Options::default()
+            },
+        );
+        player.set_pacing(Pacing::LowLatency, 60);
+        burst(&tx, 1);
+        let next = player.pump_scheduled().unwrap().unwrap();
+        assert_eq!(next.frame.pts(), Some(200));
+        let metrics = player.metrics();
+        assert_eq!(metrics.discarded_packets, 0);
+        assert_eq!(metrics.snapshot.queue_target, 0);
+        assert_eq!(metrics.snapshot.queue.skipped, 1);
+        assert!(player.can_redraw(&next));
+        tx.stop();
+        assert!(!player.can_redraw(&next));
+    }
+
+    #[test]
     fn delayed_frames_match_their_own_packet_and_transport_clock() {
         let (tx, mut player) = player();
         burst(&tx, 1);

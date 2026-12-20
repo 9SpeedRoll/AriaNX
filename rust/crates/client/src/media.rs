@@ -328,7 +328,7 @@ pub fn play(
         controllers: pads.sample(0).controllers,
     };
     let (renderer, receiver) =
-        artemis_playback::channel(profile.frames_queue_size.clamp(1, 16) as usize)
+        artemis_playback::switch_channel(profile.frames_queue_size.clamp(1, 16) as usize)
             .ok_or("Invalid video queue length")?;
     let mut video = Video {
         display: None,

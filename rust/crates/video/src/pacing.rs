@@ -84,6 +84,12 @@ struct Queued<T> {
     deadline: Duration,
 }
 
+/// Match AVFrameQueue::capacityFor. This is a hard burst limit, independent
+/// of the smaller playout target selected by the pacing policy.
+pub fn burst_capacity(depth: usize) -> usize {
+    depth.max(1).saturating_add(5)
+}
+
 pub struct FrameQueue<T> {
     queue: VecDeque<Queued<T>>,
     limit: usize,
@@ -102,7 +108,7 @@ impl<T> FrameQueue<T> {
         let max_buffer = if mode == Pacing::LowLatency { 1 } else { 2 };
         Self {
             queue: VecDeque::new(),
-            limit: depth.max(1).saturating_add(5),
+            limit: burst_capacity(depth),
             target: depth.saturating_sub(1).min(max_buffer),
             fps,
             mode,

@@ -62,7 +62,10 @@ impl State {
 }
 
 /// Move this handle into Stream::connect. It never owns a native decoder.
-pub struct Renderer(Weak<Mutex<State>>);
+pub struct Renderer {
+    state: Weak<Mutex<State>>,
+    switch_depth: Option<u16>,
+}
 
 /// Create and drive this half on the thread that owns the decoder.
 pub struct Receiver {
@@ -70,10 +73,26 @@ pub struct Receiver {
     _owner: PhantomData<Rc<()>>,
 }
 
+const MAX_CAPACITY: usize = 16;
+
+/// The Switch decoder runs on the UI thread. Admit the same burst that the
+/// callback-thread C++ decoder could pass to AVFrameQueue between draws.
+/// Keep the profile depth separate so spare slots do not delay playout.
+#[cfg(feature = "stream")]
+pub fn switch_channel(depth: usize) -> Option<(Renderer, Receiver)> {
+    if !(1..=MAX_CAPACITY).contains(&depth) {
+        return None;
+    }
+    let capacity = artemis_video::pacing::burst_capacity(depth).min(MAX_CAPACITY);
+    let (mut renderer, receiver) = channel(capacity)?;
+    renderer.switch_depth = Some(depth as u16);
+    Some((renderer, receiver))
+}
+
 /// Capacity is measured in complete compressed pictures. At most one additional
 /// packet can be under decode when the queue is full.
 pub fn channel(capacity: usize) -> Option<(Renderer, Receiver)> {
-    if !(1..=16).contains(&capacity) {
+    if !(1..=MAX_CAPACITY).contains(&capacity) {
         return None;
     }
     let state = Arc::new(Mutex::new(State {
@@ -89,7 +108,10 @@ pub fn channel(capacity: usize) -> Option<(Renderer, Receiver)> {
         generation: 0,
     }));
     Some((
-        Renderer(Arc::downgrade(&state)),
+        Renderer {
+            state: Arc::downgrade(&state),
+            switch_depth: None,
+        },
         Receiver {
             state,
             _owner: PhantomData,
@@ -112,7 +134,7 @@ impl Renderer {
         height: i32,
         fps: i32,
     ) -> bool {
-        let Some(state) = self.0.upgrade() else {
+        let Some(state) = self.state.upgrade() else {
             return false;
         };
         let mut state = state.lock();
@@ -137,7 +159,7 @@ impl Renderer {
         }
         let mut config = Config::new(format, width as u32, height as u32);
         config.fps = fps as u32;
-        config.queue_depth = state.capacity as u16;
+        config.queue_depth = self.switch_depth.unwrap_or(state.capacity as u16);
         #[cfg(feature = "stream")]
         state.telemetry.configure(config.fps);
         // A fresh Switch setup can open NVTEGRA again. Packet loss and
@@ -150,7 +172,7 @@ impl Renderer {
     }
 
     pub fn begin(&self) {
-        if let Some(state) = self.0.upgrade() {
+        if let Some(state) = self.state.upgrade() {
             let mut state = state.lock();
             state.running = state.config.is_some();
         }
@@ -183,7 +205,7 @@ impl Renderer {
         fragments: impl Iterator<Item = &'a [u8]>,
         #[cfg(feature = "stream")] mut metadata: Option<telemetry::Transport>,
     ) -> bool {
-        let Some(state) = self.0.upgrade() else {
+        let Some(state) = self.state.upgrade() else {
             return false;
         };
         let (generation, config) = {
@@ -208,15 +230,26 @@ impl Renderer {
             state.copying = true;
             (state.generation, config)
         };
+        // The native callback already counted its fragments. Avoid geometric
+        // capacity growth on large Switch pictures, including high-bitrate IDRs.
+        #[cfg(feature = "stream")]
+        let expected = metadata
+            .filter(|_| self.switch_depth.is_some())
+            .map_or(0, |unit| unit.bytes);
+        #[cfg(not(feature = "stream"))]
+        let expected = 0;
         let mut bytes = Vec::new();
-        for fragment in fragments {
-            if fragment.len() >= MAX_PACKET_BYTES - bytes.len()
-                || bytes.try_reserve(fragment.len()).is_err()
-            {
-                bytes.clear();
-                break;
+        if expected < MAX_PACKET_BYTES as u64 && bytes.try_reserve_exact(expected as usize).is_ok()
+        {
+            for fragment in fragments {
+                if fragment.len() >= MAX_PACKET_BYTES - bytes.len()
+                    || bytes.try_reserve(fragment.len()).is_err()
+                {
+                    bytes.clear();
+                    break;
+                }
+                bytes.extend_from_slice(fragment);
             }
-            bytes.extend_from_slice(fragment);
         }
         let mut state = state.lock();
         if state.generation != generation {
@@ -257,7 +290,7 @@ impl Renderer {
     }
 
     pub fn halt(&self) {
-        if let Some(state) = self.0.upgrade() {
+        if let Some(state) = self.state.upgrade() {
             let mut state = state.lock();
             state.reset();
             state.running = false;
