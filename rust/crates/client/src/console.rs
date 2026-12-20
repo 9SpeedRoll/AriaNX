@@ -543,8 +543,7 @@ impl Console {
 
     fn checked_quit(&mut self, index: usize, app_id: i32, uuid: String) -> Result<()> {
         let apps = self.apps.as_ref().ok_or("Not connected")?;
-        let mut matches = apps.apps.iter().filter(|app| app.id == app_id);
-        let Some(app) = matches.next().filter(|_| matches.next().is_none()).cloned() else {
+        let Some(app) = App::unique(&apps.apps, app_id).cloned() else {
             self.refresh()?;
             return Err("Running app changed. Check Applications.".into());
         };

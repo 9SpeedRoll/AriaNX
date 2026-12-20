@@ -509,6 +509,7 @@ fn missing_reassigned_or_ambiguous_apps_do_not_launch() {
         app.replace("original", "new"),
         app.replace("Selected", "Other"),
         app.repeat(2),
+        format!("{app}{}", app.replace(">7<", ">8<")),
     ] {
         let mut host = endpoint
             .connect(Fixture::new(vec![

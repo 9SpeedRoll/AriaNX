@@ -46,18 +46,13 @@ pub struct Connected<'a> {
 impl<'a> Connected<'a> {
     // Check the full list, including entries hidden by search or title deduplication.
     fn unique_app(self, id: i32) -> Option<&'a App> {
-        let mut matches = self.apps.iter().filter(|app| app.id == id);
-        let app = matches.next()?;
-        (id > 0 && !app.name.trim().is_empty() && matches.next().is_none()).then_some(app)
+        App::unique(self.apps, id)
     }
 
     fn revalidate(self, selected: &mut App) -> bool {
-        let Some(fresh) = self.unique_app(selected.id) else {
+        let Some(fresh) = selected.resolve_in(self.apps) else {
             return false;
         };
-        if fresh.name != selected.name || fresh.uuid != selected.uuid {
-            return false;
-        }
         // Apollo command positions may change without changing app identity.
         selected.server_order = fresh.server_order;
         true

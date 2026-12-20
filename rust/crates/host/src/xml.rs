@@ -75,6 +75,32 @@ pub struct App {
     pub server_order: usize,
 }
 
+impl App {
+    /// Resolve the complete authenticated list before filtering, sorting or
+    /// paging it. Legacy hosts may omit UUIDs. A supplied UUID, like an ID,
+    /// must refer to only one entry.
+    pub fn unique(apps: &[Self], id: i32) -> Option<&Self> {
+        let mut matches = apps.iter().filter(|app| app.id == id);
+        let app = matches.next()?;
+        if id <= 0 || app.name.trim().is_empty() || matches.next().is_some() {
+            return None;
+        }
+        if !app.uuid.is_empty()
+            && apps
+                .iter()
+                .any(|other| other.id != id && other.uuid == app.uuid)
+        {
+            return None;
+        }
+        Some(app)
+    }
+
+    /// Reordering changes the host's position, never the selected identity.
+    pub fn resolve_in<'a>(&self, apps: &'a [Self]) -> Option<&'a Self> {
+        Self::unique(apps, self.id).filter(|a| a.name == self.name && a.uuid == self.uuid)
+    }
+}
+
 /// Preserve server order for Apollo command and app associations.
 pub fn parse_app_list(xml: &str) -> Result<Vec<App>, Error> {
     let doc = response(xml)?;

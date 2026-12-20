@@ -425,13 +425,7 @@ impl<T: Transport> Connected<T> {
         let apps = host::parse_app_list(&exit_request(Request::app_list(self.route()))?)?;
         // A reordered catalog is harmless. A reused ID or a second entry
         // claiming the selected UUID leaves the application ambiguous.
-        let mut matches = apps.iter().filter(|candidate| {
-            candidate.id == app.id || (!app.uuid.is_empty() && candidate.uuid == app.uuid)
-        });
-        if !matches.next().is_some_and(|candidate| {
-            candidate.id == app.id && candidate.name == app.name && candidate.uuid == app.uuid
-        }) || matches.next().is_some()
-        {
+        if app.resolve_in(&apps).is_none() {
             return Err("Application changed before exit".into());
         }
         let fresh =
@@ -486,8 +480,8 @@ impl<T: Transport> Connected<T> {
         self.issue_launch(options, key, common_query, cancel, || {})
     }
 
-    /// /resume has no app selector. Recheck the selected entry and then the
-    /// running session over the same pinned channel before sending one command.
+    /// /resume and /cancel have no app selector. Recheck the selected entry
+    /// and then the running session over the same pinned channel.
     /// In particular, a stale resume must never turn into a fresh launch.
     pub(crate) fn revalidate_launch(
         &mut self,
@@ -501,12 +495,14 @@ impl<T: Transport> Connected<T> {
             return Err("Invalid app or another app is running".into());
         }
         let apps = self.apps_cancellable(cancel)?;
-        let mut matches = apps.iter().filter(|a| a.id == id);
-        let app = matches
-            .next()
-            .ok_or("Application removed. Refresh and try again.")?;
-        if matches.next().is_some()
-            || expected.is_some_and(|a| a.name != app.name || a.uuid != app.uuid)
+        let app = App::unique(&apps, id).ok_or_else(|| {
+            if apps.iter().any(|app| app.id == id) {
+                "Application changed. Refresh and try again."
+            } else {
+                "Application removed. Refresh and try again."
+            }
+        })?;
+        if expected.is_some_and(|a| a.id != id || a.name != app.name || a.uuid != app.uuid)
             || uuid.is_some_and(|v| v != app.uuid)
         {
             return Err("Application changed. Refresh and try again.".into());

@@ -233,7 +233,7 @@ impl Pending {
                 return None;
             }
         }
-        let app = only(apps.iter().filter(|a| a.id == self.request.app_id))?;
+        let app = App::unique(apps, self.request.app_id)?;
         if !self.request.app_name.is_empty() && app.name != self.request.app_name {
             return None;
         }
