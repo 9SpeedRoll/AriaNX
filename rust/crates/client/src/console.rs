@@ -72,6 +72,7 @@ enum Reply {
 struct Pending {
     task: JoinHandle<Result<Reply>>,
     cancel: Cancellation,
+    pairing: Option<(String, String)>,
     reload: Reload,
     notice: Option<String>,
 }
@@ -375,11 +376,41 @@ impl Console {
         self.pending = Some(Pending {
             task,
             cancel,
+            pairing: None,
             reload: Reload::Other,
             notice: None,
         });
         self.message = message.into();
         Ok(())
+    }
+
+    /// One prompt per worker. A redraw or a busy input cannot mint another PIN.
+    fn authenticate(
+        &mut self,
+        address: String,
+        needs_pin: bool,
+        work: impl FnOnce(Option<String>, Cancellation) -> Result<Reply> + Send + 'static,
+    ) -> Result<()> {
+        if self.pending.is_some() {
+            return Err("Already busy".into());
+        }
+        let pin = needs_pin.then(generate_pin).transpose()?;
+        let prompt = pin.as_ref().map(|code| (address, code.clone()));
+        let message = if needs_pin {
+            ""
+        } else {
+            "Verifying host certificate...    B  Cancel"
+        };
+        self.start(message, move |cancel| work(pin, cancel))?;
+        self.pending.as_mut().unwrap().pairing = prompt;
+        Ok(())
+    }
+
+    /// The code is empty once the server replies and verification begins.
+    pub fn pairing(&self) -> Option<(&str, &str)> {
+        let pending = self.pending.as_ref().filter(|p| !p.cancel.cancelled())?;
+        let (address, pin) = pending.pairing.as_ref()?;
+        Some((address, if pending.cancel.verifying() { "" } else { pin }))
     }
 
     fn add(&mut self, input: AddInput) -> Result<()> {
@@ -480,14 +511,18 @@ impl Console {
         if !renew && target.has_pin()? {
             return self.load_apps(index);
         }
-        let pin = generate_pin()?;
         let snapshot = target.clone();
-        self.start(
-            format!("Enter {pin} on the host.    B  Cancel"),
-            move |cancel| {
+        self.authenticate(
+            target.pairing_address().to_owned(),
+            true,
+            move |pin, cancel| {
                 Ok(Reply::Paired(
                     index,
-                    Box::new(target.stage_pair(&pin, cancel, renew)?),
+                    Box::new(target.stage_pair(
+                        pin.as_deref().ok_or("Missing PIN")?,
+                        cancel,
+                        renew,
+                    )?),
                 ))
             },
         )?;
@@ -640,7 +675,18 @@ impl Console {
             }
             return false;
         }
-        if !self.pending.as_ref().is_some_and(|p| p.task.is_finished()) {
+        let Some(worker) = self.pending.as_mut() else {
+            return false;
+        };
+        if !worker.task.is_finished() {
+            if worker.cancel.verifying() {
+                if let Some((_, pin)) = &mut worker.pairing {
+                    if !pin.is_empty() {
+                        pin.clear();
+                        return true;
+                    }
+                }
+            }
             return false;
         }
         // A fast operation can finish between the platform's periodic polls.
@@ -704,20 +750,17 @@ impl Console {
                 self.message = "Saved host".into();
             }
             Reply::CheckAdd(addition) => {
-                let pin = (!addition.target.has_pin()?)
-                    .then(generate_pin)
-                    .transpose()?;
-                let message = pin.as_ref().map_or_else(
-                    || "Verifying host certificate...    B  Cancel".to_owned(),
-                    |pin| format!("Enter {pin} on the host.    B  Cancel"),
-                );
-                self.start(message, move |cancel| {
-                    Ok(match addition.authenticate(pin, cancel)? {
-                        AddOutcome::Host(host) => Reply::Found(host),
-                        AddOutcome::Paired(host, pin) => Reply::PairAdded(host, pin),
-                        AddOutcome::Review(review) => Reply::Forgotten(review),
-                    })
-                })?;
+                self.authenticate(
+                    addition.target.pairing_address().to_owned(),
+                    !addition.target.has_pin()?,
+                    move |pin, cancel| {
+                        Ok(match addition.authenticate(pin, cancel)? {
+                            AddOutcome::Host(host) => Reply::Found(host),
+                            AddOutcome::Paired(host, pin) => Reply::PairAdded(host, pin),
+                            AddOutcome::Review(review) => Reply::Forgotten(review),
+                        })
+                    },
+                )?;
             }
             Reply::Forgotten(review) => {
                 review.check(&self.library)?;
@@ -1077,11 +1120,11 @@ impl Console {
                     return Err("Host address changed".into());
                 }
                 review.check(&self.library)?;
-                let pin = generate_pin()?;
-                self.start(
-                    format!("Enter {pin} on the host.    B  Cancel"),
-                    move |cancel| Ok(Reply::Recovered(Box::new(review.pair(&pin, cancel)?))),
-                )?;
+                self.authenticate(address, true, move |pin, cancel| {
+                    Ok(Reply::Recovered(Box::new(
+                        review.pair(pin.as_deref().ok_or("Missing PIN")?, cancel)?,
+                    )))
+                })?;
             }
             Effect::ImportSettings(source) => {
                 self.library.import_settings(source)?;
@@ -1122,12 +1165,7 @@ impl Console {
                     return Err("VPN route changed".into());
                 }
                 review.check_selection(&self.library)?;
-                let pin = pair.then(generate_pin).transpose()?;
-                let status = pin.as_ref().map_or_else(
-                    || "Verifying host certificate...    B  Cancel".to_owned(),
-                    |pin| format!("Enter {pin} on the host.    B  Cancel"),
-                );
-                self.start(status, move |cancel| {
+                self.authenticate(address, pair, move |pin, cancel| {
                     Ok(Reply::RouteVerified(Box::new(
                         review.verify(pin.as_deref(), cancel)?,
                     )))
@@ -1249,6 +1287,15 @@ impl Console {
 
     /// Set ansi for the libnx console. Plain desktop output preserves Unicode.
     pub fn render_text(&self, ansi: bool) -> String {
+        if let Some((host, pin)) = self.pairing() {
+            let clear = if ansi { "\x1b[2J\x1b[H" } else { "" };
+            let prompt = if pin.is_empty() {
+                "Verifying host certificate...".to_owned()
+            } else {
+                format!("Enter {pin} on the host.")
+            };
+            return format!("{clear}Pair up\n\n{host}\n\n{prompt}\n\nB  Cancel\n");
+        }
         if let Some(dialog) = self.stream_dialog(ansi) {
             let clear = if ansi { "\x1b[2J\x1b[H" } else { "" };
             return format!(
@@ -1557,9 +1604,16 @@ mod tests {
             assert!(Instant::now() < until);
             thread::sleep(Duration::from_millis(2));
         }
-        assert!(ui.message.starts_with("Enter "), "{}", ui.message);
+        let code = ui.pairing().unwrap().1.to_owned();
+        assert_eq!(code.len(), 4);
+        assert!(ui.message.is_empty());
+        assert!(ui
+            .authenticate(address.clone(), true, |_, _| unreachable!())
+            .is_err());
+        assert_eq!(ui.pairing().unwrap().1, code);
         assert!(ui.library.hosts.list().is_empty());
         ui.input(B).unwrap();
+        assert!(ui.pairing().is_none());
         drop(http);
         wait(&mut ui);
         assert!(ui.library.hosts.list().is_empty() && home.open().library.hosts.list().is_empty());

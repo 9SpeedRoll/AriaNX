@@ -28,10 +28,16 @@ impl Link {
 pub struct Cancellation {
     link: Link,
     claimed: Arc<OnceLock<()>>,
+    certificate_received: Arc<OnceLock<()>>,
     outcome: Arc<OnceLock<bool>>,
 }
 
 impl Cancellation {
+    /// Progress only. This is not proof of a successful pairing.
+    pub(crate) fn verifying(&self) -> bool {
+        self.certificate_received.get().is_some()
+    }
+
     pub fn cancel(&self) -> bool {
         self.outcome.set(true).is_ok()
     }
@@ -133,6 +139,9 @@ impl Endpoint {
                 salt: pairing.salt(),
                 client_cert: identity.cert_pem(),
             })?;
+            // The host has answered the PIN request. Retire the prompt while
+            // we check its proof and wait for the authenticated final reply.
+            let _ = cancel.certificate_received.set(());
             let challenge = pairing.challenge(&cert)?;
             let response = exchange(PairStep::ClientChallenge(&challenge))?;
             let proof = pairing.respond(&response)?;

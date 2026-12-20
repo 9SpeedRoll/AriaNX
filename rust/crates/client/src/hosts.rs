@@ -354,6 +354,10 @@ impl PendingPin {
 }
 
 impl Target {
+    pub(crate) fn pairing_address(&self) -> &str {
+        self.host.preferred_address()
+    }
+
     pub fn has_pin(&self) -> Result<bool> {
         credentials::has_pin(&self.dir)
     }
