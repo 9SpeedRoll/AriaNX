@@ -345,6 +345,10 @@ pub fn play(
         if network_tick.elapsed() >= Duration::from_secs(2) {
             network_tick = Instant::now();
             crate::switch::update_network(ui);
+            #[cfg(feature = "switch-remote")]
+            if let Some(log) = logging {
+                log.netbird_pump(ui.library_mut());
+            }
         }
         if connection.finished() {
             break Err("Stream startup or input failed".into());

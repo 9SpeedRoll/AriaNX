@@ -64,6 +64,40 @@ fn persist_only_after_successful_settings_save_and_flush_on_shutdown() {
 }
 
 #[test]
+fn netbird_watchdog_only_records_opted_in_counters_to_vpn_log() {
+    use artemis_remote::adapters::NetBirdPumpReport;
+
+    let f = Fixture::new();
+    let mut library = f.open();
+    let mut logs = Logging::open(&library).unwrap();
+    let healthy = NetBirdPumpReport {
+        polls: 17,
+        max_gap_ms: 100,
+        sample: Some((true, 2)),
+    };
+    logs.netbird_report(healthy);
+    logs.set_recording(&mut library, true).unwrap();
+    logs.netbird_pump(&library);
+    assert_eq!(
+        logs.review("1").unwrap().text(LogFile::Vpn).unwrap(),
+        "(file not found)"
+    );
+    logs.netbird_report(healthy);
+    logs.netbird_report(NetBirdPumpReport {
+        max_gap_ms: 5000,
+        sample: None,
+        ..healthy
+    });
+    let review = logs.review("1").unwrap();
+    let vpn = review.text(LogFile::Vpn).unwrap();
+    assert!(vpn.contains(
+        "[INFO] [NetBird] background pump alive: polls=17 max_gap=100ms ready=yes peers=2"
+    ));
+    assert!(vpn.contains("[WARN] [NetBird] background pump stalled: polls=17 max_gap=5000ms"));
+    assert_eq!(review.text(LogFile::Stream).unwrap(), "(file not found)");
+}
+
+#[test]
 fn selection_redaction_and_no_implicit_publisher() {
     let f = Fixture::new();
     let mut library = f.open();

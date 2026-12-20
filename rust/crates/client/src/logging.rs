@@ -131,6 +131,29 @@ impl Logging {
         self.record(Provider::Stream, severity, message);
     }
 
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-remote")))]
+    pub(crate) fn netbird_pump(&self, library: &Library) {
+        // Also drain while disabled so old reports don't accumulate for a
+        // later recording. Ignore selections in progress and stale routes.
+        if let Ok(manager) = library.mesh.routes().manager() {
+            if let Some(report) = manager.take_netbird_pump_report() {
+                self.netbird_report(report);
+            }
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-remote")))]
+    fn netbird_report(&self, report: artemis_remote::adapters::NetBirdPumpReport) {
+        if self.enabled {
+            let severity = if report.warning() {
+                Severity::Warning
+            } else {
+                Severity::Info
+            };
+            self.record(Provider::NetBird, severity, &report.to_string());
+        }
+    }
+
     /// Poll outside the stream loop. Do not feed write failures into the logger.
     pub fn take_write_error(&self) -> bool {
         self.failed.swap(false, Ordering::AcqRel)

@@ -421,6 +421,10 @@ fn run(args: &[u8]) -> i32 {
             }
             network_tick = std::time::Instant::now();
             redraw |= debug.network(update_network(&mut ui));
+            #[cfg(feature = "switch-remote")]
+            if let Some(log) = &logging {
+                log.netbird_pump(ui.library_mut());
+            }
             match ui.library_mut().poll_mesh() {
                 Ok(true) => {
                     debug.push(Event::MeshChanged);
