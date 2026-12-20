@@ -96,9 +96,9 @@ impl Video<'_> {
             );
             self.low_latency = Some(p.low_latency_pacing);
         }
-        let next = match self.player.pump_scheduled() {
-            Ok(next) => next,
-            Err(_) => return self.retry(),
+        let next = match self.recovery.decode(&mut self.player)? {
+            std::ops::ControlFlow::Continue(next) => next,
+            std::ops::ControlFlow::Break(()) => return Ok(Progress::Restart),
         };
         let Some(picture) = next.as_ref().or(self.retained.as_ref()) else {
             return Ok(Progress::Waiting);
@@ -157,7 +157,12 @@ impl Video<'_> {
         if !direct {
             let Ok(image) = frame.to_nv12(view.full_range) else {
                 self.player.recover();
-                return self.retry();
+                self.retained = None;
+                return Ok(if self.recovery.surface_error()? {
+                    Progress::Restart
+                } else {
+                    Progress::Waiting
+                });
             };
             let color = image.color.transform();
             display
@@ -182,14 +187,6 @@ impl Video<'_> {
         self.retained = Some(next);
         self.recovery.presented();
         Ok(Progress::Presented)
-    }
-    fn retry(&mut self) -> Result<Progress> {
-        self.retained = None;
-        Ok(if self.recovery.decoder_error()? {
-            Progress::Restart
-        } else {
-            Progress::Waiting
-        })
     }
 }
 

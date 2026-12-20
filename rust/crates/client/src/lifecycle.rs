@@ -16,18 +16,20 @@ const EXIT: u32 = 1;
 const BACKGROUND: u32 = 2;
 const KEEP_STREAM: u32 = 16;
 
-/// First request fresh decoder state and a key frame locally. If no usable
-/// frame arrives across three decoder failures, rebuild the transport once.
-/// A successful frame resets the error streak, never the restart budget.
+#[cfg(any(feature = "switch-media", feature = "native-loopback-decode"))]
+type DecodeStep = std::ops::ControlFlow<(), Option<artemis_playback::telemetry::ScheduledFrame>>;
+
+/// The C++ decoder requests a restart on the first failed decode. Don't
+/// spin through reconnects when even the replacement can't show a frame.
 #[derive(Default)]
 pub(crate) struct Recovery {
-    failed_frames: u8,
-    restarted: bool,
+    restarting: bool,
+    retried_locally: bool,
 }
 
 impl Recovery {
     pub(crate) fn resuming(&self) -> bool {
-        self.restarted
+        self.restarting
     }
 
     pub(crate) fn input_gate(&self) -> VideoGate {
@@ -40,20 +42,46 @@ impl Recovery {
     }
 
     pub(crate) fn presented(&mut self) {
-        self.failed_frames = 0;
+        *self = Self::default();
     }
 
-    pub(crate) fn decoder_error(&mut self) -> Result<bool, &'static str> {
-        self.failed_frames += 1;
-        if self.failed_frames < 3 {
-            return Ok(false);
+    // A failed hardware download is not a negative codec result. Keep
+    // the transport alive for the player's software fallback first.
+    pub(crate) fn surface_error(&mut self) -> Result<bool, &'static str> {
+        if self.retried_locally {
+            return self.decoder_error();
         }
-        if self.restarted {
-            return Err("Video decoder could not recover");
+        self.retried_locally = true;
+        Ok(false)
+    }
+
+    fn decoder_error(&mut self) -> Result<bool, &'static str> {
+        if !self.restarting {
+            self.restarting = true;
+            self.retried_locally = false;
+            return Ok(true);
         }
-        self.restarted = true;
-        self.failed_frames = 0;
-        Ok(true)
+        // Player::fail invalidates the failed generation and requests a
+        // software decoder on the next key frame. Give it one attempt.
+        if self.retried_locally {
+            Err("Video decoder could not recover")
+        } else {
+            self.retried_locally = true;
+            Ok(false)
+        }
+    }
+
+    #[cfg(any(feature = "switch-media", feature = "native-loopback-decode"))]
+    pub(crate) fn decode(
+        &mut self,
+        player: &mut artemis_playback::Player,
+    ) -> Result<DecodeStep, &'static str> {
+        use std::ops::ControlFlow::{Break, Continue};
+        match player.pump_scheduled() {
+            Ok(next) => Ok(Continue(next)),
+            Err(_) if self.decoder_error()? => Ok(Break(())),
+            Err(_) => Ok(Continue(None)),
+        }
     }
 }
 
@@ -145,19 +173,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decoder_restarts_once_after_consecutive_local_recoveries() {
+    fn first_decode_error_requests_restart_and_a_fresh_frame_rearms_it() {
         let mut recovery = Recovery::default();
         assert!(!recovery.resuming());
         assert_eq!(
             recovery.input_gate().sample(false, true, false),
             InputState::Cancel
         );
-        for _ in 0..2 {
-            assert_eq!(recovery.decoder_error(), Ok(false));
-        }
-        recovery.presented();
-        assert_eq!(recovery.decoder_error(), Ok(false));
-        assert_eq!(recovery.decoder_error(), Ok(false));
         assert_eq!(recovery.decoder_error(), Ok(true));
         assert!(recovery.resuming());
         let mut gate = recovery.input_gate();
@@ -165,9 +187,96 @@ mod tests {
         assert_eq!(gate.sample(false, true, true), InputState::Cancel);
         assert_eq!(gate.sample(true, true, false), InputState::Ready);
         recovery.presented();
-        assert_eq!(recovery.decoder_error(), Ok(false));
+        assert!(!recovery.resuming());
+        assert_eq!(recovery.decoder_error(), Ok(true));
         assert_eq!(recovery.decoder_error(), Ok(false));
         assert!(recovery.decoder_error().is_err());
+    }
+
+    #[test]
+    #[cfg(feature = "native-loopback-decode")]
+    fn failed_ffmpeg_packet_breaks_immediately_then_bounds_an_unusable_replacement() {
+        use artemis_playback::{channel, Options, Player, Renderer};
+        use artemis_stream::{
+            DecodeResult, DecodeUnit, Fragment, VideoFormat, VideoRenderer, H264,
+        };
+        use std::ops::ControlFlow::{Break, Continue};
+
+        fn setup() -> (Renderer, Player) {
+            let (tx, rx) = channel(2).unwrap();
+            assert_eq!(
+                tx.setup(VideoFormat {
+                    format: H264,
+                    width: 32,
+                    height: 24,
+                    fps: 5
+                }),
+                0
+            );
+            tx.start();
+            (
+                tx,
+                Player::new(
+                    rx,
+                    Options {
+                        threads: 1,
+                        ..Default::default()
+                    },
+                ),
+            )
+        }
+        let submit = |tx: &Renderer, number, idr| {
+            tx.submit(DecodeUnit {
+                number,
+                idr,
+                host_latency_tenths_ms: 0,
+                receive_us: 0,
+                enqueue_us: 0,
+                presentation_us: 0,
+                rtp_timestamp: 0,
+                hdr: false,
+                color_space: 0,
+                fragments: &[Fragment {
+                    kind: 0,
+                    bytes: b"invalid",
+                }],
+            })
+        };
+
+        let mut recovery = Recovery::default();
+        let (tx, mut player) = setup();
+        assert!(matches!(recovery.decode(&mut player), Ok(Continue(None))));
+        assert!(matches!(submit(&tx, 1, true), DecodeResult::Ok));
+        assert!(matches!(recovery.decode(&mut player), Ok(Break(()))));
+        assert!(!player.is_live());
+        tx.stop();
+        tx.cleanup();
+        drop(player);
+
+        let (tx, mut replacement) = setup();
+        assert!(matches!(submit(&tx, 1, true), DecodeResult::Ok));
+        assert!(matches!(
+            recovery.decode(&mut replacement),
+            Ok(Continue(None))
+        ));
+        assert!(matches!(submit(&tx, 2, false), DecodeResult::NeedIdr));
+        assert!(matches!(submit(&tx, 3, true), DecodeResult::Ok));
+        assert!(recovery.decode(&mut replacement).is_err());
+        assert!(!replacement.is_live());
+    }
+
+    #[test]
+    fn failed_download_retries_locally_before_a_transport_restart() {
+        let mut recovery = Recovery::default();
+        assert_eq!(recovery.surface_error(), Ok(false));
+        assert!(!recovery.resuming());
+        assert_eq!(recovery.surface_error(), Ok(true));
+        assert!(recovery.resuming());
+        assert_eq!(recovery.surface_error(), Ok(false));
+        assert!(recovery.surface_error().is_err());
+        recovery.presented();
+        assert_eq!(recovery.surface_error(), Ok(false));
+        assert_eq!(recovery.decoder_error(), Ok(true));
     }
 
     #[test]
