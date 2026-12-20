@@ -17,6 +17,7 @@ extern "C" {
     fn artemis_resume_console() -> bool;
     pub(crate) fn artemis_console_ready() -> bool;
     fn artemis_poll_input() -> u64;
+    fn artemis_poll_browser(cancel_touch: *mut bool) -> u64;
     fn artemis_browser_network(ip: *mut u8, mask: *mut u8, gateway: *mut u8, uuid: *mut u8)
         -> bool;
     fn artemis_open_web(url: *const c_char) -> bool;
@@ -79,7 +80,15 @@ impl Window {
         if self.0.is_some() {
             std::thread::sleep(std::time::Duration::from_millis(8));
         }
-        poll()
+        let mut interrupted = false;
+        // SAFETY: the applet thread borrows this flag for one poll only.
+        let keys = unsafe { artemis_poll_browser(&mut interrupted) };
+        if interrupted || keys != 0 {
+            if let Some(display) = &mut self.0 {
+                display.cancel_touch();
+            }
+        }
+        keys
     }
 }
 

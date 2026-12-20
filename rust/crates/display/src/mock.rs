@@ -197,6 +197,24 @@ fn window_lifecycle_keyboard_and_touch() {
     assert_eq!(ui.poll(&mut page, 0), None);
     change(|s| s.touch = None);
     assert_eq!(ui.poll(&mut page, 0), Some(Action::Activate(1)));
+    // An applet interruption can occur between contact and release, even
+    // without changing the page. Never confirm on a resumed touch.
+    page.confirmation = Some(crate::Confirmation {
+        message: "Remove host?".into(),
+        cancel: "Cancel".into(),
+        accept: "Remove".into(),
+    });
+    change(|s| s.touch = Some((700, 425, 3)));
+    assert_eq!(ui.poll_touch(&mut page), None);
+    ui.cancel_touch();
+    assert_eq!(ui.poll_touch(&mut page), None);
+    change(|s| s.touch = None);
+    assert_eq!(ui.poll_touch(&mut page), None);
+    change(|s| s.touch = Some((700, 425, 3)));
+    assert_eq!(ui.poll_touch(&mut page), None);
+    change(|s| s.touch = None);
+    assert_eq!(ui.poll_touch(&mut page), Some(Action::Confirm));
+    page.confirmation = None;
     change(|s| s.touch = Some((100, 150, 1)));
     ui.poll_touch(&mut page);
     change(|s| s.touch = Some((100, 150, 2)));

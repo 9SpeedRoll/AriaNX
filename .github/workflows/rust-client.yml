@@ -75,10 +75,13 @@ jobs:
             & ".\$name.exe"
             if ($LASTEXITCODE) { exit 1 }
           }
-          & $env:ComSpec /d /c "call ""$vc"" && cl /nologo /std:c11 /MT /W4 /WX /Fotarget\aria-vpn-worker.obj /Fetarget\aria-vpn-worker.exe switch\remote\worker-test.c"
-          if ($LASTEXITCODE) { exit 1 }
-          & ".\target\aria-vpn-worker.exe"
-          if ($LASTEXITCODE) { exit 1 }
+          foreach ($source in 'switch\browser-pad-test.c', 'switch\remote\worker-test.c') {
+            $name = "target\aria-" + [IO.Path]::GetFileNameWithoutExtension($source)
+            & $env:ComSpec /d /c "call ""$vc"" && cl /nologo /std:c11 /MT /W4 /WX /Fo$name.obj /Fe$name.exe $source"
+            if ($LASTEXITCODE) { exit 1 }
+            & ".\$name.exe"
+            if ($LASTEXITCODE) { exit 1 }
+          }
           cargo fetch --locked
           if ($LASTEXITCODE) { exit 1 }
           ./parity/differential/run.ps1 -Check -VcVars $vc

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "browser-pad.h"
 
 extern int artemis_main(int argc, const char *const *argv);
 
@@ -47,7 +48,7 @@ long sysconf(int key) {
     return -1;
 }
 
-static PadState pad;
+static BrowserPad browser_pad;
 static PrintConsole *console;
 
 bool artemis_docked(void) {
@@ -81,7 +82,6 @@ enum {
 };
 static u32 events;
 static bool playing, background_pending;
-static u64 suppressed_buttons;
 
 // Application-scoped short presses only. Long HOME and long Capture remain
 // available to the OS. These calls run on the applet thread, never in a hook.
@@ -225,6 +225,8 @@ static u32 pump_events(void) {
     }
     u32 batch = events;
     events &= EventExit;
+    if (batch & (EventBackground | EventLibraryApplet | EventResume))
+        browser_pad_interrupt(&browser_pad);
     // The software keyboard drains browser input before returning. Preserve
     // a real HOME/sleep event across that nested poll until the stream sees it.
     if (playing && (batch & EventBackground))
@@ -247,8 +249,8 @@ void artemis_lifecycle_end(void) {
         return;
     // Playback has its own PadState array. Synchronize the browser pad after
     // playback restores its player-one and handheld IDs, including error paths.
-    padUpdate(&pad);
-    suppressed_buttons = padIsConnected(&pad) ? padGetButtons(&pad) : UINT64_MAX;
+    browser_pad_interrupt(&browser_pad);
+    browser_pad_poll(&browser_pad, NULL);
 }
 
 uint32_t artemis_lifecycle_poll(void) {
@@ -300,7 +302,9 @@ bool artemis_network(uint8_t *ip, uint8_t *mask) {
 bool artemis_open_web(const char *url) {
     WebCommonConfig config;
     if (R_FAILED(webPageCreate(&config, url))) return false;
-    return R_SUCCEEDED(webConfigShow(&config, NULL));
+    Result rc = webConfigShow(&config, NULL);
+    browser_pad_interrupt(&browser_pad);
+    return R_SUCCEEDED(rc);
 }
 
 bool artemis_suspend_console(void) {
@@ -336,22 +340,19 @@ bool artemis_host_keyboard(const char *title, const char *initial, char *out, si
     swkbdConfigSetStringLenMax(&keyboard, 254);
     Result result = swkbdShow(&keyboard, out, capacity);
     swkbdClose(&keyboard);
+    browser_pad_interrupt(&browser_pad);
     return R_SUCCEEDED(result);
 }
 
-uint64_t artemis_poll_input(void) {
+uint64_t artemis_poll_browser(bool *cancel_touch) {
     u32 batch = pump_events();
     if (batch & EventExit)
         return UINT64_MAX;
-    padUpdate(&pad);
-    if (batch & (EventBackground | EventLibraryApplet | EventResume))
-        suppressed_buttons = UINT64_MAX;
-    if (!padIsConnected(&pad))
-        return 0;
-    // Drop the disconnect chord and applet dismissal buttons until each is
-    // released. Other controls remain usable while a button is held.
-    suppressed_buttons &= padGetButtons(&pad);
-    return padGetButtonsDown(&pad) & ~suppressed_buttons;
+    return browser_pad_poll(&browser_pad, cancel_touch);
+}
+
+uint64_t artemis_poll_input(void) {
+    return artemis_poll_browser(NULL);
 }
 
 // Both the probe and the client need a visible failure before entering Rust.
@@ -367,13 +368,14 @@ static int startup_error(void) {
 }
 
 static int run_client(int argc, char **argv, AppletType type) {
-    // padConfigureInput aborts on service failure. Use the fallible APIs and
-    // leave additional stream controllers to artemis_pad_open().
-    const HidNpadIdType ids[] = {HidNpadIdType_No1, HidNpadIdType_Handheld};
-    if (R_FAILED(hidSetSupportedNpadStyleSet(HidNpadStyleSet_NpadStandard)) ||
-        R_FAILED(hidSetSupportedNpadIdType(ids, 2)))
+    Result pad_result = browser_pad_open(&browser_pad);
+    if (R_FAILED(pad_result)) {
+        printf("AriaNX-Rust could not start controllers (0x%08X).\n", (unsigned)pad_result);
+        // No pad is available to dismiss this error.
+        for (unsigned i = 0; i < 180 && !(pump_events() & EventExit); ++i)
+            svcSleepThread(16 * 1000 * 1000);
         return EXIT_FAILURE;
-    padInitializeDefault(&pad);
+    }
 
     if (type != AppletType_Application && type != AppletType_SystemApplication) {
         puts("Applet mode is unsupported.\n\n"
