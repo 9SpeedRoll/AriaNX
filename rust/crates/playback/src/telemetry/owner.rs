@@ -288,7 +288,7 @@ impl Player {
         passes: PassTimes,
         gpu_submit_us: Option<u64>,
     ) {
-        self.record_presentation(&frame, direct, passes, gpu_submit_us)
+        self.record_presentation(&frame, direct, passes, gpu_submit_us);
     }
 
     /// A retained picture can be redrawn during network stalls, but must
@@ -298,18 +298,19 @@ impl Player {
     }
 
     /// Call only for the initial presentation. Changing a menu over the
-    /// same picture must not count as new video or change pacing.
+    /// same picture must not count as new video or change pacing. Returns
+    /// false if the picture was invalidated before the draw completed.
     pub fn record_presentation(
         &mut self,
         frame: &ScheduledFrame,
         direct: bool,
         passes: PassTimes,
         gpu_submit_us: Option<u64>,
-    ) {
+    ) -> bool {
         let now = self.owner.epoch.elapsed();
         let mut state = self.receiver.state.lock();
         if state.generation != frame.generation {
-            return;
+            return false;
         }
         let t = &mut state.telemetry;
         let render_ms = now.saturating_sub(frame.selected).as_secs_f64() * 1000.0;
@@ -323,6 +324,7 @@ impl Player {
             t.metrics.snapshot.render = window;
         }
         t.metrics.presented += 1;
+        true
     }
 
     pub fn metrics(&self) -> Metrics {

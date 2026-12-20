@@ -45,6 +45,49 @@ fn stop_pumps_on_caller_until_owner_returns_and_joins_once() {
 }
 
 #[test]
+fn host_termination_during_join_vetoes_a_pending_decoder_restart() {
+    for code in [None, Some(0), Some(-1)] {
+        let (stop, wait) = mpsc::sync_channel(1);
+        let lost = Arc::new(OnceLock::new());
+        let callback = lost.clone();
+        let owner = std::thread::spawn(move || -> Result<()> {
+            wait.recv_timeout(Duration::from_secs(5))?;
+            if let Some(code) = code {
+                callback.set(code).unwrap();
+            }
+            Ok(())
+        });
+        let mut connection = Connection {
+            status: Arc::new(AtomicI32::new(-1)),
+            cancel: Cancellation::default(),
+            interrupt: Startup::new().interrupt_handle(),
+            commands: None,
+            events: mpsc::sync_channel(EVENT_CAPACITY).1,
+            feedback: Arc::new(Feedback::new()),
+            ready: Arc::new(OnceLock::from(0)),
+            accepted: Arc::new(AtomicBool::new(true)),
+            lost,
+            owner: Some(owner),
+        };
+        assert!(connection.can_present());
+        assert!(!connection.host_ended().unwrap());
+        connection
+            .stop_with_pump(|| {
+                let _ = stop.try_send(());
+            })
+            .unwrap();
+        match code {
+            None => assert!(!connection.host_ended().unwrap()),
+            Some(0) => assert!(connection.host_ended().unwrap()),
+            Some(_) => assert_eq!(
+                connection.host_ended().unwrap_err().to_string(),
+                "Host ended the stream (-1)"
+            ),
+        }
+    }
+}
+
+#[test]
 fn host_drop_prevents_drawing_even_before_the_ui_reads_the_event() {
     for code in [0, -1] {
         let (stop, wait) = mpsc::channel();

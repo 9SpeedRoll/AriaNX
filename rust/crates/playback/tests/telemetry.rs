@@ -135,7 +135,7 @@ mod native {
         assert_eq!(frame.frame.pts(), Some(200));
         assert_eq!(frame.decoded.transport.unwrap().number, 3);
         assert_eq!(player.metrics().presented, 0);
-        player.record_presentation(&frame, true, PassTimes::default(), Some(350));
+        assert!(player.record_presentation(&frame, true, PassTimes::default(), Some(350)));
         assert!(player.can_redraw(&frame));
         assert!(player.pump_scheduled().unwrap().is_none());
         assert!(player.can_redraw(&frame));
@@ -171,6 +171,25 @@ mod native {
         assert_eq!(player.metrics().presented, 1);
         assert!(!player.tick_benchmark(&mut benchmark));
         assert!(player.pump_scheduled().unwrap().is_none());
+    }
+
+    #[test]
+    fn overflow_during_a_draw_cannot_commit_the_old_generation() {
+        let (tx, mut player) = player();
+        player.set_pacing(Pacing::LowLatency, 60);
+        burst(&tx, 1);
+        let frame = player.pump_scheduled().unwrap().unwrap();
+        assert!(player.can_redraw(&frame));
+        burst(&tx, 4);
+        // A fourth incoming packet overflows the three-slot queue while the
+        // UI still holds a frame for submission. The new IDR starts over.
+        burst(&tx, 7);
+        assert!(!player.record_presentation(&frame, true, PassTimes::default(), Some(350)));
+        assert!(!player.can_redraw(&frame));
+        assert_eq!(player.metrics().presented, 0);
+        let fresh = player.pump_scheduled().unwrap().unwrap();
+        assert!(player.record_presentation(&fresh, true, PassTimes::default(), None));
+        assert_eq!(player.metrics().presented, 1);
     }
 
     #[test]

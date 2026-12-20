@@ -199,8 +199,15 @@ impl Video<'_> {
             return Ok(Progress::Waiting);
         };
         let t = display.timings();
-        self.player
-            .record_presentation(&next, t.direct, t.passes, t.gpu_submit_us);
+        // The network callback can replace the generation during a GPU wait.
+        // Commit the timer and recovery state only for a current picture.
+        if !connection.can_present()
+            || !self
+                .player
+                .record_presentation(&next, t.direct, t.passes, t.gpu_submit_us)
+        {
+            return Ok(Progress::Waiting);
+        }
         self.retained = Some(next);
         self.recovery.presented();
         Ok(Progress::Presented)
@@ -374,11 +381,8 @@ pub fn play(
                 log.netbird_pump(ui.library_mut());
             }
         }
-        if let Some(code) = connection.terminated() {
-            if code == 0 {
-                break Ok(End::Refresh);
-            }
-            break Err(format!("Host ended the stream ({code})").into());
+        if connection.host_ended()? {
+            break Ok(End::Refresh);
         }
         if connection.finished() {
             break Err("Stream startup or input failed".into());
@@ -609,5 +613,10 @@ pub fn play(
         return Ok(End::Quit);
     }
     saved?;
+    // The owner has joined, so a remote stop during input release or
+    // teardown can no longer race the decision to issue /resume.
+    if matches!(outcome, Ok(End::Restart(_))) && connection.host_ended()? {
+        return Ok(End::Refresh);
+    }
     outcome
 }

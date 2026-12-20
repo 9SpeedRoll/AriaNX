@@ -363,6 +363,16 @@ impl Connection {
         self.features().is_some() && !self.finished() && self.terminated().is_none()
     }
 
+    /// A graceful remote stop returns to the app list. A failed one should
+    /// surface its code. Both veto a pending decoder restart, even after join.
+    pub fn host_ended(&self) -> Result<bool> {
+        match self.terminated() {
+            None => Ok(false),
+            Some(0) => Ok(true),
+            Some(code) => Err(format!("Host ended the stream ({code})").into()),
+        }
+    }
+
     /// Controller events yield the latest state per motor pair or sensor.
     pub fn events(&self) -> impl Iterator<Item = Event> + '_ {
         self.events
