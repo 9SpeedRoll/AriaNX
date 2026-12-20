@@ -2,6 +2,7 @@
 use crate::{
     console::{Action, Console, B, PLUS},
     control::Result,
+    debug_view::{DebugView, Event},
     hosts::Library,
     logging::Logging,
 };
@@ -51,15 +52,21 @@ impl Window {
     }
 
     pub(crate) fn show(&mut self, page: &Page) -> bool {
-        self.present(page, true)
+        self.present(page, true, None)
     }
 
-    fn present(&mut self, page: &Page, cancel_touch: bool) -> bool {
+    fn present(&mut self, page: &Page, cancel_touch: bool, debug: Option<&mut DebugView>) -> bool {
         if let Some(display) = &mut self.0 {
             if cancel_touch {
                 display.cancel_touch();
             }
-            if display.present(page).is_ok() {
+            let result = match debug {
+                Some(view) if view.enabled() && page.confirmation.is_none() => {
+                    display.present_with(page, 320, |f| view.draw(f, 1))
+                }
+                _ => display.present(page),
+            };
+            if result.is_ok() {
                 return true;
             }
             self.close();
@@ -108,14 +115,16 @@ fn keyboard(title: &str, initial: &str) -> Option<String> {
         .map(String::from)
 }
 
-fn update_network(ui: &mut Console) {
+fn update_network(ui: &mut Console) -> bool {
     let mut ip = [0; 4];
     let mut mask = [0; 4];
     // SAFETY: nifm writes exactly two IPv4 addresses on success.
     if unsafe { artemis_network(ip.as_mut_ptr(), mask.as_mut_ptr()) } {
         ui.network(ip, mask);
+        true
     } else {
         ui.network([0; 4], [0; 4]);
+        false
     }
 }
 
@@ -135,9 +144,18 @@ fn updates(library: &Library, executable: &std::path::Path) -> Result<bool> {
     }
 }
 
-fn effect(effect: Effect, library: &mut Library, executable: &std::path::Path) -> Result<bool> {
+fn effect(
+    effect: Effect,
+    library: &mut Library,
+    executable: &std::path::Path,
+    debug: &mut DebugView,
+) -> Result<bool> {
     match effect {
-        Effect::None | Effect::SwapAb(_) | Effect::SwapXy(_) | Effect::DebugView(_) => Ok(true),
+        Effect::None | Effect::SwapAb(_) | Effect::SwapXy(_) => Ok(true),
+        Effect::DebugView(enabled) => {
+            debug.set_enabled(enabled);
+            Ok(true)
+        }
         Effect::Action(artemis_ui::Field::CheckUpdate) => updates(library, executable),
         Effect::Restart => Err("Restart Artemis to apply the change".into()),
         Effect::Connect(_) | Effect::Disconnect | Effect::ReconnectNetBird => {
@@ -224,7 +242,12 @@ fn about(ui: &mut Console) -> Result<bool> {
     }
 }
 
-fn perform(ui: &mut Console, action: Action, logging: Option<&mut Logging>) -> Result<bool> {
+fn perform(
+    ui: &mut Console,
+    action: Action,
+    logging: Option<&mut Logging>,
+    debug: &mut DebugView,
+) -> Result<bool> {
     match action {
         Action::Keyboard { title, initial } => ui.text(keyboard(&title, &initial).as_deref())?,
         Action::Preferences { host } => {
@@ -235,7 +258,7 @@ fn perform(ui: &mut Console, action: Action, logging: Option<&mut Logging>) -> R
             return crate::preferences::run(
                 ui,
                 host,
-                |action, library| effect(action, library, &source),
+                |action, library| effect(action, library, &source, debug),
                 logging,
             );
         }
@@ -293,7 +316,12 @@ fn perform(ui: &mut Console, action: Action, logging: Option<&mut Logging>) -> R
     Ok(true)
 }
 
-fn dispatch(window: &mut Window, ui: &mut Console, logging: Option<&mut Logging>) -> Result<bool> {
+fn dispatch(
+    window: &mut Window,
+    ui: &mut Console,
+    logging: Option<&mut Logging>,
+    debug: &mut DebugView,
+) -> Result<bool> {
     let Some(action) = ui.take_action() else {
         return Ok(true);
     };
@@ -307,7 +335,19 @@ fn dispatch(window: &mut Window, ui: &mut Console, logging: Option<&mut Logging>
             return Ok(false);
         }
     }
-    let result = perform(ui, action, logging);
+    // Classify platform transitions without copying any user-provided field.
+    let event = match &action {
+        Action::Preferences { host: None } => Some(Event::SettingsClosed),
+        Action::Preferences { host: Some(_) } => Some(Event::ProfilesClosed),
+        Action::Launch { .. } => Some(Event::StreamClosed),
+        _ => None,
+    };
+    let result = perform(ui, action, logging, debug);
+    // Playback may have committed a live Show logs edit before returning.
+    debug.set_enabled(ui.library_mut().settings.global.write_log);
+    if let Some(event) = event {
+        debug.push(event);
+    }
     if transfer && !matches!(result, Ok(false)) {
         if !unsafe { artemis_console_ready() } {
             return Ok(false);
@@ -354,9 +394,12 @@ fn run(args: &[u8]) -> i32 {
         return 1;
     };
     let mut logging = Logging::open(&library).ok();
+    let mut debug = DebugView::default();
+    debug.set_enabled(library.settings.global.write_log);
     let mut ui = Console::new(library);
-    update_network(&mut ui);
+    debug.network(update_network(&mut ui));
     if let Err(e) = ui.launch_args(args) {
+        debug.push(Event::ActionFailed);
         ui.error(&e.to_string());
     }
     let mut window = Window::open();
@@ -366,25 +409,35 @@ fn run(args: &[u8]) -> i32 {
     loop {
         if network_tick.elapsed() >= std::time::Duration::from_secs(2) {
             if logging.as_ref().is_some_and(Logging::take_write_error) {
+                debug.push(Event::LogWriteFailed);
                 ui.error("Cannot write diagnostic logs. Check SD card space.");
                 redraw = true;
             }
             network_tick = std::time::Instant::now();
-            update_network(&mut ui);
+            redraw |= debug.network(update_network(&mut ui));
             match ui.library_mut().poll_mesh() {
-                Ok(changed) => redraw |= changed,
+                Ok(true) => {
+                    debug.push(Event::MeshChanged);
+                    redraw = true;
+                }
+                Ok(false) => (),
                 Err(e) => {
+                    debug.push(Event::ActionFailed);
                     ui.error(&e.to_string());
                     redraw = true;
                 }
             }
         }
         if ui.poll() {
+            debug.push(Event::HostJobFinished);
             // A pinned shortcut can complete asynchronously without a button press.
-            match dispatch(&mut window, &mut ui, logging.as_mut()) {
+            match dispatch(&mut window, &mut ui, logging.as_mut(), &mut debug) {
                 Ok(false) => break,
                 Ok(true) => (),
-                Err(e) => ui.error(&e.to_string()),
+                Err(e) => {
+                    debug.push(Event::ActionFailed);
+                    ui.error(&e.to_string());
+                }
             }
             redraw = true;
         }
@@ -396,12 +449,12 @@ fn run(args: &[u8]) -> i32 {
             } else {
                 ui.page()
             };
-            if !window.present(&page, redraw || resize) {
+            if !window.present(&page, redraw || resize, Some(&mut debug)) {
                 // SAFETY: a failed framebuffer restore forbids all console I/O.
                 if !unsafe { artemis_console_ready() } {
                     return 1;
                 }
-                print!("{}", ui.render());
+                print!("{}{}", ui.render(), debug.console());
             }
             redraw = false;
         }
@@ -434,12 +487,15 @@ fn run(args: &[u8]) -> i32 {
             if !active {
                 return Ok(false);
             }
-            dispatch(&mut window, &mut ui, logging.as_mut())
+            dispatch(&mut window, &mut ui, logging.as_mut(), &mut debug)
         });
         match result {
             Ok(false) => break,
             Ok(true) => (),
-            Err(err) => ui.error(&err.to_string()),
+            Err(err) => {
+                debug.push(Event::ActionFailed);
+                ui.error(&err.to_string());
+            }
         }
         redraw = true;
     }

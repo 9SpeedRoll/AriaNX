@@ -40,6 +40,11 @@ impl Renderer {
     /// Lists and grids clear the target. Overlays dim the supplied opaque
     /// background in place, so a video owner can composite without a window.
     pub fn draw(&mut self, f: &mut Frame, page: &Page) {
+        self.draw_with_header(f, page, 0);
+    }
+
+    /// Reserve the right side of the title bar without moving any hitboxes.
+    pub(crate) fn draw_with_header(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
         let overlay = page.layout == Layout::Overlay;
         if overlay {
             f.dim();
@@ -51,8 +56,13 @@ impl Renderer {
         } else {
             f.fill(Rect(0, 0, 1280, 720), PINK);
             f.image(Rect(44, 16, 60, 60), &self.logo);
-            self.text
-                .draw(f, Rect(124, 8, 1106, 74), &page.title, 38, BLACK);
+            self.text.draw(
+                f,
+                Rect(124, 8, 1106 - reserve.min(1105), 74),
+                &page.title,
+                38,
+                BLACK,
+            );
             f.fill(Rect(40, 88, 1200, 2), BLACK);
             f.fill(Rect(40, 646, 1200, 2), BLACK);
             self.text

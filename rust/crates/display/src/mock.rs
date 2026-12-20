@@ -113,6 +113,22 @@ fn window_lifecycle_keyboard_and_touch() {
     assert_eq!(Display::new().err(), Some(Error::InUse));
     assert_eq!(ui.mode(), Mode::Handheld);
     let mut page = Page::text("Artemis", "One\nTwo");
+    let mut drew = false;
+    ui.present_with(&page, 320, |frame| {
+        assert_eq!(frame.mode(), Mode::Handheld);
+        assert_eq!(&frame.rgba()[..4], &[255, 209, 226, 255]);
+        frame.fill_rect([942, 8, 320, 74], [0; 4]);
+        drew = true;
+    })
+    .unwrap();
+    assert!(drew);
+    assert_eq!(
+        ui.present_with(&page, 320, |frame| {
+            *frame = crate::Frame::new(Mode::Docked);
+        }),
+        Err(Error::FrameSizeChanged)
+    );
+    assert_eq!(ui.mode(), Mode::Handheld);
     change(|s| s.touch_unavailable = true);
     assert_eq!(ui.poll(&mut page, 0), None);
     assert_eq!(ui.poll(&mut page, 2), Some(Action::Back));

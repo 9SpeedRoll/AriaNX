@@ -33,6 +33,7 @@ pub enum Error {
     InUse,
     Libnx(u32),
     InvalidText,
+    FrameSizeChanged,
 }
 
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -127,12 +128,30 @@ impl Display {
 
     /// Draw on changes. If a resize fails, no old surface remains registered.
     pub fn present(&mut self, page: &Page) -> Result<(), Error> {
+        self.present_with(page, 0, |_| {})
+    }
+
+    /// Paint a bounded header over the page before the same framebuffer copy.
+    /// Reserve logical pixels on the right. The callback must preserve the mode.
+    pub fn present_with(
+        &mut self,
+        page: &Page,
+        reserve: usize,
+        draw: impl FnOnce(&mut Frame),
+    ) -> Result<(), Error> {
         self.resize()?;
         if page.layout == crate::Layout::Overlay {
             self.frame
                 .fill(crate::layout::Rect(0, 0, 1280, 720), crate::canvas::BLACK);
         }
-        self.renderer.draw(&mut self.frame, page);
+        self.renderer
+            .draw_with_header(&mut self.frame, page, reserve);
+        let mode = self.frame.mode();
+        draw(&mut self.frame);
+        if self.frame.mode() != mode {
+            self.frame = Frame::new(mode);
+            return Err(Error::FrameSizeChanged);
+        }
         let (w, h) = self.frame.mode.dimensions();
         // The frame always has w*h*4 bytes. C copies before returning.
         unsafe { ad_present(self.frame.pixels.as_ptr(), w as u32, h as u32) }
