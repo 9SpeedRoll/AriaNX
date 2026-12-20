@@ -19,6 +19,7 @@ typedef struct {
 
 typedef struct {
     int width, height, format, space, jpeg, nvtegra;
+    int depth, transfer;
     int64_t pts;
 } Info;
 
@@ -149,6 +150,13 @@ void art_info(const AVFrame *f, Info *out) {
     out->height = f->height;
     out->pts = f->pts;
     out->jpeg = f->color_range == AVCOL_RANGE_JPEG;
+    // A 10-bit container or a BT.2020 matrix alone does not imply HDR.
+    switch (f->color_trc) {
+        case AVCOL_TRC_SMPTE2084: out->transfer = 2084; break;
+        case AVCOL_TRC_ARIB_STD_B67: out->transfer = 67; break;
+        case AVCOL_TRC_BT709: out->transfer = 709; break;
+        default: out->transfer = 0;
+    }
     out->nvtegra = 0;
 #ifdef ARTEMIS_NVTEGRA
     out->nvtegra = f->format == AV_PIX_FMT_NVTEGRA;
@@ -160,6 +168,13 @@ void art_info(const AVFrame *f, Info *out) {
         default: out->space = 601;
     }
     const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(f->format);
+    const AVPixFmtDescriptor *pixels = desc;
+    if (f->hw_frames_ctx && f->hw_frames_ctx->data &&
+        f->hw_frames_ctx->size >= sizeof(AVHWFramesContext)) {
+        const AVHWFramesContext *hw = (const AVHWFramesContext *)f->hw_frames_ctx->data;
+        pixels = av_pix_fmt_desc_get(hw->sw_format);
+    }
+    out->depth = pixels && pixels->nb_components ? pixels->comp[0].depth : 0;
     if (f->hw_frames_ctx || (desc && (desc->flags & AV_PIX_FMT_FLAG_HWACCEL))) {
         out->format = 0;
         return;
@@ -198,25 +213,37 @@ int art_download(const AVFrame *src, int ten_bit, AVFrame **out) {
     int ret = av_hwframe_transfer_get_formats(src->hw_frames_ctx,
         AV_HWFRAME_TRANSFER_DIRECTION_FROM, &formats, 0);
     if (ret < 0) return ret;
-    enum AVPixelFormat fmt = AV_PIX_FMT_NONE;
-    for (int i = 0; formats[i] != AV_PIX_FMT_NONE; ++i) {
-        if (formats[i] == (ten_bit ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12)) {
-            fmt = formats[i];
+    // NVTEGRA direct presentation only accepts NV12. Other hardware frames
+    // need a download in a layout the Rust packer understands. Never assume
+    // a device can convert to a format it did not explicitly advertise.
+    static const enum AVPixelFormat order[][5] = {
+        {AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUVJ420P,
+         AV_PIX_FMT_P010LE, AV_PIX_FMT_YUV420P10LE},
+        {AV_PIX_FMT_P010LE, AV_PIX_FMT_YUV420P10LE,
+         AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUVJ420P},
+    };
+    ret = AVERROR(ENOSYS);
+    for (size_t i = 0; i < sizeof(order[0]) / sizeof(order[0][0]); ++i) {
+        enum AVPixelFormat fmt = order[!!ten_bit][i];
+        const enum AVPixelFormat *p = formats;
+        while (*p != AV_PIX_FMT_NONE && *p != fmt) ++p;
+        if (*p == AV_PIX_FMT_NONE) continue;
+        AVFrame *dst = av_frame_alloc();
+        if (!dst) {
+            ret = AVERROR(ENOMEM);
             break;
         }
-        if (!ten_bit && formats[i] == AV_PIX_FMT_YUV420P) fmt = formats[i];
+        dst->format = fmt;
+        ret = av_hwframe_transfer_data(dst, src, 0);
+        if (ret >= 0) {
+            ret = av_frame_copy_props(dst, src);
+            if (ret >= 0) *out = dst;
+            else av_frame_free(&dst);
+            break;
+        }
+        av_frame_free(&dst);
+        if (ret != AVERROR(ENOSYS) && ret != AVERROR(EINVAL)) break;
     }
     av_free(formats);
-    if (fmt == AV_PIX_FMT_NONE) return AVERROR(ENOSYS);
-    AVFrame *dst = av_frame_alloc();
-    if (!dst) return AVERROR(ENOMEM);
-    dst->format = fmt;
-    ret = av_hwframe_transfer_data(dst, src, 0);
-    if (ret >= 0) ret = av_frame_copy_props(dst, src);
-    if (ret < 0) {
-        av_frame_free(&dst);
-        return ret;
-    }
-    *out = dst;
-    return 0;
+    return ret;
 }

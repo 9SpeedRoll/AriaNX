@@ -3,6 +3,7 @@
 //! Frame ownership, synchronization, decoding and GPU submission belong to callers.
 #![forbid(unsafe_code)]
 
+pub mod hdr;
 pub mod pacing;
 pub mod presentation;
 pub mod stats;

@@ -3,7 +3,7 @@
 
 use crate::{
     frame::pack_rows, Backend, Color, ColorSpace, Config, FrameError, Layout, Nv12Frame,
-    PixelFormat, Platform, ThreadMode, ThreadPlan, MAX_PACKET_BYTES,
+    PixelFormat, Platform, ThreadMode, ThreadPlan, Transfer, MAX_PACKET_BYTES,
 };
 use alloc::vec::Vec;
 use core::{
@@ -53,6 +53,8 @@ struct Info {
     space: c_int,
     jpeg: c_int,
     nvtegra: c_int,
+    depth: c_int,
+    transfer: c_int,
     pts: i64,
 }
 
@@ -283,6 +285,21 @@ impl Frame {
         self.info.format == 0
     }
 
+    /// Actual frame component depth, including the backing hardware surface
+    /// when FFmpeg reports its layout. Never infer HDR from depth alone.
+    pub fn bit_depth(&self) -> Option<u8> {
+        u8::try_from(self.info.depth).ok().filter(|&d| d != 0)
+    }
+
+    pub fn transfer(&self) -> Transfer {
+        match self.info.transfer {
+            709 => Transfer::Bt709,
+            2084 => Transfer::Pq,
+            67 => Transfer::Hlg,
+            _ => Transfer::Other,
+        }
+    }
+
     /// Borrow the native AVFrame for GPU interop. Never free or mutate the
     /// pointer. Keep this Frame alive until the GPU has finished reading it.
     pub fn as_ptr(&self) -> *const c_void {
@@ -317,8 +334,11 @@ impl Frame {
 
     fn download(&self) -> Result<Self, Error> {
         let mut ptr = ptr::null_mut();
+        // A Main10 session can produce 8-bit surfaces. Only fall back to
+        // the negotiated profile when the device format is unknown.
+        let ten_bit = self.bit_depth().map_or(self.ten_bit, |depth| depth > 8);
         // SAFETY: source remains alive, success returns an owned software frame.
-        let err = unsafe { art_download(self.as_ptr(), self.ten_bit.into(), &mut ptr) };
+        let err = unsafe { art_download(self.as_ptr(), ten_bit.into(), &mut ptr) };
         if err < 0 {
             return Err(Error::Native(err));
         }

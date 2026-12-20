@@ -13,6 +13,14 @@ pub enum PixelFormat {
 }
 
 impl PixelFormat {
+    /// Significant bits per component, independent of storage alignment.
+    pub const fn bit_depth(self) -> u8 {
+        match self {
+            Self::Yuv420p10le | Self::P010le => 10,
+            _ => 8,
+        }
+    }
+
     fn planar(self) -> bool {
         matches!(self, Self::Yuv420p | Self::Yuvj420p | Self::Yuv420p10le)
     }
@@ -23,6 +31,23 @@ impl PixelFormat {
             Self::P010le => 8,
             _ => 0,
         }
+    }
+}
+
+/// Transfer characteristics reported by the decoder, separate from the
+/// YUV matrix and range. NV12 packing does not perform HDR tone mapping.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Transfer {
+    #[default]
+    Other,
+    Bt709,
+    Pq,
+    Hlg,
+}
+
+impl Transfer {
+    pub const fn is_hdr(self) -> bool {
+        matches!(self, Self::Pq | Self::Hlg)
     }
 }
 

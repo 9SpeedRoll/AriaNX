@@ -180,6 +180,23 @@ fn little_endian_10bit_formats_use_different_bit_positions() {
 }
 
 #[test]
+fn colored_samples_match_the_six_deko3d_matrices() {
+    use ColorSpace::*;
+    // Evaluate gl_color_matrix and gl_color_offset in DKVideoRendererLegacy.inc
+    // with non-neutral chroma so swaps, range errors and wrong matrices differ.
+    for (space, limited, full) in [
+        (Bt601, [207, 104, 66, 255], [195, 105, 71, 255]),
+        (Bt709, [216, 112, 63, 255], [204, 112, 69, 255]),
+        (Bt2020, [211, 105, 62, 255], [199, 106, 68, 255]),
+    ] {
+        for (force, expected) in [(false, limited), (true, full)] {
+            let color = Color::effective(space, true, true, force);
+            assert_eq!(color.transform().rgba(128, 96, 176), expected);
+        }
+    }
+}
+
+#[test]
 fn nvtegra_jpeg_quirk_and_cpu_color_conversion() {
     use ColorSpace::*;
     assert!(Color::effective(Bt601, true, false, false).full_range);
