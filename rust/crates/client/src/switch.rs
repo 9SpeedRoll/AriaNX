@@ -1,0 +1,541 @@
+//! Only the application thread drives libnx applets and owns the display.
+use crate::{
+    console::{Action, Console, B, PLUS},
+    control::Result,
+    debug_view::{DebugView, Event},
+    hosts::Library,
+    logging::Logging,
+};
+use artemis_display::{Display, Page};
+use artemis_ui::Effect;
+use std::ffi::{c_char, CStr, CString};
+
+const HOME: &str = "sdmc:/switch/AriaNX-Rust";
+
+extern "C" {
+    fn artemis_suspend_console() -> bool;
+    fn artemis_resume_console() -> bool;
+    pub(crate) fn artemis_console_ready() -> bool;
+    fn artemis_poll_input() -> u64;
+    fn artemis_poll_browser(cancel_touch: *mut bool) -> u64;
+    fn artemis_browser_network(ip: *mut u8, mask: *mut u8, gateway: *mut u8, uuid: *mut u8)
+        -> bool;
+    fn artemis_open_web(url: *const c_char) -> bool;
+    fn artemis_host_keyboard(
+        title: *const c_char,
+        initial: *const c_char,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> bool;
+}
+
+/// Exclusive use of the default window. Release before entering playback.
+/// If graphics initialization fails the text browser remains usable.
+pub(crate) struct Window(pub(crate) Option<Display>);
+
+impl Window {
+    pub(crate) fn open() -> Self {
+        // SAFETY: only called on libnx's main thread with the console active.
+        if unsafe { artemis_suspend_console() } {
+            if let Ok(display) = Display::new() {
+                return Self(Some(display));
+            }
+            unsafe { artemis_resume_console() };
+        }
+        Self(None)
+    }
+
+    pub(crate) fn close(&mut self) {
+        if let Some(display) = self.0.take() {
+            drop(display);
+            // SAFETY: framebufferClose has released the default window.
+            unsafe { artemis_resume_console() };
+        }
+    }
+
+    pub(crate) fn show(&mut self, page: &Page) -> bool {
+        self.present(page, true, None)
+    }
+
+    fn present(&mut self, page: &Page, cancel_touch: bool, debug: Option<&mut DebugView>) -> bool {
+        if let Some(display) = &mut self.0 {
+            if cancel_touch {
+                display.cancel_touch();
+            }
+            let result = match debug {
+                Some(view) if view.enabled() && page.confirmation.is_none() => {
+                    display.present_with(page, 320, |f| view.draw(f, 1))
+                }
+                _ => display.present(page),
+            };
+            if result.is_ok() {
+                return true;
+            }
+            self.close();
+        }
+        false
+    }
+
+    pub(crate) fn poll(&mut self) -> u64 {
+        if self.0.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        let mut interrupted = false;
+        // SAFETY: the applet thread borrows this flag for one poll only.
+        let keys = unsafe { artemis_poll_browser(&mut interrupted) };
+        if interrupted || keys != 0 {
+            if let Some(display) = &mut self.0 {
+                display.cancel_touch();
+            }
+        }
+        keys
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn poll() -> u64 {
+    // SAFETY: libnx initialized the console and pad on this thread.
+    unsafe { artemis_poll_input() }
+}
+
+fn keyboard(title: &str, initial: &str) -> Option<String> {
+    let title = CString::new(title).ok()?;
+    let initial = CString::new(initial).ok()?;
+    let mut buf = [0u8; 1024];
+    // SAFETY: native code borrows both strings and the output only during swkbdShow.
+    if !unsafe {
+        artemis_host_keyboard(
+            title.as_ptr(),
+            initial.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    } {
+        return None;
+    }
+    CStr::from_bytes_until_nul(&buf)
+        .ok()?
+        .to_str()
+        .ok()
+        .map(String::from)
+}
+
+pub(crate) fn update_network(ui: &mut Console) -> bool {
+    let mut ip = [0; 4];
+    let mut mask = [0; 4];
+    let mut gateway = [0; 4];
+    let mut uuid = [0; 16];
+    // SAFETY: the native helper writes three IPv4 addresses and a 16-byte UUID.
+    if unsafe {
+        artemis_browser_network(
+            ip.as_mut_ptr(),
+            mask.as_mut_ptr(),
+            gateway.as_mut_ptr(),
+            uuid.as_mut_ptr(),
+        )
+    } {
+        ui.network_on(ip, mask, gateway, uuid);
+        true
+    } else {
+        ui.network([0; 4], [0; 4]);
+        false
+    }
+}
+
+fn version() -> &'static str {
+    option_env!("ARTEMIS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+fn updates(library: &Library, executable: &std::path::Path) -> Result<bool> {
+    #[cfg(feature = "switch-tls")]
+    {
+        crate::updates::run(library, executable, version())
+    }
+    #[cfg(not(feature = "switch-tls"))]
+    {
+        let _ = (library, executable);
+        Err("Update checks require TLS".into())
+    }
+}
+
+fn effect(
+    effect: Effect,
+    library: &mut Library,
+    executable: &std::path::Path,
+    debug: &mut DebugView,
+) -> Result<bool> {
+    match effect {
+        Effect::None | Effect::SwapAb(_) | Effect::SwapXy(_) => Ok(true),
+        Effect::DebugView(enabled) => {
+            debug.set_enabled(enabled);
+            Ok(true)
+        }
+        Effect::Action(artemis_ui::Field::CheckUpdate) => updates(library, executable),
+        Effect::Restart => Err("Restart AriaNX-Rust to apply the change".into()),
+        Effect::Connect(_) | Effect::Disconnect | Effect::ReconnectNetBird => {
+            library.mesh_effect(&effect)?;
+            Ok(true)
+        }
+        _ => Err("This action needs a platform adapter".into()),
+    }
+}
+
+fn about(ui: &mut Console) -> Result<bool> {
+    use crate::about::{About, Effect};
+    let catalog = artemis_locale::Catalog::new(
+        &ui.library_mut().settings.global.app_locale,
+        &crate::preferences::locale(),
+    )?;
+    let mut menu = About::new(&catalog, version());
+    let mut window = Window::open();
+    let mut page = menu.display();
+    let mut redraw = true;
+    let mut message = "";
+    loop {
+        if redraw || window.0.as_ref().is_some_and(Display::needs_resize) {
+            page = menu.display();
+            if !message.is_empty() {
+                page.footer = message.to_owned();
+            }
+            if !window.show(&page) {
+                if !unsafe { artemis_console_ready() } {
+                    return Ok(false);
+                }
+                println!("\x1b[2J\x1b[H{}\n{}\n", page.title, page.tabs[page.tab]);
+                for (index, row) in page.rows.iter().enumerate() {
+                    println!(
+                        "{} {}  {}",
+                        if index == page.selected { ">" } else { " " },
+                        row.label,
+                        row.detail
+                    );
+                }
+                println!("\n{}", page.footer);
+            }
+            redraw = false;
+        }
+        let keys = window.poll();
+        if keys == u64::MAX {
+            return Ok(false);
+        }
+        let action = if keys == 0 {
+            let Some(action) = window.0.as_mut().and_then(|d| d.poll_touch(&mut page)) else {
+                continue;
+            };
+            action
+        } else {
+            artemis_display::Action::Buttons(ui.buttons(keys))
+        };
+        message = "";
+        match menu.input(action) {
+            Some(Effect::Back) => return Ok(true),
+            Some(Effect::Web(url)) => {
+                let url = CString::new(url)?;
+                // SAFETY: About supplies a fixed project URL. The applet borrows it synchronously.
+                if !unsafe { artemis_open_web(url.as_ptr()) } {
+                    message = "Browser unavailable. Scan the QR code on another device.";
+                }
+            }
+            Some(Effect::CheckUpdates) => {
+                window.close();
+                if !unsafe { artemis_console_ready() } {
+                    return Ok(false);
+                }
+                let source = ui
+                    .executable()
+                    .unwrap_or_else(|| std::path::Path::new(""))
+                    .to_owned();
+                if !updates(ui.library_mut(), &source)? {
+                    return Ok(false);
+                }
+                window = Window::open();
+            }
+            None => (),
+        }
+        redraw = true;
+    }
+}
+
+fn perform(
+    ui: &mut Console,
+    action: Action,
+    logging: Option<&mut Logging>,
+    debug: &mut DebugView,
+) -> Result<bool> {
+    match action {
+        Action::Keyboard { title, initial } => {
+            let text = keyboard(&title, &initial);
+            update_network(ui);
+            ui.text(text.as_deref())?;
+        }
+        Action::Preferences { host } => {
+            let source = ui
+                .executable()
+                .unwrap_or_else(|| std::path::Path::new(""))
+                .to_owned();
+            return crate::preferences::run(
+                ui,
+                host,
+                |action, library| effect(action, library, &source, debug),
+                logging,
+            );
+        }
+        Action::About => return about(ui),
+        Action::Web(url) => {
+            if let Err(message) = artemis_host_ui::WebConfig::open(&url, |address| {
+                // SAFETY: the applet borrows this C string synchronously.
+                unsafe { artemis_open_web(address.as_ptr()) }
+            }) {
+                ui.error(message);
+            }
+        }
+        #[cfg(feature = "switch-media")]
+        Action::Launch {
+            host,
+            app,
+            profile,
+            encrypted,
+            input_only,
+        } => {
+            use crate::media::End;
+            let id = app.id;
+            let uuid = if host.info().current_game == id {
+                host.info().current_game_uuid.clone()
+            } else {
+                app.uuid.clone()
+            };
+            let mut recovery = crate::lifecycle::Recovery::default();
+            let mut host = host;
+            let mut profile = profile;
+            let result = loop {
+                // Each attempt joins its connection and releases the display,
+                // HID and audio before another worker can start.
+                match crate::media::play(
+                    ui,
+                    logging.as_deref(),
+                    &host,
+                    &app,
+                    profile,
+                    encrypted,
+                    input_only,
+                    &mut recovery,
+                ) {
+                    Ok(End::Restart(next)) => {
+                        host = host.after_stream_started(&app)?;
+                        profile = *next;
+                    }
+                    Ok(End::Exit) => break Ok(false),
+                    Ok(End::Quit) => break ui.quit_after_stream(id, uuid).map(|_| true),
+                    Ok(End::Refresh) => break ui.refresh().map(|_| true),
+                    Err(error) => break ui.refresh().and(Err(error)),
+                }
+            };
+            if let Some(log) = logging {
+                log.sync(ui.library_mut());
+            }
+            return result;
+        }
+        #[cfg(not(feature = "switch-media"))]
+        Action::Launch { .. } => return Err("This diagnostic build omits streaming".into()),
+    }
+    Ok(true)
+}
+
+fn dispatch(
+    window: &mut Window,
+    ui: &mut Console,
+    logging: Option<&mut Logging>,
+    debug: &mut DebugView,
+) -> Result<bool> {
+    let Some(action) = ui.take_action() else {
+        return Ok(true);
+    };
+    let transfer = matches!(
+        action,
+        Action::About | Action::Launch { .. } | Action::Preferences { .. }
+    );
+    if transfer {
+        window.close();
+        if !unsafe { artemis_console_ready() } {
+            return Ok(false);
+        }
+    }
+    // Classify platform transitions without copying any user-provided field.
+    let event = match &action {
+        Action::Preferences { host: None } => Some(Event::SettingsClosed),
+        Action::Preferences { host: Some(_) } => Some(Event::ProfilesClosed),
+        Action::Launch { .. } => Some(Event::StreamClosed),
+        _ => None,
+    };
+    let result = perform(ui, action, logging, debug);
+    // Playback may have committed a live Show logs edit before returning.
+    debug.set_enabled(ui.library_mut().settings.global.write_log);
+    if let Some(event) = event {
+        debug.push(event);
+    }
+    if transfer && !matches!(result, Ok(false)) {
+        if !unsafe { artemis_console_ready() } {
+            return Ok(false);
+        }
+        *window = Window::open();
+    }
+    result
+}
+
+/// # Safety
+/// libnx supplies argc pointers to valid, NUL-terminated C strings.
+#[no_mangle]
+pub unsafe extern "C" fn artemis_main(argc: i32, argv: *const *const c_char) -> i32 {
+    let mut packed = Vec::new();
+    if !argv.is_null() && (1..=8).contains(&argc) {
+        for &ptr in unsafe { std::slice::from_raw_parts(argv, argc as usize) } {
+            if ptr.is_null() {
+                packed.clear();
+                break;
+            }
+            let arg = unsafe { CStr::from_ptr(ptr) }.to_bytes_with_nul();
+            if arg.len() > crate::launch_links::MAX_ARGV - packed.len() {
+                packed.clear();
+                break;
+            }
+            packed.extend_from_slice(arg);
+        }
+    }
+    let status = run(&packed);
+    // Late OS lookups must release their sockets before libnx socketExit.
+    artemis_transport::shutdown_switch_transport();
+    status
+}
+
+fn run(args: &[u8]) -> i32 {
+    // A directly launched updater backup can restore a missing primary even
+    // when the normal settings directory is unreadable.
+    #[cfg(feature = "switch-tls")]
+    if let Some(status) = crate::updates::recover_startup() {
+        return status;
+    }
+    // First boot is independent of any other client. Migration is opt-in.
+    let Ok(library) = Library::open(HOME) else {
+        println!("Could not load AriaNX-Rust settings or profiles.\nB / +  Exit");
+        while poll() & (PLUS | B) == 0 {}
+        return 1;
+    };
+    let mut logging = Logging::open(&library).ok();
+    let mut debug = DebugView::default();
+    debug.set_enabled(library.settings.global.write_log);
+    let mut ui = Console::new(library);
+    debug.network(update_network(&mut ui));
+    if let Err(e) = ui.launch_args(args) {
+        debug.push(Event::ActionFailed);
+        ui.error(&e.to_string());
+    }
+    let mut window = Window::open();
+    let mut network_tick = std::time::Instant::now();
+    let mut page = ui.page();
+    let mut redraw = true;
+    loop {
+        if network_tick.elapsed() >= std::time::Duration::from_secs(2) {
+            if logging.as_ref().is_some_and(Logging::take_write_error) {
+                debug.push(Event::LogWriteFailed);
+                ui.error("Cannot write diagnostic logs. Check SD card space.");
+                redraw = true;
+            }
+            network_tick = std::time::Instant::now();
+            redraw |= debug.network(update_network(&mut ui));
+            #[cfg(feature = "switch-remote")]
+            if let Some(log) = &logging {
+                log.netbird_pump(ui.library_mut());
+            }
+            match ui.library_mut().poll_mesh() {
+                Ok(true) => {
+                    debug.push(Event::MeshChanged);
+                    redraw = true;
+                }
+                Ok(false) => (),
+                Err(e) => {
+                    debug.push(Event::ActionFailed);
+                    ui.error(&e.to_string());
+                    redraw = true;
+                }
+            }
+        }
+        if ui.poll() {
+            debug.push(Event::HostJobFinished);
+            // A pinned shortcut can complete asynchronously without a button press.
+            match dispatch(&mut window, &mut ui, logging.as_mut(), &mut debug) {
+                Ok(false) => break,
+                Ok(true) => (),
+                Err(e) => {
+                    debug.push(Event::ActionFailed);
+                    ui.error(&e.to_string());
+                }
+            }
+            redraw = true;
+        }
+        let covers = ui.poll_art();
+        let resize = window.0.as_ref().is_some_and(Display::needs_resize);
+        if redraw || resize || covers {
+            page = if window.0.is_some() {
+                ui.graphical_page()
+            } else {
+                ui.page()
+            };
+            if !window.present(&page, redraw || resize, Some(&mut debug)) {
+                // SAFETY: a failed framebuffer restore forbids all console I/O.
+                if !unsafe { artemis_console_ready() } {
+                    return 1;
+                }
+                print!("{}{}", ui.render(), debug.console());
+            }
+            redraw = false;
+        }
+        let keys = window.poll();
+        if keys == u64::MAX {
+            break;
+        }
+        let keys = ui.buttons(keys);
+        use artemis_host_ui::keys::{A, L, R, X, Y, ZL};
+        // Back and Plus may also release a pending PIN exchange.
+        if keys & (A | B | L | R | X | Y | ZL | PLUS) != 0 {
+            update_network(&mut ui);
+        }
+        let input = if keys == 0 {
+            let Some(action) = window.0.as_mut().and_then(|d| d.poll_touch(&mut page)) else {
+                continue;
+            };
+            update_network(&mut ui);
+            ui.touch(action)
+        } else if keys & 0xfff000 != 0
+            && window.0.is_some()
+            && page.layout == artemis_display::Layout::Grid
+        {
+            match page.buttons(keys) {
+                Some(action) => ui.touch(action),
+                None => Ok(true),
+            }
+        } else {
+            ui.input(keys | ((keys >> 4 | keys >> 8) & 0xf000))
+        };
+        let result = input.and_then(|active| {
+            if !active {
+                return Ok(false);
+            }
+            dispatch(&mut window, &mut ui, logging.as_mut(), &mut debug)
+        });
+        match result {
+            Ok(false) => break,
+            Ok(true) => (),
+            Err(err) => {
+                debug.push(Event::ActionFailed);
+                ui.error(&err.to_string());
+            }
+        }
+        redraw = true;
+    }
+    0
+}

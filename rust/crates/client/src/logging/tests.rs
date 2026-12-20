@@ -1,0 +1,306 @@
+use super::*;
+use artemis_diagnostics::{Request, Response, UploadDecision};
+use artemis_host_ui::keys::{A, B, DOWN, R, X};
+use artemis_ui::Field;
+use std::{collections::VecDeque, fs, sync::atomic::AtomicUsize};
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        static IDX: AtomicUsize = AtomicUsize::new(0);
+        let home = std::env::temp_dir().join(format!(
+            "artemis-client-logs-{}-{}",
+            std::process::id(),
+            IDX.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&home).unwrap();
+        Self(home)
+    }
+
+    fn open(&self) -> Library {
+        Library::open(&self.0).unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn persist_only_after_successful_settings_save_and_flush_on_shutdown() {
+    let f = Fixture::new();
+    let mut library = f.open();
+    let mut logs = Logging::open(&library).unwrap();
+    assert!(!logs.enabled());
+    logs.stream(Severity::Info, "not recorded");
+    assert_eq!(
+        logs.review("1").unwrap().text(LogFile::Stream).unwrap(),
+        "(file not found)"
+    );
+    let settings = f.0.join("settings.json");
+    fs::create_dir(&settings).unwrap();
+    assert!(logs.set_recording(&mut library, true).is_err());
+    assert!(!logs.enabled());
+    assert!(!library.settings.global.record_diag_logs);
+    fs::remove_dir(settings).unwrap();
+    logs.set_recording(&mut library, true).unwrap();
+    logs.stream(Severity::Info, "connected");
+    logs.shutdown(|| {});
+    let mut restored = f.open();
+    let mut logs = Logging::open(&restored).unwrap();
+    assert!(logs.enabled());
+    restored.settings.global.record_diag_logs = false;
+    restored.settings.save(restored.home()).unwrap();
+    logs.sync(&restored);
+    logs.stream(Severity::Info, "disabled");
+    let review = logs.review("1").unwrap();
+    let stream = review.text(LogFile::Stream).unwrap();
+    assert!(stream.contains("[INFO] [Stream] connected"));
+    assert!(!stream.contains("disabled"));
+    assert!(!stream.contains("not recorded"));
+}
+
+#[test]
+fn netbird_watchdog_only_records_opted_in_counters_to_vpn_log() {
+    use artemis_remote::adapters::NetBirdPumpReport;
+
+    let f = Fixture::new();
+    let mut library = f.open();
+    let mut logs = Logging::open(&library).unwrap();
+    let healthy = NetBirdPumpReport {
+        polls: 17,
+        max_gap_ms: 100,
+        sample: Some((true, 2)),
+    };
+    logs.netbird_report(healthy);
+    logs.set_recording(&mut library, true).unwrap();
+    logs.netbird_pump(&library);
+    assert_eq!(
+        logs.review("1").unwrap().text(LogFile::Vpn).unwrap(),
+        "(file not found)"
+    );
+    logs.netbird_report(healthy);
+    logs.netbird_report(NetBirdPumpReport {
+        max_gap_ms: 5000,
+        sample: None,
+        ..healthy
+    });
+    let review = logs.review("1").unwrap();
+    let vpn = review.text(LogFile::Vpn).unwrap();
+    assert!(vpn.contains(
+        "[INFO] [NetBird] background pump alive: polls=17 max_gap=100ms ready=yes peers=2"
+    ));
+    assert!(vpn.contains("[WARN] [NetBird] background pump stalled: polls=17 max_gap=5000ms"));
+    assert_eq!(review.text(LogFile::Stream).unwrap(), "(file not found)");
+}
+
+#[test]
+fn selection_redaction_and_no_implicit_publisher() {
+    let f = Fixture::new();
+    let mut library = f.open();
+    let mut logs = Logging::open(&library).unwrap();
+    logs.set_recording(&mut library, true).unwrap();
+    logs.stream(Severity::Info, "stream-only");
+    let snapshot = logs.review("1").unwrap();
+    assert_eq!(
+        snapshot
+            .upload(UploadDecision::ConfirmUpload, None)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+    logs.record(
+        Provider::NetBird,
+        Severity::Warning,
+        "vpn-only\nSetupKey = never-send-this",
+    );
+    let review = logs.review("1").unwrap();
+    assert!(review
+        .text(LogFile::Stream)
+        .unwrap()
+        .contains("stream-only"));
+    assert!(!review.text(LogFile::Stream).unwrap().contains("vpn-only"));
+    assert!(review.text(LogFile::Vpn).unwrap().contains("vpn-only"));
+    assert!(!review.text(LogFile::Vpn).unwrap().contains("stream-only"));
+    assert!(!review.body().contains("never-send-this"));
+    let mut never = |_: Request| -> io::Result<Response> { panic!("cancelled") };
+    assert!(review
+        .upload(UploadDecision::Cancel, Some(&mut never))
+        .unwrap()
+        .is_none());
+
+    let snapshot = logs.review("1").unwrap();
+    fs::write(f.0.join("vpn.log"), "changed").unwrap();
+    let mut fake = |request: Request| {
+        assert!(request
+            .headers
+            .iter()
+            .all(|(name, _)| !name.eq_ignore_ascii_case("Authorization")));
+        assert_eq!(
+            request.url,
+            "https://api.github.com/repos/9SpeedRoll/AriaNX/issues"
+        );
+        assert!(request.json.contains("vpn-only"));
+        assert!(!request.json.contains("never-send-this"));
+        assert!(!request.json.contains("changed"));
+        Ok(Response {
+            status: 201,
+            body: br#"{"number":7,"html_url":"https://github.com/9SpeedRoll/AriaNX/issues/7"}"#
+                .to_vec(),
+        })
+    };
+    let issue = snapshot
+        .upload(UploadDecision::ConfirmUpload, Some(&mut fake))
+        .unwrap()
+        .unwrap();
+    assert_eq!(issue.number, 7);
+}
+
+#[test]
+fn graphical_jobs_finish_in_order_before_shutdown_returns() {
+    let f = Fixture::new();
+    let mut library = f.open();
+    library.settings.global.record_diag_logs = true;
+    let logs = Logging::open(&library).unwrap();
+    logs.stream(Severity::Info, "queued record");
+    let before = logs.review_job("1").unwrap();
+    let cleared = logs.clear_confirmed_job().unwrap();
+    let after = logs.review_job("1").unwrap();
+    logs.shutdown(|| {});
+
+    let review = before.try_recv().unwrap().unwrap();
+    assert!(review.body().contains("queued record"));
+    cleared.try_recv().unwrap().unwrap();
+    assert_eq!(
+        after
+            .try_recv()
+            .unwrap()
+            .unwrap()
+            .text(LogFile::Stream)
+            .unwrap(),
+        "(file not found)"
+    );
+    let mut never = |_: Request| -> io::Result<Response> { panic!("revoked preview") };
+    assert!(review
+        .upload(UploadDecision::ConfirmUpload, Some(&mut never))
+        .is_err());
+}
+
+#[test]
+fn dismissed_screens_do_not_block_worker_or_cancel_confirmed_clear() {
+    let f = Fixture::new();
+    let path = f.0.join("vpn.log");
+    fs::write(&path, "synthetic").unwrap();
+    let logs = Logging::open(&f.open()).unwrap();
+    drop(logs.review_job("1").unwrap());
+    drop(logs.clear_confirmed_job().unwrap());
+    let reply = logs.review_job("1").unwrap();
+    drop(logs);
+    assert!(!path.exists());
+    assert_eq!(
+        reply
+            .try_recv()
+            .unwrap()
+            .unwrap()
+            .text(LogFile::Vpn)
+            .unwrap(),
+        "(file not found)"
+    );
+}
+
+fn run(logs: &mut Logging, field: Field, keys: &[u64]) -> (bool, Vec<String>) {
+    let mut pages = Vec::new();
+    let mut keys = VecDeque::from(keys.to_owned());
+    // Do not consume a simulated press until its prompt has been rendered.
+    let ready = std::cell::Cell::new(false);
+    let active = logs
+        .action(
+            field,
+            "1",
+            || {
+                if !ready.get() {
+                    return 0;
+                }
+                keys.pop_front().expect("unexpected poll")
+            },
+            |page| {
+                ready.set(!page.contains("..."));
+                pages.push(page.to_owned());
+            },
+        )
+        .unwrap();
+    (active, pages)
+}
+
+#[test]
+fn local_review_pages_and_clear_require_separate_actions() {
+    let f = Fixture::new();
+    let mut logs = Logging::open(&f.open()).unwrap();
+    let stream = f.0.join("stream_diag.log");
+    fs::write(&stream, format!("{}more rows\n", "entry\n".repeat(19))).unwrap();
+    fs::write(f.0.join("vpn.log"), "vpn \u{202e}marked\n\x1b[31m").unwrap();
+    fs::write(f.0.join("vpn.log.1"), "backup-only").unwrap();
+    let (active, pages) = run(&mut logs, Field::UploadLogs, &[DOWN, R, B]);
+    assert!(active);
+    assert!(pages[1].contains("Upload unavailable"));
+    assert!(!pages[1].contains("more rows"));
+    assert!(pages[2].contains("more rows"));
+    assert!(pages[3].contains("vpn.log"));
+    assert!(!pages[3].contains('\u{202e}'));
+    assert!(!pages[3].contains("\x1b[31m"));
+    assert!(!pages[3].contains("backup-only"));
+    assert!(run(&mut logs, Field::ClearLogs, &[A, X | B]).0);
+    assert!(!run(&mut logs, Field::ClearLogs, &[u64::MAX]).0);
+    assert!(stream.is_file());
+    let stale = logs.review("1").unwrap();
+    assert!(run(&mut logs, Field::ClearLogs, &[X, B]).0);
+    assert!(!stream.exists());
+    assert!(!f.0.join("vpn.log.1").exists());
+    let mut never = |_: Request| -> io::Result<Response> { panic!("stale preview") };
+    assert!(stale
+        .upload(UploadDecision::ConfirmUpload, Some(&mut never))
+        .is_err());
+}
+
+#[test]
+fn write_failure_recovery_and_wrong_library_refusal() {
+    let f = Fixture::new();
+    let other = Fixture::new();
+    let mut library = f.open();
+    let mut logs = Logging::open(&library).unwrap();
+    logs.set_recording(&mut library, true).unwrap();
+    fs::create_dir(f.0.join("stream_diag.log")).unwrap();
+    logs.stream(Severity::Error, "stage failed");
+    assert!(logs.review("1").is_err());
+    assert!(logs.take_write_error());
+    assert!(!logs.take_write_error());
+    fs::remove_dir(f.0.join("stream_diag.log")).unwrap();
+    logs.stream(Severity::Warning, "recovered");
+    assert!(logs.review("1").unwrap().body().contains("recovered"));
+    assert!(logs.set_recording(&mut other.open(), true).is_err());
+    logs.sync(&other.open());
+    assert!(!logs.enabled());
+}
+
+#[cfg(feature = "switch-media")]
+#[test]
+fn playback_metrics_survive_both_redaction_passes() {
+    use artemis_playback::telemetry::{Log, Metrics};
+    let f = Fixture::new();
+    let mut library = f.open();
+    let mut logs = Logging::open(&library).unwrap();
+    logs.set_recording(&mut library, true).unwrap();
+    logs.telemetry(&Log {
+        elapsed: std::time::Duration::from_secs(1),
+        metrics: Metrics {
+            host_latency_ms: Some(2.5),
+            ..Metrics::default()
+        },
+        cadence: Default::default(),
+    });
+    let preview = logs.review("1").unwrap();
+    assert!(preview.body().contains("hostLatency=2.50ms logSkipped=0"));
+}

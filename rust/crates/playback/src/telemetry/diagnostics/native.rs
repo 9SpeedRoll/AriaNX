@@ -1,0 +1,142 @@
+use super::{DeviceReadings, NetworkReadings, RoundTrip};
+use artemis_benchmark::{Link, OperationMode};
+
+// Mirrors rust/switch/telemetry.c. Integers only, including optional booleans.
+#[repr(C)]
+#[derive(Default)]
+struct Device {
+    mode: u32,
+    battery: u32,
+    charging: u32,
+    cpu_hz: u32,
+    gpu_hz: u32,
+    memory_hz: u32,
+    link: u32,
+    signal: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Network {
+    has_rtt: u32,
+    rtt_ms: u32,
+    variance_ms: u32,
+    video_frames: i32,
+    audio_ms: i32,
+}
+
+const _: () = assert!(core::mem::size_of::<Device>() == 32);
+const _: () = assert!(core::mem::size_of::<Network>() == 20);
+
+impl From<Device> for DeviceReadings {
+    fn from(raw: Device) -> Self {
+        Self {
+            operation_mode: match raw.mode {
+                1 => OperationMode::Handheld,
+                2 => OperationMode::Docked,
+                _ => OperationMode::Unknown,
+            },
+            battery_percent: u8::try_from(raw.battery).ok().filter(|v| *v <= 100),
+            battery_charging_enabled: match raw.charging {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            },
+            cpu_clock_hz: raw.cpu_hz,
+            gpu_clock_hz: raw.gpu_hz,
+            memory_clock_hz: raw.memory_hz,
+            link: match raw.link {
+                1 => Link::Wifi(raw.signal.min(3) as u8),
+                2 => Link::Ethernet,
+                _ => Link::Unknown,
+            },
+        }
+    }
+}
+
+impl From<Network> for NetworkReadings {
+    fn from(raw: Network) -> Self {
+        Self {
+            round_trip: (raw.has_rtt == 1).then_some(RoundTrip {
+                ms: raw.rtt_ms,
+                variance_ms: raw.variance_ms,
+            }),
+            pending_video_frames: raw.video_frames.try_into().ok(),
+            pending_audio_ms: raw.audio_ms.try_into().ok(),
+        }
+    }
+}
+
+#[cfg(all(target_os = "horizon", target_arch = "aarch64"))]
+#[allow(unsafe_code)]
+mod switch {
+    use super::{Device, DeviceReadings, Network};
+    use artemis_stream::Stream;
+
+    extern "C" {
+        fn artemis_network_stats(out: *mut Network);
+        fn artemis_device_stats(out: *mut Device);
+    }
+
+    /// Synchronous service reads, useful for a fresh benchmark export.
+    pub fn capture_device() -> DeviceReadings {
+        let mut raw = Device::default();
+        // SAFETY: writable repr(C) storage for the entire synchronous call.
+        unsafe { artemis_device_stats(&mut raw) };
+        raw.into()
+    }
+
+    impl super::super::Probe {
+        /// Call only on the connection owner. Borrowing the !Send Stream
+        /// keeps LiStopConnection serialized after all native reads.
+        pub fn capture(self, _stream: &Stream) {
+            let mut raw = Network::default();
+            // SAFETY: the connected Stream is borrowed for this call, and
+            // the native function only writes to this repr(C) value.
+            unsafe { artemis_network_stats(&mut raw) };
+            self.publish(raw.into(), Some(capture_device()));
+        }
+    }
+}
+
+#[cfg(all(target_os = "horizon", target_arch = "aarch64"))]
+pub use switch::capture_device;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unavailable_services_are_not_zero_readings() {
+        let missing: DeviceReadings = Device {
+            battery: u32::MAX,
+            charging: u32::MAX,
+            ..Device::default()
+        }
+        .into();
+        assert_eq!(missing, DeviceReadings::default());
+        let actual: DeviceReadings = Device {
+            mode: 1,
+            link: 1,
+            signal: 8,
+            ..Device::default()
+        }
+        .into();
+        assert_eq!(actual.battery_percent, Some(0));
+        assert_eq!(actual.battery_charging_enabled, Some(false));
+        assert_eq!(actual.link, Link::Wifi(3));
+        let net: NetworkReadings = Network {
+            video_frames: -1,
+            audio_ms: -1,
+            ..Network::default()
+        }
+        .into();
+        assert_eq!(net, NetworkReadings::default());
+        let net: NetworkReadings = Network {
+            has_rtt: 1,
+            ..Network::default()
+        }
+        .into();
+        assert_eq!(net.round_trip.unwrap().ms, 0);
+        assert_eq!(net.pending_audio_ms, Some(0));
+    }
+}

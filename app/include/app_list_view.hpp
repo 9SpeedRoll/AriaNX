@@ -20,7 +20,7 @@
 using namespace brls;
 
 class AppListView : public Box {
-public:
+  public:
     AppListView(const Host& host);
 
     void onLayout() override;
@@ -28,9 +28,8 @@ public:
     void draw(NVGcontext* vg, float x, float y, float width, float height,
               Style style, FrameContext* ctx) override;
 
-private:
-    enum class Pane { Applications,
-                      Host };
+  private:
+    enum class Pane { Applications, Host };
 
     Host host;
     std::string hostProfileKey;
@@ -58,7 +57,7 @@ private:
     bool loading = false;
     bool inputBlocked = false;
     bool streamWasActive = false;
-    bool pendingAppRefresh = false;
+    bool pendingPostStreamRefresh = false;
     artemis::host::HostIdentity detectedHostIdentity;
     std::string detectedHostAddress;
     LoadingOverlay* loader = nullptr;
@@ -69,9 +68,7 @@ private:
     void showPane(Pane pane, bool focusContent);
     void setCurrentApp(const AppInfo& app);
     void terninateApp();
-    bool canRefreshApps();
     void updateAppList();
-    void fetchAppList();
     void rebuildAppGrid();
     void loadNextAppPage();
     void resetAppPagination();

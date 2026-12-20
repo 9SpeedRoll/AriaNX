@@ -1,0 +1,14 @@
+[package]
+name = "artemis-stream"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "native.rs"
+links = "artemis_moonlight"
+
+[features]
+native = []
+test-switch-rtsp = ["native", "artemis-remote/test-switch-rtsp"]
+
+[target.'cfg(not(target_os = "horizon"))'.dependencies]
+artemis-remote = { path = "../remote", optional = true }

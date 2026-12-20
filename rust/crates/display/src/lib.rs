@@ -1,0 +1,154 @@
+//! Main-thread Artemis menus. All hitboxes use 1280x720 touch coordinates.
+#[cfg(feature = "box-art")]
+pub mod box_art;
+mod canvas;
+mod input;
+mod layout;
+mod render;
+#[cfg(any(switch, test))]
+mod switch;
+
+pub use canvas::{Art, Frame};
+pub use input::{Action, Touch};
+pub use render::Renderer;
+#[cfg(switch)]
+pub use switch::{Display, Error};
+pub use text::Labels;
+
+use qrcodegen::{QrCode, QrCodeEcc};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Handheld,
+    Docked,
+}
+
+impl Mode {
+    pub fn dimensions(self) -> (usize, usize) {
+        match self {
+            Self::Handheld => (1280, 720),
+            Self::Docked => (1920, 1080),
+        }
+    }
+    fn scale(self, value: usize) -> usize {
+        match self {
+            Self::Handheld => value,
+            Self::Docked => value * 3 / 2,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Row {
+    pub label: String,
+    pub detail: String,
+    pub art: Option<Art>,
+    pub favorite: bool,
+    /// Grid navigation tiles stay selectable without a favorite action.
+    pub hide_star: bool,
+    pub running: bool,
+    pub disabled: bool,
+    /// Slider position, clamped to 0..=100 on display.
+    pub percent: Option<u8>,
+}
+
+impl Row {
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            ..Self::default()
+        }
+    }
+}
+impl From<&str> for Row {
+    fn from(s: &str) -> Self {
+        Self::new(s)
+    }
+}
+impl From<String> for Row {
+    fn from(s: String) -> Self {
+        Self::new(s)
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    List,
+    Grid,
+    Overlay,
+}
+
+pub struct Confirmation {
+    pub message: String,
+    pub cancel: String,
+    pub accept: String,
+}
+
+pub struct Page {
+    pub title: String,
+    pub tabs: Vec<String>,
+    pub tab: usize,
+    pub rows: Vec<Row>,
+    pub selected: usize,
+    pub layout: Layout,
+    pub footer: String,
+    pub confirmation: Option<Confirmation>,
+    /// Only editor pages may opt into dragging progress tracks.
+    pub slider_touch: bool,
+    library: Vec<(usize, layout::Line)>,
+    qr: Option<QrCode>,
+}
+
+impl Page {
+    pub fn rows<R: Into<Row>>(title: impl Into<String>, rows: impl IntoIterator<Item = R>) -> Self {
+        Self {
+            title: title.into(),
+            tabs: vec![],
+            tab: 0,
+            rows: rows.into_iter().map(Into::into).collect(),
+            selected: 0,
+            layout: Layout::List,
+            footer: "B  Back       A  Select".into(),
+            confirmation: None,
+            slider_touch: false,
+            library: Vec::new(),
+            qr: None,
+        }
+    }
+    /// Plain UTF-8 lines, with optional initial "> " focus marker.
+    pub fn text(title: impl Into<String>, text: &str) -> Self {
+        let mut selected = 0;
+        let mut page = Self::rows(
+            title,
+            text.lines().enumerate().map(|(i, line)| {
+                if let Some(label) = line.strip_prefix("> ") {
+                    selected = i;
+                    label
+                } else {
+                    line
+                }
+            }),
+        );
+        page.selected = selected;
+        page
+    }
+    /// Reserve the right side of a list for an offline QR code.
+    /// Invalid or oversized payloads clear any previous code.
+    pub fn set_qr(&mut self, text: Option<&str>) -> bool {
+        self.qr = text
+            .filter(|s| !s.is_empty() && s.len() <= 1024)
+            .and_then(|s| QrCode::encode_text(s, QrCodeEcc::Medium).ok());
+        self.qr.is_some()
+    }
+    pub fn selected(&self) -> Option<usize> {
+        self.rows
+            .len()
+            .checked_sub(1)
+            .map(|end| end.min(self.selected))
+    }
+}
+#[cfg(all(test, not(switch)))]
+mod mock;
+mod text;

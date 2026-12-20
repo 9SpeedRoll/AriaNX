@@ -1,0 +1,168 @@
+use artemis_video::pacing::*;
+use std::time::Duration;
+fn ms(t: u64) -> Duration {
+    Duration::from_millis(t)
+}
+
+#[test]
+fn gate_clamps_cost_before_adding_jitter() {
+    let lead = |render_p95_ms, gpu_submit_p95_ms, jitter| {
+        present_gate_lead_ms(
+            Some(PresentCost {
+                render_p95_ms,
+                gpu_submit_p95_ms,
+            }),
+            jitter,
+        )
+    };
+    assert_eq!(present_gate_lead_ms(None, 0.), 3.);
+    assert_eq!(lead(0.1, 0.1, 0.), 1.5);
+    assert_eq!(lead(20., 20., 0.), 8.);
+    assert_eq!(lead(0.8, 0.7, 2.), 5.5);
+    assert_eq!(lead(0.8, 0.7, 100.), 14.5);
+    assert_eq!(lead(f64::NAN, f64::INFINITY, -1.), 3.);
+    assert_eq!(lead(f64::NAN, 1., f64::NAN), 2.);
+}
+
+#[test]
+fn low_latency_never_waits_for_the_predicted_deadline() {
+    let mut q = FrameQueue::new(3, 60, Pacing::LowLatency);
+    assert_eq!((q.capacity(), q.target_depth()), (8, 1));
+    assert!(q.draw(ms(0), None).is_none());
+    q.push(1, ms(1), None);
+    assert_eq!(q.draw(ms(1), None).unwrap().0, 1);
+    q.push(2, ms(17), None);
+    q.push(3, ms(17), None);
+    assert_eq!(q.draw(ms(17), None).unwrap().0, 3);
+    let s = q.stats();
+    assert_eq!(
+        (s.skipped, s.early, s.selected, s.max_push_burst),
+        (1, 1, 2, 2)
+    );
+    assert!(s.source_fps <= 72.00001);
+    q.push(4, ms(1000), None);
+    assert!((q.stats().jitter_ms - 1.0 / 0.6).abs() < 1e-6);
+    assert!((q.stats().source_fps - 60.).abs() < 1e-6);
+}
+
+#[test]
+fn recoveries_count_runs_and_bucket_from_the_last_miss() {
+    let mut q = FrameQueue::new(0, 0, Pacing::LowLatency);
+    q.push(1, ms(1), None);
+    q.draw(ms(1), None);
+    q.draw(ms(17), None);
+    q.draw(ms(33), None);
+    q.push(
+        2,
+        ms(35),
+        Some(FrameTiming {
+            network_complete: ms(32),
+            decode_done: ms(34),
+        }),
+    );
+    let s = q.stats();
+    let r = s.recoveries;
+    assert_eq!(
+        (s.empty, r.within_2_ms, r.assembled, r.decoded),
+        (2, 1, 1, 0)
+    );
+    assert!((r.longest_ms - 18.).abs() < 1e-6);
+}
+
+#[test]
+fn missing_timestamps_do_not_count_as_completed_before_a_miss() {
+    let mut q = FrameQueue::new(1, 60, Pacing::LowLatency);
+    q.push(1, ms(1), None);
+    q.draw(ms(1), None);
+    q.draw(ms(17), None);
+    q.push(
+        2,
+        ms(18),
+        Some(FrameTiming {
+            network_complete: Duration::ZERO,
+            decode_done: ms(16),
+        }),
+    );
+    q.draw(ms(18), None);
+    q.draw(ms(33), None);
+    q.push(
+        3,
+        ms(34),
+        Some(FrameTiming {
+            network_complete: ms(32),
+            decode_done: Duration::ZERO,
+        }),
+    );
+    let (_, timing) = q.draw(ms(34), None).unwrap();
+    assert_eq!(
+        (timing.network_complete, timing.decode_done),
+        (ms(34), ms(34))
+    );
+    let r = q.stats().recoveries;
+    assert_eq!((r.within_2_ms, r.assembled, r.decoded), (2, 0, 1));
+}
+
+#[test]
+fn adaptive_startup_trims_backlogs_and_recovers_from_pause() {
+    let mut q = FrameQueue::new(4, 60, Pacing::default());
+    assert_eq!((q.capacity(), q.target_depth()), (9, 2));
+    q.push(1, ms(0), None);
+    assert!(q.draw(ms(0), None).is_none());
+    for i in 2..=5 {
+        q.push(i, ms(i), None);
+    }
+    assert_eq!(q.draw(ms(16), None).unwrap().0, 3);
+    assert_eq!(q.stats().skipped, 2);
+    assert!(q.draw(ms(32), None).is_none());
+    assert_eq!(q.stats().scheduled_holds, 1);
+    assert_eq!(q.draw(ms(400), None).unwrap().0, 4);
+    assert_eq!(q.stats().resyncs, 2);
+}
+
+#[test]
+fn overflow_and_paced_drops_are_counted_separately() {
+    for mode in [Pacing::Adaptive, Pacing::LowLatency] {
+        let mut q = FrameQueue::new(2, 60, mode);
+        for i in 1..=8 {
+            q.push(i, ms(i), None);
+        }
+        assert_eq!((q.stats().depth, q.stats().overflow), (2, 6));
+        let selected = q.draw(ms(10), None).unwrap().0;
+        assert_eq!(selected, if mode == Pacing::Adaptive { 7 } else { 8 });
+        assert_eq!(q.stats().dropped(), selected - 1);
+    }
+}
+
+#[test]
+fn thirty_on_sixty_locks_to_alternate_draws_after_rate_estimation() {
+    let mut q = FrameQueue::new(2, 30, Pacing::Adaptive);
+    let mut ticks = Vec::new();
+    for i in 0..120 {
+        let now = Duration::from_nanos(i * 16_666_667);
+        if i % 2 == 0 {
+            q.push(i, now, None);
+        }
+        if q.draw(now, None).is_some() && i > 24 {
+            ticks.push(i);
+        }
+    }
+    assert!(ticks.len() >= 47 && ticks.windows(2).all(|p| p[1] - p[0] == 2));
+    let s = q.stats();
+    assert!((s.source_fps - 30.0).abs() < 1e-5);
+    assert_eq!((s.dropped(), s.empty), (0, 0));
+}
+
+#[test]
+fn sixty_on_sixty_detects_a_starved_draw_and_resyncs() {
+    let mut q = FrameQueue::new(1, 60, Pacing::Adaptive);
+    for i in 0..20 {
+        let now = Duration::from_nanos(i * 16_666_667);
+        q.push(i, now, None);
+        assert_eq!(q.draw(now, None).unwrap().0, i);
+    }
+    assert!(q.draw(ms(333), None).is_none());
+    assert_eq!((q.stats().empty, q.stats().source_fps), (1, 0.));
+    q.push(21, ms(334), None);
+    assert_eq!(q.draw(ms(350), None).unwrap().0, 21);
+    assert_eq!(q.stats().resyncs, 2);
+}

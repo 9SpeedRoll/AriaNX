@@ -1,0 +1,184 @@
+// Desktop C11. Compile twice with this directory on the include path and
+// ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START set to 0 and 1. Keep asserts enabled.
+#include "../../native/pad.c"
+#ifdef NDEBUG
+#error These tests require assertions
+#endif
+static PadSample out[5];
+static const u32 pad_id = HidNpadIdType_No1;
+
+static u32 one(void) {
+    assert(artemis_pad_sample(out, 5) == 1);
+    assert(out[0].device != 0);
+    return out[0].device;
+}
+
+static void pulse(u32 token) {
+    assert(!artemis_pad_rumble(token, 30000, 50000, 0, 0));
+    assert(sends && log_events[sends - 1].active);
+}
+
+static void neutral(u32 index, u32 id, u32 style, s32 count) {
+    assert(index < sends);
+    Output event = log_events[index];
+    assert(!event.active && event.count == count);
+    assert(event.first.id == id && event.first.style == style);
+}
+
+static void start_and_handoff(void) {
+    const u32 handheld = HidNpadIdType_Handheld;
+    physical[handheld].style = HidNpadStyleTag_NpadHandheld;
+    physical[pad_id].style = HidNpadStyleTag_NpadFullKey;
+    assert(!artemis_pad_open() && supported == 6);
+    assert(artemis_pad_sample(out, 5) == 2);
+    u32 old = out[0].device, survivor = out[1].device;
+    u32 initial = sends;
+    if (ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START) {
+        assert(initial == 2);
+        neutral(0, handheld, HidNpadStyleTag_NpadHandheld, 2);
+        neutral(1, pad_id, HidNpadStyleTag_NpadFullKey, 2);
+    } else {
+        assert(initial == 0 && !initializations);
+    }
+    assert(artemis_pad_sample(out, 5) == 2 && sends == initial);
+    pulse(old);
+    physical[handheld].style = 0;
+    assert(one() == survivor);
+    neutral(initial + 1, handheld, HidNpadStyleTag_NpadHandheld, 2);
+    assert(artemis_pad_rumble(old, 100, 0, 0, 0));
+    assert(!artemis_pad_rumble(old, 0, 0, 0, 0));
+    assert(sends == initial + 2);
+    pulse(survivor);
+    physical[pad_id].style = HidNpadStyleTag_NpadJoyRight;
+    u32 right = one();
+    assert(right != survivor && out[0].single_joycon);
+    neutral(initial + 3, pad_id, HidNpadStyleTag_NpadFullKey, 2);
+    neutral(initial + 4, pad_id, HidNpadStyleTag_NpadJoyRight, 1);
+    assert(log_events[initial + 4].first.side == 1);
+    assert(artemis_pad_rumble(survivor, 0, 0, 65535, 0));
+    pulse(right);
+    assert(!artemis_pad_suspend());
+    neutral(initial + 6, pad_id, HidNpadStyleTag_NpadJoyRight, 1);
+    artemis_pad_close();
+    assert(supported == 2 && sends == initial + 7);
+}
+
+static void joycon_handoff_and_stop_backoff(void) {
+    u32 both = HidNpadAttribute_IsLeftConnected | HidNpadAttribute_IsRightConnected;
+    physical[pad_id] = (Physical){HidNpadStyleTag_NpadJoyDual, both, 1};
+    assert(!artemis_pad_open());
+    u32 pair = one();
+    pulse(pair);
+    physical[pad_id].attrs = HidNpadAttribute_IsLeftConnected;
+    u32 sent = sends, left = one();
+    assert(left != pair && !out[0].single_joycon && started.side == 0);
+    neutral(sent, pad_id, HidNpadStyleTag_NpadJoyDual, 2);
+    pulse(left);
+    sent = sends;
+    assert(!artemis_pad_rumble(pair, 0, 0, 0, 0) && sends == sent);
+    fail_neutral = true;
+    for (int i = 0; i < 50; ++i) assert(artemis_pad_rumble(left, 0, 0, 0, 0));
+    assert(sends == sent + 1);
+    tick += armNsToTicks(250000000);
+    fail_neutral = false;
+    assert(!artemis_pad_rumble(left, 0, 0, 0, 0));
+    neutral(sent + 1, pad_id, HidNpadStyleTag_NpadJoyDual, 2);
+    physical[pad_id].attrs = both;
+    assert(one() != left && started.side == 0);
+    artemis_pad_close();
+}
+
+static void failed_close_and_reopen(void) {
+    physical[pad_id].style = HidNpadStyleTag_NpadJoyDual;
+    physical[pad_id].attrs = HidNpadAttribute_IsRightConnected;
+    assert(!artemis_pad_open());
+    u32 old = one();
+    assert(started.side == 1);
+    pulse(old);
+    fail_neutral = fail_sensor_stop = true;
+    artemis_pad_close();
+    assert(supported == 2);
+    physical[pad_id] = (Physical){HidNpadStyleTag_NpadFullKey, 0, 123};
+    assert(!artemis_pad_open());
+    u32 before = starts;
+    u32 fresh = one();
+    // Failed cleanup cannot hide button input or let two generations
+    // drive the same actuator. Repeated polls at one time must not retry.
+    assert(fresh != old && out[0].buttons == 123);
+    assert(starts == before);
+    assert(artemis_pad_rumble(fresh, 10, 0, 0, 0));
+    u32 sent = sends, attempts = stops;
+    for (int i = 0; i < 300; ++i) assert(one() == fresh);
+    assert(sends == sent && stops == attempts);
+    tick += armNsToTicks(250000000);
+    fail_neutral = false;
+    assert(one() == fresh && starts == before);
+    neutral(sent, pad_id, HidNpadStyleTag_NpadJoyDual, 2);
+    assert(stopped.side == 1 && stopped.style == HidNpadStyleTag_NpadJoyDual);
+    tick += armNsToTicks(250000000);
+    fail_sensor_stop = false;
+    assert(one() == fresh && starts == before + 1);
+    assert(started.style == HidNpadStyleTag_NpadFullKey);
+    assert(sends == sent + 1 + ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START);
+    assert(artemis_pad_rumble(old, 20, 0, 0, 0));
+    pulse(fresh);
+    artemis_pad_close();
+    neutral(sends - 1, pad_id, HidNpadStyleTag_NpadFullKey, 2);
+}
+
+static void unsupported_pad(void) {
+    unsupported = true;
+    assert(!artemis_pad_open());
+    u32 before = initializations, sent = sends;
+    u32 pad = one();
+    for (int i = 0; i < 300; ++i) assert(one() == pad);
+    assert(initializations == before + ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START);
+    assert(artemis_pad_rumble(pad, 0, 0, 1000, 3000));
+    assert(sends == sent);
+    artemis_pad_close();
+}
+
+static void mouse_history(void) {
+    Peripherals frame;
+    assert(!artemis_pad_open());
+    assert(mouse_enabled && !keyboard_enabled && !touch_enabled);
+    mouse_samples = 17;
+    for (size_t i = 0; i < mouse_samples; ++i)
+        mouse_ring[i] = (HidMouseState){.sampling_number = 40 - i,
+            .attributes = HidMouseAttribute_IsConnected, .delta_x = 9};
+    artemis_pad_peripherals(&frame);
+    assert(!frame.previous_count && !frame.dx);
+    // Two held samples between polls, followed by an up and a wheel tick.
+    for (size_t i = 0; i < mouse_samples; ++i) mouse_ring[i].sampling_number += 3;
+    mouse_ring[1].buttons = mouse_ring[2].buttons = 1;
+    mouse_ring[0].wheel_delta_y = -1;
+    artemis_pad_peripherals(&frame);
+    assert(frame.previous_count == 1 && frame.previous[0].buttons == 1);
+    assert(frame.previous[0].dx == 18 && frame.previous[0].wheel_y == 0);
+    assert(!frame.buttons && frame.dx == 9 && frame.wheel_y == -1);
+    artemis_pad_peripherals(&frame);
+    assert(!frame.previous_count && !frame.dx && !frame.wheel_y);
+    for (size_t i = 0; i < mouse_samples; ++i) {
+        mouse_ring[i].sampling_number += 17;
+        mouse_ring[i].buttons = (u32)(i % 2);
+    }
+    artemis_pad_peripherals(&frame);
+    assert(frame.previous_count == 16 && !frame.buttons);
+    for (u32 i = 0; i < 16; ++i)
+        assert(frame.previous[i].buttons == i % 2 && frame.previous[i].dx == 9);
+    assert(!artemis_pad_suspend());
+    mouse_ring[0].sampling_number += 2;
+    mouse_ring[1].sampling_number += 2;
+    artemis_pad_peripherals(&frame);
+    assert(!frame.previous_count && !frame.dx && !frame.wheel_y);
+    artemis_pad_close();
+}
+
+int main(void) {
+    mouse_history();
+    start_and_handoff();
+    joycon_handoff_and_stop_backoff();
+    failed_close_and_reopen();
+    unsupported_pad();
+    return 0;
+}

@@ -1,0 +1,71 @@
+[package]
+name = "artemis-client"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[lints.rust]
+# Only the opt-in Switch staging workspace declares this feature.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("switch-tailscale"))'] }
+
+[dependencies]
+artemis-host = { path = "../host" }
+artemis-host-ui = { path = "../host-ui" }
+artemis-display = { path = "../display", features = ["box-art"] }
+artemis-locale = { path = "../locale" }
+artemis-benchmark = { path = "../benchmark" }
+artemis-overlay = { path = "../overlay" }
+artemis-update = { path = "../update" }
+artemis-diagnostics = { path = "../diagnostics" }
+artemis-migration = { path = "../migration" }
+image = {version = "0.25.10", default-features = false, features = ["jpeg"]}
+artemis-ui = { path = "../ui" }
+artemis-input = { path = "../input" }
+artemis-remote = { path = "../remote" }
+artemis-stream = { path = "../stream" }
+artemis-audio = { path = "../audio", optional = true }
+artemis-pad = { path = "../pad" }
+artemis-playback = { path = "../playback", optional = true }
+artemis-render = { path = "../render", optional = true }
+artemis-settings = { path = "../settings" }
+artemis-library = { path = "../library" }
+artemis-video = { path = "../video" }
+artemis-discovery = { path = "../discovery" }
+artemis-pairing = { path = "../pairing" }
+getrandom = "0.4.4"
+serde_json = "1"
+sha2 = "0.11"
+zeroize = "1"
+
+artemis-transport = { path = "../transport" }
+
+[features]
+stream-hud = ["dep:artemis-playback"]
+switch-remote = ["artemis-remote/switch-wireguard", "artemis-remote/switch-netbird"]
+switch-tls = ["artemis-transport/switch-tls", "artemis-update/network", "artemis-diagnostics/upload"]
+native-stream = ["artemis-stream/native"]
+test-switch-transport = ["artemis-transport/test-switch-transport"]
+test-switch-rtsp = ["native-stream", "switch-remote", "artemis-stream/test-switch-rtsp"]
+native-loopback-decode = [
+    "native-stream", "artemis-playback/ffmpeg",
+    "artemis-audio/stream", "artemis-audio/opus"
+]
+switch-media = [
+    "stream-hud",
+    "native-stream", "switch-tls", "artemis-audio/opus", "artemis-audio/audren",
+    "artemis-playback/ffmpeg", "dep:artemis-render", "artemis-audio/stream"
+]
+
+[target.'cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))'.dev-dependencies]
+socket2 = { version = "0.6.7", features = ["all"] }
+
+[target.'cfg(not(target_os = "horizon"))'.dev-dependencies]
+artemis-playback = { path = "../playback" }
+artemis-update = { path = "../update", features = ["network"] }
+aes = "0.9"
+x509-cert = "0.3"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }

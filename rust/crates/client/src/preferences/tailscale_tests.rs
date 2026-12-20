@@ -1,0 +1,264 @@
+use super::*;
+use crate::preferences::tests::Test;
+use std::{cell::Cell, collections::VecDeque};
+
+#[derive(Default)]
+struct Screen {
+    events: VecDeque<Action>,
+    answers: VecDeque<Reply<String>>,
+    frames: Vec<String>,
+    console: bool,
+}
+impl Screen {
+    fn new(events: impl IntoIterator<Item = Action>) -> Self {
+        Self {
+            events: events.into_iter().collect(),
+            ..Default::default()
+        }
+    }
+    fn enter(&mut self, values: &[&str]) {
+        self.answers
+            .extend(values.iter().map(|v| Reply::Submitted((*v).into())));
+    }
+}
+impl Surface for Screen {
+    fn show_page(&mut self, page: &Page) -> bool {
+        let text = console_page(page);
+        assert!(!text.contains("private-fixture"));
+        self.frames.push(text);
+        !self.console
+    }
+    fn print_console(&self, text: &str) -> bool {
+        assert!(!text.contains("private-fixture"));
+        true
+    }
+    fn needs_resize(&self) -> bool {
+        false
+    }
+    fn next(&mut self, page: &mut Page) -> Option<Action> {
+        if page.title == "Tailscale device" || page.title == "Tailscale / Requesting sign-in" {
+            thread::sleep(Duration::from_millis(1));
+            return None;
+        }
+        Some(self.events.pop_front().expect("unexpected input request"))
+    }
+    fn restore_console(&mut self) -> bool {
+        self.console = true;
+        true
+    }
+    fn reopen(&mut self) {
+        self.console = false;
+    }
+}
+impl Applets for Screen {
+    fn keyboard(&mut self, request: &KeyboardRequest) -> Result<Reply<String>> {
+        assert!(request.sensitive && request.initial.is_empty() && request.hint.is_empty());
+        self.answers
+            .pop_front()
+            .ok_or_else(|| "private-fixture keyboard error".into())
+    }
+    fn capture(&mut self) -> Result<Reply<u64>> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn settings_save_opens_local_choices_before_any_connection() {
+    let mut t = Test::new("ts-connect-menu");
+    t.lib.settings.global.remote_access_provider = 4;
+    let mut menu = Preferences::settings_with(&t.lib, t.lib.mesh.capabilities(), "en-US").unwrap();
+    menu.menu_mut().select_tab(2);
+    let connect = menu
+        .display()
+        .rows
+        .iter()
+        .position(|r| r.label == menu.menu.text("settings/remote_access_connect"))
+        .unwrap();
+    let mut screen = Screen::new([
+        Action::Activate(connect),
+        Action::Buttons(1 << 10),
+        Action::Activate(1),
+    ]);
+    screen.answers.push_back(Reply::Cancelled);
+    assert!(drive(
+        &mut menu,
+        &mut t.lib,
+        &mut screen,
+        None,
+        &mut |_, _| unreachable!()
+    )
+    .unwrap());
+    assert!(screen.frames.iter().any(|s| s.contains("New device")));
+    assert!(screen.console && screen.answers.is_empty());
+    assert!(!t.lib.mesh.pending() && t.lib.mesh.status().active_provider.is_none());
+    assert_eq!(artemis_tsnx::saved_protection(t.lib.home()), Ok(None));
+}
+
+#[test]
+fn credentials_are_masked_and_dropped_on_mismatch_or_keyboard_error() {
+    let t = Test::new("ts-mismatch");
+    let mut screen = Screen::new([Action::Activate(1), Action::Activate(0)]);
+    screen.enter(&[
+        "private-fixture-key",
+        "private-fixture-password",
+        "different",
+    ]);
+    assert!(
+        matches!(options(&t.lib, &mut screen), Err(Stop::Error(msg)) if msg.contains("did not match"))
+    );
+    assert!(
+        matches!(new_password(&mut screen), Err(Stop::Error(msg)) if !msg.contains("private-fixture"))
+    );
+    assert_eq!(artemis_tsnx::saved_protection(t.lib.home()), Ok(None));
+}
+
+#[test]
+fn protected_device_requires_unlock_and_explicit_removal() {
+    let t = Test::new("ts-protected");
+    let dir = t.lib.home().join("tailscale");
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("state.bin");
+    // Only the header is needed to choose the dialog. A truncated identity
+    // must never be silently replaced when a protection change is requested.
+    let header = b"ARTTS01\0\x01\0\x01\0";
+    std::fs::write(&state, header).unwrap();
+    let mut screen = Screen::new([Action::Activate(0)]);
+    screen.answers.push_back(Reply::Cancelled);
+    assert!(matches!(options(&t.lib, &mut screen), Err(Stop::Back)));
+    assert!(screen.answers.is_empty());
+    assert!(screen
+        .frames
+        .iter()
+        .any(|s| s.contains("Change passphrase")));
+
+    let mut screen = Screen::new([Action::Activate(4), Action::Activate(0), Action::Back]);
+    assert!(matches!(options(&t.lib, &mut screen), Err(Stop::Back)));
+    let mut screen = Screen::new([Action::Activate(4), Action::Activate(1)]);
+    screen.enter(&["private-fixture-password"]);
+    assert!(
+        matches!(options(&t.lib, &mut screen), Err(Stop::Error(msg)) if !msg.contains("private-fixture"))
+    );
+    assert!(screen.answers.is_empty());
+    assert_eq!(std::fs::read(&state).unwrap(), header);
+    std::fs::remove_file(state).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn offline_unlock_failure_stops_interactive_launch_before_approval() {
+    let mut t = Test::new("ts-unlock-failure");
+    t.lib.settings.global.remote_access_provider = 4;
+    // The provider rejects this truncated file before constructing a network.
+    let dir = t.lib.home().join("tailscale");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("state.bin"), b"ARTTS01\0\x01\0\x01\0").unwrap();
+    let mut screen = Screen::new([Action::Activate(2)]);
+    screen.enter(&["private-fixture-password"]);
+    assert!(matches!(connect(&mut t.lib, &mut screen),
+        Err(Stop::Error(msg)) if msg.contains("sign-in failed")));
+    assert!(screen
+        .frames
+        .iter()
+        .any(|s| s.contains("Requesting sign-in")));
+    assert!(!screen
+        .frames
+        .iter()
+        .any(|s| s.contains("Approve this device")));
+    t.lib.mesh.shutdown();
+    std::fs::remove_file(dir.join("state.bin")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn new_sign_in_choices_are_local_until_launch() {
+    let t = Test::new("ts-methods");
+    for method in 0..3 {
+        let mut screen = Screen::new([Action::Activate(method), Action::Activate(0)]);
+        if method == 1 {
+            screen.enter(&["private-fixture-key"]);
+        }
+        screen.enter(&["private-fixture-password", "private-fixture-password"]);
+        let (_launch, handle) = options(&t.lib, &mut screen).unwrap();
+        assert_eq!(handle.is_some(), method == 2);
+        assert!(screen.answers.is_empty());
+        assert_eq!(artemis_tsnx::saved_protection(t.lib.home()), Ok(None));
+    }
+}
+
+#[derive(Default)]
+struct Pending {
+    polls: Cell<usize>,
+    replace: bool,
+}
+impl Challenge for Pending {
+    fn status(&self) -> LoginStatus {
+        LoginStatus::Waiting
+    }
+    fn take_url(&self) -> Option<Zeroizing<String>> {
+        let i = self.polls.get();
+        self.polls.set(i + 1);
+        (i == 0 || (i == 2 && self.replace))
+            .then(|| Zeroizing::new(format!("https://example.invalid/private-fixture/{i}")))
+    }
+}
+
+#[test]
+fn approval_needs_separate_consent_for_browser_and_qr() {
+    let t = Test::new("ts-approval");
+    for (events, opens, scan) in [
+        (vec![Action::Focus(1), Action::Buttons(5)], 0, false),
+        (vec![Action::Activate(1)], 1, false),
+        (vec![Action::Activate(2)], 0, true),
+    ] {
+        let mut screen = Screen::new(events.into_iter().chain([Action::Back]));
+        let mut count = 0;
+        assert_eq!(
+            approve(&t.lib, &mut screen, &Pending::default(), |url| {
+                assert!(url.ends_with("/private-fixture/0"));
+                count += 1;
+                false
+            }),
+            Err(Stop::Back)
+        );
+        assert_eq!(count, opens);
+        assert_eq!(screen.frames.iter().any(|s| s.contains(SCAN)), scan);
+    }
+}
+
+#[test]
+fn new_challenge_discards_consent_from_previous_frame() {
+    let t = Test::new("ts-replace");
+    let mut screen = Screen::new([Action::Focus(1), Action::Buttons(1), Action::Back]);
+    let pending = Pending {
+        replace: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        approve(&t.lib, &mut screen, &pending, |_| unreachable!()),
+        Err(Stop::Back)
+    );
+    assert!(screen.frames.last().unwrap().contains("> Cancel"));
+}
+
+#[test]
+fn swapped_buttons_and_console_fallback_still_require_consent() {
+    let mut t = Test::new("ts-swap");
+    t.lib.settings.stream.swap_ui_ab = true;
+    let mut screen = Screen::new([
+        Action::Focus(1),
+        Action::Buttons(2),
+        Action::Activate(2),
+        Action::Buttons(1),
+    ]);
+    screen.console = true;
+    let mut opened = 0;
+    assert_eq!(
+        approve(&t.lib, &mut screen, &Pending::default(), |_| {
+            opened += 1;
+            true
+        }),
+        Err(Stop::Back)
+    );
+    assert_eq!(opened, 1);
+    assert!(screen.events.is_empty());
+}
