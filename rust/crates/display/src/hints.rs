@@ -92,6 +92,21 @@ fn parse(page: &Page) -> Option<(Hint<'_>, Vec<Hint<'_>>)> {
     Some((back, items))
 }
 
+// The mouse strip draws its localized footer as one inline text run.
+pub(crate) fn mouse_footer(page: &Page) -> String {
+    let Some((back, items)) = parse(page) else {
+        return page.footer.clone();
+    };
+    let mut text = format!("{} {}", back.icons, back.label);
+    for item in items {
+        text.push_str("   ");
+        text.push_str(item.icons);
+        text.push(' ');
+        text.push_str(item.label);
+    }
+    text
+}
+
 // Original Borealis hints use 25.5px icons, 21.5px labels, an 8px inner
 // margin and 16px side padding. Tighten spacing before shrinking text.
 #[derive(Clone, Copy)]
@@ -301,6 +316,19 @@ mod tests {
         let mut page = Page::text("", "");
         page.footer = footer.into();
         page
+    }
+
+    #[test]
+    fn mouse_footer_uses_physical_glyphs_and_preserves_localized_labels() {
+        assert_eq!(
+            mouse_footer(&page("B Back   X Keyboard")),
+            "\u{e0e1} Back   \u{e0e2} Keyboard"
+        );
+        assert_eq!(
+            mouse_footer(&page("A Retour   Y Clavier")),
+            "\u{e0e0} Retour   \u{e0e3} Clavier"
+        );
+        assert_eq!(mouse_footer(&page("Send failed")), "Send failed");
     }
 
     #[test]

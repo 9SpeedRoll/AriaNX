@@ -163,7 +163,8 @@ impl Renderer {
             f.rgba_mut().fill(0);
             f.fill(Rect(0, 660, 1280, 60), [18, 22, 28, 222]);
             let mut x = 14;
-            for (label, width) in [(page.title.as_str(), 156), (page.footer.as_str(), 234)]
+            let footer = crate::hints::mouse_footer(page);
+            for (label, width) in [(page.title.as_str(), 156), (footer.as_str(), 234)]
                 .into_iter()
                 .chain(
                     page.rows
