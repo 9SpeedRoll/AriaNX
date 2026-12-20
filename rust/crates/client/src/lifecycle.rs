@@ -11,6 +11,24 @@ pub(crate) enum Action {
     Exit,
 }
 
+/// The network and applet queues are independent. An applet poll can wait for
+/// focus to return, so only inspect the connection and generation afterwards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FrameStop {
+    Disconnect,
+    Exit,
+    Stale,
+}
+
+pub(crate) fn before_present(action: Action, current: impl FnOnce() -> bool) -> Option<FrameStop> {
+    match action {
+        Action::Exit => Some(FrameStop::Exit),
+        Action::Disconnect => Some(FrameStop::Disconnect),
+        Action::Continue if !current() => Some(FrameStop::Stale),
+        Action::Continue => None,
+    }
+}
+
 // Keep these bits in sync with the applet event batch in rust/switch/main.c.
 const EXIT: u32 = 1;
 const BACKGROUND: u32 = 2;
@@ -336,6 +354,32 @@ mod tests {
 
     const LIBRARY_APPLET: u32 = 4;
     const RESUME: u32 = 8;
+
+    #[test]
+    fn pending_redraw_rechecks_home_exit_and_stream_liveness_before_submission() {
+        // Work starts in the foreground. While rendering an overlay or
+        // downloading a frame, a separate callback can also retire the stream.
+        assert_eq!(before_present(decide(0), || true), None);
+        for current in [true, false] {
+            assert_eq!(
+                before_present(decide(BACKGROUND | RESUME), || current),
+                Some(FrameStop::Disconnect)
+            );
+            assert_eq!(
+                before_present(decide(BACKGROUND | EXIT), || current),
+                Some(FrameStop::Exit)
+            );
+        }
+        assert_eq!(before_present(decide(0), || false), Some(FrameStop::Stale));
+        assert_eq!(
+            before_present(decide(BACKGROUND | KEEP_STREAM), || true),
+            None
+        );
+        assert_eq!(
+            before_present(decide(LIBRARY_APPLET | RESUME), || true),
+            None
+        );
+    }
 
     #[test]
     fn software_keyboard_does_not_cancel_a_stream() {

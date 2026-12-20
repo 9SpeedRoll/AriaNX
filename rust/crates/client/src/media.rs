@@ -6,7 +6,7 @@ use crate::{
     controls::{Outcome, StreamMenu},
     desktop::Desktop,
     layer::Layer,
-    lifecycle::{InputState, Recovery},
+    lifecycle::{before_present, FrameStop, InputState, Recovery},
     live_settings::LiveSettings,
     logging::{Logging, Severity},
     playing_input::PlayingInput,
@@ -74,6 +74,7 @@ enum Progress {
     Waiting,
     Presented,
     Restart,
+    Interrupted(FrameStop),
 }
 
 impl Video<'_> {
@@ -115,9 +116,19 @@ impl Video<'_> {
             self.retained = None;
             return Ok(Progress::Waiting);
         }
+        // Decoding, composing an edited overlay on an idle stream and CPU
+        // download can each outlive the loop's initial foreground check.
+        let check = || {
+            before_present(crate::lifecycle::poll(), || {
+                connection.can_present() && self.player.can_redraw(picture)
+            })
+        };
         let frame = &picture.frame;
         let size = Size::new(frame.width() as i32, frame.height() as i32);
         if !matches!(&self.display,Some((_,old,old_output)) if *old==size && *old_output==output) {
+            if let Some(reason) = check() {
+                return Ok(Progress::Interrupted(reason));
+            }
             self.display = None;
             self.last_view = None;
             self.virtual_controls.reset(&mut self.layer);
@@ -154,22 +165,31 @@ impl Video<'_> {
                 .keyboard_frame(output)
                 .or_else(|| self.hud.draw(self.layer.draw()));
             let pixels = self.virtual_controls.compose(output, visible, overlay);
-            if !connection.can_present() {
-                return Ok(Progress::Waiting);
+            // This upload belongs to the display, not the decoder generation.
+            // A generation reset must not consume a dirty overlay without
+            // applying it to the next picture on this same display.
+            if let Some(reason) =
+                before_present(crate::lifecycle::poll(), || connection.can_present())
+            {
+                return Ok(Progress::Interrupted(reason));
             }
             display
                 .set_overlay(pixels, w as u32, h as u32)
                 .map_err(|_| "Overlay upload failed")?;
         }
-        if !connection.can_present() || !self.player.can_redraw(picture) {
-            return Ok(Progress::Waiting);
+        if let Some(reason) = check() {
+            return Ok(Progress::Interrupted(reason));
         }
         display.set_filters(view.filters);
         let direct = display
             .present_nvtegra(frame, view.full_range, scale, transform)
             .map_err(|_| "Hardware presentation failed")?;
         if !direct {
-            let Ok(image) = frame.to_nv12(view.full_range) else {
+            let image = frame.to_nv12(view.full_range);
+            if let Some(reason) = check() {
+                return Ok(Progress::Interrupted(reason));
+            }
+            let Ok(image) = image else {
                 self.player.recover();
                 self.retained = None;
                 return Ok(if self.recovery.surface_error()? {
@@ -178,9 +198,6 @@ impl Video<'_> {
                     Progress::Waiting
                 });
             };
-            if !connection.can_present() || !self.player.can_redraw(picture) {
-                return Ok(Progress::Waiting);
-            }
             let color = image.color.transform();
             display
                 .present(
@@ -509,15 +526,28 @@ pub fn play(
             }
         }
         let progress = video.pump(&connection, &mut menu, output, pads.mode, pads.transform)?;
-        if !connection.can_present() {
-            continue;
-        }
         match progress {
+            Progress::Interrupted(FrameStop::Exit) => break Ok(End::Exit),
+            Progress::Interrupted(FrameStop::Disconnect) => {
+                background = true;
+                break Ok(End::Refresh);
+            }
+            _ if !connection.can_present() => continue,
             Progress::Presented => last_frame = Instant::now(),
             Progress::Restart => break Ok(End::Restart(Box::new(menu.live().profile.clone()))),
-            Progress::Waiting => {
+            Progress::Waiting | Progress::Interrupted(FrameStop::Stale) => {
                 if last_frame.elapsed() > Duration::from_secs(15) {
-                    break Err("Video stopped arriving".into());
+                    match crate::lifecycle::poll() {
+                        crate::lifecycle::Action::Exit => break Ok(End::Exit),
+                        crate::lifecycle::Action::Disconnect => {
+                            background = true;
+                            break Ok(End::Refresh);
+                        }
+                        crate::lifecycle::Action::Continue if !connection.can_present() => continue,
+                        crate::lifecycle::Action::Continue => {
+                            break Err("Video stopped arriving".into())
+                        }
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
