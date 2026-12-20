@@ -474,7 +474,7 @@ mod tests {
                 ("Volume amplification", "Off", false),
                 ("Low-latency pacing", "On", false),
                 ("More", "Shortcuts and mouse speed", false),
-                ("Pointer mode", "Natural trackpad", false),
+                ("Pointer mode", "Direct mouse", false),
                 (
                     "Host shortcuts",
                     "Send keyboard shortcuts to the host",
