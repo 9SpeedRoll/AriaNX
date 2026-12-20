@@ -2,6 +2,16 @@
 use crate::Catalog;
 
 impl Catalog {
+    /// QuickTab uses its own on/off captions where available.
+    pub fn overlay_touch_state(&self, enabled: bool) -> &str {
+        let (key, fallback) = if enabled {
+            ("artemis/overlay/touch_on", "hints/on")
+        } else {
+            ("artemis/overlay/touch_off", "hints/off")
+        };
+        self.translated(key).unwrap_or_else(|| self.get(fallback))
+    }
+
     /// Keep the caller's English wording when a translation is absent.
     /// Unlike get(), this never emits a resource path or interprets arbitrary keys.
     pub fn frontend<'a>(&'a self, english: &'a str) -> &'a str {
@@ -62,6 +72,7 @@ impl Catalog {
             "Restart server" => "artemis/overlay/restart_server",
             "Reset display" => "artemis/overlay/reset_display",
             "Server commands" => "artemis/overlay/server_commands",
+            "Run a command advertised by the server" => "artemis/overlay/server_commands_hint",
             "Display" => "artemis/overlay/display",
             "Controllers" => "artemis/overlay/controllers",
             "Connected controllers" => "artemis/overlay/connected_controllers",
@@ -92,6 +103,7 @@ impl Catalog {
             "Natural trackpad" => "artemis/overlay/touch_trackpad",
             "Gaming trackpad" => "artemis/overlay/touch_trackpad_gaming",
             "Sent" => "artemis/overlay/sent",
+            "Send failed" => "artemis/overlay/send_failed",
             "Save failed" | "Benchmark export failed" => "artemis/performance/save_failed",
             "Motion" => "artemis/settings/switch_motion",
             "Sending wake packets..." => "host/wake_up_message",
@@ -153,8 +165,18 @@ impl Catalog {
             "Delete" => "mouse_input/delete",
             _ => return supplemental(self.code(), english),
         };
-        let Some(text) = self.translated(key) else {
-            return english;
+        // Most language packs already translate the keyboard/mouse hints
+        // and host shortcut presets, but lack the duplicate QuickTab keys.
+        let Some(text) = self.translated(key).or_else(|| {
+            self.translated(match english {
+                "Keyboard" | "Show keyboard" => "mouse_input/keyboard",
+                "Mouse controls" => "mouse_input/mouse",
+                "Move window left" => "artemis/overlay/shortcut/move_window_left",
+                "Move window right" => "artemis/overlay/shortcut/move_window_right",
+                _ => return None,
+            })
+        }) else {
+            return supplemental(self.code(), english);
         };
         if text.contains('{') || text.contains(['\n', '\r']) {
             english
@@ -248,6 +270,15 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "Select a profile first." => ["Sélectionnez d’abord un profil.","Zuerst ein Profil auswählen.","Elige un perfil primero.","Seleziona prima un profilo.","先にプロファイルを選択してください。","먼저 프로필을 선택하세요.","Selecione um perfil primeiro.","Сначала выберите профиль.","请先选择配置文件。","請先選擇設定檔。"],
         "No hosts found." => ["Aucun hôte trouvé.","Keine Hosts gefunden.","No se encontraron equipos.","Nessun host trovato.","ホストが見つかりません。","호스트를 찾을 수 없습니다.","Nenhum host encontrado.","Хосты не найдены.","未找到主机。","找不到主機。"],
         "Resume" => ["Reprendre","Fortsetzen","Reanudar","Riprendi","再開","재개","Retomar","Продолжить","恢复","繼續"],
+        "Quick Actions" => ["Rapide","Schnellaktionen","Acciones rápidas","Azioni rapide","クイック操作","빠른 작업","Ações rápidas","Быстрые действия","快捷操作","快速操作"],
+        "Host shortcuts" => ["Raccourcis de l’hôte","Host-Tastenkürzel","Atajos del equipo","Scorciatoie host","ホストのショートカット","호스트 단축키","Atalhos do host","Сочетания клавиш хоста","主机快捷键","主機快速鍵"],
+        "Send keyboard shortcuts to the host" => ["Préréglages clavier","Tastenkombinationen senden","Enviar combinaciones de teclas","Invia combinazioni di tasti","キーの組み合わせを送信","키 조합 보내기","Enviar combinações de teclas","Отправить сочетание клавиш","发送组合键","傳送組合鍵"],
+        "Restart server" => ["Redémarrer le serveur","Server neu starten","Reiniciar servidor","Riavvia server","サーバーを再起動","서버 재시작","Reiniciar servidor","Перезапустить сервер","重启服务器","重新啟動伺服器"],
+        "Reset display" => ["Réinitialiser l’affichage","Anzeige zurücksetzen","Restablecer pantalla","Ripristina schermo","ディスプレイをリセット","디스플레이 초기화","Redefinir tela","Сбросить настройки экрана","重置显示器","重設顯示器"],
+        "Server commands" => ["Commandes serveur","Serverbefehle","Comandos del servidor","Comandi del server","サーバーコマンド","서버 명령","Comandos do servidor","Команды сервера","服务器命令","伺服器指令"],
+        // The macOS desktop preset sends Command-H (hide this application).
+        "Hide application" => ["Masquer l’application","App ausblenden","Ocultar aplicación","Nascondi applicazione","アプリを隠す","앱 가리기","Ocultar aplicativo","Скрыть приложение","隐藏应用","隱藏應用程式"],
+        "Sent" => ["Envoyé","Gesendet","Enviado","Inviato","送信済み","전송됨","Enviado","Отправлено","已发送","已傳送"],
         "Shortcuts and mouse speed" => ["Raccourcis et vitesse de la souris","Kürzel und Mausgeschwindigkeit","Atajos y velocidad del ratón","Scorciatoie e velocità mouse","ショートカットとマウス速度","바로 가기 및 마우스 속도","Atalhos e velocidade do mouse","Сочетания клавиш и скорость мыши","快捷键和鼠标速度","快速鍵與滑鼠速度"],
         "Run a command advertised by the server" => ["Exécuter une commande du serveur","Serverbefehl ausführen","Ejecutar un comando del servidor","Esegui un comando del server","サーバー提供のコマンドを実行","서버에서 제공한 명령 실행","Executar um comando do servidor","Выполнить команду сервера","运行服务器提供的命令","執行伺服器提供的指令"],
         "Button binding" => ["Affectation des boutons","Tastenbelegung","Asignación de botones","Assegnazione pulsanti","ボタン割り当て","버튼 설정","Mapeamento de botões","Назначение кнопок","按键绑定","按鍵綁定"],

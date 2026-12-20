@@ -281,6 +281,12 @@ impl Overlay {
         self.caps.can_quit && self.host.paired
     }
 
+    /// A matched server command normally shows its unmodified advertised name.
+    /// Only the action carrying local feedback has a translatable status instead.
+    pub fn feedback_action(&self) -> Option<Action> {
+        self.feedback.map(|(action, _)| action)
+    }
+
     /// Report synchronous transport or export results after processing an
     /// effect. Dropdown actions display their result on the parent row.
     pub fn report(&mut self, effect: Effect, success: bool) {

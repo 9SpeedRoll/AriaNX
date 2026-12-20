@@ -54,6 +54,27 @@ fn locale_labels_preserve_host_codes_page_switch_and_iso_visibility() {
 }
 
 #[test]
+fn changing_language_preserves_the_focused_physical_key_when_iso_moves() {
+    let mut grid = Grid::new(3, 0);
+    let row = 4;
+    grid.focus = (row, 1);
+    let key = Action::Key(Key::Z);
+    assert_eq!(grid.button(grid.focus).action, key);
+    grid.set_locale(3);
+    assert_eq!(grid.focus, (row, 2));
+    assert_eq!(grid.button(grid.focus).action, key);
+    assert_eq!(grid.label(grid.button(grid.focus)), "y");
+    grid.set_locale(0);
+    assert_eq!(grid.focus, (row, 1));
+    assert_eq!(grid.button(grid.focus).action, key);
+    grid.set_locale(2);
+    grid.focus = (row, 1);
+    assert_eq!(grid.button(grid.focus).action, Action::Key(Key::Iso));
+    grid.set_locale(0);
+    assert_eq!(grid.button(grid.focus).action, key);
+}
+
+#[test]
 fn renders_transparent_game_area_and_live_key_highlights_at_both_sizes() {
     for width in [1280, 1920] {
         let mut grid = Grid::new(1, 2);

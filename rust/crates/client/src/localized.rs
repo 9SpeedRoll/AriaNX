@@ -77,7 +77,7 @@ pub(crate) fn hints(c: &Catalog, s: &str) -> String {
             result.push_str(key);
             result.push(' ');
             result.push_str(if key == "+" && label == "Language" {
-                c.get("settings/language")
+                c.get("settings/select_language")
             } else {
                 c.frontend(label)
             });
@@ -121,6 +121,7 @@ pub fn settings(c: &Catalog, page: &mut Page) {
 /// Apply to View::page output. Respect dynamic command names, advertised
 /// command details, input symbols, bindings, clipboard contents and metrics.
 pub fn overlay(c: &Catalog, model: &Overlay, page: &mut Page) {
+    use artemis_overlay::Action;
     use OverlayPage::*;
     if c.code() == "en-US" {
         return;
@@ -130,7 +131,13 @@ pub fn overlay(c: &Catalog, model: &Overlay, page: &mut Page) {
         page.title.as_str(),
         "Button binding" | "Connected controllers"
     );
-    translate(c, &mut page.title);
+    if kind == Keyboard && page.title == "Keyboard language" {
+        // KeyboardView::createLocaleSelectorButton uses this heading and
+        // keeps the keyboard locales in their own languages.
+        page.title = c.get("settings/select_language").into();
+    } else {
+        translate(c, &mut page.title);
+    }
     page.footer = hints(c, &page.footer);
     if auxiliary {
         if let Some(first) = page.rows.first_mut() {
@@ -141,21 +148,15 @@ pub fn overlay(c: &Catalog, model: &Overlay, page: &mut Page) {
     if kind == Keyboard {
         return;
     }
-    let commands = (kind == Commands).then(|| model.rows());
+    let commands = matches!(kind, Commands | More).then(|| model.rows());
 
     for (i, row) in page.rows.iter_mut().enumerate() {
+        let action = commands
+            .as_ref()
+            .and_then(|rows| rows.get(i))
+            .map(|r| r.action);
         match kind {
-            Commands
-                if !matches!(
-                    commands
-                        .as_ref()
-                        .and_then(|rows| rows.get(i))
-                        .map(|r| r.action),
-                    Some(artemis_overlay::Action::Back | artemis_overlay::Action::Info)
-                ) =>
-            {
-                continue
-            }
+            Commands if !matches!(action, Some(Action::Back | Action::Info)) => continue,
             Performance
                 if model
                     .platform
@@ -170,12 +171,21 @@ pub fn overlay(c: &Catalog, model: &Overlay, page: &mut Page) {
             }
             _ => (),
         }
-        let command_detail =
-            kind == More && !matches!(row.label.as_str(), "Host shortcuts" | "Server commands");
+        let touch = kind == Quick && row.label == "Touch screen";
         translate(c, &mut row.label);
         match kind {
-            // More can show a verbatim server command as its detail.
-            More if command_detail => (),
+            // Only local hints and feedback are translatable. The other
+            // details can include a server command named "Restart server".
+            More => {
+                if matches!(action, Some(Action::Open(Shortcuts | Commands)))
+                    || (action.is_some() && model.feedback_action() == action)
+                {
+                    translate(c, &mut row.detail);
+                }
+            }
+            Quick if touch && matches!(row.detail.as_str(), "On" | "Off") => {
+                row.detail = c.overlay_touch_state(row.detail == "On").into();
+            }
             Performance
                 if matches!(
                     row.detail.as_str(),

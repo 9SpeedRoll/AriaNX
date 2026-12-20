@@ -145,6 +145,201 @@ fn overlay_preserves_command_names_and_swapped_buttons() {
     assert_eq!(page.rows[2].label, c.get("hints/back"));
 }
 
+fn localized_rows(c: &Catalog, model: &Overlay, title: &str) -> Page {
+    let mut page = Page::rows(
+        title,
+        model.rows().into_iter().map(|row| artemis_display::Row {
+            label: row.title,
+            detail: row.detail,
+            disabled: !row.enabled,
+            ..Default::default()
+        }),
+    );
+    overlay(c, model, &mut page);
+    page
+}
+
+#[test]
+fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() {
+    use artemis_overlay::{Action, Effect};
+    let mut host = parse_server_info(include_str!("../../../host/tests/server.xml")).unwrap();
+    host.kind = artemis_host::HostKind::Apollo;
+    host.server_commands = [
+        "Restart server",
+        "Reset display",
+        "Sent",
+        "Send failed",
+        "Back",
+        "Unnamed command",
+        "",
+    ]
+    .map(String::from)
+    .to_vec();
+    host.permission = Some(u32::MAX);
+    let settings = Settings::default();
+    for (code, _) in &artemis_locale::APP_LOCALES[2..] {
+        let c = Catalog::new(code, "").unwrap();
+        let mut model = Overlay::new(
+            &settings,
+            settings.stream.clone(),
+            &host,
+            Default::default(),
+        );
+        let page = localized_rows(&c, &model, "Quick Actions");
+        assert_ne!(page.title, "Quick Actions", "{code}");
+        let keys = if *code == "fr" {
+            [
+                "artemis/overlay/show_keyboard",
+                "artemis/overlay/mouse_controls",
+                "artemis/overlay/move_window_left",
+                "artemis/overlay/move_window_right",
+            ]
+        } else {
+            [
+                "mouse_input/keyboard",
+                "mouse_input/mouse",
+                "artemis/overlay/shortcut/move_window_left",
+                "artemis/overlay/shortcut/move_window_right",
+            ]
+        };
+        for (row, key) in page.rows.iter().zip(keys) {
+            assert_eq!(row.label, c.get(key), "{code} {key}");
+        }
+        assert_eq!(page.rows[4].label, c.get("streaming/volume"));
+        assert_eq!(page.rows[5].label, c.get("artemis/overlay/touch_controls"));
+        assert_eq!(page.rows[6].label, c.frontend("More"));
+        if *code == "fr" {
+            assert_eq!(page.rows[5].detail, c.get("artemis/overlay/touch_on"));
+            model.activate(Action::Touch);
+            assert_eq!(
+                localized_rows(&c, &model, "Quick Actions").rows[5].detail,
+                c.get("artemis/overlay/touch_off")
+            );
+        }
+
+        model.activate(Action::Open(OverlayPage::More));
+        let page = localized_rows(&c, &model, "More");
+        assert_eq!(page.rows[0].label, c.get("streaming/mouse_speed"));
+        assert_ne!(page.rows[1].label, "Host shortcuts", "{code}");
+        assert_ne!(
+            page.rows[1].detail, "Send keyboard shortcuts to the host",
+            "{code}"
+        );
+        assert_ne!(page.rows[4].label, "Server commands", "{code}");
+        assert_ne!(
+            page.rows[4].detail, "Run a command advertised by the server",
+            "{code}"
+        );
+        for (index, name) in host.server_commands[..2].iter().enumerate() {
+            let matched = &page.rows[2 + index];
+            assert_ne!(&matched.label, name, "{code}");
+            assert_eq!(&matched.detail, name, "{code}");
+            let action = model.rows()[2 + index].action;
+            let effect = Effect::ServerCommand(index as u8);
+            assert_eq!(model.activate(action), [effect]);
+            model.report(effect, index == 0);
+            let status = if index == 0 { "Sent" } else { "Send failed" };
+            let updated = localized_rows(&c, &model, "More");
+            assert_eq!(updated.rows[2 + index].detail, c.frontend(status));
+            assert_ne!(updated.rows[2 + index].detail, status, "{code}");
+        }
+        model.activate(Action::Open(OverlayPage::Commands));
+        let page = localized_rows(&c, &model, "Server commands");
+        for (row, name) in page.rows.iter().zip(&host.server_commands) {
+            if name.is_empty() {
+                assert!(row.disabled);
+                assert_eq!(row.label, c.frontend("Unnamed command"));
+            } else {
+                assert_eq!(&row.label, name, "{code}");
+            }
+        }
+        assert_eq!(page.rows.last().unwrap().label, c.get("hints/back"));
+    }
+}
+
+#[test]
+fn shortcut_labels_follow_the_host_os() {
+    use artemis_overlay::Action;
+    use artemis_settings::HostDeviceOs::{Linux, MacOs, Windows};
+    let host = parse_server_info(include_str!("../../../host/tests/server.xml")).unwrap();
+    for (code, _) in &artemis_locale::APP_LOCALES[2..] {
+        let c = Catalog::new(code, "").unwrap();
+        for os in [Windows, MacOs, Linux] {
+            let mut settings = Settings::default();
+            settings.global.host_device_os = os;
+            let mut model = Overlay::new(
+                &settings,
+                settings.stream.clone(),
+                &host,
+                Default::default(),
+            );
+            model.activate(Action::Open(OverlayPage::More));
+            model.activate(Action::Open(OverlayPage::Shortcuts));
+            let page = localized_rows(&c, &model, "Host shortcuts");
+            for (row, source) in page.rows.iter().zip(model.rows()) {
+                let Action::Shortcut(shortcut) = source.action else {
+                    continue;
+                };
+                let id = match (os, shortcut.id) {
+                    (Windows, "meta") => "meta_windows",
+                    (Linux, "meta") => "meta_linux",
+                    (MacOs, "meta") => "meta_macos",
+                    (MacOs, "task_manager") => "task_manager_macos",
+                    (MacOs, "desktop") => {
+                        assert_ne!(row.label, "Hide application");
+                        assert_ne!(row.label, c.get("artemis/overlay/shortcut/desktop"));
+                        continue;
+                    }
+                    (_, id) => id,
+                };
+                assert_eq!(
+                    row.label,
+                    c.get(&format!("artemis/overlay/shortcut/{id}")),
+                    "{code}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn language_picker_keeps_the_selected_native_name_and_button_swaps() {
+    let host = parse_server_info(include_str!("../../../host/tests/server.xml")).unwrap();
+    let settings = Settings::default();
+    let mut model = Overlay::new(
+        &settings,
+        settings.stream.clone(),
+        &host,
+        Default::default(),
+    );
+    model.activate(artemis_overlay::Action::Open(OverlayPage::Keyboard));
+    assert_eq!(model.page(), OverlayPage::Keyboard);
+    for (code, _) in &artemis_locale::APP_LOCALES[2..] {
+        let c = Catalog::new(code, "").unwrap();
+        let mut picker = Page::rows("Keyboard language", artemis_locale::KEYBOARD_LOCALES);
+        picker.selected = 5;
+        picker.footer = "A Back    B Select".into();
+        overlay(&c, &model, &mut picker);
+        assert_eq!(picker.title, c.get("settings/select_language"));
+        assert_eq!(picker.selected, 5);
+        assert_eq!(
+            picker.footer,
+            format!("A {}    B {}", c.get("hints/back"), c.frontend("Select"))
+        );
+        for (row, name) in picker.rows.iter().zip(artemis_locale::KEYBOARD_LOCALES) {
+            assert_eq!(row.label, name);
+        }
+        let hints = hints(&c, "Y Delete    X Space    + Language    ZL Type");
+        assert!(hints.contains(c.get("settings/select_language")), "{code}");
+        assert!(
+            hints.starts_with("Y ")
+                && hints.contains("    X ")
+                && hints.contains("    + ")
+                && hints.contains("    ZL ")
+        );
+    }
+}
+
 #[test]
 fn pairing_digits_and_unknown_status_are_preserved() {
     for (code, _) in artemis_locale::APP_LOCALES {

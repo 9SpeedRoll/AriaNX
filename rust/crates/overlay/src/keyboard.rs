@@ -59,8 +59,17 @@ impl Grid {
         self.focus.1 = self.focus.1.min(self.rows[self.focus.0].len() - 1);
     }
     pub fn set_locale(&mut self, locale: usize) {
+        let focused = self.button(self.focus).action;
         self.keyboard.set_locale(locale as i32);
         self.rebuild();
+        // Compact+ inserts or removes the ISO key before Z. Keep focus on
+        // the same physical key, even if its legend or column has changed.
+        if let Some(column) = self.rows[self.focus.0]
+            .iter()
+            .position(|cap| cap.button.action == focused)
+        {
+            self.focus.1 = column;
+        }
     }
     pub fn switch_page(&mut self) {
         if self.keyboard.switch_page() {
