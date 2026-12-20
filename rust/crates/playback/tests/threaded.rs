@@ -90,6 +90,57 @@ fn next(player: &mut Player, number: i32, pts: i64) -> ScheduledFrame {
 }
 
 #[test]
+fn prepared_draw_honors_input_deferral_without_consuming_a_refresh() {
+    let (tx, mut player) = threaded();
+    start(&tx, 32, 24);
+    packet(&tx, 1, 100, true, &REORDERED[..486]);
+    packet(&tx, 2, 300, false, &REORDERED[486..575]);
+    let mut deferred = false;
+    let deadline = Instant::now() + TIMEOUT;
+    while !deferred {
+        assert!(Instant::now() < deadline);
+        player.wait_for_video(Duration::from_millis(4));
+        let result = player
+            .pump_prepared(|frame| {
+                assert_eq!(frame.pts(), Some(100));
+                deferred = true;
+                false
+            })
+            .unwrap();
+        assert!(result.is_none());
+    }
+    assert_eq!(player.metrics().snapshot.queue.selected, 0);
+    let next = player.pump_prepared(|_| true).unwrap().unwrap();
+    assert_eq!(next.frame.pts(), Some(100));
+    let q = player.metrics().snapshot.queue;
+    assert_eq!((q.selected, q.skipped), (1, 0));
+}
+
+#[test]
+fn stopping_during_preparation_cannot_present_a_stale_picture() {
+    let (tx, mut player) = threaded();
+    start(&tx, 32, 24);
+    packet(&tx, 1, 100, true, &REORDERED[..486]);
+    packet(&tx, 2, 300, false, &REORDERED[486..575]);
+    let mut stopped = false;
+    let deadline = Instant::now() + TIMEOUT;
+    while !stopped {
+        assert!(Instant::now() < deadline);
+        player.wait_for_video(Duration::from_millis(4));
+        assert!(player
+            .pump_prepared(|_| {
+                tx.stop();
+                stopped = true;
+                true
+            })
+            .unwrap()
+            .is_none());
+    }
+    assert!(!player.is_live());
+    assert_eq!(player.metrics().snapshot.queue.depth, 0);
+}
+
+#[test]
 fn threaded_adaptive_displays_sparse_desktop_updates_after_sixty_fps() {
     let (tx, rx) = artemis_playback::switch_channel(3).unwrap();
     let mut player = Player::threaded(

@@ -54,21 +54,39 @@ typedef struct {
     DkImageRect rect;
 } Surface;
 
+enum { SLOTS = 2, CACHE_SIZE = 8 };
+typedef struct {
+    DkMemBlock block;
+    AVBufferRef *map_ref;
+    uint32_t offset;
+    DkImageDescriptor images[2];
+} Import;
+
+typedef struct {
+    DkCmdBuf cmd;
+    VideoBlock commands, bindings;
+    AVFrame *held;
+    Import *source;
+    DkFence fence;
+    bool pending;
+    uint32_t reports_offset, stages[MAX_PASSES], count;
+} Submission;
+
 typedef struct {
     DkDevice device;
     DkQueue queue;
-    DkCmdBuf cmd;
     DkSwapchain swapchain;
     Surface target[2], plane[2], post[POST_COUNT], overlay;
-    VideoBlock commands, code, bindings, upload;
+    VideoBlock code, upload;
     DkShader shaders[SHADER_COUNT];
-    DkMemBlock mapping;
-    AVFrame *held;
-    DkFence fence;
-    bool pending;
+    Submission slots[SLOTS], *work;
+    bool overlap_unavailable;
+    unsigned last;
+    int acquired;
+    Import cache[CACHE_SIZE];
+    unsigned evict;
+    AVBufferRef *pool;
     uint32_t y_size, uv_offset, uv_size;
-    // The pending command buffer owns the report slots through its fence.
-    uint32_t reports_offset, stages[MAX_PASSES], count;
     uint64_t last_sample;
     Timings timings;
 } Video;
@@ -138,14 +156,26 @@ bool ar_video_mapping(const AVFrame *frame, Mapping *out) {
     return true;
 }
 
-// A mapping is valid only while the corresponding FFmpeg buffer is owned.
-// Retire the alias first, after a fence or after the entire queue has stopped.
-static void release_mapping(Video *v) {
-    if (v->mapping) {
-        dkMemBlockDestroy(v->mapping);
-        v->mapping = NULL;
-    }
-    if (v->held) av_frame_free(&v->held);
+// Keep the underlying allocation alive independently of the decoded picture.
+// Only retire unused entries. Destroy the alias before releasing its storage.
+static void release_import(Import *entry) {
+    if (entry->block) dkMemBlockDestroy(entry->block);
+    av_buffer_unref(&entry->map_ref);
+    *entry = (Import){0};
+}
+
+static void clear_cache(Video *v) {
+    for (unsigned i = 0; i < CACHE_SIZE; ++i) release_import(&v->cache[i]);
+    av_buffer_unref(&v->pool);
+    v->evict = 0;
+}
+
+static void destroy_slot(Submission *s) {
+    if (s->cmd) dkCmdBufDestroy(s->cmd);
+    video_block_destroy(&s->commands);
+    video_block_destroy(&s->bindings);
+    av_frame_free(&s->held);
+    *s = (Submission){0};
 }
 
 static void release_surface(Surface *s) {
@@ -158,26 +188,53 @@ static void release_surface(Surface *s) {
 // Once the last draw completes, the SDK still controls its final channel drain.
 bool ar_video_close(Video *v, int64_t timeout_ns) {
     if (!v) return true;
-    if (v->pending && !dkQueueIsInErrorState(v->queue) &&
-        dkFenceWait(&v->fence, timeout_ns) != DkResult_Success) return false;
+    // Both slots use the same ordered queue. Its last fence covers both
+    // submissions and preserves a single timeout budget on disconnect.
+    Submission *last = &v->slots[v->last];
+    if (last->pending && !dkQueueIsInErrorState(v->queue) &&
+        dkFenceWait(&last->fence, timeout_ns) != DkResult_Success) return false;
     // Closing an errored queue stops its channel before any backing memory
     // (including the shared FFmpeg mapping) is released.
     if (v->queue) dkQueueDestroy(v->queue);
     if (v->swapchain) dkSwapchainDestroy(v->swapchain);
-    if (v->cmd) dkCmdBufDestroy(v->cmd);
-    release_mapping(v);
+    for (unsigned i = 0; i < SLOTS; ++i) destroy_slot(&v->slots[i]);
+    clear_cache(v);
     for (int i = 0; i < 2; ++i) {
         release_surface(&v->target[i]);
         release_surface(&v->plane[i]);
     }
     for (unsigned i = 0; i < POST_COUNT; ++i) release_surface(&v->post[i]);
     release_surface(&v->overlay);
-    video_block_destroy(&v->commands);
     video_block_destroy(&v->code);
-    video_block_destroy(&v->bindings);
     video_block_destroy(&v->upload);
     if (v->device) dkDeviceDestroy(v->device);
     free(v);
+    return true;
+}
+
+static bool create_slot(Video *v, Submission *s, uint32_t reports_offset) {
+    const uint32_t shared = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+    const uint32_t bytes = UNIFORMS + (POST_COUNT + 1) * DK_UNIFORM_BUF_ALIGNMENT;
+    DkCmdBufMaker cm;
+    dkCmdBufMakerDefaults(&cm, v->device);
+    if (!(s->cmd = dkCmdBufCreate(&cm)) ||
+        !video_block_create(&s->commands, v->device, 65536, shared) ||
+        !video_block_create(&s->bindings, v->device, bytes, shared)) {
+        destroy_slot(s);
+        return false;
+    }
+    dkCmdBufAddMemory(s->cmd, s->commands.handle, 0, dkMemBlockGetSize(s->commands.handle));
+    s->reports_offset = reports_offset;
+    uint8_t *binding = dkMemBlockGetCpuAddr(s->bindings.handle);
+    memcpy(binding + VERTICES, vertices, sizeof(vertices));
+    DkImageDescriptor *images = (DkImageDescriptor *)(binding + IMAGES);
+    for (int i = 0; i < 2; ++i)
+        dkImageDescriptorInitialize(&images[i], &v->plane[i].view, false, false);
+    DkSampler sampler;
+    dkSamplerDefaults(&sampler);
+    sampler.minFilter = sampler.magFilter = DkFilter_Linear;
+    for (int i = 0; i < 3; ++i) sampler.wrapMode[i] = DkWrapMode_ClampToEdge;
+    dkSamplerDescriptorInitialize((DkSamplerDescriptor *)(binding + SAMPLERS), &sampler);
     return true;
 }
 
@@ -198,25 +255,17 @@ Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_
     DkQueueMaker qm;
     dkQueueMakerDefaults(&qm, v->device);
     if (!(v->queue = dkQueueCreate(&qm))) goto fail;
-    DkCmdBufMaker cm;
-    dkCmdBufMakerDefaults(&cm, v->device);
-    if (!(v->cmd = dkCmdBufCreate(&cm))) goto fail;
+    v->acquired = -1;
 
     const uint32_t shared = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
     const uint32_t cw = (w + 1) / 2, ch = (h + 1) / 2;
     v->y_size = w * h;
     v->uv_offset = (v->y_size + 255) & ~255u;
     v->uv_size = 2 * cw * ch;
-    const uint32_t bindings_size = UNIFORMS + (POST_COUNT + 1) * DK_UNIFORM_BUF_ALIGNMENT;
-    // The upload block is uncached on both processors. Reserve five aligned
-    // counter slots beyond its last visible chroma byte.
-    v->reports_offset = (v->uv_offset + v->uv_size + 15) & ~15u;
-    if (!video_block_create(&v->commands, v->device, 65536, shared) ||
-        !video_block_create(&v->code, v->device, code_size, shared | DkMemBlockFlags_Code) ||
-        !video_block_create(&v->bindings, v->device, bindings_size, shared) ||
-        !video_block_create(&v->upload, v->device, v->reports_offset + REPORTS * sizeof(Counter),
+    const uint32_t reports = (v->uv_offset + v->uv_size + 15) & ~15u;
+    if (!video_block_create(&v->code, v->device, code_size, shared | DkMemBlockFlags_Code) ||
+        !video_block_create(&v->upload, v->device, reports + SLOTS * REPORTS * sizeof(Counter),
                             DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached)) goto fail;
-    dkCmdBufAddMemory(v->cmd, v->commands.handle, 0, dkMemBlockGetSize(v->commands.handle));
 
     uint8_t *code = dkMemBlockGetCpuAddr(v->code.handle);
     uint32_t cursor = 0;
@@ -233,16 +282,8 @@ Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_
     const uint32_t flags = DkImageFlags_BlockLinear;
     if (!surface(v, &v->plane[0], w, h, DkImageFormat_R8_Unorm, flags) ||
         !surface(v, &v->plane[1], cw, ch, DkImageFormat_RG8_Unorm, flags)) goto fail;
-    uint8_t *binding = dkMemBlockGetCpuAddr(v->bindings.handle);
-    memcpy(binding + VERTICES, vertices, sizeof(vertices));
-    DkImageDescriptor *images = (DkImageDescriptor *)(binding + IMAGES);
-    for (int i = 0; i < 2; ++i)
-        dkImageDescriptorInitialize(&images[i], &v->plane[i].view, false, false);
-    DkSampler sampler;
-    dkSamplerDefaults(&sampler);
-    sampler.minFilter = sampler.magFilter = DkFilter_Linear;
-    for (int i = 0; i < 3; ++i) sampler.wrapMode[i] = DkWrapMode_ClampToEdge;
-    dkSamplerDescriptorInitialize((DkSamplerDescriptor *)(binding + SAMPLERS), &sampler);
+    if (!create_slot(v, &v->slots[0], reports)) goto fail;
+    v->work = &v->slots[0];
 
     const DkImage *targets[2];
     for (int i = 0; i < 2; ++i) {
@@ -271,14 +312,13 @@ static bool prepare_post(Video *v, const FramePlan *frame, unsigned *skip) {
     }
     if (!frame->passes[0].shader) return false;
 
-    uint8_t *base = dkMemBlockGetCpuAddr(v->bindings.handle);
+    uint8_t *base = dkMemBlockGetCpuAddr(v->work->bindings.handle);
     DkImageDescriptor *images = (DkImageDescriptor *)(base + IMAGES);
     for (unsigned i = 0; i < POST_COUNT; ++i) {
         const Pass *p = &frame->passes[i];
         if (!p->width) break;
         Surface *s = &v->post[i];
-        if (s->memory.handle) continue;
-        if (!surface(v, s, p->width, p->height, DkImageFormat_RGBA8_Unorm,
+        if (!s->memory.handle && !surface(v, s, p->width, p->height, DkImageFormat_RGBA8_Unorm,
                      DkImageFlags_UsageRender)) {
             // RCAS is optional. Its successor is always the presentation pass,
             // which can sample the preceding RGB target directly.
@@ -313,7 +353,8 @@ static void bind_target(DkCmdBuf cmd, Surface *target, const Draw *screen_rect) 
 }
 
 static void draw(Video *v, const FramePlan *frame, int slot) {
-    DkCmdBuf cmd = v->cmd;
+    Submission *work = v->work;
+    DkCmdBuf cmd = work->cmd;
     unsigned skip = POST_COUNT + 1;
     bool filtered = prepare_post(v, frame, &skip);
     // A software upload can be filtered or direct, as can an imported frame.
@@ -339,7 +380,7 @@ static void draw(Video *v, const FramePlan *frame, int slot) {
         {.offset = 12, .size = DkVtxAttribSize_2x32, .type = DkVtxAttribType_Float},
     };
     const DkVtxBufferState vertex = {sizeof(vertices[0]), 0};
-    DkGpuAddr base = dkMemBlockGetGpuAddr(v->bindings.handle);
+    DkGpuAddr base = dkMemBlockGetGpuAddr(work->bindings.handle);
     dkCmdBufBindVtxBuffer(cmd, 0, base + VERTICES, sizeof(vertices));
     dkCmdBufBindVtxBufferState(cmd, &vertex, 1);
     dkCmdBufBindVtxAttribState(cmd, attr, 2);
@@ -349,10 +390,10 @@ static void draw(Video *v, const FramePlan *frame, int slot) {
     // 10 Hz and never insert a CPU/GPU wait to collect it.
     const uint64_t now = armGetSystemTick();
     bool sample = !v->last_sample || armTicksToNs(now - v->last_sample) >= 100000000;
-    DkGpuAddr reports = dkMemBlockGetGpuAddr(v->upload.handle) + v->reports_offset;
+    DkGpuAddr reports = dkMemBlockGetGpuAddr(v->upload.handle) + work->reports_offset;
     if (sample) {
         v->last_sample = now;
-        memset((uint8_t *)dkMemBlockGetCpuAddr(v->upload.handle) + v->reports_offset, 0,
+        memset((uint8_t *)dkMemBlockGetCpuAddr(v->upload.handle) + work->reports_offset, 0,
                REPORTS * sizeof(Counter));
         dkCmdBufReportCounter(cmd, DkCounter_Timestamp, reports);
     }
@@ -365,7 +406,7 @@ static void draw(Video *v, const FramePlan *frame, int slot) {
         const DkShader *shaders[] = {&v->shaders[0], &v->shaders[shader]};
         dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
         if (i == 0) {
-            unsigned y = v->mapping ? HW_IMAGE : 0;
+            unsigned y = work->source ? HW_IMAGE : 0;
             dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, dkMakeTextureHandle(y, 0));
             dkCmdBufBindTexture(cmd, DkStage_Fragment, 1, dkMakeTextureHandle(y + 1, 0));
         } else {
@@ -378,22 +419,21 @@ static void draw(Video *v, const FramePlan *frame, int slot) {
         dkCmdBufPushConstants(cmd, uniform, DK_UNIFORM_BUF_ALIGNMENT, 0, bytes, data);
         dkCmdBufDraw(cmd, DkPrimitive_Quads, 4, 1, 0, 0);
         if (sample) {
-            v->stages[i] = shader == PRESENT && pass->constants[0][0] ? DITHER : shader;
-            v->count = i + 1;
-            dkCmdBufReportCounter(cmd, DkCounter_Timestamp, reports + v->count * sizeof(Counter));
+            work->stages[i] = shader == PRESENT && pass->constants[0][0] ? DITHER : shader;
+            work->count = i + 1;
+            dkCmdBufReportCounter(cmd, DkCounter_Timestamp, reports + work->count * sizeof(Counter));
         }
         if (screen) break;
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
     }
 }
 
-static void collect_counters(Video *v) {
-    v->timings.count = 0;
-    unsigned count = v->count;
-    v->count = 0;
+static void collect_counters(Video *v, Submission *s) {
+    unsigned count = s->count;
+    s->count = 0;
     if (!count) return;
     const volatile Counter *reports = (const volatile Counter *)(
-        (const uint8_t *)dkMemBlockGetCpuAddr(v->upload.handle) + v->reports_offset);
+        (const uint8_t *)dkMemBlockGetCpuAddr(v->upload.handle) + s->reports_offset);
     uint64_t start = reports[0].timestamp;
     if (!start) return;
     for (unsigned i = 0; i < count; ++i) {
@@ -401,30 +441,58 @@ static void collect_counters(Video *v) {
         // Ignore incomplete reports, a counter reset or a stalled queue.
         if (end < start || end - start > dkNsToTimestamp(1000000000)) return;
         v->timings.duration_ns[i] = dkTimestampToNs(end - start);
-        v->timings.stages[i] = v->stages[i];
+        v->timings.stages[i] = s->stages[i];
         start = end;
     }
     v->timings.count = count;
 }
 
-void ar_video_timings(const Video *v, Timings *out) {
+void ar_video_timings(Video *v, Timings *out) {
     *out = v->timings;
+    v->timings = (Timings){0};
+}
+
+static bool retire_slot(Video *v, Submission *s) {
+    if (dkQueueIsInErrorState(v->queue)) return false;
+    if (s->pending) {
+        const uint64_t start = armGetSystemTick();
+        if (dkFenceWait(&s->fence, 1000000000LL) != DkResult_Success) return false;
+        v->timings.fence_ns += armTicksToNs(armGetSystemTick() - start);
+        if (dkQueueIsInErrorState(v->queue)) return false;
+        collect_counters(v, s);
+        s->pending = false;
+        s->source = NULL;
+        av_frame_free(&s->held);
+    }
+    return true;
 }
 
 static bool retire(Video *v) {
-    if (dkQueueIsInErrorState(v->queue)) return false;
-    if (v->pending) {
-        const uint64_t start = armGetSystemTick();
-        if (dkFenceWait(&v->fence, 1000000000LL) != DkResult_Success) return false;
-        v->timings.fence_ns = armTicksToNs(armGetSystemTick() - start);
-        if (dkQueueIsInErrorState(v->queue)) return false;
-        // An overlay upload may retire the frame before the next draw. A
-        // second retire with no new submission must preserve this sample.
-        collect_counters(v);
-    }
-    v->pending = false;
-    release_mapping(v);
+    return retire_slot(v, &v->slots[1 - v->last]) && retire_slot(v, &v->slots[v->last]);
+}
+
+static bool acquire(Video *v) {
+    if (v->acquired >= 0) return true;
+    const uint64_t start = armGetSystemTick();
+    int slot = dkQueueAcquireImage(v->queue, v->swapchain);
+    v->timings.acquire_ns = armTicksToNs(armGetSystemTick() - start);
+    if ((unsigned)slot >= 2) return false;
+    v->acquired = slot;
     return true;
+}
+
+// Reserve only for an eligible picture. An interrupted draw keeps the same
+// image until the next submission, including any software fallback.
+bool ar_video_prepare(Video *v, bool overlap) {
+    overlap = overlap && !v->overlap_unavailable;
+    if (overlap && !v->slots[1].cmd) {
+        uint32_t reports = v->slots[0].reports_offset + REPORTS * sizeof(Counter);
+        overlap = create_slot(v, &v->slots[1], reports);
+        v->overlap_unavailable = !overlap;
+    }
+    v->work = &v->slots[overlap ? 1 - v->last : 0];
+    if (overlap ? !retire_slot(v, v->work) : !retire(v)) return false;
+    return acquire(v);
 }
 
 // Called on the UI thread only when overlay content changes. Keep one linear
@@ -462,48 +530,59 @@ static void composite(Video *v, Surface *target) {
     // Finish all 3D work before the 2D engine reads the swapchain. Blend in
     // screen coordinates, including the bars left by Fit. Use nearest filtering
     // to avoid mixing RGB from fully transparent straight-alpha pixels.
-    dkCmdBufBarrier(v->cmd, DkBarrier_Full, 0);
-    dkCmdBufBlitImage(v->cmd, &s->view, &s->rect, &target->view, &target->rect,
+    dkCmdBufBarrier(v->work->cmd, DkBarrier_Full, 0);
+    dkCmdBufBlitImage(v->work->cmd, &s->view, &s->rect, &target->view, &target->rect,
                       DkBlitFlag_ModeAlphaBlend | DkBlitFlag_FilterNearest, 0);
     // The frame fence covers both reads of the overlay and writes to the target.
-    dkCmdBufBarrier(v->cmd, DkBarrier_Full, 0);
+    dkCmdBufBarrier(v->work->cmd, DkBarrier_Full, 0);
 }
 
 static bool submit(Video *v, const FramePlan *p) {
-    const uint64_t acquire = armGetSystemTick();
-    int slot = dkQueueAcquireImage(v->queue, v->swapchain);
-    v->timings.acquire_ns = armTicksToNs(armGetSystemTick() - acquire);
-    if ((unsigned)slot >= 2) return false;
+    if (!acquire(v)) return false;
+    int slot = v->acquired;
+    Submission *work = v->work;
     draw(v, p, slot);
     composite(v, &v->target[slot]);
     const uint64_t start = armGetSystemTick();
-    dkQueueSubmitCommands(v->queue, dkCmdBufFinishList(v->cmd));
-    dkQueueSignalFence(v->queue, &v->fence, true);
+    dkQueueSubmitCommands(v->queue, dkCmdBufFinishList(work->cmd));
+    dkQueueSignalFence(v->queue, &work->fence, true);
     v->timings.submit_ns = armTicksToNs(armGetSystemTick() - start);
-    v->pending = true;
+    work->pending = true;
+    v->last = (unsigned)(work - v->slots);
     if (dkQueueIsInErrorState(v->queue)) return false;
     const uint64_t present = armGetSystemTick();
     dkQueuePresentImage(v->queue, v->swapchain, slot);
+    v->acquired = -1;
     v->timings.present_ns = armTicksToNs(armGetSystemTick() - present);
     return !dkQueueIsInErrorState(v->queue);
 }
 
 bool ar_video_present(Video *v, const uint8_t *y, const uint8_t *uv, const FramePlan *p) {
     if (!retire(v)) return false;
+    if (v->pool) clear_cache(v);
     uint8_t *dst = dkMemBlockGetCpuAddr(v->upload.handle);
     memcpy(dst, y, v->y_size);
     memcpy(dst + v->uv_offset, uv, v->uv_size);
-    dkCmdBufClear(v->cmd);
+    dkCmdBufClear(v->work->cmd);
     for (int i = 0; i < 2; ++i) {
         DkCopyBuf src = {dkMemBlockGetGpuAddr(v->upload.handle) + (i ? v->uv_offset : 0), 0, 0};
-        dkCmdBufCopyBufferToImage(v->cmd, &src, &v->plane[i].view, &v->plane[i].rect, 0);
+        dkCmdBufCopyBufferToImage(v->work->cmd, &src, &v->plane[i].view, &v->plane[i].rect, 0);
     }
     return submit(v, p);
 }
 
-// Return 0 for a layout we cannot map, 1 for success and -1 for a device error.
-int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, const FramePlan *p) {
+// The pool reference prevents decoder teardown from invalidating cached
+// allocations. Never keep a picture checked out of the pool just for reuse.
+static Import *import_frame(Video *v, const AVFrame *frame, uint32_t offset) {
     AVNVTegraMap *map = av_nvtegra_frame_get_fbuf_map(frame);
+    const AVNVTegraFrame *hw = (const AVNVTegraFrame *)frame->buf[0]->data;
+    // map_ref pins this exact allocation. The matching pool fixes the
+    // dimensions, and ar_video_mapping revalidates the plane layout per use.
+    for (unsigned i = 0; i < CACHE_SIZE; ++i) {
+        Import *entry = &v->cache[i];
+        if (entry->map_ref && entry->map_ref->data == hw->map_ref->data &&
+            entry->offset == offset) return entry;
+    }
     uint32_t size = av_nvtegra_map_get_size(map);
     DkImageLayout layouts[2];
     DkImageLayoutMaker maker;
@@ -518,32 +597,64 @@ int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, co
     }
     if (offset > size || offset % dkImageLayoutGetAlignment(&layouts[1]) ||
         dkImageLayoutGetSize(&layouts[0]) > offset ||
-        dkImageLayoutGetSize(&layouts[1]) > size - offset) return 0;
-    if (!retire(v)) return -1;
+        dkImageLayoutGetSize(&layouts[1]) > size - offset) return NULL;
 
-    v->held = av_frame_clone(frame);
-    if (!v->held) return 0;
+    Import *entry = NULL;
+    for (unsigned i = 0; i < CACHE_SIZE; ++i) {
+        Import *candidate = &v->cache[v->evict];
+        v->evict = (v->evict + 1) % CACHE_SIZE;
+        if (candidate != v->slots[0].source && candidate != v->slots[1].source) {
+            entry = candidate;
+            break;
+        }
+    }
+    if (!entry) return NULL;
+    release_import(entry);
+    entry->map_ref = av_buffer_ref(hw->map_ref);
+    if (!entry->map_ref) return NULL;
+    entry->offset = offset;
     DkMemBlockMaker block;
     dkMemBlockMakerDefaults(&block, v->device, size);
     block.flags = DkMemBlockFlags_Image | DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached;
     block.storage = av_nvtegra_map_get_addr(map);
-    v->mapping = dkMemBlockCreate(&block);
-    if (!v->mapping) {
-        release_mapping(v);
-        return 0;
+    entry->block = dkMemBlockCreate(&block);
+    if (!entry->block) {
+        release_import(entry);
+        return NULL;
     }
 
-    // Queue flush invalidates CPU-written descriptors. Preserve the first
-    // descriptor pair for software fallback and update the second pair here.
-    uint8_t *binding = dkMemBlockGetCpuAddr(v->bindings.handle);
-    DkImageDescriptor *images = (DkImageDescriptor *)(binding + IMAGES) + HW_IMAGE;
     for (int i = 0; i < 2; ++i) {
         DkImage image;
         DkImageView view;
-        dkImageInitialize(&image, &layouts[i], v->mapping, i ? offset : 0);
+        dkImageInitialize(&image, &layouts[i], entry->block, i ? offset : 0);
         dkImageViewDefaults(&view, &image);
-        dkImageDescriptorInitialize(&images[i], &view, false, false);
+        dkImageDescriptorInitialize(&entry->images[i], &view, false, false);
     }
-    dkCmdBufClear(v->cmd);
+    return entry;
+}
+
+// Return 0 for a layout we cannot map, 1 for success and -1 for a device error.
+int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, const FramePlan *p) {
+    bool changed = !v->pool || v->pool->data != frame->hw_frames_ctx->data;
+    // Only direct draws may overlap. Software planes, post targets and
+    // overlay uploads remain shared and require both fences before mutation.
+    if (changed || v->acquired < 0 || p->passes[0].shader || v->post[0].memory.handle) {
+        if (!retire(v)) return -1;
+    }
+    if (changed) {
+        clear_cache(v);
+        v->pool = av_buffer_ref(frame->hw_frames_ctx);
+        if (!v->pool) return 0;
+    }
+    Submission *work = v->work;
+    Import *entry = import_frame(v, frame, offset);
+    if (!entry) return 0;
+    work->held = av_frame_clone(frame);
+    if (!work->held) return 0;
+    work->source = entry;
+    uint8_t *binding = dkMemBlockGetCpuAddr(work->bindings.handle);
+    DkImageDescriptor *images = (DkImageDescriptor *)(binding + IMAGES) + HW_IMAGE;
+    memcpy(images, entry->images, sizeof(entry->images));
+    dkCmdBufClear(work->cmd);
     return submit(v, p) ? 1 : -1;
 }

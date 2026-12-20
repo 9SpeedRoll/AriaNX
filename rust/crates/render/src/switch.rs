@@ -98,6 +98,7 @@ mod ffi {
         ) -> *mut c_void;
         pub fn ar_video_overlay(handle: *mut c_void, rgba: *const u8, w: u32, h: u32) -> i32;
         pub fn ar_video_mapping(frame: *const c_void, mapping: *mut Mapping) -> bool;
+        pub fn ar_video_prepare(handle: *mut c_void, overlap: bool) -> bool;
         pub fn ar_video_present_nvtegra(
             handle: *mut c_void,
             frame: *const c_void,
@@ -211,8 +212,20 @@ impl Renderer {
         self.geometry
     }
 
+    /// Reserve the next display image before the decoder's final snapshot.
+    /// An interrupted draw can reuse the reservation until submit or close.
+    pub fn prepare_frame(&mut self, overlap: bool) -> Result<(), Error> {
+        // SAFETY: this is the unique, main-thread handle. No decoder memory
+        // crosses this call. A failed wait retains the renderer for quarantine.
+        if self.failed || !unsafe { ffi::ar_video_prepare(self.handle.as_ptr(), overlap) } {
+            self.failed = true;
+            return Err(Error::Device);
+        }
+        Ok(())
+    }
+
     /// Read once immediately after a successful present. This never waits
-    /// for a fence. GPU times come from the previous retired submission.
+    /// for a fence. GPU times come from the most recently retired sample.
     pub fn timings(&self) -> Timings {
         let mut raw = RawTimings::default();
         // SAFETY: the main-thread renderer owns this live handle. The shim
@@ -438,6 +451,11 @@ mod ffi {
         }
         1
     }
+    pub unsafe fn ar_video_prepare(_: *mut c_void, _: bool) -> bool {
+        assert!(OPEN.load(SeqCst));
+        !FAIL.load(SeqCst)
+    }
+
     pub unsafe fn ar_video_present(
         _: *mut c_void,
         _: *const u8,
@@ -457,6 +475,20 @@ mod ffi {
             (*out).direct = 1;
             (*out).submit_ns = 31_000;
         }
+    }
+
+    #[test]
+    fn failed_preparation_is_terminal_and_does_not_submit() {
+        let _session = SESSION.lock().unwrap();
+        FAIL.store(false, SeqCst);
+        let mut renderer = Renderer::open(Size::new(2, 2), false).unwrap();
+        let calls = CALLS.load(SeqCst);
+        renderer.prepare_frame(false).unwrap();
+        FAIL.store(true, SeqCst);
+        assert_eq!(renderer.prepare_frame(true), Err(Error::Device));
+        FAIL.store(false, SeqCst);
+        assert_eq!(renderer.prepare_frame(false), Err(Error::Device));
+        assert_eq!(CALLS.load(SeqCst), calls);
     }
 
     #[test]

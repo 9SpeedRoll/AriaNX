@@ -77,6 +77,8 @@ pub struct ScheduledFrame {
 
 struct Queue {
     generation: u64,
+    wake_on_decode: bool,
+    source_fps: u32,
     frames: FrameQueue<(Frame, Decoded)>,
 }
 
@@ -86,6 +88,7 @@ pub(crate) struct Owner {
     queue: Option<Queue>,
     retired: QueueStats,
     pacing: Pacing,
+    adaptive_reserve: bool,
     period: Duration,
     next: Duration,
     empty_slot: bool,
@@ -102,6 +105,7 @@ impl Owner {
             queue: None,
             retired: QueueStats::default(),
             pacing: Pacing::default(),
+            adaptive_reserve: false,
             period: Duration::from_secs_f64(1.0 / 60.0),
             next: Duration::ZERO,
             empty_slot: false,
@@ -154,7 +158,14 @@ impl Owner {
             self.clear();
             self.queue = Some(Queue {
                 generation,
-                frames: FrameQueue::new(config.queue_depth.into(), config.fps, self.pacing),
+                // Long 1080p60 replays lost cadence despite better median
+                // latency. Keep the original schedule above a 720p workload.
+                wake_on_decode: self.pacing == Pacing::LowLatency
+                    && matches!(config.fps, 30 | 60)
+                    && config.width.saturating_mul(config.height) <= 1280 * 720,
+                source_fps: config.fps,
+                frames: FrameQueue::new(config.queue_depth.into(), config.fps, self.pacing)
+                    .with_adaptive_reserve(self.adaptive_reserve),
             });
         }
         self.batch.clear();
@@ -210,6 +221,29 @@ impl Owner {
         }
     }
 
+    /// Earliest time a *queued* Low Latency picture may be selected on Switch.
+    fn picture_due(&self) -> Duration {
+        if self.empty_slot {
+            self.reuse_after
+        } else {
+            self.next
+        }
+    }
+
+    // An empty draw followed by a late picture moves the clock forward.
+    // Without a gentle correction, one jitter spike can leave every later
+    // frame waiting nearly a full refresh. Recover only on regular 60/60
+    // draws with excess picture age. Never catch up by drawing twice.
+    fn recover_phase(&mut self, now: Duration, queued_before_prepare: Duration) {
+        if self.period != Duration::from_nanos(16_666_667)
+            || queued_before_prepare <= Duration::from_millis(5)
+            || self.next.saturating_sub(now) < self.period * 3 / 4
+        {
+            return;
+        }
+        self.next = self.next.saturating_sub(Duration::from_micros(250));
+    }
+
     fn draw_due(&mut self, now: Duration, platform: Platform, queued: bool) -> bool {
         if platform != Platform::Switch || self.pacing != Pacing::LowLatency {
             return self.due(now);
@@ -222,7 +256,7 @@ impl Owner {
         if self.empty_slot && queued {
             // The preceding selection could itself have been late, just
             // before the empty tick. Respect that actual presentation too.
-            if now < self.reuse_after {
+            if now < self.picture_due() {
                 return false;
             }
             self.next = now + self.period;
@@ -273,6 +307,11 @@ impl Player {
         &self.owner.batch
     }
 
+    /// Configure the next queue without changing the saved profile depth.
+    pub fn set_adaptive_reserve(&mut self, enabled: bool) {
+        self.owner.adaptive_reserve = enabled;
+    }
+
     /// Call before pumping. Changing modes retires buffered pictures.
     pub fn set_pacing(&mut self, pacing: Pacing, refresh_hz: u32) {
         self.owner.clear();
@@ -290,6 +329,47 @@ impl Player {
     /// Drain at most the backlog present at entry. Select at most one fresh
     /// picture per refresh. None keeps the previous display contents.
     pub fn pump_scheduled(&mut self) -> Result<Option<ScheduledFrame>, Error> {
+        self.schedule(Platform::current(), None)
+    }
+
+    /// Bound event-driven waits by the next input/lifecycle deadline. Other
+    /// schedules retain their existing two-millisecond poll interval.
+    pub fn wait_for_video(&self, budget: Duration) {
+        if self.owner.queue.as_ref().is_some_and(|q| !q.wake_on_decode) {
+            std::thread::sleep(Duration::from_millis(2));
+            return;
+        }
+        if budget.is_zero() {
+            return;
+        }
+        let queued = self
+            .owner
+            .queue
+            .as_ref()
+            .is_some_and(|q| q.frames.newest().is_some());
+        if queued {
+            let remaining = self
+                .owner
+                .picture_due()
+                .saturating_sub(self.owner.epoch.elapsed());
+            if !remaining.is_zero() {
+                std::thread::sleep(remaining.min(budget));
+            }
+        } else if let Some(worker) = &self.worker {
+            worker.wait_for_output(budget);
+        }
+    }
+
+    /// Run preparation only when a fresh Low Latency picture is eligible.
+    /// Returning false leaves both the picture and refresh slot available.
+    pub fn pump_prepared(
+        &mut self,
+        mut prepare: impl FnMut(&Frame) -> bool,
+    ) -> Result<Option<ScheduledFrame>, Error> {
+        self.schedule(Platform::current(), Some(&mut prepare))
+    }
+
+    fn drain_ready(&mut self) -> Result<(), Error> {
         let mut ready = self
             .worker
             .as_ref()
@@ -331,10 +411,40 @@ impl Player {
                 );
             }
         }
-        let now = self.owner.epoch.elapsed();
+        Ok(())
+    }
+
+    fn schedule(
+        &mut self,
+        platform: Platform,
+        prepare: Option<&mut dyn FnMut(&Frame) -> bool>,
+    ) -> Result<Option<ScheduledFrame>, Error> {
+        self.drain_ready()?;
+        let mut now = self.owner.epoch.elapsed();
         if !self.is_live() {
             self.owner.clear();
             return Ok(None);
+        }
+        let mut regular_start = None;
+        if let Some(prepare) = prepare.filter(|_| {
+            self.worker.is_some()
+                && self.owner.queue.as_ref().is_some_and(|q| q.wake_on_decode)
+                && now >= self.owner.picture_due()
+        }) {
+            if let Some((frame, _)) = self.owner.queue.as_ref().and_then(|q| q.frames.newest()) {
+                if !prepare(frame) {
+                    return Ok(None);
+                }
+                regular_start = (!self.owner.empty_slot).then_some(now);
+                // A display wait can span a decoder publication. Take one
+                // more bounded snapshot without holding any lock across it.
+                self.drain_ready()?;
+                now = self.owner.epoch.elapsed();
+                if !self.is_live() {
+                    self.owner.clear();
+                    return Ok(None);
+                }
+            }
         }
         let queued = self.owner.pacing == Pacing::LowLatency
             && self
@@ -342,7 +452,7 @@ impl Player {
                 .queue
                 .as_ref()
                 .is_some_and(|q| q.frames.stats().depth != 0);
-        if !self.owner.draw_due(now, Platform::current(), queued) {
+        if !self.owner.draw_due(now, platform, queued) {
             return Ok(None);
         }
         let cost = self
@@ -359,8 +469,17 @@ impl Player {
         let Some(((frame, decoded), _)) = queue.frames.draw(now, cost) else {
             return Ok(None);
         };
+        let generation = queue.generation;
+        if let Some(start) =
+            regular_start.filter(|_| queue.source_fps == 60 && platform == Platform::Switch)
+        {
+            // Acquisition cost isn't a queue backlog. A picture that
+            // arrived during the wait has no recoverable delay.
+            self.owner
+                .recover_phase(now, start.saturating_sub(decoded.timing.decode_done));
+        }
         let mut state = self.receiver.state.lock();
-        if state.generation != queue.generation {
+        if state.generation != generation {
             return Ok(None);
         }
         state.telemetry.metrics.last_selected = Some(decoded.stamp(now));
@@ -369,7 +488,7 @@ impl Player {
             frame,
             decoded,
             selected: now,
-            generation: queue.generation,
+            generation,
         }))
     }
 
@@ -482,9 +601,71 @@ impl Player {
     }
 }
 
+#[cfg(all(test, not(target_os = "horizon")))]
+mod stress;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switch_wake_policy_tracks_negotiated_resolution_and_cadence() {
+        let (_tx, receiver) = crate::switch_channel(3).unwrap();
+        let mut owner = Owner::new(&receiver);
+        owner.pacing = Pacing::LowLatency;
+        for (generation, (w, h, fps, expected)) in [
+            (1280, 720, 60, true),
+            (1920, 1080, 60, false),
+            (1280, 720, 90, false),
+            (720, 1280, 30, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut config = Config::new(artemis_decoder::Format::Hevc, w, h);
+            config.fps = fps;
+            owner.begin(generation as u64, config);
+            assert_eq!(owner.queue.as_ref().unwrap().wake_on_decode, expected);
+        }
+    }
+
+    #[test]
+    fn excess_phase_recovers_gradually_without_bursting_or_retiming_fresh_frames() {
+        let (_tx, receiver) = crate::switch_channel(3).unwrap();
+        let mut owner = Owner::new(&receiver);
+        owner.pacing = Pacing::LowLatency;
+        let period = owner.period;
+        let mut now = Duration::from_millis(12);
+        for frame in 0..120 {
+            let decoded = period * frame;
+            assert!(owner.draw_due(now, Platform::Switch, true));
+            owner.recover_phase(now, now - decoded);
+            let step = owner.next - now;
+            assert!(step >= period - Duration::from_micros(250) && step <= period);
+            now = owner.next;
+        }
+        assert_eq!(now - period * 120, Duration::from_millis(5));
+        owner.next = now + Duration::from_millis(2);
+        owner.recover_phase(now, period);
+        assert_eq!(owner.next, now + Duration::from_millis(2));
+    }
+
+    #[test]
+    fn queued_deadline_follows_missed_slots_and_reset() {
+        let (_tx, receiver) = crate::switch_channel(3).unwrap();
+        let mut owner = Owner::new(&receiver);
+        owner.pacing = Pacing::LowLatency;
+        let period = owner.period;
+        assert!(owner.draw_due(Duration::ZERO, Platform::Switch, true));
+        assert_eq!(owner.picture_due(), period);
+        assert!(owner.draw_due(period, Platform::Switch, false));
+        assert_eq!(owner.picture_due(), period);
+        let late = period + Duration::from_millis(2);
+        assert!(owner.draw_due(late, Platform::Switch, true));
+        assert_eq!(owner.picture_due(), late + period);
+        owner.clear();
+        assert_eq!(owner.picture_due(), Duration::ZERO);
+    }
 
     #[test]
     fn fresh_gap_spans_empty_windows_and_idr_recovery_but_never_a_new_setup() {

@@ -102,6 +102,7 @@ pub struct FrameQueue<T> {
     fps: u32,
     mode: Pacing,
     adaptive: Adaptive,
+    reserve: Option<Reserve>,
     filter: ArrivalFilter,
     stats: QueueStats,
     burst: u64,
@@ -118,6 +119,7 @@ impl<T> FrameQueue<T> {
             fps,
             mode,
             adaptive: Adaptive::default(),
+            reserve: None,
             filter: ArrivalFilter::default(),
             stats: QueueStats::default(),
             burst: 0,
@@ -125,11 +127,30 @@ impl<T> FrameQueue<T> {
         }
     }
 
+    /// Opt in only at queue creation. The saved depth remains the ceiling,
+    /// and the compressed and decoded burst capacities stay unchanged.
+    pub fn with_adaptive_reserve(mut self, enabled: bool) -> Self {
+        if enabled
+            && self.mode == Pacing::Adaptive
+            && matches!(self.fps, 30 | 60)
+            && self.target > 0
+        {
+            self.reserve = Some(Reserve::new(self.target, self.fps));
+            self.target = 0;
+        }
+        self
+    }
+
     pub fn capacity(&self) -> usize {
         self.limit
     }
     pub fn target_depth(&self) -> usize {
         self.target
+    }
+
+    /// Inspect geometry before committing a low-latency selection.
+    pub fn newest(&self) -> Option<&T> {
+        self.queue.back().map(|entry| &entry.frame)
     }
 
     pub fn stats(&self) -> QueueStats {
@@ -155,6 +176,9 @@ impl<T> FrameQueue<T> {
             });
         let deadline = match self.mode {
             Pacing::Adaptive => {
+                if let Some(reserve) = &mut self.reserve {
+                    reserve.record(now, &mut self.target);
+                }
                 self.adaptive.arrivals.record(now, self.fps);
                 Duration::ZERO
             }
@@ -302,11 +326,76 @@ impl<T> FrameQueue<T> {
             }
             return None;
         }
+        // Release at most one excess picture when a stable interval has
+        // earned a smaller reserve. Never postpone a sparse tail to refill.
+        let mut due = due;
+        if let Some(reserve) = &mut self.reserve {
+            if std::mem::take(&mut reserve.trim) && depth > self.target + due {
+                due += 1;
+            }
+        }
         self.stats.skipped += (due - 1) as u64;
         self.queue.drain(..due - 1);
         let selected = self.queue.pop_front()?;
         self.stats.selected += 1;
         Some((selected.frame, selected.timing))
+    }
+}
+
+struct Reserve {
+    ceiling: usize,
+    period: Duration,
+    last: Option<Duration>,
+    stable: Duration,
+    trim: bool,
+}
+
+impl Reserve {
+    fn new(ceiling: usize, fps: u32) -> Self {
+        Self {
+            ceiling,
+            period: Duration::from_secs_f64(1.0 / f64::from(fps)),
+            last: None,
+            stable: Duration::ZERO,
+            trim: false,
+        }
+    }
+
+    fn record(&mut self, now: Duration, target: &mut usize) {
+        let Some(previous) = self.last.replace(now) else {
+            return;
+        };
+        let gap = now.saturating_sub(previous);
+        if gap >= SOURCE_PAUSE {
+            // Isolated desktop updates should not prime a jitter buffer.
+            self.stable = Duration::ZERO;
+            self.trim = false;
+            *target = 0;
+            return;
+        }
+        let error = gap.abs_diff(self.period);
+        let desired = if error >= self.period / 2 {
+            2
+        } else if error >= self.period / 4 {
+            1
+        } else {
+            0
+        }
+        .min(self.ceiling);
+        if desired >= *target {
+            self.stable = Duration::ZERO;
+            if desired > *target {
+                *target = desired;
+                self.trim = false;
+            }
+        } else {
+            self.stable += gap;
+            if self.stable >= Duration::from_secs(2) {
+                *target -= 1;
+                self.stable = Duration::ZERO;
+                self.trim = true;
+            }
+        }
     }
 }
 

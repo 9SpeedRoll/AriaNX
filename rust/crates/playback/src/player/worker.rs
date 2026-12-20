@@ -6,10 +6,15 @@ use crate::Mutex;
 use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 use artemis_decoder::{ffmpeg::TransferFrame, Config};
 use core::{
+    cell::Cell,
     marker::PhantomData,
     sync::atomic::{AtomicBool, Ordering},
 };
-use std::{sync::mpsc, thread};
+use std::{
+    sync::{mpsc, Condvar},
+    thread,
+    time::{Duration, Instant},
+};
 
 // One picture to present plus the maximum two-picture adaptive target.
 // Bound retained GPU surfaces independently of the compressed burst queue.
@@ -29,6 +34,8 @@ pub(crate) struct Batch {
 
 pub(crate) struct Worker {
     output: Arc<Mutex<Output>>,
+    published: Arc<Condvar>,
+    late_waits: Cell<u8>,
     stop: Arc<AtomicBool>,
     wake: mpsc::SyncSender<()>,
     thread: Option<thread::JoinHandle<()>>,
@@ -56,6 +63,8 @@ impl Player {
             skipped: 0,
         }));
         let results = output.clone();
+        let published = Arc::new(Condvar::new());
+        let signal = published.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         state.lock().wake = Some(wake.clone());
@@ -126,12 +135,15 @@ impl Player {
                         output.skipped += frames.len() as u64;
                     }
                     drop(output);
+                    signal.notify_one();
                     // AVFrame unref can run native cleanup.
                     drop(retired);
                 }
             })?;
         player.worker = Some(Worker {
             output,
+            published,
+            late_waits: Cell::new(0),
             stop,
             wake,
             thread: Some(thread),
@@ -154,6 +166,36 @@ impl Player {
 }
 
 impl Worker {
+    /// A publication between poll and wait must never cost a whole HID tick.
+    /// Check under the publisher's lock, and return immediately on contention.
+    pub(crate) fn wait_for_output(&self, timeout: Duration) {
+        let Ok(output) = self.output.0.try_lock() else {
+            return;
+        };
+        if !output.ready.is_empty() || timeout.is_zero() {
+            return;
+        }
+        // Some Windows condition variables round a 4 ms timeout up to
+        // a system tick (~16 ms). Keep using notifications on precise
+        // timers, but stop missing HID deadlines on coarse ones.
+        if self.coarse_timer() {
+            drop(output);
+            thread::sleep(timeout.min(Duration::from_millis(1)));
+            return;
+        }
+        let start = Instant::now();
+        drop(self.published.wait_timeout(output, timeout));
+        if start.elapsed().saturating_sub(timeout) > Duration::from_millis(2) {
+            self.late_waits.set(self.late_waits.get() + 1);
+        } else {
+            self.late_waits.set(0);
+        }
+    }
+
+    pub(crate) fn coarse_timer(&self) -> bool {
+        self.late_waits.get() >= 2
+    }
+
     pub(crate) fn set_limit(&self, limit: usize) {
         // Keep already published frames on mode changes. The next poll
         // drains the snapshot and low-latency pacing selects the newest.
@@ -194,5 +236,54 @@ impl Drop for Worker {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(all(test, not(target_os = "horizon")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_picture_published_during_display_wait_wins_the_same_slot() {
+        let bytes = include_bytes!("../../../decoder/tests/data/test.h264");
+        let (tx, rx) = crate::switch_channel(3).unwrap();
+        let mut player = Player::threaded(
+            rx,
+            Options {
+                threads: 1,
+                low_delay: false,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        player.set_pacing(crate::telemetry::Pacing::LowLatency, 60);
+        assert!(tx.configure(artemis_stream::H264, 32, 24, 60));
+        tx.begin();
+        let worker = player.worker.as_ref().unwrap();
+        let output = worker.output.clone();
+        let signal = worker.published.clone();
+        let published = || {
+            let (guard, _) = signal
+                .wait_timeout_while(output.lock(), Duration::from_secs(5), |o| {
+                    o.ready.is_empty()
+                })
+                .unwrap();
+            assert!(!guard.ready.is_empty());
+        };
+        assert!(tx.enqueue(1, true, 100, [&bytes[..486]].into_iter()));
+        assert!(tx.enqueue(2, false, 300, [&bytes[486..575]].into_iter()));
+        published();
+        let newest = player
+            .pump_prepared(|frame| {
+                assert_eq!(frame.pts(), Some(100));
+                assert!(tx.enqueue(3, false, 200, [&bytes[575..]].into_iter()));
+                published();
+                true
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(newest.frame.pts(), Some(200));
+        let q = player.metrics().snapshot.queue;
+        assert_eq!((q.selected, q.skipped), (1, 1));
     }
 }

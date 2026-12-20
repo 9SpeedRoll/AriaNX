@@ -5,6 +5,66 @@ fn ms(t: u64) -> Duration {
 }
 
 #[test]
+fn variable_reserve_respects_depth_and_recovers_one_step_at_a_time() {
+    for depth in 1..=5 {
+        let mut q = FrameQueue::new(depth, 60, Pacing::Adaptive).with_adaptive_reserve(true);
+        let step = Duration::from_nanos(16_666_667);
+        let mut now = step;
+        let mut tick = |now| {
+            q.push(now, now, None);
+            let _ = q.draw(now, None);
+            q.target_depth()
+        };
+        assert_eq!(tick(now), 0);
+        now += step + ms(5);
+        assert_eq!(tick(now), (depth - 1).min(1));
+        now += step + ms(10);
+        let peak = (depth - 1).min(2);
+        assert_eq!(tick(now), peak);
+        for i in 1..=240 {
+            now += step;
+            assert_eq!(tick(now), peak.saturating_sub(i / 120));
+        }
+        now += ms(500);
+        assert_eq!(tick(now), 0);
+        assert_eq!(q.capacity(), depth + 5);
+    }
+}
+
+#[test]
+fn variable_reserve_keeps_steady_motion_and_isolated_updates_in_order() {
+    for fps in [30, 60] {
+        let mut q = FrameQueue::new(3, fps, Pacing::Adaptive).with_adaptive_reserve(true);
+        let mut pushed = Vec::new();
+        let mut selected = Vec::new();
+        for tick in 0u32..600 {
+            let now = Duration::from_nanos(16_666_667 * u64::from(tick));
+            if (tick < 300 && tick % (60 / fps) == 0) || matches!(tick, 360 | 420 | 510) {
+                pushed.push(tick);
+                q.push(tick, now, None);
+            }
+            if let Some((id, _)) = q.draw(now, None) {
+                selected.push(id);
+            }
+        }
+        assert_eq!(selected, pushed);
+        assert_eq!(q.target_depth(), 0);
+    }
+    assert_eq!(
+        FrameQueue::<u32>::new(3, 24, Pacing::Adaptive)
+            .with_adaptive_reserve(true)
+            .target_depth(),
+        2
+    );
+    assert_eq!(
+        FrameQueue::<u32>::new(3, 60, Pacing::LowLatency)
+            .with_adaptive_reserve(true)
+            .target_depth(),
+        1
+    );
+}
+
+#[test]
 fn gate_clamps_cost_before_adding_jitter() {
     let lead = |render_p95_ms, gpu_submit_p95_ms, jitter| {
         present_gate_lead_ms(
@@ -174,7 +234,12 @@ fn adaptive_handles_sparse_desktop_then_resumes_regular_cadence() {
 
 #[test]
 fn adaptive_limits_wait_when_a_busy_desktop_slows_to_ten_fps() {
-    let mut q = FrameQueue::new(3, 60, Pacing::Adaptive);
+    for enabled in [false, true] {
+        check_ten_fps(FrameQueue::new(3, 60, Pacing::Adaptive).with_adaptive_reserve(enabled));
+    }
+}
+
+fn check_ten_fps(mut q: FrameQueue<u64>) {
     let mut slow = 0;
     // A 60 Hz display, with the source 4 ms behind the refresh clock.
     // Switch from 60 to 10 fps for three seconds, then resume 60 fps.
@@ -205,6 +270,12 @@ fn adaptive_limits_wait_when_a_busy_desktop_slows_to_ten_fps() {
 
 #[test]
 fn sparse_traces_never_strand_the_last_picture() {
+    for variable in [false, true] {
+        sparse_traces(variable);
+    }
+}
+
+fn sparse_traces(variable: bool) {
     let period = Duration::from_nanos(16_666_667);
     let mut seed = 12987u64;
     let mut random = || {
@@ -215,7 +286,8 @@ fn sparse_traces_never_strand_the_last_picture() {
     };
     for depth in [1, 2, 3, 4, 8] {
         for _ in 0..1000 {
-            let mut q = FrameQueue::new(depth, 60, Pacing::Adaptive);
+            let mut q =
+                FrameQueue::new(depth, 60, Pacing::Adaptive).with_adaptive_reserve(variable);
             let mut next = 0;
             let mut latest = None;
             let mut shown = None;
@@ -235,7 +307,7 @@ fn sparse_traces_never_strand_the_last_picture() {
                     shown = Some(id);
                 }
             }
-            assert_eq!(shown, latest, "depth {depth}");
+            assert_eq!(shown, latest, "depth {depth}, variable={variable}");
             assert_eq!(q.stats().depth, 0);
         }
     }

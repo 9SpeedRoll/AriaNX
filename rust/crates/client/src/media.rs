@@ -74,6 +74,7 @@ struct Video<'a> {
 
 enum Progress {
     Waiting,
+    InputDue(Instant),
     Presented,
     Restart,
     Interrupted(FrameStop),
@@ -87,6 +88,7 @@ impl Video<'_> {
         output: Mode,
         scale: ScaleMode,
         transform: DisplayTransform,
+        input_due: Option<Instant>,
     ) -> Result<Progress> {
         let p = &menu.live().profile;
         if self.low_latency != Some(p.low_latency_pacing) {
@@ -100,7 +102,46 @@ impl Video<'_> {
             );
             self.low_latency = Some(p.low_latency_pacing);
         }
-        let decoded = self.recovery.decode(&mut self.player);
+        let mut defer = None;
+        let mut interrupted = None;
+        let mut failed = false;
+        let mut draw_start = None;
+        let result = self.player.pump_prepared(|frame| {
+            // Don't start potentially blocking display work just before a
+            // controller read. Leave the refresh slot open until that read.
+            if let Some(deadline) = input_due.filter(|t| {
+                t.saturating_duration_since(Instant::now()) <= Duration::from_micros(750)
+            }) {
+                defer = Some(deadline);
+                return false;
+            }
+            let Some((display, size, current)) = self.display.as_mut() else {
+                return true;
+            };
+            if *current != output || *size != Size::new(frame.width() as i32, frame.height() as i32)
+            {
+                return true;
+            }
+            interrupted = before_present(crate::lifecycle::poll(), || connection.can_present());
+            if interrupted.is_some() {
+                return false;
+            }
+            draw_start = self.measure.then(Instant::now);
+            failed = display
+                .prepare_frame(cfg!(feature = "switch-gpu-overlap"))
+                .is_err();
+            !failed
+        });
+        if failed {
+            return Err("Video display preparation failed".into());
+        }
+        if let Some(reason) = interrupted {
+            return Ok(Progress::Interrupted(reason));
+        }
+        if let Some(deadline) = defer {
+            return Ok(Progress::InputDue(deadline));
+        }
+        let decoded = self.recovery.decode(result);
         // A disconnect can arrive while decoding, composing the overlay or
         // downloading a frame. Let the UI loop handle it before a restart
         // or another GPU submission. Never stop from the callback thread.
@@ -162,7 +203,7 @@ impl Video<'_> {
         }
         // Includes overlay upload, mapping and fallback conversion as well
         // as the individual GPU waits. No extra clock reads when disabled.
-        let draw_start = self.measure.then(Instant::now);
+        let draw_start = draw_start.or_else(|| self.measure.then(Instant::now));
         if dirty || hud_dirty {
             let (w, h) = output.dimensions();
             let visible = self.layer.page().is_some();
@@ -379,12 +420,13 @@ pub fn play(
         low_delay: true,
         force_full: profile.force_full_range_video,
     };
-    let player = if input_only {
+    let mut player = if input_only {
         Player::new(receiver, options)
     } else {
         Player::threaded_with_setup(receiver, options, crate::lifecycle::schedule_decoder)
             .map_err(|_| "Cannot start video decoder thread")?
     };
+    player.set_adaptive_reserve(cfg!(feature = "switch-adaptive-reserve"));
     let mut video = Video {
         display: None,
         retained: None,
@@ -486,7 +528,9 @@ pub fn play(
                 .is_some_and(|f| video.player.can_redraw(f));
         // Only throttle gameplay reads. Startup, recovery, overlay and
         // teardown bypass the clock. Presentation still runs every pass.
-        if connected && visible && !menu.visible() && !hid_clock.due(epoch.elapsed()) {
+        let skipped_input =
+            connected && visible && !menu.visible() && !hid_clock.due(epoch.elapsed());
+        if skipped_input {
             pads.flush_release(|packet| connection.send(Command::Input(packet)));
             // Input-only sessions have no video pump or frame timeout.
             if input_only {
@@ -617,7 +661,18 @@ pub fn play(
                 }
             }
         }
-        let progress = video.pump(&connection, &mut menu, output, pads.mode, pads.transform)?;
+        let input_due = hid_clock
+            .deadline()
+            .filter(|_| connected && visible && !menu.visible())
+            .map(|due| epoch + due);
+        let progress = video.pump(
+            &connection,
+            &mut menu,
+            output,
+            pads.mode,
+            pads.transform,
+            input_due.filter(|_| skipped_input),
+        )?;
         match progress {
             Progress::Interrupted(FrameStop::Exit) => break Ok(End::Exit),
             Progress::Interrupted(FrameStop::Disconnect) => {
@@ -626,6 +681,11 @@ pub fn play(
             }
             _ if !connection.can_present() => continue,
             Progress::Presented => last_frame = Instant::now(),
+            Progress::InputDue(deadline) => {
+                if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                    std::thread::sleep(remaining);
+                }
+            }
             Progress::Restart => {
                 break Ok(End::Restart(Box::new(menu.overlay().restart_preferences())))
             }
@@ -643,7 +703,12 @@ pub fn play(
                         }
                     }
                 }
-                std::thread::sleep(Duration::from_millis(2));
+                let budget = input_due.map_or(Duration::from_millis(2), |deadline| {
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(4))
+                });
+                video.player.wait_for_video(budget);
             }
         }
     })();

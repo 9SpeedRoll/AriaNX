@@ -30,6 +30,10 @@ impl GameplayClock {
         self.next = now.saturating_add(self.interval);
         true
     }
+
+    pub(crate) fn deadline(&self) -> Option<std::time::Duration> {
+        (!self.interval.is_zero()).then_some(self.next)
+    }
 }
 
 // Smaller numbers run first on Horizon. Keep the browser / HID thread
@@ -167,12 +171,12 @@ impl Recovery {
     }
 
     #[cfg(any(feature = "switch-media", feature = "native-loopback-decode"))]
-    pub(crate) fn decode(
+    pub(crate) fn decode<E>(
         &mut self,
-        player: &mut artemis_playback::Player,
+        result: Result<Option<artemis_playback::telemetry::ScheduledFrame>, E>,
     ) -> Result<DecodeStep, &'static str> {
         use std::ops::ControlFlow::{Break, Continue};
-        match player.pump_scheduled() {
+        match result {
             Ok(next) => Ok(Continue(next)),
             Err(_) if self.decoder_error()? => Ok(Break(())),
             Err(_) => Ok(Continue(None)),
@@ -292,12 +296,14 @@ mod tests {
         for (hz, gap) in [(125, 8000), (250, 4000), (500, 2000)] {
             let mut clock = GameplayClock::new(hz);
             assert!(clock.due(us(999)));
+            assert_eq!(clock.deadline(), Some(us(999 + gap)));
             assert!(!clock.due(us(998 + gap)));
             assert!(clock.due(us(999 + gap)));
             assert!(clock.due(us(100_000)));
             assert!(!clock.due(us(100_001)));
         }
         let mut free = GameplayClock::new(0);
+        assert_eq!(free.deadline(), None);
         assert!(free.due(us(0)) && free.due(us(0)));
     }
 
@@ -384,9 +390,15 @@ mod tests {
 
         let mut recovery = Recovery::default();
         let (tx, mut player) = setup();
-        assert!(matches!(recovery.decode(&mut player), Ok(Continue(None))));
+        assert!(matches!(
+            recovery.decode(player.pump_scheduled()),
+            Ok(Continue(None))
+        ));
         assert!(matches!(submit(&tx, 1, true), DecodeResult::Ok));
-        assert!(matches!(recovery.decode(&mut player), Ok(Break(()))));
+        assert!(matches!(
+            recovery.decode(player.pump_scheduled()),
+            Ok(Break(()))
+        ));
         assert!(!player.is_live());
         tx.stop();
         tx.cleanup();
@@ -395,12 +407,12 @@ mod tests {
         let (tx, mut replacement) = setup();
         assert!(matches!(submit(&tx, 1, true), DecodeResult::Ok));
         assert!(matches!(
-            recovery.decode(&mut replacement),
+            recovery.decode(replacement.pump_scheduled()),
             Ok(Continue(None))
         ));
         assert!(matches!(submit(&tx, 2, false), DecodeResult::NeedIdr));
         assert!(matches!(submit(&tx, 3, true), DecodeResult::Ok));
-        assert!(recovery.decode(&mut replacement).is_err());
+        assert!(recovery.decode(replacement.pump_scheduled()).is_err());
         assert!(!replacement.is_live());
     }
 

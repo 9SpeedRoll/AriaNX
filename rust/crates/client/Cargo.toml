@@ -43,6 +43,8 @@ zeroize = "1"
 artemis-transport = { path = "../transport" }
 
 [features]
+switch-gpu-overlap = []
+switch-adaptive-reserve = []
 stream-hud = ["dep:artemis-playback"]
 switch-remote = ["artemis-remote/switch-wireguard", "artemis-remote/switch-netbird"]
 switch-tls = ["artemis-transport/switch-tls", "artemis-update/network", "artemis-diagnostics/upload"]
