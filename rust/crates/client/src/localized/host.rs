@@ -121,6 +121,16 @@ pub fn host(c: &Catalog, b: &Browser, m: Model<'_>, page: &mut Page) {
         }
         Section::HostOptions | Section::HostSettings => {
             for row in &mut page.rows {
+                if row.label == "Connect" || row.label.starts_with("Connect  /  ") {
+                    // The detail is the active address. Never translate host data.
+                    row.label = row
+                        .label
+                        .split("  /  ")
+                        .map(|label| c.frontend(label))
+                        .collect::<Vec<_>>()
+                        .join("  /  ");
+                    continue;
+                }
                 if row.label != "Stream profile" || !profile_selected(b, m) {
                     translate(c, &mut row.detail);
                 }
@@ -152,6 +162,7 @@ pub fn status(c: &Catalog, message: &str) -> String {
             "Checking host..."
                 | "Verifying host certificate..."
                 | "Discovering hosts..."
+                | "Sending wake packets..."
                 | "Loading applications..."
         ) {
             c.frontend(prefix).to_owned()
@@ -174,6 +185,10 @@ pub fn status(c: &Catalog, message: &str) -> String {
         | "Pair at the saved address before adding an alternate"
         | "Cancelling..."
         | "Saved host"
+        | "Host offline"
+        | "Pairing required"
+        | "Could not verify host"
+        | "Ready"
         | "Connection closed."
         | "No running app."
         | "Select a profile first."

@@ -52,6 +52,25 @@ pub struct Model<'a> {
     pub show_web_config: bool,
 }
 
+/// Read-only serverinfo check. Only Ready carries an authenticated address.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HostStatus {
+    Offline,
+    PairRequired,
+    Unverified,
+    Ready(String),
+}
+impl HostStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Offline => "Host offline",
+            Self::PairRequired => "Pairing required",
+            Self::Unverified => "Could not verify host",
+            Self::Ready(_) => "Ready",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ProfileAction {
     Pick,
@@ -125,6 +144,7 @@ pub enum Effect {
         source: IdentitySource,
     },
     Wake(usize),
+    CheckHost(usize),
     RenameHost(usize),
     DeleteHost(usize),
     Disconnect,
@@ -205,6 +225,7 @@ pub struct Browser {
     limit: usize,
     candidates: Vec<DiscoveryCandidate>,
     subnets: Vec<Subnet>,
+    status: Option<HostStatus>,
     prompt: Option<Prompt>,
     web: Option<WebConfig>,
     notice: &'static str,
@@ -221,6 +242,7 @@ impl Default for Browser {
             limit: PAGE_SIZE,
             candidates: vec![],
             subnets: vec![],
+            status: None,
             prompt: None,
             web: None,
             notice: "",
@@ -235,6 +257,44 @@ impl Browser {
     pub fn host_index(&self) -> usize {
         self.host
     }
+    pub fn clear_status(&mut self) {
+        self.status = None;
+    }
+
+    pub fn checked(&mut self, model: Model<'_>, index: usize, status: HostStatus) {
+        if index != self.host {
+            return;
+        }
+        let Some(host) = model.hosts.list().get(index) else {
+            return;
+        };
+        let has_lan = host
+            .endpoints
+            .iter()
+            .any(|e| !e.extra.contains_key("provider_id") && !e.extra.contains_key("peer_id"));
+        // Focus Wake only after a failed reachability check. A failed
+        // certificate or revoked pairing must never suggest waking the host.
+        if self.page == Page::HostOptions {
+            self.row =
+                usize::from(status == HostStatus::Offline && has_lan && self.can_wake(model));
+        }
+        self.status = Some(status);
+    }
+
+    fn connect_label(&self) -> String {
+        match &self.status {
+            Some(status) => format!("Connect  /  {}", status.label()),
+            None => "Connect".into(),
+        }
+    }
+
+    fn status_address<'a>(&'a self, host: &'a Host) -> &'a str {
+        match &self.status {
+            Some(HostStatus::Ready(address)) => address,
+            _ => host.preferred_address(),
+        }
+    }
+
     pub fn web_config(&self) -> Option<&WebConfig> {
         self.web.as_ref()
     }
@@ -535,13 +595,19 @@ impl Browser {
         Some(effect)
     }
 
-    fn wake(&mut self, model: Model<'_>) -> Option<Effect> {
-        let host = model.hosts.list().get(self.host)?;
+    fn can_wake(&self, model: Model<'_>) -> bool {
+        let Some(host) = model.hosts.list().get(self.host) else {
+            return false;
+        };
         let wol: WakeOnLanOverride = model
             .wol
             .map(|store| store.get(host.profile_key("")))
             .unwrap_or_default();
-        if !wol.can_wake(&host.mac) {
+        wol.can_wake(&host.mac)
+    }
+
+    fn wake(&mut self, model: Model<'_>) -> Option<Effect> {
+        if !self.can_wake(model) {
             self.notice = "Wake-on-LAN needs a valid MAC or override.";
             return None;
         }
@@ -614,6 +680,7 @@ impl Browser {
                 (current + 1) % rows.len()
             };
             if self.page == Page::Hosts {
+                self.clear_status();
                 self.host = next;
             } else {
                 self.row = next;
@@ -750,6 +817,9 @@ impl Browser {
                 }
             }
         } else if matches!(self.page, Page::HostSettings | Page::HostOptions) {
+            if self.page == Page::HostOptions && keys & ZL != 0 {
+                return Some(Effect::CheckHost(self.host));
+            }
             if keys & R != 0 {
                 return self.profile(model, ProfileAction::New);
             }

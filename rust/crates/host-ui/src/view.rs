@@ -33,7 +33,7 @@ impl Browser {
                     text,
                     "{}  {}",
                     label(&h.hostname, 32),
-                    label(h.preferred_address(), 40)
+                    label(self.status_address(h), 40)
                 );
             }
         }
@@ -107,7 +107,7 @@ impl Browser {
                         label(&c.target_address, 34)
                     )
                 }
-                Row::Connect => "Connect".into(),
+                Row::Connect => self.connect_label(),
                 Row::Pair => "Pair again".into(),
                 Row::ImportIdentity(source) => {
                     format!("Import identity from {}", source.directory())
@@ -151,7 +151,7 @@ impl Browser {
             Page::Hosts => "A Connect    X Add host    Y Discover    L Wake    R Host options\n- Settings    ZL About    ZR Favorites    + Exit\n",
             Page::Favorites => "A Launch    X Shortcut    Y Unstar    B Back\n",
             Page::Discovery => "A Add selected host    X Add addresses    Y Scan again    B Back\n",
-            Page::HostOptions => "A Select    B Back\nR New profile    Y Edit    L Rename    X Delete profile\n",
+            Page::HostOptions => "A Select    B Back    ZL Check host\nR New profile    Y Edit    L Rename    X Delete profile\n",
             Page::Applications => "A Select    Y Refresh    X Favorite    L Search    - Quit running app\nR Manage profiles    R3 Shortcut    Left/Right Tabs    B Disconnect\n",
             Page::HostSettings => "A Select    Left/Right Tabs    B Applications\nR New profile    Y Edit    L Rename    X Delete profile\n",
         });

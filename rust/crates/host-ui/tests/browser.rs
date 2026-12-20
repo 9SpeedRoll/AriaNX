@@ -97,6 +97,50 @@ fn launch_and_discovery_buttons_preserve_the_original_route() {
 }
 
 #[test]
+fn host_status_uses_active_address_and_only_focuses_wake_for_an_offline_host() {
+    use artemis_display::Action;
+    let f = Fixture::new();
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    let mut ui = Browser::default();
+    ui.input(DOWN, m);
+    ui.input(R, m);
+    assert_eq!(ui.input(ZL, m), Some(Effect::CheckHost(1)));
+    assert_eq!(ui.touch(Action::Tab(5), m), Some(Effect::CheckHost(1)));
+    ui.checked(m, 1, HostStatus::Offline);
+    assert_eq!(ui.display(m, "").selected, 1);
+    assert_eq!(ui.input(A, m), Some(Effect::Wake(1)));
+    ui.checked(m, 1, HostStatus::Unverified);
+    assert_eq!(ui.display(m, "").selected, 0);
+    assert_eq!(ui.input(A, m), Some(Effect::Connect(1)));
+    ui.checked(m, 1, HostStatus::Ready("studio.local:52000".into()));
+    assert_eq!(ui.display(m, "").rows[0].detail, "studio.local:52000");
+    assert!(ui.render(m).contains("studio.local:52000"));
+    ui.checked(m, 0, HostStatus::Offline);
+    assert_eq!(ui.display(m, "").rows[0].label, "Connect  /  Ready");
+    ui.input(B, m);
+    ui.input(UP, m);
+    ui.input(R, m);
+    ui.checked(m, 0, HostStatus::Offline);
+    assert_eq!(ui.display(m, "").selected, 0);
+    assert!(!ui.render(m).contains("studio.local"));
+    let mut vpn = HostLibrary::default();
+    let mut host = f.hosts.list()[1].clone();
+    host.endpoints[0]
+        .extra
+        .insert("provider_id".into(), "netbird".into());
+    host.endpoints[0]
+        .extra
+        .insert("peer_id".into(), "studio".into());
+    vpn.upsert(host).unwrap();
+    let vpn_model = Model { hosts: &vpn, ..m };
+    ui.checked(vpn_model, 0, HostStatus::Offline);
+    assert_eq!(ui.display(vpn_model, "").selected, 0);
+}
+
+#[test]
 fn wake_checks_override_without_rendering_secure_on_secret() {
     let mut f = Fixture::new();
     let mut ui = Browser::default();

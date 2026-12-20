@@ -52,7 +52,7 @@ enum Reply {
     Found(Host),
     CheckAdd(Box<Addition>),
     Discovered(Vec<DiscoveryCandidate>, Vec<Subnet>),
-    Wake(usize),
+    Checked(usize, artemis_host_ui::HostStatus),
     Paired(usize),
     RouteReview(Box<crate::hosts::RouteReview>),
     RouteVerified(Box<crate::hosts::VerifiedRoute>),
@@ -83,6 +83,9 @@ pub struct Console {
     wol: Option<WakeOnLanOverridesStore>,
     network: Option<(Ipv4Addr, Ipv4Addr)>,
     pending: Option<Pending>,
+    // A saved row number alone can refer to a different host after deletion.
+    watched: Option<(usize, crate::hosts::Target)>,
+    network_invalidated: bool,
     action: Option<Action>,
     profile_action: Option<ProfileAction>,
     text: Option<Text>,
@@ -131,6 +134,8 @@ impl Console {
             network: None,
             discovery: None,
             pending: None,
+            watched: None,
+            network_invalidated: false,
             action: None,
             profile_action: None,
             text: None,
@@ -220,6 +225,13 @@ impl Console {
             && bits.leading_ones() == bits.count_ones())
         .then_some((ip, mask));
         if old != self.network {
+            self.browser.clear_status();
+            if self.watched.is_some() {
+                self.expire_connection();
+                // update_network can run between hit testing the old app grid
+                // and input dispatch. Do not reinterpret that tap on Hosts.
+                self.network_invalidated = true;
+            }
             if old.is_some() {
                 self.library.mesh.link_changed(false);
             }
@@ -340,6 +352,20 @@ impl Console {
         })
     }
 
+    fn check_host(&mut self, index: usize, passive: bool) -> Result<()> {
+        let target = self.library.target(index)?;
+        if passive && (self.network.is_none() || self.library.mesh.pending() || !target.passive()) {
+            return Ok(());
+        }
+        self.browser.clear_status();
+        let check = target.clone();
+        self.start("Checking host...    B  Cancel", move |cancel| {
+            Ok(Reply::Checked(index, check.check_host(&cancel)?))
+        })?;
+        self.watched = Some((index, target));
+        Ok(())
+    }
+
     fn wake(&mut self, index: usize) -> Result<()> {
         let host = self.library.hosts.list().get(index).ok_or("Unknown host")?;
         let settings = self
@@ -354,9 +380,17 @@ impl Console {
                     address,
                     mask,
                 });
-        self.start("Sending wake packets...", move |cancel| {
-            Ok(Reply::Wake(plan.send(broadcast, &cancel)?))
-        })
+        let target = self.library.target(index)?;
+        self.browser.clear_status();
+        let check = target.clone();
+        self.start("Sending wake packets...    B  Cancel", move |cancel| {
+            Ok(Reply::Checked(
+                index,
+                plan.wake(&check, broadcast, &cancel)?,
+            ))
+        })?;
+        self.watched = Some((index, target));
+        Ok(())
     }
 
     fn connect(&mut self, index: usize, renew: bool) -> Result<()> {
@@ -384,6 +418,7 @@ impl Console {
     fn load_apps(&mut self, index: usize) -> Result<()> {
         self.art.clear();
         let target = self.library.target(index)?;
+        let snapshot = target.clone();
         self.start("Loading applications...    B  Cancel", move |cancel| {
             Ok(Reply::Apps(
                 index,
@@ -393,13 +428,14 @@ impl Console {
         if let Some(p) = self.pending.as_mut() {
             p.refreshing = self.apps.is_some();
         }
+        self.watched = Some((index, snapshot));
         Ok(())
     }
 
     /// After launching or quitting, stale session metadata is no longer safe
     /// for a new command. Failed refresh leaves the saved host selected.
     pub fn refresh(&mut self) -> Result<()> {
-        if self.apps.is_some() {
+        if !self.stale() && self.apps.is_some() {
             let index = self.browser.host_index();
             self.browser.saved(index);
             self.apps = None;
@@ -420,7 +456,7 @@ impl Console {
     /// Only after the media worker joined successfully. Never use an ID-less
     /// cancel request against a stale, pre-launch application list.
     pub fn quit_after_stream(&mut self, app_id: i32, uuid: String) -> Result<()> {
-        if self.apps.is_none() || app_id <= 0 {
+        if self.stale() || self.apps.is_none() || app_id <= 0 {
             return Err("No stream to quit".into());
         }
         self.checked_quit(self.browser.host_index(), app_id, uuid)
@@ -451,7 +487,43 @@ impl Console {
             .collect();
     }
 
+    fn expire_connection(&mut self) {
+        if let Some(pending) = &self.pending {
+            pending.cancel.cancel();
+        }
+        self.watched = None;
+        self.shortcut = None;
+        self.art.clear();
+        self.apps = None;
+        self.action = None;
+        self.text = None;
+        let index = self
+            .browser
+            .host_index()
+            .min(self.library.hosts.list().len().saturating_sub(1));
+        self.browser.saved(index);
+        self.message = "Connection closed.".into();
+    }
+
+    fn stale(&mut self) -> bool {
+        if std::mem::take(&mut self.network_invalidated) {
+            return true;
+        }
+        if self
+            .watched
+            .as_ref()
+            .is_some_and(|(index, target)| !target.current(&self.library, *index))
+        {
+            self.expire_connection();
+            return true;
+        }
+        false
+    }
+
     pub fn poll(&mut self) -> bool {
+        if self.stale() {
+            return true;
+        }
         if self.pending.is_none() {
             if let Some(intent) = &self.shortcut {
                 if !self.library.mesh.pending() {
@@ -489,12 +561,18 @@ impl Console {
         }
         // A quit that reached the server cannot be undone by pressing B.
         if pending.cancel.cancelled() && !matches!(result, Ok(Reply::Quit(_) | Reply::Shortcut)) {
+            if self.apps.is_none() {
+                self.watched = None;
+            }
             return true;
         }
         if let Err(err) = result.and_then(|reply| self.apply(reply)) {
             self.error(&err.to_string());
         } else if let Some(notice) = pending.notice {
             self.error(&notice);
+        }
+        if self.apps.is_none() && self.pending.is_none() {
+            self.watched = None;
         }
         true
     }
@@ -521,7 +599,11 @@ impl Console {
                 self.browser.discovered_with_subnets(candidates, subnets)
             }
             Reply::Shortcut => self.message = "Created shortcut in the homebrew menu".into(),
-            Reply::Wake(n) => self.message = format!("Sent {n} wake packets."),
+            Reply::Checked(index, status) => {
+                self.message = status.label().into();
+                self.browser
+                    .checked(model(&self.library, None, self.wol.as_ref()), index, status);
+            }
             Reply::Paired(index) => self.load_apps(index)?,
             Reply::RouteReview(review) => {
                 review.check_selection(&self.library)?;
@@ -648,6 +730,9 @@ impl Console {
 
     pub fn touch(&mut self, action: artemis_display::Action) -> Result<bool> {
         use artemis_display::Action;
+        if self.stale() {
+            return Ok(true);
+        }
         if let Action::Buttons(keys) = action {
             return self.input(keys);
         }
@@ -663,16 +748,18 @@ impl Console {
         }
         self.message.clear();
         let model = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
-        match self.browser.touch(action, model) {
-            Some(effect) => self.dispatch(effect),
-            None => Ok(true),
-        }
+        let previous = self.browser.page();
+        let effect = self.browser.touch(action, model);
+        self.handle(previous, effect)
     }
 
     /// False exits the event loop. Consume platform actions before the next input.
     pub fn input(&mut self, keys: u64) -> Result<bool> {
         if keys & PLUS != 0 {
             return Ok(false);
+        }
+        if self.stale() {
+            return Ok(true);
         }
         if let Some(pending) = &self.pending {
             if keys & B != 0 && pending.cancel.cancel() {
@@ -692,10 +779,21 @@ impl Console {
         }
         self.message.clear();
         let model = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
-        let Some(effect) = self.browser.input(keys, model) else {
-            return Ok(true);
-        };
-        self.dispatch(effect)
+        let previous = self.browser.page();
+        let effect = self.browser.input(keys, model);
+        self.handle(previous, effect)
+    }
+
+    fn handle(&mut self, previous: artemis_host_ui::Page, effect: Option<Effect>) -> Result<bool> {
+        if let Some(effect) = effect {
+            return self.dispatch(effect);
+        }
+        if previous != self.browser.page()
+            && self.browser.page() == artemis_host_ui::Page::HostOptions
+        {
+            self.check_host(self.browser.host_index(), true)?;
+        }
+        Ok(true)
     }
 
     fn dispatch(&mut self, effect: Effect) -> Result<bool> {
@@ -770,6 +868,7 @@ impl Console {
                     )))
                 })?;
             }
+            Effect::CheckHost(i) => self.check_host(i, false)?,
             Effect::Wake(i) => self.wake(i)?,
             Effect::RenameHost(i) => {
                 let name = self
@@ -788,6 +887,7 @@ impl Console {
                     .saved(i.min(self.library.hosts.list().len().saturating_sub(1)));
             }
             Effect::Disconnect => {
+                self.watched = None;
                 self.art.clear();
                 self.apps = None;
             }
@@ -1328,6 +1428,9 @@ mod tests {
             };
             let info = include_str!("../../host/tests/server.xml")
                 .replace("47984", &https.local_addr().unwrap().port().to_string());
+            // Opening Host options passively checks both serverinfo responses.
+            respond(accept(&http), "serverinfo", &info);
+            respond(tls(), "serverinfo", &info);
             // Explicit Add verifies the responding endpoint with the old pin.
             respond(accept(&http), "serverinfo", &info);
             respond(accept(&http), "serverinfo", &info);
@@ -1360,9 +1463,18 @@ mod tests {
                 }
             }
         });
+        let initial = ui.library.hosts.list()[0].clone();
+        ui.network([127, 0, 0, 1], [255, 0, 0, 0]);
+        ui.input(R).unwrap();
+        assert!(ui.pending.is_some());
+        wait(&mut ui);
+        assert_eq!(ui.message, "Ready");
+        assert_eq!(ui.page().rows[0].detail, initial.address);
+        assert!(ui.apps.is_none() && ui.action.is_none());
+        assert_eq!(ui.library.hosts.list()[0], initial);
+        ui.input(B).unwrap();
         ui.input(X).unwrap();
         ui.take_action();
-        let initial = ui.library.hosts.list()[0].clone();
         let input = format!("{}, 127.0.0.1:9", initial.address);
         ui.text(Some(&input)).unwrap();
         wait(&mut ui);
@@ -1479,6 +1591,42 @@ mod tests {
         server.join().unwrap();
         assert!(ui.render().contains("Desktop"));
         assert!(!ui.render().contains("Resume"));
+        // Reusing the same list index for another user cannot publish the
+        // first user's apps, web config or launch request.
+        let live = ui.apps.as_ref().unwrap();
+        for link_change in [true, false] {
+            let mut stale = home.open();
+            stale.watched = Some((0, stale.library.target(0).unwrap()));
+            stale
+                .apply(Reply::Apps(
+                    0,
+                    Box::new(Applications {
+                        host: live.host.clone(),
+                        apps: live.apps.clone(),
+                        identity: live.identity.clone(),
+                    }),
+                ))
+                .unwrap();
+            if link_change {
+                stale.network([10, 0, 0, 5], [255, 255, 255, 0]);
+                stale.touch(artemis_display::Action::Activate(0)).unwrap();
+                assert!(stale.pending.is_none());
+            } else {
+                let old = stale.library.hosts.list()[0].clone();
+                stale.library.hosts.remove(&old);
+                stale
+                    .library
+                    .hosts
+                    .upsert(Host {
+                        address: "10.0.0.6".into(),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                stale.input(A).unwrap();
+            }
+            assert!(stale.apps.is_none() && stale.take_action().is_none());
+            assert_eq!(stale.browser.page(), artemis_host_ui::Page::Hosts);
+        }
         // A failed refresh after the mock host closed cannot leave a
         // selectable, stale Desktop row behind.
         ui.input(Y).unwrap();

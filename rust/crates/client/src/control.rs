@@ -226,11 +226,20 @@ impl Endpoint {
         pinned: T,
         cancel: &crate::pair::Cancellation,
     ) -> Result<Connected<T>> {
-        let backend = Interruptible(&pinned, cancel);
-        let probe = self.probe(&backend)?;
+        let probe = self.probe(&Interruptible(&pinned, cancel))?;
+        self.connect_probed(pinned, probe.https_port, cancel)
+    }
+
+    pub(crate) fn connect_probed<T: Transport>(
+        &self,
+        pinned: T,
+        https_port: u16,
+        cancel: &crate::pair::Cancellation,
+    ) -> Result<Connected<T>> {
+        cancel.check()?;
         let xml = self.text(
-            &backend,
-            Some(probe.https_port),
+            &Interruptible(&pinned, cancel),
+            Some(https_port),
             Request::server_info(true, self.route),
         )?;
         let info = host::parse_server_info(&xml)?;

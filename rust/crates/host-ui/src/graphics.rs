@@ -48,6 +48,7 @@ fn sidebar(page: Page) -> &'static [(&'static str, u64)] {
             ("Edit profile", Y),
             ("Rename profile", L),
             ("Delete profile", X),
+            ("Check host", ZL),
         ],
         Page::Applications => &[
             ("Applications", 0),
@@ -220,7 +221,14 @@ impl Browser {
                 item.label = match *row {
                     Row::Host(i) => {
                         let h = &model.hosts.list()[i];
-                        item.detail = label(h.preferred_address(), 260);
+                        item.detail = label(
+                            if self.host == i {
+                                self.status_address(h)
+                            } else {
+                                h.preferred_address()
+                            },
+                            260,
+                        );
                         if h.hostname.is_empty() {
                             "Unnamed host".into()
                         } else {
@@ -243,7 +251,12 @@ impl Browser {
                         let route = if c.is_direct() { "LAN" } else { &c.provider_id };
                         format!("{}  {}", label(route, 32), label(&c.display_name, 96))
                     }
-                    Row::Connect => "Connect".into(),
+                    Row::Connect => {
+                        if let Some(h) = host {
+                            item.detail = label(self.status_address(h), 260);
+                        }
+                        self.connect_label()
+                    }
                     Row::ReviewRoute(_, address) => {
                         item.detail = label(address, 40);
                         "Verify VPN route".into()
@@ -316,7 +329,8 @@ impl Browser {
             Page::Favorites => "B  Back     A  Launch     X  Shortcut     Y  Unstar",
             Page::Discovery => "B  Back     A  Add host     X  Add addresses     Y  Scan again",
             Page::Applications => "B  Disconnect     A  Select     X  Favorite     Y  Refresh     ZL / ZR  Tabs     R3  Shortcut",
-            Page::HostOptions | Page::HostSettings => "B  Back     A  Select     R  New profile     Y  Edit     L  Rename     X  Delete profile",
+            Page::HostOptions => "B  Back     A  Select     ZL  Check host     R  New profile     Y  Edit     L  Rename     X  Delete profile",
+            Page::HostSettings => "B  Back     A  Select     R  New profile     Y  Edit     L  Rename     X  Delete profile",
         };
         screen.footer = footer(hints);
         screen.confirmation = self.prompt.as_ref().map(|p| confirmation(p, model));
@@ -366,6 +380,9 @@ impl Browser {
         }
         self.notice = "";
         if self.page == Page::Hosts {
+            if self.host != i {
+                self.clear_status();
+            }
             self.host = i;
         } else {
             self.row = i;

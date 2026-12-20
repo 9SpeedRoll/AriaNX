@@ -19,6 +19,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 mod add;
+mod availability;
 pub(crate) use add::{AddInput, Addition};
 mod reassociate;
 pub(crate) use reassociate::{RouteReview, VerifiedRoute};
@@ -256,6 +257,7 @@ impl Library {
     }
 }
 
+#[derive(Clone)]
 pub struct Target {
     host: Host,
     dir: PathBuf,
@@ -472,7 +474,7 @@ pub(crate) struct WakePlan {
 }
 
 impl WakePlan {
-    pub(crate) fn send(self, broadcast: Broadcast, cancel: &Cancellation) -> Result<usize> {
+    pub(crate) fn send(&self, broadcast: Broadcast, cancel: &Cancellation) -> Result<usize> {
         use std::io;
         use std::net::SocketAddr;
         cancel.check()?;
