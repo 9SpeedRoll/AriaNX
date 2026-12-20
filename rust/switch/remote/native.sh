@@ -48,7 +48,7 @@ git -C "$remote_lwip" cat-file -e "$remote_lwip_rev^{commit}"
 remote_key=$({
     echo "$remote_nb_rev $remote_wg_rev $remote_lwip_rev ${remote_flags[*]} ${remote_cxx[*]}"
     "$arm-gcc" --version
-    sha256sum remote/{native.sh,build.sh,abi.pl,bsd-tls.h,guard.cpp} ../../cmake/NetBird*.cmake ../../patches/netbird-switch-*.patch \
+    sha256sum remote/{native.sh,build.sh,abi.pl,bsd-tls.h,worker-output.h,guard.cpp} ../../cmake/NetBird*.cmake ../../patches/netbird-switch-*.patch \
         ../../lib/netbird/* ../../app/src/vpn/{wg_nx*,WireGuardConfig.*,SocketFdLock.hpp} \
         ../../app/src/remote_access/GameStreamPorts.hpp ../../app/src/utils/NetBirdFastUdp.cpp \
         ../crates/remote/src/adapters/native.rs "$nx/include/switch.h" "$remote_ports/include/mbedtls/version.h"
@@ -61,7 +61,13 @@ if [[ ! -f "$remote_stage/ready" ]]; then
     )
 fi
 # Recheck warm caches as well as fresh archives, including unused SDK code.
-perl "$remote_dir/storage.pl" "$remote_stage/libnetbird.a" "$remote_stage/libwireguard.a" "$remote_stage/handle_full.o"
+sdk_files=("$remote_stage/libnetbird.a" "$remote_stage/libwireguard.a" "$remote_stage/handle_full.o")
+perl "$remote_dir/storage.pl" "${sdk_files[@]}"
+# Workers may outlive a display handoff. Reject new direct console calls,
+# including compiler substitutions of printf into puts or putchar.
+"$arm-nm" -u "${sdk_files[@]}" | perl -ne '
+    die "Worker uses the libnx console: $_" if /\bU\s+(?:console\w+|printf|vprintf|puts|putchar)\s*$/;
+'
 remote_objects=("$remote_stage/handle_full.o")
 remote_libs=("$remote_stage/libwireguard.a" "$remote_stage/libnetbird.a"
              "-L$remote_ports/lib" -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lstdc++)

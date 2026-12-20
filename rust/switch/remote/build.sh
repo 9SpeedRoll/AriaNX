@@ -49,7 +49,8 @@ build_wg() (
     local transport=(src/*.c library/crypto/*.c)
     local objects=() module
     for module in "${transport[@]}"; do module=${module##*/}; objects+=("${module%.c}.o"); done
-    "$arm-gcc" "${flags[@]}" -std=gnu11 -c "${transport[@]}" lwip-relay/src/{sys_arch,wg_netif}.c \
+    "$arm-gcc" "${flags[@]}" -std=gnu11 -c "${transport[@]}" lwip-relay/src/{sys_arch,wg_netif}.c
+    "$arm-gcc" "${flags[@]}" -std=gnu11 -include "$remote_dir/worker-output.h" -c \
         library/lwip/src/core/{init,def,inet_chksum,ip,mem,memp,netif,pbuf,raw,stats,sys,timeouts,tcp,tcp_in,tcp_out,udp,dns}.c \
         library/lwip/src/core/ipv4/{icmp,ip4,ip4_addr,ip4_frag}.c
     for module in "${core[@]}"; do
@@ -66,8 +67,14 @@ build_wg netbird-switch/library/wg-nx
     wg=library/wg-nx
     cp "$wg/libwireguard.a" libnetbird.a
     flags=(-Iinclude "-I$wg/include" "-I$wg/src" "-I$wg/lwip-relay/include" "-I$wg/library/crypto" "-I$wg/library/lwip/src/include")
-    sources=("${modules[@]/#/source/}")
-    "$arm-gcc" "${remote_flags[@]}" "${flags[@]}" -std=gnu11 -c "${sources[@]/%/.c}"
+    # Compile login separately while preserving the pinned SDK archive order.
+    sources=()
+    for module in "${modules[@]}"; do
+        if [[ $module != netbird_login ]]; then sources+=("source/$module.c"); fi
+    done
+    "$arm-gcc" "${remote_flags[@]}" "${flags[@]}" -std=gnu11 -c "${sources[@]}"
+    "$arm-gcc" "${remote_flags[@]}" "${flags[@]}" -std=gnu11 -include "$remote_dir/worker-output.h" \
+        -c source/netbird_login.c
     if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then flags+=(-include "$remote_dir/bsd-tls.h"); fi
     "$arm-gcc" "${remote_flags[@]}" "${flags[@]}" -std=gnu11 -c socket_fixed.c
     "$arm-gcc" "${remote_flags[@]}" "${flags[@]}" -std=gnu11 "-I$repo/app/src/vpn" \
