@@ -256,7 +256,14 @@ impl Browser {
                         format!("Tailscale  /  {}", label(&s.cidr, 24))
                     }
                     Row::Manual => "Add addresses".into(),
-                    Row::Discover => "Discover".into(),
+                    Row::Discover => {
+                        item.detail = match self.scan {
+                            super::Scan::Searching => "Discovering hosts...".into(),
+                            super::Scan::Empty => "No hosts found. Try Scan again.".into(),
+                            _ => String::new(),
+                        };
+                        "Discover".into()
+                    }
                     Row::Import => "Import settings".into(),
                     Row::Candidate(i) => {
                         let c = &self.candidates[i];

@@ -292,6 +292,14 @@ struct Prompt {
     effect: Effect,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Scan {
+    Idle,
+    Requested,
+    Searching,
+    Empty,
+}
+
 pub struct Browser {
     page: Page,
     host: usize,
@@ -303,6 +311,7 @@ pub struct Browser {
     limit: usize,
     candidates: Vec<DiscoveryCandidate>,
     subnets: Vec<Subnet>,
+    scan: Scan,
     status: Option<HostStatus>,
     prompt: Option<Prompt>,
     web: Option<WebConfig>,
@@ -321,6 +330,7 @@ impl Default for Browser {
             filter: String::new(),
             limit: PAGE_SIZE,
             candidates: vec![],
+            scan: Scan::Idle,
             subnets: vec![],
             status: None,
             prompt: None,
@@ -437,8 +447,34 @@ impl Browser {
     ) {
         self.saved(self.host);
         self.page = Page::Discovery;
+        self.update_discovery(candidates, subnets);
+    }
+
+    /// Entering Add Host requests one automatic search. A redraw never does.
+    pub fn begin_auto_scan(&mut self) -> bool {
+        if self.scan != Scan::Requested {
+            return false;
+        }
+        self.scan = Scan::Searching;
+        true
+    }
+
+    pub fn end_auto_scan(&mut self) {
+        self.scan = Scan::Idle;
+    }
+
+    /// An automatic scan appends rows without moving focus or closing dialogs.
+    pub fn update_discovery(&mut self, candidates: Vec<DiscoveryCandidate>, subnets: Vec<Subnet>) {
+        if self.page != Page::Discovery {
+            return;
+        }
         self.candidates = ordered_candidates(candidates);
         self.subnets = subnets;
+        self.scan = if self.candidates.is_empty() && self.subnets.is_empty() {
+            Scan::Empty
+        } else {
+            Scan::Idle
+        };
     }
     pub fn search(&mut self, query: &str) {
         if self.page != Page::Applications || self.prompt.is_some() {
@@ -554,6 +590,13 @@ impl Browser {
     }
 
     fn go(&mut self, page: Page) {
+        if self.page != page {
+            self.scan = if page == Page::Discovery {
+                Scan::Requested
+            } else {
+                Scan::Idle
+            };
+        }
         // A hidden discovery result can outlive its LAN or VPN route.
         if self.page == Page::Discovery && page != Page::Discovery {
             self.candidates.clear();

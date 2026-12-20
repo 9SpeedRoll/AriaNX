@@ -93,6 +93,7 @@ pub fn host(c: &Catalog, b: &Browser, m: Model<'_>, page: &mut Page) {
             }
             for row in page.rows.iter_mut().take(b.add_controls()) {
                 translate(c, &mut row.label);
+                translate(c, &mut row.detail);
             }
             if let [row] = page.rows.as_mut_slice() {
                 if row.disabled {

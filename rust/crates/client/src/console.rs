@@ -101,11 +101,32 @@ struct Pending {
     notice: Option<String>,
 }
 
+impl Pending {
+    fn spawn(
+        cancel: Cancellation,
+        work: impl FnOnce(Cancellation) -> Result<Reply> + Send + 'static,
+    ) -> Result<Self> {
+        let token = cancel.clone();
+        let task = Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || work(token))?;
+        Ok(Self {
+            task,
+            cancel,
+            pairing: None,
+            reload: Reload::Other,
+            notice: None,
+        })
+    }
+}
+
 /// A blocking native LAN search run on the same cancellable worker as mDNS.
 pub type Discovery = fn(&Cancellation) -> Result<Vec<DiscoveryCandidate>>;
 
 pub struct Console {
     discovery: Option<Discovery>,
+    // The initial Add Host search must leave the keyboard and navigation usable.
+    auto_scan: Option<Pending>,
     system_locale: String,
     executable: Option<PathBuf>,
     art: crate::art::ArtWorker,
@@ -180,6 +201,7 @@ impl Console {
             gateway: [0; 4],
             network_profile: None,
             discovery: None,
+            auto_scan: None,
             pending: None,
             pairing_count: 0,
             pairing_events: Default::default(),
@@ -405,17 +427,7 @@ impl Console {
         if self.pending.is_some() {
             return Err("Already busy".into());
         }
-        let token = cancel.clone();
-        let task = Builder::new()
-            .stack_size(2 * 1024 * 1024)
-            .spawn(move || work(token))?;
-        self.pending = Some(Pending {
-            task,
-            cancel,
-            pairing: None,
-            reload: Reload::Other,
-            notice: None,
-        });
+        self.pending = Some(Pending::spawn(cancel, work)?);
         self.message = message.into();
         Ok(())
     }
@@ -482,13 +494,34 @@ impl Console {
     }
 
     fn discover(&mut self) -> Result<()> {
+        if self.pending.is_some() {
+            return Err("Already busy".into());
+        }
+        self.browser.end_auto_scan();
+        // An explicit refresh can take over the same live query and expose Cancel.
+        self.pending = Some(
+            if self
+                .auto_scan
+                .as_ref()
+                .is_some_and(|p| !p.cancel.cancelled())
+            {
+                self.auto_scan.take().unwrap()
+            } else {
+                self.discovery_job()?
+            },
+        );
+        self.message = "Discovering hosts...    B  Cancel".into();
+        Ok(())
+    }
+
+    fn discovery_job(&self) -> Result<Pending> {
         let discovery = self.discovery;
         let network = self.network;
         let routes = self.library.mesh.routes();
         if discovery.is_none() && network.is_none() && routes.candidates(vec![])?.is_empty() {
             return Err("Connect to a network to discover hosts".into());
         }
-        self.start("Discovering hosts...    B  Cancel", move |cancel| {
+        Pending::spawn(self.link.token(), move |cancel| {
             cancel.check()?;
             let subnets = routes.subnets()?;
             if let Some(search) = discovery {
@@ -513,6 +546,33 @@ impl Console {
             };
             Ok(Reply::Discovered(candidates, subnets))
         })
+    }
+
+    fn poll_discovery(&mut self) -> bool {
+        let Some(scan) = &self.auto_scan else {
+            return false;
+        };
+        if !scan.task.is_finished() {
+            return false;
+        }
+        #[cfg(target_os = "horizon")]
+        crate::switch::update_network(self);
+        let scan = self.auto_scan.take().unwrap();
+        let result = scan.task.join();
+        if scan.cancel.cancelled() || self.browser.page() != artemis_host_ui::Page::Discovery {
+            return true;
+        }
+        self.browser.end_auto_scan();
+        if self.pending.is_none() {
+            match result {
+                Ok(Ok(Reply::Discovered(candidates, subnets))) => {
+                    self.browser.update_discovery(candidates, subnets);
+                }
+                Ok(Err(e)) if self.message.is_empty() => self.error(&e.to_string()),
+                _ => {}
+            }
+        }
+        true
     }
 
     fn check_host(&mut self, index: usize, passive: bool) -> Result<()> {
@@ -712,7 +772,7 @@ impl Console {
     }
 
     pub fn poll(&mut self) -> bool {
-        if self.stale() {
+        if self.stale() || self.poll_discovery() {
             return true;
         }
         if self.pending.is_none() {
@@ -1055,6 +1115,21 @@ impl Console {
                 model(&self.library, self.apps.as_deref(), self.wol.as_ref()),
                 mesh,
             );
+            if self.auto_scan.is_none()
+                && self.action.is_none()
+                && self.text.is_none()
+                && (self.network.is_some() || self.discovery.is_some())
+                && !self.library.mesh.pending()
+                && self.browser.begin_auto_scan()
+            {
+                match self.discovery_job() {
+                    Ok(scan) => self.auto_scan = Some(scan),
+                    Err(e) => {
+                        self.browser.end_auto_scan();
+                        self.error(&e.to_string());
+                    }
+                }
+            }
             if startup
                 && self.browser.page() == artemis_host_ui::Page::HostOptions
                 && self.action.is_none()
@@ -1199,6 +1274,11 @@ impl Console {
     }
 
     fn handle(&mut self, previous: artemis_host_ui::Page, effect: Option<Effect>) -> Result<bool> {
+        if previous == artemis_host_ui::Page::Discovery && previous != self.browser.page() {
+            if let Some(scan) = &self.auto_scan {
+                scan.cancel.cancel();
+            }
+        }
         if let Some(effect) = effect {
             if let Some(pending) = self
                 .pending
@@ -1487,6 +1567,10 @@ impl Console {
     /// Stop the network worker before libnx closes sockets. Never publish
     /// results at exit, even if the worker won the cancellation race.
     pub fn stop_worker(&mut self) {
+        if let Some(scan) = self.auto_scan.take() {
+            scan.cancel.cancel();
+            let _ = scan.task.join();
+        }
         if let Some(pending) = self.pending.take() {
             pending.cancel.cancel();
             let _ = pending.task.join();
@@ -1559,6 +1643,109 @@ mod tests {
             "Pairing attempt 1 source=Connect",
             "Pairing attempt 1 stage=checking host reply_lost=false cleanup_requested=false result=exit",
         ]);
+    }
+
+    fn wait_scan(ui: &mut Console) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ui.auto_scan.is_some() {
+            ui.poll();
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn add_host_autoscans_once_without_taking_focus_or_blocking_manual_entry() {
+        let home = Home::new("passive-scan");
+        let mut ui = home.open();
+        ui.set_discovery(|_| Ok(vec![DiscoveryCandidate::direct("192.0.2.9:47989")]));
+        let mut page = ui.graphical_page();
+        assert!(page.rows[1].detail.contains("Discovering"));
+        assert!(ui.auto_scan.is_some() && ui.pending.is_none());
+        ui.graphical_input(DOWN, &mut page).unwrap();
+        let selected = ui.graphical_page().selected;
+        assert_eq!(selected, 1);
+        wait_scan(&mut ui);
+        let page = ui.graphical_page();
+        assert_eq!(page.selected, selected);
+        assert!(page.rows.iter().any(|row| row.detail.contains("192.0.2.9")));
+        assert!(ui.auto_scan.is_none());
+
+        let mut ui = home.open();
+        ui.set_discovery(|_| Ok(vec![DiscoveryCandidate::direct("192.0.2.10")]));
+        ui.graphical_page();
+        ui.input(X).unwrap();
+        wait_scan(&mut ui);
+        assert!(matches!(ui.take_action(), Some(Action::Keyboard { .. })));
+        ui.text(None).unwrap();
+        assert!(ui.render().contains("192.0.2.10"));
+    }
+
+    #[test]
+    fn empty_scan_offers_retry_and_next_manual_result_clears_it() {
+        let home = Home::new("scan-empty");
+        let mut ui = home.open();
+        ui.set_discovery(|_| Ok(vec![]));
+        ui.graphical_page();
+        wait_scan(&mut ui);
+        assert!(ui.graphical_page().rows[1]
+            .detail
+            .contains("No hosts found"));
+        ui.set_discovery(|_| Ok(vec![DiscoveryCandidate::direct("192.0.2.9")]));
+        ui.input(Y).unwrap();
+        wait(&mut ui);
+        assert!(ui.graphical_page().rows[1].detail.is_empty());
+        assert!(ui.render().contains("192.0.2.9"));
+    }
+
+    #[test]
+    fn explicit_scan_takes_over_background_query_and_cancel_sticks() {
+        let home = Home::new("scan-promote");
+        let mut ui = home.open();
+        ui.set_discovery(|token| {
+            while !token.cancelled() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Ok(vec![DiscoveryCandidate::direct("192.0.2.9")])
+        });
+        ui.graphical_page();
+        let worker = ui.auto_scan.as_ref().unwrap().task.thread().id();
+        ui.input(Y).unwrap();
+        assert!(ui.auto_scan.is_none());
+        assert_eq!(ui.pending.as_ref().unwrap().task.thread().id(), worker);
+        ui.input(B).unwrap();
+        wait(&mut ui);
+        ui.graphical_page();
+        assert!(!ui.render().contains("192.0.2.9"));
+        assert!(ui.auto_scan.is_none() && ui.pending.is_none());
+    }
+
+    #[test]
+    fn leaving_add_host_or_changing_network_retires_the_automatic_scan() {
+        use artemis_display::Action::Tab;
+        let home = Home::new("scan-retired");
+        let mut ui = home.open();
+        ui.library
+            .remember(Host {
+                address: "pc.local".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        ui.set_discovery(|_| Ok(vec![DiscoveryCandidate::direct("192.0.2.9")]));
+        ui.graphical_page();
+        assert!(ui.auto_scan.is_none());
+        ui.touch(Tab(1)).unwrap();
+        ui.graphical_page();
+        assert!(ui.auto_scan.is_some());
+        ui.touch(Tab(0)).unwrap();
+        wait_scan(&mut ui);
+        assert_eq!(ui.graphical_page().tab, 0);
+        ui.touch(Tab(1)).unwrap();
+        ui.graphical_page();
+        assert!(ui.auto_scan.is_some());
+        ui.network([10, 0, 1, 1], [255, 255, 255, 0]);
+        wait_scan(&mut ui);
+        assert!(!ui.render().contains("192.0.2.9"));
     }
 
     #[test]
