@@ -1,4 +1,5 @@
-//! Slow platform queries run on the connection owner, outside playback locks.
+//! Device service calls run off the input path. Only Moonlight counters
+//! require the connection owner. Neither read holds playback locks.
 use super::{DeviceReadings, Metrics, RuntimeMetadata};
 use crate::{Mutex, State};
 use alloc::sync::Weak;
@@ -25,9 +26,53 @@ pub struct Probe {
     generation: u64,
 }
 
+/// A rendezvous channel cannot accumulate requests. If the worker is
+/// starting or busy we keep the last reading and retry on the next tick.
+pub struct DeviceSampler {
+    requests: Option<std::sync::mpsc::SyncSender<Probe>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DeviceSampler {
+    pub fn start(read: impl Fn() -> DeviceReadings + Send + 'static) -> std::io::Result<Self> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Probe>(0);
+        let worker = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                while let Ok(probe) = rx.recv() {
+                    let device = read();
+                    probe.update(None, Some(device));
+                }
+            })?;
+        Ok(Self {
+            requests: Some(tx),
+            worker: Some(worker),
+        })
+    }
+
+    pub fn request(&self, probe: &Probe) -> bool {
+        self.requests
+            .as_ref()
+            .is_some_and(|tx| tx.try_send(probe.clone()).is_ok())
+    }
+}
+
+impl Drop for DeviceSampler {
+    fn drop(&mut self) {
+        drop(self.requests.take());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 impl Probe {
     /// Also supports injected platform measurements for non-Switch clients.
     pub fn publish(self, network: NetworkReadings, device: Option<DeviceReadings>) -> bool {
+        self.update(Some(network), device)
+    }
+
+    fn update(self, network: Option<NetworkReadings>, device: Option<DeviceReadings>) -> bool {
         let Some(state) = self.state.upgrade() else {
             return false;
         };
@@ -36,7 +81,9 @@ impl Probe {
             return false;
         }
         let metrics = &mut state.telemetry.metrics;
-        metrics.network = Some(network);
+        if network.is_some() {
+            metrics.network = network;
+        }
         if device.is_some() {
             metrics.device = device;
         }

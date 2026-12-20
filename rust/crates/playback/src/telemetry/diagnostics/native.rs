@@ -89,12 +89,12 @@ mod switch {
     impl super::super::Probe {
         /// Call only on the connection owner. Borrowing the !Send Stream
         /// keeps LiStopConnection serialized after all native reads.
-        pub fn capture(self, _stream: &Stream) {
+        pub fn capture_network(self, _stream: &Stream) {
             let mut raw = Network::default();
             // SAFETY: the connected Stream is borrowed for this call, and
             // the native function only writes to this repr(C) value.
             unsafe { artemis_network_stats(&mut raw) };
-            self.publish(raw.into(), Some(capture_device()));
+            self.publish(raw.into(), None);
         }
     }
 }

@@ -64,6 +64,48 @@ fn probes_are_owner_bound_throttled_and_deliver_to_the_overlay_and_log() {
 }
 
 #[test]
+fn stalled_device_read_never_queues_a_second_refresh_or_replaces_network_stats() {
+    use artemis_playback::telemetry::DeviceSampler;
+    use std::sync::mpsc;
+    let (tx, rx) = channel(2).unwrap();
+    let player = Player::new(rx, Options::default());
+    assert!(tx.configure(1, 1280, 720, 60));
+    tx.begin();
+    let probe = player.diagnostic_probe().unwrap();
+    let (release, wait) = mpsc::channel();
+    let sampler = DeviceSampler::start(move || {
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        DeviceReadings {
+            battery_percent: Some(77),
+            ..Default::default()
+        }
+    })
+    .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !sampler.request(&probe) {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let network = NetworkReadings {
+        pending_audio_ms: Some(9),
+        ..Default::default()
+    };
+    let previous = DeviceReadings {
+        battery_percent: Some(78),
+        ..Default::default()
+    };
+    assert!(probe.clone().publish(network, Some(previous)));
+    for _ in 0..100 {
+        assert!(!sampler.request(&probe));
+    }
+    assert_eq!(player.metrics().device, Some(previous));
+    release.send(()).unwrap();
+    drop(sampler);
+    assert_eq!(player.metrics().device.unwrap().battery_percent, Some(77));
+    assert_eq!(player.metrics().network, Some(network));
+}
+
+#[test]
 fn stale_probes_cannot_overwrite_reconnected_or_dropped_sessions() {
     let (tx, rx) = channel(2).unwrap();
     let player = Player::new(rx, Options::default());

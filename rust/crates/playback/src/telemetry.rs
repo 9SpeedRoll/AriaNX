@@ -15,7 +15,7 @@ mod diagnostics;
 pub use artemis_benchmark::{DeviceReadings, Link, RuntimeMetadata};
 #[cfg(all(target_os = "horizon", target_arch = "aarch64"))]
 pub use diagnostics::capture_device;
-pub use diagnostics::{NetworkReadings, Probe, RoundTrip};
+pub use diagnostics::{DeviceSampler, NetworkReadings, Probe, RoundTrip};
 
 /// Timing for one complete access unit. A zero host latency is unavailable.
 #[derive(Debug, Default, Copy, Clone)]

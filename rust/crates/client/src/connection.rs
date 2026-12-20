@@ -293,6 +293,13 @@ impl Connection {
             // before connect so the stream always stops before the guard drops.
             #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
             let _ports = client.stream_ports()?;
+            // Drop after Stream, including on error. Joining an in-flight
+            // service read must never delay input delivery or LiStopConnection.
+            #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+            let devices = artemis_playback::telemetry::DeviceSampler::start(
+                artemis_playback::telemetry::capture_device,
+            )
+            .ok();
             let stream = startup.connect(
                 client.stream_server(&negotiated.session),
                 negotiated.stream,
@@ -316,7 +323,10 @@ impl Connection {
                 Command::Input(input) => stream.send(*input),
                 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
                 Command::Telemetry(probe) => {
-                    probe.clone().capture(&stream);
+                    if let Some(devices) = &devices {
+                        devices.request(probe);
+                    }
+                    probe.clone().capture_network(&stream);
                     Ok(())
                 }
                 Command::Text(text) => stream.send_text(text),
