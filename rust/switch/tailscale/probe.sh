@@ -61,6 +61,6 @@ for component in tsnx_core ts_tunnel artemis_tsnx; do
     grep -q "$component" "$out.symbols" || { echo "Missing Rust component $component"; exit 1; }
 done
 "$tools/nacptool" --create "AriaNX-Rust Tailscale Probe" 9SpeedRoll 0.1.0 "$out.nacp"
-"$tools/elf2nro" "$out.elf" "$out.nro" --icon=../assets/aria-rust-probe.jpg "--nacp=$out.nacp"
+"$tools/elf2nro" "$out.elf" "$out.nro" --icon=../assets/arianx-rust-probe.jpg "--nacp=$out.nacp"
 test "$(dd if="$out.nro" bs=1 skip=16 count=4 2>/dev/null)" = NRO0
 echo "Built $PWD/$out.nro"

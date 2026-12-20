@@ -25,7 +25,7 @@ impl Default for Renderer {
         Self {
             text: Text::default(),
             #[cfg(feature = "box-art")]
-            logo: crate::box_art::jpeg(include_bytes!("../../../switch/assets/aria-rust.jpg"))
+            logo: crate::box_art::jpeg(include_bytes!("../../../switch/assets/arianx-rust.jpg"))
                 .unwrap(),
             #[cfg(not(feature = "box-art"))]
             logo: Art::png(include_bytes!("../../../../resources/img/moonlight_96.png")).unwrap(),

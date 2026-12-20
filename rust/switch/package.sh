@@ -6,11 +6,11 @@ source ./options.sh
 switch_options 1 "$@"
 name=AriaNX-Rust
 title="AriaNX-Rust"
-icon=assets/aria-rust.jpg
+icon=assets/arianx-rust.jpg
 if [[ $lib == artemis_probe ]]; then
     name=AriaNX-Rust-Probe
     title="AriaNX-Rust Probe"
-    icon=assets/aria-rust-probe.jpg
+    icon=assets/arianx-rust-probe.jpg
 fi
 : "${DEVKITPRO:?Set DEVKITPRO to your devkitPro root}"
 if command -v cygpath >/dev/null; then
