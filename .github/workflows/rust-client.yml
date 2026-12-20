@@ -1,0 +1,92 @@
+name: Rust client
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'rust/**'
+      - 'app/src/**'
+      - 'tests/**'
+      - 'resources/**'
+      - 'extern/moonlight-common-c'
+      - '.github/workflows/rust-client.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'rust/**'
+      - 'app/src/**'
+      - 'tests/**'
+      - 'resources/**'
+      - 'extern/moonlight-common-c'
+      - '.github/workflows/rust-client.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-client-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    working-directory: rust
+
+jobs:
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: cargo +stable fmt --all -- --check
+      - run: cargo +stable test --locked --workspace
+      - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo +stable test --locked -p artemis-update --features network
+      - run: cargo +stable test --locked -p artemis-client --features switch-tls
+      - run: pwsh -NoProfile -File parity/check.ps1
+      - name: Check Switch build variants and probe isolation
+        if: runner.os == 'Linux'
+        run: bash switch/check-options.sh
+      - name: Compare C++ and Rust fixtures offline
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vc = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Auxiliary\Build\vcvars64.bat'
+          if (!$vc) { throw 'MSVC x64 build tools required' }
+          cargo fetch --locked
+          if ($LASTEXITCODE) { exit 1 }
+          ./parity/differential/run.ps1 -Check -VcVars $vc
+
+  native-loopback:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare pinned native dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -C .. submodule update --init --recursive extern/moonlight-common-c
+          git clone --branch mbedtls-3.6.5 --depth 1 https://github.com/Mbed-TLS/mbedtls.git target/mbedtls
+          test "$(git -C target/mbedtls rev-parse HEAD)" = e185d7fd85499c8ce5ca2a54f5cf8fe7dbe3f8df
+          git -C target/mbedtls submodule update --init framework
+      - name: Exercise native control, audio, video, input and reconnect on loopback
+        shell: pwsh
+        run: |
+          $env:ARTEMIS_MBEDTLS_DIR = (Resolve-Path target/mbedtls).Path
+          cargo test --locked -p artemis-stream --features native
+          if ($LASTEXITCODE) { exit 1 }
+          cargo test --locked -p artemis-client --features native-stream --test connection --test native_loopback
+          if ($LASTEXITCODE) { exit 1 }
+          cargo test --locked -p artemis-client --features native-stream,switch-remote --test connection --test pair_loopback --test native_loopback
