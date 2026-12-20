@@ -178,30 +178,38 @@ impl Console {
         if self.pending.is_some() || self.apps.is_some() || self.shortcut.is_some() {
             return Err("Already connected or busy".into());
         }
-        let mut link = crate::launch_links::Pending::parse(args, &self.library.hosts);
+        use crate::launch_links::{from_forwarder, switch_executable, Pending, MAX_ARGV, RUST_NRO};
         self.executable = None;
-        if let Some(packed) = args
-            .strip_suffix(&[0])
-            .filter(|_| args.len() <= crate::launch_links::MAX_ARGV)
+        let Some(packed) = args.strip_suffix(&[0]).filter(|_| args.len() <= MAX_ARGV) else {
+            return Ok(());
+        };
+        let mut fields = packed.split(|&b| b == 0);
+        let Some(name) = fields.next().and_then(|s| std::str::from_utf8(s).ok()) else {
+            return Ok(());
+        };
+        let link = if let Some(source) = switch_executable(name) {
+            // Only the main Rust NRO receives direct launch arguments. A
+            // shortcut's embedded host and app binding cannot be overridden.
+            let main = source == Path::new(RUST_NRO);
+            let link = if main {
+                Pending::parse(args, &self.library.hosts)
+            } else if fields.next().is_none() {
+                from_forwarder(&source, &self.library.hosts)
+            } else {
+                return Ok(());
+            };
+            self.executable = Some(source);
+            link
+        } else if cfg!(target_os = "horizon")
+            || name.starts_with("sdmc:")
+            || name.starts_with("/switch/")
         {
-            let mut args = packed.split(|&b| b == 0);
-            if let Some(name) = args.next().and_then(|s| std::str::from_utf8(s).ok()) {
-                if (name.starts_with("sdmc:/") || name.starts_with("/switch/"))
-                    && name.ends_with(".nro")
-                    && !name.chars().any(char::is_control)
-                {
-                    let source = if name.starts_with('/') {
-                        PathBuf::from(format!("sdmc:{name}"))
-                    } else {
-                        PathBuf::from(name)
-                    };
-                    if args.next().is_none() {
-                        link = crate::launch_links::from_forwarder(&source, &self.library.hosts);
-                    }
-                    self.executable = Some(source);
-                }
-            }
-        }
+            // A renamed or legacy executable can still show the browser.
+            // Never copy from it or treat it as an updater target.
+            None
+        } else {
+            Pending::parse(args, &self.library.hosts)
+        };
         if let Some(link) = link {
             self.open_link(link)?;
         }
@@ -1891,16 +1899,27 @@ mod tests {
         // Auto-connect must finish before the single pinned shortcut lookup.
         // A cancelled wait must never consume a request on the mock server.
         let args = format!(
-            "/switch/Artemis-Switch.nro\0--ip={}\0--appid=7\0",
+            "/switch/Aria-Rust/Aria-Rust.nro\0--ip={}\0--appid=7\0",
             ui.library.hosts.list()[0].address
         );
         ui.library.mesh.set_pending_for_test(true);
+        for path in [
+            "sdmc:/switch/AriaNX/AriaNX.nro",
+            "/switch/Artemis-NX/Artemis-NX.nro",
+            "/switch/Artemis-Switch/Artemis-Switch.nro",
+            "sdmc:/switch/Aria-Rust/../AriaNX/AriaNX.nro",
+            "/switch/Aria-Rust-0123456789abcdef-7/Aria-Rust-0123456789abcdef-7.nro",
+        ] {
+            let foreign = args.replacen("/switch/Aria-Rust/Aria-Rust.nro", path, 1);
+            ui.launch_args(foreign.as_bytes()).unwrap();
+            assert!(ui.shortcut.is_none() && ui.executable().is_none(), "{path}");
+        }
         ui.launch_args(args.as_bytes()).unwrap();
         assert!(ui.shortcut.is_some() && ui.pending.is_none());
         assert!(!ui.poll());
         assert_eq!(
             ui.executable(),
-            Some(Path::new("sdmc:/switch/Artemis-Switch.nro"))
+            Some(Path::new("sdmc:/switch/Aria-Rust/Aria-Rust.nro"))
         );
         ui.input(B).unwrap();
         assert!(ui.shortcut.is_none());

@@ -66,10 +66,7 @@ fn pixel(x: f32, y: f32, probe: bool) -> Color {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../switch/assets");
     fs::create_dir_all(&out)?;
-    for (name, probe) in [
-        ("aria-rust.jpg", false),
-        ("aria-rust-probe.jpg", true),
-    ] {
+    for (name, probe) in [("aria-rust.jpg", false), ("aria-rust-probe.jpg", true)] {
         let image = RgbImage::from_fn(256, 256, |x, y| {
             let mut sum = [0.; 3];
             for i in 0..16 {
