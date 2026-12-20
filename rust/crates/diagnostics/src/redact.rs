@@ -3,6 +3,7 @@ const SECRET_FIELDS: &[&str] = &[
     "presharedkey",
     "setupkey",
     "authkey",
+    "loginkey",
     "passphrase",
     "machineprivate",
     "nodeprivate",
@@ -25,6 +26,8 @@ const SECRET_FIELDS: &[&str] = &[
     "uniqueid",
     "deviceid",
     "hostname",
+    "peerid",
+    "endpoint",
     "username",
     "macaddress",
     "ipaddress",
@@ -46,7 +49,20 @@ fn sensitive(line: &str) -> bool {
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
         .collect();
+    // Legacy Switch providers logged single-label names and short peer IDs
+    // in free text. Match those contexts without hiding peer counts or timing.
     if SECRET_FIELDS.iter().any(|field| normalized.contains(field))
+        || (line.contains("->") && normalized.contains("resolve"))
+        || [
+            "gamestreamroute",
+            "forpeer",
+            "unknownpeer",
+            "refusingroutepeer",
+            "tailnetpeer",
+            "logginginto",
+        ]
+        .iter()
+        .any(|phrase| normalized.contains(phrase))
         || line.contains("://")
         || line.contains('@')
         || line.split(|c: char| !c.is_ascii_alphabetic()).any(|word| {

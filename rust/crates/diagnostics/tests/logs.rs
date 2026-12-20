@@ -120,6 +120,46 @@ fn vpn_parity_and_additional_private_fields() {
 }
 
 #[test]
+fn single_label_peer_names_are_private_in_new_records_and_legacy_previews() {
+    // C++ TailscaleProvider, NetBirdProvider and RemoteRouting log names
+    // and stable peer identifiers that need not look like URLs, IPs or FQDNs.
+    let messages = [
+        "resolve familyPC -> provider not running",
+        "resolve familyPC -> tailnet peer node17",
+        "GameStream route: requested=familyPC effective=desk remote=node17",
+        "GameStream handshake succeeded for peer node17 via desk",
+        "route released for peer node17",
+        "refusing route: peer node17 has no valid authenticated identity",
+        "refusing route to unknown peer node17",
+        "logging in to familyPC",
+        "one-off login-key loaded from /familyPC/tailscale",
+        "peer_id=node17",
+        "endpoint=familyPC:51820",
+    ];
+    let f = Fixture::new();
+    f.log.set_recording(true);
+    for msg in messages {
+        let _ = f.log.submit(Tailscale, Info, msg);
+    }
+    f.log.drain().unwrap();
+    let persisted = f.read("vpn.log");
+    assert_eq!(persisted.matches("<redacted>").count(), messages.len());
+    let metrics = "background pump alive: polls=17 max_gap=100ms ready=yes peers=2";
+    let legacy = messages
+        .iter()
+        .map(|msg| format!("[2026-01-01 01:02:03] [INFO] [TS] {msg}\n"))
+        .collect::<String>();
+    fs::write(f.root.join("vpn.log"), format!("{legacy}{metrics}\n")).unwrap();
+    let preview = f.log.preview("1").unwrap();
+    assert_eq!(preview.body().matches("<redacted>").count(), messages.len());
+    for private in ["familyPC", "node17", "desk"] {
+        assert!(!persisted.contains(private));
+        assert!(!preview.body().contains(private));
+    }
+    assert!(preview.body().contains(metrics));
+}
+
+#[test]
 fn rotate_at_one_mib_and_bound_multibyte_records() {
     let f = Fixture::new();
     f.log.set_recording(true);
