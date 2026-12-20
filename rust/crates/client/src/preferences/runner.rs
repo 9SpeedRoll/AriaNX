@@ -5,6 +5,9 @@ use crate::logging::Logging;
 use artemis_ui::Field;
 #[path = "maintenance.rs"]
 mod maintenance;
+#[cfg(feature = "switch-tailscale")]
+#[path = "tailscale.rs"]
+mod tailscale;
 use std::time::Duration;
 
 #[cfg(test)]
@@ -214,6 +217,15 @@ fn drive(
                     let mut failure = None;
                     for action in effects {
                         let result = match action {
+                            #[cfg(feature = "switch-tailscale")]
+                            Effect::Connect(4) if library.mesh.capabilities().tailscale => {
+                                screen.reopen();
+                                let result = tailscale::run(library, screen);
+                                if !screen.restore_console() {
+                                    return Ok(false);
+                                }
+                                result
+                            }
                             Effect::Connect(_) | Effect::Disconnect | Effect::ReconnectNetBird => {
                                 library.mesh_effect(&action).map(|_| true)
                             }

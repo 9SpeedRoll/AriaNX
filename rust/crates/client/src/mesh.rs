@@ -24,7 +24,7 @@ struct Inputs {
     wireguard: Option<WireGuardSettings>,
     netbird: Option<NetBirdSettings>,
     #[cfg(feature = "switch-tailscale")]
-    tailscale: Option<artemis_tsnx::Config>,
+    tailscale: Option<(artemis_tsnx::Config, artemis_tsnx::Launch)>,
 }
 type Slot = Arc<Mutex<Inputs>>;
 
@@ -33,7 +33,7 @@ fn registry(slot: Slot) -> Manager {
     #[cfg(feature = "switch-tailscale")]
     let providers = {
         let mut all = providers;
-        all.push(Box::new(artemis_tsnx::RustProvider::from_settings(
+        all.push(Box::new(artemis_tsnx::RustProvider::from_launch(
             move || slot.lock().unwrap().tailscale.take(),
         )));
         all
@@ -240,6 +240,29 @@ impl Mesh {
 
     /// Called after the settings transaction has committed.
     pub(crate) fn effect(&mut self, g: &GlobalSettings, effect: &Effect) -> Result<()> {
+        self.select(
+            g,
+            effect,
+            #[cfg(feature = "switch-tailscale")]
+            Default::default(),
+        )
+    }
+
+    #[cfg(feature = "switch-tailscale")]
+    pub fn connect_tailscale(
+        &mut self,
+        g: &GlobalSettings,
+        launch: artemis_tsnx::Launch,
+    ) -> Result<()> {
+        self.select(g, &Effect::Connect(ProviderId::Tailscale as i32), launch)
+    }
+
+    fn select(
+        &mut self,
+        g: &GlobalSettings,
+        effect: &Effect,
+        #[cfg(feature = "switch-tailscale")] launch: artemis_tsnx::Launch,
+    ) -> Result<()> {
         self.prefer_lan = g.remote_access_prefer_lan;
         let requested = match effect {
             Effect::Disconnect | Effect::Connect(0) => 0,
@@ -290,7 +313,7 @@ impl Mesh {
             }
             #[cfg(feature = "switch-tailscale")]
             ProviderId::Tailscale => {
-                inputs.tailscale = Some(artemis_tsnx::Config {
+                let config = artemis_tsnx::Config {
                     root: self.home.clone(),
                     host: g.tailscale_control_host.trim().to_owned(),
                     port: u16::try_from(g.tailscale_control_port).unwrap_or(0),
@@ -298,7 +321,8 @@ impl Mesh {
                     control_key: g.tailscale_control_public_key.trim().to_owned(),
                     auth_file: Some(g.tailscale_auth_key_path.trim().into()),
                     direct: g.tailscale_direct_connections,
-                });
+                };
+                inputs.tailscale = Some((config, launch));
             }
             _ => {}
         }

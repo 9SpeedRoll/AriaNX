@@ -68,11 +68,19 @@ impl Surface for FakeWindow {
     }
 }
 
+fn developer_settings(lib: &Library) -> Preferences {
+    let mut menu = Preferences::settings(lib).unwrap();
+    let tab = artemis_ui::Page::available(lib.mesh.capabilities())
+        .position(|p| p == artemis_ui::Page::Developer)
+        .unwrap();
+    menu.menu_mut().select_tab(tab);
+    menu
+}
+
 #[test]
 fn switch_to_console_for_effects_then_return_to_touch_input() {
     let mut fixture = Test::new("runner-effect");
-    let mut menu = Preferences::settings(&fixture.lib).unwrap();
-    menu.menu_mut().select_tab(2);
+    let mut menu = developer_settings(&fixture.lib);
     let i = menu
         .display()
         .rows
@@ -101,8 +109,7 @@ fn switch_to_console_for_effects_then_return_to_touch_input() {
     assert_eq!(w.frames.len(), 4);
     assert!(w.frames.last().unwrap().starts_with("Video"));
 
-    let mut menu = Preferences::settings(&fixture.lib).unwrap();
-    menu.menu.select_tab(2);
+    let mut menu = developer_settings(&fixture.lib);
     let mut w = FakeWindow::new([Action::Activate(i)]);
     let home = fixture.lib.home().to_owned();
     assert!(!drive(
@@ -217,8 +224,7 @@ fn recording_uses_commit_and_review_stays_local() {
     let mut fixture = Test::new("logging-ui");
     let mut logging = Logging::open(&fixture.lib).unwrap();
     for save in [false, true] {
-        let mut menu = Preferences::settings(&fixture.lib).unwrap();
-        menu.menu.select_tab(2);
+        let mut menu = developer_settings(&fixture.lib);
         let index = menu
             .display()
             .rows
