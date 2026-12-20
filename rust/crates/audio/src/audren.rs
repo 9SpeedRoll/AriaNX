@@ -10,7 +10,7 @@ extern "C" {
     fn ar_audio_open(frames: usize, buffers: usize) -> *mut c_void;
     fn ar_audio_queued(device: *mut c_void) -> i32;
     fn ar_audio_write(device: *mut c_void, pcm: *const i16) -> i32;
-    fn ar_audio_wait(worker: *mut c_void);
+    fn ar_audio_wait(worker: *mut c_void) -> bool;
     fn ar_audio_clear(device: *mut c_void) -> bool;
     fn ar_audio_close(device: *mut c_void);
 }
@@ -75,8 +75,11 @@ impl Sink for AudrenSink {
         }
     }
     fn wait_frame(&mut self) -> Result<()> {
-        unsafe { ar_audio_wait(self.0.as_ptr()) };
-        Ok(())
+        if unsafe { ar_audio_wait(self.0.as_ptr()) } {
+            Ok(())
+        } else {
+            Err(Error::Device("Audren frame wait failed"))
+        }
     }
 }
 impl Drop for AudrenSink {

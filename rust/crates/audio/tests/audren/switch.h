@@ -19,7 +19,12 @@ typedef struct { thrd_t id; void (*run)(void *); void *arg; } Thread;
 #define condvarInit cnd_init
 #define condvarWait cnd_wait
 #define condvarWakeOne cnd_signal
+typedef u32 Result;
 #define R_FAILED(rc) ((rc) != 0)
+#define R_SUCCEEDED(rc) ((rc) == 0)
+#define R_VALUE(rc) ((rc) & 0x3fffff)
+#define KERNELRESULT(name) KernelError_##name
+enum { KernelError_TimedOut = 0xea01, KernelError_InvalidHandle = 0xe401 };
 #define threadCreate(t, entry, data, ...) ((t)->run = (entry), (t)->arg = (data), 0)
 static int run_thread(void *arg) {
     Thread *t = arg;
@@ -38,7 +43,8 @@ enum { AudioRendererOutputRate_48kHz, AUDREN_MEMPOOL_ALIGNMENT = 4096 };
 #define memalign(alignment, bytes) malloc(bytes)
 static thrd_t owner;
 static AudioDriver *current;
-static bool fail_init;
+static bool fail_init, fail_update;
+static Result wait_result;
 static int closed;
 #define on_owner() assert(thrd_equal(owner, thrd_current()))
 #define audrenInitialize(config) (owner = thrd_current(), fail_init)
@@ -51,13 +57,13 @@ static int closed;
 #define audrvVoiceSetDestinationMix(...) on_owner()
 #define audrvVoiceSetMixFactor(...) on_owner()
 #define audrvVoiceStart(...) on_owner()
-#define audrvUpdate(...) (on_owner(),0)
+#define audrvUpdate(...) (on_owner(), fail_update)
 #define audrvVoiceGetPlayedSampleCount(d, id) ((d)->played)
 #define audrvVoiceIsPlaying(d, id) ((d)->active != NULL)
 #define armDCacheFlush(...) on_owner()
-#define audrenStopAudioRenderer() on_owner()
-#define audrvClose(...) on_owner()
-#define audrenExit() (on_owner(), ++closed)
+#define audrenStopAudioRenderer() (on_owner(), assert(!current->active))
+#define audrvClose(d) (on_owner(), assert(current == (d)), current = NULL)
+#define audrenExit() (on_owner(), assert(!current), ++closed)
 static bool audrvVoiceAddWaveBuf(AudioDriver *d, int id, AudioDriverWaveBuf *wave) {
     on_owner();
     assert(id == 0 && ((s16 *)wave->data_raw)[wave->start_sample_offset * 2] == 42);
@@ -74,10 +80,12 @@ static void audrvVoiceStop(AudioDriver *d, int id) {
 }
 // Simulate the most recent buffer draining during a frame wait.
 #define audrenGetFrameEvent() current
-static void eventWait(AudioDriver *d, uint64_t timeout) {
+static Result eventWait(AudioDriver *d, uint64_t timeout) {
     on_owner();
     assert(timeout == 5000000 && d->active);
+    if (R_FAILED(wait_result)) return wait_result;
     d->active->state = AudioDriverWaveBufState_Done;
     d->active = NULL;
     d->played += 600;
+    return 0;
 }

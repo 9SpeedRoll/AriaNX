@@ -131,11 +131,13 @@ static void audio_thread(void *arg) {
         case QUEUED: w->result = device_queued(device); break;
         case WRITE: w->result = device_write(device, w->pcm); break;
         case CLEAR: w->result = device_clear(device); break;
-        case WAIT:
-            // Never wait indefinitely for a stalled renderer.
-            eventWait(audrenGetFrameEvent(), 5000000ULL);
-            w->result = 0;
+        case WAIT: {
+            // A missed frame consumes one retry. A failed event is a device
+            // error, otherwise we silently drop every block on a dead sink.
+            Result rc = eventWait(audrenGetFrameEvent(), 5000000ULL);
+            w->result = R_SUCCEEDED(rc) || R_VALUE(rc) == KERNELRESULT(TimedOut);
             break;
+        }
         case CLOSE:
             device_close(device);
             device = NULL;
@@ -195,7 +197,7 @@ Worker *ar_audio_open(size_t frames, size_t buffers) {
 int ar_audio_queued(Worker *w) { return request(w, QUEUED, NULL); }
 int ar_audio_write(Worker *w, const s16 *pcm) { return request(w, WRITE, pcm); }
 bool ar_audio_clear(Worker *w) { return request(w, CLEAR, NULL) == 1; }
-void ar_audio_wait(Worker *w) { request(w, WAIT, NULL); }
+bool ar_audio_wait(Worker *w) { return request(w, WAIT, NULL) == 1; }
 void ar_audio_close(Worker *w) {
     request(w, CLOSE, NULL);
     join_worker(w);

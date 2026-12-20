@@ -72,10 +72,15 @@ impl Sink for FakeSink {
         if let Some(rx) = self.block.take() {
             rx.recv_timeout(Duration::from_secs(3)).unwrap();
         }
-        if self.fail {
-            return Err(Error::Device("disconnected"));
+        match (self.output, self.fail) {
+            (Output::Audren, true) => Ok(Write::Busy),
+            (_, true) => Err(Error::Device("disconnected")),
+            _ => Ok(Write::Queued),
         }
-        Ok(Write::Queued)
+    }
+    fn wait_frame(&mut self) -> Result<()> {
+        assert!(self.fail && self.output == Output::Audren);
+        Err(Error::Device("Audren frame wait failed"))
     }
     fn clear(&mut self) -> Result<()> {
         Ok(())
@@ -237,6 +242,31 @@ fn cleanup_before_start_and_failure_during_play() {
         AudioStatus::Failed(Error::Device("disconnected"))
     );
     assert_eq!(ui.diagnostics().driver_errors, 1);
+}
+
+#[test]
+fn audren_wait_failure_requests_shutdown_instead_of_retrying() {
+    let (audio, ui, rx) = fake(Output::Audren, true, None);
+    assert_eq!(audio.init(STEREO, wire(2)), 0);
+    audio.start();
+    for _ in 0..3 {
+        audio.play(Some(&[1]));
+    }
+    // One 600-frame wave is attempted. The event failure must end playback
+    // immediately, with no retry of the wave and no stale data on cleanup.
+    assert_eq!(next(&rx).len(), 600 * 2);
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(3)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    audio.cleanup();
+    assert!(ui.shutdown_requested());
+    assert_eq!(
+        ui.status(),
+        AudioStatus::Failed(Error::Device("Audren frame wait failed"))
+    );
+    let stats = ui.diagnostics();
+    assert_eq!((stats.driver_errors, stats.drops, stats.waits), (1, 0, 0));
 }
 
 #[test]
