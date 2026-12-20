@@ -95,6 +95,48 @@ fn controller(s: &mut PlayingInput<Fake>) -> Controller {
 }
 
 #[test]
+fn guide_shortcut_tracks_player_one_and_retries_a_congested_release() {
+    let d = Fake::default();
+    d.players(&[[Button::Lb].into(), [Button::Rb].into()]);
+    let mut input = d.session(&Settings::default(), &Profile::default());
+    input.sample(50);
+    forward(&mut input, 0);
+    input.pulse_guide(100);
+    let mut reports = vec![];
+    let mut step = |input: &mut PlayingInput<Fake>, now, accept: bool| {
+        input.sample(now);
+        input.submit(
+            now,
+            0,
+            SCREEN,
+            SCREEN,
+            |e| {
+                if let Input::Controller(c) = e {
+                    assert_eq!(c.number, 0);
+                    reports.push((now, c.buttons));
+                    return accept;
+                }
+                true
+            },
+            |_| {},
+        )
+    };
+    assert!(step(&mut input, 100, true));
+    assert!(step(&mut input, 199, true));
+    assert!(!step(&mut input, 200, false));
+    assert!(step(&mut input, 201, true));
+    let lb = Button::Lb as u32;
+    assert_eq!(
+        reports,
+        [(100, lb | Button::Guide as u32), (200, lb), (201, lb)]
+    );
+
+    input.pulse_guide(225);
+    assert!(input.pause(|_| true));
+    assert_eq!(controller(&mut input).buttons & Button::Guide as u32, 0);
+}
+
+#[test]
 fn named_mapping_beats_global_and_guide_uses_mapped_buttons() {
     let d = Fake::default();
     let mut s = Settings::default();

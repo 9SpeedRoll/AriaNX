@@ -23,6 +23,10 @@ pub(crate) struct Virtual {
 }
 
 impl Virtual {
+    pub fn guide(&mut self) {
+        self.state.flags |= Button::Guide as u16;
+    }
+
     pub fn apply(&mut self, control: Capture, [x, y]: [f32; 2]) {
         use Binding::*;
         let [l, t, w, h] = control.rect;

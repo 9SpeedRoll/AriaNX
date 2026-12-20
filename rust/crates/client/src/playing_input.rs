@@ -347,6 +347,12 @@ impl<B: Backend> PlayingInput<B> {
         result
     }
 
+    pub fn pulse_guide(&mut self, now_ms: u64) {
+        if !self.blocked {
+            self.pads.pulse_guide(now_ms);
+        }
+    }
+
     /// Use decoded frame size when available. An empty size maps input-only
     /// sessions to the whole screen. Supply actual viewport pixels for screen.
     pub fn submit(

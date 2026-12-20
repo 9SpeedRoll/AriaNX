@@ -89,6 +89,8 @@ pub(crate) struct State {
     // Preserve both sides of the last accepted merge. The physical
     // controller suppresses unchanged reports even if the virtual pad moved.
     base: Option<(Controller, Controller)>,
+    // Device and exclusive deadline. Pause/release clears the pulse.
+    system_guide: Option<(u32, u64)>,
     synthetic: bool,
 }
 
@@ -163,6 +165,15 @@ impl<B: Backend> Pads<B> {
         self.submit_frame(now_ms, options, send, local)
     }
 
+    /// Route a short OS shortcut through the same deduplicated, retryable
+    /// controller reports as virtual Guide. Never invent a new player.
+    pub fn pulse_guide(&mut self, now_ms: u64) {
+        self.state.system_guide = self
+            .samples()
+            .first()
+            .map(|s| (s.device, now_ms.saturating_add(100)));
+    }
+
     /// Use after sample() if the UI needs to inspect or filter the frame.
     pub fn submit_frame(
         &mut self,
@@ -223,6 +234,13 @@ impl<B: Backend> Pads<B> {
             .captures
             .retain(|id, _| points.iter().any(|p| p.id == *id));
         let mut virtual_pad = Virtual::default();
+        if let Some((device, deadline)) = state.system_guide {
+            if now_ms < deadline && self.count > 0 && self.samples[0].device == device {
+                virtual_pad.guide();
+            } else {
+                state.system_guide = None;
+            }
+        }
         let mut free = Vec::new();
         for &p in points {
             if state.ignored.contains(&p.id) {
