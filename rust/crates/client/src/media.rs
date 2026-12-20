@@ -376,7 +376,7 @@ pub fn play(
                 .is_some_and(|f| video.player.can_redraw(f));
         let state = gate.sample(visible, capture.cancel, capture.quit);
         let gameplay = state == InputState::Ready
-            && !menu.visible()
+            && menu.gameplay_focus()
             && !capture.quit
             && !capture.overlay
             && !capture.mouse;
@@ -405,7 +405,7 @@ pub fn play(
                 Outcome::Exit => break Ok(End::Exit),
                 Outcome::Continue => (),
             }
-            if menu.visible() {
+            if !menu.gameplay_focus() {
                 system.pause();
             }
             if menu.take_applet_returned() {

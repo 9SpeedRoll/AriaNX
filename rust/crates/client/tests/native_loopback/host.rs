@@ -127,10 +127,17 @@ impl Host {
             Protocol::SeparateInput => "7.1.410",
         };
         let (game, state) = if active { (11, "BUSY") } else { (0, "FREE") };
+        // Run the older host through the legacy H.264 fallback, including
+        // the nonzero SCM requirement inside the real RTSP implementation.
+        let codecs = if protocol == Protocol::SeparateInput {
+            0
+        } else {
+            197377
+        };
         let body = format!("<hostname>Loopback</hostname><appversion>{version}.-1</appversion>\
             <GsVersion>{version}.0</GsVersion><GfeVersion>3.23.0.74</GfeVersion>\
             <PairStatus>{}</PairStatus><currentgame>{game}</currentgame>\
-            <state>SUNSHINE_SERVER_{state}</state><ServerCodecModeSupport>197377</ServerCodecModeSupport>\
+            <state>SUNSHINE_SERVER_{state}</state><ServerCodecModeSupport>{codecs}</ServerCodecModeSupport>\
             <HttpsPort>{port}</HttpsPort>", u8::from(!discovery));
         if discovery {
             let mut socket = accept(&self.http);

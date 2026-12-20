@@ -26,8 +26,10 @@ impl Launch<'_> {
         host: &ServerInfo,
         route: Route,
     ) -> Result<(LaunchOptions, stream::StreamOptions)> {
-        if host.codec_mask == 0 {
-            return Err("Missing host codec capabilities".into());
+        // Older hosts advertise zero for baseline H.264. Keep the raw
+        // value for host checks such as the separate 4K restriction.
+        if host.codec_mask == 0 && self.profile.video_codec != VideoCodec::H264 {
+            return Err("Host only advertised baseline H.264".into());
         }
         let mut key = [0; 16];
         getrandom::fill(&mut key).map_err(|_| "Stream key generation failed")?;
@@ -109,7 +111,8 @@ impl<T: Transport> Connected<T> {
             app_version: &info.app_version,
             gfe_version: (!info.gfe_version.is_empty()).then_some(&info.gfe_version),
             session_url: session.url.as_deref(),
-            codec_modes: info.codec_mask,
+            // common-c requires a nonzero SCM mask even for legacy hosts.
+            codec_modes: info.codec_mask.max(1),
         }
     }
 }
@@ -118,6 +121,40 @@ impl<T: Transport> Connected<T> {
 mod tests {
     use super::*;
     use artemis_host::parse_server_info;
+
+    #[test]
+    fn legacy_zero_mask_means_h264_only_and_a_missing_field_is_still_invalid() {
+        let xml = include_str!("../../host/tests/server.xml");
+        assert!(parse_server_info(&xml.replace("ServerCodecModeSupport", "OtherField")).is_err());
+        let mut host = parse_server_info(xml).unwrap();
+        host.codec_mask = 0;
+        let app = App {
+            id: 1,
+            name: "Desktop".into(),
+            uuid: String::new(),
+            server_order: 0,
+        };
+        for video_codec in [VideoCodec::H264, VideoCodec::H265, VideoCodec::Av1] {
+            let profile = Profile {
+                video_codec,
+                ..Default::default()
+            };
+            let launch = Launch {
+                app: &app,
+                profile: &profile,
+                screen: (1280, 720),
+                controllers: 1,
+                encrypted: true,
+            };
+            let result = launch.plan(&host, Route::Direct);
+            if video_codec == VideoCodec::H264 {
+                assert_eq!(result.unwrap().1.video_formats, stream::H264);
+            } else {
+                assert!(result.is_err());
+            }
+            assert_eq!(host.codec_mask, 0);
+        }
+    }
 
     #[test]
     fn paired_options_share_even_resolution_precise_fps_and_audio() {

@@ -169,6 +169,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub fn visible(&self) -> bool {
         self.model.page() != Page::Closed
     }
+    /// The gesture keyboard shares gameplay focus. The menu keyboard and
+    /// other modal pages give short HOME and Capture presses back to the OS.
+    pub fn gameplay_focus(&self) -> bool {
+        !self.visible() || self.view.gameplay_keyboard()
+    }
     /// True once after the modal software keyboard closes.
     pub fn take_applet_returned(&mut self) -> bool {
         std::mem::take(&mut self.applet_returned)

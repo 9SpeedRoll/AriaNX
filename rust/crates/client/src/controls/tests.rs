@@ -161,6 +161,7 @@ impl Rig {
         self.frame([Back, Start]);
         self.frame([]);
         assert_eq!(self.menu.model.page(), Page::Quick);
+        assert!(!self.menu.gameplay_focus());
         assert!(self.menu.page().is_some());
     }
 }
@@ -386,6 +387,8 @@ fn key_touch(row: usize, col: usize) -> Peripherals {
 #[test]
 fn gesture_keyboard_shares_usb_keys_and_forwards_gamepad_mouse() {
     let mut r = touch_keyboard();
+    assert!(r.menu.visible());
+    assert!(r.menu.gameplay_focus());
     let mut sample = key_touch(0, 0);
     sample.key_count = 1;
     sample.keys[0].bits[0] = 1 << 20; // physical Q and a finger on Q

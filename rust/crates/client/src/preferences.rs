@@ -1392,7 +1392,7 @@ mod tests {
 
     #[test]
     fn device_capabilities_and_system_locale_reach_the_profile_editor() {
-        let t = Test::new("caps");
+        let mut t = Test::new("caps");
         let has = |p: &Preferences, key: &str| {
             p.menu
                 .view()
@@ -1421,6 +1421,16 @@ mod tests {
         assert!(has(&profile, "settings/upscaling"));
         assert!(has(&profile, "settings/request_hdr"));
         assert!(has(&profile, "artemis/settings/fsr_preset"));
+        // The fixture pins English. A manual preference takes precedence
+        // until automatic locale detection is explicitly selected.
+        assert_eq!(
+            profile.menu.text("settings/resolution"),
+            global.menu.text("settings/resolution")
+        );
+        t.lib.settings.global.app_locale = "auto".into();
+        let profile =
+            Preferences::profiles_at_with(&t.lib, 0, ProfileAction::New, supported, "fr-FR")
+                .unwrap();
         assert_ne!(
             profile.menu.text("settings/resolution"),
             global.menu.text("settings/resolution")
