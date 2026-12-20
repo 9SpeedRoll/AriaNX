@@ -185,6 +185,7 @@ impl Browser {
                     ..Item::default()
                 }));
             screen.set_qr(Some(&web.url));
+            screen.footer_status = true;
             screen.footer = footer("B  Back       Scan the code with your phone");
             return screen;
         }
@@ -348,14 +349,108 @@ impl Browser {
             Page::HostOptions => "B  Back     A  Select     ZL  Check host     R  New profile     Y  Edit     L  Rename     X  Delete profile",
             Page::HostSettings => "B  Back     A  Select     R  New profile     Y  Edit     L  Rename     X  Delete profile",
         };
-        screen.footer = footer(hints);
+        screen.footer_status = !status.is_empty();
+        screen.footer = footer(if self.sidebar_focus.is_some() {
+            "B  Back       A  Select"
+        } else {
+            hints
+        });
         screen.confirmation = self.prompt.as_ref().map(|p| confirmation(p, model));
         screen
+    }
+
+    pub fn tab_focus(&self) -> Option<usize> {
+        self.sidebar_focus
+    }
+
+    /// Graphical pad navigation. Touch and text-mode shortcuts bypass sidebar
+    /// focus. Pass the currently rendered page so grid columns match its layout.
+    pub fn controller(
+        &mut self,
+        keys: u64,
+        model: Model<'_>,
+        screen: &mut Screen,
+    ) -> Option<Effect> {
+        let keys = keys | ((keys >> 4 | keys >> 8) & 0xf000);
+        self.route(keys, model, Some(screen))
+    }
+
+    pub(super) fn navigate(
+        &mut self,
+        keys: u64,
+        model: Model<'_>,
+        screen: &mut Screen,
+    ) -> Option<Effect> {
+        let tabs = sidebar(self.page);
+        let current_tab = usize::from(self.page == Page::HostSettings);
+        if let Some(index) = self.sidebar_focus {
+            if keys & B != 0 {
+                // Both panes belong to the same AppListView in Borealis.
+                if self.page == Page::HostSettings {
+                    self.go(Page::Applications);
+                }
+                return self.input(B, model);
+            }
+            if keys & (UP | DOWN | L | R) != 0 {
+                let step = if keys & (UP | L) != 0 {
+                    tabs.len() - 1
+                } else {
+                    1
+                };
+                self.sidebar_focus = Some((index + step) % tabs.len());
+                return None;
+            }
+            if keys & LEFT != 0 {
+                return None;
+            }
+            if keys & RIGHT != 0 {
+                // Right enters content. It must never run an action such as
+                // Wake or Unstar just because the shortcut has focus.
+                if index > 1 || !matches!(self.page, Page::Applications | Page::HostSettings) {
+                    self.sidebar_focus = None;
+                    return None;
+                }
+                return self.touch(Action::Tab(index), model);
+            }
+            if keys == A {
+                return self.touch(Action::Tab(index), model);
+            }
+            return self.input(keys, model);
+        }
+
+        let direction = keys & (UP | DOWN | LEFT | RIGHT);
+        if keys & B != 0 {
+            self.sidebar_focus = Some(current_tab);
+            return None;
+        }
+        if direction != 0 && screen.rows.iter().all(|row| row.disabled) {
+            // In particular, a fresh installation has no focusable host row.
+            self.sidebar_focus = Some(if direction & UP != 0 {
+                tabs.len() - 1
+            } else {
+                1
+            });
+            return None;
+        }
+        if direction != 0 && screen.layout == artemis_display::Layout::Grid {
+            let old = screen.selected;
+            let action = screen.buttons(direction)?;
+            if direction != LEFT || action != Action::Focus(old) {
+                return self.touch(action, model);
+            }
+            // A left step saturated at this row's first tile.
+        }
+        if direction == LEFT {
+            self.sidebar_focus = Some(current_tab);
+            return None;
+        }
+        self.input(keys, model)
     }
 
     /// Use the same validation and confirmation path for controller and touch.
     /// Never turn a second tap on a grid tile into confirmation of its prompt.
     pub fn touch(&mut self, action: Action, model: Model<'_>) -> Option<Effect> {
+        self.sidebar_focus = None;
         match action {
             Action::Back => return self.input(B, model),
             Action::Buttons(keys) => return self.input(keys, model),

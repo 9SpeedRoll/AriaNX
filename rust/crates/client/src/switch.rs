@@ -63,7 +63,9 @@ impl Window {
                 display.cancel_touch();
             }
             let result = match debug {
-                Some(view) if view.enabled() && page.confirmation.is_none() => {
+                Some(view)
+                    if view.enabled() && page.confirmation.is_none() && page.pairing.is_none() =>
+                {
                     display.present_with(page, 320, |f| view.draw(f, 1))
                 }
                 _ => display.present(page),
@@ -199,6 +201,9 @@ fn about(ui: &mut Console) -> Result<bool> {
     loop {
         if redraw || window.0.as_ref().is_some_and(Display::needs_resize) {
             page = menu.display();
+            let profile = &ui.library_mut().settings.stream;
+            page.footer_swaps = [profile.swap_ui_ab, profile.swap_ui_xy];
+            page.footer_status = true;
             if !message.is_empty() {
                 page.footer = message.to_owned();
             }
@@ -414,6 +419,9 @@ pub unsafe extern "C" fn artemis_main(argc: i32, argv: *const *const c_char) -> 
         }
     }
     let status = run(&packed);
+    // All menu windows have dropped. The final compositor teardown must
+    // happen on this thread before libnx releases its services.
+    let _ = Display::shutdown();
     // Late OS lookups must release their sockets before libnx socketExit.
     artemis_transport::shutdown_switch_transport();
     status
@@ -506,6 +514,17 @@ fn run(args: &[u8]) -> i32 {
             }
             redraw = false;
         }
+        // Run the pairing animation without repeatedly uploading the menu.
+        if page.pairing.is_some()
+            && window
+                .0
+                .as_mut()
+                .is_some_and(|d| !d.needs_resize() && d.tick().is_err())
+        {
+            window.close();
+            redraw = true;
+            continue;
+        }
         let keys = window.poll();
         if keys == u64::MAX {
             break;
@@ -522,15 +541,8 @@ fn run(args: &[u8]) -> i32 {
             };
             update_network(&mut ui);
             ui.touch(action)
-        } else if keys & PLUS == 0
-            && keys & 0xfff000 != 0
-            && window.0.is_some()
-            && page.layout == artemis_display::Layout::Grid
-        {
-            match page.buttons(keys) {
-                Some(action) => ui.touch(action),
-                None => Ok(true),
-            }
+        } else if window.0.is_some() {
+            ui.graphical_input(keys, &mut page)
         } else {
             ui.input(keys | ((keys >> 4 | keys >> 8) & 0xf000))
         };

@@ -1,0 +1,299 @@
+diff --git a/library/include/borealis/platforms/switch/switch_platform.hpp b/library/include/borealis/platforms/switch/switch_platform.hpp
+index 6993253..6056015 100644
+--- a/library/include/borealis/platforms/switch/switch_platform.hpp
++++ b/library/include/borealis/platforms/switch/switch_platform.hpp
+@@ -79,11 +79,11 @@ class SwitchPlatform : public Platform
+     std::string locale;
+
+     SwitchAudioPlayer* audioPlayer;
+-    SwitchInputManager* inputManager;
++    SwitchInputManager* inputManager = nullptr;
+     SwitchImeManager* imeManager;
+
+ #ifdef BOREALIS_USE_DEKO3D
+-    SwitchVideoContext* videoContext;
++    SwitchVideoContext* videoContext = nullptr;
+ #elif defined(__SDL2__)
+     SDLVideoContext* videoContext;
+ #else
+diff --git a/library/include/borealis/platforms/switch/switch_video.hpp b/library/include/borealis/platforms/switch/switch_video.hpp
+index 3a342b0..e013072 100644
+--- a/library/include/borealis/platforms/switch/switch_video.hpp
++++ b/library/include/borealis/platforms/switch/switch_video.hpp
+@@ -52,6 +52,10 @@ class SwitchVideoContext : public VideoContext
+
+     void recordStaticCommands();
+
++    // Keep fonts and NanoVG alive across a handoff to the stream renderer.
++    void releaseWindow() { destroyFramebufferResources(); }
++    void acquireWindow() { resetFramebuffer(); setSwapInterval(VideoContext::swapInterval); }
++
+     dk::Device getDeko3dDevice();
+
+     dk::Queue getQueue();
+diff --git a/library/lib/core/application.cpp b/library/lib/core/application.cpp
+index 082c16d..30bea47 100644
+--- a/library/lib/core/application.cpp
++++ b/library/lib/core/application.cpp
+@@ -122,9 +122,7 @@ bool Application::init()
+     Logger::info("Using platform {}", platform->getName());
+
+     // Init i18n
+-    loadTranslations();
+-
+-    Threading::start();
++    // Rust supplies all translated text and owns background workers.
+
+     Application::inited = true;
+
+@@ -213,7 +211,7 @@ bool Application::internalMainLoop()
+     Application::processUrlOpenQueue();
+
+     // Mouse and touch
+-    Application::processInput();
++    // The Rust menu has already polled input on the applet thread.
+
+     // Animations
+ #ifndef SIMPLE_HIGHLIGHT
+@@ -824,7 +822,7 @@ void Application::frame()
+     // Notifications
+     Application::notificationManager->frame(&frameContext);
+
+-    if (isDrawCursor())
++    if (isDrawCursor() && getPlatform()->getInputManager())
+     {
+         getPlatform()->getInputManager()->drawCursor(frameContext.vg);
+     }
+@@ -859,7 +857,6 @@ void Application::exit()
+     Application::deletionPool.clear();
+
+     ThreadPool::shutdownGlobal();
+-    Threading::stop();
+
+     exitDoneEvent.fire();
+
+diff --git a/library/lib/extern/nanovg/deko3d/dk_renderer.cpp b/library/lib/extern/nanovg/deko3d/dk_renderer.cpp
+index 7e702e6..8185d5b 100644
+--- a/library/lib/extern/nanovg/deko3d/dk_renderer.cpp
++++ b/library/lib/extern/nanovg/deko3d/dk_renderer.cpp
+@@ -35,10 +35,12 @@ namespace nvg {
+             /* Allocate memory from the pool for the image. */
+             const size_t imageSize = type == NVG_TEXTURE_RGBA ? w * h * 4 : w * h;
+             CMemPool::Handle tempimgmem = scratchPool.allocate(imageSize, DK_IMAGE_LINEAR_STRIDE_ALIGNMENT);
++            if (!tempimgmem) throw std::bad_alloc();
+             memcpy(tempimgmem.getCpuAddr(), data, imageSize);
+
+             dk::UniqueCmdBuf tempcmdbuf = dk::CmdBufMaker{device}.create();
+             CMemPool::Handle tempcmdmem = scratchPool.allocate(DK_MEMBLOCK_ALIGNMENT);
++            if (!tempcmdbuf || !tempcmdmem) throw std::bad_alloc();
+             tempcmdbuf.addMemory(tempcmdmem.getMemBlock(), tempcmdmem.getOffset(), tempcmdmem.getSize());
+
+             dk::ImageView imageView{image};
+@@ -80,6 +82,7 @@ namespace nvg {
+
+         /* Initialize image. */
+         m_image_mem = image_pool.allocate(layout.getSize(), layout.getAlignment());
++        if (!m_image_mem) throw std::bad_alloc();
+         m_image.initialize(layout, m_image_mem.getMemBlock(), m_image_mem.getOffset());
+         m_image_descriptor.initialize(m_image);
+
+@@ -468,6 +471,7 @@ namespace nvg {
+             m_fragment_shader.load(m_code_mem_pool, "romfs:/shaders/fill_fsh.dksh");
+         }
+
++        if (!m_vertex_shader || !m_fragment_shader) return 0;
+         /* Set the size of fragment uniforms. */
+         ctx.fragSize = FragmentUniformSize;
+         return 1;
+diff --git a/library/lib/extern/nanovg/deko3d/framework/CShader.cpp b/library/lib/extern/nanovg/deko3d/framework/CShader.cpp
+index e17c359..ca46d21 100644
+--- a/library/lib/extern/nanovg/deko3d/framework/CShader.cpp
++++ b/library/lib/extern/nanovg/deko3d/framework/CShader.cpp
+@@ -3,6 +3,7 @@
+ **   CShader.cpp: Utility class for loading shaders from the filesystem
+ */
+ #include <nanovg/framework/CShader.h>
++#include "aria_shaders.h"
+
+ struct DkshHeader
+ {
+@@ -22,7 +23,9 @@ bool CShader::load(CMemPool& pool, const char* path)
+
+     m_codemem.destroy();
+
+-    f = fopen(path, "rb");
++    // The Rust NRO has no RomFS. Read the bundled DKSH blobs.
++    auto blob = aria_shader(path);
++    f = blob.data ? fmemopen((void*)blob.data, blob.size, "rb") : nullptr;
+     if (!f) return false;
+
+     if (!fread(&hdr, sizeof(hdr), 1, f))
+diff --git a/library/lib/platforms/switch/switch_platform.cpp b/library/lib/platforms/switch/switch_platform.cpp
+index 8525abb..64e7a6a 100644
+--- a/library/lib/platforms/switch/switch_platform.cpp
++++ b/library/lib/platforms/switch/switch_platform.cpp
+@@ -70,10 +70,7 @@ SwitchPlatform::SwitchPlatform()
+     // The background color is created once in the "static" command list
+     // executed every frame, so we need to know the background color
+     // to add the clear command to that list.
+-    ColorSetId colorSetId;
+-    setsysGetColorSetId(&colorSetId);
+-
+-    appletSetWirelessPriorityMode(AppletWirelessPriorityMode_OptimizedForWlan);
++    const ColorSetId colorSetId = ColorSetId_Light;
+
+     if (colorSetId == ColorSetId_Dark)
+         this->themeVariant = ThemeVariant::DARK;
+@@ -82,34 +79,14 @@ SwitchPlatform::SwitchPlatform()
+
+     Logger::info("switch system theme: {}", colorSetId ? "Dark" : "Light");
+
+-    // Get locale
+-    if (Platform::APP_LOCALE_DEFAULT == LOCALE_AUTO)
+-    {
+-        uint64_t languageCode = 0;
+-        Result rc             = setGetSystemLanguage(&languageCode);
+-        if (R_SUCCEEDED(rc))
+-        {
+-            char* languageName = (char*)&languageCode;
+-            this->locale       = std::string(languageName);
+-        }
+-        else
+-        {
+-            Logger::error("switch: unable to get system language (error {:#x}), using the default one: {}", rc, LOCALE_DEFAULT);
+-            this->locale = LOCALE_DEFAULT;
+-        }
+-    }
+-    else
+-    {
+-        this->locale = Platform::APP_LOCALE_DEFAULT;
+-    }
++    this->locale = LOCALE_DEFAULT; // Rust supplies translated labels.
+
+     // Init platform impls
+     this->audioPlayer = new SwitchAudioPlayer();
+     this->fontLoader  = new SwitchFontLoader();
+     this->imeManager  = new SwitchImeManager();
+
+-    appletHook(&applet_hook_cookie, on_applet_hook, this);
+-    appletSetFocusHandlingMode(AppletFocusHandlingMode_NoSuspend);
++    // The outer application owns applet events and focus handling.
+ }
+
+ void SwitchPlatform::createWindow(std::string windowTitle, uint32_t windowWidth, uint32_t windowHeight, float windowXPos, float windowYPos)
+@@ -123,7 +100,7 @@ void SwitchPlatform::createWindow(std::string windowTitle, uint32_t windowWidth,
+ #endif
+
+     // Reinitialise controllers with settings from borealis, not by GLFW or SDL
+-    this->inputManager = new SwitchInputManager();
++    this->inputManager = nullptr;
+ }
+
+ bool SwitchPlatform::canShowBatteryLevel()
+@@ -252,7 +229,7 @@ std::string SwitchPlatform::getName()
+
+ bool SwitchPlatform::mainLoopIteration()
+ {
+-    return appletMainLoop();
++    return true; // Rust drives the single applet loop.
+ }
+
+ VideoContext* SwitchPlatform::getVideoContext()
+@@ -300,12 +277,12 @@ void SwitchPlatform::setThemeVariant(ThemeVariant theme)
+
+ std::string SwitchPlatform::getHomeDirectory(std::string appName)
+ {
+-    return "sdmc:/switch/" + appName;
++    return "sdmc:/switch/AriaNX-Rust";
+ }
+
+ SwitchPlatform::~SwitchPlatform()
+ {
+-    appletUnhook(&applet_hook_cookie);
++    delete this->fontLoader;
+
+     delete this->audioPlayer;
+     delete this->inputManager;
+diff --git a/library/lib/platforms/switch/switch_video.cpp b/library/lib/platforms/switch/switch_video.cpp
+index e22bc63..2ba4014 100644
+--- a/library/lib/platforms/switch/switch_video.cpp
++++ b/library/lib/platforms/switch/switch_video.cpp
+@@ -54,17 +54,20 @@ SwitchVideoContext::SwitchVideoContext()
+
+     // Init deko
+     this->device = dk::DeviceMaker {}.create();
++    if (!device) throw std::bad_alloc();
+     this->queue  = dk::QueueMaker(this->device)
+         // Give this queue a high priority to help render the ui smoothly even if libmpv is hogging the gpu
+         .setFlags(DkQueueFlags_Graphics | DkQueueFlags_DisableZcull | DkQueueFlags_HighPrio)
+         .create();
+
++    if (!queue) throw std::bad_alloc();
+     this->imagesPool.emplace(device, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, IMAGES_POOL_SIZE);
+     this->codePool.emplace(device, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code, CODE_POOL_SIZE);
+     this->dataPool.emplace(device, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached, DATA_POOL_SIZE);
+
+     this->cmdbuf            = dk::CmdBufMaker { device }.create();
+     CMemPool::Handle cmdmem = this->dataPool->allocate(STATIC_CMD_SIZE);
++    if (!cmdbuf || !cmdmem) throw std::bad_alloc();
+     cmdbuf.addMemory(cmdmem.getMemBlock(), cmdmem.getOffset(), cmdmem.getSize());
+
+     // Create framebuffer resources
+@@ -74,6 +77,7 @@ SwitchVideoContext::SwitchVideoContext()
+     this->renderer.emplace(this->framebufferWidth, this->framebufferHeight, this->device, this->queue, *this->imagesPool, *this->codePool, *this->dataPool);
+     this->nvgContext = nvgCreateDk(&*this->renderer, NVG_ANTIALIAS | NVG_STENCIL_STROKES);
+
++    if (!this->nvgContext) throw std::bad_alloc();
+     Application::setWindowSize(this->framebufferWidth, this->framebufferHeight);
+
+     setSwapInterval(VideoContext::swapInterval);
+@@ -91,6 +95,7 @@ void SwitchVideoContext::createFramebufferResources()
+
+     // Create the depth buffer
+     this->depthBufferHandle = this->imagesPool->allocate(depthBufferLayout.getSize(), depthBufferLayout.getAlignment());
++    if (!this->depthBufferHandle) throw std::bad_alloc();
+     this->depthBuffer.initialize(depthBufferLayout, depthBufferHandle.getMemBlock(), depthBufferHandle.getOffset());
+
+     // Create layout for the framebuffers
+@@ -110,6 +115,7 @@ void SwitchVideoContext::createFramebufferResources()
+     {
+         // Allocate a framebuffer
+         framebuffersHandles[i] = this->imagesPool->allocate(fbSize, fbAlign);
++        if (!framebuffersHandles[i]) throw std::bad_alloc();
+         this->framebuffers[i].initialize(framebufferLayout, framebuffersHandles[i].getMemBlock(), framebuffersHandles[i].getOffset());
+
+         // Generate a command list that binds it
+@@ -124,6 +130,7 @@ void SwitchVideoContext::createFramebufferResources()
+     // Create the swapchain using the framebuffers
+     this->swapchain = dk::SwapchainMaker { this->device, nwindowGetDefault(), fbArray }.create();
+
++    if (!this->swapchain) throw std::bad_alloc();
+     // Generate the main rendering cmdlist
+     this->recordStaticCommands();
+ }
+@@ -207,7 +214,7 @@ void SwitchVideoContext::updateWindowSize()
+             break;
+     }
+
+-    Application::onWindowResized(roundf(this->framebufferWidth), roundf(this->framebufferHeight));
++    Application::setWindowSize(roundf(this->framebufferWidth), roundf(this->framebufferHeight));
+
+     if (this->renderer.has_value())
+         this->renderer->UpdateViewBounds(this->framebufferWidth, this->framebufferHeight);
+@@ -238,6 +245,8 @@ void SwitchVideoContext::beginFrame()
+         this->resetFramebuffer();
+
+     this->imageSlot = this->queue.acquireImage(this->swapchain);
++    if (static_cast<unsigned>(this->imageSlot) >= FRAMEBUFFERS_COUNT)
++        throw std::runtime_error("Could not acquire menu image");
+
+     // Run the command list that attaches said framebuffer to the queue
+     this->queue.submitCommands(this->framebuffersCmdLists[this->imageSlot]);
+@@ -305,6 +314,7 @@ SwitchVideoContext::~SwitchVideoContext()
+
+     // Destroy the renderer
+     this->renderer.reset();
++    if (displayResolutionChangeEventReady) eventClose(&defaultDisplayResolutionChangeEvent);
+ }
+
+ double SwitchVideoContext::getScaleFactor()

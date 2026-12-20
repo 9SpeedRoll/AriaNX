@@ -970,6 +970,9 @@ impl Console {
     pub fn page(&self) -> artemis_display::Page {
         let snapshot = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
         let mut page = self.browser.display(snapshot, &self.message);
+        page.tab_focus = self.browser.tab_focus();
+        let profile = &self.library.settings.stream;
+        page.footer_swaps = [profile.swap_ui_ab, profile.swap_ui_xy];
         if let Some(catalog) = self.catalog() {
             crate::localized::host(&catalog, &self.browser, snapshot, &mut page);
             if let Some(details) = integration::details(&self.browser, snapshot, &catalog, false) {
@@ -977,8 +980,37 @@ impl Console {
             }
         }
         if let Some(dialog) = self.stream_dialog(false) {
+            page.tab_focus = None;
             page.confirmation = Some(dialog);
             page.footer.clear();
+        } else if let Some((address, pin)) = self.pairing() {
+            let catalog = self.catalog();
+            let instruction = match (catalog.as_deref(), pin.is_empty()) {
+                (Some(c), true) => c.frontend("Verifying host certificate...").to_owned(),
+                (Some(c), false) => format!(
+                    "{}PIN{}",
+                    c.get("add_host/pair_prefix"),
+                    c.get("add_host/pair_postfix")
+                )
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+                (None, true) => "Verifying host certificate...".into(),
+                (None, false) => "Enter the PIN on your host device".into(),
+            };
+            page.tab_focus = None;
+            page.confirmation = None;
+            page.footer.clear();
+            page.pairing = Some(artemis_display::Pairing {
+                host: address.to_owned(),
+                instruction,
+                pin: pin.to_owned(),
+                cancel: catalog
+                    .as_deref()
+                    .map_or("Cancel", |c| c.frontend("Cancel"))
+                    .into(),
+                back: if profile.swap_ui_ab { 'A' } else { 'B' },
+            });
         }
         page
     }
@@ -1058,6 +1090,14 @@ impl Console {
 
     /// False exits the event loop. Consume platform actions before the next input.
     pub fn input(&mut self, keys: u64) -> Result<bool> {
+        self.route_input(keys, None)
+    }
+
+    pub fn graphical_input(&mut self, keys: u64, page: &mut artemis_display::Page) -> Result<bool> {
+        self.route_input(keys, Some(page))
+    }
+
+    fn route_input(&mut self, keys: u64, page: Option<&mut artemis_display::Page>) -> Result<bool> {
         if keys & PLUS != 0 {
             return Ok(false);
         }
@@ -1105,7 +1145,10 @@ impl Console {
         self.message.clear();
         let model = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
         let previous = self.browser.page();
-        let effect = self.browser.input(keys, model);
+        let effect = match page {
+            Some(screen) => self.browser.controller(keys, model, screen),
+            None => self.browser.input(keys, model),
+        };
         self.handle(previous, effect)
     }
 
@@ -1667,6 +1710,9 @@ mod tests {
         let code = ui.pairing().unwrap().1.to_owned();
         assert_eq!(code.len(), 4);
         assert!(ui.message.is_empty());
+        let page = ui.graphical_page();
+        assert!(page.footer.is_empty() && page.tab_focus.is_none());
+        assert!(page.pairing.is_some_and(|p| p.pin == code && p.back == 'B'));
         assert!(ui
             .authenticate(
                 address.clone(),
@@ -1685,6 +1731,43 @@ mod tests {
         drop(http);
         wait(&mut ui);
         assert!(ui.library.hosts.list().is_empty() && home.open().library.hosts.list().is_empty());
+    }
+
+    #[test]
+    fn graphical_controller_reaches_settings_and_yields_to_busy_cancellation() {
+        let home = Home::new("sidebar");
+        let mut ui = home.open();
+        for key in [DOWN, R, R, R, R] {
+            let mut page = ui.graphical_page();
+            assert!(ui.graphical_input(key, &mut page).unwrap());
+            assert!(ui.take_action().is_none());
+        }
+        let mut page = ui.graphical_page();
+        assert_eq!(page.tab_focus, Some(5));
+        assert!(ui.graphical_input(A, &mut page).unwrap());
+        assert!(matches!(
+            ui.take_action(),
+            Some(Action::Preferences { host: None })
+        ));
+        assert_eq!(ui.graphical_page().tab_focus, None);
+
+        ui.start("pair", |token| {
+            while !token.cancelled() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Ok(Reply::Found(Host {
+                address: "pc.local".into(),
+                ..Default::default()
+            }))
+        })
+        .unwrap();
+        let mut page = ui.graphical_page();
+        assert!(ui.graphical_input(LEFT, &mut page).unwrap());
+        assert_eq!(ui.graphical_page().tab_focus, None);
+        assert!(ui.graphical_input(B, &mut page).unwrap());
+        wait(&mut ui);
+        assert!(ui.library.hosts.list().is_empty());
+        assert_eq!(ui.graphical_page().tab_focus, None);
     }
 
     #[test]

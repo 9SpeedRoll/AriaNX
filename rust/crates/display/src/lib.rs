@@ -2,6 +2,7 @@
 #[cfg(feature = "box-art")]
 pub mod box_art;
 mod canvas;
+mod hints;
 mod input;
 mod layout;
 mod render;
@@ -86,15 +87,30 @@ pub struct Confirmation {
     pub accept: String,
 }
 
+pub struct Pairing {
+    pub host: String,
+    pub instruction: String,
+    pub pin: String,
+    pub cancel: String,
+    pub back: char,
+}
+
 pub struct Page {
     pub title: String,
     pub tabs: Vec<String>,
     pub tab: usize,
+    /// Controller focus is independent of the active category.
+    pub tab_focus: Option<usize>,
     pub rows: Vec<Row>,
     pub selected: usize,
     pub layout: Layout,
     pub footer: String,
+    /// Logical hints from browser screens use the active face button mapping.
+    pub footer_swaps: [bool; 2],
+    /// Preserve user and host text following the Back hint verbatim.
+    pub footer_status: bool,
     pub confirmation: Option<Confirmation>,
+    pub pairing: Option<Pairing>,
     /// Only editor pages may opt into dragging progress tracks.
     pub slider_touch: bool,
     library: Vec<(usize, layout::Line)>,
@@ -107,11 +123,15 @@ impl Page {
             title: title.into(),
             tabs: vec![],
             tab: 0,
+            tab_focus: None,
             rows: rows.into_iter().map(Into::into).collect(),
             selected: 0,
             layout: Layout::List,
             footer: "B  Back       A  Select".into(),
+            footer_swaps: [false; 2],
+            footer_status: false,
             confirmation: None,
+            pairing: None,
             slider_touch: false,
             library: Vec::new(),
             qr: None,

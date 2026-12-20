@@ -115,6 +115,50 @@ impl Text {
             })
         })
     }
+    /// Footer geometry is computed in physical pixels. Measure exactly the
+    /// glyph advances that will be painted, including the 1.5x docked scale.
+    pub(crate) fn run_width(&mut self, text: &str, px: usize) -> usize {
+        text.chars()
+            .filter(|c| !c.is_control())
+            .take(512)
+            .map(|c| self.glyph(c, px).advance)
+            .sum()
+    }
+
+    pub(crate) fn draw_run(
+        &mut self,
+        frame: &mut Frame,
+        bounds: Rect,
+        text: &str,
+        px: usize,
+        color: Color,
+    ) {
+        let Rect(left, top, width, height) = bounds;
+        let y = top + height.saturating_sub(px) / 2;
+        let mut x = left;
+        let cut = self.run_width(text, px) > width;
+        let dots = if cut {
+            3 * self.glyph('.', px).advance
+        } else {
+            0
+        };
+        for ch in text.chars().filter(|c| !c.is_control()).take(512) {
+            let glyph = self.glyph(ch, px);
+            if x + glyph.advance + dots > left + width {
+                break;
+            }
+            glyph.paint(frame, x, y, color, bounds);
+            x += glyph.advance;
+        }
+        if cut {
+            for _ in 0..3 {
+                let glyph = self.glyph('.', px);
+                glyph.paint(frame, x, y, color, bounds);
+                x += glyph.advance;
+            }
+        }
+    }
+
     pub fn draw(&mut self, frame: &mut Frame, r: Rect, text: &str, size: usize, color: Color) {
         let Rect(x, y, w, h) = frame.physical(r);
         let px = frame.mode.scale(size);
@@ -181,13 +225,27 @@ impl Labels {
         if x >= 1280 || y >= 720 || w == 0 || h == 0 || !(1..=128).contains(&size) {
             return;
         }
-        let bounds = frame.physical(Rect(x, y, w.min(1280 - x), h.min(720 - y)));
+        let bounds = Rect(x, y, w.min(1280 - x), h.min(720 - y));
+        self.0.centered(frame, bounds, text, size, color);
+    }
+}
+
+impl Text {
+    pub(crate) fn centered(
+        &mut self,
+        frame: &mut Frame,
+        r: Rect,
+        text: &str,
+        size: usize,
+        color: Color,
+    ) {
+        let bounds = frame.physical(r);
         let Rect(left, top, width, height) = bounds;
         let chars = text.chars().filter(|c| !c.is_control()).take(512);
         let mut measure = |px| {
             chars
                 .clone()
-                .map(|c| self.0.glyph(c, px).advance)
+                .map(|c| self.glyph(c, px).advance)
                 .sum::<usize>()
         };
         let mut px = frame.mode.scale(size).min(height);
@@ -198,7 +256,7 @@ impl Labels {
         }
         let mut cursor = left + width.saturating_sub(advance) / 2;
         for c in chars {
-            let glyph = self.0.glyph(c, px);
+            let glyph = self.glyph(c, px);
             if cursor + glyph.advance > left + width {
                 break;
             }
@@ -206,7 +264,9 @@ impl Labels {
             cursor += glyph.advance;
         }
     }
+}
 
+impl Labels {
     pub fn draw(
         &mut self,
         frame: &mut Frame,

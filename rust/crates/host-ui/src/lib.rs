@@ -281,6 +281,7 @@ pub struct Browser {
     host: usize,
     row: usize,
     focus: Option<App>,
+    sidebar_focus: Option<usize>,
     filter: String,
     limit: usize,
     candidates: Vec<DiscoveryCandidate>,
@@ -298,6 +299,7 @@ impl Default for Browser {
             host: 0,
             row: 0,
             focus: None,
+            sidebar_focus: None,
             filter: String::new(),
             limit: PAGE_SIZE,
             candidates: vec![],
@@ -787,6 +789,16 @@ impl Browser {
     /// Feed one padGetButtonsDown bitmask. The caller owns busy state and
     /// cancellation while backend effects are outstanding.
     pub fn input(&mut self, keys: u64, model: Model<'_>) -> Option<Effect> {
+        self.sidebar_focus = None;
+        self.route(keys, model, None)
+    }
+
+    fn route(
+        &mut self,
+        keys: u64,
+        model: Model<'_>,
+        screen: Option<&mut artemis_display::Page>,
+    ) -> Option<Effect> {
         use keys::*;
         if keys & PLUS != 0 {
             return Some(Effect::Exit);
@@ -835,6 +847,9 @@ impl Browser {
                 }
             }
             return None;
+        }
+        if let Some(screen) = screen {
+            return self.navigate(keys, model, screen);
         }
         if keys & B != 0 {
             return match self.page {

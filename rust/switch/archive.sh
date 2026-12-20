@@ -76,6 +76,9 @@ fi
 if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
     args+=(--features switch-media)
 fi
+if [[ $ARTEMIS_SWITCH_BOREALIS == 1 ]]; then
+    args+=(--features artemis-display/borealis)
+fi
 if [[ $ARTEMIS_SWITCH_REMOTE == 1 ]]; then
     args+=(--features switch-remote)
 fi

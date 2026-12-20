@@ -30,6 +30,9 @@ impl Page {
         if down & 2 != 0 {
             return Some(Action::Back);
         }
+        if self.pairing.is_some() {
+            return None;
+        }
         if self.confirmation.is_some() {
             return (down & 1 != 0).then_some(Action::Confirm);
         }
@@ -91,9 +94,28 @@ enum Motion {
     Cancelled,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TouchMode {
+    Page,
+    Confirmation,
+    Pin,
+    Verifying,
+}
+
+impl Page {
+    fn touch_mode(&self) -> TouchMode {
+        match &self.pairing {
+            Some(pairing) if pairing.pin.is_empty() => TouchMode::Verifying,
+            Some(_) => TouchMode::Pin,
+            None if self.confirmation.is_some() => TouchMode::Confirmation,
+            None => TouchMode::Page,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Touch {
-    start: Option<(usize, usize, Option<Action>, bool)>,
+    start: Option<(usize, usize, Option<Action>, TouchMode)>,
     last: (usize, usize),
     motion: Motion,
 }
@@ -101,10 +123,15 @@ pub struct Touch {
 impl Touch {
     /// One sample per poll. Supply None on release. Reset on page replacement.
     pub fn sample(&mut self, page: &mut Page, point: Option<(usize, usize)>) -> Option<Action> {
+        let mode = page.touch_mode();
+        // Latch cancellation until lift, even if the original page returns.
+        if self.start.is_some_and(|(_, _, _, start)| start != mode) {
+            self.motion = Motion::Cancelled;
+        }
         if let Some((x, y)) = point {
             self.last = (x, y);
             let Some((sx, sy, target, _)) = self.start else {
-                self.start = Some((x, y, page.hit_test(x, y), page.confirmation.is_some()));
+                self.start = Some((x, y, page.hit_test(x, y), mode));
                 self.motion = Motion::Still;
                 return None;
             };
@@ -135,16 +162,13 @@ impl Touch {
             self.motion = Motion::Sliding(value);
             return Some(Action::Slide(i, value));
         }
-        let (sx, sy, target, dialog) = self.start.take()?;
+        let (sx, sy, target, _) = self.start.take()?;
         let (x, y) = self.last;
-        if dialog != page.confirmation.is_some() {
-            return None;
-        }
         if matches!(self.motion, Motion::Sliding(_) | Motion::Cancelled) {
             return None;
         }
         if matches!(self.motion, Motion::Swipe) {
-            if dialog || sy.abs_diff(y) < 48 || sx.abs_diff(x) > sy.abs_diff(y) {
+            if mode != TouchMode::Page || sy.abs_diff(y) < 48 || sx.abs_diff(x) > sy.abs_diff(y) {
                 return None;
             }
             if matches!(target, Some(Action::Tab(_))) {

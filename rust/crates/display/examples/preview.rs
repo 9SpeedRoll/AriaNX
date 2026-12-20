@@ -1,5 +1,5 @@
 //! Run offline with cargo run -p artemis-display --features box-art --example preview -- <output-dir>
-use artemis_display::{Art, Confirmation, Frame, Layout, Mode, Page, Renderer, Row};
+use artemis_display::{Art, Confirmation, Frame, Layout, Mode, Page, Pairing, Renderer, Row};
 use std::{fs, io::BufWriter, path::PathBuf};
 
 // Synthetic 3:4 box art makes host and slot mix-ups visible without a server.
@@ -132,6 +132,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         renderer.draw(&mut frame, &host);
         save("dialog", &frame)?;
+
+        let mut hosts = Page::rows("AriaNX-Rust", ["Living room", "Studio", "Add host"]);
+        hosts.tabs = vec!["Favorites".into(), "Saved hosts".into(), "Settings".into()];
+        hosts.tab = 1;
+        hosts.tab_focus = Some(2);
+        renderer.draw(&mut frame, &hosts);
+        save("sidebar", &frame)?;
+        hosts.tab_focus = None;
+        for (name, instruction, pin, back) in [
+            ("pairing", "Enter this PIN on the host.", "0472", 'B'),
+            ("verifying", "Verifying host certificate...", "", 'A'),
+        ] {
+            hosts.pairing = Some(Pairing {
+                host: "Living room".into(),
+                instruction: instruction.into(),
+                pin: pin.into(),
+                cancel: "Cancel".into(),
+                back,
+            });
+            renderer.draw(&mut frame, &hosts);
+            save(name, &frame)?;
+        }
     }
     Ok(())
 }

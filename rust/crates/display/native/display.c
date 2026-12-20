@@ -16,6 +16,15 @@ bool ad_docked(void) {
     return appletGetOperationMode() == AppletOperationMode_Console;
 }
 
+// The Borealis renderer owns its nwindow and skips ad_open altogether.
+// Touch activation is optional for both renderers.
+void ad_enable_touch(void) {
+    // libnx hidInitializeTouchScreen aborts on a failed ActivateTouchScreen.
+    u64 aruid = appletGetAppletResourceUserId();
+    Result rc = serviceDispatchIn(hidGetServiceSession(), 11, aruid, .in_send_pid = true);
+    touch_enabled = R_SUCCEEDED(rc);
+}
+
 Result ad_open(u32 width, u32 height) {
     Result rc = framebufferCreate(&fb, nwindowGetDefault(), width, height,
                                   PIXEL_FORMAT_RGBA_8888, 2);
@@ -25,12 +34,7 @@ Result ad_open(u32 width, u32 height) {
         framebufferClose(&fb);
         return rc;
     }
-    // libnx hidInitializeTouchScreen aborts on a failed ActivateTouchScreen.
-    // Use the same HID command as the stream pad adapter. The framebuffer
-    // and gamepad remain usable if this optional service is unavailable.
-    u64 aruid = appletGetAppletResourceUserId();
-    rc = serviceDispatchIn(hidGetServiceSession(), 11, aruid, .in_send_pid = true);
-    touch_enabled = R_SUCCEEDED(rc);
+    ad_enable_touch();
     return 0;
 }
 

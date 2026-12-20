@@ -59,6 +59,12 @@ if [[ $ARTEMIS_SWITCH_MEDIA == 1 &&
       ( $ARTEMIS_SWITCH_REMOTE == 1 || $ARTEMIS_SWITCH_TAILSCALE == 1 ) ]]; then
     source remote/combine.sh
 fi
+if [[ $ARTEMIS_SWITCH_BOREALIS == 1 ]]; then
+    source borealis/build.sh
+    "$arm-g++" "${borealis_cxxflags[@]}" -c borealis/dialog.cpp -o "$out-dialog.o"
+    media_objects+=("$out-dialog.o")
+    artemis_libs+=("${borealis_libs[@]}")
+fi
 "$arm-gcc" "${cflags[@]}" "-DARTEMIS_END_STREAM_ON_FOCUS_LOSS=$ARTEMIS_END_STREAM_ON_FOCUS_LOSS" \
     "${main_flags[@]}" -c main.c -o "$out.o"
 
@@ -107,6 +113,7 @@ check_feature() {
         return 1
     fi
 }
+check_feature Borealis "$ARTEMIS_SWITCH_BOREALIS" ' [Tt] aria_brls_present[[:space:]]*$'
 check_feature TLS "$ARTEMIS_SWITCH_TLS" ' [Tt] .*rustls'
 check_feature media "$ARTEMIS_SWITCH_MEDIA" ' [Tt] ArtemisStartConnection[[:space:]]*$'
 check_feature WireGuard "$ARTEMIS_SWITCH_REMOTE" ' [Tt] wg_init[[:space:]]*$'

@@ -24,6 +24,17 @@ pub(crate) const ACCEPT: Rect = Rect(652, 409, 298, 68);
 pub(crate) const QR: Rect = Rect(860, 184, 368, 368);
 pub(crate) const BACK: Rect = Rect(36, 646, 145, 74);
 
+impl crate::Pairing {
+    pub(crate) fn bounds(&self) -> (Rect, Rect) {
+        let height = if self.pin.is_empty() { 232 } else { 368 };
+        let top = (720 - height) / 2;
+        (
+            Rect(296, top, 688, height),
+            Rect(296, top + height - 76, 688, 76),
+        )
+    }
+}
+
 // Match AppLibraryPaging.hpp and favorite_tab.cpp. Keep the model's flat
 // indices: headers and empty cells are never focus or artwork targets.
 const COLUMNS: usize = 5;
@@ -138,8 +149,15 @@ impl Page {
     pub(crate) fn current_tab(&self) -> usize {
         self.tab.min(self.tabs.len().saturating_sub(1))
     }
+    pub(crate) fn focused_tab(&self) -> Option<usize> {
+        self.tab_focus
+            .filter(|&i| self.tabs_visible() && i < self.tabs.len())
+    }
     pub(crate) fn tab_boxes(&self) -> impl Iterator<Item = (usize, Rect)> {
-        let first = self.current_tab().saturating_sub(7);
+        let first = self
+            .focused_tab()
+            .unwrap_or_else(|| self.current_tab())
+            .saturating_sub(7);
         let count = if self.tabs_visible() {
             self.tabs.len()
         } else {
@@ -203,6 +221,10 @@ impl Page {
     }
 
     pub fn hit_test(&self, x: usize, y: usize) -> Option<Action> {
+        if let Some(pairing) = &self.pairing {
+            let (_, cancel) = pairing.bounds();
+            return cancel.contains(x, y).then_some(Action::Back);
+        }
         if self.confirmation.is_some() {
             return if CANCEL.contains(x, y) {
                 Some(Action::Back)

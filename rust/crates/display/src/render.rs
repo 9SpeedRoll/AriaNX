@@ -2,7 +2,7 @@ use crate::{
     canvas::{Color, BLACK, WHITE},
     layout::*,
     text::Text,
-    Art, Frame, Layout, Page, Row,
+    Art, Frame, Layout, Page, Pairing, Row,
 };
 use qrcodegen::QrCode;
 
@@ -49,6 +49,14 @@ impl Renderer {
 
     /// Reserve the right side of the title bar without moving any hitboxes.
     pub(crate) fn draw_with_header(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
+        self.draw_background(f, page, reserve);
+        if let Some(pairing) = &page.pairing {
+            self.pairing(f, pairing);
+        }
+    }
+
+    /// The native Borealis PIN dialog must not also appear in its RGBA background.
+    pub(crate) fn draw_background(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
         let overlay = page.layout == Layout::Overlay;
         if overlay {
             f.dim();
@@ -58,9 +66,7 @@ impl Renderer {
                 .fit(f, 460, &page.title, &[36, 30, 27, 24, 21, 19]);
             self.text
                 .draw(f, Rect(62, 48, 460, 60), &page.title, title_size, BLACK);
-            let size = self.text.detail_size(f, 460, &page.footer);
-            self.text
-                .draw(f, Rect(62, 615, 460, 60), &page.footer, size, BLACK);
+            crate::hints::draw(&mut self.text, f, page);
         } else {
             f.fill(Rect(0, 0, 1280, 720), PINK);
             f.image(Rect(44, 16, 60, 60), &self.logo);
@@ -73,17 +79,26 @@ impl Renderer {
             );
             f.fill(Rect(40, 88, 1200, 2), BLACK);
             f.fill(Rect(40, 646, 1200, 2), BLACK);
-            let size = self.text.fit(f, 1184, &page.footer, &[26, 24, 21, 19, 17]);
-            self.text
-                .draw(f, Rect(48, 650, 1184, 66), &page.footer, size, BLACK);
+            crate::hints::draw(&mut self.text, f, page);
             if page.tabs_visible() {
                 f.fill(Rect(0, 90, 316, 556), SIDE);
                 for (i, r) in page.tab_boxes() {
-                    if page.current_tab() == i {
+                    let active = page.current_tab() == i;
+                    if page.focused_tab() == Some(i) {
+                        panel(f, r, WHITE, 4);
+                    } else if active {
                         f.fill(r, FOCUS);
-                        f.fill(Rect(r.0, r.1, 6, r.3), BLACK);
                     }
-                    self.text.draw(f, r.inset(14), &page.tabs[i], 26, BLACK);
+                    if active {
+                        f.fill(Rect(r.0 + 8, r.1 + 10, 6, r.3 - 20), BLACK);
+                    }
+                    self.text.draw(
+                        f,
+                        Rect(r.0 + 24, r.1, r.2 - 34, r.3),
+                        &page.tabs[i],
+                        26,
+                        BLACK,
+                    );
                 }
             }
             if page.layout == Layout::List {
@@ -95,7 +110,7 @@ impl Renderer {
 
         for (i, r) in page.boxes() {
             let row = &page.rows[i];
-            let focused = page.selected() == Some(i);
+            let focused = page.focused_tab().is_none() && page.selected() == Some(i);
             let line = page.line(i);
             let kind = page.library.get(line).map(|&(_, kind)| kind);
             if page.layout == Layout::Grid && kind != Some(Line::Bar) {
@@ -125,7 +140,11 @@ impl Renderer {
                 BLACK,
             );
         }
-        if let Some(dialog) = &page.confirmation {
+        if let Some(dialog) = page
+            .confirmation
+            .as_ref()
+            .filter(|_| page.pairing.is_none())
+        {
             f.dim();
             panel(f, Rect(302, 213, 676, 292), PINK, 3);
             for (i, line) in dialog.message.lines().take(3).enumerate() {
@@ -141,6 +160,51 @@ impl Renderer {
             }
         }
     }
+
+    fn pairing(&mut self, f: &mut Frame, pairing: &Pairing) {
+        let (bounds, cancel) = pairing.bounds();
+        let Rect(x, y, w, h) = bounds;
+        f.dim();
+        f.shade(Rect(x, y + h, w, 8), [0, 0, 0, 64]);
+        panel(f, bounds, FOCUS, 2);
+
+        let title = Rect(x + 32, y + 24, w - 64, 54);
+        if self.text.fit(f, title.2, &pairing.host, &[24]) < 24 {
+            // Keep unusually long hostnames legible by ellipsizing them.
+            self.text.draw(f, title, &pairing.host, 24, BLACK);
+        } else {
+            self.text.centered(f, title, &pairing.host, 42, BLACK);
+        }
+        self.text.centered(
+            f,
+            Rect(x + 32, y + 80, w - 64, 44),
+            &pairing.instruction,
+            30,
+            MUTED,
+        );
+        for (i, digit) in pairing.pin.chars().take(4).enumerate() {
+            let cell = Rect(430 + i * 108, y + 144, 96, 116);
+            f.fill(cell, WHITE);
+            f.fill(Rect(cell.0, cell.1 + cell.3, cell.2, 4), BUTTON);
+            self.text
+                .centered(f, cell, digit.encode_utf8(&mut [0; 4]), 108, BLACK);
+        }
+
+        panel(f, cancel, BUTTON, 2);
+        let glyph = if pairing.back == 'A' {
+            '\u{e0e0}'
+        } else {
+            '\u{e0e1}'
+        };
+        self.text.centered(
+            f,
+            cancel.inset(12),
+            &format!("{glyph}  {}", pairing.cancel),
+            34,
+            BLACK,
+        );
+    }
+
     fn line(&mut self, f: &mut Frame, r: Rect, row: &Row, focused: bool, slider: bool) {
         let Rect(x, y, w, h) = r;
         if focused {

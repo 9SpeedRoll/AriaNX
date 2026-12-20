@@ -429,6 +429,11 @@ fn fresh_add_shows_only_one_pin_and_reopens_on_the_paired_identity() {
     let pin = code.to_owned();
     assert!(pin.len() == 4 && pin.bytes().all(|b| b.is_ascii_digit()));
 
+    let page = ui.graphical_page();
+    assert!(page
+        .pairing
+        .is_some_and(|p| p.host == address && p.pin == pin));
+    assert!(page.footer.is_empty() && page.confirmation.is_none());
     // Hold the host at the PIN prompt. UI redraws cannot generate a new code.
     info(&mut accept(&http), port, false, ANONYMOUS);
     info(&mut accept(&http), port, false, ANONYMOUS);
@@ -443,6 +448,9 @@ fn fresh_add_shows_only_one_pin_and_reopens_on_the_paired_identity() {
     // The host has accepted the client, but the UI cannot publish trust
     // until the pinned final response arrives.
     assert!(ui.poll(), "verification must schedule a redraw");
+    let page = ui.graphical_page();
+    assert!(page.pairing.is_some_and(|p| p.pin.is_empty()));
+    assert!(page.footer.is_empty());
     for _ in 0..12 {
         ui.poll();
         assert!(ui.pairing().is_some_and(|(_, code)| code.is_empty()));
@@ -454,6 +462,15 @@ fn fresh_add_shows_only_one_pin_and_reopens_on_the_paired_identity() {
     reply(&mut confirmation, ACK);
     drop(confirmation);
     wait_for(&mut ui, |u| !u.library_mut().hosts.list().is_empty());
+    assert!(ui.graphical_page().pairing.is_none());
+    assert_eq!(
+        ui.pairing_events().collect::<Vec<_>>(),
+        [
+            "Pairing attempt 1 source=Add",
+            "Pairing attempt 1 stage=verified reply_lost=false cleanup_requested=false result=saving",
+            "Pairing attempt 1 saved",
+        ]
+    );
     for _ in 0..24 {
         ui.poll();
         assert!(ui.pairing().is_none());

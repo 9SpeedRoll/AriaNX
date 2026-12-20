@@ -1,4 +1,6 @@
-use artemis_display::{Action, Art, Confirmation, Frame, Layout, Mode, Page, Renderer, Row, Touch};
+use artemis_display::{
+    Action, Art, Confirmation, Frame, Layout, Mode, Page, Pairing, Renderer, Row, Touch,
+};
 use qrcodegen::{QrCode, QrCodeEcc};
 
 #[test]
@@ -130,6 +132,71 @@ fn gestures_cannot_click_through_dialog_or_swipe() {
     assert_eq!(p.buttons(1), Some(Action::Confirm));
 }
 
+fn pairing(pin: &str) -> Pairing {
+    Pairing {
+        host: "Studio".into(),
+        instruction: if pin.is_empty() {
+            "Verifying host certificate..."
+        } else {
+            "Enter this PIN on the host."
+        }
+        .into(),
+        pin: pin.into(),
+        cancel: "Cancel".into(),
+        back: 'B',
+    }
+}
+
+#[test]
+fn pairing_only_accepts_back_or_a_cancel_tap() {
+    let mut page = Page::rows("Hosts", (0..20).map(|n| n.to_string()));
+    page.tabs = vec!["Saved".into(), "Settings".into()];
+    let mut touch = Touch::default();
+    for (pin, y) in [("0472", 506), ("", 438)] {
+        page.pairing = Some(pairing(pin));
+        for keys in [1, 4, 8, 0x80, 1 << 15, 1 << 16, 1 << 10] {
+            assert_eq!(page.buttons(keys), None);
+        }
+        assert_eq!(page.buttons(3), Some(Action::Back));
+        for (x, y) in [(80, 125), (80, 680), (400, 120), (640, 360)] {
+            assert_eq!(page.hit_test(x, y), None);
+        }
+        assert_eq!(touch.sample(&mut page, Some((640, y))), None);
+        assert_eq!(touch.sample(&mut page, None), Some(Action::Back));
+        touch.sample(&mut page, Some((640, y)));
+        touch.sample(&mut page, Some((640, 120)));
+        assert_eq!(touch.sample(&mut page, None), None);
+        assert_eq!(page.selected, 0);
+    }
+}
+
+#[test]
+fn gestures_stay_cancelled_across_modal_transitions() {
+    let mut page = Page::rows("Hosts", ["Studio"]);
+    let mut t = Touch::default();
+    t.sample(&mut page, Some((400, 130)));
+    page.pairing = Some(pairing("0472"));
+    t.sample(&mut page, Some((400, 130)));
+    page.pairing = None;
+    assert_eq!(t.sample(&mut page, None), None);
+
+    // The two cancel bars overlap here. A release must belong to its original mode.
+    page.pairing = Some(pairing("0472"));
+    t.sample(&mut page, Some((400, 472)));
+    page.pairing = Some(pairing(""));
+    assert_eq!(t.sample(&mut page, None), None);
+    t.sample(&mut page, Some((400, 440)));
+    page.confirmation = Some(Confirmation {
+        message: "Delete?".into(),
+        cancel: "Back".into(),
+        accept: "Delete".into(),
+    });
+    assert_eq!(page.buttons(1), None);
+    page.pairing = None;
+    assert_eq!(t.sample(&mut page, None), None);
+    assert_eq!(page.buttons(1), Some(Action::Confirm));
+}
+
 #[test]
 fn tracks_opt_in_without_changing_labels_progress_bars_or_disabled_rows() {
     let mut p = Page::rows("Editor", ["Bitrate", "Save"]);
@@ -220,6 +287,62 @@ fn vertical_swipe_and_cancelled_drag_never_change_a_track() {
 fn pixel(f: &Frame, x: usize, y: usize) -> &[u8] {
     let offset = (y * f.mode().dimensions().0 + x) * 4;
     &f.rgba()[offset..offset + 4]
+}
+
+#[test]
+fn pairing_draws_four_digits_then_clears_them_and_uses_the_mapped_glyph() {
+    let mut page = Page::rows("Hosts", ["Studio"]);
+    let mut renderer = Renderer::default();
+    let mut labels = artemis_display::Labels::default();
+    for mode in [Mode::Handheld, Mode::Docked] {
+        let mut f = Frame::new(mode);
+        let scale = |n: usize| n * mode.dimensions().0 / 1280;
+        page.pairing = Some(pairing("0472"));
+        renderer.draw(&mut f, &page);
+        assert_eq!(pixel(&f, 0, 0), [95, 77, 84, 255]);
+        for x in [430, 538, 646, 754] {
+            assert!((scale(x)..scale(x + 96)).any(|i| pixel(&f, i, scale(377)) == [0, 0, 0, 255]));
+        }
+        for (back, glyph) in [('A', '\u{e0e0}'), ('B', '\u{e0e1}')] {
+            page.pairing = Some(Pairing {
+                back,
+                ..pairing("")
+            });
+            renderer.draw(&mut f, &page);
+            assert!(!f.rgba().as_chunks::<4>().0.contains(&[255; 4]));
+            let mut expected = Frame::new(mode);
+            expected.fill_rect([308, 412, 664, 52], [244, 152, 188, 255]);
+            labels.centered(
+                &mut expected,
+                [308, 412, 664, 52],
+                &format!("{glyph}  Cancel"),
+                34,
+                [0, 0, 0, 255],
+            );
+            for y in scale(412)..scale(464) {
+                let row = y * mode.dimensions().0;
+                let span = 4 * (row + scale(308))..4 * (row + scale(972));
+                assert!(f.rgba()[span.clone()] == expected.rgba()[span]);
+            }
+        }
+    }
+}
+
+#[test]
+fn sidebar_focus_preserves_the_active_marker_and_suppresses_row_focus() {
+    let mut page = Page::rows("Hosts", ["Studio"]);
+    page.tabs = vec!["Saved".into(), "Settings".into()];
+    let mut renderer = Renderer::default();
+    let mut f = Frame::new(Mode::Handheld);
+    let black = [0, 0, 0, 255];
+    for focus in [None, Some(0), Some(1), Some(99)] {
+        page.tab_focus = focus;
+        renderer.draw(&mut f, &page);
+        assert_eq!(pixel(&f, 50, 130), black);
+        assert_eq!(pixel(&f, 41, 130) == black, focus == Some(0));
+        assert_eq!(pixel(&f, 41, 190) == black, focus == Some(1));
+        assert_eq!(pixel(&f, 341, 130) == black, focus.is_none_or(|i| i >= 2));
+    }
 }
 
 #[test]

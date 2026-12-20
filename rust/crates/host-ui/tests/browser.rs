@@ -62,6 +62,114 @@ impl Fixture {
     }
 }
 
+fn pad(ui: &mut Browser, keys: u64, model: Model<'_>) -> Option<Effect> {
+    let mut page = ui.display(model, "");
+    ui.controller(keys, model, &mut page)
+}
+
+#[test]
+fn sidebar_accepts_sticks_and_shoulders_and_never_runs_actions_on_focus() {
+    use artemis_display::Action;
+    let mut f = Fixture::new();
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    let mut ui = Browser::default();
+    assert_eq!(pad(&mut ui, DOWN, m), None);
+    assert_eq!(ui.host_index(), 1);
+    assert_eq!(pad(&mut ui, LEFT << 4, m), None);
+    assert_eq!(ui.tab_focus(), Some(0));
+    assert_eq!(pad(&mut ui, DOWN << 8, m), None);
+    assert_eq!(ui.tab_focus(), Some(1));
+    assert_eq!(pad(&mut ui, A, m), Some(Effect::AddHost));
+    assert_eq!(ui.tab_focus(), None);
+    for key in [B, L, UP, L] {
+        assert_eq!(pad(&mut ui, key, m), None);
+    }
+    assert_eq!(ui.tab_focus(), Some(5));
+    assert_eq!(pad(&mut ui, A, m), Some(Effect::Settings));
+    for key in [LEFT, R, R, R, R, RIGHT] {
+        assert_eq!(pad(&mut ui, key, m), None);
+    }
+    assert_eq!(ui.tab_focus(), None);
+    assert_eq!(pad(&mut ui, A, m), Some(Effect::Connect(1)));
+    assert_eq!(pad(&mut ui, LEFT, m), None);
+    assert_eq!(ui.touch(Action::Focus(0), m), None);
+    assert_eq!(ui.tab_focus(), None);
+    assert_eq!(pad(&mut ui, A, m), Some(Effect::Connect(0)));
+    assert_eq!(pad(&mut ui, B, m), None);
+    assert_eq!(pad(&mut ui, B, m), Some(Effect::Exit));
+
+    f.hosts = HostLibrary::default();
+    let empty = Model {
+        apps: None,
+        ..f.model()
+    };
+    assert_eq!(pad(&mut ui, DOWN, empty), None);
+    assert_eq!(ui.tab_focus(), Some(1));
+    assert_eq!(pad(&mut ui, A, empty), Some(Effect::AddHost));
+}
+
+#[test]
+fn apps_grid_left_edge_yields_to_sidebar_and_modal_back_keeps_the_session() {
+    let f = Fixture::new();
+    let m = f.model();
+    let mut ui = Browser::default();
+    ui.connected(0);
+    assert_eq!(pad(&mut ui, L, m), Some(Effect::Search));
+    for (key, selected) in [(RIGHT, 2), (LEFT << 8, 1)] {
+        assert_eq!(pad(&mut ui, key, m), None);
+        assert_eq!(ui.display(m, "").selected, selected);
+        assert_eq!(ui.tab_focus(), None);
+    }
+    assert_eq!(pad(&mut ui, LEFT, m), None);
+    assert_eq!(ui.tab_focus(), Some(0));
+    assert_eq!(pad(&mut ui, A, m), None);
+    assert_eq!(ui.tab_focus(), None);
+    assert_eq!(pad(&mut ui, A, m), None);
+    assert!(ui.display(m, "").confirmation.is_some());
+    assert_eq!(pad(&mut ui, B, m), None);
+    assert_eq!(ui.tab_focus(), None);
+    assert!(ui.display(m, "").confirmation.is_none());
+    assert_eq!(pad(&mut ui, B, m), None);
+    assert_eq!(ui.tab_focus(), Some(0));
+    assert_eq!(pad(&mut ui, DOWN, m), None);
+    assert_eq!(pad(&mut ui, RIGHT, m), None);
+    assert_eq!(ui.page(), Page::HostSettings);
+    assert_eq!(pad(&mut ui, B, m), None);
+    assert_eq!(ui.tab_focus(), Some(1));
+    assert_eq!(pad(&mut ui, B, m), Some(Effect::Disconnect));
+    assert_eq!(ui.page(), Page::Hosts);
+}
+
+#[test]
+fn favorite_tile_preserves_identity_when_returning_from_sidebar() {
+    let mut f = Fixture::new();
+    let host = f.hosts.list()[0].clone();
+    assert!(f.hosts.set_favorite(&host, &f.apps[0], true));
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    let mut ui = Browser::default();
+    for key in [ZR, LEFT, L, RIGHT] {
+        assert_eq!(pad(&mut ui, key, m), None);
+    }
+    assert_eq!(ui.page(), Page::Favorites);
+    assert_eq!(
+        pad(&mut ui, Y, m),
+        Some(Effect::Favorite {
+            host: 0,
+            app: App {
+                server_order: 0,
+                ..f.apps[0].clone()
+            },
+            on: false,
+        })
+    );
+}
+
 #[test]
 fn paired_mac_profile_precedes_address_but_never_replaces_a_saved_mac() {
     let mut f = Fixture::new();
