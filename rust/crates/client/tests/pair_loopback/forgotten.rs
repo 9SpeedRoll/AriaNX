@@ -30,8 +30,10 @@ enum Case {
 
 fn wait(ui: &mut Console) {
     let until = Instant::now() + Duration::from_secs(15);
-    while !ui.poll() {
-        assert!(Instant::now() < until, "{}", ui.render_text(false));
+    // Receipt of the server certificate redraws the progress indicator
+    // before the authenticated final reply can be saved.
+    while !ui.poll() || ui.pairing().is_some_and(|(_, pin)| pin.is_empty()) {
+        assert!(Instant::now() < until, "pairing worker did not finish");
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -145,14 +147,7 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
                 wait(&mut ui);
                 return;
             }
-            let text = ui.render_text(false);
-            let pin = text
-                .split("Enter ")
-                .nth(1)
-                .unwrap()
-                .split_whitespace()
-                .next()
-                .unwrap();
+            let (_, pin) = ui.pairing().unwrap();
             assert!(pin.len() == 4 && pin.bytes().all(|c| c.is_ascii_digit()));
             tx.send(pin.to_owned()).unwrap();
             task.join().unwrap();
@@ -238,14 +233,8 @@ fn changed_link_cannot_publish_a_new_or_replacement_pin_after_server_acceptance(
                     ui.input(key).unwrap();
                 }
             }
-            let text = ui.render_text(false);
-            let pin = text
-                .split("Enter ")
-                .nth(1)
-                .unwrap()
-                .split_whitespace()
-                .next()
-                .unwrap();
+            let (_, pin) = ui.pairing().unwrap();
+            assert!(pin.len() == 4 && pin.bytes().all(|c| c.is_ascii_digit()));
             tx.send(pin.to_owned()).unwrap();
             task.join().unwrap();
             ui.network([10, 0, 0, 1], [255, 255, 255, 0]);

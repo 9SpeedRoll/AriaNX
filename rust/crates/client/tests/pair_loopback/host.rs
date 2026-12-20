@@ -387,3 +387,135 @@ pub fn guard_repair(
     assert!(checked);
     assert!(http.accept().is_err());
 }
+
+#[test]
+fn fresh_add_shows_only_one_pin_and_reopens_on_the_paired_identity() {
+    use artemis_client::{console::Console, credentials, hosts::Library};
+    use artemis_host_ui::keys::{A, X};
+    use rustls::pki_types::pem::PemObject;
+    use std::{
+        fs, thread,
+        time::{Duration, Instant},
+    };
+
+    fn wait_for(ui: &mut Console, ready: impl Fn(&mut Console) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            ui.poll();
+            if ready(ui) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "UI did not accept host response");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    let home = std::env::temp_dir().join(format!("aria-fresh-add-{}", std::process::id()));
+    fs::create_dir(&home).unwrap();
+    let http = listen();
+    let https = listen();
+    let port = https.local_addr().unwrap().port();
+    let address = http.local_addr().unwrap().to_string();
+    let server = Identity::generate().unwrap();
+    let open = || Console::with_locale(Library::open(&home).unwrap(), "en-US".into());
+    let mut ui = open();
+    ui.input(X).unwrap();
+    ui.take_action().unwrap();
+    ui.text(Some(&address)).unwrap();
+    info(&mut accept(&http), port, false, ANONYMOUS);
+    wait_for(&mut ui, |u| u.pairing().is_some());
+    let (name, code) = ui.pairing().unwrap();
+    assert_eq!(name, address);
+    let pin = code.to_owned();
+    assert!(pin.len() == 4 && pin.bytes().all(|b| b.is_ascii_digit()));
+
+    // Hold the host at the PIN prompt. UI redraws cannot generate a new code.
+    info(&mut accept(&http), port, false, ANONYMOUS);
+    info(&mut accept(&http), port, false, ANONYMOUS);
+    for _ in 0..12 {
+        ui.poll();
+        assert!(ui.pairing().is_some_and(|(_, code)| code == pin));
+    }
+    let (client, id) = exchange(&http, &server, &pin);
+    let config = tls_config(&server, &client);
+    let mut confirmation = tls(&https, &config);
+    assert!(request(&mut confirmation, "pair", &id) == "phrase=pairchallenge");
+    // The host has accepted the client, but the UI cannot publish trust
+    // until the pinned final response arrives.
+    assert!(ui.poll(), "verification must schedule a redraw");
+    for _ in 0..12 {
+        ui.poll();
+        assert!(ui.pairing().is_some_and(|(_, code)| code.is_empty()));
+        assert!(!ui
+            .render_text(false)
+            .contains(&format!("Enter {pin} on the host.")));
+        assert!(ui.library_mut().hosts.list().is_empty());
+    }
+    reply(&mut confirmation, ACK);
+    drop(confirmation);
+    wait_for(&mut ui, |u| !u.library_mut().hosts.list().is_empty());
+    for _ in 0..24 {
+        ui.poll();
+        assert!(ui.pairing().is_none());
+        assert!(ui.take_action().is_none());
+    }
+    drop(ui);
+    assert_eq!(
+        http.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        https.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    // Reopen with the same stored client and pin. Plain HTTP still reports
+    // unpaired. The authenticated app list must not trigger another PIN.
+    let mut ui = open();
+    let hosts = ui.library_mut().hosts.list();
+    assert_eq!(hosts.len(), 1);
+    let dir = home.join("key").join(hosts[0].credential_id());
+    let identity = credentials::load(&dir).unwrap();
+    assert!(CertificateDer::from_pem_slice(identity.cert_pem()).unwrap() == client);
+    assert!(
+        credentials::load_pin(&dir).unwrap()
+            == CertificateDer::from_pem_slice(server.cert_pem())
+                .unwrap()
+                .as_ref()
+    );
+    // Re-enter the same authority with a zero-padded decimal port. A brief
+    // duplicate button edge while probing cannot queue another Add or PIN.
+    let alias = format!("127.0.0.1:0{}", http.local_addr().unwrap().port());
+    ui.input(X).unwrap();
+    ui.take_action().unwrap();
+    ui.text(Some(&alias)).unwrap();
+    ui.input(A).unwrap();
+    ui.input(X).unwrap();
+    assert!(ui.take_action().is_none());
+    info(&mut accept(&http), port, false, ANONYMOUS);
+    wait_for(&mut ui, |u| {
+        u.render_text(false).contains("Verifying host certificate")
+    });
+    assert!(ui.pairing().is_none());
+    info(&mut accept(&http), port, false, ANONYMOUS);
+    info(&mut tls(&https, &config), port, true, &id);
+    wait_for(&mut ui, |u| u.render_text(false).ends_with("Saved host"));
+    assert_eq!(ui.library_mut().hosts.list().len(), 1);
+    ui.input(A).unwrap();
+    assert!(ui.pairing().is_none());
+    info(&mut accept(&http), port, false, ANONYMOUS);
+    info(&mut tls(&https, &config), port, true, &id);
+    let mut apps = tls(&https, &config);
+    request(&mut apps, "applist", &id);
+    reply(
+        &mut apps,
+        "<App><ID>17</ID><AppTitle>Loopback Desktop</AppTitle></App>",
+    );
+    drop(apps);
+    wait_for(&mut ui, |u| {
+        u.render_text(false).contains("Loopback Desktop")
+    });
+    assert!(ui.pairing().is_none());
+    drop(ui);
+    fs::remove_dir_all(home).unwrap();
+}
