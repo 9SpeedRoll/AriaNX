@@ -48,8 +48,8 @@ fi
 if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
     source media.sh
 fi
-version=$(sed -nE 's/^set\(VERSION_(MAJOR|MINOR|ALTER) "([0-9]+)"\).*/\2/p' ../../CMakeLists.txt | paste -sd . -)
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid app version" >&2; exit 1; }
+version=$(tr -d '\r\n' < ../VERSION)
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || { echo "Invalid app version" >&2; exit 1; }
 export ARTEMIS_VERSION="$version"
 if [[ $ARTEMIS_SWITCH_TAILSCALE == 1 ]]; then
     source tailscale/native.sh

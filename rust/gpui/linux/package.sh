@@ -16,8 +16,8 @@ output=$(realpath "$output")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 id=io.github.speedroll9.Aria
-version=$(sed -nE 's/^set\(VERSION_(MAJOR|MINOR|ALTER) "([0-9]+)"\).*/\2/p' ../../CMakeLists.txt | paste -sd .)
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+version=$(tr -d '\r\n' < ../VERSION)
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
 cargo build --release --locked
 exe="$CARGO_TARGET_DIR/release/aria"
 SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy SDL_RENDER_DRIVER=software "$exe" --self-test
