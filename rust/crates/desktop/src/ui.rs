@@ -13,7 +13,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-pub struct Ui {
+pub struct Ui<'p> {
+    pub platform: &'p dyn crate::Platform,
     pub window: Window,
     canvas: RefCell<(Renderer, Frame)>,
     touch: Option<(u64, f32, f32)>,
@@ -67,9 +68,10 @@ pub fn menu_key(event: &Event) -> u64 {
     }
 }
 
-impl Ui {
-    pub fn new(window: Window) -> Self {
+impl<'p> Ui<'p> {
+    pub fn new(window: Window, platform: &'p dyn crate::Platform) -> Self {
         Self {
+            platform,
             window,
             canvas: RefCell::new((Renderer::default(), Frame::new(Mode::Handheld))),
             touch: None,
@@ -182,7 +184,7 @@ impl Ui {
     }
 }
 
-impl Applets for Ui {
+impl Applets for Ui<'_> {
     fn keyboard(&mut self, r: &KeyboardRequest) -> Result<Reply<String>> {
         self.window.text(true)?;
         let result = self.edit(r);

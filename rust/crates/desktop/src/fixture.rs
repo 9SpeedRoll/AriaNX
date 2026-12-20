@@ -27,7 +27,7 @@ use std::{
 };
 
 pub fn run() -> Result<()> {
-    let ui = Ui::new(Window::open(true)?);
+    let ui = Ui::new(Window::open(true)?, &crate::Desktop);
     let home = env::temp_dir().join(format!("artemis-desktop-test-{}", std::process::id()));
     fs::create_dir(&home)?;
     let menus = (|| -> Result<()> {
@@ -37,7 +37,7 @@ pub fn run() -> Result<()> {
             return Err("Host menu unavailable".into());
         }
         ui.draw(&hosts)?;
-        let prefs = settings(console.library_mut())?.display();
+        let prefs = settings(console.library_mut(), &ui.platform.locale())?.display();
         if prefs.rows.is_empty() {
             return Err("Empty settings page".into());
         }

@@ -4,10 +4,8 @@ use crate::control::{Connected, Result};
 use crate::desktop::Desktop;
 use crate::hosts::{Applications, Library};
 use crate::pair::{generate_pin, Cancellation};
-use artemis_discovery::{
-    wol::{Broadcast, WakeOnLanOverridesStore},
-    DiscoveryCandidate,
-};
+use artemis_discovery::wol::{Broadcast, WakeOnLanOverridesStore};
+pub use artemis_discovery::DiscoveryCandidate;
 use artemis_host::App;
 pub use artemis_host_ui::keys::{B, PLUS};
 use artemis_host_ui::{Browser, Effect, Model, ProfileAction};
@@ -64,7 +62,11 @@ struct Pending {
     refreshing: bool,
 }
 
+/// A blocking native LAN search run on the same cancellable worker as mDNS.
+pub type Discovery = fn(&Cancellation) -> Result<Vec<DiscoveryCandidate>>;
+
 pub struct Console {
+    discovery: Option<Discovery>,
     system_locale: String,
     executable: Option<PathBuf>,
     art: crate::art::ArtWorker,
@@ -121,6 +123,7 @@ impl Console {
             apps: None,
             wol,
             network: None,
+            discovery: None,
             pending: None,
             action: None,
             profile_action: None,
@@ -279,13 +282,28 @@ impl Console {
         })
     }
 
+    pub fn set_discovery(&mut self, discovery: Discovery) {
+        self.discovery = Some(discovery);
+    }
+
     fn discover(&mut self) -> Result<()> {
+        let discovery = self.discovery;
         let network = self.network;
         let routes = self.library.mesh.routes();
-        if network.is_none() && routes.candidates(vec![])?.is_empty() {
+        if discovery.is_none() && network.is_none() && routes.candidates(vec![])?.is_empty() {
             return Err("Connect to a network to discover hosts".into());
         }
         self.start("Discovering hosts...    B  Cancel", move |cancel| {
+            if let Some(search) = discovery {
+                cancel.check()?;
+                let lan = match search(&cancel) {
+                    Ok(found) => found,
+                    Err(e) if routes.candidates(vec![])?.is_empty() => return Err(e),
+                    Err(_) => vec![],
+                };
+                cancel.check()?;
+                return Ok(Reply::Discovered(routes.candidates(lan)?));
+            }
             Ok(Reply::Discovered(routes.discover(network, &cancel)?))
         })
     }
@@ -824,6 +842,27 @@ mod tests {
             assert!(Instant::now() < end, "{}", ui.render());
             thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn native_discovery_runs_without_ipv4_and_preserves_cancel() {
+        let home = Home::new("native-search");
+        let mut ui = home.open();
+        ui.set_discovery(|_| Ok(vec![DiscoveryCandidate::direct("192.0.2.9:47989")]));
+        ui.discover().unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("192.0.2.9"));
+        ui.set_discovery(|token| {
+            token.cancel();
+            Ok(vec![DiscoveryCandidate::direct("192.0.2.10:47989")])
+        });
+        ui.discover().unwrap();
+        wait(&mut ui);
+        assert!(!ui.render().contains("192.0.2.10"));
+        ui.set_discovery(|_| Err("Bonjour unavailable".into()));
+        ui.discover().unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("Bonjour unavailable"));
     }
 
     #[test]

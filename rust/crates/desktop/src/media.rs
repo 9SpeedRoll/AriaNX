@@ -318,6 +318,9 @@ pub fn play(
     let mut profile_volume = volume(&profile, input_only);
     let send = |packet| conn.input(packet);
     let outcome: Result<End> = (|| 'stream: loop {
+        if ui.platform.interrupted() {
+            break Ok(End::Refresh);
+        }
         if let Some(code) = conn.terminated() {
             if code == 0 {
                 break Ok(End::Refresh);
