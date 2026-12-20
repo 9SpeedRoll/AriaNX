@@ -153,11 +153,11 @@ pub(super) fn install(
         options.mode(0o600);
     }
     let mut file = options.open(&tmp)?;
-    let stage = (move || {
-        file.write_all(bytes)?;
-        file.sync_all()
-    })()
-    .and_then(|()| match rename(&tmp, path) {
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    // Horizon can reject a rename or deletion of an open SD file. Close
+    // the handle on both paths, before publishing or removing the stage.
+    drop(file);
+    let stage = written.and_then(|()| match rename(&tmp, path) {
         Ok(()) => Ok(false),
         Err(e) if e.kind() == ErrorKind::AlreadyExists && replacing && exists(path, false)? => {
             swap.begin()?;

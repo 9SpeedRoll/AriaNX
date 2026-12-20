@@ -25,6 +25,27 @@ fn fat(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 
+// Horizon can reject a rename while the file is open. Windows normally
+// shares delete access, so require exclusive access at the rename boundary.
+#[cfg(windows)]
+#[test]
+fn switch_rename_requires_closed_staging_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let tree = Tree::new();
+    for name in ["server.der", "settings.json"] {
+        let path = tree.0.join(name);
+        for bytes in [b"first".as_slice(), b"replacement"] {
+            install(&path, bytes, |from, to| {
+                drop(OpenOptions::new().read(true).share_mode(0).open(from)?);
+                fat(from, to)
+            })
+            .unwrap();
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+    assert_eq!(fs::read_dir(&tree.0).unwrap().count(), 2);
+}
+
 #[test]
 fn repeated_fat_save_and_failed_install_restore_old_file() {
     let tree = Tree::new();
