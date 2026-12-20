@@ -371,6 +371,49 @@ mod tests {
     }
 
     #[test]
+    fn cancel_status_uses_one_physical_glyph_in_both_modes() {
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut text = Text::default();
+            for (swap, expected) in [(false, "\u{e0e1}"), (true, "\u{e0e0}")] {
+                let mut p = page("B  Annuler       Recherche d’hôtes…");
+                p.footer_status = true;
+                p.footer_swaps = [swap, false];
+                let (back, actions) = parse(&p).unwrap();
+                assert_eq!((back.icons, back.label), (expected, "Annuler"));
+                assert_eq!(actions.len(), 1);
+                assert_eq!(
+                    (actions[0].icons, actions[0].label),
+                    ("", "Recherche d’hôtes…")
+                );
+                let mut actual = Frame::new(mode);
+                actual.rgba_mut().fill(255);
+                draw(&mut text, &mut actual, &p);
+                let mut icon = Frame::new(mode);
+                icon.rgba_mut().fill(255);
+                let style = styles(mode)[0];
+                let Rect(x, y, _, height) = icon.physical(Rect(48, 650, 1184, 66));
+                let width = text.run_width(expected, style.icon);
+                text.draw_run(
+                    &mut icon,
+                    Rect(x, y, width, height),
+                    expected,
+                    style.icon,
+                    BLACK,
+                );
+                let stride = mode.dimensions().0 * 4;
+                let mut ink = false;
+                for row in y..y + height {
+                    let start = row * stride + x * 4;
+                    let end = start + width * 4;
+                    ink |= icon.rgba()[start..end].iter().any(|&v| v != 255);
+                    assert_eq!(actual.rgba()[start..end], icon.rgba()[start..end]);
+                }
+                assert!(ink);
+            }
+        }
+    }
+
+    #[test]
     fn status_remainder_is_not_scanned_for_actions() {
         let mut status = page("B  Back       A  host called X   B  Back");
         status.footer_status = true;

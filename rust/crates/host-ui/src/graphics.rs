@@ -170,6 +170,23 @@ impl Browser {
         let footer = |default: &str| {
             if status.is_empty() {
                 default.to_owned()
+            } else if let Some(task) = status.strip_suffix("    B  Cancel").filter(|s| {
+                // Only fixed application prompts may supply a button hint.
+                // Keep server notices and error text opaque.
+                matches!(
+                    *s,
+                    "Discovering hosts..."
+                        | "Checking host..."
+                        | "Verifying host certificate..."
+                        | "Sending wake packets..."
+                        | "Loading applications..."
+                        | "Checking VPN route..."
+                        | "Waiting for remote access..."
+                )
+            }) {
+                // Back cancels the active job. Put its logical key in the
+                // physical Back target for the swap-aware glyph renderer.
+                format!("B  Cancel       {task}")
             } else {
                 format!("B  Back       {status}")
             }

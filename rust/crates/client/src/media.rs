@@ -267,7 +267,13 @@ impl InputScreen<'_> {
             return true;
         }
         self.first = false;
+        // Gameplay startup reads physical B, independent of browser swaps.
+        // Reconnecting accepts only the quit chord.
+        let (status, cancel) = status
+            .strip_suffix("    B  Cancel")
+            .map_or((status, ""), |task| (task, "B  Cancel"));
         let mut page = Page::rows("AriaNX-Rust", [status, "L + R + Minus + Plus   Disconnect"]);
+        page.footer = cancel.into();
         page.borealis_grey = self.grey;
         self.show(&page)
     }
@@ -296,6 +302,7 @@ impl InputScreen<'_> {
                 "L + R + Minus + Plus   Disconnect",
             ],
         );
+        fallback.footer.clear();
         fallback.borealis_grey = self.grey;
         self.show(layer.page().unwrap_or(&fallback))
     }
@@ -313,6 +320,9 @@ impl InputScreen<'_> {
                     row.label,
                     row.detail
                 );
+            }
+            if !page.footer.is_empty() {
+                println!("{}", page.footer);
             }
         }
         true

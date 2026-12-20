@@ -342,6 +342,51 @@ fn language_picker_keeps_the_selected_native_name_and_button_swaps() {
 }
 
 #[test]
+fn cancellable_browser_status_uses_one_localized_back_action() {
+    let hosts = HostLibrary::default();
+    let profiles = ProfileStore::default();
+    let model = Model {
+        hosts: &hosts,
+        profiles: &profiles,
+        apps: None,
+        wol: None,
+        show_web_config: true,
+    };
+    let mut b = Browser::default();
+    b.discovered(Vec::new());
+    for (code, _) in artemis_locale::APP_LOCALES {
+        let c = Catalog::new(code, "en-US").unwrap();
+        for task in [
+            "Discovering hosts...",
+            "Checking host...",
+            "Verifying host certificate...",
+            "Sending wake packets...",
+            "Loading applications...",
+            "Checking VPN route...",
+            "Waiting for remote access...",
+        ] {
+            let mut page = b.display(model, &format!("{task}    B  Cancel"));
+            host(&c, &b, model, &mut page);
+            assert!(page.footer_status);
+            assert_eq!(
+                page.footer,
+                format!("B  {}       {}", c.frontend("Cancel"), c.frontend(task)),
+                "{code}"
+            );
+            assert_eq!(page.hit_test(60, 668), Some(artemis_display::Action::Back));
+        }
+    }
+    for message in ["Loading applications...", "server: A  Name    B  Cancel"] {
+        let mut page = b.display(model, message);
+        host(&fr(), &b, model, &mut page);
+        assert_eq!(
+            page.footer,
+            format!("B  {}       {message}", fr().frontend("Back"))
+        );
+    }
+}
+
+#[test]
 fn pairing_digits_and_unknown_status_are_preserved() {
     for (code, _) in artemis_locale::APP_LOCALES {
         let catalog = Catalog::new(code, "en-US").unwrap();
