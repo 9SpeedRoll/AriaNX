@@ -263,6 +263,7 @@ fn profile_export_cannot_replace_settings_or_sidecars() {
     let mut h = Harness::new("reserved");
     h.s.save(&h.home).unwrap();
     fs::write(h.home.join("artemis_wol_overrides.json"), "{}").unwrap();
+    fs::write(h.home.join("artemis_apollo_hosts.json"), "{}").unwrap();
     h.s.save_display_rotation(&h.home, 90).unwrap();
     let mut m = h.profiles();
     h.stay(&mut m, [Down, Accept, Up, Up]);
@@ -270,6 +271,7 @@ fn profile_export_cannot_replace_settings_or_sidecars() {
         "settings.json",
         "artemis_stream.json",
         "artemis_advanced_stream.json",
+        "artemis_apollo_hosts.json",
         "artemis_motion.json",
         "artemis_video_scale.json",
         "artemis_zoom_pan.json",

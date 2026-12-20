@@ -11,6 +11,7 @@ pub fn settings_document(path: &Path) -> bool {
         "settings.json",
         "artemis_stream.json",
         "artemis_advanced_stream.json",
+        "artemis_apollo_hosts.json",
         "artemis_motion.json",
         "artemis_video_scale.json",
         "artemis_zoom_pan.json",

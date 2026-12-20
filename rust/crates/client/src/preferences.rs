@@ -20,7 +20,9 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+mod browser;
 mod reader;
+use browser::Entry;
 use reader::Reader;
 
 #[cfg(any(test, target_os = "horizon"))]
@@ -178,11 +180,15 @@ mod native {
 }
 
 fn keyboard(applets: &mut impl Applets, r: &KeyboardRequest) -> Result<Reply<String>> {
+    match keyboard_text(applets, r)? {
+        Reply::Submitted(text) if text.is_empty() => Ok(Reply::Cancelled),
+        response => Ok(response),
+    }
+}
+
+fn keyboard_text(applets: &mut impl Applets, r: &KeyboardRequest) -> Result<Reply<String>> {
     let mut response = applets.keyboard(r)?;
     if let Reply::Submitted(text) = &mut response {
-        if text.is_empty() {
-            return Ok(Reply::Cancelled);
-        }
         if text.len() > 4 * r.limit
             || text.chars().count() > r.limit
             || text.chars().any(char::is_control)
@@ -307,16 +313,6 @@ impl Chord {
     }
 }
 
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 255
-        && !name.starts_with('.')
-        && !name.ends_with([' ', '.'])
-        && !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
-        && !name
-            .chars()
-            .any(|c| c.is_control() || matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-}
 fn check_path(path: &Path) -> Result<()> {
     if !path
         .to_str()
@@ -327,13 +323,13 @@ fn check_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn export_path(dir: &Path, name: &str) -> Result<PathBuf> {
-    if !valid_name(name) || name.chars().count() > 64 {
+fn export_path(dir: &Path, name: &str, suggested: &str) -> Result<PathBuf> {
+    let filename = browser::export_name(name, suggested);
+    if (!name.is_empty() && !browser::valid_name(name))
+        || name.chars().count() > 64
+        || !browser::valid_name(&filename)
+    {
         return Err("Invalid profile filename".into());
-    }
-    let mut filename = name.to_owned();
-    if !name.to_ascii_lowercase().ends_with(".json") {
-        filename.push_str(".json")
     }
     if settings_document(Path::new(&filename)) {
         return Err("Choose a filename outside the settings documents".into());
@@ -379,13 +375,6 @@ fn check_file(kind: FileKind, path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Entry {
-    Parent,
-    Export,
-    Folder(String),
-    File(String),
-}
 struct Picker {
     request: FileRequest,
     root: PathBuf,
@@ -403,14 +392,19 @@ fn picker_root(home: &Path) -> PathBuf {
 impl Picker {
     fn open(request: FileRequest, home: &Path) -> Result<Self> {
         let root = picker_root(home);
+        let dir = if cfg!(target_os = "horizon") {
+            browser::switch_start(home)
+        } else {
+            home.to_owned()
+        };
         let mut picker = Self {
             request,
             root,
-            dir: home.into(),
+            dir: PathBuf::new(),
             entries: Vec::new(),
             row: 0,
         };
-        picker.list(home.to_owned())?;
+        picker.list(dir)?;
         Ok(picker)
     }
     fn list(&mut self, dir: PathBuf) -> Result<()> {
@@ -422,48 +416,15 @@ impl Picker {
         {
             return Err("Invalid directory".into());
         }
-        let mut entries = vec![];
-        if dir != self.root {
-            entries.push(Entry::Parent)
-        }
-        let export = self.request.kind == FileKind::Export;
-        if export {
-            entries.push(Entry::Export)
-        }
-        for (index, item) in fs::read_dir(&dir)?.enumerate() {
-            if index >= MAX_ENTRIES {
-                return Err("Folder contains too many entries".into());
-            }
-            let item = item?;
-            let Ok(name) = item.file_name().into_string() else {
-                continue;
-            };
-            if !valid_name(&name) {
-                continue;
-            }
-            let ty = item.file_type()?;
-            if ty.is_dir() {
-                entries.push(Entry::Folder(name))
-            } else if !export && ty.is_file() {
-                let lower = name.to_ascii_lowercase();
-                if settings_document(Path::new(&name)) {
-                    continue;
-                }
-                if self
-                    .request
-                    .extensions
-                    .iter()
-                    .any(|ext| lower.ends_with(ext))
-                {
-                    entries.push(Entry::File(name))
-                }
-            }
-        }
-        entries.sort_unstable();
-        self.entries = entries;
+        self.entries = browser::list(
+            &dir,
+            self.request.kind == FileKind::Export,
+            self.request.extensions,
+            settings_document,
+            MAX_ENTRIES,
+        )?;
         self.dir = dir;
-        self.row =
-            usize::from(self.entries.first() == Some(&Entry::Parent) && self.entries.len() > 1);
+        self.row = 0;
         Ok(())
     }
 
@@ -471,29 +432,20 @@ impl Picker {
         &mut self,
         cmd: Command,
         applets: &mut impl Applets,
+        menu: &Menu,
     ) -> Result<Option<Reply<Command>>> {
         if matches!(cmd, Command::Back) {
             return Ok(Some(Reply::Cancelled));
         }
+        // Even an empty folder has the parent/refresh entry.
         let count = self.entries.len();
-        if count == 0 {
-            return Ok(None);
-        }
         match cmd {
             Command::Up => self.row = (self.row + count - 1) % count,
             Command::Down => self.row = (self.row + 1) % count,
             Command::PageUp => self.row = self.row.saturating_sub(12),
             Command::PageDown => self.row = (self.row + 12).min(count - 1),
             Command::Accept => match &self.entries[self.row] {
-                Entry::Parent => {
-                    let parent = self.dir.parent().ok_or("No parent directory")?;
-                    let parent = if parent == self.root {
-                        self.root.clone()
-                    } else {
-                        parent.to_owned()
-                    };
-                    self.list(parent)?;
-                }
+                Entry::Parent => self.list(browser::parent(&self.dir, &self.root))?,
                 Entry::Folder(name) => self.list(self.dir.join(name))?,
                 Entry::File(name) => {
                     let path = self.dir.join(name);
@@ -502,19 +454,21 @@ impl Picker {
                 }
                 Entry::Export => {
                     let request = KeyboardRequest {
-                        title: self.request.title.clone(),
-                        hint: "Filename (.json)".into(),
+                        title: menu.text("artemis/settings/export_filename").into(),
+                        hint: String::new(),
                         initial: self.request.suggested.into(),
                         limit: 64,
                         numeric: false,
                         sensitive: false,
                     };
-                    match keyboard(applets, &request)? {
+                    match keyboard_text(applets, &request)? {
                         Reply::Exit => return Ok(Some(Reply::Exit)),
                         Reply::Cancelled => {}
                         Reply::Submitted(name) => {
                             return Ok(Some(Reply::Submitted(Command::File(export_path(
-                                &self.dir, &name,
+                                &self.dir,
+                                &name,
+                                self.request.suggested,
                             )?))))
                         }
                     }
@@ -585,12 +539,6 @@ impl Picker {
                 Entry::File(name) => name.clone(),
             }),
         );
-        if page.rows.is_empty() {
-            page.rows.push(Row {
-                disabled: true,
-                ..Row::new("No matching files")
-            })
-        }
         page.selected = self.row;
         let [a, b, ..] = menu.buttons();
         page.footer = format!(
@@ -1139,7 +1087,7 @@ impl Preferences {
                     }
                     return Ok(outcome);
                 }
-                Dialog::Files(picker) => picker.respond(cmd, applets)?,
+                Dialog::Files(picker) => picker.respond(cmd, applets, &self.menu)?,
                 Dialog::Buttons(chord) => chord.respond(cmd, applets)?,
             };
             cmd = match reply {
@@ -1347,7 +1295,7 @@ mod tests {
         t.stay(&mut p, &[UP, UP, A, UP, UP, A]);
         assert!(p.render().contains("Save here"));
         t.platform.keyboard = Some(Reply::Submitted("copies".into()));
-        t.stay(&mut p, &[A, DOWN, A]);
+        t.stay(&mut p, &[DOWN, A, DOWN, A, DOWN]);
         assert!(t.home.join("copies.json").is_file());
         assert!(p.render().contains("> copies.json"));
         assert!(!p.render().contains("settings.json"));
@@ -1355,6 +1303,116 @@ mod tests {
         t.stay(&mut p, &[A]);
         assert_eq!(t.lib.profiles.list().len(), before * 2);
         assert_eq!(ProfileStore::load(&t.home).unwrap(), t.lib.profiles);
+    }
+
+    #[test]
+    fn picker_limits_visible_entries_and_refreshes_the_root() {
+        let t = Test::new("picker-limit");
+        for name in [
+            "unrelated.txt",
+            ".hidden.json",
+            "a.JsOn",
+            "Z.json",
+            "artemis_apollo_hosts.json",
+        ] {
+            fs::write(t.home.join(name), "{}").unwrap();
+        }
+        let list =
+            |export, limit| browser::list(&t.home, export, &[".json"], settings_document, limit);
+        // The live profile document remains selectable. Other settings are
+        // reserved, and hidden or non-JSON files consume no visible slots.
+        assert_eq!(
+            list(false, 3).unwrap(),
+            [
+                Entry::Parent,
+                Entry::File("Z.json".into()),
+                Entry::File("a.JsOn".into()),
+                Entry::File("profile.json".into())
+            ]
+        );
+        assert!(list(false, 2).is_err());
+        assert_eq!(list(true, 0).unwrap(), [Entry::Parent, Entry::Export]);
+
+        let root = Path::new("sdmc:/");
+        let start = browser::switch_start(Path::new("/switch/Artemis-Switch/"));
+        let parent = browser::parent(&start, root);
+        assert_eq!(parent, Path::new("sdmc:/switch"));
+        assert_eq!(browser::parent(&parent, root).as_os_str(), root.as_os_str());
+        assert_eq!(browser::parent(root, root).as_os_str(), root.as_os_str());
+    }
+
+    #[test]
+    fn export_blank_name_uses_default_and_cancel_writes_nothing() {
+        let mut t = Test::new("export-blank");
+        let mut p = Preferences::profiles_at(&t.lib, 0, ProfileAction::Manage).unwrap();
+        t.stay(&mut p, &[UP, UP, A]);
+        let page = p.display();
+        assert_eq!(page.rows[page.selected].label, "..");
+        t.stay(&mut p, &[A, DOWN]);
+        assert_eq!(p.display().title, page.title);
+        let out = t.home.join("profile_export.json");
+        t.platform.keyboard = Some(Reply::Cancelled);
+        t.stay(&mut p, &[A]);
+        assert!(p.menu.waiting());
+        assert!(!out.exists());
+        t.platform.keyboard = Some(Reply::Submitted(String::new()));
+        t.stay(&mut p, &[A]);
+        assert!(!p.menu.waiting());
+        assert_eq!(
+            fs::read(out).unwrap(),
+            fs::read(t.home.join("profile.json")).unwrap()
+        );
+    }
+
+    #[test]
+    fn import_preserves_bindings_to_originals_on_repeated_id_collisions() {
+        let mut t = Test::new("import-conflicts");
+        let original = t.lib.profiles.list()[0].clone();
+        let first = t.lib.profiles.list().len();
+        let doc = serde_json::json!({
+            "profiles": [
+                {"id": original.id, "name": "Existing"},
+                {"id": "new", "name": "First", "hidden": true},
+                {"id": "new", "name": "Second"},
+                {"name": "Generated"}
+            ],
+            "active_profile_id": original.id,
+            "host_profile": {"pc.local": "new", "other": original.id, "unknown": "missing"}
+        });
+        fs::write(t.home.join("Incoming.JSON"), doc.to_string()).unwrap();
+        let mut p = Preferences::profiles_at(&t.lib, 0, ProfileAction::Manage).unwrap();
+        t.stay(&mut p, &[UP, A]);
+        let folder = t.home.join("Folder.json");
+        fs::create_dir(&folder).unwrap();
+        // Refresh, enter a directory ending in .json, then return to its parent.
+        t.stay(&mut p, &[A, DOWN, A]);
+        let nested = p.display();
+        t.stay(&mut p, &[A]);
+        fs::remove_dir(folder).unwrap();
+        assert_eq!(nested.rows.len(), 1);
+        assert_eq!(nested.rows[0].label, "..");
+        assert_eq!(p.display().rows[1].label, "Folder.json/");
+        assert_eq!(p.display().rows[2].label, "Incoming.JSON");
+        t.stay(&mut p, &[DOWN, DOWN, A]);
+        let store = &t.lib.profiles;
+        let added = &store.list()[first..];
+        assert_eq!(
+            added
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Existing (import)", "First", "Second (import)", "Generated"]
+        );
+        assert_ne!(added[0].id, original.id);
+        assert_ne!(added[2].id, "new");
+        assert!(!added[3].id.is_empty());
+        assert_eq!(store.active(), Some(&original));
+        assert_eq!(store.selected_for_host("other"), Some(&original));
+        assert_eq!(store.selected_for_host("pc.local"), Some(&added[1]));
+        assert!(store.selected_for_host("unknown").is_none());
+        assert!(store.picker("pc.local").any(|p| p.id == "new" && p.hidden));
+        assert!(!store.picker("other").any(|p| p.id == "new"));
+        assert_eq!(ProfileStore::load(&t.home).unwrap(), *store);
     }
 
     #[test]
@@ -1371,9 +1429,12 @@ mod tests {
             "Artemis_WOL_Overrides.JSON",
             "..",
         ] {
-            assert!(export_path(&t.home, bad).is_err(), "{bad}");
+            assert!(
+                export_path(&t.home, bad, "profile_export.json").is_err(),
+                "{bad}"
+            );
         }
-        assert!(export_path(&t.home, &"x".repeat(65)).is_err());
+        assert!(export_path(&t.home, &"x".repeat(65), "profile_export.json").is_err());
         assert!(check_path(Path::new(&"x".repeat(768))).is_err());
         let file = t.home.join("sample.conf");
         fs::write(&file, include_str!("../../remote/tests/fixtures/wg0.conf")).unwrap();
@@ -1718,8 +1779,8 @@ mod tests {
         fs::write(&file, include_str!("../../remote/tests/fixtures/wg0.conf")).unwrap();
         t.tap(&mut p, 1);
         t.tap(&mut p, 0);
-        assert_eq!(p.display().rows[0].label, "wg0.conf");
-        t.tap(&mut p, 0);
+        assert_eq!(p.display().rows[1].label, "wg0.conf");
+        t.tap(&mut p, 1);
         assert_eq!(p.menu.focused_field(), Some(Field::WireGuardPath));
         assert!(t.lib.settings.global.wireguard_config_path.is_empty());
         assert_eq!(
@@ -1749,7 +1810,7 @@ mod tests {
         t.touch(&mut p, Action::Adjust(0, 1));
         t.tap(&mut p, 1);
         t.tap(&mut p, 0);
-        t.tap(&mut p, 0);
+        t.tap(&mut p, 1);
         assert!(!p.menu.waiting());
         assert!(!p.render().contains("fixture-sensitive-value"));
         assert!(p.render().contains("Cannot read the config file"));
