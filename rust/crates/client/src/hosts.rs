@@ -398,7 +398,7 @@ impl Target {
         cancel.check()?;
         let identity = credentials::load(&self.dir)?;
         let pin = credentials::load_pin(&self.dir)?;
-        credentials::authenticated(&self.dir, &identity, &pin)
+        Desktop::paired(identity.cert_pem(), identity.key_pem(), &pin)
     }
 
     pub(crate) fn connect_cancellable(&self, cancel: &Cancellation) -> Result<Connected<Desktop>> {

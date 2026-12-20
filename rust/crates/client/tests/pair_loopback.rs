@@ -3,7 +3,12 @@
 #[path = "pair_loopback/host.rs"]
 mod host;
 
-use artemis_client::{control::Endpoint, desktop::Desktop, pair::Cancellation};
+use artemis_client::{
+    control::{Endpoint, Transport},
+    credentials,
+    desktop::Desktop,
+    pair::Cancellation,
+};
 use artemis_pairing::Identity;
 use host::Scenario;
 use std::thread::{self, JoinHandle};
@@ -19,7 +24,9 @@ fn start(scenario: Scenario) -> (Endpoint, JoinHandle<()>) {
 
 #[test]
 fn pairs_over_loopback_then_requires_the_authenticated_leaf_for_apps() {
-    let client = Identity::generate().unwrap();
+    let dir = std::env::temp_dir().join(format!("aria-paired-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let client = credentials::load_or_create(&dir).unwrap();
     let replacement = Box::new(Identity::generate().unwrap());
     let (endpoint, worker) = start(Scenario::RotateAfterApps(replacement));
     let token = Cancellation::default();
@@ -34,7 +41,19 @@ fn pairs_over_loopback_then_requires_the_authenticated_leaf_for_apps() {
         )
         .unwrap();
     assert!(!token.cancel());
-    let connected = endpoint.connect(authenticated(&pin).unwrap()).unwrap();
+    credentials::save_pin(&dir, &pin).unwrap();
+    drop(client);
+    // The fixture checks that both serverinfo and applist still carry the
+    // exact ID negotiated before the client was restarted.
+    let reopened = credentials::load(&dir).unwrap();
+    let backend = Desktop::paired(
+        reopened.cert_pem(),
+        reopened.key_pem(),
+        &credentials::load_pin(&dir).unwrap(),
+    )
+    .unwrap();
+    assert!(backend.identity_transport().unwrap().client_id().is_none());
+    let connected = endpoint.connect(backend).unwrap();
     assert!(connected.info().paired);
     let apps = connected.apps().unwrap();
     assert_eq!(apps.len(), 1);
@@ -43,6 +62,7 @@ fn pairs_over_loopback_then_requires_the_authenticated_leaf_for_apps() {
     let error = connected.apps().unwrap_err();
     assert_eq!(error.downcast_ref(), Some(&artemis_transport::Error::Tls));
     worker.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

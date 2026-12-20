@@ -28,7 +28,7 @@ const SERVER_CHALLENGE: [u8; 16] = [0x21; 16];
 const SERVER_SECRET: [u8; 16] = [0x83; 16];
 const ACK: &str = "<paired>1</paired>";
 
-const LEGACY: &str = "0123456789ABCDEF";
+const ANONYMOUS: &str = "0123456789ABCDEF";
 
 fn wire_request(socket: &mut impl Read, path: &str) -> (String, String) {
     let mut lines = BufReader::new(socket).lines();
@@ -64,7 +64,7 @@ fn request(socket: &mut impl Read, path: &str, expected: &str) -> String {
 pub fn reject(http: TcpListener) -> Vec<String> {
     let mut ids = Vec::new();
     for _ in 0..3 {
-        info(&mut accept(&http), 47984, false, LEGACY);
+        info(&mut accept(&http), 47984, false, ANONYMOUS);
         let mut pair = accept(&http);
         let (id, fields) = wire_request(&mut pair, "pair");
         assert!(fields.starts_with("phrase=getservercert&salt="));
@@ -75,7 +75,10 @@ pub fn reject(http: TcpListener) -> Vec<String> {
         assert!(removed == id, "cleanup removed a different client");
         ids.push(removed);
     }
-    assert!(!ids.iter().any(|id| id == LEGACY), "legacy client unpaired");
+    assert!(
+        !ids.iter().any(|id| id == ANONYMOUS),
+        "legacy client unpaired"
+    );
     ids
 }
 
@@ -204,7 +207,7 @@ pub enum Scenario {
 
 pub fn serve(http: TcpListener, https: TcpListener, server: Identity, scenario: Scenario) {
     let port = https.local_addr().unwrap().port();
-    info(&mut accept(&http), port, false, LEGACY);
+    info(&mut accept(&http), port, false, ANONYMOUS);
     let (client, id) = exchange(&http, &server, PIN);
     let config = tls_config(&server, &client);
     let mut confirmation = tls(&https, &config);
@@ -239,7 +242,7 @@ pub fn serve(http: TcpListener, https: TcpListener, server: Identity, scenario: 
     reply(&mut confirmation, ACK);
 
     // A new client discovers the port over HTTP but must confirm status over TLS.
-    info(&mut accept(&http), port, false, LEGACY);
+    info(&mut accept(&http), port, false, ANONYMOUS);
     info(&mut tls(&https, &config), port, true, &id);
     let mut apps = tls(&https, &config);
     request(&mut apps, "applist", &id);
@@ -265,7 +268,6 @@ pub fn serve_forgotten(
     https: TcpListener,
     server: &Identity,
     client_pem: &[u8],
-    legacy: bool,
     rotated: bool,
     retry: std::sync::mpsc::Receiver<String>,
 ) {
@@ -273,32 +275,27 @@ pub fn serve_forgotten(
     use rustls::pki_types::pem::PemObject;
     let client = CertificateDer::from_pem_slice(client_pem).unwrap();
     let config = tls_config(server, &client);
-    info(&mut accept(&http), port, false, LEGACY);
-    info(&mut accept(&http), port, false, LEGACY);
+    info(&mut accept(&http), port, false, ANONYMOUS);
+    info(&mut accept(&http), port, false, ANONYMOUS);
     if rotated {
         let mut switched = tls(&https, &config);
         assert!(switched.read(&mut [0; 1]).is_err());
         assert!(switched.conn.peer_certificates().is_none());
     } else {
         let expected = https::client_id(client_pem);
-        info(
-            &mut tls(&https, &config),
-            port,
-            false,
-            if legacy { LEGACY } else { &expected },
-        );
+        info(&mut tls(&https, &config), port, false, &expected);
     }
     let Ok(pin) = retry.recv_timeout(std::time::Duration::from_secs(15)) else {
         return;
     };
-    info(&mut accept(&http), port, false, LEGACY);
-    info(&mut accept(&http), port, false, LEGACY);
+    info(&mut accept(&http), port, false, ANONYMOUS);
+    info(&mut accept(&http), port, false, ANONYMOUS);
     let (retried, id) = exchange(&http, server, &pin);
     assert_eq!(retried, client);
     let mut confirmation = tls(&https, &config);
     assert!(request(&mut confirmation, "pair", &id) == "phrase=pairchallenge");
     reply(&mut confirmation, ACK);
-    info(&mut accept(&http), port, false, LEGACY);
+    info(&mut accept(&http), port, false, ANONYMOUS);
     info(&mut tls(&https, &config), port, true, &id);
 }
 
@@ -311,13 +308,13 @@ pub fn serve_add_or_pair(
 ) {
     let port = https.local_addr().unwrap().port();
     if adding {
-        info(&mut accept(&http), port, false, LEGACY);
+        info(&mut accept(&http), port, false, ANONYMOUS);
     }
     let pin = retry
         .recv_timeout(std::time::Duration::from_secs(15))
         .unwrap();
-    info(&mut accept(&http), port, false, LEGACY);
-    info(&mut accept(&http), port, false, LEGACY);
+    info(&mut accept(&http), port, false, ANONYMOUS);
+    info(&mut accept(&http), port, false, ANONYMOUS);
     let (client, id) = exchange(&http, server, &pin);
     let config = tls_config(server, &client);
     let mut confirmation = tls(&https, &config);

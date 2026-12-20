@@ -151,11 +151,7 @@ impl RouteReview {
                 self.old_pin.clone().ok_or("Missing host pin")?,
             )
         };
-        let pinned = if code.is_some() {
-            Desktop::paired(client.cert_pem(), client.key_pem(), &pin)?
-        } else {
-            credentials::authenticated(&self.target.dir, &client, &pin)?
-        };
+        let pinned = Desktop::paired(client.cert_pem(), client.key_pem(), &pin)?;
         self.check_server(endpoint, pinned, pin, client.cert_pem(), &cancel)
     }
 
@@ -238,24 +234,15 @@ impl VerifiedRoute {
 
 // settings.json is the commit point. Only a successful first pairing creates
 // this record. Neither an ordinary connect nor a repair reads it as a pin.
-// Keep one staging slot so a new exchange cannot bypass a pending old one.
-// The authenticated host row and client must match the format used to pair.
 const PENDING: &str = "vpn-pin-v1.pending";
-const MAGIC: &[u8] = b"Artemis VPN pairing v2\0";
-const LEGACY_MAGIC: &[u8; MAGIC.len()] = b"Artemis VPN pairing v1\0";
+const MAGIC: &[u8] = b"Artemis VPN pairing v1\0";
 const HEADER: usize = MAGIC.len() + 64;
 
-fn fingerprint(
-    magic: &[u8],
-    host: &Host,
-    client: &[u8],
-    pin: &[u8],
-    committed: bool,
-) -> Result<[u8; 32]> {
+fn fingerprint(host: &Host, client: &[u8], pin: &[u8], committed: bool) -> Result<[u8; 32]> {
     // Include the complete normalized host (credential ID, endpoint, peer
     // and unknown fields) and the exact client certificate used at pairing.
     Ok(Sha256::new()
-        .chain_update(magic)
+        .chain_update(MAGIC)
         .chain_update([u8::from(committed)])
         .chain_update(Sha256::digest(serde_json::to_vec(host)?))
         .chain_update(Sha256::digest(client))
@@ -274,8 +261,8 @@ fn stage(dir: &Path, before: &Host, after: &Host, client: &[u8], pin: &[u8]) -> 
         return Err("Cannot stage VPN pairing. Reopen AriaNX-Rust.".into());
     }
     let mut record = MAGIC.to_vec();
-    record.extend(fingerprint(MAGIC, before, client, pin, false)?);
-    record.extend(fingerprint(MAGIC, after, client, pin, true)?);
+    record.extend(fingerprint(before, client, pin, false)?);
+    record.extend(fingerprint(after, client, pin, true)?);
     record.extend(pin);
     artemis_settings::replace_file(&path, &record)?;
     Ok(record)
@@ -312,25 +299,20 @@ pub(super) fn recover(dir: &Path, host: &Host) -> Result<()> {
     let Some(record) = pending(dir)? else {
         return Ok(());
     };
-    if record.len() <= HEADER || record.len() > HEADER + credentials::MAX_FILE as usize {
-        return Ok(());
-    }
-    let magic = &record[..MAGIC.len()];
-    if magic != MAGIC && magic != LEGACY_MAGIC {
+    if !record.starts_with(MAGIC)
+        || record.len() <= HEADER
+        || record.len() > HEADER + credentials::MAX_FILE as usize
+    {
         return Ok(());
     }
     let pin = &record[HEADER..];
     let client = credentials::client_certificate(dir)?;
     let (before, after) = record[MAGIC.len()..HEADER].split_at(32);
-    if fingerprint(magic, host, &client, pin, true)? == after {
+    if fingerprint(host, &client, pin, true)? == after {
         if !credentials::has_pin(dir)? {
-            if magic == LEGACY_MAGIC {
-                credentials::recover_legacy_pin(dir, &client, pin)?;
-            } else {
-                install_new(dir, &client, pin)?;
-            }
+            install_new(dir, &client, pin)?;
         }
-    } else if fingerprint(magic, host, &client, pin, false)? != before {
+    } else if fingerprint(host, &client, pin, false)? != before {
         return Ok(());
     }
     discard(dir, &record)

@@ -186,17 +186,11 @@ fn interrupted_before_commit_uses_the_previous_settings_swap_and_allows_retry() 
 fn interrupted_after_commit_only_completes_a_missing_pin() {
     for (name, existing) in [
         ("absent", None),
-        ("marker-only", None),
         ("installed", Some("new-pin")),
         ("replaced", Some("other-pin")),
     ] {
         let mut f = Fixture::new(name);
         let dir = f.interrupt(true);
-        if name == "marker-only" {
-            // Simulate shutdown between marker creation and server.der publication.
-            credentials::save_pin(&dir, b"new-pin").unwrap();
-            fs::remove_file(dir.join("server.der")).unwrap();
-        }
         if let Some(value) = existing {
             credentials::save_pin(&dir, value.as_bytes()).unwrap();
         }
@@ -219,67 +213,22 @@ fn interrupted_after_commit_only_completes_a_missing_pin() {
 fn interrupted_pairing_keeps_the_negotiated_query_id_across_restarts() {
     use rustls::pki_types::{pem::PemObject, CertificateDer};
 
-    for legacy in [true, false] {
-        let mut f = Fixture::new(if legacy {
-            "legacy-id"
-        } else {
-            "certificate-id"
-        });
-        let dir = f.lib.target(0).unwrap().dir;
-        let client = credentials::load_or_create(&dir).unwrap();
-        let pem = client.cert_pem();
-        let pin = CertificateDer::from_pem_slice(pem).unwrap();
-        let before = f.lib.hosts.list()[0].clone();
-        let mut verified = f.verify(Reply::Paired).unwrap();
-        verified.pin = pin.to_vec();
-        f.interrupt_save(verified, true);
+    let mut f = Fixture::new("certificate-id");
+    let dir = f.lib.target(0).unwrap().dir;
+    let client = credentials::load_or_create(&dir).unwrap();
+    let pem = client.cert_pem();
+    let pin = CertificateDer::from_pem_slice(pem).unwrap();
+    let mut verified = f.verify(Reply::Paired).unwrap();
+    verified.pin = pin.to_vec();
+    f.interrupt_save(verified, true);
 
-        let pending = dir.join(PENDING);
-        let expected = if legacy {
-            // Reconstruct the previous binary's record independently of stage().
-            let magic = b"Artemis VPN pairing v1\0";
-            let mut bytes = magic.to_vec();
-            for (host, committed) in [(&before, 0u8), (&f.lib.hosts.list()[0], 1)] {
-                bytes.extend(
-                    Sha256::new()
-                        .chain_update(magic)
-                        .chain_update([committed])
-                        .chain_update(Sha256::digest(serde_json::to_vec(host).unwrap()))
-                        .chain_update(Sha256::digest(pem))
-                        .chain_update(pin.as_ref())
-                        .finalize(),
-                );
-            }
-            bytes.extend_from_slice(pin.as_ref());
-            fs::write(&pending, &bytes).unwrap();
-            // A conflicting marker is never removed or silently adopted.
-            credentials::save_pin(&dir, pin.as_ref()).unwrap();
-            fs::remove_file(dir.join("server.der")).unwrap();
-            let marker = fs::read_dir(&dir)
-                .unwrap()
-                .flatten()
-                .find(|e| e.file_name().to_string_lossy().starts_with("client-id-v1-"))
-                .unwrap()
-                .path();
-            Library::open(f.lib.home()).unwrap();
-            assert_eq!(fs::read(&pending).unwrap(), bytes);
-            assert!(!credentials::has_pin(&dir).unwrap());
-            fs::remove_file(marker).unwrap();
-            None
-        } else {
-            assert!(fs::read(&pending)
-                .unwrap()
-                .starts_with(b"Artemis VPN pairing v2\0"));
-            Some(credentials::client_id(pem))
-        };
-        for _ in 0..2 {
-            let reopened = Library::open(f.lib.home()).unwrap();
-            let target = reopened.target(0).unwrap();
-            let backend = target.authenticated(&Cancellation::default()).unwrap();
-            assert_eq!(backend.client_id(), expected);
-            assert_eq!(credentials::load_pin(&dir).unwrap(), pin.as_ref());
-            assert!(!pending.exists());
-        }
+    for _ in 0..2 {
+        let reopened = Library::open(f.lib.home()).unwrap();
+        let target = reopened.target(0).unwrap();
+        let backend = target.authenticated(&Cancellation::default()).unwrap();
+        assert_eq!(backend.client_id(), Some(credentials::client_id(pem)));
+        assert_eq!(credentials::load_pin(&dir).unwrap(), pin.as_ref());
+        assert!(!dir.join(PENDING).exists());
     }
 }
 
@@ -300,7 +249,7 @@ fn recovery_requires_exact_client_host_and_pin_and_preserves_unknown_files() {
     assert_eq!(fs::read(&marker).unwrap(), record);
     f.lib.rename(0, "Desk").unwrap();
     let mut retyped = record.clone();
-    retyped[..MAGIC.len()].copy_from_slice(LEGACY_MAGIC);
+    retyped[0] ^= 1;
     let truncated = record[..HEADER].to_vec();
     let mut damaged = record;
     *damaged.last_mut().unwrap() ^= 1;

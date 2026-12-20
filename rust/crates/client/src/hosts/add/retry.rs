@@ -108,7 +108,7 @@ impl Recovered {
             Err(error) => {
                 // Keep the previous credential on a failed settings write.
                 // Never roll back over a third party's intervening change.
-                credentials::restore_pin_if(dir, &self.pin, old)?;
+                credentials::install_pin_if(dir, Some(&self.pin), old)?;
                 Err(error)
             }
         }

@@ -25,11 +25,6 @@ impl Desktop {
         })
     }
 
-    pub(crate) fn legacy_id(mut self) -> Self {
-        self.client_id = None;
-        self
-    }
-
     /// For direct host identification only. Keep the GameStream pin, without
     /// giving the web endpoint access to the paired client identity.
     pub fn identity_transport(&self) -> Result<Self> {
