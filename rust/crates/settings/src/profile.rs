@@ -236,8 +236,10 @@ impl Profile {
     }
 
     pub fn high_resolution_may_lag(&self) -> bool {
-        self.resolution_height >= 1440
-            || (self.resolution_height < 0 && self.native_resolution_scale >= 200)
+        // Use the launch dimensions, including custom-size normalization and
+        // YUV rounding. Of the supported native scales, only 2x reaches 1440
+        // on either a handheld (720p) or a docked (1080p) Switch.
+        self.dimensions(1280, 720).1 >= 1440
     }
 
     pub fn resolved_packet_size(&self) -> i32 {

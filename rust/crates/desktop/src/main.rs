@@ -14,7 +14,7 @@ use artemis_client::{
 };
 use artemis_display::{Action as Gesture, Layout, Page};
 use artemis_host_ui::{keys::*, ProfileAction};
-use artemis_ui::{presentation::KeyboardRequest, Capabilities, Effect};
+use artemis_ui::{presentation::KeyboardRequest, Effect};
 use sdl::{Event, Window};
 use std::{env, fs, net::Ipv4Addr, path::PathBuf, thread::sleep, time::Duration};
 use ui::{menu_key, Ui};
@@ -266,15 +266,7 @@ fn about(ui: &mut Ui, console: &mut Console) -> Result<bool> {
 }
 
 fn settings(library: &Library) -> Result<Preferences> {
-    Preferences::settings_with(
-        library,
-        Capabilities {
-            console_motion: false,
-            upscaling: false,
-            ..library.mesh.capabilities()
-        },
-        &locale(),
-    )
+    Preferences::settings_with(library, Preferences::capabilities(library), &locale())
 }
 
 fn preferences(
@@ -286,9 +278,13 @@ fn preferences(
     let home = library.home().to_owned();
     let mut menu = match host {
         None => settings(library)?,
-        Some(index) => {
-            Preferences::profiles_at(library, index, shortcut.unwrap_or(ProfileAction::Pick))?
-        }
+        Some(index) => Preferences::profiles_at_with(
+            library,
+            index,
+            shortcut.unwrap_or(ProfileAction::Pick),
+            Preferences::capabilities(library),
+            &locale(),
+        )?,
     };
     let mut notice = None;
     loop {

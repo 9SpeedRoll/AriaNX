@@ -24,6 +24,39 @@ fn budget_only_applies_to_custom_dimensions() {
 }
 
 #[test]
+fn warning_follows_yuv_aligned_launch_height_in_both_display_modes() {
+    let mut p = Profile {
+        resolution_height: 720,
+        custom_resolution_enabled: true,
+        ..Profile::default()
+    };
+    for (width, height, warn) in [
+        (1280, 1438, false),
+        (1280, 1439, true), // YUV rounding to 1440
+        (1280, 1440, true),
+        (1080, 1920, true),
+        (1920, 1440, false), // reduced by the custom resolution pixel budget
+        (1920, 1920, true),  // normalized to 1440 by 1440
+    ] {
+        p.custom_width = width;
+        p.custom_height = height;
+        assert_eq!(p.high_resolution_may_lag(), warn, "{width}x{height}");
+    }
+    p.resolution_height = 1440;
+    p.custom_height = 720;
+    assert!(!p.high_resolution_may_lag());
+    p.custom_resolution_enabled = false;
+    assert!(p.high_resolution_may_lag());
+    p.resolution_height = -1;
+    for scale in [50, 75, 100, 200] {
+        p.native_resolution_scale = scale;
+        for (w, h) in [(1280, 720), (1920, 1080)] {
+            assert_eq!(p.high_resolution_may_lag(), p.dimensions(w, h).1 >= 1440);
+        }
+    }
+}
+
+#[test]
 fn switch_validation_collects_all_errors_and_normalizes() {
     let p = SwitchStreamProfile {
         width: i32::MAX,

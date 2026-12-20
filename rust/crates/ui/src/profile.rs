@@ -84,7 +84,9 @@ impl ProfileEditor {
         );
 
         let rows = screen.section(Some(K("artemis/settings/profile_section_presentation")));
-        stream.add(rows, stream::IMAGE);
+        if self.caps.upscaling {
+            stream.add(rows, stream::IMAGE);
+        }
         stream.add(rows, &[Scale, RememberZoom]);
 
         stream.add(

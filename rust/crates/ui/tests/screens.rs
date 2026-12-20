@@ -335,6 +335,77 @@ fn optional_rows_rebuild_and_stale_edits_are_rejected() {
 }
 
 #[test]
+fn unsupported_filters_are_hidden_without_erasing_saved_profile_values() {
+    let mut s = Settings::default();
+    let mut store = ProfileStore::default();
+    let mut original = s.snapshot();
+    original.set_fsr_preset(2);
+    original.dithering = true;
+    let id = store.create("Filtered", Some(&original));
+    let caps = Capabilities {
+        upscaling: false,
+        ..Default::default()
+    };
+    let mut editor = ProfileEditor::edit(&s, &store, &id, caps).unwrap();
+    let global = SettingsPage::new(&mut s, Page::Video, caps).screen();
+    let profile = editor.screen();
+    for f in [
+        Upscaling,
+        Dithering,
+        DitheringStrength,
+        Rcas,
+        RcasStrength,
+        FsrPreset,
+    ] {
+        assert!(global.row(f).is_none(), "{f:?}");
+        assert!(profile.row(f).is_none(), "{f:?}");
+    }
+    assert!(profile.row(Scale).is_some() && profile.row(RememberZoom).is_some());
+    assert_eq!(editor.apply(FsrPreset, Edit::Select(0)), Err(Error::Hidden));
+    editor.apply(Volume, Edit::Slide(0.5)).unwrap();
+    editor.confirm(&mut store, "").unwrap();
+    let saved = store.get(&id).unwrap();
+    assert_eq!(saved.fsr_preset, 2);
+    assert!(saved.dithering && saved.rcas);
+    assert_eq!(saved.upscaling_mode, 2);
+    assert_eq!(saved.rcas_strength, 0.35);
+    assert_eq!(s.stream.fsr_preset, 0);
+}
+
+#[test]
+fn custom_dimensions_refresh_warnings_for_profiles_and_global_settings() {
+    let mut s = Settings::default();
+    let mut profile = ProfileEditor::create(&s, Capabilities::default());
+    let mut global = SettingsPage::new(&mut s, Page::Video, Capabilities::default());
+    let edits = || {
+        [
+            (Resolution, Edit::Select(6), true),
+            (CustomResolution, Edit::Toggle(true), false),
+            (CustomWidth, Edit::Number(1080), false),
+            (CustomHeight, Edit::Number(1440), true),
+            (Resolution, Edit::Select(4), true),
+            (CustomResolution, Edit::Toggle(false), false),
+        ]
+    };
+    for (field, edit, warn) in edits() {
+        profile.apply(field, edit).unwrap();
+        assert_eq!(
+            profile.screen().row(LagWarning).is_some(),
+            warn,
+            "profile {field:?}"
+        );
+    }
+    for (field, edit, warn) in edits() {
+        global.apply(field, edit).unwrap();
+        assert_eq!(
+            global.screen().row(LagWarning).is_some(),
+            warn,
+            "global {field:?}"
+        );
+    }
+}
+
+#[test]
 fn mesh_state_hides_secrets_and_tracks_active_provider_separately() {
     let mut s = Settings::default();
     let caps = Capabilities {

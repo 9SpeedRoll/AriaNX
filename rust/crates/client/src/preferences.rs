@@ -868,8 +868,20 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    /// Global settings and every profile entry point use the same active
+    /// backends. SDL and the Switch browser-only build lack deko3d filters.
+    pub fn capabilities(library: &Library) -> Capabilities {
+        let switch_media = cfg!(all(target_os = "horizon", feature = "switch-media"));
+        Capabilities {
+            hdr: switch_media && artemis_video::hdr::DEKO3D_HDR,
+            upscaling: switch_media,
+            console_motion: switch_media,
+            ..library.mesh.capabilities()
+        }
+    }
+
     pub fn settings(library: &Library) -> Result<Self> {
-        Self::settings_with(library, library.mesh.capabilities(), &locale())
+        Self::settings_with(library, Self::capabilities(library), &locale())
     }
     pub fn settings_with(library: &Library, caps: Capabilities, locale: &str) -> Result<Self> {
         let mut menu = Menu::settings(&library.settings, caps, locale)?;
@@ -888,6 +900,22 @@ impl Preferences {
         host_index: usize,
         action: ProfileAction,
     ) -> Result<Self> {
+        Self::profiles_at_with(
+            library,
+            host_index,
+            action,
+            Self::capabilities(library),
+            &locale(),
+        )
+    }
+
+    pub fn profiles_at_with(
+        library: &Library,
+        host_index: usize,
+        action: ProfileAction,
+        caps: Capabilities,
+        locale: &str,
+    ) -> Result<Self> {
         let host = library.hosts.list().get(host_index).ok_or("Unknown host")?;
         let start = match action {
             ProfileAction::Pick => ProfileStart::Pick,
@@ -898,15 +926,14 @@ impl Preferences {
                 return Err("Use the host profile action".into())
             }
         };
-        let system = locale();
         Ok(Self {
-            catalog: crate::localized::catalog(&library.settings.global.app_locale, &system),
+            catalog: crate::localized::catalog(&library.settings.global.app_locale, locale),
             menu: Menu::profiles_at(
                 &library.settings,
                 &library.profiles,
                 host.profile_key(""),
-                Capabilities::default(),
-                &system,
+                caps,
+                locale,
                 start,
             )?,
             dialog: None,
@@ -1361,6 +1388,43 @@ mod tests {
         fn tap(&mut self, p: &mut Preferences, row: usize) {
             assert_eq!(self.touch(p, Action::Activate(row)), Outcome::Stay);
         }
+    }
+
+    #[test]
+    fn device_capabilities_and_system_locale_reach_the_profile_editor() {
+        let t = Test::new("caps");
+        let has = |p: &Preferences, key: &str| {
+            p.menu
+                .view()
+                .rows
+                .iter()
+                .any(|row| row.title == p.menu.text(key))
+        };
+        let caps = Preferences::capabilities(&t.lib);
+        let global = Preferences::settings(&t.lib).unwrap();
+        let profile = Preferences::profiles_at(&t.lib, 0, ProfileAction::New).unwrap();
+        for p in [&global, &profile] {
+            assert_eq!(has(p, "settings/upscaling"), caps.upscaling);
+            assert_eq!(has(p, "settings/request_hdr"), caps.hdr);
+        }
+        assert!(!has(&global, "artemis/settings/fsr_preset"));
+        assert_eq!(has(&profile, "artemis/settings/fsr_preset"), caps.upscaling);
+        let supported = Capabilities {
+            hdr: true,
+            upscaling: true,
+            console_motion: true,
+            ..caps
+        };
+        let profile =
+            Preferences::profiles_at_with(&t.lib, 0, ProfileAction::New, supported, "fr-FR")
+                .unwrap();
+        assert!(has(&profile, "settings/upscaling"));
+        assert!(has(&profile, "settings/request_hdr"));
+        assert!(has(&profile, "artemis/settings/fsr_preset"));
+        assert_ne!(
+            profile.menu.text("settings/resolution"),
+            global.menu.text("settings/resolution")
+        );
     }
 
     #[test]
