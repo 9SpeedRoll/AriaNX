@@ -334,7 +334,6 @@ impl<'a> SettingsPage<'a> {
                 g.show_performance_tab,
             ),
             Row::toggle(DebugView, "settings/debugging_view", g.write_log),
-            Row::new(RenderTrace, L("Render trace"), Control::Toggle(g.render_trace)),
         ]);
         screen.section(Some(L("Updates & Logs"))).extend([
             Row::action(CheckUpdate, L("Check for Updates")).with_detail(Some(
@@ -430,10 +429,6 @@ impl<'a> SettingsPage<'a> {
             (DebugView, Toggle(v)) => {
                 g.write_log = v;
                 return Ok(Effect::DebugView(v));
-            }
-            (RenderTrace, Toggle(v)) => {
-                g.render_trace = v;
-                return Ok(Effect::RenderTrace(v));
             }
             (CheckUpdate | UploadLogs | ClearLogs, Activate) => return Ok(Effect::Action(field)),
             (Zoom | PanX | PanY, Slide(v)) => {

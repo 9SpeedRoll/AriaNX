@@ -60,7 +60,6 @@ pub struct GlobalSettings {
     #[serde(rename = "rust_theme")]
     pub theme: Theme,
     pub debug_stats_corner: i32,
-    pub render_trace: bool,
     pub overlay_system_button: i32,
     #[serde(rename = "rust_input_poll_hz")]
     pub input_poll_hz: u16,
@@ -104,7 +103,6 @@ impl Default for GlobalSettings {
             app_locale: "auto".into(),
             theme: Theme::default(),
             debug_stats_corner: 0,
-            render_trace: false,
             overlay_system_button: 0,
             input_poll_hz: 250,
             guide_system_button: 0,

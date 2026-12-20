@@ -1,14 +1,10 @@
-# Generate twelve-frame closed GOPs for the host playback replays.
+# Generate the twelve-frame closed GOPs used by switch_pipeline_matrix.
 # Run from rust/ with ffmpeg and ffprobe on PATH. Only write test artifacts.
-param([switch]$RecoveryOnly)
 $ErrorActionPreference = 'Stop'
 $directory = Join-Path (Resolve-Path "$PSScriptRoot/../../..").Path 'target/pipeline-fixtures'
 New-Item -ItemType Directory -Path $directory -Force | Out-Null
-foreach ($size in '1280x720', '1920x1080', '2048x1536') {
-    if ($RecoveryOnly -and $size -eq '1920x1080') { continue }
-    $codecs = @('hevc', 'h264')
-    if (!$RecoveryOnly -and $size -ne '2048x1536') { $codecs += 'av1', 'hevc10', 'av110' }
-    foreach ($codec in $codecs) {
+foreach ($size in '1280x720', '1920x1080') {
+    foreach ($codec in 'hevc', 'h264', 'av1', 'hevc10', 'av110') {
         $pixelFormat = if ($codec.EndsWith('10')) { 'yuv420p10le' } else { 'yuv420p' }
         if ($codec.StartsWith('av1')) {
             $extension = 'ivf'
