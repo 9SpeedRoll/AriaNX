@@ -15,6 +15,10 @@ struct State {
     wrong_thread: bool,
     fail: bool,
     closes: u32,
+    font_users: usize,
+    fonts_unavailable: bool,
+    font_queries: usize,
+    first_font: u32,
     touch_unavailable: bool,
     touch: Option<(u32, u32, u32)>,
     cancel: bool,
@@ -59,8 +63,31 @@ extern "C" fn ad_close() {
     })
 }
 #[no_mangle]
-extern "C" fn ad_font(_: u32, _: *mut u32) -> *const u8 {
-    std::ptr::null()
+extern "C" fn ad_fonts_open() -> bool {
+    if NX.get().fonts_unavailable || !ad_main_thread() {
+        return false;
+    }
+    change(|s| s.font_users += 1);
+    true
+}
+#[no_mangle]
+extern "C" fn ad_fonts_close() {
+    change(|s| s.font_users -= 1);
+}
+#[no_mangle]
+unsafe extern "C" fn ad_font(kind: u32, size: *mut u32) -> *const u8 {
+    change(|s| {
+        if s.font_queries == 0 {
+            s.first_font = kind;
+        }
+        s.font_queries += 1;
+    });
+    if kind != 0 || NX.get().font_users == 0 {
+        return std::ptr::null();
+    }
+    let font = include_bytes!("../../../../resources/font/switch_font.ttf");
+    *size = font.len() as u32;
+    font.as_ptr()
 }
 #[no_mangle]
 extern "C" fn ad_present(_: *const u8, _: u32, _: u32) {}
@@ -97,6 +124,37 @@ unsafe extern "C" fn ad_keyboard(
     out.copy_from_nonoverlapping(src.as_ptr(), src.len());
     *accepted = !NX.get().cancel;
     0
+}
+
+#[test]
+fn unavailable_fonts_keep_icons_and_do_not_release_unowned_mappings() {
+    change(|s| s.fonts_unavailable = true);
+    let mut labels = crate::Labels::default();
+    assert!(labels.supports(
+        "É ñ Щ 猫 \u{e016} \u{e0e0} \u{e0e1} \u{e0e2} \u{e0e3} \u{e0e5} \u{e0e6} \u{e0e7}",
+        23
+    ));
+    assert!(!labels.supports("한국어", 23));
+    assert_eq!(NX.get().font_queries, 0);
+    drop(labels);
+    assert_eq!(NX.get().font_users, 0);
+    change(|s| {
+        s.fonts_unavailable = false;
+        s.wrong_thread = true;
+    });
+    assert!(crate::switch::Fonts::open().is_none());
+}
+
+#[test]
+fn missing_glyph_is_cached_even_if_shared_font_does_not_supply_it() {
+    let mut labels = crate::Labels::default();
+    assert!(!labels.supports("한", 24));
+    let queries = NX.get().font_queries;
+    assert_eq!(queries, 6);
+    assert_eq!(NX.get().first_font, 4);
+    assert!(!labels.supports("한", 24));
+    assert_eq!(NX.get().font_queries, queries);
+    assert!(!NX.get().open);
 }
 
 #[test]
@@ -173,6 +231,18 @@ fn window_lifecycle_keyboard_and_touch() {
     drop(ui);
     assert!(!NX.get().open);
     assert_eq!(NX.get().closes, 3);
+    assert_eq!(NX.get().font_users, 0);
+    // Stream menu and keyboard must be able to reopen fonts without
+    // acquiring a window. Dropping either cannot invalidate the other.
+    let menu = crate::Renderer::default();
+    let keyboard = crate::switch::Fonts::open().unwrap();
+    assert_eq!(NX.get().font_users, 2);
+    drop(menu);
+    assert_eq!(NX.get().font_users, 1);
+    assert!(keyboard.raster('A', 21).is_some());
+    assert!(!NX.get().open);
+    drop(keyboard);
+    assert_eq!(NX.get().font_users, 0);
     drop(Display::new().unwrap());
     assert_eq!(NX.get().closes, 4);
 }

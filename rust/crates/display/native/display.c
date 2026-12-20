@@ -3,7 +3,8 @@
 
 // One default window. Rust enforces exclusive ownership across resize and Drop.
 static Framebuffer fb;
-static bool fonts, touch_enabled;
+static bool touch_enabled;
+static u32 font_users;
 static PlFontData cache[PlSharedFontType_Total];
 static bool queried[PlSharedFontType_Total];
 
@@ -30,20 +31,32 @@ Result ad_open(u32 width, u32 height) {
     u64 aruid = appletGetAppletResourceUserId();
     rc = serviceDispatchIn(hidGetServiceSession(), 11, aruid, .in_send_pid = true);
     touch_enabled = R_SUCCEEDED(rc);
-    fonts = R_SUCCEEDED(plInitialize(PlServiceType_User));
     return 0;
 }
 
 void ad_close(void) {
     framebufferClose(&fb);
-    if (fonts) plExit();
-    fonts = false;
     touch_enabled = false;
+}
+
+// Main-thread renderers can overlap (HUD, menu and keyboard). Font mappings
+// are independent of the default window, including during resize and video.
+bool ad_fonts_open(void) {
+    if (!ad_main_thread() || font_users == UINT32_MAX) return false;
+    if (!font_users && R_FAILED(plInitialize(PlServiceType_User))) return false;
+    ++font_users;
+    return true;
+}
+
+void ad_fonts_close(void) {
+    if (!font_users || --font_users) return;
     memset(queried, 0, sizeof(queried));
+    memset(cache, 0, sizeof(cache));
+    plExit();
 }
 
 const u8 *ad_font(u32 type, u32 *size) {
-    if (!fonts || type >= PlSharedFontType_Total) return NULL;
+    if (!font_users || type >= PlSharedFontType_Total) return NULL;
     if (!queried[type]) {
         queried[type] = true;
         if (R_FAILED(plGetSharedFontByType(&cache[type], type)))

@@ -3,6 +3,7 @@ use ab_glyph::{Font, FontRef, ScaleFont};
 use std::collections::HashMap;
 
 pub(crate) struct Glyph {
+    missing: bool,
     advance: usize,
     x: i32,
     y: i32,
@@ -17,6 +18,7 @@ pub(crate) fn raster(font: &FontRef<'_>, c: char, px: usize) -> Option<Glyph> {
         return None;
     }
     let mut glyph = Glyph {
+        missing: false,
         advance: scaled.h_advance(g.id).round() as usize,
         x: 0,
         y: 0,
@@ -38,8 +40,10 @@ pub(crate) fn raster(font: &FontRef<'_>, c: char, px: usize) -> Option<Glyph> {
 
 pub(crate) struct Text {
     font: FontRef<'static>,
+    icons: FontRef<'static>,
     cache: HashMap<(char, usize), Glyph>,
-    pub fallback: Option<fn(char, usize) -> Option<Glyph>>,
+    #[cfg(any(switch, test))]
+    fonts: Option<crate::switch::Fonts>,
 }
 impl Default for Text {
     fn default() -> Self {
@@ -48,8 +52,13 @@ impl Default for Text {
                 "../../../../resources/font/switch_font.ttf"
             ))
             .unwrap(),
+            icons: FontRef::try_from_slice(include_bytes!(
+                "../../../../resources/font/switch_icons.ttf"
+            ))
+            .unwrap(),
             cache: HashMap::new(),
-            fallback: None,
+            #[cfg(any(switch, test))]
+            fonts: crate::switch::Fonts::open(),
         }
     }
 }
@@ -58,8 +67,18 @@ impl Text {
     // Preserve full metric values and units in the narrow in-stream panel.
     // Reserve the same ellipsis allowance as draw when testing the width.
     pub(crate) fn detail_size(&mut self, frame: &Frame, width: usize, text: &str) -> usize {
+        self.fit(frame, width, text, &[24, 21, 19])
+    }
+
+    pub(crate) fn fit(
+        &mut self,
+        frame: &Frame,
+        width: usize,
+        text: &str,
+        sizes: &[usize],
+    ) -> usize {
         let width = frame.mode.scale(width);
-        for size in [24, 21, 19] {
+        for &size in sizes {
             let px = frame.mode.scale(size);
             let dots = self.glyph('.', px).advance * 3;
             let advance: usize = text
@@ -79,9 +98,21 @@ impl Text {
             self.cache.clear()
         }
         self.cache.entry((c, px)).or_insert_with(|| {
-            raster(&self.font, c, px)
-                .or_else(|| self.fallback.and_then(|f| f(c, px)))
-                .unwrap_or_else(|| raster(&self.font, '?', px).unwrap())
+            let glyph = raster(&self.font, c, px).or_else(|| {
+                // Nintendo button legends in every locale use the private-use area.
+                if matches!(c as u32, 0xe000..=0xf8ff) {
+                    raster(&self.icons, c, px)
+                } else {
+                    None
+                }
+            });
+            #[cfg(any(switch, test))]
+            let glyph = glyph.or_else(|| self.fonts.as_ref()?.raster(c, px));
+            glyph.unwrap_or_else(|| {
+                let mut replacement = raster(&self.font, '?', px).unwrap();
+                replacement.missing = true;
+                replacement
+            })
         })
     }
     pub fn draw(&mut self, frame: &mut Frame, r: Rect, text: &str, size: usize, color: Color) {
@@ -133,6 +164,49 @@ impl Glyph {
 pub struct Labels(Text);
 
 impl Labels {
+    /// Check coverage with the same glyph cache as the following draw.
+    pub fn supports(&mut self, text: &str, size: usize) -> bool {
+        (1..=128).contains(&size) && text.chars().all(|c| !self.0.glyph(c, size).missing)
+    }
+
+    /// Center a keyboard caption, shrinking to fit before clipping.
+    pub fn centered(
+        &mut self,
+        frame: &mut Frame,
+        [x, y, w, h]: [usize; 4],
+        text: &str,
+        size: usize,
+        color: [u8; 4],
+    ) {
+        if x >= 1280 || y >= 720 || w == 0 || h == 0 || !(1..=128).contains(&size) {
+            return;
+        }
+        let bounds = frame.physical(Rect(x, y, w.min(1280 - x), h.min(720 - y)));
+        let Rect(left, top, width, height) = bounds;
+        let chars = text.chars().filter(|c| !c.is_control()).take(512);
+        let mut measure = |px| {
+            chars
+                .clone()
+                .map(|c| self.0.glyph(c, px).advance)
+                .sum::<usize>()
+        };
+        let mut px = frame.mode.scale(size).min(height);
+        let mut advance = measure(px);
+        while advance > width && px > 1 {
+            px = (px * width / advance).max(1);
+            advance = measure(px);
+        }
+        let mut cursor = left + width.saturating_sub(advance) / 2;
+        for c in chars {
+            let glyph = self.0.glyph(c, px);
+            if cursor + glyph.advance > left + width {
+                break;
+            }
+            glyph.paint(frame, cursor, top + (height - px) / 2, color, bounds);
+            cursor += glyph.advance;
+        }
+    }
+
     pub fn draw(
         &mut self,
         frame: &mut Frame,
@@ -161,6 +235,38 @@ impl Labels {
             }
             glyph.paint(frame, cursor, top, color, bounds);
             cursor += glyph.advance;
+        }
+    }
+}
+
+#[cfg(all(test, not(switch)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_primary_glyph_uses_the_shared_face_and_keeps_only_pixels() {
+        let mut labels = Labels::default();
+        // The mock shared face is the bundled text font. Use the icon face
+        // as primary to force an actual glyph miss without external fixtures.
+        labels.0.font = labels.0.icons.clone();
+        assert_eq!(labels.0.font.glyph_id('猫').0, 0);
+        assert!(labels.supports("猫", 24));
+        labels.0.fonts = None;
+        assert!(labels.supports("猫", 24));
+        assert!(!labels.0.cache.contains_key(&('猫', 25)));
+        let mut frame = Frame::new(crate::Mode::Handheld);
+        labels.centered(&mut frame, [4, 4, 88, 48], "猫", 24, [255; 4]);
+        assert!(frame.rgba().as_chunks::<4>().0.iter().any(|p| p[0] > 0));
+    }
+
+    #[test]
+    fn overlay_label_shrinks_only_for_long_text_at_both_resolutions() {
+        let mut text = Text::default();
+        for mode in [crate::Mode::Handheld, crate::Mode::Docked] {
+            let frame = Frame::new(mode);
+            let sizes = [27, 24, 21, 19];
+            assert_eq!(text.fit(&frame, 220, "Mouse", &sizes), 27);
+            assert!(text.fit(&frame, 220, "Langue du clavier et de la souris", &sizes) < 27);
         }
     }
 }

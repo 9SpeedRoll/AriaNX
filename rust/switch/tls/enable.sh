@@ -31,7 +31,7 @@ enable_switch_tls() {
     ring="$cache/ring-$tree-$cache_key"
     mkdir "$stage/app"
     tar --exclude=target -cf - Cargo.toml crates switch/entropy.rs | tar -xf - -C "$stage/app"
-    tar -C .. -cf - resources/i18n resources/shaders resources/font/switch_font.ttf \
+    tar -C .. -cf - resources/i18n resources/shaders resources/font/{switch_font,switch_icons}.ttf \
         resources/img/{moonlight_96,star,play}.png resources/img/moonlight_icon.jpg | tar -xf - -C "$stage"
     printf '\n[patch.crates-io]\nring = { path = "../../%s" }\n' "${ring##*/}" >>"$stage/app/Cargo.toml"
     if [[ ! -f "$ring/.ready" ]]; then

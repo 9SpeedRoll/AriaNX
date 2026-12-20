@@ -49,10 +49,14 @@ impl Renderer {
         if overlay {
             f.dim();
             panel(f, PANEL, PINK, 3);
+            let title_size = self
+                .text
+                .fit(f, 460, &page.title, &[36, 30, 27, 24, 21, 19]);
             self.text
-                .draw(f, Rect(62, 48, 460, 60), &page.title, 36, BLACK);
+                .draw(f, Rect(62, 48, 460, 60), &page.title, title_size, BLACK);
+            let size = self.text.detail_size(f, 460, &page.footer);
             self.text
-                .draw(f, Rect(62, 615, 460, 60), &page.footer, 24, BLACK);
+                .draw(f, Rect(62, 615, 460, 60), &page.footer, size, BLACK);
         } else {
             f.fill(Rect(0, 0, 1280, 720), PINK);
             f.image(Rect(44, 16, 60, 60), &self.logo);
@@ -140,13 +144,14 @@ impl Renderer {
         } else {
             end - (end - left) * 45 / 100
         };
-        self.text.draw(
-            f,
-            Rect(left, y + 4, split - left - 8, h - 8),
-            &row.label,
-            27,
-            color,
-        );
+        let width = split - left - 8;
+        let size = if w <= PANEL.2 {
+            self.text.fit(f, width, &row.label, &[27, 24, 21, 19])
+        } else {
+            27
+        };
+        self.text
+            .draw(f, Rect(left, y + 4, width, h - 8), &row.label, size, color);
         if !row.detail.is_empty() {
             let size = if w <= PANEL.2 {
                 self.text.detail_size(f, end - split, &row.detail)

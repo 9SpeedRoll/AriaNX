@@ -14,6 +14,8 @@ extern "C" {
     fn ad_docked() -> bool;
     fn ad_open(w: u32, h: u32) -> u32;
     fn ad_close();
+    fn ad_fonts_open() -> bool;
+    fn ad_fonts_close();
     fn ad_font(kind: u32, size: *mut u32) -> *const u8;
     fn ad_touch(x: *mut u32, y: *mut u32, finger: *mut u32) -> i32;
     fn ad_present(rgba: *const u8, w: u32, h: u32);
@@ -56,23 +58,47 @@ fn mode() -> Mode {
     }
 }
 
-fn fallback(c: char, size: usize) -> Option<text::Glyph> {
-    for kind in 0..6 {
-        let mut len = 0;
-        // Only installed on Display's private renderer. pl's shared mapping
-        // remains live until ad_close. Only the rasterized mask escapes.
-        let ptr = unsafe { ad_font(kind, &mut len) };
-        if ptr.is_null() || len == 0 {
-            continue;
-        }
-        let data = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
-        if let Ok(font) = FontRef::try_from_slice(data) {
-            if let Some(g) = text::raster(&font, c, size) {
-                return Some(g);
-            }
+/// A non-transferable share of libnx's pl mapping, independent of Display.
+pub(crate) struct Fonts(PhantomData<Rc<()>>);
+
+impl Fonts {
+    pub(crate) fn open() -> Option<Self> {
+        // ad_fonts_open refuses non-main threads and failed service startup.
+        if unsafe { ad_fonts_open() } {
+            Some(Self(PhantomData))
+        } else {
+            None
         }
     }
-    None
+
+    fn font(&self, kind: u32) -> Option<FontRef<'_>> {
+        let mut len = 0;
+        let ptr = unsafe { ad_font(kind, &mut len) };
+        if ptr.is_null() || len == 0 {
+            return None;
+        }
+        // SAFETY: libnx supplies a read-only slice. The last Fonts drop
+        // unmaps it and clears the native cache. No borrow outlives self.
+        FontRef::try_from_slice(unsafe { std::slice::from_raw_parts(ptr, len as usize) }).ok()
+    }
+
+    pub(crate) fn raster(&self, c: char, size: usize) -> Option<text::Glyph> {
+        // Check PlSharedFontType_KO first for Korean. Avoid loading all
+        // three Chinese faces on the first Korean menu or keyboard.
+        let order = match c as u32 {
+            0x1100..=0x11ff | 0x3130..=0x318f | 0xac00..=0xd7af => [4, 0, 1, 2, 3, 5],
+            _ => [0, 1, 2, 3, 4, 5],
+        };
+        order
+            .into_iter()
+            .find_map(|kind| text::raster(&self.font(kind)?, c, size))
+    }
+}
+
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        unsafe { ad_fonts_close() }
+    }
 }
 impl Display {
     /// Call after applet/HID initialization, with no console attached.
@@ -92,7 +118,6 @@ impl Display {
             open: false,
             _main_thread: PhantomData,
         };
-        display.renderer.text.fallback = Some(fallback);
         display.resize()?;
         Ok(display)
     }

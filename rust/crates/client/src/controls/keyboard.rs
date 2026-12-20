@@ -13,6 +13,8 @@ struct Contact {
 
 pub(super) struct KeyboardView {
     grid: Grid,
+    labels: display::Labels,
+    hangul: bool,
     // StreamingView::addKeyboard creates a non-focusable keyboard. The
     // StreamingInputOverlay keyboard instead takes over the controller.
     touch_only: bool,
@@ -26,7 +28,11 @@ pub(super) struct KeyboardView {
 
 impl KeyboardView {
     pub fn new(p: &Profile, touch_only: bool) -> Self {
+        let mut labels = display::Labels::default();
+        let hangul = labels.supports(KEYBOARD_LOCALES[5], 25);
         Self {
+            labels,
+            hangul,
             grid: Grid::new(p.keyboard_type, p.keyboard_locale),
             touch_only,
             controller: None,
@@ -36,6 +42,13 @@ impl KeyboardView {
             // The fingers which opened this keyboard must never type.
             blocked: touch_only,
             frame: None,
+        }
+    }
+    fn locale_name(&self, index: usize) -> &'static str {
+        if self.hangul && index == 5 {
+            KEYBOARD_LOCALES[index]
+        } else {
+            artemis_overlay::keyboard::locale_name(index)
         }
     }
     pub fn gameplay(&self) -> bool {
@@ -55,13 +68,16 @@ impl KeyboardView {
         let mut page = if let Some(selected) = self.choosing {
             let mut p = display::Page::rows(
                 "Keyboard language",
-                (0..KEYBOARD_LOCALES.len()).map(artemis_overlay::keyboard::locale_name),
+                (0..KEYBOARD_LOCALES.len()).map(|i| self.locale_name(i)),
             );
             p.selected = selected;
             p.footer = format!("{back} Back    {accept} Select");
             p
         } else {
-            let mut p = display::Page::rows(self.grid.title(), self.grid.lines());
+            let mut p = display::Page::rows(
+                self.grid.title_with_locale(|i| self.locale_name(i)),
+                self.grid.lines(),
+            );
             p.selected = self.grid.focus.0;
             p.footer = if self.touch_only {
                 "Tap above to close    Controller and USB input stay in game".into()
@@ -86,18 +102,29 @@ impl KeyboardView {
         if self.choosing.is_some() {
             return None;
         }
-        let mut footer = self.page(p, message).footer;
-        // The in-stream keyboard uses the bundled font without Hangul.
-        if let Some(c) = catalog.filter(|c| !matches!(c.code(), "en-US" | "ko")) {
-            footer = crate::localized::hints(c, &footer);
+        let page = self.page(p, message);
+        let mut footer = page.footer;
+        if let Some(c) = catalog.filter(|c| c.code() != "en-US") {
+            let translated = crate::localized::hints(c, &footer);
+            if self.labels.supports(&translated, 23) {
+                footer = translated;
+            }
         }
         if self.frame.as_ref().is_none_or(|f| f.mode() != mode) {
             self.frame = Some(display::Frame::new(mode));
         }
         let frame = self.frame.as_mut()?;
-        self.grid
-            .draw(frame.rgba_mut(), mode.dimensions().0, &footer)
-            .then_some(frame)
+        let y = self.grid.draw_keys(frame.rgba_mut(), mode.dimensions().0)?;
+        self.labels.centered(
+            frame,
+            [18, y, 376, 48],
+            &page.title,
+            25,
+            [255, 220, 233, 255],
+        );
+        self.labels
+            .centered(frame, [414, y, 848, 48], &footer, 23, [255; 4]);
+        Some(frame)
     }
 
     pub fn down(&self) -> Vec<u16> {
@@ -304,5 +331,42 @@ impl KeyboardView {
         }
         self.merge_holds();
         vec![]
+    }
+}
+
+#[cfg(test)]
+mod caption_tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_uses_localized_captions_or_a_legible_fallback_in_both_modes() {
+        let profile = Profile {
+            keyboard_type: 1,
+            keyboard_locale: 5,
+            ..Profile::default()
+        };
+        let mut keyboard = KeyboardView::new(&profile, false);
+        assert!(keyboard
+            .page(&profile, None)
+            .title
+            .contains("Korean (Dubeolsik)"));
+        let ko = crate::localized::Catalog::new("ko", "").unwrap();
+        let fr = crate::localized::Catalog::new("fr", "").unwrap();
+        for mode in [display::Mode::Handheld, display::Mode::Docked] {
+            let english = keyboard
+                .draw(mode, &profile, None, None)
+                .unwrap()
+                .rgba()
+                .to_vec();
+            // Desktop has the bundled fonts but no libnx. Unsupported Hangul
+            // hints should fall back to English, never a row of question marks.
+            let fallback = keyboard.draw(mode, &profile, None, Some(&ko)).unwrap();
+            assert!(fallback.rgba() == english);
+            let localized = keyboard.draw(mode, &profile, None, Some(&fr)).unwrap();
+            assert!(localized.rgba() != english);
+            // Changing only the header must not disturb the keycaps.
+            let offset = mode.dimensions().0 * mode.dimensions().1 * 3;
+            assert!(localized.rgba()[offset..] == english[offset..]);
+        }
     }
 }
