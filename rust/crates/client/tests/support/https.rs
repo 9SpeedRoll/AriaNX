@@ -12,6 +12,14 @@ use rustls::{
     server::WebPkiClientVerifier,
     RootCertStore, ServerConfig, ServerConnection, StreamOwned,
 };
+pub fn client_id(pem: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(pem);
+    let mut id: [u8; 8] = digest[..8].try_into().unwrap();
+    id[0] = (id[0] & 0x3f) | 0x40;
+    format!("{:016X}", u64::from_be_bytes(id))
+}
+
 const TIMEOUT: Duration = Duration::from_secs(8);
 pub fn listen() -> TcpListener {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

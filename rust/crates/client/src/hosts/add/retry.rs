@@ -102,13 +102,13 @@ impl Recovered {
         self.review.check(lib)?;
         let dir = &self.review.addition.target.dir;
         let old = &self.review.old_pin;
-        credentials::replace_pin_if(dir, old, &self.pin)?;
+        credentials::install_pin_if(dir, Some(old), &self.pin)?;
         match lib.remember(self.review.addition.host) {
             Ok(index) => Ok(index),
             Err(error) => {
                 // Keep the previous credential on a failed settings write.
                 // Never roll back over a third party's intervening change.
-                credentials::replace_pin_if(dir, &self.pin, old)?;
+                credentials::restore_pin_if(dir, &self.pin, old)?;
                 Err(error)
             }
         }

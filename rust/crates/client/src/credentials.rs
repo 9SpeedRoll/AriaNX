@@ -1,7 +1,14 @@
 //! A separate key directory per host keeps exact server certificate pins
 //! independent of changes to the host's IP address.
+//!
+//! Existing pins use the original Switch query ID until a successful PIN
+//! exchange. New pairings derive a stable ID from the saved public client PEM.
+//! Explicitly importing the same identity on two installations shares that
+//! identity. Hosts may also recognize the shared client certificate directly.
 use crate::control::Result;
+use crate::desktop::Desktop;
 use artemis_pairing::Identity;
+use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -42,6 +49,43 @@ pub(crate) fn client_certificate(dir: &Path) -> Result<Vec<u8>> {
 pub fn load(dir: &Path) -> Result<Identity> {
     let key = Zeroizing::new(read(File::open(dir.join("key.pem"))?)?);
     Ok(Identity::from_pem(&client_certificate(dir)?, &key)?)
+}
+
+pub(crate) fn client_id(cert: &[u8]) -> u64 {
+    // Keep 16 hexadecimal digits, distinct from 0123456789ABCDEF and in
+    // signed 64-bit range even for peers parsing the field numerically.
+    let hash = Sha256::digest(cert);
+    let bits = u64::from_be_bytes(hash[..8].try_into().unwrap());
+    (bits & 0x3fff_ffff_ffff_ffff) | 0x4000_0000_0000_0000
+}
+
+// Store only the protocol version, scoped to the exact server leaf. Publishing
+// it before server.der cannot change an existing *different* pin, including
+// during power loss or rollback. It never grants trust or substitutes for a pin.
+fn marker(dir: &Path, pin: &[u8]) -> std::path::PathBuf {
+    let digest = Sha256::digest(pin);
+    let tag = u128::from_be_bytes(digest[..16].try_into().unwrap());
+    dir.join(format!("client-id-v1-{tag:032x}"))
+}
+
+fn versioned(marker: &Path) -> Result<bool> {
+    match marker.metadata() {
+        Ok(meta) if meta.is_file() && meta.len() == 0 => Ok(true),
+        Ok(_) => Err("Invalid pairing version marker".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Build the authenticated transport for a previously saved pin, including
+/// hosts that still expect the original query ID.
+pub fn authenticated(dir: &Path, identity: &Identity, pin: &[u8]) -> Result<Desktop> {
+    let transport = Desktop::paired(identity.cert_pem(), identity.key_pem(), pin)?;
+    Ok(if versioned(&marker(dir, pin))? {
+        transport
+    } else {
+        transport.legacy_id()
+    })
 }
 
 pub fn has_pin(dir: &Path) -> Result<bool> {
@@ -86,8 +130,16 @@ pub fn save_pin(dir: &Path, der: &[u8]) -> Result<()> {
     write_pin(dir, der)
 }
 
-pub(crate) fn replace_pin_if(dir: &Path, expected: &[u8], der: &[u8]) -> Result<()> {
-    install_pin_if(dir, Some(expected), der)
+pub(crate) fn restore_pin_if(dir: &Path, expected: &[u8], der: &[u8]) -> Result<()> {
+    let _write = PIN_WRITE.lock().map_err(|_| "Pin store unavailable")?;
+    if load_pin(dir)? != expected {
+        return Err("Saved pin changed. Please add the host again.".into());
+    }
+    // Restore the previous pin without changing its protocol version.
+    Ok(artemis_settings::replace_file(
+        &dir.join("server.der"),
+        der,
+    )?)
 }
 
 pub(crate) fn install_pin_if(dir: &Path, expected: Option<&[u8]>, der: &[u8]) -> Result<()> {
@@ -102,6 +154,10 @@ pub(crate) fn install_pin_if(dir: &Path, expected: Option<&[u8]>, der: &[u8]) ->
 fn write_pin(dir: &Path, der: &[u8]) -> Result<()> {
     if der.is_empty() || der.len() as u64 > MAX_FILE {
         return Err("Invalid host certificate length".into());
+    }
+    let version = marker(dir, der);
+    if !versioned(&version)? {
+        write_new(&version, &[])?;
     }
     Ok(artemis_settings::replace_file(
         &dir.join("server.der"),
@@ -152,8 +208,30 @@ mod tests {
         assert!(load_or_create(&dir).is_err());
         assert_eq!(load_pin(&dir).unwrap(), b"first");
         fs::remove_file(key).unwrap();
+        fs::remove_file(marker(&dir, b"first")).unwrap();
         fs::remove_file(dir.join("server.der")).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_pin_keeps_its_query_id_across_failed_publication_and_rollback() {
+        let dir = std::env::temp_dir().join(format!("aria-id-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let old = b"old";
+        let new = b"new";
+        fs::write(dir.join("server.der"), old).unwrap();
+        fs::create_dir(marker(&dir, new)).unwrap();
+        assert!(install_pin_if(&dir, Some(old), new).is_err());
+        assert_eq!(load_pin(&dir).unwrap(), old);
+        fs::remove_dir(marker(&dir, new)).unwrap();
+        install_pin_if(&dir, Some(old), new).unwrap();
+        assert!(versioned(&marker(&dir, new)).unwrap());
+        assert!(restore_pin_if(&dir, b"raced", old).is_err());
+        assert_eq!(load_pin(&dir).unwrap(), new);
+        restore_pin_if(&dir, new, old).unwrap();
+        assert_eq!(load_pin(&dir).unwrap(), old);
+        assert!(!versioned(&marker(&dir, old)).unwrap());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -192,6 +270,9 @@ mod tests {
         assert_eq!(load_pin(&dir).unwrap(), b"verified");
         assert_eq!(fs::read(dir.join("key.pem")).unwrap(), b"malformed");
         assert_eq!(fs::read(dir.join("client.pem")).unwrap(), first.cert_pem());
+        for pin in [b"old".as_slice(), b"verified"] {
+            fs::remove_file(marker(&dir, pin)).unwrap();
+        }
         for name in ["client.pem", "key.pem", "server.der"] {
             fs::remove_file(dir.join(name)).unwrap();
         }

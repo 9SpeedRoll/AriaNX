@@ -7,17 +7,27 @@ use artemis_transport as http;
 #[derive(Clone)]
 pub struct Desktop {
     tls: Option<http::Transport>,
+    client_id: Option<u64>,
 }
 
 impl Desktop {
     pub fn plain() -> Self {
-        Self { tls: None }
+        Self {
+            tls: None,
+            client_id: None,
+        }
     }
 
     pub fn paired(cert: &[u8], key: &[u8], server: &[u8]) -> Result<Self> {
         Ok(Self {
             tls: Some(http::Transport::paired(cert, key, server)?),
+            client_id: Some(crate::credentials::client_id(cert)),
         })
+    }
+
+    pub(crate) fn legacy_id(mut self) -> Self {
+        self.client_id = None;
+        self
     }
 
     /// For direct host identification only. Keep the GameStream pin, without
@@ -26,11 +36,16 @@ impl Desktop {
         let paired = self.tls.as_ref().ok_or("No paired certificate")?;
         Ok(Self {
             tls: Some(paired.identity_transport()?),
+            client_id: None,
         })
     }
 }
 
 impl Transport for Desktop {
+    fn client_id(&self) -> Option<u64> {
+        self.client_id
+    }
+
     #[cfg(target_os = "horizon")]
     fn identity_guest(&self) -> Option<Self> {
         self.identity_transport().ok()

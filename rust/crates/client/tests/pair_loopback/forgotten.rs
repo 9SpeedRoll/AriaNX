@@ -68,7 +68,12 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
         lib.remember(host).unwrap();
         let dir = home.join("key").join(lib.hosts.list()[0].credential_id());
         let identity = credentials::load_or_create(&dir).unwrap();
-        credentials::save_pin(&dir, &cert(&original)).unwrap();
+        let legacy = matches!(case, Case::Saved | Case::Revoked);
+        if legacy {
+            fs::write(dir.join("server.der"), cert(&original)).unwrap();
+        } else {
+            credentials::save_pin(&dir, &cert(&original)).unwrap();
+        }
         if case != Case::Saved {
             lib.forget(0).unwrap();
         }
@@ -80,8 +85,17 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
         let server = if rotated { &replacement } else { &original };
         thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
-            let task = scope
-                .spawn(|| host::serve_forgotten(http, https, server, cert(&identity), rotated, rx));
+            let task = scope.spawn(|| {
+                host::serve_forgotten(
+                    http,
+                    https,
+                    server,
+                    identity.cert_pem(),
+                    legacy,
+                    rotated,
+                    rx,
+                )
+            });
             ui.input(X).unwrap();
             ui.take_action().unwrap();
             ui.text(Some(&address)).unwrap();
@@ -179,10 +193,17 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
                 assert_eq!(pin, cert(&original).as_ref());
             }
         }
-        assert_eq!(
-            credentials::load(&dir).unwrap().cert_pem(),
-            identity.cert_pem()
-        );
+        let reopened = credentials::load(&dir).unwrap();
+        assert_eq!(reopened.cert_pem(), identity.cert_pem());
+        if matches!(
+            case,
+            Case::Saved | Case::Rotated | Case::Revoked | Case::Cancel
+        ) {
+            use artemis_client::control::Transport;
+            let backend = credentials::authenticated(&dir, &reopened, &pin).unwrap();
+            assert_eq!(backend.client_id().is_none(), case == Case::Saved);
+            assert!(backend.identity_transport().unwrap().client_id().is_none());
+        }
     }
     fs::remove_dir_all(root).unwrap();
 }

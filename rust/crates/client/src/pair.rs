@@ -78,6 +78,9 @@ impl Endpoint {
         authenticated: impl FnOnce(&[u8]) -> Result<T>,
     ) -> Result<Vec<u8>> {
         cancel.claim()?;
+        // Bind all five steps and failure cleanup to this exact identity. An
+        // unauthenticated /unpair must never target the original Switch client.
+        let id = crate::credentials::client_id(identity.cert_pem());
         let mut started = false;
         let result = (|| -> Result<Vec<u8>> {
             let backend = Interruptible(plain, &cancel);
@@ -89,7 +92,7 @@ impl Endpoint {
             let mut exchange = |step: PairStep<'_>| -> Result<Vec<u8>> {
                 cancel.check()?;
                 started = true;
-                let xml = self.text(&backend, None, Request::pair(step))?;
+                let xml = self.text(&backend, None, Request::pair(step).with_client_id(id))?;
                 cancel.check()?;
                 Ok(parse_pair(&xml, step)?)
             };
@@ -109,7 +112,7 @@ impl Endpoint {
             let xml = self.text(
                 &Interruptible(&tls, &cancel),
                 Some(info.https_port),
-                Request::pair(PairStep::PairChallenge),
+                Request::pair(PairStep::PairChallenge).with_client_id(id),
             )?;
             parse_pair(&xml, PairStep::PairChallenge)?;
             Ok(der.to_vec())
@@ -119,7 +122,11 @@ impl Endpoint {
             // An ordinary Back should release the exchange. Never send cleanup
             // to the same local address on a replacement network.
             let cleanup = cancel.link.token();
-            let _ = self.text(&Interruptible(plain, &cleanup), None, Request::unpair());
+            let _ = self.text(
+                &Interruptible(plain, &cleanup),
+                None,
+                Request::unpair().with_client_id(id),
+            );
         }
         if !completed || cancel.stale_link() {
             return Err("Pairing cancelled".into());

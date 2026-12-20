@@ -90,3 +90,25 @@ fn pairing_round_trips_require_acknowledgements_and_valid_hex() {
         }
     }
 }
+
+#[test]
+fn game_stream_id_overrides_only_the_anonymous_query_prefix() {
+    let art = Request::box_art(42, Route::Direct).with_client_id(0x1234);
+    assert_eq!(
+        art.path,
+        "/appasset?uniqueid=0000000000001234&appid=42&AssetType=2&AssetIdx=0"
+    );
+    assert_eq!(
+        art.with_client_id(0x5678).path,
+        "/appasset?uniqueid=0000000000001234&appid=42&AssetType=2&AssetIdx=0"
+    );
+    let xml =
+        include_str!("server.xml").replace("</root>", "<Permission>65536</Permission></root>");
+    let server = parse_server_info(&xml).unwrap();
+    let body = "?uniqueid=0123456789ABCDEF";
+    let post = Request::clipboard_set(&server, body, Route::Direct)
+        .unwrap()
+        .with_client_id(123);
+    assert_eq!(post.path, "/actions/clipboard?type=text");
+    assert_eq!(post.body.as_deref(), Some(body));
+}

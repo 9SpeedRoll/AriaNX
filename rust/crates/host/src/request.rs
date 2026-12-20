@@ -64,6 +64,20 @@ impl Request {
         }
     }
 
+    /// Override only the GameStream query prefix. Web and clipboard requests
+    /// do not carry a GameStream identity, even when their body contains one.
+    pub fn with_client_id(mut self, id: u64) -> Self {
+        if let Some((path, query)) = self.path.split_once('?') {
+            let first = query.split('&').next().unwrap_or_default();
+            if first.strip_prefix("uniqueid=") == Some(UNIQUE_ID) {
+                let end = path.len() + 1 + first.len();
+                self.path
+                    .replace_range(end - UNIQUE_ID.len()..end, &format!("{id:016X}"));
+            }
+        }
+        self
+    }
+
     pub fn server_info(https: bool, route: Route) -> Self {
         Self::new("serverinfo", https, route.timeout(1000, 20000))
     }

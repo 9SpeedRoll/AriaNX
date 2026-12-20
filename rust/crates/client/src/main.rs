@@ -67,11 +67,7 @@ fn run() -> artemis_client::control::Result<()> {
             let endpoint = Endpoint::direct(address.parse()?);
             let dir = Path::new(dir);
             let identity = credentials::load(dir)?;
-            let backend = Desktop::paired(
-                identity.cert_pem(),
-                identity.key_pem(),
-                &credentials::load_pin(dir)?,
-            )?;
+            let backend = credentials::authenticated(dir, &identity, &credentials::load_pin(dir)?)?;
             let host = endpoint.connect(backend)?;
             for app in host.apps()? {
                 println!("{}  {}", app.id, app.name.escape_default());

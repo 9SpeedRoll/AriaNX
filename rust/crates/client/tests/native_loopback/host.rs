@@ -31,17 +31,18 @@ pub struct Host {
     https: TcpListener,
     pub(super) endpoint: Endpoint,
     desktop: Desktop,
+    id: String,
     client: CertificateDer<'static>,
     config: Arc<ServerConfig>,
     replacement: Arc<ServerConfig>,
 }
 
-fn get(socket: &mut impl Read, path: &str) {
+fn get(socket: &mut impl Read, path: &str, id: &str) {
     let mut lines = BufReader::new(socket).lines();
     let line = lines.next().unwrap().unwrap();
     // Never print the request line or the generated input key on failure.
     let args = line
-        .strip_prefix(&format!("GET /{path}?uniqueid=0123456789ABCDEF"))
+        .strip_prefix(&format!("GET /{path}?uniqueid={id}"))
         .and_then(|s| s.strip_suffix(" HTTP/1.1"))
         .expect("unexpected GameStream request");
     if matches!(path, "launch" | "resume") {
@@ -116,6 +117,7 @@ impl Host {
             fixed: None,
             endpoint,
             desktop,
+            id: https::client_id(identity.cert_pem()),
             config: tls_config(&server, &client),
             replacement: tls_config(&Identity::generate().unwrap(), &client),
             client,
@@ -124,7 +126,7 @@ impl Host {
 
     fn secure(&self, path: &str, body: &str) {
         let mut stream = tls(&self.https, &self.config);
-        get(&mut stream, path);
+        get(&mut stream, path, &self.id);
         assert_eq!(
             stream.conn.peer_certificates().unwrap(),
             std::slice::from_ref(&self.client)
@@ -153,7 +155,7 @@ impl Host {
             <HttpsPort>{port}</HttpsPort>", u8::from(!discovery));
         if discovery {
             let mut socket = accept(&self.http);
-            get(&mut socket, "serverinfo");
+            get(&mut socket, "serverinfo", "0123456789ABCDEF");
             reply(&mut socket, &body);
         } else {
             self.secure("serverinfo", &body);

@@ -64,3 +64,27 @@ fn cancellation_during_tls_confirmation_withholds_pin_and_unpairs() {
 
 #[path = "pair_loopback/forgotten.rs"]
 mod forgotten;
+
+#[test]
+fn failed_pairing_cleans_up_only_the_attempting_installation() {
+    let http = host::listen();
+    let endpoint = Endpoint::direct(http.local_addr().unwrap().to_string().parse().unwrap());
+    let one = Identity::generate().unwrap();
+    let two = Identity::generate().unwrap();
+    let reopened = Identity::from_pem(one.cert_pem(), one.key_pem()).unwrap();
+    let worker = thread::spawn(move || host::reject(http));
+    for identity in [&one, &two, &reopened] {
+        assert!(endpoint
+            .pair(
+                &Desktop::plain(),
+                identity,
+                host::PIN,
+                Cancellation::default(),
+                |_| -> artemis_client::control::Result<Desktop> { panic!("rejected PIN") },
+            )
+            .is_err());
+    }
+    let removed = worker.join().unwrap();
+    assert!(removed[0] != removed[1]);
+    assert!(removed[0] == removed[2]);
+}

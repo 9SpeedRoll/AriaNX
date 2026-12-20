@@ -151,7 +151,11 @@ impl RouteReview {
                 self.old_pin.clone().ok_or("Missing host pin")?,
             )
         };
-        let pinned = Desktop::paired(client.cert_pem(), client.key_pem(), &pin)?;
+        let pinned = if code.is_some() {
+            Desktop::paired(client.cert_pem(), client.key_pem(), &pin)?
+        } else {
+            credentials::authenticated(&self.target.dir, &client, &pin)?
+        };
         self.check_server(endpoint, pinned, pin, client.cert_pem(), &cancel)
     }
 

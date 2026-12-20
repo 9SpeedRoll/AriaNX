@@ -18,6 +18,10 @@ impl std::error::Error for PairingRequired {}
 /// A backend must reject untrusted TLS peers, all non-2xx statuses, redirects, oversized bodies
 /// and timeouts. Neither request URLs nor response contents should be logged.
 pub trait Transport {
+    /// Only authenticated GameStream requests may inherit a stored client ID.
+    fn client_id(&self) -> Option<u64> {
+        None
+    }
     fn send(&self, url: &str, request: &Request) -> Result<Vec<u8>>;
     /// Optional HTTPS-only guest with the exact paired leaf pin, no client
     /// identity, and strict 200-only response handling. Never use a fallback
@@ -52,6 +56,10 @@ pub trait Transport {
 pub(crate) struct Interruptible<'a, T>(pub &'a T, pub &'a crate::pair::Cancellation);
 
 impl<T: Transport> Transport for Interruptible<'_, T> {
+    fn client_id(&self) -> Option<u64> {
+        self.0.client_id()
+    }
+
     fn send(&self, url: &str, request: &Request) -> Result<Vec<u8>> {
         self.0.send_cancellable(url, request, self.1)
     }
@@ -196,6 +204,10 @@ impl Endpoint {
             format!("127.0.0.1:{local}")
         } else {
             self.address.authority(local)
+        };
+        let request = match (request.https, backend.client_id()) {
+            (true, Some(id)) => request.with_client_id(id),
+            _ => request,
         };
         let url = format!("{scheme}://{authority}{}", request.path);
         let checked = self

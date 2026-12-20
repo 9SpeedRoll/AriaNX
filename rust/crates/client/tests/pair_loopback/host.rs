@@ -28,15 +28,20 @@ const SERVER_CHALLENGE: [u8; 16] = [0x21; 16];
 const SERVER_SECRET: [u8; 16] = [0x83; 16];
 const ACK: &str = "<paired>1</paired>";
 
-fn request(socket: &mut impl Read, path: &str) -> String {
+const LEGACY: &str = "0123456789ABCDEF";
+
+fn wire_request(socket: &mut impl Read, path: &str) -> (String, String) {
     let mut lines = BufReader::new(socket).lines();
     let line = lines.next().unwrap().unwrap();
     let query = line
-        .strip_prefix(&format!("GET /{path}?uniqueid=0123456789ABCDEF"))
+        .strip_prefix(&format!("GET /{path}?uniqueid="))
         .and_then(|s| s.strip_suffix(" HTTP/1.1"))
         .expect("unexpected request");
     while !lines.next().unwrap().unwrap().is_empty() {}
-    if path == "pair" {
+    let id = query.get(..16).expect("missing client ID");
+    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+    let query = &query[16..];
+    let fields = if path == "pair" {
         query
             .strip_prefix("&devicename=roth&updateState=1&")
             .unwrap()
@@ -44,7 +49,34 @@ fn request(socket: &mut impl Read, path: &str) -> String {
     } else {
         assert!(query.is_empty());
         String::new()
+    };
+    (id.to_owned(), fields)
+}
+
+fn request(socket: &mut impl Read, path: &str, expected: &str) -> String {
+    let (id, fields) = wire_request(socket, path);
+    assert!(id == expected, "wrong GameStream client ID");
+    fields
+}
+
+// Model a peer indexing pair sessions by the GameStream uniqueid. A
+// rejected attempt must clean up its own slot, never the legacy client's.
+pub fn reject(http: TcpListener) -> Vec<String> {
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        info(&mut accept(&http), 47984, false, LEGACY);
+        let mut pair = accept(&http);
+        let (id, fields) = wire_request(&mut pair, "pair");
+        assert!(fields.starts_with("phrase=getservercert&salt="));
+        reply(&mut pair, "<paired>0</paired>");
+        let mut cleanup = accept(&http);
+        let (removed, _) = wire_request(&mut cleanup, "unpair");
+        reply(&mut cleanup, "<paired>0</paired>");
+        assert!(removed == id, "cleanup removed a different client");
+        ids.push(removed);
     }
+    assert!(!ids.iter().any(|id| id == LEGACY), "legacy client unpaired");
+    ids
 }
 
 fn field(socket: &mut TcpStream, name: &str, value: &[u8]) {
@@ -64,9 +96,9 @@ fn decode(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-fn pair_request(http: &TcpListener, prefix: &str) -> (TcpStream, String) {
+fn pair_request(http: &TcpListener, prefix: &str, id: &str) -> (TcpStream, String) {
     let mut socket = accept(http);
-    let query = request(&mut socket, "pair");
+    let query = request(&mut socket, "pair", id);
     (
         socket,
         query
@@ -76,9 +108,12 @@ fn pair_request(http: &TcpListener, prefix: &str) -> (TcpStream, String) {
     )
 }
 
-fn exchange(http: &TcpListener, host: &Identity, pin: &str) -> CertificateDer<'static> {
-    let (mut socket, query) = pair_request(http, "phrase=getservercert&salt=");
+fn exchange(http: &TcpListener, host: &Identity, pin: &str) -> (CertificateDer<'static>, String) {
+    let mut socket = accept(http);
+    let (id, fields) = wire_request(&mut socket, "pair");
+    let query = fields.strip_prefix("phrase=getservercert&salt=").unwrap();
     let (salt, pem) = query.split_once("&clientcert=").unwrap();
+    assert!(id == https::client_id(&decode(pem)));
     let salt = decode(salt);
     assert_eq!(salt.len(), 16);
     let client = Certificate::from_pem(decode(pem)).unwrap();
@@ -89,7 +124,7 @@ fn exchange(http: &TcpListener, host: &Identity, pin: &str) -> CertificateDer<'s
     let cipher = Aes128::new_from_slice(&key[..16]).unwrap();
     field(&mut socket, "plaincert", host.cert_pem());
 
-    let (mut socket, query) = pair_request(http, "clientchallenge=");
+    let (mut socket, query) = pair_request(http, "clientchallenge=", &id);
     let mut nonce: [u8; 16] = decode(&query)
         .try_into()
         .unwrap_or_else(|_| panic!("invalid challenge length"));
@@ -107,7 +142,7 @@ fn exchange(http: &TcpListener, host: &Identity, pin: &str) -> CertificateDer<'s
     }
     field(&mut socket, "challengeresponse", &response);
 
-    let (mut socket, query) = pair_request(http, "serverchallengeresp=");
+    let (mut socket, query) = pair_request(http, "serverchallengeresp=", &id);
     let mut digest = decode(&query);
     assert_eq!(digest.len(), 32);
     for block in digest.as_chunks_mut::<16>().0 {
@@ -121,7 +156,7 @@ fn exchange(http: &TcpListener, host: &Identity, pin: &str) -> CertificateDer<'s
         &[SERVER_SECRET.as_slice(), &sig].concat(),
     );
 
-    let (mut socket, query) = pair_request(http, "clientpairingsecret=");
+    let (mut socket, query) = pair_request(http, "clientpairingsecret=", &id);
     let proof = decode(&query);
     assert_eq!(proof.len(), 272);
     let (secret, signature) = proof.split_at(16);
@@ -144,11 +179,11 @@ fn exchange(http: &TcpListener, host: &Identity, pin: &str) -> CertificateDer<'s
         "incorrect client challenge digest"
     );
     reply(&mut socket, ACK);
-    client.to_der().unwrap().into()
+    (client.to_der().unwrap().into(), id)
 }
 
-fn info(socket: &mut (impl Read + Write), port: u16, paired: bool) {
-    request(socket, "serverinfo");
+fn info(socket: &mut (impl Read + Write), port: u16, paired: bool, id: &str) {
+    request(socket, "serverinfo", id);
     reply(
         socket,
         &format!(
@@ -169,11 +204,11 @@ pub enum Scenario {
 
 pub fn serve(http: TcpListener, https: TcpListener, server: Identity, scenario: Scenario) {
     let port = https.local_addr().unwrap().port();
-    info(&mut accept(&http), port, false);
-    let client = exchange(&http, &server, PIN);
+    info(&mut accept(&http), port, false, LEGACY);
+    let (client, id) = exchange(&http, &server, PIN);
     let config = tls_config(&server, &client);
     let mut confirmation = tls(&https, &config);
-    assert!(request(&mut confirmation, "pair") == "phrase=pairchallenge");
+    assert!(request(&mut confirmation, "pair", &id) == "phrase=pairchallenge");
     assert_eq!(
         confirmation.conn.peer_certificates().unwrap(),
         std::slice::from_ref(&client)
@@ -195,7 +230,7 @@ pub fn serve(http: TcpListener, https: TcpListener, server: Identity, scenario: 
                 );
             }
             let mut cleanup = accept(&http);
-            request(&mut cleanup, "unpair");
+            request(&mut cleanup, "unpair", &id);
             reply(&mut cleanup, "<paired>0</paired>");
             return;
         }
@@ -204,10 +239,10 @@ pub fn serve(http: TcpListener, https: TcpListener, server: Identity, scenario: 
     reply(&mut confirmation, ACK);
 
     // A new client discovers the port over HTTP but must confirm status over TLS.
-    info(&mut accept(&http), port, false);
-    info(&mut tls(&https, &config), port, true);
+    info(&mut accept(&http), port, false, LEGACY);
+    info(&mut tls(&https, &config), port, true, &id);
     let mut apps = tls(&https, &config);
-    request(&mut apps, "applist");
+    request(&mut apps, "applist", &id);
     assert_eq!(
         apps.conn.peer_certificates().unwrap(),
         std::slice::from_ref(&client)
@@ -229,32 +264,42 @@ pub fn serve_forgotten(
     http: TcpListener,
     https: TcpListener,
     server: &Identity,
-    client: CertificateDer<'static>,
+    client_pem: &[u8],
+    legacy: bool,
     rotated: bool,
     retry: std::sync::mpsc::Receiver<String>,
 ) {
     let port = https.local_addr().unwrap().port();
+    use rustls::pki_types::pem::PemObject;
+    let client = CertificateDer::from_pem_slice(client_pem).unwrap();
     let config = tls_config(server, &client);
-    info(&mut accept(&http), port, false);
-    info(&mut accept(&http), port, false);
+    info(&mut accept(&http), port, false, LEGACY);
+    info(&mut accept(&http), port, false, LEGACY);
     if rotated {
         let mut switched = tls(&https, &config);
         assert!(switched.read(&mut [0; 1]).is_err());
         assert!(switched.conn.peer_certificates().is_none());
     } else {
-        info(&mut tls(&https, &config), port, false);
+        let expected = https::client_id(client_pem);
+        info(
+            &mut tls(&https, &config),
+            port,
+            false,
+            if legacy { LEGACY } else { &expected },
+        );
     }
     let Ok(pin) = retry.recv_timeout(std::time::Duration::from_secs(15)) else {
         return;
     };
-    info(&mut accept(&http), port, false);
-    info(&mut accept(&http), port, false);
-    assert_eq!(exchange(&http, server, &pin), client);
+    info(&mut accept(&http), port, false, LEGACY);
+    info(&mut accept(&http), port, false, LEGACY);
+    let (retried, id) = exchange(&http, server, &pin);
+    assert_eq!(retried, client);
     let mut confirmation = tls(&https, &config);
-    assert!(request(&mut confirmation, "pair") == "phrase=pairchallenge");
+    assert!(request(&mut confirmation, "pair", &id) == "phrase=pairchallenge");
     reply(&mut confirmation, ACK);
-    info(&mut accept(&http), port, false);
-    info(&mut tls(&https, &config), port, true);
+    info(&mut accept(&http), port, false, LEGACY);
+    info(&mut tls(&https, &config), port, true, &id);
 }
 
 pub fn serve_add_or_pair(
@@ -266,16 +311,16 @@ pub fn serve_add_or_pair(
 ) {
     let port = https.local_addr().unwrap().port();
     if adding {
-        info(&mut accept(&http), port, false);
+        info(&mut accept(&http), port, false, LEGACY);
     }
     let pin = retry
         .recv_timeout(std::time::Duration::from_secs(15))
         .unwrap();
-    info(&mut accept(&http), port, false);
-    info(&mut accept(&http), port, false);
-    let client = exchange(&http, server, &pin);
+    info(&mut accept(&http), port, false, LEGACY);
+    info(&mut accept(&http), port, false, LEGACY);
+    let (client, id) = exchange(&http, server, &pin);
     let config = tls_config(server, &client);
     let mut confirmation = tls(&https, &config);
-    assert!(request(&mut confirmation, "pair") == "phrase=pairchallenge");
+    assert!(request(&mut confirmation, "pair", &id) == "phrase=pairchallenge");
     reply(&mut confirmation, ACK);
 }
