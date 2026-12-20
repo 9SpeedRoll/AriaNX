@@ -247,7 +247,8 @@ impl Endpoint {
         if result.is_ok() {
             let _ = cancel.progress.verified.set(());
         }
-        // Never undo a possible success after losing the final response.
+        // A lost final response alone must not undo a possible success.
+        // Explicit cancellation still releases the pending exchange.
         // During repair, ambiguous errors also leave the old pairing intact.
         let release = !lost_reply
             && result.as_ref().is_err_and(|error| {

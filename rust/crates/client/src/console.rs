@@ -1431,13 +1431,23 @@ impl Console {
     }
 }
 
-impl Drop for Console {
-    fn drop(&mut self) {
+impl Console {
+    /// Stop the network worker before libnx closes sockets. Never publish
+    /// results at exit, even if the worker won the cancellation race.
+    pub fn stop_worker(&mut self) {
         if let Some(pending) = self.pending.take() {
             pending.cancel.cancel();
-            // libnx must close sockets only after workers have stopped.
             let _ = pending.task.join();
+            if pending.pairing.is_some() {
+                self.pair_event(format!("{} result=exit", pending.cancel.progress.summary()));
+            }
         }
+    }
+}
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        self.stop_worker();
     }
 }
 
@@ -1473,6 +1483,30 @@ mod tests {
             assert!(Instant::now() < end, "{}", ui.render());
             thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn shutdown_joins_pairing_and_records_no_code_or_address() {
+        let home = Home::new("pair-exit");
+        let mut ui = home.open();
+        ui.authenticate(
+            "private.example".into(),
+            Some(PairSource::Connect),
+            |_, cancel| {
+                while !cancel.cancelled() {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err("cancelled".into())
+            },
+        )
+        .unwrap();
+        ui.stop_worker();
+        ui.stop_worker();
+        assert!(ui.pairing().is_none());
+        assert_eq!(ui.pairing_events().collect::<Vec<_>>(), [
+            "Pairing attempt 1 source=Connect",
+            "Pairing attempt 1 stage=checking host reply_lost=false cleanup_requested=false result=exit",
+        ]);
     }
 
     #[test]

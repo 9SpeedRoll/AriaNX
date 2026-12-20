@@ -427,6 +427,14 @@ pub unsafe extern "C" fn artemis_main(argc: i32, argv: *const *const c_char) -> 
     status
 }
 
+fn record_pairing(ui: &mut Console, logging: Option<&Logging>) {
+    for event in ui.pairing_events() {
+        if let Some(log) = logging {
+            log.stream(crate::logging::Severity::Info, &event);
+        }
+    }
+}
+
 fn run(args: &[u8]) -> i32 {
     // A directly launched updater backup can restore a missing primary even
     // when the normal settings directory is unreadable.
@@ -492,11 +500,7 @@ fn run(args: &[u8]) -> i32 {
             }
             redraw = true;
         }
-        for event in ui.pairing_events() {
-            if let Some(log) = &logging {
-                log.stream(crate::logging::Severity::Info, &event);
-            }
-        }
+        record_pairing(&mut ui, logging.as_ref());
         let covers = ui.poll_art();
         let resize = window.0.as_ref().is_some_and(Display::needs_resize);
         if redraw || resize || covers {
@@ -562,5 +566,7 @@ fn run(args: &[u8]) -> i32 {
         }
         redraw = true;
     }
+    ui.stop_worker();
+    record_pairing(&mut ui, logging.as_ref());
     0
 }
