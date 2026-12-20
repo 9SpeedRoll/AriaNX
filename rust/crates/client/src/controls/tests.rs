@@ -542,6 +542,73 @@ fn gesture_keyboard_retries_rejected_release_during_escape_hold() {
 }
 
 #[test]
+fn idle_keyboard_drops_only_the_caption_strip_after_four_seconds() {
+    for (layout, mode) in [(0, display::Mode::Handheld), (1, display::Mode::Docked)] {
+        let mut settings = Settings::default();
+        settings.stream.keyboard_type = layout;
+        let mut r = Rig::new(settings);
+        let mut layer = crate::layer::Layer::default();
+        r.open();
+        r.frame([A]);
+        let opened = r.now;
+        r.frame([]);
+        assert!(layer.update(mode, r.menu.page()));
+        let before = r.menu.keyboard_frame(mode).unwrap().rgba().to_vec();
+        r.now = opened + 3_989;
+        r.frame([]);
+        assert_eq!(r.now, opened + 3_999);
+        assert!(!layer.update(mode, r.menu.page()));
+        r.now = opened + 3_990;
+        r.frame([]);
+        assert_eq!(r.now, opened + 4_000);
+        assert!(layer.update(mode, r.menu.page()));
+        let page = layer.page().unwrap();
+        assert!(page.title.is_empty() && page.footer.is_empty());
+        let grid = artemis_overlay::keyboard::Grid::new(layout, 0);
+        let (w, h) = mode.dimensions();
+        let offset = (grid.rows[0][0].rect[1] - 4) * h / 720 * w * 4;
+        let after = r.menu.keyboard_frame(mode).unwrap().rgba();
+        assert!(before[..offset].iter().any(|b| *b != 0));
+        assert!(after[..offset].iter().all(|b| *b == 0));
+        assert!(after[offset..] == before[offset..]);
+        r.frame([]);
+        assert!(!layer.update(mode, r.menu.page()));
+        r.press(Start);
+        let picker = r.menu.page().unwrap();
+        assert_eq!(picker.title, "Keyboard language");
+        assert!(!picker.footer.is_empty());
+        r.press(B);
+        assert!(r.menu.page().unwrap().footer.is_empty());
+        r.menu.suspend_input(&mut r.input);
+        r.frame([]);
+        assert!(r.menu.page().unwrap().footer.is_empty());
+        r.press(B);
+        r.open();
+        r.press(A);
+        assert!(!r.menu.page().unwrap().footer.is_empty());
+    }
+}
+
+#[test]
+fn gesture_keyboard_keeps_held_keys_across_caption_timeout() {
+    let mut r = touch_keyboard();
+    assert!(r.menu.page().unwrap().footer.contains("Tap above"));
+    r.pad.1.set(key_touch(0, 0));
+    r.frame([]);
+    let down = key_packets(&r);
+    assert_eq!(down.len(), 1);
+    r.now += 4_000;
+    r.frame([]);
+    assert!(r.menu.page().unwrap().footer.is_empty());
+    assert_eq!(key_packets(&r), down);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    let key = down[0].0;
+    assert_eq!(key_packets(&r), [(key, true), (key, false)]);
+    assert!(r.menu.view.gameplay_keyboard());
+}
+
+#[test]
 fn localized_overlay_and_keyboard_preserve_keycaps_and_selected_layout() {
     let mut settings = Settings::default();
     settings.global.app_locale = "fr".into();

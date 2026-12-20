@@ -271,9 +271,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     /// Forget any contacts and menu button history when video is lost.
     pub fn suspend_input<B: Backend>(&mut self, input: &mut PlayingInput<B>) {
         self.stop_rumble(u64::MAX);
-        let gesture = self.view.gameplay_keyboard();
-        self.view = Default::default();
-        self.view.sync_keyboard(&self.model, gesture);
+        self.view.suspend_input(&self.model);
         self.wait_neutral = self.visible();
         input.request_release();
     }
@@ -371,13 +369,13 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         );
     }
 
-    fn begin_overlay<B: Backend>(&mut self, input: &mut PlayingInput<B>) {
+    fn begin_overlay<B: Backend>(&mut self, input: &mut PlayingInput<B>, now: u64) {
         self.opening = false;
         self.sync_view(input);
         // Only a finger gesture can open a keyboard directly from gameplay.
         // Menu transitions below create a focusable keyboard instead.
         let gesture = self.model.page() == Page::Keyboard;
-        self.view.sync_keyboard(&self.model, gesture);
+        self.view.sync_keyboard(&self.model, gesture, now);
         input.set_keyboard_open(gesture);
         self.wait_neutral = !gesture;
         input.pause_gameplay();
@@ -407,6 +405,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 rotation,
             );
         }
+        self.view.expire_keyboard_hints(now);
         self.stop_rumble(now);
         for event in q.events() {
             input.feedback(event, now);
@@ -443,7 +442,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             self.owner = capture.opener;
         }
         if self.opening {
-            self.begin_overlay(input);
+            self.begin_overlay(input, now);
         }
         if !input.flush_release(|packet| self.view.forward_gameplay(q, packet)) {
             return self.outcome;
@@ -492,7 +491,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             );
             if let Some(page) = open.filter(|_| !gameplay_keyboard) {
                 self.show(page);
-                self.begin_overlay(input);
+                self.begin_overlay(input, now);
             }
         }
         if was_visible {
@@ -520,7 +519,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             self.apply(effects, input, q, now);
             if before != self.model.page() {
                 input.set_keyboard_open(self.model.page() == Page::Keyboard);
-                self.view.sync_keyboard(&self.model, false);
+                self.view.sync_keyboard(&self.model, false, now);
                 self.view.reset_touch();
                 // No controller action dismissed a touch-only keyboard.
                 // Pads::pause already suppresses the dismissing contact.

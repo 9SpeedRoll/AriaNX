@@ -162,16 +162,27 @@ impl Grid {
     /// Draw only on state or output size changes. The caller owns the reusable
     /// RGBA buffer. Transparent space above the keyboard keeps gameplay visible.
     pub fn draw(&self, pixels: &mut [u8], width: usize, footer: &str) -> bool {
-        self.paint(pixels, width, Some(footer)).is_some()
+        self.paint(pixels, width, Some(footer), true).is_some()
     }
 
     /// Paint keycaps and background only. Return the logical header Y so
     /// callers with a shared-font renderer can paint both captions.
     pub fn draw_keys(&self, pixels: &mut [u8], width: usize) -> Option<usize> {
-        self.paint(pixels, width, None)
+        self.paint(pixels, width, None, true)
     }
 
-    fn paint(&self, pixels: &mut [u8], width: usize, footer: Option<&str>) -> Option<usize> {
+    /// Keep all keycaps and touch targets in place when captions expire.
+    pub fn draw_without_header(&self, pixels: &mut [u8], width: usize) -> Option<()> {
+        self.paint(pixels, width, None, false).map(|_| ())
+    }
+
+    fn paint(
+        &self,
+        pixels: &mut [u8],
+        width: usize,
+        footer: Option<&str>,
+        header: bool,
+    ) -> Option<usize> {
         if !matches!(width, 1280 | 1920) || pixels.len() != width * width * 9 / 16 * 4 {
             return None;
         }
@@ -185,7 +196,8 @@ impl Grid {
         };
         canvas.pixels.fill(0);
         let top = self.rows[0][0].rect[1];
-        canvas.fill([0, top - 54, 1280, 774 - top], [42, 29, 39, 236]);
+        let y = top - if header { 54 } else { 4 };
+        canvas.fill([0, y, 1280, 720 - y], [42, 29, 39, 236]);
         if let Some(footer) = footer {
             canvas.text(
                 [12, top - 53, 388, 48],

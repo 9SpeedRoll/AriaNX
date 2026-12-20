@@ -13,6 +13,7 @@ struct Contact {
 
 pub(super) struct KeyboardView {
     grid: Grid,
+    pub(super) hints_until: Option<u64>,
     labels: display::Labels,
     hangul: bool,
     // StreamingView::addKeyboard creates a non-focusable keyboard. The
@@ -27,13 +28,14 @@ pub(super) struct KeyboardView {
 }
 
 impl KeyboardView {
-    pub fn new(p: &Profile, touch_only: bool) -> Self {
+    pub fn new(p: &Profile, touch_only: bool, hints_until: Option<u64>) -> Self {
         let mut labels = display::Labels::default();
         let hangul = labels.supports(KEYBOARD_LOCALES[5], 25);
         Self {
             labels,
             hangul,
             grid: Grid::new(p.keyboard_type, p.keyboard_locale),
+            hints_until,
             touch_only,
             controller: None,
             contacts: vec![],
@@ -74,12 +76,18 @@ impl KeyboardView {
             p.footer = format!("{back} Back    {accept} Select");
             p
         } else {
-            let mut p = display::Page::rows(
-                self.grid.title_with_locale(|i| self.locale_name(i)),
-                self.grid.lines(),
-            );
+            // Both live video and input-only screens compare this page to
+            // invalidate their cached overlay even on an idle desktop.
+            let title = if self.hints_until.is_some() {
+                self.grid.title_with_locale(|i| self.locale_name(i))
+            } else {
+                String::new()
+            };
+            let mut p = display::Page::rows(title, self.grid.lines());
             p.selected = self.grid.focus.0;
-            p.footer = if self.touch_only {
+            p.footer = if self.hints_until.is_none() {
+                String::new()
+            } else if self.touch_only {
                 "Tap above to close    Controller and USB input stay in game".into()
             } else {
                 format!("{back} Back    {accept} Key    {delete} Delete    {space} Space    L/R Cursor    + Language    ZL Type")
@@ -114,6 +122,11 @@ impl KeyboardView {
             self.frame = Some(display::Frame::new(mode));
         }
         let frame = self.frame.as_mut()?;
+        if page.title.is_empty() && footer.is_empty() {
+            self.grid
+                .draw_without_header(frame.rgba_mut(), mode.dimensions().0)?;
+            return Some(frame);
+        }
         let y = self.grid.draw_keys(frame.rgba_mut(), mode.dimensions().0)?;
         self.labels.centered(
             frame,
@@ -345,7 +358,7 @@ mod caption_tests {
             keyboard_locale: 5,
             ..Profile::default()
         };
-        let mut keyboard = KeyboardView::new(&profile, false);
+        let mut keyboard = KeyboardView::new(&profile, false, Some(4_000));
         assert!(keyboard
             .page(&profile, None)
             .title

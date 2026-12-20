@@ -68,10 +68,36 @@ fn binding(ids: &[i32]) -> String {
 }
 
 impl View {
-    pub fn sync_keyboard(&mut self, m: &Overlay, touch_only: bool) {
-        self.keyboard = (m.page() == Page::Keyboard)
-            .then(|| keyboard::KeyboardView::new(&m.live().profile, touch_only));
+    pub fn sync_keyboard(&mut self, m: &Overlay, touch_only: bool, now: u64) {
+        self.keyboard = (m.page() == Page::Keyboard).then(|| {
+            keyboard::KeyboardView::new(
+                &m.live().profile,
+                touch_only,
+                Some(now.saturating_add(4_000)),
+            )
+        });
         self.message = None;
+    }
+    pub fn suspend_input(&mut self, m: &Overlay) {
+        // Video recovery clears all input state but does not reopen the keyboard.
+        let keyboard = (m.page() == Page::Keyboard).then(|| {
+            keyboard::KeyboardView::new(
+                &m.live().profile,
+                self.gameplay_keyboard(),
+                self.keyboard.as_ref().and_then(|k| k.hints_until),
+            )
+        });
+        *self = Self {
+            keyboard,
+            ..Self::default()
+        };
+    }
+    pub fn expire_keyboard_hints(&mut self, now: u64) {
+        if let Some(keyboard) = &mut self.keyboard {
+            if keyboard.hints_until.is_some_and(|end| now >= end) {
+                keyboard.hints_until = None;
+            }
+        }
     }
     pub fn gameplay_keyboard(&self) -> bool {
         self.keyboard
