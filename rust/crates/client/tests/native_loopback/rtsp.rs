@@ -131,7 +131,23 @@ impl Server {
                     "Session: 123456;timeout=90\r\nTransport: unicast;server_port={port}\r\n"
                 ));
             }
-            "ANNOUNCE" => assert!(data[..size].starts_with(b"v=0")),
+            "ANNOUNCE" => {
+                assert!(data[..size].starts_with(b"v=0"));
+                let mode = std::str::from_utf8(&data[..size])
+                    .unwrap()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("a=x-nv-video[0].encoderCscMode:"))
+                    .map(str::trim);
+                // Rec. 601 limited on launch, full range on resume.
+                assert_eq!(
+                    mode,
+                    Some(if self.protocol == Protocol::SeparateInput {
+                        "1"
+                    } else {
+                        "0"
+                    })
+                );
+            }
             _ => (),
         }
         write!(socket, "{response}\r\n{sdp}").unwrap();

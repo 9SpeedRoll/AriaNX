@@ -51,6 +51,8 @@ impl Launch<'_> {
             }
         }
         stream.bitrate_kbps = p.bitrate_kbps;
+        // Match the encoder's RTSP color range to the Switch renderer.
+        stream.color_range = i32::from(p.force_full_range_video);
         stream.packet_size = p.resolved_packet_size();
         if route == Route::NetBird {
             stream.packet_size = stream.packet_size.min(1024);
@@ -186,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    fn paired_options_share_even_resolution_precise_fps_and_audio() {
+    fn paired_options_share_even_resolution_precise_fps_audio_and_color_range() {
         let mut host = parse_server_info(include_str!("../../host/tests/server.xml")).unwrap();
         let p = Profile {
             resolution_height: -1,
@@ -233,5 +235,20 @@ mod tests {
         assert_eq!(retry.video_formats, stream::HEVC);
         assert!(p.request_hdr);
         assert_eq!(vibe.apollo.unwrap().app_uuid, app.uuid);
+        assert_eq!(native.color_range, 0);
+        assert_eq!(retry.color_range, 0);
+
+        let full = Profile {
+            force_full_range_video: true,
+            ..p.clone()
+        };
+        let launch = Launch {
+            profile: &full,
+            ..launch
+        };
+        for route in [Route::Direct, Route::Loopback, Route::NetBird] {
+            let (_, native) = launch.plan(&host, route).unwrap();
+            assert_eq!(native.color_range, 1);
+        }
     }
 }

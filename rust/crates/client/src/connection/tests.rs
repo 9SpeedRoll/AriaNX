@@ -25,6 +25,7 @@ fn stop_pumps_on_caller_until_owner_returns_and_joins_once() {
         events: mpsc::sync_channel(EVENT_CAPACITY).1,
         feedback: Arc::new(Feedback::new()),
         ready: Arc::new(OnceLock::new()),
+        accepted: Arc::new(AtomicBool::new(false)),
         lost: Arc::new(OnceLock::new()),
         owner: Some(owner),
     };

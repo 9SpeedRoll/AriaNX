@@ -213,7 +213,10 @@ impl Host {
             } else {
                 client
             };
-            let owner = Connection::start(client.clone(), request(&app), video, audio).unwrap();
+            let mut request = request(&app);
+            // Change the encoder range when rebuilding the stream for resume.
+            request.profile.force_full_range_video = resume;
+            let owner = Connection::start(client.clone(), request, video, audio).unwrap();
             (owner, client, app)
         })
     }
