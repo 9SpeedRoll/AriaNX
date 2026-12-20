@@ -10,7 +10,7 @@ use artemis_display::{Display, Page};
 use artemis_ui::Effect;
 use std::ffi::{c_char, CStr, CString};
 
-const HOME: &str = "sdmc:/switch/Artemis-Switch";
+const HOME: &str = "sdmc:/switch/Aria-Rust";
 
 extern "C" {
     fn artemis_suspend_console() -> bool;
@@ -410,13 +410,9 @@ fn run(args: &[u8]) -> i32 {
     if let Some(status) = crate::updates::recover_startup() {
         return status;
     }
-    if artemis_migration::migrate("sdmc:/switch").is_err() {
-        println!("Could not migrate old settings safely.\nB / +  Exit");
-        while poll() & (PLUS | B) == 0 {}
-        return 1;
-    }
+    // First boot is independent of any other client. Migration is opt-in.
     let Ok(library) = Library::open(HOME) else {
-        println!("Could not load Artemis settings or profiles.\nB / +  Exit");
+        println!("Could not load Aria-Rust settings or profiles.\nB / +  Exit");
         while poll() & (PLUS | B) == 0 {}
         return 1;
     };

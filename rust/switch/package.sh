@@ -4,8 +4,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 source ./options.sh
 switch_options 1 "$@"
-name=Artemis-Switch
-if [[ $lib == artemis_probe ]]; then name=Artemis-Probe; fi
+name=Aria-Rust
+title="Aria-Rust"
+icon=assets/aria-rust.jpg
+if [[ $lib == artemis_probe ]]; then
+    name=Aria-Rust-Probe
+    title="Aria-Rust Probe"
+    icon=assets/aria-rust-probe.jpg
+fi
 : "${DEVKITPRO:?Set DEVKITPRO to your devkitPro root}"
 if command -v cygpath >/dev/null; then
     DEVKITPRO=$(cygpath -u "$DEVKITPRO")
@@ -103,10 +109,10 @@ if [[ $ARTEMIS_SWITCH_TAILSCALE == 1 ]]; then
     }
 fi
 
-"$tools/nacptool" --create "$name" 9SpeedRoll "$version" "$out.nacp"
+"$tools/nacptool" --create "$title" 9SpeedRoll "$version" "$out.nacp"
 # Never replace a completed local build with a partial or invalid package.
 temp=$(mktemp -d "build/$name-XXXXXXXX")
-"$tools/elf2nro" "$out.elf" "$temp/$name.nro" --icon=../../resources/img/moonlight_icon.jpg "--nacp=$out.nacp"
+"$tools/elf2nro" "$out.elf" "$temp/$name.nro" "--icon=$icon" "--nacp=$out.nacp"
 test "$(dd if="$temp/$name.nro" bs=1 skip=16 count=4 2>/dev/null)" = NRO0
 mv -f "$temp/$name.nro" "$out.nro"
 rmdir "$temp"

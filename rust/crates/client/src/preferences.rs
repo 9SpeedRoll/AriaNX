@@ -920,7 +920,7 @@ impl Preferences {
         } else {
             self.menu.render_ascii(WIDTH, HEIGHT)
         };
-        format!("\x1b[2J\x1b[HArtemis Switch\n\n{text}\n")
+        format!("\x1b[2J\x1b[HAria-Rust\n\n{text}\n")
     }
 
     /// Supply raw libnx button downs before handling global exit shortcuts.

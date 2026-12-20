@@ -90,7 +90,7 @@ impl About {
     pub fn new(catalog: &Catalog, version: &str) -> Self {
         let (updates, summary) = labels(catalog.code());
         let title = format!(
-            "Artemis Switch   /   AriaNX v{}   /   9SpeedRoll",
+            "Aria-Rust   /   AriaNX v{}   /   9SpeedRoll",
             version.trim_start_matches('v')
         );
         let mut tabs =
@@ -114,9 +114,9 @@ impl About {
         let about = vec![
             Row::new(updates),
             text(summary),
-            text("Artemis Switch  /  AriaNX  ·  9SpeedRoll"),
+            text("Aria-Rust  /  AriaNX  ·  9SpeedRoll"),
             text("Apollo  ·  Sunshine  ·  Vibepollo"),
-            text("Artemis Switch  ·  GPL-3.0"),
+            text("Aria-Rust  ·  GPL-3.0"),
         ];
         let mut credits = [
             ("XITRIX", "Moonlight-Switch"),
