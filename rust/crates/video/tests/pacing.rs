@@ -70,6 +70,39 @@ fn recoveries_count_runs_and_bucket_from_the_last_miss() {
 }
 
 #[test]
+fn missing_timestamps_do_not_count_as_completed_before_a_miss() {
+    let mut q = FrameQueue::new(1, 60, Pacing::LowLatency);
+    q.push(1, ms(1), None);
+    q.draw(ms(1), None);
+    q.draw(ms(17), None);
+    q.push(
+        2,
+        ms(18),
+        Some(FrameTiming {
+            network_complete: Duration::ZERO,
+            decode_done: ms(16),
+        }),
+    );
+    q.draw(ms(18), None);
+    q.draw(ms(33), None);
+    q.push(
+        3,
+        ms(34),
+        Some(FrameTiming {
+            network_complete: ms(32),
+            decode_done: Duration::ZERO,
+        }),
+    );
+    let (_, timing) = q.draw(ms(34), None).unwrap();
+    assert_eq!(
+        (timing.network_complete, timing.decode_done),
+        (ms(34), ms(34))
+    );
+    let r = q.stats().recoveries;
+    assert_eq!((r.within_2_ms, r.assembled, r.decoded), (2, 0, 1));
+}
+
+#[test]
 fn adaptive_startup_trims_backlogs_and_recovers_from_pause() {
     let mut q = FrameQueue::new(4, 60, Pacing::default());
     assert_eq!((q.capacity(), q.target_depth()), (9, 2));

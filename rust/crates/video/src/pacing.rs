@@ -40,7 +40,9 @@ pub fn present_gate_lead_ms(cost: Option<PresentCost>, jitter_ms: f64) -> f64 {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameTiming {
+    /// Zero marks missing network telemetry and is excluded from miss attribution.
     pub network_complete: Duration,
+    /// As in AVFrameQueue, zero makes push use its timestamp for both stages.
     pub decode_done: Duration,
 }
 
@@ -134,10 +136,12 @@ impl<T> FrameQueue<T> {
     }
 
     pub fn push(&mut self, frame: T, now: Duration, timing: Option<FrameTiming>) {
-        let timing = timing.unwrap_or(FrameTiming {
-            network_complete: now,
-            decode_done: now,
-        });
+        let timing = timing
+            .filter(|t| !t.decode_done.is_zero())
+            .unwrap_or(FrameTiming {
+                network_complete: now,
+                decode_done: now,
+            });
         let deadline = match self.mode {
             Pacing::Adaptive => {
                 self.adaptive.arrivals.record(now, self.fps);
@@ -163,8 +167,9 @@ impl<T> FrameQueue<T> {
             } else {
                 r.later += 1;
             }
-            r.assembled += u64::from(timing.network_complete <= last);
-            r.decoded += u64::from(timing.decode_done <= last);
+            r.assembled +=
+                u64::from(!timing.network_complete.is_zero() && timing.network_complete <= last);
+            r.decoded += u64::from(!timing.decode_done.is_zero() && timing.decode_done <= last);
             r.longest_ms = r
                 .longest_ms
                 .max(now.saturating_sub(first).as_secs_f64() * 1000.0);
