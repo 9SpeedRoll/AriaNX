@@ -21,6 +21,7 @@ impl Console {
                 host,
                 app,
                 from_favorite: false,
+                ..
             } => (*host, Some(app)),
             Effect::Quit { host, app_id } => (*host, App::unique(&prior.apps, *app_id)),
             _ => return Err("Unexpected application action".into()),

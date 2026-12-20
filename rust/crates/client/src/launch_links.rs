@@ -1,8 +1,10 @@
 //! GameStream launch entry points from main_args.cpp and forwarder_maker.cpp.
 //! This layer never saves a host, initiates pairing or sends a request. Use
 //! Pending::host only for a pinned connection and consume the request once.
+#[cfg(any(test, target_os = "horizon"))]
+mod relay;
 mod shortcut;
-pub(crate) use shortcut::create_favorite_forwarder;
+pub(crate) use shortcut::ShortcutSource;
 pub use shortcut::{create_forwarder, from_forwarder};
 
 use crate::address::Address;

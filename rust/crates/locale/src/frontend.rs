@@ -253,7 +253,8 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "Copy settings, hosts and profiles?" => ["Copier réglages, hôtes et profils ?","Einstellungen, Hosts und Profile kopieren?","¿Copiar ajustes, equipos y perfiles?","Copiare impostazioni, host e profili?","設定、ホスト、プロファイルをコピーしますか？","설정, 호스트, 프로필을 복사할까요?","Copiar ajustes, hosts e perfis?","Скопировать настройки, хосты и профили?","复制设置、主机和配置文件？","複製設定、主機和設定檔？"],
         "No keys copied. PIN required." => ["Aucune clé copiée. PIN requis.","Keine Schlüssel kopiert. PIN erforderlich.","Sin copiar claves. Se requiere PIN.","Nessuna chiave copiata. PIN richiesto.","鍵はコピーしません。PIN が必要です。","키는 복사되지 않습니다. PIN이 필요합니다.","Sem copiar chaves. É preciso um PIN.","Ключи не копируются. Нужен PIN.","不复制密钥。需要 PIN。","不複製金鑰。需要 PIN。"],
         "Settings imported. Pair hosts with a PIN." => ["Réglages importés. Associez les hôtes par PIN.","Import abgeschlossen. Hosts per PIN koppeln.","Ajustes importados. Vincula los equipos con PIN.","Impostazioni importate. Associa gli host via PIN.","設定を読み込みました。PIN でペアリングしてください。","설정을 가져왔습니다. PIN으로 연결하세요.","Ajustes importados. Pareie os hosts com PIN.","Настройки импортированы. Подключите хосты по PIN.","设置已导入。请使用 PIN 配对主机。","設定已匯入。請使用 PIN 配對主機。"],
-        "Copies AriaNX-Rust to the SD card." => ["Copie AriaNX-Rust sur la carte SD.","Kopiert AriaNX-Rust auf die SD-Karte.","Copia AriaNX-Rust en la tarjeta SD.","Copia AriaNX-Rust sulla scheda SD.","AriaNX-Rust を SD カードにコピーします。","AriaNX-Rust를 SD 카드에 복사합니다.","Copia o AriaNX-Rust para o cartão SD.","Копирует AriaNX-Rust на SD-карту.","将 AriaNX-Rust 复制到 SD 卡。","將 AriaNX-Rust 複製到 SD 卡。"],
+        "Compact link    X  Standalone copy" => ["Lien compact    X  Copie autonome","Kompakter Link    X  Separate Kopie","Enlace compacto    X  Copia autónoma","Link compatto    X  Copia autonoma","小型リンク    X  単独起動用コピー","간편 링크    X  독립 실행 복사본","Link compacto    X  Cópia autônoma","Короткая ссылка    X  Полная копия","精简链接    X  独立副本","精簡連結    X  獨立副本"],
+        "Standalone copy    X  Compact link" => ["Copie autonome    X  Lien compact","Separate Kopie    X  Kompakter Link","Copia autónoma    X  Enlace compacto","Copia autonoma    X  Link compatto","単独起動用コピー    X  小型リンク","독립 실행 복사본    X  간편 링크","Cópia autônoma    X  Link compacto","Полная копия    X  Короткая ссылка","独立副本    X  精简链接","獨立副本    X  精簡連結"],
         "Add addresses" => ["Ajouter des adresses","Adressen hinzufügen","Añadir direcciones","Aggiungi indirizzi","アドレスを追加","주소 추가","Adicionar endereços","Добавить адреса","添加地址","新增位址"],
         "Host addresses, separated by commas" => ["Adresses d’hôte séparées par des virgules","Hostadressen, durch Kommas getrennt","Direcciones del equipo separadas por comas","Indirizzi host separati da virgole","ホストのアドレス（カンマ区切り）","호스트 주소 (쉼표로 구분)","Endereços do host separados por vírgulas","Адреса хоста через запятую","主机地址，用逗号分隔","主機位址，以逗號分隔"],
         "Host IP on this VPN subnet" => ["IP de l’hôte sur ce sous-réseau VPN","Host-IP im VPN-Subnetz","IP del equipo en esta subred VPN","IP host in questa sottorete VPN","VPN サブネット内のホスト IP","이 VPN 서브넷의 호스트 IP","IP do host nesta sub-rede VPN","IP хоста в этой подсети VPN","此 VPN 子网内的主机 IP","此 VPN 子網內的主機 IP"],
@@ -328,4 +329,25 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         _=>return english,
     };
     crate::APP_LOCALES[2..].iter().position(|(lang,_)| *lang==code).map_or(english,|i| labels[i])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_mode_and_x_hint_are_localized_in_both_directions() {
+        for &(code, _) in &crate::APP_LOCALES[2..] {
+            let c = Catalog::new(code, "").unwrap();
+            let compact = "Compact link    X  Standalone copy";
+            let standalone = "Standalone copy    X  Compact link";
+            let current = c.frontend(compact);
+            let toggled = c.frontend(standalone);
+            assert_ne!(current, compact, "{code}");
+            assert_ne!(toggled, standalone, "{code}");
+            let (link, copy) = current.split_once("    X  ").unwrap();
+            assert_ne!(link, copy, "{code}");
+            assert_eq!(toggled, format!("{copy}    X  {link}"), "{code}");
+        }
+    }
 }
