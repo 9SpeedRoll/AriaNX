@@ -9,8 +9,10 @@ mod manager;
 mod peer;
 pub mod ports;
 mod selection;
+mod stream_ports;
 
 pub use discovery::*;
 pub use manager::*;
 pub use peer::*;
 pub use selection::*;
+pub use stream_ports::StreamPorts;

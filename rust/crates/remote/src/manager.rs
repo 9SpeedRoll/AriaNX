@@ -468,6 +468,8 @@ impl Lease {
             if entry.prepared && self.token.provider != ProviderId::NetBird {
                 return Ok(());
             }
+            // A restart tears down existing listeners even if the new ones fail.
+            entry.prepared = false;
             entry.ports.udp()
         };
         if let Err(reason) = provider.prepare(&self.token, udp) {
@@ -491,8 +493,19 @@ impl Lease {
         Ok(())
     }
 
-    /// Session-scoped counterpart of artemis_proxy_udp_port. A direct address
-    /// must never install a mapping on a concurrently active VPN route.
+    pub(crate) fn check_stream_ready(&self) -> Result<(), RouteError> {
+        self.connect_address()?;
+        let mut state = self.manager.0.state.lock().unwrap();
+        if !state.entry(&self.token).ok_or(RouteError::Stale)?.prepared {
+            return Err(RouteError::Refused(
+                "UDP relays have not been prepared".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// A lease can only provide loopback listeners. Direct sessions handle
+    /// their own advertisements without borrowing a tunnel.
     pub fn proxy_udp_port(
         &self,
         address: &str,
@@ -500,9 +513,9 @@ impl Lease {
         remote: u16,
     ) -> Result<u16, RouteError> {
         if address != LOOPBACK {
-            return Ok(if remote == 0 { local } else { remote });
+            return Err(RouteError::InvalidTarget);
         }
-        self.ensure_port(Protocol::Udp, local, remote)
+        self.map_port(Protocol::Udp, local, remote, true)
     }
 
     /// Returns the local listener to dial for a negotiated destination.
@@ -512,17 +525,27 @@ impl Lease {
         local: u16,
         remote: u16,
     ) -> Result<u16, RouteError> {
+        self.map_port(protocol, local, remote, false)
+    }
+
+    fn map_port(
+        &self,
+        protocol: Protocol,
+        local: u16,
+        remote: u16,
+        require_prepared: bool,
+    ) -> Result<u16, RouteError> {
         let inner = &self.manager.0;
         let mut provider = inner.providers[&self.token.provider].lock().unwrap();
         self.manager.check_binding(provider.as_mut(), &self.token)?;
-        let mut ports = inner
-            .state
-            .lock()
-            .unwrap()
-            .entry(&self.token)
-            .ok_or(RouteError::Stale)?
-            .ports
-            .clone();
+        let mut ports = {
+            let mut state = inner.state.lock().unwrap();
+            let entry = state.entry(&self.token).ok_or(RouteError::Stale)?;
+            if require_prepared && !entry.prepared {
+                return Err(RouteError::Stale);
+            }
+            entry.ports.clone()
+        };
         let mapping = ports.negotiate(protocol, local, remote);
         if mapping.local == 0 {
             return Ok(0);
@@ -530,6 +553,8 @@ impl Lease {
         provider
             .ensure_port(&self.token, mapping)
             .map_err(RouteError::Refused)?;
+        // Mapping may block while credentials or the authenticated peer change.
+        self.manager.check_binding(provider.as_mut(), &self.token)?;
         inner
             .state
             .lock()

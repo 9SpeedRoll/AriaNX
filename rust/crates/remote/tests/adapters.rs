@@ -21,6 +21,7 @@ struct State {
     fail: &'static str,
     offline: bool,
     recycled: bool,
+    recycle_on_map: bool,
     recycle_on_tcp: bool,
     listener: Option<TcpListener>,
 }
@@ -183,7 +184,11 @@ impl NetBirdSession for Session {
         !self.0.fails("udp")
     }
     fn map_port(&mut self, local: u16, remote: u16) {
-        self.0.event(format!("map {local} {remote}"))
+        self.0.event(format!("map {local} {remote}"));
+        let mut state = self.0.state.lock().unwrap();
+        if state.recycle_on_map {
+            state.recycled = true;
+        }
     }
     fn stop_udp(&mut self) {
         self.0.event("stop udp")
@@ -196,6 +201,78 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.0.event("shutdown")
     }
+}
+
+#[test]
+fn stream_guard_uses_the_prepared_wireguard_lease_and_never_passes_through_wan() {
+    let sdk = Fake::default();
+    let manager = sdk.wg(SdkOwner::default());
+    assert_eq!(manager.select(WireGuard, |_| {}), TunnelStatus::Running);
+    let key = format!("{HOST}:51000");
+    let lease = Arc::new(manager.acquire(&key).unwrap().unwrap());
+    assert!(StreamPorts::tunnel(lease.clone()).is_err());
+    lease.prepare_for_streaming().unwrap();
+    let owner = StreamPorts::tunnel(lease).unwrap();
+    assert!(StreamPorts::direct(HOST).is_err());
+    assert!(StreamPorts::resolve(HOST, 47998, 53210).is_err());
+    assert!(!sdk.events().iter().any(|e| e.starts_with("port ")));
+    assert_eq!(StreamPorts::resolve(LOOPBACK, 47998, 53210), Ok(53210));
+    assert!(sdk.events().contains(&format!("port {key} 53210 Udp")));
+    // An SDK refusal cannot send traffic to the negotiated WAN port.
+    sdk.fail("port");
+    assert!(StreamPorts::resolve(LOOPBACK, 48000, 53211).is_err());
+    sdk.fail("");
+    assert!(
+        std::thread::spawn(|| StreamPorts::resolve(LOOPBACK, 47999, 53212))
+            .join()
+            .unwrap()
+            .is_err()
+    );
+    manager.disconnect(|_| {});
+    manager.select(WireGuard, |_| {});
+    let replacement = manager.acquire(&key).unwrap().unwrap();
+    replacement.prepare_for_streaming().unwrap();
+    assert_eq!(
+        StreamPorts::resolve(LOOPBACK, 47999, 53212),
+        Err(RouteError::Stale)
+    );
+    drop(owner);
+    assert!(replacement.is_active());
+    assert!(StreamPorts::resolve(LOOPBACK, 47998, 53210).is_err());
+    let retry = StreamPorts::tunnel(Arc::new(replacement)).unwrap();
+    assert_eq!(StreamPorts::resolve(LOOPBACK, 47999, 53212), Ok(53212));
+    drop(retry);
+    assert!(!manager.has_route());
+}
+
+#[test]
+fn stream_guard_keeps_netbird_listeners_fixed_and_direct_sessions_isolated() {
+    let sdk = Fake::default();
+    let manager = sdk.nb(SdkOwner::default());
+    assert_eq!(manager.select(NetBird, |_| {}), TunnelStatus::Running);
+    let lease = manager
+        .acquire_peer(NetBird, "pc", &format!("{HOST}:51000"))
+        .unwrap();
+    lease.prepare_for_streaming().unwrap();
+    {
+        let _direct = StreamPorts::direct("pc.local").unwrap();
+        assert_eq!(StreamPorts::resolve("pc.local", 48000, 52000), Ok(52000));
+        assert_eq!(StreamPorts::resolve("pc.local", 48000, 0), Ok(48000));
+        assert!(StreamPorts::resolve(LOOPBACK, 48000, 52000).is_err());
+        assert!(!sdk.events().contains(&"map 48000 52000".to_owned()));
+    }
+    let _owner = StreamPorts::tunnel(Arc::new(lease)).unwrap();
+    assert_eq!(StreamPorts::resolve(LOOPBACK, 48000, 52000), Ok(48000));
+    assert!(sdk.events().contains(&"map 48000 52000".to_owned()));
+    assert_eq!(StreamPorts::resolve(LOOPBACK, 48000, 0), Ok(48000));
+    assert!(sdk.events().contains(&"map 48000 51011".to_owned()));
+    sdk.state.lock().unwrap().recycle_on_map = true;
+    assert_eq!(
+        StreamPorts::resolve(LOOPBACK, 47999, 53212),
+        Err(RouteError::WrongPeer)
+    );
+    assert!(sdk.events().contains(&"map 47999 53212".to_owned()));
+    assert!(!manager.has_route());
 }
 
 #[test]
@@ -232,7 +309,10 @@ fn wireguard_custom_port_loopback_and_session_callbacks() {
     assert_eq!(&data, b"fixture");
     route.prepare_for_streaming().unwrap();
     route.prepare_for_streaming().unwrap();
-    assert_eq!(route.proxy_udp_port(HOST, 47998, 52000), Ok(52000));
+    assert_eq!(
+        route.proxy_udp_port(HOST, 47998, 52000),
+        Err(RouteError::InvalidTarget)
+    );
     assert_eq!(route.proxy_udp_port(LOOPBACK, 47998, 52000), Ok(52000));
     drop(route);
     m.disconnect(|_| {});
@@ -435,6 +515,27 @@ fn netbird_pump_fixed_listeners_relaunch_and_shutdown_order() {
         ]
     );
     assert!(m.peers().is_empty());
+}
+
+#[test]
+fn failed_netbird_restart_revokes_udp_readiness_for_shared_leases() {
+    let sdk = Fake::default();
+    let manager = sdk.nb(SdkOwner::default());
+    manager.select(NetBird, |_| {});
+    let lease = Arc::new(manager.acquire_peer(NetBird, "pc", HOST).unwrap());
+    let shared = manager.acquire_peer(NetBird, "pc", HOST).unwrap();
+    lease.prepare_for_streaming().unwrap();
+    let owner = StreamPorts::tunnel(lease.clone()).unwrap();
+    sdk.fail("udp");
+    assert!(shared.prepare_for_streaming().is_err());
+    assert!(StreamPorts::resolve(LOOPBACK, 47998, 53210).is_err());
+    assert!(!sdk.events().iter().any(|e| e.starts_with("map ")));
+    drop(owner);
+    assert!(StreamPorts::tunnel(lease.clone()).is_err());
+    sdk.fail("");
+    shared.prepare_for_streaming().unwrap();
+    let _retry = StreamPorts::tunnel(lease).unwrap();
+    assert_eq!(StreamPorts::resolve(LOOPBACK, 47998, 53210), Ok(47998));
 }
 
 #[test]

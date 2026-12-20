@@ -26,26 +26,36 @@ remote_common="$out-remote-common.a"
 }
 cp "${artemis_libs[0]}" "$remote_common"
 "$arm-ar" t "$remote_common" > "$out-common.members"
-grep -qx 'direct.o' "$out-common.members" || {
-    echo "Expected direct-only UDP hooks in the media archive" >&2
-    exit 1
-}
-"$arm-ar" d "$remote_common" direct.o
+for member in direct.o RtspConnection.o; do
+    grep -Fxq "$member" "$out-common.members" || {
+        echo "Expected $member in the media archive" >&2
+        exit 1
+    }
+done
+"$arm-ar" d "$remote_common" direct.o RtspConnection.o
 "$arm-ar" t "$remote_common" > "$out-remote.members"
-if grep -qx 'direct.o' "$out-remote.members"; then
-    echo "Direct-only callback object still present in the remote media archive" >&2
+if grep -Exq 'direct\.o|RtspConnection\.o' "$out-remote.members"; then
+    echo "Unexpected direct-only objects in the remote media archive" >&2
     exit 1
 fi
 
-# Never shadow a lease-aware mapper in a later Rust codegen unit. The
-# linker's first scan may not pull that unit until common requests it.
+# A missing Rust callback must never silently select the direct path.
 "$arm-nm" -g --defined-only "$archive" > "$out-rust.symbols"
 grep -Eq ' T artemis_main[[:space:]]*$' "$out-rust.symbols"
 if ! grep -Eq ' T artemis_proxy_udp_port[[:space:]]*$' "$out-rust.symbols"; then
-    "$arm-gcc" "${cflags[@]}" -c remote/ports.c -o "$out-remote-ports.o"
-    media_objects+=("$out-remote-ports.o")
+    echo "Missing Rust session UDP mapper" >&2
+    exit 1
 fi
-media_objects+=("${remote_objects[@]}")
+# Only the remote copy needs the checked SETUP calls. Preserve the pinned
+# media source, flags and cache for the ordinary LAN build.
+perl remote/rtsp.pl "$staged/src/RtspConnection.c" > "$out-rtsp.c"
+# The SDK also ships ENet, with an incompatible address and host API.
+"$arm-gcc" "-I$staged/src" "-I$staged/enet/include" "${remote_flags[@]}" \
+    -std=gnu11 -DUSE_MBEDTLS -DHAS_SOCKLEN_T -DHAS_POLL \
+    -DHAS_FCNTL -DHAS_INET_PTON -DHAS_INET_NTOP -DHAS_GETADDRINFO -DHAS_GETNAMEINFO \
+    -DHAS_MSGHDR_FLAGS "-I$staged/nanors" \
+    "-I$staged/nanors/deps" "-I$staged/nanors/deps/obl" -c "$out-rtsp.c" -o "$out-rtsp.o"
+media_objects+=("${remote_objects[@]}" "$out-rtsp.o")
 artemis_libs[0]="$remote_common"
 artemis_libs+=("${remote_libs[@]}")
 
