@@ -316,6 +316,7 @@ impl Endpoint {
             endpoint: self.clone(),
             transport: pinned,
             info,
+            probed_kind: None,
         })
     }
 }
@@ -325,6 +326,9 @@ pub struct Connected<T: Transport> {
     endpoint: Endpoint,
     transport: T,
     info: ServerInfo,
+    // Bound to this pinned connection and its worker/restart clones. A new
+    // connection must earn its own hint, even for the same saved address.
+    probed_kind: Option<host::HostKind>,
 }
 
 #[cfg(any(target_os = "horizon", test))]
@@ -361,6 +365,19 @@ impl<T: Transport> Connected<T> {
     }
     pub fn info(&self) -> &ServerInfo {
         &self.info
+    }
+
+    fn narrow_inferred_apollo(&mut self) {
+        use host::HostKind::{Apollo, Punktfunk, Vibeshine};
+        let Some(kind @ (Vibeshine | Punktfunk)) = self.probed_kind else {
+            return;
+        };
+        // Probe eligibility excludes explicit GameStream branding and relays.
+        // Only replace inferred Apollo, never upgrade ordinary Sunshine to
+        // Vibeshine's extended launch or grant permissions from web metadata.
+        if self.info.kind == Apollo && !self.info.identity_probes(self.route()).is_empty() {
+            self.info.kind = kind;
+        }
     }
 
     /// The stream worker confirmed that this app started. Mirror the running
@@ -490,6 +507,7 @@ impl<T: Transport> Connected<T> {
             return Err("Host session changed. Refresh and try again.".into());
         }
         self.info = fresh;
+        self.narrow_inferred_apollo();
         Ok(())
     }
 

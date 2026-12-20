@@ -267,8 +267,8 @@ pub struct Target {
 pub struct Applications {
     pub host: Connected<Desktop>,
     pub apps: Vec<App>,
-    /// Display and web-console hint only. Never changes authenticated commands,
-    /// controller permissions, stream negotiation or endpoint selection.
+    /// Display and web-console hint. The connection separately uses a pinned
+    /// contradiction to veto inferred Apollo capabilities, never to grant them.
     pub identity: Option<artemis_host::HostIdentity>,
 }
 
@@ -285,6 +285,8 @@ impl Target {
 
     pub fn applications_cancellable(&self, cancel: &Cancellation) -> Result<Applications> {
         let (host, apps) = self.applications_with(&self.authenticated(cancel)?, cancel)?;
+        #[cfg(target_os = "horizon")]
+        let mut host = host;
         #[cfg(target_os = "horizon")]
         let identity = host.identify(cancel)?;
         #[cfg(not(target_os = "horizon"))]
