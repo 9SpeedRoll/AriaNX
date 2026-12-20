@@ -2,8 +2,7 @@
 # Build only the Rust archive. The platform front end provides libnx and packages the NRO.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-nightly=nightly-2026-10-26
-revision=ff30ca80c01dcaed260f4284a8157c63352dae9f
+source switch/toolchain.sh
 target=aarch64-nintendo-switch-newlib
 source switch/options.sh
 switch_options 0 "$@"
@@ -22,7 +21,7 @@ test -f "$src/Cargo.lock" || { echo "Install rust-src for $nightly" >&2; exit 1;
 
 cache="$PWD/switch/build"
 mkdir -p "$cache"
-std="$cache/$nightly-$revision"
+std="$cache/$std_cache"
 if [[ ! -f "$std/ready" ]]; then
     # Extract only the target, std patch, and ABI definitions from the pinned commit.
     repo="$cache/abi.git"
@@ -38,6 +37,7 @@ if [[ ! -f "$std/ready" ]]; then
         cd "$prep"
         # Keep std's parallelism fallback. The optional CPU count hook needs an unrelated shim.
         git -c core.autocrlf=false apply --exclude='*library/std/src/sys/thread/unix.rs' switch/std/std.patch
+        tr -d '\r' < "$abi_patch" | git -c core.autocrlf=false apply
         sed -i 's|@SWITCH_DIR@|../switch|g' library/Cargo.toml
         # Resolve std against the Switch ABI, not the stock Horizon (3DS) layout.
         grep -A1 '^name = "libc"' library/Cargo.lock | grep -q '^version = "0.2.191"$'
@@ -50,6 +50,25 @@ export __CARGO_TESTS_ONLY_SRC_ROOT
 __CARGO_TESTS_ONLY_SRC_ROOT=$(native_path "$std/library")
 export CARGO_TARGET_AARCH64_NINTENDO_SWITCH_NEWLIB_RUSTFLAGS='-Ctarget-cpu=cortex-a57 --cfg=getrandom_backend="custom"'
 out="$cache/target"
+if [[ ${ARTEMIS_CHECK_ABI:-0} == 1 ]]; then
+    # Check the same patched sources as std, isolated from application dependencies.
+    mkdir -p "$std/abi"
+    cat > "$std/abi/Cargo.toml" <<'EOF'
+[workspace]
+[package]
+name = "artemis-abi"
+version = "0.0.0"
+edition = "2021"
+[lib]
+path = "abi.rs"
+[dependencies]
+libc = { path = "../switch/patches/libc-0.2.191", default-features = false }
+EOF
+    perl switch/abi.pl "$cache/abi.bin" > "$std/abi/abi.rs"
+    rustup run "$nightly" cargo check -Zbuild-std=core -Zjson-target-spec \
+        --manifest-path "$(native_path "$std/abi/Cargo.toml")" --release \
+        --target "$(native_path "$std/switch/$target.json")" --target-dir "$(native_path "$out")"
+fi
 args=(--manifest-path "$manifest" --locked -Zjson-target-spec --target "$(native_path "$std/switch/$target.json")")
 if [[ $ARTEMIS_SWITCH_TLS == 1 ]]; then
     source switch/tls/enable.sh

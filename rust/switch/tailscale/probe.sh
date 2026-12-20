@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 : "${DEVKITPRO:?Set DEVKITPRO to the Switch SDK}"
 target=aarch64-nintendo-switch-newlib
-std=${ARTEMIS_STD:-../build/nightly-2026-10-26-ff30ca80c01dcaed260f4284a8157c63352dae9f}
+source ../toolchain.sh
+std=${ARTEMIS_STD:-../build/$std_cache}
 if command -v cygpath >/dev/null; then
     std=$(cygpath -u "$std")
     DEVKITPRO=$(cygpath -u "$DEVKITPRO")
@@ -18,7 +19,7 @@ bash prepare.sh --cached
 export __CARGO_TESTS_ONLY_SRC_ROOT
 __CARGO_TESTS_ONLY_SRC_ROOT=$(native_path "$std/library")
 export CARGO_TARGET_AARCH64_NINTENDO_SWITCH_NEWLIB_RUSTFLAGS='-Ctarget-cpu=cortex-a57 --cfg=getrandom_backend="custom"'
-cargo=(rustup run nightly-2026-10-26 cargo)
+cargo=(rustup run "$nightly" cargo)
 args=(--locked --features live,probe -Zjson-target-spec --target "$(native_path "$std/switch/$target.json")")
 deps=$("${cargo[@]}" tree "${args[@]}" --edges normal --prefix none)
 if grep -q '^libc v' <<< "$deps"; then echo "Stock libc in Horizon dependency graph"; exit 1; fi

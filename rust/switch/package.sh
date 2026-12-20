@@ -27,6 +27,9 @@ if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
 else
     cflags+=(-mtp=soft)
 fi
+# Reject mismatched newlib definitions before building the client.
+perl abi.pl | "$arm-gcc" "${cflags[@]}" -x c -c - -o build/abi.o
+"$arm-objcopy" -O binary -j .artemis_abi build/abi.o build/abi.bin
 media_objects=()
 artemis_libs=()
 if [[ $lib == artemis_client ]]; then
@@ -43,7 +46,7 @@ export ARTEMIS_VERSION="$version"
 if [[ $ARTEMIS_SWITCH_TAILSCALE == 1 ]]; then
     source tailscale/native.sh
 fi
-bash archive.sh "$@"
+ARTEMIS_CHECK_ABI=1 bash archive.sh "$@"
 if [[ $ARTEMIS_SWITCH_MEDIA == 1 &&
       ( $ARTEMIS_SWITCH_REMOTE == 1 || $ARTEMIS_SWITCH_TAILSCALE == 1 ) ]]; then
     source remote/combine.sh
