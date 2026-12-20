@@ -31,15 +31,21 @@ pub fn profile_export_allowed(path: &Path) -> bool {
         return false;
     };
     !settings_document(path)
-        && !raw.split(['/', '\\', ':']).any(|part| {
-            let name = part.trim_end_matches(['.', ' ']);
+        && !raw.rsplit(['/', '\\', ':']).skip(1).any(|part| {
+            // Both recovery mechanisms reject any unexpected directory
+            // entries. Even creating an unrelated file can block recovery.
+            let name = part.trim_end_matches(['.', ' ']).to_ascii_lowercase();
             part.trim_end_matches(' ') == ".."
-                || name
-                    .get(.."Aria-Rust-".len())
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Aria-Rust-"))
-                || ["Artemis-Switch", "AriaNX", "Artemis-NX", "Moonlight-Switch"]
-                    .iter()
-                    .any(|legacy| name.eq_ignore_ascii_case(legacy))
+                || name.ends_with(".artemis-swap")
+                || name.starts_with("aria-rust-")
+                || matches!(
+                    name.as_str(),
+                    "artemis-switch"
+                        | "arianx"
+                        | "artemis-nx"
+                        | "moonlight-switch"
+                        | "aria-rust.nro.update"
+                )
         })
 }
 

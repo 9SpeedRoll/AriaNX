@@ -319,6 +319,23 @@ fn export_protects_shortcuts_and_confirms_a_recoverable_document() {
     fs::create_dir(&swap).unwrap();
     fs::write(swap.join("artemis-v1"), b"").unwrap();
     fs::write(swap.join("previous"), b"original").unwrap();
+    for folder in [
+        swap.clone(),
+        h.home.join("SETTINGS.JSON.ARTEMIS-SWAP. /nested"),
+        h.home.join("ARIA-RUST.NRO.UPDATE"),
+    ] {
+        assert!(matches!(h.send(&mut m, Accept), Signal::File(_)));
+        assert!(m
+            .input(
+                File(folder.join("profile.json")),
+                &mut h.s,
+                &mut h.p,
+                &h.home
+            )
+            .is_err());
+        assert!(!folder.join("profile.json").exists());
+    }
+    assert!(artemis_settings::open_saved(&file).unwrap().is_some());
     assert!(matches!(h.send(&mut m, Accept), Signal::File(_)));
     h.stay(&mut m, [File(file.clone()), Accept]); // Cancel is selected.
     assert!(!file.exists());
