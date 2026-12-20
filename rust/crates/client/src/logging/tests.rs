@@ -83,6 +83,13 @@ fn netbird_watchdog_only_records_opted_in_counters_to_vpn_log() {
         "(file not found)"
     );
     logs.netbird_report(healthy);
+    // The nonblocking producer may skip a record if the drain holds the
+    // queue lock. Finish the first write before checking the second severity.
+    let first = logs.review("1").unwrap();
+    assert!(first
+        .text(LogFile::Vpn)
+        .unwrap()
+        .contains("[INFO] [NetBird]"));
     logs.netbird_report(NetBirdPumpReport {
         max_gap_ms: 5000,
         sample: None,
