@@ -27,6 +27,11 @@ use tsnx_core::{
 };
 use zeroize::Zeroizing;
 
+#[path = "status.rs"]
+mod status;
+use status::Tracking;
+pub use status::{Control, Monitor, Report, Transport};
+
 const _: () = assert!(CAPABILITY_VERSION as u32 == CAPABILITY);
 
 /// Explicit application configuration. No environment or account discovery.
@@ -231,6 +236,7 @@ impl Provider for RustProvider {
                 };
                 let mut driver = Driver {
                     engine,
+                    tracking: Tracking::new(launch.monitor),
                     login: launch.prompt,
                     network,
                     dir: Directory::default(),
@@ -315,6 +321,7 @@ impl Provider for RustProvider {
 
 struct Driver {
     engine: Engine,
+    tracking: Tracking,
     login: Option<Prompt>,
     network: Network,
     dir: Directory,
@@ -345,10 +352,14 @@ impl Driver {
     fn command(&mut self, c: Command, now: Tick) -> Reply {
         match c {
             Command::Link(online) => {
+                self.tracking.offline = !online;
+                self.tracking.since = now;
+                self.tracking.recent = None;
                 self.network.advertise(&mut self.engine, online, now);
                 if online {
                     self.engine.network_up(now);
                 }
+                self.publish_status();
             }
             Command::Verify(target) => {
                 let (_, key) = self.resolve(&target).ok_or("stale Tailscale peer")?;
@@ -364,7 +375,9 @@ impl Driver {
                 }
                 let mut relay = Relay::new(host);
                 relay.bind(self.engine.net(), &ports)?;
+                self.tracking.recent = None;
                 self.active = Some((target, key, relay));
+                self.publish_status();
             }
             Command::Ports(target, ports) => {
                 let (_, key) = self.resolve(&target).ok_or("stale Tailscale peer")?;
@@ -380,7 +393,9 @@ impl Driver {
                     .as_ref()
                     .is_some_and(|(active, _, _)| active == &target)
                 {
+                    self.tracking.recent = self.active.as_ref().map(|(_, key, _)| *key);
                     self.stop_route();
+                    self.publish_status();
                 }
             }
         }
@@ -428,33 +443,65 @@ impl Driver {
         save: &mut impl FnMut(Key) -> Result<(), &'static str>,
     ) -> bool {
         let keep_running = match event {
+            Event::Control(up) => {
+                self.tracking.control = if up {
+                    Control::Connected
+                } else {
+                    Control::Retrying
+                };
+                true
+            }
             Event::Map(json) => {
                 self.login.as_ref().is_none_or(Prompt::authorized) && self.update(&json)
             }
             Event::NodeKeyChanged => save(self.engine.node_private_key()).is_ok(),
             Event::LoginUrl(url) => {
                 let url = Zeroizing::new(url);
-                self.login.as_ref().is_some_and(|login| login.publish(url))
+                let waiting = self.login.as_ref().is_some_and(|login| login.publish(url));
+                self.tracking.control = if waiting {
+                    Control::Approval
+                } else {
+                    Control::SignInRequired
+                };
+                waiting
             }
-            Event::Authorized => self.login.as_ref().is_none_or(Prompt::approve),
+            Event::Authorized => {
+                if self.tracking.control == Control::Approval {
+                    self.tracking.control = Control::Connecting;
+                }
+                self.login.as_ref().is_none_or(Prompt::approve)
+            }
             Event::Error(e) => {
                 // Keep the engine's retry policy for transient control failures.
-                !e.starts_with("netmap:")
-                    && !matches!(
-                        e.strip_prefix("control: register: "),
+                if let Some(reason) = e.strip_prefix("control: ") {
+                    let denied = matches!(
+                        reason.strip_prefix("register: "),
                         Some(
                             "refused" | "HTTP 401" | "HTTP 403" | "not authorized and no login URL"
                         )
-                    )
+                    );
+                    self.tracking.control = if denied {
+                        Control::SignInRequired
+                    } else {
+                        Control::Retrying
+                    };
+                    !denied
+                } else {
+                    !e.starts_with("netmap:")
+                }
             }
-            _ => true,
+            Event::PeerPath { .. } => true,
+            _ => return true,
         };
         if !keep_running {
             self.fail();
+        } else {
+            self.publish_status();
         }
         keep_running
     }
     fn fail(&mut self) {
+        self.tracking.stop();
         if let Some(login) = &self.login {
             login.fail();
         }
@@ -471,6 +518,7 @@ impl Driver {
         mut save: impl FnMut(Key) -> Result<(), &'static str>,
     ) {
         let clock = Instant::now();
+        let mut next_status = Tick::from_nanos(0);
         self.network
             .advertise(&mut self.engine, true, Tick::from_nanos(0));
         'drive: loop {
@@ -485,6 +533,11 @@ impl Driver {
                 if !self.handle_event(event, &mut save) {
                     break 'drive;
                 }
+            }
+            // A trusted path or RTT can expire without an engine event.
+            if now >= next_status {
+                self.publish_status();
+                next_status = now + Duration::from_secs(1);
             }
             let wait = if let Some((_, _, relay)) = &mut self.active {
                 relay.pump(self.engine.net());
@@ -501,6 +554,7 @@ impl Driver {
                 Err(RecvTimeoutError::Timeout) => {}
             }
         }
+        self.tracking.stop();
         self.stop_route();
     }
 }
@@ -565,6 +619,7 @@ mod tests {
         let engine = create_engine(&cfg, &id, None).unwrap();
         Driver {
             engine,
+            tracking: Tracking::new(Monitor::default()),
             login: None,
             network: Network::new(false).unwrap(),
             dir: Directory::default(),
@@ -622,6 +677,8 @@ mod tests {
             .unwrap()
             .is_none());
         d.login = launch.prompt;
+        let monitor = launch.monitor;
+        d.tracking = Tracking::new(monitor.clone());
         assert_eq!(handle.status(), LoginStatus::Starting);
         assert!(d.handle_event(
             Event::Error("control: register: HTTP 503".into()),
@@ -631,12 +688,14 @@ mod tests {
             let url = format!("https://control.example.invalid/a/{path}");
             assert!(d.handle_event(Event::LoginUrl(url.clone()), &mut |_| Ok(())));
             assert_eq!(handle.status(), LoginStatus::Waiting);
+            assert_eq!(monitor.read().control, Control::Approval);
             assert_eq!(handle.take_url().unwrap().as_str(), url);
             assert!(handle.take_url().is_none());
             assert!(!d.snapshots.lock().unwrap().failed);
             assert!(d.snapshots.lock().unwrap().latest.is_none());
         }
         assert!(d.handle_event(Event::Authorized, &mut |_| Ok(())));
+        assert_eq!(monitor.read().control, Control::Connecting);
         assert_eq!(handle.status(), LoginStatus::Authorized);
         handle.cancel();
         assert_eq!(handle.status(), LoginStatus::Authorized);
@@ -696,6 +755,88 @@ mod tests {
             assert!(!d.handle_event(event, &mut |_| Err("write failed")));
             assert!(d.snapshots.lock().unwrap().failed);
         }
+    }
+
+    #[test]
+    fn sign_in_required_survives_worker_cleanup_without_revealing_the_challenge() {
+        for event in [
+            Event::LoginUrl("https://example.invalid/private-fixture".into()),
+            Event::Error("control: register: HTTP 403".into()),
+        ] {
+            let mut d = fixture();
+            assert!(!d.handle_event(event, &mut |_| Ok(())));
+            d.tracking.stop();
+            assert_eq!(
+                d.tracking.monitor.read(),
+                Report {
+                    control: Control::SignInRequired,
+                    ..Report::default()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn selected_peer_status_tracks_expiry_reconnect_and_link_changes_offline() {
+        let mut d = fixture();
+        let report = d.tracking.monitor.clone();
+        let json = br#"{"Node":{"Addresses":["127.0.0.1/32"]},"Peers":[
+            {"ID":1,"StableID":"pc","Name":"same.first.invalid","Online":true,
+             "Key":"nodekey:0707070707070707070707070707070707070707070707070707070707070707",
+             "Addresses":["127.0.0.2/32"]},
+            {"ID":2,"StableID":"other","Name":"same.second.invalid","Online":true,
+             "Key":"nodekey:0808080808080808080808080808080808080808080808080808080808080808",
+             "Addresses":["127.0.0.3/32"]}]}"#;
+        d.engine.fixture_map(json).unwrap();
+        assert!(d.update(json));
+        let peers = d.snapshots.lock().unwrap().latest.take().unwrap().peers;
+        let target = Routes::Tailscale(&peers)
+            .resolve("127.0.0.2", None)
+            .unwrap();
+        let (ip, key) = d.resolve(&target).unwrap();
+        d.active = Some((target.clone(), key, Relay::new(ip)));
+        let tick = |s| Tick::from_nanos(s * 1_000_000_000u64);
+        let endpoint = Some((Ipv4Addr::LOCALHOST, 9999).into());
+        d.engine.fixture_path(2, tick(1), endpoint);
+        assert!(d.handle_event(Event::Control(true), &mut |_| Ok(())));
+        assert_eq!(report.read().transport, None);
+        d.engine.fixture_path(1, tick(2), endpoint);
+        assert!(d.handle_event(Event::Control(false), &mut |_| Ok(())));
+        assert_eq!(
+            report.read(),
+            Report {
+                control: Control::Retrying,
+                transport: Some(Transport::Direct),
+                recent: false,
+                rtt_ms: Some(4),
+            }
+        );
+        d.command(Command::Verify(target.clone()), tick(2)).unwrap();
+        assert!(d.handle_event(Event::Control(true), &mut |_| Ok(())));
+        assert_eq!(report.read().control, Control::Connected);
+        // Only advance the engine clock through a second peer. No UDP or
+        // control traffic is sent, and a selected DERP region isn't proof
+        // that the relay is connected.
+        d.engine.fixture_path(2, tick(9), endpoint);
+        d.publish_status();
+        assert_eq!(report.read().transport, Some(Transport::WaitingForRelay));
+        assert_eq!(report.read().rtt_ms, None);
+        d.engine.fixture_path(1, tick(10), endpoint);
+        d.command(Command::Link(false), tick(11)).unwrap();
+        assert_eq!(report.read().control, Control::Offline);
+        assert_eq!(report.read().transport, None);
+        d.command(Command::Link(true), tick(12)).unwrap();
+        assert_eq!(report.read().transport, None);
+        d.engine.fixture_path(1, tick(13), endpoint);
+        d.command(Command::Release(target), tick(13)).unwrap();
+        assert!(report.read().recent);
+        assert_eq!(report.read().transport, Some(Transport::Direct));
+        d.engine.fixture_path(2, tick(60), endpoint);
+        d.publish_status();
+        assert_eq!(report.read().transport, None);
+        d.fail();
+        assert_eq!(report.read().control, Control::Stopped);
+        assert_eq!(Launch::default().monitor().read(), Report::default());
     }
 
     #[test]

@@ -9,7 +9,7 @@ pub use login::{
 #[cfg(feature = "live")]
 mod runtime;
 #[cfg(feature = "live")]
-pub use runtime::{probe, Config, RustProvider};
+pub use runtime::{probe, Config, Control, Monitor, Report, RustProvider, Transport};
 #[cfg(all(feature = "probe", feature = "live", target_os = "horizon"))]
 #[no_mangle]
 pub extern "C" fn artemis_main(_: i32, _: *const *const std::ffi::c_char) -> i32 {

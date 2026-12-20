@@ -9,6 +9,9 @@ use artemis_remote::{
 };
 use artemis_settings::GlobalSettings;
 use artemis_ui::{Capabilities, Effect, Label, MeshStatus};
+#[cfg(feature = "switch-tailscale")]
+#[path = "tailscale_status.rs"]
+mod tailscale_status;
 use std::{
     net::Ipv4Addr,
     path::{Path, PathBuf},
@@ -373,6 +376,8 @@ fn reset_ice(manager: &Manager) {
 
 fn run(manager: Manager, slot: Slot, snapshot: Shared, rx: mpsc::Receiver<Command>) {
     let mut current = 0;
+    #[cfg(feature = "switch-tailscale")]
+    let mut monitor = None;
     loop {
         let command = rx.recv_timeout(Duration::from_secs(1));
         if snapshot.lock().unwrap().closed {
@@ -385,6 +390,13 @@ fn run(manager: Manager, slot: Slot, snapshot: Shared, rx: mpsc::Receiver<Comman
                 }
                 current = generation;
                 reset_ice(&manager);
+                #[cfg(feature = "switch-tailscale")]
+                {
+                    monitor = settings
+                        .tailscale
+                        .as_ref()
+                        .map(|(_, launch)| launch.monitor());
+                }
                 *slot.lock().unwrap() = *settings;
                 if id == ProviderId::Off {
                     manager.disconnect(|_| {});
@@ -419,6 +431,10 @@ fn run(manager: Manager, slot: Slot, snapshot: Shared, rx: mpsc::Receiver<Comman
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         let (mut status, candidates, waiting_for_routes) = refresh(&manager);
+        #[cfg(feature = "switch-tailscale")]
+        if let Some(monitor) = &monitor {
+            tailscale_status::apply(&mut status, monitor.read(), waiting_for_routes);
+        }
         let mut state = snapshot.lock().unwrap();
         if state.generation == current && !state.closed {
             status.default_wireguard_path = state.status.default_wireguard_path.clone();
@@ -475,6 +491,10 @@ fn refresh(manager: &Manager) -> (MeshStatus, Vec<DiscoveryCandidate>, bool) {
         TunnelStatus::Error(reason) => {
             // Provider errors can contain arbitrary SDK text. Never render it.
             status.last_error = Some(match reason.as_str() {
+                #[cfg(feature = "switch-tailscale")]
+                _ if manager.selection().provider == ProviderId::Tailscale => {
+                    tailscale_status::startup_error(&reason)
+                }
                 "artemis/settings/wireguard_error_unreadable" => {
                     Label::Key("artemis/settings/wireguard_error_unreadable")
                 }

@@ -31,11 +31,17 @@ pub fn change_protection(
 /// Consumed once by the lifecycle worker. Default preserves configured file login.
 #[derive(Default)]
 pub struct Launch {
+    pub(crate) monitor: crate::Monitor,
     pub(crate) password: Option<Zeroizing<Vec<u8>>>,
     one_off: Option<Zeroizing<String>>,
     pub(crate) prompt: Option<Prompt>,
 }
 impl Launch {
+    /// Observe only this selection, including while control reconnects.
+    pub fn monitor(&self) -> crate::Monitor {
+        self.monitor.clone()
+    }
+
     pub fn one_off(key: Zeroizing<String>) -> Self {
         Self {
             one_off: Some(key),

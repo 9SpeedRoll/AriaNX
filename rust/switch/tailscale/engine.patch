@@ -117,3 +117,69 @@
 +                let addrs: Vec<_> = core::iter::once(v4.addr).chain(v6.map(|p| p.addr)).collect();
                  if self.net.addresses() != addrs {
                      self.net.set_addresses(&addrs);
+--- a/crates/tsnx-core/src/engine/magic.rs
++++ b/crates/tsnx-core/src/engine/magic.rs
+@@ -114,3 +114,3 @@
+-    #[cfg(test)]
++    #[cfg(any(test, feature = "artemis-fixtures"))]
+     pub(super) fn for_test(last_active: Option<Instant>, direct: Option<(SocketAddr, Instant)>) -> Self {
+         let best = direct.map(|(addr, confirmed)| BestAddr { addr, latency: Duration::from_millis(4), confirmed });
+@@ -197,3 +197,43 @@
+ impl Engine {
++    #[cfg(feature = "artemis-fixtures")]
++    pub fn fixture_path(&mut self, id: i64, at: Instant, direct: Option<SocketAddr>) {
++        self.peers.get_mut(&id).unwrap().path = PathState::for_test(Some(at), direct.map(|addr| (addr, at)));
++        self.now = at;
++    }
++
++    /// Inspect the selected node without matching or exporting its DNS name.
++    /// Only show traffic and measurements from the current network.
++    pub fn artemis_path(&self, key: &[u8; 32], since: Instant) -> Option<(Path, Option<Duration>, bool)> {
++        let p = self.peers.get(self.by_key.get(key)?)?;
++        if p.path.last_active? < since || !p.path.active(self.now) {
++            return None;
++        }
++        let (path, mut latency) = self.path_of(p);
++        let ready = match path {
++            Path::Direct => p.path.best?.confirmed >= since,
++            Path::PeerRelay => since == Instant::from_nanos(0) || self.now.saturating_duration_since(since) >= TRUST_UDP_ADDR,
++            Path::Derp(region) => {
++                if p.path.relay_latency.is_some_and(|(_, at)| at < since) {
++                    latency = None;
++                }
++                self.derps.get(&region).and_then(|d| d.client.as_ref()).is_some_and(|c| c.is_ready())
++            }
++        };
++        Some((path, latency, ready))
++    }
++
++    fn path_of(&self, p: &super::Peer) -> (Path, Option<Duration>) {
++        let now = self.now;
++        let peer_relay = p.path.relay.as_ref().filter(|r| r.trusted(now).is_some());
++        match (p.path.trusted(now), peer_relay) {
++            (Some(_), _) => (Path::Direct, p.path.best.map(|b| b.latency)),
++            (None, Some(r)) => (Path::PeerRelay, r.latency()),
++            (None, None) => {
++                let fresh = p.path.relay_latency.filter(|(_, at)| now.saturating_duration_since(*at) < RELAY_LATENCY_FRESH);
++                (Path::Derp(p.home_derp.or(self.home_derp).unwrap_or(0)), fresh.map(|(l, _)| l))
++            }
++        }
++    }
++
+     /// Peers we've sent to in the last SESSION_ACTIVE, most recent first.
+     pub fn active_peers(&self) -> Vec<ActivePeer<'_>> {
+@@ -204,13 +244,5 @@
+             .filter(|p| p.path.active(now))
+             .filter_map(|p| {
+-                let peer_relay = p.path.relay.as_ref().filter(|r| r.trusted(now).is_some());
+-                let (path, latency) = match (p.path.trusted(now), peer_relay) {
+-                    (Some(_), _) => (Path::Direct, p.path.best.map(|b| b.latency)),
+-                    (None, Some(r)) => (Path::PeerRelay, r.latency()),
+-                    (None, None) => {
+-                        let fresh = p.path.relay_latency.filter(|(_, at)| now.saturating_duration_since(*at) < RELAY_LATENCY_FRESH);
+-                        (Path::Derp(p.home_derp.or(self.home_derp).unwrap_or(0)), fresh.map(|(l, _)| l))
+-                    }
+-                };
++                let (path, latency) = self.path_of(p);
+                 let name = p.name.split('.').next().unwrap_or_default();
+                 Some((p.path.last_active?, ActivePeer { name, path, latency }))
