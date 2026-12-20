@@ -58,7 +58,7 @@ if ! grep -Eq ' T artemis_proxy_udp_port[[:space:]]*$' "$out-rust.symbols"; then
 fi
 # Only the remote copy needs the checked SETUP calls. Preserve the pinned
 # media source, flags and cache for the ordinary LAN build.
-perl remote/rtsp.pl "$staged/src/RtspConnection.c" > "$out-rtsp.c"
+perl remote/rtsp.pl "$staged/stage/RtspConnection.c" > "$out-rtsp.c"
 # The SDK also ships ENet, with an incompatible address and host API.
 "$arm-gcc" "-I$staged/src" "-I$staged/enet/include" "${remote_flags[@]}" \
     -std=gnu11 -DUSE_MBEDTLS -DHAS_SOCKLEN_T -DHAS_POLL \

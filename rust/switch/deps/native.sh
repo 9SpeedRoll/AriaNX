@@ -75,9 +75,12 @@ if [[ ! -f "$staged/libmoonlight.a" ]]; then
         # Use relative CMake definitions so Git Bash cannot mangle drive letters.
         # The script checks the patched header and Connection.c before generation.
         "$cmake_exe" -DML_SOURCE=. -DSTAGE_DIR=stage -P "$stage_script"
-        sources=(stage/ArtemisConnection.c stage/ArtemisInputStream.c)
+        sources=(stage/ArtemisConnection.c stage/ArtemisInputStream.c stage/RtspConnection.c)
         for file in src/*.c; do
-            if [[ "$file" != src/Connection.c && "$file" != src/InputStream.c ]]; then sources+=("$file"); fi
+            case "$file" in
+                src/Connection.c|src/InputStream.c|src/RtspConnection.c) continue ;;
+            esac
+            sources+=("$file")
         done
         flags=(-std=gnu11 -O2 -fPIC -ffunction-sections -fdata-sections -march=armv8-a+crc+crypto
                -DNDEBUG -D__SWITCH__ -DUSE_MBEDTLS -DHAS_SOCKLEN_T -DHAS_POLL -DHAS_FCNTL

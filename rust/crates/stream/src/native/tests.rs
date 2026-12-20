@@ -272,7 +272,7 @@ fn attempt(
 // A real LiStartConnection against a rejecting loopback RTSP server. Allow
 // optional TCP reachability probes that send no bytes before disconnecting.
 fn rejected_start(delay_termination: bool) {
-    let (listener, port) = loop {
+    let listen = || loop {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         // The well-known port would also probe unrelated services.
@@ -280,11 +280,23 @@ fn rejected_start(delay_termination: bool) {
             break (listener, port);
         }
     };
+    let (listener, port) = listen();
+    // The stock parser dials the final number after a colon instead of
+    // the authority. Keep that destination on a second test-only socket.
+    let (decoy, other) = listen();
+    let url = if delay_termination {
+        format!("rtsp://127.0.0.1:{port}/stream?clock=12:34&source=local:{other}")
+    } else {
+        format!("rtsp://127.0.0.1:{port}/stream:{other}")
+    };
+    let expected = format!("OPTIONS {url} RTSP/1.0\r\n");
+    decoy.set_nonblocking(true).unwrap();
     listener.set_nonblocking(true).unwrap();
     let worker = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             assert!(Instant::now() < deadline, "no loopback RTSP request");
+            assert!(decoy.accept().is_err(), "dialed a path or query port");
             match listener.accept() {
                 Ok((mut socket, _)) => {
                     socket.set_nonblocking(false).unwrap();
@@ -302,7 +314,9 @@ fn rejected_start(delay_termination: bool) {
                     if request.is_empty() {
                         continue;
                     }
-                    assert!(request.starts_with(b"OPTIONS "));
+                    let headers = std::str::from_utf8(&request).unwrap();
+                    assert!(headers.starts_with(&expected));
+                    assert!(headers.lines().any(|line| line == "Host: 127.0.0.1"));
                     socket
                         .write_all(b"RTSP/1.0 403 Forbidden\r\nCSeq: 1\r\n\r\n")
                         .unwrap();
@@ -315,16 +329,25 @@ fn rejected_start(delay_termination: bool) {
             }
         }
     });
-    let url = format!("rtsp://127.0.0.1:{port}");
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = events.clone();
     let mut options = StreamOptions::new([11; 16], [22; 16]);
     options.network = 0;
+    // Allow common-c to use the provided URL instead of its deliberate
+    // low-bitrate audio fallback target.
+    options.bitrate_kbps = 20_000;
+    struct NormalAudio;
+    impl AudioRenderer for NormalAudio {
+        fn init(&self, _: u32, _: OpusConfig) -> i32 {
+            -1 // The fixture terminates before audio initialization.
+        }
+        fn play(&self, _: Option<&[u8]>) {}
+    }
     let result = Stream::connect(
         server(&url),
         options,
         Probe::default(),
-        Probe::default(),
+        NormalAudio,
         move |ev| {
             if delay_termination && ev == Event::StageStarting(4) {
                 // Simulate a failing worker. The caller must not resume before

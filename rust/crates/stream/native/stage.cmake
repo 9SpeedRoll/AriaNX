@@ -41,6 +41,47 @@ ${after}")
 string(REPLACE "static bool alreadyTerminated;\nstatic PLT_THREAD terminationCallbackThread;\nstatic int terminationCallbackErrorCode;\n" "" conn "${conn}")
 string(REPLACE "    // Disable termination callbacks now\n    alreadyTerminated = true;\n\n" "" conn "${conn}")
 string(REPLACE "    alreadyTerminated = false;\n" "" conn "${conn}")
+# Session paths and queries can contain colons. Only read a decimal port
+# at the end of the authority. Leave the original OPTIONS target untouched.
+string(FIND "${conn}" "    // Pick the last colon" begin)
+string(FIND "${conn}" "    // Validate the port number" end)
+if(begin LESS 0 OR end LESS_EQUAL begin)
+    message(FATAL_ERROR "Missing pinned RTSP port parser")
+endif()
+string(SUBSTRING "${conn}" 0 ${begin} before)
+string(SUBSTRING "${conn}" ${end} -1 after)
+set(port_parser [=[
+    const char* authority = strstr(rtspSessionUrl, "://");
+    if (!authority) return false;
+    authority += 3;
+    const char* end = authority + strcspn(authority, "/?#");
+    const char* portNumberStart = end;
+    while (portNumberStart > authority && portNumberStart[-1] >= '0' && portNumberStart[-1] <= '9') {
+        portNumberStart--;
+    }
+    if (portNumberStart == end || portNumberStart == authority || portNumberStart[-1] != ':') {
+        return false;
+    }
+
+]=])
+set(conn "${before}${port_parser}${after}")
+
+# The RTSP Host header parser has the same last-colon assumption. Trim
+# only its private scratch copy, before it looks for the port or IPv6 ']'.
+file(READ "${src}/RtspConnection.c" rtsp)
+string(SHA256 rtsp_revision "${rtsp}")
+if(NOT rtsp_revision STREQUAL "44cfd110f637c64c1108a10e1c0efbc4dd2c938613979a645a61346d1979e75f"
+   AND NOT rtsp_revision STREQUAL "fb2fac905300206feafd922629e1300a3d96366ef35991c2634b2329619290de")
+    message(FATAL_ERROR "Expected pinned RtspConnection.c with or without the Switch port patch")
+endif()
+string(REPLACE "    portSeparator = strrchr(rtspUrlScratchBuffer, ':');" [=[
+    char* authority = strstr(rtspUrlScratchBuffer, "://");
+    if (authority) {
+        authority += 3;
+        authority[strcspn(authority, "/?#")] = 0;
+    }
+    portSeparator = strrchr(rtspUrlScratchBuffer, ':');]=] rtsp "${rtsp}")
+
 # Accept the pin, the NetBird variant and the Switch NetBird + timing variant.
 file(READ "${src}/InputStream.c" input)
 string(SHA256 input_revision "${input}")
@@ -155,5 +196,6 @@ set(input "${before}${wait_text}${after}")
 string(PREPEND conn "#define LiStartConnection ArtemisStartConnection\n#define initializeInputStream ArtemisInitializeInputStream\n")
 string(PREPEND input "#define initializeInputStream ArtemisInitializeInputStream\n")
 file(MAKE_DIRECTORY "${dest}")
+file(CONFIGURE OUTPUT "${dest}/RtspConnection.c" CONTENT "@rtsp@" @ONLY)
 file(CONFIGURE OUTPUT "${dest}/ArtemisConnection.c" CONTENT "@conn@" @ONLY)
 file(CONFIGURE OUTPUT "${dest}/ArtemisInputStream.c" CONTENT "@input@" @ONLY)

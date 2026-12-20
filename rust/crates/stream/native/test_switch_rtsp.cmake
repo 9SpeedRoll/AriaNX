@@ -20,7 +20,8 @@ if(NOT hash STREQUAL "44cfd110f637c64c1108a10e1c0efbc4dd2c938613979a645a61346d19
 endif()
 set(work "${STAGE_DIR}/rtsp")
 file(MAKE_DIRECTORY "${work}/src")
-file(WRITE "${work}/src/RtspConnection.c" "${rtsp}")
+# Retain the same authority-only Host parser as the Switch archive.
+configure_file("${STAGE_DIR}/RtspConnection.c" "${work}/src/RtspConnection.c" COPYONLY)
 file(READ "${patch}" diff)
 file(WRITE "${work}/ports.patch" "${diff}")
 execute_process(COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${STAGE_DIR}"
