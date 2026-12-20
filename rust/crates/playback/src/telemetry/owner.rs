@@ -1,6 +1,6 @@
 use super::{
-    Benchmark, DisplaySettings, Duration, FrameTiming, Instant, LiteStatus, Log, Metrics, Pacing,
-    PassTimes, Transport,
+    Benchmark, DisplaySettings, Duration, FrameStamp, FrameTiming, Instant, LiteStatus, Log,
+    Metrics, Pacing, PassTimes, Transport,
 };
 use crate::{Player, Receiver};
 use alloc::vec::Vec;
@@ -58,10 +58,20 @@ pub struct Decoded {
     pub timing: FrameTiming,
 }
 
+impl Decoded {
+    fn stamp(self, elapsed: Duration) -> FrameStamp {
+        FrameStamp {
+            number: self.transport.map(|unit| unit.number),
+            elapsed,
+        }
+    }
+}
+
 pub struct ScheduledFrame {
     pub frame: Frame,
     pub decoded: Decoded,
     pub selected: Duration,
+    recorded: core::cell::Cell<bool>,
     generation: u64,
 }
 
@@ -189,7 +199,9 @@ impl Owner {
                 decode_done: now,
             };
             t.pipeline.decoded(timing);
-            self.batch.push(Decoded { transport, timing });
+            let decoded = Decoded { transport, timing };
+            t.metrics.last_decoded = Some(decoded.stamp(now));
+            self.batch.push(decoded);
         }
         t.delay
             .record(t.pending.len(), frames.len(), window.as_mut());
@@ -240,6 +252,15 @@ impl Owner {
 }
 
 impl Metrics {
+    fn record_present(&mut self, stamp: FrameStamp) {
+        if let Some(previous) = self.last_presented.replace(stamp) {
+            self.max_present_gap = self
+                .max_present_gap
+                .max(stamp.elapsed.saturating_sub(previous.elapsed));
+        }
+        self.presented += 1;
+    }
+
     fn record_window(&mut self, window: artemis_video::stats::DecodeStats) {
         self.frame_loss_percent = window.loss_percent_since(&self.snapshot.decode);
         self.snapshot.decode = window;
@@ -338,10 +359,13 @@ impl Player {
         let Some(((frame, decoded), _)) = queue.frames.draw(now, cost) else {
             return Ok(None);
         };
-        if !self.receiver.is_current(queue.generation) {
+        let mut state = self.receiver.state.lock();
+        if state.generation != queue.generation {
             return Ok(None);
         }
+        state.telemetry.metrics.last_selected = Some(decoded.stamp(now));
         Ok(Some(ScheduledFrame {
+            recorded: core::cell::Cell::new(false),
             frame,
             decoded,
             selected: now,
@@ -382,6 +406,9 @@ impl Player {
         if state.generation != frame.generation {
             return false;
         }
+        if frame.recorded.replace(true) {
+            return true;
+        }
         let t = &mut state.telemetry;
         let render_ms = now.saturating_sub(frame.selected).as_secs_f64() * 1000.0;
         t.pipeline.selected(frame.selected, frame.decoded.timing);
@@ -393,12 +420,15 @@ impl Player {
         if let Some(window) = t.renderer.rendered(frame.selected, now, direct, passes) {
             t.metrics.snapshot.render = window;
         }
-        t.metrics.presented += 1;
+        t.metrics.record_present(frame.decoded.stamp(now));
         true
     }
 
     pub fn metrics(&self) -> Metrics {
-        let mut metrics = self.receiver.metrics();
+        self.with_queue(self.receiver.metrics())
+    }
+
+    fn with_queue(&self, mut metrics: Metrics) -> Metrics {
         metrics.snapshot.queue = self.owner.totals();
         if let Some(worker) = &self.worker {
             metrics.snapshot.queue.skipped += worker.skipped();
@@ -435,12 +465,18 @@ impl Player {
         if elapsed.saturating_sub(self.owner.last_log) < interval {
             return None;
         }
+        // Snapshot counters and roll over the window under the same lock.
+        // A concurrent decoder stamp must never be newer than Log::elapsed.
+        let mut state = self.receiver.state.lock();
+        let elapsed = self.owner.epoch.elapsed();
         self.owner.last_log = elapsed;
-        let metrics = self.metrics();
-        let cadence = self.receiver.state.lock().telemetry.pipeline.take_cadence();
+        let metrics = state.metrics();
+        let cadence = state.telemetry.pipeline.take_cadence();
+        state.telemetry.metrics.max_present_gap = Duration::ZERO;
+        drop(state);
         Some(Log {
             elapsed,
-            metrics,
+            metrics: self.with_queue(metrics),
             cadence,
         })
     }
@@ -449,6 +485,59 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_gap_spans_empty_windows_and_idr_recovery_but_never_a_new_setup() {
+        let (tx, rx) = crate::switch_channel(2).unwrap();
+        let mut player = Player::new(rx, Default::default());
+        let ms = Duration::from_millis;
+        let present = |player: &Player, t| {
+            let stamp = FrameStamp {
+                number: None,
+                elapsed: ms(t),
+            };
+            player
+                .receiver
+                .state
+                .lock()
+                .telemetry
+                .metrics
+                .record_present(stamp);
+        };
+        assert!(tx.configure(1, 32, 24, 60));
+        tx.begin();
+        present(&player, 10);
+        let first = player.take_log(Duration::ZERO).unwrap();
+        assert_eq!(first.metrics.max_present_gap, Duration::ZERO);
+        let empty = player.take_log(Duration::ZERO).unwrap();
+        assert_eq!(empty.metrics.last_presented, first.metrics.last_presented);
+        let generation = player.receiver.state.lock().generation;
+        player.receiver.request_idr(generation);
+        assert!(!player.receiver.is_current(generation));
+        assert_eq!(
+            player.metrics().last_presented,
+            first.metrics.last_presented
+        );
+        present(&player, 2100);
+        present(&player, 2117);
+        assert!(player.take_log(Duration::from_secs(60)).is_none());
+        let resumed = player.take_log(Duration::ZERO).unwrap();
+        assert_eq!(resumed.metrics.max_present_gap, ms(2090));
+        assert_eq!(player.metrics().max_present_gap, Duration::ZERO);
+        present(&player, 2133);
+        assert!(tx.configure(1, 32, 24, 60));
+        tx.begin();
+        assert_eq!(player.metrics().last_presented, None);
+        present(&player, 8000);
+        assert_eq!(
+            player
+                .take_log(Duration::ZERO)
+                .unwrap()
+                .metrics
+                .max_present_gap,
+            ms(16)
+        );
+    }
 
     #[test]
     fn frame_loss_uses_window_deltas_and_ignores_local_queue_discards() {

@@ -47,11 +47,19 @@ fn submit(tx: &Renderer, number: i32, pts: u64, key: bool, latency: u16, bytes: 
 fn input_counters_distinguish_local_discard_from_network_loss() {
     let (tx, rx) = channel(1).unwrap();
     setup(&tx);
+    assert!(rx.metrics().need_idr);
     assert!(submit(&tx, 1, 2, true, 15, b"ABC"));
+    let active = rx.metrics();
+    assert!(!active.need_idr);
     assert!(!submit(&tx, 2, 1, false, 0, b"DE"));
+    let recovery = rx.metrics();
+    assert!(recovery.need_idr);
+    assert_ne!(recovery.generation, active.generation);
     assert!(!submit(&tx, 3, 3, false, 25, b"FGH"));
     assert!(submit(&tx, 4, 4, true, 20, b"IJKL"));
     let metrics = rx.metrics();
+    assert_eq!(metrics.generation, recovery.generation);
+    assert!(!metrics.need_idr);
     assert_eq!(
         (metrics.bytes, metrics.received, metrics.accepted),
         (12, 4, 2)
@@ -144,6 +152,10 @@ mod native {
         assert_eq!(player.decoded_batch()[0].transport.unwrap().number, 2);
         let metrics = player.metrics();
         assert_eq!((metrics.decoded, metrics.presented), (3, 0));
+        assert_eq!(metrics.last_received.unwrap().number, 3);
+        assert_eq!(metrics.last_decoded.unwrap().number, Some(2));
+        assert_eq!(metrics.last_selected, None);
+        assert_eq!(metrics.last_presented, None);
         assert_eq!(metrics.bytes, H264_DATA.len() as u64);
         assert!(metrics.snapshot.sample(0).is_none());
     }
@@ -159,8 +171,15 @@ mod native {
         let frame = player.pump_scheduled().unwrap().unwrap();
         assert_eq!(frame.frame.pts(), Some(200));
         assert_eq!(frame.decoded.transport.unwrap().number, 3);
-        assert_eq!(player.metrics().presented, 0);
+        let selected = player.metrics();
+        assert_eq!(selected.presented, 0);
+        assert_eq!(selected.last_presented, None);
+        assert_eq!(selected.last_selected.unwrap().number, Some(3));
+        assert_eq!(selected.last_selected.unwrap().elapsed, frame.selected);
         assert!(player.record_presentation(&frame, true, PassTimes::default(), Some(350)));
+        let initial = player.metrics().last_presented;
+        assert!(player.record_presentation(&frame, true, PassTimes::default(), None));
+        assert_eq!(player.metrics().last_presented, initial);
         assert!(player.can_redraw(&frame));
         assert!(player.pump_scheduled().unwrap().is_none());
         assert!(player.can_redraw(&frame));
@@ -175,6 +194,18 @@ mod native {
             (log.cadence.frames, log.cadence.outputs, log.cadence.fresh),
             (3, 2, 1)
         );
+        let m = log.metrics;
+        let received = m.last_received.unwrap();
+        let decoded = m.last_decoded.unwrap();
+        let selected = m.last_selected.unwrap();
+        let presented = m.last_presented.unwrap();
+        assert_eq!(decoded.number, Some(received.number));
+        assert_eq!(selected.number, decoded.number);
+        assert_eq!(presented.number, selected.number);
+        assert_eq!(decoded.elapsed, frame.decoded.timing.decode_done);
+        assert!(received.submitted <= decoded.elapsed && decoded.elapsed <= selected.elapsed);
+        assert!(selected.elapsed <= presented.elapsed && presented.elapsed <= log.elapsed);
+        assert_eq!(m.max_present_gap, Duration::ZERO);
         assert_eq!(log.cadence.assembly_max_ms, 3.0);
         assert!(log.to_string().contains("host=2.50ms"));
         assert!(player.take_log(Duration::from_secs(60)).is_none());
@@ -193,7 +224,11 @@ mod native {
         assert!(player.can_redraw(&stale));
         tx.stop();
         player.presented(stale, false, PassTimes::default(), None);
-        assert_eq!(player.metrics().presented, 1);
+        let halted = player.metrics();
+        assert_eq!(halted.presented, 1);
+        assert_eq!(halted.last_decoded, None);
+        assert_eq!(halted.last_selected, None);
+        assert_eq!(halted.last_presented, None);
         assert!(!player.tick_benchmark(&mut benchmark));
         assert!(player.pump_scheduled().unwrap().is_none());
     }
@@ -240,7 +275,10 @@ mod native {
         let frame = player.pump_scheduled().unwrap().unwrap();
         player.presented(frame, false, passes, None);
         assert!(player.tick_benchmark(&mut benchmark));
-        let snapshot = player.metrics().snapshot;
+        let metrics = player.metrics();
+        assert!(metrics.max_present_gap >= Duration::from_millis(250));
+        assert_eq!(metrics.last_presented.unwrap().number, Some(8));
+        let snapshot = metrics.snapshot;
         assert_eq!(snapshot.decode.network_dropped_frames, 1);
         assert_eq!(snapshot.decode.total_received_frames, 7);
         assert_eq!(snapshot.decode.current.receive_ms, 3.0);

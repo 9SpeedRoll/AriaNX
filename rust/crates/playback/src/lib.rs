@@ -75,6 +75,14 @@ struct State {
 }
 
 impl State {
+    fn stop(&mut self) {
+        self.reset();
+        self.running = false;
+        self.config = None;
+        #[cfg(feature = "stream")]
+        self.telemetry.stop();
+    }
+
     fn reset(&mut self) {
         #[cfg(feature = "stream")]
         self.telemetry.discard(self.pending.len());
@@ -164,9 +172,7 @@ impl Renderer {
             return false;
         };
         let mut state = state.lock();
-        state.reset();
-        state.running = false;
-        state.config = None;
+        state.stop();
         let Some(format) = u16::try_from(format).ok().and_then(Format::from_negotiated) else {
             return false;
         };
@@ -324,9 +330,7 @@ impl Renderer {
     pub fn halt(&self) {
         if let Some(state) = self.state.upgrade() {
             let mut state = state.lock();
-            state.reset();
-            state.running = false;
-            state.config = None;
+            state.stop();
         }
     }
 }
@@ -341,9 +345,7 @@ impl Drop for Receiver {
     fn drop(&mut self) {
         // An in-progress copy can temporarily hold the last other Arc.
         let mut state = self.state.lock();
-        state.reset();
-        state.running = false;
-        state.config = None;
+        state.stop();
     }
 }
 

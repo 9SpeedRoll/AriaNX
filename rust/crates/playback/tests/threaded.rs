@@ -96,11 +96,20 @@ fn threaded_decode_preserves_reordered_pixels_and_packet_metadata() {
     packet(&tx, 1, 100, true, &REORDERED[..486]);
     packet(&tx, 2, 300, false, &REORDERED[486..575]);
     wait_decoded(&player, 1);
+    let waiting = player.take_log(Duration::ZERO).unwrap();
+    assert_eq!(waiting.metrics.last_received.unwrap().number, 2);
+    let decoded = waiting.metrics.last_decoded.unwrap();
+    assert_eq!(decoded.number, Some(1));
+    assert!(decoded.elapsed <= waiting.elapsed);
+    assert_eq!(waiting.metrics.last_selected, None);
     let first = next(&mut player, 1, 100);
     packet(&tx, 3, 200, false, &REORDERED[575..]);
     let second = next(&mut player, 3, 200);
     assert!(player.record_presentation(&second, false, PassTimes::default(), None));
-    assert_eq!(player.metrics().presented, 1);
+    let m = player.metrics();
+    assert_eq!(m.presented, 1);
+    assert_eq!(m.last_selected.unwrap().number, Some(3));
+    assert_eq!(m.last_presented.unwrap().number, Some(3));
     tx.stop();
     drop(player);
     // The transferred AVFrame references outlive the decoder and its worker.

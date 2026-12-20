@@ -288,7 +288,7 @@ fn write_failure_recovery_and_wrong_library_refusal() {
 #[cfg(feature = "switch-media")]
 #[test]
 fn playback_metrics_survive_both_redaction_passes() {
-    use artemis_playback::telemetry::{Log, Metrics};
+    use artemis_playback::telemetry::{FrameStamp, Log, Metrics, Transport};
     let f = Fixture::new();
     let mut library = f.open();
     let mut logs = Logging::open(&library).unwrap();
@@ -297,6 +297,24 @@ fn playback_metrics_survive_both_redaction_passes() {
         elapsed: std::time::Duration::from_secs(1),
         metrics: Metrics {
             host_latency_ms: Some(2.5),
+            last_received: Some(Transport {
+                number: 34,
+                submitted: std::time::Duration::from_millis(940),
+                ..Default::default()
+            }),
+            last_decoded: Some(FrameStamp {
+                number: None,
+                elapsed: std::time::Duration::from_millis(920),
+            }),
+            last_selected: Some(FrameStamp {
+                number: Some(32),
+                elapsed: std::time::Duration::from_millis(830),
+            }),
+            last_presented: Some(FrameStamp {
+                number: Some(32),
+                elapsed: std::time::Duration::from_millis(850),
+            }),
+            max_present_gap: std::time::Duration::from_millis(410),
             ..Metrics::default()
         },
         cadence: Default::default(),
@@ -311,6 +329,9 @@ fn playback_metrics_survive_both_redaction_passes() {
     waits.hid(Some(ms(900)));
     waits.observe(2100, 17, 0);
     waits.observe(75, 16715, 35);
+    waits.draw(true, ms(3));
+    waits.draw(false, ms(40));
+    waits.conversion(ms(27));
     waits.network(ms(50));
     waits.network(ms(1));
     logs.telemetry_with_waits(&sample, Some(7200), waits.take(sample.elapsed));
@@ -320,6 +341,11 @@ fn playback_metrics_survive_both_redaction_passes() {
     assert_eq!(waits.take(sample.elapsed).hid_gap_us, None);
     let preview = logs.review("1").unwrap();
     assert!(preview.body().contains("hostLatency=2.50ms logSkipped=0"));
+    assert!(preview.body().contains("freshGapMax=410000us freshAge=150000us rxFrame=34~940000us decFrame=?~920000us selFrame=32~830000us shownFrame=32~850000us"));
+    assert!(preview.body().contains("freshAge=2150000us"));
+    assert!(preview
+        .body()
+        .contains("gen=0 needIDR=false direct=1 fallback=1 convertMax=27000us drawMax=40000us"));
     assert!(preview
         .body()
         .contains("window=1000000us polls=4 hidHz=4.0 networkMax=50000us"));

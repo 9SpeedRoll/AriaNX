@@ -48,15 +48,31 @@ impl From<&DecodeUnit<'_>> for Transport {
     }
 }
 
+/// A completed pipeline stage, timed from the same epoch as Log::elapsed.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct FrameStamp {
+    /// Missing when FFmpeg's output PTS has no matching transport packet.
+    pub number: Option<i32>,
+    pub elapsed: Duration,
+}
+
 #[derive(Debug, Default, Copy, Clone)]
 pub struct Metrics {
     pub snapshot: StreamSnapshot,
     pub last_received: Option<Transport>,
+    pub last_decoded: Option<FrameStamp>,
+    pub last_selected: Option<FrameStamp>,
+    pub last_presented: Option<FrameStamp>,
+    /// Longest interval ending in this log window between fresh presents
+    /// in one stream, including IDR recovery. Zero until a pair completes.
+    pub max_present_gap: Duration,
     pub received: u64,
     pub bytes: u64,
     pub accepted: u64,
     pub discarded_packets: u64,
     pub pending_packets: usize,
+    pub need_idr: bool,
+    pub generation: u64,
     pub decode_errors: u64,
     pub decoded: u64,
     pub presented: u64,
@@ -127,6 +143,16 @@ impl Telemetry {
         self.pending.clear();
     }
 
+    pub(super) fn stop(&mut self) {
+        // An IDR request changes decoder generation but the viewer still
+        // sees one continuous stall. Break the interval chain only on stop
+        // or reconfiguration. Completed gaps stay until the log is taken.
+        self.metrics.last_received = None;
+        self.metrics.last_decoded = None;
+        self.metrics.last_selected = None;
+        self.metrics.last_presented = None;
+    }
+
     pub(super) fn received(&mut self, unit: &mut Transport) {
         unit.submitted = self.epoch.elapsed();
         let first = Duration::from_micros(unit.receive_us);
@@ -160,13 +186,20 @@ impl Telemetry {
     }
 }
 
+impl crate::State {
+    fn metrics(&self) -> Metrics {
+        let mut metrics = self.telemetry.metrics;
+        metrics.snapshot.pipeline = self.telemetry.pipeline.snapshot();
+        metrics.pending_packets = self.pending.len();
+        metrics.need_idr = self.need_idr;
+        metrics.generation = self.generation;
+        metrics
+    }
+}
+
 impl crate::Receiver {
     pub fn metrics(&self) -> Metrics {
-        let state = self.state.lock();
-        let mut metrics = state.telemetry.metrics;
-        metrics.snapshot.pipeline = state.telemetry.pipeline.snapshot();
-        metrics.pending_packets = state.pending.len();
-        metrics
+        self.state.lock().metrics()
     }
 }
 

@@ -67,6 +67,7 @@ struct Video<'a> {
     virtual_controls: crate::virtual_controls::VirtualControls,
     recovery: &'a mut Recovery,
     low_latency: Option<bool>,
+    measure: bool,
     waits: StreamWaits,
     layer: Layer,
 }
@@ -159,6 +160,9 @@ impl Video<'_> {
         if !view.needs_draw(self.last_view, next.is_some(), dirty || hud_dirty) {
             return Ok(Progress::Waiting);
         }
+        // Includes overlay upload, mapping and fallback conversion as well
+        // as the individual GPU waits. No extra clock reads when disabled.
+        let draw_start = self.measure.then(Instant::now);
         if dirty || hud_dirty {
             let (w, h) = output.dimensions();
             let visible = self.layer.page().is_some();
@@ -186,7 +190,11 @@ impl Video<'_> {
             .present_nvtegra(frame, view.full_range, scale, transform)
             .map_err(|_| "Hardware presentation failed")?;
         if !direct {
+            let conversion = self.measure.then(Instant::now);
             let image = frame.to_nv12(view.full_range);
+            if let Some(start) = conversion {
+                self.waits.conversion(start.elapsed());
+            }
             if let Some(reason) = check() {
                 return Ok(Progress::Interrupted(reason));
             }
@@ -210,6 +218,9 @@ impl Video<'_> {
                     transform,
                 )
                 .map_err(|_| "Video upload failed")?;
+        }
+        if let Some(start) = draw_start {
+            self.waits.draw(direct, start.elapsed());
         }
         self.last_view = Some(view);
         // A local redraw also occupies the HID thread, but must not advance
@@ -374,6 +385,7 @@ pub fn play(
         player,
         recovery,
         low_latency: None,
+        measure: !input_only && logging.is_some_and(Logging::enabled),
         waits: StreamWaits::default(),
         layer: Layer::default(),
     };
@@ -389,7 +401,7 @@ pub fn play(
             Some(control),
         )
     };
-    let measure = !input_only && logging.is_some_and(Logging::enabled);
+    let measure = video.measure;
     connection.measure_input(measure);
     let epoch = Instant::now();
     let mut connected = false;

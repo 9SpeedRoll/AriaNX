@@ -40,6 +40,10 @@ pub(crate) struct StreamWaits {
     window_start: std::time::Duration,
     polls: u64,
     network_us: Option<u64>,
+    direct: u64,
+    fallback: u64,
+    conversion_us: Option<u64>,
+    draw_us: Option<u64>,
     hid_gap_us: Option<u64>,
     display_us: Option<[u64; 3]>,
 }
@@ -55,6 +59,18 @@ impl StreamWaits {
         }
         self.polls += u64::from(sample.is_some());
         self.previous_hid = sample;
+    }
+
+    pub(crate) fn conversion(&mut self, duration: std::time::Duration) {
+        let us = duration.as_micros() as u64;
+        self.conversion_us = Some(self.conversion_us.unwrap_or(0).max(us));
+    }
+
+    pub(crate) fn draw(&mut self, direct: bool, duration: std::time::Duration) {
+        self.direct += u64::from(direct);
+        self.fallback += u64::from(!direct);
+        let us = duration.as_micros() as u64;
+        self.draw_us = Some(self.draw_us.unwrap_or(0).max(us));
     }
 
     pub(crate) fn network(&mut self, duration: std::time::Duration) {
@@ -76,6 +92,26 @@ impl StreamWaits {
         for (peak, wait) in peaks.iter_mut().zip([fence_us, acquire_us, present_us]) {
             *peak = (*peak).max(wait);
         }
+    }
+}
+
+// Frame number and client-monotonic time. An unmatched decode can
+// still be timed even when the host frame number is unavailable.
+#[cfg(feature = "switch-media")]
+struct FrameAt(Option<artemis_playback::telemetry::FrameStamp>);
+
+#[cfg(feature = "switch-media")]
+impl std::fmt::Display for FrameAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some(stage) = self.0 else {
+            return f.write_str("n/a");
+        };
+        if let Some(number) = stage.number {
+            write!(f, "{number}")?;
+        } else {
+            f.write_str("?")?;
+        }
+        write!(f, "~{}us", stage.elapsed.as_micros())
     }
 }
 
@@ -241,6 +277,16 @@ impl Logging {
         let m = &sample.metrics;
         let s = &m.snapshot;
         let c = &sample.cadence;
+        let received = m
+            .last_received
+            .map(|unit| artemis_playback::telemetry::FrameStamp {
+                number: Some(unit.number),
+                elapsed: unit.submitted,
+            });
+        let age = m
+            .last_presented
+            .map(|p| sample.elapsed.saturating_sub(p.elapsed).as_micros() as u64);
+        let gap = (!m.max_present_gap.is_zero()).then_some(m.max_present_gap.as_micros() as u64);
         // Use the full monotonic reporting window. Stalls lengthen the
         // denominator even if the main thread couldn't run the logger.
         let window = sample.elapsed.saturating_sub(waits.window_start);
@@ -253,7 +299,7 @@ impl Logging {
             .host_latency_ms
             .map_or_else(|| "n/a".to_owned(), |ms| format!("{ms:.2}ms"));
         self.stream(Severity::Info, &format!(
-            "tick t={:.3}s rx={:.1} dfps={:.1} ren={:.1} mbps={:.2} bytes={} lost={} rejected={} discarded={} errors={} q={}/{} skip={} ovf={} empty={} hold={} wait={:.2}ms pipeline={:.2}ms hostLatency={} logSkipped={} cadence in={} decoded={} shown={} fresh={} maxGap={:.2}ms maxAge={:.2}ms hidGapMax={} inputQueueMax={} fenceMax={} acquireMax={} presentMax={} window={}us polls={} hidHz={:.1} networkMax={}",
+            "tick t={:.3}s rx={:.1} dfps={:.1} ren={:.1} mbps={:.2} bytes={} lost={} rejected={} discarded={} errors={} q={}/{} skip={} ovf={} empty={} hold={} wait={:.2}ms pipeline={:.2}ms hostLatency={} logSkipped={} cadence in={} decoded={} shown={} fresh={} maxGap={:.2}ms maxAge={:.2}ms hidGapMax={} inputQueueMax={} fenceMax={} acquireMax={} presentMax={} window={}us polls={} hidHz={:.1} networkMax={} freshGapMax={} freshAge={} rxFrame={} decFrame={} selFrame={} shownFrame={} gen={} needIDR={} direct={} fallback={} convertMax={} drawMax={}",
             sample.elapsed.as_secs_f64(), s.decode.received_fps, s.decode.decoded_fps,
             s.render.rendered_fps, s.pipeline.video_mbps, m.bytes, s.decode.network_dropped_frames,
             m.received.saturating_sub(m.accepted), m.discarded_packets, m.decode_errors,
@@ -262,7 +308,9 @@ impl Logging {
             latency, self.logs.take_skipped(), m.received, m.decoded, m.presented, c.fresh,
             c.draws.max_ms, c.age_max_ms, Micros(waits.hid_gap_us), Micros(input_us),
             Micros(waits.display_us.map(|v| v[0])), Micros(waits.display_us.map(|v| v[1])),
-            Micros(waits.display_us.map(|v| v[2])), window.as_micros(), waits.polls, hz, Micros(waits.network_us)
+            Micros(waits.display_us.map(|v| v[2])), window.as_micros(), waits.polls, hz, Micros(waits.network_us),
+            Micros(gap), Micros(age), FrameAt(received), FrameAt(m.last_decoded), FrameAt(m.last_selected), FrameAt(m.last_presented),
+            m.generation, m.need_idr, waits.direct, waits.fallback, Micros(waits.conversion_us), Micros(waits.draw_us)
         ));
     }
 
