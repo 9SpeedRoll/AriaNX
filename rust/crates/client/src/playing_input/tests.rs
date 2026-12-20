@@ -280,6 +280,50 @@ fn cleared_and_malformed_bindings_never_shorten_and_hold_resets_on_replacement()
 }
 
 #[test]
+fn short_trackpad_pans_neither_click_nor_arm_a_drag() {
+    use settings::{PointerMode::*, ScaleMode::*};
+    for pointer_mode in [NaturalTrackpad, GamingTrackpad] {
+        for scale_mode in [Fit, Fill, Stretch] {
+            for (rotation, delta) in [
+                (0, [20, 0]),
+                (90, [0, -20]),
+                (180, [-20, 0]),
+                (270, [0, 20]),
+            ] {
+                let d = Fake::default();
+                let mut s = Settings::default();
+                s.display_rotation = rotation;
+                let profile = Profile {
+                    pointer_mode,
+                    scale_mode,
+                    mouse_speed_multiplier: 100,
+                    ..Default::default()
+                };
+                let mut input = d.session(&s, &profile);
+                let mut sent = vec![];
+                // Each motion exceeds the configured pan threshold (8), yet
+                // fits inside the tap recognizer's old 15 px tolerance.
+                for now in 0..2 {
+                    for points in [&[[320, 360]][..], &[[330, 360]], &[]] {
+                        d.touch(points);
+                        input.sample(now);
+                        sent.extend(forward(&mut input, 0).0);
+                    }
+                }
+                assert_eq!(
+                    sent,
+                    [
+                        Input::MouseMove(delta[0], delta[1]),
+                        Input::MouseMove(delta[0], delta[1])
+                    ],
+                    "{pointer_mode:?} {scale_mode:?} {rotation}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn fit_bars_rotation_and_unsupported_touch_use_the_video_plan() {
     let d = Fake::default();
     let p = Profile {
@@ -320,6 +364,126 @@ fn fit_bars_rotation_and_unsupported_touch_use_the_video_plan() {
             height: 720
         }
     );
+}
+
+fn touch_packets(
+    s: &Settings,
+    p: &Profile,
+    point: [u32; 2],
+    features: u32,
+    frame: Size,
+    screen: Size,
+) -> Vec<Input> {
+    let d = Fake::default();
+    let mut input = d.session(s, p);
+    d.touch(&[point]);
+    input.sample(0);
+    let mut sent = vec![];
+    assert!(input.submit(
+        0,
+        features,
+        frame,
+        screen,
+        |packet| {
+            sent.push(packet);
+            true
+        },
+        |_| panic!()
+    ));
+    sent
+}
+
+#[test]
+fn input_only_has_no_video_bars_or_crop_even_with_saved_zoom() {
+    use settings::ScaleMode::*;
+    for scale_mode in [Fit, Fill, Stretch] {
+        let p = Profile {
+            scale_mode,
+            pointer_mode: settings::PointerMode::Multitouch,
+            remember_zoom_pan: true,
+            ..Default::default()
+        };
+        for (rotation, origin, point) in [
+            (0, [0., 0.], [0.125, 0.25]),
+            (90, [0., 1.], [0.25, 0.875]),
+            (180, [1., 1.], [0.875, 0.75]),
+            (270, [1., 0.], [0.75, 0.125]),
+        ] {
+            let mut s = Settings::default();
+            s.display_rotation = rotation;
+            s.zoom_pan.zoom = 2.;
+            for screen in [SCREEN, Size::new(1920, 1080)] {
+                let width = screen.width as i16;
+                let height = screen.height as i16;
+                for (raw, expected) in [
+                    ([0, 0], origin),
+                    ([160, 180], point),
+                    ([1280, 720], origin.map(|v| 1. - v)),
+                ] {
+                    let packets =
+                        |features| touch_packets(&s, &p, raw, features, Size::default(), screen);
+                    let sent = packets(PEN_TOUCH_EVENTS);
+                    assert!(
+                        matches!(sent.as_slice(), [Input::Touch { phase: TouchPhase::Down, contact, .. }]
+                        if [contact.x,contact.y] == expected),
+                        "{scale_mode:?} {rotation} {screen:?}: {sent:?}"
+                    );
+                    // A host without native touch expects local reference
+                    // dimensions. Rotation is already in the normalized point.
+                    assert_eq!(
+                        packets(0)[0],
+                        Input::MousePosition {
+                            x: (expected[0] * width as f32) as i16,
+                            y: (expected[1] * height as f32) as i16,
+                            width,
+                            height
+                        }
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn video_touches_still_obey_fit_bars_fill_crop_and_stretch() {
+    use settings::ScaleMode::*;
+    // At (1/4, 1/4) of a 16:9 output with a 4:3 stream.
+    // Quarter-turn Fit puts this point in a bar. Fill crops the long axis.
+    for (rotation, scale_mode, expected) in [
+        (0, Fit, Some([1. / 6., 0.25])),
+        (0, Fill, Some([0.25, 0.3125])),
+        (0, Stretch, Some([0.25, 0.25])),
+        (90, Fit, None),
+        (90, Fill, Some([101. / 256., 0.75])),
+        (90, Stretch, Some([0.25, 0.75])),
+    ] {
+        let mut s = Settings::default();
+        s.display_rotation = rotation;
+        let p = Profile {
+            scale_mode,
+            pointer_mode: settings::PointerMode::Multitouch,
+            ..Default::default()
+        };
+        for screen in [SCREEN, Size::new(1920, 1080)] {
+            for frame in [Size::new(960, 720), Size::new(1920, 1440)] {
+                let sent = touch_packets(&s, &p, [320, 180], PEN_TOUCH_EVENTS, frame, screen);
+                let actual = match sent.as_slice() {
+                    [] => None,
+                    [Input::Touch {
+                        phase: TouchPhase::Down,
+                        contact,
+                        ..
+                    }] => Some([contact.x, contact.y]),
+                    _ => panic!("{sent:?}"),
+                };
+                assert_eq!(
+                    actual, expected,
+                    "{rotation} {scale_mode:?} {frame:?} {screen:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

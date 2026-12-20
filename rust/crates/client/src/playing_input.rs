@@ -371,7 +371,6 @@ impl<B: Backend> PlayingInput<B> {
         if self.blocked || !screen.valid() {
             return (self.paused && !self.release_pending) || self.pause(send);
         }
-        let frame = if frame.valid() { frame } else { screen };
         if self.viewport.is_some_and(|old| old != (frame, screen))
             && self.pads.input.touch.count() > 0
         {
@@ -382,7 +381,17 @@ impl<B: Backend> PlayingInput<B> {
         }
         self.viewport = Some((frame, screen));
         self.paused = false;
-        let plan = PresentationPlan::new(frame, screen, self.mode, self.transform, false);
+        let plan = if frame.valid() {
+            PresentationPlan::new(frame, screen, self.mode, self.transform, false)
+        } else {
+            // Input-only has no image to letterbox, crop or zoom. Use the
+            // full viewport and rotate normalized positions and deltas once.
+            let transform = DisplayTransform {
+                rotation: self.transform.rotation,
+                ..Default::default()
+            };
+            PresentationPlan::new(screen, screen, ScaleMode::Stretch, transform, false)
+        };
         self.touch.size = [screen.width, screen.height].map(|v| v.min(i16::MAX as i32) as i16);
         self.touch.native_touch = features & PEN_TOUCH_EVENTS != 0;
         let options = FrameOptions {

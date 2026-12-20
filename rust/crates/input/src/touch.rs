@@ -372,12 +372,14 @@ impl Input {
                 if t.count() == 1 && t.peak == 1 {
                     if !t.panning && distance > p.drag_threshold {
                         t.panning = true;
+                        // Borealis interrupts pending click recognizers at
+                        // pan start, even within the 15 px tap tolerance.
+                        t.tap = false;
                         if ctx.keyboard_open {
                             ok &= send(Event::Gesture(Gesture::HideKeyboard));
                         }
                         if trackpad && t.drag_armed && !ctx.keyboard_open {
                             t.owner = Some(id);
-                            t.tap = false;
                             ok &= self.mouse.touch_button(Some(MouseButton::Left), &mut send);
                         }
                     }
