@@ -74,6 +74,78 @@ fn imported_controller_mapping_survives_a_locale_change() {
 }
 
 #[test]
+fn global_nonpreset_stream_values_survive_sidecars_and_unrelated_edits() {
+    let dir = std::env::temp_dir().join(format!("artemis-global-range-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("settings.json");
+    fs::write(
+        &path,
+        json!({"settings": {
+            "resolution":900, "frames_queue_size":8,
+            "keyboard_fingers":-1, "volume_amplification":true, "stream_volume":218
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("artemis_advanced_stream.json"),
+        r#"{"packet_size":1024}"#,
+    )
+    .unwrap();
+    let mut s = Settings::load(&dir).unwrap();
+    assert_eq!(
+        (s.stream.resolution_height, s.stream.frames_queue_size),
+        (900, 8)
+    );
+    assert_eq!(s.stream.packet_size, 1024);
+    let mut profiles = ProfileStore::default();
+    profiles.import(json!({
+        "profiles":[{"id":"named","name":"Named","resolution_height":900,"frames_queue_size":8}],
+        "host_profile":{"bound":"named"}
+    }),false).unwrap();
+    let p = s.effective_profile(&profiles, "unbound");
+    assert_eq!(p.dimensions(1280, 720), (1600, 900));
+    assert_eq!(
+        (p.frames_queue_size, p.keyboard_fingers, p.volume),
+        (8, -1, 218)
+    );
+    for named in [s.snapshot(), s.effective_profile(&profiles, "bound")] {
+        assert_eq!((named.resolution_height, named.frames_queue_size), (720, 5));
+    }
+    s.stream.aspect_ratio = AspectRatio::Standard;
+    s.save(&dir).unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["settings"]["resolution"], 900);
+    assert_eq!(saved["settings"]["frames_queue_size"], 8);
+    let reopened = Settings::load(&dir).unwrap();
+    let p = reopened.effective_profile(&profiles, "unbound");
+    assert_eq!(p.dimensions(1920, 1080), (1200, 900));
+    assert_eq!(
+        (p.frames_queue_size, p.keyboard_fingers, p.volume),
+        (8, -1, 218)
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn global_stream_limits_match_switch_decoder_and_playback_bounds() {
+    let mut s = Settings::default();
+    for (height, queue, expected) in [
+        (-1, 0, (1280, 720, 1)),
+        (901, 8, (1602, 902, 8)),
+        (2304, 16, (4096, 2304, 16)),
+        (2305, 17, (2560, 1440, 16)),
+        (i32::MAX, i32::MAX, (2560, 1440, 16)),
+    ] {
+        s.stream.resolution_height = height;
+        s.stream.frames_queue_size = queue;
+        let p = s.effective_profile(&ProfileStore::default(), "");
+        let (w, h) = p.dimensions(1280, 720);
+        assert_eq!((w, h, p.frames_queue_size), expected);
+    }
+}
+
+#[test]
 fn migration_preserves_data_and_uses_native_units() {
     let dir = std::env::temp_dir().join(format!("artemis-globals-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();

@@ -123,7 +123,7 @@ impl Settings {
                 }
             }
         }
-        let mut p = self.stream.to_json();
+        let mut p = self.stream.fields();
         if let Some(advanced) = storage::read(&dir.join("artemis_advanced_stream.json"))? {
             self.unlock_all_frame_rates = advanced["unlock_all_frame_rates"] == true;
             for key in [
@@ -169,11 +169,7 @@ impl Settings {
                 self.shortcuts = list.clone();
             }
         }
-        let fingers = self.stream.keyboard_fingers;
-        let volume = self.stream.volume;
-        self.stream = Profile::from_json(p)?;
-        self.stream.keyboard_fingers = fingers;
-        self.stream.volume = volume;
+        self.stream = Profile::from_json_for(p, crate::profile::Scope::Global)?;
         Ok(())
     }
 

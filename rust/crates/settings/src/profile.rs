@@ -200,12 +200,27 @@ fn fsr_strength(preset: i32) -> Option<f32> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Scope {
+    Global,
+    Named,
+}
+
 impl Profile {
     pub fn normalize(&mut self) {
+        self.normalize_for(Scope::Named);
+    }
+
+    pub(crate) fn normalize_for(&mut self, scope: Scope) {
+        let global = scope == Scope::Global;
         if self.name.is_empty() {
             self.name = "Profile".into();
         }
-        self.resolution_height = normalize_height(self.resolution_height);
+        // Settings.cpp preserves an explicit global height between presets.
+        // Keep those dimensions within the Switch decoder's per-axis limit.
+        if !global || self.resolution_height <= 0 || self.resolution_width() > 4096 {
+            self.resolution_height = normalize_height(self.resolution_height);
+        }
         if self.fps <= 0 {
             self.fps = 60;
         }
@@ -219,7 +234,9 @@ impl Profile {
         if !matches!(self.native_resolution_scale, 50 | 75 | 100 | 200) {
             self.native_resolution_scale = 100;
         }
-        self.frames_queue_size = self.frames_queue_size.clamp(1, 5);
+        // The global stream uses switch_channel's full depth. Imported
+        // StreamConfigProfile values are always capped at five.
+        self.frames_queue_size = self.frames_queue_size.clamp(1, if global { 16 } else { 5 });
         self.packet_size = clamp_packet_size(self.packet_size);
         self.custom_width = custom_dimension(self.custom_width, 1920);
         self.custom_height = custom_dimension(self.custom_height, 1080);
@@ -230,11 +247,20 @@ impl Profile {
         self.deadzone_right = bounded(self.deadzone_right, 0., 1., 0.);
         self.rumble_force = bounded(self.rumble_force, 0., 1., 1.);
         self.mouse_speed_multiplier = self.mouse_speed_multiplier.clamp(0, 100);
-        self.volume = self.volume.clamp(0, 100);
+        self.volume = self.volume.clamp(
+            0,
+            if global && self.volume_amplification {
+                500
+            } else {
+                100
+            },
+        );
         if !(0..=3).contains(&self.keyboard_type) {
             self.keyboard_type = 0;
         }
-        self.keyboard_fingers = self.keyboard_fingers.clamp(0, 10);
+        if !global || self.keyboard_fingers != -1 {
+            self.keyboard_fingers = self.keyboard_fingers.clamp(0, 10);
+        }
         self.keyboard_locale = self.keyboard_locale.max(0);
     }
 
@@ -283,7 +309,11 @@ impl Profile {
         }
     }
 
-    pub fn from_json(mut value: Value) -> serde_json::Result<Self> {
+    pub fn from_json(value: Value) -> serde_json::Result<Self> {
+        Self::from_json_for(value, Scope::Named)
+    }
+
+    pub(crate) fn from_json_for(mut value: Value, scope: Scope) -> serde_json::Result<Self> {
         if let Some(row) = value.as_object_mut() {
             // Some imports specify only a preset. Expand it once, without
             // overwriting explicit controls or reviving a disabled upscaler.
@@ -341,16 +371,21 @@ impl Profile {
             }
         }
         let mut profile: Self = serde_json::from_value(value)?;
-        profile.normalize();
+        profile.normalize_for(scope);
         Ok(profile)
     }
 
     pub fn to_json(&self) -> Value {
         let mut profile = self.clone();
         profile.normalize();
-        let mut value = json!(profile);
-        value["touchscreen_mouse_mode"] = json!(profile.pointer_mode == PointerMode::Multitouch);
-        value["swap_ui_keys"] = json!(profile.swap_ui_ab || profile.swap_ui_xy);
+        profile.fields()
+    }
+
+    /// Serialize already normalized settings without imposing named preset limits.
+    pub(crate) fn fields(&self) -> Value {
+        let mut value = json!(self);
+        value["touchscreen_mouse_mode"] = json!(self.pointer_mode == PointerMode::Multitouch);
+        value["swap_ui_keys"] = json!(self.swap_ui_ab || self.swap_ui_xy);
         value
     }
 }

@@ -129,8 +129,7 @@ impl Settings {
         let dir = dir.as_ref();
         fs::create_dir_all(dir)?;
         let mut stream = self.stream.clone();
-        stream.normalize();
-        self.restore_global_ranges(&mut stream);
+        stream.normalize_for(crate::profile::Scope::Global);
         let mut settings = self.extra_settings.clone();
         let Value::Object(fields) = global::encode(&self.global, &stream) else {
             unreachable!()
@@ -151,17 +150,6 @@ impl Settings {
             &json!({"schema_version":2,"default":stream.custom_resolution(),"hosts":hosts}),
         )?;
         storage::write(&dir.join("settings.json"), &root)
-    }
-
-    // Named snapshots intentionally clamp these fields. Keep the original
-    // global ranges for settings.json and unbound launches only.
-    fn restore_global_ranges(&self, stream: &mut Profile) {
-        if self.stream.keyboard_fingers == -1 {
-            stream.keyboard_fingers = -1;
-        }
-        if self.stream.volume_amplification {
-            stream.volume = self.stream.volume.clamp(0, 500);
-        }
     }
 
     /// A profile inheriting the global keyboard is allowed to change only
@@ -231,9 +219,13 @@ impl Settings {
     }
 
     pub fn snapshot(&self) -> Profile {
+        self.stream_snapshot(crate::profile::Scope::Named)
+    }
+
+    fn stream_snapshot(&self, scope: crate::profile::Scope) -> Profile {
         let mut p = self.stream.clone();
         p.apollo = Default::default();
-        p.normalize();
+        p.normalize_for(scope);
         p.mapping_layout_title = self
             .layout_name(self.global.current_mapping_layout)
             .unwrap_or_default()
@@ -247,8 +239,7 @@ impl Settings {
     /// is not a default for unbound hosts. Never writes to global settings.
     pub fn effective_profile(&self, store: &ProfileStore, host: &str) -> Profile {
         let Some(mut p) = store.selected_for_host(host).cloned() else {
-            let mut global = self.snapshot();
-            self.restore_global_ranges(&mut global);
+            let mut global = self.stream_snapshot(crate::profile::Scope::Global);
             global.apollo = self.apollo_hosts.for_host(host, false);
             return global;
         };

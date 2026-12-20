@@ -10,6 +10,7 @@ use artemis_settings::{self as settings, Profile, FRAME_RATES, FRAME_RATE_PRESET
 use settings::{AspectRatio as Aspect, PointerMode, ScaleMode, VideoCodec};
 
 const HEIGHTS: [i32; 7] = [-1, 360, 480, 540, 720, 1080, 1440];
+const QUEUES: [i32; 5] = [1, 2, 3, 4, 5];
 const SCALES: [i32; 4] = [50, 75, 100, 200];
 const THREADS: [i32; 4] = [0, 2, 3, 4];
 const MODES: [i32; 4] = [0, 2, 3, 4];
@@ -28,6 +29,19 @@ const CODECS: [VideoCodec; 3] = [VideoCodec::H264, VideoCodec::H265, VideoCodec:
 
 pub(crate) fn index<T: PartialEq>(options: &[T], value: T, fallback: usize) -> usize {
     options.iter().position(|v| *v == value).unwrap_or(fallback)
+}
+
+// Global settings can carry a valid legacy value between C++ presets.
+// Keep that choice visible and selectable, without inventing new presets
+// for fresh installations or the named profile editor.
+fn choices(presets: &[i32], current: i32, named: bool) -> Vec<i32> {
+    let mut values = presets.to_vec();
+    if !named && current > 0 {
+        if let Err(i) = values.binary_search(&current) {
+            values.insert(i, current);
+        }
+    }
+    values
 }
 
 /// BitrateSteps.cpp uses a zero-anchored grid on both sides of 20 Mbps.
@@ -104,20 +118,22 @@ impl Stream<'_> {
                 index(&FRAME_RATES, p.fps, 0),
                 FRAME_RATES.map(|n| V(n.to_string())),
             ),
-            Resolution => Row::choice(
-                f,
-                "settings/resolution",
-                index(&HEIGHTS, p.resolution_height, 4),
-                [
-                    K("settings/resolution_native"),
-                    L("360p"),
-                    L("480p"),
-                    L("540p"),
-                    L("720p"),
-                    L("1080p"),
-                    K("settings/resolution_1440p"),
-                ],
-            ),
+            Resolution => {
+                let heights = choices(&HEIGHTS, p.resolution_height, named);
+                Row::choice(
+                    f,
+                    "settings/resolution",
+                    index(&heights, p.resolution_height, 4),
+                    heights
+                        .into_iter()
+                        .map(|h| match h {
+                            -1 => K("settings/resolution_native"),
+                            1440 => K("settings/resolution_1440p"),
+                            _ => V(format!("{h}p")),
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }
             LagWarning if p.high_resolution_may_lag() => Row::new(
                 f,
                 K("settings/resolution_high_warning"),
@@ -253,12 +269,18 @@ impl Stream<'_> {
                 p.prevent_packet_loss,
             ),
             LowLatency => toggle("artemis/settings/low_latency_pacing", p.low_latency_pacing),
-            QueueSize => Row::choice(
-                f,
-                "artemis/settings/frames_queue_size",
-                (p.frames_queue_size.clamp(1, 5) - 1) as usize,
-                [L("1"), L("2"), L("3"), L("4"), L("5")],
-            ),
+            QueueSize => {
+                let depths = choices(&QUEUES, p.frames_queue_size, named);
+                Row::choice(
+                    f,
+                    "artemis/settings/frames_queue_size",
+                    index(&depths, p.frames_queue_size, 0),
+                    depths
+                        .into_iter()
+                        .map(|n| V(n.to_string()))
+                        .collect::<Vec<_>>(),
+                )
+            }
             PacketSize => Row::choice(
                 f,
                 "artemis/settings/packet_size",
@@ -404,7 +426,9 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
     match (f, e) {
         (Fps, Select(i)) if named => (p.fps, p.client_refresh_rate_x100, _) = FRAME_RATE_PRESETS[i],
         (Fps, Select(i)) => p.fps = FRAME_RATES[i],
-        (Resolution, Select(i)) => p.resolution_height = HEIGHTS[i],
+        (Resolution, Select(i)) => {
+            p.resolution_height = choices(&HEIGHTS, p.resolution_height, named)[i]
+        }
         (AspectRatio, Select(i)) => p.aspect_ratio = [Aspect::Wide, Aspect::Standard][i],
         (NativeScale, Select(i)) => p.native_resolution_scale = SCALES[i],
         (Codec, Select(i)) => p.video_codec = CODECS[i],
@@ -462,7 +486,9 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
         (FullRange, Toggle(v)) => p.force_full_range_video = v,
         (PreventPacketLoss, Toggle(v)) => p.prevent_packet_loss = v,
         (LowLatency, Toggle(v)) => p.low_latency_pacing = v,
-        (QueueSize, Select(i)) => p.frames_queue_size = i as i32 + 1,
+        (QueueSize, Select(i)) => {
+            p.frames_queue_size = choices(&QUEUES, p.frames_queue_size, named)[i]
+        }
         (PacketSize, Select(4)) => {
             return Ok(Effect::PacketPrompt {
                 current: if p.packet_size > 0 {

@@ -302,6 +302,38 @@ fn profile_only_fsr_and_manual_strength_rules() {
 }
 
 #[test]
+fn imported_global_resolution_and_queue_are_visible_without_expanding_named_presets() {
+    let mut s = Settings::default();
+    s.stream.resolution_height = 900;
+    s.stream.frames_queue_size = 8;
+    let caps = Capabilities::default();
+    let c = Catalog::new("en-US", "en-US").unwrap();
+    let mut editor = ProfileEditor::create(&s, caps);
+    assert_eq!(editor.draft().resolution_height, 720);
+    assert_eq!(editor.draft().frames_queue_size, 5);
+    assert_eq!(editor.apply(QueueSize, Select(5)), Err(Error::Invalid));
+    assert_eq!(editor.apply(Resolution, Select(7)), Err(Error::Invalid));
+
+    let mut page = SettingsPage::new(&mut s, Page::Video, caps);
+    for (field, label, index) in [(Resolution, "900p", 5), (QueueSize, "8", 5)] {
+        let screen = page.screen();
+        let row = screen.row(field).unwrap();
+        assert_eq!(row.detail(&c).as_deref(), Some(label));
+        assert!(matches!(row.control, Control::Choice { selected, .. } if selected == index));
+        page.apply(field, Select(index)).unwrap();
+    }
+    page.apply(LowLatency, Toggle(true)).unwrap();
+    assert_eq!(page.settings().stream.resolution_height, 900);
+    assert_eq!(page.settings().stream.frames_queue_size, 8);
+    page.apply(Resolution, Select(6)).unwrap();
+    page.apply(QueueSize, Select(4)).unwrap();
+    assert_eq!(page.settings().stream.resolution_height, 1080);
+    assert_eq!(page.settings().stream.frames_queue_size, 5);
+    assert_eq!(page.apply(Resolution, Select(7)), Err(Error::Invalid));
+    assert_eq!(page.apply(QueueSize, Select(5)), Err(Error::Invalid));
+}
+
+#[test]
 fn packets_pan_and_invalid_inputs() {
     let mut s = Settings::default();
     let mut p = SettingsPage::new(&mut s, Page::Video, Capabilities::default());
