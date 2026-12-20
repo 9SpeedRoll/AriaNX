@@ -192,7 +192,7 @@ impl Console {
             // shortcut's embedded host and app binding cannot be overridden.
             let main = source == Path::new(RUST_NRO);
             let link = if main {
-                Pending::parse(args, &self.library.hosts)
+                Pending::primary(args, &self.library.hosts, Path::new("sdmc:/switch"))
             } else if fields.next().is_none() {
                 from_forwarder(&source, &self.library.hosts)
             } else {

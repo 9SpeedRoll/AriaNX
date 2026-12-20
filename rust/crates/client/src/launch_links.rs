@@ -10,10 +10,28 @@ use artemis_discovery::wol::normalize_mac_address as mac;
 use artemis_host::{App, ServerInfo};
 use artemis_host_ui::LaunchAction;
 use artemis_library::{forwarder_args, HostLibrary, LaunchRequest, DEEP_LINK_SCHEME};
-use std::{fmt::Write, path::PathBuf};
+use std::{
+    fmt::Write,
+    path::{Path, PathBuf},
+};
 
 pub const RUST_NRO: &str = "sdmc:/switch/Aria-Rust/Aria-Rust.nro";
 const SHORTCUT_PREFIX: &str = "Aria-Rust-";
+const SHORTCUT_ARG: &str = "--aria-shortcut=";
+
+fn checked_stem(stem: &str) -> Option<&str> {
+    // 16 lowercase hex host digits, one separator and a positive i32 app ID.
+    if stem.len() > SHORTCUT_PREFIX.len() + 16 + 1 + 10 {
+        return None;
+    }
+    let (host, id) = stem.strip_prefix(SHORTCUT_PREFIX)?.split_once('-')?;
+    (host.len() == 16
+        && host.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && !id.starts_with('0')
+        && id.parse::<i32>().is_ok())
+    .then_some(stem)
+}
 
 /// Accept the two argv[0] forms used by libnx launchers. Do not turn a
 /// different NRO, alias or path traversal into a shortcut source.
@@ -23,14 +41,7 @@ pub(crate) fn switch_executable(name: &str) -> Option<PathBuf> {
         return Some(RUST_NRO.into());
     }
     let (stem, file) = relative.strip_prefix("/switch/")?.split_once('/')?;
-    let (host, id) = stem.strip_prefix(SHORTCUT_PREFIX)?.split_once('-')?;
-    if file.strip_suffix(".nro")? != stem
-        || host.len() != 16
-        || !host.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        || !id.bytes().all(|b| b.is_ascii_digit())
-        || id.starts_with('0')
-        || id.parse::<i32>().is_err()
-    {
+    if file.strip_suffix(".nro")? != checked_stem(stem)? {
         return None;
     }
     Some(format!("sdmc:{relative}").into())
@@ -111,6 +122,14 @@ fn parse_url(url: &str) -> Option<LaunchRequest> {
     Some(request)
 }
 
+fn unpack(packed: &[u8]) -> Option<Vec<&str>> {
+    if packed.len() > MAX_ARGV {
+        return None;
+    }
+    let text = std::str::from_utf8(packed.strip_suffix(&[0])?).ok()?;
+    Some(text.split('\0').take(9).collect())
+}
+
 fn parse_args(args: &[&str]) -> Option<LaunchRequest> {
     if args.len() < 2
         || args.len() > 8
@@ -178,11 +197,25 @@ impl Pending {
     /// Concatenated UTF-8 argv including the executable at argv[0]. Terminate
     /// every argument with one NUL. A missing terminator indicates truncation.
     pub fn parse(packed: &[u8], hosts: &HostLibrary) -> Option<Self> {
-        if packed.len() > MAX_ARGV {
+        Self::new(parse_args(&unpack(packed)?)?, hosts)
+    }
+
+    /// A launcher can start the updated primary NRO and use the hbmenu copy
+    /// only as a bounded host/app record. Never load or execute its program.
+    pub(crate) fn primary(packed: &[u8], hosts: &HostLibrary, switch_dir: &Path) -> Option<Self> {
+        let args = unpack(packed)?;
+        let (name, options) = args.split_first()?;
+        if switch_executable(name)? != Path::new(RUST_NRO) {
             return None;
         }
-        let text = std::str::from_utf8(packed.strip_suffix(&[0])?).ok()?;
-        let args = text.split('\0').take(9).collect::<Vec<_>>();
+        if options.iter().any(|arg| arg.starts_with(SHORTCUT_ARG)) {
+            let [arg] = options else {
+                return None;
+            };
+            let stem = checked_stem(arg.strip_prefix(SHORTCUT_ARG)?)?;
+            let source = switch_dir.join(stem).join(format!("{stem}.nro"));
+            return from_forwarder(&source, hosts);
+        }
         Self::new(parse_args(&args)?, hosts)
     }
     pub fn from_url(url: &str, hosts: &HostLibrary) -> Option<Self> {

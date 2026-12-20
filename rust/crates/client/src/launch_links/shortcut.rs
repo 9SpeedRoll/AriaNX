@@ -310,17 +310,15 @@ fn write_forwarder(
         offset += size;
     }
     let stem = shortcut_stem(&credential, app.id);
-    // An existing launcher can start this copy with argc == 1, just like
-    // hbmenu. This preserves credential and UUID binding, even for names
-    // that can't be represented by legacy --appname arguments. The manifest
-    // is for export only. The client never executes or imports it.
-    let target = format!("sdmc:/switch/{stem}/{stem}.nro");
+    // Launchers start the updated primary and pass only a record selector.
+    // hbmenu can still run the local copy with argc == 1. Both routes check
+    // the same host credential, name and UUID without parsing launch.json.
     let manifest = serde_json::to_vec_pretty(&serde_json::json!({
         "schema": "aria-rust.launch.v1",
         "title": title,
         "author": "9SpeedRoll",
-        "path": target,
-        "argv": [target],
+        "path": super::RUST_NRO,
+        "argv": [super::RUST_NRO, format!("{}{stem}", super::SHORTCUT_ARG)],
         "icon": "icon.jpg"
     }))
     .map_err(|_| invalid())?;
@@ -622,6 +620,10 @@ mod tests {
             path
         };
         let original = shortcut(0, &app);
+        let stem = original.file_stem().unwrap().to_str().unwrap();
+        let packed = format!("{}\0--aria-shortcut={stem}\0", super::super::RUST_NRO);
+        let launch = || Pending::primary(packed.as_bytes(), &hosts, &scratch.0);
+        assert_eq!(launch().unwrap().request.app_id, app.id);
         let other_app = App {
             id: app.id + 1,
             ..app.clone()
@@ -629,6 +631,7 @@ mod tests {
         for other in [shortcut(1, &app), shortcut(0, &other_app)] {
             fs::copy(&other, &original).unwrap();
             assert!(from_forwarder(&original, &hosts).is_none());
+            assert!(launch().is_none());
 
             // Also reject a matching filename in the wrong folder and vice versa.
             let wrong_dir = original.with_file_name(other.file_name().unwrap());
@@ -653,7 +656,7 @@ mod tests {
 
         let path = create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).unwrap();
         let stem = format!("Aria-Rust-{host}-42");
-        let target = format!("sdmc:/switch/{stem}/{stem}.nro");
+        let target = "sdmc:/switch/Aria-Rust/Aria-Rust.nro";
         assert_eq!(path, scratch.0.join(&stem).join(format!("{stem}.nro")));
         assert_eq!(fs::read(&old_nro).unwrap(), b"original");
         assert_eq!(fs::read_dir(&old).unwrap().count(), 1);
@@ -670,14 +673,30 @@ mod tests {
                 "title": "Aria-Rust  /  Café / 日本",
                 "author": "9SpeedRoll",
                 "path": target,
-                "argv": [target],
+                "argv": [target, format!("--aria-shortcut={stem}")],
                 "icon": "icon.jpg"
             })
         );
         assert_eq!(
             super::super::switch_executable(manifest["argv"][0].as_str().unwrap()),
-            Some(PathBuf::from(&target)),
+            Some(PathBuf::from(target)),
         );
+        let packed = manifest["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| format!("{}\0", arg.as_str().unwrap()))
+            .collect::<String>();
+        let launch = || Pending::primary(packed.as_bytes(), &hosts, &scratch.0);
+        let pending = launch().unwrap();
+        assert_eq!(pending.request.app_name, app.name);
+        assert_eq!(pending.shortcut_uuid.as_deref(), Some(app.uuid.as_str()));
+        let server =
+            artemis_host::parse_server_info(include_str!("../../../host/tests/server.xml"))
+                .unwrap();
+        let mut stale = app.clone();
+        stale.uuid = "replaced".into();
+        assert!(pending.launch(&hosts, 0, &server, &[stale]).is_none());
         let copy = fs::read(&path).unwrap();
         app.id += 1;
         let next = create_forwarder(&path, &scratch.0, &hosts, 0, &app, None).unwrap();
@@ -686,6 +705,47 @@ mod tests {
             app.id
         );
         assert_eq!(fs::read(&path).unwrap(), copy);
+        fs::remove_file(path).unwrap();
+        assert!(launch().is_none());
+    }
+
+    #[test]
+    fn primary_requires_one_exact_record_selector_and_never_accepts_overrides() {
+        let scratch = Scratch::new("primary");
+        let (hosts, app) = sample();
+        let source = fixture(&scratch.0);
+        let record = create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).unwrap();
+        let stem = record.file_stem().unwrap().to_str().unwrap();
+        let exe = "/switch/Aria-Rust/Aria-Rust.nro";
+        let selector = format!("--aria-shortcut={stem}");
+        let packed = format!("{exe}\0{selector}\0");
+        let resolve = |packed: &str| Pending::primary(packed.as_bytes(), &hosts, &scratch.0);
+        assert_eq!(resolve(&packed).unwrap().request.app_id, app.id);
+        // Both legacy handoffs still work when no selector is present.
+        let args = "--ip=studio.local\0--appid=42\0";
+        let url = "moonlightswitch://launch?ip=studio.local&appid=42\0";
+        for legacy in [args, url] {
+            assert_eq!(
+                resolve(&format!("{exe}\0{legacy}")).unwrap().request.app_id,
+                app.id
+            );
+            assert!(resolve(&format!("{packed}{legacy}")).is_none());
+            assert!(resolve(&format!("{exe}\0{legacy}{selector}\0")).is_none());
+        }
+        for bad in [
+            packed.replace(exe, &format!("/switch/{stem}/{stem}.nro")),
+            packed.replace(exe, "/switch/Artemis-Switch.nro"),
+            packed.replace(stem, &format!("../{stem}")),
+            packed.replace(stem, &format!("{stem}/{stem}.nro")),
+            packed.replace(stem, &format!("{stem}.")),
+            packed.replace(stem, &"a".repeat(MAX_ARGV)),
+            format!("{packed}{selector}\0"),
+            format!("{packed}\0"),
+            format!("{packed}--appname=ignored\0"),
+            packed.trim_end_matches('\0').into(),
+        ] {
+            assert!(resolve(&bad).is_none());
+        }
     }
 
     #[test]
