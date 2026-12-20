@@ -82,6 +82,11 @@ jobs:
             & ".\$name.exe"
             if ($LASTEXITCODE) { exit 1 }
           }
+          $name = 'target\aria-audren-worker'
+          & $env:ComSpec /d /c "call ""$vc"" && cl /nologo /std:c11 /MT /W4 /WX /Icrates\audio\tests\audren /Fo$name.obj /Fe$name.exe crates\audio\tests\audren\worker.c"
+          if ($LASTEXITCODE) { exit 1 }
+          & ".\$name.exe"
+          if ($LASTEXITCODE) { exit 1 }
           $name = 'target\aria-browser-pad-probe'
           & $env:ComSpec /d /c "call ""$vc"" && cl /nologo /std:c11 /MT /W4 /WX /DARTEMIS_BROWSER_TEST_PROBE /Fo$name.obj /Fe$name.exe switch\browser-pad-test.c"
           if ($LASTEXITCODE) { exit 1 }
