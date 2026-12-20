@@ -1,0 +1,2181 @@
+//! Switch host browser. Only the platform shell handles keyboard, settings,
+//! streaming and web applets. The browser owns navigation and confirmations.
+use crate::control::{Connected, Result};
+use crate::desktop::Desktop;
+use crate::hosts::{
+    AddInput, AddOutcome, Addition, Applications, Forgotten, Library, PendingPin, Recovered,
+};
+use crate::pair::{generate_pin, Cancellation, Link};
+use artemis_discovery::wol::{Broadcast, WakeOnLanOverridesStore};
+pub use artemis_discovery::DiscoveryCandidate;
+use artemis_host::App;
+pub use artemis_host_ui::keys::{B, PLUS};
+use artemis_host_ui::{Browser, Effect, Model, ProfileAction, Subnet};
+use artemis_library::Host;
+use artemis_settings::Profile;
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::thread::{Builder, JoinHandle};
+#[cfg(test)]
+use std::time::Duration;
+
+#[allow(clippy::large_enum_variant)] // Moved directly into the platform worker.
+pub enum Action {
+    About,
+    Keyboard {
+        title: String,
+        initial: String,
+    },
+    Preferences {
+        host: Option<usize>,
+    },
+    Launch {
+        host: Connected<Desktop>,
+        app: App,
+        profile: Profile,
+        encrypted: bool,
+        input_only: bool,
+    },
+    Web(String),
+}
+
+mod integration;
+mod reload;
+use reload::Reload;
+
+enum Text {
+    Retired,
+    Address,
+    Subnet(Subnet),
+    Search,
+    Host(usize),
+    Profile(String),
+}
+
+enum Reply {
+    Shortcut,
+    Found(Host),
+    CheckAdd(Box<Addition>),
+    Forgotten(Box<Forgotten>),
+    Recovered(Box<Recovered>),
+    Discovered(Vec<DiscoveryCandidate>, Vec<Subnet>),
+    Checked(usize, artemis_host_ui::HostStatus),
+    PairAdded(Host, Box<PendingPin>),
+    Paired(usize, Box<PendingPin>),
+    RouteReview(Box<crate::hosts::RouteReview>),
+    RouteVerified(Box<crate::hosts::VerifiedRoute>),
+    Apps(usize, Box<Applications>),
+    Quit(Result<()>),
+}
+
+struct Pending {
+    task: JoinHandle<Result<Reply>>,
+    cancel: Cancellation,
+    reload: Reload,
+    notice: Option<String>,
+}
+
+/// A blocking native LAN search run on the same cancellable worker as mDNS.
+pub type Discovery = fn(&Cancellation) -> Result<Vec<DiscoveryCandidate>>;
+
+pub struct Console {
+    discovery: Option<Discovery>,
+    system_locale: String,
+    executable: Option<PathBuf>,
+    art: crate::art::ArtWorker,
+    shortcut: Option<crate::launch_links::Pending>,
+    route_review: Option<Box<crate::hosts::RouteReview>>,
+    forgotten: Option<Box<Forgotten>>,
+    library: Library,
+    browser: Browser,
+    apps: Option<Box<Applications>>,
+    wol: Option<WakeOnLanOverridesStore>,
+    network: Option<(Ipv4Addr, Ipv4Addr)>,
+    gateway: [u8; 4],
+    network_profile: Option<[u8; 16]>,
+    pending: Option<Pending>,
+    // A saved row number alone can refer to a different host after deletion.
+    watched: Option<(usize, crate::hosts::Target)>,
+    network_invalidated: bool,
+    link: Link,
+    action: Option<Action>,
+    profile_action: Option<ProfileAction>,
+    text: Option<Text>,
+    message: String,
+}
+
+fn model<'a>(
+    library: &'a Library,
+    apps: Option<&'a Applications>,
+    wol: Option<&'a WakeOnLanOverridesStore>,
+) -> Model<'a> {
+    Model {
+        hosts: &library.hosts,
+        profiles: &library.profiles,
+        apps: apps.map(|a| artemis_host_ui::Connected {
+            info: a.host.info(),
+            identity: a.identity.as_ref(),
+            apps: &a.apps,
+            // The web service has its own port, independent of GameStream.
+            address: a.host.address().host(),
+        }),
+        wol,
+        show_web_config: library.settings.global.show_host_web_config,
+    }
+}
+
+impl Console {
+    pub fn new(library: Library) -> Self {
+        Self::with_locale(library, crate::preferences::locale())
+    }
+
+    /// Resolve the system locale once on the UI thread. The saved language
+    /// can change whenever the settings menu returns.
+    pub fn with_locale(library: Library, system_locale: String) -> Self {
+        let wol = WakeOnLanOverridesStore::load(library.home()).ok();
+        Self {
+            system_locale,
+            executable: None,
+            art: crate::art::ArtWorker::new(library.home()),
+            shortcut: None,
+            route_review: None,
+            forgotten: None,
+            library,
+            browser: Browser::default(),
+            apps: None,
+            wol,
+            network: None,
+            gateway: [0; 4],
+            network_profile: None,
+            discovery: None,
+            pending: None,
+            watched: None,
+            network_invalidated: false,
+            link: Link::default(),
+            action: None,
+            profile_action: None,
+            text: None,
+            message: String::new(),
+        }
+    }
+
+    pub fn catalog(&self) -> Option<std::rc::Rc<crate::localized::Catalog>> {
+        crate::localized::catalog(
+            &self.library.settings.global.app_locale,
+            &self.system_locale,
+        )
+    }
+
+    pub fn library_mut(&mut self) -> &mut Library {
+        &mut self.library
+    }
+
+    pub fn host_index(&self) -> usize {
+        self.browser.host_index()
+    }
+
+    pub fn launch_args(&mut self, args: &[u8]) -> Result<()> {
+        if self.pending.is_some() || self.apps.is_some() || self.shortcut.is_some() {
+            return Err("Already connected or busy".into());
+        }
+        use crate::launch_links::{from_forwarder, switch_executable, Pending, MAX_ARGV, RUST_NRO};
+        self.executable = None;
+        let Some(packed) = args.strip_suffix(&[0]).filter(|_| args.len() <= MAX_ARGV) else {
+            return Ok(());
+        };
+        let mut fields = packed.split(|&b| b == 0);
+        let Some(name) = fields.next().and_then(|s| std::str::from_utf8(s).ok()) else {
+            return Ok(());
+        };
+        let link = if let Some(source) = switch_executable(name) {
+            // Only the main Rust NRO receives direct launch arguments. A
+            // shortcut's embedded host and app binding cannot be overridden.
+            let main = source == Path::new(RUST_NRO);
+            let link = if main {
+                Pending::primary(args, &self.library.hosts, Path::new("sdmc:/switch"))
+            } else if fields.next().is_none() {
+                from_forwarder(&source, &self.library.hosts)
+            } else {
+                return Ok(());
+            };
+            self.executable = Some(source);
+            link
+        } else if cfg!(target_os = "horizon")
+            || name.starts_with("sdmc:")
+            || name.starts_with("/switch/")
+        {
+            // A renamed or legacy executable can still show the browser.
+            // Never copy from it or treat it as an updater target.
+            None
+        } else {
+            Pending::parse(args, &self.library.hosts)
+        };
+        if let Some(link) = link {
+            self.open_link(link)?;
+        }
+        Ok(())
+    }
+
+    fn open_link(&mut self, link: crate::launch_links::Pending) -> Result<()> {
+        let index = link.host();
+        if !self.library.target(index)?.has_pin()? {
+            if link.is_favorite() {
+                self.message = "Pair this host before launching a favorite.".into();
+            }
+            return Ok(());
+        }
+        if self.library.mesh.pending() {
+            self.message = "Waiting for remote access...    B  Cancel".into();
+        } else {
+            self.load_apps(index)?;
+        }
+        self.shortcut = Some(link);
+        Ok(())
+    }
+
+    pub fn executable(&self) -> Option<&Path> {
+        self.executable.as_deref()
+    }
+
+    pub fn network(&mut self, ip: [u8; 4], netmask: [u8; 4]) {
+        self.network_on(ip, netmask, [0; 4], [0; 16]);
+    }
+
+    pub(crate) fn network_on(
+        &mut self,
+        ip: [u8; 4],
+        netmask: [u8; 4],
+        gateway: [u8; 4],
+        uuid: [u8; 16],
+    ) {
+        let ip = Ipv4Addr::from(ip);
+        let mask = Ipv4Addr::from(netmask);
+        let bits = u32::from(mask);
+        let old = self.network;
+        self.network = (!ip.is_unspecified()
+            && !ip.is_multicast()
+            && !ip.is_broadcast()
+            && bits != 0
+            && bits.leading_ones() == bits.count_ones())
+        .then_some((ip, mask));
+        // Two saved networks can assign the very same IPv4 configuration.
+        // If the optional UUID is unavailable, remember the last known one
+        // only until disconnect or another definite interface change.
+        let profile = (self.network.is_some() && uuid != [0; 16]).then_some(uuid);
+        let gateway = if self.network.is_some() {
+            gateway
+        } else {
+            [0; 4]
+        };
+        let changed = old != self.network
+            || self.gateway != gateway
+            || self
+                .network_profile
+                .zip(profile)
+                .is_some_and(|(a, b)| a != b);
+        self.gateway = gateway;
+        if changed || profile.is_some() {
+            self.network_profile = profile;
+        }
+        if changed {
+            self.link.retire();
+            self.browser.clear_status();
+            if self.watched.is_some()
+                || self.pending.as_ref().is_some_and(|p| p.cancel.stale_link())
+                || self.shortcut.is_some()
+                || self.browser.network_confirmation()
+                || self.browser.page() == artemis_host_ui::Page::Discovery
+                || matches!(self.text, Some(Text::Address | Text::Subnet(_)))
+            {
+                self.forgotten = None;
+                self.route_review = None;
+                let keyboard_open = self.text.is_some() && self.action.is_none();
+                self.expire_connection();
+                if keyboard_open {
+                    // Drain the applet's result without acting on stale text.
+                    self.text = Some(Text::Retired);
+                }
+                // update_network can run between hit testing the old app grid
+                // and input dispatch. Do not reinterpret that tap on Hosts.
+                self.network_invalidated = true;
+            }
+            if old.is_some() {
+                self.library.mesh.link_changed(false);
+            }
+            if self.network.is_some() {
+                self.library.mesh.link_changed(true);
+            }
+        }
+    }
+
+    pub fn take_action(&mut self) -> Option<Action> {
+        self.action.take()
+    }
+
+    pub fn take_profile_action(&mut self) -> Option<ProfileAction> {
+        self.profile_action.take()
+    }
+
+    fn keyboard(&mut self, text: Text, title: &str, initial: String) {
+        let initial = initial
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(256)
+            .collect();
+        self.text = Some(text);
+        self.action = Some(Action::Keyboard {
+            title: self
+                .catalog()
+                .as_deref()
+                .map_or(title, |c| crate::localized::keyboard(c, title))
+                .into(),
+            initial,
+        });
+    }
+
+    /// None dismisses the keyboard without changing the model.
+    pub fn text(&mut self, value: Option<&str>) -> Result<()> {
+        let field = self.text.take().ok_or("No active keyboard")?;
+        let Some(value) = value else { return Ok(()) };
+        match field {
+            Text::Retired => (),
+            Text::Address => self.add(AddInput::typed(value)?)?,
+            Text::Subnet(network) => self.add(AddInput::subnet(value, network)?)?,
+            Text::Search => self.browser.search(value),
+            Text::Host(host) => self.library.rename(host, value)?,
+            Text::Profile(id) => self.library.rename_profile(&id, value)?,
+        }
+        Ok(())
+    }
+
+    fn start(
+        &mut self,
+        message: impl Into<String>,
+        work: impl FnOnce(Cancellation) -> Result<Reply> + Send + 'static,
+    ) -> Result<()> {
+        self.start_with(self.link.token(), message, work)
+    }
+
+    fn start_with(
+        &mut self,
+        cancel: Cancellation,
+        message: impl Into<String>,
+        work: impl FnOnce(Cancellation) -> Result<Reply> + Send + 'static,
+    ) -> Result<()> {
+        if self.pending.is_some() {
+            return Err("Already busy".into());
+        }
+        let token = cancel.clone();
+        let task = Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || work(token))?;
+        self.pending = Some(Pending {
+            task,
+            cancel,
+            reload: Reload::Other,
+            notice: None,
+        });
+        self.message = message.into();
+        Ok(())
+    }
+
+    fn add(&mut self, input: AddInput) -> Result<()> {
+        let routes = self.library.mesh.routes();
+        let saved = self.library.hosts.clone();
+        let home = self.library.home().to_owned();
+        self.start("Checking host...    B  Cancel", move |cancel| {
+            Ok(Reply::CheckAdd(Box::new(
+                routes.check_add(input, &saved, &home, &cancel)?,
+            )))
+        })
+    }
+
+    pub fn set_discovery(&mut self, discovery: Discovery) {
+        self.discovery = Some(discovery);
+    }
+
+    fn discover(&mut self) -> Result<()> {
+        let discovery = self.discovery;
+        let network = self.network;
+        let routes = self.library.mesh.routes();
+        if discovery.is_none() && network.is_none() && routes.candidates(vec![])?.is_empty() {
+            return Err("Connect to a network to discover hosts".into());
+        }
+        self.start("Discovering hosts...    B  Cancel", move |cancel| {
+            cancel.check()?;
+            let subnets = routes.subnets()?;
+            if let Some(search) = discovery {
+                cancel.check()?;
+                let lan = match search(&cancel) {
+                    Ok(found) => found,
+                    Err(e) if subnets.is_empty() && routes.candidates(vec![])?.is_empty() => {
+                        return Err(e)
+                    }
+                    Err(_) => vec![],
+                };
+                cancel.check()?;
+                return Ok(Reply::Discovered(routes.candidates(lan)?, subnets));
+            }
+            let candidates = match routes.discover(network, &cancel) {
+                Ok(candidates) => candidates,
+                Err(_) if !subnets.is_empty() => {
+                    cancel.check()?;
+                    routes.candidates(vec![])?
+                }
+                Err(error) => return Err(error),
+            };
+            Ok(Reply::Discovered(candidates, subnets))
+        })
+    }
+
+    fn check_host(&mut self, index: usize, passive: bool) -> Result<()> {
+        let target = self.library.target(index)?;
+        if passive && (self.network.is_none() || self.library.mesh.pending() || !target.passive()) {
+            return Ok(());
+        }
+        self.browser.clear_status();
+        let check = target.clone();
+        self.start("Checking host...    B  Cancel", move |cancel| {
+            Ok(Reply::Checked(index, check.check_host(&cancel)?))
+        })?;
+        self.watched = Some((index, target));
+        Ok(())
+    }
+
+    fn wake(&mut self, index: usize) -> Result<()> {
+        let host = self.library.hosts.list().get(index).ok_or("Unknown host")?;
+        let settings = self
+            .wol
+            .as_ref()
+            .ok_or("Cannot read Wake-on-LAN settings")?
+            .get(host.profile_key(""));
+        let plan = self.library.wake_plan(index, settings)?;
+        let broadcast =
+            self.network
+                .map_or(Broadcast::Limited, |(address, mask)| Broadcast::Subnet {
+                    address,
+                    mask,
+                });
+        let target = self.library.target(index)?;
+        self.browser.clear_status();
+        let check = target.clone();
+        self.start("Sending wake packets...    B  Cancel", move |cancel| {
+            Ok(Reply::Checked(
+                index,
+                plan.wake(&check, broadcast, &cancel)?,
+            ))
+        })?;
+        self.watched = Some((index, target));
+        Ok(())
+    }
+
+    fn connect(&mut self, index: usize, renew: bool) -> Result<()> {
+        if cfg!(all(target_os = "horizon", not(feature = "switch-tls"))) {
+            return Err("This build needs switch-tls for pairing and apps".into());
+        }
+        let target = self.library.target(index)?;
+        if !renew && target.has_pin()? {
+            return self.load_apps(index);
+        }
+        let pin = generate_pin()?;
+        let snapshot = target.clone();
+        self.start(
+            format!("Enter {pin} on the host.    B  Cancel"),
+            move |cancel| {
+                Ok(Reply::Paired(
+                    index,
+                    Box::new(target.stage_pair(&pin, cancel, renew)?),
+                ))
+            },
+        )?;
+        self.watched = Some((index, snapshot));
+        Ok(())
+    }
+
+    fn load_apps(&mut self, index: usize) -> Result<()> {
+        self.request_apps(index, Reload::Other)
+    }
+
+    fn request_apps(&mut self, index: usize, reload: Reload) -> Result<()> {
+        let status = if matches!(reload, Reload::Manual) {
+            // Back still belongs to the current tab or confirmation.
+            "Loading applications..."
+        } else {
+            self.art.clear();
+            "Loading applications...    B  Cancel"
+        };
+        let target = self.library.target(index)?;
+        let snapshot = target.clone();
+        self.start(status, move |cancel| {
+            Ok(Reply::Apps(
+                index,
+                Box::new(target.applications_cancellable(&cancel)?),
+            ))
+        })?;
+        if let Some(pending) = &mut self.pending {
+            pending.reload = reload;
+        }
+        self.watched = Some((index, snapshot));
+        Ok(())
+    }
+
+    /// After launching or quitting, stale session metadata is no longer safe
+    /// for a new command. Failed refresh leaves the saved host selected.
+    pub fn refresh(&mut self) -> Result<()> {
+        if !self.stale() && self.apps.is_some() {
+            let index = self.browser.host_index();
+            self.browser.saved(index);
+            self.apps = None;
+            self.load_apps(index)?;
+        }
+        Ok(())
+    }
+
+    fn quit(&mut self, index: usize, app_id: i32) -> Result<()> {
+        let info = self.apps.as_ref().ok_or("Not connected")?.host.info();
+        if app_id <= 0 || app_id != info.current_game {
+            return Err("Running application changed".into());
+        }
+        let uuid = info.current_game_uuid.clone();
+        self.checked_quit(index, app_id, uuid)
+    }
+
+    /// Only after the media worker joined successfully. Never use an ID-less
+    /// cancel request against a stale, pre-launch application list.
+    pub fn quit_after_stream(&mut self, app_id: i32, uuid: String) -> Result<()> {
+        if self.stale() || self.apps.is_none() || app_id <= 0 {
+            return Err("No stream to quit".into());
+        }
+        self.checked_quit(self.browser.host_index(), app_id, uuid)
+    }
+
+    fn checked_quit(&mut self, index: usize, app_id: i32, uuid: String) -> Result<()> {
+        let apps = self.apps.as_ref().ok_or("Not connected")?;
+        let Some(app) = App::unique(&apps.apps, app_id).cloned() else {
+            self.refresh()?;
+            return Err("Running app changed. Check Applications.".into());
+        };
+        let target = self.library.target(index)?;
+        self.start("Checking the running app and quitting...", move |cancel| {
+            // Cancel requests have no app ID. Recheck over the pinned channel
+            // immediately before sending, not just against the cached model.
+            let result = target.connect_cancellable(&cancel).and_then(|mut host| {
+                if host.info().current_game != app_id || host.info().current_game_uuid != uuid {
+                    return Err("Running app changed. Check Applications.".into());
+                }
+                // A host may recycle an ID without publishing a session UUID.
+                // Confirm the unique title and app UUID, then read the running
+                // session once more before issuing the unqualified /cancel.
+                host.revalidate_launch(app_id, Some(&app), None, &cancel)?;
+                cancel.check()?;
+                host.cancel()
+            });
+            Ok(Reply::Quit(result))
+        })
+    }
+
+    pub fn error(&mut self, err: &str) {
+        self.message = err
+            .chars()
+            .filter(|c| !c.is_control())
+            .map(|c| if c.is_ascii() { c } else { '?' })
+            .take(74)
+            .collect();
+    }
+
+    fn expire_connection(&mut self) {
+        if let Some(pending) = &self.pending {
+            pending.cancel.cancel();
+        }
+        self.watched = None;
+        self.shortcut = None;
+        self.art.clear();
+        self.apps = None;
+        self.action = None;
+        self.text = None;
+        let index = self
+            .browser
+            .host_index()
+            .min(self.library.hosts.list().len().saturating_sub(1));
+        self.browser.saved(index);
+        self.message = "Connection closed.".into();
+    }
+
+    fn stale(&mut self) -> bool {
+        if std::mem::take(&mut self.network_invalidated) {
+            return true;
+        }
+        if self
+            .watched
+            .as_ref()
+            .is_some_and(|(index, target)| !target.current(&self.library, *index))
+        {
+            self.expire_connection();
+            return true;
+        }
+        false
+    }
+
+    pub fn poll(&mut self) -> bool {
+        if self.stale() {
+            return true;
+        }
+        if self.pending.is_none() {
+            if let Some(intent) = &self.shortcut {
+                if !self.library.mesh.pending() {
+                    if !intent.current(&self.library.hosts) {
+                        self.shortcut = None;
+                        self.message = "Host, app or profile changed. Please choose again.".into();
+                        return true;
+                    }
+                    if let Err(error) = self.load_apps(intent.host()) {
+                        self.shortcut = None;
+                        self.error(&error.to_string());
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+        if !self.pending.as_ref().is_some_and(|p| p.task.is_finished()) {
+            return false;
+        }
+        // A fast operation can finish between the platform's periodic polls.
+        // Read the live interface before consuming any new route or pin.
+        #[cfg(target_os = "horizon")]
+        crate::switch::update_network(self);
+        let pending = self.pending.take().unwrap();
+        let result = pending
+            .task
+            .join()
+            .unwrap_or_else(|_| Err("Network worker stopped".into()));
+        if pending.cancel.stale_link() {
+            // Even an exchange that won the Back/cancel race belongs to the
+            // previous network. Do not save, reopen Apps, or follow up Quit.
+            self.network_invalidated = false;
+            return true;
+        }
+        self.message.clear();
+        if pending.cancel.cancelled() || result.is_err() {
+            self.shortcut = None;
+            if !matches!(pending.reload, Reload::Other) {
+                // Do not accept launch/quit from an obsolete list after a failed refresh.
+                self.browser.saved(self.browser.host_index());
+                self.art.clear();
+                self.apps = None;
+            }
+        }
+        // A quit that reached the server cannot be undone by pressing B.
+        if pending.cancel.cancelled() && !matches!(result, Ok(Reply::Quit(_) | Reply::Shortcut)) {
+            if self.apps.is_none() {
+                self.watched = None;
+            }
+            return true;
+        }
+        if let Err(err) = result.and_then(|reply| match pending.reload {
+            Reload::Queued(effect) => self.after_reload(reply, *effect),
+            _ => self.apply(reply),
+        }) {
+            self.error(&err.to_string());
+        } else if let Some(notice) = pending.notice {
+            self.error(&notice);
+        }
+        if self.apps.is_none() && self.pending.is_none() {
+            self.watched = None;
+        }
+        true
+    }
+
+    fn apply(&mut self, reply: Reply) -> Result<()> {
+        match reply {
+            Reply::Found(host) => {
+                self.browser.saved(self.library.remember(host)?);
+                self.message = "Saved host".into();
+            }
+            Reply::CheckAdd(addition) => {
+                let pin = (!addition.target.has_pin()?)
+                    .then(generate_pin)
+                    .transpose()?;
+                let message = pin.as_ref().map_or_else(
+                    || "Verifying host certificate...    B  Cancel".to_owned(),
+                    |pin| format!("Enter {pin} on the host.    B  Cancel"),
+                );
+                self.start(message, move |cancel| {
+                    Ok(match addition.authenticate(pin, cancel)? {
+                        AddOutcome::Host(host) => Reply::Found(host),
+                        AddOutcome::Paired(host, pin) => Reply::PairAdded(host, pin),
+                        AddOutcome::Review(review) => Reply::Forgotten(review),
+                    })
+                })?;
+            }
+            Reply::Forgotten(review) => {
+                review.check(&self.library)?;
+                if !self.browser.review_forgotten(review.address()) {
+                    return Err("Please add the host again.".into());
+                }
+                self.forgotten = Some(review);
+                self.message = "Could not verify host".into();
+            }
+            Reply::Recovered(recovered) => {
+                self.browser.saved(recovered.save(&mut self.library)?);
+                self.message = "Saved host".into();
+            }
+            Reply::Discovered(candidates, subnets) => {
+                self.browser.discovered_with_subnets(candidates, subnets)
+            }
+            Reply::Shortcut => self.message = "Created shortcut in the homebrew menu".into(),
+            Reply::Checked(index, status) => {
+                self.message = status.label().into();
+                self.browser
+                    .checked(model(&self.library, None, self.wol.as_ref()), index, status);
+            }
+            Reply::PairAdded(host, pin) => {
+                pin.save()?;
+                self.apply(Reply::Found(host))?;
+            }
+            Reply::Paired(index, pin) => {
+                if !self
+                    .watched
+                    .as_ref()
+                    .is_some_and(|(i, target)| *i == index && target.current(&self.library, index))
+                {
+                    return Err("Host no longer available.".into());
+                }
+                pin.save()?;
+                self.load_apps(index)?;
+            }
+            Reply::RouteReview(review) => {
+                review.check_selection(&self.library)?;
+                if self.browser.host_index() != review.host
+                    || !self.browser.review_route(
+                        model(&self.library, None, self.wol.as_ref()),
+                        review.endpoint,
+                        review.provider(),
+                        review.pair(),
+                    )
+                {
+                    return Err("Review the saved host again".into());
+                }
+                self.route_review = Some(review);
+            }
+            Reply::RouteVerified(verified) => {
+                self.browser.saved(verified.save(&mut self.library)?);
+                self.message = "Verified VPN route saved. Choose Connect to open apps.".into();
+            }
+            Reply::Apps(index, apps) => {
+                let link = self.shortcut.take();
+                let favorite = link.as_ref().is_some_and(|l| l.is_favorite());
+                let launch = link.and_then(|link| {
+                    link.launch(&self.library.hosts, index, apps.host.info(), &apps.apps)
+                });
+                if favorite && launch.is_none() {
+                    self.message = "Favorite unavailable or host busy. Check Applications.".into();
+                    return Ok(());
+                }
+                if self.apps.is_none() {
+                    self.browser.connected(index);
+                }
+                self.apps = Some(apps);
+                if let Some(action) = launch {
+                    self.dispatch(Effect::Launch(action))?;
+                }
+            }
+            Reply::Quit(result) => {
+                // A failed /cancel may mean the host already deleted the app.
+                // Retain search and focus only when a new list arrives.
+                let index = self.browser.host_index();
+                if let Err(e) = self.request_apps(index, Reload::Required) {
+                    self.browser.saved(index);
+                    self.apps = None;
+                    return Err(e);
+                }
+                if let Some(pending) = &mut self.pending {
+                    pending.notice = result.err().map(|e| e.to_string());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn profile(&mut self, index: usize, action: ProfileAction) -> Result<()> {
+        let host = self.library.hosts.list().get(index).ok_or("Unknown host")?;
+        match action {
+            ProfileAction::Rename | ProfileAction::Delete => {
+                let profile = self
+                    .library
+                    .profiles
+                    .selected_for_host(host.profile_key(""))
+                    .ok_or("Select a profile first")?;
+                let id = profile.id.clone();
+                if action == ProfileAction::Rename {
+                    self.keyboard(Text::Profile(id), "Rename profile", profile.name.clone());
+                } else {
+                    self.library.delete_profile(&id)?;
+                }
+            }
+            action => {
+                self.profile_action = Some(action);
+                self.action = Some(Action::Preferences { host: Some(index) });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn page(&self) -> artemis_display::Page {
+        let snapshot = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
+        let mut page = self.browser.display(snapshot, &self.message);
+        if let Some(catalog) = self.catalog() {
+            crate::localized::host(&catalog, &self.browser, snapshot, &mut page);
+            if let Some(details) = integration::details(&self.browser, snapshot, &catalog, false) {
+                details.append_to(&mut page);
+            }
+        }
+        page
+    }
+
+    pub fn poll_art(&mut self) -> bool {
+        self.art.poll()
+    }
+
+    pub fn graphical_page(&mut self) -> artemis_display::Page {
+        let mut page = self.page();
+        if let (Some(apps), Some(host)) = (
+            self.apps.as_deref(),
+            self.library.hosts.list().get(self.browser.host_index()),
+        ) {
+            let rows = self
+                .browser
+                .grid_apps(model(&self.library, Some(apps), self.wol.as_ref()));
+            self.art
+                .populate(&mut page, &host.credential_id(), &apps.host, rows);
+        } else if self.browser.page() == artemis_host_ui::Page::Favorites {
+            self.art.favorites(&mut page, &self.library.hosts);
+        } else {
+            self.art.clear();
+        }
+        page
+    }
+
+    /// Physical face swaps apply only to pad input. Touch actions are logical.
+    pub fn buttons(&self, mut keys: u64) -> u64 {
+        let profile = &self.library.settings.stream;
+        for (low, enabled) in [(1, profile.swap_ui_ab), (4, profile.swap_ui_xy)] {
+            if enabled && (keys & low != 0) != (keys & (low << 1) != 0) {
+                keys ^= low | (low << 1);
+            }
+        }
+        keys
+    }
+
+    pub fn touch(&mut self, action: artemis_display::Action) -> Result<bool> {
+        use artemis_display::Action;
+        if self.stale() {
+            return Ok(true);
+        }
+        if let Action::Buttons(keys) = action {
+            return self.input(keys);
+        }
+        if action == Action::Back {
+            return self.input(B);
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| !matches!(p.reload, Reload::Manual))
+            || self.shortcut.is_some()
+            || self.action.is_some()
+            || self.text.is_some()
+        {
+            return Ok(true);
+        }
+        self.message.clear();
+        let model = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
+        let previous = self.browser.page();
+        let effect = self.browser.touch(action, model);
+        self.handle(previous, effect)
+    }
+
+    /// False exits the event loop. Consume platform actions before the next input.
+    pub fn input(&mut self, keys: u64) -> Result<bool> {
+        if keys & PLUS != 0 {
+            return Ok(false);
+        }
+        if self.stale() {
+            return Ok(true);
+        }
+        if let Some(pending) = self
+            .pending
+            .as_mut()
+            .filter(|p| !matches!(p.reload, Reload::Manual))
+        {
+            if keys & B != 0 {
+                if matches!(pending.reload, Reload::Queued(_)) {
+                    // Only the read-only refresh has started. Drop the queued
+                    // command and keep refreshing the authenticated grid.
+                    pending.reload = Reload::Manual;
+                    self.message = "Loading applications...".into();
+                } else if pending.cancel.cancel() {
+                    self.message = "Cancelling...".into();
+                }
+            }
+            return Ok(true);
+        }
+        if self.shortcut.is_some() {
+            if keys & B != 0 {
+                self.shortcut = None;
+                self.message.clear();
+            }
+            return Ok(true);
+        }
+        if self.action.is_some() || self.text.is_some() || keys == 0 {
+            return Ok(true);
+        }
+        self.message.clear();
+        let model = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
+        let previous = self.browser.page();
+        let effect = self.browser.input(keys, model);
+        self.handle(previous, effect)
+    }
+
+    fn handle(&mut self, previous: artemis_host_ui::Page, effect: Option<Effect>) -> Result<bool> {
+        if let Some(effect) = effect {
+            if let Some(pending) = self
+                .pending
+                .as_mut()
+                .filter(|p| matches!(p.reload, Reload::Manual))
+            {
+                match effect {
+                    Effect::Refresh(_) => return Ok(true),
+                    Effect::Launch(_) | Effect::Quit { .. } | Effect::Forwarder { .. } => {
+                        pending.reload = Reload::Queued(Box::new(effect));
+                        self.message = "Loading applications...    B  Cancel".into();
+                        return Ok(true);
+                    }
+                    Effect::Disconnect => {
+                        pending.cancel.cancel();
+                        pending.reload = Reload::Other;
+                    }
+                    _ => {}
+                }
+            }
+            return self.dispatch(effect);
+        }
+        if !self.browser.reviewing_forgotten() {
+            self.forgotten = None;
+        }
+        if previous != self.browser.page()
+            && self.browser.page() == artemis_host_ui::Page::HostOptions
+        {
+            self.check_host(self.browser.host_index(), true)?;
+        }
+        Ok(true)
+    }
+
+    fn dispatch(&mut self, effect: Effect) -> Result<bool> {
+        match effect {
+            Effect::About => self.action = Some(Action::About),
+            Effect::Exit => return Ok(false),
+            Effect::Settings => {
+                self.profile_action = None;
+                self.action = Some(Action::Preferences { host: None });
+            }
+            Effect::AddHost => {
+                let title = if self.browser.page() == artemis_host_ui::Page::Discovery {
+                    "Host addresses, separated by commas"
+                } else {
+                    "Host address or IP"
+                };
+                self.keyboard(Text::Address, title, String::new());
+            }
+            Effect::AddSubnet(subnet) => {
+                let prefix = subnet.input_prefix.clone();
+                self.keyboard(Text::Subnet(subnet), "Host IP on this VPN subnet", prefix);
+            }
+            Effect::Discover => self.discover()?,
+            Effect::SaveCandidate(candidate) => {
+                self.library.mesh.routes().validate_candidate(&candidate)?;
+                self.add(AddInput::Selected(candidate))?;
+            }
+            Effect::Connect(i) => self.connect(i, false)?,
+            Effect::Pair(i) => self.connect(i, true)?,
+            Effect::RetryForgotten(address) => {
+                let review = self.forgotten.take().ok_or("Please add the host again.")?;
+                if review.address() != address {
+                    return Err("Host address changed".into());
+                }
+                review.check(&self.library)?;
+                let pin = generate_pin()?;
+                self.start(
+                    format!("Enter {pin} on the host.    B  Cancel"),
+                    move |cancel| Ok(Reply::Recovered(Box::new(review.pair(&pin, cancel)?))),
+                )?;
+            }
+            Effect::ImportSettings(source) => {
+                self.library.import_settings(source)?;
+                self.browser.saved(0);
+                self.message = "Settings imported. Pair hosts with a PIN.".into();
+            }
+            Effect::ImportIdentity { host, source } => {
+                self.library.import_identity(host, source)?;
+                self.message = "Identity imported. Choose Connect to pair with a PIN.".into();
+            }
+            Effect::ReviewRoute { host, endpoint } => {
+                let target = self.library.target(host)?;
+                self.route_review = None;
+                self.start("Checking VPN route...    B  Cancel", move |cancel| {
+                    cancel.check()?;
+                    Ok(Reply::RouteReview(Box::new(
+                        target.review_route(host, endpoint)?,
+                    )))
+                })?;
+            }
+            Effect::VerifyRoute {
+                host,
+                endpoint,
+                address,
+                provider,
+                pair,
+            } => {
+                let review = self.route_review.take().ok_or("Review the route again")?;
+                if (host, endpoint, address.as_str(), provider.as_str(), pair)
+                    != (
+                        review.host,
+                        review.endpoint,
+                        review.address(),
+                        review.provider(),
+                        review.pair(),
+                    )
+                {
+                    return Err("VPN route changed".into());
+                }
+                review.check_selection(&self.library)?;
+                let pin = pair.then(generate_pin).transpose()?;
+                let status = pin.as_ref().map_or_else(
+                    || "Verifying host certificate...    B  Cancel".to_owned(),
+                    |pin| format!("Enter {pin} on the host.    B  Cancel"),
+                );
+                self.start(status, move |cancel| {
+                    Ok(Reply::RouteVerified(Box::new(
+                        review.verify(pin.as_deref(), cancel)?,
+                    )))
+                })?;
+            }
+            Effect::CheckHost(i) => self.check_host(i, false)?,
+            Effect::Wake(i) => self.wake(i)?,
+            Effect::RenameHost(i) => {
+                let name = self
+                    .library
+                    .hosts
+                    .list()
+                    .get(i)
+                    .ok_or("Unknown host")?
+                    .hostname
+                    .clone();
+                self.keyboard(Text::Host(i), "Rename host", name);
+            }
+            Effect::DeleteHost(i) => {
+                self.library.forget(i)?;
+                self.browser
+                    .saved(i.min(self.library.hosts.list().len().saturating_sub(1)));
+            }
+            Effect::Disconnect => {
+                self.watched = None;
+                self.art.clear();
+                self.apps = None;
+            }
+            Effect::Refresh(i) => self.request_apps(i, Reload::Manual)?,
+            Effect::Search => self.keyboard(
+                Text::Search,
+                "Search applications",
+                self.browser.query().into(),
+            ),
+            Effect::ShowWebConfig(url) => {
+                if self
+                    .apps
+                    .as_ref()
+                    .is_some_and(|apps| apps.host.route() != artemis_host::Route::Direct)
+                {
+                    return Err("Scan the QR code from a device on the same VPN.".into());
+                }
+                self.action = Some(Action::Web(url));
+            }
+            Effect::Favorite { host, app, on } => {
+                self.library.favorite(host, &app, on)?;
+                if !on {
+                    self.browser.favorite_removed(model(
+                        &self.library,
+                        self.apps.as_deref(),
+                        self.wol.as_ref(),
+                    ));
+                }
+            }
+            Effect::OpenFavorite { host, app } => {
+                let link = crate::launch_links::Pending::favorite(&self.library.hosts, host, &app)
+                    .ok_or("Host, app or profile changed. Please choose again.")?;
+                self.open_link(link)?;
+            }
+            Effect::Profile { host, action } => self.profile(host, action)?,
+            Effect::Forwarder {
+                host,
+                app,
+                from_favorite,
+            } => {
+                let source = self
+                    .executable
+                    .clone()
+                    .ok_or("Launch from the SD card to create shortcuts")?;
+                let hosts = self.library.hosts.clone();
+                let key = hosts
+                    .list()
+                    .get(host)
+                    .ok_or("Unknown host")?
+                    .credential_id();
+                let cover = self.art.cover(&key, &app);
+                self.start_with(
+                    Cancellation::default(),
+                    "Writing shortcut to SD card...",
+                    move |cancel| {
+                        cancel.check()?;
+                        let create = if from_favorite {
+                            crate::launch_links::create_favorite_forwarder
+                        } else {
+                            crate::launch_links::create_forwarder
+                        };
+                        create(
+                            &source,
+                            Path::new("sdmc:/switch"),
+                            &hosts,
+                            host,
+                            &app,
+                            cover.as_ref().map(|a| a.pixels()),
+                        )?;
+                        Ok(Reply::Shortcut)
+                    },
+                )?;
+            }
+            Effect::Launch(request) => {
+                self.art.clear();
+                let apps = self.apps.as_ref().ok_or("Not connected")?;
+                let host = self
+                    .library
+                    .hosts
+                    .list()
+                    .get(request.host)
+                    .ok_or("Unknown host")?;
+                let profile = self
+                    .library
+                    .settings
+                    .effective_profile(&self.library.profiles, host.profile_key(""));
+                self.action = Some(Action::Launch {
+                    host: apps.host.clone(),
+                    app: request.app,
+                    profile,
+                    encrypted: self.library.settings.global.stream_encryption,
+                    input_only: request.input_only,
+                });
+            }
+            Effect::Quit { host, app_id } => self.quit(host, app_id)?,
+        }
+        Ok(true)
+    }
+
+    pub fn render(&self) -> String {
+        self.render_text(true)
+    }
+
+    /// Set ansi for the libnx console. Plain desktop output preserves Unicode.
+    pub fn render_text(&self, ansi: bool) -> String {
+        let snapshot = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
+        let catalog = self.catalog();
+        let mut result = match catalog.as_deref() {
+            Some(c) => crate::localized::host_console(c, &self.browser, snapshot, ansi),
+            None if ansi => self.browser.render_console(snapshot),
+            None => self.browser.render(snapshot),
+        };
+        if let Some(details) = catalog
+            .as_deref()
+            .and_then(|c| integration::details(&self.browser, snapshot, c, ansi))
+        {
+            result.push_str(&details.text(ansi));
+        }
+        if !self.message.is_empty() {
+            result.push('\n');
+            if let Some(c) = catalog {
+                result.push_str(&crate::localized::console_status(&c, &self.message, ansi));
+            } else {
+                result.push_str(&self.message);
+            }
+        }
+        result
+    }
+}
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            pending.cancel.cancel();
+            // libnx must close sockets only after workers have stopped.
+            let _ = pending.task.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use artemis_host_ui::keys::*;
+    use std::{fs, path::PathBuf, thread, time::Instant};
+
+    struct Home(PathBuf);
+
+    impl Home {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("artemis-ui-{name}-{}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+        fn open(&self) -> Console {
+            Console::with_locale(Library::open(&self.0).unwrap(), "en-US".into())
+        }
+    }
+    impl Drop for Home {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn wait(ui: &mut Console) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while ui.pending.is_some() {
+            ui.poll();
+            assert!(Instant::now() < end, "{}", ui.render());
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn link_change_retires_completed_scan_and_old_discovery_taps() {
+        let home = Home::new("discovery-link");
+        let mut ui = home.open();
+        let first = [10, 0, 0, 1];
+        let next = [10, 0, 1, 2];
+        let mask = [255, 255, 255, 0];
+        ui.network(first, mask);
+        ui.set_discovery(|_| Ok(vec![DiscoveryCandidate::direct("192.0.2.9:47989")]));
+        ui.discover().unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ui.pending.as_ref().unwrap().task.is_finished() {
+            assert!(Instant::now() < end);
+            thread::sleep(Duration::from_millis(2));
+        }
+        ui.network(next, mask);
+        ui.network(first, mask);
+        wait(&mut ui);
+        assert!(!ui.render().contains("192.0.2.9"));
+        assert!(ui.message.contains("Connection closed"));
+        ui.discover().unwrap();
+        ui.network(first, mask);
+        wait(&mut ui);
+        assert!(ui.render().contains("192.0.2.9"));
+        ui.network(next, mask);
+        ui.touch(artemis_display::Action::Activate(0)).unwrap();
+        assert!(!ui.render().contains("192.0.2.9"));
+        assert!(ui.pending.is_none() && ui.take_action().is_none());
+    }
+
+    #[test]
+    fn same_ip_link_checks_ignore_missing_profile_but_reject_profile_or_gateway_changes() {
+        let home = Home::new("network-profile");
+        let mut ui = home.open();
+        let ip = [10, 0, 0, 4];
+        let mask = [255, 255, 255, 0];
+        let router = [10, 0, 0, 1];
+        ui.network_on(ip, mask, router, [0; 16]);
+        let token = ui.link.token();
+        for id in [1, 0, 1, 0] {
+            ui.network_on(ip, mask, router, [id; 16]);
+            assert!(!token.stale_link());
+        }
+        ui.apply(Reply::Discovered(
+            vec![DiscoveryCandidate::direct("10.0.0.2:47989")],
+            vec![],
+        ))
+        .unwrap();
+        ui.network_on(ip, mask, router, [2; 16]);
+        assert!(token.stale_link());
+        ui.input(A).unwrap();
+        assert!(ui.pending.is_none() && ui.take_action().is_none());
+        assert!(!ui.render().contains("10.0.0.2"));
+        let token = ui.link.token();
+        ui.network_on(ip, mask, [10, 0, 0, 2], [0; 16]);
+        assert!(token.stale_link());
+        let token = ui.link.token();
+        ui.network_on(ip, mask, [10, 0, 0, 2], [3; 16]);
+        assert!(!token.stale_link());
+    }
+
+    #[test]
+    fn link_change_drains_only_network_keyboard_and_discards_pair_confirmation() {
+        let home = Home::new("keyboard-link");
+        let mut ui = home.open();
+        let mask = [255, 255, 255, 0];
+        let ip = [10, 0, 0, 4];
+        ui.input(X).unwrap();
+        ui.take_action().unwrap();
+        ui.network(ip, mask);
+        ui.text(Some("10.0.0.99")).unwrap();
+        assert!(ui.pending.is_none() && ui.text.is_none());
+        assert!(ui.poll());
+        let subnet = Subnet {
+            cidr: "10.0.0.0/8".into(),
+            input_prefix: "10.".into(),
+            peer_id: "router".into(),
+            via: "Router".into(),
+        };
+        ui.apply(Reply::Discovered(vec![], vec![subnet])).unwrap();
+        ui.input(A).unwrap();
+        ui.take_action().unwrap();
+        ui.network([0; 4], [0; 4]);
+        ui.text(None).unwrap();
+        assert!(ui.poll());
+        assert!(ui.pending.is_none() && ui.text.is_none());
+        ui.apply(Reply::Found(Host {
+            address: "127.0.0.1".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+        for key in [R, DOWN, DOWN, A] {
+            ui.input(key).unwrap();
+        }
+        assert!(ui.page().confirmation.is_some());
+        ui.network(ip, mask);
+        ui.touch(artemis_display::Action::Confirm).unwrap();
+        assert!(ui.page().confirmation.is_none() && ui.pending.is_none());
+        ui.keyboard(Text::Host(0), "Rename host", String::new());
+        ui.take_action().unwrap();
+        ui.network([0; 4], [0; 4]);
+        ui.text(Some("Local rename")).unwrap();
+        assert_eq!(ui.library.hosts.list()[0].hostname, "Local rename");
+    }
+
+    #[test]
+    fn native_discovery_runs_without_ipv4_and_preserves_cancel() {
+        let home = Home::new("native-search");
+        let mut ui = home.open();
+        ui.set_discovery(|_| Ok(vec![DiscoveryCandidate::direct("192.0.2.9:47989")]));
+        ui.discover().unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("192.0.2.9"));
+        ui.set_discovery(|token| {
+            token.cancel();
+            Ok(vec![DiscoveryCandidate::direct("192.0.2.10:47989")])
+        });
+        ui.discover().unwrap();
+        wait(&mut ui);
+        assert!(!ui.render().contains("192.0.2.10"));
+        ui.set_discovery(|_| Err("Bonjour unavailable".into()));
+        ui.discover().unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("Bonjour unavailable"));
+    }
+
+    #[test]
+    fn saved_language_changes_without_reopening_or_translating_host_data() {
+        let home = Home::new("language");
+        let mut ui = Console::with_locale(Library::open(&home.0).unwrap(), "fr_CA.UTF-8".into());
+        ui.library_mut().settings.global.app_locale = "auto".into();
+        assert!(ui.render_text(false).contains("Aucun hôte"));
+        assert!(ui.render().contains("Aucun hote"));
+        assert!(ui.render().is_ascii());
+        assert!(ui
+            .page()
+            .rows
+            .iter()
+            .any(|r| r.label.contains("Aucun hôte")));
+        ui.library_mut()
+            .remember(artemis_library::Host {
+                hostname: "Back".into(),
+                address: "pc.local".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(ui.page().rows.iter().any(|r| r.label == "Back"));
+        ui.keyboard(Text::Host(0), "Rename host", "Back".into());
+        let Some(Action::Keyboard { title, initial }) = ui.take_action() else {
+            panic!()
+        };
+        assert_ne!(title, "Rename host");
+        assert_eq!(initial, "Back");
+        ui.text(None).unwrap();
+
+        ui.message = "Loading applications...    B  Cancel".into();
+        assert!(ui
+            .render_text(false)
+            .contains("Chargement des applications"));
+        ui.library_mut().settings.global.app_locale = "en-US".into();
+        assert!(ui.render_text(false).contains("Loading applications..."));
+        assert!(ui.render_text(false).contains("Back"));
+        ui.input(X).unwrap();
+        assert!(
+            matches!(ui.take_action(), Some(Action::Keyboard {title, ..}) if title == "Host address or IP")
+        );
+        ui.library_mut().settings.global.app_locale = "auto".into();
+        assert_eq!(ui.catalog().unwrap().code(), "fr");
+    }
+
+    #[test]
+    fn discovery_opens_the_selected_subnet_keyboard_and_keeps_routes_on_cancel() {
+        let home = Home::new("subnet");
+        let mut ui = home.open();
+        let subnet = Subnet {
+            cidr: "10.44.0.0/16".into(),
+            input_prefix: "10.44.".into(),
+            peer_id: "peer".into(),
+            via: "東京".into(),
+        };
+        ui.apply(Reply::Discovered(vec![], vec![subnet])).unwrap();
+        let page = ui.page();
+        assert!(page.rows[0].label.contains("10.44.0.0/16"));
+        assert_eq!(page.rows[0].detail, "東京");
+        ui.touch(artemis_display::Action::Activate(0)).unwrap();
+        assert!(
+            matches!(ui.take_action(),Some(Action::Keyboard {initial,..}) if initial=="10.44.")
+        );
+        assert!(ui.text(Some("10.45.0.2")).is_err());
+        assert!(ui.pending.is_none());
+        ui.input(A).unwrap();
+        ui.take_action();
+        ui.text(None).unwrap();
+        ui.input(X).unwrap();
+        assert!(
+            matches!(ui.take_action(),Some(Action::Keyboard {title, initial}) if initial.is_empty() && title.contains("commas"))
+        );
+        assert!(ui.text(Some("10.1.1.1,https://bad")).is_err());
+        assert!(ui.pending.is_none() && ui.library.hosts.list().is_empty());
+    }
+
+    #[test]
+    fn add_does_not_trust_http_pair_status_or_save_before_pin_completion() {
+        use std::{io::Write, net::TcpListener};
+        let home = Home::new("pin-add");
+        let mut ui = home.open();
+        let http = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = http.local_addr().unwrap().to_string();
+        ui.input(X).unwrap();
+        ui.take_action();
+        ui.text(Some(&address)).unwrap();
+        http.set_nonblocking(true).unwrap();
+        let mut stream = None;
+        let until = Instant::now() + Duration::from_secs(5);
+        while stream.is_none() {
+            stream = http.accept().ok().map(|(s, _)| s);
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(2));
+        }
+        let mut socket = stream.unwrap();
+        socket.set_nonblocking(false).unwrap();
+        let info = include_str!("../../host/tests/server.xml");
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{info}",
+            info.len()
+        )
+        .unwrap();
+        while !ui.poll() {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(ui.message.starts_with("Enter "), "{}", ui.message);
+        assert!(ui.library.hosts.list().is_empty());
+        ui.input(B).unwrap();
+        drop(http);
+        wait(&mut ui);
+        assert!(ui.library.hosts.list().is_empty() && home.open().library.hosts.list().is_empty());
+    }
+
+    #[test]
+    fn keyboard_discovery_and_settings_handoff() {
+        let home = Home::new("keyboard");
+        let mut ui = home.open();
+        assert!(ui.render().contains("No hosts found"));
+        ui.input(X).unwrap();
+        let Some(Action::Keyboard { title, initial }) = ui.take_action() else {
+            panic!()
+        };
+        assert!(title.contains("address") && initial.is_empty());
+        ui.text(None).unwrap();
+        ui.input(X).unwrap();
+        ui.take_action();
+        assert!(ui.text(Some("https://pc")).is_err());
+        assert!(!ui.poll());
+        ui.network([10, 0, 0, 1], [255, 0, 255, 0]);
+        assert!(ui.input(Y).is_err());
+        ui.apply(Reply::Discovered(
+            vec![DiscoveryCandidate {
+                provider_id: "netbird".into(),
+                ..DiscoveryCandidate::direct("peer")
+            }],
+            vec![],
+        ))
+        .unwrap();
+        assert!(ui.input(A).is_err());
+        assert!(ui.pending.is_none());
+        ui.input(B).unwrap();
+        ui.input(MINUS).unwrap();
+        assert!(matches!(
+            ui.take_action(),
+            Some(Action::Preferences { host: None })
+        ));
+        assert_eq!(ui.take_profile_action(), None);
+        ui.input(artemis_host_ui::keys::ZL).unwrap();
+        assert!(matches!(ui.take_action(), Some(Action::About)));
+        assert!(!ui.input(PLUS).unwrap());
+        assert!(!ui.input(u64::MAX).unwrap());
+    }
+
+    #[test]
+    fn host_and_profile_shortcuts_survive_reload_and_list_changes() {
+        let home = Home::new("shortcuts");
+        let mut ui = home.open();
+        ui.apply(Reply::Found(Host {
+            hostname: "Room\x1b[2J".into(),
+            address: "pc.local".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(!ui.render().contains("Room\x1b"));
+        let credential = ui.library.hosts.list()[0].credential_id();
+        ui.input(R).unwrap();
+        ui.input(R).unwrap();
+        assert!(matches!(
+            ui.take_action(),
+            Some(Action::Preferences { host: Some(0) })
+        ));
+        assert_eq!(ui.take_profile_action(), Some(ProfileAction::New));
+        let lib = ui.library_mut();
+        let hidden = lib.profiles.create("Hidden", None);
+        let mut p = lib.profiles.get(&hidden).unwrap().clone();
+        p.hidden = true;
+        lib.profiles.update(p);
+        lib.select_profile(0, Some(&hidden)).unwrap();
+        let visible = lib.profiles.create("Last", None);
+        lib.select_profile(0, Some(&visible)).unwrap();
+        assert!(ui.render().contains("Last"));
+        ui.input(Y).unwrap();
+        ui.take_action();
+        assert_eq!(ui.take_profile_action(), Some(ProfileAction::Edit));
+        ui.input(L).unwrap();
+        assert!(matches!(ui.take_action(),Some(Action::Keyboard{initial,..}) if initial=="Last"));
+        ui.text(Some("Renamed")).unwrap();
+        assert_eq!(
+            home.open().library.profiles.get(&visible).unwrap().name,
+            "Renamed"
+        );
+        ui.input(X).unwrap();
+        ui.input(B).unwrap();
+        assert!(ui.render().contains("Renamed"));
+        ui.input(X).unwrap();
+        ui.input(A).unwrap();
+        assert!(home.open().library.profiles.get(&visible).is_none());
+        for _ in 0..5 {
+            ui.input(DOWN).unwrap();
+        }
+        ui.input(A).unwrap();
+        assert!(
+            matches!(ui.take_action(),Some(Action::Keyboard{initial,..}) if !initial.contains('\x1b'))
+        );
+        ui.text(Some("Studio")).unwrap();
+        let reloaded = home.open();
+        let saved = &reloaded.library.hosts.list()[0];
+        assert_eq!(saved.hostname, "Studio");
+        assert_eq!(saved.credential_id(), credential);
+        ui.input(DOWN).unwrap();
+        ui.input(A).unwrap();
+        assert!(ui.render().contains("Delete this saved host"));
+        ui.input(A).unwrap();
+        assert!(home.open().library.hosts.list().is_empty());
+        assert!(!ui.input(B).unwrap());
+    }
+
+    #[test]
+    fn cancellation_discards_results_and_drop_joins_worker() {
+        let home = Home::new("cancel");
+        let mut ui = home.open();
+        let worker = |token: Cancellation| {
+            while !token.cancelled() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Ok(Reply::Found(Host {
+                address: "pc.local".into(),
+                ..Default::default()
+            }))
+        };
+        ui.start("lookup", worker).unwrap();
+        assert!(ui.start("duplicate", worker).is_err());
+        ui.input(B).unwrap();
+        wait(&mut ui);
+        assert!(ui.library.hosts.list().is_empty());
+        let (done, rx) = std::sync::mpsc::channel();
+        ui.start("lookup", move |cancel| {
+            let result = worker(cancel);
+            done.send(()).unwrap();
+            result
+        })
+        .unwrap();
+        drop(ui);
+        rx.try_recv().unwrap();
+    }
+
+    #[test]
+    fn favorites_remain_local_without_a_pin_and_unstar_persists() {
+        let home = Home::new("favorite-local");
+        let mut ui = home.open();
+        ui.apply(Reply::Found(Host {
+            hostname: "Back".into(),
+            address: "127.0.0.1:9".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+        let app = App {
+            id: 7,
+            name: "Connect".into(),
+            uuid: "ident".into(),
+            server_order: 3,
+        };
+        ui.library.favorite(0, &app, true).unwrap();
+        let mut ui = home.open();
+        assert_eq!(
+            ui.library.hosts.list()[0].favorites[0].uuid.as_deref(),
+            Some("ident")
+        );
+        ui.library.settings.global.app_locale = "fr".into();
+        ui.input(ZR).unwrap();
+        let page = ui.page();
+        assert_eq!(page.title, ui.catalog().unwrap().get("tabs/favorites"));
+        assert_ne!(page.title, "Favorites");
+        assert_eq!(page.rows[0].label, "Connect");
+        assert_eq!(page.rows[0].detail, "Back");
+        assert!(ui.render_text(false).contains("Back  /  Connect"));
+        ui.input(A).unwrap();
+        assert!(ui
+            .page()
+            .confirmation
+            .unwrap()
+            .message
+            .contains("Back  /  Connect"));
+        ui.input(A).unwrap();
+        assert!(ui.pending.is_none() && ui.shortcut.is_none() && ui.action.is_none());
+        assert!(ui.message.contains("Pair this host"));
+        ui.input(Y).unwrap();
+        assert!(!home.open().library.hosts.has_any_favorite());
+        assert!(ui.page().rows[0].disabled);
+        assert!(ui.input(B).unwrap());
+    }
+
+    #[test]
+    fn unstar_last_tile_in_a_host_section_keeps_the_next_command_on_that_host() {
+        use artemis_display::Action as Tap;
+        let home = Home::new("favorite-section");
+        let mut ui = home.open();
+        for (i, name) in ["Desk", "TV"].iter().enumerate() {
+            ui.apply(Reply::Found(Host {
+                hostname: name.to_string(),
+                address: format!("192.0.2.{}", i + 1),
+                ..Default::default()
+            }))
+            .unwrap();
+            for id in 1..=2 {
+                ui.library
+                    .favorite(
+                        i,
+                        &App {
+                            id,
+                            name: format!("Game {id}"),
+                            uuid: String::new(),
+                            server_order: id as usize,
+                        },
+                        true,
+                    )
+                    .unwrap();
+            }
+        }
+        ui.input(ZR).unwrap();
+        let mut page = ui.page();
+        ui.touch(page.buttons(RIGHT).unwrap()).unwrap();
+        assert_eq!(ui.page().selected, 1);
+        let star = ui.page().hit_test(660, 160).unwrap();
+        assert_eq!(star, Tap::Favorite(1));
+        ui.touch(star).unwrap();
+        assert_eq!(ui.page().selected, 0);
+        ui.input(A).unwrap();
+        assert!(ui
+            .page()
+            .confirmation
+            .unwrap()
+            .message
+            .contains("Desk  /  Game 1"));
+        ui.touch(Tap::Back).unwrap();
+        ui.input(Y).unwrap();
+        let saved = home.open();
+        assert!(saved.library.hosts.list()[0].favorites.is_empty());
+        assert_eq!(saved.library.hosts.list()[1].favorites.len(), 2);
+        assert_eq!(ui.page().rows[ui.page().selected].detail, "TV");
+        assert!(ui.pending.is_none() && ui.take_action().is_none());
+    }
+
+    #[test]
+    fn host_removal_and_switching_keep_commands_on_the_visible_host() {
+        use artemis_display::Action as Tap;
+        let home = Home::new("host-focus");
+        let mut ui = home.open();
+        for (i, name) in ["Desk", "TV", "Studio"].iter().enumerate() {
+            ui.apply(Reply::Found(Host {
+                hostname: name.to_string(),
+                address: format!("192.0.2.{}", i + 1),
+                ..Default::default()
+            }))
+            .unwrap();
+        }
+        ui.input(UP).unwrap();
+        assert_eq!(ui.page().selected, 1);
+        ui.touch(Tap::Tab(3)).unwrap();
+        ui.touch(Tap::Activate(6)).unwrap();
+        ui.input(B).unwrap();
+        assert_eq!(ui.page().selected, 6);
+        ui.input(A).unwrap();
+        ui.touch(Tap::Confirm).unwrap();
+        assert_eq!(ui.page().rows[ui.page().selected].label, "Studio");
+        ui.input(R).unwrap();
+        ui.touch(Tap::Activate(5)).unwrap();
+        assert!(
+            matches!(ui.take_action(), Some(Action::Keyboard {initial,..}) if initial=="Studio")
+        );
+        ui.text(None).unwrap();
+        ui.touch(Tap::Activate(6)).unwrap();
+        ui.input(A).unwrap();
+        assert_eq!(ui.page().selected, 0);
+        assert_eq!(ui.page().rows[0].label, "Desk");
+        ui.input(R).unwrap();
+        ui.input(R).unwrap();
+        assert!(matches!(
+            ui.take_action(),
+            Some(Action::Preferences { host: Some(0) })
+        ));
+        assert!(ui.pending.is_none());
+    }
+
+    #[test]
+    fn pinned_app_browser_launch_qr_and_quit_on_loopback() {
+        use crate::credentials;
+        use rustls::{
+            pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
+            ServerConfig, ServerConnection, StreamOwned,
+        };
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::{TcpListener, TcpStream},
+            sync::Arc,
+        };
+        fn accept(listener: &TcpListener) -> TcpStream {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Ok((s, _)) = listener.accept() {
+                    s.set_nonblocking(false).unwrap();
+                    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    return s;
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        fn respond(mut socket: impl Read + Write, path: &str, xml: &str) {
+            let mut lines = BufReader::new(&mut socket)
+                .lines()
+                .map(|line| line.unwrap());
+            assert!(lines.next().unwrap().starts_with(&format!("GET /{path}?")));
+            while !lines.next().unwrap().is_empty() {}
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}",
+                xml.len()
+            )
+            .unwrap();
+            socket.flush().unwrap();
+        }
+        let home = Home::new("loopback");
+        let mut ui = home.open();
+        let http = TcpListener::bind("127.0.0.1:0").unwrap();
+        let https = TcpListener::bind("127.0.0.1:0").unwrap();
+        http.set_nonblocking(true).unwrap();
+        https.set_nonblocking(true).unwrap();
+        ui.apply(Reply::Found(Host {
+            address: http.local_addr().unwrap().to_string(),
+            mac: "00:01:02:03:04:05".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+        let dir = home
+            .0
+            .join("key")
+            .join(ui.library.hosts.list()[0].credential_id());
+        let id = credentials::load_or_create(&dir).unwrap();
+        let cert = CertificateDer::from_pem_slice(id.cert_pem()).unwrap();
+        credentials::save_pin(&dir, &cert).unwrap();
+        let key = PrivateKeyDer::from_pem_slice(id.key_pem()).unwrap();
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = Arc::new(
+            ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert], key)
+                .unwrap(),
+        );
+        let server = thread::spawn(move || {
+            let tls = || {
+                StreamOwned::new(
+                    ServerConnection::new(config.clone()).unwrap(),
+                    accept(&https),
+                )
+            };
+            let info = include_str!("../../host/tests/server.xml")
+                .replace("47984", &https.local_addr().unwrap().port().to_string());
+            // Opening Host options passively checks both serverinfo responses.
+            respond(accept(&http), "serverinfo", &info);
+            respond(tls(), "serverinfo", &info);
+            // Explicit Add verifies the responding endpoint with the old pin.
+            respond(accept(&http), "serverinfo", &info);
+            respond(accept(&http), "serverinfo", &info);
+            respond(tls(), "serverinfo", &info);
+            let apps = r#"<root status_code="200"><App><ID>7</ID><AppTitle>Desktop</AppTitle></App></root>"#;
+            for (round, game) in [7, 7, 7, 7, 7, 8, 8, 7, 7, 7, 7, 0].into_iter().enumerate() {
+                let data = info.replace("0</currentgame>", &format!("{game}</currentgame>"));
+                respond(accept(&http), "serverinfo", &data);
+                if round == 1 {
+                    // A valid TLS certificate alone is not pairing consent.
+                    respond(
+                        tls(),
+                        "serverinfo",
+                        &data.replace("1</PairStatus>", "0</PairStatus>"),
+                    );
+                    continue;
+                }
+                respond(tls(), "serverinfo", &data);
+                match round {
+                    3 | 5 => (), // UUID or ID changed. No /cancel.
+                    // Reassigned ID without a session UUID. No /cancel.
+                    8 => respond(tls(), "applist", &apps.replace("Desktop", "Other")),
+                    10 => {
+                        respond(tls(), "applist", apps);
+                        respond(tls(), "serverinfo", &data);
+                        respond(
+                            tls(),
+                            "cancel",
+                            r#"<root status_code="200"><cancel>1</cancel></root>"#,
+                        );
+                    }
+                    _ => respond(tls(), "applist", apps),
+                }
+            }
+        });
+        let initial = ui.library.hosts.list()[0].clone();
+        ui.network([127, 0, 0, 1], [255, 0, 0, 0]);
+        ui.input(R).unwrap();
+        assert!(ui.pending.is_some());
+        wait(&mut ui);
+        assert_eq!(ui.message, "Ready");
+        assert_eq!(ui.page().rows[0].detail, initial.address);
+        assert!(ui.apps.is_none() && ui.action.is_none());
+        assert_eq!(ui.library.hosts.list()[0], initial);
+        ui.input(B).unwrap();
+        ui.input(X).unwrap();
+        ui.take_action();
+        let input = format!("{}, 127.0.0.1:9", initial.address);
+        ui.text(Some(&input)).unwrap();
+        wait(&mut ui);
+        assert_eq!(ui.message, "Saved host");
+        assert_eq!(
+            home.open().library.hosts.list()[0].connection_addresses()[1],
+            "127.0.0.1:9"
+        );
+        // Leave only the responding route for the subsequent revoked pairing test.
+        ui.library.forget(0).unwrap();
+        ui.library.remember(initial).unwrap();
+        assert!(ui.library.target(0).unwrap().has_pin().unwrap());
+        // Auto-connect must finish before the single pinned shortcut lookup.
+        // A cancelled wait must never consume a request on the mock server.
+        let args = format!(
+            "/switch/AriaNX-Rust/AriaNX-Rust.nro\0--ip={}\0--appid=7\0",
+            ui.library.hosts.list()[0].address
+        );
+        ui.library.mesh.set_pending_for_test(true);
+        for path in [
+            "sdmc:/switch/AriaNX/AriaNX.nro",
+            "/switch/Artemis-NX/Artemis-NX.nro",
+            "/switch/Artemis-Switch/Artemis-Switch.nro",
+            "sdmc:/switch/AriaNX-Rust/../AriaNX/AriaNX.nro",
+            "/switch/AriaNX-Rust-0123456789abcdef-7/AriaNX-Rust-0123456789abcdef-7.nro",
+        ] {
+            let foreign = args.replacen("/switch/AriaNX-Rust/AriaNX-Rust.nro", path, 1);
+            ui.launch_args(foreign.as_bytes()).unwrap();
+            assert!(ui.shortcut.is_none() && ui.executable().is_none(), "{path}");
+        }
+        ui.launch_args(args.as_bytes()).unwrap();
+        assert!(ui.shortcut.is_some() && ui.pending.is_none());
+        assert!(!ui.poll());
+        assert_eq!(
+            ui.executable(),
+            Some(Path::new("sdmc:/switch/AriaNX-Rust/AriaNX-Rust.nro"))
+        );
+        ui.input(B).unwrap();
+        assert!(ui.shortcut.is_none());
+        ui.library.mesh.set_pending_for_test(false);
+        assert!(!ui.poll());
+        ui.library.settings.global.stream_encryption = true;
+        let id = ui.library.profiles.create("App profile", None);
+        ui.library.select_profile(0, Some(&id)).unwrap();
+        ui.library.mesh.set_pending_for_test(true);
+        ui.launch_args(args.as_bytes()).unwrap();
+        ui.library.mesh.set_pending_for_test(false);
+        assert!(ui.poll());
+        wait(&mut ui);
+        assert!(matches!(ui.take_action(), Some(Action::Launch { .. })));
+        assert!(ui.render().contains("Resume"), "{}", ui.render());
+        ui.input(X).unwrap();
+        assert!(home.open().library.hosts.list()[0].is_favorite(7));
+        // favorite_tab.cpp launches the selected app on its own saved host.
+        ui.input(B).unwrap();
+        ui.input(ZR).unwrap();
+        ui.input(A).unwrap();
+        assert!(ui.pending.is_none());
+        ui.input(A).unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("Pairing required"));
+        assert!(ui.apps.is_none() && ui.take_action().is_none() && ui.shortcut.is_none());
+        assert_eq!(ui.browser.page(), artemis_host_ui::Page::Favorites);
+        ui.input(A).unwrap();
+        ui.input(A).unwrap();
+        wait(&mut ui);
+        let Some(Action::Launch { app, profile, .. }) = ui.take_action() else {
+            panic!("{}", ui.render())
+        };
+        assert_eq!(app.name, "Desktop");
+        assert_eq!(profile.name, "App profile");
+        ui.input(L).unwrap();
+        ui.take_action();
+        ui.text(Some("Desk")).unwrap();
+        ui.input(A).unwrap();
+        assert!(ui.take_action().is_none());
+        ui.input(A).unwrap();
+        let Some(Action::Launch {
+            host,
+            app,
+            profile,
+            encrypted,
+            input_only,
+        }) = ui.take_action()
+        else {
+            panic!("{}", ui.render())
+        };
+        assert_eq!(host.info().current_game, 7);
+        assert_eq!(app.id, 7);
+        assert_eq!(profile.id, id);
+        assert!(encrypted && !input_only);
+        ui.quit_after_stream(7, "old session".into()).unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("Running app changed"));
+        ui.input(RIGHT).unwrap();
+        let page = ui.page();
+        assert!(page
+            .rows
+            .iter()
+            .any(|r| r.disabled && r.label == "Host integration"));
+        assert!(page
+            .rows
+            .iter()
+            .any(|r| r.disabled && r.label.contains("GameStream")));
+        assert!(ui.render().contains("Host integration"));
+        ui.input(A).unwrap();
+        assert!(
+            matches!(ui.take_action(),Some(Action::Web(url)) if url.starts_with("https://127.0.0.1:"))
+        );
+        ui.error("Web unavailable");
+        assert!(ui.render().contains("https://127.0.0.1:"));
+        ui.input(B).unwrap();
+        ui.input(B).unwrap();
+        ui.input(MINUS).unwrap();
+        ui.input(A).unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("Running app changed"));
+        assert_eq!(ui.apps.as_ref().unwrap().host.info().current_game, 8);
+        ui.input(Y).unwrap();
+        assert_eq!(ui.message, "Loading applications...");
+        ui.input(RIGHT).unwrap();
+        assert_eq!(ui.browser.page(), artemis_host_ui::Page::HostSettings);
+        ui.input(LEFT).unwrap();
+        ui.input(Y).unwrap(); // Do not issue a second manual refresh.
+        wait(&mut ui);
+        assert!(ui.render().contains("Search  Desk"));
+        {
+            // A refresh can finish after Minus but before confirmation.
+            // Neither a missing currentgameuuid nor reuse of the ID allows
+            // the dialog to quit the replacement application.
+            let mut cached = home.open();
+            let live = ui.apps.as_ref().unwrap();
+            let copy = || {
+                Box::new(Applications {
+                    host: live.host.clone(),
+                    apps: live.apps.clone(),
+                    identity: live.identity.clone(),
+                })
+            };
+            cached.watched = Some((0, cached.library.target(0).unwrap()));
+            cached.apply(Reply::Apps(0, copy())).unwrap();
+            let mut replacement = copy();
+            replacement.apps[0].name = "Other app".into();
+            cached
+                .start("Loading applications...", move |_| {
+                    Ok(Reply::Apps(0, replacement))
+                })
+                .unwrap();
+            cached.pending.as_mut().unwrap().reload = Reload::Manual;
+            cached.input(MINUS).unwrap();
+            wait(&mut cached);
+            assert!(cached.render().contains("Quit Desktop?"));
+            cached.input(A).unwrap();
+            assert!(cached.pending.is_none());
+            assert!(cached.render().contains("changed"));
+        }
+        ui.input(MINUS).unwrap();
+        ui.input(A).unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("Application changed"));
+        ui.input(MINUS).unwrap();
+        ui.input(A).unwrap();
+        wait(&mut ui);
+        server.join().unwrap();
+        assert!(ui.render().contains("Desktop"));
+        assert!(!ui.render().contains("Resume"));
+        // Reusing the same list index for another user cannot publish the
+        // first user's apps, web config or launch request.
+        let live = ui.apps.as_ref().unwrap();
+        // Simulate a cached grid while a refresh result is waiting in the
+        // worker. Confirmation must never retarget a new or disappeared app.
+        for variant in [
+            "current",
+            "renamed",
+            "removed",
+            "cancelled",
+            "cancelled-failed",
+            "network",
+        ] {
+            let mut cached = home.open();
+            let copy = || {
+                Box::new(Applications {
+                    host: live.host.clone(),
+                    apps: live.apps.clone(),
+                    identity: live.identity.clone(),
+                })
+            };
+            cached.watched = Some((0, cached.library.target(0).unwrap()));
+            cached.apply(Reply::Apps(0, copy())).unwrap();
+            let mut fresh = copy();
+            match variant {
+                "renamed" => fresh.apps[0].name = "Replacement".into(),
+                "removed" => fresh.apps.clear(),
+                _ => (),
+            }
+            cached
+                .start("Loading applications", move |_| {
+                    if variant == "cancelled-failed" {
+                        return Err("Refresh failed".into());
+                    }
+                    Ok(Reply::Apps(0, fresh))
+                })
+                .unwrap();
+            cached.pending.as_mut().unwrap().reload = Reload::Manual;
+            cached.input(L).unwrap();
+            assert!(matches!(
+                cached.take_action(),
+                Some(Action::Keyboard { .. })
+            ));
+            cached.text(Some("Desk")).unwrap();
+            cached.touch(artemis_display::Action::Activate(1)).unwrap();
+            cached.touch(artemis_display::Action::Confirm).unwrap();
+            assert!(matches!(
+                cached.pending.as_ref().unwrap().reload,
+                Reload::Queued(_)
+            ));
+            assert!(cached.take_action().is_none());
+            match variant {
+                "network" => cached.network([10, 0, 0, 5], [255, 255, 255, 0]),
+                "cancelled" => {
+                    cached.input(B).unwrap();
+                }
+                "cancelled-failed" => {
+                    cached.touch(artemis_display::Action::Back).unwrap();
+                }
+                _ => (),
+            }
+            wait(&mut cached);
+            assert_eq!(
+                matches!(cached.take_action(), Some(Action::Launch { .. })),
+                variant == "current"
+            );
+            if variant == "cancelled" {
+                assert_eq!(cached.browser.page(), artemis_host_ui::Page::Applications);
+                assert_eq!(cached.browser.query(), "Desk");
+                assert!(cached.apps.is_some() && cached.watched.is_some());
+            }
+            if variant == "cancelled-failed" {
+                assert_eq!(cached.browser.page(), artemis_host_ui::Page::Hosts);
+                assert_eq!(cached.message, "Refresh failed");
+                assert!(cached.apps.is_none() && cached.watched.is_none());
+            }
+            if matches!(variant, "removed" | "renamed") {
+                assert!(cached.message.contains("changed"));
+                assert!(!cached.render().contains("Desktop"));
+            }
+        }
+        for link_change in [true, false] {
+            let mut stale = home.open();
+            stale.watched = Some((0, stale.library.target(0).unwrap()));
+            stale
+                .apply(Reply::Apps(
+                    0,
+                    Box::new(Applications {
+                        host: live.host.clone(),
+                        apps: live.apps.clone(),
+                        identity: live.identity.clone(),
+                    }),
+                ))
+                .unwrap();
+            if link_change {
+                stale.network([10, 0, 0, 5], [255, 255, 255, 0]);
+                stale.touch(artemis_display::Action::Activate(0)).unwrap();
+                assert!(stale.pending.is_none());
+            } else {
+                let old = stale.library.hosts.list()[0].clone();
+                stale.library.hosts.remove(&old);
+                stale
+                    .library
+                    .hosts
+                    .upsert(Host {
+                        address: "10.0.0.6".into(),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                stale.input(A).unwrap();
+            }
+            assert!(stale.apps.is_none() && stale.take_action().is_none());
+            assert_eq!(stale.browser.page(), artemis_host_ui::Page::Hosts);
+        }
+        // A failed refresh after the mock host closed cannot leave a
+        // selectable, stale Desktop row behind.
+        ui.input(Y).unwrap();
+        wait(&mut ui);
+        assert!(ui.apps.is_none() && ui.take_action().is_none());
+    }
+}

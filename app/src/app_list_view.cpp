@@ -606,30 +606,14 @@ void AppListView::terninateApp() {
     dialog->open();
 }
 
-bool AppListView::canRefreshApps() {
-    if (artemis::streaming::hostQuitPending || MoonlightSession::activeSession())
-        return false;
-
-    // A translucent dialog keeps drawing the grid and saves its focused cell.
-    // Rebuilding underneath it would free that cell and steal controller focus.
-    const auto stack = Application::getActivitiesStack();
-    return !stack.empty() && stack.back() == getParentActivity();
-}
-
 void AppListView::updateAppList() {
     if (loading)
         return;
-    if (!canRefreshApps()) {
-        pendingAppRefresh = true;
-        blockInput(false);
+    if (artemis::streaming::hostQuitPending) {
+        pendingPostStreamRefresh = true;
         return;
     }
 
-    pendingAppRefresh = false;
-    fetchAppList();
-}
-
-void AppListView::fetchAppList() {
     loading = true;
 
     if (cachedApps.empty()) {
@@ -651,12 +635,11 @@ void AppListView::fetchAppList() {
         host, [ASYNC_TOKEN](const GSResult<SERVER_DATA>& result) {
             ASYNC_RELEASE
 
-            // A stream or dialog can open while either request is in flight.
-            if (!canRefreshApps()) {
+            // The cached grid stays interactive during refresh. Never steal
+            // focus or present a stale connection error over a new stream.
+            if (!cachedApps.empty() && MoonlightSession::activeSession()) {
                 loading = false;
                 loader->setHidden(true);
-                blockInput(false);
-                pendingAppRefresh = true;
                 return;
             }
 
@@ -678,10 +661,8 @@ void AppListView::fetchAppList() {
                         loader->setHidden(true);
                         blockInput(false);
 
-                        if (!canRefreshApps()) {
-                            pendingAppRefresh = true;
+                        if (!cachedApps.empty() && MoonlightSession::activeSession())
                             return;
-                        }
                         if (result.isSuccess()) {
                             cachedApps = result.value();
                             cachedCurrentGame = currentGame;
@@ -900,13 +881,14 @@ void AppListView::setCurrentApp(const AppInfo& app) {
 void AppListView::willAppear(bool resetState) {
     Box::willAppear(resetState);
     if (artemis::streaming::consumeStreamUiClosed()) {
+        pendingPostStreamRefresh = false;
         streamWasActive = false;
         updateAppList();
         return;
     }
     // Avoid a full network reload when the IME dismisses after search — that
     // was wiping the filtered grid before the async applist returned.
-    if (!cachedApps.empty() && canRefreshApps()) {
+    if (!cachedApps.empty()) {
         refreshAppSearchLabel();
         rebuildAppGrid();
         return;
@@ -923,19 +905,21 @@ void AppListView::draw(NVGcontext* vg, float x, float y, float width,
         streamWasActive = true;
     } else if (artemis::streaming::consumeStreamUiClosed() || streamWasActive) {
         streamWasActive = false;
-        pendingAppRefresh = true;
+        pendingPostStreamRefresh = true;
         if (artemis::streaming::hostQuitPending)
             loader->setHidden(false);
     }
 
-    if (pendingAppRefresh && !loading && canRefreshApps()) {
-        pendingAppRefresh = false;
+    if (pendingPostStreamRefresh && !loading && !artemis::streaming::hostQuitPending &&
+        MoonlightSession::activeSession() == nullptr) {
+        pendingPostStreamRefresh = false;
         // Defer one frame so StreamingView/MoonlightSession teardown finishes
         // before Host/Applications UI reconnects and pushes activities.
         ASYNC_RETAIN
         delay(1, [ASYNC_TOKEN] {
             ASYNC_RELEASE
-            updateAppList();
+            if (!loading)
+                updateAppList();
         });
     }
 

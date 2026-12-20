@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+exclude = ["target/tsnx"]
+
+[package]
+name = "artemis-tsnx"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[features]
+# Engine and loopback relay tests require no external sockets.
+live = ["dep:artemis-remote", "dep:artemis-tailscale", "dep:getrandom", "dep:zeroize", "dep:argon2", "dep:blake2", "dep:chacha20poly1305"]
+probe = ["dep:getrandom"]
+
+[dev-dependencies]
+tsnx-core = { path = "target/tsnx/crates/tsnx-core", features = ["artemis-fixtures"] }
+
+[dependencies]
+artemis-remote = { path = "../../crates/remote", optional = true }
+artemis-tailscale = { path = "../../crates/tailscale", optional = true }
+tsnx-core = { path = "target/tsnx/crates/tsnx-core", default-features = false }
+getrandom = { version = "0.4.4", optional = true }
+zeroize = { version = "1", optional = true }
+
+[target.'cfg(target_os = "horizon")'.dependencies]
+argon2 = { version = "0.5", optional = true, default-features = false, features = ["alloc", "zeroize"] }
+blake2 = { version = "0.10", optional = true, default-features = false }
+chacha20poly1305 = { version = "0.10", optional = true, default-features = false }
+
+[profile.release]
+panic = "abort"
+lto = "thin"

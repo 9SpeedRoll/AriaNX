@@ -1,0 +1,652 @@
+//! Switch playback loop. Only the application thread acquires the default
+//! window, touches HID or owns decoded frames.
+use crate::{
+    connection::{Command, Connection, Discard, Request},
+    control::{Connected, Result},
+    controls::{Outcome, StreamMenu},
+    desktop::Desktop,
+    layer::Layer,
+    lifecycle::{before_present, FrameStop, InputState, Recovery},
+    live_settings::LiveSettings,
+    logging::{Logging, Severity},
+    playing_input::PlayingInput,
+    switch::Window,
+    switch_system::{Shortcut, StreamSystem},
+};
+use artemis_audio::stream::StreamAudio;
+use artemis_benchmark::OperationMode;
+use artemis_display::{Mode, Page};
+use artemis_host::App;
+use artemis_playback::{telemetry::ScheduledFrame, Options, Player};
+use artemis_render::Renderer;
+use artemis_settings::Profile;
+use artemis_video::{
+    pacing::Pacing,
+    presentation::{DisplayTransform, ScaleMode, Size},
+};
+use std::time::{Duration, Instant};
+
+extern "C" {
+    fn artemis_docked() -> bool;
+    fn artemis_stream_tick() -> bool;
+}
+
+fn mode() -> Mode {
+    // SAFETY: libnx applet services remain active throughout this loop.
+    if unsafe { artemis_docked() } {
+        Mode::Docked
+    } else {
+        Mode::Handheld
+    }
+}
+
+fn tick() -> bool {
+    // SAFETY: only the UI thread advances the applet loop. libnx will
+    // update the console here only when it owns the window.
+    unsafe { artemis_stream_tick() }
+}
+
+fn screen(mode: Mode) -> Size {
+    let (w, h) = mode.dimensions();
+    Size::new(w as i32, h as i32)
+}
+
+fn volume(p: &Profile) -> u16 {
+    p.volume
+        .clamp(0, if p.volume_amplification { 500 } else { 100 }) as u16
+}
+
+struct Video<'a> {
+    // Drop the renderer (including any fenced frame) before the decoder.
+    display: Option<(Renderer, Size, Mode)>,
+    retained: Option<ScheduledFrame>,
+    last_view: Option<crate::layer::VideoView>,
+    player: Player,
+    hud: crate::hud::Hud,
+    corner: i32,
+    virtual_controls: crate::virtual_controls::VirtualControls,
+    recovery: &'a mut Recovery,
+    low_latency: Option<bool>,
+    layer: Layer,
+}
+
+enum Progress {
+    Waiting,
+    Presented,
+    Restart,
+    Interrupted(FrameStop),
+}
+
+impl Video<'_> {
+    fn pump(
+        &mut self,
+        connection: &Connection,
+        menu: &mut StreamMenu,
+        output: Mode,
+        scale: ScaleMode,
+        transform: DisplayTransform,
+    ) -> Result<Progress> {
+        let p = &menu.live().profile;
+        if self.low_latency != Some(p.low_latency_pacing) {
+            self.player.set_pacing(
+                if p.low_latency_pacing {
+                    Pacing::LowLatency
+                } else {
+                    Pacing::Adaptive
+                },
+                60,
+            );
+            self.low_latency = Some(p.low_latency_pacing);
+        }
+        let decoded = self.recovery.decode(&mut self.player);
+        // A disconnect can arrive while decoding, composing the overlay or
+        // downloading a frame. Let the UI loop handle it before a restart
+        // or another GPU submission. Never stop from the callback thread.
+        if !connection.can_present() {
+            return Ok(Progress::Waiting);
+        }
+        let next = match decoded? {
+            std::ops::ControlFlow::Continue(next) => next,
+            std::ops::ControlFlow::Break(()) => return Ok(Progress::Restart),
+        };
+        let Some(picture) = next.as_ref().or(self.retained.as_ref()) else {
+            return Ok(Progress::Waiting);
+        };
+        if !self.player.can_redraw(picture) {
+            self.retained = None;
+            return Ok(Progress::Waiting);
+        }
+        // Decoding, composing an edited overlay on an idle stream and CPU
+        // download can each outlive the loop's initial foreground check.
+        let check = || {
+            before_present(crate::lifecycle::poll(), || {
+                connection.can_present() && self.player.can_redraw(picture)
+            })
+        };
+        let frame = &picture.frame;
+        let size = Size::new(frame.width() as i32, frame.height() as i32);
+        if !matches!(&self.display,Some((_,old,old_output)) if *old==size && *old_output==output) {
+            if let Some(reason) = check() {
+                return Ok(Progress::Interrupted(reason));
+            }
+            self.display = None;
+            self.last_view = None;
+            self.virtual_controls.reset(&mut self.layer);
+            self.hud.reset();
+            let renderer = Renderer::open(size, output == Mode::Docked)
+                .map_err(|_| "Cannot open video display")?;
+            self.display = Some((renderer, size, output));
+        }
+        let (display, _, _) = self.display.as_mut().ok_or("Display unavailable")?;
+        let view = crate::layer::VideoView {
+            output,
+            scale,
+            transform,
+            filters: artemis_render::profile_filters(
+                p.upscaling_mode,
+                p.rcas,
+                p.rcas_strength,
+                p.dithering,
+                p.dithering_strength,
+            ),
+            full_range: p.force_full_range_video,
+        };
+        let dirty = self
+            .virtual_controls
+            .refresh(&mut self.layer, output, menu.page());
+        let hud_dirty = self.hud.update(output, menu.overlay(), self.corner);
+        if !view.needs_draw(self.last_view, next.is_some(), dirty || hud_dirty) {
+            return Ok(Progress::Waiting);
+        }
+        if dirty || hud_dirty {
+            let (w, h) = output.dimensions();
+            let visible = self.layer.page().is_some();
+            let overlay = menu
+                .keyboard_frame(output)
+                .or_else(|| self.hud.draw(self.layer.draw()));
+            let pixels = self.virtual_controls.compose(output, visible, overlay);
+            // This upload belongs to the display, not the decoder generation.
+            // A generation reset must not consume a dirty overlay without
+            // applying it to the next picture on this same display.
+            if let Some(reason) =
+                before_present(crate::lifecycle::poll(), || connection.can_present())
+            {
+                return Ok(Progress::Interrupted(reason));
+            }
+            display
+                .set_overlay(pixels, w as u32, h as u32)
+                .map_err(|_| "Overlay upload failed")?;
+        }
+        if let Some(reason) = check() {
+            return Ok(Progress::Interrupted(reason));
+        }
+        display.set_filters(view.filters);
+        let direct = display
+            .present_nvtegra(frame, view.full_range, scale, transform)
+            .map_err(|_| "Hardware presentation failed")?;
+        if !direct {
+            let image = frame.to_nv12(view.full_range);
+            if let Some(reason) = check() {
+                return Ok(Progress::Interrupted(reason));
+            }
+            let Ok(image) = image else {
+                self.player.recover();
+                self.retained = None;
+                return Ok(if self.recovery.surface_error()? {
+                    Progress::Restart
+                } else {
+                    Progress::Waiting
+                });
+            };
+            let color = image.color.transform();
+            display
+                .present(
+                    image.luma(),
+                    image.chroma(),
+                    color.matrix,
+                    color.offset,
+                    scale,
+                    transform,
+                )
+                .map_err(|_| "Video upload failed")?;
+        }
+        self.last_view = Some(view);
+        // A local redraw must not advance video metrics, recovery or stall timers.
+        let Some(next) = next else {
+            return Ok(Progress::Waiting);
+        };
+        let t = display.timings();
+        // The network callback can replace the generation during a GPU wait.
+        // Commit the timer and recovery state only for a current picture.
+        if !connection.can_present()
+            || !self
+                .player
+                .record_presentation(&next, t.direct, t.passes, t.gpu_submit_us)
+        {
+            return Ok(Progress::Waiting);
+        }
+        self.retained = Some(next);
+        self.recovery.presented();
+        Ok(Progress::Presented)
+    }
+}
+
+#[derive(PartialEq)]
+pub enum End {
+    Exit,
+    Refresh,
+    Quit,
+    Restart(Box<Profile>),
+}
+
+/// Input-only sessions still use the stream menu. Never allocate an audio
+/// device, decoder or deko3d renderer for them.
+struct InputScreen {
+    window: Window,
+    first: bool,
+}
+
+impl InputScreen {
+    fn update(&mut self, layer: &mut Layer, menu: &mut StreamMenu, mode: Mode) -> bool {
+        if !layer.update(mode, menu.page())
+            && !self.first
+            && !self.window.0.as_ref().is_some_and(|w| w.needs_resize())
+        {
+            return true;
+        }
+        self.first = false;
+        if let (Some(display), Some(frame)) = (&mut self.window.0, menu.keyboard_frame(mode)) {
+            match display.present_frame(frame) {
+                Ok(drawn) => {
+                    self.first = !drawn;
+                    return true;
+                }
+                Err(_) => self.window.close(),
+            }
+        }
+        let fallback = Page::rows(
+            "AriaNX-Rust",
+            [
+                "Remote input connected",
+                "L + R + Minus + Plus   Disconnect",
+            ],
+        );
+        let page = layer.page().unwrap_or(&fallback);
+        if !self.window.show(page) {
+            if !unsafe { crate::switch::artemis_console_ready() } {
+                return false;
+            }
+            println!("\x1b[2J\x1b[H{}", page.title);
+            for (i, row) in page.rows.iter().enumerate() {
+                println!(
+                    "{} {}   {}",
+                    if i == page.selected { ">" } else { " " },
+                    row.label,
+                    row.detail
+                );
+            }
+        }
+        true
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn play(
+    ui: &mut crate::console::Console,
+    logging: Option<&Logging>,
+    host: &Connected<Desktop>,
+    app: &App,
+    profile: Profile,
+    encrypted: bool,
+    input_only: bool,
+    recovery: &mut Recovery,
+) -> Result<End> {
+    let _lifecycle = crate::lifecycle::Playback::begin();
+    let index = ui.host_index();
+    let library = ui.library_mut();
+    let mut settings = LiveSettings::new(library, index)?;
+    let mut system = StreamSystem::new(library.settings.global.overlay_system_button);
+    let resuming = recovery.resuming();
+    let mut gate = recovery.input_gate();
+    let mut pads = PlayingInput::open(&library.settings, &profile)?;
+    let mut menu = StreamMenu::new(&library.settings, &profile, host);
+    menu.set_initial_rotation(pads.transform.rotation);
+    let mut virtual_controls =
+        crate::virtual_controls::VirtualControls::load(library.home(), input_only);
+    let initial_mode = mode();
+    virtual_controls.sync(&mut pads, initial_mode, profile.pointer_mode)?;
+    let viewport = screen(initial_mode);
+    let screen_size = (viewport.width, viewport.height);
+    menu.configure(&app.name, library.home(), screen_size);
+    menu.set_upscaling_supported(!input_only);
+    if input_only {
+        menu.set_input_only();
+    }
+    let request = Request {
+        app: app.clone(),
+        profile: profile.clone(),
+        encrypted,
+        screen: screen_size,
+        controllers: pads.sample(0).controllers,
+    };
+    let (renderer, receiver) =
+        artemis_playback::channel(profile.frames_queue_size.clamp(1, 16) as usize)
+            .ok_or("Invalid video queue length")?;
+    let mut video = Video {
+        display: None,
+        retained: None,
+        last_view: None,
+        hud: Default::default(),
+        corner: library.settings.global.debug_stats_corner,
+        virtual_controls,
+        player: Player::new(
+            receiver,
+            Options {
+                hardware: profile.use_hw_decoding,
+                threads: profile.decoder_threads,
+                low_delay: true,
+                force_full: profile.force_full_range_video,
+            },
+        ),
+        recovery,
+        low_latency: None,
+        layer: Layer::default(),
+    };
+    let (mut connection, control) = if input_only {
+        (
+            Connection::start(host.clone(), request, Discard, Discard)?,
+            None,
+        )
+    } else {
+        let (audio, control) = StreamAudio::audren(volume(&profile));
+        (
+            Connection::start(host.clone(), request, renderer, audio)?,
+            Some(control),
+        )
+    };
+    let epoch = Instant::now();
+    let mut connected = false;
+    let mut last_frame = epoch;
+    let mut input_screen = None;
+    let mut next_sample = 0;
+    let mut network_tick = epoch;
+    let status = if resuming {
+        "Reconnecting stream..."
+    } else {
+        "Starting stream...    B  Cancel"
+    };
+    println!("\x1b[2J\x1b[H{status}\nL + R + Minus + Plus  Disconnect");
+    let mut background = false;
+    let outcome: Result<End> = (|| loop {
+        match crate::lifecycle::poll() {
+            crate::lifecycle::Action::Continue => (),
+            crate::lifecycle::Action::Disconnect => {
+                // The host may still accept a launch while the owner is
+                // stopping. Decide after join, separately from B / Cancel.
+                background = true;
+                break Ok(End::Refresh);
+            }
+            crate::lifecycle::Action::Exit => break Ok(End::Exit),
+        }
+        // The browser's applet loop is suspended during play. Keep link
+        // changes flowing to the provider worker, including input-only mode.
+        if network_tick.elapsed() >= Duration::from_secs(2) {
+            network_tick = Instant::now();
+            crate::switch::update_network(ui);
+            #[cfg(feature = "switch-remote")]
+            if let Some(log) = logging {
+                log.netbird_pump(ui.library_mut());
+            }
+        }
+        if connection.host_ended()? {
+            break Ok(End::Refresh);
+        }
+        if connection.finished() {
+            break Err("Stream startup or input failed".into());
+        }
+        if let Some(audio) = &control {
+            if audio.shutdown_requested() {
+                break Err("Audio device failed".into());
+            }
+            audio.set_volume(volume(&menu.live().profile));
+        }
+        let now = epoch.elapsed().as_millis() as u64;
+        let output = mode();
+        video
+            .virtual_controls
+            .sync(&mut pads, output, menu.live().profile.pointer_mode)?;
+        let mut capture = pads.sample(now);
+        if connection.features().is_none() {
+            if gate.sample(false, capture.cancel, capture.quit) == InputState::Cancel {
+                break Ok(End::Refresh);
+            }
+            std::thread::sleep(Duration::from_millis(8));
+            continue;
+        }
+        if !connected {
+            connected = true;
+            if let Some(log) = logging {
+                log.stream(Severity::Info, "Stream connected");
+            }
+            last_frame = Instant::now();
+            if input_only {
+                input_screen = Some(InputScreen {
+                    window: Window::open(),
+                    first: true,
+                });
+            }
+        }
+        let visible = input_only
+            || video
+                .retained
+                .as_ref()
+                .is_some_and(|f| video.player.can_redraw(f));
+        let state = gate.sample(visible, capture.cancel, capture.quit);
+        let gameplay = state == InputState::Ready
+            && menu.gameplay_focus()
+            && !capture.quit
+            && !capture.overlay
+            && !capture.mouse;
+        match system.tick(now, menu.live().guide_system, gameplay) {
+            Some(Shortcut::Overlay) => capture.overlay = true,
+            Some(Shortcut::Guide) => pads.pulse_guide(now),
+            None => (),
+        }
+        if state == InputState::Ready {
+            if capture.overlay || capture.mouse {
+                system.pause();
+            }
+            let frame = video
+                .display
+                .as_ref()
+                .map(|(_, size, _)| *size)
+                .unwrap_or_default();
+            match menu.frame(&mut pads, capture, &connection, now, frame, screen(output)) {
+                Outcome::Disconnect { quit } => {
+                    break Ok(if quit && !input_only {
+                        End::Quit
+                    } else {
+                        End::Refresh
+                    })
+                }
+                Outcome::Exit => break Ok(End::Exit),
+                Outcome::Continue => (),
+            }
+            if !menu.gameplay_focus() {
+                system.pause();
+            }
+            if menu.take_applet_returned() {
+                last_frame = Instant::now();
+                continue;
+            }
+            if let Some(device) = &mut input_screen {
+                if !connection.can_present() {
+                    continue;
+                }
+                if !device.update(&mut video.layer, &mut menu, output) {
+                    break Ok(End::Exit);
+                }
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
+        } else {
+            if state == InputState::Cancel {
+                break Ok(End::Refresh);
+            }
+            if state == InputState::Release {
+                menu.suspend_input(&mut pads);
+            }
+            pads.flush_release(|packet| connection.send(Command::Input(packet)));
+        }
+        if now >= next_sample {
+            next_sample = now.saturating_add(artemis_benchmark::SAMPLE_INTERVAL_MS);
+            video.player.connection_status(connection.status());
+            if let Some(probe) = video.player.diagnostic_probe() {
+                connection.send(Command::Telemetry(probe));
+            }
+            let metrics = video.player.metrics();
+            video.hud.observe(now, &metrics);
+            let mut runtime = metrics.runtime();
+            runtime.operation_mode = match output {
+                Mode::Handheld => OperationMode::Handheld,
+                Mode::Docked => OperationMode::Docked,
+            };
+            menu.observe_with_link(
+                now,
+                &metrics.snapshot,
+                &runtime,
+                metrics
+                    .device
+                    .map_or(artemis_benchmark::Link::Unknown, |d| d.link),
+            );
+            if let Some(log) = logging.filter(|log| log.enabled()) {
+                if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
+                    log.telemetry(&sample);
+                }
+            }
+        }
+        let progress = video.pump(&connection, &mut menu, output, pads.mode, pads.transform)?;
+        match progress {
+            Progress::Interrupted(FrameStop::Exit) => break Ok(End::Exit),
+            Progress::Interrupted(FrameStop::Disconnect) => {
+                background = true;
+                break Ok(End::Refresh);
+            }
+            _ if !connection.can_present() => continue,
+            Progress::Presented => last_frame = Instant::now(),
+            Progress::Restart => break Ok(End::Restart(Box::new(menu.live().profile.clone()))),
+            Progress::Waiting | Progress::Interrupted(FrameStop::Stale) => {
+                if last_frame.elapsed() > Duration::from_secs(15) {
+                    match crate::lifecycle::poll() {
+                        crate::lifecycle::Action::Exit => break Ok(End::Exit),
+                        crate::lifecycle::Action::Disconnect => {
+                            background = true;
+                            break Ok(End::Refresh);
+                        }
+                        crate::lifecycle::Action::Continue if !connection.can_present() => continue,
+                        crate::lifecycle::Action::Continue => {
+                            break Err("Video stopped arriving".into())
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    })();
+    system.pause();
+    let deadline = Instant::now() + Duration::from_millis(32);
+    while !pads.disconnect(|packet| connection.send(Command::Input(packet))) {
+        if Instant::now() >= deadline || connection.finished() || connection.terminated().is_some()
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut exiting = matches!(outcome, Ok(End::Exit));
+    let stopped = connection.stop_with_pump(|| {
+        if !exiting {
+            exiting = !tick();
+        }
+    });
+    let changes: Vec<_> = menu.changes().collect();
+    settings.record(changes.into_iter(), menu.live());
+    let joined = menu.shutdown(|| {
+        if !exiting {
+            exiting = !tick();
+        }
+    });
+    drop(input_screen);
+    drop(video);
+    drop(pads);
+    let saved = if connected {
+        settings.save(ui.library_mut())
+    } else {
+        Ok(())
+    };
+    if let Some(log) = logging {
+        if stopped.is_err() || outcome.is_err() {
+            log.stream(Severity::Warning, "Stream interrupted");
+        } else {
+            log.stream(Severity::Info, "Stream disconnected");
+        }
+    }
+    // The renderer retains the complete mapping while the GPU still owns
+    // a frame. Do not resume the text console or open another swapchain.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !Renderer::recover_display() {
+        if exiting || Instant::now() >= deadline || !tick() {
+            // A display that cannot retire forces process exit. Keep its
+            // mapping quarantined and still attempt the verified host quit.
+            exiting = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    let confirmed = !input_only && (resuming || connection.host_accepted());
+    if !exiting && matches!(outcome, Ok(End::Restart(_))) {
+        // A HOME or sleep event may have arrived during the stop/join pumps.
+        match crate::lifecycle::poll() {
+            crate::lifecycle::Action::Exit => exiting = true,
+            crate::lifecycle::Action::Disconnect => background = true,
+            crate::lifecycle::Action::Continue => (),
+        }
+    }
+    if exiting {
+        if confirmed {
+            let quit = host
+                .after_stream_started(app)
+                .and_then(|mut h| h.cancel_on_exit(app));
+            if quit.is_err() {
+                if let Some(log) = logging {
+                    log.stream(
+                        Severity::Warning,
+                        "Host quit unavailable during application exit",
+                    );
+                }
+            }
+        }
+        return Ok(End::Exit);
+    }
+    if outcome.is_err() || connected {
+        stopped?;
+    }
+    joined?;
+    if (background && confirmed) || matches!(outcome, Ok(End::Quit)) {
+        if saved.is_err() {
+            if let Some(log) = logging {
+                log.stream(
+                    Severity::Warning,
+                    "Unable to save live settings before host quit",
+                );
+            }
+        }
+        return Ok(End::Quit);
+    }
+    saved?;
+    // The owner has joined, so a remote stop during input release or
+    // teardown can no longer race the decision to issue /resume.
+    if matches!(outcome, Ok(End::Restart(_))) && connection.host_ended()? {
+        return Ok(End::Refresh);
+    }
+    outcome
+}

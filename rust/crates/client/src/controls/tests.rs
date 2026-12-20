@@ -1,0 +1,1102 @@
+use super::*;
+use crate::control::Endpoint;
+use artemis_input::{self as input, Button::*};
+use artemis_pad::{Pads, Peripherals, Sample};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+
+#[derive(Clone, Default)]
+struct MockHost(Arc<Mutex<Vec<(String, thread::ThreadId)>>>);
+impl Transport for MockHost {
+    fn send(&self, _: &str, r: &artemis_host::Request) -> Result<Vec<u8>> {
+        if r.path.starts_with("/serverinfo") {
+            return Ok(br#"<root status_code="200"><appversion>7.1.0</appversion><GsVersion>Apollo</GsVersion>
+            <PairStatus>1</PairStatus><currentgame>1</currentgame><state>BUSY</state>
+            <ServerCodecModeSupport>1</ServerCodecModeSupport><Permission>0x130000</Permission>
+            <ServerCommand>Custom</ServerCommand><ServerCommand>Restart server</ServerCommand></root>"#.to_vec());
+        }
+        assert!(r.https);
+        self.0
+            .lock()
+            .unwrap()
+            .push((r.path.clone(), thread::current().id()));
+        assert!(r.path.starts_with("/actions/clipboard"));
+        if let Some(text) = &r.body {
+            assert_eq!(text, "edited");
+            return Ok(vec![]);
+        }
+        Ok(b"fetched".to_vec())
+    }
+}
+
+#[derive(Default, Clone)]
+struct Device(
+    Rc<Cell<Pad>>,
+    Rc<Cell<Peripherals>>,
+    Rc<Cell<input::Motors>>,
+    Rc<Cell<usize>>,
+);
+impl Backend for Device {
+    fn sample(&mut self, out: &mut [Sample; input::MAX_CONTROLLERS]) -> usize {
+        self.3.set(self.3.get() + 1);
+        out[0] = Sample {
+            device: 256,
+            pad: self.0.get(),
+            ..Default::default()
+        };
+        1
+    }
+    fn peripherals(&mut self) -> Peripherals {
+        self.1.get()
+    }
+    fn rumble(&mut self, _: u32, motors: input::Motors) -> bool {
+        self.2.set(motors);
+        true
+    }
+    fn suspend(&mut self) -> bool {
+        true
+    }
+}
+
+#[derive(Default)]
+struct Sink {
+    packets: RefCell<Vec<Input>>,
+    commands: RefCell<Vec<u8>>,
+    block: Cell<bool>,
+    events: RefCell<Vec<Event>>,
+}
+impl Queue for Sink {
+    fn input(&self, p: Input) -> bool {
+        if self.block.get() {
+            return false;
+        }
+        self.packets.borrow_mut().push(p);
+        true
+    }
+    fn server(&self, i: u8) -> bool {
+        self.commands.borrow_mut().push(i);
+        true
+    }
+    fn text(&self, _: String) -> bool {
+        true
+    }
+    fn features(&self) -> u32 {
+        0
+    }
+    fn events(&self) -> impl Iterator<Item = Event> + '_ {
+        std::mem::take(&mut *self.events.borrow_mut()).into_iter()
+    }
+}
+
+struct Rig {
+    host: MockHost,
+    menu: StreamMenu<MockHost>,
+    pad: Device,
+    input: PlayingInput<Device>,
+    sink: Sink,
+    now: u64,
+}
+impl Rig {
+    fn new(mut s: Settings) -> Self {
+        if s.global.app_locale == "auto" {
+            s.global.app_locale = "en-US".into();
+        }
+        let host = MockHost::default();
+        let client = Endpoint::direct("test.invalid".parse().unwrap())
+            .connect(host.clone())
+            .unwrap();
+        let menu = StreamMenu::new(&s, &s.stream, &client);
+        let pad = Device::default();
+        Self {
+            host,
+            menu,
+            input: PlayingInput::new(Pads::new(pad.clone()), &s, &s.stream),
+            pad,
+            sink: Sink::default(),
+            now: 0,
+        }
+    }
+    fn frame(&mut self, keys: impl Into<Buttons>) -> Outcome {
+        self.now += 10;
+        self.pad.0.set(Pad {
+            buttons: keys.into(),
+            ..Default::default()
+        });
+        let capture = self.input.sample(self.now);
+        self.menu.frame(
+            &mut self.input,
+            capture,
+            &self.sink,
+            self.now,
+            Size::default(),
+            Size::new(1280, 720),
+        )
+    }
+    fn press(&mut self, key: Button) {
+        self.frame([key]);
+        self.frame([]);
+    }
+    fn activate(&mut self, a: Action) {
+        let effects = self.menu.model.activate(a);
+        self.menu
+            .apply(effects, &mut self.input, &self.sink, self.now);
+    }
+    fn wait_job(&mut self) {
+        for _ in 0..500 {
+            self.frame([]);
+            if self.menu.worker.is_none() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        panic!("worker did not finish");
+    }
+    fn open(&mut self) {
+        self.frame([Back, Start]);
+        self.frame([Back, Start]);
+        self.frame([]);
+        assert_eq!(self.menu.model.page(), Page::Quick);
+        assert!(!self.menu.gameplay_focus());
+        assert!(self.menu.page().is_some());
+    }
+}
+
+#[test]
+fn volume_shortcuts_share_the_amplification_cap_and_persist_the_capped_value() {
+    use crate::{hosts::Library, live_settings::LiveSettings};
+    let home = std::env::temp_dir().join(format!("artemis-volume-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let mut library = Library::open(&home).unwrap();
+    library.settings.stream.volume = 95;
+    library.settings.stream.volume_amplification = false;
+    library
+        .remember(artemis_library::Host {
+            address: "test.invalid".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut pending = LiveSettings::new(&library, 0).unwrap();
+    let mut r = Rig::new(library.settings.clone());
+    r.menu.adjust_volume(5);
+    r.menu.adjust_volume(5);
+    assert!(!r.menu.visible());
+    assert_eq!(r.menu.live().profile.volume, 100);
+    r.open();
+    r.press(Rb);
+    r.activate(Action::Amplification);
+    r.menu.adjust_volume(5);
+    assert_eq!(r.menu.live().profile.volume, 105);
+    r.activate(Action::Amplification);
+    assert_eq!(r.menu.live().profile.volume, 100);
+    assert!(!r.menu.live().profile.volume_amplification);
+    let changes: Vec<_> = r.menu.changes().collect();
+    assert_eq!(changes, [Action::Volume, Action::Amplification]);
+    pending.record(changes.into_iter(), r.menu.live());
+    pending.save(&mut library).unwrap();
+    let saved = Library::open(&home).unwrap().settings.stream;
+    assert_eq!(saved.volume, 100);
+    assert!(!saved.volume_amplification);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn rotation_precedes_first_picture_and_recovery_requires_neutral_menu_input() {
+    let mut s = Settings::default();
+    s.display_rotation = 270;
+    s.global.show_performance_tab = true;
+    let mut r = Rig::new(s);
+    assert_eq!(r.input.transform.rotation, Rotation::Deg270);
+    assert!(r.menu.overlay().tabs().contains(&Page::Performance));
+    r.menu.set_input_only();
+    assert!(!r.menu.overlay().tabs().contains(&Page::Performance));
+    assert!(!r.menu.overlay().caps.can_quit);
+    r.open();
+    r.menu.suspend_input(&mut r.input);
+    r.frame([B]);
+    assert!(r.menu.visible());
+    r.frame([]);
+    r.press(B);
+    assert!(!r.menu.visible());
+}
+
+#[test]
+fn sample_and_feedback_are_consumed_once() {
+    let mut s = Settings::default();
+    s.stream.rumble_force = 0.5;
+    let mut r = Rig::new(s);
+    r.frame([]);
+    r.sink.events.borrow_mut().push(Event::Rumble {
+        controller: 0,
+        low: 240,
+        high: 100,
+    });
+    r.frame([]);
+    assert_eq!(r.pad.3.get(), 2);
+    assert_eq!(r.pad.2.get().main, [120, 50]);
+    assert!(r.sink.events.borrow().is_empty());
+    r.open();
+    assert_eq!(r.pad.2.get(), input::Motors::default());
+}
+
+#[test]
+fn held_usb_escape_is_not_replayed_after_dismissal() {
+    let mut r = Rig::new(Settings::default());
+    let mut usb = Peripherals {
+        key_count: 1,
+        ..Default::default()
+    };
+    usb.keys[0].bits[0] = 1 << 41;
+    r.pad.1.set(usb);
+    r.frame([]);
+    r.now += 2000;
+    r.frame([]);
+    assert_eq!(r.menu.model.page(), Page::Quick);
+    r.press(B);
+    r.now += 2500;
+    r.frame([]);
+    assert!(!r.menu.visible());
+    let keys = r
+        .sink
+        .packets
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            Input::Key {
+                code: 27, pressed, ..
+            } => Some(*pressed),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(keys, [true, false]);
+}
+
+#[test]
+fn emergency_chord_wins_over_menu_and_obeys_input_only_quit_policy() {
+    for allowed in [false, true] {
+        let mut s = Settings::default();
+        s.stream.terminate_app_on_disconnect = true;
+        let mut r = Rig::new(s);
+        r.menu.set_quit_allowed(allowed);
+        assert_eq!(
+            r.frame([Lb, Rb, Back, Start]),
+            Outcome::Disconnect { quit: allowed }
+        );
+        assert!(!r.menu.visible());
+        r.menu.shutdown(|| {}).unwrap();
+        assert!(r.host.0.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn live_touch_gesture_and_pinch_use_playing_input_view() {
+    let mut s = Settings::default();
+    s.stream.keyboard_fingers = 2;
+    let mut r = Rig::new(s);
+    let mut sample = Peripherals {
+        touch_count: 2,
+        ..Default::default()
+    };
+    sample.touches[0] = artemis_pad::Finger {
+        id: 1,
+        x: 400,
+        y: 360,
+    };
+    sample.touches[1] = artemis_pad::Finger {
+        id: 2,
+        x: 880,
+        y: 360,
+    };
+    r.pad.1.set(sample);
+    r.frame([]);
+    assert_eq!(r.menu.model.page(), Page::Keyboard);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    // The non-focusable keyboard leaves B with the game. Touch above it to close.
+    r.press(B);
+    assert_eq!(r.menu.model.page(), Page::Keyboard);
+    let mut dismiss = Peripherals {
+        touch_count: 1,
+        ..Default::default()
+    };
+    dismiss.touches[0].id = 3;
+    r.pad.1.set(dismiss);
+    r.frame([]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    assert!(!r.menu.visible());
+    r.input.pinch = true;
+    r.pad.1.set(sample);
+    r.frame([]);
+    sample.touches[0].x = 160;
+    sample.touches[1].x = 1120;
+    r.pad.1.set(sample);
+    r.frame([]);
+    assert_eq!(r.input.transform.zoom, 2.);
+    assert_eq!(r.menu.live().zoom.zoom, 2.);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    r.open();
+    assert_eq!(r.menu.live().zoom.zoom, 2.);
+    r.press(Rb);
+    r.press(Rb);
+    r.press(A);
+    assert_eq!(r.input.transform.zoom, 2.);
+    assert_eq!(r.input.transform.rotation as u16, 90);
+}
+
+#[test]
+fn restore_rotation_before_first_frame_and_preserve_zoom() {
+    let mut s = Settings::default();
+    s.stream.remember_zoom_pan = true;
+    s.zoom_pan.zoom = 2.;
+    let mut r = Rig::new(s);
+    r.menu.set_initial_rotation(Rotation::Deg270);
+    assert_eq!(r.menu.live().rotation, Rotation::Deg270);
+    r.frame([]);
+    assert_eq!(r.input.transform.rotation, Rotation::Deg270);
+    assert_eq!(r.input.transform.zoom, 2.);
+    assert_eq!(r.menu.changes().count(), 0);
+    r.open();
+    r.press(Rb);
+    r.press(Rb);
+    r.press(A);
+    assert_eq!(r.input.transform.rotation, Rotation::Deg0);
+    assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Rotate]);
+}
+
+fn key_packets(r: &Rig) -> Vec<(u16, bool)> {
+    r.sink
+        .packets
+        .borrow()
+        .iter()
+        .filter_map(|p| match p {
+            Input::Key { code, pressed, .. } => Some((*code, *pressed)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn touch_keyboard() -> Rig {
+    let mut s = Settings::default();
+    s.stream.keyboard_fingers = 3;
+    let mut r = Rig::new(s);
+    let mut sample = Peripherals {
+        touch_count: 3,
+        ..Default::default()
+    };
+    for (i, finger) in sample.touches.iter_mut().take(3).enumerate() {
+        *finger = artemis_pad::Finger {
+            id: i as u32,
+            x: 200 + i as u32 * 100,
+            y: 470,
+        };
+    }
+    r.pad.1.set(sample);
+    r.frame([]);
+    r.frame([]);
+    assert!(r.menu.view.gameplay_keyboard());
+    assert!(key_packets(&r).is_empty());
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    r.sink.packets.borrow_mut().clear();
+    r
+}
+
+fn key_touch(row: usize, col: usize) -> Peripherals {
+    let grid = artemis_overlay::keyboard::Grid::new(0, 0);
+    let [x, y, _, _] = grid.rows[row][col].rect;
+    let mut sample = Peripherals {
+        touch_count: 1,
+        ..Default::default()
+    };
+    sample.touches[0] = artemis_pad::Finger {
+        id: 4,
+        x: x as u32 + 12,
+        y: y as u32 + 12,
+    };
+    sample
+}
+
+#[test]
+fn gesture_keyboard_shares_usb_keys_and_forwards_gamepad_mouse() {
+    let mut r = touch_keyboard();
+    assert!(r.menu.visible());
+    assert!(r.menu.gameplay_focus());
+    let mut sample = key_touch(0, 0);
+    sample.key_count = 1;
+    sample.keys[0].bits[0] = 1 << 20; // physical Q and a finger on Q
+    sample.buttons = 1;
+    sample.movement = [20, 0];
+    r.pad.1.set(sample);
+    r.frame([X]);
+    sample.movement = [0; 2];
+    sample.key_count = 0;
+    sample.buttons = 0;
+    r.pad.1.set(sample);
+    r.frame([]);
+    assert_eq!(key_packets(&r), [(0x51, true)]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    assert_eq!(key_packets(&r), [(0x51, true), (0x51, false)]);
+    let packets = r.sink.packets.borrow();
+    assert!(packets
+        .iter()
+        .any(|p| matches!(p, Input::Controller(c) if c.buttons != 0)));
+    assert_eq!(
+        packets
+            .iter()
+            .filter(|p| matches!(p, Input::MouseMove(_, _)))
+            .count(),
+        1
+    );
+    for pressed in [true, false] {
+        assert!(packets.contains(&Input::MouseButton { button: 1, pressed }));
+    }
+    assert!(!packets
+        .iter()
+        .any(|p| matches!(p, Input::Touch { .. } | Input::MousePosition { .. })));
+}
+
+#[test]
+fn gesture_language_picker_suspends_gameplay_until_confirm_is_released() {
+    let mut r = touch_keyboard();
+    r.pad.1.set(key_touch(3, 2));
+    r.frame([]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    r.frame([]);
+    assert_eq!(r.menu.page().unwrap().title, "Keyboard language");
+    r.sink.packets.borrow_mut().clear();
+    r.press(Down);
+    r.frame([A]);
+    r.frame([A]);
+    assert_eq!(r.menu.live().profile.keyboard_locale, 1);
+    assert!(r.menu.view.gameplay_keyboard());
+    assert!(!r
+        .sink
+        .packets
+        .borrow()
+        .iter()
+        .any(|p| matches!(p, Input::Controller(c) if c.buttons != 0)));
+    r.frame([]);
+    r.press(A);
+    assert!(r
+        .sink
+        .packets
+        .borrow()
+        .iter()
+        .any(|p| matches!(p, Input::Controller(c) if c.buttons != 0)));
+    assert!(key_packets(&r).is_empty());
+}
+
+#[test]
+fn gesture_keyboard_releases_inputs_on_external_interrupt_and_mouse_chord() {
+    for mouse in [true, false] {
+        let mut r = touch_keyboard();
+        r.input.set_chords(&[], &[2, 10], 0);
+        r.frame([]);
+        r.pad.1.set(key_touch(0, 0));
+        r.frame([]);
+        if mouse {
+            r.frame([Lsb, Rsb]);
+            r.frame([Lsb, Rsb]);
+            assert_eq!(r.menu.model.page(), Page::Mouse);
+        } else {
+            r.menu.open();
+            r.frame([]);
+            assert_eq!(r.menu.model.page(), Page::Quick);
+        }
+        assert_eq!(key_packets(&r), [(0x51, true), (0x51, false)]);
+    }
+}
+
+#[test]
+fn gesture_keyboard_retries_rejected_release_during_escape_hold() {
+    let mut r = touch_keyboard();
+    let mut sample = key_touch(0, 0);
+    sample.key_count = 1;
+    sample.keys[0].bits[0] = 1 << 41;
+    r.pad.1.set(sample);
+    r.frame([]);
+    r.sink.block.set(true);
+    r.now += 2000;
+    r.frame([]);
+    assert_eq!(r.menu.model.page(), Page::Quick);
+    assert_eq!(key_packets(&r), [(27, true), (0x51, true)]);
+    r.sink.block.set(false);
+    r.frame([]);
+    r.frame([]);
+    assert_eq!(
+        key_packets(&r),
+        [(27, true), (0x51, true), (0x51, false), (27, false)]
+    );
+}
+
+#[test]
+fn localized_overlay_and_keyboard_preserve_keycaps_and_selected_layout() {
+    let mut settings = Settings::default();
+    settings.global.app_locale = "fr".into();
+    settings.stream.keyboard_type = 1;
+    let mut r = Rig::new(settings);
+    r.open();
+    let page = r.menu.page().unwrap();
+    assert_eq!(page.title, "Rapide");
+    assert!(page.footer.contains("Sélectionner"));
+    r.press(A);
+    let keyboard = r.menu.page().unwrap();
+    assert!(keyboard.footer.contains("Touche"));
+    assert!(keyboard.rows.iter().any(|r| r.label.contains('a')));
+    assert!(r.menu.keyboard_frame(display::Mode::Handheld).is_some());
+    r.press(Start);
+    let picker = r.menu.page().unwrap();
+    assert_ne!(picker.title, "Keyboard language");
+    for (i, row) in picker.rows.iter().enumerate() {
+        assert_eq!(row.label, artemis_overlay::keyboard::locale_name(i));
+    }
+    assert!(r.menu.changes().next().is_none());
+}
+
+#[test]
+fn keyboard_language_selector_and_physical_key_holds() {
+    let mut s = Settings::default();
+    s.stream.keyboard_type = 1;
+    let mut r = Rig::new(s);
+    r.open();
+    r.press(A);
+    r.press(Start);
+    assert_eq!(r.menu.page().unwrap().rows.len(), 10);
+    assert!(r.menu.keyboard_frame(display::Mode::Handheld).is_none());
+    r.press(Down);
+    r.press(Down);
+    r.press(A);
+    assert_eq!(r.menu.live().profile.keyboard_locale, 2);
+    assert_eq!(
+        r.menu.changes().collect::<Vec<_>>(),
+        [Action::KeyboardLocale]
+    );
+    r.press(Down);
+    r.press(Down);
+    r.press(Right);
+    assert!(r.menu.page().unwrap().rows[2].label.contains("[a]"));
+    r.frame([A]);
+    r.now += 200;
+    r.frame([A]);
+    assert_eq!(key_packets(&r), [(0x51, true)]);
+    r.frame([]);
+    assert_eq!(key_packets(&r), [(0x51, true), (0x51, false)]);
+    assert!(r.menu.keyboard_frame(display::Mode::Docked).is_some());
+}
+
+#[test]
+fn sticky_modifier_and_touch_handoff_retry_before_gameplay() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.press(A);
+    r.press(Down);
+    r.press(Down);
+    r.press(A);
+    assert_eq!(key_packets(&r), [(0xa1, true)]);
+    let grid = artemis_overlay::keyboard::Grid::new(0, 0);
+    let [x, y, _, _] = grid.rows[0][0].rect;
+    let mut sample = Peripherals {
+        touch_count: 1,
+        ..Default::default()
+    };
+    sample.touches[0] = artemis_pad::Finger {
+        id: 2,
+        x: x as u32 + 12,
+        y: y as u32 + 12,
+    };
+    r.pad.1.set(sample);
+    r.frame([]);
+    r.frame([]);
+    assert_eq!(key_packets(&r), [(0xa1, true), (0x51, true)]);
+    r.sink.block.set(true);
+    r.frame([B]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    r.sink.block.set(false);
+    r.frame([]);
+    assert_eq!(
+        key_packets(&r),
+        [(0xa1, true), (0x51, true), (0x51, false), (0xa1, false)]
+    );
+    assert!(!r.menu.visible());
+    assert!(r.menu.keyboard_frame(display::Mode::Handheld).is_none());
+}
+
+#[test]
+fn simultaneous_touch_release_latches_both_modifiers() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.press(A);
+    let grid = artemis_overlay::keyboard::Grid::new(0, 0);
+    let mut sample = Peripherals {
+        touch_count: 2,
+        ..Default::default()
+    };
+    for (i, cap) in [grid.rows[2][0], grid.rows[3][4]].iter().enumerate() {
+        let [x, y, _, _] = cap.rect;
+        sample.touches[i] = artemis_pad::Finger {
+            id: i as u32,
+            x: x as u32 + 12,
+            y: y as u32 + 12,
+        };
+    }
+    r.pad.1.set(sample);
+    r.frame([]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    let mut keys = key_packets(&r);
+    keys.sort();
+    assert_eq!(keys, [(0xa1, true), (0xa3, true)]);
+}
+
+#[test]
+fn text_applet_waits_for_pending_modifier_release() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.press(A);
+    r.press(Down);
+    r.press(Down);
+    r.press(A);
+    r.sink.block.set(true);
+    r.press(Lt);
+    assert!(!r.menu.take_applet_returned());
+    r.sink.block.set(false);
+    r.frame([]);
+    assert!(r.menu.take_applet_returned());
+    assert_eq!(key_packets(&r), [(0xa1, true), (0xa1, false)]);
+    assert_eq!(r.menu.model.page(), Page::Keyboard);
+    r.frame([]);
+    assert!(!r.menu.take_applet_returned());
+}
+
+#[test]
+fn holding_usb_escape_interrupts_keyboard_once_and_releases_keys() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.press(A);
+    r.frame([A]);
+    let mut sample = Peripherals {
+        key_count: 1,
+        ..Default::default()
+    };
+    sample.keys[0].bits[0] = 1 << 41;
+    r.pad.1.set(sample);
+    r.frame([A]);
+    r.now += 2000;
+    r.frame([A]);
+    assert_eq!(r.menu.model.page(), Page::Quick);
+    assert_eq!(key_packets(&r), [(0x51, true), (0x51, false)]);
+    r.frame([]);
+    r.press(B);
+    r.now += 2050;
+    r.frame([]);
+    assert!(!r.menu.visible());
+    assert_eq!(key_packets(&r), [(0x51, true), (0x51, false)]);
+}
+
+#[test]
+fn controller_queue_releases_and_resumes_without_dismissing_button() {
+    let mut r = Rig::new(Settings::default());
+    r.frame([A]);
+    r.open();
+    r.sink.packets.borrow_mut().clear();
+    r.press(Down);
+    r.press(Down);
+    r.press(A);
+    r.now += 100;
+    r.frame([]);
+    let events = std::mem::take(&mut *r.sink.packets.borrow_mut());
+    assert_eq!(events.len(), 6);
+    assert!(matches!(
+        events[2],
+        Input::Key {
+            code: 0x25,
+            pressed: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        events[5],
+        Input::Key {
+            code: 0x5b,
+            pressed: false,
+            ..
+        }
+    ));
+    r.frame([B]);
+    assert!(!r.menu.visible());
+    r.frame([B]);
+    assert!(!r
+        .sink
+        .packets
+        .borrow()
+        .iter()
+        .any(|e| matches!(e,Input::Controller(c) if c.buttons!=0)));
+    r.frame([]);
+    r.frame([A]);
+    assert!(r
+        .sink
+        .packets
+        .borrow()
+        .iter()
+        .any(|e| matches!(e,Input::Controller(c) if c.buttons!=0)));
+}
+
+#[test]
+fn chord_is_local_and_failed_releases_block_menu_actions_until_retried() {
+    let mut r = Rig::new(Settings::default());
+    r.frame([A]);
+    r.sink.packets.borrow_mut().clear();
+    r.sink.block.set(true);
+    r.frame([Start, Back]);
+    r.frame([Start, Back]);
+    r.press(A);
+    assert!(r.sink.packets.borrow().is_empty());
+    assert_eq!(r.menu.model.page(), Page::Quick);
+    r.sink.block.set(false);
+    r.frame([]);
+    assert!(r
+        .sink
+        .packets
+        .borrow()
+        .iter()
+        .any(|e| matches!(e,Input::Controller(c) if c.buttons==0)));
+    r.press(A);
+    assert_eq!(r.menu.model.page(), Page::Keyboard);
+}
+
+#[test]
+fn binding_capture_uses_borealis_indices_and_waits_for_confirmation() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.press(Rb);
+    r.activate(Action::MouseButtons);
+    r.frame([]);
+    r.frame([Lb, Rb]);
+    r.now += 4000;
+    r.frame([]);
+    assert!(r.menu.live().mouse_buttons.is_empty());
+    r.press(A);
+    assert_eq!(r.menu.live().mouse_buttons, [1, 15]);
+    r.press(B);
+    r.frame([Lb, Rb]);
+    r.frame([Lb, Rb]);
+    r.frame([]);
+    assert_eq!(r.menu.model.page(), Page::Mouse);
+}
+
+#[test]
+fn custom_bindings_raw_pad_mouse_and_keyboard_swaps() {
+    let mut s = Settings::default();
+    s.global.overlay_buttons = Some(vec![]);
+    s.global.mouse_input_buttons = vec![15, 1];
+    s.stream.swap_ui_xy = true;
+    let mut r = Rig::new(s);
+    r.frame([Back, Start]);
+    r.frame([Back, Start]);
+    assert!(!r.menu.visible());
+    r.frame([Lb, Rb]);
+    r.frame([Lb, Rb]);
+    r.frame([]);
+    assert_eq!(r.menu.model.page(), Page::Mouse);
+    r.frame([Rt]);
+    assert!(r.sink.packets.borrow().contains(&Input::MouseButton {
+        button: 1,
+        pressed: true
+    }));
+    r.press(Y);
+    assert_eq!(r.menu.model.page(), Page::Keyboard);
+    assert!(r.sink.packets.borrow().contains(&Input::MouseButton {
+        button: 1,
+        pressed: false
+    }));
+    r.press(A);
+    assert!(r.sink.packets.borrow().contains(&Input::Key {
+        code: 81,
+        pressed: true,
+        modifiers: 0
+    }));
+    r.press(B);
+    assert_eq!(r.menu.model.page(), Page::Mouse);
+}
+
+impl Rig {
+    fn contact(&mut self, points: &[(u32, u32, u32)]) {
+        let mut sample = Peripherals::default();
+        for &(id, x, y) in points {
+            sample.touches[sample.touch_count as usize] = artemis_pad::Finger { id, x, y };
+            sample.touch_count += 1;
+        }
+        self.pad.1.set(sample);
+        self.frame([]);
+    }
+}
+
+#[test]
+fn overlay_slider_drag_is_live_and_cannot_toggle_another_row() {
+    let mut s = Settings::default();
+    s.stream.volume = 40;
+    s.stream.volume_amplification = true;
+    let mut r = Rig::new(s);
+    r.open();
+    // A tap on the label focuses the row without setting a loud volume.
+    r.contact(&[(1, 488, 410)]);
+    r.contact(&[]);
+    assert_eq!(r.menu.live().profile.volume, 40);
+    assert_eq!(r.menu.model.focused(), Some(Action::Volume));
+    assert_eq!(r.menu.changes().count(), 0);
+
+    r.contact(&[(2, 291, 456)]);
+    r.contact(&[(2, 510, 456)]);
+    assert_eq!(r.menu.live().profile.volume, 500);
+    r.contact(&[(2, 0, 527)]);
+    assert_eq!(r.menu.live().profile.volume, 0);
+    r.contact(&[(2, 291, 598)]);
+    assert_eq!(r.menu.live().profile.volume, 250);
+    r.contact(&[]);
+    assert_eq!(r.menu.model.page(), Page::Quick);
+    assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Volume]);
+
+    // A vertical swipe starting on the same track never edits the value.
+    r.contact(&[(3, 72, 456)]);
+    r.contact(&[(3, 74, 309)]);
+    r.contact(&[]);
+    assert_eq!(r.menu.live().profile.volume, 250);
+
+    r.activate(Action::Open(Page::More));
+    r.contact(&[(4, 72, 172)]);
+    r.contact(&[(4, 291, 172)]);
+    assert_eq!(r.menu.live().profile.mouse_speed_multiplier, 50);
+    r.contact(&[(4, 510, 243)]);
+    r.contact(&[]);
+    assert_eq!(r.menu.live().profile.mouse_speed_multiplier, 100);
+    assert_eq!(r.menu.model.page(), Page::More);
+}
+
+#[test]
+fn scrolled_overlay_drag_keeps_the_original_track_in_view() {
+    let mut s = Settings::default();
+    s.stream.upscaling_mode = 2;
+    s.stream.dithering = true;
+    s.stream.rcas = true;
+    s.stream.rcas_strength = 0.25;
+    let mut r = Rig::new(s);
+    r.menu.set_upscaling_supported(true);
+    r.open();
+    r.press(Rb);
+    r.press(Up); // Wrap to the last row, with dithering two rows above it.
+    assert_eq!(r.menu.model.focused(), Some(Action::RcasStrength));
+    let before = r.menu.page().unwrap().visible_rows();
+    assert!(before.start > 0);
+    r.contact(&[(1, 72, 456)]);
+    r.contact(&[(1, 291, 456)]);
+    assert_eq!(r.menu.live().profile.dithering_strength, 5.5);
+    assert_eq!(r.menu.page().unwrap().visible_rows(), before);
+    r.contact(&[(1, 510, 598)]);
+    assert_eq!(r.menu.live().profile.dithering_strength, 10.);
+    r.contact(&[]);
+    assert_eq!(r.menu.model.focused(), Some(Action::DitherStrength));
+    assert_eq!(r.menu.live().profile.rcas_strength, 0.25);
+    assert_eq!(
+        r.menu.changes().collect::<Vec<_>>(),
+        [Action::DitherStrength]
+    );
+}
+
+#[test]
+fn interrupted_overlay_drag_ignores_other_fingers_until_release() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    for interruption in [vec![(1, 291, 456), (2, 291, 598)], vec![(2, 291, 598)]] {
+        r.contact(&[(1, 72, 456)]);
+        r.contact(&[(1, 291, 456)]);
+        assert_eq!(r.menu.live().profile.volume, 50);
+        r.contact(&interruption);
+        r.contact(&[(2, 291, 598)]);
+        r.contact(&[]);
+        assert_eq!(r.menu.model.page(), Page::Quick);
+        assert_eq!(r.menu.live().profile.volume, 50);
+    }
+    r.contact(&[(3, 291, 598)]);
+    r.contact(&[]);
+    assert_eq!(r.menu.model.page(), Page::More);
+}
+
+#[test]
+fn touch_slider_and_live_transform_do_not_edit_settings() {
+    let s = Settings::default();
+    let mut r = Rig::new(s.clone());
+    r.open();
+    let mut sample = Peripherals {
+        touch_count: 1,
+        ..Default::default()
+    };
+    sample.touches[0] = artemis_pad::Finger {
+        id: 1,
+        x: 291,
+        y: 456,
+    };
+    r.pad.1.set(sample);
+    r.frame([]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    assert_eq!(r.menu.live().profile.volume, 50);
+    assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Volume]);
+    r.press(Rb);
+    r.press(Rb);
+    r.press(A);
+    assert_eq!(r.input.transform.rotation as u16, 90);
+    r.contact(&[(2, 72, 385)]);
+    r.contact(&[(2, 291, 385)]);
+    assert_eq!(r.menu.live().zoom.zoom, 2.5);
+    r.contact(&[(2, 510, 598)]); // Releasing over Reset must not reset zoom.
+    r.contact(&[]);
+    assert_eq!(r.menu.live().zoom.zoom, 4.);
+    assert_ne!(r.menu.live().profile.volume, s.stream.volume);
+}
+
+#[test]
+fn commands_and_clipboard_use_separate_transports_and_stale_paste_is_ignored() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.activate(Action::Open(Page::More));
+    let a = r
+        .menu
+        .model
+        .rows()
+        .into_iter()
+        .find(|row| row.title == "Restart server")
+        .unwrap()
+        .action;
+    r.activate(a);
+    assert_eq!(*r.sink.commands.borrow(), [1]);
+    r.press(B);
+    r.press(Rb);
+    r.activate(Action::Open(Page::Clipboard));
+    r.activate(Action::Fetch);
+    r.wait_job();
+    assert_eq!(r.menu.model.clipboard(), "fetched");
+    let [Effect::Clipboard { request, .. }] = r.menu.model.activate(Action::Edit)[..] else {
+        panic!()
+    };
+    r.menu.model.finish_clipboard(request, Ok("edited".into()));
+    r.sink.packets.borrow_mut().clear();
+    r.activate(Action::Paste);
+    r.menu.model.back();
+    r.wait_job();
+    assert!(r.sink.packets.borrow().is_empty());
+    r.activate(Action::Open(Page::Clipboard));
+    r.activate(Action::Paste);
+    r.wait_job();
+    assert!(r.sink.packets.borrow().contains(&Input::Key {
+        code: 0x56,
+        pressed: true,
+        modifiers: 0
+    }));
+    let calls = r.host.0.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|(_, id)| *id != thread::current().id()));
+}
+
+#[test]
+fn confirmed_quit_is_only_an_intent_even_during_shutdown() {
+    for quit in [false, true] {
+        let mut r = Rig::new(Settings::default());
+        r.open();
+        r.press(Lb);
+        if quit {
+            r.press(Down);
+        }
+        r.press(A);
+        assert_eq!(r.menu.model.page(), Page::Confirm { quit });
+        r.press(Down);
+        assert_eq!(r.frame([A]), Outcome::Disconnect { quit });
+        assert!(r.host.0.lock().unwrap().is_empty());
+        r.menu.shutdown(|| {}).unwrap();
+        assert!(r.host.0.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn benchmark_samples_while_hidden_and_exports_both_files() {
+    let mut r = Rig::new(Settings::default());
+    let dir = std::env::temp_dir().join(format!("artemis-menu-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    r.menu.configure("App", &dir, (1280, 720));
+    r.open();
+    r.menu.model.select_tab(Page::Performance);
+    r.activate(Action::StartBenchmark);
+    r.press(B);
+    let mut snapshot = StreamSnapshot::default();
+    snapshot.pipeline.first_present = Some(Duration::ZERO);
+    for now in [0, 250] {
+        r.menu.observe(now, &snapshot, &RuntimeMetadata::default());
+    }
+    r.open();
+    r.menu.model.select_tab(Page::Performance);
+    r.activate(Action::StopBenchmark);
+    r.activate(Action::SaveBenchmark);
+    r.wait_job();
+    let path = dir.join("benchmarks");
+    let files = std::fs::read_dir(&path)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(files.len(), 2);
+    for file in files {
+        assert!(std::fs::metadata(&file).unwrap().len() > 0);
+        std::fs::remove_file(file).unwrap();
+    }
+    std::fs::remove_dir(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn performance_indicators_track_link_power_and_mode_changes() {
+    let mut r = Rig::new(Settings::default());
+    let stream = StreamSnapshot::default();
+    let mut runtime = RuntimeMetadata::switch(bench::OperationMode::Handheld);
+    runtime.cpu_clock_hz = 1_020_000_000;
+    runtime.battery_percent = Some(0);
+    runtime.battery_charging_enabled = Some(true);
+    r.menu
+        .observe_with_link(0, &stream, &runtime, bench::Link::Wifi(0));
+    let rows = &r.menu.model.platform;
+    assert!(rows.contains(&("Wi-Fi signal".into(), "0 / 3".into())));
+    assert!(rows.contains(&("Operation mode".into(), "handheld".into())));
+    assert!(rows.contains(&("CPU".into(), "1020 MHz".into())));
+    assert!(rows.contains(&("GPU".into(), "-".into())));
+    assert!(rows.contains(&("Battery".into(), "0% · Charging".into())));
+
+    runtime.battery_percent = Some(65);
+    runtime.battery_charging_enabled = Some(false);
+    runtime.operation_mode = bench::OperationMode::Docked;
+    r.menu.observe_with_link(
+        bench::SAMPLE_INTERVAL_MS,
+        &stream,
+        &runtime,
+        bench::Link::Ethernet,
+    );
+    let rows = &r.menu.model.platform;
+    assert!(rows.contains(&("Network".into(), "LAN".into())));
+    assert!(rows.contains(&("Operation mode".into(), "docked".into())));
+    assert!(rows.contains(&("Battery".into(), "65% · On battery".into())));
+
+    r.menu.observe(
+        2 * bench::SAMPLE_INTERVAL_MS,
+        &stream,
+        &RuntimeMetadata::default(),
+    );
+    let rows = &r.menu.model.platform;
+    assert!(rows.contains(&("Battery".into(), "-".into())));
+    assert!(rows.contains(&("Network".into(), "-".into())));
+    assert!(rows.contains(&("Operation mode".into(), "-".into())));
+}

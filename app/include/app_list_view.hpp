@@ -57,7 +57,7 @@ class AppListView : public Box {
     bool loading = false;
     bool inputBlocked = false;
     bool streamWasActive = false;
-    bool pendingAppRefresh = false;
+    bool pendingPostStreamRefresh = false;
     artemis::host::HostIdentity detectedHostIdentity;
     std::string detectedHostAddress;
     LoadingOverlay* loader = nullptr;
@@ -68,9 +68,7 @@ class AppListView : public Box {
     void showPane(Pane pane, bool focusContent);
     void setCurrentApp(const AppInfo& app);
     void terninateApp();
-    bool canRefreshApps();
     void updateAppList();
-    void fetchAppList();
     void rebuildAppGrid();
     void loadNextAppPage();
     void resetAppPagination();

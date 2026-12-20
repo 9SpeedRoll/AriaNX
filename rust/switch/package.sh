@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Build a separate Rust NRO. Keep the existing release artifact intact.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./options.sh
+switch_options 1 "$@"
+name=AriaNX-Rust
+title="AriaNX-Rust"
+icon=assets/arianx-rust.jpg
+if [[ $lib == artemis_probe ]]; then
+    name=AriaNX-Rust-Probe
+    title="AriaNX-Rust Probe"
+    icon=assets/arianx-rust-probe.jpg
+fi
+: "${DEVKITPRO:?Set DEVKITPRO to your devkitPro root}"
+if command -v cygpath >/dev/null; then
+    DEVKITPRO=$(cygpath -u "$DEVKITPRO")
+    if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then ARTEMIS_ARM_BIN=$(cygpath -u "$ARTEMIS_ARM_BIN"); fi
+fi
+nx="$DEVKITPRO/libnx"
+dk="$DEVKITPRO/devkitA64"
+arm="${ARTEMIS_ARM_BIN:-$dk/bin}/aarch64-none-elf"
+tools="$DEVKITPRO/tools/bin"
+archive="build/target/aarch64-nintendo-switch-newlib/release/lib$lib.a"
+out="build/$name"
+mkdir -p build
+cflags=(-O2 -Wall -Wextra -Werror -fPIE -march=armv8-a+crc+crypto -D__SWITCH__ "-I$nx/include")
+if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
+    # Use the SDK's PIC objects and headers, never the compiler's bare-metal libc.
+    libdir="$dk/aarch64-none-elf"
+    gcc="$dk/lib/gcc/aarch64-none-elf/15.2.0/pic"
+    cflags+=(-isystem "$libdir/include")
+else
+    cflags+=(-mtp=soft)
+fi
+# Reject mismatched newlib definitions before building the client.
+perl abi.pl | "$arm-gcc" "${cflags[@]}" -x c -c - -o build/abi.o
+"$arm-objcopy" -O binary -j .artemis_abi build/abi.o build/abi.bin
+media_objects=()
+artemis_libs=()
+if [[ $lib == artemis_client ]]; then
+    "$arm-gcc" "${cflags[@]}" -c preferences.c -o "$out-preferences.o"
+    media_objects+=("$out-preferences.o")
+fi
+# Stage the patched connection before Cargo checks for Apollo command support.
+if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
+    source media.sh
+fi
+version=$(sed -nE 's/^set\(VERSION_(MAJOR|MINOR|ALTER) "([0-9]+)"\).*/\2/p' ../../CMakeLists.txt | paste -sd . -)
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid app version" >&2; exit 1; }
+export ARTEMIS_VERSION="$version"
+if [[ $ARTEMIS_SWITCH_TAILSCALE == 1 ]]; then
+    source tailscale/native.sh
+fi
+ARTEMIS_CHECK_ABI=1 bash archive.sh "$@"
+if [[ $ARTEMIS_SWITCH_MEDIA == 1 &&
+      ( $ARTEMIS_SWITCH_REMOTE == 1 || $ARTEMIS_SWITCH_TAILSCALE == 1 ) ]]; then
+    source remote/combine.sh
+fi
+"$arm-gcc" "${cflags[@]}" "-DARTEMIS_END_STREAM_ON_FOCUS_LOSS=$ARTEMIS_END_STREAM_ON_FOCUS_LOSS" \
+    -c main.c -o "$out.o"
+
+if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
+    "$arm-ld" -T "$nx/switch.ld" -pie --no-dynamic-linker --gc-sections -z text -z now \
+        -z pack-relative-relocs --build-id=sha1 --spare-dynamic-tags=0 --require-defined=main \
+        "$gcc/crti.o" "$gcc/crtbegin.o" "$out.o" "${media_objects[@]}" \
+        --start-group "$archive" "${artemis_libs[@]}" \
+        "-L$nx/lib" "-L$libdir/lib/pic" "-L$gcc" -lnx -lc -lm -lsysbase -lgcc \
+        --end-group "$gcc/crtend.o" "$gcc/crtn.o" -o "$out.elf"
+else
+    "$arm-gcc" "${cflags[@]}" "-specs=$nx/switch.specs" "$out.o" "${media_objects[@]}" \
+        -Wl,--start-group "$archive" "${artemis_libs[@]}" "-L$nx/lib" -lnx -Wl,--end-group -o "$out.elf"
+fi
+
+undefined=$("$arm-nm" -u "$out.elf")
+if [[ -n "$undefined" ]]; then echo "Unresolved ELF symbols: $undefined" >&2; exit 1; fi
+"$arm-nm" --defined-only "$out.elf" > "$out.symbols"
+# Cargo and native archives are shared between build variants. Reject stale
+# optional code in the final link, including after a richer previous build.
+check_feature() {
+    local name=$1 expected=$2 pattern=$3 actual=0
+    if grep -Eq "$pattern" "$out.symbols"; then actual=1; fi
+    if [[ $actual != "$expected" ]]; then
+        echo "Linked $name=$actual, expected $expected" >&2
+        return 1
+    fi
+}
+check_feature TLS "$ARTEMIS_SWITCH_TLS" ' [Tt] .*rustls'
+check_feature media "$ARTEMIS_SWITCH_MEDIA" ' [Tt] ArtemisStartConnection[[:space:]]*$'
+check_feature WireGuard "$ARTEMIS_SWITCH_REMOTE" ' [Tt] wg_init[[:space:]]*$'
+check_feature NetBird "$ARTEMIS_SWITCH_REMOTE" ' [Tt] netbird_set_direct_udp[[:space:]]*$'
+check_feature Tailscale "$ARTEMIS_SWITCH_TAILSCALE" ' [Tt] tsnx_ssl_handshake[[:space:]]*$'
+if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
+    for entry in ArtemisInitializeInputStream LiSendExecServerCmd ar_audio_open opus_multistream_decoder_create \
+        ar_video_present_nvtegra dkQueuePresentImage ff_h264_nvtegra_hwaccel artemis_pad_open; do
+        grep -Eq "[[:space:]]${entry}[[:space:]]*$" "$out.symbols" || {
+            echo "Missing playback symbol $entry" >&2
+            exit 1
+        }
+    done
+    if [[ $ARTEMIS_SWITCH_REMOTE == 1 || $ARTEMIS_SWITCH_TAILSCALE == 1 ]]; then
+        verify_remote_symbols "$out.symbols"
+    fi
+fi
+if [[ $ARTEMIS_SWITCH_TAILSCALE == 1 ]]; then
+    grep -Eq 'artemis_tsnx.*RustProvider' "$out.symbols" || {
+        echo "Missing Tailscale provider or TLS implementation" >&2
+        exit 1
+    }
+fi
+
+"$tools/nacptool" --create "$title" 9SpeedRoll "$version" "$out.nacp"
+# Never replace a completed local build with a partial or invalid package.
+temp=$(mktemp -d "build/$name-XXXXXXXX")
+"$tools/elf2nro" "$out.elf" "$temp/$name.nro" "--icon=$icon" "--nacp=$out.nacp"
+test "$(dd if="$temp/$name.nro" bs=1 skip=16 count=4 2>/dev/null)" = NRO0
+mv -f "$temp/$name.nro" "$out.nro"
+rmdir "$temp"
+echo "Built $PWD/$out.nro"

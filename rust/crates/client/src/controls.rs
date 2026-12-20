@@ -1,0 +1,589 @@
+//! In-stream adapter for the applet thread. Enable this module with the
+//! pad, display, overlay, video and benchmark dependencies. Only the Connection
+//! implementation needs native-stream. A test queue needs no native libraries.
+//!
+//! Construct StreamMenu::new(&settings, &effective_profile, &host) alongside
+//! PlayingInput. Call configure once with app name, working directory and
+//! launch size. Each connected frame, call input.sample(now_ms) once then
+//! menu.frame(&mut input, capture, &connection, now_ms, frame, screen).
+//! This drains feedback, handles local actions and submits gameplay. Use
+//! Size::default() for frame until decoded dimensions are known. Keep
+//! pumping video and call observe with fresh statistics even while hidden.
+//! Use input.mode and input.transform for presentation. After a change from
+//! layer.update(mode, menu.page()), upload the frame returned by
+//! menu.keyboard_frame(mode).or_else(|| layer.draw()). Clear on None.
+//!
+//! Apply live() volume, full range and pacing in media. Consume changes()
+//! for persistence. Call set_quit_allowed(false) and mute for input-only.
+//! Break playback on Disconnect or Exit. On every exit, disconnect input,
+//! stop the connection, then call shutdown with an applet pump before
+//! dropping input. Forward Disconnect { quit: true } as End::Quit for the
+//! parent's fresh UUID check. This module never cancels a host application.
+//! Link pad/native/pad.c and switch/preferences.c on Switch. A platform text
+//! applet can suspend playback, so reset video stall timers on return.
+use crate::{
+    control::{Connected, Result, Transport},
+    desktop::Desktop,
+    playing_input::{scale_mode, Capture, PlayingInput, BUTTONS as KEYS},
+};
+use artemis_benchmark::{self as bench, PerformanceLite, RuntimeMetadata, StreamSnapshot};
+use artemis_display as display;
+use artemis_input::{Button, Buttons, Gesture, Pad};
+use artemis_overlay::{Action, Capabilities, Effect, Live, Overlay, Page};
+use artemis_pad::{Backend, LocalEvent};
+use artemis_settings::{Profile, Settings, ZoomPan};
+use artemis_stream::{Event, Input};
+use artemis_video::presentation::{Rotation, ScaleMode, Size};
+use std::{
+    path::{Path, PathBuf},
+    thread::JoinHandle,
+};
+
+mod jobs;
+mod keyboard;
+mod view;
+use jobs::Job;
+#[cfg(test)]
+mod tests;
+
+/// Synchronous enqueue only. False means the packet was not accepted.
+pub trait Queue {
+    fn input(&self, packet: Input) -> bool;
+    fn server(&self, index: u8) -> bool;
+    fn text(&self, text: String) -> bool;
+    fn features(&self) -> u32;
+    fn events(&self) -> impl Iterator<Item = Event> + '_ {
+        std::iter::empty()
+    }
+}
+#[cfg(feature = "native-stream")]
+impl Queue for crate::connection::Connection {
+    fn input(&self, packet: Input) -> bool {
+        self.send(crate::connection::Command::Input(packet))
+    }
+    fn server(&self, index: u8) -> bool {
+        self.send(crate::connection::Command::Server(index))
+    }
+    fn text(&self, text: String) -> bool {
+        self.send(crate::connection::Command::Text(text))
+    }
+    fn features(&self) -> u32 {
+        self.features().unwrap_or_default()
+    }
+    fn events(&self) -> impl Iterator<Item = Event> + '_ {
+        crate::connection::Connection::events(self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Continue,
+    Disconnect { quit: bool },
+    Exit,
+}
+
+pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
+    host: Connected<T>,
+    catalog: Option<std::rc::Rc<crate::localized::Catalog>>,
+    model: Overlay,
+    owner: Option<u32>,
+    changes: Vec<Action>,
+    opening: bool,
+    initial_rotation: Option<Rotation>,
+    wait_neutral: bool,
+    outcome: Outcome,
+    view: view::View,
+    worker: Option<(Job, JoinHandle<Result<String>>)>,
+    home: Option<PathBuf>,
+    app: String,
+    screen: (i32, i32),
+    runtime: RuntimeMetadata,
+    lite: PerformanceLite,
+    last_refresh: Option<u64>,
+    rumble: Vec<(u32, u64)>,
+    applet_returned: bool,
+    // Drop can stop a local rumble pulse, so it must run on the HID thread.
+    _applet: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
+    pub fn new(settings: &Settings, profile: &Profile, host: &Connected<T>) -> Self {
+        let mut model = Overlay::new(
+            settings,
+            profile.clone(),
+            host.info(),
+            Capabilities {
+                can_quit: host.info().paired,
+                switch_system_buttons: cfg!(target_os = "horizon"),
+                ..Default::default()
+            },
+        );
+        model.back(); // Begin with game focus, never with a menu on screen.
+        Self {
+            host: host.clone(),
+            catalog: crate::localized::catalog(
+                &settings.global.app_locale,
+                &crate::preferences::locale(),
+            ),
+            model,
+            owner: None,
+            changes: vec![],
+            opening: false,
+            initial_rotation: None,
+            wait_neutral: false,
+            outcome: Outcome::Continue,
+            view: Default::default(),
+            worker: None,
+            home: None,
+            app: String::new(),
+            screen: (1280, 720),
+            runtime: Default::default(),
+            lite: Default::default(),
+            last_refresh: None,
+            rumble: vec![],
+            applet_returned: false,
+            _applet: Default::default(),
+        }
+    }
+
+    /// Use the launch dimensions for resolution-dependent benchmark metadata.
+    pub fn configure(&mut self, app: &str, home: &Path, screen: (i32, i32)) {
+        self.app = app.into();
+        self.home = Some(home.into());
+        self.screen = screen;
+        self.model.caps.benchmark_export = true;
+    }
+
+    pub fn live(&self) -> &Live {
+        self.model.live()
+    }
+    pub fn overlay(&self) -> &Overlay {
+        &self.model
+    }
+    pub fn changes(&mut self) -> impl Iterator<Item = Action> + '_ {
+        self.changes.drain(..)
+    }
+    /// Apply a platform shortcut without changing the active page or selection.
+    pub fn adjust_volume(&mut self, delta: i32) {
+        if self.model.adjust_volume(delta) && !self.changes.contains(&Action::Volume) {
+            self.changes.push(Action::Volume);
+        }
+    }
+    pub fn scale(&self) -> ScaleMode {
+        scale_mode(&self.live().profile)
+    }
+    pub fn visible(&self) -> bool {
+        self.model.page() != Page::Closed
+    }
+    /// The gesture keyboard shares gameplay focus. The menu keyboard and
+    /// other modal pages give short HOME and Capture presses back to the OS.
+    pub fn gameplay_focus(&self) -> bool {
+        !self.visible() || self.view.gameplay_keyboard()
+    }
+    /// True once after the modal software keyboard closes.
+    pub fn take_applet_returned(&mut self) -> bool {
+        std::mem::take(&mut self.applet_returned)
+    }
+    pub fn page(&self) -> Option<display::Page> {
+        let mut page = self.view.page(&self.model)?;
+        if let Some(c) = &self.catalog {
+            crate::localized::overlay(c, &self.model, &mut page);
+        }
+        Some(page)
+    }
+    /// Draw the keyboard on the existing stream layer. Call on page or mode
+    /// changes only. Other panels (including the language picker) use Layer.
+    pub fn keyboard_frame(&mut self, mode: display::Mode) -> Option<&display::Frame> {
+        self.view
+            .keyboard_frame(mode, &self.model.live().profile, self.catalog.as_deref())
+    }
+    /// Call before the first frame. Restore rotation without changing the
+    /// current zoom or producing a settings edit. Input adopts it on frame().
+    pub fn set_initial_rotation(&mut self, rotation: Rotation) {
+        self.initial_rotation = Some(rotation);
+        self.model.sync_view(rotation, self.live().zoom);
+    }
+    pub fn set_upscaling_supported(&mut self, enabled: bool) {
+        self.model.caps.upscaling = enabled;
+    }
+    pub fn set_quit_allowed(&mut self, allowed: bool) {
+        self.model.caps.can_quit = allowed;
+    }
+    pub fn set_input_only(&mut self) {
+        self.set_quit_allowed(false);
+        self.set_upscaling_supported(false);
+        self.model.disable_performance();
+    }
+
+    /// Forget any contacts and menu button history when video is lost.
+    pub fn suspend_input<B: Backend>(&mut self, input: &mut PlayingInput<B>) {
+        self.stop_rumble(u64::MAX);
+        let gesture = self.view.gameplay_keyboard();
+        self.view = Default::default();
+        self.view.sync_keyboard(&self.model, gesture);
+        self.wait_neutral = self.visible();
+        input.request_release();
+    }
+    /// Optional external menu trigger, for example a platform system-button edge.
+    pub fn open(&mut self) {
+        if matches!(self.model.page(), Page::Keyboard | Page::Mouse) {
+            // Interrupt on frame() so held keys and mouse buttons can drain.
+            self.opening = true;
+        } else {
+            self.show(Page::Quick);
+        }
+    }
+    fn show(&mut self, page: Page) {
+        if self.visible() || self.outcome != Outcome::Continue {
+            return;
+        }
+        self.model.show(page);
+        self.owner = None;
+        self.opening = true;
+        self.wait_neutral = true;
+        self.view = Default::default();
+    }
+
+    /// Use genuine decoder counters. The benchmark ignores pre-presentation samples.
+    pub fn observe(&mut self, now: u64, snapshot: &StreamSnapshot, runtime: &RuntimeMetadata) {
+        self.observe_with_link(now, snapshot, runtime, bench::Link::Unknown);
+    }
+
+    /// Sample the active link together with the rest of the device snapshot.
+    /// An unknown link and Wi-Fi with zero signal are distinct readings.
+    pub fn observe_with_link(
+        &mut self,
+        now: u64,
+        snapshot: &StreamSnapshot,
+        runtime: &RuntimeMetadata,
+        link: bench::Link,
+    ) {
+        self.model.benchmark.tick(now, Some(snapshot));
+        if self
+            .last_refresh
+            .is_some_and(|t| now.saturating_sub(t) < bench::SAMPLE_INTERVAL_MS)
+        {
+            return;
+        }
+        self.last_refresh = Some(now);
+        self.runtime = runtime.clone();
+        let p = &self.live().profile;
+        let display = bench::DisplaySettings {
+            bitrate_kbps: p.bitrate_kbps,
+            scale: self.scale(),
+            full_range: p.force_full_range_video,
+        };
+        self.model.metrics = Some(self.lite.refresh(snapshot, display));
+        let device = bench::DeviceReadings {
+            battery_percent: runtime.battery_percent.filter(|level| *level <= 100),
+            battery_charging_enabled: runtime.battery_charging_enabled,
+            ..Default::default()
+        };
+        let mode = match runtime.operation_mode {
+            bench::OperationMode::Unknown => "-",
+            mode => mode.label(),
+        };
+        let connection = match link {
+            bench::Link::Wifi(_) => "Wi-Fi signal",
+            _ => "Network",
+        };
+        self.model.platform = vec![
+            (connection.into(), link.label()),
+            ("Operation mode".into(), mode.into()),
+            (
+                "CPU".into(),
+                RuntimeMetadata::clock_label(runtime.cpu_clock_hz),
+            ),
+            (
+                "GPU".into(),
+                RuntimeMetadata::clock_label(runtime.gpu_clock_hz),
+            ),
+            (
+                "Memory".into(),
+                RuntimeMetadata::clock_label(runtime.memory_clock_hz),
+            ),
+            ("Battery".into(), device.battery_label()),
+        ];
+    }
+
+    fn sync_view<B: Backend>(&mut self, input: &PlayingInput<B>) {
+        let t = input.transform;
+        self.model.sync_view(
+            t.rotation,
+            ZoomPan {
+                zoom: t.zoom,
+                pan_x: t.pan[0],
+                pan_y: t.pan[1],
+            },
+        );
+    }
+
+    fn begin_overlay<B: Backend>(&mut self, input: &mut PlayingInput<B>) {
+        self.opening = false;
+        self.sync_view(input);
+        // Only a finger gesture can open a keyboard directly from gameplay.
+        // Menu transitions below create a focusable keyboard instead.
+        let gesture = self.model.page() == Page::Keyboard;
+        self.view.sync_keyboard(&self.model, gesture);
+        input.set_keyboard_open(gesture);
+        self.wait_neutral = !gesture;
+        input.pause_gameplay();
+    }
+
+    /// Consume one capture from PlayingInput::sample. Do not submit again.
+    pub fn frame<B: Backend>(
+        &mut self,
+        input: &mut PlayingInput<B>,
+        capture: Capture,
+        q: &impl Queue,
+        now: u64,
+        frame: Size,
+        screen: Size,
+    ) -> Outcome {
+        if self.outcome != Outcome::Continue {
+            return self.outcome;
+        }
+        if let Some(rotation) = self.initial_rotation.take() {
+            let t = input.transform;
+            input.set_view(
+                ZoomPan {
+                    zoom: t.zoom,
+                    pan_x: t.pan[0],
+                    pan_y: t.pan[1],
+                },
+                rotation,
+            );
+        }
+        self.stop_rumble(now);
+        for event in q.events() {
+            input.feedback(event, now);
+        }
+        self.model.connected = capture.controllers as i32;
+        if capture.quit {
+            self.outcome = Outcome::Disconnect {
+                quit: self.model.caps.can_quit && self.live().profile.terminate_app_on_disconnect,
+            };
+            input.pause(|packet| q.input(packet));
+            return self.outcome;
+        }
+        if (capture.overlay || self.opening)
+            && matches!(self.model.page(), Page::Keyboard | Page::Mouse)
+        {
+            let effects = self.model.interrupt_input();
+            self.apply(effects, input, q, now);
+            self.owner = capture.opener;
+            self.view = Default::default();
+            input.set_keyboard_open(false);
+        } else if capture.mouse && self.view.gameplay_keyboard() {
+            let effects = self.model.back();
+            self.apply(effects, input, q, now);
+            self.show(Page::Mouse);
+            self.owner = capture.opener;
+        } else if !self.visible() && !self.wait_neutral && (capture.overlay || capture.mouse) {
+            self.show(if capture.overlay {
+                Page::Quick
+            } else {
+                Page::Mouse
+            });
+            self.owner = capture.opener;
+        }
+        if self.opening {
+            self.begin_overlay(input);
+        }
+        if !input.flush_release(|packet| self.view.forward_gameplay(q, packet)) {
+            return self.outcome;
+        }
+        if self.view.take_text_request() {
+            self.edit(None, q);
+            return self.outcome;
+        }
+        let raw = input.menu_pad(self.owner);
+        if self.wait_neutral {
+            if raw.buttons != Buttons::default() || input.peripherals().touch_count != 0 {
+                input.poll_keys(now, |p| q.input(p));
+                return self.outcome;
+            }
+            self.wait_neutral = false;
+            self.view.reset_input();
+        }
+        let effects = self.poll_worker();
+        self.apply(effects, input, q, now);
+        let was_visible = self.visible();
+        let gameplay_keyboard = self.view.gameplay_keyboard();
+        if !was_visible || gameplay_keyboard {
+            let mut open = None;
+            input.submit(
+                now,
+                q.features(),
+                frame,
+                screen,
+                |packet| self.view.forward_gameplay(q, packet),
+                |event| match event {
+                    LocalEvent::Gesture(Gesture::OpenOverlay) => open = Some(Page::Quick),
+                    LocalEvent::Gesture(Gesture::ShowKeyboard) if open.is_none() => {
+                        open = Some(Page::Keyboard)
+                    }
+                    // PlayingInput applies pinch directly to its presentation transform.
+                    _ => {}
+                },
+            );
+            if let Some(page) = open.filter(|_| !gameplay_keyboard) {
+                self.show(page);
+                self.begin_overlay(input);
+            }
+        }
+        if was_visible {
+            if !gameplay_keyboard {
+                input.poll_keys(now, |packet| q.input(packet));
+            }
+            if self.model.page() == Page::Diagnostics {
+                self.model.diagnostics = input.sample_diagnostics(self.model.slot());
+            }
+            let before = self.model.page();
+            let effects = self.view.update(
+                &mut self.model,
+                raw,
+                capture.pressed,
+                input.peripherals(),
+                now,
+            );
+            if self.model.page() == Page::Keyboard {
+                if let Some(keys) = self.view.held_keys() {
+                    if !input.screen_keys(&keys, |packet| q.input(packet)) {
+                        self.view.notice("Key input pending");
+                    }
+                }
+            }
+            self.apply(effects, input, q, now);
+            if before != self.model.page() {
+                input.set_keyboard_open(self.model.page() == Page::Keyboard);
+                self.view.sync_keyboard(&self.model, false);
+                self.view.reset_touch();
+                // No controller action dismissed a touch-only keyboard.
+                // Pads::pause already suppresses the dismissing contact.
+                if gameplay_keyboard && !self.visible() {
+                    self.wait_neutral = false;
+                }
+            } else if gameplay_keyboard != self.view.gameplay_keyboard() {
+                // The language picker is modal even on the touch keyboard.
+                input.request_release();
+                self.wait_neutral = true;
+            }
+            if self.model.page() == Page::Mouse && !self.wait_neutral {
+                self.model
+                    .mouse_frame(input.mouse(), raw, now, |packet| q.input(packet));
+            }
+        }
+        // A pinch updates the presentation even if the menu is never opened
+        // again. Capture it before a disconnect drains the overlay settings.
+        if input.pinch && !self.visible() {
+            self.sync_view(input);
+        }
+        input.flush_release(|packet| q.input(packet));
+        self.outcome
+    }
+
+    fn apply<B: Backend>(
+        &mut self,
+        effects: Vec<Effect>,
+        input: &mut PlayingInput<B>,
+        q: &impl Queue,
+        now: u64,
+    ) {
+        for effect in effects {
+            match effect {
+                Effect::ReleaseInput => {
+                    input.request_release();
+                    self.wait_neutral = true;
+                }
+                Effect::Dismiss => self.view = Default::default(),
+                Effect::Disconnect { quit } => self.outcome = Outcome::Disconnect { quit },
+                Effect::Changed(action) => {
+                    let live = self.live();
+                    match action {
+                        Action::GuideButtons | Action::MouseButtons | Action::MouseHold => input
+                            .set_chords(&live.guide_buttons, &live.mouse_buttons, live.mouse_hold),
+                        Action::Zoom
+                        | Action::PanX
+                        | Action::PanY
+                        | Action::ResetZoom
+                        | Action::Rotate => input.set_view(live.zoom, live.rotation),
+                        _ => input.update_profile(&live.profile),
+                    }
+                    if !self.changes.contains(&action) {
+                        self.changes.push(action);
+                    }
+                }
+                Effect::Key(_) | Effect::Shortcut(_) => {
+                    let ok =
+                        effect.send_keys(input.keyboard(), now, |p| q.input(p)) == Some(Ok(()));
+                    self.model.report(effect, ok);
+                    if !ok {
+                        self.view.notice("Key input failed");
+                    }
+                }
+                Effect::ServerCommand(i) => {
+                    let ok = self.host.info().command_index(i as usize) == Some(i) && q.server(i);
+                    self.model.report(effect, ok);
+                }
+                Effect::CaptureButtons(a) => self.view.capture(a),
+                Effect::ConnectedPlayers(n) => self.view.players(n),
+                Effect::Rumble {
+                    slot,
+                    strength,
+                    duration_ms,
+                } => {
+                    self.stop_rumble(u64::MAX);
+                    for (i, device) in input.devices().enumerate() {
+                        if slot.is_none_or(|slot| slot == i) && view::rumble(device, strength) {
+                            self.rumble
+                                .push((device, now.saturating_add(duration_ms.into())));
+                        }
+                    }
+                    if self.rumble.is_empty() {
+                        self.view.notice("Rumble unavailable");
+                    }
+                }
+                Effect::Clipboard {
+                    action: Action::Edit,
+                    request,
+                } => {
+                    self.edit(Some(request), q);
+                }
+                Effect::Clipboard { action, request } => self.clipboard(action, request),
+                Effect::SaveBenchmark => self.export(),
+            }
+        }
+    }
+
+    fn stop_rumble(&mut self, now: u64) {
+        self.rumble
+            .retain(|&(device, until)| now < until || !view::rumble(device, 0));
+    }
+
+    fn edit(&mut self, request: Option<u64>, q: &impl Queue) {
+        let initial = request.map(|_| self.model.clipboard());
+        let result = view::edit(initial);
+        self.applet_returned = true;
+        self.wait_neutral = true;
+        match result {
+            view::Edit::Exit => self.outcome = Outcome::Exit,
+            view::Edit::Failed => self
+                .view
+                .notice("Keyboard unavailable or text exceeds 120 UTF-16 units"),
+            _ => {}
+        }
+        if let Some(request) = request {
+            let text = if let view::Edit::Text(text) = result {
+                Ok(text)
+            } else {
+                Err(())
+            };
+            self.model.finish_clipboard(request, text);
+        } else if let view::Edit::Text(text) = result {
+            if !text.is_empty() && !q.text(text) {
+                self.view.notice("Text input failed");
+            }
+        }
+    }
+}
