@@ -1,6 +1,27 @@
 //! Keep the CPU overlay and the deko3d texture in sync. A menu navigation
 //! event changes a few rows, but uploading a docked frame costs over 8 MB.
 use artemis_display::{Frame, Layout, Mode, Page, Renderer};
+use artemis_video::{
+    presentation::{DisplayTransform, ScaleMode},
+    upscaling::Filters,
+};
+
+/// Video can change independently of the overlay, for example when two
+/// fingers zoom a static desktop. Remember only successful presentations.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct VideoView {
+    pub output: Mode,
+    pub scale: ScaleMode,
+    pub transform: DisplayTransform,
+    pub filters: Filters,
+    pub full_range: bool,
+}
+
+impl VideoView {
+    pub fn needs_draw(self, previous: Option<Self>, fresh: bool, overlay_changed: bool) -> bool {
+        fresh || overlay_changed || previous != Some(self)
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Layer {
@@ -78,6 +99,53 @@ impl Layer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn redraw_idle_video_only_when_its_view_or_overlay_changes() {
+        use artemis_video::{presentation::Rotation, upscaling::UpscalingMode};
+
+        let view = VideoView {
+            output: Mode::Handheld,
+            scale: ScaleMode::Fit,
+            transform: DisplayTransform::default(),
+            filters: Filters::default(),
+            full_range: false,
+        };
+        assert!(view.needs_draw(None, false, false));
+        assert!(!view.needs_draw(Some(view), false, false));
+        assert!(view.needs_draw(Some(view), true, false));
+        assert!(view.needs_draw(Some(view), false, true));
+
+        let mut previous = view;
+        let mut current = view;
+        let mut check = |updated: VideoView| {
+            assert!(updated.needs_draw(Some(previous), false, false));
+            assert!(!updated.needs_draw(Some(updated), false, false));
+            previous = updated;
+        };
+        current.transform.zoom = 2.;
+        check(current);
+        current.transform.pan = [0.3, -0.1];
+        check(current);
+        current.transform.rotation = Rotation::Deg90;
+        check(current);
+        current.scale = ScaleMode::Fill;
+        check(current);
+        current.output = Mode::Docked;
+        check(current);
+        current.filters.mode = UpscalingMode::Fsr1;
+        check(current);
+        current.filters.rcas = true;
+        check(current);
+        current.filters.rcas_strength = 0.25;
+        check(current);
+        current.filters.dithering = true;
+        check(current);
+        current.filters.dithering_strength = 2.;
+        check(current);
+        current.full_range = true;
+        check(current);
+    }
+
     fn page(selected: usize) -> Page {
         let mut p = Page::rows("Quick actions", ["Keyboard", "Mouse"]);
         p.layout = Layout::Overlay;

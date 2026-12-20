@@ -60,6 +60,7 @@ struct Video<'a> {
     // Drop the renderer (including any fenced frame) before the decoder.
     display: Option<(Renderer, Size, Mode)>,
     retained: Option<ScheduledFrame>,
+    last_view: Option<crate::layer::VideoView>,
     player: Player,
     hud: crate::hud::Hud,
     corner: i32,
@@ -110,6 +111,7 @@ impl Video<'_> {
         let size = Size::new(frame.width() as i32, frame.height() as i32);
         if !matches!(&self.display,Some((_,old,old_output)) if *old==size && *old_output==output) {
             self.display = None;
+            self.last_view = None;
             self.virtual_controls.reset(&mut self.layer);
             self.hud.reset();
             let renderer = Renderer::open(size, output == Mode::Docked)
@@ -117,18 +119,26 @@ impl Video<'_> {
             self.display = Some((renderer, size, output));
         }
         let (display, _, _) = self.display.as_mut().ok_or("Display unavailable")?;
-        display.set_filters(artemis_render::profile_filters(
-            p.upscaling_mode,
-            p.rcas,
-            p.rcas_strength,
-            p.dithering,
-            p.dithering_strength,
-        ));
-        let full_range = p.force_full_range_video;
+        let view = crate::layer::VideoView {
+            output,
+            scale,
+            transform,
+            filters: artemis_render::profile_filters(
+                p.upscaling_mode,
+                p.rcas,
+                p.rcas_strength,
+                p.dithering,
+                p.dithering_strength,
+            ),
+            full_range: p.force_full_range_video,
+        };
         let dirty = self
             .virtual_controls
             .refresh(&mut self.layer, output, menu.page());
         let hud_dirty = self.hud.update(output, menu.overlay(), self.corner);
+        if !view.needs_draw(self.last_view, next.is_some(), dirty || hud_dirty) {
+            return Ok(Progress::Waiting);
+        }
         if dirty || hud_dirty {
             let (w, h) = output.dimensions();
             let visible = self.layer.page().is_some();
@@ -139,14 +149,13 @@ impl Video<'_> {
             display
                 .set_overlay(pixels, w as u32, h as u32)
                 .map_err(|_| "Overlay upload failed")?;
-        } else if next.is_none() {
-            return Ok(Progress::Waiting);
         }
+        display.set_filters(view.filters);
         let direct = display
-            .present_nvtegra(frame, full_range, scale, transform)
+            .present_nvtegra(frame, view.full_range, scale, transform)
             .map_err(|_| "Hardware presentation failed")?;
         if !direct {
-            let Ok(image) = frame.to_nv12(full_range) else {
+            let Ok(image) = frame.to_nv12(view.full_range) else {
                 self.player.recover();
                 return self.retry();
             };
@@ -162,6 +171,8 @@ impl Video<'_> {
                 )
                 .map_err(|_| "Video upload failed")?;
         }
+        self.last_view = Some(view);
+        // A local redraw must not advance video metrics, recovery or stall timers.
         let Some(next) = next else {
             return Ok(Progress::Waiting);
         };
@@ -286,6 +297,7 @@ pub fn play(
     let mut video = Video {
         display: None,
         retained: None,
+        last_view: None,
         hud: Default::default(),
         corner: library.settings.global.debug_stats_corner,
         virtual_controls,
