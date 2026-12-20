@@ -40,6 +40,8 @@ pub enum Action {
 }
 
 mod integration;
+mod reload;
+use reload::Reload;
 
 enum Text {
     Retired,
@@ -69,7 +71,7 @@ enum Reply {
 struct Pending {
     task: JoinHandle<Result<Reply>>,
     cancel: Cancellation,
-    refreshing: bool,
+    reload: Reload,
     notice: Option<String>,
 }
 
@@ -362,7 +364,7 @@ impl Console {
         self.pending = Some(Pending {
             task,
             cancel,
-            refreshing: false,
+            reload: Reload::Other,
             notice: None,
         });
         self.message = message.into();
@@ -483,7 +485,13 @@ impl Console {
     }
 
     fn load_apps(&mut self, index: usize) -> Result<()> {
-        self.art.clear();
+        self.request_apps(index, Reload::Other)
+    }
+
+    fn request_apps(&mut self, index: usize, reload: Reload) -> Result<()> {
+        if !matches!(reload, Reload::Manual) {
+            self.art.clear();
+        }
         let target = self.library.target(index)?;
         let snapshot = target.clone();
         self.start("Loading applications...    B  Cancel", move |cancel| {
@@ -492,8 +500,8 @@ impl Console {
                 Box::new(target.applications_cancellable(&cancel)?),
             ))
         })?;
-        if let Some(p) = self.pending.as_mut() {
-            p.refreshing = self.apps.is_some();
+        if let Some(pending) = &mut self.pending {
+            pending.reload = reload;
         }
         self.watched = Some((index, snapshot));
         Ok(())
@@ -629,7 +637,7 @@ impl Console {
         self.message.clear();
         if pending.cancel.cancelled() || result.is_err() {
             self.shortcut = None;
-            if pending.refreshing {
+            if !matches!(pending.reload, Reload::Other) {
                 // Do not accept launch/quit from an obsolete list after a failed refresh.
                 self.browser.saved(self.browser.host_index());
                 self.art.clear();
@@ -643,7 +651,10 @@ impl Console {
             }
             return true;
         }
-        if let Err(err) = result.and_then(|reply| self.apply(reply)) {
+        if let Err(err) = result.and_then(|reply| match pending.reload {
+            Reload::Queued(effect) => self.after_reload(reply, *effect),
+            _ => self.apply(reply),
+        }) {
             self.error(&err.to_string());
         } else if let Some(notice) = pending.notice {
             self.error(&notice);
@@ -752,7 +763,7 @@ impl Console {
                 // A failed /cancel may mean the host already deleted the app.
                 // Retain search and focus only when a new list arrives.
                 let index = self.browser.host_index();
-                if let Err(e) = self.load_apps(index) {
+                if let Err(e) = self.request_apps(index, Reload::Required) {
                     self.browser.saved(index);
                     self.apps = None;
                     return Err(e);
@@ -846,7 +857,10 @@ impl Console {
         if action == Action::Back {
             return self.input(B);
         }
-        if self.pending.is_some()
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| !matches!(p.reload, Reload::Manual))
             || self.shortcut.is_some()
             || self.action.is_some()
             || self.text.is_some()
@@ -868,7 +882,11 @@ impl Console {
         if self.stale() {
             return Ok(true);
         }
-        if let Some(pending) = &self.pending {
+        if let Some(pending) = self
+            .pending
+            .as_ref()
+            .filter(|p| !matches!(p.reload, Reload::Manual))
+        {
             if keys & B != 0 && pending.cancel.cancel() {
                 self.message = "Cancelling...".into();
             }
@@ -893,6 +911,25 @@ impl Console {
 
     fn handle(&mut self, previous: artemis_host_ui::Page, effect: Option<Effect>) -> Result<bool> {
         if let Some(effect) = effect {
+            if let Some(pending) = self
+                .pending
+                .as_mut()
+                .filter(|p| matches!(p.reload, Reload::Manual))
+            {
+                match effect {
+                    Effect::Refresh(_) => return Ok(true),
+                    Effect::Launch(_) | Effect::Quit { .. } | Effect::Forwarder { .. } => {
+                        pending.reload = Reload::Queued(Box::new(effect));
+                        self.message = "Loading applications...    B  Cancel".into();
+                        return Ok(true);
+                    }
+                    Effect::Disconnect => {
+                        pending.cancel.cancel();
+                        pending.reload = Reload::Other;
+                    }
+                    _ => {}
+                }
+            }
             return self.dispatch(effect);
         }
         if !self.browser.reviewing_forgotten() {
@@ -1013,7 +1050,7 @@ impl Console {
                 self.art.clear();
                 self.apps = None;
             }
-            Effect::Refresh(i) => self.load_apps(i)?,
+            Effect::Refresh(i) => self.request_apps(i, Reload::Manual)?,
             Effect::Search => self.keyboard(
                 Text::Search,
                 "Search applications",
@@ -1814,6 +1851,10 @@ mod tests {
         assert!(ui.render().contains("Running app changed"));
         assert_eq!(ui.apps.as_ref().unwrap().host.info().current_game, 8);
         ui.input(Y).unwrap();
+        ui.input(RIGHT).unwrap();
+        assert_eq!(ui.browser.page(), artemis_host_ui::Page::HostSettings);
+        ui.input(LEFT).unwrap();
+        ui.input(Y).unwrap(); // Do not issue a second manual refresh.
         wait(&mut ui);
         assert!(ui.render().contains("Search  Desk"));
         ui.input(MINUS).unwrap();
@@ -1825,6 +1866,59 @@ mod tests {
         // Reusing the same list index for another user cannot publish the
         // first user's apps, web config or launch request.
         let live = ui.apps.as_ref().unwrap();
+        // Simulate a cached grid while a refresh result is waiting in the
+        // worker. Confirmation must never retarget a new or disappeared app.
+        for variant in ["current", "renamed", "removed", "cancelled", "network"] {
+            let mut cached = home.open();
+            let copy = || {
+                Box::new(Applications {
+                    host: live.host.clone(),
+                    apps: live.apps.clone(),
+                    identity: live.identity.clone(),
+                })
+            };
+            cached.watched = Some((0, cached.library.target(0).unwrap()));
+            cached.apply(Reply::Apps(0, copy())).unwrap();
+            let mut fresh = copy();
+            match variant {
+                "renamed" => fresh.apps[0].name = "Replacement".into(),
+                "removed" => fresh.apps.clear(),
+                _ => (),
+            }
+            cached
+                .start("Loading applications", move |_| Ok(Reply::Apps(0, fresh)))
+                .unwrap();
+            cached.pending.as_mut().unwrap().reload = Reload::Manual;
+            cached.input(L).unwrap();
+            assert!(matches!(
+                cached.take_action(),
+                Some(Action::Keyboard { .. })
+            ));
+            cached.text(Some("Desk")).unwrap();
+            cached.touch(artemis_display::Action::Activate(1)).unwrap();
+            cached.touch(artemis_display::Action::Confirm).unwrap();
+            assert!(matches!(
+                cached.pending.as_ref().unwrap().reload,
+                Reload::Queued(_)
+            ));
+            assert!(cached.take_action().is_none());
+            match variant {
+                "network" => cached.network([10, 0, 0, 5], [255, 255, 255, 0]),
+                "cancelled" => {
+                    cached.input(B).unwrap();
+                }
+                _ => (),
+            }
+            wait(&mut cached);
+            assert_eq!(
+                matches!(cached.take_action(), Some(Action::Launch { .. })),
+                variant == "current"
+            );
+            if matches!(variant, "removed" | "renamed") {
+                assert!(cached.message.contains("changed"));
+                assert!(!cached.render().contains("Desktop"));
+            }
+        }
         for link_change in [true, false] {
             let mut stale = home.open();
             stale.watched = Some((0, stale.library.target(0).unwrap()));
