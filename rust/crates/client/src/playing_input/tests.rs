@@ -402,6 +402,74 @@ fn unchanged_live_controls_keep_touch_but_docking_cancels_it() {
 }
 
 #[test]
+fn live_solo_joycon_toggle_retries_neutral_before_replacing_directions() {
+    let d = Fake::default();
+    d.players(&[[Button::Lb].into()]);
+    {
+        let mut devices = d.0.borrow_mut();
+        devices.pads[0].single_joycon = true;
+        devices.pads[0].pad.left = [-0.8, 0.7];
+    }
+    let mut p = Profile {
+        swap_stick_to_dpad: true,
+        ..Default::default()
+    };
+    let mut input = d.session(&Settings::default(), &p);
+    let first = controller(&mut input);
+    let expected = Button::Lb as u32 | Button::Down as u32 | Button::Left as u32;
+    assert_eq!(first.buttons, expected);
+    assert_eq!(first.left, [0, 0]);
+    input.update_profile(&p);
+    assert!(forward(&mut input, 0).0.is_empty());
+
+    p.swap_stick_to_dpad = false;
+    input.update_profile(&p);
+    input.sample(2);
+    assert!(!input.flush_release(|_| false));
+    let packets = forward(&mut input, 0).0;
+    assert!(
+        matches!(packets.as_slice(), [Input::Controller(neutral), Input::Controller(analog)]
+        if neutral.buttons == 0 && neutral.left == [0,0] &&
+            analog.buttons == Button::Lb as u32 && analog.left[0] < 0 && analog.left[1] < 0)
+    );
+    p.swap_stick_to_dpad = true;
+    input.update_profile(&p);
+    input.sample(3);
+    let packets = forward(&mut input, 0).0;
+    assert!(
+        matches!(packets.as_slice(), [Input::Controller(neutral), Input::Controller(digital)]
+        if neutral.left == [0,0] && neutral.buttons == 0 &&
+            digital.buttons == expected && digital.left == [0,0])
+    );
+}
+
+#[test]
+fn solo_toggle_leaves_full_layout_and_handheld_sessions_untouched() {
+    for handheld in [true, false] {
+        let d = Fake::default();
+        d.players(&[[Button::Right].into()]);
+        {
+            let mut devices = d.0.borrow_mut();
+            devices.pads[0].handheld = handheld;
+            devices.pads[0].pad.left = [1., 0.];
+            devices.pads[0].pad.right = [0., 1.];
+        }
+        let mut p = Profile {
+            swap_stick_to_dpad: true,
+            ..Default::default()
+        };
+        let mut input = d.session(&Settings::default(), &p);
+        let c = controller(&mut input);
+        assert_eq!(c.buttons, Button::Right as u32);
+        assert!(c.left[0] > 0 && c.right[1] < 0);
+        p.swap_stick_to_dpad = false;
+        input.update_profile(&p);
+        input.sample(2);
+        assert!(forward(&mut input, 0).0.is_empty());
+    }
+}
+
+#[test]
 fn usb_escape_opens_once_after_two_seconds() {
     let d = Fake::default();
     let mut input = d.session(&Settings::default(), &Profile::default());

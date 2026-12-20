@@ -9,9 +9,10 @@ typedef struct {
     u32 device;
     u8 level, powered, charging, motion;
     float accel[3], gyro[3];
+    u8 single_joycon;
 } PadSample;
 
-_Static_assert(sizeof(PadSample) == 56, "Rust Raw ABI");
+_Static_assert(sizeof(PadSample) == 64, "Rust Raw ABI");
 
 static const HidNpadIdType ids[] = {
     HidNpadIdType_Handheld, HidNpadIdType_No1, HidNpadIdType_No2,
@@ -196,6 +197,9 @@ u32 artemis_pad_sample(PadSample *out, u32 capacity) {
             .level = battery.battery_level,
             .powered = battery.is_powered,
             .charging = battery.is_charging,
+            // A JoyDual missing its other half still uses the full layout.
+            .single_joycon = style == HidNpadStyleTag_NpadJoyLeft ||
+                             style == HidNpadStyleTag_NpadJoyRight,
         };
         motion(d, ids[i], sample);
     }

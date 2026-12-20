@@ -221,6 +221,10 @@ impl<B: Backend> PlayingInput<B> {
             .contains(&p.keyboard_fingers)
             .then_some(p.keyboard_fingers as usize);
         self.pads.mapping.deadzones = [p.deadzone_left, p.deadzone_right].map(|v| v.clamp(0., 1.));
+        if self.pads.single_joycon_dpad != p.swap_stick_to_dpad {
+            self.release_pending |= self.pads.samples().iter().any(|s| s.single_joycon);
+            self.pads.single_joycon_dpad = p.swap_stick_to_dpad;
+        }
         let motion = &mut self.pads.input.controllers.motion;
         motion.enabled = p.forward_motion;
         motion.allow_console = p.console_motion_fallback;

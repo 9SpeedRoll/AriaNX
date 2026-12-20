@@ -127,6 +127,8 @@ pub struct Pads<B: Backend> {
     backend: B,
     pub input: input::Input,
     pub mapping: input::Mapping,
+    /// Convert the sideways stick of a solo Joy-Con into gameplay directions.
+    pub single_joycon_dpad: bool,
     pub peripherals: Peripherals,
     state: peripherals::State,
     samples: [Sample; MAX_CONTROLLERS],
@@ -157,6 +159,7 @@ impl<B: Backend> Pads<B> {
             backend,
             input: input::Input::default(),
             peripherals: Peripherals::default(),
+            single_joycon_dpad: false,
             state: peripherals::State::default(),
             mapping: input::Mapping {
                 switch: true,
@@ -213,7 +216,9 @@ impl<B: Backend> Pads<B> {
         let controllers = &mut self.input.controllers;
         let backend = &mut self.backend;
         let devices = &mut self.devices;
-        let pads: [Pad; MAX_CONTROLLERS] = self.samples.map(|s| s.pad);
+        let pads: [Pad; MAX_CONTROLLERS] = std::array::from_fn(|i| {
+            self.samples[i].gameplay(self.single_joycon_dpad && !(assist && i == 0))
+        });
         // If compacting the list would replace a player in place, release
         // the old suffix before binding any feedback to its replacements.
         if let Some(first) = samples

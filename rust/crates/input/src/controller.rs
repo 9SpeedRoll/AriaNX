@@ -47,6 +47,10 @@ impl FromIterator<Button> for Buttons {
 }
 
 impl Buttons {
+    pub fn insert(&mut self, button: Button) {
+        self.0 |= button as u32;
+    }
+
     pub fn has(self, button: Button) -> bool {
         self.0 & button as u32 != 0
     }
