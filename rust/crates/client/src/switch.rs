@@ -403,6 +403,12 @@ pub unsafe extern "C" fn artemis_main(argc: i32, argv: *const *const c_char) -> 
 }
 
 fn run(args: &[u8]) -> i32 {
+    // A directly launched updater backup can restore a missing primary even
+    // when the normal settings directory is unreadable.
+    #[cfg(feature = "switch-tls")]
+    if let Some(status) = crate::updates::recover_startup() {
+        return status;
+    }
     if artemis_migration::migrate("sdmc:/switch").is_err() {
         println!("Could not migrate old settings safely.\nB / +  Exit");
         while poll() & (PLUS | B) == 0 {}
