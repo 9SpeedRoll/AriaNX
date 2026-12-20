@@ -583,6 +583,10 @@ impl Console {
             }
             Effect::Connect(i) => self.connect(i, false)?,
             Effect::Pair(i) => self.connect(i, true)?,
+            Effect::ImportIdentity { host, source } => {
+                self.library.import_identity(host, source)?;
+                self.message = "Identity imported. Choose Connect to pair with a PIN.".into();
+            }
             Effect::Wake(i) => self.wake(i)?,
             Effect::RenameHost(i) => {
                 let name = self

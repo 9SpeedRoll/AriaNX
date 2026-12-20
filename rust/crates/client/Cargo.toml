@@ -42,7 +42,7 @@ artemis-transport = { path = "../transport" }
 
 [features]
 switch-remote = ["artemis-remote/switch-wireguard", "artemis-remote/switch-netbird"]
-switch-tls = ["artemis-transport/switch-tls", "artemis-update/network"]
+switch-tls = ["artemis-transport/switch-tls", "artemis-update/network", "artemis-diagnostics/upload"]
 native-stream = ["artemis-stream/native"]
 native-loopback-decode = [
     "native-stream", "artemis-playback/ffmpeg",
@@ -54,6 +54,7 @@ switch-media = [
 ]
 
 [target.'cfg(not(target_os = "horizon"))'.dev-dependencies]
+artemis-playback = { path = "../playback" }
 artemis-update = { path = "../update", features = ["network"] }
 sha2 = "0.11"
 aes = "0.9"

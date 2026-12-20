@@ -50,11 +50,19 @@ impl Launch<'_> {
             (true, true) => u32::MAX,
             (true, false) => 2,
         };
-        let hdr = p.request_hdr && host.kind == HostKind::Vibepollo;
+        // Both current renderers output SDR. Never request a 10-bit stream
+        // solely because a profile saved on a different device asks for HDR.
+        use artemis_video::hdr::{Main10, DEKO3D_HDR};
+        let hdr = Main10::for_stream(
+            p.request_hdr,
+            host.kind == HostKind::Vibepollo,
+            host.codec_mask,
+            DEKO3D_HDR,
+        );
         stream.video_formats = match p.video_codec {
             VideoCodec::H264 => stream::H264,
-            VideoCodec::H265 => stream::HEVC | if hdr { stream::HEVC_MAIN10 } else { 0 },
-            VideoCodec::Av1 => stream::AV1 | if hdr { stream::AV1_MAIN10 } else { 0 },
+            VideoCodec::H265 => stream::HEVC | if hdr.hevc { stream::HEVC_MAIN10 } else { 0 },
+            VideoCodec::Av1 => stream::AV1 | if hdr.av1 { stream::AV1_MAIN10 } else { 0 },
         };
         stream.validate()?;
         let options = LaunchOptions {
@@ -153,9 +161,11 @@ mod tests {
         assert_eq!(native.input_iv, [0; 16]);
         assert_eq!(native.video_formats, stream::HEVC);
         host.kind = HostKind::Vibepollo;
+        host.codec_mask |= 0x0200;
         let (vibe, retry) = launch.plan(&host, Route::Direct).unwrap();
         assert!(retry.input_key != native.input_key);
-        assert_eq!(retry.video_formats, stream::HEVC | stream::HEVC_MAIN10);
+        assert_eq!(retry.video_formats, stream::HEVC);
+        assert!(p.request_hdr);
         assert_eq!(vibe.apollo.unwrap().app_uuid, app.uuid);
     }
 }

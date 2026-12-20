@@ -61,6 +61,25 @@ impl Drop for Home {
     }
 }
 
+#[test]
+fn keyboard_locale_follows_global_and_named_profile_boundaries() {
+    let (home, mut library) = Home::open();
+    let mut pending = LiveSettings::new(&library, 0).unwrap();
+    let mut current = live(&library);
+    current.profile.keyboard_locale = 4;
+    pending.record([Action::KeyboardLocale].into_iter(), &current);
+    pending.save(&mut library).unwrap();
+    assert_eq!(home.reload().settings.stream.keyboard_locale, 4);
+
+    bind(&mut library, true);
+    let mut pending = LiveSettings::new(&library, 0).unwrap();
+    let mut current = live(&library);
+    current.profile.keyboard_locale = 7;
+    pending.record([Action::KeyboardLocale].into_iter(), &current);
+    pending.save(&mut library).unwrap();
+    assert_eq!(home.reload().settings.stream.keyboard_locale, 4);
+}
+
 fn bind(l: &mut Library, keyboard_override: bool) -> String {
     let p = Profile {
         keyboard_type_override: keyboard_override,
