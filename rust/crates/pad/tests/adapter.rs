@@ -248,6 +248,64 @@ fn console_fallback_is_opt_in_and_stops_on_native_recovery_or_host_unsubscribe()
 }
 
 #[test]
+fn late_frame_restarts_observation_without_reopening_the_sensor_or_bypassing_retry() {
+    for failed in [false, true] {
+        let (device, mut pads) = missing_handheld();
+        device.0.borrow_mut().console_failed = failed;
+        assert!(pads.feedback(gyro_rate(60), 1., 0));
+        for now in [0, 250, 500, 751, 1001] {
+            frame(&mut pads, now);
+        }
+        device.0.borrow_mut().console_failed = false;
+        let reports = frame(&mut pads, 1251);
+        assert_eq!(device.0.borrow().console_attempts, 1);
+        assert_eq!(device.0.borrow().console_stops, 0);
+        if failed {
+            assert!(reports.is_empty());
+            frame(&mut pads, 1499);
+            assert_eq!(device.0.borrow().console_attempts, 1);
+            assert!(frame(&mut pads, 1500).is_empty()); // New baseline.
+            assert_eq!(device.0.borrow().console_attempts, 2);
+        } else {
+            // The sample at 500 is still the baseline.
+            assert!(matches!(
+                reports.as_slice(),
+                [Input::ControllerMotion { .. }]
+            ));
+        }
+    }
+}
+
+#[test]
+fn fallback_report_budget_is_scoped_to_the_sensor_session() {
+    let (device, mut pads) = missing_handheld();
+    assert!(pads.feedback(gyro_rate(1), 1., 0));
+    for now in [0, 250, 500] {
+        frame(&mut pads, now);
+    }
+    let one_report = |events: Vec<Input>| {
+        assert!(matches!(
+            events.as_slice(),
+            [Input::ControllerMotion { number: 0, .. }]
+        ));
+    };
+    one_report(frame(&mut pads, 520));
+    device.0.borrow_mut().frame[0].motion = player(1).motion;
+    one_report(frame(&mut pads, 530));
+    device.0.borrow_mut().frame[0].motion = None;
+    for now in [531, 781, 1031] {
+        assert!(frame(&mut pads, now).is_empty());
+    }
+    one_report(frame(&mut pads, 1051));
+    device.0.borrow_mut().frame.push(player(2));
+    for now in [1060, 1310, 1560, 1810] {
+        frame(&mut pads, now);
+    }
+    assert_eq!(device.0.borrow().console_stops, 2);
+    assert_eq!(device.0.borrow().console_attempts, 2);
+}
+
+#[test]
 fn console_registration_backs_off_and_pause_retains_only_host_subscriptions() {
     let (device, mut pads) = missing_handheld();
     device.0.borrow_mut().console_failed = true;

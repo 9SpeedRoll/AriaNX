@@ -63,20 +63,35 @@ struct Fallback {
     fresh: Option<u64>,
     watermark: Option<(u64, u64)>,
     retry: u64,
+    reports: [RateGate; 2],
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Subscription {
+    hz: u16,
+    native: RateGate,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
 struct RateGate {
-    hz: u16,
     last: Option<u64>,
 }
 
 impl RateGate {
-    fn forward(&mut self, now: u64, event: Event, mut send: impl FnMut(Event) -> bool) -> bool {
-        if self.hz == 0
-            || self
-                .last
-                .is_some_and(|t| now.saturating_sub(t) < 1000u64.div_ceil(u64::from(self.hz)))
+    fn forward(
+        &mut self,
+        hz: u16,
+        now: u64,
+        event: Event,
+        mut send: impl FnMut(Event) -> bool,
+    ) -> bool {
+        if hz == 0 {
+            self.last = None;
+            return true;
+        }
+        if self
+            .last
+            .is_some_and(|t| now.saturating_sub(t) < 1000u64.div_ceil(u64::from(hz)))
         {
             return true;
         }
@@ -93,7 +108,9 @@ pub struct Motion {
     pub enabled: bool,
     /// Set only when the user opts in and the runtime supports the sensor.
     pub allow_console: bool,
-    gates: [[RateGate; 2]; MAX_CONTROLLERS],
+    // Fallback and native sensors share the host's subscriptions but have
+    // independent report clocks. A source change can send immediately.
+    subscriptions: [[Subscription; 2]; MAX_CONTROLLERS],
     fallback: Fallback,
 }
 
@@ -102,7 +119,7 @@ impl Default for Motion {
         Self {
             enabled: true,
             allow_console: false,
-            gates: Default::default(),
+            subscriptions: Default::default(),
             fallback: Fallback::default(),
         }
     }
@@ -111,13 +128,13 @@ impl Default for Motion {
 impl Motion {
     /// Motion is local until the host requests a nonzero rate for this sensor.
     pub fn request(&mut self, slot: usize, sensor: Sensor, hz: u16) {
-        let Some(gates) = self.gates.get_mut(slot) else {
+        let Some(subscriptions) = self.subscriptions.get_mut(slot) else {
             return;
         };
-        let gate = &mut gates[sensor as usize];
-        gate.hz = hz;
+        let subscription = &mut subscriptions[sensor as usize];
+        subscription.hz = hz;
         if hz == 0 {
-            gate.last = None;
+            subscription.native.last = None;
         }
         if slot == 0 && !self.console_requested() {
             self.fallback = Fallback::default();
@@ -125,11 +142,11 @@ impl Motion {
     }
 
     fn console_requested(&self) -> bool {
-        self.gates[0].iter().any(|gate| gate.hz != 0)
+        self.subscriptions[0].iter().any(|s| s.hz != 0)
     }
 
     pub(crate) fn unplug(&mut self, slot: usize) {
-        self.gates[slot] = Default::default();
+        self.subscriptions[slot] = Default::default();
         if slot == 0 {
             self.fallback = Fallback::default();
         }
@@ -139,10 +156,13 @@ impl Motion {
     pub fn observe_missing(&mut self, now: u64) {
         let since = match self.fallback.missing {
             Some((since, last)) if (last..=last.saturating_add(250)).contains(&now) => since,
-            _ => {
+            Some((_, last)) if now < last => {
                 self.fallback = Fallback::default();
                 now
             }
+            // A delayed poll restarts the continuous observation window.
+            // Keep any live registration, sample watermark and retry deadline.
+            _ => now,
         };
         self.fallback.missing = Some((since, now));
     }
@@ -162,8 +182,8 @@ impl Motion {
     /// Same-host suspension retains the host's rate requests.
     pub fn release(&mut self) {
         self.fallback = Fallback::default();
-        for gate in self.gates.iter_mut().flatten() {
-            gate.last = None;
+        for subscription in self.subscriptions.iter_mut().flatten() {
+            subscription.native.last = None;
         }
     }
 
@@ -228,7 +248,8 @@ impl Controllers {
         if slot >= MAX_CONTROLLERS || !values.iter().all(|v| v.is_finite()) {
             return false;
         }
-        if slot == 0 {
+        // InputManager observes native activity from any controller.
+        if self.motion.fallback.missing.is_some() {
             self.motion.fallback = Fallback::default();
         }
         if sensor == Sensor::Gyro {
@@ -239,7 +260,9 @@ impl Controllers {
         if !self.motion.enabled || !self.announced(slot) {
             return true;
         }
-        self.motion.gates[slot][sensor as usize].forward(
+        let subscription = &mut self.motion.subscriptions[slot][sensor as usize];
+        subscription.native.forward(
+            subscription.hz,
             now,
             Event::Motion {
                 slot: slot as u8,
@@ -266,7 +289,8 @@ impl Controllers {
         for (i, sensor) in [Sensor::Accel, Sensor::Gyro].into_iter().enumerate() {
             let values = vectors[i];
             self.slots[0].motion(sensor, values, true, now);
-            ok &= self.motion.gates[0][i].forward(
+            ok &= self.motion.fallback.reports[i].forward(
+                self.motion.subscriptions[0][i].hz,
                 now,
                 Event::Motion {
                     slot: 0,
