@@ -39,6 +39,48 @@ pub enum PointerMode {
     Disabled,
 }
 
+impl PointerMode {
+    /// Four user-facing choices share the six existing profile encodings.
+    pub fn choice(self) -> usize {
+        match self {
+            Self::NaturalTrackpad | Self::GamingTrackpad => 0,
+            Self::Multitouch => 1,
+            Self::Absolute | Self::AbsoluteSwapped => 2,
+            Self::Disabled => 3,
+        }
+    }
+
+    /// Selecting the current family must not discard an advanced setting.
+    pub fn with_choice(self, index: usize) -> Self {
+        if self.choice() == index {
+            return self;
+        }
+        match index {
+            0 => Self::NaturalTrackpad,
+            1 => Self::Multitouch,
+            2 => Self::Absolute,
+            3 => Self::Disabled,
+            _ => self,
+        }
+    }
+
+    pub fn with_gaming(self, enabled: bool) -> Self {
+        match (self, enabled) {
+            (Self::NaturalTrackpad, true) => Self::GamingTrackpad,
+            (Self::GamingTrackpad, false) => Self::NaturalTrackpad,
+            _ => self,
+        }
+    }
+
+    pub fn with_swapped(self, enabled: bool) -> Self {
+        match (self, enabled) {
+            (Self::Absolute, true) => Self::AbsoluteSwapped,
+            (Self::AbsoluteSwapped, false) => Self::Absolute,
+            _ => self,
+        }
+    }
+}
+
 /// Named profile values. Use from_json and to_json for legacy compatibility.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

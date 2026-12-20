@@ -2,6 +2,38 @@ use artemis_settings::*;
 use serde_json::json;
 
 #[test]
+fn four_pointer_choices_preserve_all_six_saved_modes() {
+    use PointerMode::*;
+    assert_eq!(Profile::default().pointer_mode, NaturalTrackpad);
+    for (stored, mode, choice) in [
+        ("natural-trackpad", NaturalTrackpad, 0),
+        ("gaming-trackpad", GamingTrackpad, 0),
+        ("multitouch", Multitouch, 1),
+        ("absolute", Absolute, 2),
+        ("absolute-swapped", AbsoluteSwapped, 2),
+        ("disabled", Disabled, 3),
+    ] {
+        let p = Profile::from_json(json!({"pointer_mode":stored})).unwrap();
+        assert_eq!(p.pointer_mode, mode);
+        assert_eq!(mode.choice(), choice);
+        assert_eq!(mode.with_choice(choice), mode);
+        assert_eq!(p.to_json()["pointer_mode"], stored);
+        assert_eq!(p.to_json()["touchscreen_mouse_mode"], mode == Multitouch);
+        assert_eq!(mode.with_choice(4), mode);
+        if choice != 0 {
+            assert_eq!(mode.with_gaming(true), mode);
+        }
+        if choice != 2 {
+            assert_eq!(mode.with_swapped(true), mode);
+        }
+    }
+    assert_eq!(NaturalTrackpad.with_gaming(true), GamingTrackpad);
+    assert_eq!(GamingTrackpad.with_gaming(false), NaturalTrackpad);
+    assert_eq!(Absolute.with_swapped(true), AbsoluteSwapped);
+    assert_eq!(AbsoluteSwapped.with_swapped(false), Absolute);
+}
+
+#[test]
 fn legacy_profile_fields_roundtrip() {
     let p=Profile::from_json(json!({
         "name":"", "resolution_height":900,"aspect_ratio":1,"video_codec":"av1","audio_backend":1,
