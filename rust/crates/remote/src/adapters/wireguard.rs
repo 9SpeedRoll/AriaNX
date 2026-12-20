@@ -145,6 +145,10 @@ impl<S: WireGuardSdk> Provider for WireGuardProvider<S> {
             allowed_ips,
         }
     }
+    fn exit_routes(&self) -> Option<Routes<'_>> {
+        // Both readiness and AllowedIPs are immutable local configuration.
+        self.routes_authoritative().then(|| self.routes())
+    }
     fn authorized(&self, t: &Target) -> bool {
         let (host, port) = split_target(&t.address);
         self.routes().resolve(host, Some(port)).as_ref() == Some(t)

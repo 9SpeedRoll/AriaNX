@@ -234,6 +234,10 @@ mod nb {
     // SAFETY: private Session exists only after successful login while the
     // global SDK permit is held. The pump and all SDK operations serialize.
     impl NetBirdSession for Session {
+        // The pinned core reads readiness flags and the in-memory login
+        // table. Identity hashing is local. No polling, IPC or sockets.
+        const NONBLOCKING_PEER_READS: bool = true;
+
         fn poll(&mut self) {
             unsafe { netbird_poll() }
         }

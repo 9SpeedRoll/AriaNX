@@ -198,6 +198,16 @@ impl Provider for RustProvider {
                 !status.failed && status.latest.is_none()
             })
     }
+    fn exit_routes(&self) -> Option<Routes<'_>> {
+        let worker = self.worker.as_ref()?;
+        let status = worker.snapshots.try_lock().ok()?;
+        (self.local.is_some()
+            && !self.peers.is_empty()
+            && !worker.join.is_finished()
+            && !status.failed
+            && status.latest.is_none())
+        .then(|| self.routes())
+    }
     fn authorized(&self, target: &Target) -> bool {
         self.request(Command::Verify(target.clone())).is_ok()
     }
@@ -653,6 +663,45 @@ mod tests {
         assert_eq!(endpoints(&mut d.engine), Some(vec![]));
         crate::transport::advertise_udp(&mut d.engine, &socket, Some(Ipv4Addr::UNSPECIFIED), now);
         assert_eq!(endpoints(&mut d.engine), None);
+    }
+
+    #[test]
+    fn exit_requires_a_current_uncontended_peer_snapshot() {
+        let mut provider = RustProvider::from_settings(|| None);
+        assert!(provider.exit_routes().is_none());
+        let (commands, rx) = mpsc::channel();
+        let snapshots = Snapshot::default();
+        provider.worker = Some(Worker {
+            commands,
+            snapshots: snapshots.clone(),
+            join: thread::spawn(move || {
+                assert!(rx.recv().is_err(), "exit must not command the worker");
+            }),
+        });
+        provider.local = Some(Ipv4Addr::LOCALHOST);
+        assert!(provider.exit_routes().is_none());
+        provider.peers.push(Peer {
+            id: "router".into(),
+            addresses: vec![Ipv4Addr::new(100, 64, 0, 1)],
+            subnets: vec!["192.0.2.0/24".into()],
+            ..Peer::default()
+        });
+        let routes = provider.exit_routes().unwrap();
+        assert!(routes.resolve("192.0.2.5", None).is_some());
+        assert!(routes.resolve("10.0.0.1", None).is_none());
+        let mut state = snapshots.lock().unwrap();
+        assert!(provider.exit_routes().is_none());
+        state.latest = Some(Update {
+            local: None,
+            peers: vec![],
+        });
+        drop(state);
+        assert!(provider.exit_routes().is_none());
+        provider.poll();
+        assert!(provider.exit_routes().is_none());
+        let worker = provider.worker.take().unwrap();
+        drop(worker.commands);
+        worker.join.join().unwrap();
     }
 
     #[test]

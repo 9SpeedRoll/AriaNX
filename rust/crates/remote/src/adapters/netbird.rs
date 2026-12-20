@@ -30,6 +30,9 @@ pub trait NetBirdSdk: Send {
 
 /// Drop shuts down the SDK after proxy teardown and pump join.
 pub trait NetBirdSession: Send + 'static {
+    /// Opt in only if ready, peer_count and peer are nonblocking local reads.
+    const NONBLOCKING_PEER_READS: bool = false;
+
     fn poll(&mut self);
     fn link_changed(&mut self, online: bool);
     fn ready(&self) -> bool;
@@ -162,6 +165,21 @@ impl<S: NetBirdSdk> NetBirdProvider<S> {
             peers: vec![],
         }
     }
+    fn current_peers(&self, session: &S::Session) -> bool {
+        // The SDK pump can change ownership between one-second mesh refreshes.
+        // A truncated or partially unreadable table cannot exclude an address.
+        if !session.ready() {
+            return false;
+        }
+        let count = session.peer_count();
+        count > 0
+            && count == self.peers.len()
+            && self.peers.iter().enumerate().all(|(i, peer)| {
+                session
+                    .peer(i)
+                    .is_some_and(|(ip, id, _)| peer.id == id && peer.addresses.as_slice() == [ip])
+            })
+    }
     fn active(&mut self, t: &Target) -> Result<&mut Running<S::Session>, String> {
         self.running
             .as_mut()
@@ -250,19 +268,14 @@ impl<S: NetBirdSdk> Provider for NetBirdProvider<S> {
             return false;
         };
         let session = running.session.lock().unwrap();
-        // The SDK pump can change ownership between one-second mesh refreshes.
-        // A truncated or partially unreadable table cannot exclude an address.
-        if !session.ready() {
-            return false;
+        self.current_peers(&session)
+    }
+    fn exit_routes(&self) -> Option<Routes<'_>> {
+        if !S::Session::NONBLOCKING_PEER_READS {
+            return None;
         }
-        let count = session.peer_count();
-        count > 0
-            && count == self.peers.len()
-            && self.peers.iter().enumerate().all(|(i, peer)| {
-                session
-                    .peer(i)
-                    .is_some_and(|(ip, id, _)| peer.id == id && peer.addresses.as_slice() == [ip])
-            })
+        let session = self.running.as_ref()?.session.try_lock().ok()?;
+        self.current_peers(&session).then(|| self.routes())
     }
     fn routes(&self) -> Routes<'_> {
         Routes::NetBird(&self.peers)

@@ -43,6 +43,12 @@ pub trait Provider: Send {
         true
     }
     fn routes(&self) -> Routes<'_>;
+    /// Current authoritative table for direct host requests at applet exit.
+    /// Use only local reads and try-locks. If freshness cannot be confirmed
+    /// without waiting for a worker, SDK or network, decline the request.
+    fn exit_routes(&self) -> Option<Routes<'_>> {
+        None
+    }
     fn exclusive(&self) -> bool {
         true
     }
@@ -343,6 +349,35 @@ impl Manager {
     /// Never start a proxy here: an exclusive provider would evict the stream.
     pub fn owns_ip(&self, ip: std::net::IpAddr) -> Result<bool, RouteError> {
         Ok(self.route_owner(ip)?.is_some())
+    }
+
+    /// Recheck a direct path without waiting for a provider during teardown.
+    /// An unresolved name is only valid if the path was opened without a VPN.
+    pub fn allows_direct_exit(&self, pinned: Option<std::net::IpAddr>) -> bool {
+        // Selection and disconnect take this mutex before invalidating a
+        // generation. Never observe a transient Stopped state between them.
+        let Ok(_selection) = self.0.lifecycle.try_lock() else {
+            return false;
+        };
+        let Ok(state) = self.0.state.try_lock() else {
+            return false;
+        };
+        let Some(id) = state.active() else {
+            return pinned.is_none() && state.status != TunnelStatus::Starting;
+        };
+        drop(state);
+        let Some(ip) = pinned else {
+            return false;
+        };
+        let Ok(provider) = self.0.providers[&id].try_lock() else {
+            return false;
+        };
+        provider.exit_routes().is_some_and(|routes| {
+            routes.provider() == id
+                && routes
+                    .resolve(&ip.to_canonical().to_string(), None)
+                    .is_none()
+        })
     }
 
     /// Snapshot the peer for confirmation without replacing the active relay.

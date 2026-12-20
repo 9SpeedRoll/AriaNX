@@ -554,6 +554,16 @@ impl DirectPath {
         Ok(self.ip)
     }
 
+    /// The applet cannot wait on a VPN worker before starting a timed request.
+    pub(crate) fn exit_ip(&self) -> Result<Option<IpAddr>> {
+        if !self.routes.exit_manager()?.allows_direct_exit(self.ip) {
+            return Err("Direct route unavailable at exit".into());
+        }
+        // A selection can be queued before the manager processes it.
+        self.routes.exit_manager()?;
+        Ok(self.ip)
+    }
+
     pub(crate) fn stream_host(&self) -> &str {
         &self.stream_host
     }
@@ -823,6 +833,9 @@ mod tests {
             if !online {
                 self.peers[0].id = "replacement".into();
             }
+        }
+        fn exit_routes(&self) -> Option<Table<'_>> {
+            Some(self.routes())
         }
         fn authorized(&self, t: &PeerTarget) -> bool {
             self.id == ProviderId::WireGuard || self.peers[0].id == t.peer_id
@@ -1192,6 +1205,27 @@ mod tests {
         cancel.cancel();
         assert!(target.preflight(&probe, &cancel).is_err());
         assert_eq!(probe.0.borrow().len(), 2);
+    }
+
+    #[test]
+    fn direct_exit_preserves_the_pinned_answer_and_selection() {
+        let off = Mesh::fake(Manager::new(vec![]).unwrap());
+        let mut path = DirectPath {
+            routes: off.routes(),
+            ip: None,
+            stream_host: "pc.invalid".into(),
+        };
+        assert_eq!(path.exit_ip().unwrap(), None);
+        let mesh = mesh(Arc::default(), None);
+        wait(|| mesh.status().online == 1);
+        path.routes = mesh.routes();
+        assert!(path.exit_ip().is_err());
+        path.ip = Some("::ffff:192.0.2.80".parse().unwrap());
+        assert!(path.exit_ip().is_err());
+        path.ip = Some("10.0.0.1".parse().unwrap());
+        wait(|| path.exit_ip().is_ok_and(|ip| ip == path.ip));
+        mesh.set_pending_for_test(true);
+        assert!(path.exit_ip().is_err());
     }
 
     #[test]

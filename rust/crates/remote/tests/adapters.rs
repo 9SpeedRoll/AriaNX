@@ -125,6 +125,48 @@ impl Drop for Tunnel {
 }
 
 #[test]
+fn exit_checks_wireguard_allowed_ips_without_starting_relays() {
+    let sdk = Fake::default();
+    let manager = sdk.wg(SdkOwner::default());
+    let lan = Some("10.0.0.1".parse().unwrap());
+    assert!(manager.allows_direct_exit(None));
+    assert!(!manager.allows_direct_exit(lan));
+    assert_eq!(manager.select(WireGuard, |_| {}), TunnelStatus::Running);
+    assert!(!manager.allows_direct_exit(None));
+    assert!(manager.allows_direct_exit(lan));
+    for host in [HOST, "::ffff:192.0.2.5", "198.51.100.7"] {
+        assert!(!manager.allows_direct_exit(Some(host.parse().unwrap())));
+    }
+    assert_eq!(sdk.events(), ["create", "start"]);
+}
+
+#[test]
+fn netbird_exit_rejects_a_busy_pump_or_stale_peer_table() {
+    let sdk = Fake::default();
+    sdk.fail("one");
+    let manager = sdk.nb(SdkOwner::default());
+    assert_eq!(manager.select(NetBird, |_| {}), TunnelStatus::Running);
+    let lan = Some("10.0.0.1".parse().unwrap());
+    let timeout = Duration::from_secs(5);
+    let deadline = Instant::now() + timeout;
+    while !manager.allows_direct_exit(lan) {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(!manager.allows_direct_exit(Some(PEER.into())));
+    let (signal, started) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    sdk.state.lock().unwrap().block_poll = Some((signal, wait));
+    started.recv_timeout(timeout).unwrap();
+    assert!(!manager.allows_direct_exit(lan));
+    release.send(()).unwrap();
+    sdk.state.lock().unwrap().recycled = true;
+    assert!(!manager.routes_authoritative());
+    assert!(!manager.allows_direct_exit(lan));
+    assert_eq!(sdk.events(), ["login"]);
+}
+
+#[test]
 fn direct_traffic_needs_a_current_complete_peer_table() {
     let fake = Fake::default();
     fake.fail("empty");
@@ -175,6 +217,8 @@ impl NetBirdSdk for Fake {
     }
 }
 impl NetBirdSession for Session {
+    const NONBLOCKING_PEER_READS: bool = true;
+
     fn poll(&mut self) {
         let block = self.0.state.lock().unwrap().block_poll.take();
         if let Some((entered, release)) = block {
@@ -187,13 +231,16 @@ impl NetBirdSession for Session {
         self.0.state.lock().unwrap().offline = !online
     }
     fn ready(&self) -> bool {
-        !self.0.state.lock().unwrap().offline
+        self.0.state.try_lock().is_ok_and(|s| !s.offline)
     }
     fn address(&self) -> Option<Ipv4Addr> {
         Some(LOCAL)
     }
     fn peer_count(&self) -> usize {
-        match self.0.state.lock().unwrap().fail {
+        let Ok(state) = self.0.state.try_lock() else {
+            return 0;
+        };
+        match state.fail {
             "one" => 1,
             "empty" => 0,
             "partial" => 2,
@@ -205,7 +252,7 @@ impl NetBirdSession for Session {
         match i {
             0 => Some((
                 PEER,
-                if self.0.state.lock().unwrap().recycled {
+                if self.0.state.try_lock().ok()?.recycled {
                     "new"
                 } else {
                     "pc"

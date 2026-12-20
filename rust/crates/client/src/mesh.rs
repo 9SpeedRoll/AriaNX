@@ -556,6 +556,14 @@ impl Routes {
         Ok(&self.manager)
     }
 
+    pub(crate) fn exit_manager(&self) -> Result<&Manager> {
+        let state = self.snapshot.try_lock().map_err(|_| "VPN routes busy")?;
+        if state.closed || state.pending || state.generation != self.generation {
+            return Err("VPN selection changed or is still connecting".into());
+        }
+        Ok(&self.manager)
+    }
+
     /// The saved setting orders new candidates. Existing host endpoint
     /// priorities always retain their explicit order.
     pub fn candidates(&self, mut lan: Vec<DiscoveryCandidate>) -> Result<Vec<DiscoveryCandidate>> {
@@ -595,6 +603,18 @@ mod tests {
     use super::*;
     use artemis_remote::{ports::Mapping, Peer, Routes as PeerRoutes, Target};
     use std::time::Instant;
+
+    #[test]
+    fn exit_rejects_busy_and_replaced_selections() {
+        let mesh = Mesh::fake(Manager::new(vec![]).unwrap());
+        let routes = mesh.routes();
+        assert!(routes.exit_manager().is_ok());
+        let mut state = mesh.snapshot.lock().unwrap();
+        assert!(routes.exit_manager().is_err());
+        state.generation += 1;
+        drop(state);
+        assert!(routes.exit_manager().is_err());
+    }
 
     #[test]
     fn terminal_worker_failure_retires_manager_and_allows_retry() {

@@ -422,6 +422,9 @@ fn stop_invalidates_before_waiting_for_blocked_activation() {
         let activation = scope.spawn(|| m.acquire(HOST));
         entered.recv_timeout(TIMEOUT).unwrap();
         assert!(m.has_route());
+        // Activation holds the provider lock until release below. An exit
+        // lookup that waits for the provider would strand both threads.
+        assert!(!m.allows_direct_exit(Some("10.0.0.1".parse().unwrap())));
         let stop = scope.spawn(|| m.disconnect(|_| {}));
         let deadline = Instant::now() + TIMEOUT;
         while m.active_provider().is_some() && Instant::now() < deadline {
@@ -430,6 +433,8 @@ fn stop_invalidates_before_waiting_for_blocked_activation() {
         assert_eq!(m.active_provider(), None);
         assert!(!m.has_route());
         assert_eq!(log.lock().unwrap().len(), 2);
+        // Invalidation has published Stopped, but the provider is not gone.
+        assert!(!m.allows_direct_exit(None));
         release.send(()).unwrap();
         assert_eq!(activation.join().unwrap().err(), Some(RouteError::Stale));
         stop.join().unwrap();
