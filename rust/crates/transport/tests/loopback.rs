@@ -285,17 +285,29 @@ fn config(
     server: &rcgen::Certificate,
     key: &KeyPair,
 ) -> ServerConfig {
+    server_config(version, client, server, key, false)
+}
+
+fn server_config(
+    version: &'static SupportedProtocolVersion,
+    client: &Identity,
+    server: &rcgen::Certificate,
+    key: &KeyPair,
+    allow_anonymous: bool,
+) -> ServerConfig {
     let mut clients = RootCertStore::empty();
     clients.add(client.cert.der().clone()).unwrap();
     #[allow(deprecated)] // Same conventional TLS provider as the transport.
     let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
-    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(clients), provider.clone())
-        .build()
-        .unwrap();
+    let mut verifier =
+        WebPkiClientVerifier::builder_with_provider(Arc::new(clients), provider.clone());
+    if allow_anonymous {
+        verifier = verifier.allow_unauthenticated();
+    }
     let builder = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[version])
         .unwrap()
-        .with_client_cert_verifier(verifier);
+        .with_client_cert_verifier(verifier.build().unwrap());
     // Separate certificate and signing key to exercise a mismatched signer.
     let key = builder
         .crypto_provider()
@@ -308,6 +320,85 @@ fn config(
 
 fn tls_stream(stream: TcpStream, config: ServerConfig) -> StreamOwned<ServerConnection, TcpStream> {
     StreamOwned::new(ServerConnection::new(Arc::new(config)).unwrap(), stream)
+}
+
+#[test]
+fn identity_probe_omits_client_auth_between_paired_connections() {
+    let client = identity();
+    let server = identity();
+    let paired = paired(&client, &server);
+    let probe = paired.identity_transport().unwrap();
+    for version in [&TLS12, &TLS13] {
+        // Request a client certificate on every handshake, even on the web port.
+        let config = server_config(version, &client, &server.cert, &server.signing_key, true);
+        for (transport, path, authenticated) in [
+            (&paired, "/serverinfo", true),
+            (&probe, "/api/v1/health", false),
+            (&paired, "/applist", true),
+        ] {
+            let config = config.clone();
+            let expected = client.cert.der().clone();
+            let (address, worker) = listen(move |stream| {
+                let mut tls = tls_stream(stream, config);
+                let headers = read_request(&mut tls, b"");
+                assert!(headers.starts_with(&format!("GET {path} HTTP/1.1\r\n")));
+                assert_eq!(tls.conn.server_name(), Some("pc.invalid"));
+                if authenticated {
+                    assert_eq!(tls.conn.peer_certificates().unwrap(), &[expected]);
+                } else {
+                    assert!(tls.conn.peer_certificates().is_none());
+                }
+                tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .unwrap();
+                tls.flush().unwrap();
+            });
+            let authority = address.replace("127.0.0.1", "pc.invalid");
+            let url = format!("https://{authority}{path}");
+            let result = transport.send_resolved(request(&url), "127.0.0.1".parse().unwrap(), None);
+            worker.join().unwrap();
+            assert_eq!(result.unwrap(), b"ok");
+        }
+    }
+}
+
+#[test]
+fn identity_probe_rejects_plaintext_posts_redirects_and_partial_identity() {
+    let client = identity();
+    let server = identity();
+    let probe = paired(&client, &server).identity_transport().unwrap();
+    assert!(matches!(
+        Transport::plain().identity_transport(),
+        Err(Error::Credentials)
+    ));
+    assert!(matches!(
+        probe.identity_transport(),
+        Err(Error::Credentials)
+    ));
+    assert_eq!(
+        probe.send(request("http://127.0.0.1/")),
+        Err(Error::InvalidRequest)
+    );
+    for body in ["", "clipboard"] {
+        let mut req = request("https://127.0.0.1/");
+        req.body = Some(body);
+        assert_eq!(probe.send(req), Err(Error::InvalidRequest));
+    }
+    for status in [206, 302] {
+        let config = server_config(&TLS13, &client, &server.cert, &server.signing_key, true);
+        let (address, worker) = listen(move |stream| {
+            let mut tls = tls_stream(stream, config);
+            read_request(&mut tls, b"");
+            write!(
+                tls,
+                "HTTP/1.1 {status} Test\r\nLocation: /next\r\nContent-Length: 2\r\n\r\nok"
+            )
+            .unwrap();
+            tls.flush().unwrap();
+        });
+        let result = probe.send(request(&format!("https://{address}/")));
+        worker.join().unwrap();
+        assert_eq!(result, Err(Error::Status(status)));
+    }
 }
 
 #[test]
@@ -391,6 +482,7 @@ fn requires_exact_leaf_and_proof_of_possession_before_http() {
     let client = identity();
     let server = identity();
     let transport = paired(&client, &server);
+    let probe = transport.identity_transport().unwrap();
     let renewed = CertificateParams::new(vec!["renewed.invalid".into()])
         .unwrap()
         .self_signed(&server.signing_key)
@@ -398,14 +490,18 @@ fn requires_exact_leaf_and_proof_of_possession_before_http() {
     let wrong_key = KeyPair::generate().unwrap();
     for version in [&TLS12, &TLS13] {
         for (cert, key) in [(&renewed, &server.signing_key), (&server.cert, &wrong_key)] {
-            let config = config(version, &client, cert, key);
-            let (address, worker) = listen(move |stream| {
-                let mut tls = tls_stream(stream, config);
-                assert!(tls.read(&mut [0; 1]).is_err());
-            });
-            let result = transport.send(request(&format!("https://{address}/launch?rikey=secret")));
-            worker.join().unwrap();
-            assert_eq!(result, Err(Error::Tls));
+            for (backend, path) in [(&transport, "/launch?rikey=secret"), (&probe, "/")] {
+                // Anonymous clients must be allowed so failure cannot be due
+                // to a missing client certificate.
+                let config = server_config(version, &client, cert, key, true);
+                let (address, worker) = listen(move |stream| {
+                    let mut tls = tls_stream(stream, config);
+                    assert!(tls.read(&mut [0; 1]).is_err());
+                });
+                let result = backend.send(request(&format!("https://{address}{path}")));
+                worker.join().unwrap();
+                assert_eq!(result, Err(Error::Tls));
+            }
         }
     }
 }

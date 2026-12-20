@@ -4,7 +4,7 @@
 //! other portlibs are required for HTTP discovery.
 #![forbid(unsafe_code)]
 
-use std::fmt;
+use std::{fmt, sync::Arc};
 mod resolve;
 pub use resolve::resolve_for_route;
 
@@ -95,13 +95,15 @@ impl fmt::Display for Error {
 #[derive(Clone)]
 pub struct Transport {
     dial_ip: Option<std::net::IpAddr>,
-    tls: Option<std::sync::Arc<ClientConfig>>,
+    tls: Option<Arc<ClientConfig>>,
+    /// Only a mutually authenticated transport can derive an identity probe.
+    paired_pin: Option<Arc<[u8]>>,
 }
 
 impl fmt::Debug for Transport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Transport")
-            .field("paired", &self.tls.is_some())
+            .field("paired", &self.paired_pin.is_some())
             .finish()
     }
 }
@@ -111,6 +113,7 @@ impl Transport {
     pub fn plain() -> Self {
         Self {
             tls: None,
+            paired_pin: None,
             dial_ip: None,
         }
     }
@@ -118,15 +121,38 @@ impl Transport {
     /// HTTPS only. Supply the exact leaf DER authenticated during pairing.
     #[cfg(any(not(target_os = "horizon"), feature = "switch-tls"))]
     pub fn paired(client_pem: &[u8], key_pem: &[u8], server_der: &[u8]) -> Result<Self, Error> {
+        let pin: Arc<[u8]> = server_der.into();
         Ok(Self {
             dial_ip: None,
-            tls: Some(tls::config(client_pem, key_pem, server_der)?),
+            tls: Some(tls::config(pin.clone(), Some((client_pem, key_pem)))?),
+            paired_pin: Some(pin),
         })
     }
 
     #[cfg(all(target_os = "horizon", not(feature = "switch-tls")))]
     pub fn paired(_: &[u8], _: &[u8], _: &[u8]) -> Result<Self, Error> {
         Err(Error::TlsUnavailable)
+    }
+
+    /// Build a fresh HTTPS GET transport with the paired leaf pin alone.
+    /// Never clone the paired TLS config, which holds the client signing key.
+    #[cfg(any(not(target_os = "horizon"), feature = "switch-tls"))]
+    pub fn identity_transport(&self) -> Result<Self, Error> {
+        let pin = self.paired_pin.clone().ok_or(Error::Credentials)?;
+        Ok(Self {
+            dial_ip: None,
+            tls: Some(tls::config(pin, None)?),
+            paired_pin: None,
+        })
+    }
+
+    #[cfg(all(target_os = "horizon", not(feature = "switch-tls")))]
+    pub fn identity_transport(&self) -> Result<Self, Error> {
+        Err(Error::TlsUnavailable)
+    }
+
+    pub fn identity_only(&self) -> bool {
+        self.tls.is_some() && self.paired_pin.is_none()
     }
 
     /// Send one direct HTTP/1.1 request. Use a blocking worker in async applications.
@@ -168,9 +194,8 @@ impl Transport {
         if request.timeout_ms == 0 || request.connect_timeout_ms == Some(0) {
             return Err(Error::InvalidRequest);
         }
-        // Discovery, pairing and cleanup use GET. The only GameStream POST
-        // carries clipboard contents and must never reach a plaintext socket.
-        if self.tls.is_none() && request.body.is_some() {
+        // Clipboard POSTs require mutual TLS, including an empty clipboard.
+        if self.paired_pin.is_none() && request.body.is_some() {
             return Err(Error::InvalidRequest);
         }
         if request.body.is_some_and(|body| body.len() > MAX_POST_BYTES) {

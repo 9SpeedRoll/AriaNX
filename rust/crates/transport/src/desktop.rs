@@ -109,7 +109,7 @@ impl Transport {
             .send_request(message)
             .await
             .map_err(|_| Error::Http)?;
-        if !response.status().is_success() {
+        if !response.status().is_success() || (self.identity_only() && response.status() != 200) {
             return Err(Error::Status(response.status().as_u16()));
         }
 

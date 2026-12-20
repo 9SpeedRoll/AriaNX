@@ -19,6 +19,15 @@ impl Desktop {
             tls: Some(http::Transport::paired(cert, key, server)?),
         })
     }
+
+    /// For direct host identification only. Keep the GameStream pin, without
+    /// giving the web endpoint access to the paired client identity.
+    pub fn identity_transport(&self) -> Result<Self> {
+        let paired = self.tls.as_ref().ok_or("No paired certificate")?;
+        Ok(Self {
+            tls: Some(paired.identity_transport()?),
+        })
+    }
 }
 
 impl Transport for Desktop {
@@ -57,6 +66,12 @@ impl Desktop {
         let plain = http::Transport::plain();
         let backend = if request.https {
             self.tls.as_ref().ok_or("No paired certificate")?
+        } else if self
+            .tls
+            .as_ref()
+            .is_some_and(http::Transport::identity_only)
+        {
+            return Err(http::Error::InvalidRequest.into());
         } else {
             &plain
         };

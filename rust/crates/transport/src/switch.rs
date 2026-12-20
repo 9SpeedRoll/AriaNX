@@ -77,9 +77,10 @@ impl Transport {
                 authority.as_str(),
                 target,
                 request,
+                self.identity_only(),
             );
         }
-        exchange(stream, authority.as_str(), target, request)
+        exchange(stream, authority.as_str(), target, request, false)
     }
 }
 
@@ -256,6 +257,7 @@ fn exchange(
     authority: &str,
     target: &str,
     request: Request<'_>,
+    identity_only: bool,
 ) -> Result<Vec<u8>, Error> {
     let method = if request.body.is_some() {
         "POST"
@@ -276,7 +278,11 @@ fn exchange(
         stream.write_all(body.as_bytes()).map_err(io_error)?;
     }
     stream.flush().map_err(io_error)?;
-    response(BufReader::new(stream), request.max_response_bytes)
+    response(
+        BufReader::new(stream),
+        request.max_response_bytes,
+        identity_only,
+    )
 }
 
 fn read_line(input: &mut impl BufRead, buffer: &mut Vec<u8>, cap: usize) -> Result<usize, Error> {
@@ -291,7 +297,7 @@ fn read_line(input: &mut impl BufRead, buffer: &mut Vec<u8>, cap: usize) -> Resu
     Ok(n)
 }
 
-fn response(mut input: impl BufRead, max: usize) -> Result<Vec<u8>, Error> {
+fn response(mut input: impl BufRead, max: usize, identity_only: bool) -> Result<Vec<u8>, Error> {
     let mut head = Vec::new();
     let mut budget = MAX_HEAD_BYTES;
     for _ in 0..=MAX_INFORMATIONAL {
@@ -312,6 +318,8 @@ fn response(mut input: impl BufRead, max: usize) -> Result<Vec<u8>, Error> {
             // This transport never switches protocols.
             101 => return Err(Error::Status(101)),
             100..=199 => continue,
+            // IdentityProbe::parse accepts only a complete 200 response.
+            _ if identity_only && status != 200 => return Err(Error::Status(status)),
             204 => return Ok(Vec::new()),
             200..=299 => return read_body(input, response.headers, max),
             _ => return Err(Error::Status(status)),
@@ -408,15 +416,15 @@ mod tests {
         let hints = "HTTP/1.1 103 Early Hints\r\n\r\n";
         let end = "HTTP/1.1 204 No Content\r\n\r\n";
         let valid = hints.repeat(MAX_INFORMATIONAL) + end;
-        assert_eq!(response(valid.as_bytes(), 0), Ok(Vec::new()));
+        assert_eq!(response(valid.as_bytes(), 0, false), Ok(Vec::new()));
         let excess = hints.to_owned() + &valid;
-        assert_eq!(response(excess.as_bytes(), 0), Err(Error::Http));
+        assert_eq!(response(excess.as_bytes(), 0, false), Err(Error::Http));
         let large = format!(
             "HTTP/1.1 103 Early Hints\r\nX: {}\r\n\r\n",
             "x".repeat(MAX_HEAD_BYTES / 2)
         );
         let excess = large.repeat(2) + end;
-        assert_eq!(response(excess.as_bytes(), 0), Err(Error::Http));
-        assert_eq!(response(hints.as_bytes(), 0), Err(Error::Http));
+        assert_eq!(response(excess.as_bytes(), 0, false), Err(Error::Http));
+        assert_eq!(response(hints.as_bytes(), 0, false), Err(Error::Http));
     }
 }

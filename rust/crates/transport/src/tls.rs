@@ -15,15 +15,10 @@ use crate::rustls::{
 use crate::Error;
 
 pub(super) fn config(
-    client_pem: &[u8],
-    key_pem: &[u8],
-    server_der: &[u8],
+    server_der: Arc<[u8]>,
+    client: Option<(&[u8], &[u8])>,
 ) -> Result<Arc<ClientConfig>, Error> {
-    let chain = CertificateDer::pem_slice_iter(client_pem)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| Error::Credentials)?;
-    let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|_| Error::Credentials)?;
-    ParsedCertificate::try_from(&CertificateDer::from(server_der))
+    ParsedCertificate::try_from(&CertificateDer::from(server_der.as_ref()))
         .map_err(|_| Error::Credentials)?;
 
     // GameStream needs conventional TLS 1.2/1.3. Keep ring to avoid the
@@ -31,23 +26,32 @@ pub(super) fn config(
     #[allow(deprecated)]
     let provider = ring::default_provider();
     let verifier = PinnedServer {
-        leaf: server_der.into(),
+        leaf: server_der,
         algorithms: provider.signature_verification_algorithms,
     };
-    let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
+    let builder = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .map_err(|_| Error::Credentials)?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_client_auth_cert(chain, key)
-        .map_err(|_| Error::Credentials)?;
+        .with_custom_certificate_verifier(Arc::new(verifier));
+    let mut config = if let Some((client_pem, key_pem)) = client {
+        let chain = CertificateDer::pem_slice_iter(client_pem)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| Error::Credentials)?;
+        let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|_| Error::Credentials)?;
+        builder
+            .with_client_auth_cert(chain, key)
+            .map_err(|_| Error::Credentials)?
+    } else {
+        builder.with_no_client_auth()
+    };
     // Require a fresh certificate and handshake signature on every connection.
     config.resumption = Resumption::disabled();
     Ok(Arc::new(config))
 }
 
 struct PinnedServer {
-    leaf: Box<[u8]>,
+    leaf: Arc<[u8]>,
     algorithms: WebPkiSupportedAlgorithms,
 }
 
