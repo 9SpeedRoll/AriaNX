@@ -207,6 +207,294 @@ fn history(snapshots: &[&[Finger]]) -> Pads<Fake> {
 }
 
 #[test]
+fn natural_pan_batches_history_with_the_current_sample_without_losing_subpixels() {
+    let x = |v| finger(1, v, 360);
+    let mut p = history(&[&[x(320)], &[x(328)], &[x(331)], &[x(339)]]);
+    let opts = FrameOptions::default();
+    p.sample();
+    submit_at(&mut p, &opts, 0);
+    p.sample();
+    touch(&mut p, &[x(340)]);
+    // Default 0.993x speed retains the 0.86 px fraction for the next poll.
+    assert_eq!(submit_at(&mut p, &opts, 10).0, [Input::MouseMove(19, 0)]);
+    touch(&mut p, &[x(341)]);
+    assert_eq!(submit_at(&mut p, &opts, 11).0, [Input::MouseMove(1, 0)]);
+    assert!(submit_at(&mut p, &opts, 12).0.is_empty());
+}
+
+#[test]
+fn natural_pan_flushes_at_lift_before_tap_drag_and_scroll() {
+    let x = |v| finger(1, v, 360);
+    let b = finger(2, 400, 300);
+    let mut p = history(&[
+        &[x(320)],
+        &[x(328)],
+        &[x(330)],
+        &[],
+        &[x(330)],
+        &[],
+        &[x(340)],
+        &[x(348)],
+        &[x(352)],
+        &[x(352), b],
+        &[x(352), finger(2, 400, 360)],
+    ]);
+    let mut opts = FrameOptions::default();
+    opts.touch.mouse.speed_percent = 100;
+    p.sample();
+    submit_at(&mut p, &opts, 0);
+    p.sample();
+    assert_eq!(
+        submit_at(&mut p, &opts, 25).0,
+        [
+            Input::MouseMove(20, 0),
+            mouse(1, true),
+            mouse(1, false),
+            Input::MouseMove(24, 0),
+            Input::Scroll(-120)
+        ]
+    );
+}
+
+#[test]
+fn rejected_natural_pan_batch_retries_once_even_on_an_idle_poll() {
+    let x = |v| finger(1, v, 360);
+    let mut p = history(&[&[x(320)], &[x(328)], &[x(334)]]);
+    let opts = FrameOptions::default();
+    p.sample();
+    submit_at(&mut p, &opts, 0);
+    p.sample();
+    touch(&mut p, &[x(340)]);
+    let mut rejected = vec![];
+    assert!(!p.submit_frame(
+        30,
+        &opts,
+        |e| {
+            rejected.push(e);
+            false
+        },
+        |_| panic!()
+    ));
+    assert_eq!(rejected, [Input::MouseMove(19, 0)]);
+    assert_eq!(submit_at(&mut p, &opts, 31).0, rejected);
+    assert!(submit_at(&mut p, &opts, 32).0.is_empty());
+}
+
+#[test]
+fn natural_pan_flushes_before_a_held_drag_ends() {
+    let x = |v| finger(1, v, 360);
+    let mut p = history(&[&[x(329)], &[x(340)], &[]]);
+    let mut opts = FrameOptions::default();
+    opts.touch.mouse.speed_percent = 100;
+    p.sample();
+    touch(&mut p, &[x(320)]);
+    submit_at(&mut p, &opts, 0);
+    assert_eq!(submit_at(&mut p, &opts, 350).0, [mouse(1, true)]);
+    p.sample();
+    assert_eq!(
+        submit_at(&mut p, &opts, 370).0,
+        [Input::MouseMove(40, 0), mouse(1, false)]
+    );
+}
+
+#[test]
+fn rejected_natural_pan_never_replays_after_a_reserved_drag_release() {
+    let x = |v| finger(1, v, 360);
+    for lift_in_history in [false, true] {
+        let mut p = if lift_in_history {
+            history(&[&[x(329)], &[x(340)], &[]])
+        } else {
+            history(&[&[x(329)], &[x(340)]])
+        };
+        let mut opts = FrameOptions::default();
+        opts.touch.mouse.speed_percent = 100;
+        p.sample();
+        touch(&mut p, &[x(320)]);
+        submit_at(&mut p, &opts, 0);
+        assert_eq!(submit_at(&mut p, &opts, 350).0, [mouse(1, true)]);
+        p.sample();
+        let mut attempts = vec![];
+        assert!(!p.submit_frame(
+            370,
+            &opts,
+            |e| {
+                let reserved = e == mouse(1, false);
+                attempts.push(e);
+                reserved
+            },
+            |_| panic!()
+        ));
+        assert_eq!(attempts, [Input::MouseMove(40, 0), mouse(1, false)]);
+        assert_eq!(submit_at(&mut p, &opts, 380).0, []);
+        assert_eq!(submit_at(&mut p, &opts, 390).0, []);
+    }
+}
+
+#[test]
+fn rejected_natural_pan_keeps_moving_until_retry_or_release() {
+    let x = |v| finger(1, v, 360);
+    for release in [false, true] {
+        let mut p = history(&[&[x(329)], &[x(340)]]);
+        let mut opts = FrameOptions::default();
+        opts.touch.mouse.speed_percent = 100;
+        p.sample();
+        touch(&mut p, &[x(320)]);
+        submit_at(&mut p, &opts, 0);
+        assert_eq!(submit_at(&mut p, &opts, 350).0, [mouse(1, true)]);
+        p.sample();
+        for (time, pos) in [(360, 342), (370, 346)] {
+            touch(&mut p, &[x(pos)]);
+            assert!(!p.submit_frame(time, &opts, |_| false, |_| panic!()));
+        }
+        if release {
+            touch(&mut p, &[]);
+            let mut accepted = vec![];
+            assert!(!p.submit_frame(
+                380,
+                &opts,
+                |e| {
+                    if matches!(e, Input::MouseMove(..)) {
+                        return false;
+                    }
+                    accepted.push(e);
+                    true
+                },
+                |_| panic!()
+            ));
+            assert_eq!(accepted, [mouse(1, false)]);
+        } else {
+            assert_eq!(submit_at(&mut p, &opts, 380).0, [Input::MouseMove(52, 0)]);
+        }
+        assert_eq!(submit_at(&mut p, &opts, 390).0, []);
+    }
+}
+
+#[test]
+fn overflowing_natural_pan_owns_whole_pixels_even_when_its_flush_is_rejected() {
+    let x = |v| finger(1, v, 360);
+    for accepted in [true, false] {
+        let mut p = history(&[&[x(100)], &[x(700)]]);
+        let mut opts = FrameOptions::default();
+        opts.touch.size = [3840, 2160];
+        opts.touch.mouse.speed_percent = 100;
+        opts.touch.pointer.sensitivity[0] = 5.0;
+        p.sample();
+        submit_at(&mut p, &opts, 0);
+        p.sample();
+        touch(&mut p, &[x(1200)]);
+        let mut attempts = vec![];
+        let ok = p.submit_frame(
+            10,
+            &opts,
+            |e| {
+                attempts.push(e);
+                accepted
+            },
+            |_| panic!(),
+        );
+        assert_eq!(ok, accepted);
+        if accepted {
+            assert_eq!(
+                attempts,
+                [Input::MouseMove(18000, 0), Input::MouseMove(15000, 0)]
+            );
+        } else {
+            assert_eq!(attempts, [Input::MouseMove(18000, 0)]);
+            // The second packet is already accounted for in the bounded
+            // retry. Mouse must not independently resubmit those 15000 px.
+            assert_eq!(
+                submit_at(&mut p, &opts, 11).0,
+                [Input::MouseMove(i16::MAX, 0)]
+            );
+        }
+        assert_eq!(submit_at(&mut p, &opts, 12).0, []);
+    }
+}
+
+#[test]
+fn natural_pan_obeys_overlay_and_physical_mouse_boundaries() {
+    let x = |v| finger(1, v, 360);
+    let mut opts = FrameOptions::default();
+    opts.touch.mouse.speed_percent = 100;
+    let mut p = history(&[&[x(70)], &[x(90)], &[x(95)], &[x(211)], &[x(240)]]);
+    p.sample();
+    submit_at(&mut p, &opts, 0);
+    p.sample();
+    let sent = std::cell::RefCell::new(vec![]);
+    assert!(p.submit_frame(
+        10,
+        &opts,
+        |e| {
+            sent.borrow_mut().push(e);
+            true
+        },
+        |local| {
+            assert_eq!(local, LocalEvent::Gesture(Gesture::OpenOverlay));
+            assert_eq!(sent.borrow().as_slice(), [Input::MouseMove(50, 0)]);
+        }
+    ));
+    assert_eq!(
+        sent.into_inner(),
+        [Input::MouseMove(50, 0), Input::MouseMove(232, 0)]
+    );
+
+    let mut p = history(&[&[x(320)], &[x(330)], &[x(336)]]);
+    p.sample();
+    submit_at(&mut p, &opts, 0);
+    p.sample();
+    p.peripherals.movement = [0, 3];
+    touch(&mut p, &[x(340)]);
+    assert_eq!(
+        submit_at(&mut p, &opts, 10).0,
+        [
+            Input::MouseMove(32, 0),
+            Input::MouseMove(0, 6),
+            Input::MouseMove(8, 0)
+        ]
+    );
+}
+
+#[test]
+fn gaming_trackpad_keeps_each_pan_and_native_touch_keeps_each_contact() {
+    let x = |v| finger(1, v, 360);
+    for mode in [PointerMode::TrackpadGaming, PointerMode::MultiTouch] {
+        let mut opts = FrameOptions::default();
+        opts.touch.pointer.mode = mode;
+        opts.touch.mouse.speed_percent = 100;
+        let mut p = history(&[&[x(320)], &[x(330)], &[x(340)], &[]]);
+        p.sample();
+        submit_at(&mut p, &opts, 0);
+        p.sample();
+        let sent = submit_at(&mut p, &opts, 10).0;
+        if mode == PointerMode::TrackpadGaming {
+            assert_eq!(sent, [Input::MouseMove(20, 0), Input::MouseMove(20, 0)]);
+        } else {
+            assert!(matches!(
+                sent.as_slice(),
+                [
+                    Input::Touch {
+                        phase: TouchPhase::Down,
+                        ..
+                    },
+                    Input::Touch {
+                        phase: TouchPhase::Move,
+                        ..
+                    },
+                    Input::Touch {
+                        phase: TouchPhase::Move,
+                        ..
+                    },
+                    Input::Touch {
+                        phase: TouchPhase::Up,
+                        ..
+                    },
+                ]
+            ));
+        }
+    }
+}
+
+#[test]
 fn brief_one_and_two_finger_taps_survive_without_repeating_other_inputs() {
     let a = finger(1, 600, 350);
     let b = finger(2, 720, 400);

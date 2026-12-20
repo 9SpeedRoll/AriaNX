@@ -112,8 +112,52 @@ pub enum LocalEvent {
     },
 }
 
+/// Merge only already-quantized pan events. Mouse retains its subpixel
+/// remainder. Retry rejected motion only for the same uninterrupted pan.
+#[derive(Default)]
+struct Pan {
+    delta: [i16; 2],
+    rejected: bool,
+}
+
+impl Pan {
+    fn push(&mut self, dx: i16, dy: i16, send: &mut impl FnMut(Input) -> bool) -> bool {
+        let [x, y] = self.delta;
+        if let (Some(x), Some(y)) = (x.checked_add(dx), y.checked_add(dy)) {
+            self.delta = [x, y];
+        } else if self.flush(send) {
+            self.delta = [dx, dy];
+        } else {
+            // Under sustained backpressure keep at most one packet. Never
+            // leak unsent whole pixels back to Mouse's shared accumulator.
+            self.delta = [x.saturating_add(dx), y.saturating_add(dy)];
+            return false;
+        }
+        true
+    }
+
+    fn finish(&mut self, send: &mut impl FnMut(Input) -> bool) -> bool {
+        // A release may use reserved capacity even when motion was refused.
+        // Never move the cursor after a drop or block that release on retry.
+        let delivered = self.flush(send);
+        *self = Self::default();
+        delivered
+    }
+
+    fn flush(&mut self, send: &mut impl FnMut(Input) -> bool) -> bool {
+        let [x, y] = self.delta;
+        if self.rejected || ((x != 0 || y != 0) && !send(Input::MouseMove(x, y))) {
+            self.rejected = true;
+            return false;
+        }
+        self.delta = [0; 2];
+        true
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct State {
+    pan: Pan,
     usb: Usb,
     active: BTreeMap<u32, Finger>,
     pending: BTreeMap<u32, (Finger, TouchPhase)>,
@@ -253,7 +297,8 @@ impl<B: Backend> Pads<B> {
         self.state.previous = Some(mode);
         let raw = &self.peripherals;
         let state = &mut self.state;
-        let mut ok = true;
+        state.pan.rejected = false;
+        let mut ok = state.pan.flush(&mut send);
         let mut emit = |event| stream_input(event).is_some_and(&mut send);
         let keyboard = &mut self.input.keyboard;
         // Expire shortcut modifiers before processing new USB presses.
@@ -289,7 +334,7 @@ impl<B: Backend> Pads<B> {
                     },
                 );
                 if opened {
-                    return ok;
+                    return self.state.pan.finish(&mut send) && ok;
                 }
             }
         }
@@ -309,14 +354,21 @@ impl<B: Backend> Pads<B> {
         let raw = &self.peripherals;
         let state = &mut self.state;
         let mut ok = true;
-        let mut emit = |event| match event {
-            Event::Gesture(g) => {
-                local(LocalEvent::Gesture(g));
-                true
-            }
-            _ => stream_input(event).is_some_and(&mut send),
-        };
         let points = earlier.unwrap_or_else(|| raw.contacts());
+        // Keep gesture detection sample-accurate. Only the final relative
+        // packets of one uninterrupted Natural pan may share a send.
+        let batch = ctx.pointer.mode == PointerMode::TrackpadNatural
+            && !ctx.keyboard_open
+            && matches!(points, [p] if state.active.len() == 1 && state.active.contains_key(&p.id))
+            && state.captures.is_empty()
+            && state.pending.is_empty()
+            && (earlier.is_some()
+                || (state.pan.delta != [0; 2]
+                    && raw.previous_count == 0
+                    && raw.movement == [0; 2]));
+        if !batch {
+            ok &= state.pan.finish(&mut send);
+        }
         state.retain_held(points);
         state
             .captures
@@ -363,6 +415,24 @@ impl<B: Backend> Pads<B> {
         }
         let assist =
             !state.pinching && ctx.pointer.mode.mouse_assist(free.len(), ctx.keyboard_open);
+        let mut ordered = true;
+        let mut emit = |event| {
+            if batch {
+                if let Event::MouseMove(x, y) = event {
+                    ordered &= state.pan.push(x, y, &mut send);
+                    return true;
+                }
+                // Buttons, scroll and local actions are ordering barriers.
+                ordered &= state.pan.finish(&mut send);
+            }
+            match event {
+                Event::Gesture(g) => {
+                    local(LocalEvent::Gesture(g));
+                    true
+                }
+                _ => stream_input(event).is_some_and(&mut send),
+            }
+        };
         if earlier.is_none() {
             let pad = self
                 .samples
@@ -470,6 +540,10 @@ impl<B: Backend> Pads<B> {
                 ok &= self.input.poll_touch_hold(ctx, now_ms, &mut emit);
             }
         }
+        ok &= ordered;
+        if earlier.is_none() {
+            ok &= state.pan.flush(&mut send);
+        }
         // Pinches and virtual controls consume new contacts before Input::contact.
         if pinching || state.captures.len() > previous_captures {
             ok &= self
@@ -534,10 +608,12 @@ impl<B: Backend> Pads<B> {
         if let Some((base, last)) = self.state.base {
             let merged = virtual_pad.merge(base);
             if merged != last && self.input.controllers.announced(0) {
+                let ordered = self.state.pan.flush(&mut send);
                 if !send(Input::Controller(merged)) {
                     return false;
                 }
                 self.state.base = Some((base, merged));
+                return ordered;
             }
         }
         true
