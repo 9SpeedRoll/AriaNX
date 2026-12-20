@@ -85,11 +85,15 @@ fn udp() -> io::Result<()> {
 fn multicast_options() -> io::Result<()> {
     let socket = UdpSocket::bind(LOCAL)?;
     socket.set_multicast_ttl_v4(255)?;
-    socket.set_multicast_loop_v4(true)?;
-    if socket.multicast_ttl_v4()? != 255 || !socket.multicast_loop_v4()? {
-        return Err(io::Error::other(
-            "IPv4 multicast options did not round trip",
-        ));
+    if socket.multicast_ttl_v4()? != 255 {
+        return Err(io::Error::other("IPv4 multicast TTL did not round trip"));
+    }
+    // A no-op setter could otherwise pass with the default enabled.
+    for enabled in [false, true] {
+        socket.set_multicast_loop_v4(enabled)?;
+        if socket.multicast_loop_v4()? != enabled {
+            return Err(io::Error::other("IPv4 multicast loop did not round trip"));
+        }
     }
     Ok(())
 }
