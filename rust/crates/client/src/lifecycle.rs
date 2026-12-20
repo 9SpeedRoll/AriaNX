@@ -29,6 +29,35 @@ fn decide(events: u32) -> Action {
 }
 
 #[cfg(target_os = "horizon")]
+extern "C" {
+    fn artemis_lifecycle_begin();
+    fn artemis_lifecycle_end();
+}
+
+#[cfg(all(test, not(target_os = "horizon")))]
+use tests::mock::{artemis_lifecycle_begin, artemis_lifecycle_end};
+
+/// Keep this guard on the UI thread, declared before the stream pad owner.
+/// Reverse drop order restores the browser's pad IDs before resynchronization.
+#[must_use]
+pub(crate) struct Playback(std::marker::PhantomData<std::rc::Rc<()>>);
+
+impl Playback {
+    pub(crate) fn begin() -> Self {
+        // SAFETY: the caller runs on the UI thread with libnx initialized.
+        unsafe { artemis_lifecycle_begin() };
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        // SAFETY: the guard cannot move to another thread. libnx outlives it.
+        unsafe { artemis_lifecycle_end() }
+    }
+}
+
+#[cfg(target_os = "horizon")]
 pub(crate) fn poll() -> Action {
     extern "C" {
         fn artemis_lifecycle_poll() -> u32;
@@ -40,6 +69,47 @@ pub(crate) fn poll() -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "horizon"))]
+    pub(super) mod mock {
+        use std::cell::RefCell;
+        thread_local! {
+            pub(super) static TRACE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+        }
+
+        pub(crate) unsafe fn artemis_lifecycle_begin() {
+            TRACE.with_borrow_mut(|trace| trace.push("begin"));
+        }
+        pub(crate) unsafe fn artemis_lifecycle_end() {
+            TRACE.with_borrow_mut(|trace| trace.push("resync"));
+        }
+    }
+
+    #[cfg(not(target_os = "horizon"))]
+    #[test]
+    fn browser_resynchronizes_after_stream_pads_even_on_an_early_return() {
+        struct Pads;
+        impl Drop for Pads {
+            fn drop(&mut self) {
+                mock::TRACE.with_borrow_mut(|trace| trace.push("restore IDs"));
+            }
+        }
+        fn play(fail: bool) -> Result<(), ()> {
+            let _lifecycle = Playback::begin();
+            let _pads = Pads;
+            if fail {
+                return Err(());
+            }
+            Ok(())
+        }
+        for fail in [true, false] {
+            assert_eq!(play(fail).is_err(), fail);
+            mock::TRACE.with_borrow_mut(|trace| {
+                assert_eq!(trace.as_slice(), ["begin", "restore IDs", "resync"]);
+                trace.clear();
+            });
+        }
+    }
 
     const LIBRARY_APPLET: u32 = 4;
     const RESUME: u32 = 8;

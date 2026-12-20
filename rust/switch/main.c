@@ -80,6 +80,8 @@ enum {
     KeepStream = 16
 };
 static u32 events;
+static bool playing, background_pending;
+static u64 suppressed_buttons;
 
 static void on_applet_event(AppletHookType hook, void *unused) {
     (void)unused;
@@ -108,10 +110,20 @@ static void on_applet_event(AppletHookType hook, void *unused) {
 // return notifications are drained together. An exit request remains sticky.
 static u32 pump_events(void) {
     while (!(events & EventExit)) {
-        if (!appletMainLoop() || (events & EventExit)) {
-            events |= EventExit;
-            break;
+        // The pinned libnx appletMainLoop() processes just one notification.
+        // Drain a bounded batch so an exit queued behind a dock/focus change
+        // normally wins before another frame can be submitted.
+        for (unsigned i = 0; i < 32; ++i) {
+            u32 message;
+            if (R_FAILED(appletGetMessage(&message)))
+                break;
+            if (!appletProcessMessage(message) || (events & EventExit)) {
+                events |= EventExit;
+                break;
+            }
         }
+        if (events & EventExit)
+            break;
         AppletFocusState focus = appletGetFocusState();
         if (focus == AppletFocusState_Background)
             events |= EventBackground;
@@ -123,13 +135,37 @@ static u32 pump_events(void) {
     }
     u32 batch = events;
     events &= EventExit;
+    // The software keyboard drains browser input before returning. Preserve
+    // a real HOME/sleep event across that nested poll until the stream sees it.
+    if (playing && (batch & EventBackground))
+        background_pending = true;
     if (!(batch & EventExit) && console)
         consoleUpdate(console);
     return batch;
 }
 
+void artemis_lifecycle_begin(void) {
+    background_pending = false;
+    playing = true;
+}
+
+void artemis_lifecycle_end(void) {
+    playing = false;
+    background_pending = false;
+    if (events & EventExit)
+        return;
+    // Playback has its own PadState array. Synchronize the browser pad after
+    // playback restores its player-one and handheld IDs, including error paths.
+    padUpdate(&pad);
+    suppressed_buttons = padIsConnected(&pad) ? padGetButtons(&pad) : UINT64_MAX;
+}
+
 uint32_t artemis_lifecycle_poll(void) {
     u32 batch = pump_events();
+    if (background_pending) {
+        batch |= EventBackground;
+        background_pending = false;
+    }
 #if !ARTEMIS_END_STREAM_ON_FOCUS_LOSS
     batch |= KeepStream;
 #endif
@@ -198,10 +234,14 @@ uint64_t artemis_poll_input(void) {
     if (batch & EventExit)
         return UINT64_MAX;
     padUpdate(&pad);
-    // Consume the button that dismissed a keyboard or returned from HOME.
     if (batch & (EventBackground | EventLibraryApplet | EventResume))
+        suppressed_buttons = UINT64_MAX;
+    if (!padIsConnected(&pad))
         return 0;
-    return padGetButtonsDown(&pad);
+    // Drop the disconnect chord and applet dismissal buttons until each is
+    // released. Other controls remain usable while a button is held.
+    suppressed_buttons &= padGetButtons(&pad);
+    return padGetButtonsDown(&pad) & ~suppressed_buttons;
 }
 
 static int run_client(int argc, char **argv, AppletType type) {
