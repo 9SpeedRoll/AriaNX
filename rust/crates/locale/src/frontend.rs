@@ -205,6 +205,8 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "Scan again" => ["Relancer la recherche","Erneut suchen","Volver a buscar","Cerca di nuovo","再検索","다시 검색","Buscar novamente","Повторить поиск","重新搜索","重新搜尋"],
         "Select" => ["Sélectionner","Auswählen","Elegir","Seleziona","選択","선택","Selecionar","Выбрать","选择","選擇"],
         "Tabs" => ["Onglets","Tabs","Pestañas","Schede","タブ","탭","Abas","Вкладки","标签页","分頁"],
+        "Quit app" => ["Fermer l’appli","App beenden","Cerrar app","Chiudi app","アプリ終了","앱 종료","Fechar app","Закрыть","关闭应用","關閉應用"],
+        "Select the running app to quit it." => ["Sélectionnez l’appli en cours pour la fermer.","Zum Beenden die laufende App auswählen.","Selecciona la app en ejecución para cerrarla.","Seleziona l’app in esecuzione per chiuderla.","実行中のアプリを選択して終了してください。","실행 중인 앱을 선택하여 종료하세요.","Selecione o app em execução para fechá-lo.","Выберите запущенное приложение, чтобы закрыть его.","请选择正在运行的应用以将其关闭。","請選取執行中的應用程式以將其關閉。"],
         "Exit" => ["Quitter","Beenden","Salir","Esci","終了","종료","Sair","Выйти","退出","離開"],
         "Add" => ["Ajouter","Hinzufügen","Añadir","Aggiungi","追加","추가","Adicionar","Добавить","添加","新增"],
         "Search" => ["Chercher","Suchen","Buscar","Cerca","検索","검색","Buscar","Поиск","搜索","搜尋"],

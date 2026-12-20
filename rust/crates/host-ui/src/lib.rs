@@ -45,6 +45,14 @@ pub struct Connected<'a> {
 }
 
 impl<'a> Connected<'a> {
+    fn running(self, app: &App) -> bool {
+        app.id > 0
+            && self.info.current_game == app.id
+            && (app.uuid.is_empty()
+                || self.info.current_game_uuid.is_empty()
+                || app.uuid == self.info.current_game_uuid)
+    }
+
     // Check the full list, including entries hidden by search or title deduplication.
     fn unique_app(self, id: i32) -> Option<&'a App> {
         App::unique(self.apps, id)
@@ -744,7 +752,10 @@ impl Browser {
             self.notice = "No running app.";
             return None;
         }
-        let Some(app) = session.unique_app(app_id) else {
+        let Some(app) = session
+            .unique_app(app_id)
+            .filter(|app| session.running(app))
+        else {
             self.notice = "Invalid application ID.";
             return None;
         };

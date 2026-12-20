@@ -302,9 +302,7 @@ impl Browser {
                     }
                     Row::App(app) => {
                         item.favorite = host.is_some_and(|h| h.is_favorite(app.id));
-                        item.running = model
-                            .apps
-                            .is_some_and(|s| s.info.current_game == app.id && app.id > 0);
+                        item.running = model.apps.is_some_and(|s| s.running(app));
                         label(&app.name, 128)
                     }
                     Row::More(_) => "Load more apps".into(),
@@ -372,6 +370,8 @@ impl Browser {
             Page::Favorites => "B  Back     A  Launch     X  Shortcut     Y  Unstar",
             Page::Discovery if self.main_tabs.is_some() => "B  Back     A  Select     X  Add addresses     Y  Scan again",
             Page::Discovery => "B  Back     A  Add host     X  Add addresses     Y  Scan again",
+            Page::Applications if screen.rows.get(screen.selected).is_some_and(|row| row.running) =>
+                "B  Disconnect     A  Select     -  Quit app     X  Favorite     Y  Refresh     R3  Shortcut",
             Page::Applications => "B  Disconnect     A  Select     X  Favorite     Y  Refresh     ZL / ZR  Tabs     R3  Shortcut",
             Page::HostOptions => "B  Back     A  Select     ZL  Check host     R  New profile     Y  Edit     L  Rename     X  Delete profile",
             Page::HostSettings => "B  Back     A  Select     R  New profile     Y  Edit     L  Rename     X  Delete profile",
@@ -463,6 +463,21 @@ impl Browser {
             return self.input(keys, model);
         }
 
+        if self.page == Page::Applications && keys == MINUS {
+            // The protocol cancels a session, not an arbitrary process. A
+            // card shortcut may only refer to that exact running app.
+            let rows = self.rows(model);
+            let current = self.cursor(&rows);
+            let session = model.apps?;
+            if session.info.current_game != 0
+                && (screen.selected != current
+                    || !matches!((rows.get(current), screen.rows.get(current)), (Some(Row::App(app)), Some(tile)) if tile.running && session.running(app) && tile.label == label(&app.name,128)))
+            {
+                self.notice = "Select the running app to quit it.";
+                return None;
+            }
+            return self.quit(model);
+        }
         let direction = keys & (UP | DOWN | LEFT | RIGHT);
         if keys & B != 0 {
             self.sidebar_focus = Some(current_tab);

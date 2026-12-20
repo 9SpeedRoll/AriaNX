@@ -253,10 +253,7 @@ impl InputScreen<'_> {
             return true;
         }
         self.first = false;
-        let mut page = Page::rows(
-            "AriaNX-Rust",
-            [status, "L + R + Minus + Plus   Disconnect"],
-        );
+        let mut page = Page::rows("AriaNX-Rust", [status, "L + R + Minus + Plus   Disconnect"]);
         page.borealis_grey = self.grey;
         self.show(&page)
     }

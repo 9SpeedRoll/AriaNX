@@ -1456,3 +1456,40 @@ fn shortcut_from_app_grid_requires_confirmation_and_rechecks_identity() {
     fixture.info.paired = false;
     assert_eq!(ui.input(A, fixture.model()), Some(Effect::Disconnect));
 }
+
+#[test]
+fn minus_quits_only_the_selected_running_card_after_confirmation() {
+    let mut f = Fixture::new();
+    f.info.current_game = 1;
+    f.apps[0].uuid = "original".into();
+    f.info.current_game_uuid = "original".into();
+    let mut ui = Browser::default();
+    ui.connected(0);
+    let mut page = ui.display(f.model(), "");
+    assert!(page.footer.contains("-  Quit app"));
+    assert_eq!(ui.controller(MINUS, f.model(), &mut page), None);
+    let mut prompt = ui.display(f.model(), "");
+    assert!(prompt
+        .confirmation
+        .as_ref()
+        .unwrap()
+        .message
+        .contains("Title 01"));
+    assert_eq!(ui.controller(B, f.model(), &mut prompt), None);
+    f.info.current_game_uuid = "reused".into();
+    let mut page = ui.display(f.model(), "");
+    assert!(!page.footer.contains("Quit app"));
+    ui.controller(MINUS, f.model(), &mut page);
+    assert!(ui.display(f.model(), "").confirmation.is_none());
+    f.info.current_game_uuid.clear();
+    f.info.current_game = 2;
+    ui.controller(MINUS, f.model(), &mut page);
+    assert!(ui.display(f.model(), "").confirmation.is_none());
+    f.info.current_game = 1;
+    let mut page = ui.display(f.model(), "");
+    ui.controller(MINUS, f.model(), &mut page);
+    assert_eq!(
+        ui.controller(A, f.model(), &mut page),
+        Some(Effect::Quit { host: 0, app_id: 1 })
+    );
+}
