@@ -427,6 +427,9 @@ pub fn play(
         if network_tick.elapsed() >= Duration::from_secs(2) {
             network_tick = Instant::now();
             crate::switch::update_network(ui);
+            if measure {
+                video.waits.network(network_tick.elapsed());
+            }
             #[cfg(feature = "switch-remote")]
             if let Some(log) = logging {
                 log.netbird_pump(ui.library_mut());
@@ -581,7 +584,7 @@ pub fn play(
                     log.telemetry_with_waits(
                         &sample,
                         connection.take_input_dwell_us(),
-                        video.waits.take(),
+                        video.waits.take(sample.elapsed),
                     );
                 }
             }

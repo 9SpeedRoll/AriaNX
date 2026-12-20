@@ -31,12 +31,15 @@ enum Job {
     Stop,
 }
 
-/// Record only peak durations. Never retain controller values or input events.
+/// Keep aggregate timings only. Never retain controller values or input events.
 #[cfg(feature = "switch-media")]
 #[derive(Default)]
 pub(crate) struct StreamWaits {
     #[cfg(any(test, target_os = "horizon"))]
     previous_hid: Option<std::time::Duration>,
+    window_start: std::time::Duration,
+    polls: u64,
+    network_us: Option<u64>,
     hid_gap_us: Option<u64>,
     display_us: Option<[u64; 3]>,
 }
@@ -50,15 +53,22 @@ impl StreamWaits {
             let gap = now.saturating_sub(previous).as_micros() as u64;
             self.hid_gap_us = Some(self.hid_gap_us.unwrap_or(0).max(gap));
         }
+        self.polls += u64::from(sample.is_some());
         self.previous_hid = sample;
     }
 
-    pub(crate) fn take(&mut self) -> Self {
-        Self {
-            hid_gap_us: self.hid_gap_us.take(),
-            display_us: self.display_us.take(),
+    pub(crate) fn network(&mut self, duration: std::time::Duration) {
+        let us = duration.as_micros() as u64;
+        self.network_us = Some(self.network_us.unwrap_or(0).max(us));
+    }
+
+    pub(crate) fn take(&mut self, elapsed: std::time::Duration) -> Self {
+        let next = Self {
+            window_start: elapsed,
+            previous_hid: self.previous_hid,
             ..Self::default()
-        }
+        };
+        std::mem::replace(self, next)
     }
 
     pub(crate) fn observe(&mut self, fence_us: u64, acquire_us: u64, present_us: u64) {
@@ -231,11 +241,19 @@ impl Logging {
         let m = &sample.metrics;
         let s = &m.snapshot;
         let c = &sample.cadence;
+        // Use the full monotonic reporting window. Stalls lengthen the
+        // denominator even if the main thread couldn't run the logger.
+        let window = sample.elapsed.saturating_sub(waits.window_start);
+        let hz = if window.is_zero() {
+            0.0
+        } else {
+            waits.polls as f64 / window.as_secs_f64()
+        };
         let latency = m
             .host_latency_ms
             .map_or_else(|| "n/a".to_owned(), |ms| format!("{ms:.2}ms"));
         self.stream(Severity::Info, &format!(
-            "tick t={:.3}s rx={:.1} dfps={:.1} ren={:.1} mbps={:.2} bytes={} lost={} rejected={} discarded={} errors={} q={}/{} skip={} ovf={} empty={} hold={} wait={:.2}ms pipeline={:.2}ms hostLatency={} logSkipped={} cadence in={} decoded={} shown={} fresh={} maxGap={:.2}ms maxAge={:.2}ms hidGapMax={} inputQueueMax={} fenceMax={} acquireMax={} presentMax={}",
+            "tick t={:.3}s rx={:.1} dfps={:.1} ren={:.1} mbps={:.2} bytes={} lost={} rejected={} discarded={} errors={} q={}/{} skip={} ovf={} empty={} hold={} wait={:.2}ms pipeline={:.2}ms hostLatency={} logSkipped={} cadence in={} decoded={} shown={} fresh={} maxGap={:.2}ms maxAge={:.2}ms hidGapMax={} inputQueueMax={} fenceMax={} acquireMax={} presentMax={} window={}us polls={} hidHz={:.1} networkMax={}",
             sample.elapsed.as_secs_f64(), s.decode.received_fps, s.decode.decoded_fps,
             s.render.rendered_fps, s.pipeline.video_mbps, m.bytes, s.decode.network_dropped_frames,
             m.received.saturating_sub(m.accepted), m.discarded_packets, m.decode_errors,
@@ -244,7 +262,7 @@ impl Logging {
             latency, self.logs.take_skipped(), m.received, m.decoded, m.presented, c.fresh,
             c.draws.max_ms, c.age_max_ms, Micros(waits.hid_gap_us), Micros(input_us),
             Micros(waits.display_us.map(|v| v[0])), Micros(waits.display_us.map(|v| v[1])),
-            Micros(waits.display_us.map(|v| v[2]))
+            Micros(waits.display_us.map(|v| v[2])), window.as_micros(), waits.polls, hz, Micros(waits.network_us)
         ));
     }
 

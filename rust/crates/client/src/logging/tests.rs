@@ -293,7 +293,7 @@ fn playback_metrics_survive_both_redaction_passes() {
     let mut library = f.open();
     let mut logs = Logging::open(&library).unwrap();
     logs.set_recording(&mut library, true).unwrap();
-    let sample = Log {
+    let mut sample = Log {
         elapsed: std::time::Duration::from_secs(1),
         metrics: Metrics {
             host_latency_ms: Some(2.5),
@@ -311,12 +311,21 @@ fn playback_metrics_survive_both_redaction_passes() {
     waits.hid(Some(ms(900)));
     waits.observe(2100, 17, 0);
     waits.observe(75, 16715, 35);
-    logs.telemetry_with_waits(&sample, Some(7200), waits.take());
+    waits.network(ms(50));
+    waits.network(ms(1));
+    logs.telemetry_with_waits(&sample, Some(7200), waits.take(sample.elapsed));
     waits.hid(Some(ms(904)));
-    logs.telemetry_with_waits(&sample, None, waits.take());
-    assert_eq!(waits.take().hid_gap_us, None);
+    sample.elapsed = ms(3000);
+    logs.telemetry_with_waits(&sample, None, waits.take(sample.elapsed));
+    assert_eq!(waits.take(sample.elapsed).hid_gap_us, None);
     let preview = logs.review("1").unwrap();
     assert!(preview.body().contains("hostLatency=2.50ms logSkipped=0"));
+    assert!(preview
+        .body()
+        .contains("window=1000000us polls=4 hidHz=4.0 networkMax=50000us"));
+    assert!(preview
+        .body()
+        .contains("window=2000000us polls=1 hidHz=0.5 networkMax=n/a"));
     assert!(preview.body().contains(
         "hidGapMax=26000us inputQueueMax=7200us fenceMax=2100us acquireMax=16715us presentMax=35us"
     ));
