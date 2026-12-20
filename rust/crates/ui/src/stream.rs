@@ -87,7 +87,7 @@ impl Stream<'_> {
             if named {
                 format!("{:.0}%", value * 100.)
             } else {
-                format!("{}%", (value * 100.) as i32)
+                format!("{}%", (value * 100.).round() as i32)
             }
         };
         let upscaling = p.upscaling_mode != 0;
@@ -391,6 +391,15 @@ pub(crate) fn layouts(s: &settings::Settings) -> Vec<Label> {
 /// Call only after Screen::validate. Option indices are the visible order above.
 pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Effect, Error> {
     use Edit::*;
+    // Settings::set_rcas_strength and set_rumble_force store whole percent.
+    // Preserve the named profile's float and avoid losing a step at e.g. 53%.
+    let strength = |v: f32| {
+        if named {
+            v
+        } else {
+            ((v + f32::EPSILON) * 100.).floor() / 100.
+        }
+    };
     match (f, e) {
         (Fps, Select(i)) if named => (p.fps, p.client_refresh_rate_x100, _) = FRAME_RATE_PRESETS[i],
         (Fps, Select(i)) => p.fps = FRAME_RATES[i],
@@ -408,7 +417,7 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
         (Upscaling, Select(i)) => p.upscaling_mode = MODES[i],
         (FsrPreset, Select(i)) => p.set_fsr_preset(i as i32),
         (Rcas, Toggle(v)) => p.rcas = v,
-        (RcasStrength, Slide(v)) => p.rcas_strength = v,
+        (RcasStrength, Slide(v)) => p.rcas_strength = strength(v),
         (AudioBackend, Select(_)) => p.audio_backend = settings::AudioBackend::Audren,
         (Sops, Toggle(v)) => p.sops = v,
         (PlayAudio, Toggle(v)) => p.play_audio_on_pc = v,
@@ -472,7 +481,7 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
         (SwapXy, Toggle(v)) => p.swap_ui_xy = v,
         (DeadzoneLeft, Number(n)) => p.deadzone_left = n.min(100) as f32 / 100.,
         (DeadzoneRight, Number(n)) => p.deadzone_right = n.min(100) as f32 / 100.,
-        (Rumble, Slide(v)) => p.rumble_force = v,
+        (Rumble, Slide(v)) => p.rumble_force = strength(v),
         (SwapStick, Toggle(v)) => p.swap_stick_to_dpad = v,
         (KeyboardType, Select(i)) => {
             p.keyboard_type = i as i32;

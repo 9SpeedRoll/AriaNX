@@ -60,6 +60,37 @@ impl Drop for Harness {
 }
 
 #[test]
+fn global_strength_percentages_match_saved_values_while_profiles_keep_precision() {
+    use artemis_ui::{Edit::Slide, Page, ProfileEditor, SettingsPage};
+    let mut h = Harness::new("strength");
+    let catalog = artemis_locale::Catalog::new("en-US", "").unwrap();
+    h.s.stream.rcas = true;
+    let caps = Capabilities::default();
+    let mut profile = ProfileEditor::create(&h.s, caps);
+    for (page, field) in [(Page::Video, RcasStrength), (Page::Controls, Rumble)] {
+        profile.apply(field, Slide(0.409)).unwrap();
+        let mut editor = SettingsPage::new(&mut h.s, page, caps);
+        for n in 0..=100 {
+            let progress = n as f32 / 100.;
+            editor.apply(field, Slide(progress)).unwrap();
+            let row = editor.screen();
+            assert_eq!(
+                row.row(field).unwrap().detail(&catalog),
+                Some(format!("{n}%"))
+            );
+        }
+        editor.apply(field, Slide(0.409)).unwrap();
+    }
+    assert_eq!(profile.draft().rcas_strength, 0.409);
+    assert_eq!(profile.draft().rumble_force, 0.409);
+    h.s.save(&h.home).unwrap();
+    for settings in [&h.s, &Settings::load(&h.home).unwrap()] {
+        assert_eq!(settings.stream.rcas_strength, 0.40);
+        assert_eq!(settings.stream.rumble_force, 0.40);
+    }
+}
+
+#[test]
 fn global_navigation_keyboard_modal_and_save() {
     let mut h = Harness::new("global");
     let mut m = h.settings();
