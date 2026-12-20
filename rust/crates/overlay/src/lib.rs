@@ -29,7 +29,6 @@ pub enum Page {
     Display,
     Performance,
     Disconnect,
-    Confirm { quit: bool },
     Mouse,
     Keyboard,
     Closed,
@@ -453,7 +452,7 @@ impl Overlay {
             .any(|row| row.enabled && row.action == a)
     }
 
-    /// Ignores hidden, stale and disabled actions, including forged confirmations.
+    /// Ignores hidden, stale and disabled actions, including unauthorized quit requests.
     pub fn activate(&mut self, a: Action) -> Vec<Effect> {
         use Action::*;
         if !self.enabled(a) {

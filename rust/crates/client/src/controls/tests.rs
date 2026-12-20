@@ -1018,18 +1018,68 @@ fn negotiated_commands_replace_the_browser_order_and_revoke_old_grants() {
 }
 
 #[test]
-fn negotiated_server_change_dismisses_stale_confirmation() {
+fn default_stream_touchpad_moves_and_clicks_without_opening_any_menu() {
+    let mut r = Rig::new(Settings::default());
+    let info = r.menu.host.info().clone();
+    r.menu.install_negotiated_info(&info);
+    r.frame([]);
+    let mut sample = Peripherals::default();
+    for x in [
+        Some(300),
+        Some(301),
+        Some(305),
+        Some(326),
+        Some(350),
+        None,
+        Some(350),
+        None,
+    ] {
+        sample.touch_count = u32::from(x.is_some());
+        sample.touches[0] = artemis_pad::Finger {
+            id: 0,
+            x: x.unwrap_or_default(),
+            y: 340,
+        };
+        r.pad.1.set(sample);
+        assert_eq!(r.frame([]), Outcome::Continue);
+        assert!(!r.menu.visible());
+    }
+    r.now += 250;
+    r.frame([]);
+    let packets = r.sink.packets.borrow();
+    assert!(packets
+        .iter()
+        .any(|p| matches!(p, Input::MouseMove(x, 0) if *x > 0)));
+    for pressed in [true, false] {
+        assert!(packets.contains(&Input::MouseButton { button: 1, pressed }));
+    }
+    assert!(!packets
+        .iter()
+        .any(|p| matches!(p, Input::Touch { .. } | Input::MousePosition { .. })));
+}
+
+#[test]
+fn default_mouse_action_opens_directly_without_a_binding() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    let page = r.menu.page().unwrap();
+    assert_eq!(page.rows[1].label, "Mouse controls");
+    assert!(page.rows[1].detail.is_empty());
+    r.press(Down);
+    r.press(A);
+    assert_eq!(r.menu.model.page(), Page::Mouse);
+}
+
+#[test]
+fn negotiated_server_change_blocks_held_quit_input() {
     let mut r = Rig::new(Settings::default());
     r.open();
     r.press(Lb);
     r.press(Down);
-    r.press(A);
-    assert_eq!(r.menu.model.page(), Page::Confirm { quit: true });
     let mut info = r.menu.host.info().clone();
     info.hostname = "Fresh host".into();
     r.menu.install_negotiated_info(&info);
     assert_eq!(r.menu.model.page(), Page::Disconnect);
-    r.activate(Action::Confirm { quit: true });
     assert_eq!(r.frame([A]), Outcome::Continue);
     assert!(r.host.0.lock().unwrap().is_empty());
 }
@@ -1086,9 +1136,6 @@ fn confirmed_quit_is_only_an_intent_even_during_shutdown() {
         if quit {
             r.press(Down);
         }
-        r.press(A);
-        assert_eq!(r.menu.model.page(), Page::Confirm { quit });
-        r.press(Down);
         assert_eq!(r.frame([A]), Outcome::Disconnect { quit });
         assert!(r.host.0.lock().unwrap().is_empty());
         r.menu.shutdown(|| {}).unwrap();

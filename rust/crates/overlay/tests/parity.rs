@@ -420,35 +420,24 @@ fn performance_skips_read_only_rows_and_gates_benchmark_export() {
 }
 
 #[test]
-fn disconnect_defaults_to_cancel_and_honors_current_quit_policy() {
-    let mut s = Settings::default();
-    s.global.show_performance_tab = false;
-    s.stream.terminate_app_on_disconnect = true;
-    let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
-    m.select_tab(Page::Display);
-    m.press(Rb);
-    assert_eq!(m.page(), Page::Disconnect);
-    assert!(m.activate(Confirm { quit: true }).is_empty());
-    m.press(A);
-    assert_eq!(m.page(), Page::Confirm { quit: false });
-    assert_eq!(m.focused(), Some(Action::Back));
-    m.press(A);
-    assert_eq!(m.page(), Page::Disconnect);
-    m.caps.can_quit = true;
-    m.press(A);
-    assert_eq!(m.page(), Page::Confirm { quit: true });
-    m.press(Down);
-    m.caps.can_quit = false;
-    assert!(m.activate(Confirm { quit: true }).is_empty());
-    m.press(B);
-    m.press(A);
-    m.press(Down);
-    assert_eq!(
-        m.press(A),
-        [Effect::ReleaseInput, Effect::Disconnect { quit: false }]
-    );
-    assert_eq!(m.page(), Page::Closed);
-    assert!(m.press(A).is_empty());
+fn disconnect_acts_on_first_press_and_honors_current_quit_policy() {
+    for allowed in [false, true] {
+        let mut s = Settings::default();
+        s.global.show_performance_tab = false;
+        s.stream.terminate_app_on_disconnect = true;
+        let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
+        m.select_tab(Page::Display);
+        m.press(Rb);
+        assert_eq!(m.page(), Page::Disconnect);
+        m.caps.can_quit = allowed;
+        assert!(m.activate(Confirm { quit: !allowed }).is_empty());
+        assert_eq!(
+            m.press(A),
+            [Effect::ReleaseInput, Effect::Disconnect { quit: allowed }]
+        );
+        assert_eq!(m.page(), Page::Closed);
+        assert!(m.press(A).is_empty());
+    }
 }
 
 #[test]
@@ -456,7 +445,6 @@ fn explicit_quit_is_distinct_from_detaching() {
     let mut m = menu();
     m.caps.can_quit = true;
     m.select_tab(Page::Disconnect);
-    m.activate(Open(Page::Confirm { quit: true }));
     assert_eq!(
         m.activate(Confirm { quit: true }),
         [Effect::ReleaseInput, Effect::Disconnect { quit: true }]

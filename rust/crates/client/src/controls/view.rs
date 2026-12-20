@@ -36,7 +36,6 @@ fn title(page: Page) -> &'static str {
         Page::Shortcuts => "Host shortcuts",
         Page::Display => "Display",
         Page::Disconnect => "Disconnect",
-        Page::Confirm { .. } => "Confirm disconnect",
         Page::Mouse => "Mouse controls",
         Page::Keyboard => "Keyboard",
         Page::Closed => "",
@@ -194,9 +193,7 @@ impl View {
                 rows.into_iter().map(|row| {
                     let detail = match row.action {
                         Action::GuideButtons => binding(&live.guide_buttons),
-                        Action::MouseButtons | Action::Open(Page::Mouse) => {
-                            binding(&live.mouse_buttons)
-                        }
+                        Action::MouseButtons => binding(&live.mouse_buttons),
                         _ => row.detail,
                     };
                     display::Row {

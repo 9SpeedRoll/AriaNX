@@ -81,11 +81,7 @@ impl Overlay {
         match self.page {
             Page::Quick => vec![
                 row(Open(Page::Keyboard), "Show keyboard", ""),
-                row(
-                    Open(Page::Mouse),
-                    "Mouse controls",
-                    buttons(&l.mouse_buttons),
-                ),
+                row(Open(Page::Mouse), "Mouse controls", ""),
                 shortcut(pad::MOVE_LEFT),
                 shortcut(pad::MOVE_RIGHT),
                 slider(
@@ -376,7 +372,7 @@ impl Overlay {
             Page::Disconnect => {
                 let quit = self.can_quit() && p.terminate_app_on_disconnect;
                 let mut rows = vec![row(
-                    Open(Page::Confirm { quit }),
+                    Confirm { quit },
                     "Disconnect",
                     if quit {
                         "Also quit the host app"
@@ -385,33 +381,10 @@ impl Overlay {
                     },
                 )];
                 if self.can_quit() && !quit {
-                    rows.push(row(
-                        Open(Page::Confirm { quit: true }),
-                        "Disconnect and quit app",
-                        "",
-                    ));
+                    rows.push(row(Confirm { quit: true }, "Disconnect and quit app", ""));
                 }
                 rows
             }
-            Page::Confirm { quit } => vec![
-                row(Back, "Cancel", ""),
-                Row {
-                    enabled: !quit || self.can_quit(),
-                    ..row(
-                        Confirm { quit },
-                        if quit {
-                            "Disconnect and quit the host app?"
-                        } else {
-                            "Disconnect from the stream?"
-                        },
-                        if quit {
-                            "Unsaved progress may be lost"
-                        } else {
-                            "The host app will keep running"
-                        },
-                    )
-                },
-            ],
             Page::Mouse | Page::Keyboard | Page::Closed => vec![],
         }
     }

@@ -151,9 +151,6 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub(crate) fn install_negotiated_info(&mut self, info: &artemis_host::ServerInfo) {
         self.host.install_negotiated_info(info);
         self.model.update_server(info);
-        if matches!(self.model.page(), Page::Confirm { .. }) {
-            self.model.back();
-        }
         if self.visible() {
             self.view.reset_input();
             self.wait_neutral = true;
