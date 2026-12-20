@@ -3,7 +3,7 @@
 
 // One default window. Rust enforces exclusive ownership across resize and Drop.
 static Framebuffer fb;
-static bool fonts;
+static bool fonts, touch_enabled;
 static PlFontData cache[PlSharedFontType_Total];
 static bool queried[PlSharedFontType_Total];
 
@@ -24,7 +24,12 @@ Result ad_open(u32 width, u32 height) {
         framebufferClose(&fb);
         return rc;
     }
-    hidInitializeTouchScreen();
+    // libnx hidInitializeTouchScreen aborts on a failed ActivateTouchScreen.
+    // Use the same HID command as the stream pad adapter. The framebuffer
+    // and gamepad remain usable if this optional service is unavailable.
+    u64 aruid = appletGetAppletResourceUserId();
+    rc = serviceDispatchIn(hidGetServiceSession(), 11, aruid, .in_send_pid = true);
+    touch_enabled = R_SUCCEEDED(rc);
     fonts = R_SUCCEEDED(plInitialize(PlServiceType_User));
     return 0;
 }
@@ -33,6 +38,7 @@ void ad_close(void) {
     framebufferClose(&fb);
     if (fonts) plExit();
     fonts = false;
+    touch_enabled = false;
     memset(queried, 0, sizeof(queried));
 }
 
@@ -56,6 +62,7 @@ void ad_present(const u8 *rgba, u32 width, u32 height) {
 }
 
 int ad_touch(u32 *x, u32 *y, u32 *finger) {
+    if (!touch_enabled) return -1;
     HidTouchScreenState state;
     if (!hidGetTouchScreenStates(&state, 1)) return -1;
     if (state.count == 1) {

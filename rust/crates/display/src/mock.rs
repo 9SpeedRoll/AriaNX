@@ -15,6 +15,7 @@ struct State {
     wrong_thread: bool,
     fail: bool,
     closes: u32,
+    touch_unavailable: bool,
     touch: Option<(u32, u32, u32)>,
     cancel: bool,
 }
@@ -65,6 +66,9 @@ extern "C" fn ad_font(_: u32, _: *mut u32) -> *const u8 {
 extern "C" fn ad_present(_: *const u8, _: u32, _: u32) {}
 #[no_mangle]
 unsafe extern "C" fn ad_touch(x: *mut u32, y: *mut u32, finger: *mut u32) -> i32 {
+    if NX.get().touch_unavailable {
+        return -1;
+    }
     if let Some((a, b, id)) = NX.get().touch {
         *x = a;
         *y = b;
@@ -109,6 +113,11 @@ fn window_lifecycle_keyboard_and_touch() {
     assert_eq!(Display::new().err(), Some(Error::InUse));
     assert_eq!(ui.mode(), Mode::Handheld);
     let mut page = Page::text("Artemis", "One\nTwo");
+    change(|s| s.touch_unavailable = true);
+    assert_eq!(ui.poll(&mut page, 0), None);
+    assert_eq!(ui.poll(&mut page, 2), Some(Action::Back));
+    assert!(NX.get().open);
+    change(|s| s.touch_unavailable = false);
     assert_eq!(ui.poll(&mut page, 0), None);
     change(|s| s.touch = Some((100, 200, 8)));
     assert_eq!(ui.poll(&mut page, 0), None);
