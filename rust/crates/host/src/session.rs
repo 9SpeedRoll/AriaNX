@@ -86,6 +86,11 @@ pub fn parse_launch(xml: &str, route: Route, http_port: u16) -> Result<Session, 
     let advertised = rtsp_authority_port(authority)?;
     let remote_rtsp_port = advertised.unwrap_or(default_port);
     let url = match route {
+        // common-c parses the final colon as a port, even inside a
+        // bracketed IPv6 literal. Supply the effective port explicitly.
+        Route::Direct if advertised.is_none() => {
+            format!("{scheme}://{authority}:{remote_rtsp_port}{tail}")
+        }
         Route::Direct => url,
         Route::Loopback => format!("{scheme}://127.0.0.1:{remote_rtsp_port}{tail}"),
         Route::NetBird => format!("{scheme}://127.0.0.1:{RTSP_PORT}{tail}"),

@@ -552,7 +552,7 @@ impl<T: Transport> Connected<T> {
             return Err("Quit the current application before launching another".into());
         }
         let request = Request::launch(&self.info, options, key, common_query, route)?;
-        let session = host::parse_launch(
+        let mut session = host::parse_launch(
             &self.endpoint.text(
                 &Interruptible(&self.transport, cancel),
                 Some(self.info.https_port),
@@ -565,6 +565,28 @@ impl<T: Transport> Connected<T> {
         // preparing its local RTSP listener fails below.
         self.info.current_game = options.app_id;
         accepted();
+        // Connection.c falls back to 48010 without a URL. A direct host
+        // or mirrored tunnel with a custom base needs the offset port even
+        // when /resume omits sessionUrl0. NetBird keeps its fixed listener.
+        let port = session.remote_rtsp_port;
+        if session.url.is_none() && route != Route::NetBird && port != artemis_remote::ports::RTSP {
+            // Match performRtspHandshake's URL scheme on older GFE builds.
+            let enet = (5..=7).contains(&self.info.major_version)
+                && self
+                    .info
+                    .app_version
+                    .split('.')
+                    .nth(2)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .is_some_and(|build| build < 404);
+            let scheme = if enet { "rtspru" } else { "rtsp" };
+            let host = self.stream_address();
+            session.url = Some(if host.contains(':') {
+                format!("{scheme}://[{host}]:{port}")
+            } else {
+                format!("{scheme}://{host}:{port}")
+            });
+        }
         if let Some(path) = &self.endpoint.direct_path {
             path.checked_ip()?;
         }

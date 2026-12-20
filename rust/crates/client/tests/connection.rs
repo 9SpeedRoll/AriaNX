@@ -25,16 +25,29 @@ impl VideoRenderer for Probe {
     }
 }
 
-struct Fixture(u16);
+enum Fixture {
+    Launch(u16),
+    ResumeWithoutUrl,
+}
 impl Transport for Fixture {
     fn send(&self, _: &str, request: &artemis_host::Request) -> Result<Vec<u8>> {
         if request.path.starts_with("/serverinfo?") {
-            return Ok(include_bytes!("../../host/tests/server.xml").to_vec());
+            let info = include_str!("../../host/tests/server.xml");
+            return Ok(match self {
+                Self::Launch(_) => info.as_bytes().to_vec(),
+                Self::ResumeWithoutUrl => info
+                    .replace("0</currentgame>", "11</currentgame>")
+                    .into_bytes(),
+            });
         }
         if request.path.starts_with("/applist?") {
             assert!(request.https);
             return Ok(br#"<root status_code="200"><App><ID>11</ID><AppTitle>Test</AppTitle></App></root>"#.to_vec());
         }
+        let Self::Launch(port) = self else {
+            assert!(request.https && request.path.starts_with("/resume?"));
+            return Ok(br#"<root status_code="200"><resume>1</resume></root>"#.to_vec());
+        };
         assert!(request.https && request.path.starts_with("/launch?"));
         assert!(request.path.contains("&appid=11&"));
         assert!(request.path.contains("&rikeyid=0&"));
@@ -47,7 +60,7 @@ impl Transport for Fixture {
             .next()
             .unwrap();
         assert!(key.len() == 32 && key.bytes().all(|c| c.is_ascii_hexdigit()));
-        Ok(format!(r#"<root status_code="200"><gamesession>1</gamesession><sessionUrl0>rtsp://127.0.0.1:{}</sessionUrl0></root>"#, self.0).into_bytes())
+        Ok(format!(r#"<root status_code="200"><gamesession>1</gamesession><sessionUrl0>rtsp://127.0.0.1:{port}</sessionUrl0></root>"#).into_bytes())
     }
 }
 
@@ -84,7 +97,7 @@ fn relay_without_a_stream_lease_never_reaches_rtsp() {
     )
     .unwrap();
     let client = endpoint
-        .connect(Fixture(listener.local_addr().unwrap().port()))
+        .connect(Fixture::Launch(listener.local_addr().unwrap().port()))
         .unwrap();
     let mut owner = Connection::start(client, request(), Discard, Discard).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -125,7 +138,7 @@ fn cancellation_after_launch_or_resume_preserves_only_accepted_apps_for_exit() {
                         .into_bytes(),
                 );
             }
-            Fixture(48010).send(url, request)
+            Fixture::Launch(48010).send(url, request)
         }
         fn send_cancellable(
             &self,
@@ -158,13 +171,21 @@ fn cancellation_after_launch_or_resume_preserves_only_accepted_apps_for_exit() {
 
 #[test]
 fn rejected_native_start_is_joined_and_can_be_retried() {
-    for input_only in [false, true] {
+    // Run serially: the native library has one process-global connection.
+    for (input_only, resume) in [(false, false), (true, false), (false, true)] {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         assert_ne!(port, 48010);
         listener.set_nonblocking(true).unwrap();
-        let endpoint = Endpoint::direct("127.0.0.1".parse().unwrap());
-        let client = endpoint.connect(Fixture(port)).unwrap();
+        let client = if resume {
+            // Exercise the real common-c RTSP dial after a successful host
+            // resume with no session URL on a non-default GameStream base.
+            Endpoint::direct(format!("127.0.0.1:{}", port - 21).parse().unwrap())
+                .connect(Fixture::ResumeWithoutUrl)
+        } else {
+            Endpoint::direct("127.0.0.1".parse().unwrap()).connect(Fixture::Launch(port))
+        }
+        .unwrap();
         let req = request();
         let mut owner = if input_only {
             Connection::start(client, req, Discard, Discard)
@@ -199,7 +220,10 @@ fn rejected_native_start_is_joined_and_can_be_retried() {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(options, "no RTSP request after launch");
+        assert!(
+            options,
+            "no RTSP request on the selected port (resume={resume})"
+        );
         assert!(owner.features().is_none());
         assert!(owner.stop().is_err());
         assert!(owner.host_accepted());

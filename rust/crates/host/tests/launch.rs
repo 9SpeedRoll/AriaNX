@@ -93,6 +93,21 @@ fn rtsp_authority_handles_ipv6_path_and_custom_ports() {
         mirror.url.as_deref(),
         Some("rtspenc://127.0.0.1:49020/stream?x=2")
     );
+    for (url, expected) in [
+        (
+            "rtspenc://[::1]/stream?x=2",
+            "rtspenc://[::1]:49010/stream?x=2",
+        ),
+        (
+            "rtspru://pc.local/session",
+            "rtspru://pc.local:49010/session",
+        ),
+    ] {
+        assert_eq!(
+            session(url, Route::Direct).unwrap().url.as_deref(),
+            Some(expected)
+        );
+    }
     let url = "rtspru://pc.local/session";
     assert_eq!(session(url, Route::NetBird).unwrap().remote_rtsp_port, 0);
     assert_eq!(

@@ -241,6 +241,98 @@ fn netbird_routes_metadata_launch_and_resume_to_the_advertised_ports() {
 }
 
 #[test]
+fn resume_without_a_url_uses_the_selected_rtsp_listener() {
+    use artemis_client::control::Relay;
+    use artemis_host::{LaunchOptions, Route};
+    use std::sync::{Arc, Mutex};
+
+    struct Resume(&'static str);
+    impl Transport for Resume {
+        fn send(&self, _: &str, request: &Request) -> Result<Vec<u8>> {
+            if request.path.starts_with("/serverinfo?") {
+                return Ok(INFO
+                    .replace("0</currentgame>", "9</currentgame>")
+                    .replace("7.1.431.-1", self.0)
+                    .into_bytes());
+            }
+            assert!(request.https);
+            if request.path.starts_with("/applist?") {
+                return Ok(br#"<root status_code="200"><App><ID>9</ID><AppTitle>Game</AppTitle></App></root>"#.to_vec());
+            }
+            assert!(request.path.starts_with("/resume?"));
+            Ok(br#"<root status_code="200"><resume>1</resume></root>"#.to_vec())
+        }
+    }
+    #[derive(Default)]
+    struct Listener(Mutex<Option<(u16, u16)>>);
+    impl Relay for Listener {
+        fn map_tcp(&self, local: u16, remote: u16) -> Result<()> {
+            *self.0.lock().unwrap() = Some((local, remote));
+            Ok(())
+        }
+    }
+    let options = LaunchOptions {
+        app_id: 9,
+        width: 1280,
+        height: 720,
+        fps: 60,
+        ..Default::default()
+    };
+    // common-c falls back to 48010 only. A mirrored VPN port must match
+    // the local listener; NetBird always exposes 48010 to the engine.
+    for (route, address, version, expected, last_mapping) in [
+        (
+            Route::Direct,
+            "pc:50005",
+            "7.1.431.-1",
+            Some("rtsp://pc:50026"),
+            None,
+        ),
+        (
+            Route::Direct,
+            "[::1]:50005",
+            "7.1.431.-1",
+            Some("rtsp://[::1]:50026"),
+            None,
+        ),
+        (
+            Route::Direct,
+            "pc:50005",
+            "7.1.402.0",
+            Some("rtspru://pc:50026"),
+            None,
+        ),
+        (Route::Direct, "pc", "7.1.431.-1", None, None),
+        (
+            Route::Loopback,
+            "pc:50005",
+            "7.1.431.-1",
+            Some("rtsp://127.0.0.1:50026"),
+            Some((50026, 50026)),
+        ),
+        (
+            Route::NetBird,
+            "pc:50005",
+            "7.1.431.-1",
+            None,
+            Some((48010, 50026)),
+        ),
+    ] {
+        let relay = Arc::new(Listener::default());
+        let addr = address.parse().unwrap();
+        let endpoint = if route == Route::Direct {
+            Endpoint::direct(addr)
+        } else {
+            Endpoint::tunneled(addr, route, relay.clone()).unwrap()
+        };
+        let mut host = endpoint.connect(Resume(version)).unwrap();
+        let session = host.launch(&options, &[1; 16], "").unwrap();
+        assert_eq!(host.stream_server(&session).session_url, expected);
+        assert_eq!(*relay.0.lock().unwrap(), last_mapping);
+    }
+}
+
+#[test]
 fn restart_and_exit_reject_idle_reassigned_and_unpaired_apps() {
     use artemis_client::launch::Launch;
     use artemis_host::App;
