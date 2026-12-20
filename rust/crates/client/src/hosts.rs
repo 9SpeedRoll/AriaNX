@@ -18,6 +18,8 @@ use artemis_ui::Effect;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
+mod add;
+pub(crate) use add::{AddInput, Addition};
 mod reassociate;
 pub(crate) use reassociate::{RouteReview, VerifiedRoute};
 
@@ -27,6 +29,26 @@ pub struct Library {
     pub hosts: HostLibrary,
     pub profiles: ProfileStore,
     pub mesh: Mesh,
+}
+
+fn check_bindings(hosts: &HostLibrary, host: &Host) -> Result<()> {
+    // HostLibrary merges endpoint extras by address. Prevent an unauthenticated
+    // lookup from replacing a stored peer ID or converting a LAN target.
+    for (i, endpoint) in host.endpoints.iter().enumerate() {
+        let expected = binding(endpoint)?;
+        let address: Address = endpoint.address.parse()?;
+        let saved = hosts.list().iter().flat_map(|h| &h.endpoints);
+        for old in saved.chain(&host.endpoints[..i]) {
+            if old.address.parse::<Address>().is_ok_and(|a| {
+                // A provider owns the host, including nonstandard HTTP ports.
+                wake_key(a.host()) == wake_key(address.host())
+            }) && binding(old)? != expected
+            {
+                return Err("Host address already belongs to a different route".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Library {
@@ -82,22 +104,7 @@ impl Library {
 
     pub fn remember(&mut self, mut host: Host) -> Result<usize> {
         host.ensure_endpoints();
-        // HostLibrary merges endpoint extras by address. Prevent an unauthenticated
-        // lookup from replacing a stored peer ID or converting a LAN target.
-        for (i, endpoint) in host.endpoints.iter().enumerate() {
-            let expected = binding(endpoint)?;
-            let address: Address = endpoint.address.parse()?;
-            let saved = self.hosts.list().iter().flat_map(|h| &h.endpoints);
-            for old in saved.chain(&host.endpoints[..i]) {
-                if old.address.parse::<Address>().is_ok_and(|a| {
-                    a.host().eq_ignore_ascii_case(address.host())
-                        && a.http_port() == address.http_port()
-                }) && binding(old)? != expected
-                {
-                    return Err("Host address already belongs to a different route".into());
-                }
-            }
-        }
+        check_bindings(&self.hosts, &host)?;
         let mut hosts = self.hosts.clone();
         let index = hosts
             .upsert(host)
@@ -796,6 +803,9 @@ mod tests {
                     allowed_ips: "192.0.2.0/24",
                 };
             }
+            if self.id == ProviderId::Tailscale {
+                return Table::Tailscale(&self.peers);
+            }
             Table::NetBird(&self.peers)
         }
         fn link_changed(&mut self, online: bool) {
@@ -884,6 +894,145 @@ mod tests {
         assert!(mesh.effect(&settings, &Effect::Connect(1)).is_err());
         mesh.effect(&settings, &Effect::Connect(2)).unwrap();
         mesh
+    }
+
+    #[test]
+    fn typed_addresses_keep_order_and_use_only_the_responding_target_for_pairing() {
+        for invalid in ["", ",", "pc,,other", "pc,https://bad", "host:65536"] {
+            assert!(AddInput::typed(invalid).is_err());
+        }
+        let mesh = Mesh::fake(Manager::new(vec![]).unwrap());
+        let saved = HostLibrary::default();
+        let probe = Probe::default();
+        let add = mesh
+            .routes()
+            .check_add_with(
+                AddInput::typed("offline, OFFLINE:47989, 10.0.0.1:52000, [::1]:45000").unwrap(),
+                &saved,
+                Path::new("."),
+                &Cancellation::default(),
+                &probe,
+            )
+            .unwrap();
+        assert_eq!(
+            add.host.connection_addresses(),
+            ["offline", "10.0.0.1:52000", "[::1]:45000"]
+        );
+        assert_eq!(add.target.host.connection_addresses(), ["10.0.0.1:52000"]);
+        assert_eq!(
+            add.target.dir,
+            Path::new(".").join("key").join(add.host.credential_id())
+        );
+        assert!(saved.list().is_empty());
+        assert_eq!(*probe.0.borrow(), ["offline:47989", "10.0.0.1:52000"]);
+        assert_eq!(add.host.endpoints[2].label, "Custom");
+    }
+
+    #[test]
+    fn first_pairing_cannot_select_saved_credentials_via_fallback_or_mac() {
+        let mesh = Mesh::fake(Manager::new(vec![]).unwrap());
+        let mut saved = HostLibrary::default();
+        let mut old = Host {
+            mac: "00:01:02:03:04:05".into(),
+            ..Default::default()
+        };
+        old.add_endpoint("Local", "10.0.0.1");
+        saved.upsert(old).unwrap();
+        let probe = Probe::default();
+        let cancel = Cancellation::default();
+        let routes = mesh.routes();
+        let check = |text: &str| {
+            routes.check_add_with(
+                AddInput::typed(text).unwrap(),
+                &saved,
+                Path::new("."),
+                &cancel,
+                &probe,
+            )
+        };
+        for text in ["10.0.0.2", "10.0.0.2,10.0.0.1"] {
+            assert!(check(text).is_err());
+        }
+        assert!(check("10.0.0.1,10.0.0.2").is_ok());
+        assert_eq!(saved.list()[0].connection_addresses(), ["10.0.0.1"]);
+    }
+
+    #[test]
+    fn subnet_shortcuts_and_manual_fallbacks_keep_the_advertising_peer() {
+        let events = Arc::new(Mutex::new(vec![]));
+        let manager = Manager::new(vec![Box::new(Fake {
+            id: ProviderId::Tailscale,
+            peers: vec![Peer {
+                id: "stable".into(),
+                name: "Router".into(),
+                online: true,
+                addresses: vec!["100.64.0.1".parse().unwrap()],
+                subnets: vec!["10.80.0.0/17".into()],
+                ..Default::default()
+            }],
+            events: events.clone(),
+            gate: None,
+        })])
+        .unwrap();
+        manager.select(ProviderId::Tailscale, |_| {});
+        let mesh = Mesh::fake(manager.clone());
+        let routes = mesh.routes();
+        let subnet = routes.subnets().unwrap().pop().unwrap();
+        assert_eq!(subnet.input_prefix, "10.80.");
+        assert_eq!(subnet.via, "Router");
+        for wrong in ["10.80.128.8", "10.81.0.1", "pc", "10.80.0.1,10.80.0.2"] {
+            assert!(AddInput::subnet(wrong, subnet.clone()).is_err());
+        }
+        let probe = Probe::default();
+        let cancel = Cancellation::default();
+        let mut saved = HostLibrary::default();
+        let manual = routes
+            .check_add_with(
+                AddInput::typed("10.0.0.1,10.80.1.3:51111").unwrap(),
+                &saved,
+                Path::new("."),
+                &cancel,
+                &probe,
+            )
+            .unwrap();
+        assert_eq!(
+            binding(&manual.host.endpoints[1]).unwrap(),
+            Some((ProviderId::Tailscale, "stable"))
+        );
+        assert_eq!(*events.lock().unwrap(), ["start"]);
+        let selected = AddInput::subnet("10.80.1.3:51111", subnet.clone()).unwrap();
+        let add = routes
+            .check_add_with(selected, &saved, Path::new("."), &cancel, &probe)
+            .unwrap();
+        assert_eq!(
+            binding(&add.host.endpoints[0]).unwrap(),
+            Some((ProviderId::Tailscale, "stable"))
+        );
+        assert_eq!(*probe.0.borrow(), ["10.0.0.1:47989", "127.0.0.1:51111"]);
+        probe.0.borrow_mut().clear();
+        saved.upsert(add.host).unwrap();
+        manager.link_changed(false);
+        let stale = AddInput::subnet("10.80.1.3:51111", subnet).unwrap();
+        assert!(routes
+            .check_add_with(
+                stale,
+                &HostLibrary::default(),
+                Path::new("."),
+                &cancel,
+                &probe
+            )
+            .is_err());
+        manager.disconnect(|_| {});
+        assert!(routes
+            .check_add_with(
+                AddInput::typed("10.80.1.3:51112").unwrap(),
+                &saved,
+                Path::new("."),
+                &cancel,
+                &probe
+            )
+            .is_err());
+        assert!(probe.0.borrow().is_empty());
     }
 
     #[test]

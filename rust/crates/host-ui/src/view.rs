@@ -89,6 +89,14 @@ impl Browser {
                     };
                     format!("* {}  /  {}", label(name, 25), label(&favorite.name, 40))
                 }
+                Row::Subnet(index) => {
+                    let s = &self.subnets[*index];
+                    format!(
+                        "Tailscale  /  {}  /  {}",
+                        label(&s.cidr, 24),
+                        label(&s.via, 32)
+                    )
+                }
                 Row::Candidate(index) => {
                     let c = &self.candidates[*index];
                     let route = if c.is_direct() { "LAN" } else { &c.provider_id };
@@ -142,7 +150,7 @@ impl Browser {
         text.push_str(match self.page {
             Page::Hosts => "A Connect    X Add host    Y Discover    L Wake    R Host options\n- Settings    ZL About    ZR Favorites    + Exit\n",
             Page::Favorites => "A Launch    X Shortcut    Y Unstar    B Back\n",
-            Page::Discovery => "A Add selected host    Y Scan again    B Back\n",
+            Page::Discovery => "A Add selected host    X Add addresses    Y Scan again    B Back\n",
             Page::HostOptions => "A Select    B Back\nR New profile    Y Edit    L Rename    X Delete profile\n",
             Page::Applications => "A Select    Y Refresh    X Favorite    L Search    - Quit running app\nR Manage profiles    R3 Shortcut    Left/Right Tabs    B Disconnect\n",
             Page::HostSettings => "A Select    Left/Right Tabs    B Applications\nR New profile    Y Edit    L Rename    X Delete profile\n",

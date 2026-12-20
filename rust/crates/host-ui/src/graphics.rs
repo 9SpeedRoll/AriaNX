@@ -40,6 +40,7 @@ fn sidebar(page: Page) -> &'static [(&'static str, u64)] {
             ("Discovered hosts", 0),
             ("Scan again", Y),
             ("Saved hosts", B),
+            ("Add addresses", X),
         ],
         Page::HostOptions => &[
             ("Host options", 0),
@@ -231,6 +232,11 @@ impl Browser {
                         item.detail = favorite_host(&model.hosts.list()[index]);
                         label(&favorite.name, 128)
                     }
+                    Row::Subnet(i) => {
+                        let s = &self.subnets[i];
+                        item.detail = label(&s.via, 64);
+                        format!("Tailscale  /  {}", label(&s.cidr, 24))
+                    }
                     Row::Candidate(i) => {
                         let c = &self.candidates[i];
                         item.detail = label(&c.target_address, 260);
@@ -308,7 +314,7 @@ impl Browser {
         let hints = match self.page {
             Page::Hosts => "B  Exit    A  Connect    X  Add    Y  Discover    ZR  Favorites    R  Options    -  Settings    ZL  About",
             Page::Favorites => "B  Back     A  Launch     X  Shortcut     Y  Unstar",
-            Page::Discovery => "B  Back     A  Add host     Y  Scan again",
+            Page::Discovery => "B  Back     A  Add host     X  Add addresses     Y  Scan again",
             Page::Applications => "B  Disconnect     A  Select     X  Favorite     Y  Refresh     ZL / ZR  Tabs     R3  Shortcut",
             Page::HostOptions | Page::HostSettings => "B  Back     A  Select     R  New profile     Y  Edit     L  Rename     X  Delete profile",
         };

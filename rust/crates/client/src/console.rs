@@ -2,13 +2,13 @@
 //! streaming and web applets. The browser owns navigation and confirmations.
 use crate::control::{Connected, Result};
 use crate::desktop::Desktop;
-use crate::hosts::{Applications, Library};
+use crate::hosts::{AddInput, Addition, Applications, Library};
 use crate::pair::{generate_pin, Cancellation};
 use artemis_discovery::wol::{Broadcast, WakeOnLanOverridesStore};
 pub use artemis_discovery::DiscoveryCandidate;
 use artemis_host::App;
 pub use artemis_host_ui::keys::{B, PLUS};
-use artemis_host_ui::{Browser, Effect, Model, ProfileAction};
+use artemis_host_ui::{Browser, Effect, Model, ProfileAction, Subnet};
 use artemis_library::Host;
 use artemis_settings::Profile;
 use std::net::Ipv4Addr;
@@ -39,6 +39,7 @@ pub enum Action {
 
 enum Text {
     Address,
+    Subnet(Subnet),
     Search,
     Host(usize),
     Profile(String),
@@ -47,7 +48,8 @@ enum Text {
 enum Reply {
     Shortcut,
     Found(Host),
-    Discovered(Vec<DiscoveryCandidate>),
+    CheckAdd(Box<Addition>),
+    Discovered(Vec<DiscoveryCandidate>, Vec<Subnet>),
     Wake(usize),
     Paired(usize),
     RouteReview(Box<crate::hosts::RouteReview>),
@@ -254,7 +256,8 @@ impl Console {
         let field = self.text.take().ok_or("No active keyboard")?;
         let Some(value) = value else { return Ok(()) };
         match field {
-            Text::Address => self.add(value)?,
+            Text::Address => self.add(AddInput::typed(value)?)?,
+            Text::Subnet(network) => self.add(AddInput::subnet(value, network)?)?,
             Text::Search => self.browser.search(value),
             Text::Host(host) => self.library.rename(host, value)?,
             Text::Profile(id) => self.library.rename_profile(&id, value)?,
@@ -285,11 +288,14 @@ impl Console {
         Ok(())
     }
 
-    fn add(&mut self, text: &str) -> Result<()> {
-        let address = text.parse()?;
+    fn add(&mut self, input: AddInput) -> Result<()> {
         let routes = self.library.mesh.routes();
+        let saved = self.library.hosts.clone();
+        let home = self.library.home().to_owned();
         self.start("Checking host...    B  Cancel", move |cancel| {
-            Ok(Reply::Found(routes.lookup(address, &cancel)?))
+            Ok(Reply::CheckAdd(Box::new(
+                routes.check_add(input, &saved, &home, &cancel)?,
+            )))
         })
     }
 
@@ -305,17 +311,29 @@ impl Console {
             return Err("Connect to a network to discover hosts".into());
         }
         self.start("Discovering hosts...    B  Cancel", move |cancel| {
+            cancel.check()?;
+            let subnets = routes.subnets()?;
             if let Some(search) = discovery {
                 cancel.check()?;
                 let lan = match search(&cancel) {
                     Ok(found) => found,
-                    Err(e) if routes.candidates(vec![])?.is_empty() => return Err(e),
+                    Err(e) if subnets.is_empty() && routes.candidates(vec![])?.is_empty() => {
+                        return Err(e)
+                    }
                     Err(_) => vec![],
                 };
                 cancel.check()?;
-                return Ok(Reply::Discovered(routes.candidates(lan)?));
+                return Ok(Reply::Discovered(routes.candidates(lan)?, subnets));
             }
-            Ok(Reply::Discovered(routes.discover(network, &cancel)?))
+            let candidates = match routes.discover(network, &cancel) {
+                Ok(candidates) => candidates,
+                Err(_) if !subnets.is_empty() => {
+                    cancel.check()?;
+                    routes.candidates(vec![])?
+                }
+                Err(error) => return Err(error),
+            };
+            Ok(Reply::Discovered(candidates, subnets))
         })
     }
 
@@ -484,7 +502,21 @@ impl Console {
                 self.browser.saved(self.library.remember(host)?);
                 self.message = "Saved host".into();
             }
-            Reply::Discovered(candidates) => self.browser.discovered(candidates),
+            Reply::CheckAdd(addition) => {
+                let pin = (!addition.target.has_pin()?)
+                    .then(generate_pin)
+                    .transpose()?;
+                let message = pin.as_ref().map_or_else(
+                    || "Verifying host certificate...    B  Cancel".to_owned(),
+                    |pin| format!("Enter {pin} on the host.    B  Cancel"),
+                );
+                self.start(message, move |cancel| {
+                    Ok(Reply::Found(addition.authenticate(pin, cancel)?))
+                })?;
+            }
+            Reply::Discovered(candidates, subnets) => {
+                self.browser.discovered_with_subnets(candidates, subnets)
+            }
             Reply::Shortcut => self.message = "Created shortcut in the homebrew menu".into(),
             Reply::Wake(n) => self.message = format!("Sent {n} wake packets."),
             Reply::Paired(index) => self.load_apps(index)?,
@@ -668,14 +700,22 @@ impl Console {
                 self.profile_action = None;
                 self.action = Some(Action::Preferences { host: None });
             }
-            Effect::AddHost => self.keyboard(Text::Address, "Host address or IP", String::new()),
+            Effect::AddHost => {
+                let title = if self.browser.page() == artemis_host_ui::Page::Discovery {
+                    "Host addresses, separated by commas"
+                } else {
+                    "Host address or IP"
+                };
+                self.keyboard(Text::Address, title, String::new());
+            }
+            Effect::AddSubnet(subnet) => {
+                let prefix = subnet.input_prefix.clone();
+                self.keyboard(Text::Subnet(subnet), "Host IP on this VPN subnet", prefix);
+            }
             Effect::Discover => self.discover()?,
             Effect::SaveCandidate(candidate) => {
-                let routes = self.library.mesh.routes();
-                routes.validate_candidate(&candidate)?;
-                self.start("Checking host...    B  Cancel", move |cancel| {
-                    Ok(Reply::Found(routes.lookup_candidate(&candidate, &cancel)?))
-                })?;
+                self.library.mesh.routes().validate_candidate(&candidate)?;
+                self.add(AddInput::Selected(candidate))?;
             }
             Effect::Connect(i) => self.connect(i, false)?,
             Effect::Pair(i) => self.connect(i, true)?,
@@ -954,6 +994,76 @@ mod tests {
     }
 
     #[test]
+    fn discovery_opens_the_selected_subnet_keyboard_and_keeps_routes_on_cancel() {
+        let home = Home::new("subnet");
+        let mut ui = home.open();
+        let subnet = Subnet {
+            cidr: "10.44.0.0/16".into(),
+            input_prefix: "10.44.".into(),
+            peer_id: "peer".into(),
+            via: "東京".into(),
+        };
+        ui.apply(Reply::Discovered(vec![], vec![subnet])).unwrap();
+        let page = ui.page();
+        assert!(page.rows[0].label.contains("10.44.0.0/16"));
+        assert_eq!(page.rows[0].detail, "東京");
+        ui.touch(artemis_display::Action::Activate(0)).unwrap();
+        assert!(
+            matches!(ui.take_action(),Some(Action::Keyboard {initial,..}) if initial=="10.44.")
+        );
+        assert!(ui.text(Some("10.45.0.2")).is_err());
+        assert!(ui.pending.is_none());
+        ui.input(A).unwrap();
+        ui.take_action();
+        ui.text(None).unwrap();
+        ui.input(X).unwrap();
+        assert!(
+            matches!(ui.take_action(),Some(Action::Keyboard {title, initial}) if initial.is_empty() && title.contains("commas"))
+        );
+        assert!(ui.text(Some("10.1.1.1,https://bad")).is_err());
+        assert!(ui.pending.is_none() && ui.library.hosts.list().is_empty());
+    }
+
+    #[test]
+    fn add_does_not_trust_http_pair_status_or_save_before_pin_completion() {
+        use std::{io::Write, net::TcpListener};
+        let home = Home::new("pin-add");
+        let mut ui = home.open();
+        let http = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = http.local_addr().unwrap().to_string();
+        ui.input(X).unwrap();
+        ui.take_action();
+        ui.text(Some(&address)).unwrap();
+        http.set_nonblocking(true).unwrap();
+        let mut stream = None;
+        let until = Instant::now() + Duration::from_secs(5);
+        while stream.is_none() {
+            stream = http.accept().ok().map(|(s, _)| s);
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(2));
+        }
+        let mut socket = stream.unwrap();
+        socket.set_nonblocking(false).unwrap();
+        let info = include_str!("../../host/tests/server.xml");
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{info}",
+            info.len()
+        )
+        .unwrap();
+        while !ui.poll() {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(ui.message.starts_with("Enter "), "{}", ui.message);
+        assert!(ui.library.hosts.list().is_empty());
+        ui.input(B).unwrap();
+        drop(http);
+        wait(&mut ui);
+        assert!(ui.library.hosts.list().is_empty() && home.open().library.hosts.list().is_empty());
+    }
+
+    #[test]
     fn keyboard_discovery_and_settings_handoff() {
         let home = Home::new("keyboard");
         let mut ui = home.open();
@@ -970,10 +1080,13 @@ mod tests {
         assert!(!ui.poll());
         ui.network([10, 0, 0, 1], [255, 0, 255, 0]);
         assert!(ui.input(Y).is_err());
-        ui.apply(Reply::Discovered(vec![DiscoveryCandidate {
-            provider_id: "netbird".into(),
-            ..DiscoveryCandidate::direct("peer")
-        }]))
+        ui.apply(Reply::Discovered(
+            vec![DiscoveryCandidate {
+                provider_id: "netbird".into(),
+                ..DiscoveryCandidate::direct("peer")
+            }],
+            vec![],
+        ))
         .unwrap();
         assert!(ui.input(A).is_err());
         assert!(ui.pending.is_none());
@@ -1172,6 +1285,7 @@ mod tests {
         https.set_nonblocking(true).unwrap();
         ui.apply(Reply::Found(Host {
             address: http.local_addr().unwrap().to_string(),
+            mac: "00:01:02:03:04:05".into(),
             ..Default::default()
         }))
         .unwrap();
@@ -1202,6 +1316,10 @@ mod tests {
             };
             let info = include_str!("../../host/tests/server.xml")
                 .replace("47984", &https.local_addr().unwrap().port().to_string());
+            // Explicit Add verifies the responding endpoint with the old pin.
+            respond(accept(&http), "serverinfo", &info);
+            respond(accept(&http), "serverinfo", &info);
+            respond(tls(), "serverinfo", &info);
             for (round, game) in [7, 7, 7, 7, 7, 8, 8, 7, 7, 0].into_iter().enumerate() {
                 let data = info.replace("0</currentgame>", &format!("{game}</currentgame>"));
                 respond(accept(&http), "serverinfo", &data);
@@ -1230,6 +1348,21 @@ mod tests {
                 }
             }
         });
+        ui.input(X).unwrap();
+        ui.take_action();
+        let initial = ui.library.hosts.list()[0].clone();
+        let input = format!("{}, 127.0.0.1:9", initial.address);
+        ui.text(Some(&input)).unwrap();
+        wait(&mut ui);
+        assert_eq!(ui.message, "Saved host");
+        assert_eq!(
+            home.open().library.hosts.list()[0].connection_addresses()[1],
+            "127.0.0.1:9"
+        );
+        // Leave only the responding route for the subsequent revoked pairing test.
+        ui.library.forget(0).unwrap();
+        ui.library.remember(initial).unwrap();
+        assert!(ui.library.target(0).unwrap().has_pin().unwrap());
         // Auto-connect must finish before the single pinned shortcut lookup.
         // A cancelled wait must never consume a request on the mock server.
         let args = format!(

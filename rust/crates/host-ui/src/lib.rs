@@ -84,6 +84,15 @@ pub struct LaunchAction {
     pub input_only: bool,
 }
 
+/// A routed network from the active VPN directory, not a directly dialable peer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subnet {
+    pub cidr: String,
+    pub input_prefix: String,
+    pub via: String,
+    pub peer_id: String,
+}
+
 /// Process at most one returned effect per button sample. SaveCandidate needs a
 /// verified lookup over its original route. Pair must retain the previous pin
 /// until a new PIN exchange succeeds. Refresh after a successful Quit.
@@ -93,6 +102,7 @@ pub enum Effect {
     Exit,
     Settings,
     AddHost,
+    AddSubnet(Subnet),
     Discover,
     SaveCandidate(DiscoveryCandidate),
     Connect(usize),
@@ -160,6 +170,7 @@ enum Row<'a> {
     Host(usize),
     Favorite(usize, &'a Favorite),
     Candidate(usize),
+    Subnet(usize),
     Connect,
     Pair,
     ReviewRoute(usize, &'a str),
@@ -192,6 +203,7 @@ pub struct Browser {
     filter: String,
     limit: usize,
     candidates: Vec<DiscoveryCandidate>,
+    subnets: Vec<Subnet>,
     prompt: Option<Prompt>,
     web: Option<WebConfig>,
     notice: &'static str,
@@ -207,6 +219,7 @@ impl Default for Browser {
             filter: String::new(),
             limit: PAGE_SIZE,
             candidates: vec![],
+            subnets: vec![],
             prompt: None,
             web: None,
             notice: "",
@@ -243,9 +256,17 @@ impl Browser {
         self.row = 1;
     }
     pub fn discovered(&mut self, candidates: Vec<DiscoveryCandidate>) {
+        self.discovered_with_subnets(candidates, Vec::new())
+    }
+    pub fn discovered_with_subnets(
+        &mut self,
+        candidates: Vec<DiscoveryCandidate>,
+        subnets: Vec<Subnet>,
+    ) {
         self.saved(self.host);
         self.page = Page::Discovery;
         self.candidates = ordered_candidates(candidates);
+        self.subnets = subnets;
     }
     pub fn search(&mut self, query: &str) {
         if self.page != Page::Applications || self.prompt.is_some() {
@@ -272,7 +293,10 @@ impl Browser {
                 .enumerate()
                 .flat_map(|(index, h)| h.favorites.iter().map(move |f| Row::Favorite(index, f)))
                 .collect(),
-            Page::Discovery => (0..self.candidates.len()).map(Row::Candidate).collect(),
+            Page::Discovery => (0..self.candidates.len())
+                .map(Row::Candidate)
+                .chain((0..self.subnets.len()).map(Row::Subnet))
+                .collect(),
             Page::HostOptions => {
                 let mut rows = vec![
                     Row::Connect,
@@ -625,8 +649,13 @@ impl Browser {
                 return None;
             }
         }
-        if self.page == Page::Discovery && keys & Y != 0 {
-            return Some(Effect::Discover);
+        if self.page == Page::Discovery {
+            if keys & Y != 0 {
+                return Some(Effect::Discover);
+            }
+            if keys & X != 0 {
+                return Some(Effect::AddHost);
+            }
         }
         if connected {
             if keys & (LEFT | ZL | RIGHT | ZR) != 0 {
@@ -740,6 +769,7 @@ impl Browser {
             Row::Host(i) => Some(Effect::Connect(i)),
             Row::Favorite(_, _) => None,
             Row::Candidate(i) => Some(Effect::SaveCandidate(self.candidates.get(i)?.clone())),
+            Row::Subnet(i) => Some(Effect::AddSubnet(self.subnets.get(i)?.clone())),
             Row::Connect => Some(Effect::Connect(self.host)),
             Row::Pair => self.prompt(
                 model,

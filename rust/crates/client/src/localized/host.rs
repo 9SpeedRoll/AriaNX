@@ -149,7 +149,10 @@ pub fn status(c: &Catalog, message: &str) -> String {
             text.split_whitespace().collect::<Vec<_>>().join(" ")
         } else if matches!(
             prefix,
-            "Checking host..." | "Discovering hosts..." | "Loading applications..."
+            "Checking host..."
+                | "Verifying host certificate..."
+                | "Discovering hosts..."
+                | "Loading applications..."
         ) {
             c.frontend(prefix).to_owned()
         } else {
@@ -167,6 +170,8 @@ pub fn status(c: &Catalog, message: &str) -> String {
         | "Invalid web configuration address."
         | "Host no longer available."
         | "Sending wake packets..."
+        | "Enter a host IP in the selected subnet"
+        | "Pair at the saved address before adding an alternate"
         | "Cancelling..."
         | "Saved host"
         | "Connection closed."
