@@ -14,7 +14,7 @@ native_path() {
     if command -v cygpath >/dev/null; then cygpath -am "$1"; else realpath "$1"; fi
 }
 test -f "$std/ready" || { echo "Prepare the patched std with rust/switch/archive.sh --probe"; exit 1; }
-test -f target/tsnx/Cargo.toml || bash prepare.sh
+bash prepare.sh --cached
 export __CARGO_TESTS_ONLY_SRC_ROOT
 __CARGO_TESTS_ONLY_SRC_ROOT=$(native_path "$std/library")
 export CARGO_TARGET_AARCH64_NINTENDO_SWITCH_NEWLIB_RUSTFLAGS='-Ctarget-cpu=cortex-a57 --cfg=getrandom_backend="custom"'
@@ -22,7 +22,8 @@ cargo=(rustup run nightly-2026-10-26 cargo)
 args=(--locked --features live,probe -Zjson-target-spec --target "$(native_path "$std/switch/$target.json")")
 deps=$("${cargo[@]}" tree "${args[@]}" --edges normal --prefix none)
 if grep -q '^libc v' <<< "$deps"; then echo "Stock libc in Horizon dependency graph"; exit 1; fi
-"${cargo[@]}" build "${args[@]}" --release --lib -Zbuild-std=std,panic_abort
+"${cargo[@]}" build "${args[@]}" --release --lib \
+    -Zchecksum-freshness --config 'build.fingerprint="content"' -Zbuild-std=std,panic_abort
 nx="$DEVKITPRO/libnx"
 dk="$DEVKITPRO/devkitA64"
 arm="${ARTEMIS_ARM_BIN:-$dk/bin}/aarch64-none-elf"

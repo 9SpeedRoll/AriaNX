@@ -8,7 +8,7 @@ enable_switch_tailscale() {
         echo "Tailscale requires the staged Switch TLS workspace" >&2
         return 1
     }
-    test -f "$ts/target/tsnx/Cargo.toml" || bash "$ts/prepare.sh"
+    bash "$ts/prepare.sh" --cached
     # On a clean machine first populate Cargo's cache from the two locked
     # graphs, without enabling the provider in the ordinary client workspace.
     rustup run "$nightly" cargo tree "${args[@]}" --edges normal --prefix none >/dev/null

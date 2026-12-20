@@ -2,6 +2,10 @@
 # Build a separate Rust NRO. Keep the existing release artifact intact.
 set -euo pipefail
 cd "$(dirname "$0")"
+source ./options.sh
+switch_options 1 "$@"
+name=Artemis-Switch
+if [[ $lib == artemis_probe ]]; then name=Artemis-Probe; fi
 : "${DEVKITPRO:?Set DEVKITPRO to your devkitPro root}"
 if command -v cygpath >/dev/null; then
     DEVKITPRO=$(cygpath -u "$DEVKITPRO")
@@ -11,11 +15,6 @@ nx="$DEVKITPRO/libnx"
 dk="$DEVKITPRO/devkitA64"
 arm="${ARTEMIS_ARM_BIN:-$dk/bin}/aarch64-none-elf"
 tools="$DEVKITPRO/tools/bin"
-case "$*" in
-    "") lib=artemis_client; name=Artemis-Switch ;;
-    --probe) lib=artemis_probe; name=Artemis-Probe ;;
-    *) echo "Usage: $0 [--probe]" >&2; exit 2 ;;
-esac
 archive="build/target/aarch64-nintendo-switch-newlib/release/lib$lib.a"
 out="build/$name"
 mkdir -p build
@@ -35,25 +34,18 @@ if [[ $lib == artemis_client ]]; then
     media_objects+=("$out-preferences.o")
 fi
 # Stage the patched connection before Cargo checks for Apollo command support.
-export ARTEMIS_SWITCH_MEDIA=${ARTEMIS_SWITCH_MEDIA:-1}
-export ARTEMIS_SWITCH_REMOTE=${ARTEMIS_SWITCH_REMOTE:-0}
-if [[ $ARTEMIS_SWITCH_REMOTE == 1 && $lib == artemis_client && $ARTEMIS_SWITCH_MEDIA != 1 ]]; then
-    echo "Remote playback requires media and TLS" >&2
-    exit 1
-fi
-if [[ $ARTEMIS_SWITCH_MEDIA == 1 && $lib == artemis_client ]]; then
-    [[ ${ARTEMIS_SWITCH_TLS:-1} == 1 ]] || { echo "Streaming requires TLS" >&2; exit 1; }
+if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
     source media.sh
 fi
 version=$(sed -nE 's/^set\(VERSION_(MAJOR|MINOR|ALTER) "([0-9]+)"\).*/\2/p' ../../CMakeLists.txt | paste -sd . -)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid app version" >&2; exit 1; }
 export ARTEMIS_VERSION="$version"
-if [[ ${ARTEMIS_SWITCH_TAILSCALE:-0} == 1 && $lib == artemis_client ]]; then
+if [[ $ARTEMIS_SWITCH_TAILSCALE == 1 ]]; then
     source tailscale/native.sh
 fi
 bash archive.sh "$@"
-if [[ $lib == artemis_client && $ARTEMIS_SWITCH_MEDIA == 1 &&
-      ( $ARTEMIS_SWITCH_REMOTE == 1 || ${ARTEMIS_SWITCH_TAILSCALE:-0} == 1 ) ]]; then
+if [[ $ARTEMIS_SWITCH_MEDIA == 1 &&
+      ( $ARTEMIS_SWITCH_REMOTE == 1 || $ARTEMIS_SWITCH_TAILSCALE == 1 ) ]]; then
     source remote/combine.sh
 fi
 "$arm-gcc" "${cflags[@]}" -c main.c -o "$out.o"
@@ -72,28 +64,46 @@ fi
 
 undefined=$("$arm-nm" -u "$out.elf")
 if [[ -n "$undefined" ]]; then echo "Unresolved ELF symbols: $undefined" >&2; exit 1; fi
-if [[ $ARTEMIS_SWITCH_MEDIA == 1 && $lib == artemis_client ]]; then
-    "$arm-nm" --defined-only "$out.elf" > "$out.symbols"
-    for entry in ArtemisStartConnection ArtemisInitializeInputStream LiSendExecServerCmd ar_audio_open opus_multistream_decoder_create \
+"$arm-nm" --defined-only "$out.elf" > "$out.symbols"
+# Cargo and native archives are shared between build variants. Reject stale
+# optional code in the final link, including after a richer previous build.
+check_feature() {
+    local name=$1 expected=$2 pattern=$3 actual=0
+    if grep -Eq "$pattern" "$out.symbols"; then actual=1; fi
+    if [[ $actual != "$expected" ]]; then
+        echo "Linked $name=$actual, expected $expected" >&2
+        return 1
+    fi
+}
+check_feature TLS "$ARTEMIS_SWITCH_TLS" ' [Tt] .*rustls'
+check_feature media "$ARTEMIS_SWITCH_MEDIA" ' [Tt] ArtemisStartConnection[[:space:]]*$'
+check_feature WireGuard "$ARTEMIS_SWITCH_REMOTE" ' [Tt] wg_init[[:space:]]*$'
+check_feature NetBird "$ARTEMIS_SWITCH_REMOTE" ' [Tt] netbird_set_direct_udp[[:space:]]*$'
+check_feature Tailscale "$ARTEMIS_SWITCH_TAILSCALE" ' [Tt] tsnx_ssl_handshake[[:space:]]*$'
+if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
+    for entry in ArtemisInitializeInputStream LiSendExecServerCmd ar_audio_open opus_multistream_decoder_create \
         ar_video_present_nvtegra dkQueuePresentImage ff_h264_nvtegra_hwaccel artemis_pad_open; do
         grep -Eq "[[:space:]]${entry}[[:space:]]*$" "$out.symbols" || {
             echo "Missing playback symbol $entry" >&2
             exit 1
         }
     done
-    if [[ $ARTEMIS_SWITCH_REMOTE == 1 || ${ARTEMIS_SWITCH_TAILSCALE:-0} == 1 ]]; then
+    if [[ $ARTEMIS_SWITCH_REMOTE == 1 || $ARTEMIS_SWITCH_TAILSCALE == 1 ]]; then
         verify_remote_symbols "$out.symbols"
     fi
-    if [[ ${ARTEMIS_SWITCH_TAILSCALE:-0} == 1 ]]; then
-        grep -Eq '[[:space:]]tsnx_ssl_handshake[[:space:]]*$' "$out.symbols" &&
-        grep -Eq 'artemis_tsnx.*RustProvider' "$out.symbols" || {
-            echo "Missing Tailscale provider or TLS implementation" >&2
-            exit 1
-        }
-    fi
+fi
+if [[ $ARTEMIS_SWITCH_TAILSCALE == 1 ]]; then
+    grep -Eq 'artemis_tsnx.*RustProvider' "$out.symbols" || {
+        echo "Missing Tailscale provider or TLS implementation" >&2
+        exit 1
+    }
 fi
 
 "$tools/nacptool" --create "$name" 9SpeedRoll "$version" "$out.nacp"
-"$tools/elf2nro" "$out.elf" "$out.nro" --icon=../../resources/img/moonlight_icon.jpg "--nacp=$out.nacp"
-test "$(dd if="$out.nro" bs=1 skip=16 count=4 2>/dev/null)" = NRO0
+# Never replace a completed local build with a partial or invalid package.
+temp=$(mktemp -d "build/$name-XXXXXXXX")
+"$tools/elf2nro" "$out.elf" "$temp/$name.nro" --icon=../../resources/img/moonlight_icon.jpg "--nacp=$out.nacp"
+test "$(dd if="$temp/$name.nro" bs=1 skip=16 count=4 2>/dev/null)" = NRO0
+mv -f "$temp/$name.nro" "$out.nro"
+rmdir "$temp"
 echo "Built $PWD/$out.nro"
