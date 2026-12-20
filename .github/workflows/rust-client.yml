@@ -7,6 +7,7 @@ on:
     paths:
       - 'rust/**'
       - 'app/src/**'
+      - 'app/include/grid_view.hpp'
       - 'tests/**'
       - 'resources/**'
       - 'extern/moonlight-common-c'
@@ -17,6 +18,7 @@ on:
     paths:
       - 'rust/**'
       - 'app/src/**'
+      - 'app/include/grid_view.hpp'
       - 'tests/**'
       - 'resources/**'
       - 'extern/moonlight-common-c'
@@ -58,7 +60,7 @@ jobs:
       - name: Check Switch build variants and probe isolation
         if: runner.os == 'Linux'
         run: bash switch/check-options.sh
-      - name: Check Switch HID cleanup and compare C++ and Rust fixtures offline
+      - name: Check Switch HID and console cleanup and compare C++ and Rust fixtures offline
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -73,6 +75,10 @@ jobs:
             & ".\$name.exe"
             if ($LASTEXITCODE) { exit 1 }
           }
+          & $env:ComSpec /d /c "call ""$vc"" && cl /nologo /std:c11 /MT /W4 /WX /Fotarget\aria-vpn-worker.obj /Fetarget\aria-vpn-worker.exe switch\remote\worker-test.c"
+          if ($LASTEXITCODE) { exit 1 }
+          & ".\target\aria-vpn-worker.exe"
+          if ($LASTEXITCODE) { exit 1 }
           cargo fetch --locked
           if ($LASTEXITCODE) { exit 1 }
           ./parity/differential/run.ps1 -Check -VcVars $vc
