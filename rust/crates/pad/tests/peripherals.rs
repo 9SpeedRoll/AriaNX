@@ -42,10 +42,13 @@ fn touch(p: &mut Pads<Fake>, fingers: &[Finger]) {
     p.peripherals.touches[..fingers.len()].copy_from_slice(fingers);
 }
 fn submit(p: &mut Pads<Fake>, opts: &FrameOptions) -> (Vec<Input>, Vec<LocalEvent>) {
+    submit_at(p, opts, 10)
+}
+fn submit_at(p: &mut Pads<Fake>, opts: &FrameOptions, now: u64) -> (Vec<Input>, Vec<LocalEvent>) {
     let mut sent = vec![];
     let mut local = vec![];
     assert!(p.submit_frame(
-        10,
+        now,
         opts,
         |packet| {
             sent.push(packet);
@@ -565,6 +568,140 @@ fn mouse_history_releases_on_menu_and_ignores_menu_clicks_on_resume() {
     assert_eq!(sent, [mouse(3, false)]);
     p.peripherals.buttons = 0;
     assert!(submit(&mut p, &native()).0.is_empty());
+}
+
+#[test]
+fn stationary_touchpad_hold_grabs_once_and_drops_on_lift_or_pause() {
+    let mut opts = FrameOptions::default();
+    opts.touch.mouse.speed_percent = 100;
+    for pause in [false, true] {
+        let mut p = Pads::new(Fake::default());
+        touch(&mut p, &[finger(1, 320, 360)]);
+        for now in [100, 449] {
+            assert!(submit_at(&mut p, &opts, now).0.is_empty());
+        }
+        assert_eq!(submit_at(&mut p, &opts, 450).0, [mouse(1, true)]);
+        assert!(submit_at(&mut p, &opts, 900).0.is_empty());
+        // No second deadzone after grabbing.
+        touch(&mut p, &[finger(1, 322, 360)]);
+        assert_eq!(submit_at(&mut p, &opts, 910).0, [Input::MouseMove(4, 0)]);
+        if pause {
+            let mut sent = vec![];
+            assert!(p.pause(|e| {
+                sent.push(e);
+                true
+            }));
+            assert_eq!(sent, [mouse(1, false)]);
+            assert!(submit_at(&mut p, &opts, 1500).0.is_empty());
+        }
+        touch(&mut p, &[]);
+        let up = submit_at(&mut p, &opts, 1510).0;
+        if pause {
+            assert!(up.is_empty());
+        } else {
+            assert_eq!(up, [mouse(1, false)]);
+        }
+        assert!(submit_at(&mut p, &opts, 1520).0.is_empty());
+    }
+}
+
+#[test]
+fn touchpad_taps_click_immediately_but_a_following_slide_never_double_clicks() {
+    let mut opts = FrameOptions::default();
+    opts.touch.mouse.speed_percent = 100;
+    let mut p = Pads::new(Fake::default());
+    let mut step = |now, points: &[Finger]| {
+        touch(&mut p, points);
+        submit_at(&mut p, &opts, now).0
+    };
+    let a = finger(1, 320, 360);
+    for start in [0, 100, 1000] {
+        assert!(step(start, &[a]).is_empty());
+        assert_eq!(step(start + 60, &[]), [mouse(1, true), mouse(1, false)]);
+    }
+    // A second down on a title bar would maximize the window on COSMIC.
+    assert!(step(1100, &[a]).is_empty());
+    assert!(step(1110, &[finger(1, 326, 360)]).is_empty());
+    assert_eq!(
+        step(1120, &[finger(1, 327, 360)]),
+        [Input::MouseMove(14, 0)]
+    );
+    assert!(step(1600, &[finger(1, 327, 360)]).is_empty());
+    assert!(step(1610, &[]).is_empty());
+}
+
+#[test]
+fn touchpad_hold_does_not_override_other_modes_or_disabled_clicks() {
+    for mode in [
+        PointerMode::TrackpadGaming,
+        PointerMode::MultiTouch,
+        PointerMode::TrackpadNatural,
+    ] {
+        let mut opts = FrameOptions::default();
+        opts.touch.pointer.mode = mode;
+        opts.touch.pointer.tap_to_click = mode != PointerMode::TrackpadNatural;
+        let mut p = Pads::new(Fake::default());
+        touch(&mut p, &[finger(1, 320, 360)]);
+        let down = submit_at(&mut p, &opts, 0).0;
+        assert!(submit_at(&mut p, &opts, 500).0.is_empty());
+        touch(&mut p, &[]);
+        let up = submit_at(&mut p, &opts, 510).0;
+        match mode {
+            PointerMode::MultiTouch => {
+                assert!(matches!(
+                    down.as_slice(),
+                    [Input::Touch {
+                        phase: TouchPhase::Down,
+                        ..
+                    }]
+                ));
+                assert!(matches!(
+                    up.as_slice(),
+                    [Input::Touch {
+                        phase: TouchPhase::Up,
+                        ..
+                    }]
+                ));
+            }
+            PointerMode::TrackpadGaming => {
+                assert!(down.is_empty());
+                assert_eq!(up, [mouse(1, true), mouse(1, false)]);
+            }
+            _ => assert!(down.is_empty() && up.is_empty()),
+        }
+    }
+}
+
+#[test]
+fn additional_fingers_preempt_the_touchpad_hold_without_a_left_click() {
+    let mut p = Pads::new(Fake::default());
+    let opts = FrameOptions::default();
+    let mut step = |now, points: &[Finger]| {
+        touch(&mut p, points);
+        submit_at(&mut p, &opts, now)
+    };
+    let a = finger(1, 320, 360);
+    let b = finger(2, 640, 360);
+    assert!(step(0, &[a]).0.is_empty());
+    assert!(step(350, &[a, b]).0.is_empty());
+    assert_eq!(step(380, &[]).0, [mouse(3, true), mouse(3, false)]);
+    assert!(step(400, &[a, b]).0.is_empty());
+    assert_eq!(
+        step(450, &[a, finger(2, 640, 420)]).0,
+        [Input::Scroll(-120)]
+    );
+    assert!(step(900, &[a]).0.is_empty());
+    assert!(step(950, &[]).0.is_empty());
+    assert_eq!(
+        step(1000, &[a, b, finger(3, 800, 360)]),
+        (vec![], vec![LocalEvent::Gesture(Gesture::ShowKeyboard)])
+    );
+    assert!(step(1050, &[]).0.is_empty());
+    assert!(step(1100, &[a]).0.is_empty());
+    assert_eq!(step(1450, &[a]).0, [mouse(1, true)]);
+    // A second finger during a drag drops it before any scroll.
+    assert_eq!(step(1500, &[a, b]).0, [mouse(1, false)]);
+    assert!(step(1510, &[]).0.is_empty());
 }
 
 #[test]

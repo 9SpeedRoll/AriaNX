@@ -280,9 +280,9 @@ fn cleared_and_malformed_bindings_never_shorten_and_hold_resets_on_replacement()
 }
 
 #[test]
-fn natural_pan_starts_above_six_pixels_and_sends_the_next_changed_sample() {
-    // Borealis pan_gesture.cpp START interrupts the pending click. Repeated
-    // coordinates can be skipped by the HID adapter, so never wait a frame.
+fn natural_pan_sends_the_first_motion_above_six_pixels() {
+    // Repeated coordinates can be skipped by the HID adapter. Even a small
+    // slide must move the host cursor at the first threshold crossing.
     let d = Fake::default();
     let p = Profile {
         pointer_mode: settings::PointerMode::NaturalTrackpad,
@@ -295,7 +295,7 @@ fn natural_pan_starts_above_six_pixels_and_sends_the_next_changed_sample() {
         forward(&mut input, 0).0
     };
     assert!(step(0, &[[100, 360]]).is_empty());
-    assert!(step(1, &[[107, 360]]).is_empty());
+    assert_eq!(step(1, &[[107, 360]]), [Input::MouseMove(6, 0)]);
     assert!(step(2, &[[107, 360]]).is_empty());
     // A three-pixel reversal at the default 0.993x speed truncates to -2.
     assert_eq!(step(3, &[[104, 360]]), [Input::MouseMove(-2, 0)]);

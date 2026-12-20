@@ -164,9 +164,10 @@ fn one_and_two_finger_taps_apply_independent_settings() {
 }
 
 #[test]
-fn drag_survives_physical_poll_and_disconnect_releases_once() {
+fn gaming_tap_drag_survives_physical_poll_and_disconnect_releases_once() {
     let mut input = Input::default();
     let mut ctx = TouchContext::default();
+    ctx.pointer.mode = PointerMode::TrackpadGaming;
     ctx.mouse.speed_percent = 100;
     let events = feed(
         &mut input,

@@ -463,6 +463,9 @@ impl<B: Backend> Pads<B> {
                     ok = false;
                 }
             }
+            if earlier.is_none() {
+                ok &= self.input.poll_touch_hold(ctx, now_ms, &mut emit);
+            }
         }
         // Earlier virtual presses merge against the last accepted controller,
         // without resampling physical controls, motion, USB, or battery state.

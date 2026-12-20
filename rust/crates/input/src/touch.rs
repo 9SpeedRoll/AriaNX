@@ -151,7 +151,8 @@ pub struct Touch {
     fingers: BTreeMap<u32, Finger>,
     sent: BTreeSet<u32>,
     owner: Option<u32>,
-    last_click: Option<u64>,
+    started_ms: u64,
+    last_gaming_click: Option<u64>,
     drag_armed: bool,
     panning: bool,
     overlay: bool,
@@ -269,6 +270,35 @@ impl Touch {
 }
 
 impl Input {
+    /// Poll after applying the current contact set, even when the HID sample
+    /// is unchanged. Historical samples must not start a hold before a release
+    /// or second finger already present in the current frame.
+    pub fn poll_touch_hold(
+        &mut self,
+        ctx: TouchContext,
+        now_ms: u64,
+        send: impl FnMut(Event) -> bool,
+    ) -> bool {
+        const HOLD_MS: u64 = 350;
+        let t = &mut self.touch;
+        if ctx.pointer.mode != PointerMode::TrackpadNatural
+            || ctx.keyboard_open
+            || !ctx.pointer.tap_to_click
+            || !t.tap
+            || t.peak != 1
+            || now_ms.saturating_sub(t.started_ms) < HOLD_MS
+        {
+            return true;
+        }
+        let Some(&id) = t.fingers.keys().next() else {
+            return true;
+        };
+        t.tap = false;
+        t.panning = true;
+        t.owner = Some(id);
+        self.mouse.touch_button(Some(MouseButton::Left), send)
+    }
+
     /// Feed each contact once, with monotonic time. Use the identity transform
     /// for unrotated video, or pass the display's local_vector_to_stream.
     pub fn contact(
@@ -313,10 +343,13 @@ impl Input {
                 t.peak = 0;
                 t.overlay = false;
                 t.panning = false;
-                t.drag_armed = t
-                    .last_click
-                    .take()
-                    .is_some_and(|last| now.checked_sub(last).is_some_and(|d| d < 200));
+                t.started_ms = now;
+                // In Natural mode a second press after a tap is interpreted
+                // as a double-click by window managers. Only a hold grabs.
+                t.drag_armed = p.mode == PointerMode::TrackpadGaming
+                    && t.last_gaming_click
+                        .take()
+                        .is_some_and(|last| now.checked_sub(last).is_some_and(|d| d < 200));
             }
             t.fingers.insert(
                 id,
@@ -327,6 +360,9 @@ impl Input {
             );
             t.peak = t.peak.max(t.count());
             if t.count() == 2 {
+                if p.mode == PointerMode::TrackpadNatural && t.owner.take().is_some() {
+                    ok &= self.mouse.touch_button(None, &mut send);
+                }
                 t.scroll_start = t.scroll_y();
                 t.scroll_ticks = 0;
                 t.scroll_remainder = 0.0;
@@ -367,18 +403,26 @@ impl Input {
                     t.tap = false;
                 }
                 let start_x = f.start[0];
-                let delta = [x - f.current[0], y - f.current[1]];
+                // Include the motion that accumulated inside the deadzone on
+                // the first slide. A final 1 px step alone can round to zero.
+                let from = if p.mode == PointerMode::TrackpadNatural && !t.panning {
+                    f.start
+                } else {
+                    f.current
+                };
+                let delta = [x - from[0], y - from[1]];
                 f.current = c.position;
                 if t.count() == 1 && t.peak == 1 {
-                    // Borealis starts a pan above 6 px and clears the START
-                    // delta. Keep larger flicks moving immediately: a stationary
-                    // HID sample or lift may be all that follows the crossing.
-                    let natural_start = !t.panning
-                        && p.mode == PointerMode::TrackpadNatural
+                    // Preserve the default six-pixel touch slop and explicit
+                    // thresholds, but forward the crossing sample immediately.
+                    let threshold = if p.mode == PointerMode::TrackpadNatural
                         && p.drag_threshold == PointerSettings::default().drag_threshold
-                        && distance > 6.0
-                        && distance <= p.drag_threshold;
-                    if !t.panning && (natural_start || distance > p.drag_threshold) {
+                    {
+                        6.0
+                    } else {
+                        p.drag_threshold
+                    };
+                    if !t.panning && distance > threshold {
                         t.panning = true;
                         // Borealis interrupts pending click recognizers at
                         // pan start, even within the 15 px tap tolerance.
@@ -400,11 +444,7 @@ impl Input {
                         t.overlay = true;
                         ok &= send(Event::Gesture(Gesture::OpenOverlay));
                     }
-                    if trackpad
-                        && t.panning
-                        && !natural_start
-                        && !ctx.keyboard_open
-                        && !self.mouse.raw_left_pressed()
+                    if trackpad && t.panning && !ctx.keyboard_open && !self.mouse.raw_left_pressed()
                     {
                         let speed = ctx.mouse.speed();
                         let [dx, dy] = rotate([
@@ -444,11 +484,11 @@ impl Input {
                 if trackpad && !ctx.keyboard_open && t.tap && c.phase == Up {
                     match t.peak {
                         1 if p.tap_to_click => {
-                            if self.mouse.click(MouseButton::Left, &mut send) {
-                                t.last_click = Some(now);
-                            } else {
-                                ok = false;
+                            let clicked = self.mouse.click(MouseButton::Left, &mut send);
+                            if clicked && p.mode == PointerMode::TrackpadGaming {
+                                t.last_gaming_click = Some(now);
                             }
+                            ok &= clicked;
                         }
                         2 if p.two_finger_right_click => {
                             ok &= self.mouse.click(MouseButton::Right, &mut send)
