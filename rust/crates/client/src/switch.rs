@@ -134,6 +134,12 @@ pub(crate) struct Network {
     uuid: [u8; 16],
 }
 
+// Only the UI thread accesses this slot. The worker owns just its channels
+// and the native read, never a reference to a stream, window or console.
+#[cfg(feature = "switch-media")]
+pub(crate) static STREAM_NETWORK: crate::lifecycle::network::Reader<Option<Network>> =
+    crate::lifecycle::network::Reader::new();
+
 pub(crate) fn read_network() -> Option<Network> {
     let mut ip = [0; 4];
     let mut mask = [0; 4];
@@ -160,7 +166,23 @@ pub(crate) fn read_network() -> Option<Network> {
 }
 
 pub(crate) fn update_network(ui: &mut Console) -> bool {
+    #[cfg(feature = "switch-media")]
+    if !STREAM_NETWORK.browser_ready() {
+        return apply_network(ui, None);
+    }
     apply_network(ui, read_network())
+}
+
+// Called once by the client shim after normal UI and service cleanup.
+#[no_mangle]
+pub extern "C" fn artemis_finish_network() -> bool {
+    #[cfg(feature = "switch-media")]
+    {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        STREAM_NETWORK.finish(deadline)
+    }
+    #[cfg(not(feature = "switch-media"))]
+    true
 }
 
 pub(crate) fn apply_network(ui: &mut Console, snapshot: Option<Network>) -> bool {

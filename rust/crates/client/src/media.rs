@@ -399,8 +399,7 @@ pub fn play(
         waits: StreamWaits::default(),
         layer: Layer::default(),
     };
-    let mut network = crate::lifecycle::network::Refresh::start(crate::switch::read_network)
-        .map_err(|_| "Cannot start network refresh thread")?;
+    let mut network = crate::switch::STREAM_NETWORK.session(crate::switch::read_network)?;
     let (mut connection, control) = if input_only {
         (
             Connection::start(host.clone(), request, Discard, Discard)?,
@@ -648,6 +647,8 @@ pub fn play(
             }
         }
     })();
+    // Release the borrow before teardown, even if a service read is stalled.
+    drop(network);
     system.pause();
     let deadline = Instant::now() + Duration::from_millis(32);
     while !pads.disconnect(|packet| connection.send(Command::Input(packet))) {
@@ -659,11 +660,6 @@ pub fn play(
     }
     let mut exiting = matches!(outcome, Ok(End::Exit));
     let stopped = connection.stop_with_pump(|| {
-        if !exiting {
-            exiting = !tick();
-        }
-    });
-    network.shutdown_with_pump(|| {
         if !exiting {
             exiting = !tick();
         }

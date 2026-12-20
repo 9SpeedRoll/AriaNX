@@ -11,6 +11,9 @@
 #endif
 
 extern int artemis_main(int argc, const char *const *argv);
+#ifdef ARTEMIS_CLIENT
+extern bool artemis_finish_network(void);
+#endif
 
 // Keep IPC requests bounded. Never substitute pseudo-random data on service failure.
 bool artemis_csrng(uint8_t *dest, size_t len) {
@@ -483,6 +486,12 @@ int main(int argc, char **argv) {
     artemis_release_shortcuts();
     appletUnhook(&hook);
     artemis_suspend_console();
+#ifdef ARTEMIS_CLIENT
+    // An NRO cannot return to hbmenu with a thread still executing its code.
+    // Only a stuck service call at final app exit requires ending the process.
+    if (!artemis_finish_network())
+        svcExitProcess();
+#endif
     if (locked)
         appletUnlockExit();
     return status;
