@@ -643,6 +643,15 @@ mod tests {
         }
     }
 
+    fn manifest_args(manifest: &serde_json::Value) -> String {
+        manifest["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| format!("{}\0", arg.as_str().unwrap()))
+            .collect()
+    }
+
     #[test]
     fn rust_shortcuts_preserve_other_clients_and_bind_the_manifest_to_the_copy() {
         let scratch = Scratch::new("side-by-side");
@@ -681,12 +690,7 @@ mod tests {
             super::super::switch_executable(manifest["argv"][0].as_str().unwrap()),
             Some(PathBuf::from(target)),
         );
-        let packed = manifest["argv"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|arg| format!("{}\0", arg.as_str().unwrap()))
-            .collect::<String>();
+        let packed = manifest_args(&manifest);
         let launch = || Pending::primary(packed.as_bytes(), &hosts, &scratch.0);
         let pending = launch().unwrap();
         assert_eq!(pending.request.app_name, app.name);
@@ -865,6 +869,12 @@ mod tests {
         let pending = from_forwarder(&target, &hosts).unwrap();
         assert_eq!(pending.request.app_id, 42);
         assert_eq!(pending.shortcut_uuid.as_deref(), Some(app.uuid.as_str()));
+        let manifest = fs::read(target.with_file_name("launch.json")).unwrap();
+        let packed = manifest_args(&serde_json::from_slice(&manifest).unwrap());
+        let via_launcher = Pending::primary(packed.as_bytes(), &hosts, &scratch.0).unwrap();
+        assert_eq!(via_launcher.host(), pending.host());
+        assert_eq!(via_launcher.request.app_id, pending.request.app_id);
+        assert_eq!(via_launcher.shortcut_uuid, pending.shortcut_uuid);
         assert_eq!(before, fs::read(&source).unwrap());
     }
 }
