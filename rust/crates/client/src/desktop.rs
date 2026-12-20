@@ -31,6 +31,11 @@ impl Desktop {
 }
 
 impl Transport for Desktop {
+    #[cfg(target_os = "horizon")]
+    fn identity_guest(&self) -> Option<Self> {
+        self.identity_transport().ok()
+    }
+
     fn send(&self, url: &str, request: &Request) -> Result<Vec<u8>> {
         self.exchange(url, request, None, None)
     }

@@ -6,7 +6,7 @@ use alloc::string::String;
 const MAX_PROBE_BYTES: usize = 64 * 1024;
 
 pub const PUNKTFUNK_GAMESTREAM_REQUIRED: &str =
-    "Punktfunk detected, but its Moonlight/GameStream compatibility plane is disabled. Enable GameStream on the host, then reconnect.";
+    "Punktfunk detected. Enable GameStream on the host, then reconnect.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostIdentity {

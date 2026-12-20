@@ -19,6 +19,15 @@ impl std::error::Error for PairingRequired {}
 /// and timeouts. Neither request URLs nor response contents should be logged.
 pub trait Transport {
     fn send(&self, url: &str, request: &Request) -> Result<Vec<u8>>;
+    /// Optional HTTPS-only guest with the exact paired leaf pin, no client
+    /// identity, and strict 200-only response handling. Never use a fallback
+    /// transport for diagnostics when the pin is unavailable.
+    fn identity_guest(&self) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
     /// A checked DNS answer must never fall back to another resolution.
     fn send_resolved(
         &self,
@@ -243,8 +252,48 @@ impl Endpoint {
         pinned: T,
         cancel: &crate::pair::Cancellation,
     ) -> Result<Connected<T>> {
-        let probe = self.probe(&Interruptible(&pinned, cancel))?;
+        let probe = match self.probe(&Interruptible(&pinned, cancel)) {
+            Ok(probe) => probe,
+            Err(error) => {
+                self.diagnose_unavailable(&pinned, cancel, error.as_ref())?;
+                return Err(error);
+            }
+        };
         self.connect_probed(pinned, probe.https_port, cancel)
+    }
+
+    // Preserve the original error unless a previously pinned health service
+    // is reachable. A fresh host has no trusted identity for this check.
+    fn diagnose_unavailable<T: Transport>(
+        &self,
+        pinned: &T,
+        cancel: &crate::pair::Cancellation,
+        error: &(dyn std::error::Error + 'static),
+    ) -> Result<()> {
+        use artemis_transport::Error::{Connection, Status, Timeout};
+        cancel.check()?;
+        if self.route != Route::Direct
+            || !matches!(
+                error.downcast_ref(),
+                Some(Connection | Timeout | Status(404 | 503))
+            )
+        {
+            return Ok(());
+        }
+        let Some(guest) = pinned.identity_guest() else {
+            return Ok(());
+        };
+        let health = host::IdentityProbe::PunktfunkHealth;
+        let reply = self.send(
+            &Interruptible(&guest, cancel),
+            Some(health.port()),
+            health.request(),
+        );
+        cancel.check()?;
+        if reply.is_ok_and(|body| health.parse(200, &body).is_some()) {
+            return Err(host::PUNKTFUNK_GAMESTREAM_REQUIRED.into());
+        }
+        Ok(())
     }
 
     pub(crate) fn connect_probed<T: Transport>(

@@ -5,6 +5,77 @@ use std::cell::RefCell;
 const INFO: &str = include_str!("../../host/tests/server.xml");
 
 #[test]
+fn unavailable_gamestream_is_diagnosed_only_by_the_pinned_direct_guest() {
+    use artemis_host::{Route, PUNKTFUNK_GAMESTREAM_REQUIRED};
+    use artemis_transport::Error;
+    struct Backend {
+        guest: bool,
+        health: Option<&'static [u8]>,
+        direct: bool,
+    }
+    impl Transport for Backend {
+        fn identity_guest(&self) -> Option<Self> {
+            assert!(self.direct && !self.guest);
+            self.health.map(|_| Self {
+                guest: true,
+                ..*self
+            })
+        }
+        fn send(&self, url: &str, request: &Request) -> Result<Vec<u8>> {
+            if !self.guest {
+                assert!(request.path.starts_with("/serverinfo?") && !request.https);
+                return Err(Error::Connection.into());
+            }
+            assert_eq!(url, "https://pc.local:47992/api/v1/health");
+            assert!(request.https && request.body.is_none());
+            assert_eq!(request.timeout_ms, 750);
+            Ok(self.health.unwrap().to_vec())
+        }
+    }
+    struct Relay;
+    impl artemis_client::control::Relay for Relay {
+        fn map_tcp(&self, _: u16, _: u16) -> Result<()> {
+            Ok(())
+        }
+    }
+    let endpoint = Endpoint::direct("pc.local:49000".parse().unwrap());
+    let healthy = Some(br#"{"status":"ok","abi_version":2,"version":"1.2"}"#.as_slice());
+    for health in [None, Some(b"{}".as_slice()), healthy] {
+        let error = endpoint
+            .connect(Backend {
+                guest: false,
+                health,
+                direct: true,
+            })
+            .err()
+            .unwrap();
+        if health == healthy {
+            assert_eq!(error.to_string(), PUNKTFUNK_GAMESTREAM_REQUIRED);
+            assert!(error.to_string().len() <= 74);
+        } else {
+            assert_eq!(error.downcast_ref::<Error>(), Some(&Error::Connection));
+        }
+    }
+    for route in [Route::Loopback, Route::NetBird] {
+        let endpoint = Endpoint::tunneled(
+            "pc.local".parse().unwrap(),
+            route,
+            std::sync::Arc::new(Relay),
+        )
+        .unwrap();
+        let error = endpoint
+            .connect(Backend {
+                guest: false,
+                health: healthy,
+                direct: false,
+            })
+            .err()
+            .unwrap();
+        assert_eq!(error.downcast_ref::<Error>(), Some(&Error::Connection));
+    }
+}
+
+#[test]
 fn mapping_failure_stops_before_dial() {
     struct Offline;
     impl artemis_client::control::Relay for Offline {
