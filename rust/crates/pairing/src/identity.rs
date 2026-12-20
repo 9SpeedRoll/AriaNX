@@ -27,6 +27,20 @@ use crate::Error;
 
 const RSA_BITS: usize = 2048;
 
+// The PEM decoder permits arbitrary preambles. Pairing transmits the entire
+// original certificate file over HTTP, and TLS parses the saved key again.
+// Require one unambiguous block per file before either parser sees it.
+fn single_pem(input: &[u8]) -> Result<&str, Error> {
+    const BEGIN: &str = "-----BEGIN ";
+    let text = std::str::from_utf8(input).map_err(|_| Error::Identity)?;
+    let block = text.strip_prefix(BEGIN).ok_or(Error::Identity)?;
+    if block.contains(BEGIN) {
+        return Err(Error::Identity);
+    }
+    // The typed decoders validate the label, contents and closing boundary.
+    Ok(text)
+}
+
 /// A client signing key and its matching certificate. Keep the key PEM private.
 pub struct Identity {
     cert_pem: Vec<u8>,
@@ -56,7 +70,8 @@ impl Identity {
 
     /// Load a PEM certificate and unencrypted PKCS#1 or PKCS#8 RSA private key.
     pub fn from_pem(cert: &[u8], key: &[u8]) -> Result<Self, Error> {
-        let key_pem = std::str::from_utf8(key).map_err(|_| Error::Identity)?;
+        single_pem(cert)?;
+        let key_pem = single_pem(key)?;
         let key = PrivateKey::from_pkcs1_pem(key_pem)
             .or_else(|_| PrivateKey::from_pkcs8_pem(key_pem))
             .map_err(|_| Error::Identity)?;

@@ -52,6 +52,40 @@ fn public(cert: &Certificate) -> PublicKey {
 }
 
 #[test]
+fn client_identity_rejects_extra_text_and_mixed_pem_files_before_pairing() {
+    let id = client();
+    let cert = id.cert_pem();
+    let key = id.key_pem();
+    for bad in [
+        [b"private note\n".as_slice(), cert].concat(),
+        [cert, b"private note\n"].concat(),
+        [cert, cert].concat(),
+        [key, cert].concat(),
+        [cert, key].concat(),
+    ] {
+        assert!(matches!(
+            Identity::from_pem(&bad, key),
+            Err(Error::Identity)
+        ));
+    }
+    for bad in [
+        [b"unrelated\n".as_slice(), key].concat(),
+        [cert, key].concat(),
+        [key, key].concat(),
+    ] {
+        assert!(matches!(
+            Identity::from_pem(cert, &bad),
+            Err(Error::Identity)
+        ));
+    }
+
+    // Keep normal Windows PEM line endings and the exact certificate bytes.
+    let windows = std::str::from_utf8(cert).unwrap().replace('\n', "\r\n");
+    let restored = Identity::from_pem(windows.as_bytes(), key).unwrap();
+    assert_eq!(restored.cert_pem(), windows.as_bytes());
+}
+
+#[test]
 fn generated_credentials_and_both_pem_encodings() {
     let id = client();
     let certificate = cert(id);
