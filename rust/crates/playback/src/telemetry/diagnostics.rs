@@ -33,14 +33,64 @@ pub struct DeviceSampler {
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
+// A weak charger can be attached while the battery drains under load.
+// Keep a neutral label across identical readings until charge rises again.
+#[derive(Default)]
+struct ChargeTrend {
+    previous: Option<u8>,
+    falling: bool,
+}
+
+impl ChargeTrend {
+    fn apply(&mut self, mut device: DeviceReadings) -> DeviceReadings {
+        use artemis_benchmark::BatteryPower::{Charging, PluggedIn};
+        if !matches!(device.battery_power, Charging | PluggedIn) {
+            *self = Self::default();
+        } else if let Some(level) = device.battery_percent {
+            if let Some(old) = self.previous.replace(level) {
+                if level != old {
+                    self.falling = level < old;
+                }
+            }
+            if self.falling {
+                device.battery_power = PluggedIn;
+            }
+        }
+        device
+    }
+}
+
+#[test]
+fn falling_charge_suppresses_stale_flag_until_recovery_or_reconnect() {
+    use artemis_benchmark::BatteryPower::{Charging, OnBattery, PluggedIn};
+    let mut trend = ChargeTrend::default();
+    let mut read = |level, battery_power| {
+        trend
+            .apply(DeviceReadings {
+                battery_power,
+                battery_percent: Some(level),
+                ..Default::default()
+            })
+            .battery_power
+    };
+    assert_eq!(read(65, Charging), Charging);
+    assert_eq!(read(64, Charging), PluggedIn);
+    assert_eq!(read(64, Charging), PluggedIn);
+    assert_eq!(read(65, Charging), Charging);
+    assert_eq!(read(64, Charging), PluggedIn);
+    assert_eq!(read(63, OnBattery), OnBattery);
+    assert_eq!(read(63, Charging), Charging);
+}
+
 impl DeviceSampler {
     pub fn start(read: impl Fn() -> DeviceReadings + Send + 'static) -> std::io::Result<Self> {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Probe>(0);
         let worker = std::thread::Builder::new()
             .stack_size(256 * 1024)
             .spawn(move || {
+                let mut trend = ChargeTrend::default();
                 while let Ok(probe) = rx.recv() {
-                    let device = read();
+                    let device = trend.apply(read());
                     probe.update(None, Some(device));
                 }
             })?;

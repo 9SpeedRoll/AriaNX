@@ -304,6 +304,10 @@ fn battery_levels_states_and_lower_joycon() {
         let reading = Battery::from_npad(level, false, false, true);
         assert_eq!(reading.percentage, level.min(4) as u8 * 25);
         assert_eq!(reading.state, Discharging);
+        assert_eq!(
+            Battery::from_npad(level, false, true, true).state,
+            Discharging
+        );
     }
     assert_eq!(Battery::from_npad(2, true, false, true).state, NotCharging);
     assert_eq!(Battery::from_npad(4, true, false, true).state, Full);

@@ -38,8 +38,8 @@ impl Battery {
             };
         }
         let state = match (charging, powered, level) {
-            (true, _, _) => Charging,
             (_, false, _) => Discharging,
+            (true, true, _) => Charging,
             (_, true, 4..) => Full,
             _ => NotCharging,
         };

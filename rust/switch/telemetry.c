@@ -59,13 +59,14 @@ void artemis_device_stats(ArtemisDevice *out) {
         if (R_SUCCEEDED(psmGetBatteryChargePercentage(&battery))) out->battery = battery;
         // Charging permission is benchmark metadata, independent of the power source.
         if (R_SUCCEEDED(psmIsBatteryChargingEnabled(&enabled))) out->charging_enabled = enabled;
+        // Recheck attachment independently. Charge info can lag an unplug.
+        PsmChargerType type;
         PsmBatteryChargeInfoFields info = {0};
-        if (R_SUCCEEDED(psmGetBatteryChargeInfoFields(&info))) {
-            out->charger_type = info.charger_type;
-            out->charging = info.battery_charging;
-        } else {
-            PsmChargerType type;
-            if (R_SUCCEEDED(psmGetChargerType(&type))) out->charger_type = type;
+        bool valid = R_SUCCEEDED(psmGetBatteryChargeInfoFields(&info));
+        if (R_SUCCEEDED(psmGetChargerType(&type))) {
+            out->charger_type = type;
+            if (valid && info.charger_type == type && !info.hi_z_mode)
+                out->charging = info.battery_charging;
         }
         psmExit();
     }

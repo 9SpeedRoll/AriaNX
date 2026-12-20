@@ -42,7 +42,7 @@ impl From<Device> for DeviceReadings {
             // libnx PsmChargerType. An unplugged Switch may still allow charging.
             battery_power: match (raw.charger_type, raw.charging) {
                 (0, _) => BatteryPower::OnBattery,
-                (1 | 2, 1) => BatteryPower::Charging,
+                (1 | 2, 1) if raw.charging_enabled == 1 => BatteryPower::Charging,
                 (1 | 2, _) => BatteryPower::PluggedIn,
                 _ => BatteryPower::Unknown,
             },
@@ -114,6 +114,20 @@ pub use switch::capture_device;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_charging_flag_cannot_override_disabled_or_unknown_charging() {
+        for charging_enabled in [0, u32::MAX] {
+            let sample = DeviceReadings::from(Device {
+                battery: 63,
+                charging_enabled,
+                charger_type: 2,
+                charging: 1,
+                ..Device::default()
+            });
+            assert_eq!(sample.battery_power, BatteryPower::PluggedIn);
+        }
+    }
+
     #[test]
     fn charging_requires_a_supported_attached_charger_and_active_charge() {
         for (charger_type, charging, expected) in [
