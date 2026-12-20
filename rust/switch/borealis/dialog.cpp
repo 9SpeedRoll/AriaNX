@@ -5,6 +5,7 @@
 #include <switch.h>
 #include <cstring>
 #include <memory>
+#include "pairing.hpp"
 
 namespace {
 using App = brls::Application;
@@ -59,40 +60,15 @@ public:
     }
 };
 
-// Do not put the PIN in a title, log, texture cache or widget description.
-// The active dialog owns this copy. Wipe it before deferred view deletion.
 class Message final : public brls::View {
-    char text[1025]{};
 public:
-    Message() { setDimensions(640, 230); }
-    ~Message() override { clear(); }
+    aria::PairingText content;
 
-    void clear() {
-        volatile char* ptr = text;
-        for (size_t i = 0; i < sizeof text; ++i) ptr[i] = 0;
-    }
-
-    void set(const char* message, size_t count) {
-        clear();
-        memcpy(text, message, count);
-    }
+    Message() { setDimensions(aria::PairingText::width, aria::PairingText::height); }
 
     void draw(NVGcontext* vg, float x, float y, float w, float h,
               brls::Style, brls::FrameContext*) override {
-        nvgSave(vg);
-        nvgIntersectScissor(vg, x, y, w, h);
-        nvgFontFaceId(vg, App::getDefaultFont());
-        nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_TOP);
-        nvgTextLineHeight(vg, 1.2f);
-        nvgFillColor(vg, nvgRGB(0, 0, 0));
-        float bounds[4]{};
-        for (int size = 32; size >= 18; size -= 2) {
-            nvgFontSize(vg, size);
-            nvgTextBoxBounds(vg, 0, 0, w, text, nullptr, bounds);
-            if (bounds[3] - bounds[1] <= h) break;
-        }
-        nvgTextBox(vg, x, y + (h - bounds[3] - bounds[1]) * 0.5f, w, text, nullptr);
-        nvgRestore(vg);
+        content.draw(vg, App::getDefaultFont(), x, y, w, h);
     }
 };
 
@@ -106,7 +82,7 @@ char caption[129]{};
 
 void dismiss() {
     if (!message) return;
-    message->clear();
+    message->content.clear();
     message = nullptr;
     button = nullptr;
     painted = false;
@@ -115,7 +91,7 @@ void dismiss() {
 
 void finish() noexcept {
     state = State::Finished;
-    if (message) message->clear();
+    if (message) message->content.clear();
     message = nullptr;
     button = nullptr;
     background = nullptr;
@@ -213,13 +189,15 @@ extern "C" bool aria_brls_tick() noexcept {
 extern "C" bool aria_brls_modal(const char* body, const char* cancel) noexcept {
     if (!main_thread() || state != State::Open) return false;
     try {
-        if (!body && !cancel) {
+        if (!body || !cancel) {
             dismiss();
-            return true;
+            return !body && !cancel;
         }
-        if (!body || !cancel) return false;
         size_t n = strnlen(body, 1025), len = strnlen(cancel, sizeof caption);
-        if (!n || n > 1024 || !len || len >= sizeof caption) return false;
+        if (!n || n > 1024 || !len || len >= sizeof caption) {
+            dismiss();
+            return false;
+        }
         if (message && strcmp(caption, cancel)) dismiss();
         if (!message) {
             auto box = std::make_unique<brls::Box>();
@@ -235,8 +213,11 @@ extern "C" bool aria_brls_modal(const char* body, const char* cancel) noexcept {
             memcpy(caption, cancel, len + 1);
             painted = false;
         }
-        message->set(body, n);
-        return button != nullptr;
+        if (!message->content.set(body, n) || !button) {
+            dismiss();
+            return false;
+        }
+        return true;
     } catch (...) {
         finish();
         return false;
