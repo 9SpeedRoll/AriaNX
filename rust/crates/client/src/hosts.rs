@@ -542,6 +542,7 @@ impl std::error::Error for TunnelOwned {}
 #[derive(Clone)]
 pub(crate) struct DirectPath {
     routes: Routes,
+    vpn_active: bool,
     ip: Option<IpAddr>,
     stream_host: String,
 }
@@ -556,14 +557,20 @@ impl DirectPath {
         Ok(self.ip)
     }
 
-    /// The applet cannot wait on a VPN worker before starting a timed request.
+    /// Exit cannot start a DNS worker. libnx shutdown must join even a
+    /// timed-out resolver before it can close sockets.
     pub(crate) fn exit_ip(&self) -> Result<Option<IpAddr>> {
-        if !self.routes.exit_manager()?.allows_direct_exit(self.ip) {
+        let ip = self
+            .ip
+            .or_else(|| self.stream_host.parse().ok())
+            .ok_or("No numeric host address available at exit")?;
+        let checked = self.vpn_active.then_some(ip);
+        if !self.routes.exit_manager()?.allows_direct_exit(checked) {
             return Err("Direct route unavailable at exit".into());
         }
         // A selection can be queued before the manager processes it.
         self.routes.exit_manager()?;
-        Ok(self.ip)
+        Ok(Some(ip))
     }
 
     pub(crate) fn stream_host(&self) -> &str {
@@ -591,20 +598,25 @@ impl Routes {
         mut attempt: impl FnMut(Endpoint) -> Result<T>,
     ) -> Result<T> {
         cancel.check()?;
-        if self.manager()?.active_provider().is_none() {
+        let vpn_active = self.manager()?.active_provider().is_some();
+        // Switch exit must reuse the address selected by the successful
+        // preflight, even for a LAN hostname with no active VPN.
+        let pin_name = cfg!(target_os = "horizon") && address.host().parse::<IpAddr>().is_err();
+        if !vpn_active && !pin_name {
             let mut endpoint = Endpoint::direct(address);
             endpoint.direct_path = Some(DirectPath {
                 routes: self.clone(),
+                vpn_active,
                 ip: None,
                 stream_host: endpoint.address.host().to_owned(),
             });
             return attempt(endpoint);
         }
-        if !self.manager()?.routes_authoritative() {
+        if vpn_active && !self.manager()?.routes_authoritative() {
             return Err("Waiting for VPN routes".into());
         }
         let answers = artemis_transport::resolve_for_route(address.host(), &|| cancel.cancelled())?;
-        self.direct_with_answers(address, &answers, cancel, attempt)
+        self.direct_with_answers(address, &answers, vpn_active, cancel, attempt)
     }
 
     /// Validate all answers before the first socket. Only preflight and
@@ -614,6 +626,7 @@ impl Routes {
         &self,
         address: Address,
         answers: &[IpAddr],
+        vpn_active: bool,
         cancel: &Cancellation,
         mut attempt: impl FnMut(Endpoint) -> Result<T>,
     ) -> Result<T> {
@@ -632,6 +645,7 @@ impl Routes {
             let mut endpoint = Endpoint::direct(address.clone());
             endpoint.direct_path = Some(DirectPath {
                 routes: self.clone(),
+                vpn_active,
                 ip: Some(ip),
                 stream_host: ip.to_string(),
             });
@@ -1214,14 +1228,29 @@ mod tests {
         let off = Mesh::fake(Manager::new(vec![]).unwrap());
         let mut path = DirectPath {
             routes: off.routes(),
+            vpn_active: false,
             ip: None,
             stream_host: "pc.invalid".into(),
         };
-        assert_eq!(path.exit_ip().unwrap(), None);
+        // An old or unresolved route must never ask the transport to dial
+        // by name at exit.
+        assert!(path.exit_ip().is_err());
+        for host in ["10.0.0.1", "2001:db8::7", "::ffff:10.0.0.1"] {
+            let ep = off
+                .routes()
+                .direct(host.parse().unwrap(), &Cancellation::default(), Ok)
+                .unwrap();
+            assert_eq!(
+                ep.direct_path.unwrap().exit_ip().unwrap(),
+                Some(host.parse().unwrap())
+            );
+        }
         let mesh = mesh(Arc::default(), None);
         wait(|| mesh.status().online == 1);
         path.routes = mesh.routes();
+        path.ip = Some("10.0.0.1".parse().unwrap());
         assert!(path.exit_ip().is_err());
+        path.vpn_active = true;
         path.ip = Some("::ffff:192.0.2.80".parse().unwrap());
         assert!(path.exit_ip().is_err());
         path.ip = Some("10.0.0.1".parse().unwrap());
@@ -1273,13 +1302,14 @@ mod tests {
             .direct_with_answers(
                 name.clone(),
                 &[local, "192.0.2.80".parse().unwrap()],
+                true,
                 &cancel,
                 Ok
             )
             .is_err());
         assert!(probe.0.borrow().is_empty());
         let direct = routes
-            .direct_with_answers(name.clone(), &[local], &cancel, Ok)
+            .direct_with_answers(name.clone(), &[local], true, &cancel, Ok)
             .unwrap();
         let connected = direct.connect(probe).unwrap();
         assert_eq!(connected.address(), &name);
@@ -1320,21 +1350,33 @@ mod tests {
         let first = "2001:db8::1".parse::<IpAddr>().unwrap();
         let next = "10.0.0.1".parse::<IpAddr>().unwrap();
         let cancel = Cancellation::default();
-        let probe = ProbeIps::default();
-        let endpoint = routes
-            .direct_with_answers(name.clone(), &[first, first, next], &cancel, |endpoint| {
-                endpoint.probe(&probe)?;
-                Ok(endpoint)
-            })
-            .unwrap();
-        let connected = endpoint.connect(probe.clone()).unwrap();
-        assert_eq!(connected.address(), &name);
-        assert_eq!(connected.stream_address(), "10.0.0.1");
-        assert_eq!(*probe.0.borrow(), [first, next, next, next]);
+        let off = Mesh::fake(Manager::new(vec![]).unwrap());
+        for (route, active) in [(off.routes(), false), (routes.clone(), true)] {
+            let probe = ProbeIps::default();
+            let endpoint = route
+                .direct_with_answers(
+                    name.clone(),
+                    &[first, first, next],
+                    active,
+                    &cancel,
+                    |endpoint| {
+                        endpoint.probe(&probe)?;
+                        Ok(endpoint)
+                    },
+                )
+                .unwrap();
+            let connected = endpoint.connect(probe.clone()).unwrap();
+            assert_eq!(connected.address(), &name);
+            assert_eq!(connected.stream_address(), "10.0.0.1");
+            let path = endpoint.direct_path.unwrap();
+            wait(|| path.exit_ip().is_ok_and(|ip| ip == Some(next)));
+            assert_eq!(*probe.0.borrow(), [first, next, next, next]);
+        }
         let mut count = 0;
         let result = routes.direct_with_answers(
             name.clone(),
             &[first, "192.0.2.80".parse().unwrap()],
+            true,
             &cancel,
             |_| {
                 count += 1;
@@ -1343,11 +1385,12 @@ mod tests {
         );
         assert!(result.is_err());
         assert_eq!(count, 0);
-        let result: Result<()> = routes.direct_with_answers(name, &[first, next], &cancel, |_| {
-            count += 1;
-            cancel.cancel();
-            Err("failed".into())
-        });
+        let result: Result<()> =
+            routes.direct_with_answers(name, &[first, next], true, &cancel, |_| {
+                count += 1;
+                cancel.cancel();
+                Err("failed".into())
+            });
         assert!(result.is_err());
         assert_eq!(count, 1);
     }
