@@ -37,7 +37,11 @@ typedef struct { u8 battery_level; bool is_powered, is_charging; } HidPowerInfo;
 static Physical physical[33];
 static s32 supported;
 static Result hidSetSupportedNpadIdType(const HidNpadIdType *ids, s32 count) {
-    assert(ids[0] == HidNpadIdType_Handheld && ids[1] == HidNpadIdType_No1);
+    if (count == 2) {
+        assert(ids[0] == HidNpadIdType_No1 && ids[1] == HidNpadIdType_Handheld);
+    } else {
+        assert(count == 6 && ids[0] == HidNpadIdType_Handheld && ids[1] == HidNpadIdType_No1);
+    }
     supported = count;
     return 0;
 }

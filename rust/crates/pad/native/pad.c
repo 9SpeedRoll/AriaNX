@@ -214,8 +214,10 @@ void artemis_pad_close(void) {
         retry_stop(i, true);
         devices[i] = (Device){0};
     }
-    // Restore the app's default handheld + player one configuration.
-    hidSetSupportedNpadIdType(ids, 2);
+    // Match browser_pad_open's ID list and priority. Its Joy-Con modes
+    // remain active across playback and are restored by browser_pad_close.
+    const HidNpadIdType browser_ids[] = {HidNpadIdType_No1, HidNpadIdType_Handheld};
+    hidSetSupportedNpadIdType(browser_ids, 2);
 }
 
 static void motion(Device *d, HidNpadIdType id, PadSample *out) {

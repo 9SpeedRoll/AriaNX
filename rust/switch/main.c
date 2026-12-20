@@ -479,6 +479,7 @@ int main(int argc, char **argv) {
     // The OS still enforces a 15-second limit after an exit request.
     bool locked = R_SUCCEEDED(appletLockExit());
     int status = run_client(argc, argv, type);
+    browser_pad_close(&browser_pad);
     artemis_release_shortcuts();
     appletUnhook(&hook);
     artemis_suspend_console();

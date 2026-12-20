@@ -38,7 +38,9 @@ perl abi.pl | "$arm-gcc" "${cflags[@]}" -x c -c - -o build/abi.o
 "$arm-objcopy" -O binary -j .artemis_abi build/abi.o build/abi.bin
 media_objects=()
 artemis_libs=()
+main_flags=()
 if [[ $lib == artemis_client ]]; then
+    main_flags+=(-DARTEMIS_CLIENT)
     "$arm-gcc" "${cflags[@]}" -c preferences.c -o "$out-preferences.o"
     media_objects+=("$out-preferences.o")
 fi
@@ -58,7 +60,7 @@ if [[ $ARTEMIS_SWITCH_MEDIA == 1 &&
     source remote/combine.sh
 fi
 "$arm-gcc" "${cflags[@]}" "-DARTEMIS_END_STREAM_ON_FOCUS_LOSS=$ARTEMIS_END_STREAM_ON_FOCUS_LOSS" \
-    -c main.c -o "$out.o"
+    "${main_flags[@]}" -c main.c -o "$out.o"
 
 link_program() {
     local program=$1
