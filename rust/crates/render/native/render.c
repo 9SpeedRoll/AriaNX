@@ -11,6 +11,9 @@
 #include <stdbool.h>
 #include <stdio.h>
 
+void art_frame_free(AVFrame **frame);
+void art_buffer_unref(AVBufferRef **ref);
+
 #define TRACE_PATH "sdmc:/Artemis-render-trace.log"
 static bool trace_enabled;
 static FILE *trace_file;
@@ -195,7 +198,7 @@ static void release_import(Import *entry) {
     trace_line("release_import begin entry=%p block=%p map_ref=%p", entry, entry->block, entry->map_ref);
     if (entry->block) dkMemBlockDestroy(entry->block);
     trace_line("release_import block destroyed entry=%p", entry);
-    av_buffer_unref(&entry->map_ref);
+    art_buffer_unref(&entry->map_ref);
     trace_line("release_import map_ref unreffed entry=%p", entry);
     *entry = (Import){0};
 }
@@ -204,7 +207,7 @@ static void clear_cache(Video *v) {
     trace_line("clear_cache begin v=%p pool=%p", v, v->pool);
     for (unsigned i = 0; i < CACHE_SIZE; ++i) release_import(&v->cache[i]);
     trace_line("clear_cache imports released v=%p pool=%p", v, v->pool);
-    av_buffer_unref(&v->pool);
+    art_buffer_unref(&v->pool);
     trace_line("clear_cache pool unreffed v=%p", v);
     v->evict = 0;
 }
@@ -215,7 +218,7 @@ static void destroy_slot(Submission *s) {
     video_block_destroy(&s->commands);
     video_block_destroy(&s->bindings);
     trace_line("destroy_slot blocks destroyed s=%p", s);
-    av_frame_free(&s->held);
+    art_frame_free(&s->held);
     trace_line("destroy_slot held freed s=%p", s);
     *s = (Submission){0};
 }
@@ -522,7 +525,7 @@ static bool retire_slot(Video *v, Submission *s) {
         s->pending = false;
         s->source = NULL;
         trace_line("retire_slot freeing held v=%p held=%p", v, s->held);
-        av_frame_free(&s->held);
+        art_frame_free(&s->held);
         trace_line("retire_slot held freed v=%p", v);
     }
     return true;

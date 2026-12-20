@@ -31,11 +31,43 @@ static enum AVPixelFormat select_format(AVCodecContext *ctx, const enum AVPixelF
     return AV_PIX_FMT_NONE;
 }
 
-void art_decoder_free(Decoder *d) {
+// Old frames can outlive a decoder across resize and reconnect. Serialize
+// final releases with codec calls across generations, never with GPU waits.
+#ifdef ARTEMIS_NVTEGRA
+#include <switch/kernel/mutex.h>
+static Mutex codec_mutex;
+static void codec_lock(void) { mutexLock(&codec_mutex); }
+static void codec_unlock(void) { mutexUnlock(&codec_mutex); }
+
+void art_buffer_unref(AVBufferRef **ref) {
+    if (!*ref) return;
+    codec_lock();
+    av_buffer_unref(ref);
+    codec_unlock();
+}
+#else
+static void codec_lock(void) {}
+static void codec_unlock(void) {}
+#endif
+
+void art_frame_free(AVFrame **frame) {
+    if (!*frame) return;
+    codec_lock();
+    av_frame_free(frame);
+    codec_unlock();
+}
+
+static void decoder_destroy(Decoder *d) {
     if (!d) return;
     avcodec_free_context(&d->ctx);
     av_packet_free(&d->packet);
     av_free(d);
+}
+
+void art_decoder_free(Decoder *d) {
+    codec_lock();
+    decoder_destroy(d);
+    codec_unlock();
 }
 
 // Codec tags follow GameStream. Reject incompatible major versions before
@@ -91,13 +123,13 @@ static int setup_device(Decoder *d, const AVCodec *codec, const char *name) {
     return av_hwdevice_ctx_create(&d->ctx->hw_device_ctx, type, NULL, NULL, 0);
 }
 
-int art_decoder_open(Decoder **out, const AVCodec *codec, const Options *o, const char *device) {
+static int decoder_open(Decoder **out, const AVCodec *codec, const Options *o, const char *device) {
     Decoder *d = av_mallocz(sizeof(*d));
     if (!d) return AVERROR(ENOMEM);
     AVCodecContext *ctx = d->ctx = avcodec_alloc_context3(codec);
     d->packet = av_packet_alloc();
     if (!ctx || !d->packet) {
-        art_decoder_free(d);
+        decoder_destroy(d);
         return AVERROR(ENOMEM);
     }
     ctx->flags |= AV_CODEC_FLAG_OUTPUT_CORRUPT;
@@ -132,11 +164,18 @@ int art_decoder_open(Decoder **out, const AVCodec *codec, const Options *o, cons
     if (ret >= 0) ret = avcodec_open2(ctx, codec, &opts);
     av_dict_free(&opts);
     if (ret < 0) {
-        art_decoder_free(d);
+        decoder_destroy(d);
         return ret;
     }
     *out = d;
     return 0;
+}
+
+int art_decoder_open(Decoder **out, const AVCodec *codec, const Options *o, const char *device) {
+    codec_lock();
+    int ret = decoder_open(out, codec, o, device);
+    codec_unlock();
+    return ret;
 }
 
 // 0 = accepted, 1 = drain before resubmitting. av_new_packet supplies the
@@ -149,20 +188,28 @@ int art_send(Decoder *d, const uint8_t *data, int len, int64_t pts) {
         memcpy(pkt->data, data, len);
         pkt->pts = pts;
     }
+    codec_lock();
     int ret = avcodec_send_packet(d->ctx, data ? pkt : NULL);
+    codec_unlock();
     av_packet_unref(pkt);
     return ret == AVERROR(EAGAIN) ? 1 : ret;
 }
 
-void art_flush(Decoder *d) { avcodec_flush_buffers(d->ctx); }
+void art_flush(Decoder *d) {
+    codec_lock();
+    avcodec_flush_buffers(d->ctx);
+    codec_unlock();
+}
 
 // A successful receive hands its reference to the Rust Frame owner.
 int art_receive(Decoder *d, AVFrame **out) {
     AVFrame *f = av_frame_alloc();
     if (!f) return AVERROR(ENOMEM);
+    codec_lock();
     int ret = avcodec_receive_frame(d->ctx, f);
+    codec_unlock();
     if (ret < 0) {
-        av_frame_free(&f);
+        art_frame_free(&f);
         if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) return 0;
         return ret;
     }

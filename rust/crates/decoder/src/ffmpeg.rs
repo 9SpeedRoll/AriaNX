@@ -81,7 +81,7 @@ extern "C" {
         stride: *mut c_int,
     ) -> *const u8;
     fn art_download(src: *const c_void, ten_bit: c_int, out: *mut *mut c_void) -> c_int;
-    fn av_frame_free(frame: *mut *mut c_void);
+    fn art_frame_free(frame: *mut *mut c_void);
 }
 
 pub struct Decoder {
@@ -284,7 +284,7 @@ impl Drop for Frame {
         let mut ptr = self.raw.as_ptr();
         // SAFETY: a Frame owns one AVFrame allocation and is never cloned.
         unsafe {
-            av_frame_free(&mut ptr);
+            art_frame_free(&mut ptr);
         }
     }
 }
