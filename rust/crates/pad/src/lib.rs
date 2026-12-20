@@ -13,7 +13,7 @@ pub use sample::{MotionSample, Sample};
 mod controls;
 mod peripherals;
 mod usb;
-pub use peripherals::{Finger, FrameOptions, LocalEvent, MouseRun, Peripherals};
+pub use peripherals::{Finger, FrameOptions, LocalEvent, MouseRun, Peripherals, TouchSnapshot};
 pub use usb::{usb_to_vk, Keys};
 
 /// Match InputManagerLegacy.inc's unknown controller type and rumble,
@@ -125,6 +125,11 @@ pub trait Backend {
     fn peripherals(&mut self) -> Peripherals {
         Peripherals::default()
     }
+    /// Fresh snapshots before the current contacts, oldest first. None
+    /// ends the history. Some with no contacts is a lift.
+    fn previous_touch(&self, _index: u32) -> Option<TouchSnapshot> {
+        None
+    }
     fn rumble(&mut self, device: u32, motors: Motors) -> bool;
     /// Stop motion and vibration on focus loss or shutdown.
     fn suspend(&mut self) -> bool;
@@ -139,6 +144,7 @@ pub struct Pads<B: Backend> {
     /// Convert the sideways stick of a solo Joy-Con into gameplay directions.
     pub single_joycon_dpad: bool,
     pub peripherals: Peripherals,
+    touch_history_pending: bool,
     state: peripherals::State,
     samples: [Sample; MAX_CONTROLLERS],
     count: usize,
@@ -169,6 +175,7 @@ impl<B: Backend> Pads<B> {
             backend,
             input: input::Input::default(),
             peripherals: Peripherals::default(),
+            touch_history_pending: false,
             single_joycon_dpad: false,
             state: peripherals::State::default(),
             mapping: input::Mapping {
@@ -188,6 +195,7 @@ impl<B: Backend> Pads<B> {
     /// submit_frame, or use poll_frame when no local inspection is needed.
     pub fn sample(&mut self) -> &[Sample] {
         self.peripherals = self.backend.peripherals();
+        self.touch_history_pending = !self.paused;
         if self.paused {
             // The menu and decoder recovery still sample HID while gameplay
             // is suspended. Finger IDs can be reused after an observed lift.
@@ -195,6 +203,11 @@ impl<B: Backend> Pads<B> {
         }
         self.count = self.backend.sample(&mut self.samples).min(MAX_CONTROLLERS);
         self.samples()
+    }
+
+    /// Call when a local UI consumes or filters contacts before submit_frame.
+    pub fn discard_touch_history(&mut self) {
+        self.touch_history_pending = false;
     }
 
     pub fn samples(&self) -> &[Sample] {

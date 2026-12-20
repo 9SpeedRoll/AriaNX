@@ -174,7 +174,46 @@ static void mouse_history(void) {
     artemis_pad_close();
 }
 
+static void touch_history(void) {
+    Peripherals frame;
+    TouchSnapshot old;
+    enable_touch = true;
+    assert(!artemis_pad_open());
+    assert(touch_enabled && !keyboard_enabled);
+    touch_samples = 17;
+    for (size_t i = 0; i < touch_samples; ++i)
+        touch_ring[i] = (HidTouchScreenState){.sampling_number = 60 - i,
+            .count = 1, .touches = {{.finger_id = 9, .x = (u32)i, .y = 80}}};
+    artemis_pad_peripherals(&frame);
+    assert(frame.touch_count == 1 && !artemis_pad_previous_touch(0, &old));
+    for (size_t i = 0; i < touch_samples; ++i) touch_ring[i].sampling_number += 4;
+    touch_ring[3].touches[0].attributes = HidTouchAttribute_End;
+    touch_ring[0].count = 0;
+    artemis_pad_peripherals(&frame);
+    assert(frame.touch_count == 0);
+    assert(artemis_pad_previous_touch(0, &old) && old.count == 0);
+    assert(artemis_pad_previous_touch(1, &old) && old.count == 1);
+    assert(old.touches[0].id == 9 && old.touches[0].x == 2 && old.touches[0].y == 80);
+    assert(artemis_pad_previous_touch(2, &old) && old.touches[0].x == 1);
+    assert(!artemis_pad_previous_touch(3, &old));
+    artemis_pad_peripherals(&frame);
+    assert(!artemis_pad_previous_touch(0, &old));
+    for (size_t i = 0; i < touch_samples; ++i) touch_ring[i].sampling_number += 17;
+    artemis_pad_peripherals(&frame);
+    assert(artemis_pad_previous_touch(0, &old) && old.touches[0].x == 16);
+    assert(artemis_pad_previous_touch(15, &old) && old.touches[0].x == 1);
+    assert(!artemis_pad_previous_touch(16, &old));
+    assert(!artemis_pad_suspend());
+    assert(!artemis_pad_previous_touch(0, &old));
+    for (size_t i = 0; i < touch_samples; ++i) touch_ring[i].sampling_number += 17;
+    artemis_pad_peripherals(&frame);
+    assert(!artemis_pad_previous_touch(0, &old));
+    artemis_pad_close();
+    enable_touch = false;
+}
+
 int main(void) {
+    touch_history();
     mouse_history();
     start_and_handoff();
     joycon_handoff_and_stop_backoff();
