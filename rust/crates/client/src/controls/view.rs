@@ -36,10 +36,22 @@ fn title(page: Page) -> &'static str {
         Page::Shortcuts => "Host shortcuts",
         Page::Display => "Display",
         Page::Disconnect => "Disconnect",
-        Page::Mouse => "Mouse controls",
+        Page::Mouse => "Use sticks as mouse",
         Page::Keyboard => "Keyboard",
         Page::Closed => "",
     }
+}
+// Physical buttons in the bundled Switch icon font, indexed in binding order.
+fn mouse_binding(ids: &[i32]) -> String {
+    const ICONS: [&str; 17] = [
+        "\u{e0e6}", "\u{e0e4}", "\u{e104}", "\u{e0eb}", "\u{e0ee}", "\u{e0ec}", "\u{e0ed}",
+        "\u{e0f0}", "Guide", "\u{e0ef}", "\u{e105}", "\u{e0e3}", "\u{e0e1}", "\u{e0e0}",
+        "\u{e0e2}", "\u{e0e5}", "\u{e0e7}",
+    ];
+    ids.iter()
+        .filter_map(|&id| ICONS.get(id as usize).copied())
+        .collect::<Vec<_>>()
+        .join(" + ")
 }
 fn binding(ids: &[i32]) -> String {
     const LABELS: [&str; 17] = [
@@ -159,24 +171,29 @@ impl View {
             )
         } else if page == Page::Mouse {
             let (move_stick, scroll_stick) = if live.profile.swap_mouse_sticks {
-                ("Right", "Left")
+                ("\u{e105}", "\u{e104}")
             } else {
-                ("Left", "Right")
+                ("\u{e104}", "\u{e105}")
             };
             let click = if live.profile.swap_mouse_keys {
-                "ZL / ZR"
+                "\u{e0e6} / \u{e0e7}"
             } else {
-                "ZR / ZL"
+                "\u{e0e7} / \u{e0e6}"
+            };
+            let key = if live.profile.swap_ui_xy {
+                '\u{e0e3}'
+            } else {
+                '\u{e0e2}'
             };
             display::Page::rows(
                 title(page),
                 [
-                    format!("{keyboard}  Keyboard"),
-                    format!("{move_stick} stick  Move"),
-                    format!("{scroll_stick} stick  Scroll"),
+                    format!("{key}  Keyboard"),
+                    format!("{move_stick}  Move"),
+                    format!("{scroll_stick}  Scroll"),
                     format!("{click}  Left / right click"),
-                    "L / R  Slow / fast".into(),
-                    "Minus  Hide hints".into(),
+                    "\u{e0e4} / \u{e0e5}  Slow / fast".into(),
+                    "\u{e0f0}  Hide hints".into(),
                 ],
             )
         } else if let Some(keyboard) = &self.keyboard {
@@ -193,7 +210,13 @@ impl View {
                 rows.into_iter().map(|row| {
                     let detail = match row.action {
                         Action::GuideButtons => binding(&live.guide_buttons),
-                        Action::MouseButtons => binding(&live.mouse_buttons),
+                        Action::Open(Page::Mouse) if row.detail.is_empty() => {
+                            mouse_binding(&live.mouse_buttons)
+                        }
+                        Action::MouseButtons if !live.mouse_buttons.is_empty() => {
+                            mouse_binding(&live.mouse_buttons)
+                        }
+                        Action::MouseButtons => "Unassigned".into(),
                         _ => row.detail,
                     };
                     display::Row {

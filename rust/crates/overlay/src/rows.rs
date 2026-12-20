@@ -58,6 +58,22 @@ fn buttons(values: &[i32]) -> String {
 impl Overlay {
     pub fn rows(&self) -> Vec<Row> {
         let mut rows = self.menu_rows(true);
+        for row in &mut rows {
+            match row.action {
+                Action::Open(Page::Mouse) if self.host.denies_pointer_input(false) => {
+                    row.detail = "Host denies mouse input".into();
+                }
+                Action::Pointer
+                    if matches!(
+                        self.live.profile.pointer_mode,
+                        PointerMode::NaturalTrackpad | PointerMode::GamingTrackpad
+                    ) && self.host.denies_pointer_input(false) =>
+                {
+                    row.detail.push_str(" (mouse denied by host)");
+                }
+                _ => {}
+            }
+        }
         if let Some((action, message)) = self.feedback {
             if let Some(row) = rows.iter_mut().find(|r| r.action == action) {
                 row.detail = message.into();
@@ -81,7 +97,7 @@ impl Overlay {
         match self.page {
             Page::Quick => vec![
                 row(Open(Page::Keyboard), "Show keyboard", ""),
-                row(Open(Page::Mouse), "Mouse controls", ""),
+                row(Open(Page::Mouse), "Use sticks as mouse", ""),
                 shortcut(pad::MOVE_LEFT),
                 shortcut(pad::MOVE_RIGHT),
                 slider(
@@ -190,7 +206,7 @@ impl Overlay {
                     ));
                 }
                 rows.extend([
-                    row(Open(Page::Mouse), "Mouse controls", ""),
+                    row(Open(Page::Mouse), "Use sticks as mouse", ""),
                     row(
                         MouseHold,
                         "Mouse hold time",
@@ -391,7 +407,11 @@ impl Overlay {
 
     fn performance_rows(&self, render: bool) -> Vec<Row> {
         use Action::*;
-        let mut rows = Vec::new();
+        let mut rows = vec![row(
+            Info,
+            "Video codec",
+            self.video_codec.unwrap_or("Waiting for video"),
+        )];
         if let Some(m) = &self.metrics {
             for (title, value) in [
                 ("Bitrate", &m.network),

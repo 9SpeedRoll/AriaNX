@@ -289,6 +289,8 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "Button binding" => ["Affectation des boutons","Tastenbelegung","Asignación de botones","Assegnazione pulsanti","ボタン割り当て","버튼 설정","Mapeamento de botões","Назначение кнопок","按键绑定","按鍵綁定"],
         "Use this binding?" => ["Utiliser cette affectation ?","Diese Belegung verwenden?","¿Usar esta asignación?","Usare questa assegnazione?","この割り当てを使いますか？","이 설정을 사용할까요?","Usar este mapeamento?","Использовать назначение?","使用此绑定？","使用此綁定？"],
         "Press buttons for 4 seconds" => ["Maintenez les boutons 4 secondes","Tasten 4 Sekunden halten","Mantén los botones 4 segundos","Tieni premuti i pulsanti per 4 secondi","ボタンを4秒間押してください","버튼을 4초 동안 누르세요","Segure os botões por 4 segundos","Удерживайте кнопки 4 секунды","按住按键 4 秒","按住按鍵 4 秒"],
+        "Use sticks as mouse" => ["Utiliser les sticks comme souris","Sticks als Maus verwenden","Usar palancas como ratón","Usa le levette come mouse","スティックでマウス操作","스틱으로 마우스 조작","Usar analógicos como mouse","Управлять мышью стиками","用摇杆控制鼠标","用搖桿控制滑鼠"],
+        "Video codec" => ["Codec vidéo","Videocodec","Códec de vídeo","Codec video","映像コーデック","비디오 코덱","Codec de vídeo","Видеокодек","视频编码","影片編碼"],
         "Left stick" => ["Stick gauche","Linker Stick","Palanca izquierda","Levetta sinistra","左スティック","왼쪽 스틱","Analógico esquerdo","Левый стик","左摇杆","左搖桿"],
         "Right stick" => ["Stick droit","Rechter Stick","Palanca derecha","Levetta destra","右スティック","오른쪽 스틱","Analógico direito","Правый стик","右摇杆","右搖桿"],
         "Move" => ["Déplacer","Bewegen","Mover","Muovi","移動","이동","Mover","Перемещение","移动","移動"],

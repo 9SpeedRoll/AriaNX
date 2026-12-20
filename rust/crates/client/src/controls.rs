@@ -102,6 +102,10 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     last_refresh: Option<u64>,
     rumble: Vec<(u32, u64)>,
     applet_returned: bool,
+    // Session-wide input diagnostics. Never record coordinates or key data.
+    touch_seen: bool,
+    motion_queued: bool,
+    button_queued: bool,
     // Drop can stop a local rumble pulse, so it must run on the HID thread.
     _applet: std::marker::PhantomData<std::rc::Rc<()>>,
 }
@@ -142,6 +146,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             last_refresh: None,
             rumble: vec![],
             applet_returned: false,
+            touch_seen: false,
+            motion_queued: false,
+            button_queued: false,
             _applet: Default::default(),
         }
     }
@@ -191,6 +198,14 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub fn gameplay_focus(&self) -> bool {
         !self.visible() || self.view.gameplay_keyboard()
     }
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn pointer_summary(&self) -> String {
+        format!(
+            "Gameplay pointer mode={:?} touch_seen={} mouse_motion_queued={} mouse_button_queued={}",
+            self.live().profile.pointer_mode, self.touch_seen, self.motion_queued, self.button_queued
+        )
+    }
+
     /// True once after the modal software keyboard closes.
     pub fn take_applet_returned(&mut self) -> bool {
         std::mem::take(&mut self.applet_returned)
@@ -213,6 +228,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub fn set_initial_rotation(&mut self, rotation: Rotation) {
         self.initial_rotation = Some(rotation);
         self.model.sync_view(rotation, self.live().zoom);
+    }
+    pub fn set_video_codec(&mut self, codec: Option<&'static str>) {
+        self.model.video_codec = codec;
     }
     pub fn set_upscaling_supported(&mut self, enabled: bool) {
         self.model.caps.upscaling = enabled;
@@ -423,12 +441,20 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         let gameplay_keyboard = self.view.gameplay_keyboard();
         if !was_visible || gameplay_keyboard {
             let mut open = None;
+            self.touch_seen |= input.peripherals().touch_count != 0;
             input.submit(
                 now,
                 q.features(),
                 frame,
                 screen,
-                |packet| self.view.forward_gameplay(q, packet),
+                |packet| {
+                    let motion = matches!(packet, Input::MouseMove(..));
+                    let button = matches!(packet, Input::MouseButton { .. });
+                    let queued = self.view.forward_gameplay(q, packet);
+                    self.motion_queued |= queued && motion;
+                    self.button_queued |= queued && button;
+                    queued
+                },
                 |event| match event {
                     LocalEvent::Gesture(Gesture::OpenOverlay) => open = Some(Page::Quick),
                     LocalEvent::Gesture(Gesture::ShowKeyboard) if open.is_none() => {

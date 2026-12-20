@@ -190,19 +190,20 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
         let keys = if *code == "fr" {
             [
                 "artemis/overlay/show_keyboard",
-                "artemis/overlay/mouse_controls",
                 "artemis/overlay/move_window_left",
                 "artemis/overlay/move_window_right",
             ]
         } else {
             [
                 "mouse_input/keyboard",
-                "mouse_input/mouse",
                 "artemis/overlay/shortcut/move_window_left",
                 "artemis/overlay/shortcut/move_window_right",
             ]
         };
-        for (row, key) in page.rows.iter().zip(keys) {
+        assert_eq!(page.rows[1].label, c.frontend("Use sticks as mouse"));
+        assert_ne!(page.rows[1].label, "Use sticks as mouse", "{code}");
+        for (i, key) in [0, 2, 3].into_iter().zip(keys) {
+            let row = &page.rows[i];
             assert_eq!(row.label, c.get(key), "{code} {key}");
         }
         assert_eq!(page.rows[4].label, c.get("streaming/volume"));

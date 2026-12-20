@@ -54,7 +54,7 @@ fn focused_quick_menu_and_live_audio_are_isolated_from_settings() {
     );
     assert_eq!(m.live().profile.pointer_mode, PointerMode::Disabled);
     m.activate(Touch);
-    assert_eq!(m.live().profile.pointer_mode, PointerMode::Multitouch);
+    assert_eq!(m.live().profile.pointer_mode, PointerMode::GamingTrackpad);
     m.slide(Volume, 1.5);
     assert_eq!(m.live().profile.volume, 500);
     m.press(Left);
@@ -260,6 +260,23 @@ fn controller_swaps_and_mouse_keyboard_focus_are_independent() {
     assert_eq!(m.page(), Page::Keyboard);
     m.press(A);
     assert_eq!(m.page(), Page::Closed);
+}
+
+#[test]
+fn reopening_remembers_tabs_across_input_panels_and_checks_availability() {
+    let mut s = Settings::default();
+    s.global.show_performance_tab = true;
+    let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
+    m.select_tab(Page::Performance);
+    m.back();
+    m.show(Page::Mouse);
+    assert_eq!(m.page(), Page::Mouse);
+    m.interrupt_input();
+    assert_eq!(m.page(), Page::Performance);
+    m.back();
+    m.disable_performance();
+    m.show(Page::Quick);
+    assert_eq!(m.page(), Page::Quick);
 }
 
 #[test]

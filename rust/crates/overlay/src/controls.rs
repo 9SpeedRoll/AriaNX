@@ -93,12 +93,16 @@ impl Overlay {
         match a {
             Touch => {
                 p.pointer_mode = if p.pointer_mode == Disabled {
-                    Multitouch
+                    self.last_pointer
                 } else {
+                    self.last_pointer = p.pointer_mode;
                     Disabled
                 }
             }
             Pointer => {
+                if p.pointer_mode != Disabled {
+                    self.last_pointer = p.pointer_mode;
+                }
                 p.pointer_mode = cycle(
                     p.pointer_mode,
                     &[

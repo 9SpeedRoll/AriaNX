@@ -100,6 +100,15 @@ impl ServerInfo {
         self.kind.apollo_family() && !self.current_game_uuid.is_empty()
     }
 
+    /// Apollo crypto::PERM::input_mouse and input_touch. Treat absence
+    /// as unknown and only surface an explicit restriction on a paired host.
+    pub fn denies_pointer_input(&self, native_touch: bool) -> bool {
+        let grant = if native_touch { 0x0200 } else { 0x0800 };
+        self.paired
+            && self.kind.apollo_family()
+            && self.permission.is_some_and(|bits| bits & grant == 0)
+    }
+
     pub fn can_send_commands(&self) -> bool {
         self.kind.apollo_family()
             && !self.server_commands.is_empty()

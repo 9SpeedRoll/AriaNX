@@ -503,6 +503,7 @@ pub fn play(
             if let Some(probe) = video.player.diagnostic_probe() {
                 connection.send(Command::Telemetry(probe));
             }
+            menu.set_video_codec(video.player.negotiated_codec());
             let metrics = video.player.metrics();
             video.hud.observe(now, &metrics);
             let mut runtime = metrics.runtime();
@@ -583,6 +584,9 @@ pub fn play(
         Ok(())
     };
     if let Some(log) = logging {
+        if connected && log.enabled() {
+            log.stream(Severity::Info, &menu.pointer_summary());
+        }
         if stopped.is_err() || outcome.is_err() {
             log.stream(Severity::Warning, "Stream interrupted");
         } else {

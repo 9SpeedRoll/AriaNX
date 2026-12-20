@@ -152,6 +152,7 @@ pub struct Live {
 
 pub struct Overlay {
     live: Live,
+    last_pointer: artemis_settings::PointerMode,
     os: pad::HostDeviceOs,
     performance: bool,
     overlay_system: i32,
@@ -164,9 +165,11 @@ pub struct Overlay {
     /// Feed Benchmark::tick even while the menu is closed.
     pub benchmark: Benchmark,
     pub metrics: Option<LiteStatus>,
+    pub video_codec: Option<&'static str>,
     /// Optional platform rows such as Wi-Fi, operation mode, clocks and battery.
     pub platform: Vec<(String, String)>,
     page: Page,
+    last_tab: Page,
     focus: Option<Action>,
     feedback: Option<(Action, &'static str)>,
     history: Vec<(Page, Option<Action>)>,
@@ -185,6 +188,7 @@ impl Overlay {
     ) -> Self {
         let g = &settings.global;
         Self {
+            last_pointer: artemis_settings::PointerMode::NaturalTrackpad,
             live: Live {
                 profile,
                 zoom: settings.zoom_pan.normalized(),
@@ -212,8 +216,10 @@ impl Overlay {
             diagnostics: None,
             benchmark: Benchmark::default(),
             metrics: None,
+            video_codec: None,
             platform: Vec::new(),
             page: Page::Quick,
+            last_tab: Page::Quick,
             focus: None,
             feedback: None,
             history: Vec::new(),
@@ -247,7 +253,7 @@ impl Overlay {
         }
         self.history.clear();
         self.focus = None;
-        self.page = Page::Quick;
+        self.page = self.resume_tab();
         vec![Effect::ReleaseInput]
     }
     pub fn page(&self) -> Page {
@@ -333,18 +339,32 @@ impl Overlay {
             && self.tabs().contains(&page)
         {
             self.page = page;
+            self.last_tab = page;
             self.focus = None;
             self.feedback = None;
         }
     }
 
-    /// For stream-level menu chords. Opening a new overlay starts in Quick Actions.
+    fn resume_tab(&self) -> Page {
+        if self.tabs().contains(&self.last_tab) {
+            self.last_tab
+        } else {
+            Page::Quick
+        }
+    }
+
+    /// Reopen the last main tab for this stream. Direct input shortcuts
+    /// never replace it, and transient prompts and their focus are discarded.
     pub fn show(&mut self, page: Page) -> Vec<Effect> {
         if self.page != Page::Closed || !matches!(page, Page::Quick | Page::Keyboard | Page::Mouse)
         {
             return vec![];
         }
-        self.page = page;
+        self.page = if page == Page::Quick {
+            self.resume_tab()
+        } else {
+            page
+        };
         self.live.hints = true;
         vec![Effect::ReleaseInput]
     }

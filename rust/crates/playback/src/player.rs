@@ -67,6 +67,10 @@ impl Player {
         }
     }
 
+    pub fn negotiated_codec(&self) -> Option<&'static str> {
+        self.receiver.negotiated_codec()
+    }
+
     pub fn backend(&self) -> Option<Backend> {
         self.active.as_ref().map(|(_, decoder)| decoder.backend())
     }

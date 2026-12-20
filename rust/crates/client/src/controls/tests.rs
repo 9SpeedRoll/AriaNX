@@ -157,10 +157,13 @@ impl Rig {
         panic!("worker did not finish");
     }
     fn open(&mut self) {
+        self.reopen(Page::Quick);
+    }
+    fn reopen(&mut self, expected: Page) {
         self.frame([Back, Start]);
         self.frame([Back, Start]);
         self.frame([]);
-        assert_eq!(self.menu.model.page(), Page::Quick);
+        assert_eq!(self.menu.model.page(), expected);
         assert!(!self.menu.gameplay_focus());
         assert!(self.menu.page().is_some());
     }
@@ -1023,6 +1026,7 @@ fn default_stream_touchpad_moves_and_clicks_without_opening_any_menu() {
     let info = r.menu.host.info().clone();
     r.menu.install_negotiated_info(&info);
     r.frame([]);
+    assert!(r.menu.pointer_summary().contains("touch_seen=false"));
     let mut sample = Peripherals::default();
     for x in [
         Some(300),
@@ -1046,6 +1050,7 @@ fn default_stream_touchpad_moves_and_clicks_without_opening_any_menu() {
     }
     r.now += 250;
     r.frame([]);
+    assert_eq!(r.menu.pointer_summary(), "Gameplay pointer mode=NaturalTrackpad touch_seen=true mouse_motion_queued=true mouse_button_queued=true");
     let packets = r.sink.packets.borrow();
     assert!(packets
         .iter()
@@ -1059,11 +1064,84 @@ fn default_stream_touchpad_moves_and_clicks_without_opening_any_menu() {
 }
 
 #[test]
-fn default_mouse_action_opens_directly_without_a_binding() {
+fn mouse_hints_follow_physical_swaps_and_configured_chord() {
+    let mut s = Settings::default();
+    s.stream.swap_ui_xy = true;
+    s.stream.swap_mouse_keys = true;
+    s.stream.swap_mouse_sticks = true;
+    s.global.mouse_input_buttons = vec![1, 15];
+    let mut r = Rig::new(s);
+    let mut info = r.menu.host.info().clone();
+    info.permission = Some(0x800);
+    r.menu.install_negotiated_info(&info);
+    r.open();
+    assert_eq!(r.menu.page().unwrap().rows[1].detail, "\u{e0e4} + \u{e0e5}");
+    r.press(Down);
+    r.press(A);
+    let page = r.menu.page().unwrap();
+    for (row, glyphs) in page.rows.iter().zip([
+        "\u{e0e3}",
+        "\u{e105}",
+        "\u{e104}",
+        "\u{e0e6} / \u{e0e7}",
+        "\u{e0e4} / \u{e0e5}",
+        "\u{e0f0}",
+    ]) {
+        assert!(row.label.starts_with(glyphs), "{}", row.label);
+    }
+}
+
+#[test]
+fn performance_shows_negotiated_codec_independently_of_settings() {
+    let mut s = Settings::default();
+    s.global.show_performance_tab = true;
+    s.stream.video_codec = artemis_settings::VideoCodec::Av1;
+    let mut r = Rig::new(s);
+    r.open();
+    r.menu.model.select_tab(Page::Performance);
+    for codec in [None, Some("H.264"), Some("AV1"), Some("HEVC (H.265)")] {
+        r.menu.set_video_codec(codec);
+        let page = r.menu.page().unwrap();
+        assert_eq!(page.rows[0].label, "Video codec");
+        assert_eq!(page.rows[0].detail, codec.unwrap_or("Waiting for video"));
+    }
+}
+
+#[test]
+fn menu_chord_restores_the_last_tab_in_this_stream_only() {
     let mut r = Rig::new(Settings::default());
     r.open();
+    r.press(Rb);
+    assert_eq!(r.menu.model.page(), Page::Options);
+    r.press(B);
+    assert!(r.menu.gameplay_focus());
+    r.reopen(Page::Options);
+    Rig::new(Settings::default()).open();
+}
+
+#[test]
+fn apollo_mouse_warning_follows_the_paired_clients_grants() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    let mut info = r.menu.host.info().clone();
+    for (permission, denied) in [(Some(0x200), true), (Some(0x800), false), (None, false)] {
+        info.permission = permission;
+        r.menu.install_negotiated_info(&info);
+        let page = r.menu.page().unwrap();
+        assert_eq!(page.rows[1].detail.contains("denies mouse"), denied);
+        assert!(!page.rows[1].disabled);
+    }
+}
+
+#[test]
+fn default_mouse_action_opens_directly_without_a_binding() {
+    let mut r = Rig::new(Settings::default());
+    let mut info = r.menu.host.info().clone();
+    info.permission = None;
+    r.menu.install_negotiated_info(&info);
+    r.open();
     let page = r.menu.page().unwrap();
-    assert_eq!(page.rows[1].label, "Mouse controls");
+    assert_eq!(page.rows[1].label, "Use sticks as mouse");
     assert!(page.rows[1].detail.is_empty());
     r.press(Down);
     r.press(A);
@@ -1158,8 +1236,7 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     for now in [0, 250] {
         r.menu.observe(now, &snapshot, &RuntimeMetadata::default());
     }
-    r.open();
-    r.menu.model.select_tab(Page::Performance);
+    r.reopen(Page::Performance);
     r.activate(Action::StopBenchmark);
     r.activate(Action::SaveBenchmark);
     r.wait_job();

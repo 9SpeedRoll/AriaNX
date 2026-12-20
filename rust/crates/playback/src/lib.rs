@@ -320,6 +320,17 @@ impl Receiver {
         self.state.lock().pending.pop_front()
     }
 
+    /// The active stream setup, independent of the requested profile.
+    pub fn negotiated_codec(&self) -> Option<&'static str> {
+        Some(match self.state.lock().config.as_ref()?.format {
+            Format::H264 => "H.264",
+            Format::Hevc => "HEVC (H.265)",
+            Format::HevcMain10 => "HEVC (H.265) 10-bit",
+            Format::Av1 => "AV1",
+            Format::Av1Main10 => "AV1 10-bit",
+        })
+    }
+
     pub fn is_current(&self, generation: u64) -> bool {
         self.state.lock().generation == generation
     }
@@ -358,6 +369,24 @@ mod switch_tests {
         tx.begin();
         assert!(tx.enqueue(1, true, 0, [b"key".as_slice()].into_iter()));
         rx.pop().unwrap()
+    }
+
+    #[test]
+    fn codec_follows_stream_setup_and_clears_on_stop() {
+        let (tx, rx) = channel(2).unwrap();
+        assert_eq!(rx.negotiated_codec(), None);
+        for (format, expected) in [
+            (1, "H.264"),
+            (0x100, "HEVC (H.265)"),
+            (0x200, "HEVC (H.265) 10-bit"),
+            (0x1000, "AV1"),
+            (0x2000, "AV1 10-bit"),
+        ] {
+            assert!(tx.configure_for(Platform::Switch, format, 1280, 720, 60));
+            assert_eq!(rx.negotiated_codec(), Some(expected));
+        }
+        tx.halt();
+        assert_eq!(rx.negotiated_codec(), None);
     }
 
     #[test]
