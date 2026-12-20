@@ -80,7 +80,7 @@ impl<'a> Reader<'a> {
 enum Record {
     Instance(Name),
     Service(Name, Name, u16),
-    Address(Name, Ipv4Addr),
+    Address(Name, Ipv4Addr, bool),
 }
 
 fn is_instance(name: &[u8]) -> bool {
@@ -90,7 +90,7 @@ fn is_instance(name: &[u8]) -> bool {
 
 // Decode the whole datagram before updating the browse state. A malformed
 // additional record must not leave partially trusted targets behind.
-fn records(data: &[u8]) -> Option<Vec<Record>> {
+fn records(data: &[u8]) -> Option<Vec<(Record, u32)>> {
     let mut r = Reader { data, pos: 2 };
     let flags = r.short()?;
     if flags & 0xf80f != 0x8000 {
@@ -107,12 +107,12 @@ fn records(data: &[u8]) -> Option<Vec<Record>> {
         let mut owner = r.name()?;
         owner.make_ascii_lowercase();
         let kind = r.short()?;
-        let class = r.short()? & 0x7fff;
-        let ttl = r.take(4)?;
+        let class = r.short()?;
+        let ttl = u32::from_be_bytes(r.take(4)?.try_into().ok()?);
         let len = r.short()? as usize;
         let mut body = Reader { data, pos: r.pos };
         let bytes = r.take(len)?;
-        if class != 1 || ttl == [0; 4] {
+        if class & 0x7fff != 1 {
             continue;
         }
         match kind {
@@ -122,7 +122,7 @@ fn records(data: &[u8]) -> Option<Vec<Record>> {
                     return None;
                 }
                 if is_instance(&instance) {
-                    out.push(Record::Instance(instance));
+                    out.push((Record::Instance(instance), ttl));
                 }
             }
             SRV if is_instance(&owner) => {
@@ -133,13 +133,14 @@ fn records(data: &[u8]) -> Option<Vec<Record>> {
                     return None;
                 }
                 target.make_ascii_lowercase();
-                if port != 0 && target.len() > 1 {
-                    out.push(Record::Service(owner, target, port));
-                }
+                out.push((Record::Service(owner, target, port), ttl));
             }
             A if len == 4 => {
                 let ip: [u8; 4] = bytes.try_into().ok()?;
-                out.push(Record::Address(owner, Ipv4Addr::from(ip)));
+                out.push((
+                    Record::Address(owner, Ipv4Addr::from(ip), class & 0x8000 != 0),
+                    ttl,
+                ));
             }
             // An IPv4 response cannot establish ownership or interface scope
             // for an AAAA record. It must never satisfy the A lookup.
@@ -153,53 +154,109 @@ fn records(data: &[u8]) -> Option<Vec<Record>> {
 // including when records arrive out of order or in separate datagrams.
 type SourceName = (Ipv4Addr, Name);
 
+struct Service {
+    target: SourceName,
+    port: u16,
+    expires: Duration,
+}
+
 #[derive(Default)]
 struct Browse {
-    instances: Vec<SourceName>,
-    services: HashMap<SourceName, (SourceName, u16)>,
-    addresses: HashSet<SourceName>,
+    instances: Vec<(SourceName, Duration)>,
+    services: HashMap<SourceName, Service>,
+    addresses: HashMap<SourceName, Duration>,
     requested: HashSet<(SourceName, u16)>,
 }
 
 impl Browse {
-    fn update(&mut self, source: Ipv4Addr, packet: &[u8]) {
+    // Deadlines are measured from the start of this one-shot browse.
+    fn expire(&mut self, now: Duration) {
+        self.instances.retain(|(_, expires)| *expires > now);
+        self.services.retain(|_, service| service.expires > now);
+        self.addresses.retain(|_, expires| *expires > now);
+    }
+
+    fn update(&mut self, source: Ipv4Addr, packet: &[u8], now: Duration) {
         let Some(records) = records(packet) else {
             return;
         };
-        for record in records {
+        self.expire(now);
+        // Apply cache flush to the old A set before adding *any* addresses
+        // from this packet. Additional interfaces may appear in either order.
+        for (record, ttl) in &records {
+            if let Record::Address(name, _, true) = record {
+                if *ttl != 0 {
+                    self.addresses.remove(&(source, name.clone()));
+                }
+            }
+        }
+        for (record, ttl) in records {
+            let expires = now + Duration::from_secs(u64::from(ttl));
             match record {
                 Record::Instance(name) => {
-                    if self.instances.len() < MAX_NAMES
-                        && !self
-                            .instances
-                            .iter()
-                            .any(|(ip, n)| *ip == source && n.eq_ignore_ascii_case(&name))
-                    {
-                        self.instances.push((source, name));
+                    let index = self
+                        .instances
+                        .iter()
+                        .position(|((ip, n), _)| *ip == source && n.eq_ignore_ascii_case(&name));
+                    match index {
+                        Some(i) if ttl == 0 => {
+                            self.instances.remove(i);
+                        }
+                        Some(i) => self.instances[i] = ((source, name), expires),
+                        None if ttl != 0 && self.instances.len() < MAX_NAMES => {
+                            self.instances.push(((source, name), expires))
+                        }
+                        _ => {}
                     }
                 }
                 Record::Service(instance, target, port) => {
                     let key = (source, instance);
-                    if self.services.len() < MAX_NAMES || self.services.contains_key(&key) {
-                        self.services.insert(key, ((source, target), port));
+                    if ttl == 0 {
+                        // A delayed goodbye for the previous port or target
+                        // must not withdraw a replacement announcement.
+                        if self
+                            .services
+                            .get(&key)
+                            .is_some_and(|s| s.port == port && s.target.1 == target)
+                        {
+                            self.services.remove(&key);
+                        }
+                    } else if port == 0 || target.len() == 1 {
+                        self.services.remove(&key);
+                    } else if self.services.len() < MAX_NAMES || self.services.contains_key(&key) {
+                        self.services.insert(
+                            key,
+                            Service {
+                                target: (source, target),
+                                port,
+                                expires,
+                            },
+                        );
                     }
                 }
-                Record::Address(name, ip) => {
-                    if ip == source && self.addresses.len() < MAX_NAMES {
-                        self.addresses.insert((source, name));
+                Record::Address(name, ip, _) if ip == source => {
+                    let key = (source, name);
+                    if ttl == 0 {
+                        self.addresses.remove(&key);
+                    } else if self.addresses.len() < MAX_NAMES || self.addresses.contains_key(&key)
+                    {
+                        self.addresses.insert(key, expires);
                     }
                 }
+                Record::Address(..) => {}
             }
         }
     }
 
     // Some responders omit additional records. Ask once for each missing link.
     fn follow_up(&mut self, socket: &UdpSocket, destination: SocketAddr) -> io::Result<()> {
-        for (source, instance) in &self.instances {
+        for ((source, instance), _) in &self.instances {
             let key = (*source, instance.to_ascii_lowercase());
             let (name, kind) = match self.services.get(&key) {
                 None => (&key, SRV),
-                Some((target, _)) if !self.addresses.contains(target) => (target, A),
+                Some(service) if !self.addresses.contains_key(&service.target) => {
+                    (&service.target, A)
+                }
                 _ => continue,
             };
             if self.requested.len() < 2 * MAX_NAMES && self.requested.insert((name.clone(), kind)) {
@@ -209,14 +266,16 @@ impl Browse {
         Ok(())
     }
 
-    fn candidates(self) -> Vec<DiscoveryCandidate> {
+    fn candidates(mut self, now: Duration) -> Vec<DiscoveryCandidate> {
+        self.expire(now);
         let mut candidates = Vec::new();
-        for (source, instance) in self.instances {
-            let Some((target, port)) = self.services.get(&(source, instance.to_ascii_lowercase()))
+        for ((source, instance), _) in self.instances {
+            let Some(Service { target, port, .. }) =
+                self.services.get(&(source, instance.to_ascii_lowercase()))
             else {
                 continue;
             };
-            if !self.addresses.contains(target) {
+            if !self.addresses.contains_key(target) {
                 continue;
             }
             let address = if *port == DEFAULT_PORT {
@@ -316,7 +375,7 @@ pub fn browse_on(
                 let Some(source) = eligible_source(local, netmask, destination, from) else {
                     continue;
                 };
-                browse.update(source, &buffer[..len]);
+                browse.update(source, &buffer[..len], start.elapsed());
                 browse.follow_up(&socket, destination)?;
             }
             Err(e)
@@ -331,5 +390,5 @@ pub fn browse_on(
             Err(e) => return Err(e),
         }
     }
-    Ok(browse.candidates())
+    Ok(browse.candidates(start.elapsed()))
 }

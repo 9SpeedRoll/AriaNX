@@ -18,6 +18,14 @@ fn rr(packet: &mut Vec<u8>, name: &[u8], kind: u16, body: &[u8]) {
     packet.extend_from_slice(body);
 }
 
+fn answer(name: &[u8], kind: u16, body: &[u8], ttl: u32) -> Vec<u8> {
+    let mut packet = header(1);
+    rr(&mut packet, name, kind, body);
+    let start = 12 + name.len() + 4;
+    packet[start..start + 4].copy_from_slice(&ttl.to_be_bytes());
+    packet
+}
+
 fn service(port: u16) -> Vec<u8> {
     let mut body = vec![0; 4];
     body.extend_from_slice(&port.to_be_bytes());
@@ -43,9 +51,9 @@ fn compressed_response() -> Vec<u8> {
 fn compressed_additional_records_and_case_insensitive_targets() {
     let mut state = Browse::default();
     let packet = compressed_response();
-    state.update(Ipv4Addr::LOCALHOST, &packet);
-    state.update(Ipv4Addr::LOCALHOST, &packet);
-    let candidates = state.candidates();
+    state.update(Ipv4Addr::LOCALHOST, &packet, Duration::ZERO);
+    state.update(Ipv4Addr::LOCALHOST, &packet, Duration::ZERO);
+    let candidates = state.candidates(Duration::ZERO);
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].display_name, "My.PC 1");
     assert_eq!(candidates[0].target_address, "127.0.0.1:49000");
@@ -72,12 +80,10 @@ fn ignore_truncated_cyclic_unrelated_and_goodbye_answers() {
     rr(&mut unrelated, INSTANCE, SRV, &service(DEFAULT_PORT));
     rr(&mut unrelated, HOST, A, &[127, 0, 0, 1]);
     let mut state = Browse::default();
-    state.update(Ipv4Addr::LOCALHOST, &unrelated);
-    let mut goodbye = header(1);
-    rr(&mut goodbye, SERVICE, PTR, INSTANCE);
-    goodbye[12 + SERVICE.len() + 7] = 0;
-    state.update(Ipv4Addr::LOCALHOST, &goodbye);
-    assert!(state.candidates().is_empty());
+    state.update(Ipv4Addr::LOCALHOST, &unrelated, Duration::ZERO);
+    let goodbye = answer(SERVICE, PTR, INSTANCE, 0);
+    state.update(Ipv4Addr::LOCALHOST, &goodbye, Duration::ZERO);
+    assert!(state.candidates(Duration::ZERO).is_empty());
 }
 
 #[test]
@@ -120,21 +126,21 @@ fn verification_cannot_be_redirected_or_spliced_across_responders() {
     }
     rr(&mut packet, HOST, AAAA, &Ipv6Addr::LOCALHOST.octets());
     let mut state = Browse::default();
-    state.update(source, &packet);
+    state.update(source, &packet, Duration::ZERO);
     let mut address = header(1);
     rr(&mut address, HOST, A, &other.octets());
-    state.update(other, &address);
-    crate::resolve_hosts(state.candidates(), |_| {
+    state.update(other, &address, Duration::ZERO);
+    crate::resolve_hosts(state.candidates(Duration::ZERO), |_| {
         panic!("unrelated endpoint reached verification")
     });
 
     let mut state = Browse::default();
-    state.update(source, &packet);
+    state.update(source, &packet, Duration::ZERO);
     let mut correct = header(1);
     rr(&mut correct, HOST, A, &source.octets());
-    state.update(source, &correct);
+    state.update(source, &correct, Duration::ZERO);
     let mut probes = Vec::new();
-    crate::resolve_hosts(state.candidates(), |candidate| {
+    crate::resolve_hosts(state.candidates(Duration::ZERO), |candidate| {
         probes.push(candidate.target_address.clone());
         None
     });
@@ -184,4 +190,109 @@ fn loopback_browse_requests_a_after_split_srv_and_aaaa() {
     task.join().unwrap();
     assert_eq!(hosts.len(), 1);
     assert_eq!(hosts[0].target_address, "127.0.0.1");
+}
+
+#[test]
+fn every_link_expires_unless_the_responder_renews_it() {
+    let ip = Ipv4Addr::LOCALHOST;
+    for (name, kind, body) in [
+        (SERVICE, PTR, INSTANCE.to_vec()),
+        (INSTANCE, SRV, service(49000)),
+        (HOST, A, ip.octets().to_vec()),
+    ] {
+        let browse = |ttl| {
+            let mut state = Browse::default();
+            state.update(ip, &compressed_response(), Duration::ZERO);
+            state.update(ip, &answer(name, kind, &body, ttl), Duration::ZERO);
+            state
+        };
+        assert!(browse(0).candidates(Duration::ZERO).is_empty());
+        assert!(browse(1).candidates(Duration::from_secs(1)).is_empty());
+        let mut state = browse(1);
+        state.update(
+            ip,
+            &answer(name, kind, &body, 1),
+            Duration::from_millis(500),
+        );
+        let active = state.candidates(Duration::from_secs(1));
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].target_address, "127.0.0.1:49000");
+    }
+}
+
+#[test]
+fn changed_port_survives_an_old_goodbye_and_a_different_responders_withdrawal() {
+    let ip = Ipv4Addr::LOCALHOST;
+    let other = Ipv4Addr::new(127, 0, 0, 2);
+    let mut state = Browse::default();
+    state.update(ip, &compressed_response(), Duration::ZERO);
+    state.update(
+        ip,
+        &answer(INSTANCE, SRV, &service(49001), 10),
+        Duration::ZERO,
+    );
+    state.update(
+        ip,
+        &answer(INSTANCE, SRV, &service(49000), 0),
+        Duration::ZERO,
+    );
+    state.update(other, &answer(SERVICE, PTR, INSTANCE, 0), Duration::ZERO);
+    let active = state.candidates(Duration::ZERO);
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].target_address, "127.0.0.1:49001");
+}
+
+#[test]
+fn flushed_address_sets_cannot_redirect_or_leave_the_previous_ip_active() {
+    let ip = Ipv4Addr::LOCALHOST;
+    let other = [127, 0, 0, 2];
+    let browse = |packet: &[u8]| {
+        let mut state = Browse::default();
+        state.update(ip, &compressed_response(), Duration::ZERO);
+        state.update(ip, packet, Duration::ZERO);
+        state.candidates(Duration::ZERO)
+    };
+    let mut changed = answer(HOST, A, &other, 120);
+    assert!(browse(&changed).is_empty());
+    changed[12 + HOST.len() + 2] = 0; // Additional address without cache flush.
+    assert_eq!(browse(&changed).len(), 1);
+    for ips in [[ip.octets(), other], [other, ip.octets()]] {
+        let mut packet = header(2);
+        for address in ips {
+            rr(&mut packet, HOST, A, &address);
+        }
+        assert_eq!(browse(&packet)[0].target_address, "127.0.0.1:49000");
+    }
+    let mut malformed = answer(HOST, A, &other, 120);
+    malformed[7] = 2; // No second record. Discard the entire datagram.
+    assert_eq!(browse(&malformed).len(), 1);
+    let mut unavailable = vec![0; 6];
+    unavailable.push(0); // Root target: service unavailable.
+    assert!(browse(&answer(INSTANCE, SRV, &unavailable, 120)).is_empty());
+}
+
+#[test]
+fn loopback_withdrawn_instance_is_not_probed_at_end_of_browse() {
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let destination = socket.local_addr().unwrap();
+    let task = thread::spawn(move || {
+        let (_, peer) = socket.recv_from(&mut [0u8; 512]).unwrap();
+        socket.send_to(&compressed_response(), peer).unwrap();
+        let goodbye = answer(SERVICE, PTR, &INSTANCE.to_ascii_uppercase(), 0);
+        socket.send_to(&goodbye, peer).unwrap();
+    });
+    let candidates = browse_on(
+        Ipv4Addr::LOCALHOST,
+        Ipv4Addr::new(255, 0, 0, 0),
+        destination,
+        Duration::from_millis(500),
+    )
+    .unwrap();
+    task.join().unwrap();
+    crate::resolve_hosts(candidates, |_| {
+        panic!("withdrawn host reached the verifier")
+    });
 }
