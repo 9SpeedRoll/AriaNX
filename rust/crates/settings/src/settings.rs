@@ -41,6 +41,7 @@ pub struct Settings {
     pub mapping_layouts: Vec<MappingLayout>,
     pub builtin_layout_titles: [String; 2],
     pub host_resolutions: BTreeMap<String, CustomResolution>,
+    apollo_hosts: crate::apollo::Hosts,
     extra: serde_json::Map<String, Value>,
     extra_settings: serde_json::Map<String, Value>,
 }
@@ -64,6 +65,7 @@ impl Default for Settings {
                 "Switch (Swap \u{e0e2}/\u{e0e3} and \u{e0e0}/\u{e0e1})".into(),
             ],
             host_resolutions: BTreeMap::new(),
+            apollo_hosts: Default::default(),
             extra: Default::default(),
             extra_settings: Default::default(),
         }
@@ -93,6 +95,7 @@ impl Settings {
         }
         result.load_resolutions(dir)?;
         result.load_sidecars(dir)?;
+        result.apollo_hosts = crate::apollo::Hosts::load(dir);
         Ok(result)
     }
     pub fn save(&self, dir: impl AsRef<Path>) -> io::Result<()> {
@@ -186,6 +189,7 @@ impl Settings {
 
     pub fn snapshot(&self) -> Profile {
         let mut p = self.stream.clone();
+        p.apollo = Default::default();
         p.normalize();
         p.mapping_layout_title = self
             .layout_name(self.global.current_mapping_layout)
@@ -202,8 +206,10 @@ impl Settings {
         let Some(mut p) = store.selected_for_host(host).cloned() else {
             let mut global = self.snapshot();
             self.restore_global_ranges(&mut global);
+            global.apollo = self.apollo_hosts.for_host(host, false);
             return global;
         };
+        p.apollo = self.apollo_hosts.for_host(host, true);
         if !p.keyboard_type_override {
             p.keyboard_type = self.stream.keyboard_type;
         }

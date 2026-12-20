@@ -2,6 +2,9 @@ use crate::{request::append_hex, Error, Request, Route, ServerInfo};
 use alloc::string::String;
 use core::fmt::Write;
 
+/// The Remote Input app accepts Apollo metadata without requesting a display.
+pub const APOLLO_REMOTE_INPUT_UUID: &str = "8CB5C136-DA67-4F99-B4A1-F9CD35005CF4";
+
 #[derive(Default, Debug, Clone)]
 pub struct LaunchOptions {
     pub app_id: i32,

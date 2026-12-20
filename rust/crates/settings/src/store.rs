@@ -196,6 +196,7 @@ impl ProfileStore {
     }
     pub fn create(&mut self, name: &str, source: Option<&Profile>) -> String {
         let mut p = source.cloned().unwrap_or_default();
+        p.apollo = Default::default();
         p.id = self.new_id();
         p.name = name.into();
         p.normalize();
@@ -210,6 +211,7 @@ impl ProfileStore {
         let Some(slot) = self.profiles.iter_mut().find(|p| p.id == profile.id) else {
             return false;
         };
+        profile.apollo = Default::default();
         profile.normalize();
         *slot = profile;
         true

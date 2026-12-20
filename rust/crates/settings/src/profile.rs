@@ -43,6 +43,10 @@ pub enum PointerMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
+    /// Session-only association with the legacy per-host launch sidecar.
+    /// Neither saved profiles nor imported JSON can set this field.
+    #[serde(skip)]
+    pub apollo: crate::ApolloLaunch,
     pub id: String,
     pub name: String,
     pub resolution_height: i32,
@@ -101,6 +105,7 @@ pub struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
+            apollo: Default::default(),
             id: String::new(),
             name: "Profile".into(),
             resolution_height: 720,

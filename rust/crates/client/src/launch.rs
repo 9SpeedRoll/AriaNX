@@ -38,6 +38,18 @@ impl Launch<'_> {
         (stream.width, stream.height) = p.dimensions(self.screen.0, self.screen.1);
         stream.fps = p.fps;
         stream.refresh_rate_x100 = p.refresh_rate_x100();
+        let display = p.apollo_display(&host.mac, self.screen);
+        let virtual_mode = display
+            .mode
+            .filter(|_| self.app.uuid != artemis_host::APOLLO_REMOTE_INPUT_UUID);
+        if let Some((width, height, fps)) = virtual_mode {
+            stream.width = width;
+            stream.height = height;
+            stream.fps = fps;
+            if p.client_refresh_rate_x100 <= 0 {
+                stream.refresh_rate_x100 = fps * 100;
+            }
+        }
         stream.bitrate_kbps = p.bitrate_kbps;
         stream.packet_size = p.resolved_packet_size();
         if route == Route::NetBird {
@@ -77,9 +89,16 @@ impl Launch<'_> {
             local_audio: p.play_audio_on_pc,
             surround,
             gamepad_mask: artemis_input::launch_mask(self.controllers).into(),
-            apollo: host.extended_launch().then(|| ApolloOptions {
-                app_uuid: self.app.uuid.clone(),
-                ..Default::default()
+            apollo: host.extended_launch().then(|| {
+                let (width, height, refresh) = display.mode.unwrap_or_default();
+                ApolloOptions {
+                    virtual_display: virtual_mode.is_some(),
+                    app_uuid: self.app.uuid.clone(),
+                    width: width as u32,
+                    height: height as u32,
+                    refresh_rate: refresh as u32,
+                    scale_factor: display.scale_factor,
+                }
             }),
         };
         Ok((options, stream))
