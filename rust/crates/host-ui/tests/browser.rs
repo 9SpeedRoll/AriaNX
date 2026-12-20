@@ -574,6 +574,93 @@ mod graphics {
     }
 
     #[test]
+    fn favorites_keep_host_identity_and_render_long_labels_at_both_resolutions() {
+        let mut f = Fixture::new();
+        let mut h = f.hosts.list()[0].clone();
+        h.hostname = "Écran 日本語🚀\u{202e}".repeat(20);
+        f.hosts.upsert(h.clone()).unwrap();
+        let second = f.hosts.list()[1].clone();
+        let mut game = f.apps[0].clone();
+        game.name = "Приложение アプリ".repeat(25);
+        for host in [&h, &second] {
+            assert!(f.hosts.set_favorite(host, &game, true));
+        }
+        let m = Model {
+            apps: None,
+            ..f.model()
+        };
+        let mut ui = Browser::default();
+        ui.touch(Action::Tab(7), m);
+        assert_eq!(ui.page(), Page::Favorites);
+        let page = ui.display(m, "");
+        assert!(page.layout == Layout::Grid);
+        assert_eq!(page.rows.len(), 2);
+        assert!(page.rows[0].detail.starts_with("Écran 日本語"));
+        assert!(!page.rows[0].detail.contains('\u{202e}'));
+        assert_eq!(page.rows[1].detail, "Studio");
+        assert!(ui.render(m).lines().all(|line| line.len() <= 78));
+        let mut renderer = Renderer::default();
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut frame = Frame::new(mode);
+            renderer.draw(&mut frame, &page);
+            let original = frame.rgba().to_owned();
+            let mut shorter = ui.display(m, "");
+            shorter.rows[0].detail = "Home".into();
+            renderer.draw(&mut frame, &shorter);
+            let (width, _) = mode.dimensions();
+            let mut changes = 0;
+            for (i, (a, b)) in original
+                .chunks_exact(4)
+                .zip(frame.rgba().chunks_exact(4))
+                .enumerate()
+            {
+                if a != b {
+                    changes += 1;
+                    let (x, y) = ((i % width) * 1280 / width, (i / width) * 1280 / width);
+                    assert!((352..554).contains(&x) && (316..351).contains(&y));
+                }
+            }
+            assert!(changes > 0);
+        }
+        ui.touch(Action::Focus(1), m);
+        ui.input(X, m);
+        assert!(matches!(
+            ui.touch(Action::Confirm, m),
+            Some(Effect::Forwarder { host: 1, .. })
+        ));
+        assert!(matches!(
+            ui.touch(Action::Favorite(0), m),
+            Some(Effect::Favorite {
+                host: 0,
+                on: false,
+                ..
+            })
+        ));
+        ui.touch(Action::Activate(1), m);
+        assert!(matches!(
+            ui.input(A, m),
+            Some(Effect::OpenFavorite { host: 1, .. })
+        ));
+        ui.input(A, m);
+        assert!(f.hosts.set_favorite(&second, &game, false));
+        let changed = Model {
+            apps: None,
+            ..f.model()
+        };
+        assert_eq!(ui.input(A, changed), None);
+        assert!(ui.display(changed, "").footer.contains("changed"));
+        assert_eq!(ui.display(changed, "").selected, 0);
+        assert!(matches!(
+            ui.input(Y, changed),
+            Some(Effect::Favorite {
+                host: 0,
+                on: false,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn rendered_apps_prompts_and_qr_spans_at_both_resolutions() {
         let f = Fixture::new();
         let m = f.model();

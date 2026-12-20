@@ -10,6 +10,8 @@ impl Catalog {
         }
         let key = match english {
             "Connect" => "host/connect",
+            "Favorites" => "tabs/favorites",
+            "Unstar" => "app_list/unstar",
             "Rename" => "host/rename",
             "Rename host" => "host/rename_title",
             "Rename profile" => "host/rename_profile",
@@ -180,6 +182,10 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "Exit" => ["Quitter","Beenden","Salir","Esci","終了","종료","Sair","Выйти","退出","離開"],
         "Add" => ["Ajouter","Hinzufügen","Añadir","Aggiungi","追加","추가","Adicionar","Добавить","添加","新增"],
         "Search" => ["Chercher","Suchen","Buscar","Cerca","検索","검색","Buscar","Поиск","搜索","搜尋"],
+        "Launch" => ["Lancer","Starten","Iniciar","Avvia","起動","실행","Iniciar","Запустить","启动","啟動"],
+        "Favorite unavailable or host busy. Check Applications." => ["Favori indisponible ou hôte occupé. Voir Applications.","Favorit nicht verfügbar oder Host belegt. Apps prüfen.","Favorito no disponible o equipo ocupado. Revisa Aplicaciones.","Preferito non disponibile o host occupato. Controlla le app.","お気に入りがないかホストが使用中です。アプリを確認してください。","즐겨찾기를 사용할 수 없거나 호스트가 사용 중입니다. 앱을 확인하세요.","Favorito indisponível ou host ocupado. Confira os aplicativos.","Избранное недоступно или хост занят. Проверьте приложения.","收藏不可用或主机忙。请检查应用列表。","收藏無法使用或主機忙碌中。請查看應用程式清單。"],
+        "No favorites yet." => ["Aucun favori.","Noch keine Favoriten.","Aún no hay favoritos.","Nessun preferito.","お気に入りがありません。","즐겨찾기가 없습니다.","Nenhum favorito ainda.","Избранного пока нет.","暂无收藏。","尚無收藏。"],
+        "Pair this host before launching a favorite." => ["Associez l’hôte avant de lancer un favori.","Vor dem Starten eines Favoriten den Host koppeln.","Vincula el equipo antes de abrir un favorito.","Associa l’host prima di avviare un preferito.","お気に入りを開くにはホストとペアリングしてください。","즐겨찾기를 실행하기 전에 호스트를 페어링하세요.","Pareie o host antes de abrir um favorito.","Сначала выполните сопряжение с хостом.","请先配对主机，再启动收藏的应用。","請先配對主機，再啟動收藏的應用程式。"],
         "Favorite" => ["Favori","Favorit","Favorito","Preferito","お気に入り","즐겨찾기","Favorito","Избранное","收藏","收藏"],
         "Profile" => ["Profil","Profil","Perfil","Profilo","プロファイル","프로필","Perfil","Профиль","配置文件","設定檔"],
         "New profile" => ["Nouveau profil","Neues Profil","Nuevo perfil","Nuovo profilo","新しいプロファイル","새 프로필","Novo perfil","Новый профиль","新建配置文件","新增設定檔"],

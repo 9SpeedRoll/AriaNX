@@ -82,6 +82,13 @@ impl Cache {
             .map(|(_, art)| art.clone())
     }
 
+    /// Favorites may be browsed while disconnected. Read the existing RAM
+    /// or SD entry on the artwork worker without starting a network request.
+    pub fn cached(&self, host: &str, app: &App) -> Option<Art> {
+        self.peek(host, app)
+            .or_else(|| disk::read(&self.directory, &key(host, app)?))
+    }
+
     /// A cold miss calls the supplied connected client's box_art method once.
     pub fn load<E>(
         &mut self,

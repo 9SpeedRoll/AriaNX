@@ -30,6 +30,7 @@ fn same(a: &App, b: &App) -> bool {
 }
 
 struct Slot {
+    key: String,
     app: App,
     visible: bool,
     art: Option<Art>,
@@ -41,7 +42,7 @@ struct Request {
     key: String,
     app: App,
     cancel: Cancellation,
-    fetch: Fetch,
+    fetch: Option<Fetch>,
 }
 
 struct Worker {
@@ -59,12 +60,19 @@ impl Worker {
             .spawn(move || {
                 let mut cache = Cache::new(home);
                 while let Ok(job) = jobs.recv() {
-                    let result = cache.load(&job.key, &job.app, |id| -> Result<Vec<u8>> {
-                        job.cancel.check()?;
-                        let bytes = (job.fetch)(id, &job.cancel)?;
-                        job.cancel.check()?;
-                        Ok(bytes)
-                    });
+                    let result = if let Some(fetch) = job.fetch {
+                        cache.load(&job.key, &job.app, |id| -> Result<Vec<u8>> {
+                            job.cancel.check()?;
+                            let bytes = fetch(id, &job.cancel)?;
+                            job.cancel.check()?;
+                            Ok(bytes)
+                        })
+                    } else {
+                        Outcome {
+                            art: cache.cached(&job.key, &job.app),
+                            error: None,
+                        }
+                    };
                     if reply.send(result).is_err() {
                         break;
                     }
@@ -86,7 +94,7 @@ pub struct ArtWorker {
     fetch: Option<Fetch>,
     slots: VecDeque<Slot>,
     // This remains occupied until poll consumes the reply, even on cancellation.
-    active: Option<(App, Cancellation)>,
+    active: Option<(String, App, Cancellation)>,
 }
 
 impl ArtWorker {
@@ -141,22 +149,65 @@ impl ArtWorker {
             self.clear();
             self.key = key.to_owned();
         }
+        if self.fetch.is_none() {
+            let host = host.clone();
+            self.fetch = Some(Arc::new(move |id, cancel| {
+                host.box_art_cancellable(id, cancel)
+            }));
+        }
+        let visible = page
+            .visible_rows()
+            .rev()
+            .filter_map(|i| Some((i, key, apps[i]?)));
+        self.populate_visible(page, visible);
+    }
+
+    /// Read only locally cached art. Identical app IDs on two machines must
+    /// never share a decoded texture, even if they have the same app UUID.
+    pub fn favorites(&mut self, page: &mut Page, hosts: &artemis_library::HostLibrary) {
+        if self.fetch.is_some() || page.layout != Layout::Grid {
+            self.clear();
+        }
+        if page.layout != Layout::Grid {
+            return;
+        }
+        let range = page.visible_rows();
+        let visible: Vec<_> = hosts
+            .list()
+            .iter()
+            .flat_map(|host| host.favorites.iter().map(move |favorite| (host, favorite)))
+            .enumerate()
+            .skip(range.start)
+            .take(range.len())
+            .map(|(i, (h, f))| (i, h.credential_id(), f.selection()))
+            .collect();
+        self.populate_visible(
+            page,
+            visible.iter().rev().map(|(i, k, a)| (*i, k.as_str(), a)),
+        );
+    }
+
+    fn populate_visible<'a>(
+        &mut self,
+        page: &mut Page,
+        visible: impl Iterator<Item = (usize, &'a str, &'a App)>,
+    ) {
         for slot in &mut self.slots {
             slot.visible = false
         }
         // Promote the current viewport to the front. Bound cloned metadata
         // even if a server returns exceptionally large labels or identifiers.
-        for i in page.visible_rows().rev() {
-            let Some(app) = apps[i] else { continue };
+        for (i, key, app) in visible {
             if app.id <= 0 || app.name.len() > 4096 || app.uuid.len() > 256 {
                 continue;
             }
             let mut slot = self
                 .slots
                 .iter()
-                .position(|s| same(&s.app, app))
+                .position(|s| s.key == key && same(&s.app, app))
                 .and_then(|p| self.slots.remove(p))
                 .unwrap_or_else(|| Slot {
+                    key: key.to_owned(),
                     app: app.clone(),
                     visible: true,
                     art: None,
@@ -172,16 +223,14 @@ impl ArtWorker {
             self.clear();
             return;
         }
-        if let Some((app, cancel)) = &self.active {
-            if !self.slots.iter().any(|s| s.visible && same(&s.app, app)) {
+        if let Some((key, app, cancel)) = &self.active {
+            if !self
+                .slots
+                .iter()
+                .any(|s| s.visible && &s.key == key && same(&s.app, app))
+            {
                 cancel.cancel();
             }
-        }
-        if self.fetch.is_none() {
-            let host = host.clone();
-            self.fetch = Some(Arc::new(move |id, cancel| {
-                host.box_art_cancellable(id, cancel)
-            }));
         }
         self.schedule();
     }
@@ -190,7 +239,6 @@ impl ArtWorker {
         if self.active.is_some() {
             return;
         }
-        let Some(fetch) = &self.fetch else { return };
         let now = Instant::now();
         let Some(slot) = self.slots.iter_mut().find(|s| {
             s.visible && s.art.is_none() && (s.failures == 0 || s.retry.is_some_and(|at| at <= now))
@@ -202,17 +250,17 @@ impl ArtWorker {
         }
         let cancel = Cancellation::default();
         let request = Request {
-            key: self.key.clone(),
+            key: slot.key.clone(),
             app: slot.app.clone(),
             cancel: cancel.clone(),
-            fetch: fetch.clone(),
+            fetch: self.fetch.clone(),
         };
         if self
             .worker
             .as_ref()
             .is_some_and(|w| w.send.try_send(request).is_ok())
         {
-            self.active = Some((slot.app.clone(), cancel));
+            self.active = Some((slot.key.clone(), slot.app.clone(), cancel));
         } else {
             // A failed spawn is optional artwork loss, never a UI failure.
             slot.failed(true);
@@ -222,7 +270,7 @@ impl ArtWorker {
     /// Poll every input tick, including when idle. True means rebuild the page.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
-        if let (Some(worker), Some((app, cancel))) = (&self.worker, &self.active) {
+        if let (Some(worker), Some((key, app, cancel))) = (&self.worker, &self.active) {
             match worker.results.try_recv() {
                 Err(TryRecvError::Empty) => return false,
                 Err(TryRecvError::Disconnected) => {
@@ -236,7 +284,7 @@ impl ArtWorker {
                         if let Some(slot) = self
                             .slots
                             .iter_mut()
-                            .find(|s| s.visible && same(&s.app, app))
+                            .find(|s| s.visible && &s.key == key && same(&s.app, app))
                         {
                             if result.art.is_some() {
                                 slot.art = result.art;
@@ -256,7 +304,7 @@ impl ArtWorker {
 
     /// Cancel without joining on the UI thread. Discard all previous page state.
     pub fn clear(&mut self) {
-        if let Some((_, cancel)) = &self.active {
+        if let Some((_, _, cancel)) = &self.active {
             cancel.cancel();
         }
         self.slots.clear();
@@ -265,10 +313,11 @@ impl ArtWorker {
     }
 
     pub(crate) fn cover(&self, key: &str, app: &App) -> Option<Art> {
-        if self.key != key {
-            return None;
-        }
-        self.slots.iter().find(|s| same(&s.app, app))?.art.clone()
+        self.slots
+            .iter()
+            .find(|s| s.key == key && same(&s.app, app))?
+            .art
+            .clone()
     }
 }
 
@@ -415,6 +464,41 @@ mod tests {
         worker.populate_with(&mut page, "pc", &client, vec![Some(&a)]);
         worker.populate_with(&mut page, &key("pc"), &client, vec![Some(&a), None]);
         assert!(worker.worker.is_none());
+    }
+
+    #[test]
+    fn favorite_art_does_not_cross_hosts_or_keep_an_old_connection() {
+        let home = Home::new();
+        let mut hosts = artemis_library::HostLibrary::default();
+        let game = app(7);
+        for address in ["pc", "other"] {
+            let record = Host {
+                address: address.into(),
+                ..Host::default()
+            };
+            hosts.upsert(record.clone()).unwrap();
+            assert!(hosts.set_favorite(&record, &game, true));
+        }
+        let mut worker = ArtWorker::new(&home.0);
+        let pc = host(|_, _| Ok(PNG.to_vec()));
+        let mut connected = grid(1);
+        worker.populate_with(&mut connected, &key("pc"), &pc, vec![Some(&game)]);
+        wait(|| {
+            worker.poll();
+            worker.active.is_none()
+        });
+        let mut page = grid(2);
+        worker.favorites(&mut page, &hosts);
+        wait(|| {
+            worker.poll();
+            worker.active.is_none()
+        });
+        worker.favorites(&mut page, &hosts);
+        assert!(worker.fetch.is_none());
+        assert!(page.rows[0].art.is_some());
+        assert!(page.rows[1].art.is_none());
+        assert!(worker.cover(&key("other"), &game).is_none());
+        assert!(worker.active.is_none());
     }
 
     #[test]

@@ -69,8 +69,9 @@ impl Renderer {
             );
             f.fill(Rect(40, 88, 1200, 2), BLACK);
             f.fill(Rect(40, 646, 1200, 2), BLACK);
+            let size = self.text.fit(f, 1184, &page.footer, &[26, 24, 21, 19, 17]);
             self.text
-                .draw(f, Rect(48, 650, 1184, 66), &page.footer, 26, BLACK);
+                .draw(f, Rect(48, 650, 1184, 66), &page.footer, size, BLACK);
             if page.tabs_visible() {
                 f.fill(Rect(0, 90, 316, 556), SIDE);
                 for (i, r) in page.tab_boxes() {
@@ -187,8 +188,11 @@ impl Renderer {
             if focused { FOCUS } else { SIDE },
             if focused { 5 } else { 1 },
         );
+        // Cross-host favorites use a second line for the host. Keep ordinary
+        // application cards at their original cover height.
+        let detail_h = if row.detail.is_empty() { 0 } else { 32 };
         f.image(
-            Rect(x + 10, y + 10, w - 20, h - 64),
+            Rect(x + 10, y + 10, w - 20, h - 64 - detail_h),
             row.art.as_ref().unwrap_or(&self.logo),
         );
         if row.disabled {
@@ -206,10 +210,23 @@ impl Renderer {
         if row.running {
             f.image(Rect(x + 10, y + 12, 44, 44), &self.play)
         }
-        f.shade(Rect(x + 6, y + h - 54, w - 12, 48), [0, 0, 0, 160]);
+        f.shade(
+            Rect(x + 6, y + h - 54 - detail_h, w - 12, 48 + detail_h),
+            [0, 0, 0, 160],
+        );
+        if detail_h != 0 {
+            let size = self.text.detail_size(f, w - 28, &row.detail).min(20);
+            self.text.draw(
+                f,
+                Rect(x + 14, y + h - 41, w - 28, 32),
+                &row.detail,
+                size,
+                MUTED,
+            );
+        }
         self.text.draw(
             f,
-            Rect(x + 14, y + h - 52, w - 28, 44),
+            Rect(x + 14, y + h - 52 - detail_h, w - 28, 44),
             &row.label,
             26,
             if row.disabled { PINK } else { WHITE },

@@ -176,16 +176,25 @@ impl Console {
             }
         }
         if let Some(link) = link {
-            let index = link.host();
-            if self.library.target(index)?.has_pin()? {
-                if self.library.mesh.pending() {
-                    self.message = "Waiting for remote access...    B  Cancel".into();
-                } else {
-                    self.load_apps(index)?;
-                }
-                self.shortcut = Some(link);
-            }
+            self.open_link(link)?;
         }
+        Ok(())
+    }
+
+    fn open_link(&mut self, link: crate::launch_links::Pending) -> Result<()> {
+        let index = link.host();
+        if !self.library.target(index)?.has_pin()? {
+            if link.is_favorite() {
+                self.message = "Pair this host before launching a favorite.".into();
+            }
+            return Ok(());
+        }
+        if self.library.mesh.pending() {
+            self.message = "Waiting for remote access...    B  Cancel".into();
+        } else {
+            self.load_apps(index)?;
+        }
+        self.shortcut = Some(link);
         Ok(())
     }
 
@@ -422,6 +431,11 @@ impl Console {
         if self.pending.is_none() {
             if let Some(intent) = &self.shortcut {
                 if !self.library.mesh.pending() {
+                    if !intent.current(&self.library.hosts) {
+                        self.shortcut = None;
+                        self.message = "Host, app or profile changed. Please choose again.".into();
+                        return true;
+                    }
                     if let Err(error) = self.load_apps(intent.host()) {
                         self.shortcut = None;
                         self.error(&error.to_string());
@@ -488,12 +502,18 @@ impl Console {
                 self.message = "Verified VPN route saved. Choose Connect to open apps.".into();
             }
             Reply::Apps(index, apps) => {
+                let link = self.shortcut.take();
+                let favorite = link.as_ref().is_some_and(|l| l.is_favorite());
+                let launch = link.and_then(|link| {
+                    link.launch(&self.library.hosts, index, apps.host.info(), &apps.apps)
+                });
+                if favorite && launch.is_none() {
+                    self.message = "Favorite unavailable or host busy. Check Applications.".into();
+                    return Ok(());
+                }
                 if self.apps.is_none() {
                     self.browser.connected(index);
                 }
-                let launch = self.shortcut.take().and_then(|link| {
-                    link.launch(&self.library.hosts, index, apps.host.info(), &apps.apps)
-                });
                 self.apps = Some(apps);
                 if let Some(action) = launch {
                     self.dispatch(Effect::Launch(action))?;
@@ -552,6 +572,8 @@ impl Console {
                 .grid_apps(model(&self.library, Some(apps), self.wol.as_ref()));
             self.art
                 .populate(&mut page, &host.credential_id(), &apps.host, rows);
+        } else if self.browser.page() == artemis_host_ui::Page::Favorites {
+            self.art.favorites(&mut page, &self.library.hosts);
         } else {
             self.art.clear();
         }
@@ -723,6 +745,11 @@ impl Console {
                 self.action = Some(Action::Web(url));
             }
             Effect::Favorite { host, app, on } => self.library.favorite(host, &app, on)?,
+            Effect::OpenFavorite { host, app } => {
+                let link = crate::launch_links::Pending::favorite(&self.library.hosts, host, &app)
+                    .ok_or("Host, app or profile changed. Please choose again.")?;
+                self.open_link(link)?;
+            }
             Effect::Profile { host, action } => self.profile(host, action)?,
             Effect::Forwarder { host, app } => {
                 let source = self
@@ -1040,6 +1067,49 @@ mod tests {
     }
 
     #[test]
+    fn favorites_remain_local_without_a_pin_and_unstar_persists() {
+        let home = Home::new("favorite-local");
+        let mut ui = home.open();
+        ui.apply(Reply::Found(Host {
+            hostname: "Back".into(),
+            address: "127.0.0.1:9".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+        let app = App {
+            id: 7,
+            name: "Connect".into(),
+            uuid: "ident".into(),
+            server_order: 3,
+        };
+        ui.library.favorite(0, &app, true).unwrap();
+        let mut ui = home.open();
+        assert_eq!(ui.library.hosts.list()[0].favorites[0].uuid, "ident");
+        ui.library.settings.global.app_locale = "fr".into();
+        ui.input(ZR).unwrap();
+        let page = ui.page();
+        assert_eq!(page.title, ui.catalog().unwrap().get("tabs/favorites"));
+        assert_ne!(page.title, "Favorites");
+        assert_eq!(page.rows[0].label, "Connect");
+        assert_eq!(page.rows[0].detail, "Back");
+        assert!(ui.render_text(false).contains("Back  /  Connect"));
+        ui.input(A).unwrap();
+        assert!(ui
+            .page()
+            .confirmation
+            .unwrap()
+            .message
+            .contains("Back  /  Connect"));
+        ui.input(A).unwrap();
+        assert!(ui.pending.is_none() && ui.shortcut.is_none() && ui.action.is_none());
+        assert!(ui.message.contains("Pair this host"));
+        ui.input(Y).unwrap();
+        assert!(!home.open().library.hosts.has_any_favorite());
+        assert!(ui.page().rows[0].disabled);
+        assert!(ui.input(B).unwrap());
+    }
+
+    #[test]
     fn pinned_app_browser_launch_qr_and_quit_on_loopback() {
         use crate::credentials;
         use rustls::{
@@ -1115,13 +1185,22 @@ mod tests {
             };
             let info = include_str!("../../host/tests/server.xml")
                 .replace("47984", &https.local_addr().unwrap().port().to_string());
-            for (round, game) in [7, 7, 8, 7, 7, 0].into_iter().enumerate() {
+            for (round, game) in [7, 7, 7, 7, 8, 7, 7, 0].into_iter().enumerate() {
                 let data = info.replace("0</currentgame>", &format!("{game}</currentgame>"));
                 respond(accept(&http), "serverinfo", &data);
+                if round == 1 {
+                    // A valid TLS certificate alone is not pairing consent.
+                    respond(
+                        tls(),
+                        "serverinfo",
+                        &data.replace("1</PairStatus>", "0</PairStatus>"),
+                    );
+                    continue;
+                }
                 respond(tls(), "serverinfo", &data);
                 match round {
-                    1 | 2 => (), // UUID or ID changed. No /cancel.
-                    4 => respond(
+                    3 | 4 => (), // UUID or ID changed. No /cancel.
+                    6 => respond(
                         tls(),
                         "cancel",
                         r#"<root status_code="200"><cancel>1</cancel></root>"#,
@@ -1164,6 +1243,24 @@ mod tests {
         assert!(ui.render().contains("Resume"), "{}", ui.render());
         ui.input(X).unwrap();
         assert!(home.open().library.hosts.list()[0].is_favorite(7));
+        // favorite_tab.cpp launches the selected app on its own saved host.
+        ui.input(B).unwrap();
+        ui.input(ZR).unwrap();
+        ui.input(A).unwrap();
+        assert!(ui.pending.is_none());
+        ui.input(A).unwrap();
+        wait(&mut ui);
+        assert!(ui.render().contains("Pairing required"));
+        assert!(ui.apps.is_none() && ui.take_action().is_none() && ui.shortcut.is_none());
+        assert_eq!(ui.browser.page(), artemis_host_ui::Page::Favorites);
+        ui.input(A).unwrap();
+        ui.input(A).unwrap();
+        wait(&mut ui);
+        let Some(Action::Launch { app, profile, .. }) = ui.take_action() else {
+            panic!("{}", ui.render())
+        };
+        assert_eq!(app.name, "Desktop");
+        assert_eq!(profile.name, "App profile");
         ui.input(L).unwrap();
         ui.take_action();
         ui.text(Some("Desk")).unwrap();

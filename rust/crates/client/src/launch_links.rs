@@ -141,6 +141,9 @@ pub struct Pending {
     request: LaunchRequest,
     index: usize,
     credential: String,
+    // A saved favorite is stronger than an argv link. Ensure the selected
+    // record, including its endpoints, is unchanged through authentication.
+    favorite: Option<Box<artemis_library::Host>>,
 }
 
 impl Pending {
@@ -163,8 +166,47 @@ impl Pending {
             request,
             index,
             credential: hosts.list().get(index)?.credential_id(),
+            favorite: None,
         })
     }
+    /// Re-resolve the saved selection against a fresh, pinned server response.
+    pub(crate) fn favorite(hosts: &HostLibrary, index: usize, app: &App) -> Option<Self> {
+        let host = hosts.list().get(index)?;
+        let favorite = only(host.favorites.iter().filter(|f| f.id == app.id))?;
+        if app.name.trim().is_empty() || favorite.selection() != *app {
+            return None;
+        }
+        let mut request = LaunchRequest {
+            app_id: app.id,
+            app_name: app.name.clone(),
+            mac: String::new(),
+            ip: String::new(),
+        };
+        if mac(&host.mac).is_some() {
+            request.mac = host.mac.clone();
+        } else {
+            request.ip = host.preferred_address().to_owned();
+        }
+        let mut pending = Self::new(request, hosts)?;
+        if pending.index != index {
+            return None;
+        }
+        pending.favorite = Some(Box::new(host.clone()));
+        Some(pending)
+    }
+
+    pub(crate) fn is_favorite(&self) -> bool {
+        self.favorite.is_some()
+    }
+
+    pub(crate) fn current(&self, hosts: &HostLibrary) -> bool {
+        hosts.list().get(self.index).is_some_and(|h| {
+            h.credential_id() == self.credential
+                && self.favorite.as_deref().is_none_or(|saved| saved == h)
+                && resolve(&self.request, hosts) == Some(self.index)
+        })
+    }
+
     pub fn host(&self) -> usize {
         self.index
     }
@@ -181,8 +223,7 @@ impl Pending {
         let host = hosts.list().get(index)?;
         if !info.paired
             || self.index != index
-            || self.credential != host.credential_id()
-            || resolve(&self.request, hosts) != Some(index)
+            || !self.current(hosts)
             || (info.current_game != 0 && info.current_game != self.request.app_id)
         {
             return None;
@@ -195,6 +236,19 @@ impl Pending {
         let app = only(apps.iter().filter(|a| a.id == self.request.app_id))?;
         if !self.request.app_name.is_empty() && app.name != self.request.app_name {
             return None;
+        }
+        if let Some(saved) = &self.favorite {
+            let favorite = only(saved.favorites.iter().filter(|f| f.id == app.id))?;
+            if !favorite.uuid.is_empty() && favorite.uuid != app.uuid {
+                return None;
+            }
+            if info.current_game == app.id
+                && !info.current_game_uuid.is_empty()
+                && !app.uuid.is_empty()
+                && app.uuid != info.current_game_uuid
+            {
+                return None;
+            }
         }
         Some(LaunchAction {
             host: index,
@@ -318,6 +372,57 @@ mod tests {
         let mut info = parse_server_info(include_str!("../../host/tests/server.xml")).unwrap();
         info.mac = "01:02:03:04:05:06".into();
         info
+    }
+
+    #[test]
+    fn favorite_needs_the_same_host_route_and_current_authenticated_app() {
+        let mut hosts = hosts();
+        let host = hosts.list()[1].clone();
+        let game = app();
+        hosts.set_favorite(&host, &game, true);
+        let saved = hosts.list()[1].favorites[0].selection();
+        let link = || Pending::favorite(&hosts, 1, &saved).unwrap();
+        let launch = |server: &ServerInfo, apps: &[App]| link().launch(&hosts, 1, server, apps);
+        let current = std::slice::from_ref(&game);
+        let mut server = info();
+        assert_eq!(
+            launch(&server, current).unwrap().app.server_order,
+            game.server_order
+        );
+        assert!(launch(&server, &[]).is_none());
+        assert!(launch(&server, &[game.clone(), game.clone()]).is_none());
+        for stale in [
+            App {
+                name: "Replaced".into(),
+                ..game.clone()
+            },
+            App {
+                uuid: "other".into(),
+                ..game.clone()
+            },
+        ] {
+            assert!(launch(&server, &[stale]).is_none());
+        }
+        server.paired = false;
+        assert!(launch(&server, current).is_none());
+        server.paired = true;
+        server.current_game = 77;
+        assert!(launch(&server, current).is_none());
+        server.current_game = game.id;
+        server.current_game_uuid = "old".into();
+        assert!(launch(&server, current).is_none());
+        server.current_game_uuid = game.uuid.clone();
+        assert!(launch(&server, current).unwrap().resume);
+        let pending = link();
+        let mut changed = hosts.list()[1].clone();
+        changed.endpoints[0].address = "192.0.2.44".into();
+        assert_eq!(hosts.upsert(changed), Some(1));
+        assert!(hosts.list()[1]
+            .connection_addresses()
+            .contains(&"192.0.2.44"));
+        assert_eq!(host.credential_id(), hosts.list()[1].credential_id());
+        assert!(!pending.current(&hosts));
+        assert!(pending.launch(&hosts, 1, &server, current).is_none());
     }
 
     #[test]

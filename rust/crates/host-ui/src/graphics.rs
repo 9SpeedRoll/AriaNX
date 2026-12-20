@@ -28,6 +28,13 @@ fn sidebar(page: Page) -> &'static [(&'static str, u64)] {
             ("Wake on LAN", L),
             ("Settings", MINUS),
             ("About", ZL),
+            ("Favorites", ZR),
+        ],
+        Page::Favorites => &[
+            ("Favorites", 0),
+            ("Saved hosts", B),
+            ("Create shortcut", X),
+            ("Unstar", Y),
         ],
         Page::Discovery => &[
             ("Discovered hosts", 0),
@@ -62,6 +69,15 @@ fn sidebar(page: Page) -> &'static [(&'static str, u64)] {
     }
 }
 
+fn favorite_host(host: &artemis_library::Host) -> String {
+    let name = if host.hostname.trim().is_empty() {
+        host.preferred_address()
+    } else {
+        &host.hostname
+    };
+    label(name, 72)
+}
+
 fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
     // The renderer has three lines. Keep warnings visible even for long names.
     let message = match &prompt.effect {
@@ -77,6 +93,10 @@ fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
             "Create an hbmenu shortcut?\n{}\nCopies Artemis to the SD card.",
             label(&app.name, 64)
         ),
+        Effect::OpenFavorite { app, .. } => {
+            let host = prompt.favorite_host.as_deref().map(favorite_host).unwrap_or_default();
+            format!("Launch this application?\n{}  /  {}", label(&host, 24), label(&app.name, 34))
+        }
         Effect::Launch(action) => {
             let verb = if action.resume { "Resume" } else { "Launch" };
             format!("{verb} this application?\n{}", label(&action.app.name, 64))
@@ -173,6 +193,7 @@ impl Browser {
             .unwrap_or_default();
         let mut title = match self.page {
             Page::Hosts => "Artemis".to_owned(),
+            Page::Favorites => "Favorites".to_owned(),
             Page::Discovery => "Find a host".to_owned(),
             Page::HostOptions | Page::Applications | Page::HostSettings => {
                 format!("Artemis  /  {host_name}")
@@ -204,6 +225,11 @@ impl Browser {
                         } else {
                             label(&h.hostname, 96)
                         }
+                    }
+                    Row::Favorite(index, favorite) => {
+                        item.favorite = true;
+                        item.detail = favorite_host(&model.hosts.list()[index]);
+                        label(&favorite.name, 128)
                     }
                     Row::Candidate(i) => {
                         let c = &self.candidates[i];
@@ -261,6 +287,7 @@ impl Browser {
             screen.rows.push(Item {
                 label: match self.page {
                     Page::Hosts => "No saved hosts. Choose Add host or Discover.",
+                    Page::Favorites => "No favorites yet.",
                     Page::Discovery => "No hosts found. Try Scan again.",
                     _ => "Connection closed.",
                 }
@@ -269,7 +296,7 @@ impl Browser {
                 ..Item::default()
             });
         }
-        if self.page == Page::Applications {
+        if self.page == Page::Applications || (self.page == Page::Favorites && !rows.is_empty()) {
             screen.layout = Layout::Grid;
         }
         screen.selected = self.cursor(&rows);
@@ -279,7 +306,8 @@ impl Browser {
             .collect();
         screen.tab = usize::from(self.page == Page::HostSettings);
         let hints = match self.page {
-            Page::Hosts => "B  Exit    A  Connect    X  Add    Y  Discover    R  Options    -  Settings    ZL  About",
+            Page::Hosts => "B  Exit    A  Connect    X  Add    Y  Discover    ZR  Favorites    R  Options    -  Settings    ZL  About",
+            Page::Favorites => "B  Back     A  Launch     X  Shortcut     Y  Unstar",
             Page::Discovery => "B  Back     A  Add host     Y  Scan again",
             Page::Applications => "B  Disconnect     A  Select     X  Favorite     Y  Refresh     ZL / ZR  Tabs     R3  Shortcut",
             Page::HostOptions | Page::HostSettings => "B  Back     A  Select     R  New profile     Y  Edit     L  Rename     X  Delete profile",
@@ -325,7 +353,9 @@ impl Browser {
         };
         let rows = self.rows(model);
         let row = rows.get(i)?;
-        if matches!(action, Action::Favorite(_)) && !matches!(row, Row::App(_)) {
+        if matches!(action, Action::Favorite(_))
+            && !matches!(row, Row::App(_) | Row::Favorite(_, _))
+        {
             return None;
         }
         self.notice = "";
@@ -340,7 +370,9 @@ impl Browser {
         };
         match action {
             Action::Activate(_) => self.input(A, model),
-            Action::Favorite(_) => self.input(X, model),
+            Action::Favorite(_) => {
+                self.input(if self.page == Page::Favorites { Y } else { X }, model)
+            }
             _ => None,
         }
     }

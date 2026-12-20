@@ -85,8 +85,8 @@ pub fn host(c: &Catalog, b: &Browser, m: Model<'_>, page: &mut Page) {
         return;
     }
     match b.page() {
-        Section::Hosts | Section::Discovery => {
-            if b.page() == Section::Discovery {
+        Section::Hosts | Section::Discovery | Section::Favorites => {
+            if matches!(b.page(), Section::Discovery | Section::Favorites) {
                 translate(c, &mut page.title)
             }
             if let [row] = page.rows.as_mut_slice() {
@@ -158,7 +158,9 @@ pub fn status(c: &Catalog, message: &str) -> String {
         return format!("{translated}    B  {}", c.frontend("Cancel"));
     }
     match message {
-        "Host, app or profile changed. Please choose again."
+        "Favorite unavailable or host busy. Check Applications."
+        | "Pair this host before launching a favorite."
+        | "Host, app or profile changed. Please choose again."
         | "Another app is running. Press - to quit it first."
         | "Invalid application ID."
         | "Wake-on-LAN needs a valid MAC or override."
@@ -185,7 +187,10 @@ fn console_row(
     app: bool,
     running: bool,
 ) -> String {
-    if matches!(section, Section::Hosts | Section::Discovery) {
+    if matches!(
+        section,
+        Section::Hosts | Section::Discovery | Section::Favorites
+    ) {
         return line.into();
     }
     let (mark, body) = line.split_at(2);
@@ -261,8 +266,10 @@ pub fn host_console(c: &Catalog, b: &Browser, m: Model<'_>, ansi: bool) -> Strin
     if let Some(title) = lines.next() {
         write(title, title.into())
     }
-    if !matches!(section, Section::Hosts | Section::Discovery)
-        && m.hosts.list().get(b.host_index()).is_some()
+    if !matches!(
+        section,
+        Section::Hosts | Section::Discovery | Section::Favorites
+    ) && m.hosts.list().get(b.host_index()).is_some()
     {
         if let Some(name) = lines.next() {
             write(name, name.into())

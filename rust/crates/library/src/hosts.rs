@@ -19,6 +19,9 @@ pub struct HostEndpoint {
 pub struct Favorite {
     pub id: i32,
     pub name: String,
+    /// C++ favorites only had an ID and display name.
+    #[serde(rename = "artemis_app_uuid", skip_serializing_if = "String::is_empty")]
+    pub uuid: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -52,6 +55,18 @@ pub(crate) fn mac_key(mac: &str) -> Option<String> {
 }
 
 pub(crate) const CREDENTIAL_ID: &str = "artemis_credential_id";
+
+impl Favorite {
+    /// Display and lookup key only. Launch must use the authenticated app list.
+    pub fn selection(&self) -> App {
+        App {
+            id: self.id,
+            name: self.name.clone(),
+            uuid: self.uuid.clone(),
+            server_order: 0,
+        }
+    }
+}
 
 impl Host {
     pub fn connection_addresses(&self) -> Vec<&str> {
@@ -232,6 +247,7 @@ impl Host {
         if on {
             favorite.id = app.id;
             favorite.name = app.name.clone();
+            favorite.uuid = app.uuid.clone();
             self.favorites.push(favorite);
         }
     }

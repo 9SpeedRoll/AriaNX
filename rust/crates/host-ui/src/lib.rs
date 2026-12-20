@@ -11,7 +11,7 @@ use artemis_discovery::{
     DiscoveryCandidate,
 };
 use artemis_host::{App, ServerInfo};
-use artemis_library::{app_page, HostLibrary, PAGE_SIZE};
+use artemis_library::{app_page, Favorite, Host, HostLibrary, PAGE_SIZE};
 use artemis_settings::ProfileStore;
 pub use web::{console_url, Run, WebConfig};
 
@@ -129,6 +129,10 @@ pub enum Effect {
         host: usize,
         action: ProfileAction,
     },
+    OpenFavorite {
+        host: usize,
+        app: App,
+    },
     Forwarder {
         host: usize,
         app: App,
@@ -144,6 +148,7 @@ pub enum Effect {
 pub enum Page {
     #[default]
     Hosts,
+    Favorites,
     HostOptions,
     Discovery,
     Applications,
@@ -153,6 +158,7 @@ pub enum Page {
 #[derive(Debug, Clone, Copy)]
 enum Row<'a> {
     Host(usize),
+    Favorite(usize, &'a Favorite),
     Candidate(usize),
     Connect,
     Pair,
@@ -172,6 +178,7 @@ enum Row<'a> {
 struct Prompt {
     label: String,
     identity: String,
+    favorite_host: Option<Box<Host>>,
     game_uuid: Option<String>,
     profile: Option<String>,
     effect: Effect,
@@ -258,6 +265,13 @@ impl Browser {
     fn rows<'a>(&self, model: Model<'a>) -> Vec<Row<'a>> {
         match self.page {
             Page::Hosts => (0..model.hosts.list().len()).map(Row::Host).collect(),
+            Page::Favorites => model
+                .hosts
+                .list()
+                .iter()
+                .enumerate()
+                .flat_map(|(index, h)| h.favorites.iter().map(move |f| Row::Favorite(index, f)))
+                .collect(),
             Page::Discovery => (0..self.candidates.len()).map(Row::Candidate).collect(),
             Page::HostOptions => {
                 let mut rows = vec![
@@ -344,6 +358,8 @@ impl Browser {
         self.prompt = Some(Prompt {
             label,
             identity: host.credential_id(),
+            // The route can change without rotating the saved credential.
+            favorite_host: (self.page == Page::Favorites).then(|| Box::new(host.clone())),
             game_uuid: model.apps.map(|s| s.info.current_game_uuid.clone()),
             profile: model
                 .profiles
@@ -403,6 +419,7 @@ impl Browser {
             .selected_for_host(host.profile_key(""))
             .map(|p| p.id.as_str());
         let valid = host.credential_id() == p.identity
+            && p.favorite_host.as_deref().is_none_or(|saved| saved == host)
             && profile == p.profile.as_deref()
             && p.game_uuid.as_deref() == info.map(|s| s.current_game_uuid.as_str())
             && match &p.effect {
@@ -413,6 +430,13 @@ impl Browser {
                     .get(*endpoint)
                     .is_some_and(|e| e.address.trim() == address),
                 Effect::Quit { app_id, .. } => info.is_some_and(|i| i.current_game == *app_id),
+                Effect::OpenFavorite { app, .. } | Effect::Forwarder { app, .. }
+                    if p.favorite_host.is_some() =>
+                {
+                    let mut matches = host.favorites.iter().filter(|f| f.id == app.id);
+                    matches.next().is_some_and(|f| f.selection() == *app)
+                        && matches.next().is_none()
+                }
                 Effect::Forwarder { app, .. } => model.apps.is_some_and(|s| {
                     s.apps.contains(app) && s.apps.iter().filter(|a| a.id == app.id).count() == 1
                 }),
@@ -577,6 +601,10 @@ impl Browser {
         }
         if self.page == Page::Hosts {
             self.host = current;
+            if keys & ZR != 0 {
+                self.go(Page::Favorites);
+                return None;
+            }
             if keys & ZL != 0 {
                 return Some(Effect::About);
             }
@@ -615,6 +643,40 @@ impl Browser {
             }
         }
         let row = *rows.get(current)?;
+        if let Row::Favorite(host, favorite) = row {
+            // favorite_tab.cpp offers Y to unstar and X to create a shortcut.
+            // Neither action should start pairing or fall through to launch.
+            self.host = host;
+            let app = favorite.selection();
+            if keys & Y != 0 {
+                return Some(Effect::Favorite {
+                    host,
+                    app,
+                    on: false,
+                });
+            }
+            if keys & (A | X) == 0 {
+                return None;
+            }
+            if app.id <= 0 || app.name.trim().is_empty() {
+                self.notice = "Invalid application ID.";
+                return None;
+            }
+            let name = view::label(&app.name, 40);
+            return if keys & X != 0 {
+                self.prompt(
+                    model,
+                    format!("Create an hbmenu shortcut for {name}?"),
+                    Effect::Forwarder { host, app },
+                )
+            } else {
+                self.prompt(
+                    model,
+                    format!("Launch {name}?"),
+                    Effect::OpenFavorite { host, app },
+                )
+            };
+        }
         if self.page == Page::Applications {
             if keys & Y != 0 {
                 return Some(Effect::Refresh(self.host));
@@ -676,6 +738,7 @@ impl Browser {
         }
         match row {
             Row::Host(i) => Some(Effect::Connect(i)),
+            Row::Favorite(_, _) => None,
             Row::Candidate(i) => Some(Effect::SaveCandidate(self.candidates.get(i)?.clone())),
             Row::Connect => Some(Effect::Connect(self.host)),
             Row::Pair => self.prompt(

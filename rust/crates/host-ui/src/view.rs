@@ -27,7 +27,7 @@ impl Browser {
         }
         let host = model.hosts.list().get(self.host);
         let mut text = String::from("Artemis Switch\n");
-        if self.page != Page::Hosts && self.page != Page::Discovery {
+        if !matches!(self.page, Page::Hosts | Page::Discovery | Page::Favorites) {
             if let Some(h) = host {
                 let _ = writeln!(
                     text,
@@ -45,6 +45,7 @@ impl Browser {
         let current = self.cursor(&rows);
         let title = match self.page {
             Page::Hosts => "Saved hosts",
+            Page::Favorites => "Favorites",
             Page::HostOptions => "Host options",
             Page::Discovery => "Discovered hosts",
             Page::Applications => "[Applications]    Host settings",
@@ -78,6 +79,15 @@ impl Browser {
                         label(&h.hostname, 32),
                         label(h.preferred_address(), 40)
                     )
+                }
+                Row::Favorite(index, favorite) => {
+                    let h = &model.hosts.list()[*index];
+                    let name = if h.hostname.trim().is_empty() {
+                        h.preferred_address()
+                    } else {
+                        &h.hostname
+                    };
+                    format!("* {}  /  {}", label(name, 25), label(&favorite.name, 40))
                 }
                 Row::Candidate(index) => {
                     let c = &self.candidates[*index];
@@ -123,12 +133,15 @@ impl Browser {
         }
         if self.page == Page::Applications && rows.len() <= 1 {
             text.push_str("No matching apps.\n");
+        } else if self.page == Page::Favorites && rows.is_empty() {
+            text.push_str("No favorites yet.\n");
         } else if rows.is_empty() {
             text.push_str("No hosts found.\n");
         }
         text.push('\n');
         text.push_str(match self.page {
-            Page::Hosts => "A Connect    X Add host    Y Discover    L Wake    R Host options\n- Settings    ZL About    + Exit\n",
+            Page::Hosts => "A Connect    X Add host    Y Discover    L Wake    R Host options\n- Settings    ZL About    ZR Favorites    + Exit\n",
+            Page::Favorites => "A Launch    X Shortcut    Y Unstar    B Back\n",
             Page::Discovery => "A Add selected host    Y Scan again    B Back\n",
             Page::HostOptions => "A Select    B Back\nR New profile    Y Edit    L Rename    X Delete profile\n",
             Page::Applications => "A Select    Y Refresh    X Favorite    L Search    - Quit running app\nR Manage profiles    R3 Shortcut    Left/Right Tabs    B Disconnect\n",
