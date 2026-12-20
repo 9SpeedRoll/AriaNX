@@ -256,6 +256,7 @@ enum Row<'a> {
     Candidate(usize),
     Subnet(usize),
     Connect,
+    CheckHost,
     Pair,
     ReviewRoute(usize, &'a str),
     ImportSettings(IdentitySource),
@@ -485,6 +486,12 @@ impl Browser {
                             rows.push(Row::ReviewRoute(index, address));
                         }
                     }
+                }
+                // The root sidebar replaces the host shortcuts. Keep an
+                // explicit check reachable on touch, including VPN hosts
+                // that deliberately skip passive checks on selection.
+                if self.main_tabs.is_some() {
+                    rows.push(Row::CheckHost);
                 }
                 rows
             }
@@ -1058,6 +1065,7 @@ impl Browser {
             Row::Candidate(i) => Some(Effect::SaveCandidate(self.candidates.get(i)?.clone())),
             Row::Subnet(i) => Some(Effect::AddSubnet(self.subnets.get(i)?.clone())),
             Row::Connect => Some(Effect::Connect(self.host)),
+            Row::CheckHost => Some(Effect::CheckHost(self.host)),
             Row::Pair => self.prompt(
                 model,
                 "Pair again with this host? Verify the PIN on the host.".into(),

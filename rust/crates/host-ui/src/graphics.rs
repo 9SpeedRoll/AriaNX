@@ -274,6 +274,7 @@ impl Browser {
                         item.detail = label(address, 40);
                         "Verify VPN route".into()
                     }
+                    Row::CheckHost => "Check host".into(),
                     Row::Wake => "Wake on LAN".into(),
                     Row::Pair => "Pair again".into(),
                     Row::ImportSettings(source) => source.directory().into(),

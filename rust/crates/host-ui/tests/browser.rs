@@ -473,6 +473,47 @@ fn host_status_uses_active_address_and_only_focuses_wake_for_an_offline_host() {
 }
 
 #[test]
+fn switch_host_with_vpn_route_has_a_touchable_explicit_check() {
+    use artemis_display::{Action, Touch};
+    let f = Fixture::new();
+    let mut hosts = HostLibrary::default();
+    let mut host = f.hosts.list()[1].clone();
+    let route = &mut host.endpoints[0].extra;
+    route.insert("provider_id".into(), "netbird".into());
+    route.insert("peer_id".into(), "studio".into());
+    hosts.upsert(host).unwrap();
+    let m = Model {
+        hosts: &hosts,
+        apps: None,
+        ..f.model()
+    };
+    let mut ui = Browser::default();
+    ui.prepare_switch(m, false);
+    assert_eq!(ui.touch(Action::Tab(0), m), Some(Effect::InspectHost(0)));
+    let mut page = ui.display(m, "");
+    let index = page
+        .rows
+        .iter()
+        .position(|r| r.label == "Check host")
+        .unwrap();
+    let mut finger = Touch::default();
+    assert_eq!(finger.sample(&mut page, Some((450, 600))), None);
+    assert_eq!(finger.sample(&mut page, Some((450, 120))), None);
+    let scroll = finger.sample(&mut page, None).unwrap();
+    assert_eq!(ui.touch(scroll, m), None);
+    let page = ui.display(m, "");
+    assert!(page.visible_rows().contains(&index));
+    let y = 140 + (index - page.visible_rows().start) * 75;
+    assert_eq!(page.hit_test(450, y), Some(Action::Activate(index)));
+    assert_eq!(
+        ui.touch(page.hit_test(450, y).unwrap(), m),
+        Some(Effect::CheckHost(0))
+    );
+    assert_eq!(pad(&mut ui, ZL, m), Some(Effect::CheckHost(0)));
+    assert!(ui.display(m, "").confirmation.is_none());
+}
+
+#[test]
 fn wake_checks_override_without_rendering_secure_on_secret() {
     let mut f = Fixture::new();
     let mut ui = Browser::default();

@@ -126,6 +126,7 @@ impl Browser {
                 Row::Discover => "Discover".into(),
                 Row::Import => "Import settings".into(),
                 Row::Connect => self.connect_label(),
+                Row::CheckHost => "Check host".into(),
                 Row::Pair => "Pair again".into(),
                 Row::ImportSettings(source) => source.directory().into(),
                 Row::ImportIdentity(source) => {
