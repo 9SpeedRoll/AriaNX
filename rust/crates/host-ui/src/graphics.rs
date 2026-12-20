@@ -394,7 +394,7 @@ impl Browser {
             self.row = i;
         }
         self.focus = match row {
-            Row::App(app) => Some(app.id),
+            Row::App(app) => Some((*app).clone()),
             _ => None,
         };
         match action {

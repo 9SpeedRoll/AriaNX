@@ -240,7 +240,7 @@ pub struct Browser {
     page: Page,
     host: usize,
     row: usize,
-    focus: Option<i32>,
+    focus: Option<App>,
     filter: String,
     limit: usize,
     candidates: Vec<DiscoveryCandidate>,
@@ -341,6 +341,25 @@ impl Browser {
             ..Self::default()
         };
     }
+    /// Call after saving a removal. favorite_tab.cpp clamps the local cell
+    /// index within its host section before moving to another host.
+    pub fn favorite_removed(&mut self, model: Model<'_>) {
+        if self.page != Page::Favorites {
+            return;
+        }
+        let rows = self.rows(model);
+        self.row = self.cursor(&rows);
+        if let Some(last) = rows
+            .iter()
+            .rposition(|row| matches!(row, Row::Favorite(host, _) if *host == self.host))
+        {
+            self.row = self.row.min(last);
+        }
+        if let Some(Row::Favorite(host, _)) = rows.get(self.row) {
+            self.host = *host;
+        }
+    }
+
     /// Publish a new authenticated connection. For refresh, simply replace the
     /// connected model without calling connected() to retain search and focus.
     pub fn connected(&mut self, host: usize) {
@@ -447,11 +466,11 @@ impl Browser {
     }
 
     fn cursor(&self, rows: &[Row<'_>]) -> usize {
-        if let Some(id) = self.focus {
-            if let Some(index) = rows
-                .iter()
-                .position(|r| matches!(r, Row::App(a) if a.id==id))
-            {
+        if let Some(focus) = &self.focus {
+            // Preserve the tile across reordering, even when IDs are reused.
+            if let Some(index) = rows.iter().position(|row| {
+                matches!(row, Row::App(app) if app.id == focus.id && app.name == focus.name && app.uuid == focus.uuid)
+            }) {
                 return index;
             }
         }
@@ -788,7 +807,7 @@ impl Browser {
                 self.row = next;
             }
             self.focus = match rows[next] {
-                Row::App(a) => Some(a.id),
+                Row::App(a) => Some(a.clone()),
                 _ => None,
             };
             return None;
@@ -886,30 +905,30 @@ impl Browser {
             if keys & R != 0 {
                 return self.profile(model, ProfileAction::Manage);
             }
-            if keys & STICK_R != 0 {
-                let Row::App(app) = row else {
-                    self.notice = "Select an application first.";
+            if let Row::App(app) = row {
+                if keys & (A | X | STICK_R) == 0 {
                     return None;
-                };
+                }
                 if model.apps?.unique_app(app.id).is_none() {
                     self.notice = "Invalid application ID.";
                     return None;
                 }
-                return self.prompt(
-                    model,
-                    format!(
-                        "Create an hbmenu shortcut for {}? Copies Artemis to SD.",
-                        view::label(&app.name, 21)
-                    ),
-                    Effect::Forwarder {
-                        host: self.host,
-                        app: app.clone(),
-                    },
-                );
-            }
-            if let Row::App(app) = row {
+                // The list may refresh while the launch or shortcut prompt is open.
+                self.focus = Some(app.clone());
+                if keys & STICK_R != 0 {
+                    return self.prompt(
+                        model,
+                        format!(
+                            "Create an hbmenu shortcut for {}? Copies Artemis to SD.",
+                            view::label(&app.name, 21)
+                        ),
+                        Effect::Forwarder {
+                            host: self.host,
+                            app: app.clone(),
+                        },
+                    );
+                }
                 if keys & X != 0 {
-                    self.focus = Some(app.id);
                     let on = !model.hosts.list()[self.host].is_favorite(app.id);
                     return Some(Effect::Favorite {
                         host: self.host,
@@ -917,6 +936,9 @@ impl Browser {
                         on,
                     });
                 }
+            } else if keys & STICK_R != 0 {
+                self.notice = "Select an application first.";
+                return None;
             }
         } else if matches!(self.page, Page::HostSettings | Page::HostOptions) {
             if self.page == Page::HostOptions && keys & ZL != 0 {
@@ -995,10 +1017,6 @@ impl Browser {
                 let current_game = model.apps?.info.current_game;
                 if current_game != 0 && current_game != app.id {
                     self.notice = "Another app is running. Press - to quit it first.";
-                    return None;
-                }
-                if model.apps?.unique_app(app.id).is_none() {
-                    self.notice = "Invalid application ID.";
                     return None;
                 }
                 let resume = current_game == app.id;

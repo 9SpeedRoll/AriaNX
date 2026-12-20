@@ -897,11 +897,18 @@ impl Console {
         }
         if let Some(pending) = self
             .pending
-            .as_ref()
+            .as_mut()
             .filter(|p| !matches!(p.reload, Reload::Manual))
         {
-            if keys & B != 0 && pending.cancel.cancel() {
-                self.message = "Cancelling...".into();
+            if keys & B != 0 {
+                if matches!(pending.reload, Reload::Queued(_)) {
+                    // Only the read-only refresh has started. Drop the queued
+                    // command and keep refreshing the authenticated grid.
+                    pending.reload = Reload::Manual;
+                    self.message = "Loading applications...".into();
+                } else if pending.cancel.cancel() {
+                    self.message = "Cancelling...".into();
+                }
             }
             return Ok(true);
         }
@@ -1079,7 +1086,16 @@ impl Console {
                 }
                 self.action = Some(Action::Web(url));
             }
-            Effect::Favorite { host, app, on } => self.library.favorite(host, &app, on)?,
+            Effect::Favorite { host, app, on } => {
+                self.library.favorite(host, &app, on)?;
+                if !on {
+                    self.browser.favorite_removed(model(
+                        &self.library,
+                        self.apps.as_deref(),
+                        self.wol.as_ref(),
+                    ));
+                }
+            }
             Effect::OpenFavorite { host, app } => {
                 let link = crate::launch_links::Pending::favorite(&self.library.hosts, host, &app)
                     .ok_or("Host, app or profile changed. Please choose again.")?;
@@ -1633,6 +1649,98 @@ mod tests {
     }
 
     #[test]
+    fn unstar_last_tile_in_a_host_section_keeps_the_next_command_on_that_host() {
+        use artemis_display::Action as Tap;
+        let home = Home::new("favorite-section");
+        let mut ui = home.open();
+        for (i, name) in ["Desk", "TV"].iter().enumerate() {
+            ui.apply(Reply::Found(Host {
+                hostname: name.to_string(),
+                address: format!("192.0.2.{}", i + 1),
+                ..Default::default()
+            }))
+            .unwrap();
+            for id in 1..=2 {
+                ui.library
+                    .favorite(
+                        i,
+                        &App {
+                            id,
+                            name: format!("Game {id}"),
+                            uuid: String::new(),
+                            server_order: id as usize,
+                        },
+                        true,
+                    )
+                    .unwrap();
+            }
+        }
+        ui.input(ZR).unwrap();
+        let mut page = ui.page();
+        ui.touch(page.buttons(RIGHT).unwrap()).unwrap();
+        assert_eq!(ui.page().selected, 1);
+        let star = ui.page().hit_test(754, 130).unwrap();
+        assert_eq!(star, Tap::Favorite(1));
+        ui.touch(star).unwrap();
+        assert_eq!(ui.page().selected, 0);
+        ui.input(A).unwrap();
+        assert!(ui
+            .page()
+            .confirmation
+            .unwrap()
+            .message
+            .contains("Desk  /  Game 1"));
+        ui.touch(Tap::Back).unwrap();
+        ui.input(Y).unwrap();
+        let saved = home.open();
+        assert!(saved.library.hosts.list()[0].favorites.is_empty());
+        assert_eq!(saved.library.hosts.list()[1].favorites.len(), 2);
+        assert_eq!(ui.page().rows[ui.page().selected].detail, "TV");
+        assert!(ui.pending.is_none() && ui.take_action().is_none());
+    }
+
+    #[test]
+    fn host_removal_and_switching_keep_commands_on_the_visible_host() {
+        use artemis_display::Action as Tap;
+        let home = Home::new("host-focus");
+        let mut ui = home.open();
+        for (i, name) in ["Desk", "TV", "Studio"].iter().enumerate() {
+            ui.apply(Reply::Found(Host {
+                hostname: name.to_string(),
+                address: format!("192.0.2.{}", i + 1),
+                ..Default::default()
+            }))
+            .unwrap();
+        }
+        ui.input(UP).unwrap();
+        assert_eq!(ui.page().selected, 1);
+        ui.touch(Tap::Tab(3)).unwrap();
+        ui.touch(Tap::Activate(6)).unwrap();
+        ui.input(B).unwrap();
+        assert_eq!(ui.page().selected, 6);
+        ui.input(A).unwrap();
+        ui.touch(Tap::Confirm).unwrap();
+        assert_eq!(ui.page().rows[ui.page().selected].label, "Studio");
+        ui.input(R).unwrap();
+        ui.touch(Tap::Activate(5)).unwrap();
+        assert!(
+            matches!(ui.take_action(), Some(Action::Keyboard {initial,..}) if initial=="Studio")
+        );
+        ui.text(None).unwrap();
+        ui.touch(Tap::Activate(6)).unwrap();
+        ui.input(A).unwrap();
+        assert_eq!(ui.page().selected, 0);
+        assert_eq!(ui.page().rows[0].label, "Desk");
+        ui.input(R).unwrap();
+        ui.input(R).unwrap();
+        assert!(matches!(
+            ui.take_action(),
+            Some(Action::Preferences { host: Some(0) })
+        ));
+        assert!(ui.pending.is_none());
+    }
+
+    #[test]
     fn pinned_app_browser_launch_qr_and_quit_on_loopback() {
         use crate::credentials;
         use rustls::{
@@ -1919,7 +2027,14 @@ mod tests {
         let live = ui.apps.as_ref().unwrap();
         // Simulate a cached grid while a refresh result is waiting in the
         // worker. Confirmation must never retarget a new or disappeared app.
-        for variant in ["current", "renamed", "removed", "cancelled", "network"] {
+        for variant in [
+            "current",
+            "renamed",
+            "removed",
+            "cancelled",
+            "cancelled-failed",
+            "network",
+        ] {
             let mut cached = home.open();
             let copy = || {
                 Box::new(Applications {
@@ -1937,7 +2052,12 @@ mod tests {
                 _ => (),
             }
             cached
-                .start("Loading applications", move |_| Ok(Reply::Apps(0, fresh)))
+                .start("Loading applications", move |_| {
+                    if variant == "cancelled-failed" {
+                        return Err("Refresh failed".into());
+                    }
+                    Ok(Reply::Apps(0, fresh))
+                })
                 .unwrap();
             cached.pending.as_mut().unwrap().reload = Reload::Manual;
             cached.input(L).unwrap();
@@ -1958,6 +2078,9 @@ mod tests {
                 "cancelled" => {
                     cached.input(B).unwrap();
                 }
+                "cancelled-failed" => {
+                    cached.touch(artemis_display::Action::Back).unwrap();
+                }
                 _ => (),
             }
             wait(&mut cached);
@@ -1965,6 +2088,16 @@ mod tests {
                 matches!(cached.take_action(), Some(Action::Launch { .. })),
                 variant == "current"
             );
+            if variant == "cancelled" {
+                assert_eq!(cached.browser.page(), artemis_host_ui::Page::Applications);
+                assert_eq!(cached.browser.query(), "Desk");
+                assert!(cached.apps.is_some() && cached.watched.is_some());
+            }
+            if variant == "cancelled-failed" {
+                assert_eq!(cached.browser.page(), artemis_host_ui::Page::Hosts);
+                assert_eq!(cached.message, "Refresh failed");
+                assert!(cached.apps.is_none() && cached.watched.is_none());
+            }
             if matches!(variant, "removed" | "renamed") {
                 assert!(cached.message.contains("changed"));
                 assert!(!cached.render().contains("Desktop"));

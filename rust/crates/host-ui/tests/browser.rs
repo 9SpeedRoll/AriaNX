@@ -710,6 +710,46 @@ mod graphics {
     }
 
     #[test]
+    fn duplicate_id_cannot_steal_focus_or_toggle_a_different_apps_favorite() {
+        let mut f = Fixture::new();
+        f.apps[1].id = f.apps[0].id;
+        let m = f.model();
+        let mut ui = Browser::default();
+        ui.connected(0);
+        let mut page = ui.display(m, "");
+        assert_eq!(page.rows[2].label, "Title 02");
+        let move_right = page.buttons(RIGHT).unwrap();
+        ui.touch(move_right, m);
+        assert_eq!(ui.display(m, "").selected, 2);
+        assert_eq!(ui.input(X, m), None);
+        assert!(ui.render(m).contains("Invalid application ID."));
+        assert_eq!(tap(&mut ui, m, 980, 130), None);
+        assert_eq!(ui.display(m, "").selected, 2);
+        assert!(ui.display(m, "").footer.contains("Invalid application ID."));
+    }
+
+    #[test]
+    fn cancelling_launch_after_refresh_keeps_focus_on_the_prompted_app() {
+        let mut f = Fixture::new();
+        let mut ui = Browser::default();
+        ui.connected(0);
+        assert_eq!(ui.input(Y, f.model()), Some(Effect::Refresh(0)));
+        ui.input(A, f.model());
+        assert!(ui.render(f.model()).contains("Launch Title 01?"));
+        f.apps.swap(0, 2);
+        assert_eq!(tap(&mut ui, f.model(), 490, 440), None);
+        assert_eq!(ui.display(f.model(), "").selected, 3);
+        assert!(
+            matches!(ui.input(X, f.model()), Some(Effect::Favorite {app, ..}) if app.name == "Title 01")
+        );
+        ui.connected(1);
+        assert_eq!(ui.display(f.model(), "").selected, 1);
+        assert!(
+            matches!(ui.input(X, f.model()), Some(Effect::Favorite {host: 1, app, ..}) if app.name == "Title 03")
+        );
+    }
+
+    #[test]
     fn grid_uses_sorted_ids_and_rechecks_confirmations() {
         let mut f = Fixture::new();
         let host = f.hosts.list()[0].clone();
