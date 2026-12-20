@@ -37,6 +37,8 @@ pub enum Action {
     Web(String),
 }
 
+mod integration;
+
 enum Text {
     Address,
     Subnet(Subnet),
@@ -97,6 +99,7 @@ fn model<'a>(
         profiles: &library.profiles,
         apps: apps.map(|a| artemis_host_ui::Connected {
             info: a.host.info(),
+            identity: a.identity.as_ref(),
             apps: &a.apps,
             // The web service has its own port, independent of GameStream.
             address: a.host.address().host(),
@@ -602,6 +605,9 @@ impl Console {
         let mut page = self.browser.display(snapshot, &self.message);
         if let Some(catalog) = self.catalog() {
             crate::localized::host(&catalog, &self.browser, snapshot, &mut page);
+            if let Some(details) = integration::details(&self.browser, snapshot, &catalog, false) {
+                details.append_to(&mut page);
+            }
         }
         page
     }
@@ -872,6 +878,12 @@ impl Console {
             None if ansi => self.browser.render_console(snapshot),
             None => self.browser.render(snapshot),
         };
+        if let Some(details) = catalog
+            .as_deref()
+            .and_then(|c| integration::details(&self.browser, snapshot, c, ansi))
+        {
+            result.push_str(&details.text(ansi));
+        }
         if !self.message.is_empty() {
             result.push('\n');
             if let Some(c) = catalog {
@@ -1435,6 +1447,16 @@ mod tests {
         wait(&mut ui);
         assert!(ui.render().contains("Running app changed"));
         ui.input(RIGHT).unwrap();
+        let page = ui.page();
+        assert!(page
+            .rows
+            .iter()
+            .any(|r| r.disabled && r.label == "Host integration"));
+        assert!(page
+            .rows
+            .iter()
+            .any(|r| r.disabled && r.label.contains("GameStream")));
+        assert!(ui.render().contains("Host integration"));
         ui.input(A).unwrap();
         assert!(
             matches!(ui.take_action(),Some(Action::Web(url)) if url.starts_with("https://127.0.0.1:"))

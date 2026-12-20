@@ -45,7 +45,9 @@ impl HostCapabilities {
     pub fn summary(&self, product: &str, labels: &IntegrationLabels<'_>) -> String {
         let mut out = String::from(product);
         let mut add = |label: &str| {
-            out.push_str(" · ");
+            if !out.is_empty() {
+                out.push_str(" · ");
+            }
             out.push_str(label);
         };
         add(labels.stream);
@@ -59,6 +61,25 @@ impl HostCapabilities {
             add(labels.commands);
         }
         out
+    }
+
+    /// Features shown below the product, independently of command permissions.
+    pub fn integration_features(
+        &self,
+        labels: &IntegrationLabels<'_>,
+        host_display: &str,
+    ) -> String {
+        let mut line = Self {
+            server_commands: false,
+            host_managed_virtual_display: false,
+            ..*self
+        }
+        .summary("", labels);
+        if self.host_managed_virtual_display {
+            line.push_str(" · ");
+            line.push_str(host_display);
+        }
+        line
     }
 }
 
@@ -97,16 +118,9 @@ impl ServerInfo {
             title.push(' ');
             title.push_str(version);
         }
-        let stream_features = HostCapabilities {
-            server_commands: false,
-            host_managed_virtual_display: false,
-            ..caps
-        };
-        let mut detail = stream_features.summary(&title, labels);
-        if caps.host_managed_virtual_display {
-            detail.push_str(" · ");
-            detail.push_str(host_display);
-        }
+        let mut detail = title;
+        detail.push_str(" · ");
+        detail.push_str(&caps.integration_features(labels, host_display));
         if caps.server_commands {
             detail.push_str(" · ");
             detail.push_str(labels.commands);

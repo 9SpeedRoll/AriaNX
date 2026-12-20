@@ -53,6 +53,7 @@ impl Fixture {
             wol: Some(&self.wol),
             apps: Some(Connected {
                 info: &self.info,
+                identity: None,
                 apps: &self.apps,
                 address: "pc.local:49000",
             }),
@@ -357,6 +358,25 @@ fn profile_picker_and_management_remain_host_scoped() {
     assert_eq!(ui.input(A, m), action(ProfileAction::Manage));
     ui.input(DOWN, m);
     assert_eq!(ui.input(A, m), Some(Effect::Disconnect));
+}
+
+#[test]
+fn paired_identity_hint_selects_the_web_console_only() {
+    let f = Fixture::new();
+    let mut m = f.model();
+    let hint = artemis_host::HostIdentity {
+        kind: HostKind::Punktfunk,
+        version: "0.21".into(),
+    };
+    m.apps.as_mut().unwrap().identity = Some(&hint);
+    let mut ui = Browser::default();
+    ui.connected(0);
+    ui.input(RIGHT, m);
+    assert_eq!(
+        ui.input(A, m),
+        Some(Effect::ShowWebConfig("https://pc.local:47992/".into()))
+    );
+    assert_ne!(f.info.kind, HostKind::Punktfunk);
 }
 
 #[test]

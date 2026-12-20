@@ -252,6 +252,9 @@ pub struct Connected<T: Transport> {
     info: ServerInfo,
 }
 
+#[cfg(any(target_os = "horizon", test))]
+mod identity;
+
 impl<T: Transport> Connected<T> {
     #[cfg(all(
         feature = "native-stream",

@@ -49,6 +49,7 @@ fn names_that_match_controls_survive_search_prompts_and_console() {
         profiles: &profiles,
         apps: Some(Connected {
             apps: &apps,
+            identity: None,
             info: &info,
             address: "pc.local",
         }),

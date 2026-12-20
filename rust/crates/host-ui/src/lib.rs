@@ -37,6 +37,7 @@ pub mod keys {
 #[derive(Clone, Copy)]
 pub struct Connected<'a> {
     pub info: &'a ServerInfo,
+    pub identity: Option<&'a artemis_host::HostIdentity>,
     pub apps: &'a [App],
     /// Actual GameStream endpoint used, including any port.
     pub address: &'a str,
@@ -811,7 +812,8 @@ impl Browser {
                 } else {
                     session.address
                 };
-                let Some(url) = console_url(address, session.info.kind) else {
+                let kind = session.identity.map_or(session.info.kind, |i| i.kind);
+                let Some(url) = console_url(address, kind) else {
                     self.notice = "Invalid web configuration address.";
                     return None;
                 };

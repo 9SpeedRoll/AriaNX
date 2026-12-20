@@ -143,6 +143,14 @@ impl Catalog {
             .or_else(|| find(&self.english, path))
             .unwrap_or(key)
     }
+    /// Single-byte console text must remain readable without shared fonts.
+    pub fn ascii_label<'a>(&'a self, key: &'a str) -> &'a str {
+        let label = self.get(key);
+        if label.is_ascii() {
+            return label;
+        }
+        find(&self.english, key.strip_prefix("@i18n/").unwrap_or(key)).unwrap_or(key)
+    }
     pub fn language_labels(&self) -> [&str; 12] {
         APP_LOCALES.map(|(code, name)| {
             if code == "auto" {

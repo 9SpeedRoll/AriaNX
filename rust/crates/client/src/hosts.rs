@@ -265,6 +265,9 @@ pub struct Target {
 pub struct Applications {
     pub host: Connected<Desktop>,
     pub apps: Vec<App>,
+    /// Display and web-console hint only. Never changes authenticated commands,
+    /// controller permissions, stream negotiation or endpoint selection.
+    pub identity: Option<artemis_host::HostIdentity>,
 }
 
 impl Target {
@@ -280,7 +283,15 @@ impl Target {
 
     pub fn applications_cancellable(&self, cancel: &Cancellation) -> Result<Applications> {
         let (host, apps) = self.applications_with(&self.authenticated(cancel)?, cancel)?;
-        Ok(Applications { host, apps })
+        #[cfg(target_os = "horizon")]
+        let identity = host.identify(cancel)?;
+        #[cfg(not(target_os = "horizon"))]
+        let identity = None;
+        Ok(Applications {
+            host,
+            apps,
+            identity,
+        })
     }
 
     // Keep all idempotent reads inside the same route attempt. Failed leases
