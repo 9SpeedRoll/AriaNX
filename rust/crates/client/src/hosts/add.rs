@@ -233,7 +233,7 @@ impl Addition {
                 Ok(verified) => verified,
                 Err(error) => {
                     cancel.check()?;
-                    if let Some(pin) = old.filter(|_| retry::can_review(error.as_ref())) {
+                    if let Some(pin) = old.filter(|_| crate::pair::can_review(error.as_ref())) {
                         return Ok(AddOutcome::Review(Box::new(Forgotten::new(self, pin)?)));
                     }
                     return Err(error);

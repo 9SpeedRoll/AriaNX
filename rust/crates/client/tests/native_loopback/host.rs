@@ -210,7 +210,7 @@ impl Host {
             if !resume {
                 assert_eq!(
                     rejected(&client, &app).downcast_ref(),
-                    Some(&artemis_transport::Error::Tls)
+                    Some(&artemis_transport::Error::CertificateRejected)
                 );
                 assert_eq!(
                     rejected(&client, &app).downcast_ref(),

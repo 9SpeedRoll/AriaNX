@@ -500,7 +500,12 @@ fn requires_exact_leaf_and_proof_of_possession_before_http() {
                 });
                 let result = backend.send(request(&format!("https://{address}{path}")));
                 worker.join().unwrap();
-                assert_eq!(result, Err(Error::Tls));
+                let expected = if cert.der() == server.cert.der() {
+                    Error::Tls // A failed signature is not evidence of a new pin.
+                } else {
+                    Error::CertificateRejected
+                };
+                assert_eq!(result, Err(expected));
             }
         }
     }
