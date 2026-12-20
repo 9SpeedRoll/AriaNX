@@ -130,6 +130,24 @@ pub fn save_pin(dir: &Path, der: &[u8]) -> Result<()> {
     write_pin(dir, der)
 }
 
+/// Finish an interrupted first pairing from before certificate-based IDs.
+/// Never clear a conflicting marker or publish a pin with the wrong query ID.
+pub(crate) fn recover_legacy_pin(dir: &Path, client: &[u8], der: &[u8]) -> Result<()> {
+    let _write = PIN_WRITE.lock().map_err(|_| "Pin store unavailable")?;
+    if der.is_empty()
+        || der.len() as u64 > MAX_FILE
+        || has_pin(dir)?
+        || versioned(&marker(dir, der))?
+        || client_certificate(dir)? != client
+    {
+        return Err("Conflicting legacy pairing record".into());
+    }
+    Ok(artemis_settings::replace_file(
+        &dir.join("server.der"),
+        der,
+    )?)
+}
+
 pub(crate) fn restore_pin_if(dir: &Path, expected: &[u8], der: &[u8]) -> Result<()> {
     let _write = PIN_WRITE.lock().map_err(|_| "Pin store unavailable")?;
     if load_pin(dir)? != expected {
