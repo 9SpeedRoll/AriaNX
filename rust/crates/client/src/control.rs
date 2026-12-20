@@ -399,14 +399,21 @@ impl<T: Transport> Connected<T> {
         Ok(running)
     }
 
-    /// The applet is exiting and cannot service another browser job. Limit
-    /// each request, including over a relay. /cancel has no app selector.
-    pub fn cancel_on_exit(&mut self) -> Result<()> {
-        if self.info.current_game <= 0 {
+    /// /cancel has no app selector. Recheck the original selection and then
+    /// the pinned session on the established route within one shutdown budget.
+    pub fn cancel_on_exit(&mut self, app: &App) -> Result<()> {
+        use std::time::{Duration, Instant};
+        if app.id <= 0 || self.info.current_game != app.id {
             return Err("No confirmed stream to quit".into());
         }
+        let budget = Duration::from_secs(2);
+        let start = Instant::now();
         let exit_request = |mut request: Request| -> Result<String> {
-            request.timeout_ms = 1000;
+            let remaining = budget.saturating_sub(start.elapsed());
+            request.timeout_ms = remaining.min(budget / 3).as_millis() as u32;
+            if request.timeout_ms == 0 {
+                return Err("Exit check timed out".into());
+            }
             let bytes = self.endpoint.send_request(
                 &self.transport,
                 Some(self.info.https_port),
@@ -415,6 +422,18 @@ impl<T: Transport> Connected<T> {
             )?;
             Ok(String::from_utf8(bytes)?)
         };
+        let apps = host::parse_app_list(&exit_request(Request::app_list(self.route()))?)?;
+        // A reordered catalog is harmless. A reused ID or a second entry
+        // claiming the selected UUID leaves the application ambiguous.
+        let mut matches = apps.iter().filter(|candidate| {
+            candidate.id == app.id || (!app.uuid.is_empty() && candidate.uuid == app.uuid)
+        });
+        if !matches.next().is_some_and(|candidate| {
+            candidate.id == app.id && candidate.name == app.name && candidate.uuid == app.uuid
+        }) || matches.next().is_some()
+        {
+            return Err("Application changed before exit".into());
+        }
         let fresh =
             host::parse_server_info(&exit_request(Request::server_info(true, self.route()))?)?;
         if !fresh.paired

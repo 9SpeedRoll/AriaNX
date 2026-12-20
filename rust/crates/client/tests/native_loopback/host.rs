@@ -59,6 +59,8 @@ fn get(socket: &mut impl Read, path: &str) {
     while !lines.next().unwrap().unwrap().is_empty() {}
 }
 
+const APP: &str = "<App><ID>11</ID><AppTitle>Loopback</AppTitle></App>";
+
 fn request(app: &App) -> Request {
     Request {
         app: app.clone(),
@@ -157,7 +159,6 @@ impl Host {
         video: impl VideoRenderer,
         audio: impl AudioRenderer,
     ) -> (Connection, Connected<Desktop>, App) {
-        const APP: &str = "<App><ID>11</ID><AppTitle>Loopback</AppTitle></App>";
         // The abrupt first disconnect leaves game 11 running for the second session.
         let resume = protocol == Protocol::SeparateInput;
         thread::scope(|scope| {
@@ -228,6 +229,9 @@ impl Host {
         thread::scope(|scope| {
             scope.spawn(|| {
                 self.secure("applist", "");
+                self.secure("applist", "");
+                // Only restoring the confirmed selection permits a host quit.
+                self.secure("applist", APP);
                 self.info(Protocol::SeparateInput, true, false);
                 self.secure("cancel", "<cancel>1</cancel>");
                 self.info(Protocol::SeparateInput, false, true);
@@ -239,7 +243,12 @@ impl Host {
                 "Application removed. Refresh and try again."
             );
             assert_eq!(client.info().current_game, 11);
-            client.cancel_on_exit().unwrap();
+            assert_eq!(
+                client.cancel_on_exit(app).unwrap_err().to_string(),
+                "Application changed before exit"
+            );
+            assert_eq!(client.info().current_game, 11);
+            client.cancel_on_exit(app).unwrap();
             assert_eq!(client.info().current_game, 0);
             let refreshed = self.endpoint.connect(self.desktop.clone()).unwrap();
             assert_eq!(refreshed.info().current_game, 0);

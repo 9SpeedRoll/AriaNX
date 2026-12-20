@@ -213,7 +213,14 @@ fn netbird_routes_metadata_launch_and_resume_to_the_advertised_ports() {
     // This fixture cannot attest a live mapping. Shutdown must not remap
     // any port or issue an HTTP request to an unverified destination.
     assert_eq!(
-        host.cancel_on_exit().unwrap_err().to_string(),
+        host.cancel_on_exit(&artemis_host::App {
+            id: 9,
+            name: "Game".into(),
+            uuid: String::new(),
+            server_order: 0,
+        })
+        .unwrap_err()
+        .to_string(),
         "Stream route unavailable at exit"
     );
     assert_eq!(
@@ -264,26 +271,185 @@ fn restart_and_exit_reject_idle_reassigned_and_unpaired_apps() {
     ] {
         // No /cancel, /launch or /resume in the fixture. Any additional
         // request panics, including on a stale session or a failed preflight.
-        let connect = |restart| {
-            let mut replies = vec![
+        let connect = || {
+            let replies = vec![
                 ("http://pc:47989/serverinfo", INFO.into()),
                 ("https://pc:47984/serverinfo", INFO.into()),
+                ("https://pc:47984/applist", list.into()),
+                ("https://pc:47984/serverinfo", fresh.clone()),
             ];
-            if restart {
-                replies.push(("https://pc:47984/applist", list.into()));
-            }
-            replies.push(("https://pc:47984/serverinfo", fresh.clone()));
             let mut browser = endpoint.connect(Fixture::new(replies)).unwrap();
-            assert!(browser.cancel_on_exit().is_err());
+            assert!(browser.cancel_on_exit(&app).is_err());
             let session = browser.after_stream_started(&app).unwrap();
             assert_eq!(browser.info().current_game, 0);
             assert_eq!(session.info().current_game, 7);
             session
         };
-        assert!(connect(false).cancel_on_exit().is_err());
-        assert!(connect(true)
+        assert_eq!(
+            connect().cancel_on_exit(&app).unwrap_err().to_string(),
+            "Host session changed before exit"
+        );
+        assert!(connect()
             .negotiate(&launch, "", &Default::default())
             .is_err());
+    }
+}
+
+#[test]
+fn exit_quit_rejects_removed_renamed_reassigned_and_ambiguous_selections() {
+    use artemis_host::App;
+    let selected = App {
+        id: 7,
+        name: "Selected".into(),
+        uuid: "original".into(),
+        server_order: 4,
+    };
+    let row = "<App><ID>7</ID><AppTitle>Selected</AppTitle><UUID>original</UUID></App>";
+    let other_id = row.replace(">7<", ">8<");
+    let endpoint = Endpoint::direct("pc".parse().unwrap());
+    for contents in [
+        String::new(),
+        row.replace("original", "new"),
+        row.replace("Selected", "Other"),
+        row.repeat(2),
+        format!("{row}{}", row.replace("original", "other")),
+        format!("{row}{other_id}"),
+        other_id,
+    ] {
+        let mut host = endpoint
+            .connect(Fixture::new(vec![
+                ("http://pc:47989/serverinfo", INFO.into()),
+                ("https://pc:47984/serverinfo", INFO.into()),
+                (
+                    "https://pc:47984/applist",
+                    format!(r#"<root status_code="200">{contents}</root>"#),
+                ),
+            ]))
+            .unwrap()
+            .after_stream_started(&selected)
+            .unwrap();
+        // A different input selection fails locally without consuming the reply.
+        let different = App {
+            id: 8,
+            ..selected.clone()
+        };
+        assert!(host.cancel_on_exit(&different).is_err());
+        // The fixture has no further replies. A stale app cannot even progress
+        // to the session check, much less send the unscoped /cancel command.
+        assert_eq!(
+            host.cancel_on_exit(&selected).unwrap_err().to_string(),
+            "Application changed before exit"
+        );
+        assert_eq!(host.info().current_game, 7);
+        assert_eq!(host.info().current_game_uuid, "original");
+    }
+}
+
+#[test]
+fn exit_quit_checks_the_lease_on_every_bounded_pinned_request() {
+    use artemis_client::control::Relay;
+    use artemis_host::{App, Route};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    struct Tunnel {
+        checks: AtomicUsize,
+        live_requests: usize,
+    }
+    impl Relay for Tunnel {
+        fn map_tcp(&self, _: u16, _: u16) -> Result<()> {
+            assert_eq!(self.checks.load(Ordering::Relaxed), 0, "remapped at exit");
+            Ok(())
+        }
+        fn has_stream_tcp(&self, local: u16, remote: u16) -> bool {
+            assert_eq!((local, remote), (47984, 50000));
+            self.checks.fetch_add(1, Ordering::Relaxed) < self.live_requests
+        }
+    }
+    struct Timed {
+        replies: Fixture,
+        relay: Arc<Tunnel>,
+        cancel_on_info: bool,
+    }
+    impl Transport for Timed {
+        fn send(&self, url: &str, request: &Request) -> Result<Vec<u8>> {
+            let step = self.relay.checks.load(Ordering::Relaxed);
+            if step > 0 {
+                assert!(step <= self.relay.live_requests);
+                assert!(request.https && request.body.is_none());
+                assert!((1..=2000 / 3).contains(&request.timeout_ms));
+                if self.cancel_on_info && step == 2 {
+                    return Err(artemis_transport::Error::Cancelled.into());
+                }
+                if step == 3 {
+                    assert_eq!(request.path, Request::cancel(Route::NetBird).path);
+                }
+            }
+            self.replies.send(url, request)
+        }
+    }
+    let running = INFO
+        .replace("47984", "50000")
+        .replace("0</currentgame>", "7</currentgame>")
+        .replace(
+            "</root>",
+            "<currentgameuuid>session</currentgameuuid></root>",
+        );
+    let selected = App {
+        id: 7,
+        name: "Selected".into(),
+        uuid: "app".into(),
+        server_order: 5,
+    };
+    let list = r#"<root status_code="200"><App><ID>7</ID><AppTitle>Selected</AppTitle><UUID>app</UUID></App></root>"#;
+    for (live_requests, cancel_on_info, accepted) in [
+        (1, false, false),
+        (2, false, false),
+        (3, true, false),
+        (3, false, false),
+        (3, false, true),
+    ] {
+        let relay = Arc::new(Tunnel {
+            checks: AtomicUsize::new(0),
+            live_requests,
+        });
+        let endpoint =
+            Endpoint::tunneled("pc:50005".parse().unwrap(), Route::NetBird, relay.clone()).unwrap();
+        let replies = Fixture::new(vec![
+            ("http://127.0.0.1:47989/serverinfo", running.clone()),
+            ("https://127.0.0.1:47984/serverinfo", running.clone()),
+            ("https://127.0.0.1:47984/applist", list.into()),
+            ("https://127.0.0.1:47984/serverinfo", running.clone()),
+            (
+                "https://127.0.0.1:47984/cancel",
+                format!(
+                    r#"<root status_code="200"><cancel>{}</cancel></root>"#,
+                    u8::from(accepted)
+                ),
+            ),
+        ]);
+        let mut host = endpoint
+            .connect(Timed {
+                replies,
+                relay: relay.clone(),
+                cancel_on_info,
+            })
+            .unwrap();
+        assert_eq!(host.cancel_on_exit(&selected).is_ok(), accepted);
+        assert_eq!(
+            relay.checks.load(Ordering::Relaxed),
+            if cancel_on_info {
+                2
+            } else {
+                (live_requests + 1).min(3)
+            }
+        );
+        assert_eq!(host.info().current_game, if accepted { 0 } else { 7 });
+        assert_eq!(
+            host.info().current_game_uuid,
+            if accepted { "" } else { "session" }
+        );
     }
 }
 

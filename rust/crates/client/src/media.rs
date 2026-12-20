@@ -560,7 +560,7 @@ pub fn play(
         if confirmed {
             let quit = host
                 .after_stream_started(app)
-                .and_then(|mut h| h.cancel_on_exit());
+                .and_then(|mut h| h.cancel_on_exit(app));
             if quit.is_err() {
                 if let Some(log) = logging {
                     log.stream(
