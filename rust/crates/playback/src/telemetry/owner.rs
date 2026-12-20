@@ -262,14 +262,22 @@ impl Player {
     /// Drain at most the backlog present at entry. Select at most one fresh
     /// picture per refresh. None keeps the previous display contents.
     pub fn pump_scheduled(&mut self) -> Result<Option<ScheduledFrame>, Error> {
-        let limit = if self.worker.is_some() {
+        let mut ready = self
+            .worker
+            .as_ref()
+            .map(|worker| worker.poll())
+            .transpose()?
+            .map(IntoIterator::into_iter);
+        let limit = if ready.is_some() {
             crate::player::worker::SLOTS
         } else {
             self.receiver.state.lock().pending.len().max(1)
         };
         for _ in 0..limit {
-            let frames = if let Some(worker) = &self.worker {
-                let Some(batch) = worker.poll()? else { break };
+            let frames = if let Some(batches) = &mut ready {
+                let Some(batch) = batches.next().flatten() else {
+                    break;
+                };
                 if !self.receiver.is_current(batch.generation) {
                     continue;
                 }

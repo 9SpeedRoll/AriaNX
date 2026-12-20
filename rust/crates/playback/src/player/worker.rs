@@ -2,13 +2,13 @@
 //! the presentation thread wait for FFmpeg or a free output slot.
 use super::{Backend, Error, Options, Player, Receiver};
 use crate::telemetry::Decoded;
+use crate::Mutex;
 use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 use artemis_decoder::{ffmpeg::TransferFrame, Config};
 use core::{
     marker::PhantomData,
     sync::atomic::{AtomicBool, Ordering},
 };
-use spin::Mutex;
 use std::{sync::mpsc, thread};
 
 pub(crate) const SLOTS: usize = 2;
@@ -35,6 +35,15 @@ impl Player {
     /// Scheduled playback only. Construct, drive and destroy the decoder on
     /// the worker. The calling thread retains display and pacing ownership.
     pub fn threaded(receiver: Receiver, options: Options) -> std::io::Result<Self> {
+        Self::threaded_with_setup(receiver, options, || {})
+    }
+
+    /// Apply platform scheduling hints on the new thread before opening FFmpeg.
+    pub fn threaded_with_setup(
+        receiver: Receiver,
+        options: Options,
+        setup: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<Self> {
         let mut player = Self::new(receiver, options);
         let state = player.receiver.state.clone();
         let (wake, ready) = mpsc::sync_channel(1);
@@ -49,6 +58,7 @@ impl Player {
         let thread = thread::Builder::new()
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
+                setup();
                 let receiver = Receiver {
                     state,
                     _owner: PhantomData,
@@ -139,11 +149,23 @@ impl Player {
 }
 
 impl Worker {
-    pub(crate) fn poll(&self) -> Result<Option<Batch>, Error> {
+    pub(crate) fn poll(&self) -> Result<[Option<Batch>; SLOTS], Error> {
         if self.thread.as_ref().is_some_and(|t| t.is_finished()) {
             return Err(Error::DecoderUnavailable);
         }
-        Ok(self.output.lock().ready.pop_front())
+        // Never block the HID loop if the worker is publishing a picture.
+        // Take a single snapshot so a second lock attempt cannot strand
+        // the newest picture for a whole refresh. Stop at a decoder error.
+        let mut output = self.output.0.try_lock().ok();
+        let mut failed = false;
+        Ok(core::array::from_fn(|_| {
+            if failed {
+                return None;
+            }
+            let batch = output.as_mut()?.ready.pop_front()?;
+            failed = batch.result.is_err();
+            Some(batch)
+        }))
     }
     pub(crate) fn skipped(&self) -> u64 {
         self.output.lock().skipped

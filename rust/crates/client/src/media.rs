@@ -1,5 +1,5 @@
 //! Switch playback loop. Only the application thread acquires the default
-//! window, touches HID or owns decoded frames.
+//! window, touches HID or submits decoded pictures to the GPU.
 use crate::{
     connection::{Command, Connection, Discard, Request},
     control::{Connected, Result},
@@ -357,7 +357,8 @@ pub fn play(
     let player = if input_only {
         Player::new(receiver, options)
     } else {
-        Player::threaded(receiver, options).map_err(|_| "Cannot start video decoder thread")?
+        Player::threaded_with_setup(receiver, options, crate::lifecycle::schedule_decoder)
+            .map_err(|_| "Cannot start video decoder thread")?
     };
     let mut video = Video {
         display: None,

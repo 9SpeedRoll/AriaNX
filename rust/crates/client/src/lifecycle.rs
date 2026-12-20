@@ -2,6 +2,51 @@
 //! batch, before sampling controls or submitting a frame. Stopping the session
 //! still follows the ordinary release, join and GPU retirement path.
 
+// Smaller numbers run first on Horizon. Keep the browser / HID thread
+// (0x20) and audren service (0x2b) ahead of video, even during a burst.
+const DECODER_PRIORITY: i32 = 0x2c;
+
+fn decoder_core(allowed: u64) -> Option<(i32, u32)> {
+    let mask = u32::try_from(allowed).ok()?;
+    // Match common-c VideoDec's last allowed core preference, without
+    // pinning. On a single core there is no useful choice to make.
+    (mask.count_ones() > 1).then(|| (31 - mask.leading_zeros() as i32, mask))
+}
+
+#[cfg(target_os = "horizon")]
+pub(crate) fn schedule_decoder() {
+    // libnx switch/kernel/svc.h. Only this dedicated worker is modified.
+    const CURRENT_THREAD: u32 = 0xffff8000;
+    const CURRENT_PROCESS: u32 = 0xffff8001;
+    const INFO_CORE_MASK: u32 = 0;
+    extern "C" {
+        fn svcGetInfo(out: *mut u64, kind: u32, handle: u32, sub: u64) -> u32;
+        fn svcSetThreadCoreMask(thread: u32, preferred: i32, mask: u32) -> u32;
+        fn svcGetThreadPriority(out: *mut i32, thread: u32) -> u32;
+        fn svcSetThreadPriority(thread: u32, priority: u32) -> u32;
+    }
+    let mut allowed = 0;
+    let mut priority = 0;
+    // SAFETY: both output pointers remain valid for these synchronous
+    // calls. Query the process allowance since pthread starts on the
+    // default core. Leave the original priority alone when the decoder
+    // cannot run apart from the network producer.
+    unsafe {
+        if svcGetInfo(&mut allowed, INFO_CORE_MASK, CURRENT_PROCESS, 0) != 0 {
+            return;
+        }
+        let Some((preferred, mask)) = decoder_core(allowed) else {
+            return;
+        };
+        if svcSetThreadCoreMask(CURRENT_THREAD, preferred, mask) != 0 {
+            return;
+        }
+        if svcGetThreadPriority(&mut priority, CURRENT_THREAD) == 0 && priority > DECODER_PRIORITY {
+            svcSetThreadPriority(CURRENT_THREAD, DECODER_PRIORITY as u32);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Continue,
@@ -203,6 +248,16 @@ pub(crate) fn poll() -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoder_prefers_last_allowed_core_without_pinning() {
+        assert_eq!(decoder_core(0), None);
+        assert_eq!(decoder_core(2), None);
+        assert_eq!(decoder_core(0b101), Some((2, 0b101)));
+        assert_eq!(decoder_core(0b111), Some((2, 0b111)));
+        assert_eq!(decoder_core(u64::MAX), None);
+        const { assert!(0x2b < DECODER_PRIORITY && DECODER_PRIORITY < 0x3b) };
+    }
 
     #[test]
     fn first_decode_error_requests_restart_and_a_fresh_frame_rearms_it() {

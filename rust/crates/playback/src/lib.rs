@@ -14,7 +14,29 @@ use alloc::{
 };
 use artemis_decoder::{Config, Format, Platform, MAX_PACKET_BYTES};
 use core::marker::PhantomData;
+#[cfg(not(feature = "stream"))]
 use spin::Mutex;
+// Cargo cannot make a dependency conditional on an absent feature.
+#[cfg(feature = "stream")]
+use spin as _;
+
+// A higher-priority decoder or UI thread must yield to a preempted lock
+// holder. The no_std packet-only build has no worker threads of its own.
+#[cfg(feature = "stream")]
+struct Mutex<T>(std::sync::Mutex<T>);
+
+#[cfg(feature = "stream")]
+impl<T> Mutex<T> {
+    fn new(value: T) -> Self {
+        Self(std::sync::Mutex::new(value))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 #[cfg(feature = "ffmpeg")]
 mod player;
@@ -291,7 +313,8 @@ impl Renderer {
             generation,
         });
         #[cfg(all(feature = "stream", feature = "ffmpeg"))]
-        if let Some(wake) = &state.wake {
+        if let Some(wake) = state.wake.clone() {
+            drop(state);
             // Coalesce wakeups, never the packets themselves.
             let _ = wake.try_send(());
         }

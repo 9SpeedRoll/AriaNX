@@ -1,9 +1,8 @@
 //! Slow platform queries run on the connection owner, outside playback locks.
 use super::{DeviceReadings, Metrics, RuntimeMetadata};
-use crate::State;
+use crate::{Mutex, State};
 use alloc::sync::Weak;
 use core::fmt;
-use spin::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoundTrip {

@@ -33,15 +33,18 @@ fn start(tx: &Renderer, width: i32, height: i32) {
 
 fn threaded() -> (Renderer, Player) {
     let (tx, rx) = channel(9).unwrap();
-    let mut player = Player::threaded(
+    let (started, ready) = mpsc::channel();
+    let mut player = Player::threaded_with_setup(
         rx,
         Options {
             threads: 1,
             low_delay: false,
             ..Options::default()
         },
+        move || started.send(thread::current().id()).unwrap(),
     )
     .unwrap();
+    assert_ne!(ready.recv_timeout(TIMEOUT).unwrap(), thread::current().id());
     player.set_pacing(Pacing::LowLatency, 60);
     (tx, player)
 }
