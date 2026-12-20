@@ -186,6 +186,7 @@ impl Menu {
     pub(super) fn profile_action(&mut self, op: Op, live: &mut Live<'_>) -> io::Result<Signal> {
         let Source::Host {
             host,
+            fallback,
             manage,
             editor,
             ..
@@ -224,6 +225,11 @@ impl Menu {
                 }
                 let mut next = live.store.clone();
                 next.select_for_host(host, &id);
+                if id.is_empty() {
+                    if let Some(saved) = fallback {
+                        next.select_for_host(saved, "");
+                    }
+                }
                 persist(live, next)?;
                 return Ok(Signal::Saved(Vec::new()));
             }

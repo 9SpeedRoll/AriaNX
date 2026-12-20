@@ -28,9 +28,19 @@ pub(crate) fn run(
     logging: Option<&mut Logging>,
 ) -> Result<bool> {
     let action = ui.take_profile_action().unwrap_or(ProfileAction::Pick);
+    let key = host
+        .map(|index| ui.profile_key(index).map(str::to_owned))
+        .transpose()?;
     let library = ui.library_mut();
-    let mut preferences = match host {
-        Some(index) => Preferences::profiles_at(library, index, action)?,
+    let mut preferences = match host.zip(key) {
+        Some((index, key)) => Preferences::profiles_for_key(
+            library,
+            index,
+            &key,
+            action,
+            Preferences::capabilities(library),
+            &locale(),
+        )?,
         None => Preferences::settings(library)?,
     };
     drive(

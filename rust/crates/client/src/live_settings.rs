@@ -38,14 +38,30 @@ pub struct LiveSettings {
 impl LiveSettings {
     pub fn new(library: &Library, host: usize) -> Result<Self> {
         let host = library.hosts.list().get(host).ok_or("Unknown host")?;
-        let key = host.profile_key("");
-        Ok(Self {
+        Ok(Self::at_key(library, host.profile_key("")))
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn for_launch(
+        library: &Library,
+        key: &str,
+        profile: &artemis_settings::Profile,
+    ) -> Result<Self> {
+        let session = Self::at_key(library, key);
+        if session.profile.as_ref().map_or("", |p| p.id.as_str()) != profile.id {
+            return Err("Stream profile binding changed before playback".into());
+        }
+        Ok(session)
+    }
+
+    fn at_key(library: &Library, key: &str) -> Self {
+        Self {
             host_key: key.to_owned(),
             profile: binding(library, key),
             keyboard: None,
             rotation: None,
             edits: Edits::default(),
-        })
+        }
     }
 
     /// Record only fields changed by the overlay. No file I/O in the frame loop.

@@ -68,6 +68,29 @@ pub struct Model<'a> {
     pub show_web_config: bool,
 }
 
+impl<'a> Model<'a> {
+    /// Only the paired application snapshot can supply a missing host MAC.
+    /// A usable saved MAC always wins, including its original spelling.
+    /// Keep address-only selections made offline if the learned MAC has no
+    /// binding. An unbound host also remains editable from its saved address.
+    pub fn profile_key(self, host: &'a Host) -> &'a str {
+        let saved = host.profile_key("");
+        let Some(session) = self.apps.filter(|s| s.info.paired) else {
+            return saved;
+        };
+        let connected = host.profile_key(&session.info.mac);
+        if connected != saved && self.profiles.selected_for_host(connected).is_some() {
+            connected
+        } else {
+            saved
+        }
+    }
+
+    pub fn selected_profile(self, host: &'a Host) -> Option<&'a artemis_settings::Profile> {
+        self.profiles.selected_for_host(self.profile_key(host))
+    }
+}
+
 /// Read-only serverinfo check. Only Ready carries an authenticated address.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HostStatus {
@@ -540,10 +563,7 @@ impl Browser {
             favorite_host: (self.page == Page::Favorites).then(|| Box::new(host.clone())),
             quit_app,
             game_uuid: model.apps.map(|s| s.info.current_game_uuid.clone()),
-            profile: model
-                .profiles
-                .selected_for_host(host.profile_key(""))
-                .map(|p| p.id.clone()),
+            profile: model.selected_profile(host).map(|p| p.id.clone()),
             effect,
         });
         None
@@ -647,10 +667,7 @@ impl Browser {
         }
         let host = model.hosts.list().get(self.host)?;
         let info = model.apps.map(|s| s.info);
-        let profile = model
-            .profiles
-            .selected_for_host(host.profile_key(""))
-            .map(|p| p.id.as_str());
+        let profile = model.selected_profile(host).map(|p| p.id.as_str());
         let valid = host.credential_id() == p.identity
             && p.favorite_host.as_deref().is_none_or(|saved| saved == host)
             && profile == p.profile.as_deref()
@@ -717,7 +734,7 @@ impl Browser {
 
     fn profile(&mut self, model: Model<'_>, action: ProfileAction) -> Option<Effect> {
         let host = model.hosts.list().get(self.host)?;
-        let selected = model.profiles.selected_for_host(host.profile_key(""));
+        let selected = model.selected_profile(host);
         let action = match action {
             ProfileAction::Edit if selected.is_none() => ProfileAction::New,
             ProfileAction::Rename | ProfileAction::Delete if selected.is_none() => {

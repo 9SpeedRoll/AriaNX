@@ -133,7 +133,7 @@ impl Browser {
                 Row::Rename => "Rename host".into(),
                 Row::Delete => "Delete host".into(),
                 Row::Profile => {
-                    let p = host.and_then(|h| model.profiles.selected_for_host(h.profile_key("")));
+                    let p = host.and_then(|h| model.selected_profile(h));
                     let name = p.map(|p| p.name.as_str()).unwrap_or("Global settings");
                     format!("Stream profile  {}", label(name, 52))
                 }

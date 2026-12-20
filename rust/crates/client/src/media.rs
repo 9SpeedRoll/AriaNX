@@ -7,7 +7,6 @@ use crate::{
     desktop::Desktop,
     layer::Layer,
     lifecycle::{before_present, FrameStop, InputState, Recovery},
-    live_settings::LiveSettings,
     logging::{Logging, Severity},
     playing_input::PlayingInput,
     switch::Window,
@@ -302,9 +301,8 @@ pub fn play(
     recovery: &mut Recovery,
 ) -> Result<End> {
     let _lifecycle = crate::lifecycle::Playback::begin();
-    let index = ui.host_index();
+    let mut settings = ui.live_settings(host, &profile)?;
     let library = ui.library_mut();
-    let mut settings = LiveSettings::new(library, index)?;
     let mut system = StreamSystem::new(library.settings.global.overlay_system_button);
     let resuming = recovery.resuming();
     let mut gate = recovery.input_gate();

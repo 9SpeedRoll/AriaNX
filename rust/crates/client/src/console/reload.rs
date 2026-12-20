@@ -33,7 +33,12 @@ impl Console {
         let order = selected
             .and_then(|app| app.resolve_in(&fresh.apps))
             .map(|app| app.server_order);
-        let unchanged = index == host
+        // A learned MAC may select a different saved profile after refresh.
+        // Never launch a configuration the user did not confirm.
+        let saved = self.library.hosts.list().get(host).ok_or("Unknown host")?;
+        let unchanged = super::model(&self.library, Some(prior), None).profile_key(saved)
+            == super::model(&self.library, Some(&fresh), None).profile_key(saved)
+            && index == host
             && self.browser.host_index() == host
             && old.current_game == new.current_game
             && old.current_game_uuid == new.current_game_uuid;

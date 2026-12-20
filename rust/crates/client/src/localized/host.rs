@@ -5,7 +5,7 @@ fn profile_selected(b: &Browser, m: Model<'_>) -> bool {
     m.hosts
         .list()
         .get(b.host_index())
-        .and_then(|host| m.profiles.selected_for_host(host.profile_key("")))
+        .and_then(|host| m.selected_profile(host))
         .is_some()
 }
 

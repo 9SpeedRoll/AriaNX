@@ -808,14 +808,50 @@ impl Console {
         Ok(())
     }
 
-    fn profile(&mut self, index: usize, action: ProfileAction) -> Result<()> {
+    pub(crate) fn profile_key(&self, index: usize) -> Result<&str> {
         let host = self.library.hosts.list().get(index).ok_or("Unknown host")?;
+        if let Some(apps) = self.apps.as_deref() {
+            // Profile lookup must use the authenticated serverinfo from this
+            // very application list, including when a backup route succeeded.
+            if index != self.host_index()
+                || !apps.host.info().paired
+                || !host.connection_addresses().iter().any(|saved| {
+                    saved.parse::<crate::address::Address>().is_ok_and(|a| {
+                        a.host().eq_ignore_ascii_case(apps.host.address().host())
+                            && a.http_port() == apps.host.address().http_port()
+                    })
+                })
+            {
+                return Err("Connected host changed. Please choose again.".into());
+            }
+        }
+        Ok(model(&self.library, self.apps.as_deref(), None).profile_key(host))
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn live_settings(
+        &self,
+        connected: &Connected<Desktop>,
+        profile: &Profile,
+    ) -> Result<crate::live_settings::LiveSettings> {
+        let apps = self.apps.as_ref().ok_or("Not connected")?;
+        if connected.address() != apps.host.address()
+            || connected.info().mac != apps.host.info().mac
+        {
+            return Err("Connected host changed. Please choose again.".into());
+        }
+        let key = self.profile_key(self.host_index())?;
+        crate::live_settings::LiveSettings::for_launch(&self.library, key, profile)
+    }
+
+    fn profile(&mut self, index: usize, action: ProfileAction) -> Result<()> {
+        let key = self.profile_key(index)?;
         match action {
             ProfileAction::Rename | ProfileAction::Delete => {
                 let profile = self
                     .library
                     .profiles
-                    .selected_for_host(host.profile_key(""))
+                    .selected_for_host(key)
                     .ok_or("Select a profile first")?;
                 let id = profile.id.clone();
                 if action == ProfileAction::Rename {
@@ -1189,16 +1225,11 @@ impl Console {
             Effect::Launch(request) => {
                 self.art.clear();
                 let apps = self.apps.as_ref().ok_or("Not connected")?;
-                let host = self
-                    .library
-                    .hosts
-                    .list()
-                    .get(request.host)
-                    .ok_or("Unknown host")?;
+                let key = self.profile_key(request.host)?;
                 let profile = self
                     .library
                     .settings
-                    .effective_profile(&self.library.profiles, host.profile_key(""));
+                    .effective_profile(&self.library.profiles, key);
                 self.action = Some(Action::Launch {
                     host: apps.host.clone(),
                     app: request.app,
@@ -1951,6 +1982,62 @@ mod tests {
         }
     }
 
+    fn exercise_authenticated_profile(live: &Applications) {
+        let home = Home::new("authenticated-profile");
+        let mut ui = home.open();
+        let saved = Host {
+            address: "127.0.0.1:1".into(),
+            remote_address: live.host.address().to_string(),
+            ..Default::default()
+        };
+        ui.library.remember(saved.clone()).unwrap();
+        let mut named = Profile {
+            aspect_ratio: artemis_settings::AspectRatio::Standard,
+            resolution_height: 720,
+            keyboard_type_override: true,
+            ..Default::default()
+        };
+        named.set_fsr_preset(2);
+        let id = ui.library.profiles.create("Paired preset", Some(&named));
+        let mac = &live.host.info().mac;
+        ui.library.profiles.select_for_host(mac, &id);
+        assert_eq!(ui.profile_key(0).unwrap(), saved.address);
+        ui.apply(Reply::Apps(
+            0,
+            Box::new(Applications {
+                host: live.host.clone(),
+                apps: live.apps.clone(),
+                identity: live.identity.clone(),
+            }),
+        ))
+        .unwrap();
+        assert_eq!(ui.profile_key(0).unwrap(), mac);
+        assert!(ui.render().contains("Paired preset"));
+        assert!(ui.page().title.contains("Paired preset"));
+        ui.input(A).unwrap();
+        ui.input(A).unwrap();
+        let Some(Action::Launch { host, profile, .. }) = ui.take_action() else {
+            panic!("{}", ui.render());
+        };
+        assert_eq!(profile.id, id);
+        assert_eq!(profile.dimensions(1280, 720), (960, 720));
+        assert_eq!((profile.upscaling_mode, profile.fsr_preset), (2, 2));
+        let pending = ui.live_settings(&host, &profile).unwrap();
+        ui.library.profiles.select_for_host(mac, "");
+        assert!(pending.save(&mut ui.library).is_err());
+        assert!(ui.live_settings(&host, &profile).is_err());
+        assert_eq!(ui.profile_key(0).unwrap(), saved.address);
+        ui.library.forget(0).unwrap();
+        ui.library
+            .remember(Host {
+                remote_address: String::new(),
+                ..saved
+            })
+            .unwrap();
+        assert!(ui.profile_key(0).is_err());
+        assert!(ui.live_settings(&host, &profile).is_err());
+    }
+
     #[test]
     fn pinned_app_browser_launch_qr_and_quit_on_loopback() {
         use crate::credentials;
@@ -2251,6 +2338,7 @@ mod tests {
         // Reusing the same list index for another user cannot publish the
         // first user's apps, web config or launch request.
         let live = ui.apps.as_ref().unwrap();
+        exercise_authenticated_profile(live);
         // Simulate a cached grid while a refresh result is waiting in the
         // worker. Confirmation must never retarget a new or disappeared app.
         for variant in [

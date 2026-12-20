@@ -63,6 +63,42 @@ impl Fixture {
 }
 
 #[test]
+fn paired_mac_profile_precedes_address_but_never_replaces_a_saved_mac() {
+    let mut f = Fixture::new();
+    let address = f.profiles.create("Offline", None);
+    let learned = f.profiles.create("Paired", None);
+    let key = f.info.mac.clone();
+    f.profiles.select_for_host("pc.local", &address);
+    let mut ui = Browser::default();
+    ui.connected(0);
+    assert!(ui.display(f.model(), "").title.contains("Offline"));
+    f.profiles.select_for_host(&key, &learned);
+    assert!(ui.render(f.model()).contains("Paired"));
+    assert!(ui.display(f.model(), "").title.contains("Paired"));
+    let offline = Model {
+        apps: None,
+        ..f.model()
+    };
+    assert_eq!(offline.profile_key(&f.hosts.list()[0]), "pc.local");
+    f.info.paired = false;
+    assert_eq!(f.model().profile_key(&f.hosts.list()[0]), "pc.local");
+    f.info.paired = true;
+    let mut saved = f.hosts.list()[0].clone();
+    saved.mac = "12-34-56-78-90-AB".into();
+    assert_eq!(f.model().profile_key(&saved), saved.mac);
+    assert!(f.model().selected_profile(&saved).is_none());
+    assert_eq!(ui.input(A, f.model()), None);
+    f.info.mac = "00:00:00:00:00:00".into();
+    assert_eq!(ui.input(A, f.model()), None);
+    assert!(ui.render(f.model()).contains("changed"));
+    for changed in ["", "invalid", "00:00:00:00:00:00", "11:11:11:11:11:11"] {
+        f.info.mac = changed.into();
+        assert_eq!(f.model().profile_key(&f.hosts.list()[0]), "pc.local");
+        assert!(ui.display(f.model(), "").title.contains("Offline"));
+    }
+}
+
+#[test]
 fn launch_and_discovery_buttons_preserve_the_original_route() {
     let f = Fixture::new();
     let m = Model {

@@ -179,6 +179,7 @@ enum Source {
     },
     Host {
         host: String,
+        fallback: Option<String>,
         start: ProfileStart,
         manage: bool,
         editor: Option<Box<ProfileEditor>>,
@@ -262,6 +263,7 @@ impl Menu {
         };
         let source = Source::Host {
             host: host_key.into(),
+            fallback: None,
             start,
             manage: start == ProfileStart::Manage,
             editor: editor.map(Box::new),
@@ -274,6 +276,14 @@ impl Menu {
         }
         Ok(menu)
     }
+    /// When an authenticated MAC selects a different binding, the saved
+    /// address remains the fallback. Explicit Global must clear both.
+    pub fn set_profile_fallback(&mut self, saved: &str) {
+        if let Source::Host { host, fallback, .. } = &mut self.source {
+            *fallback = (!saved.is_empty() && host != saved).then(|| saved.to_owned());
+        }
+    }
+
     fn new(
         settings: &Settings,
         caps: Capabilities,

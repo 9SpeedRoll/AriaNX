@@ -868,6 +868,25 @@ impl Preferences {
         locale: &str,
     ) -> Result<Self> {
         let host = library.hosts.list().get(host_index).ok_or("Unknown host")?;
+        Self::profiles_for_key(
+            library,
+            host_index,
+            host.profile_key(""),
+            action,
+            caps,
+            locale,
+        )
+    }
+
+    fn profiles_for_key(
+        library: &Library,
+        host_index: usize,
+        key: &str,
+        action: ProfileAction,
+        caps: Capabilities,
+        locale: &str,
+    ) -> Result<Self> {
+        let host = library.hosts.list().get(host_index).ok_or("Unknown host")?;
         let start = match action {
             ProfileAction::Pick => ProfileStart::Pick,
             ProfileAction::Manage => ProfileStart::Manage,
@@ -877,16 +896,18 @@ impl Preferences {
                 return Err("Use the host profile action".into())
             }
         };
+        let mut menu = Menu::profiles_at(
+            &library.settings,
+            &library.profiles,
+            key,
+            caps,
+            locale,
+            start,
+        )?;
+        menu.set_profile_fallback(host.profile_key(""));
         Ok(Self {
             catalog: crate::localized::catalog(&library.settings.global.app_locale, locale),
-            menu: Menu::profiles_at(
-                &library.settings,
-                &library.profiles,
-                host.profile_key(""),
-                caps,
-                locale,
-                start,
-            )?,
+            menu,
             dialog: None,
         })
     }
@@ -1280,6 +1301,40 @@ mod tests {
         assert!(!t.lib.settings.stream.custom_resolution_enabled);
         assert_eq!(bounded_text("a😀b", 2), "a");
         assert_eq!(bounded_text("a😀b", 3), "a😀");
+    }
+
+    #[test]
+    fn connected_profile_editor_and_global_selection_use_the_same_binding() {
+        let mut t = Test::new("learned-mac");
+        let mac = "11:22:33:44:55:66";
+        let first = t.lib.profiles.list()[0].clone();
+        let second = t.lib.profiles.list()[1].clone();
+        t.lib.profiles.select_for_host(mac, &first.id);
+        t.lib.profiles.select_for_host("pc.local", &second.id);
+        t.lib.profiles.select_for_host("other", &second.id);
+        let open = |lib: &Library, action| {
+            Preferences::profiles_for_key(
+                lib,
+                0,
+                mac,
+                action,
+                Preferences::capabilities(lib),
+                "en-US",
+            )
+            .unwrap()
+        };
+        let mut edit = open(&t.lib, ProfileAction::Edit);
+        assert!(edit.render().contains(&first.name));
+        assert_eq!(t.send(&mut edit, B).unwrap(), Outcome::Close);
+        assert_eq!(t.lib.profiles.selected_for_host("pc.local"), Some(&second));
+        let mut pick = open(&t.lib, ProfileAction::Pick);
+        t.stay(&mut pick, &[UP]);
+        assert_eq!(t.send(&mut pick, A).unwrap(), Outcome::Saved(vec![]));
+        let saved = ProfileStore::load(&t.home).unwrap();
+        assert!(saved.selected_for_host(mac).is_none());
+        assert!(saved.selected_for_host("pc.local").is_none());
+        assert_eq!(saved.selected_for_host("other"), Some(&second));
+        assert_eq!(saved.get(&first.id), Some(&first));
     }
 
     #[test]

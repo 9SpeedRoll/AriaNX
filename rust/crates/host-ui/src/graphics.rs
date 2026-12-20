@@ -212,9 +212,7 @@ impl Browser {
             }
         };
         if self.page == Page::Applications {
-            if let Some(selected) =
-                host.and_then(|h| model.profiles.selected_for_host(h.profile_key("")))
-            {
+            if let Some(selected) = host.and_then(|h| model.selected_profile(h)) {
                 title.push_str(&format!("  /  {}", label(&selected.name, 32)));
             }
             if !self.filter.is_empty() {
@@ -282,7 +280,7 @@ impl Browser {
                     Row::Delete => "Delete saved host".into(),
                     Row::Profile => {
                         let profile = host
-                            .and_then(|h| model.profiles.selected_for_host(h.profile_key("")))
+                            .and_then(|h| model.selected_profile(h))
                             .map(|p| label(&p.name, 96))
                             .unwrap_or_else(|| "Global settings".into());
                         if self.page == Page::Applications {
