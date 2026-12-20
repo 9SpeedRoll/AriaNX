@@ -531,7 +531,11 @@ fn netbird_pump_fixed_listeners_relaunch_and_shutdown_order() {
     let route = m.acquire_peer(NetBird, "pc", "192.0.2.5:48989").unwrap();
     assert_eq!(route.connect_address(), Ok(LOOPBACK));
     assert_eq!(route.ensure_port(Protocol::Tcp, HTTPS, 51984), Ok(HTTPS));
+    assert!(!route.has_stream_tcp(HTTPS, 51984));
     route.prepare_for_streaming().unwrap();
+    assert!(route.has_stream_tcp(HTTPS, 51984));
+    assert!(!route.has_stream_tcp(HTTPS, 51985));
+    assert!(!route.has_stream_tcp(51984, 51984));
     assert_eq!(route.proxy_udp_port(LOOPBACK, 47998, 52000), Ok(47998));
     route.prepare_for_streaming().unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);

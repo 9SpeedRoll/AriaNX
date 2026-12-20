@@ -22,6 +22,7 @@ fn mapping_failure_stops_before_dial() {
     assert_eq!(error.to_string(), "relay unavailable");
 }
 
+#[derive(Clone)]
 struct Fixture(RefCell<Vec<(&'static str, String)>>);
 impl Fixture {
     fn new(mut responses: Vec<(&'static str, String)>) -> Self {
@@ -138,6 +139,12 @@ fn netbird_routes_metadata_launch_and_resume_to_the_advertised_ports() {
     assert_eq!(stream.url.as_deref(), Some("rtsp://127.0.0.1:48010/stream"));
     assert_eq!(host.info().current_game, 9);
     host.launch(&options, &[2; 16], "").unwrap();
+    // This fixture cannot attest a live mapping. Shutdown must not remap
+    // any port or issue an HTTP request to an unverified destination.
+    assert_eq!(
+        host.cancel_on_exit().unwrap_err().to_string(),
+        "Stream route unavailable at exit"
+    );
     assert_eq!(
         *relay.0.lock().unwrap(),
         [
@@ -153,6 +160,60 @@ fn netbird_routes_metadata_launch_and_resume_to_the_advertised_ports() {
             (48010, 50026)
         ]
     );
+}
+
+#[test]
+fn restart_and_exit_reject_idle_reassigned_and_unpaired_apps() {
+    use artemis_client::launch::Launch;
+    use artemis_host::App;
+    let endpoint = Endpoint::direct("pc".parse().unwrap());
+    let running = INFO.replace("0</currentgame>", "7</currentgame>").replace(
+        "</root>",
+        "<currentgameuuid>expected</currentgameuuid></root>",
+    );
+    let app = App {
+        id: 7,
+        name: "Test".into(),
+        uuid: "expected".into(),
+        server_order: 0,
+    };
+    let launch = Launch {
+        app: &app,
+        profile: &Default::default(),
+        encrypted: false,
+        screen: (1280, 720),
+        controllers: 1,
+    };
+    let list = r#"<root status_code="200"><App><ID>7</ID><AppTitle>Test</AppTitle><UUID>expected</UUID></App></root>"#;
+    for fresh in [
+        INFO.to_owned(),
+        running.replace("expected", "different"),
+        running.replace("1</PairStatus>", "0</PairStatus>"),
+        running.replace("7</currentgame>", "8</currentgame>"),
+    ] {
+        // No /cancel, /launch or /resume in the fixture. Any additional
+        // request panics, including on a stale session or a failed preflight.
+        let connect = |restart| {
+            let mut replies = vec![
+                ("http://pc:47989/serverinfo", INFO.into()),
+                ("https://pc:47984/serverinfo", INFO.into()),
+            ];
+            if restart {
+                replies.push(("https://pc:47984/applist", list.into()));
+            }
+            replies.push(("https://pc:47984/serverinfo", fresh.clone()));
+            let mut browser = endpoint.connect(Fixture::new(replies)).unwrap();
+            assert!(browser.cancel_on_exit().is_err());
+            let session = browser.after_stream_started(&app).unwrap();
+            assert_eq!(browser.info().current_game, 0);
+            assert_eq!(session.info().current_game, 7);
+            session
+        };
+        assert!(connect(false).cancel_on_exit().is_err());
+        assert!(connect(true)
+            .negotiate(&launch, "", &Default::default())
+            .is_err());
+    }
 }
 
 #[test]

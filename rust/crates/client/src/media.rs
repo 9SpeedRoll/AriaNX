@@ -6,7 +6,7 @@ use crate::{
     controls::{Outcome, StreamMenu},
     desktop::Desktop,
     layer::Layer,
-    lifecycle::{InputState, VideoGate},
+    lifecycle::{InputState, Recovery},
     live_settings::LiveSettings,
     logging::{Logging, Severity},
     playing_input::PlayingInput,
@@ -56,7 +56,7 @@ fn volume(p: &Profile) -> u16 {
         .clamp(0, if p.volume_amplification { 500 } else { 100 }) as u16
 }
 
-struct Video {
+struct Video<'a> {
     // Drop the renderer (including any fenced frame) before the decoder.
     display: Option<(Renderer, Size, Mode)>,
     retained: Option<ScheduledFrame>,
@@ -64,19 +64,25 @@ struct Video {
     hud: crate::hud::Hud,
     corner: i32,
     virtual_controls: crate::virtual_controls::VirtualControls,
-    retries: u8,
+    recovery: &'a mut Recovery,
     low_latency: Option<bool>,
     layer: Layer,
 }
 
-impl Video {
+enum Progress {
+    Waiting,
+    Presented,
+    Restart,
+}
+
+impl Video<'_> {
     fn pump(
         &mut self,
         menu: &mut StreamMenu,
         output: Mode,
         scale: ScaleMode,
         transform: DisplayTransform,
-    ) -> Result<bool> {
+    ) -> Result<Progress> {
         let p = &menu.live().profile;
         if self.low_latency != Some(p.low_latency_pacing) {
             self.player.set_pacing(
@@ -94,11 +100,11 @@ impl Video {
             Err(_) => return self.retry(),
         };
         let Some(picture) = next.as_ref().or(self.retained.as_ref()) else {
-            return Ok(false);
+            return Ok(Progress::Waiting);
         };
         if !self.player.can_redraw(picture) {
             self.retained = None;
-            return Ok(false);
+            return Ok(Progress::Waiting);
         }
         let frame = &picture.frame;
         let size = Size::new(frame.width() as i32, frame.height() as i32);
@@ -134,7 +140,7 @@ impl Video {
                 .set_overlay(pixels, w as u32, h as u32)
                 .map_err(|_| "Overlay upload failed")?;
         } else if next.is_none() {
-            return Ok(false);
+            return Ok(Progress::Waiting);
         }
         let direct = display
             .present_nvtegra(frame, full_range, scale, transform)
@@ -157,22 +163,22 @@ impl Video {
                 .map_err(|_| "Video upload failed")?;
         }
         let Some(next) = next else {
-            return Ok(false);
+            return Ok(Progress::Waiting);
         };
         let t = display.timings();
         self.player
             .record_presentation(&next, t.direct, t.passes, t.gpu_submit_us);
         self.retained = Some(next);
-        self.retries = 0;
-        Ok(true)
+        self.recovery.presented();
+        Ok(Progress::Presented)
     }
-    fn retry(&mut self) -> Result<bool> {
+    fn retry(&mut self) -> Result<Progress> {
         self.retained = None;
-        self.retries += 1;
-        if self.retries > 2 {
-            return Err("Video decoder could not recover".into());
-        }
-        Ok(false)
+        Ok(if self.recovery.decoder_error()? {
+            Progress::Restart
+        } else {
+            Progress::Waiting
+        })
     }
 }
 
@@ -181,6 +187,7 @@ pub enum End {
     Exit,
     Refresh,
     Quit,
+    Restart(Box<Profile>),
 }
 
 /// Input-only sessions still use the stream menu. Never allocate an audio
@@ -234,22 +241,26 @@ impl InputScreen {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn play(
     ui: &mut crate::console::Console,
-    mut settings: LiveSettings,
     logging: Option<&Logging>,
-    host: Connected<Desktop>,
-    app: App,
+    host: &Connected<Desktop>,
+    app: &App,
     profile: Profile,
     encrypted: bool,
     input_only: bool,
+    recovery: &mut Recovery,
 ) -> Result<End> {
     let _lifecycle = crate::lifecycle::Playback::begin();
+    let index = ui.host_index();
     let library = ui.library_mut();
+    let mut settings = LiveSettings::new(library, index)?;
     let mut system = StreamSystem::new(library.settings.global.overlay_system_button);
-    let mut gate = VideoGate::default();
+    let resuming = recovery.resuming();
+    let mut gate = recovery.input_gate();
     let mut pads = PlayingInput::open(&library.settings, &profile)?;
-    let mut menu = StreamMenu::new(&library.settings, &profile, &host);
+    let mut menu = StreamMenu::new(&library.settings, &profile, host);
     menu.set_initial_rotation(pads.transform.rotation);
     let mut virtual_controls =
         crate::virtual_controls::VirtualControls::load(library.home(), input_only);
@@ -263,7 +274,7 @@ pub fn play(
         menu.set_input_only();
     }
     let request = Request {
-        app,
+        app: app.clone(),
         profile: profile.clone(),
         encrypted,
         screen: screen_size,
@@ -287,16 +298,19 @@ pub fn play(
                 force_full: profile.force_full_range_video,
             },
         ),
-        retries: 0,
+        recovery,
         low_latency: None,
         layer: Layer::default(),
     };
     let (mut connection, control) = if input_only {
-        (Connection::start(host, request, Discard, Discard)?, None)
+        (
+            Connection::start(host.clone(), request, Discard, Discard)?,
+            None,
+        )
     } else {
         let (audio, control) = StreamAudio::audren(volume(&profile));
         (
-            Connection::start(host, request, renderer, audio)?,
+            Connection::start(host.clone(), request, renderer, audio)?,
             Some(control),
         )
     };
@@ -306,13 +320,18 @@ pub fn play(
     let mut input_screen = None;
     let mut next_sample = 0;
     let mut network_tick = epoch;
-    println!("\x1b[2J\x1b[HStarting stream...    B  Cancel\nL + R + Minus + Plus  Disconnect");
+    let status = if resuming {
+        "Reconnecting stream..."
+    } else {
+        "Starting stream...    B  Cancel"
+    };
+    println!("\x1b[2J\x1b[H{status}\nL + R + Minus + Plus  Disconnect");
     let outcome: Result<End> = (|| loop {
         match crate::lifecycle::poll() {
             crate::lifecycle::Action::Continue => (),
             crate::lifecycle::Action::Disconnect => {
                 break Ok(
-                    if connected && !input_only && menu.live().profile.terminate_app_on_disconnect {
+                    if !input_only && (resuming || connection.features().is_some()) {
                         End::Quit
                     } else {
                         End::Refresh
@@ -349,7 +368,7 @@ pub fn play(
             .sync(&mut pads, output, menu.live().profile.pointer_mode)?;
         let mut capture = pads.sample(now);
         if connection.features().is_none() {
-            if capture.cancel || capture.quit {
+            if gate.sample(false, capture.cancel, capture.quit) == InputState::Cancel {
                 break Ok(End::Refresh);
             }
             std::thread::sleep(Duration::from_millis(8));
@@ -454,13 +473,15 @@ pub fn play(
                 }
             }
         }
-        if video.pump(&mut menu, output, pads.mode, pads.transform)? {
-            last_frame = Instant::now();
-        } else {
-            if last_frame.elapsed() > Duration::from_secs(15) {
-                break Err("Video stopped arriving".into());
+        match video.pump(&mut menu, output, pads.mode, pads.transform)? {
+            Progress::Presented => last_frame = Instant::now(),
+            Progress::Restart => break Ok(End::Restart(Box::new(menu.live().profile.clone()))),
+            Progress::Waiting => {
+                if last_frame.elapsed() > Duration::from_secs(15) {
+                    break Err("Video stopped arriving".into());
+                }
+                std::thread::sleep(Duration::from_millis(2));
             }
-            std::thread::sleep(Duration::from_millis(2));
         }
     })();
     system.pause();
@@ -505,17 +526,53 @@ pub fn play(
     let deadline = Instant::now() + Duration::from_secs(1);
     while !Renderer::recover_display() {
         if exiting || Instant::now() >= deadline || !tick() {
-            return Ok(End::Exit);
+            // A display that cannot retire forces process exit. Keep its
+            // mapping quarantined and still attempt the verified host quit.
+            exiting = true;
+            break;
         }
         std::thread::sleep(Duration::from_millis(8));
     }
+    let mut background = false;
+    if !exiting && matches!(outcome, Ok(End::Restart(_))) {
+        // A HOME or sleep event may have arrived during the stop/join pumps.
+        match crate::lifecycle::poll() {
+            crate::lifecycle::Action::Exit => exiting = true,
+            crate::lifecycle::Action::Disconnect => background = true,
+            crate::lifecycle::Action::Continue => (),
+        }
+    }
     if exiting {
+        if !input_only && (resuming || connection.features().is_some()) {
+            let quit = host
+                .after_stream_started(app)
+                .and_then(|mut h| h.cancel_on_exit());
+            if quit.is_err() {
+                if let Some(log) = logging {
+                    log.stream(
+                        Severity::Warning,
+                        "Host quit unavailable during application exit",
+                    );
+                }
+            }
+        }
         return Ok(End::Exit);
     }
     if outcome.is_err() || connected {
         stopped?;
     }
     joined?;
+    if background || matches!(outcome, Ok(End::Quit)) {
+        if saved.is_err() {
+            if let Some(log) = logging {
+                log.stream(
+                    Severity::Warning,
+                    "Unable to save live settings before host quit",
+                );
+            }
+        }
+        return Ok(End::Quit);
+    }
     saved?;
     outcome
 }

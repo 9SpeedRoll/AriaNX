@@ -58,12 +58,19 @@ pub trait Relay: Send + Sync {
     }
 
     fn map_tcp(&self, local: u16, remote: u16) -> Result<()>;
+    fn has_stream_tcp(&self, _local: u16, _remote: u16) -> bool {
+        false
+    }
     fn prepare_for_streaming(&self) -> Result<()> {
         Ok(())
     }
 }
 
 impl Relay for artemis_remote::Lease {
+    fn has_stream_tcp(&self, local: u16, remote: u16) -> bool {
+        artemis_remote::Lease::has_stream_tcp(self, local, remote)
+    }
+
     #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
     fn stream_ports(self: Arc<Self>) -> Result<artemis_remote::StreamPorts> {
         artemis_remote::StreamPorts::tunnel(self).map_err(|_| "Tunnel lease expired".into())
@@ -135,6 +142,16 @@ impl Endpoint {
         https_port: Option<u16>,
         request: Request,
     ) -> Result<Vec<u8>> {
+        self.send_request(backend, https_port, request, false)
+    }
+
+    fn send_request(
+        &self,
+        backend: &impl Transport,
+        https_port: Option<u16>,
+        request: Request,
+        exiting: bool,
+    ) -> Result<Vec<u8>> {
         let (scheme, remote, local) = if request.https {
             let port = https_port.ok_or("Missing host HTTPS port")?;
             ("https", port, self.route.https_port(port))
@@ -151,7 +168,13 @@ impl Endpoint {
             )
         };
         let authority = if let Some(relay) = &self.relay {
-            relay.map_tcp(local, remote)?;
+            if exiting {
+                if !request.https || !relay.has_stream_tcp(local, remote) {
+                    return Err("Stream route unavailable at exit".into());
+                }
+            } else {
+                relay.map_tcp(local, remote)?;
+            }
             format!("127.0.0.1:{local}")
         } else {
             self.address.authority(local)
@@ -261,6 +284,54 @@ impl<T: Transport> Connected<T> {
     pub fn info(&self) -> &ServerInfo {
         &self.info
     }
+
+    /// The stream worker confirmed that this app started. Mirror the running
+    /// identity on the UI's pinned connection, preserving an existing session
+    /// UUID. negotiate() must still revalidate both the app and session before
+    /// a restart. In particular, an idle host cannot receive another /launch.
+    pub fn after_stream_started(&self, app: &App) -> Result<Self>
+    where
+        T: Clone,
+    {
+        if app.id <= 0 || (self.info.current_game != 0 && self.info.current_game != app.id) {
+            return Err("Unexpected running application".into());
+        }
+        let mut running = self.clone();
+        if running.info.current_game == 0 {
+            running.info.current_game = app.id;
+            running.info.current_game_uuid.clone_from(&app.uuid);
+        }
+        Ok(running)
+    }
+
+    /// The applet is exiting and cannot service another browser job. Limit
+    /// each request, including over a relay. /cancel has no app selector.
+    pub fn cancel_on_exit(&mut self) -> Result<()> {
+        if self.info.current_game <= 0 {
+            return Err("No confirmed stream to quit".into());
+        }
+        let exit_request = |mut request: Request| -> Result<String> {
+            request.timeout_ms = 1000;
+            let bytes = self.endpoint.send_request(
+                &self.transport,
+                Some(self.info.https_port),
+                request,
+                true,
+            )?;
+            Ok(String::from_utf8(bytes)?)
+        };
+        let fresh =
+            host::parse_server_info(&exit_request(Request::server_info(true, self.route()))?)?;
+        if !fresh.paired
+            || fresh.current_game != self.info.current_game
+            || fresh.current_game_uuid != self.info.current_game_uuid
+        {
+            return Err("Host session changed before exit".into());
+        }
+        let response = exit_request(Request::cancel(self.route()))?;
+        self.finish_cancel(&response)
+    }
+
     fn text(&self, request: Request) -> Result<String> {
         self.endpoint
             .text(&self.transport, Some(self.info.https_port), request)
@@ -407,7 +478,11 @@ impl<T: Transport> Connected<T> {
         )
     }
     pub fn cancel(&mut self) -> Result<()> {
-        host::parse_cancel(&self.text(Request::cancel(self.endpoint.route))?)?;
+        let response = self.text(Request::cancel(self.endpoint.route))?;
+        self.finish_cancel(&response)
+    }
+    fn finish_cancel(&mut self, response: &str) -> Result<()> {
+        host::parse_cancel(response)?;
         self.info.current_game = 0;
         self.info.current_game_uuid.clear();
         Ok(())

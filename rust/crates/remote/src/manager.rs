@@ -63,6 +63,7 @@ struct Entry {
     // allocation alive even across restart and replacement of the same key.
     target: Arc<Target>,
     ports: PortMap,
+    tcp: HashMap<u16, u16>,
     references: usize,
     prepared: bool,
 }
@@ -449,6 +450,7 @@ impl Manager {
             state.routes.push(Entry {
                 target: token.clone(),
                 ports,
+                tcp: HashMap::new(),
                 references: 1,
                 prepared: false,
             });
@@ -583,6 +585,19 @@ impl Lease {
         self.map_port(protocol, local, remote, false)
     }
 
+    /// Exit may only reuse an established control connection's destination.
+    /// Do not wait on SDK locks or create a new mapping during applet teardown.
+    /// The caller must still authenticate the peer over pinned TLS.
+    pub fn has_stream_tcp(&self, local: u16, remote: u16) -> bool {
+        let Ok(mut state) = self.manager.0.state.try_lock() else {
+            return false;
+        };
+        state.active() == Some(self.token.provider)
+            && state
+                .entry(&self.token)
+                .is_some_and(|entry| entry.prepared && entry.tcp.get(&local) == Some(&remote))
+    }
+
     fn map_port(
         &self,
         protocol: Protocol,
@@ -593,15 +608,19 @@ impl Lease {
         let inner = &self.manager.0;
         let mut provider = inner.providers[&self.token.provider].lock().unwrap();
         self.manager.check_binding(provider.as_mut(), &self.token)?;
-        let mut ports = {
+        let (ports, mapping) = {
             let mut state = inner.state.lock().unwrap();
             let entry = state.entry(&self.token).ok_or(RouteError::Stale)?;
             if require_prepared && !entry.prepared {
                 return Err(RouteError::Stale);
             }
-            entry.ports.clone()
+            let mut ports = entry.ports.clone();
+            let mapping = ports.negotiate(protocol, local, remote);
+            if protocol == Protocol::Tcp {
+                entry.tcp.remove(&mapping.local);
+            }
+            (ports, mapping)
         };
-        let mapping = ports.negotiate(protocol, local, remote);
         if mapping.local == 0 {
             return Ok(0);
         }
@@ -610,13 +629,12 @@ impl Lease {
             .map_err(RouteError::Refused)?;
         // Mapping may block while credentials or the authenticated peer change.
         self.manager.check_binding(provider.as_mut(), &self.token)?;
-        inner
-            .state
-            .lock()
-            .unwrap()
-            .entry(&self.token)
-            .ok_or(RouteError::Stale)?
-            .ports = ports;
+        let mut state = inner.state.lock().unwrap();
+        let entry = state.entry(&self.token).ok_or(RouteError::Stale)?;
+        entry.ports = ports;
+        if protocol == Protocol::Tcp {
+            entry.tcp.insert(mapping.local, mapping.remote);
+        }
         Ok(mapping.local)
     }
 }

@@ -285,30 +285,36 @@ fn perform(
             } else {
                 app.uuid.clone()
             };
-            let index = ui.host_index();
-            let settings = crate::live_settings::LiveSettings::new(ui.library_mut(), index)?;
-            let result = crate::media::play(
-                ui,
-                settings,
-                logging.as_deref(),
-                host,
-                app,
-                profile,
-                encrypted,
-                input_only,
-            );
+            let mut recovery = crate::lifecycle::Recovery::default();
+            let mut host = host;
+            let mut profile = profile;
+            let result = loop {
+                // Each attempt joins its connection and releases the display,
+                // HID and audio before another worker can start.
+                match crate::media::play(
+                    ui,
+                    logging.as_deref(),
+                    &host,
+                    &app,
+                    profile,
+                    encrypted,
+                    input_only,
+                    &mut recovery,
+                ) {
+                    Ok(End::Restart(next)) => {
+                        host = host.after_stream_started(&app)?;
+                        profile = *next;
+                    }
+                    Ok(End::Exit) => break Ok(false),
+                    Ok(End::Quit) => break ui.quit_after_stream(id, uuid).map(|_| true),
+                    Ok(End::Refresh) => break ui.refresh().map(|_| true),
+                    Err(error) => break ui.refresh().and(Err(error)),
+                }
+            };
             if let Some(log) = logging {
                 log.sync(ui.library_mut());
             }
-            match result {
-                Ok(End::Exit) => return Ok(false),
-                Ok(End::Quit) => ui.quit_after_stream(id, uuid)?,
-                Ok(End::Refresh) => ui.refresh()?,
-                Err(e) => {
-                    ui.refresh()?;
-                    return Err(e);
-                }
-            }
+            return result;
         }
         #[cfg(not(feature = "switch-media"))]
         Action::Launch { .. } => return Err("This diagnostic build omits streaming".into()),

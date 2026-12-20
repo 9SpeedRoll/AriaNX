@@ -16,6 +16,47 @@ const EXIT: u32 = 1;
 const BACKGROUND: u32 = 2;
 const KEEP_STREAM: u32 = 16;
 
+/// First request fresh decoder state and a key frame locally. If no usable
+/// frame arrives across three decoder failures, rebuild the transport once.
+/// A successful frame resets the error streak, never the restart budget.
+#[derive(Default)]
+pub(crate) struct Recovery {
+    failed_frames: u8,
+    restarted: bool,
+}
+
+impl Recovery {
+    pub(crate) fn resuming(&self) -> bool {
+        self.restarted
+    }
+
+    pub(crate) fn input_gate(&self) -> VideoGate {
+        // A held B belongs to the game, even before the replacement worker
+        // has finished RTSP. Teardown already released the old input state.
+        VideoGate {
+            presented: self.resuming(),
+            recovering: self.resuming(),
+        }
+    }
+
+    pub(crate) fn presented(&mut self) {
+        self.failed_frames = 0;
+    }
+
+    pub(crate) fn decoder_error(&mut self) -> Result<bool, &'static str> {
+        self.failed_frames += 1;
+        if self.failed_frames < 3 {
+            return Ok(false);
+        }
+        if self.restarted {
+            return Err("Video decoder could not recover");
+        }
+        self.restarted = true;
+        self.failed_frames = 0;
+        Ok(true)
+    }
+}
+
 fn decide(events: u32) -> Action {
     if events & EXIT != 0 {
         Action::Exit
@@ -102,6 +143,32 @@ pub(crate) fn poll() -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoder_restarts_once_after_consecutive_local_recoveries() {
+        let mut recovery = Recovery::default();
+        assert!(!recovery.resuming());
+        assert_eq!(
+            recovery.input_gate().sample(false, true, false),
+            InputState::Cancel
+        );
+        for _ in 0..2 {
+            assert_eq!(recovery.decoder_error(), Ok(false));
+        }
+        recovery.presented();
+        assert_eq!(recovery.decoder_error(), Ok(false));
+        assert_eq!(recovery.decoder_error(), Ok(false));
+        assert_eq!(recovery.decoder_error(), Ok(true));
+        assert!(recovery.resuming());
+        let mut gate = recovery.input_gate();
+        assert_eq!(gate.sample(false, true, false), InputState::Wait);
+        assert_eq!(gate.sample(false, true, true), InputState::Cancel);
+        assert_eq!(gate.sample(true, true, false), InputState::Ready);
+        recovery.presented();
+        assert_eq!(recovery.decoder_error(), Ok(false));
+        assert_eq!(recovery.decoder_error(), Ok(false));
+        assert!(recovery.decoder_error().is_err());
+    }
 
     #[test]
     fn recovery_releases_once_and_held_b_cannot_end_playback() {

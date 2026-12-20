@@ -162,7 +162,9 @@ impl Host {
         thread::scope(|scope| {
             scope.spawn(|| {
                 self.info(protocol, false, true);
-                self.info(protocol, resume, false);
+                // The UI only has the original, idle server snapshot when
+                // rebuilding playback after decoder recovery.
+                self.info(protocol, false, false);
                 self.secure("applist", APP);
                 if !resume {
                     self.secure("applist", APP);
@@ -187,7 +189,7 @@ impl Host {
             });
             let client = endpoint.connect(self.desktop.clone()).unwrap();
             assert!(client.info().paired);
-            assert_eq!(client.info().current_game, if resume { 11 } else { 0 });
+            assert_eq!(client.info().current_game, 0);
             let apps = client.apps().unwrap();
             assert_eq!(apps.len(), 1);
             let app = apps.into_iter().next().unwrap();
@@ -204,6 +206,11 @@ impl Host {
                     ))
                 );
             }
+            let client = if resume {
+                client.after_stream_started(&app).unwrap()
+            } else {
+                client
+            };
             let owner = Connection::start(client.clone(), request(&app), video, audio).unwrap();
             (owner, client, app)
         })
@@ -220,6 +227,7 @@ impl Host {
         thread::scope(|scope| {
             scope.spawn(|| {
                 self.secure("applist", "");
+                self.info(Protocol::SeparateInput, true, false);
                 self.secure("cancel", "<cancel>1</cancel>");
                 self.info(Protocol::SeparateInput, false, true);
                 self.info(Protocol::SeparateInput, false, false);
@@ -230,7 +238,7 @@ impl Host {
                 "Application removed. Refresh and try again."
             );
             assert_eq!(client.info().current_game, 11);
-            client.cancel().unwrap();
+            client.cancel_on_exit().unwrap();
             assert_eq!(client.info().current_game, 0);
             let refreshed = self.endpoint.connect(self.desktop.clone()).unwrap();
             assert_eq!(refreshed.info().current_game, 0);
