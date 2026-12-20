@@ -120,6 +120,97 @@ fn adaptive_startup_trims_backlogs_and_recovers_from_pause() {
 }
 
 #[test]
+fn adaptive_releases_a_lone_startup_picture_and_drains_an_idle_tail() {
+    let mut q = FrameQueue::new(3, 60, Pacing::Adaptive);
+    q.push(1, ms(0), None);
+    assert!(q.draw(ms(0), None).is_none());
+    assert!(q.draw(ms(49), None).is_none());
+    assert_eq!(q.draw(ms(50), None).unwrap().0, 1);
+    q.push(2, ms(60), None);
+    q.push(3, ms(60), None);
+    assert!(q.draw(ms(76), None).is_none());
+    assert_eq!(q.draw(ms(160), None).unwrap().0, 2);
+    assert_eq!(q.draw(ms(177), None).unwrap().0, 3);
+    assert_eq!(q.stats().depth, 0);
+}
+
+#[test]
+fn adaptive_handles_sparse_desktop_then_resumes_regular_cadence() {
+    let period = Duration::from_nanos(16_666_667);
+    for step in [1, 2] {
+        for gap in [15, 36, 60] {
+            let mut q = FrameQueue::new(3, 60, Pacing::Adaptive);
+            let mut sparse = Vec::new();
+            let mut resumed = Vec::new();
+            for tick in 0..600 {
+                let now = period * tick;
+                if tick < 60
+                    || (120..=300).contains(&tick) && (tick - 120) % gap == 0
+                    || tick >= 360 && tick % step == 0
+                {
+                    q.push(tick, now, None);
+                }
+                if let Some((id, _)) = q.draw(now, None) {
+                    if (120..=300).contains(&id) {
+                        sparse.push((id, tick - id));
+                    }
+                    if tick >= 420 {
+                        resumed.push((tick, id));
+                    }
+                }
+                if tick == 359 {
+                    assert_eq!(q.stats().depth, 0, "stranded after {sparse:?}");
+                }
+            }
+            assert_eq!(sparse.len(), (180 / gap + 1) as usize);
+            assert!(sparse.iter().all(|&(_, age)| age == 0), "{sparse:?}");
+            assert_eq!(resumed.len(), (180 / step) as usize);
+            assert!(resumed
+                .windows(2)
+                .all(|p| p[1].0 - p[0].0 == step && p[1].1 - p[0].1 == step));
+        }
+    }
+}
+
+#[test]
+fn sparse_traces_never_strand_the_last_picture() {
+    let period = Duration::from_nanos(16_666_667);
+    let mut seed = 12987u64;
+    let mut random = || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 32) as u32
+    };
+    for depth in [1, 2, 3, 4, 8] {
+        for _ in 0..1000 {
+            let mut q = FrameQueue::new(depth, 60, Pacing::Adaptive);
+            let mut next = 0;
+            let mut latest = None;
+            let mut shown = None;
+            for tick in 0..660 {
+                let now = period * tick;
+                if tick == next && tick < 600 {
+                    q.push(tick, now, None);
+                    latest = Some(tick);
+                    next += if tick < 60 || random() & 3 != 0 {
+                        1 + random() % 2
+                    } else {
+                        3 + random() % 118
+                    };
+                }
+                if let Some((id, _)) = q.draw(now, None) {
+                    assert!(shown.is_none_or(|prev| id > prev));
+                    shown = Some(id);
+                }
+            }
+            assert_eq!(shown, latest, "depth {depth}");
+            assert_eq!(q.stats().depth, 0);
+        }
+    }
+}
+
+#[test]
 fn overflow_and_paced_drops_are_counted_separately() {
     for mode in [Pacing::Adaptive, Pacing::LowLatency] {
         let mut q = FrameQueue::new(2, 60, mode);

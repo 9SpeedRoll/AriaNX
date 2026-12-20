@@ -90,6 +90,74 @@ fn next(player: &mut Player, number: i32, pts: i64) -> ScheduledFrame {
 }
 
 #[test]
+fn threaded_adaptive_displays_sparse_desktop_updates_after_sixty_fps() {
+    let (tx, rx) = artemis_playback::switch_channel(3).unwrap();
+    let mut player = Player::threaded(
+        rx,
+        Options {
+            threads: 1,
+            low_delay: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    player.set_pacing(Pacing::Adaptive, 60);
+    start(&tx, 32, 24);
+    let mut observed = Vec::new();
+    let mut submitted = 0;
+    let epoch = Instant::now();
+    // A second of continuous video, then five isolated updates. B frames
+    // reorder frame numbers, so match the decoder's actual output IDs.
+    let mut expected = Vec::new();
+    while epoch.elapsed() < Duration::from_millis(6750) {
+        let now = epoch.elapsed();
+        let at = if submitted < 60 {
+            Duration::from_nanos(16_666_667 * submitted)
+        } else {
+            Duration::from_millis(2500 + (submitted - 60) * 1000)
+        };
+        if submitted < 65 && now >= at {
+            let (offset, data) = match submitted % 3 {
+                0 => (0, &REORDERED[..486]),
+                1 => (2, &REORDERED[486..575]),
+                _ => (1, &REORDERED[575..]),
+            };
+            packet(
+                &tx,
+                submitted as i32 + 1,
+                (submitted / 3 * 3 + offset + 1) * 16667,
+                offset == 0,
+                data,
+            );
+            submitted += 1;
+        }
+        if let Some(f) = player.pump_scheduled().unwrap() {
+            if f.decoded.timing.decode_done >= Duration::from_secs(2) {
+                observed.push((
+                    f.decoded.transport.unwrap().number,
+                    f.selected.saturating_sub(f.decoded.timing.decode_done),
+                ));
+            }
+            player.presented(f, false, PassTimes::default(), None);
+        }
+        if submitted >= 61 && expected.len() < (submitted - 60) as usize {
+            let m = player.metrics();
+            if m.decoded >= submitted - 1 {
+                expected.push(m.last_decoded.unwrap().number.unwrap());
+            }
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(expected.len(), 5);
+    assert_eq!(observed.iter().map(|e| e.0).collect::<Vec<_>>(), expected);
+    assert!(
+        observed.iter().all(|e| e.1 < Duration::from_millis(200)),
+        "{observed:?}"
+    );
+    assert_eq!(player.metrics().snapshot.queue.depth, 0);
+}
+
+#[test]
 fn threaded_decode_preserves_reordered_pixels_and_packet_metadata() {
     let (tx, mut player) = threaded();
     start(&tx, 32, 24);

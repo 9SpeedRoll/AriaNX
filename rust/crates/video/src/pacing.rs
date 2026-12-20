@@ -90,6 +90,11 @@ pub fn burst_capacity(depth: usize) -> usize {
     depth.max(1).saturating_add(5)
 }
 
+// A static desktop can send just one new picture. Allow three 60 Hz
+// refreshes of jitter before draining a tail, including at startup.
+const IDLE_TAIL: Duration = Duration::from_millis(50);
+const SOURCE_PAUSE: Duration = Duration::from_millis(100);
+
 pub struct FrameQueue<T> {
     queue: VecDeque<Queued<T>>,
     limit: usize,
@@ -222,7 +227,18 @@ impl<T> FrameQueue<T> {
             }
             Pacing::Adaptive => {
                 self.adaptive.record_draw(now);
-                if self.stats.selected == 0 && depth <= self.target.min(1) {
+                // A learned cadence can include intentional 24/30 fps
+                // holds. Let those run until the source is truly paused.
+                let tail_age = if self.stats.selected == 0 {
+                    IDLE_TAIL
+                } else {
+                    SOURCE_PAUSE
+                };
+                let idle_tail = self
+                    .queue
+                    .back()
+                    .is_some_and(|last| now.saturating_sub(last.timing.decode_done) >= tail_age);
+                if self.stats.selected == 0 && depth <= self.target.min(1) && !idle_tail {
                     return None;
                 }
                 let backlog = depth >= self.limit;
@@ -232,16 +248,44 @@ impl<T> FrameQueue<T> {
                     }
                     self.adaptive.credit = 0.0;
                     self.adaptive.resync = false;
+                    self.adaptive.last_paced_pick = Some(now);
                     self.stats.resyncs += 1;
                     // Trim to target + 1, then select the oldest retained frame.
                     depth.saturating_sub(self.target).max(1)
                 } else {
                     let due = self.adaptive.due(depth, self.target);
-                    if due == 0 {
+                    if due == 0
+                        && idle_tail
+                        && self
+                            .adaptive
+                            .last_paced_pick
+                            .is_none_or(|pick| now.saturating_sub(pick) >= SOURCE_PAUSE)
+                    {
+                        // Drain one per refresh even if no more packets arrive.
+                        // Preserve the ordinary backlog and resync policies.
+                        self.adaptive.credit = 0.0;
+                        1
+                    } else if due == 0 {
+                        // If we kept drawing through an idle source, the
+                        // next isolated update should use the next refresh.
+                        if depth == 0
+                            && self.adaptive.arrivals.fps == 0.0
+                            && self
+                                .adaptive
+                                .arrivals
+                                .last
+                                .is_some_and(|last| now.saturating_sub(last) >= SOURCE_PAUSE)
+                        {
+                            self.adaptive.reset();
+                        }
                         self.stats.scheduled_holds += 1;
                         return None;
+                    } else {
+                        if depth != 0 {
+                            self.adaptive.last_paced_pick = Some(now);
+                        }
+                        due.min(depth)
                     }
-                    due.min(depth)
                 }
             }
         };
@@ -299,6 +343,7 @@ impl Arrivals {
 struct Adaptive {
     arrivals: Arrivals,
     last_draw: Option<Duration>,
+    last_paced_pick: Option<Duration>,
     draw_ns: u64,
     credit: f64,
     resync: bool,
