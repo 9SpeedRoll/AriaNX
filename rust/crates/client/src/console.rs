@@ -52,6 +52,8 @@ enum Reply {
     Discovered(Vec<DiscoveryCandidate>),
     Wake(usize),
     Paired(usize),
+    RouteReview(Box<crate::hosts::RouteReview>),
+    RouteVerified(Box<crate::hosts::VerifiedRoute>),
     Apps(usize, Box<Applications>),
     Quit,
 }
@@ -66,6 +68,7 @@ pub struct Console {
     executable: Option<PathBuf>,
     art: crate::art::ArtWorker,
     shortcut: Option<crate::launch_links::Pending>,
+    route_review: Option<Box<crate::hosts::RouteReview>>,
     library: Library,
     browser: Browser,
     apps: Option<Box<Applications>>,
@@ -104,6 +107,7 @@ impl Console {
             executable: None,
             art: crate::art::ArtWorker::new(library.home()),
             shortcut: None,
+            route_review: None,
             library,
             browser: Browser::default(),
             apps: None,
@@ -428,6 +432,24 @@ impl Console {
             Reply::Shortcut => self.message = "Created shortcut in the homebrew menu".into(),
             Reply::Wake(n) => self.message = format!("Sent {n} wake packets."),
             Reply::Paired(index) => self.load_apps(index)?,
+            Reply::RouteReview(review) => {
+                review.check_selection(&self.library)?;
+                if self.browser.host_index() != review.host
+                    || !self.browser.review_route(
+                        model(&self.library, None, self.wol.as_ref()),
+                        review.endpoint,
+                        review.provider(),
+                        review.pair(),
+                    )
+                {
+                    return Err("Review the saved host again".into());
+                }
+                self.route_review = Some(review);
+            }
+            Reply::RouteVerified(verified) => {
+                self.browser.saved(verified.save(&mut self.library)?);
+                self.message = "Verified VPN route saved. Choose Connect to open apps.".into();
+            }
             Reply::Apps(index, apps) => {
                 if self.apps.is_none() {
                     self.browser.connected(index);
@@ -582,6 +604,47 @@ impl Console {
             Effect::ImportIdentity { host, source } => {
                 self.library.import_identity(host, source)?;
                 self.message = "Identity imported. Choose Connect to pair with a PIN.".into();
+            }
+            Effect::ReviewRoute { host, endpoint } => {
+                let target = self.library.target(host)?;
+                self.route_review = None;
+                self.start("Checking VPN route...    B  Cancel", move |cancel| {
+                    cancel.check()?;
+                    Ok(Reply::RouteReview(Box::new(
+                        target.review_route(host, endpoint)?,
+                    )))
+                })?;
+            }
+            Effect::VerifyRoute {
+                host,
+                endpoint,
+                address,
+                provider,
+                pair,
+            } => {
+                let review = self.route_review.take().ok_or("Review the route again")?;
+                if (host, endpoint, address.as_str(), provider.as_str(), pair)
+                    != (
+                        review.host,
+                        review.endpoint,
+                        review.address(),
+                        review.provider(),
+                        review.pair(),
+                    )
+                {
+                    return Err("VPN route changed".into());
+                }
+                review.check_selection(&self.library)?;
+                let pin = pair.then(generate_pin).transpose()?;
+                let status = pin.as_ref().map_or_else(
+                    || "Verifying host certificate...    B  Cancel".to_owned(),
+                    |pin| format!("Enter {pin} on the host.    B  Cancel"),
+                );
+                self.start(status, move |cancel| {
+                    Ok(Reply::RouteVerified(Box::new(
+                        review.verify(pin.as_deref(), cancel)?,
+                    )))
+                })?;
             }
             Effect::Wake(i) => self.wake(i)?,
             Effect::RenameHost(i) => {

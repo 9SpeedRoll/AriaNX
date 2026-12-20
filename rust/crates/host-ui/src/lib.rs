@@ -97,6 +97,17 @@ pub enum Effect {
     SaveCandidate(DiscoveryCandidate),
     Connect(usize),
     Pair(usize),
+    ReviewRoute {
+        host: usize,
+        endpoint: usize,
+    },
+    VerifyRoute {
+        host: usize,
+        endpoint: usize,
+        address: String,
+        provider: String,
+        pair: bool,
+    },
     /// Local copy only. Connecting and entering a PIN are separate actions.
     ImportIdentity {
         host: usize,
@@ -145,6 +156,7 @@ enum Row<'a> {
     Candidate(usize),
     Connect,
     Pair,
+    ReviewRoute(usize, &'a str),
     ImportIdentity(IdentitySource),
     Wake,
     Rename,
@@ -247,17 +259,30 @@ impl Browser {
         match self.page {
             Page::Hosts => (0..model.hosts.list().len()).map(Row::Host).collect(),
             Page::Discovery => (0..self.candidates.len()).map(Row::Candidate).collect(),
-            Page::HostOptions => vec![
-                Row::Connect,
-                Row::Wake,
-                Row::Pair,
-                Row::Profile,
-                Row::Manage,
-                Row::Rename,
-                Row::Delete,
-                Row::ImportIdentity(IdentitySource::Artemis),
-                Row::ImportIdentity(IdentitySource::Moonlight),
-            ],
+            Page::HostOptions => {
+                let mut rows = vec![
+                    Row::Connect,
+                    Row::Wake,
+                    Row::Pair,
+                    Row::Profile,
+                    Row::Manage,
+                    Row::Rename,
+                    Row::Delete,
+                    Row::ImportIdentity(IdentitySource::Artemis),
+                    Row::ImportIdentity(IdentitySource::Moonlight),
+                ];
+                if let Some(host) = model.hosts.list().get(self.host) {
+                    for (index, endpoint) in host.endpoints.iter().enumerate() {
+                        // The VPN route tables support literal IPv4 targets.
+                        let address = endpoint.address.trim();
+                        let ip = address.split(':').next().unwrap_or_default();
+                        if ip.parse::<std::net::Ipv4Addr>().is_ok() {
+                            rows.push(Row::ReviewRoute(index, address));
+                        }
+                    }
+                }
+                rows
+            }
             Page::HostSettings => {
                 let mut rows = vec![Row::Profile, Row::Manage, Row::Disconnect];
                 if model.show_web_config {
@@ -329,6 +354,46 @@ impl Browser {
         None
     }
 
+    /// The host worker has only inspected the route table. This confirmation
+    /// is required before opening a tunnel or starting a pairing exchange.
+    pub fn review_route(
+        &mut self,
+        model: Model<'_>,
+        endpoint: usize,
+        provider: &str,
+        pair: bool,
+    ) -> bool {
+        if self.page != Page::HostOptions || self.prompt.is_some() {
+            return false;
+        }
+        let Some(route) = model
+            .hosts
+            .list()
+            .get(self.host)
+            .and_then(|host| host.endpoints.get(endpoint))
+        else {
+            return false;
+        };
+        let address = route.address.trim().to_owned();
+        let action = if pair {
+            "Pair by PIN"
+        } else {
+            "Check saved certificate"
+        };
+        self.prompt(
+            model,
+            format!("{action} and save {provider} for {address}?"),
+            Effect::VerifyRoute {
+                host: self.host,
+                endpoint,
+                provider: provider.to_owned(),
+                address,
+                pair,
+            },
+        );
+        true
+    }
+
     fn confirm(&mut self, model: Model<'_>) -> Option<Effect> {
         let p = self.prompt.take()?;
         let host = model.hosts.list().get(self.host)?;
@@ -341,6 +406,12 @@ impl Browser {
             && profile == p.profile.as_deref()
             && p.game_uuid.as_deref() == info.map(|s| s.current_game_uuid.as_str())
             && match &p.effect {
+                Effect::VerifyRoute {
+                    endpoint, address, ..
+                } => host
+                    .endpoints
+                    .get(*endpoint)
+                    .is_some_and(|e| e.address.trim() == address),
                 Effect::Quit { app_id, .. } => info.is_some_and(|i| i.current_game == *app_id),
                 Effect::Forwarder { app, .. } => model.apps.is_some_and(|s| {
                     s.apps.contains(app) && s.apps.iter().filter(|a| a.id == app.id).count() == 1
@@ -623,6 +694,10 @@ impl Browser {
                     source,
                 },
             ),
+            Row::ReviewRoute(endpoint, _) => Some(Effect::ReviewRoute {
+                host: self.host,
+                endpoint,
+            }),
             Row::Wake => self.wake(model),
             Row::Rename => Some(Effect::RenameHost(self.host)),
             Row::Delete => self.prompt(

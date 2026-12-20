@@ -192,6 +192,55 @@ fn identity_import_requires_separate_consent_for_each_source_and_selected_host()
 }
 
 #[test]
+fn route_review_requires_fresh_confirmation_for_the_exact_endpoint() {
+    use artemis_display::Action;
+    let mut f = Fixture::new();
+    f.hosts
+        .upsert(Host {
+            address: "192.0.2.50:51000".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    let mut ui = Browser::default();
+    assert!(!ui.review_route(m, 0, "WireGuard", true));
+    ui.saved(2);
+    ui.input(R, m);
+    let row = ui.display(m, "").rows.len() - 1;
+    assert_eq!(
+        ui.touch(Action::Activate(row), m),
+        Some(Effect::ReviewRoute {
+            host: 2,
+            endpoint: 0
+        })
+    );
+    assert!(ui.review_route(m, 0, "WireGuard", true));
+    assert!(ui
+        .display(m, "")
+        .confirmation
+        .unwrap()
+        .message
+        .contains("Pair by PIN"));
+    assert_eq!(ui.input(B, m), None);
+    assert_eq!(ui.touch(Action::Confirm, m), None);
+    assert!(ui.review_route(m, 0, "WireGuard", false));
+    assert!(ui.render(m).contains("saved certificate"));
+    assert_eq!(
+        ui.input(A, m),
+        Some(Effect::VerifyRoute {
+            host: 2,
+            endpoint: 0,
+            address: "192.0.2.50:51000".into(),
+            provider: "WireGuard".into(),
+            pair: false
+        })
+    );
+}
+
+#[test]
 fn favorites_search_paging_and_apollo_order() {
     let mut f = Fixture::new();
     let mut ui = Browser::default();

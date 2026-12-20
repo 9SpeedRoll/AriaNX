@@ -91,6 +91,11 @@ fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
             format!("Delete this profile?\n{name}")
         }
         Effect::Pair(_) => "Pair again with this host?\nVerify the PIN on the host.".into(),
+        Effect::VerifyRoute { address, provider, pair, .. } => format!(
+            "Save this VPN route?\n{}  /  {}\n{}",
+            label(provider, 16), label(address, 24),
+            if *pair { "Pair by PIN on this host." } else { "Verify the saved certificate." }
+        ),
         Effect::ImportIdentity { source, .. } => format!(
             "Copy the {} private key\nand certificate for this host?\nPairing still requires a PIN.",
             source.directory()
@@ -207,6 +212,10 @@ impl Browser {
                         format!("{}  {}", label(route, 32), label(&c.display_name, 96))
                     }
                     Row::Connect => "Connect".into(),
+                    Row::ReviewRoute(_, address) => {
+                        item.detail = label(address, 40);
+                        "Verify VPN route".into()
+                    }
                     Row::Wake => "Wake on LAN".into(),
                     Row::Pair => "Pair again".into(),
                     Row::ImportIdentity(source) => {

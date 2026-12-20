@@ -296,17 +296,21 @@ impl Manager {
     /// Read-only route ownership check for direct host sockets and Wake-on-LAN.
     /// Never start a proxy here: an exclusive provider would evict the stream.
     pub fn owns_ip(&self, ip: std::net::IpAddr) -> Result<bool, RouteError> {
+        Ok(self.route_owner(ip)?.is_some())
+    }
+
+    /// Snapshot the peer for confirmation without replacing the active relay.
+    /// Call acquire_peer with this exact identity after confirmation.
+    pub fn route_owner(&self, ip: std::net::IpAddr) -> Result<Option<Target>, RouteError> {
         let Some(active) = self.active_provider() else {
-            return Ok(false);
+            return Ok(None);
         };
         self.with_active(|provider| {
             let routes = provider.routes();
             if routes.provider() != active {
                 return Err(RouteError::WrongProvider);
             }
-            Ok(routes
-                .resolve(&ip.to_canonical().to_string(), None)
-                .is_some())
+            Ok(routes.resolve(&ip.to_canonical().to_string(), None))
         })
         .ok_or(RouteError::Stale)?
     }

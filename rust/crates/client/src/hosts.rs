@@ -18,6 +18,9 @@ use artemis_ui::Effect;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
+mod reassociate;
+pub(crate) use reassociate::{RouteReview, VerifiedRoute};
+
 pub struct Library {
     home: PathBuf,
     pub settings: Settings,
@@ -795,7 +798,7 @@ mod tests {
         }
     }
 
-    fn wait(mut done: impl FnMut() -> bool) {
+    pub(super) fn wait(mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(3);
         while !done() {
             assert!(Instant::now() < deadline);
@@ -803,7 +806,10 @@ mod tests {
         }
     }
 
-    fn mesh(events: Arc<Mutex<Vec<&'static str>>>, gate: Option<mpsc::Receiver<()>>) -> Mesh {
+    pub(super) fn mesh(
+        events: Arc<Mutex<Vec<&'static str>>>,
+        gate: Option<mpsc::Receiver<()>>,
+    ) -> Mesh {
         let peer = Peer {
             id: "stable".into(),
             name: "Studio".into(),
