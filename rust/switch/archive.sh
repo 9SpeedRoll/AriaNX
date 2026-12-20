@@ -70,7 +70,10 @@ if grep -q '^libc v' <<< "$deps"; then
     echo "Target dependencies include stock libc. Use the Switch ABI for this dependency first." >&2
     exit 1
 fi
-rustup run "$nightly" cargo build "${args[@]}" --lib --release -Zbuild-std=std,panic_abort \
+# Staging preserves source timestamps. A build still running when a newer
+# revision is checked out can otherwise make that revision look older than
+# the cached library. Compare source bytes in the shared target directory.
+rustup run "$nightly" cargo build "${args[@]}" --lib --release -Zchecksum-freshness -Zbuild-std=std,panic_abort \
     --target-dir "$(native_path "$out")"
 archive="$out/$target/release/lib$lib.a"
 test -s "$archive"

@@ -83,6 +83,13 @@ if [[ $ARTEMIS_SWITCH_MEDIA == 1 && $lib == artemis_client ]]; then
     if [[ $ARTEMIS_SWITCH_REMOTE == 1 ]]; then
         verify_remote_symbols "$out.symbols"
     fi
+    if [[ ${ARTEMIS_SWITCH_TAILSCALE:-0} == 1 ]]; then
+        grep -Eq '[[:space:]]tsnx_ssl_handshake[[:space:]]*$' "$out.symbols" &&
+        grep -Eq 'artemis_tsnx.*RustProvider' "$out.symbols" || {
+            echo "Missing Tailscale provider or TLS implementation" >&2
+            exit 1
+        }
+    fi
 fi
 
 "$tools/nacptool" --create "$name" 9SpeedRoll "$version" "$out.nacp"
