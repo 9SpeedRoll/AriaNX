@@ -145,8 +145,8 @@ mod tests {
 
     #[test]
     fn preset_selects_easu_then_rcas_then_dither() {
-        for (preset, strength) in [(1, 0.5), (2, 0.35), (3, 0.2)] {
-            let filters = profile_filters(4, preset, false, 0., true, 12.);
+        for strength in [0.5, 0.35, 0.2] {
+            let filters = profile_filters(2, true, strength, true, 12.);
             let frame = plan(
                 Size::new(1280, 720),
                 filters,
@@ -174,13 +174,33 @@ mod tests {
     }
 
     #[test]
+    fn frame_after_a_preset_uses_the_new_scaler_and_sharpening() {
+        let source = Size::new(1280, 720);
+        let frame = |mode, sharpen, strength| {
+            plan(
+                source,
+                profile_filters(mode, sharpen, strength, false, 3.),
+                ScaleMode::Fill,
+                DisplayTransform::default(),
+            )
+        };
+        assert_eq!(shaders(&frame(2, true, 0.35)), [DECODE, FSR, RCAS, 0]);
+        assert_eq!(shaders(&frame(3, true, 0.35)), [DECODE, SGSR, RCAS, 0]);
+        assert_eq!(shaders(&frame(4, false, 0.35)), [DECODE, NIS, 0, 0]);
+        assert_eq!(shaders(&frame(0, false, 0.35)), [0; 4]);
+        let manual = frame(2, true, 0.83);
+        assert_eq!(manual.passes[2].constants[0], rcas_constants(0.83));
+        assert_eq!(shaders(&frame(2, false, 0.83)), [DECODE, FSR, 0, 0]);
+    }
+
+    #[test]
     fn rotation_and_fill_apply_crop_once() {
         let transform = DisplayTransform {
             rotation: Rotation::Deg90,
             ..DisplayTransform::default()
         };
         for shader in [FSR, SGSR, NIS] {
-            let f = profile_filters(shader as i32, 0, false, 0., false, 0.);
+            let f = profile_filters(shader as i32, false, 0., false, 0.);
             let frame = plan(Size::new(480, 640), f, ScaleMode::Fill, transform);
             assert_eq!(shaders(&frame), [DECODE, shader, 0, 0]);
             assert_eq!(frame.passes[1].target, [0, 0]);
@@ -205,8 +225,8 @@ mod tests {
         let full = Size::new(1920, 1080);
         let normal = DisplayTransform::default();
         let zoom = DisplayTransform { zoom: 2., ..normal };
-        let rcas = profile_filters(0, 0, true, 0.35, true, 3.);
-        let dither = profile_filters(2, 0, false, 0., true, 0.1);
+        let rcas = profile_filters(0, true, 0.35, true, 3.);
+        let dither = profile_filters(2, false, 0., true, 0.1);
         for mode in [ScaleMode::Fit, ScaleMode::Stretch] {
             assert_eq!(shaders(&plan(small, dither, mode, zoom)), [0; 4]);
         }
@@ -226,7 +246,7 @@ mod tests {
             [1., 1., 0., 0.]
         );
         for mode in [-1, 0, 1, 5] {
-            let f = profile_filters(mode, 0, true, f32::NAN, true, 5.);
+            let f = profile_filters(mode, true, f32::NAN, true, 5.);
             assert_eq!(shaders(&plan(small, f, ScaleMode::Fill, normal)), [0; 4]);
         }
     }
@@ -246,7 +266,7 @@ mod tests {
                 ] {
                     let frame = FramePlan::new(
                         g,
-                        profile_filters(upscale, 0, rcas, 0.5, false, 0.),
+                        profile_filters(upscale, rcas, 0.5, false, 0.),
                         mode,
                         DisplayTransform::default(),
                         [[0.; 3]; 3],
@@ -273,7 +293,7 @@ mod tests {
         }
         // A rounded post target can equal the screen while Fit leaves a
         // fractional offset. The last pass must still apply that viewport.
-        let f = profile_filters(0, 0, true, 0.5, false, 0.);
+        let f = profile_filters(0, true, 0.5, false, 0.);
         let almost = plan(
             Size::new(1925, 1083),
             f,

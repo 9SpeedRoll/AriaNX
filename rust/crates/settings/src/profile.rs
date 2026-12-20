@@ -191,6 +191,15 @@ fn custom_dimension(n: i32, fallback: i32) -> i32 {
     }
 }
 
+fn fsr_strength(preset: i32) -> Option<f32> {
+    match preset {
+        1 => Some(0.50),
+        2 => Some(0.35),
+        3 => Some(0.20),
+        _ => None,
+    }
+}
+
 impl Profile {
     pub fn normalize(&mut self) {
         if self.name.is_empty() {
@@ -216,9 +225,7 @@ impl Profile {
         self.custom_height = custom_dimension(self.custom_height, 1080);
         self.dithering_strength = bounded(self.dithering_strength, 1., 10., 3.);
         self.rcas_strength = bounded(self.rcas_strength, 0., 1., 0.2);
-        if !(0..=3).contains(&self.fsr_preset) {
-            self.fsr_preset = 0;
-        }
+        self.clear_mismatched_fsr_preset();
         self.deadzone_left = bounded(self.deadzone_left, 0., 1., 0.);
         self.deadzone_right = bounded(self.deadzone_right, 0., 1., 0.);
         self.rumble_force = bounded(self.rumble_force, 0., 1., 1.);
@@ -257,16 +264,40 @@ impl Profile {
 
     /// Off clears the preset, retaining manual upscaler and sharpening values.
     pub fn set_fsr_preset(&mut self, preset: i32) {
-        self.fsr_preset = if (1..=3).contains(&preset) { preset } else { 0 };
-        if self.fsr_preset != 0 {
+        self.fsr_preset = 0;
+        if let Some(strength) = fsr_strength(preset) {
+            self.fsr_preset = preset;
             self.upscaling_mode = 2;
             self.rcas = true;
-            self.rcas_strength = [0., 0.50, 0.35, 0.20][preset as usize];
+            self.rcas_strength = strength;
+        }
+    }
+
+    /// The preset describes the selected controls. Manual edits take priority.
+    /// Match ProfileEditorDialog's tolerance for rounding the RCAS slider.
+    pub fn clear_mismatched_fsr_preset(&mut self) {
+        if !fsr_strength(self.fsr_preset).is_some_and(|strength| {
+            self.upscaling_mode == 2 && self.rcas && (self.rcas_strength - strength).abs() < 0.001
+        }) {
+            self.fsr_preset = 0;
         }
     }
 
     pub fn from_json(mut value: Value) -> serde_json::Result<Self> {
         if let Some(row) = value.as_object_mut() {
+            // Some imports specify only a preset. Expand it once, without
+            // overwriting explicit controls or reviving a disabled upscaler.
+            if let Some(strength) = row
+                .get("fsr_preset")
+                .and_then(Value::as_i64)
+                .and_then(|n| i32::try_from(n).ok())
+                .and_then(fsr_strength)
+            {
+                if row.entry("upscaling_mode").or_insert(json!(2)).as_i64() == Some(2) {
+                    row.entry("rcas").or_insert(json!(true));
+                    row.entry("rcas_strength").or_insert(json!(strength));
+                }
+            }
             if let Some(swap) = row.get("swap_ui_keys").and_then(Value::as_bool) {
                 row.entry("swap_ui_ab").or_insert(json!(swap));
                 row.entry("swap_ui_xy").or_insert(json!(swap));

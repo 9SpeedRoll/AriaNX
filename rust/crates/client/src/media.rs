@@ -113,7 +113,6 @@ impl Video {
         let (display, _, _) = self.display.as_mut().ok_or("Display unavailable")?;
         display.set_filters(artemis_render::profile_filters(
             p.upscaling_mode,
-            p.fsr_preset,
             p.rcas,
             p.rcas_strength,
             p.dithering,

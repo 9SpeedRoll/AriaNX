@@ -37,7 +37,10 @@ impl Overlay {
             MouseSpeed => p.mouse_speed_multiplier = (v * 100.).round() as i32,
             Rumble => p.rumble_force = v,
             DitherStrength => p.dithering_strength = 1. + 9. * v,
-            RcasStrength => p.rcas_strength = v,
+            RcasStrength => {
+                p.rcas_strength = v;
+                p.clear_mismatched_fsr_preset();
+            }
             Zoom => zoom.zoom = 1. + 3. * v,
             PanX => zoom.pan_x = v * 2. - 1.,
             PanY => zoom.pan_y = v * 2. - 1.,
@@ -167,6 +170,9 @@ impl Overlay {
             Logs => l.logs ^= true,
             Debug => l.debug ^= true,
             _ => return vec![],
+        }
+        if matches!(a, Upscaling | Rcas) {
+            p.clear_mismatched_fsr_preset();
         }
         if matches!(a, Touch | Pointer | Rotate) {
             vec![Effect::ReleaseInput, Effect::Changed(a)]

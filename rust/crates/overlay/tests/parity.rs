@@ -290,6 +290,39 @@ fn display_clamps_pan_and_releases_held_input_before_rotation() {
 }
 
 #[test]
+fn live_controls_clear_only_a_conflicting_fsr_preset() {
+    let settings = Settings::default();
+    let mut profile = settings.stream.clone();
+    profile.set_fsr_preset(2);
+    let open = || {
+        let mut m = Overlay::new(&settings, profile.clone(), &host(), Capabilities::default());
+        m.caps.upscaling = true;
+        m.select_tab(Page::Options);
+        m
+    };
+    let mut m = open();
+    m.activate(Dithering);
+    assert_eq!(m.live().profile.fsr_preset, 2);
+    for mode in [3, 4, 0, 2] {
+        assert_eq!(m.activate(Upscaling), [Effect::Changed(Upscaling)]);
+        assert_eq!(m.live().profile.upscaling_mode, mode);
+        assert_eq!(m.live().profile.fsr_preset, 0);
+    }
+    let mut m = open();
+    assert_eq!(m.activate(Rcas), [Effect::Changed(Rcas)]);
+    assert!(!m.live().profile.rcas);
+    assert_eq!(m.live().profile.fsr_preset, 0);
+    let mut m = open();
+    m.slide(RcasStrength, 0.35);
+    assert_eq!(m.live().profile.fsr_preset, 2);
+    m.slide(RcasStrength, 0.9);
+    assert_eq!(m.live().profile.rcas_strength, 0.9);
+    assert_eq!(m.live().profile.fsr_preset, 0);
+    assert_eq!(profile.fsr_preset, 2);
+    assert_eq!(settings.stream.fsr_preset, 0);
+}
+
+#[test]
 fn options_gate_platform_controls_and_skip_conflicting_system_binding() {
     let mut s = Settings::default();
     s.global.overlay_system_button = 1;

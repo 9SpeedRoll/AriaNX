@@ -23,6 +23,57 @@ fn legacy_profile_fields_roundtrip() {
 }
 
 #[test]
+fn preset_import_fills_missing_values_but_keeps_manual_overrides() {
+    for (id, strength) in [(1, 0.50), (2, 0.35), (3, 0.20)] {
+        let p = Profile::from_json(json!({"fsr_preset":id})).unwrap();
+        assert_eq!(
+            (p.fsr_preset, p.upscaling_mode, p.rcas, p.rcas_strength),
+            (id, 2, true, strength)
+        );
+        assert_eq!(Profile::from_json(p.to_json()).unwrap(), p);
+    }
+    let mut store = ProfileStore::default();
+    store.import(json!({"profiles":[
+        {"id":"manual", "fsr_preset":2, "upscaling_mode":4, "rcas":false, "rcas_strength":0.9},
+        {"id":"off", "fsr_preset":2, "upscaling_mode":0},
+        {"id":"soft", "fsr_preset":2, "rcas_strength":0.18},
+        {"id":"legacy", "fsr_preset":2, "upscaling_mode":2},
+        {"id":"invalid", "fsr_preset":999}
+    ]}), false).unwrap();
+    let manual = store.get("manual").unwrap();
+    assert_eq!(
+        (
+            manual.fsr_preset,
+            manual.upscaling_mode,
+            manual.rcas,
+            manual.rcas_strength
+        ),
+        (0, 4, false, 0.9)
+    );
+    let off = store.get("off").unwrap();
+    assert_eq!(
+        (off.fsr_preset, off.upscaling_mode, off.rcas_strength),
+        (0, 0, 0.2)
+    );
+    let soft = store.get("soft").unwrap();
+    assert_eq!(
+        (soft.fsr_preset, soft.upscaling_mode, soft.rcas_strength),
+        (0, 2, 0.18)
+    );
+    let legacy = store.get("legacy").unwrap();
+    assert_eq!(
+        (
+            legacy.fsr_preset,
+            legacy.upscaling_mode,
+            legacy.rcas_strength
+        ),
+        (2, 2, 0.35)
+    );
+    let invalid = store.get("invalid").unwrap();
+    assert_eq!((invalid.fsr_preset, invalid.upscaling_mode), (0, 0));
+}
+
+#[test]
 fn normalization_and_fsr() {
     let mut p = Profile {
         resolution_height: -1,

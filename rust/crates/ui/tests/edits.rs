@@ -202,6 +202,31 @@ fn bitrate_threshold_and_slider_roundtrip() {
 }
 
 #[test]
+fn manual_upscaler_takes_precedence_over_a_saved_preset() {
+    let s = Settings::default();
+    let mut store = ProfileStore::default();
+    for (index, mode, preset) in [(0, 0, 0), (1, 2, 2), (2, 3, 0), (3, 4, 0)] {
+        let mut editor = ProfileEditor::create(&s, Capabilities::default());
+        editor.apply(Upscaling, Select(1)).unwrap();
+        editor.apply(FsrPreset, Select(2)).unwrap();
+        editor.apply(Upscaling, Select(index)).unwrap();
+        assert_eq!(editor.draft().fsr_preset, preset);
+        editor.confirm(&mut store, "host").unwrap();
+        let launch = s.effective_profile(&store, "host");
+        assert_eq!(
+            (
+                launch.upscaling_mode,
+                launch.fsr_preset,
+                launch.rcas_strength
+            ),
+            (mode, preset, 0.35)
+        );
+    }
+    assert_eq!(s.stream.fsr_preset, 0);
+    assert_eq!(s.stream.upscaling_mode, 0);
+}
+
+#[test]
 fn profile_only_fsr_and_manual_strength_rules() {
     let mut s = Settings::default();
     let mut e = ProfileEditor::create(&s, Capabilities::default());

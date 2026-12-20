@@ -490,7 +490,7 @@ mod ffi {
         FAIL.store(false, SeqCst);
         let mut renderer = open().unwrap();
         assert!(matches!(open(), Err(Error::DisplayBusy)));
-        renderer.set_filters(crate::profile_filters(2, 2, true, 0.35, true, 4.));
+        renderer.set_filters(crate::profile_filters(2, true, 0.35, true, 4.));
         let mut present = |uv: &[u8]| {
             renderer.present(
                 &[0; 4],

@@ -405,12 +405,7 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
         (DitheringStrength, Slide(v)) => {
             p.dithering_strength = 1. + if named { 9. * v } else { (9. * v).round() }
         }
-        (Upscaling, Select(i)) => {
-            p.upscaling_mode = MODES[i];
-            if named && i == 0 {
-                p.fsr_preset = 0;
-            }
-        }
+        (Upscaling, Select(i)) => p.upscaling_mode = MODES[i],
         (FsrPreset, Select(i)) => p.set_fsr_preset(i as i32),
         (Rcas, Toggle(v)) => p.rcas = v,
         (RcasStrength, Slide(v)) => p.rcas_strength = v,
@@ -501,15 +496,8 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
         (MouseSpeed, Slide(v)) => p.mouse_speed_multiplier = (v * 100.) as i32,
         _ => return Err(Error::Invalid),
     }
-    if named && matches!(f, Rcas | RcasStrength) && p.fsr_preset != 0 {
-        let mut expected = Profile::default();
-        expected.set_fsr_preset(p.fsr_preset);
-        if p.upscaling_mode != expected.upscaling_mode
-            || p.rcas != expected.rcas
-            || (p.rcas_strength - expected.rcas_strength).abs() >= 0.001
-        {
-            p.fsr_preset = 0;
-        }
+    if named && matches!(f, Upscaling | Rcas | RcasStrength) {
+        p.clear_mismatched_fsr_preset();
     }
     Ok(Effect::None)
 }
