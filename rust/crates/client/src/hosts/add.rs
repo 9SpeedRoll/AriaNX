@@ -45,6 +45,32 @@ impl AddInput {
     }
 }
 
+// mDNS omits the default port. Reuse the saved endpoint spelling for
+// library lookup, without changing the authority used for the probe or TLS.
+// Compare literal IPs or DNS labels only. Never infer identity via resolution,
+// a display name, a DNS search suffix or an IPv4-mapped address.
+fn saved_address(saved: &HostLibrary, address: &Address) -> Result<String> {
+    let ip = address.host().parse::<IpAddr>().ok();
+    let mut found = None;
+    for host in saved.list() {
+        let endpoint = host.endpoints.iter().find(|e| {
+            e.address.parse::<Address>().is_ok_and(|old| {
+                old.http_port() == address.http_port()
+                    && match ip {
+                        Some(ip) => old.host().parse::<IpAddr>() == Ok(ip),
+                        None => old.host().eq_ignore_ascii_case(address.host()),
+                    }
+            })
+        });
+        if let Some(endpoint) = endpoint {
+            if found.replace(&endpoint.address).is_some() {
+                return Err("Invalid or conflicting host address or identity".into());
+            }
+        }
+    }
+    Ok(found.cloned().unwrap_or_else(|| address.to_string()))
+}
+
 pub(crate) struct Addition {
     pub(crate) target: Target,
     pub(crate) host: Host,
@@ -134,7 +160,7 @@ impl Routes {
             };
             let mut endpoint = HostEndpoint {
                 label: label.into(),
-                address: address.to_string(),
+                address: saved_address(saved, &address)?,
                 priority: if candidates.len() == 1 {
                     c.priority
                 } else {
@@ -178,9 +204,8 @@ impl Routes {
                         // An unprobed fallback cannot select an existing client
                         // identity. A MAC alone can't authorize first-time pairing
                         // on a new address either. Verify the saved pin there.
-                        let known = old
-                            .connection_addresses()
-                            .contains(&primary.preferred_address());
+                        let answered = saved_address(saved, &primary.preferred_address().parse()?)?;
+                        let known = old.connection_addresses().contains(&answered.as_str());
                         if !known && (!old.matches(&primary) || !credentials::has_pin(&dir)?) {
                             return Err(
                                 "Pair at the saved address before adding an alternate".into()

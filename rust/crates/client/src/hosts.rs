@@ -1069,6 +1069,125 @@ mod tests {
         assert_eq!(add.host.endpoints[2].label, "Custom");
     }
 
+    // Public /serverinfo may mask the MAC until paired HTTPS is available.
+    struct Masked;
+    impl Transport for Masked {
+        fn send(&self, url: &str, _: &artemis_host::Request) -> Result<Vec<u8>> {
+            if url.starts_with("http://10.0.0.9:") {
+                return Err("unreachable".into());
+            }
+            Ok(include_str!("../../host/tests/server.xml")
+                .replace("00:01:02:03:04:05", "00:00:00:00:00:00")
+                .into_bytes())
+        }
+    }
+
+    #[test]
+    fn add_alias_reuses_the_saved_row_for_manual_and_discovered_hosts() {
+        let mesh = Mesh::fake(Manager::new(vec![]).unwrap());
+        let routes = mesh.routes();
+        for (stored, selected) in [
+            ("10.0.0.1:47989", "10.0.0.1"),
+            ("10.0.0.1", "10.0.0.1:47989"),
+            ("Studio.local:52000", "studio.LOCAL:52000"),
+            ("::1", "[0:0:0:0:0:0:0:1]:47989"),
+        ] {
+            let mut saved = HostLibrary::default();
+            let mut old = Host::default();
+            old.add_endpoint("Home", stored);
+            saved.upsert(old).unwrap();
+            let dir = Path::new(".")
+                .join("key")
+                .join(saved.list()[0].credential_id());
+            for input in [
+                AddInput::typed(selected).unwrap(),
+                AddInput::Selected(DiscoveryCandidate::direct(selected)),
+            ] {
+                let add = routes
+                    .check_add_with(
+                        input,
+                        &saved,
+                        Path::new("."),
+                        &Cancellation::default(),
+                        &Masked,
+                    )
+                    .unwrap();
+                assert_eq!(add.target.dir, dir, "{stored} vs {selected}");
+                assert_eq!(add.target.host.preferred_address(), selected);
+                assert_eq!(saved.upsert(add.host), Some(0));
+                assert_eq!(saved.list()[0].connection_addresses(), [stored]);
+                assert_eq!(saved.list()[0].endpoints[0].label, "Home");
+            }
+        }
+    }
+
+    #[test]
+    fn add_alias_preserves_ports_and_rejects_identity_conflicts() {
+        let mesh = Mesh::fake(Manager::new(vec![]).unwrap());
+        let routes = mesh.routes();
+        let mut saved = HostLibrary::default();
+        let mut old = Host {
+            mac: "00:01:02:03:04:05".into(),
+            ..Default::default()
+        };
+        old.add_endpoint("Local", "10.0.0.1");
+        saved.upsert(old).unwrap();
+        let check = |text: &str, saved: &HostLibrary| {
+            routes.check_add_with(
+                AddInput::typed(text).unwrap(),
+                saved,
+                Path::new("."),
+                &Cancellation::default(),
+                &Probe::default(),
+            )
+        };
+        assert!(check("10.0.0.1:47989", &saved).is_ok());
+        assert!(check("10.0.0.9,10.0.0.1:47989", &saved).is_ok());
+        assert!(check("10.0.0.2,10.0.0.1:47989", &saved).is_err());
+        // The same MAC cannot authorize first pairing on another port.
+        assert!(check("10.0.0.1:52000", &saved).is_err());
+        // With a masked MAC a different port denotes a separate endpoint.
+        let other = routes
+            .check_add_with(
+                AddInput::typed("10.0.0.1:52000").unwrap(),
+                &saved,
+                Path::new("."),
+                &Cancellation::default(),
+                &Masked,
+            )
+            .unwrap();
+        assert_eq!(saved.upsert(other.host), Some(1));
+        let mut conflict = HostLibrary::default();
+        let mut old = saved.list()[0].clone();
+        old.mac = "02:01:02:03:04:05".into();
+        conflict.upsert(old).unwrap();
+        assert!(check("10.0.0.1:47989", &conflict).is_err());
+    }
+
+    #[test]
+    fn add_alias_cannot_choose_between_legacy_slots_even_on_fallback() {
+        let mesh = Mesh::fake(Manager::new(vec![]).unwrap());
+        let mut saved = HostLibrary::default();
+        for address in ["10.0.0.1", "10.0.0.1:47989"] {
+            let mut row = Host::default();
+            row.add_endpoint("Local", address);
+            saved.upsert(row).unwrap();
+        }
+        assert_eq!(saved.list().len(), 2);
+        for text in ["10.0.0.1", "10.0.0.9,10.0.0.1:47989"] {
+            assert!(mesh
+                .routes()
+                .check_add_with(
+                    AddInput::typed(text).unwrap(),
+                    &saved,
+                    Path::new("."),
+                    &Cancellation::default(),
+                    &Masked,
+                )
+                .is_err());
+        }
+    }
+
     #[test]
     fn first_pairing_cannot_select_saved_credentials_via_fallback_or_mac() {
         let mesh = Mesh::fake(Manager::new(vec![]).unwrap());
