@@ -127,6 +127,7 @@ pub enum Effect {
     SaveCandidate(DiscoveryCandidate),
     Connect(usize),
     Pair(usize),
+    RetryForgotten(String),
     ReviewRoute {
         host: usize,
         endpoint: usize,
@@ -455,6 +456,35 @@ impl Browser {
         None
     }
 
+    /// Recovery is attached to the staged address, never a selected list row.
+    pub fn review_forgotten(&mut self, address: &str) -> bool {
+        if !matches!(self.page, Page::Hosts | Page::Discovery)
+            || self.prompt.is_some()
+            || address.is_empty()
+        {
+            return false;
+        }
+        self.prompt = Some(Prompt {
+            label: format!(
+                "Replace saved certificate for {}? Verify the PIN.",
+                view::label(address, 28)
+            ),
+            identity: String::new(),
+            favorite_host: None,
+            game_uuid: None,
+            profile: None,
+            effect: Effect::RetryForgotten(address.to_owned()),
+        });
+        true
+    }
+
+    pub fn reviewing_forgotten(&self) -> bool {
+        matches!(
+            self.prompt.as_ref().map(|p| &p.effect),
+            Some(Effect::RetryForgotten(_))
+        )
+    }
+
     /// The host worker has only inspected the route table. This confirmation
     /// is required before opening a tunnel or starting a pairing exchange.
     pub fn review_route(
@@ -497,6 +527,10 @@ impl Browser {
 
     fn confirm(&mut self, model: Model<'_>) -> Option<Effect> {
         let p = self.prompt.take()?;
+        if matches!(p.effect, Effect::RetryForgotten(_)) {
+            return (matches!(self.page, Page::Hosts | Page::Discovery) && model.apps.is_none())
+                .then_some(p.effect);
+        }
         let host = model.hosts.list().get(self.host)?;
         let info = model.apps.map(|s| s.info);
         let profile = model

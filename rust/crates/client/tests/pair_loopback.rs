@@ -61,3 +61,6 @@ fn cancellation_during_tls_confirmation_withholds_pin_and_unpairs() {
     assert!(token.cancelled());
     assert_eq!(result.unwrap_err().to_string(), "Pairing cancelled");
 }
+
+#[path = "pair_loopback/forgotten.rs"]
+mod forgotten;

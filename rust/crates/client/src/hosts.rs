@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 mod add;
 mod availability;
-pub(crate) use add::{AddInput, Addition};
+pub(crate) use add::{AddInput, AddOutcome, Addition, Forgotten, Recovered};
 mod reassociate;
 pub(crate) use reassociate::{RouteReview, VerifiedRoute};
 

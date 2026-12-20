@@ -112,6 +112,9 @@ fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
                 .unwrap_or_default();
             format!("Delete this profile?\n{name}")
         }
+        Effect::RetryForgotten(address) => format!(
+            "Replace the saved host certificate?\n{}\nVerify the PIN on the host.",label(address,64)
+        ),
         Effect::Pair(_) => "Pair again with this host?\nVerify the PIN on the host.".into(),
         Effect::VerifyRoute { address, provider, pair, .. } => format!(
             "Save this VPN route?\n{}  /  {}\n{}",

@@ -76,7 +76,7 @@ fn pair_request(http: &TcpListener, prefix: &str) -> (TcpStream, String) {
     )
 }
 
-fn exchange(http: &TcpListener, host: &Identity) -> CertificateDer<'static> {
+fn exchange(http: &TcpListener, host: &Identity, pin: &str) -> CertificateDer<'static> {
     let (mut socket, query) = pair_request(http, "phrase=getservercert&salt=");
     let (salt, pem) = query.split_once("&clientcert=").unwrap();
     let salt = decode(salt);
@@ -84,7 +84,7 @@ fn exchange(http: &TcpListener, host: &Identity) -> CertificateDer<'static> {
     let client = Certificate::from_pem(decode(pem)).unwrap();
     let key = Sha256::new()
         .chain_update(salt)
-        .chain_update(PIN)
+        .chain_update(pin)
         .finalize();
     let cipher = Aes128::new_from_slice(&key[..16]).unwrap();
     field(&mut socket, "plaincert", host.cert_pem());
@@ -170,7 +170,7 @@ pub enum Scenario {
 pub fn serve(http: TcpListener, https: TcpListener, server: Identity, scenario: Scenario) {
     let port = https.local_addr().unwrap().port();
     info(&mut accept(&http), port, false);
-    let client = exchange(&http, &server);
+    let client = exchange(&http, &server, PIN);
     let config = tls_config(&server, &client);
     let mut confirmation = tls(&https, &config);
     assert!(request(&mut confirmation, "pair") == "phrase=pairchallenge");
@@ -210,4 +210,38 @@ pub fn serve(http: TcpListener, https: TcpListener, server: Identity, scenario: 
     let mut switched = tls(&https, &tls_config(&replacement, &client));
     assert!(switched.read(&mut [0; 1]).is_err());
     assert!(switched.conn.peer_certificates().is_none());
+}
+
+/// Deliberately revoke the client's pairing or present a newly installed
+/// server certificate. A fresh pairing must reuse the existing client identity.
+pub fn serve_forgotten(
+    http: TcpListener,
+    https: TcpListener,
+    server: &Identity,
+    client: CertificateDer<'static>,
+    rotated: bool,
+    retry: std::sync::mpsc::Receiver<String>,
+) {
+    let port = https.local_addr().unwrap().port();
+    let config = tls_config(server, &client);
+    info(&mut accept(&http), port, false);
+    info(&mut accept(&http), port, false);
+    if rotated {
+        let mut switched = tls(&https, &config);
+        assert!(switched.read(&mut [0; 1]).is_err());
+        assert!(switched.conn.peer_certificates().is_none());
+    } else {
+        info(&mut tls(&https, &config), port, false);
+    }
+    let Ok(pin) = retry.recv_timeout(std::time::Duration::from_secs(15)) else {
+        return;
+    };
+    info(&mut accept(&http), port, false);
+    info(&mut accept(&http), port, false);
+    assert_eq!(exchange(&http, server, &pin), client);
+    let mut confirmation = tls(&https, &config);
+    assert!(request(&mut confirmation, "pair") == "phrase=pairchallenge");
+    reply(&mut confirmation, ACK);
+    info(&mut accept(&http), port, false);
+    info(&mut tls(&https, &config), port, true);
 }

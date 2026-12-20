@@ -2,7 +2,7 @@
 //! streaming and web applets. The browser owns navigation and confirmations.
 use crate::control::{Connected, Result};
 use crate::desktop::Desktop;
-use crate::hosts::{AddInput, Addition, Applications, Library};
+use crate::hosts::{AddInput, AddOutcome, Addition, Applications, Forgotten, Library, Recovered};
 use crate::pair::{generate_pin, Cancellation};
 use artemis_discovery::wol::{Broadcast, WakeOnLanOverridesStore};
 pub use artemis_discovery::DiscoveryCandidate;
@@ -51,6 +51,8 @@ enum Reply {
     Shortcut,
     Found(Host),
     CheckAdd(Box<Addition>),
+    Forgotten(Box<Forgotten>),
+    Recovered(Box<Recovered>),
     Discovered(Vec<DiscoveryCandidate>, Vec<Subnet>),
     Checked(usize, artemis_host_ui::HostStatus),
     Paired(usize),
@@ -77,6 +79,7 @@ pub struct Console {
     art: crate::art::ArtWorker,
     shortcut: Option<crate::launch_links::Pending>,
     route_review: Option<Box<crate::hosts::RouteReview>>,
+    forgotten: Option<Box<Forgotten>>,
     library: Library,
     browser: Browser,
     apps: Option<Box<Applications>>,
@@ -127,6 +130,7 @@ impl Console {
             art: crate::art::ArtWorker::new(library.home()),
             shortcut: None,
             route_review: None,
+            forgotten: None,
             library,
             browser: Browser::default(),
             apps: None,
@@ -226,7 +230,8 @@ impl Console {
         .then_some((ip, mask));
         if old != self.network {
             self.browser.clear_status();
-            if self.watched.is_some() {
+            if self.watched.is_some() || self.forgotten.is_some() {
+                self.forgotten = None;
                 self.expire_connection();
                 // update_network can run between hit testing the old app grid
                 // and input dispatch. Do not reinterpret that tap on Hosts.
@@ -592,8 +597,23 @@ impl Console {
                     |pin| format!("Enter {pin} on the host.    B  Cancel"),
                 );
                 self.start(message, move |cancel| {
-                    Ok(Reply::Found(addition.authenticate(pin, cancel)?))
+                    Ok(match addition.authenticate(pin, cancel)? {
+                        AddOutcome::Host(host) => Reply::Found(host),
+                        AddOutcome::Review(review) => Reply::Forgotten(review),
+                    })
                 })?;
+            }
+            Reply::Forgotten(review) => {
+                review.check(&self.library)?;
+                if !self.browser.review_forgotten(review.address()) {
+                    return Err("Please add the host again.".into());
+                }
+                self.forgotten = Some(review);
+                self.message = "Could not verify host".into();
+            }
+            Reply::Recovered(recovered) => {
+                self.browser.saved(recovered.save(&mut self.library)?);
+                self.message = "Saved host".into();
             }
             Reply::Discovered(candidates, subnets) => {
                 self.browser.discovered_with_subnets(candidates, subnets)
@@ -788,6 +808,9 @@ impl Console {
         if let Some(effect) = effect {
             return self.dispatch(effect);
         }
+        if !self.browser.reviewing_forgotten() {
+            self.forgotten = None;
+        }
         if previous != self.browser.page()
             && self.browser.page() == artemis_host_ui::Page::HostOptions
         {
@@ -823,6 +846,18 @@ impl Console {
             }
             Effect::Connect(i) => self.connect(i, false)?,
             Effect::Pair(i) => self.connect(i, true)?,
+            Effect::RetryForgotten(address) => {
+                let review = self.forgotten.take().ok_or("Please add the host again.")?;
+                if review.address() != address {
+                    return Err("Host address changed".into());
+                }
+                review.check(&self.library)?;
+                let pin = generate_pin()?;
+                self.start(
+                    format!("Enter {pin} on the host.    B  Cancel"),
+                    move |cancel| Ok(Reply::Recovered(Box::new(review.pair(&pin, cancel)?))),
+                )?;
+            }
             Effect::ImportIdentity { host, source } => {
                 self.library.import_identity(host, source)?;
                 self.message = "Identity imported. Choose Connect to pair with a PIN.".into();

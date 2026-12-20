@@ -6,6 +6,15 @@ use std::sync::Arc;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+#[derive(Debug)]
+pub(crate) struct PairingRequired;
+impl std::fmt::Display for PairingRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pairing required")
+    }
+}
+impl std::error::Error for PairingRequired {}
+
 /// A backend must reject untrusted TLS peers, all non-2xx statuses, redirects, oversized bodies
 /// and timeouts. Neither request URLs nor response contents should be logged.
 pub trait Transport {
@@ -252,7 +261,7 @@ impl Endpoint {
         )?;
         let info = host::parse_server_info(&xml)?;
         if !info.paired {
-            return Err("Pairing required".into());
+            return Err(PairingRequired.into());
         }
         Ok(Connected {
             endpoint: self.clone(),

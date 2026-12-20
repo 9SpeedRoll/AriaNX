@@ -76,8 +76,25 @@ pub fn load_or_create(dir: &Path) -> Result<Identity> {
     Ok(identity)
 }
 
+// Serialize comparison and publication with all client pin writes, including
+// a concurrent ordinary pairing. Settings' storage lock covers individual I/O.
+static PIN_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Commit only the authenticated server leaf returned by successful pairing.
 pub fn save_pin(dir: &Path, der: &[u8]) -> Result<()> {
+    let _write = PIN_WRITE.lock().map_err(|_| "Pin store unavailable")?;
+    write_pin(dir, der)
+}
+
+pub(crate) fn replace_pin_if(dir: &Path, expected: &[u8], der: &[u8]) -> Result<()> {
+    let _write = PIN_WRITE.lock().map_err(|_| "Pin store unavailable")?;
+    if load_pin(dir)? != expected {
+        return Err("Saved pin changed. Please add the host again.".into());
+    }
+    write_pin(dir, der)
+}
+
+fn write_pin(dir: &Path, der: &[u8]) -> Result<()> {
     if der.is_empty() || der.len() as u64 > MAX_FILE {
         return Err("Invalid host certificate length".into());
     }

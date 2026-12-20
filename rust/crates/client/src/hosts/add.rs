@@ -1,8 +1,10 @@
 //! Explicit AddHostTab actions. Stage the address list in memory until a PIN
 //! or an already pinned HTTPS connection has authenticated the responding endpoint.
 use super::*;
+mod retry;
 use artemis_host_ui::Subnet;
 use artemis_remote::{matches_allowed_ips, subnet_shortcuts};
+pub(crate) use retry::{Forgotten, Recovered};
 use std::{collections::HashSet, net::Ipv4Addr};
 
 pub(crate) enum AddInput {
@@ -46,6 +48,12 @@ impl AddInput {
 pub(crate) struct Addition {
     pub(crate) target: Target,
     pub(crate) host: Host,
+    forgotten_slot: bool,
+}
+
+pub(crate) enum AddOutcome {
+    Host(Host),
+    Review(Box<Forgotten>),
 }
 
 impl Routes {
@@ -184,7 +192,15 @@ impl Routes {
                         dir,
                         routes: self.clone(),
                     };
-                    return Ok(Addition { target, host });
+                    // A non-responding first address must never lend its
+                    // forgotten credential slot to a fallback during re-pair.
+                    let forgotten_slot = index == saved.list().len()
+                        && target.host.preferred_address() == host.preferred_address();
+                    return Ok(Addition {
+                        target,
+                        host,
+                        forgotten_slot,
+                    });
                 }
                 Err(e) => {
                     tunnel |= e.is::<TunnelOwned>();
@@ -203,11 +219,24 @@ impl Addition {
         mut self,
         pin: Option<String>,
         cancel: Cancellation,
-    ) -> Result<Host> {
+    ) -> Result<AddOutcome> {
         if let Some(pin) = pin {
             self.target.pair(&pin, cancel)?;
         } else {
-            let verified = self.target.connect_cancellable(&cancel)?;
+            let old = self
+                .forgotten_slot
+                .then(|| credentials::load_pin(&self.target.dir))
+                .transpose()?;
+            let verified = match self.target.connect_cancellable(&cancel) {
+                Ok(verified) => verified,
+                Err(error) => {
+                    cancel.check()?;
+                    if let Some(pin) = old.filter(|_| retry::can_review(error.as_ref())) {
+                        return Ok(AddOutcome::Review(Box::new(Forgotten::new(self, pin)?)));
+                    }
+                    return Err(error);
+                }
+            };
             let info = verified.info();
             if let (Some(probed), Some(authenticated)) = (
                 normalize_mac_address(&self.target.host.mac),
@@ -222,6 +251,6 @@ impl Addition {
             self.host.hostname = info.hostname.clone();
         }
         self.target.routes.manager()?;
-        Ok(self.host)
+        Ok(AddOutcome::Host(self.host))
     }
 }
