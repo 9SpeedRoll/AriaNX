@@ -1,5 +1,10 @@
-// Run the staged implementation in a separate process. No send thread, peer
-// or socket is needed. Polling one item makes queue pressure deterministic.
+// Run the staged implementation synchronously without a peer or socket.
+// Substitute the control transport and clock only in this translation unit.
+#define sendInputPacketOnControlStream fixtureSend
+#define flushInputOnControlStream fixtureFlush
+#define isControlDataInTransit fixturePending
+#define PltGetMillis fixtureMillis
+#define PltSleepMs fixtureSleep
 #include "ArtemisInputStream.c"
 
 #define CHECK(condition) do { if (!(condition)) { \
@@ -28,11 +33,76 @@ static int arrival(void) {
     return LiSendControllerArrivalEvent(0, 1, 0, A_FLAG, 0);
 }
 
+enum stop_at { BEFORE_TEXT, WAIT_ACK, SETTLING, BETWEEN_POINTS, AFTER_TEXT };
+static enum stop_at stopAt;
+static uint64_t elapsed;
+static int flushes, releases, points;
+static bool unexpected;
+
+uint64_t fixtureMillis(void) { return elapsed; }
+void fixtureFlush(void) { flushes++; }
+bool fixturePending(void) { return stopAt == WAIT_ACK; }
+
+void fixtureSleep(int ms) {
+    elapsed += ms;
+    if (stopAt == WAIT_ACK || stopAt == SETTLING) {
+        LbqSignalQueueDrain(&packetQueue);
+    }
+}
+
+int fixtureSend(unsigned char* data, int length, uint8_t channel, uint32_t flags, bool more) {
+    uint32_t magic = ((PNV_INPUT_HEADER)data)->magic;
+    if (magic == LE32(KEY_UP_EVENT_MAGIC)) {
+        releases++;
+        LbqSignalQueueDrain(&packetQueue);
+    }
+    else if (magic == LE32(UTF8_TEXT_EVENT_MAGIC)) {
+        const char* text = ((PNV_UNICODE_PACKET)data)->text;
+        if (releases || elapsed < 50 || (points == 0
+            ? (length != sizeof(NV_INPUT_HEADER) + 2 || memcmp(text, "\xc3\xa9", 2))
+            : (length != sizeof(NV_INPUT_HEADER) + 1 || *text != 'x'))) {
+            unexpected = true;
+        }
+        points++;
+        if (stopAt == BETWEEN_POINTS) {
+            LbqSignalQueueDrain(&packetQueue);
+        }
+    }
+    else {
+        unexpected = true;
+    }
+    return 0;
+}
+
+static int unicodeDrain(enum stop_at when, int expectedPoints, uint64_t expectedDelay) {
+    begin();
+    encryptedControlStream = true;
+    stopAt = when;
+    elapsed = flushes = releases = points = 0;
+    unexpected = false;
+    CHECK(LiSendUtf8TextEvent("\xc3\xa9x", 3) == LBQ_SUCCESS);
+    CHECK(LiSendKeyboardEvent(65, KEY_ACTION_UP, 0) == LBQ_SUCCESS);
+    if (when == BEFORE_TEXT) {
+        LbqSignalQueueDrain(&packetQueue);
+    }
+    inputSendThreadProc(NULL);
+    CHECK(!unexpected && flushes == (when != BEFORE_TEXT));
+    CHECK(elapsed == expectedDelay && points == expectedPoints);
+    CHECK(releases == 1 && packetQueue.currentSize == 0);
+    end();
+    return 0;
+}
+
 int main(void) {
     void* head = NULL;
     PPACKET_HOLDER first;
     AppVersionQuad[0] = 7;
     AppVersionQuad[3] = -1;
+    CHECK(unicodeDrain(BEFORE_TEXT, 0, 0) == 0);
+    CHECK(unicodeDrain(WAIT_ACK, 0, 5) == 0);
+    CHECK(unicodeDrain(SETTLING, 0, 5) == 0);
+    CHECK(unicodeDrain(BETWEEN_POINTS, 1, 50) == 0);
+    CHECK(unicodeDrain(AFTER_TEXT, 2, 50) == 0);
     begin();
     CHECK(LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_MOUSE_LEFT) == LBQ_SUCCESS);
     CHECK(state(1, A_FLAG, 0) == LBQ_SUCCESS);

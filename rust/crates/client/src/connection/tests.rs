@@ -1,6 +1,98 @@
 use super::*;
 use artemis_stream::{Controller, Fragment};
 
+#[test]
+fn stop_pumps_on_caller_until_owner_returns_and_joins_once() {
+    let cancel = Cancellation::default();
+    let token = cancel.clone();
+    let (tx, rx) = Sender::channel();
+    let (tick, pumped) = mpsc::channel();
+    let owner = std::thread::spawn(move || -> Result<()> {
+        pumped.recv_timeout(Duration::from_secs(2))?;
+        assert!(token.cancelled());
+        assert!(matches!(
+            rx.rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+        Err("owner failure".into())
+    });
+    let caller = std::thread::current().id();
+    let mut connection = Connection {
+        status: Arc::new(AtomicI32::new(-1)),
+        cancel,
+        interrupt: Startup::new().interrupt_handle(),
+        commands: Some(tx),
+        events: mpsc::sync_channel(EVENT_CAPACITY).1,
+        feedback: Arc::new(Feedback::new()),
+        ready: Arc::new(OnceLock::new()),
+        lost: Arc::new(OnceLock::new()),
+        owner: Some(owner),
+    };
+    let result = connection.stop_with_pump(|| {
+        assert_eq!(std::thread::current().id(), caller);
+        let _ = tick.send(());
+    });
+    assert_eq!(result.unwrap_err().to_string(), "owner failure");
+    assert!(connection.owner.is_none());
+    connection
+        .stop_with_pump(|| panic!("already joined"))
+        .unwrap();
+}
+
+#[test]
+fn full_event_fifo_preserves_latest_motor_and_sensor_stops() {
+    let (tx, rx) = mpsc::sync_channel(EVENT_CAPACITY);
+    let feedback = Feedback::new();
+    for _ in 0..EVENT_CAPACITY {
+        feedback.report(&tx, Event::Started);
+    }
+    let states = |controller, value| {
+        [
+            Event::Rumble {
+                controller,
+                low: value,
+                high: value,
+            },
+            Event::TriggerRumble {
+                controller,
+                left: value,
+                right: value,
+            },
+            Event::MotionRate {
+                controller,
+                kind: 1,
+                hz: value,
+            },
+            Event::MotionRate {
+                controller,
+                kind: 2,
+                hz: value,
+            },
+        ]
+    };
+    for value in (0..=128).rev() {
+        for event in states(0, value) {
+            feedback.report(&tx, event);
+        }
+    }
+    for event in states(15, 3).into_iter().chain(states(u16::MAX, 5)) {
+        feedback.report(&tx, event);
+    }
+    feedback.report(
+        &tx,
+        Event::MotionRate {
+            controller: 0,
+            kind: 3,
+            hz: 99,
+        },
+    );
+    assert_eq!(rx.try_iter().count(), EVENT_CAPACITY);
+    let expected = states(0, 0).into_iter().chain(states(15, 3));
+    assert_eq!(feedback.drain().next(), Some(states(0, 0)[0]));
+    assert!(feedback.drain().eq(expected.skip(1)));
+    assert_eq!(feedback.drain().next(), None);
+}
+
 fn key(pressed: bool) -> Command {
     Command::Input(Input::Key {
         code: 65,

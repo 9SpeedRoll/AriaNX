@@ -108,6 +108,49 @@ string(REPLACE "    // Send a MC event just in case"
 
     // Send a MC event just in case" input "${input}")
 
+# stopInputStream drains the queue without interrupting the sender. A pending
+# Unicode packet must not wait forever for an ACK or delay later releases.
+# Read the drain flag under the same mutex used by LbqSignalQueueDrain.
+set(helper [=[
+static bool artemisTextCancelled(void) {
+    PltLockMutex(&packetQueue.mutex);
+    bool stopping = packetQueue.draining || packetQueue.shutdown;
+    PltUnlockMutex(&packetQueue.mutex);
+    return stopping || PltIsThreadInterrupted(&inputSendThread);
+}
+
+]=])
+string(REPLACE "static void inputSendThreadProc("
+    "${helper}static void inputSendThreadProc(" input "${input}")
+string(FIND "${input}" "            flushInputOnControlStream();
+            while (!PltIsThreadInterrupted(&inputSendThread) && isControlDataInTransit()) {" begin)
+string(FIND "${input}" "                uint32_t codePointLength;" end)
+string(FIND "${input}" "static bool artemisTextCancelled(" helper_pos)
+if(helper_pos LESS 0 OR begin LESS 0 OR end LESS_EQUAL begin)
+    message(FATAL_ERROR "Missing pinned Unicode send path")
+endif()
+string(SUBSTRING "${input}" 0 ${begin} before)
+string(SUBSTRING "${input}" ${end} -1 after)
+set(wait_text [=[
+            if (!artemisTextCancelled()) {
+                flushInputOnControlStream();
+                while (!artemisTextCancelled() && isControlDataInTransit()) {
+                    PltSleepMs(5);
+                }
+
+                // Preserve the GFE processing delay during normal playback.
+                uint64_t start = PltGetMillis();
+                while (!artemisTextCancelled() && PltGetMillis() - start < 50) {
+                    PltSleepMs(5);
+                }
+            }
+
+            // Cancel between complete code points, then free the holder once
+            // and continue draining any queued releases.
+            while (i < totalLength && !artemisTextCancelled()) {
+]=])
+set(input "${before}${wait_text}${after}")
+
 # Refuse a mix of the new connection owner and the unsafe stock input queue.
 string(PREPEND conn "#define LiStartConnection ArtemisStartConnection\n#define initializeInputStream ArtemisInitializeInputStream\n")
 string(PREPEND input "#define initializeInputStream ArtemisInitializeInputStream\n")

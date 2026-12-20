@@ -12,7 +12,7 @@ use artemis_stream::{
     OpusConfig, Startup, TouchPhase, VideoFormat, VideoRenderer, UNSUPPORTED,
 };
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -179,12 +179,63 @@ impl Receiver {
     }
 }
 
+const EVENT_CAPACITY: usize = 64;
+// common-c has 16 controller slots. Each has two motor pairs and two sensors.
+const FEEDBACK_SLOTS: usize = 16 * 4;
+
+// Controller feedback describes the desired state. In particular, a stop
+// must supersede any unconsumed start even when the event FIFO is full.
+struct Feedback(Mutex<[Option<Event>; FEEDBACK_SLOTS]>);
+
+impl Feedback {
+    fn new() -> Self {
+        Self(Mutex::new([None; FEEDBACK_SLOTS]))
+    }
+
+    fn report(&self, events: &mpsc::SyncSender<Event>, event: Event) {
+        let (controller, index) = match event {
+            Event::Rumble { controller, .. } => (controller, 0),
+            Event::TriggerRumble { controller, .. } => (controller, 1),
+            Event::MotionRate {
+                controller,
+                kind: 1,
+                ..
+            } => (controller, 2),
+            Event::MotionRate {
+                controller,
+                kind: 2,
+                ..
+            } => (controller, 3),
+            Event::MotionRate { .. } => return,
+            _ => {
+                let _ = events.try_send(event);
+                return;
+            }
+        };
+        let mut slots = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = slots.get_mut(usize::from(controller) * 4 + index) {
+            *slot = Some(event);
+        }
+    }
+
+    fn drain(&self) -> impl Iterator<Item = Event> + '_ {
+        // Visit each slot at most once per frame. Never hold the lock while
+        // the application handles an event, or discard unvisited slots.
+        let mut remaining = 0..FEEDBACK_SLOTS;
+        std::iter::from_fn(move || {
+            let mut slots = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            remaining.find_map(|i| slots[i].take())
+        })
+    }
+}
+
 pub struct Connection {
     status: Arc<AtomicI32>,
     cancel: Cancellation,
     interrupt: InterruptHandle,
     commands: Option<Sender>,
     events: mpsc::Receiver<Event>,
+    feedback: Arc<Feedback>,
     ready: Arc<OnceLock<u32>>,
     lost: Arc<OnceLock<i32>>,
     owner: Option<JoinHandle<Result<()>>>,
@@ -203,7 +254,9 @@ impl Connection {
         let cancel = Cancellation::default();
         let token = cancel.clone();
         let (tx, commands) = Sender::channel();
-        let (report, events) = mpsc::sync_channel(64);
+        let (report, events) = mpsc::sync_channel(EVENT_CAPACITY);
+        let feedback = Arc::new(Feedback::new());
+        let pending = feedback.clone();
         // These notifications cannot be lost even if the UI is behind.
         let ready = Arc::new(OnceLock::new());
         let connected = ready.clone();
@@ -232,7 +285,7 @@ impl Connection {
                     if let Event::Status(value) = event {
                         quality.store(value, Ordering::Relaxed);
                     }
-                    let _ = report.try_send(event);
+                    pending.report(&report, event);
                 },
             )?;
             let _ = connected.set(stream.host_features());
@@ -262,6 +315,7 @@ impl Connection {
             interrupt,
             commands: Some(tx),
             events,
+            feedback,
             ready,
             lost,
             owner: Some(owner),
@@ -284,8 +338,12 @@ impl Connection {
         self.owner.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
+    /// Controller events yield the latest state per motor pair or sensor.
     pub fn events(&self) -> impl Iterator<Item = Event> + '_ {
-        self.events.try_iter()
+        self.events
+            .try_iter()
+            .take(EVENT_CAPACITY)
+            .chain(self.feedback.drain())
     }
 
     pub fn send(&self, command: Command) -> bool {
@@ -297,9 +355,20 @@ impl Connection {
     /// Drop the only sender. The owner gives releases one shared retry budget.
     /// Cancelling startup interrupts both the control plane and RTSP handshake.
     pub fn stop(&mut self) -> Result<()> {
+        self.stop_with_pump(|| {})
+    }
+
+    /// Cancel startup or playback and service the application on the calling
+    /// thread until the owner finishes. Keep pumping lightweight. Even on an
+    /// applet exit request we must join before releasing session resources.
+    pub fn stop_with_pump(&mut self, mut pump: impl FnMut()) -> Result<()> {
         self.cancel.cancel();
         self.interrupt.interrupt();
         self.commands.take();
+        while !self.finished() {
+            pump();
+            std::thread::sleep(Duration::from_millis(4));
+        }
         if let Some(owner) = self.owner.take() {
             owner
                 .join()
