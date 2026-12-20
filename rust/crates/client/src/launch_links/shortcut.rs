@@ -102,11 +102,22 @@ fn open(path: &Path) -> io::Result<(File, Layout)> {
     Ok((file, layout))
 }
 
+fn shortcut_stem(credential: &str, app_id: i32) -> String {
+    // HostLibrary supplies a validated 64-character hex credential ID.
+    format!("{SHORTCUT_PREFIX}{}-{app_id}", &credential[..16])
+}
+
 /// Read only on a normal hbmenu startup with argc == 1. The record is as
 /// untrusted as argv. Opening a shortcut never authorizes pairing or a new host.
 pub fn from_forwarder(source: &Path, hosts: &HostLibrary) -> Option<Pending> {
     let (file, layout) = open(source).ok()?;
-    read_record(file, layout, hosts)
+    let pending = read_record(file, layout, hosts)?;
+    // A launcher retains the exported path even if two valid shortcuts
+    // trade places on the SD card. Check both components against the record.
+    let stem = shortcut_stem(&pending.credential, pending.request.app_id);
+    let directory = source.parent()?.file_name()?.to_str()?;
+    let filename = source.file_name()?.to_str()?.strip_suffix(".nro")?;
+    (directory == stem && filename == stem).then_some(pending)
 }
 
 fn read_record(mut file: File, layout: Layout, hosts: &HostLibrary) -> Option<Pending> {
@@ -298,7 +309,7 @@ fn write_forwarder(
         assets[i + 8..i + 16].copy_from_slice(&size.to_le_bytes());
         offset += size;
     }
-    let stem = format!("{SHORTCUT_PREFIX}{}-{}", &credential[..16], app.id);
+    let stem = shortcut_stem(&credential, app.id);
     // An existing launcher can start this copy with argc == 1, just like
     // hbmenu. This preserves credential and UUID binding, even for names
     // that can't be represented by legacy --appname arguments. The manifest
@@ -507,7 +518,11 @@ mod tests {
     fn version_one_launch_urls_still_open_and_reject_a_conflicting_running_uuid() {
         let scratch = Scratch::new("legacy");
         let (hosts, app) = sample();
-        let source = fixture(&scratch.0);
+        let stem = format!("Aria-Rust-{}-42", &hosts.list()[0].credential_id()[..16]);
+        let dir = scratch.0.join(&stem);
+        fs::create_dir(&dir).unwrap();
+        let source = dir.join(format!("{stem}.nro"));
+        fs::rename(fixture(&scratch.0), &source).unwrap();
         let url = super::super::forwarder(&hosts, 0, &app).unwrap().url;
         let mut file = File::options().append(true).open(&source).unwrap();
         file.write_all(b"ArtemisShortcut1").unwrap();
@@ -587,6 +602,42 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert_eq!(fs::read(&source).unwrap(), before);
+    }
+
+    #[test]
+    fn shortcut_record_must_match_its_host_and_app_path() {
+        let scratch = Scratch::new("swapped");
+        let (mut hosts, app) = sample();
+        hosts
+            .upsert(Host {
+                address: "den.local".into(),
+                ..Host::default()
+            })
+            .unwrap();
+        let source = fixture(&scratch.0);
+        let shortcut = |host, app| {
+            let path = create_forwarder(&source, &scratch.0, &hosts, host, app, None).unwrap();
+            let pending = from_forwarder(&path, &hosts).unwrap();
+            assert_eq!((pending.host(), pending.request.app_id), (host, app.id));
+            path
+        };
+        let original = shortcut(0, &app);
+        let other_app = App {
+            id: app.id + 1,
+            ..app.clone()
+        };
+        for other in [shortcut(1, &app), shortcut(0, &other_app)] {
+            fs::copy(&other, &original).unwrap();
+            assert!(from_forwarder(&original, &hosts).is_none());
+
+            // Also reject a matching filename in the wrong folder and vice versa.
+            let wrong_dir = original.with_file_name(other.file_name().unwrap());
+            let wrong_file = other.with_file_name(original.file_name().unwrap());
+            for path in [wrong_dir, wrong_file] {
+                fs::copy(&other, &path).unwrap();
+                assert!(from_forwarder(&path, &hosts).is_none());
+            }
+        }
     }
 
     #[test]
