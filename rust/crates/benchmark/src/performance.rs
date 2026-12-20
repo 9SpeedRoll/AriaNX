@@ -1,5 +1,5 @@
 use crate::StreamSnapshot;
-use artemis_video::{presentation::ScaleMode, stats::DecodeStats};
+use artemis_video::{presentation::ScaleMode, stats::FrameCounters};
 
 pub fn normalize_wifi_signal(level: i32) -> f32 {
     level.clamp(0, 3) as f32 / 3.0
@@ -88,13 +88,14 @@ impl StreamSnapshot {
 /// One instance per session. Compute loss since the previous UI refresh.
 #[derive(Default)]
 pub struct PerformanceLite {
-    previous: DecodeStats,
+    previous: FrameCounters,
 }
 
 impl PerformanceLite {
     pub fn refresh(&mut self, snapshot: &StreamSnapshot, settings: DisplaySettings) -> LiteStatus {
-        let loss = snapshot.decode.loss_percent_since(&self.previous);
-        self.previous = snapshot.decode;
+        let counters = snapshot.decode.performance_counters();
+        let loss = counters.loss_percent_since(self.previous);
+        self.previous = counters;
         snapshot.lite_status(settings, loss)
     }
 }

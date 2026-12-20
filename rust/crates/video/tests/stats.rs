@@ -63,6 +63,29 @@ fn decode_windows_include_loss_and_retain_previous_timing_averages() {
 }
 
 #[test]
+fn performance_cache_and_aligned_diagnostics_have_distinct_burst_denominators() {
+    let mut decoder = DecoderStats::new(60);
+    let mut window = |start: u64, numbers: &[u32]| {
+        for &n in numbers {
+            decoder.received(ms(start), n, 1200, 1);
+        }
+        decoder
+            .decoded(ms(start + 250), numbers.len() as u32, 2500)
+            .unwrap()
+    };
+    let first = window(0, &[1, 3, 4, 5]);
+    let second = window(250, &[7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    let third = window(500, &[17]);
+    near(third.loss_percent_since(&first), 200. / 12.);
+    let [a, b, c] = [first, second, third].map(|d| d.performance_counters());
+    assert_eq!([a.received, b.received, c.received], [0, 4, 13]);
+    assert_eq!([a.dropped, b.dropped, c.dropped], [1, 2, 3]);
+    near(b.loss_percent_since(a), 20.);
+    near(c.loss_percent_since(b), 10.);
+    near(c.loss_percent_since(a), 200. / 15.);
+}
+
+#[test]
 fn loss_deltas_use_received_and_dropped_counts_from_the_same_window() {
     let mut d = DecoderStats::new(60);
     d.received(ms(0), 1, 100, 0);

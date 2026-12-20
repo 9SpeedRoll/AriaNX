@@ -6,7 +6,9 @@ use artemis_overlay::{Overlay, Page};
 use artemis_playback::telemetry::{Link, Metrics, RuntimeMetadata};
 use std::collections::VecDeque;
 
-const POINTS: usize = 60;
+mod graph;
+
+const POINTS: usize = 30;
 type Color = [u8; 4];
 const WHITE: Color = [250, 249, 255, 255];
 const MUTED: Color = [189, 186, 205, 255];
@@ -45,7 +47,7 @@ pub struct Hud {
 }
 
 impl Hud {
-    /// Record at most 15 seconds of history, including while the menu is closed.
+    /// Keep the last 30 refreshes, including while the menu is closed.
     pub fn observe(&mut self, now_ms: u64, metrics: &Metrics) {
         if self
             .time
@@ -54,8 +56,14 @@ impl Hud {
             return;
         }
         self.time = Some(now_ms);
-        self.sample = *metrics;
+        // A stalled decoder can keep reporting the previous window's loss.
+        // PerformanceTab measures the counter deltas between HUD refreshes.
         let decode = metrics.snapshot.decode;
+        let loss = decode
+            .performance_counters()
+            .loss_percent_since(self.sample.snapshot.decode.performance_counters());
+        self.sample = *metrics;
+        self.sample.frame_loss_percent = loss;
         if self.history.len() == POINTS {
             self.history.pop_front();
         }
@@ -251,30 +259,14 @@ impl Hud {
                 .draw(f, [596, y + 13, 126], title, 19, WHITE, false);
             self.labels
                 .draw(f, [1082, y + 13, 134], &number, 20, color, true);
-            f.fill_rect([726, y, 354, 44], [20, 19, 32, 255]);
-            f.fill_rect([726, y + 22, 354, 1], RULE);
-            if i == 2 && !matches!(link, Link::Wifi(_)) {
-                continue;
-            }
-            for (n, point) in self.history.iter().enumerate() {
-                let level = if i == 2 {
+            let levels = self.history.iter().map(|point| {
+                if i == 2 {
                     point[i]
                 } else {
                     normalize_fps(point[i], self.target_fps)
-                };
-                let h = (level * 38.0).round() as usize;
-                if h > 0 {
-                    f.fill_rect(
-                        [
-                            729 + (POINTS - self.history.len() + n) * 35 / 6,
-                            y + 41 - h,
-                            4,
-                            h,
-                        ],
-                        color,
-                    );
                 }
-            }
+            });
+            graph::draw(f, y, color, levels);
         }
         let mut row = |x, y, caption: &str, detail: String| {
             self.labels.draw(f, [x, y, 136], caption, 18, MUTED, false);

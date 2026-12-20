@@ -25,6 +25,7 @@ impl StreamSnapshot {
         let p = self.pipeline;
         let present = p.first_present?;
         let d = self.decode;
+        let frames = d.performance_counters();
         let q = self.queue;
         let ms = |t: Duration| (t.as_secs_f64() * 1000.0) as f32;
         let prefer = |v: f64, fallback: f64| if v > 0.0 { v as f32 } else { fallback as f32 };
@@ -53,8 +54,8 @@ impl StreamSnapshot {
                 first_present_ms: Some(ms(present)),
             },
             counters: Counters {
-                received_frames: d.total_received_frames,
-                network_dropped_frames: d.network_dropped_frames,
+                received_frames: frames.received,
+                network_dropped_frames: frames.dropped,
                 queue_underflows: q.empty,
                 queue_skipped_frames: q.dropped(),
                 queue_overflow_drops: q.overflow,

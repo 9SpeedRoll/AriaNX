@@ -26,25 +26,54 @@ pub struct DecodeStats {
     pub network_dropped_frames: u64,
     /// Cumulative through the same window as network_dropped_frames.
     pub total_received_frames: u64,
+    /// Frames in the most recently completed decoder window.
+    pub current_received_frames: u64,
     pub current: DecodeAverages,
     /// As in FFmpegVideoDecoder, cached session averages cover prior windows.
     pub session: DecodeAverages,
 }
 
-impl DecodeStats {
-    /// Performance tab loss between two samples. Use a default previous
-    /// sample when there is no baseline yet.
-    pub fn loss_percent_since(&self, previous: &Self) -> f64 {
-        if previous.total_received_frames == 0 && previous.network_dropped_frames == 0 {
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameCounters {
+    pub received: u64,
+    pub dropped: u64,
+}
+
+impl FrameCounters {
+    /// A zero baseline, an idle interval or both counters resetting implies no loss.
+    pub fn loss_percent_since(self, previous: Self) -> f64 {
+        if previous.received == 0 && previous.dropped == 0 {
             return 0.0;
         }
-        let received = self
-            .total_received_frames
-            .saturating_sub(previous.total_received_frames);
-        let lost = self
-            .network_dropped_frames
-            .saturating_sub(previous.network_dropped_frames);
+        let received = self.received.saturating_sub(previous.received);
+        let lost = self.dropped.saturating_sub(previous.dropped);
         100.0 * lost as f64 / (received as f64 + lost as f64).max(1.0)
+    }
+}
+
+impl DecodeStats {
+    fn counters(&self) -> FrameCounters {
+        FrameCounters {
+            received: self.total_received_frames,
+            dropped: self.network_dropped_frames,
+        }
+    }
+
+    /// Match FFmpegVideoDecoder's published cache for PerformanceTab and
+    /// BenchmarkRuntime. It accumulates received frames *after* publishing
+    /// each window, but includes that window's drops in the published count.
+    pub fn performance_counters(&self) -> FrameCounters {
+        FrameCounters {
+            received: self
+                .total_received_frames
+                .saturating_sub(self.current_received_frames),
+            ..self.counters()
+        }
+    }
+
+    /// Playback diagnostics use aligned windows for both counts.
+    pub fn loss_percent_since(&self, previous: &Self) -> f64 {
+        self.counters().loss_percent_since(previous.counters())
     }
 
     pub fn lite_healthy(&self, loss_percent: f64, rendered_fps: f64) -> bool {
@@ -135,6 +164,7 @@ impl DecoderStats {
             video_mbps: mbps(self.bytes, elapsed),
             network_dropped_frames: self.session_lost,
             total_received_frames: self.session.received + c.received,
+            current_received_frames: c.received,
             current: c.averages(),
             session: self.session.averages(),
         };
