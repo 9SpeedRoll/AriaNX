@@ -1,5 +1,5 @@
-//! One-shot IPv4 mDNS browse. An ephemeral source port requests unicast
-//! responses, so no multicast listener or exclusive bind to 5353 is needed.
+//! One-shot IPv4 mDNS browse. Request unicast replies on an ephemeral
+//! source port so no multicast listener or exclusive bind to 5353 is needed.
 use super::{ordered_candidates, DiscoveryCandidate, DEFAULT_PORT};
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -20,7 +20,10 @@ fn query(name: &[u8], kind: u16) -> Vec<u8> {
     let mut data = vec![0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
     data.extend_from_slice(name);
     data.extend_from_slice(&kind.to_be_bytes());
-    data.extend_from_slice(&1u16.to_be_bytes());
+    // Match mdns_query_send on the Switch client. Some responders use
+    // the QU bit to choose between the source port and multicast on 5353.
+    const IN_UNICAST: u16 = 0x8001;
+    data.extend_from_slice(&IN_UNICAST.to_be_bytes());
     data
 }
 

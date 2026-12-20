@@ -148,7 +148,7 @@ fn verification_cannot_be_redirected_or_spliced_across_responders() {
 }
 
 #[test]
-fn loopback_browse_requests_a_after_split_srv_and_aaaa() {
+fn loopback_browse_requests_unicast_for_ptr_and_split_srv_and_a() {
     let responder = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     responder
         .set_read_timeout(Some(Duration::from_secs(2)))
@@ -165,7 +165,9 @@ fn loopback_browse_requests_a_after_split_srv_and_aaaa() {
             assert!(source.ip().is_loopback());
             assert_eq!(&buffer[..12], &[0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
             assert!(buffer[12..len - 4].eq_ignore_ascii_case(name));
-            assert_eq!(&buffer[len - 4..len], &[0, kind as u8, 0, 1]);
+            // A responder honoring QU only sends to the ephemeral source
+            // port for an explicit unicast question, including follow-ups.
+            assert_eq!(&buffer[len - 4..len], &[0, kind as u8, 0x80, 1]);
             let mut packet = header(if kind == SRV { 3 } else { 1 });
             rr(&mut packet, name, kind, &body);
             if kind == SRV {
