@@ -1164,6 +1164,7 @@ dependencies = [
  "ts_util",
  "x25519-dalek 2.0.1",
  "zerocopy",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,6 +1,7 @@
 use crate::{
+    login::{store, Launch, Prompt, Protection},
     relay::Relay,
-    state::{Identity, Kdf, StateStore},
+    state::{Identity, Kdf},
     transport::Network,
 };
 use artemis_remote::{
@@ -8,7 +9,6 @@ use artemis_remote::{
     Peer, Provider, ProviderId, Routes, Target,
 };
 use artemis_tailscale::{
-    auth,
     control::{parse_key, Directory},
     Key, CAPABILITY,
 };
@@ -44,7 +44,11 @@ pub struct Config {
     pub direct: bool,
 }
 
-fn create_engine(cfg: &Config, id: &Identity, auth_key: Option<String>) -> Result<Engine, String> {
+fn create_engine(
+    cfg: &Config,
+    id: &Identity,
+    auth_key: Option<Zeroizing<String>>,
+) -> Result<Engine, String> {
     if cfg.port == 0
         || cfg.host.is_empty()
         || cfg.host.len() > 253
@@ -121,7 +125,7 @@ struct Worker {
 /// Constructing or registering this provider is inert. Only explicit selection
 /// through Manager starts the background driver.
 pub struct RustProvider {
-    settings: Box<dyn FnMut() -> Option<Config> + Send>,
+    settings: Box<dyn FnMut() -> Option<(Config, Launch)> + Send>,
     local: Option<Ipv4Addr>,
     password: Option<Zeroizing<Vec<u8>>>,
     peers: Vec<Peer>,
@@ -133,7 +137,13 @@ impl RustProvider {
     }
     /// Read the selection exactly once on the lifecycle worker, including
     /// after a change of settings or a handoff from another provider.
-    pub fn from_settings(settings: impl FnMut() -> Option<Config> + Send + 'static) -> Self {
+    pub fn from_settings(mut settings: impl FnMut() -> Option<Config> + Send + 'static) -> Self {
+        Self::from_launch(move || settings().map(|cfg| (cfg, Launch::default())))
+    }
+    /// Consume session-specific credentials after each explicit selection.
+    pub fn from_launch(
+        settings: impl FnMut() -> Option<(Config, Launch)> + Send + 'static,
+    ) -> Self {
         Self {
             settings: Box::new(settings),
             local: None,
@@ -185,27 +195,21 @@ impl Provider for RustProvider {
         if self.worker.is_some() {
             return Err("Tailscale already started".into());
         }
-        let password = self.password.take();
-        let config = (self.settings)().ok_or("Tailscale settings missing")?;
-        let store = StateStore(config.root.join("tailscale/state.bin"));
-        let auth = config
-            .auth_file
-            .as_ref()
-            .filter(|path| {
-                !path.as_os_str().is_empty()
-                    || !store.has_state()
-                    || auth::candidates(&config.root, None)
-                        .iter()
-                        .any(|p| p.is_file())
-            })
-            .map(|path| auth::load(&config.root, Some(path)))
-            .transpose()?;
+        let fallback = self.password.take();
+        let (config, mut launch) = (self.settings)().ok_or("Tailscale settings missing")?;
+        if launch.password.is_none() {
+            launch.password = fallback;
+        }
+        let auth = launch.auth_key(&config)?;
+        let store = store(&config.root);
+        let mut password = launch.password;
         let id = store.load_or_create(password.as_ref().map(|p| p.as_slice()))?;
-        let engine = create_engine(
-            &config,
-            &id,
-            auth.as_ref().map(|file| file.key().to_owned()),
-        )?;
+        // Node rotation must preserve the saved envelope. Only the explicit
+        // offline change_protection operation may change an existing one.
+        if store.protection()? == Protection::Plain {
+            password = None;
+        }
+        let engine = create_engine(&config, &id, auth)?;
         let direct = config.direct;
         let (commands, rx) = mpsc::channel();
         let snapshots = Snapshot::default();
@@ -219,6 +223,7 @@ impl Provider for RustProvider {
                 };
                 let mut driver = Driver {
                     engine,
+                    login: launch.prompt,
                     network,
                     dir: Directory::default(),
                     active: None,
@@ -302,6 +307,7 @@ impl Provider for RustProvider {
 
 struct Driver {
     engine: Engine,
+    login: Option<Prompt>,
     network: Network,
     dir: Directory,
     active: Option<(Target, Key, Relay)>,
@@ -414,21 +420,42 @@ impl Driver {
         save: &mut impl FnMut(Key) -> Result<(), &'static str>,
     ) -> bool {
         let keep_running = match event {
-            Event::Map(json) => self.update(&json),
+            Event::Map(json) => {
+                self.login.as_ref().is_none_or(Prompt::authorized) && self.update(&json)
+            }
             Event::NodeKeyChanged => save(self.engine.node_private_key()).is_ok(),
-            Event::LoginUrl(_) => false, // file-based registration only
-            Event::Error(e) => !e.starts_with("netmap:"),
+            Event::LoginUrl(url) => {
+                let url = Zeroizing::new(url);
+                self.login.as_ref().is_some_and(|login| login.publish(url))
+            }
+            Event::Authorized => self.login.as_ref().is_none_or(Prompt::approve),
+            Event::Error(e) => {
+                // Keep the engine's retry policy for transient control failures.
+                !e.starts_with("netmap:")
+                    && !matches!(
+                        e.strip_prefix("control: register: "),
+                        Some(
+                            "refused" | "HTTP 401" | "HTTP 403" | "not authorized and no login URL"
+                        )
+                    )
+            }
             _ => true,
         };
         if !keep_running {
-            // Publish failure before shutdown waits on outstanding DNS jobs.
-            // Never pass a login URL or raw SDK text back to the UI.
-            *self.snapshots.lock().unwrap() = Status {
-                latest: None,
-                failed: true,
-            };
+            self.fail();
         }
         keep_running
+    }
+    fn fail(&mut self) {
+        if let Some(login) = &self.login {
+            login.fail();
+        }
+        // Publish failure before shutdown waits on outstanding DNS jobs.
+        // Never pass a login URL or raw SDK text back to the UI.
+        *self.snapshots.lock().unwrap() = Status {
+            latest: None,
+            failed: true,
+        };
     }
     fn run(
         &mut self,
@@ -439,6 +466,10 @@ impl Driver {
         self.network
             .advertise(&mut self.engine, true, Tick::from_nanos(0));
         'drive: loop {
+            if self.login.as_ref().is_some_and(|login| !login.active()) {
+                self.fail();
+                break;
+            }
             let now = Tick::from_nanos(clock.elapsed().as_nanos() as u64);
             self.engine.handle_timeout(now);
             self.network.pump(&mut self.engine, now);
@@ -506,6 +537,7 @@ mod tests {
         let engine = create_engine(&cfg, &id, None).unwrap();
         Driver {
             engine,
+            login: None,
             network: Network::new(false).unwrap(),
             dir: Directory::default(),
             active: None,
@@ -538,6 +570,87 @@ mod tests {
         assert_eq!(endpoints(&mut d.engine), Some(vec![]));
         crate::transport::advertise_udp(&mut d.engine, &socket, Some(Ipv4Addr::UNSPECIFIED), now);
         assert_eq!(endpoints(&mut d.engine), None);
+    }
+
+    #[test]
+    fn launch_slot_is_consumed_even_when_start_fails_before_network_io() {
+        let (launch, handle) = Launch::interactive();
+        let mut slot = Some((crate::login::tests::config(), launch));
+        let mut provider = RustProvider::from_launch(move || slot.take());
+        handle.cancel();
+        assert_eq!(provider.start().unwrap_err(), "Tailscale login cancelled");
+        assert_eq!(provider.start().unwrap_err(), "Tailscale settings missing");
+        assert!(!provider.ready());
+        assert!(provider.worker.is_none());
+    }
+
+    #[test]
+    fn interactive_login_waits_for_approval_and_map_without_dialing() {
+        use crate::LoginStatus;
+        let mut d = fixture();
+        let (mut launch, handle) = Launch::interactive();
+        assert!(launch
+            .auth_key(&crate::login::tests::config())
+            .unwrap()
+            .is_none());
+        d.login = launch.prompt;
+        assert_eq!(handle.status(), LoginStatus::Starting);
+        assert!(d.handle_event(
+            Event::Error("control: register: HTTP 503".into()),
+            &mut |_| Ok(())
+        ));
+        for path in ["first", "second"] {
+            let url = format!("https://control.example.invalid/a/{path}");
+            assert!(d.handle_event(Event::LoginUrl(url.clone()), &mut |_| Ok(())));
+            assert_eq!(handle.status(), LoginStatus::Waiting);
+            assert_eq!(handle.take_url().unwrap().as_str(), url);
+            assert!(handle.take_url().is_none());
+            assert!(!d.snapshots.lock().unwrap().failed);
+            assert!(d.snapshots.lock().unwrap().latest.is_none());
+        }
+        assert!(d.handle_event(Event::Authorized, &mut |_| Ok(())));
+        assert_eq!(handle.status(), LoginStatus::Authorized);
+        handle.cancel();
+        assert_eq!(handle.status(), LoginStatus::Authorized);
+        let full = br#"{"Node":{"Addresses":["127.0.0.1/32"]},"Peers":[]}"#;
+        d.engine.fixture_map(full).unwrap();
+        assert!(d.handle_event(Event::Map(full.to_vec()), &mut |_| Ok(())));
+        assert_eq!(
+            d.snapshots.lock().unwrap().latest.as_ref().unwrap().local,
+            Some(Ipv4Addr::LOCALHOST)
+        );
+        drop(d);
+        assert_eq!(handle.status(), LoginStatus::Stopped);
+    }
+
+    #[test]
+    fn cancelled_or_invalid_login_never_becomes_ready() {
+        use crate::LoginStatus;
+        for event in [
+            Event::LoginUrl("https://untrusted.invalid/a/fixture".into()),
+            Event::Map(br#"{"Peers":[]}"#.to_vec()),
+            Event::Error("control: register: refused".into()),
+        ] {
+            let mut d = fixture();
+            let (mut launch, handle) = Launch::interactive();
+            launch.auth_key(&crate::login::tests::config()).unwrap();
+            d.login = launch.prompt;
+            assert!(!d.handle_event(event, &mut |_| Ok(())));
+            assert_eq!(handle.status(), LoginStatus::Failed);
+            assert!(handle.take_url().is_none());
+        }
+        let mut d = fixture();
+        let (mut launch, handle) = Launch::interactive();
+        launch.auth_key(&crate::login::tests::config()).unwrap();
+        d.login = launch.prompt;
+        assert!(d.handle_event(
+            Event::LoginUrl("https://control.example.invalid/a/fixture".into()),
+            &mut |_| Ok(())
+        ));
+        handle.cancel();
+        assert!(handle.take_url().is_none());
+        assert!(!d.handle_event(Event::Authorized, &mut |_| Ok(())));
+        assert_eq!(handle.status(), LoginStatus::Cancelled);
     }
 
     #[test]

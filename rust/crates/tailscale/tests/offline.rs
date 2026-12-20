@@ -120,6 +120,28 @@ fn state_layout_authentication_and_migration() {
 }
 
 #[test]
+fn protection_changes_require_the_saved_password_and_preserve_identity() {
+    let dir = tempdir().unwrap();
+    let store = StateStore(dir.path().join("state.bin"));
+    assert_eq!(store.saved_protection(), Ok(None));
+    assert!(store.change_protection(&[], Some(b"fixture")).is_err());
+    let id = store.load_or_create(None).unwrap();
+    assert!(store.change_protection(&[], Some(b"")).is_err());
+    store.change_protection(&[], Some(b"fixture")).unwrap();
+    assert_eq!(store.saved_protection(), Ok(Some(Protection::Passphrase)));
+    let bytes = fs::read(&store.0).unwrap();
+    assert!(store.change_protection(b"wrong", None).is_err());
+    assert_eq!(fs::read(&store.0).unwrap(), bytes);
+    let backup = dir.path().join("state.bin.bak");
+    fs::rename(&store.0, &backup).unwrap();
+    assert_eq!(store.saved_protection(), Ok(Some(Protection::Passphrase)));
+    assert!(!store.0.exists() && backup.exists());
+    store.change_protection(b"fixture", None).unwrap();
+    assert_eq!(store.saved_protection(), Ok(Some(Protection::Plain)));
+    assert!(store.load(&[]).unwrap() == id);
+}
+
+#[test]
 fn existing_primary_never_falls_back_to_stale_plain_backup() {
     let dir = tempdir().unwrap();
     let store = StateStore(dir.path().join("state.bin"));

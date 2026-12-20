@@ -12,7 +12,7 @@
      /// e.g. `https://controlplane.tailscale.com` or `https://headscale:8443`.
      pub url: String,
 -    pub auth_key: Option<String>,
-+    pub auth_key: Option<String>,
++    pub auth_key: Option<zeroize::Zeroizing<String>>,
 +    pub pinned_key: Option<[u8; 32]>,
      pub hostname: String,
      /// Extra DER trust anchors for the control server's TLS (dev setups).
@@ -31,12 +31,35 @@
 +            tls_config,
              phase: Phase::Idle { until: now },
              next_id: 1,
-@@ -505,5 +506,6 @@
+@@ -458,3 +459,3 @@
+         if matches!(step, Step::Handshaking) && conn.is_ready() {
+-            *step = register_request(conn, &node_key, &hostinfo, self.cfg.auth_key.as_deref(), None, self.old_node_key.as_deref())?;
++            *step = register_request(conn, &node_key, &hostinfo, self.cfg.auth_key.as_deref().map(String::as_str), None, self.old_node_key.as_deref())?;
+         }
+@@ -482,9 +483,8 @@
+                     if *status != 200 {
+-                        return Err(format!("register: HTTP {status}: {}", String::from_utf8_lossy(body)));
++                        return Err(format!("register: HTTP {status}"));
+                     }
+-                    log::debug!("register response: {}", String::from_utf8_lossy(body));
+                     let resp: RegisterResponse =
+                         serde_json::from_slice(body).map_err(|e| format!("register response: {e}"))?;
+                     if !resp.error.is_empty() {
+-                        return Err(format!("register: {}", resp.error));
++                        return Err(String::from("register: refused"));
+                     }
+@@ -499,3 +499,3 @@
+                             &hostinfo,
+-                            self.cfg.auth_key.as_deref(),
++                            self.cfg.auth_key.as_deref().map(String::as_str),
+                             None,
+@@ -505,5 +505,7 @@
                      }
                      if resp.machine_authorized {
 -                        self.authorized = true;
 +                        self.authorized = true;
 +                        self.cfg.auth_key = None;
++                        self.login_url = None;
                          self.register_retries = 0;
                          self.old_node_key = None;
 @@ -593,5 +595,5 @@
@@ -46,6 +69,11 @@
 +            self.control_key = self.cfg.pinned_key;
          }
          let delay = self.backoff.next_delay();
+@@ -659,3 +661,3 @@
+ ) -> Result<Step, String> {
+-    let mut body = format!(r#"{{"Version":{CAPABILITY_VERSION},"NodeKey":"{node_key}","Hostinfo":{hostinfo}"#);
++    let mut body = zeroize::Zeroizing::new(format!(r#"{{"Version":{CAPABILITY_VERSION},"NodeKey":"{node_key}","Hostinfo":{hostinfo}"#));
+     if let Some(old) = old_node_key {
 --- a/crates/tsnx-core/src/engine/mod.rs
 +++ b/crates/tsnx-core/src/engine/mod.rs
 @@ -57,5 +57,6 @@

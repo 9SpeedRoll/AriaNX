@@ -14,4 +14,5 @@ git -c core.autocrlf=false apply --directory=target/tsnx engine.patch
 # Keep Cargo's path dependency discovery inside each vendored workspace.
 sed -i '/^\[package\]$/a workspace = "../.."' target/tsnx/crates/tsnx-core/Cargo.toml
 sed -i '/^\[features\]$/a artemis-fixtures = []' target/tsnx/crates/tsnx-core/Cargo.toml
+sed -i '/^\[dependencies\]$/a zeroize = { version = "1", default-features = false, features = ["alloc"] }' target/tsnx/crates/tsnx-core/Cargo.toml
 sed -i '/^\[package\]$/a workspace = ".."' target/tsnx/third_party/tailscale-rs/*/Cargo.toml

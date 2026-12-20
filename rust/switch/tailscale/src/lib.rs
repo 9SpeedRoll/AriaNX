@@ -1,6 +1,12 @@
 //! Artemis integration of the pinned tailscale-nx Rust engine.
 pub use tsnx_core::engine::Engine;
 #[cfg(feature = "live")]
+mod login;
+#[cfg(feature = "live")]
+pub use login::{
+    change_protection, saved_protection, Launch, LoginHandle, LoginStatus, Protection,
+};
+#[cfg(feature = "live")]
 mod runtime;
 #[cfg(feature = "live")]
 pub use runtime::{probe, Config, RustProvider};

@@ -170,11 +170,34 @@ impl StateStore {
         path.into()
     }
     pub fn protection(&self) -> Result<Protection> {
+        self.saved_protection()?.ok_or(MISSING)
+    }
+    /// Inspect a header without unlocking, restoring or creating an identity.
+    pub fn saved_protection(&self) -> Result<Option<Protection>> {
+        let mut file = match File::open(&self.0) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => match File::open(self.sidecar(".bak")) {
+                Ok(file) => file,
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(_) => return Err("cannot open state backup"),
+            },
+            Err(_) => return Err("cannot open state"),
+        };
         let mut bytes = [0; 12];
-        File::open(&self.0)
-            .and_then(|mut f| f.read_exact(&mut bytes))
-            .map_err(|_| INVALID)?;
-        protection(&bytes)
+        file.read_exact(&mut bytes).map_err(|_| INVALID)?;
+        protection(&bytes).map(Some)
+    }
+    /// Offline operation. Authenticate the current identity before replacing
+    /// its envelope. None explicitly selects plain storage.
+    pub fn change_protection(&self, current: &[u8], new: Option<&[u8]>) -> Result<()> {
+        if new.is_some_and(<[u8]>::is_empty) {
+            return Err("passphrase is required");
+        }
+        let identity = self.load(current)?;
+        if identity.weak() {
+            return Err("unsafe saved Tailscale identity");
+        }
+        self.save(&identity, new, Kdf::default())
     }
     pub fn save(&self, identity: &Identity, password: Option<&[u8]>, kdf: Kdf) -> Result<()> {
         let bytes = encode(identity, password, kdf)?;
