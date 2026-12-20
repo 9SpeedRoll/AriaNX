@@ -10,7 +10,14 @@ use zeroize::Zeroizing;
 pub const MAX_MAP: usize = 8 * 1024 * 1024;
 const MAX_PEERS: usize = 1024;
 const MAX_ALLOWED: usize = 64;
-const HOST: &str = "artemis-switch";
+const HOST: &str = "arianx-rust";
+
+fn device_name(name: &str) -> &str {
+    match name.trim() {
+        "" => HOST,
+        custom => custom,
+    }
+}
 
 pub fn typed_key(prefix: &str, key: &Key) -> String {
     let mut out = String::from(prefix);
@@ -50,6 +57,7 @@ pub fn control_key(body: &[u8]) -> Result<Key> {
 
 pub fn register_request(node: &Key, auth_key: &str, hostname: &str) -> Zeroizing<Vec<u8>> {
     // Serialize borrowed credentials directly into the wipe-on-drop buffer.
+    let hostname = device_name(hostname);
     let host = json!({"Hostname":hostname,"OS":"nintendo-switch","Package":HOST});
     let mut out = Zeroizing::new(Vec::with_capacity(
         auth_key.len() * 6 + hostname.len() * 6 + 512,
@@ -77,7 +85,7 @@ pub struct MapRequest<'a> {
 }
 impl MapRequest<'_> {
     pub fn encode(&self) -> Value {
-        let mut host = json!({"Hostname":if self.hostname.is_empty(){HOST}else{self.hostname},"OS":"nintendo-switch"});
+        let mut host = json!({"Hostname":device_name(self.hostname),"OS":"nintendo-switch"});
         if self.preferred_derp != 0 {
             host["NetInfo"] = json!({"PreferredDERP":self.preferred_derp});
         }

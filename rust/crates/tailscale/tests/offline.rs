@@ -37,6 +37,8 @@ fn compatibility_and_control_keys() {
     let register: Value =
         serde_json::from_slice(&register_request(&[7; 32], "dummy\"key", "test")).unwrap();
     assert_eq!(register["Version"], 68);
+    assert_eq!(register["Hostinfo"]["Hostname"], "test");
+    assert_eq!(register["Hostinfo"]["Package"], "arianx-rust");
     assert_eq!(register["NodeKey"], typed_key("nodekey:", &[7; 32]));
     assert_eq!(register["Auth"]["AuthKey"], "dummy\"key");
     let mut req = MapRequest {
@@ -49,6 +51,9 @@ fn compatibility_and_control_keys() {
         omit_peers: false,
     };
     assert!(req.encode()["Hostinfo"]["NetInfo"].is_null());
+    let default: Value = serde_json::from_slice(&register_request(&[7; 32], "", "")).unwrap();
+    assert_eq!(default["Hostinfo"]["Hostname"], "arianx-rust");
+    assert_eq!(req.encode()["Hostinfo"]["Hostname"], "arianx-rust");
     req.preferred_derp = 7;
     assert_eq!(req.encode()["Hostinfo"]["NetInfo"]["PreferredDERP"], 7);
 }

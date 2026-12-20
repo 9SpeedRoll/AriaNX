@@ -97,6 +97,7 @@ fn side_by_side_startup_import_and_subsequent_saves_leave_all_old_clients_untouc
             fs::write(dir.join("settings.json"), format!(
                 r#"{{"settings":{{"app_locale":"fr","remote_access_auto_connect":true,"remote_access_provider":2,
                       "netbird_setup_key":"legacy-key","netbird_config_path":"legacy.json",
+                      "tailscale_hostname":"other-device",
                       "wireguard_config_path":"legacy.conf","tailscale_auth_key_path":"legacy.key"}},"hosts":[{{"hostname":"{}","address":"desk.invalid"}}]}}"#,
                 old.directory()
             )).unwrap();
@@ -158,6 +159,7 @@ fn side_by_side_startup_import_and_subsequent_saves_leave_all_old_clients_untouc
         assert!(settings.netbird_config_path.is_empty());
         assert!(settings.wireguard_config_path.is_empty());
         assert!(settings.tailscale_auth_key_path.is_empty());
+        assert_eq!(settings.tailscale_hostname, "arianx-rust");
         assert!(!fs::read_to_string(home.join("settings.json"))
             .unwrap()
             .contains("legacy-key"));

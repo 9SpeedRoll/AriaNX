@@ -142,6 +142,7 @@ fn isolate_network_settings(bytes: &mut Vec<u8>) -> io::Result<()> {
         "netbird_config_path",
         "netbird_server",
         "tailscale_auth_key_path",
+        "tailscale_hostname",
         "tailscale_control_host",
         "tailscale_control_port",
         "tailscale_control_public_key",

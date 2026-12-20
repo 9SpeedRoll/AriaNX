@@ -2,6 +2,8 @@ use crate::{AudioBackend, Profile, VideoCodec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+const TAILSCALE_HOSTNAME: &str = "arianx-rust";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HostDeviceOs {
@@ -66,7 +68,7 @@ impl Default for GlobalSettings {
             tailscale_control_port: 443,
             tailscale_control_public_key:
                 "mkey:7d2792f9c98d753d2042471536801949104c247f95eac770f8fb321595e2173b".into(),
-            tailscale_hostname: "artemis-switch".into(),
+            tailscale_hostname: TAILSCALE_HOSTNAME.into(),
             tailscale_auth_key_path: String::new(),
             tailscale_direct_connections: false,
             netbird_direct_udp: false,
@@ -98,6 +100,10 @@ impl GlobalSettings {
             self.remote_access_provider = 0;
         }
         self.tailscale_control_port = self.tailscale_control_port.clamp(1, 65535);
+        // Earlier Rust builds wrote the C++ default even before first login.
+        if matches!(self.tailscale_hostname.trim(), "" | "artemis-switch") {
+            self.tailscale_hostname = TAILSCALE_HOSTNAME.into();
+        }
         if !(0..=3).contains(&self.debug_stats_corner) {
             self.debug_stats_corner = 0;
         }

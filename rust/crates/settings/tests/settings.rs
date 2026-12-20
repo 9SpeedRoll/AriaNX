@@ -3,6 +3,20 @@ use serde_json::{json, Value};
 use std::fs;
 
 #[test]
+fn tailscale_has_a_distinct_switch_name_and_preserves_custom_names() {
+    let mut settings = GlobalSettings::default();
+    assert_eq!(settings.tailscale_hostname, "arianx-rust");
+    for old in ["", "  ", "artemis-switch"] {
+        settings.tailscale_hostname = old.into();
+        settings.normalize();
+        assert_eq!(settings.tailscale_hostname, "arianx-rust");
+    }
+    settings.tailscale_hostname = "family-switch".into();
+    settings.normalize();
+    assert_eq!(settings.tailscale_hostname, "family-switch");
+}
+
+#[test]
 fn global_and_host_settings_stay_independent() {
     let mut s = Settings::default();
     s.stream.keyboard_type = 2;
