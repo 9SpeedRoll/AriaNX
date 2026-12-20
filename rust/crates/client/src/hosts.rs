@@ -163,6 +163,41 @@ impl Library {
         Ok(())
     }
 
+    /// Explicit Host options action only. Resolve the source relative to the
+    /// application folder and leave trust establishment to Pair.
+    pub fn import_identity(
+        &self,
+        index: usize,
+        source: artemis_host_ui::IdentitySource,
+    ) -> Result<()> {
+        use artemis_host_ui::IdentitySource;
+        use artemis_migration::{import_identity_for_host, Source};
+        let host = self.hosts.list().get(index).ok_or("Unknown host")?;
+        let parent = self
+            .home
+            .parent()
+            .filter(|path| self.home == path.join("Artemis-Switch"))
+            .ok_or("Identity import requires the Artemis-Switch configuration folder")?;
+        let source = match source {
+            IdentitySource::Artemis => Source::Artemis,
+            IdentitySource::Moonlight => Source::Moonlight,
+        };
+        import_identity_for_host(parent, source, host).map_err(|err| match err.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                "Host credentials or an interrupted import already exist"
+            }
+            std::io::ErrorKind::NotFound => {
+                "Saved host or legacy client certificate and key missing"
+            }
+            std::io::ErrorKind::InvalidData => {
+                "Invalid settings or mismatched client certificate and key"
+            }
+            std::io::ErrorKind::InvalidInput => "Check the saved host and identity folders",
+            _ => "Could not import identity. Check storage and file permissions.",
+        })?;
+        Ok(())
+    }
+
     pub fn target(&self, index: usize) -> Result<Target> {
         let host = self.hosts.list().get(index).ok_or("Unknown host")?;
         // Neither host-controlled names nor addresses are path components.

@@ -61,6 +61,21 @@ pub enum ProfileAction {
     Delete,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentitySource {
+    Artemis,
+    Moonlight,
+}
+
+impl IdentitySource {
+    fn directory(&self) -> &'static str {
+        match self {
+            Self::Artemis => "Artemis-Switch",
+            Self::Moonlight => "Moonlight-Switch",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct LaunchAction {
     pub host: usize,
@@ -82,6 +97,11 @@ pub enum Effect {
     SaveCandidate(DiscoveryCandidate),
     Connect(usize),
     Pair(usize),
+    /// Local copy only. Connecting and entering a PIN are separate actions.
+    ImportIdentity {
+        host: usize,
+        source: IdentitySource,
+    },
     Wake(usize),
     RenameHost(usize),
     DeleteHost(usize),
@@ -89,11 +109,24 @@ pub enum Effect {
     Refresh(usize),
     Search,
     ShowWebConfig(String),
-    Favorite { host: usize, app: App, on: bool },
-    Profile { host: usize, action: ProfileAction },
-    Forwarder { host: usize, app: App },
+    Favorite {
+        host: usize,
+        app: App,
+        on: bool,
+    },
+    Profile {
+        host: usize,
+        action: ProfileAction,
+    },
+    Forwarder {
+        host: usize,
+        app: App,
+    },
     Launch(LaunchAction),
-    Quit { host: usize, app_id: i32 },
+    Quit {
+        host: usize,
+        app_id: i32,
+    },
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -112,6 +145,7 @@ enum Row<'a> {
     Candidate(usize),
     Connect,
     Pair,
+    ImportIdentity(IdentitySource),
     Wake,
     Rename,
     Delete,
@@ -221,6 +255,8 @@ impl Browser {
                 Row::Manage,
                 Row::Rename,
                 Row::Delete,
+                Row::ImportIdentity(IdentitySource::Artemis),
+                Row::ImportIdentity(IdentitySource::Moonlight),
             ],
             Page::HostSettings => {
                 let mut rows = vec![Row::Profile, Row::Manage, Row::Disconnect];
@@ -575,6 +611,17 @@ impl Browser {
                 model,
                 "Pair again with this host? Verify the PIN on the host.".into(),
                 Effect::Pair(self.host),
+            ),
+            Row::ImportIdentity(source) => self.prompt(
+                model,
+                format!(
+                    "Copy the {} private key for this host? PIN still required.",
+                    source.directory()
+                ),
+                Effect::ImportIdentity {
+                    host: self.host,
+                    source,
+                },
             ),
             Row::Wake => self.wake(model),
             Row::Rename => Some(Effect::RenameHost(self.host)),

@@ -4,7 +4,7 @@
 
 mod files;
 
-use artemis_library::HostLibrary;
+use artemis_library::{Host, HostLibrary};
 use artemis_pairing::Identity;
 use artemis_settings::{ProfileStore, Settings, MAX_SETTINGS_BYTES};
 use files::{directory, ensure_dir, file, read, NewFiles};
@@ -149,6 +149,31 @@ pub fn import_identity(
     source: Source,
     address: &str,
 ) -> io::Result<PathBuf> {
+    import(parent.as_ref(), source, address, None)
+}
+
+/// The interactive client confirms a specific saved host. Re-read the selected
+/// row before copying a private key, so a changed address, route or credential
+/// slot cannot redirect consent to a different host.
+pub fn import_identity_for_host(
+    parent: impl AsRef<Path>,
+    source: Source,
+    selected: &Host,
+) -> io::Result<PathBuf> {
+    import(
+        parent.as_ref(),
+        source,
+        selected.preferred_address(),
+        Some(selected),
+    )
+}
+
+fn import(
+    parent: &Path,
+    source: Source,
+    address: &str,
+    selected: Option<&Host>,
+) -> io::Result<PathBuf> {
     if matches!(address, "" | "." | "..")
         || address.contains(['/', '\\'])
         || address.chars().any(char::is_whitespace)
@@ -158,7 +183,7 @@ pub fn import_identity(
             "invalid host address",
         ));
     }
-    let root = files::parent(parent.as_ref())?;
+    let root = files::parent(parent)?;
     let current = root.join(CURRENT);
     let library = hosts_in(&current)?;
     let mut matches = library
@@ -173,6 +198,17 @@ pub fn import_identity(
             ErrorKind::InvalidInput,
             "ambiguous saved host",
         ));
+    }
+    if selected.is_some_and(|expected| expected != host) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "selected host changed",
+        ));
+    }
+    let credentials = current.join("key");
+    let destination = credentials.join(host.credential_id());
+    if directory(&credentials)? && directory(&destination)? {
+        return Err(ErrorKind::AlreadyExists.into());
     }
     let home = root.join(match source {
         Source::Artemis => CURRENT,
@@ -202,20 +238,24 @@ pub fn import_identity(
         )
     })?;
 
-    let credentials = current.join("key");
     ensure_dir(&credentials)?;
-    // HostLibrary validates this fixed-width hex ID. Only the ID is a path component.
-    let destination = credentials.join(host.credential_id());
-    fs::create_dir(&destination)?;
+    // Publish both files together. Interrupted copies remain outside the
+    // credential slot. Never reuse or discard a previous staging directory.
+    let staging = destination.with_extension("import");
+    fs::create_dir(&staging)?;
     let result = (|| {
         let mut created = NewFiles::default();
-        created.write(destination.join("key.pem"), identity.key_pem())?;
-        created.write(destination.join("client.pem"), identity.cert_pem())?;
+        created.write(staging.join("key.pem"), identity.key_pem())?;
+        created.write(staging.join("client.pem"), identity.cert_pem())?;
+        if directory(&destination)? {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(&staging, &destination)?;
         created.commit();
         Ok(())
     })();
     if let Err(error) = result {
-        let _ = fs::remove_dir(&destination);
+        let _ = fs::remove_dir(&staging);
         return Err(error);
     }
     Ok(destination)

@@ -91,6 +91,9 @@ impl Browser {
                 }
                 Row::Connect => "Connect".into(),
                 Row::Pair => "Pair again".into(),
+                Row::ImportIdentity(source) => {
+                    format!("Import identity from {}", source.directory())
+                }
                 Row::Wake => "Wake on LAN".into(),
                 Row::Rename => "Rename host".into(),
                 Row::Delete => "Delete host".into(),

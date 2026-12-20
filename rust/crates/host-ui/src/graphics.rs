@@ -91,6 +91,10 @@ fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
             format!("Delete this profile?\n{name}")
         }
         Effect::Pair(_) => "Pair again with this host?\nVerify the PIN on the host.".into(),
+        Effect::ImportIdentity { source, .. } => format!(
+            "Copy the {} private key\nand certificate for this host?\nPairing still requires a PIN.",
+            source.directory()
+        ),
         Effect::DeleteHost(_) => "Delete this saved host\nand its favorites?".into(),
         _ => prompt.label.clone(),
     };
@@ -205,6 +209,10 @@ impl Browser {
                     Row::Connect => "Connect".into(),
                     Row::Wake => "Wake on LAN".into(),
                     Row::Pair => "Pair again".into(),
+                    Row::ImportIdentity(source) => {
+                        item.detail = "Before first pairing".into();
+                        format!("Import identity from {}", source.directory())
+                    }
                     Row::Rename => "Rename host".into(),
                     Row::Delete => "Delete saved host".into(),
                     Row::Profile => {

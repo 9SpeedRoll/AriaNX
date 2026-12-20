@@ -1,5 +1,5 @@
 use artemis_library::HostLibrary;
-use artemis_migration::{import_identity, migrate, Migration, Source};
+use artemis_migration::{import_identity, import_identity_for_host, migrate, Migration, Source};
 use artemis_pairing::Identity;
 use artemis_settings::{ProfileStore, Settings, MAX_SETTINGS_BYTES};
 use serde_json::json;
@@ -244,6 +244,40 @@ fn validated_identity_never_imports_a_pin_or_overwrites_an_existing_slot() {
         );
         assert_eq!(fs::read(path.join("server.der")).unwrap(), b"existing");
     }
+}
+
+#[test]
+fn changed_route_and_interrupted_import_cannot_redirect_or_publish_a_private_key() {
+    let tree = Tree::new("staged");
+    let keys = tree.old.join("key");
+    fs::create_dir_all(&keys).unwrap();
+    fs::write(keys.join("client.pem"), client().cert_pem()).unwrap();
+    fs::write(keys.join("key.pem"), client().key_pem()).unwrap();
+    fs::create_dir(&tree.new).unwrap();
+    let settings = tree.new.join("settings.json");
+    let original = r#"{"hosts":[{"address":"desk"}]}"#;
+    fs::write(&settings, original).unwrap();
+    let library = HostLibrary::from_settings(&Settings::load(&tree.new).unwrap()).unwrap();
+    let selected = &library.list()[0];
+    let slot = tree.new.join("key").join(selected.credential_id());
+    let attempt = || import_identity_for_host(&tree.root, Source::Moonlight, selected);
+    for changed in [
+        json!({"hosts":[{"address":"desk","artemis_credential_id":"c".repeat(64)}]}),
+        json!({"hosts":[{"address":"desk","remoteAddress":"changed"}]}),
+    ] {
+        fs::write(&settings, changed.to_string()).unwrap();
+        assert_eq!(attempt().unwrap_err().kind(), ErrorKind::InvalidInput);
+        assert!(!tree.new.join("key").exists());
+    }
+    fs::write(&settings, original).unwrap();
+    let staging = slot.with_extension("import");
+    fs::create_dir_all(&staging).unwrap();
+    fs::write(staging.join("key.pem"), b"unfinished").unwrap();
+    assert_eq!(attempt().unwrap_err().kind(), ErrorKind::AlreadyExists);
+    assert!(!slot.exists());
+    assert_eq!(fs::read(staging.join("key.pem")).unwrap(), b"unfinished");
+    assert!(!staging.join("client.pem").exists());
+    assert!(fs::read(keys.join("key.pem")).unwrap() == client().key_pem());
 }
 
 #[test]

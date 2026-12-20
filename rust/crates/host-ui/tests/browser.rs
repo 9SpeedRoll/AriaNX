@@ -132,14 +132,63 @@ fn host_options_require_explicit_pair_and_removal_confirmation() {
     assert_eq!(ui.input(A, m), Some(Effect::Pair(0)));
     ui.input(B, m);
     ui.input(R, m);
-    ui.input(UP, m);
-    ui.input(UP, m);
+    for _ in 0..5 {
+        ui.input(DOWN, m);
+    }
     assert_eq!(ui.input(A, m), Some(Effect::RenameHost(0)));
     ui.input(DOWN, m);
     ui.input(A, m);
     assert!(ui.render(m).contains("Delete this saved host"));
     assert_eq!(ui.input(A, m), Some(Effect::DeleteHost(0)));
     assert_eq!(ui.page(), Page::Hosts);
+}
+
+#[test]
+fn identity_import_requires_separate_consent_for_each_source_and_selected_host() {
+    use artemis_display::Action;
+    let mut f = Fixture::new();
+    let mut ui = Browser::default();
+    for (index, source, folder) in [
+        (7, IdentitySource::Artemis, "Artemis-Switch"),
+        (8, IdentitySource::Moonlight, "Moonlight-Switch"),
+    ] {
+        let m = Model {
+            apps: None,
+            ..f.model()
+        };
+        ui.saved(1);
+        ui.input(R, m);
+        assert!(ui.display(m, "").rows[index].label.contains(folder));
+        assert_eq!(ui.touch(Action::Activate(index), m), None);
+        assert!(ui.render(m).contains(folder));
+        let message = ui.display(m, "").confirmation.unwrap().message;
+        assert!(
+            message.contains(folder) && message.contains("private key") && message.contains("PIN")
+        );
+        assert_eq!(ui.input(B, m), None);
+        assert!(ui.display(m, "").confirmation.is_none());
+        assert_eq!(ui.input(A, m), None);
+        assert_eq!(
+            ui.input(A, m),
+            Some(Effect::ImportIdentity { host: 1, source })
+        );
+    }
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    ui.saved(0);
+    ui.input(R, m);
+    ui.input(UP, m);
+    assert_eq!(ui.input(A, m), None);
+    let removed = f.hosts.list()[0].clone();
+    assert!(f.hosts.remove(&removed));
+    let changed = Model {
+        apps: None,
+        ..f.model()
+    };
+    assert_eq!(ui.input(A, changed), None);
+    assert!(ui.render(changed).contains("changed"));
 }
 
 #[test]
