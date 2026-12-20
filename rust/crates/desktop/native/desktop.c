@@ -11,7 +11,6 @@ typedef struct {
     SDL_Gamepad *pads[8];
     int count;
     bool tracking;
-    float press_x, press_y;
 } Desktop;
 
 typedef struct {
@@ -194,21 +193,21 @@ int desktop_poll(Desktop *d, Event *out) {
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
             if (e.button.button == SDL_BUTTON_LEFT && !SDL_GetWindowRelativeMouseMode(d->window)) {
-                if (e.button.down) {
-                    d->tracking = true;
-                    d->press_x = e.button.x;
-                    d->press_y = e.button.y;
-                } else if (d->tracking) {
-                    d->tracking = false;
-                    int w, h;
-                    if (SDL_fabsf(e.button.x - d->press_x) > 10 || SDL_fabsf(e.button.y - d->press_y) > 10 ||
-                        !SDL_GetWindowSize(d->window, &w, &h) || w <= 0 || h <= 0) break;
-                    float scale = SDL_min(w / 1280.0f, h / 720.0f);
-                    out->x = (e.button.x - w / 2.0f) / scale + 640.0f;
-                    out->y = (e.button.y - h / 2.0f) / scale + 360.0f;
-                    return 11;
+                // Use the same normalized contact path as touch. A virtual
+                // key can stay held until release, including outside the grid.
+                if (!e.button.down && !d->tracking) break;
+                d->tracking = e.button.down;
+                int w, h;
+                out->finger = (Uint64)SDL_MOUSE_TOUCHID;
+                out->down = e.button.down;
+                if (SDL_GetWindowSize(d->window, &w, &h) && w > 0 && h > 0) {
+                    out->x = e.button.x / w;
+                    out->y = e.button.y / h;
+                } else {
+                    out->down = 0;
+                    out->x = out->y = -1;
                 }
-                break;
+                return 12;
             }
             out->code = e.button.button;
             out->down = e.button.down;

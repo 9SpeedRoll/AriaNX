@@ -1,23 +1,26 @@
 use crate::{
+    dashboard::Dashboard,
     devices::{Devices, SdlPads},
     sdl::{Event, Window},
     ui::Ui,
 };
 use artemis_audio::stream::StreamAudio;
 use artemis_client::{
-    connection::{Connection, Request},
+    connection::{Connection, Discard, Request},
+    console::Console,
     control::{Connected, Result},
     controls::{Outcome, Queue, StreamMenu},
     desktop::Desktop,
-    hosts::Library,
+    live_settings::LiveSettings,
     playing_input::PlayingInput,
 };
-use artemis_display::{Layout, Page};
+use artemis_display::{Layout, Mode, Page};
 use artemis_host::App;
+use artemis_overlay::{Action, Live};
 use artemis_pad::Pads;
 use artemis_playback::{telemetry::Pacing, Options, Player};
 use artemis_settings::{Profile, ZoomPan};
-use artemis_video::presentation::{ScaleMode, Size};
+use artemis_video::presentation::{Rotation, ScaleMode, Size};
 use std::{
     cell::RefCell,
     thread::sleep,
@@ -45,6 +48,8 @@ impl Video {
         input: &PlayingInput<SdlPads<'_>>,
         menu: &mut StreamMenu,
         now: u64,
+        hud: &mut Dashboard,
+        status: i32,
     ) -> Result<bool> {
         let live = menu.live();
         let pacing = (live.profile.low_latency_pacing, window.refresh());
@@ -68,7 +73,10 @@ impl Video {
         let full = live.profile.force_full_range_video;
         let scheduled = self.player.pump_scheduled();
         if self.player.is_live() {
-            menu.observe(now, &self.player.metrics().snapshot, &Default::default());
+            let mut metrics = self.player.metrics();
+            metrics.connection_poor = (status >= 0).then_some(status != 0);
+            menu.observe(now, &metrics.snapshot, &Default::default());
+            hud.observe(now, &metrics);
         }
         let next = match scheduled {
             Ok(Some(next)) if self.player.is_live() => next,
@@ -100,6 +108,10 @@ impl Video {
     }
 }
 
+fn input_callbacks(input_only: bool) -> Option<(Discard, Discard)> {
+    input_only.then_some((Discard, Discard))
+}
+
 fn volume(p: &Profile, input_only: bool) -> u16 {
     if input_only {
         0
@@ -109,12 +121,62 @@ fn volume(p: &Profile, input_only: bool) -> u16 {
     }
 }
 
+pub fn rotation(degrees: u16) -> Rotation {
+    match degrees {
+        90 => Rotation::Deg90,
+        180 => Rotation::Deg180,
+        270 => Rotation::Deg270,
+        _ => Rotation::Deg0,
+    }
+}
+
+// Pinch gestures update PlayingInput directly, even with the menu closed.
+// Keep the final transform together with the overlay's scoped edits.
+fn record(
+    pending: &mut LiveSettings,
+    mut changes: Vec<Action>,
+    l: &Live,
+    transform: artemis_video::presentation::DisplayTransform,
+    final_volume: Option<u16>,
+) {
+    let mut profile = l.profile.clone();
+    if let Some(value) = final_volume {
+        // Desktop volume shortcuts go directly to the audio control.
+        if value != volume(&profile, false) {
+            profile.volume = i32::from(value);
+            changes.push(Action::Volume);
+        }
+    } else {
+        // An input-only session has no display transform to remember.
+        profile.remember_zoom_pan = false;
+        changes.retain(|action| *action != Action::Remember);
+    }
+    let view = Live {
+        profile,
+        rotation: l.rotation,
+        zoom: ZoomPan {
+            zoom: transform.zoom,
+            pan_x: transform.pan[0],
+            pan_y: transform.pan[1],
+        }
+        .normalized(),
+        guide_buttons: l.guide_buttons.clone(),
+        mouse_buttons: l.mouse_buttons.clone(),
+        guide_system: l.guide_system,
+        mouse_hold: l.mouse_hold,
+        logs: l.logs,
+        debug: l.debug,
+        hints: l.hints,
+    };
+    pending.record(changes.into_iter(), &view);
+}
+
 fn key_help() -> Page {
     let mut page = Page::rows(
         "Text input",
         [
             "Typing sends text directly to the host",
-            "F9 or Esc    Return to game",
+            "F9 or Esc    Finish typing",
         ],
     );
     page.layout = Layout::Overlay;
@@ -124,13 +186,16 @@ fn key_help() -> Page {
 
 pub fn play(
     ui: &mut Ui,
-    library: &mut Library,
+    console: &mut Console,
     host: Connected<Desktop>,
     app: App,
     profile: Profile,
     encrypted: bool,
     input_only: bool,
 ) -> Result<End> {
+    let index = console.host_index();
+    let library = console.library_mut();
+    let mut pending = LiveSettings::new(library, index)?;
     let mut page = Page::rows(
         "Starting stream",
         [
@@ -152,6 +217,8 @@ pub fn play(
     let size = window.size()?;
     let screen = (size.width, size.height);
     let mut menu = StreamMenu::new(&library.settings, &profile, &host);
+    menu.set_initial_rotation(rotation(library.settings.display_rotation));
+    let mut hud = Dashboard::new(&library.settings, &profile, host.info());
     menu.configure(&app.name, library.home(), screen);
     menu.set_upscaling_supported(false);
     menu.set_quit_allowed(!input_only && host.info().paired);
@@ -162,15 +229,13 @@ pub fn play(
         screen,
         controllers: input.sample(0).controllers,
     };
-    let (renderer, receiver) =
-        artemis_playback::channel(profile.frames_queue_size.clamp(1, 16) as usize)
-            .ok_or("Invalid video queue length")?;
-    let mut discard = None;
-    let mut video = if input_only {
-        discard = Some(receiver);
-        None
+    let (mut conn, control, mut video) = if let Some((video, audio)) = input_callbacks(input_only) {
+        (Connection::start(host, request, video, audio)?, None, None)
     } else {
-        Some(Video {
+        let (renderer, receiver) =
+            artemis_playback::channel(profile.frames_queue_size.clamp(1, 16) as usize)
+                .ok_or("Invalid video queue length")?;
+        let video = Video {
             player: Player::new(
                 receiver,
                 Options {
@@ -185,10 +250,14 @@ pub fn play(
             pacing: None,
             retries: 0,
             last_frame: Instant::now(),
-        })
+        };
+        let (audio, control) = StreamAudio::sdl(volume(&profile, false));
+        (
+            Connection::start(host, request, renderer, audio)?,
+            Some(control),
+            Some(video),
+        )
     };
-    let (audio, control) = StreamAudio::sdl(volume(&profile, input_only));
-    let mut conn = Connection::start(host, request, renderer, audio)?;
     let epoch = Instant::now();
     let mut connected = false;
     let mut focused = window.focused();
@@ -196,18 +265,21 @@ pub fn play(
     let mut typing = false;
     let mut visible = false;
     let mut updated = Instant::now();
-    let mut overlay_dirty = false;
+    let mut overlay_dirty = true;
     let mut extra_volume = 0;
     let mut profile_volume = volume(&profile, input_only);
     let send = |packet| conn.input(packet);
     let outcome: Result<End> = (|| 'stream: loop {
         if let Some(code) = conn.terminated() {
+            if code == 0 {
+                break Ok(End::Refresh);
+            }
             break Err(format!("Host ended the stream ({code})").into());
         }
         if conn.finished() {
             break Err("Stream stopped".into());
         }
-        if control.shutdown_requested() {
+        if control.as_ref().is_some_and(|c| c.shutdown_requested()) {
             break Err("Audio device failed".into());
         }
         let now = epoch.elapsed().as_millis() as u64;
@@ -216,7 +288,10 @@ pub fn play(
             let Some(e) = window.poll() else { break };
             match e {
                 Event::Quit => break 'stream Ok(End::Exit),
-                Event::Redraw => overlay_dirty = true,
+                Event::Redraw => {
+                    hud.renderer.reset();
+                    overlay_dirty = true;
+                }
                 Event::Focus(focus) => {
                     focused = focus;
                     if !focus {
@@ -263,10 +338,10 @@ pub fn play(
                     down: true,
                     repeat: false,
                     ..
-                } if !visible => {
+                } => {
                     typing = !typing;
                     window.text(typing)?;
-                    devices.borrow_mut().reset(false);
+                    devices.borrow_mut().reset(visible);
                     releasing = true;
                     overlay_dirty = true;
                     break;
@@ -358,46 +433,62 @@ pub fn play(
                 devices.borrow_mut().reset(visible);
                 overlay_dirty = true;
             }
-            if menu.changes().count() > 0 {
+            if menu.take_applet_returned() && menu.keyboard_frame(Mode::Handheld).is_some() {
+                window.text(true)?;
+                typing = true;
+                devices.borrow_mut().reset(visible);
+                releasing = true;
+                overlay_dirty = true;
+            }
+            if let Some(control) = &control {
                 let current = volume(&menu.live().profile, input_only);
                 if current != profile_volume {
                     control.set_volume(current);
                     profile_volume = current;
+                    overlay_dirty = true;
                 }
-                overlay_dirty = true;
-            }
-            if extra_volume != 0 && !input_only {
-                let maximum = if menu.live().profile.volume_amplification {
-                    500
-                } else {
-                    100
-                };
-                control.set_volume(
-                    (i32::from(control.volume()) + extra_volume).clamp(0, maximum) as u16,
-                );
-                extra_volume = 0;
+                if extra_volume != 0 {
+                    let maximum = if menu.live().profile.volume_amplification {
+                        500
+                    } else {
+                        100
+                    };
+                    control.set_volume(
+                        (i32::from(control.volume()) + extra_volume).clamp(0, maximum) as u16,
+                    );
+                    extra_volume = 0;
+                }
             }
         } else {
             // Do not forward gameplay or start rumble while focus is elsewhere.
             for _ in conn.events() {}
         }
-        let redraw = overlay_dirty || visible && updated.elapsed() >= Duration::from_millis(50);
+        let refresh =
+            overlay_dirty || visible && !typing && updated.elapsed() >= Duration::from_millis(50);
+        let panel = if refresh && visible && !typing {
+            menu.page()
+        } else {
+            None
+        };
+        if refresh {
+            hud.sync(panel.as_ref(), menu.live(), visible || typing || input_only);
+        }
+        let redraw = hud.update() || refresh;
         if redraw {
-            let panel = if typing {
-                Some(key_help())
+            if typing {
+                ui.overlay(Some(&key_help()), &mut hud.renderer)?;
+            } else if let Some(grid) = menu.keyboard_frame(Mode::Handheld) {
+                window.overlay(Some(grid))?;
             } else {
-                menu.page()
-            };
-            ui.overlay(panel.as_ref())?;
+                let page = if refresh { panel } else { menu.page() };
+                ui.overlay(page.as_ref(), &mut hud.renderer)?;
+            }
             updated = Instant::now();
             overlay_dirty = false;
         }
         let presented = if let Some(v) = &mut video {
-            v.pump(window, &input, &mut menu, now)?
+            v.pump(window, &input, &mut menu, now, &mut hud, conn.status())?
         } else {
-            if let Some(receiver) = discard.as_mut() {
-                receiver.pop();
-            }
             false
         };
         if !presented {
@@ -427,13 +518,26 @@ pub fn play(
         sleep(Duration::from_millis(2));
     }
     let stopped = conn.stop();
-    let remember = connected && !input_only && menu.live().profile.remember_zoom_pan;
+    if connected {
+        let changes = menu.changes().collect();
+        record(
+            &mut pending,
+            changes,
+            menu.live(),
+            input.transform,
+            control.as_ref().map(|c| c.volume()),
+        );
+    }
     let mut closing = false;
-    menu.shutdown(|| {
+    let joined = menu.shutdown(|| {
         if matches!(window.poll(), Some(Event::Quit)) {
             closing = true;
         }
-    })?;
+    });
+    if connected {
+        pending.save(library)?;
+    }
+    joined?;
     if closing || matches!(outcome, Ok(End::Exit)) {
         return Ok(End::Exit);
     }
@@ -441,27 +545,160 @@ pub fn play(
         stopped?;
     }
     restored?;
-    if remember {
-        let t = input.transform;
-        let zoom = ZoomPan {
-            zoom: t.zoom,
-            pan_x: t.pan[0],
-            pan_y: t.pan[1],
-        }
-        .normalized();
-        if zoom != library.settings.zoom_pan {
-            let mut settings = library.settings.clone();
-            settings.zoom_pan = zoom;
-            settings.save(library.home())?;
-            library.settings = settings;
-        }
-    }
     outcome
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn input_only_acknowledges_media_without_sdl_or_decoding() {
+        use artemis_stream::{
+            AudioRenderer, DecodeResult, DecodeUnit, OpusConfig, VideoFormat, VideoRenderer,
+            HEVC_MAIN10, STEREO,
+        };
+        assert!(input_callbacks(false).is_none());
+        let (video, audio) = input_callbacks(true).unwrap();
+        assert!(Window::closed());
+        assert_eq!(
+            video.setup(VideoFormat {
+                format: HEVC_MAIN10,
+                width: 1280,
+                height: 720,
+                fps: 60
+            }),
+            0
+        );
+        assert_eq!(
+            audio.init(
+                STEREO,
+                OpusConfig {
+                    sample_rate: 48000,
+                    channel_count: 2,
+                    streams: 1,
+                    coupled_streams: 1,
+                    samples_per_frame: 240,
+                    mapping: [0, 1, 0, 0, 0, 0, 0, 0]
+                }
+            ),
+            0
+        );
+        VideoRenderer::start(&video);
+        AudioRenderer::start(&audio);
+        audio.play(Some(&[0]));
+        audio.play(None);
+        assert!(matches!(
+            video.submit(DecodeUnit {
+                number: 1,
+                idr: true,
+                host_latency_tenths_ms: 0,
+                receive_us: 0,
+                enqueue_us: 0,
+                presentation_us: 0,
+                rtp_timestamp: 0,
+                hdr: false,
+                color_space: 0,
+                fragments: &[]
+            }),
+            DecodeResult::Ok
+        ));
+        VideoRenderer::stop(&video);
+        VideoRenderer::cleanup(&video);
+        AudioRenderer::stop(&audio);
+        AudioRenderer::cleanup(&audio);
+        assert!(Window::closed());
+    }
+
+    #[test]
+    fn profile_zoom_stays_private_but_rotation_and_keyboard_survive_reload() {
+        use artemis_client::hosts::Library;
+        use artemis_settings::Settings;
+        use artemis_video::presentation::DisplayTransform;
+        use std::fs;
+        let home =
+            std::env::temp_dir().join(format!("artemis-desktop-settings-{}", std::process::id()));
+        fs::create_dir(&home).unwrap();
+        let mut settings = Settings::default();
+        settings
+            .hosts
+            .push(r#"{"address":"test.invalid"}"#.parse().unwrap());
+        settings.stream.volume = 55;
+        settings.stream.remember_zoom_pan = true;
+        settings.zoom_pan = ZoomPan {
+            zoom: 1.5,
+            pan_x: 0.1,
+            pan_y: 0.2,
+        };
+        settings.save(&home).unwrap();
+        let mut library = Library::open(&home).unwrap();
+        let original = library.settings.zoom_pan;
+        let profile = Profile {
+            remember_zoom_pan: true,
+            keyboard_type_override: true,
+            keyboard_type: 1,
+            volume: 30,
+            ..Default::default()
+        };
+        let id = library.profiles.create("Named", Some(&profile));
+        library.select_profile(0, Some(&id)).unwrap();
+        let mut live = Live {
+            profile,
+            rotation: Rotation::Deg270,
+            zoom: Default::default(),
+            guide_buttons: vec![],
+            mouse_buttons: vec![],
+            guide_system: 0,
+            mouse_hold: 0,
+            logs: false,
+            debug: false,
+            hints: false,
+        };
+        live.profile.keyboard_type = 2;
+        let transform = DisplayTransform {
+            rotation: live.rotation,
+            zoom: 2.,
+            pan: [0.25, -0.25],
+        };
+        let mut pending = LiveSettings::new(&library, 0).unwrap();
+        record(
+            &mut pending,
+            vec![Action::KeyboardType, Action::Rotate],
+            &live,
+            transform,
+            Some(65),
+        );
+        pending.save(&mut library).unwrap();
+        let mut reloaded = Library::open(&home).unwrap();
+        assert_eq!(reloaded.settings.zoom_pan, original);
+        assert_eq!(reloaded.settings.stream.volume, 55);
+        assert_eq!(
+            rotation(reloaded.settings.display_rotation),
+            Rotation::Deg270
+        );
+        assert_eq!(reloaded.profiles.get(&id).unwrap().keyboard_type, 2);
+
+        reloaded.select_profile(0, None).unwrap();
+        let mut pending = LiveSettings::new(&reloaded, 0).unwrap();
+        record(&mut pending, vec![Action::Remember], &live, transform, None);
+        pending.save(&mut reloaded).unwrap();
+        let unchanged = Library::open(&home).unwrap();
+        assert_eq!(unchanged.settings.zoom_pan, original);
+        assert!(unchanged.settings.stream.remember_zoom_pan);
+        let mut pending = LiveSettings::new(&reloaded, 0).unwrap();
+        record(&mut pending, vec![], &live, transform, Some(65));
+        pending.save(&mut reloaded).unwrap();
+        let result = Library::open(&home).unwrap();
+        assert_eq!(
+            result.settings.zoom_pan,
+            ZoomPan {
+                zoom: 2.,
+                pan_x: 0.25,
+                pan_y: -0.25
+            }
+        );
+        assert_eq!(result.settings.stream.volume, 65);
+        fs::remove_dir_all(home).unwrap();
+    }
     #[test]
     fn input_only_always_muted_and_boost_is_opt_in() {
         let mut p = Profile {

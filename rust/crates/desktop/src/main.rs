@@ -1,5 +1,10 @@
 mod devices;
 mod fixture;
+// Share the same cached dashboard and debug renderer as the Switch frontend.
+#[rustfmt::skip]
+#[path = "../../client/src/hud.rs"]
+mod hud;
+mod dashboard;
 mod media;
 mod sdl;
 mod ui;
@@ -192,15 +197,7 @@ fn action(ui: &mut Ui, console: &mut Console) -> Result<bool> {
             } else {
                 app.uuid.clone()
             };
-            match media::play(
-                ui,
-                console.library_mut(),
-                host,
-                app,
-                profile,
-                encrypted,
-                input_only,
-            ) {
+            match media::play(ui, console, host, app, profile, encrypted, input_only) {
                 Ok(media::End::Exit) => return Ok(false),
                 Ok(media::End::Quit) => console.quit_after_stream(id, uuid)?,
                 Ok(media::End::Refresh) => console.refresh()?,

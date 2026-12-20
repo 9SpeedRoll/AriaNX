@@ -101,14 +101,14 @@ impl Ui {
         renderer.draw(frame, page);
         self.window.menu(frame)
     }
-    pub fn overlay(&self, page: Option<&Page>) -> Result<()> {
+    pub fn overlay(&self, page: Option<&Page>, hud: &mut crate::hud::Hud) -> Result<()> {
         let Some(page) = page else {
-            return self.window.overlay(None);
+            return self.window.overlay(hud.draw(None));
         };
         let (renderer, frame) = &mut *self.canvas.borrow_mut();
         frame.rgba_mut().fill(0);
         renderer.draw(frame, page);
-        self.window.overlay(Some(frame))
+        self.window.overlay(hud.draw(Some(frame)))
     }
     pub fn status(&self, title: &str) -> Result<()> {
         self.draw(&Page::rows(

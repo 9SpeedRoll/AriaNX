@@ -248,7 +248,6 @@ impl Window {
             8 => Event::Button(e.code, e.down != 0),
             9 => Event::Wheel(e.x, e.y),
             10 => Event::Gamepad(e.code),
-            11 => Event::Click(e.x, e.y),
             12 => Event::Finger(e.finger, e.down != 0, e.x, e.y),
             _ => return None,
         })

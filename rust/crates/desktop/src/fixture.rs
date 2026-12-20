@@ -58,7 +58,7 @@ pub fn run() -> Result<()> {
     if !Window::closed() {
         return Err("SDL subsystem still initialized".into());
     }
-    println!("Passed menus, scheduled HEVC, video transforms, Quick Actions, input release, Opus, packet loss and SDL shutdown.");
+    println!("Passed menus, scheduled HEVC, video transforms, Quick Actions, performance dashboard, keyboard grid, key holds and languages, input release, Opus, packet loss and SDL shutdown.");
     Ok(())
 }
 
@@ -231,8 +231,14 @@ impl Queue for Packets {
 }
 fn controls(ui: &Ui) -> Result<()> {
     let host = Endpoint::direct("test.invalid".parse()?).connect(Fixture)?;
-    let settings = Settings::default();
+    let mut settings = Settings::default();
+    settings.display_rotation = 90;
+    settings.global.show_performance_tab = true;
+    settings.stream.keyboard_type = 0;
+    settings.stream.keyboard_locale = 0;
     let mut menu = StreamMenu::new(&settings, &settings.stream, &host);
+    menu.set_initial_rotation(crate::media::rotation(settings.display_rotation));
+    let mut hud = crate::dashboard::Dashboard::new(&settings, &settings.stream, host.info());
     let events = RefCell::new(Devices::default());
     let pads = Pads::new(SdlPads {
         window: &ui.window,
@@ -246,6 +252,9 @@ fn controls(ui: &Ui) -> Result<()> {
         let capture = input.sample(now);
         if menu.frame(&mut input, capture, &packets, now, source, size) != Outcome::Continue {
             return Err("Unexpected menu exit".into());
+        }
+        if input.transform.rotation != Rotation::Deg90 {
+            return Err("Saved rotation was not restored".into());
         }
         Ok(())
     };
@@ -262,7 +271,7 @@ fn controls(ui: &Ui) -> Result<()> {
     events.borrow_mut().reset(true);
     tick(&mut menu, 20)?;
     let page = menu.page().ok_or("Missing Quick Actions")?;
-    ui.overlay(Some(&page))?;
+    ui.overlay(Some(&page), &mut hud.renderer)?;
     let mut pixels = [0; 8];
     ui.window.draw(
         source,
@@ -273,12 +282,93 @@ fn controls(ui: &Ui) -> Result<()> {
     if pixels[0] < 200 || pixels[1] > 40 {
         return Err("Overlay obscured video".into());
     }
+    let mut now = 30;
+    let mut tap = |menu: &mut StreamMenu<Fixture>, code| -> Result<()> {
+        events.borrow_mut().apply(press(code), size, false);
+        tick(menu, now)?;
+        tick(menu, now + 10)?;
+        now += 20;
+        Ok(())
+    };
+    for _ in 0..3 {
+        tap(&mut menu, 21)?;
+    }
+    let panel = menu.page().ok_or("Missing performance panel")?;
+    hud.observe(0, &Default::default());
+    hud.sync(Some(&panel), menu.live(), true);
+    if !hud.update() || panel.title != "Performance" {
+        return Err("Performance overlay did not open".into());
+    }
+    ui.overlay(Some(&panel), &mut hud.renderer)?;
+    ui.window.draw(
+        source,
+        ScaleMode::Fill,
+        Default::default(),
+        Some(&mut pixels),
+    )?;
+    if pixels[0] >= 180 {
+        return Err("Performance graph absent over video".into());
+    }
+    for _ in 0..3 {
+        tap(&mut menu, 15)?;
+    }
+    hud.sync(menu.page().as_ref(), menu.live(), true);
+    if !hud.update() {
+        return Err("Performance overlay did not clear".into());
+    }
+    tap(&mut menu, 40)?;
+    let mode = artemis_display::Mode::Handheld;
+    let grid = menu.keyboard_frame(mode).ok_or("Missing keyboard grid")?;
+    if !grid.rgba().as_chunks::<4>().0.iter().any(|p| p[3] != 0) {
+        return Err("Empty keyboard grid".into());
+    }
+    ui.window.overlay(Some(grid))?;
+    tap(&mut menu, 46)?;
+    if menu.keyboard_frame(mode).is_some()
+        || menu.page().is_none_or(|p| p.title != "Keyboard language")
+    {
+        return Err("Keyboard language panel unavailable".into());
+    }
+    ui.overlay(menu.page().as_ref(), &mut hud.renderer)?;
+    tap(&mut menu, 41)?;
+    if menu.keyboard_frame(mode).is_none() {
+        return Err("Keyboard grid did not return".into());
+    }
+    // The first key must remain down across samples, including a tick without an event.
+    let [x, y, _, _] = artemis_overlay::keyboard::Grid::new(0, 0).rows[0][0].rect;
+    let contact = |down| Event::Finger(12, down, (x + 12) as f32 / 1280., (y + 12) as f32 / 720.);
+    let key_states = || {
+        packets
+            .0
+            .borrow()
+            .iter()
+            .filter_map(|p| match p {
+                Input::Key {
+                    code: 0x51,
+                    pressed,
+                    ..
+                } => Some(*pressed),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    events.borrow_mut().apply(contact(true), size, false);
+    tick(&mut menu, now)?;
+    tick(&mut menu, now + 10)?;
+    if key_states() != [true] {
+        return Err("Keyboard hold failed".into());
+    }
+    events.borrow_mut().apply(contact(false), size, false);
+    tick(&mut menu, now + 20)?;
+    if key_states() != [true, false] {
+        return Err("Keyboard release failed".into());
+    }
     events.borrow_mut().apply(press(41), size, false);
-    tick(&mut menu, 30)?;
+    tick(&mut menu, now + 30)?;
     if menu.visible() {
         return Err("Overlay failed to dismiss".into());
     }
-    ui.overlay(None)?;
+    ui.overlay(None, &mut hud.renderer)?;
     if ![true, false].into_iter().all(|state| {
         packets
             .0

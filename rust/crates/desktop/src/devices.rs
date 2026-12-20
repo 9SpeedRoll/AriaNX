@@ -24,7 +24,6 @@ pub struct Devices {
     buttons: u32,
     fingers: Vec<(u64, Finger)>,
     next_id: u32,
-    click: Option<Finger>,
     nav: Option<Button>,
     pub menu: bool,
 }
@@ -69,16 +68,6 @@ impl Devices {
                 }
                 return true;
             }
-            Event::Click(x, y)
-                if self.menu && (0.0..1280.).contains(&x) && (0.0..720.).contains(&y) =>
-            {
-                self.click = Some(Finger {
-                    id: 0,
-                    x: x as u32,
-                    y: y as u32,
-                });
-                return true;
-            }
             Event::Key {
                 code, down: true, ..
             } if self.menu => {
@@ -106,6 +95,8 @@ impl Devices {
                     21 | 78 | 43 => Rb,
                     27 | 42 => X,
                     28 => Y,
+                    46 | 87 => Start,
+                    45 | 86 => Back,
                     _ => return false,
                 });
                 return true;
@@ -167,10 +158,6 @@ impl Devices {
         for (_, finger) in &self.fingers {
             p.touches[p.touch_count as usize] = *finger;
             p.touch_count += 1;
-        }
-        if let Some(point) = self.click.take().filter(|_| p.touch_count == 0) {
-            p.touches[0] = point;
-            p.touch_count = 1;
         }
         p
     }
