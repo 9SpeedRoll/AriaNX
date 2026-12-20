@@ -30,16 +30,41 @@ fn slider(f: Field, progress: f32, forward: bool, profile: bool) -> f32 {
 
 impl Menu {
     fn model(&mut self) -> Option<Screen> {
-        match &mut self.source {
+        let mut screen = match &mut self.source {
             Source::Global { draft, page, .. } => {
                 let mut tab = SettingsPage::new(draft, *page, self.caps);
                 tab.mesh = self.mesh.clone();
-                Some(tab.screen())
+                tab.screen()
             }
-            Source::Host { editor, .. } => editor.as_ref().map(|ed| ed.screen()),
+            Source::Host { editor, .. } => editor.as_ref()?.screen(),
+        };
+        // Expansion belongs to this form, never to the saved settings or profile.
+        // Touchscreen and Off have no advanced pointer controls.
+        for section in &mut screen.sections {
+            if let Some(index) = section
+                .rows
+                .iter()
+                .position(|r| matches!(r.field, Field::GamingTrackpad | Field::SwapDirectButtons))
+            {
+                let toggle = crate::Row::new(
+                    Field::AdvancedPointer,
+                    crate::Label::Frontend("Advanced pointer options"),
+                    Control::Toggle(self.pointer_options_open),
+                );
+                if self.pointer_options_open {
+                    section.rows.insert(index, toggle);
+                } else {
+                    section.rows[index] = toggle;
+                }
+                break;
+            }
         }
+        Some(screen)
     }
     pub(super) fn form(&mut self, focus: Option<Field>) {
+        if focus.is_none() {
+            self.pointer_options_open = false;
+        }
         let Some(screen) = self.model() else { return };
         let mut rows = Vec::new();
         for section in &screen.sections {
@@ -251,6 +276,11 @@ impl Menu {
     }
 
     fn change(&mut self, field: Field, edit: Edit) -> io::Result<Signal> {
+        if let (Field::AdvancedPointer, Edit::Toggle(open)) = (field, &edit) {
+            self.pointer_options_open = *open;
+            self.form(Some(field));
+            return Ok(Signal::Stay);
+        }
         let result = match &mut self.source {
             Source::Host {
                 editor: Some(ed), ..

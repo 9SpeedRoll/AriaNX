@@ -2,7 +2,7 @@
 use crate::{
     Capabilities, Control, Edit, Effect, Error,
     Field::{self, *},
-    Label::{self, Key as K, Literal as L, Value as V},
+    Label::{self, Frontend as F, Key as K, Literal as L, Value as V},
     Row,
 };
 use artemis_locale::KEYBOARD_LOCALES;
@@ -16,14 +16,6 @@ const THREADS: [i32; 4] = [0, 2, 3, 4];
 const MODES: [i32; 4] = [0, 2, 3, 4];
 const PACKETS: [i32; 4] = [0, 1024, 1346, 1392];
 const FINGERS: [i32; 4] = [3, 4, 5, -1];
-const POINTERS: [PointerMode; 6] = [
-    PointerMode::NaturalTrackpad,
-    PointerMode::GamingTrackpad,
-    PointerMode::Multitouch,
-    PointerMode::Absolute,
-    PointerMode::AbsoluteSwapped,
-    PointerMode::Disabled,
-];
 const SCALE_MODES: [ScaleMode; 3] = [ScaleMode::Fit, ScaleMode::Fill, ScaleMode::Stretch];
 const CODECS: [VideoCodec; 3] = [VideoCodec::H264, VideoCodec::H265, VideoCodec::Av1];
 
@@ -78,8 +70,9 @@ pub(crate) const IMAGE: &[Field] = &[
 ];
 pub(crate) const KEYBOARD: &[Field] = &[KeyboardType, KeyboardLocale, KeyboardFingers];
 pub(crate) const MOUSE: &[Field] = &[
-    Touchscreen,
     Pointer,
+    GamingTrackpad,
+    SwapDirectButtons,
     SwapMouseKeys,
     SwapScroll,
     SwapMouseSticks,
@@ -368,22 +361,26 @@ impl Stream<'_> {
                 ),
                 [L("3"), L("4"), L("5"), K("hints/off")],
             ),
-            Touchscreen => toggle(
-                "settings/touchscreen_mouse_mode",
-                p.pointer_mode == PointerMode::Multitouch,
-            ),
-            Pointer if named => Row::choice(
+            Pointer => Row::choice(
                 f,
                 "artemis/overlay/pointer_mode",
-                index(&POINTERS, p.pointer_mode, 0),
+                p.pointer_mode.choice(),
                 [
-                    K("artemis/overlay/touch_trackpad"),
-                    K("artemis/overlay/touch_trackpad_gaming"),
-                    K("artemis/overlay/touch_multitouch"),
-                    K("artemis/overlay/touch_absolute"),
-                    K("artemis/overlay/touch_absolute_swapped"),
-                    K("artemis/overlay/touch_disabled"),
+                    F("Touchpad"),
+                    F("Touchscreen"),
+                    F("Direct mouse"),
+                    K("hints/off"),
                 ],
+            ),
+            GamingTrackpad if p.pointer_mode.choice() == 0 => Row::new(
+                f,
+                F("Gaming trackpad"),
+                Control::Toggle(p.pointer_mode == PointerMode::GamingTrackpad),
+            ),
+            SwapDirectButtons if p.pointer_mode.choice() == 2 => Row::new(
+                f,
+                F("Swap direct mouse buttons"),
+                Control::Toggle(p.pointer_mode == PointerMode::AbsoluteSwapped),
             ),
             SwapMouseKeys => toggle("settings/swap_mouse_keys", p.swap_mouse_keys),
             SwapScroll => toggle("settings/swap_mouse_scroll", p.swap_mouse_scroll),
@@ -523,14 +520,9 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
         }
         (KeyboardLocale, Select(i)) => p.keyboard_locale = i as i32,
         (KeyboardFingers, Select(i)) => p.keyboard_fingers = FINGERS[i],
-        (Touchscreen, Toggle(v)) => {
-            p.pointer_mode = if v {
-                PointerMode::Multitouch
-            } else {
-                PointerMode::NaturalTrackpad
-            }
-        }
-        (Pointer, Select(i)) => p.pointer_mode = POINTERS[i],
+        (Pointer, Select(i)) => p.pointer_mode = p.pointer_mode.with_choice(i),
+        (GamingTrackpad, Toggle(v)) => p.pointer_mode = p.pointer_mode.with_gaming(v),
+        (SwapDirectButtons, Toggle(v)) => p.pointer_mode = p.pointer_mode.with_swapped(v),
         (SwapMouseKeys, Toggle(v)) => p.swap_mouse_keys = v,
         (SwapScroll, Toggle(v)) => p.swap_mouse_scroll = v,
         (SwapMouseSticks, Toggle(v)) => p.swap_mouse_sticks = v,

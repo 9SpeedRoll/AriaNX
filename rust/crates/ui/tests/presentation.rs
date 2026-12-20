@@ -95,6 +95,75 @@ fn global_strength_percentages_match_saved_values_while_profiles_keep_precision(
 }
 
 #[test]
+fn pointer_forms_hide_advanced_variants_and_keep_controller_swap_independent() {
+    use artemis_settings::PointerMode;
+    use artemis_ui::presentation::ProfileStart;
+    let mut h = Harness::new("pointer-choices");
+    h.s.stream.swap_mouse_keys = true;
+    h.s.stream.bitrate_kbps = 20000;
+    let id = h.p.create("Pointer", Some(&h.s.stream));
+    h.p.select_for_host("host", &id);
+    let mut m = h.settings();
+    h.stay(&mut m, [Next]);
+    h.focus(&mut m, Pointer);
+    h.stay(&mut m, [Accept]);
+    let picker = m.view();
+    assert_eq!(picker.selected, 0);
+    assert_eq!(
+        picker
+            .rows
+            .iter()
+            .map(|r| r.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Touchpad", "Touchscreen", "Direct mouse", "Off"]
+    );
+    h.stay(&mut m, [Accept, Down]);
+    assert_eq!(m.focused_field(), Some(AdvancedPointer));
+    h.stay(&mut m, [Down]);
+    assert_eq!(m.focused_field(), Some(SwapMouseKeys));
+    h.stay(&mut m, [Up, Accept, Down]);
+    assert_eq!(m.focused_field(), Some(GamingTrackpad));
+    h.stay(&mut m, [Accept, Up, Left, Up]);
+    assert_eq!(m.focused_field(), Some(Pointer));
+    assert_eq!(h.s.stream.pointer_mode, PointerMode::NaturalTrackpad);
+    assert_eq!(h.send(&mut m, Save), Signal::Saved(vec![]));
+    let saved = Settings::load(&h.home).unwrap();
+    assert_eq!(saved.stream.pointer_mode, PointerMode::GamingTrackpad);
+    assert!(saved.stream.swap_mouse_keys);
+    assert_eq!(
+        h.p.get(&id).unwrap().pointer_mode,
+        PointerMode::NaturalTrackpad
+    );
+
+    let mut m = Menu::profiles_at(
+        &h.s,
+        &h.p,
+        "host",
+        Capabilities::default(),
+        "en-US",
+        ProfileStart::Edit,
+    )
+    .unwrap();
+    h.focus(&mut m, Pointer);
+    h.stay(&mut m, [Right, Down]);
+    assert_eq!(m.focused_field(), Some(SwapMouseKeys));
+    h.stay(&mut m, [Up, Right, Down, Accept, Down]);
+    assert_eq!(m.focused_field(), Some(SwapDirectButtons));
+    h.stay(&mut m, [Accept]);
+    assert_eq!(
+        h.p.get(&id).unwrap().pointer_mode,
+        PointerMode::NaturalTrackpad
+    );
+    assert_eq!(h.send(&mut m, Save), Signal::Saved(vec![]));
+    let stored = ProfileStore::load(&h.home).unwrap();
+    let p = stored.selected_for_host("host").unwrap();
+    assert_eq!(p.pointer_mode, PointerMode::AbsoluteSwapped);
+    assert_eq!(p.bitrate_kbps, 20000);
+    assert!(p.swap_mouse_keys);
+    assert_eq!(h.s.stream.pointer_mode, PointerMode::GamingTrackpad);
+}
+
+#[test]
 fn theme_picker_previews_only_the_global_draft_and_commits_on_save() {
     use artemis_settings::Theme::{BorealisGrey, Pink};
     let mut h = Harness::new("theme");

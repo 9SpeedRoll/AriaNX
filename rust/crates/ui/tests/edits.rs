@@ -28,14 +28,15 @@ fn confirm_updates_only_the_intended_profile_and_host() {
     editor.apply(KeyboardLocale, Select(5)).unwrap();
     editor.apply(MappingLayout, Select(1)).unwrap();
     editor.apply(DeadzoneLeft, Number(105)).unwrap();
-    editor.apply(Pointer, Select(2)).unwrap();
+    editor.apply(Pointer, Select(1)).unwrap();
+    assert_eq!(editor.draft().pointer_mode, PointerMode::Multitouch);
     assert_eq!(
-        editor.screen().row(Touchscreen).unwrap().control,
-        Control::Toggle(true)
+        editor.apply(GamingTrackpad, Toggle(true)),
+        Err(Error::Hidden)
     );
-    editor.apply(Touchscreen, Toggle(false)).unwrap();
-    assert_eq!(editor.draft().pointer_mode, PointerMode::NaturalTrackpad);
-    editor.apply(Pointer, Select(4)).unwrap();
+    editor.apply(Pointer, Select(2)).unwrap();
+    editor.apply(SwapDirectButtons, Toggle(true)).unwrap();
+    assert!(!editor.draft().swap_mouse_keys);
     assert_eq!(editor.apply(SwapXy, Toggle(true)), Ok(Effect::None));
     editor.apply(RememberZoom, Toggle(false)).unwrap();
     assert_eq!(editor.apply(Confirm, Activate), Ok(Effect::Action(Confirm)));
@@ -127,7 +128,20 @@ fn global_edits_never_change_saved_profiles() {
         controls.settings().global.host_device_os,
         HostDeviceOs::MacOs
     );
-    assert_eq!(controls.apply(Pointer, Select(3)), Err(Error::Hidden));
+    controls.apply(GamingTrackpad, Toggle(true)).unwrap();
+    assert_eq!(
+        controls.settings().stream.pointer_mode,
+        PointerMode::GamingTrackpad
+    );
+    controls.apply(Pointer, Select(3)).unwrap();
+    assert_eq!(
+        controls.settings().stream.pointer_mode,
+        PointerMode::Disabled
+    );
+    assert_eq!(
+        controls.apply(SwapDirectButtons, Toggle(true)),
+        Err(Error::Hidden)
+    );
     assert_eq!(store, before);
     assert!(
         !settings
