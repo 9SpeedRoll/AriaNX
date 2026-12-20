@@ -354,6 +354,18 @@ uint64_t artemis_poll_input(void) {
     return padGetButtonsDown(&pad) & ~suppressed_buttons;
 }
 
+// Both the probe and the client need a visible failure before entering Rust.
+// Call only after the pad and console are available.
+static int startup_error(void) {
+    puts("\nPress B or + to close.");
+    for (;;) {
+        u64 buttons = artemis_poll_input();
+        if (buttons == UINT64_MAX || (buttons & (HidNpadButton_B | HidNpadButton_Plus)))
+            return EXIT_FAILURE;
+        svcSleepThread(8 * 1000 * 1000);
+    }
+}
+
 static int run_client(int argc, char **argv, AppletType type) {
     // padConfigureInput aborts on service failure. Use the fallible APIs and
     // leave additional stream controllers to artemis_pad_open().
@@ -364,19 +376,15 @@ static int run_client(int argc, char **argv, AppletType type) {
     padInitializeDefault(&pad);
 
     if (type != AppletType_Application && type != AppletType_SystemApplication) {
-        printf("Applet mode is unsupported.\n\n"
-               "Hold R while starting a game, then launch Artemis from hbmenu.\n\n"
-               "Press B or + to close.\n");
-        for (;;) {
-            u64 buttons = artemis_poll_input();
-            if (buttons == UINT64_MAX || (buttons & (HidNpadButton_B | HidNpadButton_Plus)))
-                break;
-            svcSleepThread(8 * 1000 * 1000);
-        }
-        return EXIT_FAILURE;
+        puts("Applet mode is unsupported.\n\n"
+             "Hold R while starting a game, then launch Artemis from hbmenu.");
+        return startup_error();
     }
-    if (R_FAILED(socketInitializeDefault()))
-        return EXIT_FAILURE;
+    Result socket_result = socketInitializeDefault();
+    if (R_FAILED(socket_result)) {
+        printf("Artemis could not start the socket service (0x%08X).\n", (unsigned)socket_result);
+        return startup_error();
+    }
 
     if (type == AppletType_Application) {
         appletSetFocusHandlingMode(AppletFocusHandlingMode_SuspendHomeSleepNotify);

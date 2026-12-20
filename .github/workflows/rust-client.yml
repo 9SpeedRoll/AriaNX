@@ -51,6 +51,7 @@ jobs:
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable test --locked --workspace
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo +stable test --locked --manifest-path switch/probe/Cargo.toml --lib
       - run: cargo +stable test --locked -p artemis-update --features network
       - run: cargo +stable test --locked -p artemis-client --features switch-tls
       - run: pwsh -NoProfile -File parity/check.ps1
