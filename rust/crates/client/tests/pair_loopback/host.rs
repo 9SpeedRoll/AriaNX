@@ -494,18 +494,48 @@ fn graphical_cancel_while_waiting_for_host_does_not_save_or_prompt_again() {
 
 #[test]
 fn fresh_add_shows_only_one_pin_and_reopens_on_the_paired_identity() {
+    add_and_reopen(false);
+}
+
+#[test]
+fn add_after_failed_pin_save_reuses_both_client_files_and_reconnects_without_another_pin() {
+    add_and_reopen(true);
+}
+
+fn add_and_reopen(client_only: bool) {
     use artemis_client::{credentials, hosts::Library};
     use rustls::pki_types::pem::PemObject;
     use std::fs;
 
-    let home = std::env::temp_dir().join(format!("aria-fresh-add-{}", std::process::id()));
+    let case = if client_only {
+        "client-only"
+    } else {
+        "fresh-add"
+    };
+    let home = std::env::temp_dir().join(format!("aria-{case}-{}", std::process::id()));
     fs::create_dir(&home).unwrap();
     let http = listen();
     let https = listen();
     let port = https.local_addr().unwrap().port();
     let server = Identity::generate().unwrap();
+    // After a failed SD rename the client files exist, but there is no
+    // committed server.der or host row. Reuse the identity, never infer trust.
+    let original = client_only.then(|| {
+        let host = artemis_library::Host {
+            address: http.local_addr().unwrap().to_string(),
+            ..Default::default()
+        };
+        let slot = home.join("key").join(host.credential_id());
+        let identity = credentials::load_or_create(&slot).unwrap();
+        assert!(slot.join("client.pem").is_file() && slot.join("key.pem").is_file());
+        assert_eq!(fs::read_dir(&slot).unwrap().count(), 2);
+        assert!(!credentials::has_pin(&slot).unwrap());
+        assert!(!home.join("settings.json").exists());
+        (slot, identity)
+    });
     let open = || Console::with_locale(Library::open(&home).unwrap(), "en-US".into());
     let mut ui = open();
+    assert!(ui.library_mut().hosts.list().is_empty());
     let pin = show_pin(&mut ui, &http, port, X);
     // Even extra down edges from a second controller cannot queue Add or
     // Connect, change the code, or open a second keyboard.
@@ -522,6 +552,11 @@ fn fresh_add_shows_only_one_pin_and_reopens_on_the_paired_identity() {
         assert!(ui.pairing().is_some_and(|(_, code)| code == pin));
     }
     let (client, id) = exchange(&http, &server, &pin);
+    if let Some((slot, identity)) = &original {
+        assert!(id == https::client_id(identity.cert_pem()));
+        assert!(client == CertificateDer::from_pem_slice(identity.cert_pem()).unwrap());
+        assert!(!slot.join("server.der").exists());
+    }
     let config = tls_config(&server, &client);
     let mut confirmation = tls(&https, &config);
     assert!(request(&mut confirmation, "pair", &id) == "phrase=pairchallenge");
@@ -628,6 +663,22 @@ fn fresh_add_shows_only_one_pin_and_reopens_on_the_paired_identity() {
                 .unwrap()
                 .as_ref()
     );
+    if let Some((slot, original)) = original {
+        assert_eq!(dir, slot);
+        assert!(fs::read(dir.join("client.pem")).unwrap() == original.cert_pem());
+        assert!(fs::read(dir.join("key.pem")).unwrap() == original.key_pem());
+        assert!(
+            fs::read(dir.join("server.der")).unwrap()
+                == CertificateDer::from_pem_slice(server.cert_pem())
+                    .unwrap()
+                    .as_ref()
+        );
+        // Go straight from the reopened saved host to Applications.
+        connect(&mut ui);
+        drop(ui);
+        fs::remove_dir_all(home).unwrap();
+        return;
+    }
     // Re-enter the same authority with a zero-padded decimal port. A brief
     // duplicate button edge while probing cannot queue another Add or PIN.
     let alias = format!("127.0.0.1:0{}", http.local_addr().unwrap().port());
