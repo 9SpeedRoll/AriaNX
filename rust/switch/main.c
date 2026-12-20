@@ -6,6 +6,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "browser-pad.h"
+#include "stream-sockets.h"
 
 extern int artemis_main(int argc, const char *const *argv);
 
@@ -382,7 +383,7 @@ static int run_client(int argc, char **argv, AppletType type) {
              "Hold R while starting a game, then launch AriaNX-Rust from hbmenu.");
         return startup_error();
     }
-    Result socket_result = socketInitializeDefault();
+    Result socket_result = open_stream_sockets();
     if (R_FAILED(socket_result)) {
         printf("AriaNX-Rust could not start the socket service (0x%08X).\n", (unsigned)socket_result);
         return startup_error();

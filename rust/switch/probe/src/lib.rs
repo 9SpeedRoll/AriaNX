@@ -80,6 +80,59 @@ fn udp() -> io::Result<()> {
     Ok(())
 }
 
+// Exercise overlapping BSD calls without reaching a LAN host. The sender
+// must still be able to send while the receive workers wait on separate ports.
+fn concurrent_udp() -> io::Result<()> {
+    use std::sync::mpsc;
+
+    const READERS: u8 = 4;
+    let sender = UdpSocket::bind(LOCAL)?;
+    sender.set_write_timeout(Some(LIMIT))?;
+    let source = sender.local_addr()?;
+    let mut ports = Vec::new();
+    let mut sockets = Vec::new();
+    for id in 0..READERS {
+        let socket = UdpSocket::bind(LOCAL)?;
+        socket.set_read_timeout(Some(LIMIT))?;
+        ports.push((id, socket.local_addr()?));
+        sockets.push((id, socket));
+    }
+
+    thread::scope(|scope| {
+        let (ready, waiting) = mpsc::channel();
+        let mut workers = Vec::new();
+        for (id, socket) in sockets {
+            let ready = ready.clone();
+            workers.push(thread::Builder::new().spawn_scoped(scope, move || {
+                let mut data = [0; 3];
+                ready
+                    .send(())
+                    .map_err(|_| io::Error::other("probe stopped"))?;
+                let (size, peer) = socket.recv_from(&mut data)?;
+                if peer != source || data[..size] != [b'N', id] {
+                    return Err(io::Error::other("concurrent UDP delivery mismatch"));
+                }
+                Ok(())
+            })?);
+        }
+        drop(ready);
+        for _ in 0..READERS {
+            waiting
+                .recv_timeout(LIMIT)
+                .map_err(|_| io::Error::other("UDP worker unavailable"))?;
+        }
+        for (id, port) in ports {
+            sender.send_to(&[b'N', id], port)?;
+        }
+        for worker in workers {
+            worker
+                .join()
+                .map_err(|_| io::Error::other("UDP worker failed"))??;
+        }
+        Ok(())
+    })
+}
+
 type Check = (&'static str, fn() -> io::Result<()>);
 const CHECKS: &[Check] = &[
     ("System randomness", || {
@@ -89,6 +142,7 @@ const CHECKS: &[Check] = &[
     ("SD directory (read only)", || storage(Path::new(ROOT))),
     ("TCP loopback", tcp),
     ("UDP loopback", udp),
+    ("Concurrent UDP loopback", concurrent_udp),
 ];
 
 #[cfg(target_os = "horizon")]
