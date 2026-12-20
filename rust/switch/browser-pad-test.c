@@ -123,6 +123,32 @@ static void padUpdate(PadState *pad) {
 #include "browser-pad.h"
 
 #ifdef ARTEMIS_CLIENT
+// Add host opens a keyboard applet. A held Add or keyboard confirm
+// must not be regenerated as a new edge when the pairing dialog closes.
+static void pairing_buttons(BrowserPad *input) {
+    buttons = 0;
+    assert(browser_pad_poll(input, NULL) == 0);
+    buttons = HidNpadButton_X;
+    assert(browser_pad_poll(input, NULL) == HidNpadButton_X);
+    browser_pad_interrupt(input);
+    buttons |= HidNpadButton_A;
+    bool cancel = false;
+    assert(browser_pad_poll(input, &cancel) == 0 && cancel);
+    for (unsigned frame = 0; frame < 600; ++frame)
+        assert(browser_pad_poll(input, &cancel) == 0 && !cancel);
+
+    // Back can still cancel immediately, but holding it cannot exit too.
+    buttons |= HidNpadButton_B;
+    assert(browser_pad_poll(input, NULL) == HidNpadButton_B);
+    assert(browser_pad_poll(input, NULL) == 0);
+    buttons = 0;
+    assert(browser_pad_poll(input, NULL) == 0);
+    buttons = HidNpadButton_A;
+    assert(browser_pad_poll(input, NULL) == HidNpadButton_A);
+    for (unsigned frame = 0; frame < 600; ++frame)
+        assert(browser_pad_poll(input, NULL) == 0);
+}
+
 static void joycon_navigation(BrowserPad *input) {
     // Same logical layout as Sample::from on either sideways half.
     const u64 mappings[][3] = {
@@ -221,6 +247,7 @@ int main(void) {
     buttons = 2;
     assert(browser_pad_poll(&input, &cancel) == 2);
 #ifdef ARTEMIS_CLIENT
+    pairing_buttons(&input);
     joycon_navigation(&input);
 #endif
     browser_pad_close(&input);

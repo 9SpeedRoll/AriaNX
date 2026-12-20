@@ -11,7 +11,11 @@ use aes::{
     cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit},
     Aes128,
 };
-use artemis_client::pair::Cancellation;
+use artemis_client::{
+    console::{Action, Console},
+    pair::Cancellation,
+};
+use artemis_host_ui::keys::{A, B, DOWN, LEFT, X};
 use artemis_pairing::Identity;
 pub use https::listen;
 use https::{accept, reply, tls, tls_config};
@@ -41,7 +45,9 @@ fn wire_request(socket: &mut impl Read, path: &str) -> (String, String) {
     let id = query.get(..16).expect("missing client ID");
     assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
     let query = &query[16..];
-    let fields = if path == "pair" {
+    let fields = if path == "appasset" {
+        query.into()
+    } else if path == "pair" {
         query
             .strip_prefix("&devicename=roth&updateState=1&")
             .unwrap()
@@ -388,55 +394,129 @@ pub fn guard_repair(
     assert!(http.accept().is_err());
 }
 
+fn wait_for(ui: &mut Console, mut ready: impl FnMut(&mut Console) -> bool) {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        ui.poll();
+        if ready(ui) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "UI did not accept host response");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+// switch.rs receives down edges from browser-pad.h (held input is tested in
+// browser-pad-test.c) and applies the physical button mapping before routing.
+fn press(ui: &mut Console, physical: u64) {
+    let mut page = ui.graphical_page();
+    assert!(ui.graphical_input(ui.buttons(physical), &mut page).unwrap());
+}
+
+fn show_pin(ui: &mut Console, http: &TcpListener, port: u16, physical: u64) -> String {
+    let address = http.local_addr().unwrap().to_string();
+    press(ui, physical);
+    assert!(matches!(ui.take_action(), Some(Action::Keyboard { .. })));
+    ui.text(Some(&address)).unwrap();
+    info(&mut accept(http), port, false, ANONYMOUS);
+    wait_for(ui, |u| u.pairing().is_some());
+    let page = ui.graphical_page();
+    let prompt = page.pairing.expect("missing graphical PIN dialog");
+    assert!(page.footer.is_empty() && page.confirmation.is_none() && page.tab_focus.is_none());
+    assert!(prompt.host == address);
+    assert!(prompt.pin.len() == 4 && prompt.pin.bytes().all(|b| b.is_ascii_digit()));
+    assert!(ui
+        .pairing()
+        .is_some_and(|(host, code)| host == address && code == prompt.pin));
+    info(&mut accept(http), port, false, ANONYMOUS);
+    info(&mut accept(http), port, false, ANONYMOUS);
+    prompt.pin
+}
+
+#[test]
+fn graphical_cancel_while_waiting_for_host_does_not_save_or_prompt_again() {
+    use artemis_client::hosts::Library;
+    use artemis_host_ui::keys::Y;
+    use std::fs;
+
+    let home = std::env::temp_dir().join(format!("aria-cancel-add-{}", std::process::id()));
+    fs::create_dir(&home).unwrap();
+    let http = listen();
+    let https = listen();
+    let mut ui = Console::with_locale(Library::open(&home).unwrap(), "en-US".into());
+    let profile = &mut ui.library_mut().settings.stream;
+    profile.swap_ui_ab = true;
+    profile.swap_ui_xy = true;
+    let pin = show_pin(&mut ui, &http, https.local_addr().unwrap().port(), Y);
+
+    let mut waiting = accept(&http);
+    let (id, fields) = wire_request(&mut waiting, "pair");
+    assert!(fields.starts_with("phrase=getservercert&salt="));
+    press(&mut ui, B); // logical Confirm must do nothing, even with swaps
+    assert!(ui
+        .graphical_page()
+        .pairing
+        .is_some_and(|p| p.pin == pin && p.back == 'A'));
+    press(&mut ui, A);
+    assert!(ui.graphical_page().pairing.is_none());
+    drop(waiting);
+    let mut cleanup = accept(&http);
+    request(&mut cleanup, "unpair", &id);
+    reply(&mut cleanup, "<paired>0</paired>");
+    let mut events = Vec::new();
+    wait_for(&mut ui, |u| {
+        events.extend(u.pairing_events());
+        events.len() >= 2
+    });
+    assert!(events == [
+        "Pairing attempt 1 source=Add",
+        "Pairing attempt 1 stage=requesting certificate reply_lost=false cleanup_requested=true result=cancelled",
+    ]);
+    for _ in 0..24 {
+        ui.poll();
+        assert!(ui.graphical_page().pairing.is_none());
+        assert!(ui.take_action().is_none());
+    }
+    assert!(ui.library_mut().hosts.list().is_empty());
+    drop(ui);
+    assert!(Library::open(&home).unwrap().hosts.list().is_empty());
+    assert_eq!(
+        http.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        https.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    fs::remove_dir_all(home).unwrap();
+}
+
 #[test]
 fn fresh_add_shows_only_one_pin_and_reopens_on_the_paired_identity() {
-    use artemis_client::{console::Console, credentials, hosts::Library};
-    use artemis_host_ui::keys::{A, X};
+    use artemis_client::{credentials, hosts::Library};
     use rustls::pki_types::pem::PemObject;
-    use std::{
-        fs, thread,
-        time::{Duration, Instant},
-    };
-
-    fn wait_for(ui: &mut Console, ready: impl Fn(&mut Console) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(12);
-        loop {
-            ui.poll();
-            if ready(ui) {
-                return;
-            }
-            assert!(Instant::now() < deadline, "UI did not accept host response");
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
+    use std::fs;
 
     let home = std::env::temp_dir().join(format!("aria-fresh-add-{}", std::process::id()));
     fs::create_dir(&home).unwrap();
     let http = listen();
     let https = listen();
     let port = https.local_addr().unwrap().port();
-    let address = http.local_addr().unwrap().to_string();
     let server = Identity::generate().unwrap();
     let open = || Console::with_locale(Library::open(&home).unwrap(), "en-US".into());
     let mut ui = open();
-    ui.input(X).unwrap();
-    ui.take_action().unwrap();
-    ui.text(Some(&address)).unwrap();
-    info(&mut accept(&http), port, false, ANONYMOUS);
-    wait_for(&mut ui, |u| u.pairing().is_some());
-    let (name, code) = ui.pairing().unwrap();
-    assert_eq!(name, address);
-    let pin = code.to_owned();
-    assert!(pin.len() == 4 && pin.bytes().all(|b| b.is_ascii_digit()));
-
-    let page = ui.graphical_page();
-    assert!(page
-        .pairing
-        .is_some_and(|p| p.host == address && p.pin == pin));
-    assert!(page.footer.is_empty() && page.confirmation.is_none());
-    // Hold the host at the PIN prompt. UI redraws cannot generate a new code.
-    info(&mut accept(&http), port, false, ANONYMOUS);
-    info(&mut accept(&http), port, false, ANONYMOUS);
+    let pin = show_pin(&mut ui, &http, port, X);
+    // Even extra down edges from a second controller cannot queue Add or
+    // Connect, change the code, or open a second keyboard.
+    for key in [A, X, A, X] {
+        press(&mut ui, key);
+        assert!(ui.take_action().is_none());
+        assert!(ui
+            .graphical_page()
+            .pairing
+            .is_some_and(|p| p.pin == pin && p.back == 'B'));
+    }
     for _ in 0..12 {
         ui.poll();
         assert!(ui.pairing().is_some_and(|(_, code)| code == pin));
@@ -451,6 +531,14 @@ fn fresh_add_shows_only_one_pin_and_reopens_on_the_paired_identity() {
     let page = ui.graphical_page();
     assert!(page.pairing.is_some_and(|p| p.pin.is_empty()));
     assert!(page.footer.is_empty());
+    for key in [X, A] {
+        press(&mut ui, key);
+        assert!(ui.take_action().is_none());
+        assert!(ui
+            .graphical_page()
+            .pairing
+            .is_some_and(|p| p.pin.is_empty()));
+    }
     for _ in 0..12 {
         ui.poll();
         assert!(ui.pairing().is_some_and(|(_, code)| code.is_empty()));
@@ -462,9 +550,17 @@ fn fresh_add_shows_only_one_pin_and_reopens_on_the_paired_identity() {
     reply(&mut confirmation, ACK);
     drop(confirmation);
     wait_for(&mut ui, |u| !u.library_mut().hosts.list().is_empty());
-    assert!(ui.graphical_page().pairing.is_none());
-    assert_eq!(
-        ui.pairing_events().collect::<Vec<_>>(),
+    let saved = ui.graphical_page();
+    assert!(saved.pairing.is_none() && saved.confirmation.is_none());
+    let selected = ui.host_index();
+    assert!(ui
+        .library_mut()
+        .hosts
+        .list()
+        .get(selected)
+        .is_some_and(|host| host.hostname == "Fixture"));
+    assert!(
+        ui.pairing_events().collect::<Vec<_>>() ==
         [
             "Pairing attempt 1 source=Add",
             "Pairing attempt 1 stage=verified reply_lost=false cleanup_requested=false result=saving",
@@ -473,9 +569,41 @@ fn fresh_add_shows_only_one_pin_and_reopens_on_the_paired_identity() {
     );
     for _ in 0..24 {
         ui.poll();
-        assert!(ui.pairing().is_none());
+        assert!(ui.graphical_page().pairing.is_none());
         assert!(ui.take_action().is_none());
     }
+
+    // As in AddHostTab::connectHost, saving does not open Applications.
+    // The first explicit Connect, even before a restart, reuses the pin.
+    let connect = |ui: &mut Console| {
+        press(ui, A);
+        assert!(ui.graphical_page().pairing.is_none());
+        info(&mut accept(&http), port, false, ANONYMOUS);
+        info(&mut tls(&https, &config), port, true, &id);
+        let mut apps = tls(&https, &config);
+        request(&mut apps, "applist", &id);
+        reply(
+            &mut apps,
+            "<App><ID>17</ID><AppTitle>Loopback Desktop</AppTitle></App>",
+        );
+        drop(apps);
+        wait_for(ui, |u| {
+            u.page()
+                .rows
+                .iter()
+                .any(|row| row.label == "Loopback Desktop")
+        });
+        assert!(ui.pairing().is_none());
+
+        let grid = ui.graphical_page();
+        assert!(grid.layout == artemis_display::Layout::Grid && grid.pairing.is_none());
+        assert!(ui.pairing_events().next().is_none() && ui.take_action().is_none());
+        // Rendered grids fetch artwork asynchronously with the same identity.
+        let mut cover = tls(&https, &config);
+        assert!(request(&mut cover, "appasset", &id) == "&appid=17&AssetType=2&AssetIdx=0");
+        reply(&mut cover, "");
+    };
+    connect(&mut ui);
     drop(ui);
     assert_eq!(
         http.accept().unwrap_err().kind(),
@@ -503,11 +631,27 @@ fn fresh_add_shows_only_one_pin_and_reopens_on_the_paired_identity() {
     // Re-enter the same authority with a zero-padded decimal port. A brief
     // duplicate button edge while probing cannot queue another Add or PIN.
     let alias = format!("127.0.0.1:0{}", http.local_addr().unwrap().port());
-    ui.input(X).unwrap();
-    ui.take_action().unwrap();
+    press(&mut ui, LEFT);
+    let menu = ui.graphical_page();
+    let add = menu.tabs.iter().position(|tab| tab == "Add host").unwrap();
+    for _ in 0..menu.tabs.len() {
+        if ui.graphical_page().tab_focus == Some(add) {
+            break;
+        }
+        press(&mut ui, DOWN);
+    }
+    assert_eq!(ui.graphical_page().tab_focus, Some(add));
+    press(&mut ui, A);
+    // The compact sidebar opens the keyboard immediately; a dedicated
+    // Add host page exposes manual entry on X instead.
+    let action = ui.take_action().or_else(|| {
+        press(&mut ui, X);
+        ui.take_action()
+    });
+    assert!(matches!(action, Some(Action::Keyboard { .. })));
     ui.text(Some(&alias)).unwrap();
-    ui.input(A).unwrap();
-    ui.input(X).unwrap();
+    press(&mut ui, A);
+    press(&mut ui, X);
     assert!(ui.take_action().is_none());
     info(&mut accept(&http), port, false, ANONYMOUS);
     wait_for(&mut ui, |u| {
@@ -518,21 +662,7 @@ fn fresh_add_shows_only_one_pin_and_reopens_on_the_paired_identity() {
     info(&mut tls(&https, &config), port, true, &id);
     wait_for(&mut ui, |u| u.render_text(false).ends_with("Saved host"));
     assert_eq!(ui.library_mut().hosts.list().len(), 1);
-    ui.input(A).unwrap();
-    assert!(ui.pairing().is_none());
-    info(&mut accept(&http), port, false, ANONYMOUS);
-    info(&mut tls(&https, &config), port, true, &id);
-    let mut apps = tls(&https, &config);
-    request(&mut apps, "applist", &id);
-    reply(
-        &mut apps,
-        "<App><ID>17</ID><AppTitle>Loopback Desktop</AppTitle></App>",
-    );
-    drop(apps);
-    wait_for(&mut ui, |u| {
-        u.render_text(false).contains("Loopback Desktop")
-    });
-    assert!(ui.pairing().is_none());
+    connect(&mut ui);
     drop(ui);
     fs::remove_dir_all(home).unwrap();
 }
