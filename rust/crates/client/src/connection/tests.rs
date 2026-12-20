@@ -1,6 +1,14 @@
 use super::*;
 use artemis_stream::{Controller, Fragment};
 
+fn ready() -> Ready {
+    Ready {
+        features: 0,
+        server: artemis_host::parse_server_info(include_str!("../../../host/tests/server.xml"))
+            .unwrap(),
+    }
+}
+
 #[test]
 fn stop_pumps_on_caller_until_owner_returns_and_joins_once() {
     let cancel = Cancellation::default();
@@ -30,7 +38,8 @@ fn stop_pumps_on_caller_until_owner_returns_and_joins_once() {
         owner: Some(owner),
     };
     assert!(!connection.can_present());
-    connection.ready.set(0).unwrap();
+    assert!(connection.server_info().is_none());
+    connection.ready.set(ready()).unwrap();
     assert!(connection.can_present());
     let result = connection.stop_with_pump(|| {
         assert_eq!(std::thread::current().id(), caller);
@@ -64,7 +73,7 @@ fn host_termination_during_join_vetoes_a_pending_decoder_restart() {
             commands: None,
             events: mpsc::sync_channel(EVENT_CAPACITY).1,
             feedback: Arc::new(Feedback::new()),
-            ready: Arc::new(OnceLock::from(0)),
+            ready: Arc::new(OnceLock::from(ready())),
             accepted: Arc::new(AtomicBool::new(true)),
             lost,
             owner: Some(owner),
@@ -102,7 +111,7 @@ fn host_drop_prevents_drawing_even_before_the_ui_reads_the_event() {
             commands: None,
             events: mpsc::sync_channel(EVENT_CAPACITY).1,
             feedback: Arc::new(Feedback::new()),
-            ready: Arc::new(OnceLock::from(0)),
+            ready: Arc::new(OnceLock::from(ready())),
             accepted: Arc::new(AtomicBool::new(true)),
             lost: Arc::new(OnceLock::new()),
             owner: Some(owner),

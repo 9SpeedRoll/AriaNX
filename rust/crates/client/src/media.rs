@@ -414,14 +414,15 @@ pub fn play(
             .virtual_controls
             .sync(&mut pads, output, menu.live().profile.pointer_mode)?;
         let mut capture = pads.sample(now);
-        if connection.features().is_none() {
+        let Some(server) = connection.server_info() else {
             if gate.sample(false, capture.cancel, capture.quit) == InputState::Cancel {
                 break Ok(End::Refresh);
             }
             std::thread::sleep(Duration::from_millis(8));
             continue;
-        }
+        };
         if !connected {
+            menu.install_negotiated_info(server);
             connected = true;
             if let Some(log) = logging {
                 log.stream(Severity::Info, "Stream connected");

@@ -89,6 +89,7 @@ fn rejected(client: &Connected<Desktop>, app: &App) -> Box<dyn std::error::Error
     let error = owner.stop().unwrap_err();
     assert!(!owner.host_accepted());
     assert!(owner.features().is_none() && owner.events().next().is_none());
+    assert!(owner.server_info().is_none());
     assert!(!owner.send(Command::Input(Input::MouseMove(1, 1))));
     owner.stop().unwrap();
     let seen = probe.0.lock().unwrap();
@@ -135,6 +136,10 @@ impl Host {
     }
 
     fn info(&self, protocol: Protocol, active: bool, discovery: bool) {
+        self.server_info(protocol, active, discovery, false);
+    }
+
+    fn server_info(&self, protocol: Protocol, active: bool, discovery: bool, launching: bool) {
         let port = self.https.local_addr().unwrap().port();
         let version = match protocol {
             Protocol::EncryptedControl => "7.1.431",
@@ -148,7 +153,20 @@ impl Host {
         } else {
             197377
         };
-        let body = format!("<hostname>Loopback</hostname><appversion>{version}.-1</appversion>\
+        // Simulate a host changing its command list between browsing and
+        // final authenticated launch, then revoking command access on resume.
+        let (name, grants) = match (launching, active) {
+            (false, _) => ("Loopback", ""),
+            (true, false) => (
+                "Launching",
+                "<Permission>0x100000</Permission><ServerCommand>Restart host</ServerCommand>",
+            ),
+            (true, true) => (
+                "Resuming",
+                "<Permission>0</Permission><ServerCommand>Restart host</ServerCommand>",
+            ),
+        };
+        let body = format!("<hostname>{name}</hostname>{grants}<appversion>{version}.-1</appversion>\
             <GsVersion>{version}.0</GsVersion><GfeVersion>3.23.0.74</GfeVersion>\
             <PairStatus>{}</PairStatus><currentgame>{game}</currentgame>\
             <state>SUNSHINE_SERVER_{state}</state><ServerCodecModeSupport>{codecs}</ServerCodecModeSupport>\
@@ -189,7 +207,7 @@ impl Host {
                     self.secure("launch", "<gamesession>0</gamesession>");
                 }
                 self.secure("applist", APP);
-                self.info(protocol, resume, false);
+                self.server_info(protocol, resume, false, true);
                 let (path, ack) = if resume {
                     ("resume", "resume")
                 } else {

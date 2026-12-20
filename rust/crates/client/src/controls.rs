@@ -146,6 +146,20 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         }
     }
 
+    /// Bind once after startup, before the first interactive frame.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn install_negotiated_info(&mut self, info: &artemis_host::ServerInfo) {
+        self.host.install_negotiated_info(info);
+        self.model.update_server(info);
+        if matches!(self.model.page(), Page::Confirm { .. }) {
+            self.model.back();
+        }
+        if self.visible() {
+            self.view.reset_input();
+            self.wait_neutral = true;
+        }
+    }
+
     /// Use the launch dimensions for resolution-dependent benchmark metadata.
     pub fn configure(&mut self, app: &str, home: &Path, screen: (i32, i32)) {
         self.app = app.into();

@@ -5,7 +5,7 @@ use crate::{
     launch::Launch,
     pair::Cancellation,
 };
-use artemis_host::App;
+use artemis_host::{App, ServerInfo};
 use artemis_settings::Profile;
 use artemis_stream::{
     AudioRenderer, DecodeResult, DecodeUnit, Error as StreamError, Event, Input, InterruptHandle,
@@ -229,6 +229,14 @@ impl Feedback {
     }
 }
 
+// The worker refreshes serverinfo after the browser created its copy.
+// Publish the exact ordered commands and permissions with startup success.
+#[derive(Debug)]
+struct Ready {
+    features: u32,
+    server: ServerInfo,
+}
+
 pub struct Connection {
     status: Arc<AtomicI32>,
     cancel: Cancellation,
@@ -237,7 +245,7 @@ pub struct Connection {
     events: mpsc::Receiver<Event>,
     feedback: Arc<Feedback>,
     accepted: Arc<AtomicBool>,
-    ready: Arc<OnceLock<u32>>,
+    ready: Arc<OnceLock<Ready>>,
     lost: Arc<OnceLock<i32>>,
     owner: Option<JoinHandle<Result<()>>>,
 }
@@ -300,7 +308,10 @@ impl Connection {
                     pending.report(&report, event);
                 },
             )?;
-            let _ = connected.set(stream.host_features());
+            let _ = connected.set(Ready {
+                features: stream.host_features(),
+                server: client.info().clone(),
+            });
             commands.run(&token, |command| match command {
                 Command::Input(input) => stream.send(*input),
                 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
@@ -342,7 +353,13 @@ impl Connection {
     }
 
     pub fn features(&self) -> Option<u32> {
-        self.ready.get().copied()
+        self.ready.get().map(|ready| ready.features)
+    }
+
+    /// Authenticated metadata from the launch or resume that reached RTSP
+    /// startup. The worker uses this same snapshot to authorize commands.
+    pub fn server_info(&self) -> Option<&ServerInfo> {
+        self.ready.get().map(|ready| &ready.server)
     }
 
     pub fn status(&self) -> i32 {

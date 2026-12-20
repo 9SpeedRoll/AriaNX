@@ -379,6 +379,13 @@ impl<T: Transport> Connected<T> {
         &self.info
     }
 
+    /// Update the menu's clone from its own stream worker, retaining the
+    /// pinned transport and route used for clipboard operations.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn install_negotiated_info(&mut self, info: &ServerInfo) {
+        self.info.clone_from(info);
+    }
+
     fn narrow_inferred_apollo(&mut self) {
         use host::HostKind::{Apollo, Punktfunk, Vibeshine};
         let Some(kind @ (Vibeshine | Punktfunk)) = self.probed_kind else {

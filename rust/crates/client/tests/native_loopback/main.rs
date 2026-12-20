@@ -93,6 +93,21 @@ fn session(
             && server.started == [true, true]
             && owner.features().is_some()
     });
+    // Ready features and host metadata must belong to the same startup.
+    assert_eq!(client.info().hostname, "Loopback");
+    let server = owner.server_info().unwrap();
+    assert_eq!(server.kind, artemis_host::HostKind::Apollo);
+    assert_eq!(server.current_game, app.id);
+    match protocol {
+        Protocol::EncryptedControl => {
+            assert_eq!(server.hostname, "Launching");
+            assert_eq!(server.commands(), ["Restart host"]);
+        }
+        Protocol::SeparateInput => {
+            assert_eq!(server.hostname, "Resuming");
+            assert!(server.commands().is_empty());
+        }
+    }
     #[cfg(feature = "test-switch-rtsp")]
     if host.fixed.is_some() {
         assert_eq!(audio_peer.unwrap().port(), ports::UDP[0]);

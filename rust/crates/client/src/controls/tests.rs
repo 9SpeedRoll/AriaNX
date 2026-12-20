@@ -964,6 +964,77 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
 }
 
 #[test]
+fn negotiated_commands_replace_the_browser_order_and_revoke_old_grants() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.activate(Action::Open(Page::More));
+    let restart = |r: &Rig| {
+        r.menu
+            .model
+            .rows()
+            .into_iter()
+            .find(|row| row.title == "Restart server")
+            .map(|row| row.action)
+    };
+    let stale = restart(&r).unwrap();
+    let mut fresh = r.menu.host.info().clone();
+    fresh.hostname = "Renamed".into();
+    fresh.server_commands = vec!["Restart host".into(), "Reset display".into()];
+    fresh.permission = Some(0x100000);
+    // The menu was constructed before the worker's final serverinfo read.
+    r.menu.install_negotiated_info(&fresh);
+    r.activate(stale);
+    assert!(
+        r.sink.commands.borrow().is_empty(),
+        "sent an old index that now resets the display"
+    );
+    assert_eq!(r.menu.host.info(), &fresh);
+    assert!(!r.menu.host.info().can_write_clipboard());
+    let current = restart(&r).unwrap();
+    r.activate(current);
+    assert_eq!(*r.sink.commands.borrow(), [0]);
+    r.activate(Action::Open(Page::Commands));
+    let names: Vec<_> = r
+        .menu
+        .model
+        .rows()
+        .into_iter()
+        .take(2)
+        .map(|row| row.title)
+        .collect();
+    assert_eq!(names, fresh.server_commands);
+
+    fresh.permission = Some(0);
+    r.menu.install_negotiated_info(&fresh);
+    assert_eq!(r.menu.model.page(), Page::More);
+    assert!(restart(&r).is_none());
+    r.activate(current);
+    assert_eq!(*r.sink.commands.borrow(), [0]);
+    r.frame([]);
+    r.press(B);
+    r.press(Rb);
+    r.activate(Action::Open(Page::Clipboard));
+    assert_ne!(r.menu.model.page(), Page::Clipboard);
+}
+
+#[test]
+fn negotiated_server_change_dismisses_stale_confirmation() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.press(Lb);
+    r.press(Down);
+    r.press(A);
+    assert_eq!(r.menu.model.page(), Page::Confirm { quit: true });
+    let mut info = r.menu.host.info().clone();
+    info.hostname = "Fresh host".into();
+    r.menu.install_negotiated_info(&info);
+    assert_eq!(r.menu.model.page(), Page::Disconnect);
+    r.activate(Action::Confirm { quit: true });
+    assert_eq!(r.frame([A]), Outcome::Continue);
+    assert!(r.host.0.lock().unwrap().is_empty());
+}
+
+#[test]
 fn commands_and_clipboard_use_separate_transports_and_stale_paste_is_ignored() {
     let mut r = Rig::new(Settings::default());
     r.open();
