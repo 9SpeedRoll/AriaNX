@@ -113,6 +113,7 @@ pub struct Console {
     link: Link,
     action: Option<Action>,
     profile_action: Option<ProfileAction>,
+    settings_tab: Option<usize>,
     text: Option<Text>,
     message: String,
     stream_error: Option<String>,
@@ -170,6 +171,7 @@ impl Console {
             link: Link::default(),
             action: None,
             profile_action: None,
+            settings_tab: None,
             text: None,
             message: String::new(),
             stream_error: None,
@@ -327,6 +329,10 @@ impl Console {
 
     pub fn take_action(&mut self) -> Option<Action> {
         self.action.take()
+    }
+
+    pub fn take_settings_tab(&mut self) -> Option<usize> {
+        self.settings_tab.take()
     }
 
     pub fn take_profile_action(&mut self) -> Option<ProfileAction> {
@@ -1020,6 +1026,14 @@ impl Console {
     }
 
     pub fn graphical_page(&mut self) -> artemis_display::Page {
+        if self.pending.is_none() && self.shortcut.is_none() && self.stream_error.is_none() {
+            let mesh = artemis_ui::Page::available(self.library.mesh.capabilities())
+                .any(|p| p == artemis_ui::Page::Mesh);
+            self.browser.prepare_switch(
+                model(&self.library, self.apps.as_deref(), self.wol.as_ref()),
+                mesh,
+            );
+        }
         let mut page = self.page();
         if self.stream_error.is_some() {
             return page;
@@ -1190,7 +1204,13 @@ impl Console {
         match effect {
             Effect::About => self.action = Some(Action::About),
             Effect::Exit => return Ok(false),
-            Effect::Settings => {
+            Effect::InspectHost(index) => self.check_host(index, true)?,
+            Effect::Settings | Effect::SettingsTab(_) => {
+                self.settings_tab = if let Effect::SettingsTab(index) = effect {
+                    Some(index)
+                } else {
+                    None
+                };
                 self.profile_action = None;
                 self.action = Some(Action::Preferences { host: None });
             }
@@ -1771,18 +1791,20 @@ mod tests {
     fn graphical_controller_reaches_settings_and_yields_to_busy_cancellation() {
         let home = Home::new("sidebar");
         let mut ui = home.open();
-        for key in [DOWN, R, R, R, R] {
+        for key in [LEFT, R, R] {
             let mut page = ui.graphical_page();
             assert!(ui.graphical_input(key, &mut page).unwrap());
             assert!(ui.take_action().is_none());
         }
         let mut page = ui.graphical_page();
-        assert_eq!(page.tab_focus, Some(5));
+        assert_eq!(page.tab_focus, Some(2));
+        assert_eq!(page.tabs[2], "Controls & Input");
         assert!(ui.graphical_input(A, &mut page).unwrap());
         assert!(matches!(
             ui.take_action(),
             Some(Action::Preferences { host: None })
         ));
+        assert_eq!(ui.take_settings_tab(), Some(1));
         assert_eq!(ui.graphical_page().tab_focus, None);
 
         ui.start("pair", |token| {

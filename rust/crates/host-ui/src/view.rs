@@ -122,6 +122,9 @@ impl Browser {
                         label(&c.target_address, 34)
                     )
                 }
+                Row::Manual => "Add addresses".into(),
+                Row::Discover => "Discover".into(),
+                Row::Import => "Import settings".into(),
                 Row::Connect => self.connect_label(),
                 Row::Pair => "Pair again".into(),
                 Row::ImportSettings(source) => source.directory().into(),

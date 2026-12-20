@@ -68,6 +68,142 @@ fn pad(ui: &mut Browser, keys: u64, model: Model<'_>) -> Option<Effect> {
 }
 
 #[test]
+fn switch_main_tabs_route_hosts_and_settings_by_index_not_text() {
+    use artemis_display::Action;
+    let mut f = Fixture::new();
+    let mut browser = Browser::default();
+    for mesh in [false, true] {
+        let m = Model {
+            apps: None,
+            ..f.model()
+        };
+        browser.saved(0);
+        browser.prepare_switch(m, mesh);
+        let screen = browser.display(m, "");
+        let mut labels = vec!["Home[H", "Studio", "Add host", "Video", "Controls & Input"];
+        if mesh {
+            labels.push("Mesh Network");
+        }
+        labels.extend(["Developer Options", "About"]);
+        assert_eq!(screen.tabs, labels);
+        assert_eq!(screen.tab, 0);
+        assert_eq!(screen.rows[0].detail, "pc.local");
+        assert_eq!(pad(&mut browser, A, m), Some(Effect::Connect(0)));
+        for key in [LEFT, DOWN, X, Y] {
+            assert_eq!(pad(&mut browser, key, m), None);
+        }
+        assert_eq!(browser.tab_focus(), Some(1));
+        assert_eq!(pad(&mut browser, RIGHT, m), Some(Effect::InspectHost(1)));
+        assert_eq!(browser.display(m, "").rows[0].detail, "studio");
+        assert_eq!(pad(&mut browser, A, m), Some(Effect::Connect(1)));
+        assert_eq!(browser.touch(Action::Tab(2), m), None);
+        assert_eq!(browser.page(), Page::Discovery);
+        assert_eq!(browser.add_controls(), 2);
+        assert_eq!(browser.touch(Action::Activate(0), m), Some(Effect::AddHost));
+        assert_eq!(
+            browser.touch(Action::Activate(1), m),
+            Some(Effect::Discover)
+        );
+        for index in 3..screen.tabs.len() - 1 {
+            assert_eq!(
+                browser.touch(Action::Tab(index), m),
+                Some(Effect::SettingsTab(index - 3))
+            );
+        }
+        assert_eq!(
+            browser.touch(Action::Tab(screen.tabs.len() - 1), m),
+            Some(Effect::About)
+        );
+        assert_eq!(pad(&mut browser, B, m), None);
+        assert_eq!(pad(&mut browser, B, m), Some(Effect::Exit));
+    }
+    let host = f.hosts.list()[1].clone();
+    assert!(f.hosts.set_favorite(&host, &f.apps[0], true));
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    // The old Add slot now points at another host. Reject the stale tap.
+    assert_eq!(browser.touch(Action::Tab(2), m), None);
+    assert_eq!(browser.page(), Page::Discovery);
+    browser.prepare_switch(m, true);
+    let page = browser.display(m, "");
+    assert_eq!(page.tabs[0], "Favorites");
+    assert_eq!(page.tab, 3);
+    browser.touch(Action::Tab(0), m);
+    assert_eq!(browser.page(), Page::Favorites);
+    assert!(f.hosts.set_favorite(&host, &f.apps[0], false));
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    browser.prepare_switch(m, true);
+    assert_eq!(browser.page(), Page::HostOptions);
+    assert_eq!(browser.display(m, "").tabs[0], "Home[H");
+}
+
+#[test]
+fn leaving_add_host_drops_discovery_data_before_returning_on_another_network() {
+    use artemis_display::Action;
+    let f = Fixture::new();
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    let mut browser = Browser::default();
+    browser.discovered_with_subnets(
+        vec![DiscoveryCandidate::direct("192.0.2.10")],
+        vec![Subnet {
+            cidr: "10.0.0.0/8".into(),
+            via: "Router".into(),
+            peer_id: "device".into(),
+            input_prefix: "10.".into(),
+        }],
+    );
+    browser.prepare_switch(m, true);
+    assert_eq!(browser.display(m, "").rows.len(), 4);
+    assert_eq!(
+        browser.touch(Action::Tab(0), m),
+        Some(Effect::InspectHost(0))
+    );
+    assert_eq!(browser.touch(Action::Tab(2), m), None);
+    assert_eq!(browser.display(m, "").rows.len(), 2);
+    assert_eq!(browser.touch(Action::Activate(2), m), None);
+    assert_eq!(browser.touch(Action::Activate(3), m), None);
+}
+
+#[test]
+fn first_run_switch_controls_keep_manual_add_and_import_out_of_discovery_indices() {
+    use artemis_display::Action;
+    let mut f = Fixture::new();
+    f.hosts = HostLibrary::default();
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    let mut browser = Browser::default();
+    browser.prepare_switch(m, false);
+    let page = browser.display(m, "");
+    assert_eq!(page.tabs[0], "Add host");
+    assert_eq!(page.rows.len(), 3);
+    assert_eq!(pad(&mut browser, A, m), Some(Effect::AddHost));
+    assert_eq!(pad(&mut browser, Y, m), Some(Effect::Discover));
+    let candidate = DiscoveryCandidate::direct("192.0.2.10");
+    browser.discovered(vec![candidate.clone()]);
+    browser.prepare_switch(m, false);
+    assert_eq!(
+        browser.touch(Action::Activate(3), m),
+        Some(Effect::SaveCandidate(candidate))
+    );
+    assert_eq!(browser.touch(Action::Activate(2), m), None);
+    assert_eq!(browser.page(), Page::ImportSettings);
+    assert_eq!(browser.add_controls(), 0);
+    assert_eq!(pad(&mut browser, B, m), None);
+    browser.prepare_switch(m, false);
+    assert_eq!(browser.page(), Page::Discovery);
+}
+
+#[test]
 fn sidebar_accepts_sticks_and_shoulders_and_never_runs_actions_on_focus() {
     use artemis_display::Action;
     let mut f = Fixture::new();

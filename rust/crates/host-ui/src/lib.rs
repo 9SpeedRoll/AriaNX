@@ -3,6 +3,7 @@
 //! fresh model data on completion. Only pass authenticated host responses.
 #![forbid(unsafe_code)]
 mod graphics;
+mod tabs;
 mod view;
 mod web;
 use artemis_discovery::{
@@ -171,6 +172,9 @@ pub enum Effect {
     About,
     Exit,
     Settings,
+    SettingsTab(usize),
+    /// A passive status refresh for a user-selected sidebar host.
+    InspectHost(usize),
     AddHost,
     AddSubnet(Subnet),
     Discover,
@@ -246,6 +250,9 @@ pub enum Page {
 enum Row<'a> {
     Host(usize),
     Favorite(usize, &'a Favorite),
+    Manual,
+    Discover,
+    Import,
     Candidate(usize),
     Subnet(usize),
     Connect,
@@ -282,6 +289,7 @@ pub struct Browser {
     row: usize,
     focus: Option<App>,
     sidebar_focus: Option<usize>,
+    main_tabs: Option<tabs::MainTabs>,
     filter: String,
     limit: usize,
     candidates: Vec<DiscoveryCandidate>,
@@ -300,6 +308,7 @@ impl Default for Browser {
             row: 0,
             focus: None,
             sidebar_focus: None,
+            main_tabs: None,
             filter: String::new(),
             limit: PAGE_SIZE,
             candidates: vec![],
@@ -446,8 +455,10 @@ impl Browser {
                 .enumerate()
                 .flat_map(|(index, h)| h.favorites.iter().map(move |f| Row::Favorite(index, f)))
                 .collect(),
-            Page::Discovery => (0..self.candidates.len())
-                .map(Row::Candidate)
+            Page::Discovery => [Row::Manual, Row::Discover, Row::Import]
+                .into_iter()
+                .take(self.add_controls())
+                .chain((0..self.candidates.len()).map(Row::Candidate))
                 .chain((0..self.subnets.len()).map(Row::Subnet))
                 .collect(),
             Page::ImportSettings => IdentitySource::ALL
@@ -528,7 +539,15 @@ impl Browser {
     }
 
     fn go(&mut self, page: Page) {
+        // A hidden discovery result can outlive its LAN or VPN route.
+        if self.page == Page::Discovery && page != Page::Discovery {
+            self.candidates.clear();
+            self.subnets.clear();
+        }
         self.page = page;
+        if !matches!(page, Page::HostOptions | Page::Discovery | Page::Favorites) {
+            self.main_tabs = None;
+        }
         self.row = usize::from(page == Page::Applications);
         self.focus = None;
     }
@@ -1026,6 +1045,14 @@ impl Browser {
             return None;
         }
         match row {
+            Row::Manual => Some(Effect::AddHost),
+            Row::Discover => Some(Effect::Discover),
+            Row::Import => {
+                if model.hosts.list().is_empty() {
+                    self.go(Page::ImportSettings);
+                }
+                None
+            }
             Row::Host(i) => Some(Effect::Connect(i)),
             Row::Favorite(_, _) => None,
             Row::Candidate(i) => Some(Effect::SaveCandidate(self.candidates.get(i)?.clone())),

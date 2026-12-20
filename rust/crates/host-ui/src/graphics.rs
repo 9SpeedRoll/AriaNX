@@ -1,6 +1,7 @@
 //! Graphical front end. Always build a fresh page after a model mutation and
 //! reset active Touch gestures on page replacement. Do not forward activations
 //! while network work or an applet is pending.
+use super::tabs::Tab;
 use super::{keys::*, App, Browser, Effect, Model, Page, Row};
 use artemis_display::{Action, Confirmation, Page as Screen, Row as Item};
 
@@ -254,6 +255,9 @@ impl Browser {
                         item.detail = label(&s.via, 64);
                         format!("Tailscale  /  {}", label(&s.cidr, 24))
                     }
+                    Row::Manual => "Add addresses".into(),
+                    Row::Discover => "Discover".into(),
+                    Row::Import => "Import settings".into(),
                     Row::Candidate(i) => {
                         let c = &self.candidates[i];
                         item.detail = label(&c.target_address, 260);
@@ -339,11 +343,32 @@ impl Browser {
             screen.tabs[3] = "Import settings".into();
         }
         screen.tab = usize::from(self.page == Page::HostSettings);
+        if let Some(tabs) = self.main_tabs {
+            screen.tabs = tabs
+                .items()
+                .map(|item| match item {
+                    Tab::Favorites => "Favorites".into(),
+                    Tab::Host(i) => model
+                        .hosts
+                        .list()
+                        .get(i)
+                        .map(favorite_host)
+                        .unwrap_or_default(),
+                    Tab::Add => "Add host".into(),
+                    Tab::Settings(_, name) => name.into(),
+                    Tab::About => "About".into(),
+                })
+                .collect();
+            screen.tab = tabs.active(self);
+            screen.title = "AriaNX-Rust".into();
+            screen.tab_focus = self.sidebar_focus;
+        }
         let hints = match self.page {
             Page::ImportSettings => "B  Back     A  Select",
             Page::Hosts if rows.is_empty() => "B  Exit    X  Add    Y  Discover    R  Import settings    -  Settings    ZL  About",
             Page::Hosts => "B  Exit    A  Connect    X  Add    Y  Discover    ZR  Favorites    R  Options    -  Settings    ZL  About",
             Page::Favorites => "B  Back     A  Launch     X  Shortcut     Y  Unstar",
+            Page::Discovery if self.main_tabs.is_some() => "B  Back     A  Select     X  Add addresses     Y  Scan again",
             Page::Discovery => "B  Back     A  Add host     X  Add addresses     Y  Scan again",
             Page::Applications => "B  Disconnect     A  Select     X  Favorite     Y  Refresh     ZL / ZR  Tabs     R3  Shortcut",
             Page::HostOptions => "B  Back     A  Select     ZL  Check host     R  New profile     Y  Edit     L  Rename     X  Delete profile",
@@ -351,7 +376,11 @@ impl Browser {
         };
         screen.footer_status = !status.is_empty();
         screen.footer = footer(if self.sidebar_focus.is_some() {
-            "B  Back       A  Select"
+            if self.main_tabs.is_some() {
+                "B  Exit       A  Select"
+            } else {
+                "B  Back       A  Select"
+            }
         } else {
             hints
         });
@@ -381,10 +410,16 @@ impl Browser {
         model: Model<'_>,
         screen: &mut Screen,
     ) -> Option<Effect> {
-        let tabs = sidebar(self.page);
-        let current_tab = usize::from(self.page == Page::HostSettings);
+        let count = screen.tabs.len();
+        if count == 0 {
+            return self.input(keys, model);
+        }
+        let current_tab = screen.tab.min(count - 1);
         if let Some(index) = self.sidebar_focus {
             if keys & B != 0 {
+                if self.main_tabs.is_some() {
+                    return Some(Effect::Exit);
+                }
                 // Both panes belong to the same AppListView in Borealis.
                 if self.page == Page::HostSettings {
                     self.go(Page::Applications);
@@ -392,18 +427,21 @@ impl Browser {
                 return self.input(B, model);
             }
             if keys & (UP | DOWN | L | R) != 0 {
-                let step = if keys & (UP | L) != 0 {
-                    tabs.len() - 1
-                } else {
-                    1
-                };
-                self.sidebar_focus = Some((index + step) % tabs.len());
+                let step = if keys & (UP | L) != 0 { count - 1 } else { 1 };
+                self.sidebar_focus = Some((index + step) % count);
                 return None;
             }
             if keys & LEFT != 0 {
                 return None;
             }
             if keys & RIGHT != 0 {
+                if self.main_tabs.is_some() {
+                    if index == current_tab {
+                        self.sidebar_focus = None;
+                        return None;
+                    }
+                    return self.touch(Action::Tab(index), model);
+                }
                 // Right enters content. It must never run an action such as
                 // Wake or Unstar just because the shortcut has focus.
                 if index > 1 || !matches!(self.page, Page::Applications | Page::HostSettings) {
@@ -414,6 +452,11 @@ impl Browser {
             }
             if keys == A {
                 return self.touch(Action::Tab(index), model);
+            }
+            // A content shortcut must never affect a different host while
+            // the user is browsing destinations in the sidebar.
+            if self.main_tabs.is_some() {
+                return None;
             }
             return self.input(keys, model);
         }
@@ -426,9 +469,9 @@ impl Browser {
         if direction != 0 && screen.rows.iter().all(|row| row.disabled) {
             // In particular, a fresh installation has no focusable host row.
             self.sidebar_focus = Some(if direction & UP != 0 {
-                tabs.len() - 1
+                count - 1
             } else {
-                1
+                1.min(count - 1)
             });
             return None;
         }
@@ -478,6 +521,9 @@ impl Browser {
             };
         }
         if let Action::Tab(i) = action {
+            if let Some(tabs) = self.main_tabs {
+                return self.activate_main(tabs, i, model);
+            }
             let key = sidebar(self.page).get(i)?.1;
             return self.input(key, model);
         }

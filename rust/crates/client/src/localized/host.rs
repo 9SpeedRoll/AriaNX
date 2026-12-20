@@ -64,8 +64,10 @@ pub fn host(c: &Catalog, b: &Browser, m: Model<'_>, page: &mut Page) {
     if c.code() == "en-US" {
         return;
     }
-    for tab in &mut page.tabs {
-        translate(c, tab)
+    for (index, tab) in page.tabs.iter_mut().enumerate() {
+        if !b.host_name_tab(index) {
+            translate(c, tab)
+        }
     }
     page.footer = if let Some(message) = page.footer.strip_prefix("B  Back       ") {
         format!("B  {}       {}", c.frontend("Back"), status(c, message))
@@ -88,6 +90,9 @@ pub fn host(c: &Catalog, b: &Browser, m: Model<'_>, page: &mut Page) {
         Section::Hosts | Section::Discovery | Section::Favorites => {
             if matches!(b.page(), Section::Discovery | Section::Favorites) {
                 translate(c, &mut page.title)
+            }
+            for row in page.rows.iter_mut().take(b.add_controls()) {
+                translate(c, &mut row.label);
             }
             if let [row] = page.rows.as_mut_slice() {
                 if row.disabled {

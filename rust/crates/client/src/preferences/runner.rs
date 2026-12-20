@@ -28,6 +28,7 @@ pub(crate) fn run(
     logging: Option<&mut Logging>,
 ) -> Result<bool> {
     let action = ui.take_profile_action().unwrap_or(ProfileAction::Pick);
+    let settings_tab = ui.take_settings_tab();
     let key = host
         .map(|index| ui.profile_key(index).map(str::to_owned))
         .transpose()?;
@@ -41,7 +42,13 @@ pub(crate) fn run(
             Preferences::capabilities(library),
             &locale(),
         )?,
-        None => Preferences::settings(library)?,
+        None => {
+            let mut settings = Preferences::settings(library)?;
+            if let Some(index) = settings_tab {
+                settings.menu_mut().select_tab(index);
+            }
+            settings
+        }
     };
     drive(
         &mut preferences,
