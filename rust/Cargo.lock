@@ -124,6 +124,7 @@ name = "artemis-desktop"
 version = "0.1.0"
 dependencies = [
  "artemis-audio",
+ "artemis-benchmark",
  "artemis-client",
  "artemis-decoder",
  "artemis-display",
@@ -131,6 +132,7 @@ dependencies = [
  "artemis-host-ui",
  "artemis-input",
  "artemis-locale",
+ "artemis-overlay",
  "artemis-pad",
  "artemis-playback",
  "artemis-settings",

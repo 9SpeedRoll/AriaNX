@@ -4,7 +4,7 @@
 use artemis_display::{Frame, Labels};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Event {
+pub enum Event {
     Enabled,
     Online,
     Offline,
@@ -15,13 +15,13 @@ pub(crate) enum Event {
     ActionFailed,
     LogWriteFailed,
     StreamClosed,
-    #[cfg(any(test, feature = "switch-media"))]
+    #[cfg(any(test, feature = "stream-hud"))]
     VideoStarted,
-    #[cfg(any(test, feature = "switch-media"))]
+    #[cfg(any(test, feature = "stream-hud"))]
     Link(bool),
-    #[cfg(any(test, feature = "switch-media"))]
+    #[cfg(any(test, feature = "stream-hud"))]
     DecoderErrors(u64),
-    #[cfg(any(test, feature = "switch-media"))]
+    #[cfg(any(test, feature = "stream-hud"))]
     Discarded(u64),
 }
 
@@ -39,22 +39,22 @@ impl Event {
             ActionFailed => "Action failed",
             LogWriteFailed => "Log write failed",
             StreamClosed => "Stream closed",
-            #[cfg(any(test, feature = "switch-media"))]
+            #[cfg(any(test, feature = "stream-hud"))]
             VideoStarted => "First frame displayed",
-            #[cfg(any(test, feature = "switch-media"))]
+            #[cfg(any(test, feature = "stream-hud"))]
             Link(true) => "Connection degraded",
-            #[cfg(any(test, feature = "switch-media"))]
+            #[cfg(any(test, feature = "stream-hud"))]
             Link(false) => "Connection stable",
-            #[cfg(any(test, feature = "switch-media"))]
+            #[cfg(any(test, feature = "stream-hud"))]
             DecoderErrors(n) => return format!("Decoder errors +{n}"),
-            #[cfg(any(test, feature = "switch-media"))]
+            #[cfg(any(test, feature = "stream-hud"))]
             Discarded(n) => return format!("Dropped packets +{n}"),
         }
         .into()
     }
 }
 
-#[cfg(any(test, feature = "switch-media"))]
+#[cfg(any(test, feature = "stream-hud"))]
 #[derive(Default)]
 struct Counters {
     errors: u64,
@@ -64,21 +64,21 @@ struct Counters {
 }
 
 #[derive(Default)]
-pub(crate) struct DebugView {
+pub struct DebugView {
     enabled: bool,
     online: Option<bool>,
     lines: [Option<Event>; 3],
     labels: Option<Labels>,
-    #[cfg(any(test, feature = "switch-media"))]
+    #[cfg(any(test, feature = "stream-hud"))]
     previous: Counters,
 }
 
 impl DebugView {
-    pub(crate) fn enabled(&self) -> bool {
+    pub fn enabled(&self) -> bool {
         self.enabled
     }
 
-    pub(crate) fn set_enabled(&mut self, enabled: bool) -> bool {
+    pub fn set_enabled(&mut self, enabled: bool) -> bool {
         if self.enabled == enabled {
             return false;
         }
@@ -93,7 +93,7 @@ impl DebugView {
         true
     }
 
-    pub(crate) fn network(&mut self, available: bool) -> bool {
+    pub fn network(&mut self, available: bool) -> bool {
         if !self.enabled || self.online == Some(available) {
             return false;
         }
@@ -106,7 +106,7 @@ impl DebugView {
         true
     }
 
-    pub(crate) fn push(&mut self, event: Event) {
+    pub fn push(&mut self, event: Event) {
         if self.enabled {
             self.lines.rotate_left(1);
             self.lines[2] = Some(event);
@@ -115,12 +115,8 @@ impl DebugView {
 
     /// Call at telemetry cadence. A true result requires a redraw, including
     /// when the setting changed to Off. Suppress events from before opt-in.
-    #[cfg(any(test, feature = "switch-media"))]
-    pub(crate) fn update(
-        &mut self,
-        enabled: bool,
-        sample: &artemis_playback::telemetry::Metrics,
-    ) -> bool {
+    #[cfg(any(test, feature = "stream-hud"))]
+    pub fn update(&mut self, enabled: bool, sample: &artemis_playback::telemetry::Metrics) -> bool {
         let toggled = self.set_enabled(enabled);
         if !enabled {
             return toggled;
@@ -154,7 +150,7 @@ impl DebugView {
 
     /// Overwrite the complete panel on an already-rendered frame. The caller
     /// clears the previous panel when changing corners or hiding diagnostics.
-    pub(crate) fn draw(&mut self, frame: &mut Frame, corner: i32) {
+    pub fn draw(&mut self, frame: &mut Frame, corner: i32) {
         if !self.enabled {
             return;
         }
@@ -175,7 +171,7 @@ impl DebugView {
         }
     }
 
-    pub(crate) fn console(&self) -> String {
+    pub fn console(&self) -> String {
         let mut out = String::new();
         for event in self.lines.iter().flatten() {
             out.push_str("\n[debug] ");

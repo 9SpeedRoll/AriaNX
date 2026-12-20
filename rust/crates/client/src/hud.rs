@@ -24,7 +24,9 @@ enum View {
 }
 
 #[derive(Default)]
-pub(crate) struct Hud {
+pub struct Hud {
+    log: crate::debug_view::DebugView,
+    stats_visible: bool,
     mode: Mode,
     view: View,
     labels: Labels,
@@ -76,13 +78,21 @@ impl Hud {
         let live = overlay.live();
         let next = match overlay.page() {
             Page::Performance => View::Performance,
-            Page::Closed if live.debug => {
+            Page::Closed if live.debug || live.logs => {
                 View::Debug(if (0..4).contains(&corner) { corner } else { 0 })
             }
             _ => View::Hidden,
         };
         let benchmark = &overlay.benchmark;
-        let changed = next != self.view || mode != self.mode;
+        let log_changed = (self.dirty || self.log.enabled() != live.logs)
+            && self.log.update(live.logs, &self.sample);
+        let changed = next != self.view || mode != self.mode || self.stats_visible != live.debug;
+        self.stats_visible = live.debug;
+        if log_changed || changed {
+            // Otherwise disabling just one panel can leave stale pixels in
+            // the shared transparent frame. Both panels can move together.
+            self.anchor = None;
+        }
         let running = benchmark.running();
         let count = benchmark.sample_count();
         let now = self.time.unwrap_or(0);
@@ -104,12 +114,16 @@ impl Hud {
         if matches!(next, View::Debug(_)) && (changed || self.dirty) {
             // FrameQueue::new retains five extra positions for bursts.
             let capacity = live.profile.frames_queue_size.clamp(1, 16) as usize + 5;
-            self.debug_lines = debug_lines(&self.sample, capacity);
+            if live.debug {
+                self.debug_lines = debug_lines(&self.sample, capacity);
+            } else {
+                self.debug_lines.clear();
+            }
         }
         self.view = next;
         self.mode = mode;
         let dirty = std::mem::take(&mut self.dirty);
-        changed || summarize || (dirty && next != View::Hidden)
+        changed || summarize || ((dirty || log_changed) && next != View::Hidden)
     }
 
     /// Pass a freshly drawn mutable menu only on a dirty tick. The only
@@ -144,6 +158,7 @@ impl Hud {
                     corner,
                 );
                 self.previous.clone_from(&self.debug_lines);
+                self.log.draw(frame, corner ^ 3);
                 Some(frame)
             }
             _ => menu.map(|f| &*f),
@@ -527,6 +542,33 @@ mod tests {
         overlay.back();
         assert!(hud.update(mode, &overlay, 0));
         assert!(hud.draw(None).is_none());
+    }
+
+    #[test]
+    fn logs_and_stats_can_be_toggled_independently_without_stale_pixels() {
+        let mut overlay = menu();
+        let mut hud = Hud::default();
+        overlay.activate(Action::Logs);
+        overlay.back();
+        assert!(hud.update(Mode::Handheld, &overlay, 0));
+        assert!(hud.debug_lines.is_empty());
+        let log_only = hud.draw(None).unwrap().rgba().to_vec();
+        assert!(log_only.iter().any(|v| *v != 0));
+        assert!(!hud.update(Mode::Handheld, &overlay, 0));
+        overlay.show(Page::Quick);
+        overlay.select_tab(Page::Performance);
+        overlay.activate(Action::Debug);
+        overlay.back();
+        assert!(hud.update(Mode::Handheld, &overlay, 0));
+        assert!(hud.draw(None).unwrap().rgba() != log_only);
+        overlay.show(Page::Quick);
+        overlay.select_tab(Page::Performance);
+        overlay.activate(Action::Logs);
+        overlay.back();
+        assert!(hud.update(Mode::Handheld, &overlay, 0));
+        let mut fresh = Hud::default();
+        fresh.update(Mode::Handheld, &overlay, 0);
+        assert!(hud.draw(None).unwrap().rgba() == fresh.draw(None).unwrap().rgba());
     }
 
     #[test]

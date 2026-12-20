@@ -5,7 +5,6 @@ use crate::{
     control::{Connected, Result},
     controls::{Outcome, StreamMenu},
     desktop::Desktop,
-    hosts::Library,
     layer::Layer,
     lifecycle::{InputState, VideoGate},
     live_settings::LiveSettings,
@@ -237,7 +236,7 @@ impl InputScreen {
 }
 
 pub fn play(
-    library: &mut Library,
+    ui: &mut crate::console::Console,
     mut settings: LiveSettings,
     logging: Option<&Logging>,
     host: Connected<Desktop>,
@@ -247,6 +246,7 @@ pub fn play(
     input_only: bool,
 ) -> Result<End> {
     let _lifecycle = crate::lifecycle::Playback::begin();
+    let library = ui.library_mut();
     let mut system = StreamSystem::new(library.settings.global.overlay_system_button);
     let mut gate = VideoGate::default();
     let mut pads = PlayingInput::open(&library.settings, &profile)?;
@@ -306,6 +306,7 @@ pub fn play(
     let mut last_frame = epoch;
     let mut input_screen = None;
     let mut next_sample = 0;
+    let mut network_tick = epoch;
     println!("\x1b[2J\x1b[HStarting stream...    B  Cancel\nL + R + Minus + Plus  Disconnect");
     let outcome: Result<End> = (|| loop {
         match crate::lifecycle::poll() {
@@ -320,6 +321,12 @@ pub fn play(
                 );
             }
             crate::lifecycle::Action::Exit => break Ok(End::Exit),
+        }
+        // The browser's applet loop is suspended during play. Keep link
+        // changes flowing to the provider worker, including input-only mode.
+        if network_tick.elapsed() >= Duration::from_secs(2) {
+            network_tick = Instant::now();
+            crate::switch::update_network(ui);
         }
         if connection.finished() {
             break Err("Stream startup or input failed".into());
@@ -434,7 +441,14 @@ pub fn play(
                 Mode::Handheld => OperationMode::Handheld,
                 Mode::Docked => OperationMode::Docked,
             };
-            menu.observe(now, &metrics.snapshot, &runtime);
+            menu.observe_with_link(
+                now,
+                &metrics.snapshot,
+                &runtime,
+                metrics
+                    .device
+                    .map_or(artemis_benchmark::Link::Unknown, |d| d.link),
+            );
             if let Some(log) = logging.filter(|log| log.enabled()) {
                 if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
                     log.telemetry(&sample);
@@ -476,7 +490,7 @@ pub fn play(
     drop(video);
     drop(pads);
     let saved = if connected {
-        settings.save(library)
+        settings.save(ui.library_mut())
     } else {
         Ok(())
     };

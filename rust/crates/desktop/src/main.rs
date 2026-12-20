@@ -1,9 +1,6 @@
 mod devices;
 mod fixture;
-// Share the same cached dashboard and debug renderer as the Switch frontend.
-#[rustfmt::skip]
-#[path = "../../client/src/hud.rs"]
-mod hud;
+use artemis_client::hud;
 mod dashboard;
 mod media;
 mod sdl;

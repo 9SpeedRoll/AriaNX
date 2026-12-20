@@ -8,13 +8,15 @@ pub mod console;
 pub mod control;
 pub mod controls;
 pub mod credentials;
+#[cfg(any(test, target_os = "horizon", feature = "stream-hud"))]
+pub mod debug_view;
 pub mod desktop;
 #[cfg(all(target_os = "horizon", target_arch = "aarch64"))]
 #[path = "../../../switch/entropy.rs"]
 mod entropy;
 pub mod hosts;
-#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-mod hud;
+#[cfg(any(test, feature = "stream-hud"))]
+pub mod hud;
 pub mod launch;
 pub mod launch_links;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]

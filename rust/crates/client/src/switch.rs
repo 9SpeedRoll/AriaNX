@@ -115,7 +115,7 @@ fn keyboard(title: &str, initial: &str) -> Option<String> {
         .map(String::from)
 }
 
-fn update_network(ui: &mut Console) -> bool {
+pub(crate) fn update_network(ui: &mut Console) -> bool {
     let mut ip = [0; 4];
     let mut mask = [0; 4];
     // SAFETY: nifm writes exactly two IPv4 addresses on success.
@@ -288,7 +288,7 @@ fn perform(
             let index = ui.host_index();
             let settings = crate::live_settings::LiveSettings::new(ui.library_mut(), index)?;
             let result = crate::media::play(
-                ui.library_mut(),
+                ui,
                 settings,
                 logging.as_deref(),
                 host,

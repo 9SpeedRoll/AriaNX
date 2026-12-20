@@ -12,7 +12,7 @@ required-features = ["native"]
 
 [features]
 default = []
-native = ["artemis-client/native-stream", "artemis-audio/opus", "artemis-audio/sdl3",
+native = ["artemis-client/native-stream", "artemis-client/stream-hud", "artemis-audio/opus", "artemis-audio/sdl3",
     "artemis-audio/stream", "artemis-playback/ffmpeg", "dep:artemis-display",
     "dep:artemis-host-ui", "dep:artemis-ui", "dep:artemis-settings", "dep:artemis-input",
     "dep:artemis-stream", "dep:artemis-video", "dep:zeroize", "dep:artemis-pad",
