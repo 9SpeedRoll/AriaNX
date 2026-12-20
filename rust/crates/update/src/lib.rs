@@ -23,7 +23,7 @@ pub use lifecycle::*;
 #[cfg(feature = "network")]
 pub use network::UpdateClient;
 pub use nro::verify_nro;
-pub use recovery::{inspect_recovery, recover, Recovery};
+pub use recovery::{inspect_recovery, recover, recover_cancellable, Recovery};
 pub use staging::*;
 pub use token::*;
 pub use version::*;
