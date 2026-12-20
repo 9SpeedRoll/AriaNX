@@ -16,8 +16,7 @@ bool ad_docked(void) {
     return appletGetOperationMode() == AppletOperationMode_Console;
 }
 
-// The Borealis renderer owns its nwindow and skips ad_open altogether.
-// Touch activation is optional for both renderers.
+// The framebuffer remains usable if optional touch activation fails.
 void ad_enable_touch(void) {
     // libnx hidInitializeTouchScreen aborts on a failed ActivateTouchScreen.
     u64 aruid = appletGetAppletResourceUserId();

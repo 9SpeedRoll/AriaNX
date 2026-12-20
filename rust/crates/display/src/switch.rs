@@ -12,15 +12,12 @@ use std::{
 extern "C" {
     fn ad_main_thread() -> bool;
     fn ad_docked() -> bool;
-    #[cfg(not(feature = "borealis"))]
     fn ad_open(w: u32, h: u32) -> u32;
-    #[cfg(not(feature = "borealis"))]
     fn ad_close();
     fn ad_fonts_open() -> bool;
     fn ad_fonts_close();
     fn ad_font(kind: u32, size: *mut u32) -> *const u8;
     fn ad_touch(x: *mut u32, y: *mut u32, finger: *mut u32) -> i32;
-    #[cfg(not(feature = "borealis"))]
     fn ad_present(rgba: *const u8, w: u32, h: u32);
     fn ad_keyboard(
         title: *const c_char,
@@ -32,18 +29,6 @@ extern "C" {
     ) -> u32;
 }
 
-#[cfg(feature = "borealis")]
-extern "C" {
-    fn ad_enable_touch();
-    fn aria_brls_open() -> bool;
-    fn aria_brls_present(rgba: *const u8, bytes: usize, w: u32, h: u32) -> bool;
-    fn aria_brls_modal(message: *const c_char, cancel: *const c_char) -> bool;
-    fn aria_brls_tick() -> bool;
-    fn aria_brls_cancel_hit(x: u32, y: u32) -> bool;
-    fn aria_brls_close();
-    fn aria_brls_shutdown();
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     WrongThread,
@@ -51,13 +36,9 @@ pub enum Error {
     Libnx(u32),
     InvalidText,
     FrameSizeChanged,
-    #[cfg(feature = "borealis")]
-    Borealis,
 }
 
 static BUSY: AtomicBool = AtomicBool::new(false);
-#[cfg(feature = "borealis")]
-static SHUT_DOWN: AtomicBool = AtomicBool::new(false);
 
 pub struct Display {
     frame: Frame,
@@ -66,10 +47,6 @@ pub struct Display {
     finger: Option<u32>,
     blocked: bool,
     open: bool,
-    #[cfg(feature = "borealis")]
-    modal: bool,
-    #[cfg(feature = "borealis")]
-    cancel_start: Option<(u32, u32)>,
     _main_thread: PhantomData<Rc<()>>,
 }
 
@@ -129,10 +106,6 @@ impl Display {
         if !unsafe { ad_main_thread() } {
             return Err(Error::WrongThread);
         }
-        #[cfg(feature = "borealis")]
-        if SHUT_DOWN.load(Ordering::Acquire) {
-            return Err(Error::Borealis);
-        }
         if BUSY.swap(true, Ordering::Acquire) {
             return Err(Error::InUse);
         }
@@ -143,10 +116,6 @@ impl Display {
             finger: None,
             blocked: false,
             open: false,
-            #[cfg(feature = "borealis")]
-            modal: false,
-            #[cfg(feature = "borealis")]
-            cancel_start: None,
             _main_thread: PhantomData,
         };
         display.resize()?;
@@ -165,45 +134,8 @@ impl Display {
             return;
         }
         self.cancel_touch();
-        #[cfg(feature = "borealis")]
-        {
-            self.modal = false;
-            unsafe { aria_brls_close() }
-        }
-        #[cfg(not(feature = "borealis"))]
-        unsafe {
-            ad_close()
-        }
+        unsafe { ad_close() }
         self.open = false;
-    }
-
-    /// After dropping the last display, release process-wide Borealis state
-    /// on the main thread. Never run this on a menu-to-stream transition.
-    pub fn shutdown() -> Result<(), Error> {
-        #[cfg(feature = "borealis")]
-        {
-            if !unsafe { ad_main_thread() } {
-                return Err(Error::WrongThread);
-            }
-            if BUSY.load(Ordering::Acquire) {
-                return Err(Error::InUse);
-            }
-            if !SHUT_DOWN.swap(true, Ordering::AcqRel) {
-                unsafe { aria_brls_shutdown() }
-            }
-        }
-        Ok(())
-    }
-
-    /// Redraw the retained texture and native animations without uploading.
-    /// Use present instead when needs_resize returns true.
-    pub fn tick(&mut self) -> Result<(), Error> {
-        #[cfg(feature = "borealis")]
-        if !self.open || !unsafe { aria_brls_tick() } {
-            self.close();
-            return Err(Error::Borealis);
-        }
-        Ok(())
     }
 
     fn resize(&mut self) -> Result<(), Error> {
@@ -214,20 +146,10 @@ impl Display {
             }
             self.close();
         }
-        #[cfg(feature = "borealis")]
-        {
-            if !unsafe { aria_brls_open() } {
-                return Err(Error::Borealis);
-            }
-            unsafe { ad_enable_touch() }
-        }
-        #[cfg(not(feature = "borealis"))]
-        {
-            let (w, h) = next.dimensions();
-            let rc = unsafe { ad_open(w as u32, h as u32) };
-            if rc != 0 {
-                return Err(Error::Libnx(rc));
-            }
+        let (w, h) = next.dimensions();
+        let rc = unsafe { ad_open(w as u32, h as u32) };
+        if rc != 0 {
+            return Err(Error::Libnx(rc));
         }
         self.open = true;
         if self.frame.mode != next {
@@ -255,10 +177,6 @@ impl Display {
             self.frame
                 .fill(crate::layout::Rect(0, 0, 1280, 720), crate::canvas::BLACK);
         }
-        #[cfg(feature = "borealis")]
-        self.renderer
-            .draw_background(&mut self.frame, page, reserve);
-        #[cfg(not(feature = "borealis"))]
         self.renderer
             .draw_with_header(&mut self.frame, page, reserve);
         let mode = self.frame.mode();
@@ -267,7 +185,8 @@ impl Display {
             self.frame = Frame::new(mode);
             return Err(Error::FrameSizeChanged);
         }
-        self.upload(None, page.pairing.as_ref())
+        Self::upload(&self.frame);
+        Ok(())
     }
     /// Present a stream keyboard. Dock changes can race the caller's mode
     /// sample. Request another draw instead of reading past a smaller frame.
@@ -277,123 +196,34 @@ impl Display {
             return Ok(false);
         }
         self.cancel_touch();
-        self.upload(Some(frame), None)?;
+        Self::upload(frame);
         Ok(true)
     }
 
-    fn upload(
-        &mut self,
-        external: Option<&Frame>,
-        pairing: Option<&crate::Pairing>,
-    ) -> Result<(), Error> {
-        let frame = external.unwrap_or(&self.frame);
+    fn upload(frame: &Frame) {
         let (w, h) = frame.mode().dimensions();
-        let rgba = frame.rgba();
-        // Frame owns w*h*4 tightly packed bytes. Both backends copy synchronously.
-        #[cfg(feature = "borealis")]
-        {
-            let result = Self::set_modal(pairing).and_then(|()| {
-                if unsafe { aria_brls_present(rgba.as_ptr(), rgba.len(), w as u32, h as u32) } {
-                    Ok(())
-                } else {
-                    Err(Error::Borealis)
-                }
-            });
-            if let Err(err) = result {
-                // Failed modal updates must not leave an old PIN visible.
-                self.close();
-                return Err(err);
-            }
-            if self.modal != pairing.is_some() {
-                self.cancel_touch();
-                self.modal = pairing.is_some();
-            }
-        }
-        #[cfg(not(feature = "borealis"))]
-        {
-            let _ = pairing;
-            unsafe { ad_present(rgba.as_ptr(), w as u32, h as u32) }
-        }
-        Ok(())
+        // Frame owns w*h*4 tightly packed bytes. libnx copies them synchronously.
+        unsafe { ad_present(frame.rgba().as_ptr(), w as u32, h as u32) }
     }
 
-    #[cfg(feature = "borealis")]
-    fn set_modal(pairing: Option<&crate::Pairing>) -> Result<(), Error> {
-        let success = if let Some(p) = pairing {
-            let mut message = format!("{}\n\n{}", p.host, p.instruction);
-            if !p.pin.is_empty() {
-                message.push_str("\n\n");
-                message.push_str(&p.pin);
-            }
-            let icon = if p.back == 'A' {
-                '\u{e0e0}'
-            } else {
-                '\u{e0e1}'
-            };
-            let cancel = format!("{icon}  {}", p.cancel);
-            if message.len() > 1024 || cancel.len() > 128 {
-                return Err(Error::InvalidText);
-            }
-            let message = CString::new(message).map_err(|_| Error::InvalidText)?;
-            let cancel = CString::new(cancel).map_err(|_| Error::InvalidText)?;
-            // Both UTF-8 strings remain live until Borealis has copied them.
-            unsafe { aria_brls_modal(message.as_ptr(), cancel.as_ptr()) }
-        } else {
-            unsafe { aria_brls_modal(std::ptr::null(), std::ptr::null()) }
-        };
-        if success {
-            Ok(())
-        } else {
-            Err(Error::Borealis)
-        }
-    }
     /// Cancel a gesture when replacing the page or accepting gamepad input.
     pub fn cancel_touch(&mut self) {
         self.touch = Touch::default();
         self.finger = None;
         self.blocked = true;
-        #[cfg(feature = "borealis")]
-        {
-            self.cancel_start = None;
-        }
     }
 
     pub fn poll_touch(&mut self, page: &mut Page) -> Option<Action> {
         let (mut x, mut y, mut finger) = (0, 0, 0);
-        #[cfg(feature = "borealis")]
-        if !self.open || self.modal != page.pairing.is_some() {
-            self.cancel_touch();
-            return None;
-        }
         match unsafe { ad_touch(&mut x, &mut y, &mut finger) } {
-            #[cfg(feature = "borealis")]
-            -1 if self.modal => {
-                self.cancel_touch();
-                None
-            }
             -1 => None,
             0 => {
                 self.finger = None;
                 self.blocked = false;
-                #[cfg(feature = "borealis")]
-                if self.modal {
-                    return self.cancel_start.take().map(|_| Action::Back);
-                }
                 self.touch.sample(page, None)
             }
             1 if !self.blocked && self.finger.is_none_or(|prev| prev == finger) => {
                 self.finger = Some(finger);
-                #[cfg(feature = "borealis")]
-                if self.modal {
-                    // Never forward native dialog touches to the menu below.
-                    let (sx, sy) = *self.cancel_start.get_or_insert((x, y));
-                    if sx.abs_diff(x).max(sy.abs_diff(y)) > 16
-                        || !unsafe { aria_brls_cancel_hit(x, y) }
-                    {
-                        self.cancel_touch();
-                    }
-                    return None;
-                }
                 self.touch.sample(page, Some((x as usize, y as usize)))
             }
             _ => {
@@ -408,10 +238,6 @@ impl Display {
             self.poll_touch(page)
         } else {
             self.cancel_touch();
-            #[cfg(feature = "borealis")]
-            if self.modal || page.pairing.is_some() {
-                return (down & 2 != 0).then_some(Action::Back);
-            }
             page.buttons(down)
         }
     }

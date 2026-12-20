@@ -419,9 +419,6 @@ pub unsafe extern "C" fn artemis_main(argc: i32, argv: *const *const c_char) -> 
         }
     }
     let status = run(&packed);
-    // All menu windows have dropped. The final compositor teardown must
-    // happen on this thread before libnx releases its services.
-    let _ = Display::shutdown();
     // Late OS lookups must release their sockets before libnx socketExit.
     artemis_transport::shutdown_switch_transport();
     status
@@ -517,17 +514,6 @@ fn run(args: &[u8]) -> i32 {
                 print!("{}{}", ui.render(), debug.console());
             }
             redraw = false;
-        }
-        // Run the pairing animation without repeatedly uploading the menu.
-        if page.pairing.is_some()
-            && window
-                .0
-                .as_mut()
-                .is_some_and(|d| !d.needs_resize() && d.tick().is_err())
-        {
-            window.close();
-            redraw = true;
-            continue;
         }
         let keys = window.poll();
         if keys == u64::MAX {

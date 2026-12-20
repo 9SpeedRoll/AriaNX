@@ -6,7 +6,6 @@ switch_options() {
     if (( $# == 1 )) && [[ $1 == --probe ]]; then
         # A toolchain probe must never fetch media or VPN dependencies.
         lib=artemis_probe
-        export ARTEMIS_SWITCH_BOREALIS=0
         export ARTEMIS_SWITCH_TLS=0 ARTEMIS_SWITCH_MEDIA=0 ARTEMIS_SWITCH_REMOTE=0 ARTEMIS_SWITCH_TAILSCALE=0
         # Ignore client policy overrides for the isolated toolchain probe.
         export ARTEMIS_END_STREAM_ON_FOCUS_LOSS=1 ARTEMIS_SWITCH_RUNTIME_CLOCKS=1 ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START=1
@@ -16,7 +15,6 @@ switch_options() {
         return 2
     fi
     lib=artemis_client
-    export ARTEMIS_SWITCH_BOREALIS=${ARTEMIS_SWITCH_BOREALIS-0}
     export ARTEMIS_SWITCH_TLS=${ARTEMIS_SWITCH_TLS-1}
     export ARTEMIS_SWITCH_MEDIA=${ARTEMIS_SWITCH_MEDIA-$media_default}
     export ARTEMIS_SWITCH_REMOTE=${ARTEMIS_SWITCH_REMOTE-0}
@@ -25,17 +23,13 @@ switch_options() {
     export ARTEMIS_END_STREAM_ON_FOCUS_LOSS=${ARTEMIS_END_STREAM_ON_FOCUS_LOSS-1}
     export ARTEMIS_SWITCH_RUNTIME_CLOCKS=${ARTEMIS_SWITCH_RUNTIME_CLOCKS-1}
     export ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START=${ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START-1}
-    for flag in ARTEMIS_SWITCH_BOREALIS ARTEMIS_SWITCH_TLS ARTEMIS_SWITCH_MEDIA ARTEMIS_SWITCH_REMOTE ARTEMIS_SWITCH_TAILSCALE \
+    for flag in ARTEMIS_SWITCH_TLS ARTEMIS_SWITCH_MEDIA ARTEMIS_SWITCH_REMOTE ARTEMIS_SWITCH_TAILSCALE \
         ARTEMIS_END_STREAM_ON_FOCUS_LOSS ARTEMIS_SWITCH_RUNTIME_CLOCKS ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START; do
         if [[ ${!flag} != 0 && ${!flag} != 1 ]]; then
             echo "$flag must be 0 or 1" >&2
             return 2
         fi
     done
-    if [[ $ARTEMIS_SWITCH_BOREALIS == 1 && $ARTEMIS_SWITCH_MEDIA != 1 ]]; then
-        echo "Borealis needs the Switch ports staged by ARTEMIS_SWITCH_MEDIA=1" >&2
-        return 2
-    fi
     if [[ $ARTEMIS_SWITCH_REMOTE == 1 && $ARTEMIS_SWITCH_MEDIA != 1 ]]; then
         echo "WireGuard and NetBird playback require ARTEMIS_SWITCH_MEDIA=1" >&2
         return 2

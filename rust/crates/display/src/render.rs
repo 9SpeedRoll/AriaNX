@@ -72,8 +72,7 @@ impl Renderer {
         }
     }
 
-    /// The native Borealis PIN dialog must not also appear in its RGBA background.
-    pub(crate) fn draw_background(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
+    fn draw_background(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
         let overlay = page.layout == Layout::Overlay;
         if overlay {
             f.dim();

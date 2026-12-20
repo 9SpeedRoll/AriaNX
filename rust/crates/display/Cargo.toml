@@ -5,7 +5,6 @@ edition = "2021"
 
 [features]
 default = []
-borealis = []
 box-art = ["dep:artemis-host", "dep:sha2", "dep:zune-jpeg"]
 
 [dependencies]
