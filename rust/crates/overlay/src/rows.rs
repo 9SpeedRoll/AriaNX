@@ -56,22 +56,26 @@ fn buttons(values: &[i32]) -> String {
 }
 
 impl Overlay {
+    /// Match the stream's packet type. Multi-touch emulates a mouse when
+    /// the host did not negotiate native touch. Both absolute modes send mouse events.
+    pub fn pointer_warning(&self, native_touch: bool) -> Option<&'static str> {
+        let touch = match self.live.profile.pointer_mode {
+            PointerMode::Disabled => return None,
+            PointerMode::Multitouch => native_touch,
+            _ => false,
+        };
+        self.host.denies_pointer_input(touch).then_some(if touch {
+            "Host denies touch input"
+        } else {
+            "Host denies mouse input"
+        })
+    }
+
     pub fn rows(&self) -> Vec<Row> {
         let mut rows = self.menu_rows(true);
         for row in &mut rows {
-            match row.action {
-                Action::Open(Page::Mouse) if self.host.denies_pointer_input(false) => {
-                    row.detail = "Host denies mouse input".into();
-                }
-                Action::Pointer
-                    if matches!(
-                        self.live.profile.pointer_mode,
-                        PointerMode::NaturalTrackpad | PointerMode::GamingTrackpad
-                    ) && self.host.denies_pointer_input(false) =>
-                {
-                    row.detail.push_str(" (mouse denied by host)");
-                }
-                _ => {}
+            if row.action == Action::Open(Page::Mouse) && self.host.denies_pointer_input(false) {
+                row.detail = "Host denies mouse input".into();
             }
         }
         if let Some((action, message)) = self.feedback {
@@ -407,11 +411,7 @@ impl Overlay {
 
     fn performance_rows(&self, render: bool) -> Vec<Row> {
         use Action::*;
-        let mut rows = vec![row(
-            Info,
-            "Video codec",
-            self.video_codec.unwrap_or("Waiting for video"),
-        )];
+        let mut rows = Vec::new();
         if let Some(m) = &self.metrics {
             for (title, value) in [
                 ("Bitrate", &m.network),
@@ -449,6 +449,12 @@ impl Overlay {
             b.snapshot().status_text(b.running())
         };
         rows.extend([
+            // The viewport ends at the first actionable row on entry.
+            row(
+                Info,
+                "Video codec",
+                self.video_codec.unwrap_or("Waiting for video"),
+            ),
             row(Info, "Benchmark", summary),
             if b.running() {
                 row(StopBenchmark, "Stop benchmark", "")

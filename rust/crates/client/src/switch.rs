@@ -153,14 +153,14 @@ fn version() -> &'static str {
     option_env!("ARTEMIS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
-fn updates(library: &Library, executable: &std::path::Path) -> Result<bool> {
+fn updates(library: &Library, executable: &std::path::Path, window: &mut Window) -> Result<bool> {
     #[cfg(feature = "switch-tls")]
     {
-        crate::updates::run(library, executable, version())
+        crate::updates::run(library, executable, version(), window)
     }
     #[cfg(not(feature = "switch-tls"))]
     {
-        let _ = (library, executable);
+        let _ = (library, executable, window);
         Err("Update checks require TLS".into())
     }
 }
@@ -170,6 +170,7 @@ fn effect(
     library: &mut Library,
     executable: &std::path::Path,
     debug: &mut DebugView,
+    window: &mut Window,
 ) -> Result<bool> {
     match effect {
         Effect::None | Effect::SwapAb(_) | Effect::SwapXy(_) => Ok(true),
@@ -177,7 +178,7 @@ fn effect(
             debug.set_enabled(enabled);
             Ok(true)
         }
-        Effect::Action(artemis_ui::Field::CheckUpdate) => updates(library, executable),
+        Effect::Action(artemis_ui::Field::CheckUpdate) => updates(library, executable, window),
         Effect::Restart => Err("Restart AriaNX-Rust to apply the change".into()),
         Effect::Connect(_) | Effect::Disconnect | Effect::ReconnectNetBird => {
             library.mesh_effect(&effect)?;
@@ -187,20 +188,21 @@ fn effect(
     }
 }
 
-fn about(ui: &mut Console) -> Result<bool> {
+fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
     use crate::about::{About, Effect};
     let catalog = artemis_locale::Catalog::new(
         &ui.library_mut().settings.global.app_locale,
         &crate::preferences::locale(),
     )?;
     let mut menu = About::new(&catalog, version());
-    let mut window = Window::open();
     let mut page = menu.display();
     let mut redraw = true;
     let mut message = "";
     loop {
         if redraw || window.0.as_ref().is_some_and(Display::needs_resize) {
             page = menu.display();
+            page.borealis_grey =
+                ui.library_mut().settings.global.theme == artemis_settings::Theme::BorealisGrey;
             let profile = &ui.library_mut().settings.stream;
             page.footer_swaps = [profile.swap_ui_ab, profile.swap_ui_xy];
             page.footer_status = true;
@@ -247,18 +249,13 @@ fn about(ui: &mut Console) -> Result<bool> {
                 }
             }
             Some(Effect::CheckUpdates) => {
-                window.close();
-                if !unsafe { artemis_console_ready() } {
-                    return Ok(false);
-                }
                 let source = ui
                     .executable()
                     .unwrap_or_else(|| std::path::Path::new(""))
                     .to_owned();
-                if !updates(ui.library_mut(), &source)? {
+                if !updates(ui.library_mut(), &source, window)? {
                     return Ok(false);
                 }
-                window = Window::open();
             }
             None => (),
         }
@@ -269,6 +266,7 @@ fn about(ui: &mut Console) -> Result<bool> {
 fn perform(
     ui: &mut Console,
     action: Action,
+    window: &mut Window,
     logging: Option<&mut Logging>,
     debug: &mut DebugView,
 ) -> Result<bool> {
@@ -286,11 +284,12 @@ fn perform(
             return crate::preferences::run(
                 ui,
                 host,
-                |action, library| effect(action, library, &source, debug),
+                window,
+                |action, library, window| effect(action, library, &source, debug, window),
                 logging,
             );
         }
-        Action::About => return about(ui),
+        Action::About => return about(ui, window),
         Action::Web(url) => {
             if let Err(message) = artemis_host_ui::WebConfig::open(&url, |address| {
                 // SAFETY: the applet borrows this C string synchronously.
@@ -316,7 +315,7 @@ fn perform(
             };
             let mut recovery = crate::lifecycle::Recovery::default();
             let mut host = host;
-            let mut profile = profile;
+            let mut preferences = artemis_overlay::StreamPreferences::new(profile);
             let result = loop {
                 // Each attempt joins its connection and releases the display,
                 // HID and audio before another worker can start.
@@ -325,7 +324,7 @@ fn perform(
                     logging.as_deref(),
                     &host,
                     &app,
-                    profile,
+                    preferences,
                     encrypted,
                     input_only,
                     &mut recovery,
@@ -333,7 +332,7 @@ fn perform(
                     Ok(End::Restart(next)) => match host.after_stream_started(&app) {
                         Ok(resuming) => {
                             host = resuming;
-                            profile = *next;
+                            preferences = *next;
                             continue;
                         }
                         Err(error) => error,
@@ -367,10 +366,9 @@ fn dispatch(
     let Some(action) = ui.take_action() else {
         return Ok(true);
     };
-    let transfer = matches!(
-        action,
-        Action::About | Action::Launch { .. } | Action::Preferences { .. }
-    );
+    // Menu transitions draw on the browser's current framebuffer. Only
+    // playback needs exclusive ownership of the default window.
+    let transfer = matches!(action, Action::Launch { .. });
     if transfer {
         window.close();
         if !unsafe { artemis_console_ready() } {
@@ -384,7 +382,7 @@ fn dispatch(
         Action::Launch { .. } => Some(Event::StreamClosed),
         _ => None,
     };
-    let result = perform(ui, action, logging, debug);
+    let result = perform(ui, action, window, logging, debug);
     // Playback may have committed a live Show logs edit before returning.
     debug.set_enabled(ui.library_mut().settings.global.write_log);
     if let Some(event) = event {

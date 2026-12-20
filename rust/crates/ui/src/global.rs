@@ -3,7 +3,7 @@ use crate::{
     stream::{self, Stream},
     Capabilities, Control, Edit, Effect, Error,
     Field::{self, *},
-    Label::{Key as K, Literal as L},
+    Label::{Frontend, Key as K, Literal as L},
     Row, Screen,
 };
 use artemis_locale::{Catalog, APP_LOCALES, KEYBOARD_LOCALES};
@@ -97,6 +97,14 @@ impl<'a> SettingsPage<'a> {
                     }
                 }),
             ));
+        screen.section(Some(Frontend("Theme"))).push(Row::new(
+            Theme,
+            Frontend("Theme"),
+            Control::Choice {
+                selected: usize::from(g.theme == settings::Theme::BorealisGrey),
+                options: vec![Frontend("Pink"), Frontend("Borealis Grey")],
+            },
+        ));
         let rows = screen.section(Some(K("settings/quality")));
         s.add(
             rows,
@@ -377,6 +385,9 @@ impl<'a> SettingsPage<'a> {
             (Language, Select(i)) => {
                 g.app_locale = APP_LOCALES[i].0.into();
                 return Ok(Effect::Restart);
+            }
+            (Theme, Select(i)) => {
+                g.theme = [settings::Theme::Pink, settings::Theme::BorealisGrey][i]
             }
             (Encryption, Toggle(v)) => g.stream_encryption = v,
             (HostOs, Select(i)) => g.host_device_os = OS[i],

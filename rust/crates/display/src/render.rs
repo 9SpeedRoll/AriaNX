@@ -6,14 +6,50 @@ use crate::{
 };
 use qrcodegen::QrCode;
 
-// app/src/main.cpp, applyAriaTheme.
-const PINK: Color = [255, 209, 226, 255];
-const SIDE: Color = [250, 188, 212, 255];
-const FOCUS: Color = [255, 228, 238, 255];
-const BUTTON: Color = [244, 152, 188, 255];
-const MUTED: Color = [72, 48, 60, 255];
+// Logical sizes at 1280 x 720. See rust/DESIGN.md for the pinned reference.
+const TITLE: usize = 28;
+const ITEM: usize = 22;
+const ITEM_SIZES: &[usize] = &[ITEM, 20, 18];
+const DIALOG: usize = 24;
+
+// AriaNX applyAriaTheme and the pinned Borealis light palette.
+#[derive(Clone, Copy)]
+struct Palette {
+    surface: Color,
+    sidebar: Color,
+    focus: Color,
+    ring: Color,
+    accent: Color,
+    button: Color,
+    text: Color,
+    muted: Color,
+    separator: Color,
+}
+const PINK: Palette = Palette {
+    surface: [255, 209, 226, 255],
+    sidebar: [250, 188, 212, 255],
+    focus: [255, 228, 238, 255],
+    ring: BLACK,
+    accent: BLACK,
+    button: [244, 152, 188, 255],
+    text: BLACK,
+    muted: [72, 48, 60, 255],
+    separator: [72, 48, 60, 255],
+};
+const GREY: Palette = Palette {
+    surface: [235, 235, 235, 255],
+    sidebar: [240, 240, 240, 255],
+    focus: [252, 255, 248, 255],
+    ring: [13, 182, 213, 255],
+    accent: [49, 79, 235, 255],
+    button: WHITE,
+    text: [45, 45, 45, 255],
+    muted: [110, 110, 110, 255],
+    separator: [208, 208, 208, 255],
+};
 
 pub struct Renderer {
+    palette: Palette,
     pub(crate) text: Text,
     logo: Art,
     star: Art,
@@ -23,6 +59,7 @@ pub struct Renderer {
 impl Default for Renderer {
     fn default() -> Self {
         Self {
+            palette: PINK,
             text: Text::default(),
             #[cfg(feature = "box-art")]
             logo: crate::box_art::jpeg(include_bytes!("../../../switch/assets/arianx-rust.jpg"))
@@ -45,7 +82,7 @@ fn rounded_panel(f: &mut Frame, r: Rect, fill: Color, radius: usize, edge: usize
     f.rounded(r.inset(edge), radius - edge, fill);
 }
 
-fn highlight(f: &mut Frame, r: Rect, radius: usize) {
+fn highlight(palette: Palette, f: &mut Frame, r: Rect, radius: usize) {
     // A short fading shadow fits in the gap before the next item.
     for (dy, alpha) in [42, 24, 10].into_iter().enumerate() {
         let inset = radius + dy;
@@ -54,7 +91,8 @@ fn highlight(f: &mut Frame, r: Rect, radius: usize) {
             [0, 0, 0, alpha],
         );
     }
-    rounded_panel(f, r, FOCUS, radius, 4);
+    f.rounded(r, radius, palette.ring);
+    f.rounded(r.inset(4), radius - 4, palette.focus);
 }
 
 impl Renderer {
@@ -66,6 +104,7 @@ impl Renderer {
 
     /// Reserve the right side of the title bar without moving any hitboxes.
     pub(crate) fn draw_with_header(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
+        self.palette = if page.borealis_grey { GREY } else { PINK };
         self.draw_background(f, page, reserve);
         if let Some(pairing) = &page.pairing {
             self.pairing(f, pairing);
@@ -76,44 +115,49 @@ impl Renderer {
         let overlay = page.layout == Layout::Overlay;
         if overlay {
             f.dim();
-            panel(f, PANEL, PINK, 3);
+            panel(f, PANEL, self.palette.surface, 3);
             let title_size = self
                 .text
-                .fit(f, 460, &page.title, &[36, 30, 27, 24, 21, 19]);
-            self.text
-                .draw(f, Rect(62, 48, 460, 60), &page.title, title_size, BLACK);
+                .fit(f, 460, &page.title, &[TITLE, 24, ITEM, 20, 18]);
+            self.text.draw(
+                f,
+                Rect(62, 48, 460, 60),
+                &page.title,
+                title_size,
+                self.palette.text,
+            );
             crate::hints::draw(&mut self.text, f, page);
         } else {
-            f.fill(Rect(0, 0, 1280, 720), PINK);
+            f.fill(Rect(0, 0, 1280, 720), self.palette.surface);
             f.image(Rect(44, 16, 60, 60), &self.logo);
             self.text.draw(
                 f,
                 Rect(124, 8, 1106 - reserve.min(1105), 74),
                 &page.title,
-                38,
-                BLACK,
+                TITLE,
+                self.palette.text,
             );
-            f.fill(Rect(40, 88, 1200, 2), BLACK);
-            f.fill(Rect(40, 646, 1200, 2), BLACK);
+            f.fill(Rect(40, 88, 1200, 2), self.palette.text);
+            f.fill(Rect(40, 646, 1200, 2), self.palette.text);
             crate::hints::draw(&mut self.text, f, page);
             if page.tabs_visible() {
-                f.fill(Rect(0, 90, 316, 556), SIDE);
+                f.fill(Rect(0, 90, SIDEBAR_WIDTH, 556), self.palette.sidebar);
                 for (i, r) in page.tab_boxes() {
                     let active = page.current_tab() == i;
                     if page.focused_tab() == Some(i) {
-                        highlight(f, r, 11);
+                        highlight(self.palette, f, r, 11);
                     } else if active {
-                        f.rounded(r, 11, FOCUS);
+                        f.rounded(r, 11, self.palette.focus);
                     }
                     if active {
-                        f.fill(Rect(r.0 + 8, r.1 + 10, 6, r.3 - 20), BLACK);
+                        f.fill(Rect(r.0 + 8, r.1 + 9, 4, r.3 - 18), self.palette.accent);
                     }
                     self.text.draw(
                         f,
                         Rect(r.0 + 24, r.1, r.2 - 34, r.3),
                         &page.tabs[i],
-                        26,
-                        BLACK,
+                        ITEM,
+                        self.palette.text,
                     );
                 }
             }
@@ -137,7 +181,8 @@ impl Renderer {
                 {
                     let header = Rect(r.0, r.1 - 36, 1232 - r.0, 34);
                     let size = self.text.fit(f, header.2, &row.detail, &[25, 22, 19]);
-                    self.text.draw(f, header, &row.detail, size, BLACK);
+                    self.text
+                        .draw(f, header, &row.detail, size, self.palette.text);
                 }
                 self.tile(f, r, row, focused, favorite);
             } else {
@@ -150,10 +195,10 @@ impl Renderer {
             let first = page.first_line();
             let (x, h) = if overlay { (534, 486) } else { (1244, 520) };
             let thumb = (h * lines / total).max(12);
-            f.fill(Rect(x, 112, 5, h), SIDE);
+            f.fill(Rect(x, 112, 5, h), self.palette.sidebar);
             f.fill(
                 Rect(x, 112 + first * (h - thumb) / (total - lines), 5, thumb),
-                BLACK,
+                self.palette.text,
             );
         }
         if let Some(dialog) = page
@@ -162,13 +207,18 @@ impl Renderer {
             .filter(|_| page.pairing.is_none())
         {
             f.dim();
-            rounded_panel(f, Rect(302, 213, 676, 292), PINK, 14, 3);
+            rounded_panel(f, Rect(302, 213, 676, 292), self.palette.surface, 14, 3);
             for (i, line) in dialog.message.lines().take(3).enumerate() {
-                self.text
-                    .draw(f, Rect(332, 242 + i * 46, 616, 46), line, 30, BLACK);
+                self.text.draw(
+                    f,
+                    Rect(332, 242 + i * 46, 616, 46),
+                    line,
+                    DIALOG,
+                    self.palette.text,
+                );
             }
-            rounded_panel(f, CANCEL, FOCUS, 10, 2);
-            rounded_panel(f, ACCEPT, BUTTON, 10, 2);
+            rounded_panel(f, CANCEL, self.palette.focus, 10, 2);
+            rounded_panel(f, ACCEPT, self.palette.button, 10, 2);
             crate::hints::confirmation(&mut self.text, f, page, dialog);
         }
     }
@@ -178,31 +228,45 @@ impl Renderer {
         let Rect(x, y, w, h) = bounds;
         f.dim();
         f.shade(Rect(x, y + h, w, 8), [0, 0, 0, 64]);
-        panel(f, bounds, FOCUS, 2);
+        panel(f, bounds, self.palette.focus, 2);
 
         let title = Rect(x + 32, y + 24, w - 64, 54);
         if self.text.fit(f, title.2, &pairing.host, &[24]) < 24 {
             // Keep unusually long hostnames legible by ellipsizing them.
-            self.text.draw(f, title, &pairing.host, 24, BLACK);
+            self.text
+                .draw(f, title, &pairing.host, 24, self.palette.text);
         } else {
-            self.text.centered(f, title, &pairing.host, 42, BLACK);
+            self.text
+                .centered(f, title, &pairing.host, TITLE, self.palette.text);
         }
         self.text.centered(
             f,
             Rect(x + 32, y + 80, w - 64, 44),
             &pairing.instruction,
-            30,
-            MUTED,
+            DIALOG,
+            self.palette.muted,
         );
         for (i, digit) in pairing.pin.chars().take(4).enumerate() {
             let cell = Rect(430 + i * 108, y + 144, 96, 116);
             f.fill(cell, WHITE);
-            f.fill(Rect(cell.0, cell.1 + cell.3, cell.2, 4), BUTTON);
-            self.text
-                .centered(f, cell, digit.encode_utf8(&mut [0; 4]), 108, BLACK);
+            f.fill(
+                Rect(cell.0, cell.1 + cell.3, cell.2, 4),
+                if self.palette.button == WHITE {
+                    self.palette.accent
+                } else {
+                    self.palette.button
+                },
+            );
+            self.text.centered(
+                f,
+                cell,
+                digit.encode_utf8(&mut [0; 4]),
+                108,
+                self.palette.text,
+            );
         }
 
-        panel(f, cancel, BUTTON, 2);
+        panel(f, cancel, self.palette.button, 2);
         let glyph = if pairing.back == 'A' {
             '\u{e0e0}'
         } else {
@@ -212,19 +276,23 @@ impl Renderer {
             f,
             cancel.inset(12),
             &format!("{glyph}  {}", pairing.cancel),
-            34,
-            BLACK,
+            ITEM,
+            self.palette.text,
         );
     }
 
     fn line(&mut self, f: &mut Frame, r: Rect, row: &Row, focused: bool, slider: bool) {
         let Rect(x, y, w, h) = r;
         if focused {
-            highlight(f, r, 11)
+            highlight(self.palette, f, r, 11)
         } else {
-            f.fill(Rect(x + 6, y + h - 1, w - 12, 1), MUTED)
+            f.fill(Rect(x + 6, y + h - 1, w - 12, 1), self.palette.separator)
         }
-        let color = if row.disabled { MUTED } else { BLACK };
+        let color = if row.disabled {
+            self.palette.muted
+        } else {
+            self.palette.text
+        };
         let mut left = x + 18;
         if let Some(art) = &row.art {
             f.image(Rect(left, y + 8, 56, h - 16), art);
@@ -244,7 +312,7 @@ impl Renderer {
                 f,
                 Rect(left, bounds.1, bounds.2 - detail - 8, bounds.3),
                 &row.label,
-                27,
+                ITEM,
                 color,
             );
             if detail > 0 {
@@ -252,18 +320,21 @@ impl Renderer {
                     f,
                     Rect(end - detail, bounds.1, detail, bounds.3),
                     &row.detail,
-                    24,
+                    ITEM,
                     color,
                 );
             }
         }
         if let Some(percent) = row.percent {
             let mut track = r.track(row.art.is_some());
-            f.fill(track, SIDE);
+            f.fill(track, self.palette.sidebar);
             track.2 = track.2 * usize::from(percent.min(100)) / 100;
-            f.fill(track, BLACK);
+            f.fill(track, self.palette.accent);
             if slider {
-                f.fill(Rect(track.0 + track.2 - 6, track.1 - 4, 12, 12), BLACK);
+                f.fill(
+                    Rect(track.0 + track.2 - 6, track.1 - 4, 12, 12),
+                    self.palette.text,
+                );
             }
         }
     }
@@ -279,8 +350,8 @@ impl Renderer {
             label.3 -= f.mode.scale(11);
         }
         if !row.detail.is_empty() {
-            let natural = self.text.run_width(&row.label, f.mode.scale(27));
-            let value = self.text.run_width(&row.detail, f.mode.scale(24));
+            let natural = self.text.run_width(&row.label, f.mode.scale(ITEM));
+            let value = self.text.run_width(&row.detail, f.mode.scale(ITEM));
             let mut detail = label;
             if row.percent.is_none() && natural + gap + value > w {
                 // Give descriptions and long translated labels a full line
@@ -295,12 +366,10 @@ impl Renderer {
                 detail.0 += w - detail.2;
                 label.2 = w - gap - detail.2;
             }
-            let px = self.text.run_size(f, detail.2, &row.detail, &[24, 21, 19]);
+            let px = self.text.run_size(f, detail.2, &row.detail, ITEM_SIZES);
             self.text.draw_run(f, detail, &row.detail, px, color);
         }
-        let px = self
-            .text
-            .run_size(f, label.2, &row.label, &[27, 24, 21, 19]);
+        let px = self.text.run_size(f, label.2, &row.label, ITEM_SIZES);
         self.text.draw_run(f, label, &row.label, px, color);
     }
 
@@ -308,9 +377,9 @@ impl Renderer {
         let Rect(x, y, w, h) = r;
         // resources/xml/cells/app_cell.xml uses a 12px face and 15px highlight.
         if focused {
-            highlight(f, r, 15);
+            highlight(self.palette, f, r, 15);
         } else {
-            rounded_panel(f, r, SIDE, 12, 1);
+            rounded_panel(f, r, self.palette.sidebar, 12, 1);
         }
         let detail_h = if section || row.detail.is_empty() {
             0
@@ -329,8 +398,9 @@ impl Renderer {
             if row.favorite {
                 f.image(badge.inset(4), &self.star);
             } else {
-                f.rounded(badge.inset(6), 8, FOCUS);
-                self.text.draw(f, badge.inset(9), "☆", 32, MUTED);
+                f.rounded(badge.inset(6), 8, self.palette.focus);
+                self.text
+                    .draw(f, badge.inset(9), "☆", 32, self.palette.muted);
             }
         }
         if row.running {
@@ -348,7 +418,7 @@ impl Renderer {
                 Rect(x + 14, y + h - 41, w - 28, 32),
                 &row.detail,
                 size,
-                MUTED,
+                self.palette.muted,
             );
         }
         let size = self.text.fit(f, w - 28, &row.label, &[26, 23, 20, 18]);
@@ -357,7 +427,11 @@ impl Renderer {
             Rect(x + 14, y + h - 52 - detail_h, w - 28, 44),
             &row.label,
             size,
-            if row.disabled { PINK } else { WHITE },
+            if row.disabled {
+                self.palette.surface
+            } else {
+                WHITE
+            },
         );
     }
 }
@@ -414,12 +488,12 @@ mod tests {
                 renderer.draw(&mut frame, &page);
                 let bounds = frame.physical(Rect(72, 120, 438, 57));
                 let Rect(x, y, w, h) = bounds;
-                let title = mode.scale(27);
-                let detail = if renderer.text.run_width(value, mode.scale(24)) > w {
+                let title = mode.scale(22);
+                let detail = if renderer.text.run_width(value, mode.scale(22)) > w {
                     assert!(stacked);
-                    mode.scale(21)
+                    mode.scale(20)
                 } else {
-                    mode.scale(24)
+                    mode.scale(22)
                 };
                 let right = renderer.text.run_width(value, detail);
                 let (label_area, value_area) = if stacked {
@@ -431,7 +505,7 @@ mod tests {
                 assert!(renderer.text.run_width(label, title) <= label_area.2);
                 assert!(right <= value_area.2);
                 let mut expected = Frame::new(mode);
-                expected.fill_px(bounds, FOCUS);
+                expected.fill_px(bounds, PINK.focus);
                 renderer
                     .text
                     .draw_run(&mut expected, label_area, label, title, BLACK);

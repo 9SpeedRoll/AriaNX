@@ -133,7 +133,10 @@ impl View {
         self.players = Some(count);
     }
 
-    pub fn page(&self, m: &Overlay) -> Option<display::Page> {
+    // Return the touch or pointer row separately so the localized warning
+    // can follow its translated state without relying on text or row order.
+    pub fn page(&self, m: &Overlay) -> Option<(display::Page, Option<usize>)> {
+        let mut pointer = None;
         let page = m.page();
         let live = m.live();
         let (accept, back) = if live.profile.swap_ui_ab {
@@ -197,7 +200,7 @@ impl View {
                 ],
             )
         } else if let Some(keyboard) = &self.keyboard {
-            return Some(keyboard.page(&live.profile, self.message));
+            return Some((keyboard.page(&live.profile, self.message), None));
         } else {
             let rows = m.rows();
             let focus = m.focused();
@@ -207,7 +210,10 @@ impl View {
                 .unwrap_or(0);
             let mut out = display::Page::rows(
                 title(page),
-                rows.into_iter().map(|row| {
+                rows.into_iter().enumerate().map(|(i, row)| {
+                    if matches!(row.action, Action::Pointer | Action::Touch) {
+                        pointer = Some(i);
+                    }
                     let detail = match row.action {
                         Action::GuideButtons => binding(&live.guide_buttons),
                         Action::Open(Page::Mouse) if row.detail.is_empty() => {
@@ -243,7 +249,7 @@ impl View {
             format!("{back} Back   {accept} Select")
         };
         out.footer = self.message.unwrap_or(&footer).into();
-        Some(out)
+        Some((out, pointer))
     }
 
     fn edge(&mut self, pad: Pad, pressed: Buttons, now: u64, stick: bool) -> Option<Button> {
@@ -402,7 +408,7 @@ impl View {
         }
         self.touch_id = down.then_some(finger.id);
         let point = down.then_some((finger.x as usize, finger.y as usize));
-        let mut visible = self.page(m)?;
+        let (mut visible, _) = self.page(m)?;
         let action = self.touch.sample(&mut visible, point);
         if !down {
             self.drag_anchor = None;

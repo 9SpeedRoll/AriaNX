@@ -978,6 +978,8 @@ impl Console {
     pub fn page(&self) -> artemis_display::Page {
         let snapshot = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
         let mut page = self.browser.display(snapshot, &self.message);
+        page.borealis_grey =
+            self.library.settings.global.theme == artemis_settings::Theme::BorealisGrey;
         page.tab_focus = self.browser.tab_focus();
         let profile = &self.library.settings.stream;
         page.footer_swaps = [profile.swap_ui_ab, profile.swap_ui_xy];
@@ -2131,7 +2133,7 @@ mod tests {
         let mut page = ui.page();
         ui.touch(page.buttons(RIGHT).unwrap()).unwrap();
         assert_eq!(ui.page().selected, 1);
-        let star = ui.page().hit_test(660, 160).unwrap();
+        let star = ui.page().hit_test(712, 166).unwrap();
         assert_eq!(star, Tap::Favorite(1));
         ui.touch(star).unwrap();
         assert_eq!(ui.page().selected, 0);

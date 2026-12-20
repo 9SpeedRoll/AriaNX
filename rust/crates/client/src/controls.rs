@@ -29,7 +29,7 @@ use crate::{
 use artemis_benchmark::{self as bench, PerformanceLite, RuntimeMetadata, StreamSnapshot};
 use artemis_display as display;
 use artemis_input::{Button, Buttons, Gesture, Pad};
-use artemis_overlay::{Action, Capabilities, Effect, Live, Overlay, Page};
+use artemis_overlay::{Action, Capabilities, Effect, Live, Overlay, Page, StreamPreferences};
 use artemis_pad::{Backend, LocalEvent};
 use artemis_settings::{Profile, Settings, ZoomPan};
 use artemis_stream::{Event, Input};
@@ -104,6 +104,8 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     applet_returned: bool,
     // Session-wide input diagnostics. Never record coordinates or key data.
     touch_seen: bool,
+    borealis_grey: bool,
+    native_touch: bool,
     motion_queued: bool,
     button_queued: bool,
     // Drop can stop a local rumble pulse, so it must run on the HID thread.
@@ -112,9 +114,17 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
 
 impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub fn new(settings: &Settings, profile: &Profile, host: &Connected<T>) -> Self {
-        let mut model = Overlay::new(
+        Self::from_preferences(settings, StreamPreferences::new(profile.clone()), host)
+    }
+
+    pub(crate) fn from_preferences(
+        settings: &Settings,
+        preferences: StreamPreferences,
+        host: &Connected<T>,
+    ) -> Self {
+        let mut model = Overlay::from_preferences(
             settings,
-            profile.clone(),
+            preferences,
             host.info(),
             Capabilities {
                 can_quit: host.info().paired,
@@ -147,6 +157,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             rumble: vec![],
             applet_returned: false,
             touch_seen: false,
+            borealis_grey: settings.global.theme == artemis_settings::Theme::BorealisGrey,
+            native_touch: false,
             motion_queued: false,
             button_queued: false,
             _applet: Default::default(),
@@ -211,9 +223,21 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         std::mem::take(&mut self.applet_returned)
     }
     pub fn page(&self) -> Option<display::Page> {
-        let mut page = self.view.page(&self.model)?;
+        let (mut page, pointer) = self.view.page(&self.model)?;
+        page.borealis_grey = self.borealis_grey;
         if let Some(c) = &self.catalog {
             crate::localized::overlay(c, &self.model, &mut page);
+        }
+        if let Some(index) = pointer {
+            if let Some(warning) = self.model.pointer_warning(self.native_touch) {
+                let detail = &mut page.rows[index].detail;
+                detail.push_str(" · ");
+                detail.push_str(
+                    self.catalog
+                        .as_ref()
+                        .map_or(warning, |c| c.frontend(warning)),
+                );
+            }
         }
         Some(page)
     }
@@ -387,6 +411,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         for event in q.events() {
             input.feedback(event, now);
         }
+        let features = q.features();
+        self.native_touch = features & artemis_stream::PEN_TOUCH_EVENTS != 0;
         self.model.connected = capture.controllers as i32;
         if capture.quit {
             self.outcome = Outcome::Disconnect {
@@ -444,7 +470,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             self.touch_seen |= input.peripherals().touch_count != 0;
             input.submit(
                 now,
-                q.features(),
+                features,
                 frame,
                 screen,
                 |packet| {

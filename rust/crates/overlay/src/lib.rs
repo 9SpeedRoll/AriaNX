@@ -150,6 +150,25 @@ pub struct Live {
     pub hints: bool,
 }
 
+/// The only overlay state transferred when the decoder restarts the same
+/// stream. Never carry over a dialog, row focus, input owner or host grants.
+#[derive(PartialEq)]
+pub struct StreamPreferences {
+    pub profile: Profile,
+    last_tab: Page,
+    last_pointer: artemis_settings::PointerMode,
+}
+
+impl StreamPreferences {
+    pub fn new(profile: Profile) -> Self {
+        Self {
+            profile,
+            last_tab: Page::Quick,
+            last_pointer: artemis_settings::PointerMode::NaturalTrackpad,
+        }
+    }
+}
+
 pub struct Overlay {
     live: Live,
     last_pointer: artemis_settings::PointerMode,
@@ -186,11 +205,20 @@ impl Overlay {
         host: &ServerInfo,
         caps: Capabilities,
     ) -> Self {
+        Self::from_preferences(settings, StreamPreferences::new(profile), host, caps)
+    }
+
+    pub fn from_preferences(
+        settings: &Settings,
+        preferences: StreamPreferences,
+        host: &ServerInfo,
+        caps: Capabilities,
+    ) -> Self {
         let g = &settings.global;
         Self {
-            last_pointer: artemis_settings::PointerMode::NaturalTrackpad,
+            last_pointer: preferences.last_pointer,
             live: Live {
-                profile,
+                profile: preferences.profile,
                 zoom: settings.zoom_pan.normalized(),
                 rotation: Rotation::default(),
                 guide_buttons: g.guide_key_buttons.clone(),
@@ -219,13 +247,21 @@ impl Overlay {
             video_codec: None,
             platform: Vec::new(),
             page: Page::Quick,
-            last_tab: Page::Quick,
+            last_tab: preferences.last_tab,
             focus: None,
             feedback: None,
             history: Vec::new(),
             clipboard: String::new(),
             request: 0,
             pending: None,
+        }
+    }
+
+    pub fn restart_preferences(&self) -> StreamPreferences {
+        StreamPreferences {
+            profile: self.live.profile.clone(),
+            last_tab: self.last_tab,
+            last_pointer: self.last_pointer,
         }
     }
 

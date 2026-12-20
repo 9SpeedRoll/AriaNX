@@ -12,6 +12,15 @@ pub enum HostDeviceOs {
     Linux,
 }
 
+/// Device-wide menu palette. Stream profiles cannot override this choice.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    Pink,
+    BorealisGrey,
+}
+
 /// Global-only options. Contains the NetBird setup key, so it intentionally
 /// does not implement Debug.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -44,6 +53,9 @@ pub struct GlobalSettings {
     pub mouse_input_hold_time: i32,
     pub current_mapping_layout: i32,
     pub app_locale: String,
+    // Imported clients may use "theme" for unrelated settings.
+    #[serde(rename = "rust_theme")]
+    pub theme: Theme,
     pub debug_stats_corner: i32,
     pub overlay_system_button: i32,
     pub guide_system_button: i32,
@@ -84,6 +96,7 @@ impl Default for GlobalSettings {
             mouse_input_hold_time: 0,
             current_mapping_layout: 0,
             app_locale: "auto".into(),
+            theme: Theme::default(),
             debug_stats_corner: 0,
             overlay_system_button: 0,
             guide_system_button: 0,
@@ -181,6 +194,13 @@ pub(crate) fn decode(mut row: Map<String, Value>) -> serde_json::Result<(GlobalS
         } else {
             json!("windows")
         };
+    }
+    // Unrecognized palettes must not prevent opening an otherwise valid library.
+    if row
+        .get("rust_theme")
+        .is_some_and(|v| Theme::deserialize(v).is_err())
+    {
+        row.remove("rust_theme");
     }
     let mut global: GlobalSettings = serde_json::from_value(Value::Object(row.clone()))?;
     global.normalize();

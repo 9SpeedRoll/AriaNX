@@ -7,6 +7,7 @@ pub enum Field {
     Confirm,
     Cancel,
     Language,
+    Theme,
     Fps,
     Resolution,
     LagWarning,
@@ -106,6 +107,8 @@ pub enum Field {
 pub enum Label {
     Key(&'static str),
     Literal(&'static str),
+    /// Trusted Rust UI text with translations outside the C++ resource files.
+    Frontend(&'static str),
     Value(String),
 }
 impl Label {
@@ -113,6 +116,7 @@ impl Label {
         match self {
             Self::Key(key) => catalog.get(key),
             Self::Literal(text) => text,
+            Self::Frontend(text) => catalog.frontend(text),
             Self::Value(text) => text,
         }
     }

@@ -249,7 +249,7 @@ mod tests {
         renderer.draw(&mut frame, &page);
         let quiet_zone = (184 * 1280 + 860) * 4;
         assert_eq!(&frame.rgba()[quiet_zone..quiet_zone + 4], &[255; 4]);
-        let action = page.hit_test(420, 446).unwrap();
+        let action = page.hit_test(634, 446).unwrap();
         assert_eq!(
             ui.input(action),
             Some(Effect::Web(

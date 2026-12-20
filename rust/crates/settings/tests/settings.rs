@@ -17,6 +17,51 @@ fn tailscale_has_a_distinct_switch_name_and_preserves_custom_names() {
 }
 
 #[test]
+fn device_theme_defaults_to_pink_and_preserves_foreign_settings() {
+    let dir = std::env::temp_dir().join(format!("artemis-device-theme-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("settings.json");
+    let mut old = json!({
+        "settings": {"theme": {"variant": 3}, "app_locale":"de", "frames_queue_size":8},
+        "hosts": [{"address":"pc.local","name":"Desk"}]
+    });
+    for value in [
+        None,
+        Some(json!("future")),
+        Some(json!(42)),
+        Some(Value::Null),
+    ] {
+        if let Some(value) = value {
+            old["settings"]["rust_theme"] = value;
+        }
+        fs::write(&path, old.to_string()).unwrap();
+        assert_eq!(Settings::load(&dir).unwrap().global.theme, Theme::Pink);
+    }
+    let mut settings = Settings::load(&dir).unwrap();
+    let profile = settings.snapshot();
+    settings.global.theme = Theme::BorealisGrey;
+    assert_eq!(settings.snapshot(), profile);
+    settings.save(&dir).unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["settings"]["rust_theme"], "borealis_grey");
+    assert_eq!(saved["settings"]["theme"], old["settings"]["theme"]);
+    assert_eq!(saved["hosts"], old["hosts"]);
+    let mut reopened = Settings::load(&dir).unwrap();
+    assert_eq!(reopened.global.theme, Theme::BorealisGrey);
+    assert_eq!(reopened.global.app_locale, "de");
+    assert_eq!(reopened.stream.frames_queue_size, 8);
+    let mut profiles = ProfileStore::default();
+    profiles.create("Living room", Some(&reopened.snapshot()));
+    let export = dir.join("profile.json");
+    profiles.export_json(&export).unwrap();
+    assert!(!fs::read_to_string(export).unwrap().contains("rust_theme"));
+    reopened.global.theme = Theme::Pink;
+    reopened.save(&dir).unwrap();
+    assert_eq!(Settings::load(&dir).unwrap().global.theme, Theme::Pink);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn global_and_host_settings_stay_independent() {
     let mut s = Settings::default();
     s.stream.keyboard_type = 2;

@@ -65,6 +65,7 @@ impl Backend for Device {
 
 #[derive(Default)]
 struct Sink {
+    features: u32,
     packets: RefCell<Vec<Input>>,
     commands: RefCell<Vec<u8>>,
     block: Cell<bool>,
@@ -86,7 +87,7 @@ impl Queue for Sink {
         true
     }
     fn features(&self) -> u32 {
-        0
+        self.features
     }
     fn events(&self) -> impl Iterator<Item = Event> + '_ {
         std::mem::take(&mut *self.events.borrow_mut()).into_iter()
@@ -1092,6 +1093,39 @@ fn mouse_hints_follow_physical_swaps_and_configured_chord() {
 }
 
 #[test]
+fn automatic_recovery_keeps_tab_and_disabled_pointer_memory_only() {
+    use artemis_settings::PointerMode::{AbsoluteSwapped, Disabled};
+    let mut s = Settings::default();
+    s.stream.pointer_mode = AbsoluteSwapped;
+    let mut r = Rig::new(s.clone());
+    r.open();
+    r.activate(Action::Touch);
+    assert_eq!(r.menu.live().profile.pointer_mode, Disabled);
+    r.frame([]);
+    r.press(Rb);
+    assert_eq!(r.menu.model.page(), Page::Options);
+    r.activate(Action::Open(Page::Clipboard));
+    assert_eq!(r.menu.model.page(), Page::Clipboard);
+
+    let preferences = r.menu.overlay().restart_preferences();
+    let profile = preferences.profile.clone();
+    r.menu = StreamMenu::from_preferences(&s, preferences, &r.menu.host);
+    r.input = PlayingInput::new(Pads::new(r.pad.clone()), &s, &profile);
+    let mut fresh = r.menu.host.info().clone();
+    fresh.permission = Some(0);
+    r.menu.install_negotiated_info(&fresh);
+    assert!(r.menu.gameplay_focus());
+    assert_eq!(r.menu.live().profile.pointer_mode, Disabled);
+    r.reopen(Page::Options);
+    r.activate(Action::Open(Page::Clipboard));
+    assert_eq!(r.menu.model.page(), Page::Options);
+    r.press(Lb);
+    r.activate(Action::Touch);
+    assert_eq!(r.menu.live().profile.pointer_mode, AbsoluteSwapped);
+    assert!(r.host.0.lock().unwrap().is_empty());
+}
+
+#[test]
 fn performance_shows_negotiated_codec_independently_of_settings() {
     let mut s = Settings::default();
     s.global.show_performance_tab = true;
@@ -1099,11 +1133,20 @@ fn performance_shows_negotiated_codec_independently_of_settings() {
     let mut r = Rig::new(s);
     r.open();
     r.menu.model.select_tab(Page::Performance);
+    r.menu
+        .observe(250, &StreamSnapshot::default(), &RuntimeMetadata::default());
+    assert!(r.menu.page().unwrap().rows.len() > 7);
     for codec in [None, Some("H.264"), Some("AV1"), Some("HEVC (H.265)")] {
         r.menu.set_video_codec(codec);
         let page = r.menu.page().unwrap();
-        assert_eq!(page.rows[0].label, "Video codec");
-        assert_eq!(page.rows[0].detail, codec.unwrap_or("Waiting for video"));
+        let index = page
+            .visible_rows()
+            .find(|&i| page.rows[i].label == "Video codec")
+            .unwrap();
+        assert_eq!(
+            page.rows[index].detail,
+            codec.unwrap_or("Waiting for video")
+        );
     }
 }
 
@@ -1131,6 +1174,103 @@ fn apollo_mouse_warning_follows_the_paired_clients_grants() {
         assert_eq!(page.rows[1].detail.contains("denies mouse"), denied);
         assert!(!page.rows[1].disabled);
     }
+}
+
+#[test]
+fn pointer_warnings_follow_actual_packet_type_and_keep_the_controls_usable() {
+    use artemis_settings::PointerMode::*;
+    use artemis_stream::PEN_TOUCH_EVENTS;
+    for (mode, name) in [
+        (Absolute, "Absolute"),
+        (AbsoluteSwapped, "Absolute (swapped)"),
+        (NaturalTrackpad, "Natural trackpad"),
+        (GamingTrackpad, "Gaming trackpad"),
+        (Multitouch, "Multi-touch"),
+        (Disabled, "Off"),
+    ] {
+        for features in [0, PEN_TOUCH_EVENTS] {
+            let mut settings = Settings::default();
+            settings.stream.pointer_mode = mode;
+            let mut r = Rig::new(settings);
+            r.sink.features = features;
+            r.open();
+            let mut info = r.menu.host.info().clone();
+            for permission in [Some(0x200), Some(0x800), Some(0), None] {
+                info.permission = permission;
+                r.menu.install_negotiated_info(&info);
+                let native = mode == Multitouch && features == PEN_TOUCH_EVENTS;
+                let suffix = if mode == Disabled || permission.is_none() {
+                    ""
+                } else if native && permission != Some(0x200) {
+                    " · Host denies touch input"
+                } else if !native && permission != Some(0x800) {
+                    " · Host denies mouse input"
+                } else {
+                    ""
+                };
+                r.menu.model.select_tab(Page::Quick);
+                let quick = r.menu.page().unwrap();
+                let state = if mode == Disabled { "Off" } else { "On" };
+                assert_eq!(
+                    quick.rows[5].detail,
+                    format!("{state}{suffix}"),
+                    "{mode:?} / {features}"
+                );
+                assert!(!quick.rows[5].disabled);
+                r.menu.model.select_tab(Page::Options);
+                let options = r.menu.page().unwrap();
+                assert_eq!(
+                    options.rows[0].detail,
+                    format!("{name}{suffix}"),
+                    "{mode:?} / {features}"
+                );
+                assert!(!options.rows[0].disabled);
+            }
+        }
+    }
+}
+
+#[test]
+fn denied_pointer_preserves_translated_mode_and_touch_state() {
+    let mut settings = Settings::default();
+    settings.global.app_locale = "fr".into();
+    settings.stream.pointer_mode = artemis_settings::PointerMode::Multitouch;
+    let mut r = Rig::new(settings);
+    r.sink.features = artemis_stream::PEN_TOUCH_EVENTS;
+    r.open();
+    let c = r.menu.catalog.clone().unwrap();
+    let quick = r.menu.page().unwrap();
+    assert_eq!(quick.rows[1].detail, "Souris bloquée par l’hôte");
+    assert_eq!(
+        quick.rows[5].detail,
+        format!(
+            "{} · Tactile bloqué par l’hôte",
+            c.overlay_touch_state(true)
+        )
+    );
+    r.activate(Action::Touch);
+    assert_eq!(
+        r.menu.page().unwrap().rows[5].detail,
+        c.overlay_touch_state(false)
+    );
+    r.activate(Action::Touch);
+    r.frame([]); // Release the toggle before changing tabs.
+    r.press(Rb);
+    assert_eq!(
+        r.menu.page().unwrap().rows[0].detail,
+        format!(
+            "{} · Tactile bloqué par l’hôte",
+            c.get("artemis/overlay/touch_multitouch")
+        )
+    );
+    r.press(Right);
+    assert_eq!(
+        r.menu.page().unwrap().rows[0].detail,
+        format!(
+            "{} · Souris bloquée par l’hôte",
+            c.get("artemis/overlay/touch_absolute")
+        )
+    );
 }
 
 #[test]

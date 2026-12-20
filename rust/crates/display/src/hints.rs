@@ -104,7 +104,7 @@ struct Style {
 
 fn styles(mode: Mode) -> [Style; 4] {
     [
-        (27, 23, 8, 32),
+        (26, 22, 8, 32),
         (26, 22, 8, 20),
         (24, 20, 6, 14),
         (21, 18, 5, 10),
@@ -217,8 +217,8 @@ pub(crate) fn confirmation(text: &mut Text, f: &mut Frame, page: &Page, dialog: 
     {
         let Rect(x, y, w, h) = f.physical(r.inset(14));
         let mut style = Style {
-            icon: mode.scale(30),
-            label: mode.scale(26),
+            icon: mode.scale(26),
+            label: mode.scale(22),
             margin: mode.scale(10),
             gap: 0,
         };

@@ -210,6 +210,14 @@ fn invalid() -> io::Error {
 }
 
 impl Menu {
+    /// An unsaved device palette is visible only while its settings menu is open.
+    pub fn draft_theme(&self) -> Option<artemis_settings::Theme> {
+        match &self.source {
+            Source::Global { draft, .. } if !self.closed => Some(draft.global.theme),
+            _ => None,
+        }
+    }
+
     pub fn settings(
         settings: &Settings,
         caps: Capabilities,

@@ -96,6 +96,7 @@ pub struct Pairing {
 }
 
 pub struct Page {
+    pub borealis_grey: bool,
     pub title: String,
     pub tabs: Vec<String>,
     pub tab: usize,
@@ -122,6 +123,7 @@ pub struct Page {
 impl Page {
     pub fn rows<R: Into<Row>>(title: impl Into<String>, rows: impl IntoIterator<Item = R>) -> Self {
         Self {
+            borealis_grey: false,
             title: title.into(),
             tabs: vec![],
             tab: 0,

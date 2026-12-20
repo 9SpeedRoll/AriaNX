@@ -24,7 +24,8 @@ use crate::{
 pub(crate) fn run(
     ui: &mut Console,
     host: Option<usize>,
-    mut handle: impl FnMut(Effect, &mut Library) -> Result<bool>,
+    window: &mut Window,
+    mut handle: impl FnMut(Effect, &mut Library, &mut Window) -> Result<bool>,
     logging: Option<&mut Logging>,
 ) -> Result<bool> {
     let action = ui.take_profile_action().unwrap_or(ProfileAction::Pick);
@@ -50,13 +51,7 @@ pub(crate) fn run(
             settings
         }
     };
-    drive(
-        &mut preferences,
-        library,
-        &mut Window::open(),
-        logging,
-        &mut handle,
-    )
+    drive(&mut preferences, library, window, logging, &mut handle)
 }
 
 trait Surface: Applets {
@@ -67,8 +62,6 @@ trait Surface: Applets {
     fn print_console(&self, text: &str) -> bool;
     fn needs_resize(&self) -> bool;
     fn next(&mut self, page: &mut Page) -> Option<Action>;
-    fn restore_console(&mut self) -> bool;
-    fn reopen(&mut self);
 }
 
 #[cfg(target_os = "horizon")]
@@ -105,14 +98,6 @@ impl Surface for Window {
             0 => self.0.as_mut()?.poll_touch(page),
             keys => Some(Action::Buttons(keys)),
         }
-    }
-    fn restore_console(&mut self) -> bool {
-        self.close();
-        // SAFETY: close dropped Display, restoring libnx's default window.
-        unsafe { artemis_console_ready() }
-    }
-    fn reopen(&mut self) {
-        *self = Self::open()
     }
 }
 
@@ -173,121 +158,101 @@ fn countdown(
     Reply::Submitted(mask)
 }
 
-fn drive(
+fn drive<S: Surface>(
     menu: &mut Preferences,
     library: &mut Library,
-    screen: &mut impl Surface,
+    screen: &mut S,
     mut logging: Option<&mut Logging>,
-    handle: &mut impl FnMut(Effect, &mut Library) -> Result<bool>,
+    handle: &mut impl FnMut(Effect, &mut Library, &mut S) -> Result<bool>,
 ) -> Result<bool> {
     let home = library.home().to_owned();
-    // Keep cleanup outside the fallible loop: failed keyboards, file I/O or
-    // effect handlers must release the default window just like Back or Exit.
-    let result = (|| {
-        let mut page = menu.display();
-        loop {
-            if !screen.show_page(&page) && !screen.print_console(&menu.render()) {
-                return Ok(false);
-            }
-            let outcome = loop {
-                if library.poll_mesh()? {
-                    menu.menu_mut().set_mesh_status(library.mesh.status());
-                    break Outcome::Stay;
-                }
-                if screen.needs_resize() {
-                    break Outcome::Stay;
-                }
-                if let Some(action) = screen.next(&mut page) {
-                    #[cfg(feature = "switch-tls")]
-                    if let (Some(Dialog::Reader(reader)), Some(logs)) =
-                        (&mut menu.dialog, logging.as_deref())
-                    {
-                        if let Some(review) = reader.prepare(action, &menu.menu) {
-                            if !maintenance::publish(menu, screen, review, |review| {
-                                logs.publish_confirmed_job(review)
-                            }) {
-                                return Ok(false);
-                            }
-                            break Outcome::Stay;
-                        }
-                    }
-                    let outcome = menu.touch_with(action, library, &home, screen)?;
-                    if matches!(action, Action::Slide(..)) && matches!(outcome, Outcome::Stay) {
-                        page = menu.display();
-                        if screen.redraw_slider(&page) {
-                            continue;
-                        }
-                    }
-                    break outcome;
-                }
-            };
-            match outcome {
-                Outcome::Stay => (),
-                Outcome::Exit => return Ok(false),
-                Outcome::Close => return Ok(true),
-                Outcome::Effect(Effect::Action(field @ (Field::ClearLogs | Field::UploadLogs))) => {
-                    if !maintenance::open(menu, screen, field, logging.as_deref()) {
-                        return Ok(false);
-                    }
-                }
-                Outcome::Effect(effect) => {
-                    if !screen.restore_console() {
-                        return Ok(false);
-                    }
-                    if !handle(effect, library)? {
-                        return Ok(false);
-                    }
-                    screen.reopen();
-                }
-                Outcome::Saved(effects) => {
-                    if let Some(logs) = logging.as_deref_mut() {
-                        logs.sync(library);
-                    }
-                    if !screen.restore_console() {
-                        return Ok(false);
-                    }
-                    // Settings were committed before Saved. A restart notice must
-                    // not suppress a later VPN selection in the same transaction.
-                    let mut failure = None;
-                    for action in effects {
-                        let result = match action {
-                            #[cfg(feature = "switch-tailscale")]
-                            Effect::Connect(4) if library.mesh.capabilities().tailscale => {
-                                screen.reopen();
-                                let result = tailscale::run(library, screen);
-                                if !screen.restore_console() {
-                                    return Ok(false);
-                                }
-                                result
-                            }
-                            Effect::Connect(_) | Effect::Disconnect | Effect::ReconnectNetBird => {
-                                library.mesh_effect(&action).map(|_| true)
-                            }
-                            _ => handle(action, library),
-                        };
-                        match result {
-                            Ok(true) => (),
-                            Ok(false) => return Ok(false),
-                            Err(error) => {
-                                failure.get_or_insert(error);
-                            }
-                        }
-                    }
-                    // Refresh the live WireGuard flag and preferred route even
-                    // when edits did not require a new tunnel.
-                    library.poll_mesh()?;
-                    if let Some(error) = failure {
-                        return Err(error);
-                    }
-                    return Ok(true);
-                }
-            }
-            page = menu.display();
+    // The browser owns the surface across Back, Save and applet errors.
+    let mut page = menu.display();
+    loop {
+        if !screen.show_page(&page) && !screen.print_console(&menu.render()) {
+            return Ok(false);
         }
-    })();
-    if screen.restore_console() {
-        result
-    } else {
-        Ok(false)
+        let outcome = loop {
+            if library.poll_mesh()? {
+                menu.menu_mut().set_mesh_status(library.mesh.status());
+                break Outcome::Stay;
+            }
+            if screen.needs_resize() {
+                break Outcome::Stay;
+            }
+            if let Some(action) = screen.next(&mut page) {
+                #[cfg(feature = "switch-tls")]
+                if let (Some(Dialog::Reader(reader)), Some(logs)) =
+                    (&mut menu.dialog, logging.as_deref())
+                {
+                    if let Some(review) = reader.prepare(action, &menu.menu) {
+                        if !maintenance::publish(menu, screen, review, |review| {
+                            logs.publish_confirmed_job(review)
+                        }) {
+                            return Ok(false);
+                        }
+                        break Outcome::Stay;
+                    }
+                }
+                let outcome = menu.touch_with(action, library, &home, screen)?;
+                if matches!(action, Action::Slide(..)) && matches!(outcome, Outcome::Stay) {
+                    page = menu.display();
+                    if screen.redraw_slider(&page) {
+                        continue;
+                    }
+                }
+                break outcome;
+            }
+        };
+        match outcome {
+            Outcome::Stay => (),
+            Outcome::Exit => return Ok(false),
+            Outcome::Close => return Ok(true),
+            Outcome::Effect(Effect::Action(field @ (Field::ClearLogs | Field::UploadLogs))) => {
+                if !maintenance::open(menu, screen, field, logging.as_deref()) {
+                    return Ok(false);
+                }
+            }
+            Outcome::Effect(effect) => {
+                if !handle(effect, library, screen)? {
+                    return Ok(false);
+                }
+            }
+            Outcome::Saved(effects) => {
+                if let Some(logs) = logging.as_deref_mut() {
+                    logs.sync(library);
+                }
+                // Settings were committed before Saved. A restart notice must
+                // not suppress a later VPN selection in the same transaction.
+                let mut failure = None;
+                for action in effects {
+                    let result = match action {
+                        #[cfg(feature = "switch-tailscale")]
+                        Effect::Connect(4) if library.mesh.capabilities().tailscale => {
+                            tailscale::run(library, screen)
+                        }
+                        Effect::Connect(_) | Effect::Disconnect | Effect::ReconnectNetBird => {
+                            library.mesh_effect(&action).map(|_| true)
+                        }
+                        _ => handle(action, library, screen),
+                    };
+                    match result {
+                        Ok(true) => (),
+                        Ok(false) => return Ok(false),
+                        Err(error) => {
+                            failure.get_or_insert(error);
+                        }
+                    }
+                }
+                // Refresh the live WireGuard flag and preferred route even
+                // when edits did not require a new tunnel.
+                library.poll_mesh()?;
+                if let Some(error) = failure {
+                    return Err(error);
+                }
+                return Ok(true);
+            }
+        }
+        page = menu.display();
     }
 }

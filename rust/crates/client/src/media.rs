@@ -16,6 +16,7 @@ use artemis_audio::stream::StreamAudio;
 use artemis_benchmark::OperationMode;
 use artemis_display::{Mode, Page};
 use artemis_host::App;
+use artemis_overlay::StreamPreferences;
 use artemis_playback::{telemetry::ScheduledFrame, Options, Player};
 use artemis_render::Renderer;
 use artemis_settings::Profile;
@@ -235,7 +236,7 @@ pub enum End {
     Exit,
     Refresh,
     Quit,
-    Restart(Box<Profile>),
+    Restart(Box<StreamPreferences>),
 }
 
 /// Input-only sessions still use the stream menu. Never allocate an audio
@@ -295,19 +296,20 @@ pub fn play(
     logging: Option<&Logging>,
     host: &Connected<Desktop>,
     app: &App,
-    profile: Profile,
+    preferences: StreamPreferences,
     encrypted: bool,
     input_only: bool,
     recovery: &mut Recovery,
 ) -> Result<End> {
     let _lifecycle = crate::lifecycle::Playback::begin();
+    let profile = preferences.profile.clone();
     let mut settings = ui.live_settings(host, &profile)?;
     let library = ui.library_mut();
     let mut system = StreamSystem::new(library.settings.global.overlay_system_button);
     let resuming = recovery.resuming();
     let mut gate = recovery.input_gate();
     let mut pads = PlayingInput::open(&library.settings, &profile)?;
-    let mut menu = StreamMenu::new(&library.settings, &profile, host);
+    let mut menu = StreamMenu::from_preferences(&library.settings, preferences, host);
     menu.set_initial_rotation(pads.transform.rotation);
     let mut virtual_controls =
         crate::virtual_controls::VirtualControls::load(library.home(), input_only);
@@ -534,7 +536,9 @@ pub fn play(
             }
             _ if !connection.can_present() => continue,
             Progress::Presented => last_frame = Instant::now(),
-            Progress::Restart => break Ok(End::Restart(Box::new(menu.live().profile.clone()))),
+            Progress::Restart => {
+                break Ok(End::Restart(Box::new(menu.overlay().restart_preferences())))
+            }
             Progress::Waiting | Progress::Interrupted(FrameStop::Stale) => {
                 if last_frame.elapsed() > Duration::from_secs(15) {
                     match crate::lifecycle::poll() {
@@ -570,6 +574,7 @@ pub fn play(
     });
     let changes: Vec<_> = menu.changes().collect();
     settings.record(changes.into_iter(), menu.live());
+    let pointer_summary = menu.pointer_summary();
     let joined = menu.shutdown(|| {
         if !exiting {
             exiting = !tick();
@@ -585,7 +590,7 @@ pub fn play(
     };
     if let Some(log) = logging {
         if connected && log.enabled() {
-            log.stream(Severity::Info, &menu.pointer_summary());
+            log.stream(Severity::Info, &pointer_summary);
         }
         if stopped.is_err() || outcome.is_err() {
             log.stream(Severity::Warning, "Stream interrupted");

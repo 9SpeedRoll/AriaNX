@@ -814,6 +814,7 @@ enum Dialog {
 }
 pub struct Preferences {
     catalog: Option<std::rc::Rc<crate::localized::Catalog>>,
+    saved_theme: artemis_settings::Theme,
     menu: Menu,
     dialog: Option<Dialog>,
 }
@@ -838,6 +839,7 @@ impl Preferences {
         let mut menu = Menu::settings(&library.settings, caps, locale)?;
         menu.set_mesh_status(library.mesh.status());
         Ok(Self {
+            saved_theme: library.settings.global.theme,
             catalog: crate::localized::catalog(&library.settings.global.app_locale, locale),
             menu,
             dialog: None,
@@ -906,6 +908,7 @@ impl Preferences {
         )?;
         menu.set_profile_fallback(host.profile_key(""));
         Ok(Self {
+            saved_theme: library.settings.global.theme,
             catalog: crate::localized::catalog(&library.settings.global.app_locale, locale),
             menu,
             dialog: None,
@@ -927,6 +930,8 @@ impl Preferences {
         if let Some(c) = &self.catalog {
             crate::localized::settings(c, &mut page);
         }
+        page.borealis_grey = self.menu.draft_theme().unwrap_or(self.saved_theme)
+            == artemis_settings::Theme::BorealisGrey;
         page
     }
 
@@ -1684,7 +1689,7 @@ mod tests {
         assert!(page.rows.iter().any(|r| !r.label.is_ascii()));
         assert_eq!(page.tabs[1..], ["操作と入力", "開発者向けオプション"]);
         let mut touch = artemis_display::Touch::default();
-        assert!(touch.sample(&mut page, Some((90, 190))).is_none());
+        assert!(touch.sample(&mut page, Some((120, 227))).is_none());
         let action = touch.sample(&mut page, None).unwrap();
         assert_eq!(t.touch(&mut p, action), Outcome::Stay);
         assert_eq!(p.display().tab, 1);
@@ -1752,7 +1757,7 @@ mod tests {
         let mut page = p.display();
         let y = 169 + (index - page.visible_rows().start) * 75;
         let mut touch = artemis_display::Touch::default();
-        touch.sample(&mut page, Some((786, y)));
+        touch.sample(&mut page, Some((833, y)));
         let tap = touch.sample(&mut page, None).unwrap();
         assert_eq!(t.touch(&mut p, tap), Outcome::Stay);
         assert_eq!(p.display().rows[index].percent, Some(50));

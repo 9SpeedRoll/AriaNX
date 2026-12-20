@@ -42,13 +42,6 @@ impl Surface for Screen {
         }
         Some(self.events.pop_front().expect("unexpected input request"))
     }
-    fn restore_console(&mut self) -> bool {
-        self.console = true;
-        true
-    }
-    fn reopen(&mut self) {
-        self.console = false;
-    }
 }
 impl Applets for Screen {
     fn keyboard(&mut self, request: &KeyboardRequest) -> Result<Reply<String>> {
@@ -85,11 +78,11 @@ fn settings_save_opens_local_choices_before_any_connection() {
         &mut t.lib,
         &mut screen,
         None,
-        &mut |_, _| unreachable!()
+        &mut |_, _, _| unreachable!()
     )
     .unwrap());
     assert!(screen.frames.iter().any(|s| s.contains("New device")));
-    assert!(screen.console && screen.answers.is_empty());
+    assert!(!screen.console && screen.answers.is_empty());
     assert!(!t.lib.mesh.pending() && t.lib.mesh.status().active_provider.is_none());
     assert_eq!(artemis_tsnx::saved_protection(t.lib.home()), Ok(None));
 }

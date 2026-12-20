@@ -115,6 +115,7 @@ fn global_tabs_match_switch_defaults() {
         fields(&video),
         [
             Language,
+            Theme,
             Fps,
             Resolution,
             AspectRatio,
@@ -264,6 +265,7 @@ fn profile_dialog_order_and_only_profile_controls() {
     assert!(!screen.row(FsrPreset).unwrap().enabled);
     for field in [
         Language,
+        Theme,
         HostOs,
         Encryption,
         Zoom,

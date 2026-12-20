@@ -27,7 +27,11 @@ fn grid_navigation_favorites_and_tabs_use_real_indices() {
     let mut p = Page::rows("Host", (0..11).map(|i| i.to_string()));
     p.layout = Layout::Grid;
     p.tabs = vec!["Applications".into(), "Host settings".into()];
-    assert_eq!(p.hit_test(60, 180), Some(Action::Tab(1)));
+    assert_eq!(p.hit_test(369, 191), Some(Action::Tab(0)));
+    assert_eq!(p.hit_test(370, 191), None);
+    assert_eq!(p.hit_test(80, 192), Some(Action::Tab(1)));
+    assert_eq!(p.hit_test(433, 192), None);
+    assert_eq!(p.hit_test(434, 192), Some(Action::Activate(0)));
     assert_eq!(p.buttons(1 << 7), Some(Action::Tab(1)));
     assert_eq!(p.buttons(1 << 6), Some(Action::Tab(1)));
     assert_eq!(p.buttons(1 << 14), Some(Action::Focus(1)));
@@ -35,8 +39,8 @@ fn grid_navigation_favorites_and_tabs_use_real_indices() {
     assert_eq!(p.buttons(1 << 15), Some(Action::Focus(9)));
     assert_eq!(p.buttons(4), Some(Action::Favorite(9)));
     assert_eq!(p.buttons(8), Some(Action::Buttons(8)));
-    assert_eq!(p.hit_test(600, 440), Some(Action::Activate(9)));
-    assert_eq!(p.hit_test(748, 404), Some(Action::Favorite(9)));
+    assert_eq!(p.hit_test(730, 440), Some(Action::Activate(9)));
+    assert_eq!(p.hit_test(794, 404), Some(Action::Favorite(9)));
     assert_eq!(p.hit_test(1200, 440), None);
 }
 
@@ -54,13 +58,13 @@ fn separate_host_grids_clamp_columns_without_adding_clickable_padding() {
     assert_eq!(p.buttons(1 << 14), Some(Action::Focus(6)));
     assert_eq!(p.buttons(1 << 15), Some(Action::Focus(8)));
     assert_eq!(p.visible_rows(), 5..10);
-    assert_eq!(p.hit_test(400, 115), None);
-    assert_eq!(p.hit_test(400, 185), Some(Action::Activate(5)));
+    assert_eq!(p.hit_test(507, 115), None);
+    assert_eq!(p.hit_test(507, 185), Some(Action::Activate(5)));
     assert_eq!(p.hit_test(910, 185), None);
-    assert_eq!(p.hit_test(660, 435), Some(Action::Favorite(8)));
+    assert_eq!(p.hit_test(712, 436), Some(Action::Favorite(8)));
     let mut touch = Touch::default();
-    touch.sample(&mut p, Some((400, 472)));
-    touch.sample(&mut p, Some((400, 318)));
+    touch.sample(&mut p, Some((507, 472)));
+    touch.sample(&mut p, Some((507, 318)));
     assert_eq!(touch.sample(&mut p, None), Some(Action::Focus(11)));
     assert_eq!(p.visible_rows(), 7..15);
     assert_eq!(p.buttons(1 << 15), Some(Action::Focus(15)));
@@ -158,7 +162,7 @@ fn pairing_only_accepts_back_or_a_cancel_tap() {
             assert_eq!(page.buttons(keys), None);
         }
         assert_eq!(page.buttons(3), Some(Action::Back));
-        for (x, y) in [(80, 125), (80, 680), (400, 120), (640, 360)] {
+        for (x, y) in [(80, 125), (80, 680), (507, 120), (640, 360)] {
             assert_eq!(page.hit_test(x, y), None);
         }
         assert_eq!(touch.sample(&mut page, Some((640, y))), None);
@@ -212,9 +216,9 @@ fn tracks_opt_in_without_changing_labels_progress_bars_or_disabled_rows() {
     assert_eq!(touch.sample(&mut p, Some((640, 169))), None);
     assert_eq!(touch.sample(&mut p, None), Some(Action::Slide(0, 500)));
     p.tabs = vec!["Settings".into()];
-    assert_eq!(p.hit_test(786, 169), Some(Action::Slide(0, 500)));
+    assert_eq!(p.hit_test(833, 169), Some(Action::Slide(0, 500)));
     p.rows[0].disabled = true;
-    assert_eq!(p.hit_test(786, 169), None);
+    assert_eq!(p.hit_test(833, 169), None);
     p.rows[0].disabled = false;
     p.layout = Layout::Overlay;
     p.slider_touch = false;
@@ -316,7 +320,7 @@ fn pairing_draws_four_digits_then_clears_them_and_uses_the_mapped_glyph() {
                 &mut expected,
                 [308, 412, 664, 52],
                 &format!("{glyph}  Cancel"),
-                34,
+                22,
                 [0, 0, 0, 255],
             );
             for y in scale(412)..scale(464) {
@@ -338,10 +342,10 @@ fn sidebar_focus_preserves_the_active_marker_and_suppresses_row_focus() {
     for focus in [None, Some(0), Some(1), Some(99)] {
         page.tab_focus = focus;
         renderer.draw(&mut f, &page);
-        assert_eq!(pixel(&f, 50, 130), black);
-        assert_eq!(pixel(&f, 41, 130) == black, focus == Some(0));
-        assert_eq!(pixel(&f, 41, 190) == black, focus == Some(1));
-        assert_eq!(pixel(&f, 341, 130) == black, focus.is_none_or(|i| i >= 2));
+        assert_eq!(pixel(&f, 90, 157), black);
+        assert_eq!(pixel(&f, 81, 157) == black, focus == Some(0));
+        assert_eq!(pixel(&f, 81, 227) == black, focus == Some(1));
+        assert_eq!(pixel(&f, 435, 144) == black, focus.is_none_or(|i| i >= 2));
     }
 }
 
@@ -361,14 +365,14 @@ fn rounded_focus_has_soft_edges_without_changing_touch_corners() {
             page.tabs = if sidebar { vec!["Apps".into()] } else { vec![] };
             page.tab_focus = sidebar.then_some(0);
             renderer.draw(&mut f, &page);
-            let (left, action) = if sidebar {
-                (40, Action::Tab(0))
+            let (left, top, action) = if sidebar {
+                (80, 122, Action::Tab(0))
             } else {
-                (48, Action::Activate(0))
+                (48, 110, Action::Activate(0))
             };
-            assert_eq!(page.hit_test(left, 110), Some(action));
+            assert_eq!(page.hit_test(left, top), Some(action));
             let x = scale(left);
-            let y = scale(110);
+            let y = scale(top);
             assert_eq!(pixel(&f, x, y), pixel(&f, x - 1, y));
             assert!((x..x + scale(16)).any(|i| (1..240).contains(&pixel(&f, i, y)[0])));
             assert_eq!(pixel(&f, x + scale(20), y), [0, 0, 0, 255]);
@@ -500,4 +504,23 @@ fn glyphs_badges_host_art_and_video_overlay_are_drawn() {
     assert_eq!(p.hit_test(54, 116), Some(Action::Activate(0)));
     assert_eq!(p.hit_test(70, 120), Some(Action::Activate(0)));
     assert_eq!(p.hit_test(1100, 300), None);
+}
+
+#[test]
+fn switching_themes_repaints_the_same_frame_without_moving_targets() {
+    let mut renderer = Renderer::default();
+    let mut f = Frame::new(Mode::Handheld);
+    let mut page = Page::rows("Video", ["Resolution"]);
+    let hit = page.hit_test(600, 150);
+    assert!(hit.is_some());
+    for (grey, color) in [
+        (false, [255, 209, 226, 255]),
+        (true, [235, 235, 235, 255]),
+        (false, [255, 209, 226, 255]),
+    ] {
+        page.borealis_grey = grey;
+        renderer.draw(&mut f, &page);
+        assert_eq!(pixel(&f, 900, 500), color);
+        assert_eq!(page.hit_test(600, 150), hit);
+    }
 }

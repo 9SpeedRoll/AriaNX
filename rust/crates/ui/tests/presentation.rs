@@ -95,6 +95,71 @@ fn global_strength_percentages_match_saved_values_while_profiles_keep_precision(
 }
 
 #[test]
+fn theme_picker_previews_only_the_global_draft_and_commits_on_save() {
+    use artemis_settings::Theme::{BorealisGrey, Pink};
+    let mut h = Harness::new("theme");
+    let mut m = h.settings();
+    assert_eq!(m.draft_theme(), Some(Pink));
+    h.stay(&mut m, [Down, Accept]);
+    let picker = m.view();
+    assert_eq!(picker.title, "Theme");
+    assert_eq!(picker.selected, 0);
+    assert_eq!(picker.rows[0].title, "Pink");
+    assert_eq!(picker.rows[1].title, "Borealis Grey");
+    h.stay(&mut m, [Down, Accept]);
+    assert_eq!(m.focused_field(), Some(Theme));
+    assert_eq!(m.draft_theme(), Some(BorealisGrey));
+    assert_eq!(h.s.global.theme, Pink);
+    assert_eq!(h.send(&mut m, Back), Signal::Close);
+    assert_eq!(m.draft_theme(), None);
+    assert!(!h.home.join("settings.json").exists());
+    let mut m = h.settings();
+    h.stay(&mut m, [Down, Right, Next]);
+    assert_eq!(m.draft_theme(), Some(BorealisGrey));
+    assert_eq!(h.send(&mut m, Save), Signal::Saved(vec![]));
+    assert_eq!(m.draft_theme(), None);
+    assert_eq!(h.s.global.theme, BorealisGrey);
+    h.s = Settings::load(&h.home).unwrap();
+    assert_eq!(h.profiles().draft_theme(), None);
+    let mut m = h.settings();
+    h.stay(&mut m, [Down, Accept]);
+    assert_eq!(m.view().selected, 1);
+    h.stay(&mut m, [Up, Accept]);
+    assert_eq!(m.draft_theme(), Some(Pink));
+    assert_eq!(h.send(&mut m, Save), Signal::Saved(vec![]));
+    assert_eq!(Settings::load(&h.home).unwrap().global.theme, Pink);
+}
+
+#[test]
+fn theme_labels_resolve_in_every_menu_language_including_the_picker() {
+    let mut h = Harness::new("theme-i18n");
+    for (code, _) in artemis_locale::APP_LOCALES {
+        h.s.global.app_locale = code.into();
+        let catalog = artemis_locale::Catalog::new(code, "en-US").unwrap();
+        let mut m = h.settings();
+        let theme = catalog.frontend("Theme");
+        let pink = catalog.frontend("Pink");
+        let grey = catalog.frontend("Borealis Grey");
+        if catalog.code() != "en-US" {
+            assert_ne!(theme, "Theme");
+            assert_ne!(pink, "Pink");
+            assert_ne!(grey, "Borealis Grey");
+        }
+        h.stay(&mut m, [Down]);
+        let row = &m.view().rows[1];
+        assert_eq!(row.title, theme);
+        assert_eq!(row.value, pink);
+        h.stay(&mut m, [Accept]);
+        let picker = m.view();
+        assert_eq!(picker.title, theme);
+        assert_eq!(picker.rows[0].title, pink);
+        assert_eq!(picker.rows[1].title, grey);
+        h.stay(&mut m, [Down, Accept]);
+        assert_eq!(m.view().rows[1].value, grey);
+    }
+}
+
+#[test]
 fn global_navigation_keyboard_modal_and_save() {
     let mut h = Harness::new("global");
     let mut m = h.settings();
@@ -108,12 +173,15 @@ fn global_navigation_keyboard_modal_and_save() {
         ],
     );
     assert_eq!(m.focused_field(), Some(Language));
-    h.stay(&mut m, [Command::key("ArrowDown"), Command::pad(1 << 14)]);
+    h.focus(&mut m, Fps);
+    h.stay(&mut m, [Command::pad(1 << 14)]);
     assert_eq!(h.s.stream.fps, 60);
     assert_eq!(h.send(&mut m, Command::key("Escape")), Signal::Close);
     assert!(!h.home.join("settings.json").exists());
     let mut m = h.settings();
-    h.stay(&mut m, [Accept, Down, Down, Accept, Down, Right]);
+    h.stay(&mut m, [Accept, Down, Down, Accept]);
+    h.focus(&mut m, Fps);
+    h.stay(&mut m, [Right]);
     h.focus(&mut m, CustomResolution);
     h.stay(&mut m, [Accept, Down]);
     assert_eq!(m.focused_field(), Some(CustomWidth));

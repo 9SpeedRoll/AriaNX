@@ -18,6 +18,7 @@ impl Rect {
         x >= self.0 && y >= self.1 && x < self.0 + self.2 && y < self.1 + self.3
     }
 }
+pub(crate) const SIDEBAR_WIDTH: usize = 410;
 pub(crate) const PANEL: Rect = Rect(36, 34, 510, 652);
 pub(crate) const CANCEL: Rect = Rect(330, 409, 298, 68);
 pub(crate) const ACCEPT: Rect = Rect(652, 409, 298, 68);
@@ -153,21 +154,28 @@ impl Page {
         self.tab_focus
             .filter(|&i| self.tabs_visible() && i < self.tabs.len())
     }
-    pub(crate) const TAB_SPACING: usize = 65;
+    pub(crate) const TAB_SPACING: usize = 70;
     pub(crate) fn tab_boxes(&self) -> impl Iterator<Item = (usize, Rect)> {
         let first = self
             .focused_tab()
             .unwrap_or_else(|| self.current_tab())
-            .saturating_sub(7);
+            .saturating_sub(6);
         let count = if self.tabs_visible() {
             self.tabs.len()
         } else {
             0
         };
-        (first..count)
-            .take(8)
-            .enumerate()
-            .map(|(n, i)| (i, Rect(40, 110 + n * Self::TAB_SPACING, 260, 60)))
+        (first..count).take(7).enumerate().map(|(n, i)| {
+            (
+                i,
+                Rect(
+                    80,
+                    122 + n * Self::TAB_SPACING,
+                    SIDEBAR_WIDTH - 120,
+                    Self::TAB_SPACING,
+                ),
+            )
+        })
     }
     /// Indices of rows rendered in the current viewport.
     pub fn visible_rows(&self) -> std::ops::Range<usize> {
@@ -176,7 +184,11 @@ impl Page {
     }
     pub(crate) fn boxes(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
         let cols = self.columns();
-        let left = if self.tabs_visible() { 340 } else { 48 };
+        let left = if self.tabs_visible() {
+            SIDEBAR_WIDTH + 24
+        } else {
+            48
+        };
         let right = if self.layout == Layout::List && self.qr.is_some() {
             834
         } else {

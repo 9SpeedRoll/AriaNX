@@ -1036,7 +1036,9 @@ mod graphics {
         let mut page = ui.display(model, "");
         let mut screen = Touch::default();
         assert_eq!(screen.sample(&mut page, Some((x, y))), None);
-        let action = screen.sample(&mut page, None)?;
+        let action = screen
+            .sample(&mut page, None)
+            .unwrap_or_else(|| panic!("tap missed at ({x}, {y})"));
         ui.touch(action, model)
     }
 
@@ -1052,8 +1054,8 @@ mod graphics {
         assert!(!hosts.rows[0].label.contains('\x1b'));
         assert!(hosts.footer.contains("配对 0421"));
         assert!(!hosts.footer.contains('\x1b'));
-        assert_eq!(tap(&mut ui, m, 100, 202), Some(Effect::AddHost));
-        assert_eq!(tap(&mut ui, m, 100, 259), Some(Effect::Discover));
+        assert_eq!(tap(&mut ui, m, 120, 227), Some(Effect::AddHost));
+        assert_eq!(tap(&mut ui, m, 120, 297), Some(Effect::Discover));
         let remote = DiscoveryCandidate {
             provider_id: "VPN".into(),
             display_name: "Español".into(),
@@ -1062,14 +1064,14 @@ mod graphics {
         ui.discovered(vec![remote.clone()]);
         assert!(ui.display(m, "").rows[0].label.contains("Español"));
         assert_eq!(
-            tap(&mut ui, m, 410, 130),
+            tap(&mut ui, m, 507, 130),
             Some(Effect::SaveCandidate(remote))
         );
         tap(&mut ui, m, 60, 668);
-        assert_eq!(tap(&mut ui, m, 100, 446), Some(Effect::Settings));
+        assert_eq!(tap(&mut ui, m, 120, 507), Some(Effect::Settings));
         assert_eq!(tap(&mut ui, m, 450, 210), Some(Effect::Connect(1)));
-        assert_eq!(tap(&mut ui, m, 100, 400), Some(Effect::Wake(1)));
-        tap(&mut ui, m, 100, 321);
+        assert_eq!(tap(&mut ui, m, 120, 437), Some(Effect::Wake(1)));
+        tap(&mut ui, m, 120, 367);
         assert_eq!(ui.page(), Page::HostOptions);
         assert_eq!(
             tap(&mut ui, m, 450, 353),
@@ -1103,7 +1105,8 @@ mod graphics {
         assert_eq!(ui.display(m, "").selected, 2);
         assert_eq!(ui.input(X, m), None);
         assert!(ui.render(m).contains("Invalid application ID."));
-        assert_eq!(tap(&mut ui, m, 660, 202), None);
+        assert_eq!(page.hit_test(712, 194), Some(Action::Favorite(2)));
+        assert_eq!(tap(&mut ui, m, 712, 194), None);
         assert_eq!(ui.display(m, "").selected, 2);
         assert!(ui.display(m, "").footer.contains("Invalid application ID."));
     }
@@ -1150,7 +1153,7 @@ mod graphics {
         assert_eq!(screen.hit_test(1180, 245), Some(Action::Activate(5)));
         assert_eq!(screen.hit_test(1180, 520), Some(Action::Activate(10)));
         assert_eq!(
-            tap(&mut ui, m, 660, 202),
+            tap(&mut ui, m, 712, 194),
             Some(Effect::Favorite {
                 host: 0,
                 app: f.apps[7].clone(),
@@ -1158,7 +1161,7 @@ mod graphics {
             })
         );
         assert_eq!(
-            tap(&mut ui, m, 400, 125),
+            tap(&mut ui, m, 507, 125),
             Some(Effect::Profile {
                 host: 0,
                 action: ProfileAction::Pick
@@ -1171,10 +1174,10 @@ mod graphics {
         assert_eq!(ui.display(m, "").selected, 6);
         ui.touch(Action::Activate(26), m);
         assert_eq!(ui.display(m, "").rows.len(), 33);
-        assert_eq!(tap(&mut ui, m, 80, 260), Some(Effect::Refresh(0)));
-        assert_eq!(tap(&mut ui, m, 80, 320), Some(Effect::Search));
+        assert_eq!(tap(&mut ui, m, 120, 297), Some(Effect::Refresh(0)));
+        assert_eq!(tap(&mut ui, m, 120, 367), Some(Effect::Search));
         ui.search("Écran");
-        tap(&mut ui, m, 400, 248);
+        tap(&mut ui, m, 507, 248);
         let prompt = ui.display(m, "").confirmation.unwrap();
         assert!(prompt.message.contains("Écran 日本語"));
         assert_eq!(ui.touch(Action::Tab(1), m), None);
@@ -1182,7 +1185,7 @@ mod graphics {
         f.info.current_game = 12;
         assert_eq!(tap(&mut ui, f.model(), 805, 433), None);
         assert!(ui.display(f.model(), "").footer.contains("changed"));
-        tap(&mut ui, f.model(), 85, 450);
+        tap(&mut ui, f.model(), 120, 507);
         assert_eq!(
             tap(&mut ui, f.model(), 805, 433),
             Some(Effect::Quit {
@@ -1217,11 +1220,11 @@ mod graphics {
         assert!(page.rows[0].detail.starts_with("Écran 日本語"));
         assert!(!page.rows[0].detail.contains('\u{202e}'));
         assert_eq!(page.rows[1].detail, "Studio");
-        assert_eq!(page.hit_test(400, 115), None); // First host header.
-        assert_eq!(page.hit_test(400, 205), Some(Action::Activate(0)));
+        assert_eq!(page.hit_test(507, 115), None); // First host header.
+        assert_eq!(page.hit_test(507, 205), Some(Action::Activate(0)));
         assert_eq!(page.hit_test(600, 205), None);
-        assert_eq!(page.hit_test(400, 380), None); // Second host header.
-        assert_eq!(page.hit_test(400, 466), Some(Action::Activate(1)));
+        assert_eq!(page.hit_test(507, 380), None); // Second host header.
+        assert_eq!(page.hit_test(507, 466), Some(Action::Activate(1)));
         assert!(ui.render(m).lines().all(|line| line.len() <= 78));
         let mut renderer = Renderer::default();
         for mode in [Mode::Handheld, Mode::Docked] {
@@ -1243,7 +1246,7 @@ mod graphics {
                 if a != b {
                     changes += 1;
                     let (x, y) = ((i % width) * 1280 / width, (i / width) * 1280 / width);
-                    assert!((338..1234).contains(&x) && (96..136).contains(&y));
+                    assert!((432..1234).contains(&x) && (96..136).contains(&y));
                 }
             }
             assert!(changes > 0);
@@ -1304,7 +1307,7 @@ mod graphics {
             renderer.draw(&mut frame, &ui.display(m, ""));
             assert_eq!(frame.rgba().len(), w * h * 4);
             let apps = frame.rgba().to_owned();
-            tap(&mut ui, m, 401, 254);
+            tap(&mut ui, m, 507, 254);
             renderer.draw(&mut frame, &ui.display(m, ""));
             assert_ne!(
                 apps[..4],
@@ -1312,7 +1315,7 @@ mod graphics {
                 "background must dim on confirmation"
             );
             tap(&mut ui, m, 500, 430);
-            tap(&mut ui, m, 120, 198);
+            tap(&mut ui, m, 120, 227);
             assert_eq!(ui.page(), Page::HostSettings);
             renderer.draw(&mut frame, &ui.display(m, ""));
             let open = tap(&mut ui, m, 440, 150);
@@ -1412,7 +1415,7 @@ fn shortcut_from_app_grid_requires_confirmation_and_rechecks_identity() {
     assert!(ui.display(model, "").confirmation.is_none());
     ui.touch(Action::Focus(4), model);
     let screen = ui.display(model, "");
-    let tap = screen.hit_test(120, 516).unwrap();
+    let tap = screen.hit_test(120, 577).unwrap();
     assert_eq!(ui.touch(tap, model), None);
     let dialog = ui.display(model, "").confirmation.unwrap();
     assert!(screen.title.starts_with("AriaNX-Rust  /  "));

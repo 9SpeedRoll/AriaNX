@@ -2,11 +2,11 @@ use super::super::tests::Test;
 use super::*;
 use artemis_settings::Settings;
 use artemis_ui::Field;
-use std::{cell::Cell, collections::VecDeque, rc::Rc};
+use std::{cell::Cell, collections::VecDeque};
 
 #[derive(Default)]
 struct FakeWindow {
-    graphics: Rc<Cell<bool>>,
+    graphics: bool,
     detached: bool,
     resized: Cell<bool>,
     frames: Vec<String>,
@@ -16,12 +16,11 @@ struct FakeWindow {
 }
 impl FakeWindow {
     fn new(actions: impl IntoIterator<Item = Action>) -> Self {
-        let w = Self {
+        Self {
+            graphics: true,
             actions: actions.into_iter().collect(),
             ..Default::default()
-        };
-        w.graphics.set(true);
-        w
+        }
     }
 }
 
@@ -36,14 +35,14 @@ impl Applets for FakeWindow {
 impl Surface for FakeWindow {
     fn show_page(&mut self, page: &Page) -> bool {
         self.frames.push(page.title.clone());
-        self.graphics.get()
+        self.graphics
     }
     fn redraw_slider(&mut self, page: &Page) -> bool {
         self.slider_values.push(page.rows[page.selected].percent);
-        self.graphics.get()
+        self.graphics
     }
     fn print_console(&self, text: &str) -> bool {
-        assert!(!self.graphics.get());
+        assert!(!self.graphics);
         assert!(text.starts_with("\x1b[2J"));
         if self.detached {
             return false;
@@ -64,13 +63,6 @@ impl Surface for FakeWindow {
         }
         Some(self.actions.pop_front().expect("unexpected extra input"))
     }
-    fn restore_console(&mut self) -> bool {
-        self.graphics.set(false);
-        !self.detached
-    }
-    fn reopen(&mut self) {
-        assert!(!self.graphics.replace(true));
-    }
 }
 
 fn developer_settings(lib: &Library) -> Preferences {
@@ -80,6 +72,30 @@ fn developer_settings(lib: &Library) -> Preferences {
         .unwrap();
     menu.menu_mut().select_tab(tab);
     menu
+}
+
+#[test]
+fn video_and_other_tabs_return_the_browsers_live_window() {
+    let mut fixture = Test::new("runner-handoff");
+    let mut screen = FakeWindow::new([]);
+    for tab in [0, 1, 0] {
+        let mut menu = Preferences::settings(&fixture.lib).unwrap();
+        menu.menu_mut().select_tab(tab);
+        screen.actions.push_back(Action::Back);
+        assert!(drive(
+            &mut menu,
+            &mut fixture.lib,
+            &mut screen,
+            None,
+            &mut |_, _, _| unreachable!()
+        )
+        .unwrap());
+        assert!(screen.graphics);
+        assert_eq!(screen.writes.get(), 0);
+    }
+    assert!(screen.frames[0].starts_with("Video"));
+    assert_ne!(screen.frames[0], screen.frames[1]);
+    assert_eq!(screen.frames[0], screen.frames[2]);
 }
 
 #[test]
@@ -100,17 +116,18 @@ fn live_drag_redraws_in_place_and_saves_the_last_value() {
         Action::Slide(index, 100),
         Action::Buttons(1 << 10),
     ]);
-    let result = drive(&mut menu, &mut fixture.lib, &mut w, None, &mut |_, _| {
+    let result = drive(&mut menu, &mut fixture.lib, &mut w, None, &mut |_, _, _| {
         Ok(true)
     });
     assert!(result.unwrap());
+    assert!(w.graphics);
     assert_eq!(w.frames.len(), 1);
     assert_eq!(w.slider_values, [Some(0), Some(100), Some(10)]);
     assert_eq!(fixture.lib.settings.stream.bitrate_kbps, 10500);
 }
 
 #[test]
-fn switch_to_console_for_effects_then_return_to_touch_input() {
+fn update_check_uses_same_window_before_returning_to_touch_input() {
     let mut fixture = Test::new("runner-effect");
     let mut menu = developer_settings(&fixture.lib);
     let i = menu
@@ -121,22 +138,23 @@ fn switch_to_console_for_effects_then_return_to_touch_input() {
         .unwrap();
     let mut w = FakeWindow::new([Action::Activate(i), Action::Tab(0), Action::Back]);
     w.resized.set(true);
-    let graphics = w.graphics.clone();
+    let original = std::ptr::from_ref(&w);
     let mut effects = Vec::new();
     assert!(drive(
         &mut menu,
         &mut fixture.lib,
         &mut w,
         None,
-        &mut |effect, _| {
-            assert!(!graphics.get());
+        &mut |effect, _, screen| {
+            assert!(screen.graphics);
+            assert!(std::ptr::eq(original, screen));
             effects.push(effect);
             Ok(true)
         }
     )
     .unwrap());
     assert_eq!(effects, [Effect::Action(Field::CheckUpdate)]);
-    assert!(!graphics.get());
+    assert!(w.graphics);
     assert_eq!(w.writes.get(), 0);
     assert_eq!(w.frames.len(), 4);
     assert!(w.frames.last().unwrap().starts_with("Video"));
@@ -149,30 +167,30 @@ fn switch_to_console_for_effects_then_return_to_touch_input() {
         &mut fixture.lib,
         &mut w,
         None,
-        &mut |effect, lib| {
+        &mut |effect, lib, _| {
             assert_eq!(effect, Effect::Action(Field::CheckUpdate));
             assert_eq!(lib.home(), home);
             Ok(false)
         }
     )
     .unwrap());
-    assert!(!w.graphics.get());
+    assert!(w.graphics);
 }
 
 #[test]
-fn exit_and_errors_never_leave_display_owned_or_print_after_restore_failure() {
+fn applet_errors_keep_the_window_and_detached_console_writes_are_blocked() {
     let mut fixture = Test::new("runner-exit");
     for detached in [true, false] {
         let mut menu = Preferences::settings(&fixture.lib).unwrap();
         let mut w = FakeWindow::new([Action::Buttons(u64::MAX)]);
-        w.graphics.set(false);
+        w.graphics = false;
         w.detached = detached;
         assert!(!drive(
             &mut menu,
             &mut fixture.lib,
             &mut w,
             None,
-            &mut |_, _| unreachable!()
+            &mut |_, _, _| unreachable!()
         )
         .unwrap());
         assert_eq!(w.writes.get(), usize::from(!detached));
@@ -185,21 +203,21 @@ fn exit_and_errors_never_leave_display_owned_or_print_after_restore_failure() {
         &mut fixture.lib,
         &mut w,
         None,
-        &mut |_, _| unreachable!()
+        &mut |_, _, _| unreachable!()
     )
     .is_err());
-    assert!(!w.graphics.get());
+    assert!(w.graphics);
     assert_eq!(w.writes.get(), 0);
 
     let mut menu = Preferences::settings(&fixture.lib).unwrap();
     let mut w = FakeWindow::new([Action::Back]);
     w.detached = true;
-    assert!(!drive(
+    assert!(drive(
         &mut menu,
         &mut fixture.lib,
         &mut w,
         None,
-        &mut |_, _| unreachable!()
+        &mut |_, _, _| unreachable!()
     )
     .unwrap());
     assert_eq!(w.writes.get(), 0);
@@ -237,7 +255,7 @@ fn countdown_keeps_one_deadline_and_allows_app_exit() {
     assert_eq!(elapsed.get(), 4000);
     assert_eq!(w.frames.len(), 4);
     assert_eq!(w.writes.get(), 0);
-    w.graphics.set(false);
+    w.graphics = false;
     assert!(matches!(
         countdown(&mut w, &request, || Duration::ZERO, |_| u64::MAX),
         Reply::Exit
@@ -276,7 +294,7 @@ fn recording_uses_commit_and_review_stays_local() {
             &mut fixture.lib,
             &mut w,
             Some(&mut logging),
-            &mut |_, _| unreachable!()
+            &mut |_, _, _| unreachable!()
         )
         .unwrap());
         assert_eq!(logging.enabled(), save);
@@ -383,7 +401,7 @@ fn publishing_requires_full_review_and_two_distinct_choices() {
             reply,
         ]);
         if reply == Action::Buttons(4) {
-            w.graphics.set(false);
+            w.graphics = false;
         }
         let mut enqueued = false;
         let keep = maintenance::publish(&mut menu, &mut w, review, |approved| {
@@ -522,7 +540,7 @@ fn dirty_mesh_status_refreshes_the_visible_page_before_next_input() {
         &mut fixture.lib,
         &mut w,
         None,
-        &mut |_, _| unreachable!()
+        &mut |_, _, _| unreachable!()
     )
     .unwrap());
     assert!(w.frames.len() >= 2);
@@ -543,7 +561,7 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
         &mut fixture.lib,
         &mut w,
         None,
-        &mut |_, _| unreachable!()
+        &mut |_, _, _| unreachable!()
     )
     .unwrap());
     assert_eq!(fixture.lib.settings.global.remote_access_provider, 0);
@@ -564,7 +582,7 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
         &mut fixture.lib,
         &mut w,
         None,
-        &mut |effect, _| {
+        &mut |effect, _, _| {
             assert_eq!(effect, Effect::Restart);
             assert_eq!(Settings::load(&home)?.global.remote_access_provider, 1);
             called = true;
@@ -575,5 +593,5 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
     assert!(called);
     assert_eq!(err.to_string(), "restart notice");
     assert!(fixture.lib.mesh.status().status.is_some());
-    assert!(!w.graphics.get());
+    assert!(w.graphics);
 }
