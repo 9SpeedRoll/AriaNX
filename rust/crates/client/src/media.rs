@@ -243,6 +243,7 @@ pub enum End {
 /// device, decoder or deko3d renderer for them.
 struct InputScreen<'a> {
     window: &'a mut Window,
+    grey: bool,
     first: bool,
 }
 
@@ -252,10 +253,12 @@ impl InputScreen<'_> {
             return true;
         }
         self.first = false;
-        self.show(&Page::rows(
+        let mut page = Page::rows(
             "AriaNX-Rust",
             [status, "L + R + Minus + Plus   Disconnect"],
-        ))
+        );
+        page.borealis_grey = self.grey;
+        self.show(&page)
     }
 
     fn update(&mut self, layer: &mut Layer, menu: &mut StreamMenu, mode: Mode) -> bool {
@@ -275,13 +278,14 @@ impl InputScreen<'_> {
                 Err(_) => self.window.close(),
             }
         }
-        let fallback = Page::rows(
+        let mut fallback = Page::rows(
             "AriaNX-Rust",
             [
                 "Remote input connected",
                 "L + R + Minus + Plus   Disconnect",
             ],
         );
+        fallback.borealis_grey = self.grey;
         self.show(layer.page().unwrap_or(&fallback))
     }
 
@@ -384,6 +388,7 @@ pub fn play(
     let mut last_frame = epoch;
     let mut input_screen = input_window.map(|window| InputScreen {
         window,
+        grey: library.settings.global.theme == artemis_settings::Theme::BorealisGrey,
         first: true,
     });
     let mut next_sample = 0;
