@@ -334,6 +334,62 @@ fn imported_global_resolution_and_queue_are_visible_without_expanding_named_pres
 }
 
 #[test]
+fn changing_aspect_keeps_imported_height_consistent_with_save_and_launch() {
+    use artemis_settings::AspectRatio::Standard;
+
+    let dir = std::env::temp_dir().join(format!("aria-aspect-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let locale = Catalog::new("en-US", "en-US").unwrap();
+    for (height, expected) in [
+        (720, 720),
+        (900, 900),
+        (2304, 2304),
+        (2305, 1440),
+        (3072, 1440),
+    ] {
+        let mut settings = Settings::default();
+        settings.stream.aspect_ratio = Standard;
+        settings.stream.resolution_height = height;
+        settings.stream.frames_queue_size = 8;
+        let mut page = SettingsPage::new(&mut settings, Page::Video, Capabilities::default());
+        page.apply(AspectRatio, Select(0)).unwrap();
+        let edited = page.settings();
+        let effective = edited.effective_profile(&ProfileStore::default(), "");
+        assert_eq!(edited.stream.resolution_height, expected);
+        assert_eq!(
+            edited.stream.dimensions(1280, 720),
+            effective.dimensions(1280, 720)
+        );
+        assert_eq!(edited.stream.frames_queue_size, 8);
+        edited.save(&dir).unwrap();
+        let mut restored = Settings::load(&dir).unwrap();
+        assert_eq!(restored.stream.resolution_height, expected);
+        let reopened = SettingsPage::new(&mut restored, Page::Video, Capabilities::default());
+        let detail = |p: &SettingsPage<'_>| p.screen().row(Resolution).unwrap().detail(&locale);
+        assert_eq!(detail(&page), detail(&reopened));
+        page.apply(AspectRatio, Select(1)).unwrap();
+        assert_eq!(page.settings().stream.resolution_height, expected);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn aspect_edit_keeps_custom_and_native_dimensions() {
+    for custom in [false, true] {
+        let mut s = Settings::default();
+        s.stream.aspect_ratio = artemis_settings::AspectRatio::Standard;
+        s.stream.resolution_height = if custom { 3072 } else { -1 };
+        s.stream.custom_resolution_enabled = custom;
+        s.stream.custom_width = 1024;
+        s.stream.custom_height = 768;
+        let before = s.stream.dimensions(1280, 720);
+        let mut page = SettingsPage::new(&mut s, Page::Video, Capabilities::default());
+        page.apply(AspectRatio, Select(0)).unwrap();
+        assert_eq!(page.settings().stream.dimensions(1280, 720), before);
+    }
+}
+
+#[test]
 fn packets_pan_and_invalid_inputs() {
     let mut s = Settings::default();
     let mut p = SettingsPage::new(&mut s, Page::Video, Capabilities::default());

@@ -429,7 +429,12 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
         (Resolution, Select(i)) => {
             p.resolution_height = choices(&HEIGHTS, p.resolution_height, named)[i]
         }
-        (AspectRatio, Select(i)) => p.aspect_ratio = [Aspect::Wide, Aspect::Standard][i],
+        (AspectRatio, Select(i)) => {
+            p.aspect_ratio = [Aspect::Wide, Aspect::Standard][i];
+            if !named {
+                p.resolution_height = p.global_resolution_height();
+            }
+        }
         (NativeScale, Select(i)) => p.native_resolution_scale = SCALES[i],
         (Codec, Select(i)) => p.video_codec = CODECS[i],
         (Hdr, Toggle(v)) => p.request_hdr = v,

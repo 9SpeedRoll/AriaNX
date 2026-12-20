@@ -216,11 +216,11 @@ impl Profile {
         if self.name.is_empty() {
             self.name = "Profile".into();
         }
-        // Settings.cpp preserves an explicit global height between presets.
-        // Keep those dimensions within the Switch decoder's per-axis limit.
-        if !global || self.resolution_height <= 0 || self.resolution_width() > 4096 {
-            self.resolution_height = normalize_height(self.resolution_height);
-        }
+        self.resolution_height = if global {
+            self.global_resolution_height()
+        } else {
+            normalize_height(self.resolution_height)
+        };
         if self.fps <= 0 {
             self.fps = 60;
         }
@@ -262,6 +262,16 @@ impl Profile {
             self.keyboard_fingers = self.keyboard_fingers.clamp(0, 10);
         }
         self.keyboard_locale = self.keyboard_locale.max(0);
+    }
+
+    /// Keep imported heights between presets only while their aspect ratio
+    /// fits the Switch decoder. This is also the editor's post-edit value.
+    pub fn global_resolution_height(&self) -> i32 {
+        if self.resolution_height <= 0 || self.resolution_width() > 4096 {
+            normalize_height(self.resolution_height)
+        } else {
+            self.resolution_height
+        }
     }
 
     pub fn resolution_width(&self) -> i32 {
