@@ -1,5 +1,6 @@
 //! Switch playback loop. Only the application thread acquires the default
 //! window or submits pictures. HID is lent exclusively during video work.
+use crate::logging::heartbeat::{Heartbeat, Step};
 use crate::{
     connection::{Command, Connection, Discard, Request},
     control::{Connected, Result},
@@ -57,6 +58,7 @@ fn volume(p: &Profile) -> u16 {
 }
 
 struct Video {
+    watch: Heartbeat,
     // Drop the renderer (including any fenced frame) before the decoder.
     display: Option<(Renderer, Size, Mode)>,
     retained: Option<ScheduledFrame>,
@@ -106,6 +108,7 @@ impl Video {
         let mut interrupted = None;
         let mut failed = false;
         let mut draw_start = None;
+        self.watch.mark(Step::Decode);
         let result = self.player.pump_prepared(|frame| {
             // Don't start potentially blocking display work just before a
             // controller read. Leave the refresh slot open until that read.
@@ -129,6 +132,7 @@ impl Video {
                 return false;
             }
             draw_start = self.measure.then(Instant::now);
+            self.watch.mark(Step::Prepare);
             failed = display
                 .prepare_frame(cfg!(feature = "switch-gpu-overlap"))
                 .is_err();
@@ -148,34 +152,35 @@ impl Video {
             return Ok(Progress::Waiting);
         }
         let next = result.map_err(|_| "Video decoder failed. Start a new session.")?;
-        let Some(picture) = next.as_ref().or(self.retained.as_ref()) else {
-            return Ok(Progress::Waiting);
-        };
-        if !self.player.can_redraw(picture) {
+        if next.is_none() && self.retained.as_ref().is_some_and(|f| !self.player.can_redraw(f)) {
             self.retained = None;
-            return Ok(Progress::Waiting);
         }
-        // Decoding, composing an edited overlay on an idle stream and CPU
-        // download can each outlive the loop's initial foreground check.
+        let picture = next.as_ref().or(self.retained.as_ref());
         let check = || {
             before_present(lane.applet(crate::lifecycle::poll), || {
-                connection.can_present() && self.player.can_redraw(picture)
+                connection.can_present() && picture.is_none_or(|f| self.player.can_redraw(f))
             })
         };
-        let frame = &picture.frame;
-        let size = Size::new(frame.width() as i32, frame.height() as i32);
-        if !matches!(&self.display,Some((_,old,old_output)) if *old==size && *old_output==output) {
-            if let Some(reason) = check() {
-                return Ok(Progress::Interrupted(reason));
+        if let Some(picture) = picture {
+            let frame = &picture.frame;
+            let size = Size::new(frame.width() as i32, frame.height() as i32);
+            if !matches!(&self.display,Some((_,old,old_output)) if *old==size && *old_output==output) {
+                if let Some(reason) = check() {
+                    return Ok(Progress::Interrupted(reason));
+                }
+                self.display = None;
+                self.last_view = None;
+                self.virtual_controls.reset(&mut self.layer);
+                self.hud.reset();
+                let renderer = Renderer::open(size, output == Mode::Docked)
+                    .map_err(|_| "Cannot open video display")?;
+                self.display = Some((renderer, size, output));
             }
-            self.display = None;
-            self.last_view = None;
-            self.virtual_controls.reset(&mut self.layer);
-            self.hud.reset();
-            let renderer = Renderer::open(size, output == Mode::Docked)
-                .map_err(|_| "Cannot open video display")?;
-            self.display = Some((renderer, size, output));
+        } else if !matches!(&self.display, Some((_, _, current)) if *current == output) {
+            // Startup or a mode change needs a real picture to establish geometry.
+            return Ok(Progress::Waiting);
         }
+        self.watch.mark(Step::Overlay);
         let (display, _, _) = self.display.as_mut().ok_or("Display unavailable")?;
         let view = crate::layer::VideoView {
             output,
@@ -194,6 +199,9 @@ impl Video {
             .virtual_controls
             .refresh(&mut self.layer, output, menu.page());
         let hud_dirty = self.hud.update(output, menu.overlay(), self.corner);
+        if picture.is_none() && !dirty && !hud_dirty {
+            return Ok(Progress::Waiting);
+        }
         if !view.needs_draw(self.last_view, next.is_some(), dirty || hud_dirty) {
             return Ok(Progress::Waiting);
         }
@@ -222,6 +230,16 @@ impl Video {
         if let Some(reason) = check() {
             return Ok(Progress::Interrupted(reason));
         }
+        let Some(picture) = picture else {
+            // A local repaint never counts as fresh video or delays IDR recovery.
+            self.watch.mark(Step::Present);
+            return match display.present_overlay(&|| !connection.can_present()) {
+                Ok(Submission::Drawn) => Ok(Progress::Waiting),
+                Ok(Submission::Stale) => Ok(Progress::Interrupted(FrameStop::Stale)),
+                _ => Err("Recovery overlay presentation failed".into()),
+            };
+        };
+        let frame = &picture.frame;
         // Copy the generation before the submission borrows anything the
         // decoder reset or teardown may touch. Each probe re-runs the same
         // currency check inside the native call after every blocking fence
@@ -230,6 +248,7 @@ impl Video {
         // borrow of the player confined to the synchronous submission.
         let generation = picture.generation;
         display.set_filters(view.filters);
+        self.watch.mark(Step::Present);
         let direct =
             match display.present_nvtegra(frame, view.full_range, scale, transform, &|| {
                 !connection.can_present() || !self.player.is_current_generation(generation)
@@ -430,6 +449,43 @@ pub fn play(
     let (renderer, receiver) =
         artemis_playback::switch_channel(profile.frames_queue_size.clamp(1, 16) as usize)
             .ok_or("Invalid video queue length")?;
+    let watch = if let Some(log) = logging.filter(|l| !input_only && l.enabled()) {
+        let read = receiver.progress_reader();
+        let mut baseline: Option<[u32; 4]> = None;
+        Heartbeat::start(log, Duration::from_millis(500), move || {
+            unsafe extern "C" {
+                fn ariaReadProgress(out: *mut u32);
+                fn ar_video_wait_stage() -> u32;
+            }
+            let mut totals = [0; 4];
+            // SAFETY: four outputs from relaxed atomic loads, no reset or retained pointer.
+            unsafe { ariaReadProgress(totals.as_mut_ptr()) };
+            // SAFETY: reads only the renderer's atomic wait marker.
+            let gpu = match unsafe { ar_video_wait_stage() } {
+                1 => "fence",
+                2 => "acquire",
+                3 => "present",
+                _ => "none",
+            };
+            let old = baseline.replace(totals).unwrap_or(totals);
+            let mut line = format!("gpuWait={gpu} udpTotal={} assembledTotal={} udpDelta={} assembledDelta={} rtpExpected={} rtpMissing={}",
+                totals[0], totals[1], totals[0].wrapping_sub(old[0]), totals[1].wrapping_sub(old[1]),
+                totals[2].wrapping_sub(old[2]), totals[3].wrapping_sub(old[3]));
+            if let Some(m) = read() {
+                line.push_str(&format!(" rx={} accepted={} decoded={} shown={} queue={} discarded={} errors={} idr={} gen={}",
+                    m.received, m.accepted, m.decoded, m.presented, m.pending_packets,
+                    m.discarded_packets, m.decode_errors, m.need_idr, m.generation));
+            } else {
+                line.push_str(" playback=busy");
+            }
+            line
+        }).unwrap_or_else(|_| {
+            log.stream(Severity::Info, "Stream watch unavailable");
+            Heartbeat::default()
+        })
+    } else {
+        Heartbeat::default()
+    };
     let options = Options {
         hardware: profile.use_hw_decoding,
         threads: profile.decoder_threads,
@@ -444,6 +500,7 @@ pub fn play(
     };
     player.set_adaptive_reserve(cfg!(feature = "switch-adaptive-reserve"));
     let mut video = Video {
+        watch,
         display: None,
         retained: None,
         last_view: None,
@@ -508,6 +565,7 @@ pub fn play(
     let mut background = false;
     let play = |lane: &gameplay::Lane<'_, artemis_pad::Libnx>, active: bool| -> Result<End> {
         loop {
+            video.watch.mark(Step::Input);
             let mut lease = lane.claim();
             let report = std::mem::take(&mut lease.report);
             if measure {
@@ -531,6 +589,7 @@ pub fn play(
             }
             // The browser's applet loop is suspended during play. Keep link
             // changes flowing to the provider worker, including input-only mode.
+            video.watch.mark(Step::Network);
             let due = network_tick.elapsed() >= Duration::from_secs(2);
             if let Some((snapshot, peers)) = network.poll(due) {
                 if sysmodule {
@@ -570,6 +629,7 @@ pub fn play(
             video
                 .virtual_controls
                 .sync(pads, output, menu.live().profile.pointer_mode)?;
+            video.watch.mark(Step::Controls);
             let visible = input_only
                 || video
                     .retained
@@ -577,7 +637,7 @@ pub fn play(
                     .is_some_and(|f| video.player.can_redraw(f));
             // Only throttle gameplay reads. Startup, recovery, overlay and
             // teardown bypass the clock. Presentation still runs every pass.
-            let returned = report.capture.filter(|capture| visible || capture.quit);
+            let returned = report.capture.filter(|capture| visible || capture.quit || capture.overlay);
             let skipped_input = returned.is_none()
                 && connected
                 && visible
@@ -632,8 +692,14 @@ pub fn play(
                         .waits
                         .hid(sampled_at.filter(|_| gameplay && !capture.overlay && !capture.mouse));
                 }
-                if state == InputState::Ready {
-                    if returned.is_some() {
+                if state == InputState::Release {
+                    menu.suspend_input(pads);
+                }
+                let recovery_menu = gate.recovery_menu(
+                    &state, capture.overlay, menu.visible(), menu.gameplay_focus(),
+                );
+                if state == InputState::Ready || recovery_menu {
+                    if returned.is_some() && !recovery_menu {
                         menu.accept_gameplay(&report);
                     }
                     if capture.overlay || capture.mouse {
@@ -679,12 +745,10 @@ pub fn play(
                     if state == InputState::Cancel {
                         break Ok(End::Refresh);
                     }
-                    if state == InputState::Release {
-                        menu.suspend_input(pads);
-                    }
                     pads.flush_release(|packet| connection.send(Command::Input(packet)));
                 }
             }
+            video.watch.mark(Step::Metrics);
             if now >= next_sample {
                 next_sample = now.saturating_add(artemis_benchmark::SAMPLE_INTERVAL_MS);
                 video.player.connection_status(connection.status());
@@ -868,6 +932,7 @@ pub fn play(
                             .saturating_duration_since(Instant::now())
                             .min(Duration::from_millis(4))
                     });
+                    video.watch.mark(Step::Wait);
                     video.player.wait_for_video(budget);
                 }
             }
@@ -878,6 +943,7 @@ pub fn play(
         gameplay::run(&mut pads, epoch, hz, !input_only, live, send, play)
     };
     // Release the borrow before teardown, even if a service read is stalled.
+    drop(std::mem::take(&mut video.watch));
     drop(network);
     menu.cancel_transfer();
     system.pause();

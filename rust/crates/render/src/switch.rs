@@ -246,6 +246,31 @@ impl Renderer {
         Ok(())
     }
 
+    /// Redraw local UI on black without sampling a retired decoder surface.
+    pub fn present_overlay(&mut self, stale: &dyn Fn() -> bool) -> Result<Submission, Error> {
+        self.prepare_frame(false)?;
+        let context: &dyn Fn() -> bool = stale;
+        // SAFETY: a null plan selects clear + composite. Native code will
+        // never read either plane or retain this synchronous callback.
+        match unsafe {
+            ffi::ar_video_present(
+                self.handle.as_ptr(),
+                core::ptr::null(),
+                core::ptr::null(),
+                core::ptr::null(),
+                stale_trampoline,
+                core::ptr::addr_of!(context) as *const c_void,
+            )
+        } {
+            1 => Ok(Submission::Drawn),
+            2 => Ok(Submission::Stale),
+            _ => {
+                self.failed = true;
+                Err(Error::Device)
+            }
+        }
+    }
+
     /// Read once immediately after a successful present. This never waits
     /// for a fence. GPU times come from the most recently retired sample.
     pub fn timings(&self) -> Timings {
@@ -515,7 +540,7 @@ mod ffi {
         _: *mut c_void,
         _: *const u8,
         _: *const u8,
-        _: *const FramePlan,
+        plan: *const FramePlan,
         stale: unsafe extern "C" fn(*const c_void) -> bool,
         context: *const c_void,
     ) -> i32 {
@@ -531,7 +556,7 @@ mod ffi {
         if unsafe { stale(context) } {
             return 2;
         }
-        FRAME_HELD.store(true, SeqCst);
+        FRAME_HELD.store(!plan.is_null(), SeqCst);
         CALLS.fetch_add(1, SeqCst);
         if FAIL.load(SeqCst) {
             0
@@ -743,6 +768,9 @@ mod ffi {
         let mut src = [11, 22, 33, 0, 255, 0, 0, 128, 3, 2, 1, 255];
         let expected = src;
         r.set_overlay(Some(&src), 3, 1).unwrap();
+        assert_eq!(r.present_overlay(&|| true), Ok(Submission::Stale));
+        assert_eq!(r.present_overlay(&|| false), Ok(Submission::Drawn));
+        assert!(!FRAME_HELD.load(SeqCst));
         src.fill(0);
         assert_eq!(*OVERLAY.lock().unwrap(), expected);
         for (width, height) in [

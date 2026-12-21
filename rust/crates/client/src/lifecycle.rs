@@ -156,6 +156,19 @@ pub(crate) enum InputState {
 }
 
 impl VideoGate {
+    /// After the first picture, let local menus run through an IDR gap.
+    /// Keep gameplay, gesture typing and startup cancellation gated.
+    pub(crate) fn recovery_menu(
+        &self,
+        state: &InputState,
+        chord: bool,
+        menu_visible: bool,
+        gameplay_focus: bool,
+    ) -> bool {
+        self.recovering && *state != InputState::Cancel
+            && (chord || (menu_visible && !gameplay_focus))
+    }
+
     pub(crate) fn sample(&mut self, visible: bool, cancel: bool, quit: bool) -> InputState {
         if visible {
             self.presented = true;
@@ -271,6 +284,24 @@ mod tests {
         assert_eq!(decoder_core(0b111), Some((2, 0b111)));
         assert_eq!(decoder_core(u64::MAX), None);
         const { assert!(0x2b < DECODER_PRIORITY && DECODER_PRIORITY < 0x3b) };
+    }
+
+    #[test]
+    fn local_overlay_stays_interactive_across_missing_video() {
+        use InputState::*;
+        let mut gate = VideoGate::default();
+        let startup = gate.sample(false, false, false);
+        assert!(!gate.recovery_menu(&startup, true, false, true));
+        assert_eq!(gate.sample(true, false, false), Ready);
+        let release = gate.sample(false, false, false);
+        assert_eq!(release, Release);
+        assert!(gate.recovery_menu(&release, true, false, true));
+        let wait = gate.sample(false, false, false);
+        assert!(gate.recovery_menu(&wait, false, true, false));
+        assert!(!gate.recovery_menu(&wait, false, false, true));
+        assert!(!gate.recovery_menu(&wait, false, true, true));
+        assert!(!gate.recovery_menu(&Cancel, true, true, false));
+        assert_eq!(gate.sample(true, false, false), Ready);
     }
 
     #[test]

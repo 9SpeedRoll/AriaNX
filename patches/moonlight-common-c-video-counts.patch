@@ -24,7 +24,7 @@
          if (queueStatus == RTPF_RET_QUEUED) {
 --- a/src/RtpVideoQueue.c
 +++ b/src/RtpVideoQueue.c
-@@ -1,6 +1,78 @@
+@@ -1,6 +1,101 @@
  #include "Limelight-internal.h"
 
  #include <rs.h>
@@ -35,6 +35,23 @@
 +static _Atomic unsigned datagrams, acceptedData;
 +static _Atomic uint64_t sequenceCounts, blockCounts;
 +static _Atomic unsigned assembledFrames, skippedForIdr, skippedForRfi;
++static _Atomic unsigned sampledUdp, sampledFrames;
++static _Atomic uint64_t watchSequence;
++
++// Absolute counters let the independent sampler observe stalls without
++// draining the loss window. Only the normal HUD consumer advances baselines.
++void ariaReadProgress(unsigned *out) {
++    out[0] = atomic_load_explicit(&datagrams, memory_order_relaxed);
++    out[1] = atomic_load_explicit(&assembledFrames, memory_order_relaxed);
++    uint64_t seq = atomic_load_explicit(&watchSequence, memory_order_relaxed);
++    out[2] = (unsigned)seq;
++    out[3] = (unsigned)(seq >> 32);
++}
++
++static unsigned ariaDeltaCount(_Atomic unsigned *counter, _Atomic unsigned *base) {
++    unsigned total = atomic_load_explicit(counter, memory_order_relaxed);
++    return total - atomic_exchange_explicit(base, total, memory_order_relaxed);
++}
 +static _Atomic uint64_t peakFrame;
 +static uint32_t observedFrame, observedPackets;
 +
@@ -64,7 +81,7 @@
 +    out[0] = peak >> 33;
 +    out[1] = (unsigned)peak;
 +    out[2] = (peak >> 32) & 1;
-+    out[3] = atomic_exchange_explicit(&assembledFrames, 0, memory_order_relaxed);
++    out[3] = ariaDeltaCount(&assembledFrames, &sampledFrames);
 +    out[4] = atomic_exchange_explicit(&skippedForIdr, 0, memory_order_relaxed);
 +    out[5] = atomic_exchange_explicit(&skippedForRfi, 0, memory_order_relaxed);
 +}
@@ -75,8 +92,14 @@
 +
 +void ariaVideoSequence(uint16_t sequence) {
 +    AriaDelta d = ariaSequence(&sequenceWindow, sequence);
-+    if (d.expected)
++    if (d.expected) {
++        // One receive writer. Publish a paired snapshot without draining the HUD.
++        static uint32_t expected, missing;
++        expected += d.expected;
++        missing += d.missing;
++        atomic_store_explicit(&watchSequence, ((uint64_t)missing << 32) | expected, memory_order_relaxed);
 +        atomic_fetch_add_explicit(&sequenceCounts, ((uint64_t)d.missing << 32) | d.expected, memory_order_relaxed);
++    }
 +}
 +
 +// One atomic per block keeps related counters together across telemetry ticks.
@@ -92,7 +115,7 @@
 +void ariaTakeVideoCounts(unsigned *out) {
 +    uint64_t blocks = atomic_exchange_explicit(&blockCounts, 0, memory_order_relaxed);
 +    uint64_t seq = atomic_exchange_explicit(&sequenceCounts, 0, memory_order_relaxed);
-+    out[0] = atomic_exchange_explicit(&datagrams, 0, memory_order_relaxed);
++    out[0] = ariaDeltaCount(&datagrams, &sampledUdp);
 +    out[1] = atomic_exchange_explicit(&acceptedData, 0, memory_order_relaxed);
 +    out[2] = blocks & 0x3fffff;
 +    out[3] = (blocks >> 22) & 0x1fffff;
@@ -103,7 +126,7 @@
 
  #if defined(LC_DEBUG) && !defined(LC_FUZZING)
  // This enables FEC validation mode with a synthetic drop
-@@ -18,6 +90,11 @@
+@@ -18,6 +113,11 @@
  #define PTS_DIVISOR 90
 
  void RtpvInitializeQueue(PRTP_VIDEO_QUEUE queue) {
@@ -115,7 +138,7 @@
      reed_solomon_init();
      memset(queue, 0, sizeof(*queue));
 
-@@ -594,7 +671,7 @@
+@@ -594,7 +694,7 @@
      if (queue->pendingFecBlockList.count == 0 || queue->currentFrameNumber != nvPacket->frameIndex ||
              queue->multiFecCurrentBlockNumber != fecCurrentBlockNumber) {
          if (queue->pendingFecBlockList.count != 0) {
@@ -124,7 +147,7 @@
              reportFinalFrameFecStatus(queue);
 
              if (queue->multiFecLastBlockNumber != 0) {
-@@ -709,6 +786,7 @@
+@@ -709,6 +809,7 @@
          queue->multiFecCurrentBlockNumber = fecCurrentBlockNumber;
          queue->multiFecLastBlockNumber = (nvPacket->multiFecBlocks >> 6) & 0x3;
 
@@ -132,7 +155,7 @@
          queue->stats.packetCountVideo += queue->bufferDataPackets;
          queue->stats.packetCountFec += queue->bufferParityPackets;
      }
-@@ -761,6 +839,7 @@
+@@ -761,6 +862,7 @@
 
          if (isBefore16(packet->sequenceNumber, queue->bufferFirstParitySequenceNumber)) {
              queue->receivedDataPackets++;
@@ -140,7 +163,7 @@
              LC_ASSERT(queue->receivedDataPackets <= queue->bufferDataPackets);
          }
          else {
-@@ -771,6 +850,7 @@
+@@ -771,6 +873,7 @@
          // Try to submit this frame. If we haven't received enough packets,
          // this will fail and we'll keep waiting.
          if (reconstructFrame(queue) == 0) {
@@ -148,7 +171,7 @@
              // Stage the complete FEC block for use once reassembly is complete
              stageCompleteFecBlock(queue);
 
-@@ -787,6 +867,7 @@
+@@ -787,6 +890,7 @@
              }
              else {
                  // Submit all FEC blocks to the depacketizer

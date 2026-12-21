@@ -8,6 +8,13 @@
 #include "storage.h"
 
 #include <stdarg.h>
+#include <stdatomic.h>
+
+// One presentation owner. The watchdog never queries a deko3d object.
+static _Atomic unsigned gpu_wait;
+unsigned ar_video_wait_stage(void) {
+    return atomic_load_explicit(&gpu_wait, memory_order_relaxed);
+}
 #include <stdbool.h>
 #include <stdio.h>
 
@@ -530,7 +537,10 @@ static bool retire_slot(Video *v, Submission *s) {
     if (dkQueueIsInErrorState(v->queue)) return false;
     if (s->pending) {
         const uint64_t start = armGetSystemTick();
-        if (dkFenceWait(&s->fence, 1000000000LL) != DkResult_Success) return false;
+        atomic_store_explicit(&gpu_wait, 1, memory_order_relaxed);
+        bool done = dkFenceWait(&s->fence, 1000000000LL) == DkResult_Success;
+        atomic_store_explicit(&gpu_wait, 0, memory_order_relaxed);
+        if (!done) return false;
         v->timings.fence_ns += armTicksToNs(armGetSystemTick() - start);
         if (dkQueueIsInErrorState(v->queue)) return false;
         collect_counters(v, s);
@@ -550,7 +560,9 @@ static bool retire(Video *v) {
 static bool acquire(Video *v) {
     if (v->acquired >= 0) return true;
     const uint64_t start = armGetSystemTick();
+    atomic_store_explicit(&gpu_wait, 2, memory_order_relaxed);
     int slot = dkQueueAcquireImage(v->queue, v->swapchain);
+    atomic_store_explicit(&gpu_wait, 0, memory_order_relaxed);
     v->timings.acquire_ns = armTicksToNs(armGetSystemTick() - start);
     if ((unsigned)slot >= 2) return false;
     v->acquired = slot;
@@ -622,7 +634,8 @@ static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *co
     if (stale && stale(context)) return 2;
     int slot = v->acquired;
     Submission *work = v->work;
-    draw(v, p, slot);
+    if (p) draw(v, p, slot);
+    else bind_target(work->cmd, &v->target[slot], NULL);
     composite(v, &v->target[slot]);
     const uint64_t start = armGetSystemTick();
     dkQueueSubmitCommands(v->queue, dkCmdBufFinishList(work->cmd));
@@ -632,7 +645,9 @@ static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *co
     v->last = (unsigned)(work - v->slots);
     if (dkQueueIsInErrorState(v->queue)) return 0;
     const uint64_t present = armGetSystemTick();
+    atomic_store_explicit(&gpu_wait, 3, memory_order_relaxed);
     dkQueuePresentImage(v->queue, v->swapchain, slot);
+    atomic_store_explicit(&gpu_wait, 0, memory_order_relaxed);
     v->acquired = -1;
     v->timings.present_ns = armTicksToNs(armGetSystemTick() - present);
     return !dkQueueIsInErrorState(v->queue) ? 1 : 0;
@@ -646,6 +661,12 @@ int ar_video_present(Video *v, const uint8_t *y, const uint8_t *uv, const FrameP
     if (!retire(v)) return 0;
     // The retire fence may have outlived the caller's last validity check.
     if (stale && stale(context)) return 2;
+    // Recovery UI uses the live swapchain without touching any decoder
+    // allocation, import cache or video plane. Null plan means clear + blend.
+    if (!p) {
+        dkCmdBufClear(v->work->cmd);
+        return submit(v, NULL, stale, context);
+    }
     if (v->pool) clear_cache(v);
     uint8_t *dst = dkMemBlockGetCpuAddr(v->upload.handle);
     memcpy(dst, y, v->y_size);

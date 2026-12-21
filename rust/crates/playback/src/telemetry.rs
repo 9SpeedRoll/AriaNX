@@ -222,6 +222,17 @@ impl crate::State {
 }
 
 impl crate::Receiver {
+    /// A weak, nonblocking reader. Do not keep a stream alive or wait on
+    /// the decoder while diagnosing an unresponsive presentation thread.
+    pub fn progress_reader(&self) -> impl Fn() -> Option<Metrics> + Send + 'static {
+        let state = alloc::sync::Arc::downgrade(&self.state);
+        move || {
+            let state = state.upgrade()?;
+            let guard = state.0.try_lock().ok()?;
+            Some(guard.metrics())
+        }
+    }
+
     pub fn metrics(&self) -> Metrics {
         self.state.lock().metrics()
     }

@@ -17,6 +17,8 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+pub(crate) mod heartbeat;
 mod review;
 pub use review::{LogFile, Review};
 #[cfg(test)]
