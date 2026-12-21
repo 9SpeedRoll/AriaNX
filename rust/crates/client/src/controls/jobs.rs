@@ -1,9 +1,8 @@
 use super::*;
 use std::{thread, time::Duration};
 
-#[derive(Clone, Copy)]
 pub(super) enum Job {
-    Clipboard(u64),
+    Clipboard(u64, crate::pair::Cancellation),
     Export,
 }
 
@@ -19,13 +18,17 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub(super) fn clipboard(&mut self, action: Action, request: u64) {
         if self.worker.is_none() {
             let host = self.host.clone();
+            let token = crate::pair::Cancellation::default();
+            let cancel = token.clone();
             let text = self.model.clipboard().to_owned();
             if let Ok(handle) = spawn(move || match action {
-                Action::Fetch => host.clipboard(),
-                Action::Paste | Action::Upload => host.set_clipboard(&text).map(|_| String::new()),
+                Action::Fetch => host.clipboard_cancellable(&cancel),
+                Action::Paste | Action::Upload => host
+                    .set_clipboard_cancellable(&text, &cancel)
+                    .map(|_| String::new()),
                 _ => Err("Unsupported clipboard operation".into()),
             }) {
-                self.worker = Some((Job::Clipboard(request), handle));
+                self.worker = Some((Job::Clipboard(request, token), handle));
                 self.view.notice("Transferring clipboard...");
                 return;
             }
@@ -87,7 +90,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         let (job, handle) = self.worker.take().unwrap();
         let result = handle.join().ok().and_then(|r| r.ok()).ok_or(());
         match job {
-            Job::Clipboard(id) => {
+            Job::Clipboard(id, _) => {
                 if self.model.page() == Page::Clipboard {
                     self.view.notice(if result.is_ok() {
                         "Clipboard updated"
@@ -109,11 +112,17 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         }
     }
 
+    pub fn cancel_transfer(&self) {
+        if let Some((Job::Clipboard(_, cancel), _)) = &self.worker {
+            cancel.cancel();
+        }
+    }
     /// After Connection::stop. Pump applet services until the workers have
     /// exited. Ignore late clipboard results and never send paste during teardown.
     /// Call once. Drop also joins outstanding transfers on early error paths.
     pub fn shutdown(mut self, mut pump: impl FnMut()) -> Result<()> {
         self.stop_rumble(u64::MAX);
+        self.cancel_transfer();
         if let Some((_, handle)) = self.worker.take() {
             let _ = wait(handle, &mut pump);
         }
@@ -132,6 +141,7 @@ fn wait(handle: JoinHandle<Result<String>>, pump: &mut impl FnMut()) -> Result<S
 impl<T: Transport + Clone + Send + 'static> Drop for StreamMenu<T> {
     fn drop(&mut self) {
         self.stop_rumble(u64::MAX);
+        self.cancel_transfer();
         if let Some((_, handle)) = self.worker.take() {
             let _ = handle.join();
         }

@@ -763,6 +763,7 @@ pub fn play(
     };
     // Release the borrow before teardown, even if a service read is stalled.
     drop(network);
+    menu.cancel_transfer();
     system.pause();
     let deadline = Instant::now() + Duration::from_millis(32);
     while !pads.disconnect(|packet| connection.send(Command::Input(packet))) {

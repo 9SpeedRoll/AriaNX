@@ -658,11 +658,28 @@ impl<T: Transport> Connected<T> {
         Ok(())
     }
     pub fn clipboard(&self) -> Result<String> {
-        self.text(Request::clipboard_get(&self.info, self.endpoint.route)?)
+        self.clipboard_cancellable(&Default::default())
+    }
+    pub(crate) fn clipboard_cancellable(
+        &self,
+        cancel: &crate::pair::Cancellation,
+    ) -> Result<String> {
+        self.endpoint.text(
+            &Interruptible(&self.transport, cancel),
+            Some(self.info.https_port),
+            Request::clipboard_get(&self.info, self.endpoint.route)?,
+        )
     }
     pub fn set_clipboard(&self, text: &str) -> Result<()> {
+        self.set_clipboard_cancellable(text, &Default::default())
+    }
+    pub(crate) fn set_clipboard_cancellable(
+        &self,
+        text: &str,
+        cancel: &crate::pair::Cancellation,
+    ) -> Result<()> {
         self.endpoint.send(
-            &self.transport,
+            &Interruptible(&self.transport, cancel),
             Some(self.info.https_port),
             Request::clipboard_set(&self.info, text, self.endpoint.route)?,
         )?;

@@ -658,6 +658,7 @@ pub fn play(
         }
         sleep(Duration::from_millis(2));
     }
+    menu.cancel_transfer();
     let stopped = conn.stop();
     if connected {
         let changes = menu.changes().collect();

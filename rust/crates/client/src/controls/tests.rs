@@ -1514,6 +1514,19 @@ fn negotiated_server_change_blocks_held_quit_input() {
 }
 
 #[test]
+fn disconnect_cancels_clipboard_before_join() {
+    let mut r = Rig::new(Settings::default());
+    r.menu.clipboard(Action::Fetch, 1);
+    let Some((Job::Clipboard(_, token), _)) = &r.menu.worker else {
+        panic!("no clipboard job")
+    };
+    let token = token.clone();
+    assert!(!token.cancelled());
+    r.menu.shutdown(|| {}).unwrap();
+    assert!(token.cancelled());
+}
+
+#[test]
 fn commands_and_clipboard_use_separate_transports_and_stale_paste_is_ignored() {
     let mut r = Rig::new(Settings::default());
     r.open();
