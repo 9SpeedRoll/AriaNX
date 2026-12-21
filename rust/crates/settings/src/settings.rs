@@ -101,6 +101,7 @@ impl Default for Settings {
 impl Settings {
     pub fn load(dir: impl AsRef<Path>) -> io::Result<Self> {
         let dir = dir.as_ref();
+        let _guard = storage::transaction::begin(dir)?;
         let mut result = Self::default();
         if let Some(doc) = storage::read(&dir.join("settings.json"))? {
             let doc: Document = serde_json::from_value(doc)?;
@@ -144,17 +145,20 @@ impl Settings {
             .iter()
             .map(|(k, v)| (k, v.normalized()))
             .collect::<BTreeMap<_, _>>();
-        self.save_sidecars(dir, &stream)?;
-        storage::write(
-            &dir.join("artemis_stream.json"),
-            &json!({"schema_version":2,"default":stream.custom_resolution(),"hosts":hosts}),
-        )?;
-        storage::write(&dir.join("settings.json"), &root)
+        storage::transaction::commit(dir, || {
+            self.save_sidecars(dir, &stream)?;
+            storage::write(
+                &dir.join("artemis_stream.json"),
+                &json!({"schema_version":2,"default":stream.custom_resolution(),"hosts":hosts}),
+            )?;
+            storage::write(&dir.join("settings.json"), &root)
+        })
     }
 
     /// A profile inheriting the global keyboard is allowed to change only
     /// this field. Avoid rewriting any other preference or stream sidecar.
     pub fn save_inherited_keyboard(&mut self, dir: &Path, kind: i32) -> io::Result<()> {
+        let _guard = storage::transaction::begin(dir)?;
         let path = dir.join("settings.json");
         let mut root = storage::read(&path)?.ok_or(io::ErrorKind::NotFound)?;
         let settings = root["settings"]

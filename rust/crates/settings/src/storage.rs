@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod replace;
+pub(crate) mod transaction;
 
 // Do not let another application worker recover an in-progress fallback.
 static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
