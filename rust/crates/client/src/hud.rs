@@ -89,6 +89,21 @@ impl Hud {
         self.dirty = true;
     }
 
+    /// Called on the existing telemetry tick, outside the presentation path.
+    pub fn recover(
+        &mut self,
+        now_ms: u64,
+        since_display: std::time::Duration,
+        send: impl FnOnce() -> bool,
+    ) -> Option<u8> {
+        if !self.flow.recover(now_ms, since_display, send) {
+            return None;
+        }
+        self.log
+            .push(crate::debug_view::Event::Keyframe(self.flow.requests));
+        Some(self.flow.requests)
+    }
+
     /// Force an upload to a newly opened renderer without losing history.
     pub fn reset(&mut self) {
         self.dirty = true;
@@ -153,8 +168,9 @@ impl Hud {
                     stage => self.stage_label(stage),
                 };
                 self.debug_lines.push(format!(
-                    "{state} | Last shown {} ms ago",
-                    self.flow.age.as_millis()
+                    "{state} | Last shown {} ms ago | Keyframes queued this gap: {}",
+                    self.flow.age.as_millis(),
+                    self.flow.requests
                 ));
                 if self.fresh.has_samples() {
                     self.debug_lines.extend(self.fresh.lines());
@@ -358,7 +374,11 @@ impl Hud {
                 596,
                 447,
                 "Last frame",
-                format!("{:.1}s ago", self.flow.age.as_secs_f64()),
+                format!(
+                    "{:.1}s ago / {} IDR",
+                    self.flow.age.as_secs_f64(),
+                    self.flow.requests
+                ),
             );
         } else {
             row(
@@ -634,8 +654,7 @@ mod tests {
                 if enabled {
                     metrics.presented = i;
                     if i % 15 == 0 {
-                        hud.loss
-                            .observe(i * 1000 / 60, [450, 380, 385, 4, 1, 460, 10]);
+                        hud.loss.observe(i * 1000 / 60, [450,380,385,4,1,460,10]);
                     }
                     hud.observe(i * 1000 / 60, &metrics);
                     if hud.update(mode, &overlay, 0) {
@@ -696,8 +715,13 @@ mod tests {
         m.sampled_at += Duration::from_millis(1500);
         hud.observe(2500, &m);
         assert_eq!(hud.flow.loss, None);
+        assert_eq!(
+            hud.recover(2500, Duration::from_millis(1500), || true),
+            Some(1)
+        );
         assert!(hud.update(Mode::Handheld, &overlay, 0));
         assert!(hud.log.console().contains("No new input frames"));
+        assert!(hud.log.console().contains("Keyframe request #1 queued"));
         m.sampled_at += Duration::from_millis(250);
         m.presented += 1;
         m.last_presented = Some(FrameStamp {
@@ -706,6 +730,7 @@ mod tests {
         });
         hud.observe(2750, &m);
         assert!(hud.log.console().contains("Video resumed"));
+        assert_eq!(hud.flow.requests, 0);
     }
 
     #[test]

@@ -57,6 +57,8 @@ pub struct Request {
 pub enum Command {
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     Telemetry(artemis_playback::telemetry::Probe),
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    Keyframe(Instant),
     Input(Input),
     Text(String),
     Server(u8),
@@ -359,6 +361,14 @@ impl Connection {
             });
             commands.run(&token, |command| match command {
                 Command::Input(input) => stream.send(*input),
+                #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+                Command::Keyframe(queued) => {
+                    // Never execute a stale request while draining the input FIFO.
+                    if queued.elapsed() < Duration::from_millis(500) && !token.cancelled() {
+                        stream.request_keyframe();
+                    }
+                    Ok(())
+                }
                 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
                 Command::Telemetry(probe) => {
                     if let Ok(slot) = DEVICES.try_lock() {

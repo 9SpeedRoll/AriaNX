@@ -721,6 +721,17 @@ pub fn play(
                 for (total, n) in packets.iter_mut().zip(batch[..5].iter().copied()) {
                     *total = total.saturating_add(n);
                 }
+                if connected && !input_only && connection.can_present() {
+                    if let Some(attempt) = video.hud.recover(now, last_frame.elapsed(), || {
+                        connection.send(Command::Keyframe(Instant::now()))
+                    }) {
+                        if let Some(log) = logging.filter(|log| log.enabled()) {
+                            log.stream(Severity::Info, &format!(
+                                "Keyframe request queued attempt={attempt} ageMs={} received={} decoded={} shown={}",
+                                last_frame.elapsed().as_millis(),metrics.received,metrics.decoded,metrics.presented));
+                        }
+                    }
+                }
                 let mut runtime = metrics.runtime();
                 runtime.operation_mode = match output {
                     Mode::Handheld => OperationMode::Handheld,

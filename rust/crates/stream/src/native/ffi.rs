@@ -164,6 +164,8 @@ extern "C" {
     fn LiSendMouseMoveAsMousePositionEvent(dx: i16, dy: i16, width: i16, height: i16) -> i32;
     fn LiSendHighResHScrollEvent(amount: i16) -> i32;
     fn LiSendKeyboardEvent2(key: i16, action: c_char, modifiers: c_char, flags: c_char) -> i32;
+    #[cfg(target_os = "horizon")]
+    pub(super) fn LiRequestIdrFrame();
     fn LiGetHostFeatureFlags() -> u32;
     fn LiSendMultiControllerEvent(
         n: i16,
