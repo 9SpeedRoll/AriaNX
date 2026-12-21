@@ -2,6 +2,83 @@
 //! Never infer a route from its global direct flag or from peer count.
 use artemis_playback::telemetry::{Samples, Timings};
 
+#[cfg(all(target_os = "horizon", feature = "switch-tailscale"))]
+pub(crate) fn builtin(monitor: &artemis_tsnx::Monitor) -> Option<(String, [String; 2], String)> {
+    use artemis_tsnx::Transport;
+    let (route, r) = monitor.stream()?;
+    let path = match route.transport {
+        Some(Transport::Direct) => "Direct",
+        Some(Transport::Derp) => "DERP",
+        Some(Transport::PeerRelay) => "Peer relay",
+        Some(Transport::WaitingForRelay) => "Connecting",
+        None => "Unknown",
+    };
+    let rtt = route
+        .rtt_ms
+        .map_or_else(|| "n/a".to_owned(), |n| format!("{n} ms"));
+    let buf = if r.direct_enabled {
+        r.socket_bytes
+            .map_or_else(|| "unknown".to_owned(), |n| format!("{} KiB", n / 1024))
+    } else {
+        "off".to_owned()
+    };
+    let age = r.age.map_or_else(
+        || "n/a".to_owned(),
+        |a| {
+            format!(
+                "{:.2}, {:.2}, {:.2} ms",
+                a.mean_us as f64 / 1000.,
+                a.p99_us as f64 / 1000.,
+                a.max_us as f64 / 1000.
+            )
+        },
+    );
+    let title = format!("Built-in TS | {path} | RTT {rtt} | UDP buffer {buf}");
+    let lines = [
+        format!(
+            "UDP peak KiB socket {} / 512, pool {} / 2048 | Evictions {} + {} | Rejected {}",
+            r.peak_socket.div_ceil(1024),
+            r.peak_shared.div_ceil(1024),
+            r.socket_evictions,
+            r.budget_evictions,
+            r.rejected
+        ),
+        format!(
+            "To app {} | Forward errors {} | Queue to app avg, p99, max {age}",
+            r.forwarded, r.forward_errors
+        ),
+    ];
+    let log = format!(
+        concat!(
+            "Built-in UDP interval={} rcvbufBytes={} socketPeak={} poolPeak={} ",
+            "socketEvict={} poolEvict={} rejected={} delivered={} forwardErr={} ",
+            "upstreamErr={} wrongSource={} drainLimit={} outerSendErr={} outerRecvErr={} ",
+            "ageSamples={} ageUsMeanP99Max={}"
+        ),
+        r.interval,
+        r.socket_bytes
+            .map_or_else(|| "n/a".to_owned(), |n| n.to_string()),
+        r.peak_socket,
+        r.peak_shared,
+        r.socket_evictions,
+        r.budget_evictions,
+        r.rejected,
+        r.forwarded,
+        r.forward_errors,
+        r.upstream_errors,
+        r.unexpected_source,
+        r.full_drains,
+        r.tunnel_send_errors,
+        r.tunnel_recv_errors,
+        r.age.map_or(0, |a| a.samples),
+        r.age.map_or_else(
+            || "n/a".to_owned(),
+            |a| format!("{},{},{}", a.mean_us, a.p99_us, a.max_us)
+        )
+    );
+    Some((title, lines, log))
+}
+
 pub(crate) type Peers = Vec<[u8; 40]>;
 #[cfg(target_os = "horizon")]
 pub(crate) static QUERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

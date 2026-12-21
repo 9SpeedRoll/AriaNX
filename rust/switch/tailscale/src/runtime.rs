@@ -95,6 +95,7 @@ fn create_engine(
             .duration_since(UNIX_EPOCH)
             .map_err(|_| "invalid clock")?,
     )?;
+    crate::udp::configure(engine.net());
     engine.set_accept_routes(true);
     Ok(engine)
 }
@@ -341,6 +342,7 @@ struct Driver {
 impl Driver {
     fn stop_route(&mut self) {
         if let Some((_, _, mut relay)) = self.active.take() {
+            self.tracking.monitor.publish_udp(None);
             relay.stop(self.engine.net());
         }
     }
@@ -386,6 +388,9 @@ impl Driver {
                 let mut relay = Relay::new(host);
                 relay.bind(self.engine.net(), &ports)?;
                 self.tracking.recent = None;
+                self.engine.net().take_udp_pressure();
+                self.network.udp_send_errors = 0;
+                self.network.udp_recv_errors = 0;
                 self.active = Some((target, key, relay));
                 self.publish_status();
             }
@@ -547,6 +552,14 @@ impl Driver {
             // A trusted path or RTT can expire without an engine event.
             if now >= next_status {
                 self.publish_status();
+                if let Some((_, _, relay)) = &mut self.active {
+                    let mut r = relay.stats.snapshot(self.engine.net());
+                    r.socket_bytes = self.network.rcvbuf;
+                    r.direct_enabled = self.network.direct_enabled();
+                    r.tunnel_send_errors = self.network.udp_send_errors;
+                    r.tunnel_recv_errors = self.network.udp_recv_errors;
+                    self.tracking.monitor.publish_udp(Some(r));
+                }
                 next_status = now + Duration::from_secs(1);
             }
             let wait = if let Some((_, _, relay)) = &mut self.active {

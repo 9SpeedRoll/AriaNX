@@ -454,6 +454,8 @@ pub fn play(
         probe: Default::default(),
         layer: Layer::default(),
     };
+    #[cfg(feature = "switch-tailscale")]
+    let builtin = library.mesh.tailscale_monitor();
     let address = host.address().host();
     let sysmodule = library.mesh.status().active_provider.is_none()
         && (address
@@ -751,6 +753,21 @@ pub fn play(
                         waits.hid_gap_us,
                         input,
                     );
+                    #[cfg(feature = "switch-tailscale")]
+                    if let Some(monitor) = &builtin {
+                        video.hud.route = None;
+                        if let Some((title, lines, detail)) = crate::stream_probe::builtin(monitor)
+                        {
+                            video.hud.route = Some(title);
+                            video.hud.probe_lines.extend(lines);
+                            if let Some(log) = logging.filter(|log| log.enabled()) {
+                                log.stream(
+                                    Severity::Info,
+                                    &format!("t={:.3}s {detail}", probe_at.as_secs_f64()),
+                                );
+                            }
+                        }
+                    }
                     if let Some(log) = logging.filter(|log| log.enabled()) {
                         log.telemetry_with_waits(&sample, input, waits);
                         log.stream(

@@ -183,3 +183,133 @@
 +                let (path, latency) = self.path_of(p);
                  let name = p.name.split('.').next().unwrap_or_default();
                  Some((p.path.last_active?, ActivePeer { name, path, latency }))
+--- a/crates/tsnx-core/src/netstack.rs
++++ b/crates/tsnx-core/src/netstack.rs
+@@ -178,10 +178,25 @@
+     Listener { port: u16, listening: Option<SocketHandle>, ready: VecDeque<SocketHandle>, backlog: usize },
+     /// UDP is handled here rather than by smoltcp: received datagrams are
+     /// queued as they arrive, so an idle socket costs nothing.
+-    Udp { port: u16, rx: VecDeque<(SocketAddr, Vec<u8>)>, rx_bytes: usize },
++    Udp { port: u16, rx: VecDeque<(SocketAddr, Vec<u8>, u64)>, rx_bytes: usize },
++}
++
++/// Per-interval counts at the virtual UDP socket boundary. Includes all
++/// ports. No peer data is retained. Sizes use actual allocation capacity.
++#[derive(Default, Debug, Clone, Copy)]
++pub struct UdpPressure {
++    pub socket_evicted: u64,
++    pub budget_evicted: u64,
++    pub rejected: u64,
++    pub tx_full: u64,
++    pub peak_socket: usize,
++    pub peak_shared: usize,
+ }
+
+ pub struct Netstack {
++    udp_limit: usize,
++    udp_clock_us: fn() -> u64,
++    udp_pressure: UdpPressure,
+     iface: Interface,
+     sockets: SocketSet<'static>,
+     dev: Queues,
+@@ -247,6 +262,9 @@
+             addrs: Vec::new(),
+             used: 0,
+             budget: BUDGET,
++            udp_limit: UDP_RX,
++            udp_clock_us: || 0,
++            udp_pressure: UdpPressure::default(),
+             reasm: reasm::Reassembler::new(),
+             last_now: now,
+             next_ip_id: random_ephemeral_port(),
+@@ -310,6 +328,23 @@
+                 Sock::Tcp(_) => {}
+             }
+         }
++    }
++
++    /// Configure the embedding before opening sockets. Queue storage grows on demand.
++    pub fn configure_udp(&mut self, bytes: usize, clock_us: fn() -> u64) {
++        self.udp_limit = bytes;
++        self.udp_clock_us = clock_us;
++    }
++
++    pub fn take_udp_pressure(&mut self) -> UdpPressure {
++        let mut p = core::mem::take(&mut self.udp_pressure);
++        p.peak_shared = p.peak_shared.max(self.used);
++        for sock in self.socks.values() {
++            if let Sock::Udp { rx_bytes, .. } = sock {
++                p.peak_socket = p.peak_socket.max(*rx_bytes);
++            }
++        }
++        p
+     }
+
+     /// Sets the overlay buffer budget (bytes). Applies to new allocations;
+@@ -447,6 +482,8 @@
+         if let Some(pkt) = udp::build(src, dst, data, MTU) {
+             if !self.dev.outbound_full() {
+                 self.dev.outbound.push_back(pkt);
++            } else {
++                self.udp_pressure.tx_full += 1;
+             }
+             return Ok(());
+         }
+@@ -458,20 +495,26 @@
+         // All or none: a datagram missing a fragment is lost anyway.
+         if self.dev.outbound.len() + frags.len() <= OUT_PKTS {
+             self.dev.outbound.extend(frags);
++        } else {
++            self.udp_pressure.tx_full += 1;
+         }
+         Ok(())
+     }
+
+     pub fn udp_recv_from(&mut self, id: SockId, buf: &mut [u8]) -> Result<(usize, SocketAddr), NetError> {
++        self.udp_recv_timed(id, buf).map(|(n, src, _)| (n, src))
++    }
++
++    pub fn udp_recv_timed(&mut self, id: SockId, buf: &mut [u8]) -> Result<(usize, SocketAddr, u64), NetError> {
+         let Some(Sock::Udp { rx, rx_bytes, .. }) = self.socks.get_mut(&id) else { return Err(NetError::InvalidSocket) };
+-        let (from, data) = rx.pop_front().ok_or(NetError::WouldBlock)?;
++        let (from, data, queued_us) = rx.pop_front().ok_or(NetError::WouldBlock)?;
+         let cost = data.capacity();
+         *rx_bytes -= cost;
+         self.used -= cost;
+         // Like a truncating recv: a datagram larger than `buf` loses its tail.
+         let n = data.len().min(buf.len());
+         buf[..n].copy_from_slice(&data[..n]);
+-        Ok((n, from))
++        Ok((n, from, queued_us))
+     }
+
+     pub fn readiness(&self, id: SockId) -> Readiness {
+@@ -618,16 +661,24 @@
+         let cost = data.capacity();
+         // Full: drop the oldest datagrams of this socket (a reader that falls
+         // behind wants fresh data; a stalled one shouldn't pin stale bytes).
+-        while !rx.is_empty() && (*rx_bytes + cost > UDP_RX || self.used.saturating_add(cost) > self.budget) {
+-            let (_, old) = rx.pop_front().expect("non-empty");
++        while !rx.is_empty() && (*rx_bytes + cost > self.udp_limit || self.used.saturating_add(cost) > self.budget) {
++            if *rx_bytes + cost > self.udp_limit {
++                self.udp_pressure.socket_evicted += 1;
++            } else {
++                self.udp_pressure.budget_evicted += 1;
++            }
++            let (_, old, _) = rx.pop_front().expect("non-empty");
+             *rx_bytes -= old.capacity();
+             self.used -= old.capacity();
+         }
+-        if *rx_bytes + cost > UDP_RX || self.used.saturating_add(cost) > self.budget {
++        if *rx_bytes + cost > self.udp_limit || self.used.saturating_add(cost) > self.budget {
++            self.udp_pressure.rejected += 1;
+             return None;  // still no room (other sockets hold the budget): drop
+         }
+         *rx_bytes += cost;
+         self.used += cost;
+-        rx.push_back((src, data));
++        self.udp_pressure.peak_socket = self.udp_pressure.peak_socket.max(*rx_bytes);
++        self.udp_pressure.peak_shared = self.udp_pressure.peak_shared.max(self.used);
++        rx.push_back((src, data, (self.udp_clock_us)()));
+         None
+     }
