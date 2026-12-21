@@ -62,57 +62,6 @@ impl Target {
     }
 }
 
-impl Routes {
-    /// A PC saved through the sysmodule may have the same literal address
-    /// with no built-in peer binding. Verify before updating just that entry.
-    pub(crate) fn selected_route(
-        &self,
-        candidate: &DiscoveryCandidate,
-        saved: &HostLibrary,
-        home: &Path,
-    ) -> Result<Option<RouteReview>> {
-        if candidate.is_direct() {
-            return Ok(None);
-        }
-        self.validate_candidate(candidate)?;
-        let address: Address = candidate.target_address.parse()?;
-        for (i, host) in saved.list().iter().enumerate() {
-            for (j, endpoint) in host.endpoints.iter().enumerate() {
-                if !endpoint.address.parse::<Address>().is_ok_and(|a| {
-                    a.host() == address.host() && a.http_port() == address.http_port()
-                }) {
-                    continue;
-                }
-                if let Some((provider, peer)) = binding(endpoint)? {
-                    if provider.runtime_id() != candidate.provider_id || peer != candidate.peer_id {
-                        return Err(
-                            "VPN device changed. Open the saved PC and verify its VPN route."
-                                .into(),
-                        );
-                    }
-                    return Ok(None);
-                }
-                let target = Target {
-                    host: host.clone(),
-                    dir: home.join("key").join(host.credential_id()),
-                    routes: self.clone(),
-                };
-                let review = target.review_route(i, j)?;
-                if review.owner.provider.runtime_id() != candidate.provider_id
-                    || review.owner.peer_id != candidate.peer_id
-                {
-                    return Err("VPN device changed. Scan again under Add host.".into());
-                }
-                if review.pair() {
-                    return Err("Open the saved PC and choose Verify VPN route to pair it.".into());
-                }
-                return Ok(Some(review));
-            }
-        }
-        Ok(None)
-    }
-}
-
 impl RouteReview {
     pub fn pair(&self) -> bool {
         self.old_pin.is_none()
@@ -216,7 +165,7 @@ impl RouteReview {
     ) -> Result<VerifiedRoute> {
         // Check the same peer, via the same lease, even after PIN exchange.
         // No direct route, host-list fallback or implicit pin replacement.
-        let connected = endpoint.connect_host(pinned, cancel)?;
+        let connected = endpoint.connect_cancellable(pinned, cancel)?;
         self.check_mac(&connected.info().mac)?;
         self.check_current()?;
         cancel.check()?;

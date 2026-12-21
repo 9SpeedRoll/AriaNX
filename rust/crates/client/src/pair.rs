@@ -27,7 +27,6 @@ impl Link {
 #[derive(Clone, Default)]
 pub struct Cancellation {
     link: Link,
-    pub(crate) interrupt: artemis_transport::SocketInterrupt,
     claimed: Arc<OnceLock<()>>,
     pub(crate) progress: Arc<Progress>,
     outcome: Arc<OnceLock<bool>>,
@@ -36,11 +35,6 @@ pub struct Cancellation {
 /// A one-way record for the app thread. No request data or host text.
 #[derive(Default)]
 pub(crate) struct Progress {
-    pub(crate) retry_probe: OnceLock<()>,
-    pub(crate) alternate: OnceLock<()>,
-    pub(crate) acquiring: OnceLock<()>,
-    pub(crate) leased: OnceLock<()>,
-    pub(crate) sending: OnceLock<()>,
     requested: OnceLock<()>,
     certificate: OnceLock<()>,
     accepted: OnceLock<()>,
@@ -50,22 +44,6 @@ pub(crate) struct Progress {
 }
 
 impl Progress {
-    pub(crate) fn host_stage(&self) -> &'static str {
-        if self.alternate.get().is_some() {
-            "pinned HTTPS by name"
-        } else if self.retry_probe.get().is_some() {
-            "HTTP retry"
-        } else if self.sending.get().is_some() {
-            "HTTP transport"
-        } else if self.leased.get().is_some() {
-            "VPN mapping"
-        } else if self.acquiring.get().is_some() {
-            "VPN lease"
-        } else {
-            "selecting route"
-        }
-    }
-
     pub(crate) fn summary(&self) -> String {
         let step = if self.verified.get().is_some() {
             "verified"
@@ -76,7 +54,7 @@ impl Progress {
         } else if self.requested.get().is_some() {
             "requesting certificate"
         } else {
-            "checking PC"
+            "checking host"
         };
         format!(
             "stage={step} reply_lost={} cleanup_requested={}",
@@ -87,21 +65,13 @@ impl Progress {
 }
 
 impl Cancellation {
-    pub(crate) fn requesting_pin(&self) -> bool {
-        self.progress.requested.get().is_some()
-    }
-
     /// Progress only. This is not proof of a successful pairing.
     pub(crate) fn verifying(&self) -> bool {
         self.progress.certificate.get().is_some()
     }
 
     pub fn cancel(&self) -> bool {
-        if self.outcome.set(true).is_err() {
-            return false;
-        }
-        self.interrupt.shutdown();
-        true
+        self.outcome.set(true).is_ok()
     }
     pub(crate) fn stale_link(&self) -> bool {
         self.link.0.get().is_some()
@@ -186,22 +156,6 @@ impl Endpoint {
         previous: Option<T>,
         authenticated: impl FnOnce(&[u8]) -> Result<T>,
     ) -> Result<Vec<u8>> {
-        self.pair_with_probe(plain, identity, pin, cancel, previous, authenticated, None)
-    }
-
-    /// Only a fresh Add operation passes its immediately preceding discovery
-    /// result, together with the original endpoint and live route lease.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn pair_with_probe<T: Transport>(
-        &self,
-        plain: &impl Transport,
-        identity: &Identity,
-        pin: &str,
-        cancel: Cancellation,
-        previous: Option<T>,
-        authenticated: impl FnOnce(&[u8]) -> Result<T>,
-        probe: Option<artemis_host::ServerInfo>,
-    ) -> Result<Vec<u8>> {
         cancel.claim()?;
         // Bind all five steps and failure cleanup to this exact identity. An
         // unauthenticated /unpair must never target the original Switch client.
@@ -211,10 +165,7 @@ impl Endpoint {
         let mut lost_reply = false;
         let result = (|| -> Result<Vec<u8>> {
             let backend = Interruptible(plain, &cancel);
-            let info = match probe {
-                Some(info) => info,
-                None => self.probe(&backend)?,
-            };
+            let info = self.probe(&backend)?;
             if info.current_game != 0 {
                 return Err("Close the running game before pairing".into());
             }

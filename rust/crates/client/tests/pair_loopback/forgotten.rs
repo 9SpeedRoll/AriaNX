@@ -92,7 +92,6 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
                     identity.cert_pem(),
                     rotated,
                     case == Case::Restored,
-                    case == Case::Revoked,
                     rx,
                 )
             });
@@ -102,7 +101,7 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
             wait(&mut ui);
             wait(&mut ui);
             if case == Case::Saved {
-                assert!(ui.page().confirmation.unwrap().accept.contains("Retry"));
+                assert!(ui.page().confirmation.is_none());
                 assert!(ui.render_text(false).contains("Pairing required"));
                 return;
             }
@@ -148,14 +147,6 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
                 wait(&mut ui);
                 return;
             }
-            tx.send(String::new()).unwrap();
-            if case == Case::Restored {
-                task.join().unwrap();
-                wait(&mut ui);
-                assert!(ui.pairing().is_none());
-                return;
-            }
-            host::wait_for(&mut ui, |u| u.pairing().is_some());
             let (_, pin) = ui.pairing().unwrap();
             assert!(pin.len() == 4 && pin.bytes().all(|c| c.is_ascii_digit()));
             tx.send(pin.to_owned()).unwrap();
@@ -242,7 +233,6 @@ fn changed_link_cannot_publish_a_new_or_replacement_pin_after_server_acceptance(
                     ui.input(key).unwrap();
                 }
             }
-            host::wait_for(&mut ui, |u| u.pairing().is_some());
             let (_, pin) = ui.pairing().unwrap();
             assert!(pin.len() == 4 && pin.bytes().all(|c| c.is_ascii_digit()));
             tx.send(pin.to_owned()).unwrap();

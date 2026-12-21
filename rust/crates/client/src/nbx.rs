@@ -37,6 +37,7 @@ mod live {
     };
 
     extern "C" {
+        fn artemis_nx_available() -> bool;
         fn artemis_set_adaptive_buffer(enabled: bool);
         fn artemis_nbx_query(ip: u32, playing: bool, info: *mut Info) -> bool;
     }
@@ -52,6 +53,47 @@ mod live {
     impl Drop for BufferMode {
         fn drop(&mut self) {
             unsafe { artemis_set_adaptive_buffer(false) };
+        }
+    }
+
+    // Never wait on system IPC from a UI frame. A blocked or exited
+    // worker loses its positive result after two missed refreshes.
+    pub(crate) struct Availability {
+        stop: mpsc::Sender<()>,
+        result: std::sync::Arc<Mutex<Option<std::time::Instant>>>,
+    }
+
+    impl Availability {
+        pub(crate) fn watch() -> Self {
+            let (stop, wait) = mpsc::channel();
+            let result = std::sync::Arc::new(Mutex::new(None));
+            let sample = result.clone();
+            let _ = std::thread::Builder::new()
+                .name("nx-status".into())
+                .spawn(move || loop {
+                    let ready = unsafe { artemis_nx_available() };
+                    if let Ok(mut value) = sample.lock() {
+                        *value = ready.then(std::time::Instant::now);
+                    }
+                    if !matches!(
+                        wait.recv_timeout(Duration::from_secs(2)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        break;
+                    }
+                });
+            Self { stop, result }
+        }
+
+        pub(crate) fn ready(&self) -> bool {
+            self.result.try_lock().ok().is_some_and(|sample| {
+                sample.is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+            })
+        }
+    }
+    impl Drop for Availability {
+        fn drop(&mut self) {
+            let _ = self.stop.send(());
         }
     }
 

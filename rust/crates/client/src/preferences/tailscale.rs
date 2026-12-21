@@ -171,18 +171,14 @@ fn change(lib: &Library, screen: &mut impl Surface, protected: bool, remove: boo
     })
 }
 
-fn options(
-    lib: &Library,
-    screen: &mut impl Surface,
-    qr: bool,
-) -> Ui<(Launch, Option<LoginHandle>)> {
+fn options(lib: &Library, screen: &mut impl Surface) -> Ui<(Launch, Option<LoginHandle>)> {
     loop {
         let home = lib.home().to_owned();
         let state = work(lib, screen, move || artemis_tsnx::saved_protection(&home))?;
         let mut rows = vec![
-            if state.is_some() { "Connect with saved login" } else { "Use auth key file" },
+            "Use key file or saved device",
             "Enter a one-time key",
-            "Sign in with QR code or browser",
+            "Sign in with browser or QR",
         ];
         let title = match state {
             Some(Protection::Passphrase) => {
@@ -195,27 +191,7 @@ fn options(
             }
             None => "Tailscale / New device",
         };
-        if state.is_some() {
-            rows.push("Sign out of Tailscale");
-        }
-        let method = if qr {
-            if state.is_some() { 0 } else { 2 }
-        } else {
-            choose(lib, screen, title, &rows)?
-        };
-        if state.is_some() && method == rows.len() - 1 {
-            if choose(
-                lib,
-                screen,
-                "Remove the saved Tailscale login from this Switch?",
-                &["Cancel", "Sign out and forget login"],
-            )? == 1 {
-                let home = lib.home().to_owned();
-                work(lib, screen, move || artemis_tsnx::forget_login(&home))?;
-            }
-            return Err(Stop::Back);
-        }
-        let (mut launch, handle) = match method {
+        let (mut launch, handle) = match choose(lib, screen, title, &rows)? {
             0 => (Launch::default(), None),
             1 => {
                 let key = secret(screen, "One-time Tailscale key")?;
@@ -281,7 +257,7 @@ trait Challenge {
     fn status(&self) -> LoginStatus;
     fn take_url(&self) -> Option<Zeroizing<String>>;
 }
-const SCAN: &str = "Scan with your phone to sign in to Tailscale";
+const SCAN: &str = "Tailscale / Scan privately";
 impl Challenge for LoginHandle {
     fn status(&self) -> LoginStatus {
         LoginHandle::status(self)
@@ -295,7 +271,6 @@ fn approve(
     lib: &Library,
     screen: &mut impl Surface,
     handle: &impl Challenge,
-    mut show_first_qr: bool,
     mut open: impl FnMut(&str) -> bool,
 ) -> Ui<()> {
     let mut view = page(lib, "Tailscale / Requesting sign-in", &["Cancel"]);
@@ -319,17 +294,6 @@ fn approve(
                             "Show private QR code",
                         ],
                     );
-                    // Only the explicit QR shortcut grants permission, once.
-                    // A replacement challenge always needs a fresh selection.
-                    if std::mem::take(&mut show_first_qr) && handle.status() == LoginStatus::Waiting
-                    {
-                        view.title = if view.set_qr(url.as_deref().map(String::as_str)) {
-                            SCAN
-                        } else {
-                            "QR unavailable. Choose another option."
-                        }
-                        .into();
-                    }
                     show(screen, &view)?;
                     continue;
                 }
@@ -383,7 +347,7 @@ fn approve(
     }
 }
 
-fn connect(lib: &mut Library, screen: &mut impl Surface, qr: bool) -> Ui<()> {
+fn connect(lib: &mut Library, screen: &mut impl Surface) -> Ui<()> {
     // A prior selection may still own state.bin. Wait for its worker to join
     // before inspecting or rewriting the identity, even on a fast reconnect.
     if lib.mesh.pending() || lib.mesh.status().active_provider.is_some() {
@@ -397,12 +361,12 @@ fn connect(lib: &mut Library, screen: &mut impl Surface, qr: bool) -> Ui<()> {
             }
         }
     }
-    let (launch, handle) = options(lib, screen, qr)?;
+    let (launch, handle) = options(lib, screen)?;
     lib.mesh
         .connect_tailscale(&lib.settings.global, launch)
         .map_err(|_| Stop::Error("Cannot start Tailscale"))?;
     if let Some(handle) = handle {
-        if let Err(reason) = approve(lib, screen, &handle, qr, browser) {
+        if let Err(reason) = approve(lib, screen, &handle, browser) {
             handle.cancel();
             let _ = lib.mesh_effect(&Effect::Disconnect);
             return Err(reason);
@@ -411,8 +375,8 @@ fn connect(lib: &mut Library, screen: &mut impl Surface, qr: bool) -> Ui<()> {
     Ok(())
 }
 
-pub(super) fn run(lib: &mut Library, screen: &mut impl Surface, qr: bool) -> Result<bool> {
-    match connect(lib, screen, qr) {
+pub(super) fn run(lib: &mut Library, screen: &mut impl Surface) -> Result<bool> {
+    match connect(lib, screen) {
         Ok(()) | Err(Stop::Back) => Ok(true),
         Err(Stop::Exit) => Ok(false),
         Err(Stop::Error(message)) => Err(message.into()),

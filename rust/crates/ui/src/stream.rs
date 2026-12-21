@@ -276,10 +276,12 @@ impl Stream<'_> {
                         .collect::<Vec<_>>(),
                 )
             }
-            AdaptiveSocketBuffer => toggle(
-                "artemis/settings/adaptive_socket_buffer",
-                p.adaptive_socket_buffer,
-            ),
+            AdaptiveSocketBuffer => Row::new(
+                f,
+                F("Adaptive socket buffer"),
+                Control::Toggle(p.adaptive_socket_buffer && self.caps.external_nx),
+            )
+            .enabled(self.caps.external_nx),
             PacketSize => Row::choice(
                 f,
                 "artemis/settings/packet_size",

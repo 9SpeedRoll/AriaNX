@@ -161,11 +161,7 @@ fn leaving_add_host_drops_discovery_data_before_returning_on_another_network() {
         }],
     );
     browser.prepare_switch(m, true);
-    let page = browser.display(m, "");
-    assert_eq!(page.rows.len(), 4);
-    for prefix in ["Tailscale", "LAN"] {
-        assert!(page.rows.iter().any(|row| row.label.starts_with(prefix)));
-    }
+    assert_eq!(browser.display(m, "").rows.len(), 4);
     assert_eq!(
         browser.touch(Action::Tab(0), m),
         Some(Effect::InspectHost(0))
@@ -523,7 +519,7 @@ fn wake_checks_override_without_rendering_secure_on_secret() {
     let mut f = Fixture::new();
     let mut ui = Browser::default();
     assert_eq!(ui.input(L, f.model()), None);
-    assert!(ui.render(f.model()).contains("Open Addresses"));
+    assert!(ui.render(f.model()).contains("valid MAC"));
     f.wol.set(
         "pc.local",
         WakeOnLanOverride {

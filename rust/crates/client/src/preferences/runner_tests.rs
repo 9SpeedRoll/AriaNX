@@ -519,26 +519,6 @@ fn token_never_enables_publishing_in_local_builds() {
 }
 
 #[test]
-fn local_log_reader_opens_at_latest_attempt_after_redacted_history() {
-    let fixture = Test::new("log-tail");
-    let old = "[2026-12-21 14:21:02] [INFO] [Stream] <redacted>\n".repeat(30);
-    let latest = "[2026-12-21 14:26:50] [INFO] [Stream] Pairing attempt 0 PC check failed last_stage=HTTP transport elapsed_ms=27\n";
-    fs::write(fixture.lib.home().join("stream_diag.log"), format!("{old}{latest}")).unwrap();
-    fs::write(fixture.lib.home().join("vpn.log"), format!("{old}latest VPN event\n")).unwrap();
-    let mut logging = Logging::open(&fixture.lib).unwrap();
-    let menu = Preferences::settings(&fixture.lib).unwrap();
-    let mut reader = Reader::logs(logging.review("1").unwrap()).unwrap();
-    let page = reader.display(&menu.menu);
-    let text = page.rows.iter().map(|r| r.label.as_str()).collect::<String>();
-    assert!(text.ends_with(latest.trim_end()));
-    assert!(reader.respond(Command::PageUp));
-    assert!(reader.display(&menu.menu).rows.iter().any(|r| r.label.contains("<redacted>")));
-    assert!(reader.touch(Action::Tab(1)));
-    let page = reader.display(&menu.menu);
-    assert_eq!(page.rows[page.selected].label, "latest VPN event");
-}
-
-#[test]
 fn clear_requires_separate_unambiguous_confirmation_and_honors_swaps() {
     let mut fixture = Test::new("logging-clear");
     fixture.lib.settings.stream.swap_ui_xy = true;
@@ -604,7 +584,7 @@ fn dirty_mesh_status_refreshes_the_visible_page_before_next_input() {
     };
     let mut menu = Preferences::settings_with(&fixture.lib, caps, "en-US").unwrap();
     menu.menu_mut().select_tab(2);
-    let status = "Connection";
+    let status = menu.menu.text("settings/wireguard_status").to_owned();
     let detail = |menu: &Preferences| {
         menu.display()
             .rows
@@ -638,7 +618,7 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
     let mut menu = Preferences::settings_with(&fixture.lib, caps, "en-US").unwrap();
     let mut w = FakeWindow::new([
         Action::Tab(2),
-        Action::Adjust(1, 1),
+        Action::Adjust(0, 1),
         Action::Back,
         Action::Confirm,
     ]);
@@ -659,7 +639,7 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
         Action::Activate(0),
         Action::Activate(2),
         Action::Tab(2),
-        Action::Adjust(1, 1),
+        Action::Adjust(0, 1),
         Action::Buttons(1 << 10),
     ]);
     let mut called = false;

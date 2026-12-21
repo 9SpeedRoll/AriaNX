@@ -7,88 +7,22 @@ use std::{
 };
 use tsnx_core::netstack::{NetError, Netstack, SockId};
 
-// Bounded metadata only. Never retain URLs, certificates or PINs.
-static TRACE: std::sync::Mutex<std::collections::VecDeque<String>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
-
-pub fn take_tcp_trace() -> std::collections::VecDeque<String> {
-    TRACE.try_lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
-}
-
-// Match the libnx socket workaround in TsLwipRelay.cpp. Never issue
-// speculative accepts or reads on Horizon, even on nonblocking sockets.
-#[cfg(target_os = "horizon")]
-fn readable(socket: &impl std::os::fd::AsRawFd) -> Result<bool, ()> {
-    extern "C" {
-        fn artemis_tsnx_readable(fd: i32) -> i32;
-    }
-    // SAFETY: the borrowed socket stays live throughout this zero-timeout poll.
-    match unsafe { artemis_tsnx_readable(socket.as_raw_fd()) } {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err(()),
-    }
-}
-
-#[cfg(not(target_os = "horizon"))]
-fn readable<T>(_: &T) -> Result<bool, ()> {
-    Ok(true)
-}
-
 struct Stream {
-    port: u16,
-    sent: usize,
-    received: usize,
-    opened: Instant,
     socket: TcpStream,
     overlay: SockId,
     upload: Vec<u8>,
     download: Vec<u8>,
-    connected: bool,
     local_eof: bool,
     remote_eof: bool,
     last: Instant,
 }
 
 impl Stream {
-    fn trace(&self, event: &str) {
-        if let Ok(mut q) = TRACE.try_lock() {
-            if q.len() >= 96 {
-                q.pop_front();
-            }
-            q.push_back(format!(
-                "TS TCP {:?} port={} {} ms={} tx={} rx={} local_fin={} remote_fin={}",
-                self.overlay, self.port, event, self.opened.elapsed().as_millis(),
-                self.sent, self.received, self.local_eof, self.remote_eof
-            ));
-        }
-    }
     fn pump(&mut self, net: &mut Netstack, buf: &mut [u8]) -> bool {
         if self.last.elapsed() > Duration::from_secs(300) {
             return false;
         }
-        // The loopback client can write and half-close before the virtual
-        // three-way handshake finishes. Do not deliver FIN in SYN-SENT.
-        if !self.connected {
-            let ready = net.readiness(self.overlay);
-            if !ready.writable && !ready.readable {
-                return !ready.hup && self.last.elapsed() < Duration::from_secs(20);
-            }
-            self.connected = true;
-            self.trace("connected");
-        }
-        let read_local = if self.upload.is_empty() && !self.local_eof {
-            match readable(&self.socket) {
-                Ok(ready) => ready,
-                Err(()) => {
-                    self.trace("poll-failed");
-                    return false;
-                }
-            }
-        } else {
-            false
-        };
-        if read_local {
+        if self.upload.is_empty() && !self.local_eof {
             match self.socket.read(buf) {
                 Ok(0) => {
                     self.local_eof = true;
@@ -97,7 +31,7 @@ impl Stream {
                     }
                 }
                 Ok(n) => self.upload.extend_from_slice(&buf[..n]),
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(_) => return false,
             }
         }
@@ -105,29 +39,19 @@ impl Stream {
             match net.send(self.overlay, &self.upload) {
                 Ok(n) => {
                     self.upload.drain(..n);
-                    self.sent += n;
-                    if self.sent <= 8192 {
-                        self.trace("queued");
-                    }
                     self.last = Instant::now();
                 }
                 Err(NetError::WouldBlock) => {}
                 Err(_) => return false,
             }
         }
-        if self.download.is_empty() && !self.remote_eof && net.readiness(self.overlay).readable {
+        if self.download.is_empty() && !self.remote_eof {
             match net.recv(self.overlay, buf) {
                 Ok(0) => {
                     self.remote_eof = true;
                     let _ = self.socket.shutdown(Shutdown::Write);
                 }
-                Ok(n) => {
-                    self.download.extend_from_slice(&buf[..n]);
-                    self.received += n;
-                    if self.received == n {
-                        self.trace("reply");
-                    }
-                }
+                Ok(n) => self.download.extend_from_slice(&buf[..n]),
                 Err(NetError::WouldBlock) => {}
                 Err(_) => return false,
             }
@@ -139,7 +63,7 @@ impl Stream {
                     self.download.drain(..n);
                     self.last = Instant::now();
                 }
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(_) => return false,
             }
         }
@@ -221,7 +145,6 @@ impl Relay {
     pub fn stop(&mut self, net: &mut Netstack) {
         self.release(net, 0);
         for stream in self.streams.drain(..) {
-            stream.trace("route-stop");
             net.abort(stream.overlay);
         }
     }
@@ -230,7 +153,7 @@ impl Relay {
             let remote = SocketAddr::from((self.host, m.remote));
             match listener {
                 Listener::Tcp(server) => {
-                    if self.streams.len() >= 16 || readable(server) != Ok(true) {
+                    if self.streams.len() >= 16 {
                         continue;
                     }
                     let Ok((socket, src)) = server.accept() else {
@@ -241,22 +164,15 @@ impl Relay {
                     }
                     let _ = socket.set_nodelay(true);
                     if let Ok(overlay) = net.tcp_connect(remote) {
-                        let stream = Stream {
-                            port: m.remote,
-                            sent: 0,
-                            received: 0,
-                            opened: Instant::now(),
+                        self.streams.push(Stream {
                             socket,
                             overlay,
                             upload: vec![],
                             download: vec![],
-                            connected: false,
                             local_eof: false,
                             remote_eof: false,
                             last: Instant::now(),
-                        };
-                        stream.trace("accepted");
-                        self.streams.push(stream);
+                        });
                     }
                 }
                 Listener::Udp {
@@ -265,9 +181,6 @@ impl Relay {
                     client,
                 } => {
                     for _ in 0..64 {
-                        if readable(socket) != Ok(true) {
-                            break;
-                        }
                         match socket.recv_from(&mut self.buf) {
                             Ok((n, src)) if src.ip().is_loopback() => {
                                 if net.udp_send_to(*overlay, &self.buf[..n], remote).is_ok() {
@@ -318,7 +231,6 @@ impl Relay {
             if s.pump(net, &mut self.buf[..16384]) {
                 true
             } else {
-                s.trace("closed");
                 net.close(s.overlay);
                 false
             }
@@ -519,50 +431,6 @@ mod tests {
         relay.stop(&mut a);
         assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok());
     }
-    #[test]
-    fn back_to_back_tcp_requests_keep_the_final_reply_after_fin() {
-        let (mut a, mut b) = (stack(2), stack(3));
-        let reserve = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = reserve.local_addr().unwrap().port();
-        drop(reserve);
-        let mut relay = Relay::new(Ipv4Addr::new(127, 0, 0, 3));
-        let m = Mapping { protocol: Protocol::Tcp, local: port, remote: port };
-        relay.bind(&mut a, &[m]).unwrap();
-        let server = b.tcp_listen(port, 4).unwrap();
-        let mut tick = 0;
-        for value in 1..=8 {
-            let mut local = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-            local.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-            local.write_all(&[value]).unwrap();
-            local.shutdown(Shutdown::Write).unwrap();
-            let mut accepted = None;
-            let mut sent = false;
-            for _ in 0..100 {
-                tick += 1;
-                relay.pump(&mut a);
-                exchange(&mut a, &mut b, tick);
-                if accepted.is_none() {
-                    accepted = b.tcp_accept(server).ok().map(|p| p.0);
-                }
-                if let Some(id) = accepted {
-                    let mut byte = [0];
-                    if !sent && b.recv(id, &mut byte) == Ok(1) {
-                        assert_eq!(byte, [value]);
-                        assert_eq!(b.send(id, &[value; 2048]).unwrap(), 2048);
-                        b.shutdown_write(id).unwrap();
-                        sent = true;
-                    }
-                }
-            }
-            let mut reply = Vec::new();
-            local.read_to_end(&mut reply).unwrap();
-            assert_eq!(reply, vec![value; 2048]);
-            b.close(accepted.unwrap());
-            assert!(relay.streams.is_empty());
-        }
-        relay.stop(&mut a);
-    }
-
     #[test]
     fn tcp_virtual_stack_carries_both_directions() {
         let (mut a, mut b) = (stack(2), stack(3));

@@ -275,13 +275,7 @@ impl Browser {
                     Row::Candidate(i) => {
                         let c = &self.candidates[i];
                         item.detail = label(&c.target_address, 260);
-                        let route = if c.is_direct() {
-                            "LAN"
-                        } else if c.provider_id.eq_ignore_ascii_case("tailscale") {
-                            "Tailscale"
-                        } else {
-                            &c.provider_id
-                        };
+                        let route = if c.is_direct() { "LAN" } else { &c.provider_id };
                         format!("{}  {}", label(route, 32), label(&c.display_name, 96))
                     }
                     Row::Connect => {
@@ -299,10 +293,6 @@ impl Browser {
                     Row::Endpoint(_, title) => title.into(),
                     Row::CheckHost => "Check host".into(),
                     Row::Wake => "Wake on LAN".into(),
-                    Row::WakeMac => {
-                        item.detail = self.wake_mac(model);
-                        "Wake-on-LAN MAC".into()
-                    }
                     Row::Pair => "Pair again".into(),
                     Row::ImportSettings(source) => source.directory().into(),
                     Row::ImportIdentity(source) => {

@@ -276,7 +276,6 @@ pub fn serve_forgotten(
     client_pem: &[u8],
     rotated: bool,
     restored: bool,
-    sunshine_401: bool,
     retry: std::sync::mpsc::Receiver<String>,
 ) {
     let port = https.local_addr().unwrap().port();
@@ -284,27 +283,19 @@ pub fn serve_forgotten(
     let client = CertificateDer::from_pem_slice(client_pem).unwrap();
     let config = tls_config(server, &client);
     info(&mut accept(&http), port, false, ANONYMOUS);
-    let check = |paired: bool| {
+    info(&mut accept(&http), port, false, ANONYMOUS);
+    let check = |paired| {
         if rotated {
             let mut switched = tls(&https, &config);
             assert!(switched.read(&mut [0; 1]).is_err());
             assert!(switched.conn.peer_certificates().is_none());
         } else {
             let expected = https::client_id(client_pem);
-            let mut socket = tls(&https, &config);
-            if sunshine_401 && !paired {
-                request(&mut socket, "serverinfo", &expected);
-                let xml = r#"<root status_code="401" status_message="The client is not authorized. Certificate verification failed."/>"#;
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}", xml.len()).unwrap();
-                socket.flush().unwrap();
-            } else {
-                info(&mut socket, port, paired, &expected);
-            }
+            info(&mut tls(&https, &config), port, paired, &expected);
         }
     };
     check(false);
-    // The user must approve the retry before host preflight starts.
-    let Ok(_) = retry.recv_timeout(std::time::Duration::from_secs(15)) else {
+    let Ok(pin) = retry.recv_timeout(std::time::Duration::from_secs(15)) else {
         return;
     };
     info(&mut accept(&http), port, false, ANONYMOUS);
@@ -313,9 +304,6 @@ pub fn serve_forgotten(
     if restored {
         return;
     }
-    let pin = retry
-        .recv_timeout(std::time::Duration::from_secs(15))
-        .unwrap();
     let (retried, id) = exchange(&http, server, &pin);
     assert_eq!(retried, client);
     let mut confirmation = tls(&https, &config);
@@ -333,16 +321,19 @@ pub fn serve_add_or_pair(
     retry: std::sync::mpsc::Receiver<String>,
 ) {
     let port = https.local_addr().unwrap().port();
-    info(&mut accept(&http), port, false, ANONYMOUS);
-    if let Some(client) = previous {
+    if previous.is_none() {
         info(&mut accept(&http), port, false, ANONYMOUS);
-        let mut switched = tls(&https, &tls_config(server, &client));
-        assert!(switched.read(&mut [0; 1]).is_err());
-        assert!(switched.conn.peer_certificates().is_none());
     }
     let pin = retry
         .recv_timeout(std::time::Duration::from_secs(15))
         .unwrap();
+    info(&mut accept(&http), port, false, ANONYMOUS);
+    info(&mut accept(&http), port, false, ANONYMOUS);
+    if let Some(client) = previous {
+        let mut switched = tls(&https, &tls_config(server, &client));
+        assert!(switched.read(&mut [0; 1]).is_err());
+        assert!(switched.conn.peer_certificates().is_none());
+    }
     let (client, id) = exchange(&http, server, &pin);
     let config = tls_config(server, &client);
     let mut confirmation = tls(&https, &config);
@@ -403,7 +394,7 @@ pub fn guard_repair(
     assert!(http.accept().is_err());
 }
 
-pub(super) fn wait_for(ui: &mut Console, mut ready: impl FnMut(&mut Console) -> bool) {
+fn wait_for(ui: &mut Console, mut ready: impl FnMut(&mut Console) -> bool) {
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
@@ -429,7 +420,6 @@ fn show_pin(ui: &mut Console, http: &TcpListener, port: u16, physical: u64) -> S
     assert!(matches!(ui.take_action(), Some(Action::Keyboard { .. })));
     ui.text(Some(&address)).unwrap();
     info(&mut accept(http), port, false, ANONYMOUS);
-    // The next request must be /pair. No second HTTP probe is served.
     wait_for(ui, |u| u.pairing().is_some());
     let page = ui.graphical_page();
     let prompt = page.pairing.expect("missing graphical PIN dialog");
@@ -439,6 +429,8 @@ fn show_pin(ui: &mut Console, http: &TcpListener, port: u16, physical: u64) -> S
     assert!(ui
         .pairing()
         .is_some_and(|(host, code)| host == address && code == prompt.pin));
+    info(&mut accept(http), port, false, ANONYMOUS);
+    info(&mut accept(http), port, false, ANONYMOUS);
     prompt.pin
 }
 
@@ -468,23 +460,17 @@ fn graphical_cancel_while_waiting_for_host_does_not_save_or_prompt_again() {
         .is_some_and(|p| p.pin == pin && p.back == 'A'));
     press(&mut ui, A);
     assert!(ui.graphical_page().pairing.is_none());
-    // Keep the original response open until the client initiates cleanup.
-    let start = std::time::Instant::now();
-    let mut cleanup = accept(&http);
-    assert!(start.elapsed() < std::time::Duration::from_secs(2));
     drop(waiting);
+    let mut cleanup = accept(&http);
     request(&mut cleanup, "unpair", &id);
     reply(&mut cleanup, "<paired>0</paired>");
     let mut events = Vec::new();
     wait_for(&mut ui, |u| {
         events.extend(u.pairing_events());
-        events.len() >= 5
+        events.len() >= 2
     });
-    assert!(events[0].ends_with("PC check started"));
-    assert!(events[1].contains("PC check completed"));
-    assert!(events[2..] == [
+    assert!(events == [
         "Pairing attempt 1 source=Add",
-        "Pairing attempt 1 Cancel signalled stage=requesting certificate reply_lost=false cleanup_requested=false",
         "Pairing attempt 1 stage=requesting certificate reply_lost=false cleanup_requested=true result=cancelled",
     ]);
     for _ in 0..24 {
@@ -608,11 +594,8 @@ fn add_and_reopen(client_only: bool) {
         .list()
         .get(selected)
         .is_some_and(|host| host.hostname == "Fixture"));
-    let events = ui.pairing_events().collect::<Vec<_>>();
-    assert!(events[0].ends_with("PC check started"));
-    assert!(events[1].contains("PC check completed"));
     assert!(
-        events[2..] ==
+        ui.pairing_events().collect::<Vec<_>>() ==
         [
             "Pairing attempt 1 source=Add",
             "Pairing attempt 1 stage=verified reply_lost=false cleanup_requested=false result=saving",
@@ -702,7 +685,7 @@ fn add_and_reopen(client_only: bool) {
             assert!(page.pairing.is_none());
             page.rows[0].label == "Connect  /  Ready"
         });
-        assert!(ui.pairing_events().all(|e| e.contains("PC check")) && ui.take_action().is_none());
+        assert!(ui.pairing_events().next().is_none() && ui.take_action().is_none());
         connect(&mut ui);
         drop(ui);
         fs::remove_dir_all(home).unwrap();
@@ -738,16 +721,10 @@ fn add_and_reopen(client_only: bool) {
         u.render_text(false).contains("Verifying host certificate")
     });
     assert!(ui.pairing().is_none());
+    info(&mut accept(&http), port, false, ANONYMOUS);
     info(&mut tls(&https, &config), port, true, &id);
-    wait_for(&mut ui, |u| {
-        u.render_text(false).contains("Host address saved")
-    });
+    wait_for(&mut ui, |u| u.render_text(false).ends_with("Saved host"));
     assert_eq!(ui.library_mut().hosts.list().len(), 1);
-    let events = ui.pairing_events().collect::<Vec<_>>();
-    assert!(events
-        .iter()
-        .any(|e| e.contains("checking saved certificate")));
-    assert!(!events.iter().any(|e| e.contains("requesting certificate")));
     connect(&mut ui);
     drop(ui);
     fs::remove_dir_all(home).unwrap();

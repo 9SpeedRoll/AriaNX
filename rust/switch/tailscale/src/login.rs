@@ -14,11 +14,6 @@ pub(crate) fn store(root: &Path) -> StateStore {
     StateStore(root.join("tailscale/state.bin"))
 }
 
-/// Only after the provider stops. Keep separately configured auth keys.
-pub fn forget_login(root: &Path) -> Result<(), &'static str> {
-    store(root).remove()
-}
-
 /// Inspect on a worker before deciding whether to request a passphrase.
 pub fn saved_protection(root: &Path) -> Result<Option<Protection>, &'static str> {
     store(root).saved_protection()

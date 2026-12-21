@@ -25,7 +25,11 @@ static bool probe_provider(const char* service, bool tailscale, u32 ip, bool pla
     bool ok = false;
     const bool routing = R_SUCCEEDED(rc) && status[1] == 3 && (status[5] & 9) == 1 &&
                          !status[8] && status[2] && status[2] != ip;
-    if (routing && tailscale) {
+    if (!info) {
+        // Menu availability checks only need command 0. Stream startup
+        // separately verifies the destination before applying the policy.
+        ok = routing && (tailscale ? status[0] == 3 : status[0] >= 6);
+    } else if (routing && tailscale) {
         // tsnx:ctl v3 has no per-address lookup. Limit the fallback to
         // connected, routing, non-stalled Tailscale and CGNAT destinations.
         if (status[0] == 3 && (ip & 0xc0ffu) == 0x4064u) {
@@ -38,6 +42,14 @@ static bool probe_provider(const char* service, bool tailscale, u32 ip, bool pla
     }
     serviceClose(&s);
     return ok;
+}
+
+bool artemis_nx_available(void) {
+    if (R_FAILED(smInitialize())) return false;
+    bool ready = probe_provider("nbx:ctl", false, 0, false, 0) ||
+                 probe_provider("tsnx:ctl", true, 0, false, 0);
+    smExit();
+    return ready;
 }
 
 bool artemis_nbx_query(u32 ip, bool playing, NbxStreamInfo* info) {

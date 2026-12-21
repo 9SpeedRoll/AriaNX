@@ -97,13 +97,6 @@ impl Desktop {
             connect_timeout_ms: request.connect_timeout_ms,
             max_response_bytes: request.max_response_bytes,
         };
-        let interruptible;
-        let backend = if let Some(token) = cancel {
-            interruptible = backend.interruptible(token.interrupt.clone());
-            &interruptible
-        } else {
-            backend
-        };
         let cancelled = || cancel.is_some_and(crate::pair::Cancellation::cancelled);
         Ok(match (ip, cancel) {
             (Some(ip), _) => backend.send_resolved(request, ip, cancel.map(|_| &cancelled as _))?,

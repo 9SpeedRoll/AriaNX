@@ -630,3 +630,32 @@ fn translated_text_is_clipped_and_terminal_safe() {
         assert!(bytes.lines().count() <= n && bytes.lines().all(|line| line.len() <= w));
     }
 }
+
+#[test]
+fn adaptive_buffer_tracks_external_nx_in_both_menus() {
+    let mut h = Harness::new("nx-availability");
+    let id = h.p.create("Test", Some(&h.s.stream));
+    h.p.select_for_host("host", &id);
+    let mut profile = h.profiles();
+    h.stay(&mut profile, [Edit]);
+    for mut m in [h.settings(), profile] {
+        let index = m
+            .view()
+            .rows
+            .iter()
+            .position(|r| r.title == "Adaptive socket buffer")
+            .unwrap();
+        assert!(!m.view().rows[index].enabled);
+        assert!(!m.focus_row(index));
+        assert!(m.set_external_nx(true));
+        assert!(m.view().rows[index].enabled);
+        assert!(m.focus_row(index));
+        assert_eq!(m.focused_field(), Some(AdaptiveSocketBuffer));
+        let saved = m.view().rows[index].value.clone();
+        assert!(m.set_external_nx(false));
+        assert!(!m.view().rows[index].enabled);
+        assert_ne!(m.focused_field(), Some(AdaptiveSocketBuffer));
+        assert!(m.set_external_nx(true));
+        assert_eq!(m.view().rows[index].value, saved);
+    }
+}

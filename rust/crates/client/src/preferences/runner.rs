@@ -256,6 +256,8 @@ fn drive_with_sidebar<S: Surface>(
     // The browser owns the surface across Back, Save and applet errors.
     let mut page = sidebar.display(menu);
     let clock = std::time::Instant::now();
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    let nx = crate::nbx::Availability::watch();
     let mut hold = SliderHold::default();
     loop {
         if !screen.show_page(&page) {
@@ -267,6 +269,10 @@ fn drive_with_sidebar<S: Surface>(
             }
         }
         let outcome = loop {
+            #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+            if menu.menu_mut().set_external_nx(nx.ready()) {
+                break Outcome::Stay;
+            }
             if library.poll_mesh()? {
                 menu.menu_mut().set_mesh_status(library.mesh.status());
                 break Outcome::Stay;
@@ -350,21 +356,6 @@ fn drive_with_sidebar<S: Surface>(
                     return Ok(false);
                 }
             }
-            #[cfg(feature = "switch-tailscale")]
-            Outcome::Effect(Effect::Action(field @ (Field::TailscaleConnect | Field::Connect)))
-                if library.mesh.capabilities().tailscale =>
-            {
-                if !tailscale::run(library, screen, field == Field::TailscaleConnect)? {
-                    return Ok(false);
-                }
-                library.poll_mesh()?;
-                menu.menu_mut().set_mesh_status(library.mesh.status());
-            }
-            Outcome::Effect(Effect::Disconnect) => {
-                library.mesh_effect(&Effect::Disconnect)?;
-                library.poll_mesh()?;
-                menu.menu_mut().set_mesh_status(library.mesh.status());
-            }
             Outcome::Effect(effect) => {
                 if !handle(effect, library, screen)? {
                     return Ok(false);
@@ -376,23 +367,12 @@ fn drive_with_sidebar<S: Surface>(
                 }
                 // Settings were committed before Saved. A restart notice must
                 // not suppress a later VPN selection in the same transaction.
-                let stay_on_mesh = effects.iter().any(|action| {
-                    matches!(action, Effect::Connect(4) | Effect::Action(Field::TailscaleConnect))
-                        || (matches!(action, Effect::Disconnect)
-                            && library.mesh.status().active_provider == Some(4))
-                });
                 let mut failure = None;
                 for action in effects {
                     let result = match action {
                         #[cfg(feature = "switch-tailscale")]
                         Effect::Connect(4) if library.mesh.capabilities().tailscale => {
-                            tailscale::run(library, screen, false)
-                        }
-                        #[cfg(feature = "switch-tailscale")]
-                        Effect::Action(Field::TailscaleConnect)
-                            if library.mesh.capabilities().tailscale =>
-                        {
-                            tailscale::run(library, screen, true)
+                            tailscale::run(library, screen)
                         }
                         Effect::Connect(_) | Effect::Disconnect | Effect::ReconnectNetBird => {
                             library.mesh_effect(&action).map(|_| true)
@@ -413,10 +393,7 @@ fn drive_with_sidebar<S: Surface>(
                 if let Some(error) = failure {
                     return Err(error);
                 }
-                if !stay_on_mesh || !menu.menu_mut().resume_mesh(library.mesh.status()) {
-                    return Ok(true);
-                }
-                menu.saved_theme = library.settings.global.theme;
+                return Ok(true);
             }
         }
         page = sidebar.display(menu);

@@ -174,8 +174,7 @@ fn discard_popup_keeps_sidebar_geometry_and_hides_its_targets() {
     assert_eq!(prompt.tabs, page.tabs);
     assert_eq!(prompt.tab, page.tab);
     assert_eq!(prompt.tab_focus, page.tab_focus);
-    assert!(prompt.save_touch);
-    assert_eq!(prompt.hit_test(640, 353), Some(Action::Buttons(1 << 10)));
+    assert!(!prompt.save_touch);
     assert_eq!(prompt.hit_test(120, 210), None);
     assert_eq!(
         sidebar.route(Action::Buttons(B), &prompt, ui.library_mut()),

@@ -341,15 +341,30 @@ impl Menu {
     pub fn waiting(&self) -> bool {
         self.pending.is_some()
     }
-    /// Inline VPN actions commit settings before opening their own dialogs.
-    pub fn resume_mesh(&mut self, status: MeshStatus) -> bool {
-        if !matches!(self.source, Source::Global { page: Page::Mesh, .. }) {
+    pub fn set_external_nx(&mut self, ready: bool) -> bool {
+        if self.caps.external_nx == ready {
             return false;
         }
-        self.closed = false;
-        self.set_mesh_status(status);
-        true
+        self.caps.external_nx = ready;
+        if let Source::Host {
+            editor: Some(editor),
+            ..
+        } = &mut self.source
+        {
+            editor.set_external_nx(ready);
+        }
+        if self
+            .panel
+            .rows
+            .iter()
+            .any(|row| matches!(row.op, Op::Field(Field::AdaptiveSocketBuffer)))
+        {
+            self.form(self.focused_field());
+            return true;
+        }
+        false
     }
+
     pub fn set_mesh_status(&mut self, status: MeshStatus) {
         self.mesh = status;
         if matches!(
