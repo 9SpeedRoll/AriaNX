@@ -82,6 +82,46 @@ impl Counters {
     }
 }
 
+/// Cumulative during capture, interval deltas in a completed summary.
+/// A recovery belongs to the interval in which its next frame arrives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CadenceCounters {
+    pub rtp_intervals: u64,
+    pub rtp_ticks: u64,
+    pub assembly_intervals: u64,
+    pub assembly_delays: u64,
+    pub recovered_runs: u64,
+    pub quick_runs: u64,
+    pub received_by_first: u64,
+    pub decoded_by_first: u64,
+    pub scheduled_holds: u64,
+}
+
+impl CadenceCounters {
+    pub fn rtp_fps(self) -> Option<f64> {
+        (self.rtp_ticks != 0 && self.rtp_intervals != 0)
+            .then(|| 90_000.0 * self.rtp_intervals as f64 / self.rtp_ticks as f64)
+    }
+
+    fn delta(self, first: Self) -> Self {
+        Self {
+            rtp_intervals: self.rtp_intervals.saturating_sub(first.rtp_intervals),
+            rtp_ticks: self.rtp_ticks.saturating_sub(first.rtp_ticks),
+            assembly_intervals: self
+                .assembly_intervals
+                .saturating_sub(first.assembly_intervals),
+            assembly_delays: self.assembly_delays.saturating_sub(first.assembly_delays),
+            recovered_runs: self.recovered_runs.saturating_sub(first.recovered_runs),
+            quick_runs: self.quick_runs.saturating_sub(first.quick_runs),
+            received_by_first: self
+                .received_by_first
+                .saturating_sub(first.received_by_first),
+            decoded_by_first: self.decoded_by_first.saturating_sub(first.decoded_by_first),
+            scheduled_holds: self.scheduled_holds.saturating_sub(first.scheduled_holds),
+        }
+    }
+}
+
 /// Milliseconds from stream start. Missing measurements export as -1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Startup {
@@ -112,6 +152,7 @@ pub struct Sample {
     pub estimated_source_fps: f32,
     /// Cumulative counts at capture time.
     pub counters: Counters,
+    pub cadence: Option<CadenceCounters>,
     pub startup: Startup,
 }
 
@@ -149,6 +190,7 @@ pub struct Summary {
     pub actual_video_mbps: Distribution,
     /// Last sample minus first sample, with independent reset protection.
     pub counters: Counters,
+    pub cadence: Option<CadenceCounters>,
     pub network_drop_percent: f64,
     pub startup: Startup,
     pub stability_score: f64,
@@ -230,6 +272,11 @@ impl Accumulator {
         self.samples.is_empty()
     }
 
+    pub(crate) fn cadence(&self) -> Option<CadenceCounters> {
+        let first = self.samples.first()?.cadence?;
+        Some(self.samples.last()?.cadence?.delta(first))
+    }
+
     pub fn summarize(&self) -> Summary {
         let Some(first) = self.samples.first() else {
             return Summary::default();
@@ -262,6 +309,7 @@ impl Accumulator {
             present_interval_ms: dist(|s| s.present_interval_ms),
             actual_video_mbps: dist(|s| s.actual_video_mbps),
             counters,
+            cadence: self.cadence(),
             network_drop_percent: counters.network_dropped_frames as f64 * 100.0 / total.max(1.0),
             startup: last.startup,
             stability_score: 0.0,

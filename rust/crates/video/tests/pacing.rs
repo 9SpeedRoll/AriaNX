@@ -126,6 +126,10 @@ fn recoveries_count_runs_and_bucket_from_the_last_miss() {
         (s.empty, r.within_2_ms, r.assembled, r.decoded),
         (2, 1, 1, 0)
     );
+    assert_eq!(
+        (r.quick_runs, r.received_by_first, r.decoded_by_first),
+        (0, 0, 0)
+    );
     assert!((r.longest_ms - 18.).abs() < 1e-6);
 }
 
@@ -359,4 +363,29 @@ fn sixty_on_sixty_detects_a_starved_draw_and_resyncs() {
     q.push(21, ms(334), None);
     assert_eq!(q.draw(ms(350), None).unwrap().0, 21);
     assert_eq!(q.stats().resyncs, 2);
+}
+
+#[test]
+fn recovery_attributes_the_first_empty_check_without_replaying_it() {
+    let mut q = FrameQueue::new(3, 60, Pacing::LowLatency);
+    q.push(1, ms(1), None);
+    q.draw(ms(1), None);
+    for (tick, received, decoded, pushed) in [(17, 15, 22, 28), (40, 36, 39, 47), (58, 60, 65, 65)]
+    {
+        assert!(q.draw(ms(tick), None).is_none());
+        q.push(
+            tick,
+            ms(pushed),
+            Some(FrameTiming {
+                network_complete: ms(received),
+                decode_done: ms(decoded),
+            }),
+        );
+        assert_eq!(q.draw(ms(pushed), None).unwrap().0, tick);
+    }
+    let r = q.stats().recoveries;
+    assert_eq!(
+        (r.quick_runs, r.received_by_first, r.decoded_by_first),
+        (2, 2, 1)
+    );
 }

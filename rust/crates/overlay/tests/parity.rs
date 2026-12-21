@@ -504,8 +504,24 @@ fn performance_skips_read_only_rows_and_gates_benchmark_export() {
     assert_eq!(m.focused(), Some(StopBenchmark));
     let mut snapshot = artemis_benchmark::StreamSnapshot::default();
     snapshot.pipeline.first_present = Some(std::time::Duration::ZERO);
+    snapshot.delivery = Some(Default::default());
     m.benchmark.tick(1, Some(&snapshot));
+    snapshot.queue.empty = 7;
+    snapshot.queue.recoveries.within_2_ms = 3;
+    snapshot.queue.recoveries.later = 1;
+    snapshot.queue.recoveries.quick_runs = 2;
     m.benchmark.tick(251, Some(&snapshot));
+    let detail = |title| {
+        m.rows()
+            .into_iter()
+            .find(|r| r.title == title)
+            .unwrap()
+            .detail
+    };
+    assert_eq!(detail("Active source FPS"), "—");
+    assert_eq!(detail("Empty queue checks"), "7");
+    assert_eq!(detail("Decoded within 5 ms"), "2 / 4");
+    assert_eq!(detail("Arrival delays > 5 ms"), "—");
     assert!(m.activate(SaveBenchmark).is_empty());
     assert!(m.activate(ResetBenchmark).is_empty());
     m.press(A);

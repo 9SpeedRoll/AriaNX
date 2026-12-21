@@ -86,6 +86,7 @@ pub struct Metrics {
 
 pub(super) struct Telemetry {
     epoch: Instant,
+    delivery: artemis_video::delivery::Delivery,
     decoder: DecoderStats,
     pipeline: Pipeline,
     metrics: Metrics,
@@ -105,6 +106,7 @@ impl Telemetry {
     pub(super) fn new() -> Self {
         Self {
             epoch: Instant::now(),
+            delivery: Default::default(),
             decoder: DecoderStats::default(),
             pipeline: Pipeline::default(),
             metrics: Metrics::default(),
@@ -122,6 +124,7 @@ impl Telemetry {
     pub(super) fn configure(&mut self, fps: u32) {
         // One channel is one session. Keep startup offsets relative to channel
         // creation, including time spent negotiating the initial connection.
+        self.delivery.reset_window();
         self.decoder = DecoderStats::new(fps);
         self.metrics.network = None;
         self.metrics.connection_poor = None;
@@ -147,6 +150,7 @@ impl Telemetry {
         // An IDR request changes decoder generation but the viewer still
         // sees one continuous stall. Break the interval chain only on stop
         // or reconfiguration. Completed gaps stay until the log is taken.
+        self.delivery.reset_window();
         self.metrics.last_received = None;
         self.metrics.last_decoded = None;
         self.metrics.last_selected = None;
@@ -162,6 +166,8 @@ impl Telemetry {
             .saturating_sub(first)
             .as_millis()
             .min(u32::MAX as u128) as u32;
+        self.delivery
+            .record(unit.number as u32, unit.rtp_timestamp, unit.enqueue_us);
         self.pipeline
             .received(unit.submitted, unit.bytes, transport);
         self.decoder
@@ -190,6 +196,17 @@ impl crate::State {
     fn metrics(&self) -> Metrics {
         let mut metrics = self.telemetry.metrics;
         metrics.snapshot.pipeline = self.telemetry.pipeline.snapshot();
+        let mut delivery = self.telemetry.delivery.stats();
+        if metrics.last_received.is_none_or(|unit| {
+            self.telemetry
+                .epoch
+                .elapsed()
+                .saturating_sub(unit.submitted)
+                >= Duration::from_millis(100)
+        }) {
+            delivery.steady_fps = None;
+        }
+        metrics.snapshot.delivery = Some(delivery);
         metrics.pending_packets = self.pending.len();
         metrics.need_idr = self.need_idr;
         metrics.generation = self.generation;

@@ -11,6 +11,7 @@ pub const SAMPLE_INTERVAL_MS: u64 = 250;
 /// override live pipeline averages when the native decoder provides them.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StreamSnapshot {
+    pub delivery: Option<artemis_video::delivery::DeliveryStats>,
     pub decode: DecodeStats,
     pub render: RenderStats,
     pub pipeline: PipelineStats,
@@ -31,6 +32,20 @@ impl StreamSnapshot {
         let prefer = |v: f64, fallback: f64| if v > 0.0 { v as f32 } else { fallback as f32 };
         Some(Sample {
             timestamp_ms,
+            cadence: self.delivery.map(|d| {
+                let r = q.recoveries;
+                crate::CadenceCounters {
+                    rtp_intervals: d.intervals,
+                    rtp_ticks: d.ticks,
+                    assembly_intervals: d.compared,
+                    assembly_delays: d.delayed,
+                    recovered_runs: r.within_2_ms + r.within_5_ms + r.later,
+                    quick_runs: r.quick_runs,
+                    received_by_first: r.received_by_first,
+                    decoded_by_first: r.decoded_by_first,
+                    scheduled_holds: q.scheduled_holds,
+                }
+            }),
             host_fps: d.host_fps as f32,
             received_fps: d.received_fps as f32,
             decoded_fps: d.decoded_fps as f32,
@@ -115,6 +130,11 @@ impl Benchmark {
     pub fn can_reset(&self) -> bool {
         !self.running && self.sample_count() > 0
     }
+    /// Cheap enough for navigation, which must see the same row indices as drawing.
+    pub fn cadence(&self) -> Option<crate::CadenceCounters> {
+        self.accumulator.cadence()
+    }
+
     pub fn snapshot(&self) -> Summary {
         self.accumulator.summarize()
     }

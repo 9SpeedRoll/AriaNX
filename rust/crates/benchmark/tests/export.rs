@@ -144,3 +144,42 @@ fn paired_files_replace_cleanly_and_failed_csv_restores_previous_json() {
     fs::remove_dir(base.join("benchmarks")).unwrap();
     fs::remove_dir(base).unwrap();
 }
+
+#[test]
+fn cadence_counts_only_the_recording_and_preserves_legacy_csv() {
+    let mut b = Benchmark::default();
+    let mut s = StreamSnapshot::default();
+    s.pipeline.first_present = Some(std::time::Duration::ZERO);
+    let mut d = artemis_video::delivery::Delivery::default();
+    b.start(60);
+    for i in 0..=116 {
+        let ts = i * 90_000 / 58;
+        d.record(
+            i,
+            ts,
+            10_000 + u64::from(ts) * 100 / 9 + if i == 90 { 7_000 } else { 0 },
+        );
+        if i == 58 || i == 116 {
+            s.delivery = Some(d.stats());
+            s.queue.empty = i as u64;
+            s.queue.recoveries.within_2_ms = i as u64 / 2;
+            s.queue.recoveries.quick_runs = i as u64 / 2;
+            b.tick(i as u64 * 17, Some(&s));
+        }
+    }
+    let mut r = report();
+    r.summary = b.stop();
+    assert_eq!(r.summary.counters.queue_underflows, 58);
+    let c = r.summary.cadence.unwrap();
+    assert_eq!(c.rtp_fps(), Some(58.));
+    assert_eq!((c.assembly_delays, c.assembly_intervals), (1, 58));
+    assert_eq!((c.quick_runs, c.recovered_runs), (29, 29));
+    assert_eq!(
+        s.lite_status(Default::default(), 0.).rtp_fps.as_deref(),
+        Some("58.00 FPS")
+    );
+    let json = r.to_json();
+    assert!(json.contains(r#""rtp_fps": 58.0000"#));
+    assert!(json.contains(r#""empty_runs_recovered_within_5ms": 29"#));
+    assert_eq!(csv_header().split(',').count(), 92);
+}

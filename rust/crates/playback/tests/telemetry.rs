@@ -44,6 +44,46 @@ fn submit(tx: &Renderer, number: i32, pts: u64, key: bool, latency: u16, bytes: 
 }
 
 #[test]
+fn stream_timestamps_reach_the_benchmark_even_when_arrivals_are_uneven() {
+    let (tx, mut rx) = channel(1).unwrap();
+    assert!(tx.configure(H264, 32, 24, 60));
+    tx.start();
+    let mut benchmark = artemis_benchmark::Benchmark::default();
+    benchmark.start(60);
+    for number in 0..=58 {
+        let ticks = number * 90_000 / 58;
+        let ready = 1_000_000 + u64::from(ticks) * 100 / 9 + if number == 12 { 8000 } else { 0 };
+        assert!(matches!(
+            tx.submit(DecodeUnit {
+                number: number as i32,
+                idr: number == 0,
+                host_latency_tenths_ms: 0,
+                receive_us: ready - 100,
+                enqueue_us: ready,
+                presentation_us: u64::from(ticks) * 100 / 9,
+                rtp_timestamp: ticks,
+                hdr: false,
+                color_space: 0,
+                fragments: &[Fragment {
+                    kind: 1,
+                    bytes: b"abc"
+                }],
+            }),
+            DecodeResult::Ok
+        ));
+        rx.pop().unwrap();
+        if number == 0 || number == 58 {
+            let mut snapshot = rx.metrics().snapshot;
+            snapshot.pipeline.first_present = Some(std::time::Duration::ZERO);
+            assert!(benchmark.tick(ready / 1000, Some(&snapshot)));
+        }
+    }
+    let c = benchmark.stop().cadence.unwrap();
+    assert_eq!(c.rtp_fps(), Some(58.0));
+    assert_eq!((c.assembly_intervals, c.assembly_delays), (58, 1));
+}
+
+#[test]
 fn input_counters_distinguish_local_discard_from_network_loss() {
     let (tx, rx) = channel(1).unwrap();
     setup(&tx);

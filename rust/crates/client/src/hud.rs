@@ -126,7 +126,9 @@ impl Hud {
             let capacity = live.profile.frames_queue_size.clamp(1, 16) as usize + 5;
             if live.debug {
                 self.debug_lines = debug_lines(&self.sample, capacity);
-                self.debug_lines.extend(self.fresh.lines());
+                if self.fresh.has_samples() {
+                    self.debug_lines.extend(self.fresh.lines());
+                }
             } else {
                 self.debug_lines.clear();
             }
@@ -390,11 +392,21 @@ impl Hud {
                 WHITE,
                 true,
             );
+            let source = b
+                .cadence
+                .and_then(|c| c.rtp_fps())
+                .map_or_else(String::new, |fps| format!("Source {fps:.2} FPS    "));
+            let quick = b
+                .cadence
+                .filter(|c| c.recovered_runs != 0)
+                .map_or_else(String::new, |c| {
+                    format!("    Within 5 ms {}/{}", c.quick_runs, c.recovered_runs)
+                });
             self.labels.draw(
                 f,
                 [596, 619, 620],
                 &format!(
-                    "Median {:.1} FPS     Decode p99 {:.2} ms     Loss {:.2}%",
+                    "{source}Median {:.1} FPS    Decode p99 {:.2} ms    Loss {:.2}%",
                     b.rendered_fps.median, b.decode_ms.p99, b.network_drop_percent
                 ),
                 17,
@@ -405,12 +417,12 @@ impl Hud {
                 f,
                 [596, 641, 620],
                 &format!(
-                    "Queue skips {}     Underflows {}     Resyncs {}",
-                    b.counters.queue_skipped_frames,
+                    "Empty checks {}{quick}    Skips {}    Resyncs {}",
                     b.counters.queue_underflows,
+                    b.counters.queue_skipped_frames,
                     b.counters.queue_resyncs
                 ),
-                18,
+                17,
                 MUTED,
                 false,
             );
@@ -449,6 +461,9 @@ fn debug_lines(m: &Metrics, capacity: usize) -> Vec<String> {
         ),
         format!("Average rendering time: {:.2} ms", r.render.mean_ms),
     ];
+    if let Some(rate) = s.delivery.and_then(|d| d.steady_fps) {
+        lines[0].push_str(&format!("    Source (RTP): {rate:.2} FPS"));
+    }
     if r.gpu.frames > 0 {
         lines.push(format!("Average GPU render time: {:.2} ms", r.gpu.mean_ms));
     }
@@ -460,7 +475,7 @@ fn debug_lines(m: &Metrics, capacity: usize) -> Vec<String> {
     }
     lines.extend([
         format!(
-            "Frames queue underflows | skipped: {} | {}",
+            "Empty queue checks | skipped: {} | {}",
             q.empty,
             q.dropped()
         ),
@@ -471,7 +486,7 @@ fn debug_lines(m: &Metrics, capacity: usize) -> Vec<String> {
         format!("Scheduled frame holds: {}", q.scheduled_holds),
         format!("Frames presented by local clock: {}", m.presented),
         format!(
-            "Playout resyncs | estimated source: {} | {:.2} FPS",
+            "Playout resyncs | queue input: {} | {:.2} FPS",
             q.resyncs, q.source_fps
         ),
         format!("Max pushes between draws: {}", q.max_push_burst),

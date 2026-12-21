@@ -18,6 +18,7 @@ pub struct LiteStatus {
     pub gpu: String,
     pub packet_loss: String,
     pub host_fps: String,
+    pub rtp_fps: Option<String>,
     pub received_fps: String,
     pub decoded_fps: String,
     pub fps: String,
@@ -67,7 +68,14 @@ impl StreamSnapshot {
             render: time(r.render.mean_ms),
             gpu: time(r.gpu.mean_ms),
             packet_loss: format!("{:.2}%", loss_percent.clamp(0.0, 100.0)),
-            host_fps: fps(d.host_fps),
+            host_fps: if self.delivery.is_some() {
+                format!("~{}", fps(d.host_fps))
+            } else {
+                fps(d.host_fps)
+            },
+            rtp_fps: self
+                .delivery
+                .map(|d| d.steady_fps.map_or_else(|| "—".into(), fps)),
             received_fps: fps(d.received_fps),
             decoded_fps: fps(d.decoded_fps),
             fps: fps(r.rendered_fps),

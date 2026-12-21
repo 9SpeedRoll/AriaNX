@@ -309,6 +309,29 @@ impl Report {
             }
             out.push_str("},\n");
         }
+        if let Some(t) = s.cadence {
+            let rate = t.rtp_fps().map_or_else(|| "null".to_owned(), number);
+            writeln!(out, "    \"cadence\": {{").unwrap();
+            writeln!(out, "      \"rtp_fps\": {rate},").unwrap();
+            for (key, value) in [
+                ("rtp_intervals", t.rtp_intervals),
+                ("assembly_intervals", t.assembly_intervals),
+                ("assembly_delays_over_5ms", t.assembly_delays),
+                ("scheduled_holds", t.scheduled_holds),
+                ("empty_runs_recovered", t.recovered_runs),
+                ("empty_runs_recovered_within_5ms", t.quick_runs),
+                ("received_by_first_empty", t.received_by_first),
+            ] {
+                writeln!(out, "      \"{key}\": {value},").unwrap();
+            }
+            writeln!(
+                out,
+                "      \"decoded_by_first_empty\": {}",
+                t.decoded_by_first
+            )
+            .unwrap();
+            writeln!(out, "    }},").unwrap();
+        }
         let startup = |v: Option<f32>| number(v.unwrap_or(-1.0) as f64);
         write!(out, concat!(
             "    \"received_frames\": {},\n    \"network_dropped_frames\": {},\n    \"network_drop_percent\": {},\n",

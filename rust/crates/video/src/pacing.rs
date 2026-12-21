@@ -48,6 +48,11 @@ pub struct FrameTiming {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Recoveries {
+    /// From the FIRST empty draw to the next decoded picture. The existing
+    /// recovery buckets below measure from the last draw in the run.
+    pub quick_runs: u64,
+    pub received_by_first: u64,
+    pub decoded_by_first: u64,
     pub within_2_ms: u64,
     pub within_5_ms: u64,
     pub later: u64,
@@ -192,8 +197,16 @@ impl<T> FrameQueue<T> {
         self.burst += 1;
         self.stats.max_push_burst = self.stats.max_push_burst.max(self.burst);
         if let Some((first, last)) = self.misses.take() {
-            // Count a run of empty draws once. Bucket by the most recent miss.
+            // A decoded picture can wait for the owner to drain it. Attribute
+            // the first check to decode completion, not the later queue push.
             let r = &mut self.stats.recoveries;
+            r.quick_runs +=
+                u64::from(timing.decode_done.saturating_sub(first) <= Duration::from_millis(5));
+            r.received_by_first +=
+                u64::from(!timing.network_complete.is_zero() && timing.network_complete <= first);
+            r.decoded_by_first +=
+                u64::from(!timing.decode_done.is_zero() && timing.decode_done <= first);
+            // Preserve the original push-time buckets from the last check.
             let delay = now.saturating_sub(last);
             if delay <= Duration::from_millis(2) {
                 r.within_2_ms += 1;

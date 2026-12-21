@@ -477,6 +477,9 @@ impl Overlay {
             ] {
                 rows.push(row(Info, title, value));
             }
+            if let Some(rate) = &m.rtp_fps {
+                rows.push(row(Info, "Source FPS (RTP)", rate));
+            }
         } else {
             rows.push(row(
                 Info,
@@ -490,11 +493,10 @@ impl Overlay {
                 .map(|(title, value)| row(Info, title, value)),
         );
         let b = &self.benchmark;
-        let summary = if !render || (b.sample_count() == 0 && !b.running()) {
-            "Ready".into()
-        } else {
-            b.snapshot().status_text(b.running())
-        };
+        let snapshot = (render && (b.sample_count() != 0 || b.running())).then(|| b.snapshot());
+        let summary = snapshot
+            .as_ref()
+            .map_or_else(|| "Ready".into(), |s| s.status_text(b.running()));
         rows.extend([
             // The viewport ends at the first actionable row on entry.
             row(
@@ -503,6 +505,40 @@ impl Overlay {
                 self.video_codec.unwrap_or("Waiting for video"),
             ),
             row(Info, "Benchmark", summary),
+        ]);
+        if let Some(c) = b.cadence() {
+            let ratio = |n, total| {
+                if total == 0 {
+                    "—".to_owned()
+                } else {
+                    format!("{n} / {total}")
+                }
+            };
+            rows.push(row(
+                Info,
+                "Active source FPS",
+                c.rtp_fps()
+                    .map_or_else(|| "—".into(), |v| format!("{v:.2} FPS")),
+            ));
+            rows.push(row(
+                Info,
+                "Empty queue checks",
+                snapshot
+                    .as_ref()
+                    .map_or_else(String::new, |s| s.counters.queue_underflows.to_string()),
+            ));
+            rows.push(row(
+                Info,
+                "Decoded within 5 ms",
+                ratio(c.quick_runs, c.recovered_runs),
+            ));
+            rows.push(row(
+                Info,
+                "Arrival delays > 5 ms",
+                ratio(c.assembly_delays, c.assembly_intervals),
+            ));
+        }
+        rows.extend([
             if b.running() {
                 row(StopBenchmark, "Stop benchmark", "")
             } else {

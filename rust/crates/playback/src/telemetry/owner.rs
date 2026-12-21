@@ -136,6 +136,9 @@ impl Owner {
         q.scheduled_holds += old.scheduled_holds;
         q.max_push_burst = q.max_push_burst.max(old.max_push_burst);
         let r = &mut q.recoveries;
+        r.quick_runs += old.recoveries.quick_runs;
+        r.received_by_first += old.recoveries.received_by_first;
+        r.decoded_by_first += old.recoveries.decoded_by_first;
         r.within_2_ms += old.recoveries.within_2_ms;
         r.within_5_ms += old.recoveries.within_5_ms;
         r.later += old.recoveries.later;
@@ -421,7 +424,12 @@ impl Player {
                 queue.frames.push(
                     (frame, decoded),
                     decoded.timing.decode_done,
-                    Some(decoded.timing),
+                    Some(FrameTiming {
+                        // A missing transport match uses decode start for
+                        // pipeline timing, but isn't evidence of delivery.
+                        network_complete: decoded.transport.map_or(Duration::ZERO, |t| t.submitted),
+                        ..decoded.timing
+                    }),
                 );
             }
         }
@@ -633,6 +641,9 @@ impl Player {
 
 #[cfg(all(test, not(target_os = "horizon")))]
 mod stress;
+
+#[cfg(all(test, not(target_os = "horizon")))]
+mod cadence_replay;
 
 #[cfg(test)]
 mod tests {

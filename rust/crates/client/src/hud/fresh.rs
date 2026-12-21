@@ -91,6 +91,10 @@ impl History {
     }
 
     // Only called for visible HUD refreshes, outside the decoder lock.
+    pub(super) fn has_samples(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
     pub(super) fn lines(&self) -> [String; 3] {
         let mut buf = [0u64; WINDOW];
         let mut collect = |field: fn(&Sample) -> Option<u64>, max| {
