@@ -11,12 +11,12 @@
 #include <stdbool.h>
 #include <stdio.h>
 
-void art_frame_free(AVFrame **frame);
 void art_buffer_unref(AVBufferRef **ref);
 
 #define TRACE_PATH "sdmc:/Artemis-render-trace.log"
 static bool trace_enabled;
 static FILE *trace_file;
+static Mutex trace_mutex;
 
 static void trace_init(void) {
     if (!trace_file) trace_file = fopen(TRACE_PATH, "w");
@@ -30,8 +30,10 @@ static void trace_line_impl(const char *fmt, ...) {
     vsnprintf(text, sizeof(text), fmt, args);
     va_end(args);
     uint64_t ns = armTicksToNs(armGetSystemTick());
+    mutexLock(&trace_mutex);
     fprintf(trace_file, "[%16llu] %s\n", (unsigned long long)ns, text);
     fflush(trace_file);
+    mutexUnlock(&trace_mutex);
 }
 
 #define trace_line(...) \
@@ -41,6 +43,11 @@ void ar_video_set_trace(bool enabled) {
     trace_enabled = enabled;
     if (enabled) trace_init();
     trace_line(enabled ? "trace enabled" : "trace disabled");
+}
+
+void art_diag(const char *msg, size_t len) {
+    if (!trace_enabled || !msg) return;
+    trace_line_impl("diag %.*s", (int)(len > 255 ? 255 : len), msg);
 }
 
 typedef struct {
@@ -101,7 +108,7 @@ typedef struct {
 typedef struct {
     DkCmdBuf cmd;
     VideoBlock commands, bindings;
-    AVFrame *held;
+    AVBufferRef *held;
     Import *source;
     DkFence fence;
     bool pending;
@@ -177,7 +184,7 @@ _Static_assert(sizeof(Mapping) == 40 && offsetof(Mapping, pitch) == 28, "Rust ma
 
 bool ar_video_mapping(const AVFrame *frame, Mapping *out) {
     if (!frame || frame->format != AV_PIX_FMT_NVTEGRA || !frame->buf[0] ||
-        !frame->buf[0]->data || frame->buf[0]->size < sizeof(AVNVTegraFrame) ||
+        frame->buf[1] || !frame->buf[0]->data || frame->buf[0]->size < sizeof(AVNVTegraFrame) ||
         !frame->data[0] || !frame->data[1] || frame->data[2]) return false;
     if (!frame->hw_frames_ctx || frame->hw_frames_ctx->size < sizeof(AVHWFramesContext)) return false;
     const AVHWFramesContext *ctx = (const AVHWFramesContext *)frame->hw_frames_ctx->data;
@@ -223,7 +230,7 @@ static void destroy_slot(Submission *s) {
     video_block_destroy(&s->commands);
     video_block_destroy(&s->bindings);
     trace_line("destroy_slot blocks destroyed s=%p", s);
-    art_frame_free(&s->held);
+    art_buffer_unref(&s->held);
     trace_line("destroy_slot held freed s=%p", s);
     *s = (Submission){0};
 }
@@ -530,7 +537,7 @@ static bool retire_slot(Video *v, Submission *s) {
         s->pending = false;
         s->source = NULL;
         trace_line("retire_slot freeing held v=%p held=%p", v, s->held);
-        art_frame_free(&s->held);
+        art_buffer_unref(&s->held);
         trace_line("retire_slot held freed v=%p", v);
     }
     return true;
@@ -751,14 +758,18 @@ int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, co
         }
     }
     Submission *work = v->work;
+    if (work->pending || work->held || work->source) return -1;
     Import *entry = import_frame(v, frame, offset);
     if (!entry) {
         trace_line("present_nvtegra import failed v=%p", v);
         return 0;
     }
-    work->held = av_frame_clone(frame);
+    // The cache pins the mapping, but only buf[0] keeps this surface out
+    // of the decoder's free pool. v->pool outlives every slot using it.
+    // Keep just the surface until the GPU fence, without cloning metadata.
+    work->held = av_buffer_ref(frame->buf[0]);
     if (!work->held) {
-        trace_line("present_nvtegra clone failed v=%p", v);
+        trace_line("present_nvtegra surface ref failed v=%p", v);
         return 0;
     }
     work->source = entry;
@@ -767,14 +778,13 @@ int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, co
     memcpy(images, entry->images, sizeof(entry->images));
     dkCmdBufClear(work->cmd);
     int submitted = submit(v, p, stale, context);
-    if (submitted == 2) {
-        // The probe fired after the slot reserved its picture. Restore the
-        // clean state a non-pending slot must keep, or the next clone would
-        // overwrite this reference without freeing it.
-        trace_line("present_nvtegra stale before submit v=%p", v);
+    // Acquisition failure or stale probe: no GPU reader. A queue error
+    // after submission must keep the pin until channel teardown.
+    if (!work->pending) {
         work->source = NULL;
-        art_frame_free(&work->held);
-    } else if (!submitted) {
+        art_buffer_unref(&work->held);
+    }
+    if (!submitted) {
         trace_line("present_nvtegra submit failed v=%p", v);
     }
     return submitted ? submitted : -1;

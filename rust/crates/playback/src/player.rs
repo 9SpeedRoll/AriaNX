@@ -4,7 +4,7 @@ pub(crate) mod worker;
 use alloc::vec::Vec;
 use artemis_decoder::{
     ffmpeg::{Decoder, Error, Frame},
-    Backend, Nv12Frame,
+    Backend, Config, Nv12Frame,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +48,12 @@ impl Picture {
     }
 }
 
+struct ActiveDecoder {
+    decoder: Decoder,
+    config: Config,
+    generation: u64,
+}
+
 /// Poll on the owner thread. No callback waits for decoder creation, frame
 /// download, rendering, or native teardown.
 pub struct Player {
@@ -59,7 +65,8 @@ pub struct Player {
     #[cfg(feature = "stream")]
     pub(crate) owner: crate::telemetry::owner::Owner,
     options: Options,
-    active: Option<(u64, Decoder)>,
+    active: Option<ActiveDecoder>,
+    failed: bool,
 }
 
 impl Player {
@@ -74,6 +81,7 @@ impl Player {
             receiver,
             options,
             active: None,
+            failed: false,
         }
     }
 
@@ -86,7 +94,7 @@ impl Player {
         if let Some((generation, backend)) = self.displayed {
             return self.receiver.is_current(generation).then_some(backend);
         }
-        self.active.as_ref().map(|(_, decoder)| decoder.backend())
+        self.active.as_ref().map(|active| active.decoder.backend())
     }
 
     pub fn is_current(&self, picture: &Picture) -> bool {
@@ -100,21 +108,54 @@ impl Player {
         if let Some((generation, _)) = self.displayed {
             return self.receiver.is_current(generation);
         }
-        self.active
-            .as_ref()
-            .is_some_and(|(generation, _)| self.receiver.is_current(*generation))
+        !self.failed
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|active| self.receiver.is_current(active.generation))
     }
 
-    /// Call if a direct frame also fails CPU download. Drop dependent packets
-    /// and retry in software at the next IDR. A newer session is unaffected.
-    pub fn recover(&mut self) {
-        #[cfg(feature = "stream")]
-        if let Some((generation, _)) = self.displayed.take() {
-            self.fail(generation);
+    /// A failed Player is terminal. Reconnecting requires a new Player.
+    pub(crate) fn decoder_failed(&self) -> bool {
+        self.failed
+    }
+
+    #[cfg(feature = "stream")]
+    pub(crate) fn worker_failed(&mut self) {
+        self.failed = true;
+        self.owner.clear();
+    }
+
+    /// Request a fresh IDR without replacing the open decoder.
+    pub fn request_idr(&mut self) {
+        if self.failed {
             return;
         }
-        if let Some((generation, _)) = &self.active {
-            self.fail(*generation);
+        if let Some(generation) = self.current_generation() {
+            self.receiver.invalidate(generation, false);
+            #[cfg(feature = "stream")]
+            self.owner.clear();
+        }
+    }
+
+    fn current_generation(&self) -> Option<u64> {
+        #[cfg(feature = "stream")]
+        if let Some((generation, _)) = self.displayed {
+            if self.receiver.is_current(generation) {
+                return Some(generation);
+            }
+        }
+        self.active
+            .as_ref()
+            .filter(|active| self.receiver.is_current(active.generation))
+            .map(|active| active.generation)
+    }
+
+    /// Call if a direct frame also fails CPU download. Stop this Player; only
+    /// a new Player, created for an explicit reconnect, may decode again.
+    pub fn recover(&mut self) {
+        if let Some(generation) = self.current_generation() {
+            self.fail(generation);
         }
     }
 
@@ -123,7 +164,9 @@ impl Player {
         let current = self.receiver.invalidate(generation, true);
         #[cfg(feature = "stream")]
         self.owner.clear();
-        self.active = None;
+        if current {
+            self.failed = true;
+        }
         current
     }
 
@@ -149,13 +192,15 @@ impl Player {
         if self.worker.is_some() {
             return Err(Error::InvalidConfig);
         }
+        if self.failed {
+            return Err(Error::DecoderUnavailable);
+        }
         let Some(packet) = self.receiver.pop() else {
             #[cfg(feature = "stream")]
             self.owner.batch.clear();
             if !self.is_live() {
                 #[cfg(feature = "stream")]
                 self.owner.clear();
-                self.active = None;
             }
             return Ok(None);
         };
@@ -167,6 +212,9 @@ impl Player {
         packet: Packet,
         output: impl FnOnce(Vec<Frame>, u64) -> Result<Vec<T>, Error>,
     ) -> Result<Vec<T>, Error> {
+        if self.failed {
+            return Err(Error::DecoderUnavailable);
+        }
         let generation = packet.generation;
         #[cfg(feature = "stream")]
         let start = self.owner.begin(generation, packet.config);
@@ -180,27 +228,55 @@ impl Player {
     }
 
     fn decode(&mut self, packet: Packet) -> Result<Vec<Frame>, Error> {
-        if self
-            .active
-            .as_ref()
-            .is_none_or(|(generation, _)| *generation != packet.generation)
-        {
-            // Release old hardware surfaces before trying to open a new device.
-            self.active = None;
-            let mut config = packet.config;
+        if !self.receiver.is_current(packet.generation) {
+            return Ok(Vec::new());
+        }
+        if self.active.is_none() {
+            let config = packet.config;
+            let mut open_config = config;
             let Some(hardware) = self
                 .receiver
                 .hardware_for(packet.generation, self.options.hardware)
             else {
                 return Ok(Vec::new());
             };
-            config.hardware = hardware;
-            config.threads = self.options.threads;
-            config.low_delay = self.options.low_delay;
-            self.active = Some((packet.generation, Decoder::open(config)?));
+            open_config.hardware = hardware;
+            open_config.threads = self.options.threads;
+            open_config.low_delay = self.options.low_delay;
+            diag!(
+                "decoder open gen={} hw={} threads={} low_delay={}",
+                packet.generation,
+                hardware,
+                self.options.threads,
+                self.options.low_delay
+            );
+            self.active = Some(ActiveDecoder {
+                decoder: Decoder::open(open_config)?,
+                config,
+                generation: packet.generation,
+            });
         }
-        let (_, decoder) = self.active.as_mut().expect("decoder just opened");
-        decoder.submit(&packet.bytes, packet.presentation_us.try_into().ok())
+        let active = self.active.as_mut().expect("decoder just opened");
+        if !same_stream(&active.config, &packet.config) {
+            diag!(
+                "decoder config changed gen={}->{}; reconnect required",
+                active.generation,
+                packet.generation
+            );
+            return Err(Error::InvalidConfig);
+        }
+        if active.generation != packet.generation {
+            diag!(
+                "decoder flush gen={}->{}",
+                active.generation,
+                packet.generation
+            );
+            active.decoder.reset();
+            active.generation = packet.generation;
+        }
+        active
+            .decoder
+            .submit(&packet.bytes, packet.presentation_us.try_into().ok())
     }
 
     fn complete<T>(
@@ -212,10 +288,10 @@ impl Player {
             Ok(batch) if self.receiver.is_current(generation) => Ok(batch),
             Err(error) if self.fail(generation) => Err(error),
             // A concurrent stop or reset supersedes both frames and errors.
+            // Keep the decoder: only a new Player may open another one.
             _ => {
                 #[cfg(feature = "stream")]
                 self.owner.clear();
-                self.active = None;
                 Ok(Vec::new())
             }
         }
@@ -224,17 +300,19 @@ impl Player {
     /// Drain delayed pictures at end of input after pump returns None. A live
     /// stream stop instead invalidates everything, including delayed pictures.
     pub fn finish(&mut self) -> Result<Vec<Picture>, Error> {
-        let Some((generation, decoder)) = &mut self.active else {
+        if self.failed {
+            return Err(Error::DecoderUnavailable);
+        }
+        let Some(active) = &mut self.active else {
             return Ok(Vec::new());
         };
-        let generation = *generation;
+        let generation = active.generation;
         {
             let mut state = self.receiver.state.lock();
             if generation != state.generation {
                 drop(state);
                 #[cfg(feature = "stream")]
                 self.owner.clear();
-                self.active = None;
                 return Ok(Vec::new());
             }
             if !state.pending.is_empty() || state.copying {
@@ -244,14 +322,20 @@ impl Player {
         }
         #[cfg(feature = "stream")]
         let start = self.owner.begin_drain();
-        let frames = decoder.finish().and_then(|frames| {
+        let frames = active.decoder.finish().and_then(|frames| {
             #[cfg(feature = "stream")]
             self.owner
                 .decoded(&self.receiver, generation, start, &frames);
             Picture::pack(frames, generation, self.options.force_full)
         });
-        let result = self.complete(generation, frames);
-        self.active = None;
-        result
+        self.complete(generation, frames)
     }
+}
+
+fn same_stream(a: &Config, b: &Config) -> bool {
+    a.format == b.format
+        && a.width == b.width
+        && a.height == b.height
+        && a.fps == b.fps
+        && a.queue_depth == b.queue_depth
 }

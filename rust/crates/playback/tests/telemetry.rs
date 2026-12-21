@@ -309,7 +309,8 @@ mod native {
         std::thread::sleep(Duration::from_millis(260));
         // One missing frame number between bursts. The rejected delta is
         // still a received frame, not another gap in the network stream.
-        player.recover();
+        player.request_idr();
+        assert_eq!(player.metrics().decode_errors, 0);
         assert!(!submit(&tx, 5, 50, false, 10, b"delta"));
         burst(&tx, 6);
         let frame = player.pump_scheduled().unwrap().unwrap();
@@ -332,7 +333,7 @@ mod native {
     }
 
     #[test]
-    fn adaptive_retains_a_frame_and_invalidates_it_on_recovery() {
+    fn adaptive_failure_discards_retained_frame_and_stays_terminal() {
         let (tx, mut player) = player();
         burst(&tx, 1);
         let first = player.pump_scheduled().unwrap().unwrap();
@@ -340,7 +341,8 @@ mod native {
         assert_eq!(player.metrics().snapshot.queue.depth, 1);
         player.recover();
         assert_eq!(player.metrics().decode_errors, 1);
-        assert!(player.pump_scheduled().unwrap().is_none());
+        assert!(player.pump_scheduled().is_err());
+        assert!(!player.can_redraw(&first));
         assert_eq!(player.metrics().snapshot.queue.depth, 0);
         assert!(!submit(&tx, 4, 400, false, 30, b"delta"));
     }

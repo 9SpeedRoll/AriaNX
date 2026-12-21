@@ -12,6 +12,44 @@ use core::{
     slice,
 };
 
+#[cfg(target_os = "horizon")]
+fn diag(args: core::fmt::Arguments<'_>) {
+    use core::fmt::Write;
+    struct Line {
+        buf: [u8; 240],
+        len: usize,
+    }
+    impl Write for Line {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let room = self.buf.len() - self.len;
+            let take = room.min(s.len());
+            self.buf[self.len..self.len + take].copy_from_slice(&s.as_bytes()[..take]);
+            self.len += take;
+            if take == s.len() {
+                Ok(())
+            } else {
+                Err(core::fmt::Error)
+            }
+        }
+    }
+    extern "C" {
+        fn art_diag(msg: *const u8, len: usize);
+    }
+    let mut line = Line {
+        buf: [0; 240],
+        len: 0,
+    };
+    let _ = core::fmt::write(&mut line, args);
+    unsafe { art_diag(line.buf.as_ptr(), line.len) };
+}
+
+#[cfg(not(target_os = "horizon"))]
+fn diag(_args: core::fmt::Arguments<'_>) {}
+
+macro_rules! diag {
+    ($($arg:tt)*) => { diag(format_args!($($arg)*)) };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     InvalidConfig,
@@ -94,6 +132,11 @@ pub struct Decoder {
 
 impl Drop for Decoder {
     fn drop(&mut self) {
+        diag!(
+            "decoder drop raw={:p} backend={:?}",
+            self.raw.as_ptr(),
+            self.backend
+        );
         // SAFETY: unique owner returned by art_decoder_open.
         unsafe {
             art_decoder_free(self.raw.as_ptr());
@@ -114,6 +157,19 @@ impl Decoder {
         let codec = unsafe { art_codec(config.format as i32, &mut slice) };
         let mut last = Error::DecoderUnavailable;
         for &backend in platform.candidates(config.format, config.hardware) {
+            let plan = config.threading(platform, backend, slice != 0);
+            diag!(
+                "decoder open begin backend={:?} format={:?} {}x{} fps={} hw={} threads={} slice={} low_delay={}",
+                backend,
+                config.format,
+                config.width,
+                config.height,
+                config.fps,
+                config.hardware,
+                plan.count,
+                plan.mode == ThreadMode::Slice,
+                plan.low_delay
+            );
             // Vita hardware uses a named codec, not an AVHWDeviceContext.
             #[cfg(target_os = "vita")]
             let codec = if backend == Backend::VitaH264 {
@@ -138,7 +194,6 @@ impl Decoder {
                 // MediaCodec requires an Android surface owner.
                 Backend::MediaCodec => continue,
             };
-            let plan = config.threading(platform, backend, slice != 0);
             let opts = Options {
                 width: config.width as i32,
                 height: config.height as i32,
@@ -162,9 +217,11 @@ impl Decoder {
             // the shim copies the options and cleans up on failed opens.
             let err = unsafe { art_decoder_open(&mut out, codec, &opts, device) };
             if err < 0 {
+                diag!("decoder open failed backend={:?} err={}", backend, err);
                 last = Error::Native(err);
                 continue;
             }
+            diag!("decoder opened backend={:?} raw={:p}", backend, out);
             return Ok(Self {
                 raw: NonNull::new(out).ok_or(Error::DecoderUnavailable)?,
                 backend,

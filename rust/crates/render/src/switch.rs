@@ -300,7 +300,7 @@ impl Renderer {
 
     /// Sample a block-linear NVTEGRA frame directly. Submission::Fallback asks
     /// the caller to fall back to Frame::to_nv12. The native renderer keeps a
-    /// separate AVFrame reference until its GPU work has completed. The stale
+    /// decoded surface pinned until its GPU work has completed. The stale
     /// probe is re-evaluated by C after every blocking fence wait and returns
     /// Submission::Stale without submitting an obsolete picture.
     #[cfg(not(test))]

@@ -63,7 +63,7 @@ impl Player {
     ) -> std::io::Result<Self> {
         let mut player = Self::new(receiver, options);
         let state = player.receiver.state.clone();
-        let (wake, ready) = mpsc::sync_channel(1);
+        let (wake, ready_wake) = mpsc::sync_channel(1);
         let output = Arc::new(Mutex::new(Output {
             limit: SLOTS,
             ready: VecDeque::with_capacity(SLOTS),
@@ -86,7 +86,7 @@ impl Player {
                 let mut decoder = Player::new(receiver, options);
                 while !stopping.load(Ordering::Acquire) {
                     let Some(packet) = decoder.receiver.pop() else {
-                        if ready.recv().is_err() {
+                        if ready_wake.recv().is_err() {
                             break;
                         }
                         continue;
@@ -114,22 +114,18 @@ impl Player {
                         }
                         // complete() already invalidated the failing generation.
                         Err(error) => Batch {
-                            generation: generation.wrapping_add(1),
+                            generation,
                             config,
                             result: Err(error),
                         },
                     };
-                    // Never stall decode behind presentation. Drop an old
-                    // decoded picture instead of breaking the prediction
-                    // chain by filling the compressed queue. Keep a current
-                    // error until the owner observes it or a reset supersedes it.
+                    // Once published, a terminal error must survive queue resets.
+                    let terminal = batch.result.is_err();
                     let mut output = results.lock();
                     let limit = output.limit;
                     let ready = &mut output.ready;
                     let retired = if ready.len() >= limit {
-                        let keep_first =
-                            ready[0].result.is_err() && ready[0].generation == batch.generation;
-                        ready.remove(usize::from(keep_first))
+                        ready.pop_front()
                     } else {
                         None
                     };
@@ -145,6 +141,11 @@ impl Player {
                     signal.notify_one();
                     // AVFrame unref can run native cleanup.
                     drop(retired);
+                    if terminal {
+                        // Keep native resources alive until the owner retires the GPU.
+                        while !stopping.load(Ordering::Acquire) && ready_wake.recv().is_ok() {}
+                        break;
+                    }
                 }
             })?;
         player.worker = Some(Worker {

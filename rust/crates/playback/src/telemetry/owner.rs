@@ -387,6 +387,9 @@ impl Player {
     }
 
     fn drain_ready(&mut self) -> Result<(), Error> {
+        if self.decoder_failed() {
+            return Err(Error::DecoderUnavailable);
+        }
         let mut ready = self
             .worker
             .as_ref()
@@ -403,10 +406,13 @@ impl Player {
                 let Some(batch) = batches.next().flatten() else {
                     break;
                 };
+                // Only successful pictures can become stale. The worker has
+                // already checked the failing packet against the live generation.
+                let (backend, frames, timings) =
+                    batch.result.inspect_err(|_| self.worker_failed())?;
                 if !self.receiver.is_current(batch.generation) {
                     continue;
                 }
-                let (backend, frames, timings) = batch.result?;
                 self.displayed = Some((batch.generation, backend));
                 self.owner.begin(batch.generation, batch.config);
                 self.owner.batch = timings;

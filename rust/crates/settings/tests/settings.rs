@@ -3,6 +3,15 @@ use serde_json::{json, Value};
 use std::fs;
 
 #[test]
+fn render_trace_is_opt_in_and_preserves_troubleshooting_settings() {
+    assert!(!GlobalSettings::default().render_trace);
+    let existing: GlobalSettings = serde_json::from_value(json!({})).unwrap();
+    assert!(!existing.render_trace);
+    let enabled: GlobalSettings = serde_json::from_value(json!({"render_trace": true})).unwrap();
+    assert!(enabled.render_trace);
+}
+
+#[test]
 fn tailscale_has_a_distinct_switch_name_and_preserves_custom_names() {
     let mut settings = GlobalSettings::default();
     assert_eq!(settings.tailscale_hostname, "arianx-rust");

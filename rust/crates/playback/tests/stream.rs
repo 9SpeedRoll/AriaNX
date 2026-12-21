@@ -134,7 +134,7 @@ fn callback_buffers_are_owned_and_cleanup_invalidates_pending_packets() {
 
 #[cfg(feature = "ffmpeg")]
 #[test]
-fn decode_failure_discards_deltas_and_recovers_at_an_idr() {
+fn decode_failure_is_terminal_and_requires_a_new_player() {
     use artemis_playback::{Options, Player};
     let (tx, rx) = channel(2).unwrap();
     let mut player = Player::new(rx, Options::default());
@@ -143,28 +143,34 @@ fn decode_failure_discards_deltas_and_recovers_at_an_idr() {
     assert!(matches!(submit(&tx, true, b"invalid", 1), DecodeResult::Ok));
     assert!(matches!(submit(&tx, false, b"delta", 2), DecodeResult::Ok));
     assert!(player.pump().is_err());
-    assert!(player.pump().unwrap().is_none());
+    assert!(!player.is_live());
+    assert!(player.pump().is_err());
     assert!(matches!(
         submit(&tx, false, b"delta", 3),
         DecodeResult::NeedIdr
     ));
     let idr = &include_bytes!("../../decoder/tests/data/test.h264")[..486];
     assert!(matches!(submit(&tx, true, idr, 4), DecodeResult::Ok));
-    let mut frames = player.pump().unwrap().unwrap();
-    frames.extend(player.finish().unwrap());
+    assert!(player.pump().is_err());
+    assert!(!player.is_live());
+
+    let (tx, rx) = channel(2).unwrap();
+    let mut replacement = Player::new(rx, Options::default());
+    assert_eq!(tx.setup(format()), 0);
+    tx.start();
+    assert!(matches!(submit(&tx, true, idr, 4), DecodeResult::Ok));
+    let mut frames = replacement.pump().unwrap().unwrap();
+    frames.extend(replacement.finish().unwrap());
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].presentation_us, Some(4));
-    assert!(matches!(submit(&tx, true, idr, 5), DecodeResult::Ok));
-    player.pump().unwrap();
-    assert!(player.backend().is_some());
+    assert!(replacement.backend().is_some());
     tx.stop();
-    assert!(player.pump().unwrap().is_none());
-    assert!(player.backend().is_none());
+    assert!(replacement.pump().unwrap().is_none());
 }
 
 #[cfg(feature = "ffmpeg")]
 #[test]
-fn raw_frame_survives_stop_and_decoder_teardown() {
+fn raw_frame_survives_stop_and_decoder_lives_until_player_drop() {
     use artemis_playback::{Options, Player};
     let stream = include_bytes!("../../decoder/tests/data/test.h264");
     let expected = include_bytes!("../../decoder/tests/data/expected.nv12");
@@ -200,7 +206,7 @@ fn raw_frame_survives_stop_and_decoder_teardown() {
     tx.stop();
     assert!(!player.is_live());
     assert!(player.pump_frames().unwrap().is_none());
-    assert_eq!(player.backend(), None);
+    assert!(player.backend().is_some());
     drop(player);
     let nv12 = frames[0].to_nv12(false).unwrap();
     assert_eq!(nv12.luma(), &expected[..768]);
@@ -209,44 +215,31 @@ fn raw_frame_survives_stop_and_decoder_teardown() {
 
 #[cfg(feature = "ffmpeg")]
 #[test]
-fn raw_errors_and_explicit_recovery_only_reset_the_failed_generation() {
+fn recovery_and_resync_never_reopen_a_failed_player() {
     use artemis_playback::{Options, Player};
     let (tx, rx) = channel(2).unwrap();
     let mut player = Player::new(rx, Options::default());
     assert_eq!(tx.setup(format()), 0);
     tx.start();
-    assert!(matches!(submit(&tx, true, b"invalid", 1), DecodeResult::Ok));
-    assert!(player.pump_frames().is_err());
-    assert!(!player.is_live());
-    assert!(matches!(
-        submit(&tx, false, b"delta", 2),
-        DecodeResult::NeedIdr
-    ));
-
     let idr = &include_bytes!("../../decoder/tests/data/test.h264")[..486];
-    assert!(matches!(submit(&tx, true, idr, 3), DecodeResult::Ok));
-    assert!(player.pump_frames().unwrap().is_some());
-    assert!(player.is_live());
-    assert!(matches!(submit(&tx, false, b"delta", 4), DecodeResult::Ok));
+    assert!(matches!(submit(&tx, true, idr, 1), DecodeResult::Ok));
+    player.pump().unwrap();
+    assert!(matches!(submit(&tx, false, idr, 2), DecodeResult::Ok));
     player.recover();
     assert!(!player.is_live());
-    assert!(player.pump_frames().unwrap().is_none());
+    assert!(player.pump().is_err());
     assert!(matches!(
-        submit(&tx, false, b"delta", 5),
+        submit(&tx, false, b"delta", 3),
         DecodeResult::NeedIdr
     ));
-
-    assert!(matches!(submit(&tx, true, idr, 6), DecodeResult::Ok));
-    assert!(player.pump_frames().unwrap().is_some());
+    assert!(matches!(submit(&tx, true, idr, 4), DecodeResult::Ok));
+    assert!(player.pump().is_err());
     tx.stop();
     assert_eq!(tx.setup(format()), 0);
     tx.start();
-    assert!(matches!(submit(&tx, true, idr, 7), DecodeResult::Ok));
-    // Late fallback failure from the previous decoder cannot evict this IDR.
-    player.recover();
-    let mut pictures = player.pump().unwrap().unwrap();
-    pictures.extend(player.finish().unwrap());
-    assert_eq!(pictures[0].presentation_us, Some(7));
+    assert!(matches!(submit(&tx, true, idr, 5), DecodeResult::Ok));
+    assert!(player.pump().is_err());
+    assert!(!player.is_live());
 }
 
 #[cfg(feature = "ffmpeg")]

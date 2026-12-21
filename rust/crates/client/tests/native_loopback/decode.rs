@@ -64,9 +64,9 @@ pub fn verify(host: &crate::Host, protocol: Protocol) {
             if recovered {
                 picture = Some(frame);
             } else {
-                // Simulate an unusable surface. The next IDR must open a
-                // new decoder and the old picture must become stale.
-                player.recover();
+                // Simulate an unusable surface. The next IDR resynchronizes
+                // the same decoder and the old picture becomes stale.
+                player.request_idr();
                 assert!(!player.can_redraw(&frame));
                 recovered = true;
             }
@@ -91,6 +91,6 @@ pub fn verify(host: &crate::Host, protocol: Protocol) {
     assert_eq!(control.status(), AudioStatus::Stopped);
     assert!(!player.can_redraw(&picture.unwrap()));
     assert!(player.pump_scheduled().unwrap().is_none());
-    assert!(player.backend().is_none());
+    assert!(player.backend().is_some());
     player.shutdown_with_pump(|| {});
 }

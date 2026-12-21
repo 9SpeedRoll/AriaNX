@@ -89,7 +89,6 @@ struct Video {
     retained: Option<ScheduledFrame>,
     scratch: Vec<u8>,
     pacing: Option<(bool, u32)>,
-    retries: u8,
     last_frame: Instant,
 }
 impl Video {
@@ -145,14 +144,14 @@ impl Video {
         let next = match scheduled {
             Ok(Some(next)) if self.player.is_live() => next,
             Ok(_) => return Ok(false),
-            Err(_) => return self.retry(),
+            Err(_) => return Err("Video decoder failed. Start a new session.".into()),
         };
         if !drawable {
             return Ok(false);
         }
         let Ok(image) = next.frame.to_nv12(full) else {
             self.player.recover();
-            return self.retry();
+            return Err("Video decoder failed. Start a new session.".into());
         };
         let layout = image.layout();
         let size = Size::new(layout.width.try_into()?, layout.height.try_into()?);
@@ -165,15 +164,7 @@ impl Video {
         self.retained = Some(next);
         self.source = size;
         self.last_frame = Instant::now();
-        self.retries = 0;
         Ok(true)
-    }
-    fn retry(&mut self) -> Result<bool> {
-        self.retries += 1;
-        if self.retries > 2 {
-            return Err("Video decoder could not recover".into());
-        }
-        Ok(false)
     }
 }
 
@@ -311,7 +302,6 @@ pub fn play(
             retained: None,
             scratch: vec![],
             pacing: None,
-            retries: 0,
             last_frame: Instant::now(),
         };
         let (audio, control) = StreamAudio::sdl(volume(&profile, false));

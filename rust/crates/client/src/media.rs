@@ -6,7 +6,7 @@ use crate::{
     controls::{Outcome, StreamMenu},
     desktop::Desktop,
     layer::Layer,
-    lifecycle::{before_present, FrameStop, InputState, Recovery},
+    lifecycle::{before_present, FrameStop, InputState, VideoGate},
     logging::{Logging, Severity, StreamWaits},
     playing_input::PlayingInput,
     switch::Window,
@@ -56,7 +56,7 @@ fn volume(p: &Profile) -> u16 {
         .clamp(0, if p.volume_amplification { 500 } else { 100 }) as u16
 }
 
-struct Video<'a> {
+struct Video {
     // Drop the renderer (including any fenced frame) before the decoder.
     display: Option<(Renderer, Size, Mode)>,
     retained: Option<ScheduledFrame>,
@@ -65,7 +65,6 @@ struct Video<'a> {
     hud: crate::hud::Hud,
     corner: i32,
     virtual_controls: crate::virtual_controls::VirtualControls,
-    recovery: &'a mut Recovery,
     low_latency: Option<bool>,
     measure: bool,
     waits: StreamWaits,
@@ -76,11 +75,10 @@ enum Progress {
     Waiting,
     InputDue(Instant),
     Presented,
-    Restart,
     Interrupted(FrameStop),
 }
 
-impl Video<'_> {
+impl Video {
     fn pump(
         &mut self,
         connection: &Connection,
@@ -141,17 +139,11 @@ impl Video<'_> {
         if let Some(deadline) = defer {
             return Ok(Progress::InputDue(deadline));
         }
-        let decoded = self.recovery.decode(result);
-        // A disconnect can arrive while decoding, composing the overlay or
-        // downloading a frame. Let the UI loop handle it before a restart
-        // or another GPU submission. Never stop from the callback thread.
+        // A disconnect during decode takes precedence over a video error.
         if !connection.can_present() {
             return Ok(Progress::Waiting);
         }
-        let next = match decoded? {
-            std::ops::ControlFlow::Continue(next) => next,
-            std::ops::ControlFlow::Break(()) => return Ok(Progress::Restart),
-        };
+        let next = result.map_err(|_| "Video decoder failed. Start a new session.")?;
         let Some(picture) = next.as_ref().or(self.retained.as_ref()) else {
             return Ok(Progress::Waiting);
         };
@@ -255,11 +247,7 @@ impl Video<'_> {
             let Ok(image) = image else {
                 self.player.recover();
                 self.retained = None;
-                return Ok(if self.recovery.surface_error()? {
-                    Progress::Restart
-                } else {
-                    Progress::Waiting
-                });
+                return Err("Video download failed. Start a new session.".into());
             };
             let color = image.color.transform();
             match display.present(
@@ -281,14 +269,14 @@ impl Video<'_> {
         }
         self.last_view = Some(view);
         // A local redraw also occupies the HID thread, but must not advance
-        // the stream's video counters, recovery or stall timers.
+        // the stream's video counters or stall timers.
         let t = display.timings();
         self.waits.observe(t.fence_us, t.acquire_us, t.present_us);
         let Some(next) = next else {
             return Ok(Progress::Waiting);
         };
         // The network callback can replace the generation during a GPU wait.
-        // Commit the timer and recovery state only for a current picture.
+        // Commit the timer only for a current picture.
         if !connection.can_present()
             || !self
                 .player
@@ -304,7 +292,6 @@ impl Video<'_> {
             [t.acquire_us, t.fence_us, t.present_us],
         );
         self.retained = Some(next);
-        self.recovery.presented();
         Ok(Progress::Presented)
     }
 }
@@ -314,7 +301,6 @@ pub enum End {
     Exit,
     Refresh,
     Quit,
-    Restart(Box<StreamPreferences>),
 }
 
 /// Input-only sessions still use the stream menu. Never allocate an audio
@@ -402,7 +388,6 @@ pub fn play(
     preferences: StreamPreferences,
     encrypted: bool,
     input_window: Option<&mut Window>,
-    recovery: &mut Recovery,
 ) -> Result<End> {
     let _lifecycle = crate::lifecycle::Playback::begin();
     let input_only = input_window.is_some();
@@ -410,8 +395,7 @@ pub fn play(
     let mut settings = ui.live_settings(host, &profile)?;
     let library = ui.library_mut();
     let mut system = StreamSystem::new(library.settings.global.overlay_system_button);
-    let resuming = recovery.resuming();
-    let mut gate = recovery.input_gate();
+    let mut gate = VideoGate::default();
     let mut hid_clock = crate::lifecycle::GameplayClock::new(library.settings.global.input_poll_hz);
     let mut pads = PlayingInput::open(&library.settings, &profile)?;
     let mut menu = StreamMenu::from_preferences(&library.settings, preferences, host);
@@ -458,7 +442,6 @@ pub fn play(
         corner: library.settings.global.debug_stats_corner,
         virtual_controls,
         player,
-        recovery,
         low_latency: None,
         measure: !input_only && logging.is_some_and(Logging::enabled),
         waits: StreamWaits::default(),
@@ -489,11 +472,7 @@ pub fn play(
     });
     let mut next_sample = 0;
     let mut network_tick = epoch;
-    let status = if resuming {
-        "Reconnecting stream..."
-    } else {
-        "Starting stream...    B  Cancel"
-    };
+    let status = "Starting stream...    B  Cancel";
     // Only a video launch has returned ownership to the text console.
     if !input_only {
         println!("\x1b[2J\x1b[H{status}\nL + R + Minus + Plus  Disconnect");
@@ -709,9 +688,6 @@ pub fn play(
                     std::thread::sleep(remaining);
                 }
             }
-            Progress::Restart => {
-                break Ok(End::Restart(Box::new(menu.overlay().restart_preferences())))
-            }
             Progress::Waiting | Progress::Interrupted(FrameStop::Stale) => {
                 if last_frame.elapsed() > Duration::from_secs(15) {
                     match crate::lifecycle::poll() {
@@ -797,15 +773,7 @@ pub fn play(
         }
         std::thread::sleep(Duration::from_millis(8));
     }
-    let confirmed = !input_only && (resuming || connection.host_accepted());
-    if !exiting && matches!(outcome, Ok(End::Restart(_))) {
-        // A HOME or sleep event may have arrived during the stop/join pumps.
-        match crate::lifecycle::poll() {
-            crate::lifecycle::Action::Exit => exiting = true,
-            crate::lifecycle::Action::Disconnect => background = true,
-            crate::lifecycle::Action::Continue => (),
-        }
-    }
+    let confirmed = !input_only && connection.host_accepted();
     if exiting {
         if confirmed {
             let quit = host
@@ -838,10 +806,5 @@ pub fn play(
         return Ok(End::Quit);
     }
     saved?;
-    // The owner has joined, so a remote stop during input release or
-    // teardown can no longer race the decision to issue /resume.
-    if matches!(outcome, Ok(End::Restart(_))) && connection.host_ended()? {
-        return Ok(End::Refresh);
-    }
     outcome
 }

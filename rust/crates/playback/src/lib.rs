@@ -38,6 +38,45 @@ impl<T> Mutex<T> {
     }
 }
 
+#[cfg(target_os = "horizon")]
+#[allow(unsafe_code)]
+fn diag(args: core::fmt::Arguments<'_>) {
+    use core::fmt::Write;
+    struct Line {
+        buf: [u8; 240],
+        len: usize,
+    }
+    impl Write for Line {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let room = self.buf.len() - self.len;
+            let take = room.min(s.len());
+            self.buf[self.len..self.len + take].copy_from_slice(&s.as_bytes()[..take]);
+            self.len += take;
+            if take == s.len() {
+                Ok(())
+            } else {
+                Err(core::fmt::Error)
+            }
+        }
+    }
+    extern "C" {
+        fn art_diag(msg: *const u8, len: usize);
+    }
+    let mut line = Line {
+        buf: [0; 240],
+        len: 0,
+    };
+    let _ = core::fmt::write(&mut line, args);
+    unsafe { art_diag(line.buf.as_ptr(), line.len) };
+}
+
+#[cfg(not(target_os = "horizon"))]
+fn diag(_args: core::fmt::Arguments<'_>) {}
+
+macro_rules! diag {
+    ($($arg:tt)*) => { crate::diag(format_args!($($arg)*)) };
+}
+
 #[cfg(feature = "ffmpeg")]
 mod player;
 #[cfg(feature = "stream")]
@@ -76,20 +115,35 @@ struct State {
 
 impl State {
     fn stop(&mut self) {
-        self.reset();
+        self.reset("stop");
         self.running = false;
         self.config = None;
         #[cfg(feature = "stream")]
         self.telemetry.stop();
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self, reason: &str) {
+        let old = self.generation;
+        let pending = self.pending.len();
+        let capacity = self.capacity;
+        let copying = self.copying;
+        let need_idr = self.need_idr;
         #[cfg(feature = "stream")]
-        self.telemetry.discard(self.pending.len());
+        self.telemetry.discard(pending);
         self.generation = self.generation.wrapping_add(1);
         self.pending.clear();
         self.copying = false;
         self.need_idr = true;
+        diag!(
+            "gen reset reason={} gen={}->{} pending={}/{} copying={} need_idr={}",
+            reason,
+            old,
+            self.generation,
+            pending,
+            capacity,
+            copying,
+            need_idr
+        );
     }
 }
 
@@ -251,7 +305,7 @@ impl Renderer {
             // Two overlapping copies could complete in reverse decode order.
             // Abandon the old chain instead of queuing an out-of-order delta.
             if state.copying {
-                state.reset();
+                state.reset("overlap");
             }
             if !state.running || (state.need_idr && !idr) {
                 return false;
@@ -289,7 +343,22 @@ impl Renderer {
         }
         state.copying = false;
         if bytes.is_empty() || state.pending.len() == state.capacity {
-            state.reset();
+            diag!(
+                "enqueue reset number={} idr={} bytes={} expected={} pending={}/{} need_idr={} gen={}",
+                number,
+                idr,
+                bytes.len(),
+                expected,
+                state.pending.len(),
+                state.capacity,
+                state.need_idr,
+                state.generation
+            );
+            state.reset(if bytes.is_empty() {
+                "empty_bytes"
+            } else {
+                "queue_full"
+            });
             if bytes.is_empty() || !idr {
                 return false;
             }
@@ -387,10 +456,24 @@ impl Receiver {
         if state.generation != generation {
             return false;
         }
+        diag!(
+            "invalidate gen={} pending={}/{} fail={} software_only={}",
+            state.generation,
+            state.pending.len(),
+            state.capacity,
+            software_fallback,
+            state.software_only
+        );
         #[cfg(feature = "stream")]
-        state.telemetry.failed();
+        if software_fallback {
+            state.telemetry.failed();
+        }
         state.software_only |= software_fallback;
-        state.reset();
+        state.reset(if software_fallback {
+            "fail"
+        } else {
+            "request_idr"
+        });
         true
     }
 }

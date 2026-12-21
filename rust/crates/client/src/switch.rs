@@ -388,38 +388,23 @@ fn perform(
             } else {
                 app.uuid.clone()
             };
-            let mut recovery = crate::lifecycle::Recovery::default();
-            let mut host = host;
-            let mut preferences = artemis_overlay::StreamPreferences::new(profile);
-            let result = loop {
-                // Each attempt joins its connection and releases the display,
-                // HID and audio before another worker can start.
-                let error = match crate::media::play(
-                    ui,
-                    logging.as_deref(),
-                    &host,
-                    &app,
-                    preferences,
-                    encrypted,
-                    input_only.then_some(&mut *window),
-                    &mut recovery,
-                ) {
-                    Ok(End::Restart(next)) => match host.after_stream_started(&app) {
-                        Ok(resuming) => {
-                            host = resuming;
-                            preferences = *next;
-                            continue;
-                        }
-                        Err(error) => error,
-                    },
-                    Ok(End::Exit) => break Ok(false),
-                    Ok(End::Quit) => break ui.quit_after_stream(id, uuid).map(|_| true),
-                    Ok(End::Refresh) => break ui.refresh().map(|_| true),
-                    Err(error) => error,
-                };
-                debug.push(Event::ActionFailed);
-                ui.stream_failed(&error.to_string());
-                break Ok(true);
+            let result = match crate::media::play(
+                ui,
+                logging.as_deref(),
+                &host,
+                &app,
+                artemis_overlay::StreamPreferences::new(profile),
+                encrypted,
+                input_only.then_some(&mut *window),
+            ) {
+                Ok(End::Exit) => Ok(false),
+                Ok(End::Quit) => ui.quit_after_stream(id, uuid).map(|_| true),
+                Ok(End::Refresh) => ui.refresh().map(|_| true),
+                Err(error) => {
+                    debug.push(Event::ActionFailed);
+                    ui.stream_failed(&error.to_string());
+                    Ok(true)
+                }
             };
             if let Some(log) = logging {
                 log.sync(ui.library_mut());

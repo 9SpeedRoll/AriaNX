@@ -269,7 +269,7 @@ fn threaded_decode_preserves_reordered_pixels_and_packet_metadata() {
 }
 
 #[test]
-fn threaded_reconnect_and_recovery_skip_queued_old_pictures() {
+fn threaded_reconnect_skips_stale_pictures_and_recovery_is_terminal() {
     let (tx, mut player) = threaded();
     start(&tx, 32, 24);
     packet(&tx, 1, 100, true, &REORDERED[..486]);
@@ -290,15 +290,14 @@ fn threaded_reconnect_and_recovery_skip_queued_old_pictures() {
     packet(&tx, 12, 300, false, &REORDERED[575..]);
     wait_decoded(&player, 4);
     player.recover();
+    assert!(!player.is_live());
     assert!(!player.can_redraw(&live));
-    assert!(!tx.enqueue(13, false, 400, [&REORDERED[575..]].into_iter()));
+    assert!(player.pump_scheduled().is_err());
     packet(&tx, 14, 500, true, &REORDERED[..486]);
     packet(&tx, 15, 700, false, &REORDERED[486..575]);
-    let current = next(&mut player, 14, 500);
-    assert!(player.record_presentation(&current, false, PassTimes::default(), None));
+    assert!(player.pump_scheduled().is_err());
     tx.stop();
-    assert!(player.pump_scheduled().unwrap().is_none());
-    assert!(!player.can_redraw(&current));
+    assert!(!player.is_live());
 }
 
 fn fill_output(tx: &Renderer, player: &Player) {
@@ -383,4 +382,26 @@ fn threaded_shutdown_joins_idle_and_full_workers_with_live_renderer() {
             .expect("decoder owner failed to shut down");
         owner.join().unwrap();
     }
+}
+
+#[test]
+fn worker_failure_survives_reset_before_first_poll() {
+    let (tx, mut player) = threaded();
+    start(&tx, 32, 24);
+    packet(&tx, 1, 100, true, b"invalid");
+    let deadline = Instant::now() + TIMEOUT;
+    while player.metrics().decode_errors == 0 {
+        assert!(Instant::now() < deadline, "worker did not report failure");
+        thread::yield_now();
+    }
+    tx.stop();
+    start(&tx, 32, 24);
+    packet(&tx, 2, 200, true, &REORDERED[..486]);
+    let deadline = Instant::now() + TIMEOUT;
+    while let Ok(frame) = player.pump_scheduled() {
+        assert!(frame.is_none() && Instant::now() < deadline);
+        thread::yield_now();
+    }
+    assert!(player.pump_scheduled().is_err());
+    assert!(!player.is_live());
 }
