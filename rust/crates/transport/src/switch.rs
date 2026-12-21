@@ -84,11 +84,6 @@ impl Transport {
             Some(ms) if ms != request.timeout_ms => ms,
             _ => timeout_ms,
         };
-        let connect_ms = if uri.path() == "/pair" && host == "127.0.0.1" {
-            connect_ms.min(3000)
-        } else {
-            connect_ms
-        };
         let connect_by = deadline.min(start + Duration::from_millis(connect_ms.into()));
         let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
         if !target.starts_with('/') {
@@ -108,20 +103,8 @@ impl Transport {
                 );
             }
         }
-        // A silent loopback relay can hold the certificate request for two
-        // minutes. Keep cancellation independent of SO_RCVTIMEO on Horizon.
-        let tcp = std::sync::Arc::new(tcp?);
-        if let Some(interrupt) = &self.interrupt {
-            *interrupt.0.lock().unwrap() = std::sync::Arc::downgrade(&tcp);
-            poll_timeout(deadline, cancelled)?;
-        }
-        let pairing = cancelled.is_some() && uri.path() == "/pair";
-        if pairing {
-            tcp.set_nonblocking(true).map_err(io_error)?;
-        }
         let stream = Socket {
-            tcp,
-            pairing,
+            tcp: tcp?,
             deadline,
             cancelled,
         };
@@ -323,8 +306,7 @@ fn io_error(e: io::Error) -> Error {
 // Recalculate before every syscall so partial reads and TLS records cannot
 // reset the timeout by making incremental progress.
 struct Socket<'a> {
-    tcp: std::sync::Arc<TcpStream>,
-    pairing: bool,
+    tcp: TcpStream,
     deadline: Instant,
     cancelled: Cancellation<'a>,
 }
@@ -349,10 +331,7 @@ impl Socket<'_> {
                             io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
                         ) =>
                 {
-                    if self.pairing {
-                        std::thread::sleep(wait.min(Duration::from_millis(10)));
-                    }
-                    continue;
+                    continue
                 }
                 result => return result,
             }
@@ -363,9 +342,7 @@ impl Socket<'_> {
 impl Read for Socket<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.poll_io(|mut tcp, wait| {
-            if !self.pairing {
-                tcp.set_read_timeout(Some(wait))?;
-            }
+            tcp.set_read_timeout(Some(wait))?;
             tcp.read(buf)
         })
     }
@@ -374,15 +351,13 @@ impl Read for Socket<'_> {
 impl Write for Socket<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.poll_io(|mut tcp, wait| {
-            if !self.pairing {
-                tcp.set_write_timeout(Some(wait))?;
-            }
+            tcp.set_write_timeout(Some(wait))?;
             tcp.write(buf)
         })
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.tcp.as_ref().flush()
+        self.tcp.flush()
     }
 }
 

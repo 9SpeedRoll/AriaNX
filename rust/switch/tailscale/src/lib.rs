@@ -4,7 +4,7 @@ pub use tsnx_core::engine::Engine;
 mod login;
 #[cfg(feature = "live")]
 pub use login::{
-    change_protection, forget_login, saved_protection, Launch, LoginHandle, LoginStatus, Protection,
+    change_protection, saved_protection, Launch, LoginHandle, LoginStatus, Protection,
 };
 #[cfg(feature = "live")]
 mod runtime;
@@ -20,8 +20,6 @@ pub extern "C" fn artemis_main(_: i32, _: *const *const std::ffi::c_char) -> i32
 mod entropy;
 #[cfg(feature = "live")]
 mod relay;
-#[cfg(feature = "live")]
-pub use relay::take_tcp_trace;
 #[cfg(feature = "live")]
 mod udp;
 #[cfg(feature = "live")]

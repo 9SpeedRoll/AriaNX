@@ -337,7 +337,6 @@ impl Connection {
                 };
                 let buffers = crate::nbx::BufferMode::start(
                     request.profile.adaptive_socket_buffer,
-                    client.stream_provider(),
                     monitor.is_some(),
                 );
                 (negotiated, (monitor, buffers))

@@ -93,46 +93,6 @@ impl Fixture {
 }
 
 #[test]
-fn discovered_vpn_address_requires_matching_peer_and_existing_certificate() {
-    let mut f = Fixture::new("select-pinned");
-    let dir = f.identity();
-    let routes = f.lib.mesh.routes();
-    let mut candidate = routes
-        .discover(None, &Cancellation::default())
-        .unwrap()
-        .pop()
-        .unwrap();
-    candidate.target_address = "192.0.2.80:50000".into();
-    let select = |c| routes.selected_route(c, &f.lib.hosts, f.lib.home());
-    assert!(select(&candidate).is_err());
-    credentials::save_pin(&dir, b"existing").unwrap();
-    let mut other = candidate.clone();
-    other.peer_id = "replacement".into();
-    assert!(select(&other).is_err());
-    let review = select(&candidate).unwrap().unwrap();
-    assert!(!review.pair());
-    let cancel = Cancellation::default();
-    let endpoint = review.open(&cancel).unwrap();
-    let verified = review
-        .check_server(
-            endpoint,
-            Reply::Paired,
-            b"existing".to_vec(),
-            b"fixture-client",
-            &cancel,
-        )
-        .unwrap();
-    verified.save(&mut f.lib).unwrap();
-    let saved = &f.lib.hosts.list()[0];
-    assert_eq!(f.lib.hosts.list().len(), 1);
-    assert_eq!(
-        binding(&saved.endpoints[1]).unwrap(),
-        Some((ProviderId::NetBird, "stable"))
-    );
-    assert_eq!(credentials::load_pin(&dir).unwrap(), b"existing");
-}
-
-#[test]
 fn settings_failure_never_publishes_a_new_pin_or_changes_existing_trust() {
     let mut f = Fixture::new("save-failure");
     let dir = f.identity();

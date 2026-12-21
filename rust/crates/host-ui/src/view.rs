@@ -125,7 +125,6 @@ impl Browser {
                 }
                 Row::ReviewRoute(_, address) => format!("Verify VPN route for {address}"),
                 Row::Wake => "Wake on LAN".into(),
-                Row::WakeMac => format!("Wake-on-LAN MAC  {}", self.wake_mac(model)),
                 Row::Rename => "Rename host".into(),
                 Row::Delete => "Delete host".into(),
                 Row::Profile => {

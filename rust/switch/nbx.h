@@ -23,17 +23,18 @@ static bool probe_provider(const char* service, bool tailscale, u32 ip, bool pla
     u32 status[16] = {0};
     rc = serviceDispatchOut(&s, 0, status);
     bool ok = false;
-    if (R_SUCCEEDED(rc) && tailscale) {
+    const bool routing = R_SUCCEEDED(rc) && status[1] == 3 && (status[5] & 9) == 1 &&
+                         !status[8] && status[2] && status[2] != ip;
+    if (routing && tailscale) {
         // tsnx:ctl v3 has no per-address lookup. Limit the fallback to
         // connected, routing, non-stalled Tailscale and CGNAT destinations.
-        if (status[0] == 3 && status[1] == 3 && (status[5] & 9) == 1 &&
-            !status[8] && status[2] && status[2] != ip && (ip & 0xc0ffu) == 0x4064u) {
+        if (status[0] == 3 && (ip & 0xc0ffu) == 0x4064u) {
             *info = (NbxStreamInfo){.path = 4};
             ok = true;
         }
-    } else if (R_SUCCEEDED(rc) && status[0] >= 6) {
+    } else if (routing && status[0] >= 6) {
         u64 request = ip | ((u64)playing << 32);
-        ok = R_SUCCEEDED(serviceDispatchInOut(&s, 7, request, *info)) && info->path;
+        ok = R_SUCCEEDED(serviceDispatchInOut(&s, 7, request, *info)) && info->path >= 1 && info->path <= 3;
     }
     serviceClose(&s);
     return ok;

@@ -8,14 +8,8 @@ struct Info {
     drops: u32,
 }
 
-fn adaptive(enabled: bool, provider: artemis_remote::ProviderId, external: bool) -> bool {
-    use artemis_remote::ProviderId::*;
-    enabled
-        && match provider {
-            NetBird | Tailscale => true,
-            Off => external,
-            WireGuard => false,
-        }
+fn adaptive(enabled: bool, external_nx: bool) -> bool {
+    enabled && external_nx
 }
 
 fn packet_size(info: Info, requested: i32) -> Option<i32> {
@@ -50,12 +44,8 @@ mod live {
     // when startup fails before any sockets are created.
     pub(crate) struct BufferMode;
     impl BufferMode {
-        pub(crate) fn start(
-            enabled: bool,
-            provider: artemis_remote::ProviderId,
-            external: bool,
-        ) -> Self {
-            unsafe { artemis_set_adaptive_buffer(adaptive(enabled, provider, external)) };
+        pub(crate) fn start(enabled: bool, external: bool) -> Self {
+            unsafe { artemis_set_adaptive_buffer(adaptive(enabled, external)) };
             Self
         }
     }
@@ -157,14 +147,9 @@ fn packet_limits() {
 }
 
 #[test]
-fn adaptive_requires_matching_provider_and_profile() {
-    use artemis_remote::ProviderId::*;
-    for provider in [NetBird, Tailscale] {
-        assert!(adaptive(true, provider, false));
-        assert!(!adaptive(false, provider, false));
-    }
-    assert!(!adaptive(true, WireGuard, false));
-    assert!(!adaptive(true, Off, false));
-    assert!(adaptive(true, Off, true));
-    assert!(!adaptive(false, Off, true));
+fn adaptive_requires_external_nx_and_profile() {
+    assert!(!adaptive(true, false));
+    assert!(!adaptive(false, false));
+    assert!(adaptive(true, true));
+    assert!(!adaptive(false, true));
 }

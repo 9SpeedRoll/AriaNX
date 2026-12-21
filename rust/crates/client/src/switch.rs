@@ -535,10 +535,6 @@ fn run(args: &[u8]) -> i32 {
             #[cfg(feature = "switch-remote")]
             if let Some(log) = &logging {
                 log.netbird_pump(ui.library_mut());
-                #[cfg(feature = "switch-tailscale")]
-                for event in artemis_tsnx::take_tcp_trace() {
-                    log.stream(crate::logging::Severity::Info, &event);
-                }
             }
             match ui.library_mut().poll_mesh() {
                 Ok(true) => {
@@ -595,10 +591,8 @@ fn run(args: &[u8]) -> i32 {
         }
         let keys = ui.buttons(keys);
         use artemis_host_ui::keys::{A, L, R, X, Y, ZL};
-        // Let Back signal the PIN worker before another synchronous network query.
-        // The periodic network check still invalidates obsolete routes.
-        let cancel_pin = keys & B != 0 && ui.pairing().is_some();
-        if !cancel_pin && keys & (A | B | L | R | X | Y | ZL | PLUS) != 0 {
+        // Back and Plus may also release a pending PIN exchange.
+        if keys & (A | B | L | R | X | Y | ZL | PLUS) != 0 {
             update_network(&mut ui);
         }
         let input = if keys == 0 {
