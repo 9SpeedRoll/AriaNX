@@ -169,6 +169,7 @@ impl Browser {
                         | "Verifying host certificate..."
                         | "Sending wake packets..."
                         | "Loading applications..."
+                        | "Testing address..."
                         | "Checking VPN route..."
                         | "Waiting for remote access..."
                 )

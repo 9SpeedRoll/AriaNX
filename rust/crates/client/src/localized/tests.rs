@@ -362,6 +362,7 @@ fn cancellable_browser_status_uses_one_localized_back_action() {
             "Verifying host certificate...",
             "Sending wake packets...",
             "Loading applications...",
+            "Testing address...",
             "Checking VPN route...",
             "Waiting for remote access...",
         ] {
