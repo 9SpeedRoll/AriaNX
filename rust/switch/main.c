@@ -385,6 +385,13 @@ uint64_t artemis_poll_browser(bool *cancel_touch) {
     return browser_pad_poll(&browser_pad, cancel_touch);
 }
 
+#ifdef ARTEMIS_CLIENT
+// Snapshot from the last browser poll. Never consume another edge.
+uint64_t artemis_settings_held(void) {
+    return browser_pad.player.held | browser_pad.handheld.held;
+}
+#endif
+
 uint64_t artemis_poll_input(void) {
     return artemis_poll_browser(NULL);
 }

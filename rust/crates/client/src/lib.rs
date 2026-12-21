@@ -33,6 +33,7 @@ pub mod pair;
 pub mod playing_input;
 pub mod preferences;
 pub mod session;
+mod slider;
 #[cfg(target_os = "horizon")]
 mod switch;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]

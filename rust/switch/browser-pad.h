@@ -6,6 +6,7 @@ typedef struct {
     u64 suppressed;
 #ifdef ARTEMIS_CLIENT
     u32 style;
+    u64 held;
 #endif
 } BrowserSource;
 
@@ -113,6 +114,9 @@ static u64 browser_half_buttons(u64 down) {
 
 static u64 browser_source_poll(BrowserSource *input) {
     padUpdate(&input->pad);
+#ifdef ARTEMIS_CLIENT
+    input->held = 0;
+#endif
     if (!padIsConnected(&input->pad)) {
         input->suppressed = UINT64_MAX;
         return 0;
@@ -129,8 +133,11 @@ static u64 browser_source_poll(BrowserSource *input) {
     input->suppressed &= padGetButtons(&input->pad);
     u64 down = padGetButtonsDown(&input->pad) & ~input->suppressed;
 #ifdef ARTEMIS_CLIENT
-    if (current_style == HidNpadStyleTag_NpadJoyLeft || current_style == HidNpadStyleTag_NpadJoyRight)
+    input->held = padGetButtons(&input->pad) & ~input->suppressed;
+    if (current_style == HidNpadStyleTag_NpadJoyLeft || current_style == HidNpadStyleTag_NpadJoyRight) {
+        input->held = browser_half_buttons(input->held);
         return browser_half_buttons(down);
+    }
 #endif
     return down;
 }

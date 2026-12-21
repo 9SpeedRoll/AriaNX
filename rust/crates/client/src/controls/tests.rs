@@ -952,6 +952,34 @@ impl Rig {
 }
 
 #[test]
+fn held_rumble_slider_accelerates_and_reverses_with_a_fresh_delay() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.menu.model.select_tab(Page::Options);
+    r.activate(Action::Open(Page::Controllers));
+    r.press(Down);
+    r.press(Down);
+    assert_eq!(r.menu.model.focused(), Some(Action::Rumble));
+    r.frame([Left]);
+    let first = r.menu.model.live().profile.rumble_force;
+    assert!(first < 1.);
+    for _ in 0..34 {
+        r.frame([Left]);
+    }
+    assert_eq!(r.menu.model.live().profile.rumble_force, first);
+    for _ in 0..66 {
+        r.frame([Left]);
+    }
+    assert!(r.menu.model.live().profile.rumble_force < 0.55);
+    r.frame([Right]);
+    let reversed = r.menu.model.live().profile.rumble_force;
+    for _ in 0..20 {
+        r.frame([Right]);
+    }
+    assert_eq!(r.menu.model.live().profile.rumble_force, reversed);
+}
+
+#[test]
 fn overlay_slider_drag_is_live_and_cannot_toggle_another_row() {
     let mut s = Settings::default();
     s.stream.volume = 40;

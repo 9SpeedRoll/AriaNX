@@ -86,6 +86,9 @@ trait Surface: Applets {
     }
     fn print_console(&self, text: &str) -> bool;
     fn needs_resize(&self) -> bool;
+    fn held(&self) -> u64 {
+        0
+    }
     fn next(&mut self, page: &mut Page) -> Option<Action>;
 }
 
@@ -117,6 +120,13 @@ impl Surface for Window {
         self.0
             .as_ref()
             .is_some_and(artemis_display::Display::needs_resize)
+    }
+    fn held(&self) -> u64 {
+        unsafe extern "C" {
+            fn artemis_settings_held() -> u64;
+        }
+        // SAFETY: the applet thread owns both the poll and its cached snapshot.
+        unsafe { artemis_settings_held() }
     }
     fn next(&mut self, page: &mut Page) -> Option<Action> {
         match self.poll() {
@@ -204,6 +214,36 @@ fn drive<S: Surface>(
     )
 }
 
+#[derive(Default)]
+struct SliderHold {
+    key: u64,
+    start: u64,
+    next: u64,
+}
+
+impl SliderHold {
+    fn poll(&mut self, edge: Option<Action>, held: u64, now: u64) -> Option<Action> {
+        if let Some(action) = edge {
+            self.key = match action {
+                Action::Buttons(key) if key.count_ones() == 1 => key,
+                _ => 0,
+            };
+            self.start = now;
+            self.next = now + 350;
+            return edge;
+        }
+        if self.key == 0 || held != self.key {
+            self.key = 0;
+            return None;
+        }
+        if now < self.next {
+            return None;
+        }
+        self.next = now + crate::slider::interval_ms(now - self.start);
+        Some(Action::Buttons(self.key))
+    }
+}
+
 fn drive_with_sidebar<S: Surface>(
     menu: &mut Preferences,
     library: &mut Library,
@@ -215,6 +255,8 @@ fn drive_with_sidebar<S: Surface>(
     let home = library.home().to_owned();
     // The browser owns the surface across Back, Save and applet errors.
     let mut page = sidebar.display(menu);
+    let clock = std::time::Instant::now();
+    let mut hold = SliderHold::default();
     loop {
         if !screen.show_page(&page) {
             // Text mode retains its original navigation. Do not leave a
@@ -232,7 +274,30 @@ fn drive_with_sidebar<S: Surface>(
             if screen.needs_resize() {
                 break Outcome::Stay;
             }
-            if let Some(action) = screen.next(&mut page) {
+            let edge = screen.next(&mut page);
+            let slider = page.tab_focus.is_none()
+                && page.confirmation.is_none()
+                && page.scroll_position().is_none()
+                && menu.dialog.is_none()
+                && page
+                    .rows
+                    .get(page.selected)
+                    .is_some_and(|r| !r.disabled && r.percent.is_some());
+            let action = if slider
+                && match edge {
+                    Some(Action::Buttons(keys)) => matches!(
+                        physical_command(keys, library),
+                        Command::Left | Command::Right | Command::Accept
+                    ),
+                    None => true,
+                    _ => false,
+                } {
+                hold.poll(edge, screen.held(), clock.elapsed().as_millis() as u64)
+            } else {
+                hold = SliderHold::default();
+                edge
+            };
+            if let Some(action) = action {
                 let action = match action {
                     Action::Buttons(keys)
                         if keys != u64::MAX

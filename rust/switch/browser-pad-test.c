@@ -176,6 +176,7 @@ static void joycon_navigation(BrowserPad *input) {
             assert(browser_pad_poll(input, NULL) == 0);
             buttons = mappings[i][side];
             assert(browser_pad_poll(input, NULL) == mappings[i][2]);
+            assert(input->player.held == mappings[i][2]);
             assert(browser_pad_poll(input, NULL) == 0);
         }
     }

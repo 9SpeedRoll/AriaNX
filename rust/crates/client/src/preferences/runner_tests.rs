@@ -7,6 +7,35 @@ use std::{cell::Cell, collections::VecDeque};
 #[path = "sidebar_tests.rs"]
 mod sidebar_tests;
 
+#[test]
+fn slider_hold_accelerates_and_never_replays_a_stall() {
+    for key in [1, 1 << 12, 1 << 14, 1 << 16, 1 << 22] {
+        let mut hold = SliderHold::default();
+        let action = Some(Action::Buttons(key));
+        assert_eq!(hold.poll(action, key, 0), action);
+        for (time, due) in [
+            (349, false),
+            (350, true),
+            (434, false),
+            (435, true),
+            (700, true),
+            (749, false),
+            (750, true),
+            (1400, true),
+            (1424, false),
+            (1425, true),
+            (9000, true),
+            (9001, false),
+        ] {
+            assert_eq!(hold.poll(None, key, time).is_some(), due);
+        }
+        assert_eq!(hold.poll(None, 0, 9010), None);
+        assert_eq!(hold.poll(None, key, 9500), None);
+        assert_eq!(hold.poll(action, key, 9510), action);
+        assert_eq!(hold.poll(None, key, 9600), None);
+    }
+}
+
 #[derive(Default)]
 struct FakeWindow {
     graphics: bool,

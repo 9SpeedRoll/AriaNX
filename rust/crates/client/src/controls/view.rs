@@ -6,6 +6,7 @@ pub(super) struct View {
     pub(super) pending: Option<display::Action>,
     previous: Buttons,
     repeat: u64,
+    held_since: u64,
     touch: display::Touch,
     touch_id: Option<u32>,
     ignore_touch: bool,
@@ -311,6 +312,7 @@ impl View {
             });
         self.previous = held;
         if edge.is_some() {
+            self.held_since = now;
             self.repeat = now.saturating_add(350);
             return edge;
         }
@@ -459,6 +461,17 @@ impl View {
         }
         if self.scroll.is_some() && (button == accept || matches!(button, Left | Right)) {
             return vec![];
+        }
+        if matches!(button, Left | Right) && now.saturating_sub(self.held_since) >= 700 {
+            let focused = m.focused();
+            if m.rows()
+                .iter()
+                .any(|row| Some(row.action) == focused && row.progress.is_some())
+            {
+                self.repeat = now.saturating_add(crate::slider::interval_ms(
+                    now.saturating_sub(self.held_since),
+                ));
+            }
         }
         m.press(button)
     }
