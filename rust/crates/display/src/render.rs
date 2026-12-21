@@ -335,6 +335,9 @@ impl Renderer {
                     self.palette.text,
                 );
             }
+            if page.save_touch {
+                rounded_panel(f, SAVE_CHANGES, self.palette.button, 10, 2);
+            }
             rounded_panel(f, CANCEL, self.palette.focus, 10, 2);
             rounded_panel(f, ACCEPT, self.palette.button, 10, 2);
             crate::hints::confirmation(&mut self.text, f, page, dialog);

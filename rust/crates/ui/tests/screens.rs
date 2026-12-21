@@ -429,7 +429,7 @@ fn mesh_state_hides_secrets_and_tracks_active_provider_separately() {
     };
     assert_eq!(Page::available(caps).count(), 4);
     let mut page = SettingsPage::new(&mut s, Page::Mesh, caps);
-    assert_eq!(fields(&page.screen()), [Provider]);
+    assert_eq!(fields(&page.screen()), [Status, Provider]);
     assert_eq!(
         page.apply(Provider, Edit::Select(2)),
         Ok(Effect::Connect(2))
@@ -442,20 +442,21 @@ fn mesh_state_hides_secrets_and_tracks_active_provider_separately() {
     assert_eq!(
         fields(&page.screen()),
         [
+            Status,
+            ActiveVpn,
+            Address,
+            Peers,
+            Ice,
+            LastError,
+            Connect,
             Provider,
             NetBirdServer,
             NetBirdKey,
             NetBirdDirect,
             PreferLan,
             AutoConnect,
-            Connect,
-            Status,
-            Address,
-            Peers,
-            LastError,
             WireGuardBackend,
             NetBirdBackend,
-            Ice,
             TailscaleBackend
         ]
     );
@@ -473,6 +474,14 @@ fn mesh_state_hides_secrets_and_tracks_active_provider_separately() {
     );
     assert_eq!(page.settings().global.remote_access_provider, 4);
     assert_eq!(
+        &fields(&page.screen())[..4],
+        &[Status, Provider, TailscaleConnect, Connect]
+    );
+    page.mesh.active_provider = Some(4);
+    assert!(page.screen().row(TailscaleConnect).is_none());
+    assert!(page.screen().row(VpnRoute).is_some());
+    page.mesh.active_provider = None;
+    assert_eq!(
         page.apply(NetBirdKey, Edit::SetupKey("".into())),
         Err(Error::Hidden)
     );
@@ -489,7 +498,7 @@ fn mesh_state_hides_secrets_and_tracks_active_provider_separately() {
         page.apply(Provider, Edit::Select(0)),
         Ok(Effect::Disconnect)
     );
-    assert_eq!(fields(&page.screen()), [Provider]);
+    assert_eq!(fields(&page.screen()), [Status, Provider]);
     assert_eq!(
         setup_key_from_file("# x\n[config]: 0\nSETUP_KEY = 'value'\n"),
         Some("value")

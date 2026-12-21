@@ -38,6 +38,15 @@ impl Section {
             row: 0,
         }
     }
+    #[cfg(any(test, target_os = "horizon"))]
+    fn log(name: &str, body: &str) -> Self {
+        // Start at the newest record, ignoring the trailing newline. Keep
+        // chronological order and the original issue snapshot unchanged.
+        let mut section = Self::new(name, body.trim_end_matches(['\r', '\n']), 32);
+        section.row = section.starts.len() - 1;
+        section
+    }
+
     fn visible(&self) -> std::ops::Range<usize> {
         self.row.saturating_sub(6)..(self.row + 8).min(self.starts.len())
     }
@@ -135,8 +144,8 @@ impl Reader {
         let local = Self {
             title: review.title().into(),
             sections: vec![
-                Section::new("stream_diag.log", review.text(LogFile::Stream)?, 32),
-                Section::new("vpn.log", review.text(LogFile::Vpn)?, 32),
+                Section::log("stream_diag.log", review.text(LogFile::Stream)?),
+                Section::log("vpn.log", review.text(LogFile::Vpn)?),
             ],
             tab: 0,
             issue: None,

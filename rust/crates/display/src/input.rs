@@ -43,6 +43,9 @@ impl Page {
             return None;
         }
         if self.confirmation.is_some() {
+            if self.save_touch && down == 1 << 10 {
+                return Some(Action::Buttons(down));
+            }
             return (down & 1 != 0).then_some(Action::Confirm);
         }
         if self.tabs_visible() && down & 0xc0 != 0 {
