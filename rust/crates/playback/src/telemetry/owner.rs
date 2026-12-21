@@ -207,6 +207,10 @@ impl Owner {
         let t = &mut state.telemetry;
         let us = now.saturating_sub(start).as_micros() as u64;
         let mut window = t.decoder.decoded(now, frames.len() as u32, us);
+        // One decode invocation can emit multiple pictures.
+        if !frames.is_empty() {
+            t.timings.decode.push(us);
+        }
         t.metrics.decoded += frames.len() as u64;
         for frame in frames {
             let transport = frame
@@ -596,6 +600,12 @@ impl Player {
         }
         let t = &mut state.telemetry;
         let render_ms = now.saturating_sub(frame.selected).as_secs_f64() * 1000.0;
+        t.timings.queue.push(
+            frame
+                .selected
+                .saturating_sub(frame.decoded.timing.decode_done)
+                .as_micros() as u64,
+        );
         t.pipeline.selected(frame.selected, frame.decoded.timing);
         t.pipeline.presented(
             now,
@@ -616,6 +626,11 @@ impl Player {
     /// Same monotonic timestamp and latest RTT at the last fresh presentation.
     pub fn last_display(&self) -> (Duration, Option<u32>) {
         self.owner.last_display
+    }
+
+    /// Supply an empty reusable window. No allocation or sorting under the lock.
+    pub fn swap_timings(&self, window: &mut super::Timings) {
+        core::mem::swap(&mut self.receiver.state.lock().telemetry.timings, window);
     }
 
     pub fn metrics(&self) -> Metrics {

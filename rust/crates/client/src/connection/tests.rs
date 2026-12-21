@@ -199,10 +199,12 @@ fn queued(commands: impl IntoIterator<Item = Command>) -> Receiver {
 
 #[test]
 fn queue_dwell_only_times_opted_in_input_and_resets_between_windows() {
-    let (mut sender, receiver) = Sender::channel();
+    let (sender, receiver) = Sender::channel();
     let stats = sender.stats.clone();
     assert!(sender.offer(key(true)));
-    sender.measure_input = true;
+    sender
+        .measure_input
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(sender.offer(Command::Server(1)));
     assert!(sender.offer(key(false)));
     drop(sender);

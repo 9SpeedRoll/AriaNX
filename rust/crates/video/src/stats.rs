@@ -123,6 +123,12 @@ impl DecoderStats {
         }
     }
 
+    /// Observed sequence gaps including the open decoder window. Silence
+    /// alone cannot establish how many frames the sender produced.
+    pub fn missing_frames(&self) -> u64 {
+        self.session_lost + self.lost
+    }
+
     pub fn received(&mut self, now: Duration, number: u32, bytes: u64, reassembly_ms: u32) {
         self.start.get_or_insert(now);
         self.bytes += bytes;

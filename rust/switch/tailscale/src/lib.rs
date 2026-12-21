@@ -21,6 +21,10 @@ mod entropy;
 #[cfg(feature = "live")]
 mod relay;
 #[cfg(feature = "live")]
+mod udp;
+#[cfg(feature = "live")]
+pub use udp::UdpReport;
+#[cfg(feature = "live")]
 mod transport;
 #[cfg(all(feature = "live", target_os = "horizon"))]
 use artemis_tailscale::{Key, Result};

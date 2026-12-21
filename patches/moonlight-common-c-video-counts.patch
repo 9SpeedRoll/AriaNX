@@ -1,0 +1,169 @@
+--- a/src/VideoStream.c
++++ b/src/VideoStream.c
+@@ -159,6 +159,8 @@
+             continue;
+         }
+
++        extern void ariaVideoDatagram(void);
++        ariaVideoDatagram();
+         if (!receivedDataFromPeer) {
+             receivedDataFromPeer = true;
+             Limelog("Received first video packet after %d ms\n", waitingForVideoMs);
+@@ -227,6 +229,12 @@
+         packet->timestamp = BE32(packet->timestamp);
+         packet->ssrc = BE32(packet->ssrc);
+
++        // Encrypted video can drop old parity before decryption, so sequence
++        // gaps would overstate loss. Use FEC data-block counts in that case.
++        if (!encrypted) {
++            extern void ariaVideoSequence(uint16_t);
++            ariaVideoSequence(packet->sequenceNumber);
++        }
+         queueStatus = RtpvAddPacket(&rtpQueue, packet, err, (PRTPV_QUEUE_ENTRY)&buffer[decryptedSize]);
+
+         if (queueStatus == RTPF_RET_QUEUED) {
+--- a/src/RtpVideoQueue.c
++++ b/src/RtpVideoQueue.c
+@@ -1,6 +1,78 @@
+ #include "Limelight-internal.h"
+
+ #include <rs.h>
++#include <stdatomic.h>
++#include "video_loss.h"
++
++static AriaSequence sequenceWindow;
++static _Atomic unsigned datagrams, acceptedData;
++static _Atomic uint64_t sequenceCounts, blockCounts;
++static _Atomic unsigned assembledFrames, skippedForIdr, skippedForRfi;
++static _Atomic uint64_t peakFrame;
++static uint32_t observedFrame, observedPackets;
++
++// Track advertised data shards across the blocks we actually see, even
++// when the frame never reaches the depacketizer. An unseen tail is unknown.
++static void ariaObserveBlock(PRTP_VIDEO_QUEUE q) {
++    if (observedFrame != q->currentFrameNumber) {
++        observedFrame = q->currentFrameNumber;
++        observedPackets = 0;
++    }
++    observedPackets += q->bufferDataPackets;
++    // Single producer. The only other writer clears the peak on sampling.
++    uint64_t previous = atomic_load_explicit(&peakFrame, memory_order_relaxed);
++    if (observedPackets > (previous >> 33)) {
++        uint64_t value = ((uint64_t)observedPackets << 33) |
++                         ((uint64_t)(q->bufferParityPackets == 0) << 32) | observedFrame;
++        atomic_store_explicit(&peakFrame, value, memory_order_relaxed);
++    }
++}
++
++void ariaDependencyDrop(bool idr) {
++    atomic_fetch_add_explicit(idr ? &skippedForIdr : &skippedForRfi, 1, memory_order_relaxed);
++}
++
++void ariaTakeFrameCounts(unsigned *out) {
++    uint64_t peak = atomic_exchange_explicit(&peakFrame, 0, memory_order_relaxed);
++    out[0] = peak >> 33;
++    out[1] = (unsigned)peak;
++    out[2] = (peak >> 32) & 1;
++    out[3] = atomic_exchange_explicit(&assembledFrames, 0, memory_order_relaxed);
++    out[4] = atomic_exchange_explicit(&skippedForIdr, 0, memory_order_relaxed);
++    out[5] = atomic_exchange_explicit(&skippedForRfi, 0, memory_order_relaxed);
++}
++
++void ariaVideoDatagram(void) {
++    atomic_fetch_add_explicit(&datagrams, 1, memory_order_relaxed);
++}
++
++void ariaVideoSequence(uint16_t sequence) {
++    AriaDelta d = ariaSequence(&sequenceWindow, sequence);
++    if (d.expected)
++        atomic_fetch_add_explicit(&sequenceCounts, ((uint64_t)d.missing << 32) | d.expected, memory_order_relaxed);
++}
++
++// One atomic per block keeps related counters together across telemetry ticks.
++// Each 250 ms bucket fits 22 bits expected and 21 each repaired and missing.
++// This includes only observed blocks and excludes parity and wholly unseen blocks.
++static void ariaBlock(PRTP_VIDEO_QUEUE q, bool complete) {
++    if (q->receivedDataPackets > q->bufferDataPackets) return;
++    uint64_t missing = q->bufferDataPackets - q->receivedDataPackets;
++    uint64_t delta = q->bufferDataPackets | (missing << (complete ? 22 : 43));
++    atomic_fetch_add_explicit(&blockCounts, delta, memory_order_relaxed);
++}
++
++void ariaTakeVideoCounts(unsigned *out) {
++    uint64_t blocks = atomic_exchange_explicit(&blockCounts, 0, memory_order_relaxed);
++    uint64_t seq = atomic_exchange_explicit(&sequenceCounts, 0, memory_order_relaxed);
++    out[0] = atomic_exchange_explicit(&datagrams, 0, memory_order_relaxed);
++    out[1] = atomic_exchange_explicit(&acceptedData, 0, memory_order_relaxed);
++    out[2] = blocks & 0x3fffff;
++    out[3] = (blocks >> 22) & 0x1fffff;
++    out[4] = blocks >> 43;
++    out[5] = (unsigned)seq;
++    out[6] = seq >> 32;
++}
+
+ #if defined(LC_DEBUG) && !defined(LC_FUZZING)
+ // This enables FEC validation mode with a synthetic drop
+@@ -18,6 +90,11 @@
+ #define PTS_DIVISOR 90
+
+ void RtpvInitializeQueue(PRTP_VIDEO_QUEUE queue) {
++    unsigned discarded[7];
++    memset(&sequenceWindow, 0, sizeof(sequenceWindow));
++    ariaTakeVideoCounts(discarded);
++    ariaTakeFrameCounts(discarded);
++    observedFrame = observedPackets = 0;
+     reed_solomon_init();
+     memset(queue, 0, sizeof(*queue));
+
+@@ -594,7 +671,7 @@
+     if (queue->pendingFecBlockList.count == 0 || queue->currentFrameNumber != nvPacket->frameIndex ||
+             queue->multiFecCurrentBlockNumber != fecCurrentBlockNumber) {
+         if (queue->pendingFecBlockList.count != 0) {
+-            // Report the final status of the FEC queue before dropping this frame
++            ariaBlock(queue, false);
+             reportFinalFrameFecStatus(queue);
+
+             if (queue->multiFecLastBlockNumber != 0) {
+@@ -709,6 +786,7 @@
+         queue->multiFecCurrentBlockNumber = fecCurrentBlockNumber;
+         queue->multiFecLastBlockNumber = (nvPacket->multiFecBlocks >> 6) & 0x3;
+
++        ariaObserveBlock(queue);
+         queue->stats.packetCountVideo += queue->bufferDataPackets;
+         queue->stats.packetCountFec += queue->bufferParityPackets;
+     }
+@@ -761,6 +839,7 @@
+
+         if (isBefore16(packet->sequenceNumber, queue->bufferFirstParitySequenceNumber)) {
+             queue->receivedDataPackets++;
++            atomic_fetch_add_explicit(&acceptedData, 1, memory_order_relaxed);
+             LC_ASSERT(queue->receivedDataPackets <= queue->bufferDataPackets);
+         }
+         else {
+@@ -771,6 +850,7 @@
+         // Try to submit this frame. If we haven't received enough packets,
+         // this will fail and we'll keep waiting.
+         if (reconstructFrame(queue) == 0) {
++            ariaBlock(queue, true);
+             // Stage the complete FEC block for use once reassembly is complete
+             stageCompleteFecBlock(queue);
+
+@@ -787,6 +867,7 @@
+             }
+             else {
+                 // Submit all FEC blocks to the depacketizer
++                atomic_fetch_add_explicit(&assembledFrames, 1, memory_order_relaxed);
+                 submitCompletedFrame(queue);
+
+                 // submitCompletedFrame() should have consumed all completed FEC data
+--- a/src/VideoDepacketizer.c
++++ b/src/VideoDepacketizer.c
+@@ -1076,6 +1076,8 @@
+         // If we can't submit this frame due to a discontinuity in the bitstream,
+         // inform the host (if needed) and drop the data.
+         if (waitingForIdrFrame || waitingForRefInvalFrame) {
++            extern void ariaDependencyDrop(bool idr);
++            ariaDependencyDrop(waitingForIdrFrame);
+             // IDR wait takes priority over RFI wait (and an IDR frame will satisfy both)
+             if (waitingForIdrFrame) {
+                 Limelog("Waiting for IDR frame\n");

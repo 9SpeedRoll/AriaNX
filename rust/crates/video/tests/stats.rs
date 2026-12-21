@@ -39,7 +39,9 @@ fn decode_windows_include_loss_and_retain_previous_timing_averages() {
     d.received(ms(0), 1, 100_000, 4);
     assert!(d.decoded(ms(10), 0, 500).is_none());
     d.received(ms(249), 3, 150_000, 6);
+    assert_eq!(d.missing_frames(), 1);
     let first = d.decoded(ms(250), 1, 1250).unwrap();
+    assert_eq!(d.missing_frames(), 1);
     assert_eq!(first.network_dropped_frames, 1);
     near(first.host_fps, 12.);
     near(first.received_fps, 8.);

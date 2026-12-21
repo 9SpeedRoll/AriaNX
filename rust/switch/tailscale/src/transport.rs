@@ -141,7 +141,22 @@ impl Connecting {
     }
 }
 
+#[cfg(target_os = "horizon")]
+fn receive_buffer(socket: &UdpSocket) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    extern "C" {
+        fn artemis_tsnx_rcvbuf(fd: i32) -> i32;
+    }
+    // SAFETY: The bound socket owns this descriptor throughout the call.
+    u32::try_from(unsafe { artemis_tsnx_rcvbuf(socket.as_raw_fd()) })
+        .ok()
+        .filter(|&n| n > 0)
+}
+
 pub(crate) struct Network {
+    pub(crate) rcvbuf: Option<u32>,
+    pub(crate) udp_send_errors: u64,
+    pub(crate) udp_recv_errors: u64,
     jobs: Vec<JoinHandle<()>>,
     pending: HashMap<u32, Connecting>,
     streams: HashMap<u32, Stream>,
@@ -162,6 +177,9 @@ impl Drop for Network {
     }
 }
 impl Network {
+    pub fn direct_enabled(&self) -> bool {
+        self.udp.is_some()
+    }
     #[cfg(target_os = "horizon")]
     fn interface_ip(&self) -> Option<Ipv4Addr> {
         extern "C" {
@@ -198,7 +216,14 @@ impl Network {
         } else {
             None
         };
+        #[cfg(target_os = "horizon")]
+        let rcvbuf = udp.as_ref().and_then(receive_buffer);
+        #[cfg(not(target_os = "horizon"))]
+        let rcvbuf = None;
         Ok(Self {
+            rcvbuf,
+            udp_send_errors: 0,
+            udp_recv_errors: 0,
             jobs: Vec::new(),
             pending: HashMap::new(),
             streams: HashMap::new(),
@@ -244,8 +269,10 @@ impl Network {
                 }
                 Io::SendUdp { dst, data } => {
                     if let Some(socket) = &self.udp {
-                        if dst.is_ipv4() {
-                            let _ = socket.send_to(&data, dst);
+                        if dst.is_ipv4()
+                            && !matches!(socket.send_to(&data, dst), Ok(n) if n == data.len())
+                        {
+                            self.udp_send_errors += 1;
                         }
                     }
                 }
@@ -282,9 +309,15 @@ impl Network {
             }
         });
         if let Some(socket) = &self.udp {
-            for _ in 0..256 {
-                let Ok((n, src)) = socket.recv_from(&mut self.buf) else {
-                    break;
+            for _ in 0..crate::udp::DRAIN {
+                let (n, src) = match socket.recv_from(&mut self.buf) {
+                    Ok(packet) => packet,
+                    Err(e) => {
+                        if e.kind() != io::ErrorKind::WouldBlock {
+                            self.udp_recv_errors += 1;
+                        }
+                        break;
+                    }
                 };
                 e.handle_udp(src, &self.buf[..n], t);
             }

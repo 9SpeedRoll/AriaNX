@@ -68,6 +68,7 @@ struct Video {
     low_latency: Option<bool>,
     measure: bool,
     waits: StreamWaits,
+    probe: crate::stream_probe::Probe,
     layer: Layer,
 }
 
@@ -275,6 +276,8 @@ impl Video {
         // the stream's video counters or stall timers.
         let t = display.timings();
         self.waits.observe(t.fence_us, t.acquire_us, t.present_us);
+        self.probe.fence.push(t.fence_us);
+        self.probe.present.push(t.present_us);
         let Some(next) = next else {
             return Ok(Progress::Waiting);
         };
@@ -448,9 +451,27 @@ pub fn play(
         low_latency: None,
         measure: !input_only && logging.is_some_and(Logging::enabled),
         waits: StreamWaits::default(),
+        probe: Default::default(),
         layer: Layer::default(),
     };
-    let mut network = crate::switch::STREAM_NETWORK.session(crate::switch::read_network)?;
+    #[cfg(feature = "switch-tailscale")]
+    let builtin = library.mesh.tailscale_monitor();
+    let address = host.address().host();
+    let sysmodule = library.mesh.status().active_provider.is_none()
+        && (address
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| matches!(ip.octets(), [100, 64..=127, _, _]))
+            || address
+                .trim_end_matches('.')
+                .to_ascii_lowercase()
+                .ends_with(".ts.net"));
+    let mut route = None;
+    let mut packets = [0u32; 5];
+    let mut last_udp = None;
+    let mut probe_at = Duration::ZERO;
+    crate::stream_probe::QUERY.store(sysmodule, std::sync::atomic::Ordering::Relaxed);
+    let mut network = crate::switch::STREAM_NETWORK
+        .session(|| (crate::switch::read_network(), crate::stream_probe::peers()))?;
     let (mut connection, control) = if input_only {
         (
             Connection::start(host.clone(), request, Discard, Discard)?,
@@ -463,7 +484,7 @@ pub fn play(
             Some(control),
         )
     };
-    let measure = video.measure;
+    let mut measure = video.measure;
     connection.measure_input(measure);
     let epoch = Instant::now();
     let mut connected = false;
@@ -474,7 +495,7 @@ pub fn play(
         first: true,
     });
     let mut next_sample = 0;
-    let mut network_tick = epoch;
+    let mut network_tick = epoch.checked_sub(Duration::from_secs(2)).unwrap_or(epoch);
     let status = "Starting stream...    B  Cancel";
     // Only a video launch has returned ownership to the text console.
     if !input_only {
@@ -507,7 +528,11 @@ pub fn play(
             // The browser's applet loop is suspended during play. Keep link
             // changes flowing to the provider worker, including input-only mode.
             let due = network_tick.elapsed() >= Duration::from_secs(2);
-            if let Some(snapshot) = network.poll(due) {
+            if let Some((snapshot, peers)) = network.poll(due) {
+                if sysmodule {
+                    route = crate::stream_probe::route(&peers, &host.info().hostname)
+                        .map(|r| (Instant::now(), r));
+                }
                 let started = measure.then(Instant::now);
                 crate::switch::apply_network(ui, snapshot);
                 if let Some(start) = started {
@@ -665,6 +690,51 @@ pub fn play(
                 menu.set_video_codec(video.player.negotiated_codec());
                 let metrics = video.player.metrics();
                 video.hud.observe(now, &metrics);
+                if sysmodule {
+                    video.hud.route = Some(
+                        route
+                            .as_ref()
+                            .filter(|(at, _)| at.elapsed() < Duration::from_secs(5))
+                            .map_or_else(
+                                || "Tailscale-nx | Route and RTT unavailable".into(),
+                                |(_, r)| r.clone(),
+                            ),
+                    );
+                }
+                let enabled = video.measure || menu.live().debug;
+                if measure != enabled {
+                    measure = enabled;
+                    connection.measure_input(enabled);
+                    video.waits.hid(None);
+                }
+                let mut batch = [0u32; 7];
+                unsafe extern "C" {
+                    fn ariaTakeVideoCounts(out: *mut u32);
+                }
+                // SAFETY: the Switch common-c patch exchanges exactly seven u32 counters.
+                unsafe {
+                    ariaTakeVideoCounts(batch.as_mut_ptr());
+                }
+                video.hud.loss.observe(now, batch);
+                if batch[0] > 0 {
+                    last_udp = Some(now);
+                }
+                video.hud.udp_active =
+                    Some(last_udp.is_some_and(|at| now.saturating_sub(at) < 500));
+                for (total, n) in packets.iter_mut().zip(batch[..5].iter().copied()) {
+                    *total = total.saturating_add(n);
+                }
+                if connected && !input_only && connection.can_present() {
+                    if let Some(attempt) = video.hud.recover(now, last_frame.elapsed(), || {
+                        connection.send(Command::Keyframe(Instant::now()))
+                    }) {
+                        if let Some(log) = logging.filter(|log| log.enabled()) {
+                            log.stream(Severity::Info, &format!(
+                                "Keyframe request queued attempt={attempt} ageMs={} received={} decoded={} shown={}",
+                                last_frame.elapsed().as_millis(),metrics.received,metrics.decoded,metrics.presented));
+                        }
+                    }
+                }
                 let mut runtime = metrics.runtime();
                 runtime.operation_mode = match output {
                     Mode::Handheld => OperationMode::Handheld,
@@ -678,12 +748,51 @@ pub fn play(
                         .device
                         .map_or(artemis_benchmark::Link::Unknown, |d| d.link),
                 );
-                if let Some(log) = logging.filter(|log| log.enabled()) {
-                    if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
-                        log.telemetry_with_waits(
-                            &sample,
-                            connection.take_input_dwell_us(),
-                            video.waits.take(sample.elapsed),
+                if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
+                    let input = connection.take_input_dwell_us();
+                    let waits = video.waits.take(sample.elapsed);
+                    let span = sample.elapsed.saturating_sub(probe_at).as_millis() as u64;
+                    probe_at = sample.elapsed;
+                    video.player.swap_timings(&mut video.probe.timings);
+                    unsafe extern "C" {
+                        fn ariaTakeFrameCounts(out: *mut u32);
+                    }
+                    // SAFETY: the common-c frame probe writes six unsigned 32-bit values.
+                    unsafe {
+                        ariaTakeFrameCounts(video.probe.frames.as_mut_ptr());
+                    }
+                    video.hud.probe_lines = video.probe.lines(
+                        span,
+                        std::mem::take(&mut packets),
+                        waits.hid_gap_us,
+                        input,
+                    );
+                    #[cfg(feature = "switch-tailscale")]
+                    if let Some(monitor) = &builtin {
+                        video.hud.route = None;
+                        if let Some((title, lines, detail)) = crate::stream_probe::builtin(monitor)
+                        {
+                            video.hud.route = Some(title);
+                            video.hud.probe_lines.extend(lines);
+                            if let Some(log) = logging.filter(|log| log.enabled()) {
+                                log.stream(
+                                    Severity::Info,
+                                    &format!("t={:.3}s {detail}", probe_at.as_secs_f64()),
+                                );
+                            }
+                        }
+                    }
+                    if let Some(log) = logging.filter(|log| log.enabled()) {
+                        log.telemetry_with_waits(&sample, input, waits);
+                        log.stream(
+                            Severity::Info,
+                            &format!(
+                                "probe t={:.3}s {} | {} | {}",
+                                probe_at.as_secs_f64(),
+                                video.hud.route.as_deref().unwrap_or(""),
+                                video.hud.loss.log(),
+                                video.hud.probe_lines.join(" | ")
+                            ),
                         );
                     }
                 }

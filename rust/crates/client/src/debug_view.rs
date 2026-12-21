@@ -18,6 +18,10 @@ pub enum Event {
     #[cfg(any(test, feature = "stream-hud"))]
     VideoStarted,
     #[cfg(any(test, feature = "stream-hud"))]
+    VideoGap(crate::hud::Stage),
+    #[cfg(any(test, feature = "stream-hud"))]
+    Keyframe(u8),
+    #[cfg(any(test, feature = "stream-hud"))]
     Link(bool),
     #[cfg(any(test, feature = "stream-hud"))]
     DecoderErrors(u64),
@@ -41,6 +45,10 @@ impl Event {
             StreamClosed => "Stream closed",
             #[cfg(any(test, feature = "stream-hud"))]
             VideoStarted => "First frame displayed",
+            #[cfg(any(test, feature = "stream-hud"))]
+            VideoGap(stage) => stage.label(),
+            #[cfg(any(test, feature = "stream-hud"))]
+            Keyframe(n) => return format!("Keyframe request #{n} queued"),
             #[cfg(any(test, feature = "stream-hud"))]
             Link(true) => "Connection degraded",
             #[cfg(any(test, feature = "stream-hud"))]
