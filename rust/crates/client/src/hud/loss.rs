@@ -103,9 +103,6 @@ impl Loss {
     pub(super) fn value(&self) -> String {
         percent(self.recent.rate(self.rtp()))
     }
-    pub(super) fn sampled(&self) -> bool {
-        self.recent.rate(self.rtp()).1 != 0
-    }
     pub(super) fn high(&self) -> bool {
         let (lost, total) = self.recent.rate(self.rtp());
         total != 0 && lost * 100 >= total

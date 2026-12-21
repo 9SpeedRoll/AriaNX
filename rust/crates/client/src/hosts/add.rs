@@ -109,7 +109,7 @@ impl Routes {
 
     // Resolve route ownership without activating a tunnel for an alternate
     // address. In particular an offline fallback must not become a LAN route.
-    pub(crate) fn manual(&self, address: Address) -> Result<DiscoveryCandidate> {
+    fn manual(&self, address: Address) -> Result<DiscoveryCandidate> {
         let mut candidate = DiscoveryCandidate::direct(address.to_string());
         if let Ok(ip) = address.host().parse::<IpAddr>() {
             if let Some(owner) = self

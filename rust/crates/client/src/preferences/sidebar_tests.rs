@@ -124,7 +124,7 @@ fn settings_back_focus_and_swapped_buttons_route_without_touching_form() {
     );
     let page = sidebar.display(&menu);
     assert_eq!(page.tab_focus, Some(initial));
-    assert!(page.footer.starts_with("A Back  L/R Sections  B Select"));
+    assert!(page.footer.starts_with("A Back  B Select"));
     for key in [LEFT, DOWN, UP, UP, UP] {
         assert_eq!(
             sidebar.route(Action::Buttons(key), &page, ui.library_mut()),
@@ -288,57 +288,4 @@ fn sidebar_does_not_lose_draft_or_intercept_plus_and_back() {
     .unwrap());
     assert!(screen.actions.is_empty());
     assert_eq!(sidebar.destination, None);
-}
-
-#[test]
-fn shoulders_from_settings_reach_add_and_about() {
-    use artemis_host_ui::keys::{L, R};
-    let fixture = Test::new("shoulder-nav");
-    let mut ui = shell(&fixture, 1);
-    let mut menu = Preferences::settings(ui.library_mut()).unwrap();
-    let mut sidebar = Sidebar::new(&ui);
-    let first = sidebar.display(&menu);
-    let add = first.tab - 1;
-    assert_eq!(first.tabs[add], "Add host");
-    assert_eq!(
-        sidebar.route(Action::Buttons(L), &first, ui.library_mut()),
-        Some(Action::Back)
-    );
-    assert_eq!(sidebar.destination, Some(Destination::Browser(add)));
-    let mut sidebar = Sidebar::new(&ui);
-    menu.menu.select_tab(first.tabs.len() - first.tab - 2);
-    let last = sidebar.display(&menu);
-    assert_eq!(
-        sidebar.route(Action::Buttons(R), &last, ui.library_mut()),
-        Some(Action::Back)
-    );
-    assert_eq!(sidebar.destination, Some(Destination::About));
-}
-
-#[test]
-fn dark_sidebar_renders_in_handheld_and_docked_modes() {
-    use artemis_display::{Frame, Mode, Renderer};
-    let fixture = Test::new("dark-sidebar");
-    let mut ui = shell(&fixture, 0);
-    ui.library_mut().settings.global.theme = artemis_settings::Theme::SwitchDark;
-    let menu = Preferences::settings(ui.library_mut()).unwrap();
-    let page = Sidebar::new(&ui).display(&menu);
-    assert!(page.switch_dark);
-    let mut renderer = Renderer::default();
-    for mode in [Mode::Handheld, Mode::Docked] {
-        let mut frame = Frame::new(mode);
-        renderer.draw(&mut frame, &page);
-        let pixels = frame.rgba();
-        assert_eq!(pixels[..4], [45, 45, 45, 255]);
-        assert!(pixels
-            .chunks_exact(4)
-            .any(|rgba| rgba == [0, 232, 213, 255]));
-        if let Some(directory) = std::env::var_os("ARIANX_UI_REVIEW") {
-            std::fs::write(
-                std::path::Path::new(&directory).join(format!("dark-{mode:?}.rgba")),
-                pixels,
-            )
-            .unwrap();
-        }
-    }
 }

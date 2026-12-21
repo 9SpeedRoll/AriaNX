@@ -50,7 +50,6 @@ impl Sidebar {
         }
         page.tabs.clone_from(&self.tabs);
         page.tab += self.settings.start;
-        page.sidebar_separator = self.settings.start.checked_sub(1).filter(|&i| i > 0);
         page.tab_focus = self.focus;
         // Preserve the tab viewport, but leave input and help to the dialog.
         if !self.active {
@@ -64,7 +63,7 @@ impl Sidebar {
             let label = |key| menu.catalog.as_deref().map_or(key, |c| c.frontend(key));
             if self.focus.is_some() {
                 page.footer = format!(
-                    "{back} {}  L/R Sections  {accept} {}  + {save}",
+                    "{back} {}  {accept} {}  + {save}",
                     label("Back"),
                     label("Select")
                 );
@@ -99,16 +98,6 @@ impl Sidebar {
                     Action::Buttons(keys) => physical_command(keys, library),
                     _ => Command::Back,
                 };
-                let count = self.tabs.len();
-                let from = self.focus.unwrap_or(page.tab);
-                if matches!(command, Command::Previous | Command::Next) {
-                    let step = if matches!(command, Command::Previous) {
-                        count - 1
-                    } else {
-                        1
-                    };
-                    return self.route(Action::Tab((from + step) % count), page, library);
-                }
                 let Some(current) = self.focus else {
                     if matches!(command, Command::Back) {
                         self.focus = Some(page.tab);
@@ -116,13 +105,14 @@ impl Sidebar {
                     }
                     return Some(action);
                 };
+                let count = self.tabs.len();
                 match command {
                     Command::Back | Command::Save => return Some(action),
-                    Command::Up => {
+                    Command::Up | Command::Previous => {
                         self.focus = Some((current + count - 1) % count);
                         return None;
                     }
-                    Command::Down => {
+                    Command::Down | Command::Next => {
                         self.focus = Some((current + 1) % count);
                         return None;
                     }

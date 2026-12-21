@@ -333,7 +333,6 @@ pub enum End {
 struct InputScreen<'a> {
     window: &'a mut Window,
     grey: bool,
-    dark: bool,
     first: bool,
 }
 
@@ -351,7 +350,6 @@ impl InputScreen<'_> {
         let mut page = Page::rows("AriaNX-Rust", [status, "L + R + Minus + Plus   Disconnect"]);
         page.footer = cancel.into();
         page.borealis_grey = self.grey;
-        page.switch_dark = self.dark;
         self.show(&page)
     }
 
@@ -381,7 +379,6 @@ impl InputScreen<'_> {
         );
         fallback.footer.clear();
         fallback.borealis_grey = self.grey;
-        fallback.switch_dark = self.dark;
         self.show(layer.page().unwrap_or(&fallback))
     }
 
@@ -552,7 +549,6 @@ pub fn play(
     let mut input_screen = input_window.map(|window| InputScreen {
         window,
         grey: library.settings.global.theme == artemis_settings::Theme::BorealisGrey,
-        dark: library.settings.global.theme == artemis_settings::Theme::SwitchDark,
         first: true,
     });
     let mut next_sample = 0;
@@ -604,9 +600,6 @@ pub fn play(
             }
             if due {
                 network_tick = Instant::now();
-                if let (Some(log), Some(report)) = (logging, crate::nbx::report()) {
-                    log.stream(Severity::Info, &report);
-                }
                 #[cfg(feature = "switch-remote")]
                 if let Some(log) = logging {
                     log.netbird_pump(ui.library_mut());

@@ -63,7 +63,6 @@ impl Browser {
     /// Enable the Switch shell before rendering a graphical browser frame.
     /// The text console retains its own saved-host list and direct shortcuts.
     pub fn prepare_switch(&mut self, model: Model<'_>, mesh: bool) {
-        self.switch_picker = true;
         let tabs = MainTabs::new(model, mesh);
         let choose_host = self.page == Page::Hosts
             || (self.page == Page::HostOptions && self.host >= tabs.hosts)

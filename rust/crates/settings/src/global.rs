@@ -22,7 +22,6 @@ pub enum Theme {
     #[default]
     Pink,
     BorealisGrey,
-    SwitchDark,
 }
 
 /// Global-only options. Contains the NetBird setup key, so it intentionally
@@ -187,7 +186,6 @@ const PROFILE_ONLY: &[&str] = &[
     "force_full_range_video",
     "prevent_packet_loss",
     "packet_size",
-    "adaptive_socket_buffer",
     "custom_resolution_enabled",
     "custom_width",
     "custom_height",

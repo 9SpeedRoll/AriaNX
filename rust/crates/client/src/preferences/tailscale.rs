@@ -35,7 +35,6 @@ fn show(screen: &mut impl Surface, page: &Page) -> Ui<()> {
 fn page(lib: &Library, title: &str, rows: &[&str]) -> Page {
     let mut p = Page::rows(title, rows.iter().copied());
     p.borealis_grey = lib.settings.global.theme == artemis_settings::Theme::BorealisGrey;
-    p.switch_dark = lib.settings.global.theme == artemis_settings::Theme::SwitchDark;
     let (back, select) = if lib.settings.stream.swap_ui_ab {
         ("A", "B")
     } else {

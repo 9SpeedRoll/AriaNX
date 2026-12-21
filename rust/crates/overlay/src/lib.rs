@@ -30,7 +30,6 @@ pub enum Page {
     Display,
     Performance,
     ConfirmQuit,
-    ConfirmClose,
     Mouse,
     Keyboard,
     Closed,
@@ -539,7 +538,7 @@ impl Overlay {
             Back => return self.back(),
             Confirm { quit } => return self.close(Effect::Disconnect { quit }),
             Shortcut(s) => {
-                if matches!(self.page, Page::Shortcuts | Page::ConfirmClose) {
+                if self.page == Page::Shortcuts {
                     self.back();
                 }
                 Effect::Shortcut(s)

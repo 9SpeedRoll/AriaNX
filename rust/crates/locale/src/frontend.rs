@@ -53,7 +53,6 @@ impl Catalog {
             "Search apps" | "Search applications" => "app_list/search",
             "Manage profiles" => "artemis/settings/manage_profiles",
             "Video" => "artemis/settings/profile_section_video",
-            "Adaptive socket buffer" => "artemis/settings/adaptive_socket_buffer",
             "Low-latency pacing" => "artemis/settings/low_latency_pacing",
             "Force full range" => "artemis/settings/force_full_range",
             "Remember zoom and pan" => "artemis/settings/remember_zoom_pan",

@@ -111,7 +111,6 @@ pub(crate) fn mouse_footer(page: &Page) -> String {
 // margin and 16px side padding. Tighten spacing before shrinking text.
 #[derive(Clone, Copy)]
 struct Style {
-    ink: crate::canvas::Color,
     icon: usize,
     label: usize,
     margin: usize,
@@ -126,7 +125,6 @@ fn styles(mode: Mode) -> [Style; 4] {
         (21, 18, 5, 10),
     ]
     .map(|(icon, label, margin, gap)| Style {
-        ink: BLACK,
         icon: mode.scale(icon),
         label: mode.scale(label),
         margin: mode.scale(margin),
@@ -176,19 +174,13 @@ impl Style {
             } else {
                 natural
             };
-            text.draw_run(
-                f,
-                Rect(x, y, icons, height),
-                item.icons,
-                self.icon,
-                self.ink,
-            );
+            text.draw_run(f, Rect(x, y, icons, height), item.icons, self.icon, BLACK);
             text.draw_run(
                 f,
                 Rect(x + icons, y, label, height),
                 item.label,
                 self.label,
-                self.ink,
+                BLACK,
             );
             budget -= label;
             wanted -= natural;
@@ -254,7 +246,6 @@ pub(crate) fn confirmation(text: &mut Text, f: &mut Frame, page: &Page, dialog: 
     {
         let Rect(x, y, w, h) = f.physical(r.inset(14));
         let mut style = Style {
-            ink: ink(page),
             icon: mode.scale(26),
             label: mode.scale(22),
             margin: mode.scale(10),
@@ -272,14 +263,6 @@ pub(crate) fn confirmation(text: &mut Text, f: &mut Frame, page: &Page, dialog: 
     }
 }
 
-fn ink(page: &Page) -> crate::canvas::Color {
-    if page.switch_dark {
-        crate::canvas::WHITE
-    } else {
-        BLACK
-    }
-}
-
 pub(crate) fn draw(text: &mut Text, frame: &mut Frame, page: &Page) {
     let (bounds, back_end) = if page.layout == Layout::Overlay {
         (Rect(62, 615, 460, 60), 184)
@@ -288,16 +271,13 @@ pub(crate) fn draw(text: &mut Text, frame: &mut Frame, page: &Page) {
     };
     let Some((back, items)) = parse(page) else {
         let size = text.fit(frame, bounds.2, &page.footer, &[26, 24, 21, 19, 17]);
-        text.draw(frame, bounds, &page.footer, size, ink(page));
+        text.draw(frame, bounds, &page.footer, size, BLACK);
         return;
     };
     let mode = frame.mode();
     let Rect(x, y, width, height) = frame.physical(bounds);
     let left = Rect(x, y, mode.scale(back_end) - x, height);
-    let styles = styles(mode).map(|style| Style {
-        ink: ink(page),
-        ..style
-    });
+    let styles = styles(mode);
     let small = styles[styles.len() - 1];
     let back = &[back];
     styles
@@ -350,20 +330,6 @@ mod tests {
         let mut page = Page::text("", "");
         page.footer = footer.into();
         page
-    }
-
-    #[test]
-    fn compact_footer_fits_in_one_row_at_full_size() {
-        let p = page("B Tabs  L/R Sections  < > Adjust  A Edit  + Save");
-        let (back, items) = parse(&p).unwrap();
-        assert_eq!(items[0].label, "Sections");
-        assert_eq!(items[1].label, "Adjust");
-        for mode in [Mode::Handheld, Mode::Docked] {
-            let mut text = Text::default();
-            let style = styles(mode)[0];
-            assert!(style.width(&mut text, &[back]) <= mode.scale(BACK.0 + BACK.2 - 48));
-            assert!(style.width(&mut text, &items) <= mode.scale(1232 - BACK.0 - BACK.2 - 8));
-        }
     }
 
     #[test]

@@ -100,11 +100,6 @@ impl Menu {
                     item.percent = Some((progress * 100.).round() as u8);
                 }
                 item.enabled = row.enabled;
-                item.adjustable = row.enabled
-                    && matches!(
-                        row.control,
-                        Control::Choice { .. } | Control::Toggle(_) | Control::Slider { .. }
-                    );
                 item.section = title.into();
                 rows.push(item);
             }

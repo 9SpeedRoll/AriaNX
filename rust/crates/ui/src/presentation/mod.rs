@@ -187,7 +187,6 @@ enum Source {
 }
 
 pub struct Menu {
-    read_only_profiles: bool,
     source: Source,
     buttons: [&'static str; 4],
     caps: Capabilities,
@@ -311,7 +310,6 @@ impl Menu {
             ["X", "Y"]
         };
         Ok(Self {
-            read_only_profiles: false,
             source,
             buttons: [a, b, x, y],
             caps,
@@ -343,30 +341,6 @@ impl Menu {
     pub fn waiting(&self) -> bool {
         self.pending.is_some()
     }
-    pub fn set_external_nx(&mut self, ready: bool) -> bool {
-        if self.caps.external_nx == ready {
-            return false;
-        }
-        self.caps.external_nx = ready;
-        if let Source::Host {
-            editor: Some(editor),
-            ..
-        } = &mut self.source
-        {
-            editor.set_external_nx(ready);
-        }
-        if self
-            .panel
-            .rows
-            .iter()
-            .any(|row| matches!(row.op, Op::Field(Field::AdaptiveSocketBuffer)))
-        {
-            self.form(self.focused_field());
-            return true;
-        }
-        false
-    }
-
     /// Inline VPN actions commit settings before opening their own dialogs.
     pub fn resume_mesh(&mut self, status: MeshStatus) -> bool {
         if !matches!(self.source, Source::Global { page: Page::Mesh, .. }) {

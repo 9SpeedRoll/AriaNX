@@ -44,12 +44,6 @@ fn slider(a: Action, title: &str, value: f32, text: String) -> Row {
 fn percent(a: Action, title: &str, value: f32) -> Row {
     slider(a, title, value, format!("{:.0}%", value * 100.))
 }
-pub const SWITCH_WINDOW: Shortcut = Shortcut {
-    id: "switch_window",
-    name: "Switch window",
-    keys: &[0xa4, 9],
-};
-
 fn shortcut(s: Shortcut, os: pad::HostDeviceOs) -> Row {
     use pad::HostDeviceOs::*;
     let mut keys = String::new();
@@ -135,15 +129,15 @@ impl Overlay {
             Page::Quick => {
                 let quit = self.can_quit() && p.terminate_app_on_disconnect;
                 vec![
-                    if quit {
-                        row(
-                            Open(Page::ConfirmQuit),
-                            "Disconnect & end session",
-                            "Quit on PC",
-                        )
-                    } else {
-                        row(Confirm { quit: false }, "Disconnect", "Keep PC session")
-                    },
+                    row(
+                        Confirm { quit },
+                        "Disconnect",
+                        if quit {
+                            "Also quit the host app"
+                        } else {
+                            "Keep the host app running"
+                        },
+                    ),
                     row(Open(Page::Keyboard), "Show keyboard", ""),
                     row(Open(Page::Mouse), "Mouse mode", ""),
                     row(
@@ -163,27 +157,6 @@ impl Overlay {
                         Touch,
                         "Touch screen",
                         p.pointer_mode != PointerMode::Disabled,
-                    ),
-                    shortcut(
-                        if self.os == pad::HostDeviceOs::MacOS {
-                            pad::Shortcut {
-                                name: "Switch app",
-                                keys: &[0x5b, 9],
-                                ..SWITCH_WINDOW
-                            }
-                        } else {
-                            SWITCH_WINDOW
-                        },
-                        self.os,
-                    ),
-                    row(
-                        Open(Page::ConfirmClose),
-                        if self.os == pad::HostDeviceOs::MacOS {
-                            "Quit focused app"
-                        } else {
-                            "Close window"
-                        },
-                        "On PC",
                     ),
                     row(Open(Page::More), "More", "Mouse speed"),
                 ]
@@ -217,18 +190,13 @@ impl Overlay {
                     ));
                 }
                 if self.can_quit() && !p.terminate_app_on_disconnect {
-                    rows.push(row(
-                        Open(Page::ConfirmQuit),
-                        "Disconnect & end session",
-                        "Quit on PC",
-                    ));
+                    rows.push(row(Open(Page::ConfirmQuit), "Disconnect and quit app", ""));
                 }
                 rows.push(back());
                 rows
             }
             Page::Shortcuts => pad::shortcut_menu(self.os)
                 .into_iter()
-                .filter(|s| s.id != "close_window")
                 .map(|s| shortcut(s, self.os))
                 .chain([back()])
                 .collect(),
@@ -482,29 +450,11 @@ impl Overlay {
                 ]
             }
             Page::Performance => self.performance_rows(render),
-            Page::ConfirmClose => {
-                let mut rows = vec![row(Back, "Cancel", "Unsaved work may be lost")];
-                if let Some(close) = pad::standard_shortcuts(self.os)
-                    .into_iter()
-                    .find(|s| s.id == "close_window")
-                {
-                    let mut action = shortcut(close, self.os);
-                    if self.os == pad::HostDeviceOs::MacOS {
-                        action.title = "Quit focused app".into();
-                    }
-                    rows.push(action);
-                }
-                rows
-            }
             Page::ConfirmQuit => {
                 // Default to Back. Recheck the live grant before exposing the action.
-                let mut rows = vec![row(Back, "Cancel", "Unsaved work may be lost")];
+                let mut rows = vec![back()];
                 if self.can_quit() {
-                    rows.push(row(
-                        Confirm { quit: true },
-                        "Disconnect & end session",
-                        "Quit on PC",
-                    ));
+                    rows.push(row(Confirm { quit: true }, "Disconnect and quit app", ""));
                 }
                 rows
             }

@@ -62,16 +62,6 @@ fn persist(live: &mut Live<'_>, next: ProfileStore) -> io::Result<()> {
 }
 
 impl Menu {
-    /// Switch uses a picker and a file manager. Other frontends retain
-    /// the full editor. A named preset must never become a settings draft.
-    pub fn lock_profiles(&mut self, store: &ProfileStore) {
-        if let Source::Host { editor, .. } = &mut self.source {
-            *editor = None;
-            self.read_only_profiles = true;
-            self.browser(store, None);
-        }
-    }
-
     pub(super) fn browser(&mut self, store: &ProfileStore, focus: Option<&str>) {
         let Source::Host { host, manage, .. } = &self.source else {
             return;
@@ -100,11 +90,7 @@ impl Menu {
             );
             "host/stream_profile"
         };
-        for p in store
-            .list()
-            .iter()
-            .filter(|_| !*manage || !self.read_only_profiles)
-        {
+        for p in store.list() {
             let active = selected == p.id;
             if !*manage && p.hidden && !active {
                 continue;
@@ -112,20 +98,11 @@ impl Menu {
             let (width, height) = p.dimensions(1280, 720);
             let mut detail = format!(
                 "{}{}x{} {}fps",
-                if !active {
-                    ""
-                } else if self.read_only_profiles {
-                    "Selected for this host  "
-                } else {
-                    "* "
-                },
+                if active { "* " } else { "" },
                 width,
                 height,
                 p.fps
             );
-            if self.read_only_profiles {
-                detail.push_str(&format!("  {} Mbps", p.bitrate_kbps as f32 / 1000.0));
-            }
             if p.hidden {
                 detail.push_str(" / ");
                 detail.push_str(c.get("artemis/settings/profile_hidden"));
@@ -143,9 +120,7 @@ impl Menu {
                 (Op::Export, "artemis/settings/export_profiles"),
                 (Op::Import, "artemis/settings/import_profiles"),
             ] {
-                if !self.read_only_profiles || matches!(op, Op::Export | Op::Import) {
-                    rows.push(Item::new(op, c.get(key)));
-                }
+                rows.push(Item::new(op, c.get(key)));
             }
         } else {
             rows.push(Item::new(
@@ -198,9 +173,6 @@ impl Menu {
         live: &mut Live<'_>,
     ) -> io::Result<Signal> {
         let selected = self.panel.selected().cloned().ok_or_else(invalid)?;
-        if self.read_only_profiles && !matches!(cmd, Command::Accept) {
-            return Ok(Signal::Stay);
-        }
         let op = match (selected, cmd) {
             (Op::Profile(id), Command::Edit) if !id.is_empty() => Op::Edit(id),
             (Op::Profile(id), Command::Delete) if !id.is_empty() => Op::Delete(id),

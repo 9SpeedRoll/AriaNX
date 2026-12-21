@@ -58,7 +58,6 @@ pub(crate) const ADVANCED: &[Field] = &[
     LowLatency,
     QueueSize,
     PacketSize,
-    AdaptiveSocketBuffer,
 ];
 pub(crate) const CUSTOM: &[Field] = &[CustomResolution, CustomWidth, CustomHeight];
 pub(crate) const IMAGE: &[Field] = &[
@@ -276,12 +275,6 @@ impl Stream<'_> {
                         .collect::<Vec<_>>(),
                 )
             }
-            AdaptiveSocketBuffer => Row::new(
-                f,
-                F("Adaptive socket buffer"),
-                Control::Toggle(p.adaptive_socket_buffer && self.caps.external_nx),
-            )
-            .enabled(self.caps.external_nx),
             PacketSize => Row::choice(
                 f,
                 "artemis/settings/packet_size",
@@ -507,7 +500,6 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
         (QueueSize, Select(i)) => {
             p.frames_queue_size = choices(&QUEUES, p.frames_queue_size, named)[i]
         }
-        (AdaptiveSocketBuffer, Toggle(v)) => p.adaptive_socket_buffer = v,
         (PacketSize, Select(4)) => {
             return Ok(Effect::PacketPrompt {
                 current: if p.packet_size > 0 {
