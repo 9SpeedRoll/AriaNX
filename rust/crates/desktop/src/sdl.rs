@@ -53,6 +53,8 @@ extern "C" {
     fn desktop_overlay(d: Handle, pixels: *const u8) -> i32;
     fn desktop_refresh(d: Handle) -> i32;
     fn desktop_fixture_unplug() -> i32;
+    #[cfg(any(windows, target_os = "linux"))]
+    fn SDL_WaitEventTimeout(event: *mut c_void, timeout_ms: i32) -> bool;
     fn desktop_poll(d: Handle, event: *mut Raw) -> i32;
     fn desktop_pad(d: Handle, index: i32, buttons: *mut u32, axes: *mut f32) -> u32;
     fn desktop_rumble(d: Handle, id: u32, low: u16, high: u16);
@@ -74,6 +76,8 @@ pub enum Event {
     Button(i32, bool),
     Wheel(f32, f32),
     Gamepad(i32),
+    PadEdge,
+    PadMotion,
     Menu(artemis_display::Action),
     Drag(u64, f32, f32),
     Finger(u64, bool, f32, f32),
@@ -241,6 +245,14 @@ impl Window {
     pub fn fixture_unplug(&self) -> Result<()> {
         check(unsafe { desktop_fixture_unplug() })
     }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub fn wait_input(&self) {
+        // SAFETY: Window is main-thread only. NULL leaves the event queued
+        // for desktop_poll, including any borrowed SDL text.
+        unsafe {
+            SDL_WaitEventTimeout(ptr::null_mut(), 2);
+        }
+    }
     pub fn poll(&self) -> Option<Event> {
         // Stream input consumes snapshots. Menus distinguish moves from
         // fresh contacts so a cancelled finger cannot start another tap.
@@ -273,6 +285,8 @@ impl Window {
             12 => Event::Finger(e.finger, e.down != 0, e.x, e.y),
             13 => Event::InputReset,
             14 => Event::Drag(e.finger, e.x, e.y),
+            15 => Event::PadEdge,
+            16 => Event::PadMotion,
             _ => return None,
         })
     }

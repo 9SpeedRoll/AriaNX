@@ -17,6 +17,12 @@ fn main() {
     if let Some(dir) = std::env::var_os("SDL3_INCLUDE_DIR") {
         build.include(dir);
     }
+    if matches!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("windows" | "linux")
+    ) {
+        build.define("ARTEMIS_EVENT_INPUT", None);
+    }
     build.file("native/desktop.c").compile("artemis_desktop");
     if let Ok(dir) = std::env::var("SDL3_LIB_DIR") {
         println!("cargo:rustc-link-search=native={dir}");

@@ -10,6 +10,9 @@ typedef struct {
     SDL_Colorspace color;
     SDL_Gamepad *pads[8];
     SDL_JoystickID ids[8];
+#ifdef ARTEMIS_EVENT_INPUT
+    struct { Uint32 buttons; float axes[6]; } state[8];
+#endif
     int count;
     bool tracking;
 } Desktop;
@@ -147,6 +150,29 @@ int desktop_draw(Desktop *d, const float *rects, int degrees, Uint8 *probe) {
     return SDL_RenderPresent(d->renderer);
 }
 
+static void read_pad(Desktop *d, int index, Uint32 *buttons, float *axes) {
+    SDL_Gamepad *pad = d->pads[index];
+    *buttons = 0;
+    for (int i = 0; i < 15; ++i)
+        if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)i)) *buttons |= 1u << i;
+    for (int i = 0; i < 6; ++i)
+        axes[i] = SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i) / 32768.0f;
+}
+
+#ifdef ARTEMIS_EVENT_INPUT
+// SDL's live getters may already reflect a later release in the same pump.
+// Seed on attach/remap, then advance only as the owner consumes events.
+static void sync_pad(Desktop *d, int i) {
+    read_pad(d, i, &d->state[i].buttons, d->state[i].axes);
+}
+
+static int pad_index(Desktop *d, SDL_JoystickID id) {
+    for (int i = 0; i < d->count; ++i)
+        if (d->ids[i] == id) return i;
+    return -1;
+}
+#endif
+
 // Event tags correspond to Window::poll. Text is valid until the next pump.
 int desktop_poll(Desktop *d, Event *out) {
     SDL_Event e;
@@ -230,15 +256,46 @@ int desktop_poll(Desktop *d, Event *out) {
                 out->x *= -1; out->y *= -1;
             }
             return 9;
+#ifdef ARTEMIS_EVENT_INPUT
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+            int i = pad_index(d, e.gaxis.which);
+            int axis = e.gaxis.axis;
+            if (i < 0 || axis >= 6) break;
+            float *value = &d->state[i].axes[axis];
+            bool pressed = *value > 0.5f;
+            *value = e.gaxis.value / 32768.0f;
+            // Preserve crossings for trigger buttons. Combine stick samples.
+            return axis >= 4 && pressed != (*value > 0.5f) ? 15 : 16;
+        }
+        case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN: {
+            int i = pad_index(d, e.gbutton.which);
+            if (i < 0) break;
+            if (e.gbutton.button < 15) {
+                Uint32 mask = 1u << e.gbutton.button;
+                if (e.gbutton.down) d->state[i].buttons |= mask;
+                else d->state[i].buttons &= ~mask;
+            }
+            if (!e.gbutton.down) return 15;
+            out->code = e.gbutton.button;
+            return 10;
+        }
+#else
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
             out->code = e.gbutton.button;
             return 10;
+#endif
         case SDL_EVENT_KEYBOARD_REMOVED:
         case SDL_EVENT_MOUSE_REMOVED:
             d->tracking = false;
             return 13;
-        case SDL_EVENT_GAMEPAD_REMAPPED:
+        case SDL_EVENT_GAMEPAD_REMAPPED: {
+#ifdef ARTEMIS_EVENT_INPUT
+            int i = pad_index(d, e.gdevice.which);
+            if (i >= 0) sync_pad(d, i);
+#endif
             return 13;
+        }
         case SDL_EVENT_GAMEPAD_ADDED:
             if (d->count < 8) {
                 int i = 0;
@@ -248,6 +305,9 @@ int desktop_poll(Desktop *d, Event *out) {
                 if (pad) {
                     d->ids[i] = e.gdevice.which;
                     d->pads[i] = pad;
+#ifdef ARTEMIS_EVENT_INPUT
+                    sync_pad(d, i);
+#endif
                     ++d->count;
                 }
             }
@@ -262,6 +322,9 @@ int desktop_poll(Desktop *d, Event *out) {
                 for (int j = i; j < d->count; ++j) {
                     d->pads[j] = d->pads[j+1];
                     d->ids[j] = d->ids[j+1];
+#ifdef ARTEMIS_EVENT_INPUT
+                    d->state[j] = d->state[j+1];
+#endif
                 }
                 d->pads[d->count] = NULL;
                 d->ids[d->count] = 0;
@@ -275,12 +338,12 @@ int desktop_poll(Desktop *d, Event *out) {
 
 Uint32 desktop_pad(Desktop *d, int index, Uint32 *buttons, float *axes) {
     if (index < 0 || index >= d->count) return 0;
-    SDL_Gamepad *pad = d->pads[index];
-    *buttons = 0;
-    for (int i = 0; i < 15; ++i)
-        if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)i)) *buttons |= 1u << i;
-    for (int i = 0; i < 6; ++i)
-        axes[i] = SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i) / 32768.0f;
+#ifdef ARTEMIS_EVENT_INPUT
+    *buttons = d->state[index].buttons;
+    SDL_memcpy(axes, d->state[index].axes, sizeof(d->state[index].axes));
+#else
+    read_pad(d, index, buttons, axes);
+#endif
     return d->ids[index];
 }
 void desktop_rumble(Desktop *d, Uint32 id, Uint16 low, Uint16 high) {

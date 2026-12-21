@@ -255,6 +255,8 @@ fn controls(ui: &Ui) -> Result<()> {
     let size = ui.window.size()?;
     let source = Size::new(64, 48);
     ui.window.fixture_unplug()?;
+    #[cfg(any(windows, target_os = "linux"))]
+    ui.window.wait_input(); // Peeking must preserve all three events.
     let mut resets = 0;
     for _ in 0..64 {
         if matches!(ui.window.poll(), Some(Event::InputReset)) {

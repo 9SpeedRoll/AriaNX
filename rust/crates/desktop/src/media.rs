@@ -1,6 +1,6 @@
 use crate::{
     dashboard::Dashboard,
-    devices::{Devices, SdlPads},
+    devices::{Devices, InputBurst, SdlPads},
     sdl::{Event, Window},
     ui::Ui,
 };
@@ -383,184 +383,200 @@ pub fn play(
             }
             hud.invalidate();
         }
-        for _ in 0..64 {
-            let Some(e) = window.poll() else { break };
-            if focused {
-                if let Some(action) = shortcut(&e, typing, visible) {
-                    match action {
-                        Shortcut::Disconnect => {
-                            break 'stream Ok(
-                                if connected
-                                    && !input_only
-                                    && menu.live().profile.terminate_app_on_disconnect
-                                {
-                                    End::Quit
-                                } else {
-                                    End::Refresh
-                                },
-                            )
-                        }
-                        _ if !connected || releasing => continue,
-                        Shortcut::Typing if ready => {
-                            typing = !typing;
-                            window.text(typing)?;
-                            devices.borrow_mut().reset(visible);
-                            releasing = true;
-                            hud.invalidate();
-                            break;
-                        }
-                        Shortcut::Open => {
-                            menu.open();
-                            devices.borrow_mut().reset(true);
-                            break;
-                        }
-                        Shortcut::Volume(delta) if !input_only => menu.adjust_volume(delta),
-                        Shortcut::Pinch if !input_only => input.pinch = !input.pinch,
-                        Shortcut::Guide if ready => input.pulse_guide(now),
-                        _ => {}
-                    }
-                    continue;
-                }
-            }
-            match e {
-                Event::Quit => {
-                    break 'stream Ok(if frontend.is_some() {
-                        End::Refresh
-                    } else {
-                        End::Exit
-                    })
-                }
-                Event::Redraw => {
-                    hud.invalidate();
-                }
-                Event::InputReset => {
-                    devices.borrow_mut().apply(e, screen, false);
-                    menu.suspend_input(&mut input);
-                    releasing = connected;
-                    hud.invalidate();
-                    break;
-                }
-                Event::Focus(focus) => {
-                    focused = focus;
-                    if !focus {
-                        menu.suspend_input(&mut input);
-                        if typing {
-                            window.text(false)?;
-                            typing = false;
-                            hud.invalidate();
-                        }
-                        devices.borrow_mut().reset(visible);
-                        releasing = connected;
-                    }
-                    window.mouse(focus && connected && !visible)?;
-                }
-                Event::Key {
-                    code: 41,
-                    down: true,
-                    ..
-                }
-                | Event::Gamepad(1)
-                    if focused
-                        && can_cancel_startup(
-                            connected,
-                            input_only,
-                            video.as_ref().is_some_and(|v| v.source.valid()),
-                            visible,
-                        ) =>
-                {
-                    break 'stream Ok(End::Refresh)
-                }
-                _ if !connected || !focused || releasing || (!ready && !visible) => {}
-                Event::Text(text) if typing => {
-                    if !text.is_empty() && !conn.text(text.to_string()) {
-                        return Err("Host text queue unavailable".into());
-                    }
-                }
-                _ if typing => {}
-                Event::Finger(..) | Event::Drag(..) if visible && frontend.is_some() => {}
-                _ => {
-                    if devices
-                        .borrow_mut()
-                        .apply(e, screen, menu.live().profile.swap_ui_ab)
-                    {
-                        break;
-                    }
-                }
-            }
-        }
-        if !connected {
-            if conn.features().is_none() {
-                sleep(Duration::from_millis(5));
-                continue;
-            }
-            connected = true;
-            if let Some(v) = &mut video {
-                v.last_frame = Instant::now();
-            }
-            if focused {
-                window.mouse(true)?;
-            }
-            if input_only && frontend.is_none() {
-                ui.status("Remote input connected")?;
-            }
-        }
-        if releasing {
-            releasing = !input.pause(send);
-        }
         let frame = video
             .as_ref()
             .filter(|v| v.valid())
             .map(|v| v.source)
             .unwrap_or_default();
-        if (focused || (frontend.is_some() && menu.visible()))
-            && !typing
-            && !releasing
-            && (ready || menu.visible())
-        {
-            let capture = input.sample(now);
-            match menu.frame(&mut input, capture, &conn, now, frame, screen) {
-                Outcome::Continue => {}
-                Outcome::Disconnect { quit } => {
-                    break Ok(if quit && !input_only {
-                        End::Quit
-                    } else {
-                        End::Refresh
-                    })
+        let mut burst = InputBurst::new(std::iter::from_fn(|| window.poll()));
+        loop {
+            let mut edge = false;
+            for e in burst.events.by_ref() {
+                if focused {
+                    if let Some(action) = shortcut(&e, typing, visible) {
+                        match action {
+                            Shortcut::Disconnect => {
+                                break 'stream Ok(
+                                    if connected
+                                        && !input_only
+                                        && menu.live().profile.terminate_app_on_disconnect
+                                    {
+                                        End::Quit
+                                    } else {
+                                        End::Refresh
+                                    },
+                                )
+                            }
+                            _ if !connected || releasing => continue,
+                            Shortcut::Typing if ready => {
+                                typing = !typing;
+                                window.text(typing)?;
+                                devices.borrow_mut().reset(visible);
+                                releasing = true;
+                                hud.invalidate();
+                                break;
+                            }
+                            Shortcut::Open => {
+                                menu.open();
+                                devices.borrow_mut().reset(true);
+                                break;
+                            }
+                            Shortcut::Volume(delta) if !input_only => menu.adjust_volume(delta),
+                            Shortcut::Pinch if !input_only => input.pinch = !input.pinch,
+                            Shortcut::Guide if ready => input.pulse_guide(now),
+                            _ => {}
+                        }
+                        continue;
+                    }
                 }
-                Outcome::Exit => break Ok(End::Exit),
+                match e {
+                    Event::Quit => {
+                        break 'stream Ok(if frontend.is_some() {
+                            End::Refresh
+                        } else {
+                            End::Exit
+                        })
+                    }
+                    Event::Redraw => {
+                        hud.invalidate();
+                    }
+                    Event::InputReset => {
+                        devices.borrow_mut().apply(e, screen, false);
+                        menu.suspend_input(&mut input);
+                        releasing = connected;
+                        hud.invalidate();
+                        break;
+                    }
+                    Event::Focus(focus) => {
+                        focused = focus;
+                        if !focus {
+                            menu.suspend_input(&mut input);
+                            if typing {
+                                window.text(false)?;
+                                typing = false;
+                                hud.invalidate();
+                            }
+                            devices.borrow_mut().reset(visible);
+                            releasing = connected;
+                        }
+                        window.mouse(focus && connected && !visible)?;
+                    }
+                    Event::Key {
+                        code: 41,
+                        down: true,
+                        ..
+                    }
+                    | Event::Gamepad(1)
+                        if focused
+                            && can_cancel_startup(
+                                connected,
+                                input_only,
+                                video.as_ref().is_some_and(|v| v.source.valid()),
+                                visible,
+                            ) =>
+                    {
+                        break 'stream Ok(End::Refresh)
+                    }
+                    _ if !connected || !focused || releasing || (!ready && !visible) => {}
+                    Event::Text(text) if typing => {
+                        if !text.is_empty() && !conn.text(text.to_string()) {
+                            return Err("Host text queue unavailable".into());
+                        }
+                    }
+                    _ if typing => {}
+                    Event::Finger(..) | Event::Drag(..) if visible && frontend.is_some() => {}
+                    _ => {
+                        if devices
+                            .borrow_mut()
+                            .apply(e, screen, menu.live().profile.swap_ui_ab)
+                        {
+                            edge = !visible;
+                            break;
+                        }
+                    }
+                }
             }
-            if menu.visible() != visible {
-                visible = menu.visible();
-                window.mouse(focused && !visible)?;
-                devices.borrow_mut().reset(visible);
-                hud.invalidate();
+            if !connected {
+                if conn.features().is_none() {
+                    sleep(Duration::from_millis(5));
+                    continue 'stream;
+                }
+                connected = true;
+                if let Some(v) = &mut video {
+                    v.last_frame = Instant::now();
+                }
+                if focused {
+                    window.mouse(true)?;
+                }
+                if input_only && frontend.is_none() {
+                    ui.status("Remote input connected")?;
+                }
             }
-            if menu.take_applet_returned()
-                && (if frontend.is_some() {
-                    !menu.frontend_keys().is_empty()
-                } else {
-                    menu.keyboard_frame(Mode::Handheld).is_some()
-                })
+            if releasing {
+                releasing = !input.pause(send);
+            }
+            if (focused || (frontend.is_some() && menu.visible()))
+                && !typing
+                && !releasing
+                && (ready || menu.visible())
             {
-                if frontend.is_some() {
-                    window.raise();
+                let capture = input.sample(now);
+                match menu.frame(&mut input, capture, &conn, now, frame, screen) {
+                    Outcome::Continue => {}
+                    Outcome::Disconnect { quit } => {
+                        break 'stream Ok(if quit && !input_only {
+                            End::Quit
+                        } else {
+                            End::Refresh
+                        })
+                    }
+                    Outcome::Exit => break 'stream Ok(End::Exit),
                 }
-                window.text(true)?;
-                typing = true;
-                devices.borrow_mut().reset(visible);
-                releasing = true;
-                hud.invalidate();
-            }
-            if let Some(control) = &control {
-                let current = volume(&menu.live().profile, input_only);
-                if current != control.volume() {
-                    control.set_volume(current);
+                if menu.visible() != visible {
+                    visible = menu.visible();
+                    window.mouse(focused && !visible)?;
+                    devices.borrow_mut().reset(visible);
                     hud.invalidate();
                 }
+                if menu.take_applet_returned()
+                    && (if frontend.is_some() {
+                        !menu.frontend_keys().is_empty()
+                    } else {
+                        menu.keyboard_frame(Mode::Handheld).is_some()
+                    })
+                {
+                    if frontend.is_some() {
+                        window.raise();
+                    }
+                    window.text(true)?;
+                    typing = true;
+                    devices.borrow_mut().reset(visible);
+                    releasing = true;
+                    hud.invalidate();
+                }
+                if let Some(control) = &control {
+                    let current = volume(&menu.live().profile, input_only);
+                    if current != control.volume() {
+                        control.set_volume(current);
+                        hud.invalidate();
+                    }
+                }
+            } else {
+                // Do not forward gameplay or start rumble while focus is elsewhere.
+                for _ in conn.events() {}
             }
-        } else {
-            // Do not forward gameplay or start rumble while focus is elsewhere.
-            for _ in conn.events() {}
+            // Submit queued key, mouse and contact edges before a potentially
+            // blocking present. Keep UI focus changes and releases as barriers.
+            if !cfg!(any(windows, target_os = "linux"))
+                || !edge
+                || visible
+                || typing
+                || releasing
+                || !focused
+                || !burst.more()
+            {
+                break;
+            }
         }
         // The video owner never waits on the frontend. Republish after a
         // dropped update and limit menu sampling independently of video FPS.
@@ -639,6 +655,14 @@ pub fn play(
                         None,
                     )?;
                 }
+            }
+            // For adaptive playback and input-only sessions the old wait
+            // was a fixed sleep. Wake immediately on SDL events instead.
+            // Low latency keeps the decoder's early notification path.
+            #[cfg(any(windows, target_os = "linux"))]
+            if input_only || !menu.live().profile.low_latency_pacing {
+                window.wait_input();
+                continue;
             }
             let budget = Duration::from_millis(2);
             if let Some(v) = &video {

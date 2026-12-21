@@ -16,6 +16,28 @@ pub fn menu_position(size: Size, x: f32, y: f32) -> Option<[f32; 2]> {
     ((0.0..1280.0).contains(&x) && (0.0..720.0).contains(&y)).then_some([x, y])
 }
 
+/// One SDL pump per turn, with a finite amount of work before video.
+/// A short tap can require two submissions, even inside the same millisecond.
+/// Peeking is allowed only when we commit to consuming that event.
+pub(super) struct InputBurst<I: Iterator<Item = Event>> {
+    pub events: std::iter::Peekable<std::iter::Take<I>>,
+    snapshots: usize,
+}
+
+impl<I: Iterator<Item = Event>> InputBurst<I> {
+    pub fn new(events: I) -> Self {
+        Self {
+            events: events.take(64).peekable(),
+            snapshots: 0,
+        }
+    }
+
+    pub fn more(&mut self) -> bool {
+        self.snapshots += 1;
+        self.snapshots < 8 && self.events.peek().is_some()
+    }
+}
+
 #[derive(Default)]
 pub struct Devices {
     keys: Keys,
@@ -40,6 +62,8 @@ impl Devices {
     // for each key, button and contact edge even during a very short tap.
     pub fn apply(&mut self, event: Event, size: Size, swap: bool) -> bool {
         match event {
+            #[cfg(any(windows, target_os = "linux"))]
+            Event::Gamepad(_) | Event::PadEdge => return true,
             Event::InputReset => {
                 self.reset(self.menu);
                 return true;
@@ -249,6 +273,63 @@ mod tests {
         state.apply(Event::InputReset, size, false);
         assert!(state.menu && state.nav.is_none());
     }
+    #[test]
+    #[cfg(any(windows, target_os = "linux"))]
+    fn pad_edges_split_snapshots_but_stick_motion_does_not() {
+        let mut state = Devices::default();
+        let size = Size::new(1280, 720);
+        assert!(!state.apply(Event::PadMotion, size, false));
+        assert!(state.apply(Event::Gamepad(0), size, false));
+        assert!(state.apply(Event::PadEdge, size, false));
+        assert!(!state.apply(Event::PadMotion, size, false));
+    }
+
+    #[test]
+    fn rapid_input_stays_ordered_across_the_video_work_limit() {
+        let size = Size::new(1280, 720);
+        let mut state = Devices::default();
+        let mut events = (0..6).flat_map(|_| {
+            [
+                Event::Key {
+                    code: 74,
+                    down: true,
+                    mods: 0,
+                    repeat: false,
+                },
+                Event::Button(1, true),
+                Event::Button(1, false),
+                Event::Key {
+                    code: 74,
+                    down: false,
+                    mods: 0,
+                    repeat: false,
+                },
+            ]
+        });
+        for _ in 0..3 {
+            let mut burst = InputBurst::new(&mut events);
+            let mut states = Vec::new();
+            loop {
+                for event in burst.events.by_ref() {
+                    if state.apply(event, size, false) {
+                        break;
+                    }
+                }
+                let p = state.peripherals();
+                states.push((p.keys[0].bits[1], p.buttons));
+                if !burst.more() {
+                    break;
+                }
+            }
+            let tap = [(1024, 0), (1024, 1), (1024, 0), (0, 0)];
+            assert_eq!(states, tap.repeat(2));
+        }
+        assert!(events.next().is_none());
+        let mut motion = InputBurst::new(std::iter::repeat_with(|| Event::Motion(1., 0.)));
+        assert_eq!(motion.events.by_ref().count(), 64);
+        assert!(!motion.more());
+    }
+
     #[test]
     fn held_keys_fractional_motion_and_focus_reset() {
         let mut d = Devices::default();
