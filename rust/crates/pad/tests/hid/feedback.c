@@ -151,13 +151,15 @@ static void mouse_history(void) {
     // Two held samples between polls, followed by an up and a wheel tick.
     for (size_t i = 0; i < mouse_samples; ++i) mouse_ring[i].sampling_number += 3;
     mouse_ring[1].buttons = mouse_ring[2].buttons = 1;
-    mouse_ring[0].wheel_delta_y = -1;
+    mouse_ring[1].wheel_delta_y = 2; // Horizontal while held.
+    mouse_ring[0].wheel_delta_x = -1; // Vertical after release.
     artemis_pad_peripherals(&frame);
     assert(frame.previous_count == 1 && frame.previous[0].buttons == 1);
     assert(frame.previous[0].dx == 18 && frame.previous[0].wheel_y == 0);
-    assert(!frame.buttons && frame.dx == 9 && frame.wheel_y == -1);
+    assert(frame.previous[0].wheel_x == 2);
+    assert(!frame.buttons && frame.dx == 9 && !frame.wheel_x && frame.wheel_y == -1);
     artemis_pad_peripherals(&frame);
-    assert(!frame.previous_count && !frame.dx && !frame.wheel_y);
+    assert(!frame.previous_count && !frame.dx && !frame.wheel_x && !frame.wheel_y);
     for (size_t i = 0; i < mouse_samples; ++i) {
         mouse_ring[i].sampling_number += 17;
         mouse_ring[i].buttons = (u32)(i % 2);

@@ -407,8 +407,9 @@ void artemis_pad_peripherals(Peripherals *out) {
             }
             out->dx = sum_delta(out->dx, m->delta_x);
             out->dy = sum_delta(out->dy, m->delta_y);
-            out->wheel_x = sum_delta(out->wheel_x, m->wheel_delta_x);
-            out->wheel_y = sum_delta(out->wheel_y, m->wheel_delta_y);
+            // Match Borealis SwitchInputManager: HID X is vertical, Y is horizontal.
+            out->wheel_x = sum_delta(out->wheel_x, m->wheel_delta_y);
+            out->wheel_y = sum_delta(out->wheel_y, m->wheel_delta_x);
         }
         mouse_last = mouse[0].sampling_number;
         mouse_seen = true;
