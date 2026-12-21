@@ -227,23 +227,24 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
         model.activate(Action::Open(OverlayPage::More));
         let page = localized_rows(&c, &model, "More");
         assert_eq!(page.rows[0].label, c.get("streaming/mouse_speed"));
-        assert_ne!(page.rows[3].label, "Server commands", "{code}");
+        assert_eq!(page.rows[1].label, c.frontend("USB wheel speed"));
+        assert_ne!(page.rows[4].label, "Server commands", "{code}");
         assert_ne!(
-            page.rows[3].detail, "Run a command advertised by the server",
+            page.rows[4].detail, "Run a command advertised by the server",
             "{code}"
         );
         for (index, name) in host.server_commands[..2].iter().enumerate() {
-            let matched = &page.rows[1 + index];
+            let matched = &page.rows[2 + index];
             assert_ne!(&matched.label, name, "{code}");
             assert_eq!(&matched.detail, name, "{code}");
-            let action = model.rows()[1 + index].action;
+            let action = model.rows()[2 + index].action;
             let effect = Effect::ServerCommand(index as u8);
             assert_eq!(model.activate(action), [effect]);
             model.report(effect, index == 0);
             let status = if index == 0 { "Sent" } else { "Send failed" };
             let updated = localized_rows(&c, &model, "More");
-            assert_eq!(updated.rows[1 + index].detail, c.frontend(status));
-            assert_ne!(updated.rows[1 + index].detail, status, "{code}");
+            assert_eq!(updated.rows[2 + index].detail, c.frontend(status));
+            assert_ne!(updated.rows[2 + index].detail, status, "{code}");
         }
         model.activate(Action::Open(OverlayPage::Commands));
         let page = localized_rows(&c, &model, "Server commands");

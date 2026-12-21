@@ -77,6 +77,7 @@ pub(crate) const MOUSE: &[Field] = &[
     SwapScroll,
     SwapMouseSticks,
     MouseSpeed,
+    MouseWheelSpeed,
 ];
 pub(crate) const MOTION: &[Field] = &[ForwardMotion, ConsoleFallback];
 
@@ -385,6 +386,14 @@ impl Stream<'_> {
             SwapMouseKeys => toggle("settings/swap_mouse_keys", p.swap_mouse_keys),
             SwapScroll => toggle("settings/swap_mouse_scroll", p.swap_mouse_scroll),
             SwapMouseSticks => toggle("settings/swap_mouse_sticks", p.swap_mouse_sticks),
+            MouseWheelSpeed => Row::new(
+                f,
+                F("USB wheel speed"),
+                Control::Slider {
+                    progress: p.mouse_wheel_percent as f32 / 100.,
+                    detail: format!("{}%", p.mouse_wheel_percent),
+                },
+            ),
             MouseSpeed => {
                 let progress = p.mouse_speed_multiplier as f32 / 100.;
                 slider(
@@ -526,6 +535,7 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
         (SwapMouseKeys, Toggle(v)) => p.swap_mouse_keys = v,
         (SwapScroll, Toggle(v)) => p.swap_mouse_scroll = v,
         (SwapMouseSticks, Toggle(v)) => p.swap_mouse_sticks = v,
+        (MouseWheelSpeed, Slide(v)) => p.mouse_wheel_percent = settings::whole_percent(v).max(1),
         (MouseSpeed, Slide(v)) => p.mouse_speed_multiplier = settings::whole_percent(v),
         _ => return Err(Error::Invalid),
     }

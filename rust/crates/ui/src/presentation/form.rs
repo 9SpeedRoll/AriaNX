@@ -20,7 +20,10 @@ fn slider(f: Field, progress: f32, forward: bool, profile: bool) -> f32 {
         _ => 100.,
     };
     // Mouse speed and volume convert progress to integer percent by truncation.
-    let bias = if matches!(f, Field::Volume | Field::MouseSpeed) {
+    let bias = if matches!(
+        f,
+        Field::Volume | Field::MouseSpeed | Field::MouseWheelSpeed
+    ) {
         0.0001
     } else {
         0.
@@ -392,7 +395,10 @@ impl Menu {
             return Ok(());
         }
         let mut value = f32::from(position.min(1000)) / 1000.;
-        if matches!(field, Field::Volume | Field::MouseSpeed) {
+        if matches!(
+            field,
+            Field::Volume | Field::MouseSpeed | Field::MouseWheelSpeed
+        ) {
             // Avoid truncating exact percentages like 29% to the previous step.
             value = (value + f32::EPSILON).min(1.);
         }

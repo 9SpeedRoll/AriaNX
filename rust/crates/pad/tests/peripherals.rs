@@ -514,7 +514,7 @@ fn brief_one_and_two_finger_taps_survive_without_repeating_other_inputs() {
             mouse(1, false),
             mouse(3, true),
             mouse(3, false),
-            Input::Scroll(120)
+            Input::Scroll(60)
         ]
     );
     p.peripherals.wheel = [0, 0];
@@ -829,7 +829,7 @@ fn short_mouse_drag_and_release_keep_their_motion_and_wheel_order() {
             Input::MouseMove(4, 0),
             mouse(3, true),
             Input::MouseMove(6, 0),
-            Input::Scroll(120),
+            Input::Scroll(60),
             mouse(3, false),
             Input::MouseMove(0, 8)
         ]
@@ -1124,6 +1124,25 @@ fn additional_fingers_preempt_the_touchpad_hold_without_a_left_click() {
 }
 
 #[test]
+fn wheel_speed_preserves_fractional_ticks_and_inversion() {
+    let mut p = Pads::new(Fake::default());
+    let mut opts = native();
+    p.peripherals.wheel = [0, 1];
+    assert_eq!(submit(&mut p, &opts).0, [Input::Scroll(60)]);
+    opts.touch.mouse.wheel_percent = 100;
+    assert_eq!(submit(&mut p, &opts).0, [Input::Scroll(120)]);
+    opts.touch.mouse.invert_scroll = true;
+    opts.touch.mouse.wheel_percent = 33;
+    let total: i16 = (0..5)
+        .map(|_| match submit(&mut p, &opts).0[..] {
+            [Input::Scroll(n)] => n,
+            ref other => panic!("unexpected events: {other:?}"),
+        })
+        .sum();
+    assert_eq!(total, -198);
+}
+
+#[test]
 fn physical_mouse_rotates_and_taps_still_work_in_trackpad_mode() {
     let mut p = Pads::new(Fake::default());
     let opts = FrameOptions {
@@ -1139,7 +1158,7 @@ fn physical_mouse_rotates_and_taps_still_work_in_trackpad_mode() {
             mouse(2, true),
             mouse(3, true),
             Input::MouseMove(0, 9),
-            Input::Scroll(-120)
+            Input::Scroll(-60)
         ]
     );
     p.peripherals = Peripherals::default();

@@ -168,6 +168,12 @@ impl Overlay {
                     p.mouse_speed_multiplier as f32 / 100.,
                     format!("{:.1}x", l.mouse_settings().speed()),
                 )];
+                rows.push(slider(
+                    MouseWheelSpeed,
+                    "USB wheel speed",
+                    p.mouse_wheel_percent as f32 / 100.,
+                    format!("{}%", p.mouse_wheel_percent),
+                ));
                 if server.paired && server.can_send_commands() {
                     for (kind, title) in [
                         (CommandShortcut::Restart, "Restart server"),

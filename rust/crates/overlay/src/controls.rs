@@ -34,6 +34,7 @@ impl Overlay {
         let zoom = &mut self.live.zoom;
         match a {
             Volume => p.volume = pad::volume_percent(v, p.volume_amplification) as i32,
+            MouseWheelSpeed => p.mouse_wheel_percent = whole_percent(v).max(1),
             MouseSpeed => p.mouse_speed_multiplier = whole_percent(v),
             Rumble => p.rumble_force = whole_percent(v) as f32 / 100.,
             DitherStrength => p.dithering_strength = 1. + 9. * v,

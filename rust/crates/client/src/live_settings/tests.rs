@@ -147,6 +147,7 @@ fn unbound_writes_only_changed_fields_across_drains() {
     v.profile.volume_amplification = true;
     v.profile.volume = 382;
     v.profile.mouse_speed_multiplier = 81;
+    v.profile.mouse_wheel_percent = 35;
     v.profile.bitrate_kbps = 1;
     v.profile.keyboard_fingers = 4;
     v.logs = true;
@@ -156,6 +157,7 @@ fn unbound_writes_only_changed_fields_across_drains() {
             Action::Amplification,
             Action::Volume,
             Action::MouseSpeed,
+            Action::MouseWheelSpeed,
             Action::Logs,
             Action::GuideButtons,
         ]
@@ -187,6 +189,7 @@ fn unbound_writes_only_changed_fields_across_drains() {
         (p.volume, p.mouse_speed_multiplier, p.bitrate_kbps),
         (382, 81, 18900)
     );
+    assert_eq!(p.mouse_wheel_percent, 35);
     assert_eq!(p.keyboard_fingers, -1);
     assert!(p.force_full_range_video && p.volume_amplification);
     assert_eq!(p.pointer_mode, PointerMode::AbsoluteSwapped);

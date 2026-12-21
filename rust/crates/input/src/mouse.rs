@@ -16,6 +16,7 @@ pub struct MouseSettings {
     pub swap_sticks: bool,
     pub invert_scroll: bool,
     pub speed_percent: u8,
+    pub wheel_percent: u8,
 }
 
 impl Default for MouseSettings {
@@ -25,6 +26,7 @@ impl Default for MouseSettings {
             swap_sticks: false,
             invert_scroll: false,
             speed_percent: 47,
+            wheel_percent: 50,
         }
     }
 }

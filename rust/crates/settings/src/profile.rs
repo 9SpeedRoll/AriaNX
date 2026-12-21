@@ -136,6 +136,7 @@ pub struct Profile {
     pub swap_mouse_scroll: bool,
     pub swap_mouse_sticks: bool,
     pub mouse_speed_multiplier: i32,
+    pub mouse_wheel_percent: i32,
     pub swap_ui_ab: bool,
     pub swap_ui_xy: bool,
     pub deadzone_left: f32,
@@ -195,6 +196,7 @@ impl Default for Profile {
             swap_mouse_scroll: false,
             swap_mouse_sticks: false,
             mouse_speed_multiplier: 47,
+            mouse_wheel_percent: 50,
             swap_ui_ab: false,
             swap_ui_xy: false,
             deadzone_left: 0.0,
@@ -289,6 +291,7 @@ impl Profile {
         self.deadzone_right = bounded(self.deadzone_right, 0., 1., 0.);
         self.rumble_force = bounded(self.rumble_force, 0., 1., 1.);
         self.mouse_speed_multiplier = self.mouse_speed_multiplier.clamp(0, 100);
+        self.mouse_wheel_percent = self.mouse_wheel_percent.clamp(1, 100);
         self.volume = self.volume.clamp(
             0,
             if global && self.volume_amplification {

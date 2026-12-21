@@ -333,6 +333,12 @@ typedef struct {
 _Static_assert(sizeof(MouseRun) == 20 && offsetof(Peripherals, previous) == 904 &&
                sizeof(Peripherals) == 1224, "Rust Peripherals ABI");
 
+// A wheel report can already be in high-resolution units. Bound each
+// sample before coalescing so the Rust adapter scales each tick only once.
+static s32 wheel_tick(s32 delta) {
+    return (delta > 0) - (delta < 0);
+}
+
 static s32 sum_delta(s32 a, s32 b) {
     s64 sum = (s64)a + b;
     return sum > INT32_MAX ? INT32_MAX : sum < INT32_MIN ? INT32_MIN : (s32)sum;
@@ -408,8 +414,8 @@ void artemis_pad_peripherals(Peripherals *out) {
             out->dx = sum_delta(out->dx, m->delta_x);
             out->dy = sum_delta(out->dy, m->delta_y);
             // Match Borealis SwitchInputManager: HID X is vertical, Y is horizontal.
-            out->wheel_x = sum_delta(out->wheel_x, m->wheel_delta_y);
-            out->wheel_y = sum_delta(out->wheel_y, m->wheel_delta_x);
+            out->wheel_x += wheel_tick(m->wheel_delta_y);
+            out->wheel_y += wheel_tick(m->wheel_delta_x);
         }
         mouse_last = mouse[0].sampling_number;
         mouse_seen = true;

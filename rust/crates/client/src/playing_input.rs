@@ -216,6 +216,7 @@ impl<B: Backend> PlayingInput<B> {
             swap_sticks: p.swap_mouse_sticks,
             invert_scroll: p.swap_mouse_scroll,
             speed_percent: p.mouse_speed_multiplier.clamp(0, 100) as u8,
+            wheel_percent: p.mouse_wheel_percent.clamp(1, 100) as u8,
         };
         self.touch.keyboard_fingers = (1..=10)
             .contains(&p.keyboard_fingers)

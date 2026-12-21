@@ -182,6 +182,7 @@ fn global_tabs_match_switch_defaults() {
             SwapScroll,
             SwapMouseSticks,
             MouseSpeed,
+            MouseWheelSpeed,
             ForwardMotion,
             ConsoleFallback
         ]
@@ -264,6 +265,7 @@ fn profile_dialog_order_and_only_profile_controls() {
             SwapScroll,
             SwapMouseSticks,
             MouseSpeed,
+            MouseWheelSpeed,
             Confirm,
             Cancel
         ]

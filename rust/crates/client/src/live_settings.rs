@@ -147,6 +147,7 @@ struct Edits {
     volume: Option<i32>,
     volume_amplification: Option<bool>,
     mouse_speed_multiplier: Option<i32>,
+    mouse_wheel_percent: Option<i32>,
     low_latency_pacing: Option<bool>,
     force_full_range_video: Option<bool>,
     keyboard_type: Option<i32>,
@@ -193,6 +194,7 @@ impl Edits {
                         .clamp(0, if p.volume_amplification { 500 } else { 100 }),
                 );
             }
+            MouseWheelSpeed => self.mouse_wheel_percent = Some(p.mouse_wheel_percent),
             MouseSpeed => self.mouse_speed_multiplier = Some(p.mouse_speed_multiplier),
             LowLatency => self.low_latency_pacing = Some(p.low_latency_pacing),
             FullRange => self.force_full_range_video = Some(p.force_full_range_video),
@@ -242,6 +244,7 @@ impl Edits {
             volume,
             volume_amplification,
             mouse_speed_multiplier,
+            mouse_wheel_percent,
             low_latency_pacing,
             force_full_range_video,
             keyboard_type,

@@ -51,6 +51,7 @@ fn overlay_mouse_speed_button_swap_scroll_pacing_and_release() {
         swap_buttons: true,
         invert_scroll: true,
         speed_percent: 100,
+        ..Default::default()
     };
     let mut state = Mouse::default();
     let mut events = vec![];

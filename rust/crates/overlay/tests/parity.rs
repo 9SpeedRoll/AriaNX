@@ -410,6 +410,10 @@ fn live_strength_and_speed_use_the_same_whole_steps_as_settings() {
     assert_eq!(overlay.live().profile.rumble_force, 0.40);
     let mut quick = menu();
     quick.activate(Open(Page::More));
+    quick.slide(MouseWheelSpeed, 0.);
+    assert_eq!(quick.live().mouse_settings().wheel_percent, 1);
+    quick.slide(MouseWheelSpeed, 0.75);
+    assert_eq!(quick.live().mouse_settings().wheel_percent, 75);
     quick.slide(MouseSpeed, 0.409);
     assert_eq!(quick.live().profile.mouse_speed_multiplier, 40);
     quick.slide(MouseSpeed, 0.53);

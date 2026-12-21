@@ -451,7 +451,8 @@ impl<B: Backend> Pads<B> {
                     (options.rotate)(sample.movement.map(|v| v as f32 * ctx.mouse.speed()));
                 ok &= mouse.movement(x, y, &mut emit);
                 if sample.wheel != [0, 0] {
-                    let [x, y] = sample.wheel.map(|v| v as f32);
+                    let scale = f32::from(ctx.mouse.wheel_percent) / 100.;
+                    let [x, y] = sample.wheel.map(|v| v as f32 * scale);
                     ok &= mouse.wheel(
                         x,
                         if ctx.mouse.invert_scroll { -y } else { y },

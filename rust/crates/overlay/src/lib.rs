@@ -49,6 +49,7 @@ pub enum Action {
     Touch,
     Volume,
     MouseSpeed,
+    MouseWheelSpeed,
     Pointer,
     TrackpadGaming,
     SwapDirectButtons,
