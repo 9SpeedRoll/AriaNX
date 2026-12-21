@@ -76,6 +76,7 @@
             "preset_docked_4_3": "Sur dock 1440×1080 (4:3)",
             "force_full_range": "Vidéo pleine plage",
             "prevent_packet_loss": "Protection des paquets",
+            "adaptive_socket_buffer": "Tampon réseau adaptatif",
             "low_latency_pacing": "Cadence faible latence",
             "low_latency_pacing_hint": "Échéance de présentation adaptative et last-frame-wins ; moins de latence, peut saccader sur Wi-Fi instable",
             "frames_queue_size": "Taille de la file d'images",

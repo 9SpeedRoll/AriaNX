@@ -40,6 +40,7 @@ pub enum Field {
     LowLatency,
     QueueSize,
     PacketSize,
+    AdaptiveSocketBuffer,
     Scale,
     Zoom,
     PanX,
@@ -371,6 +372,7 @@ pub struct Capabilities {
     pub hdr: bool,
     pub upscaling: bool,
     pub console_motion: bool,
+    pub external_nx: bool,
     /// None hides the WireGuard diagnostic. Some(false) identifies a stub.
     pub wireguard: Option<bool>,
     pub netbird: bool,
@@ -384,6 +386,7 @@ impl Default for Capabilities {
             hdr: false,
             upscaling: true,
             console_motion: true,
+            external_nx: false,
             wireguard: None,
             netbird: false,
             tailscale: false,

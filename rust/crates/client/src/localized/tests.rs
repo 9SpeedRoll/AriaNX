@@ -209,7 +209,7 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
         }
         assert_eq!(page.rows[6].label, c.get("streaming/volume"));
         assert_eq!(page.rows[7].label, c.get("artemis/overlay/touch_controls"));
-        assert_eq!(page.rows[8].label, c.frontend("More"));
+        assert_eq!(page.rows.last().unwrap().label, c.frontend("More"));
         if *code == "fr" {
             assert_eq!(page.rows[7].detail, c.get("artemis/overlay/touch_on"));
             model.activate(Action::Touch);
@@ -364,7 +364,6 @@ fn cancellable_browser_status_uses_one_localized_back_action() {
             "Sending wake packets...",
             "Loading applications...",
             "Testing address...",
-            "Checking VPN route...",
             "Waiting for remote access...",
         ] {
             let mut page = b.display(model, &format!("{task}    B  Cancel"));

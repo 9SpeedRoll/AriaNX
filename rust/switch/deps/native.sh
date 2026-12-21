@@ -25,12 +25,12 @@ if ! git -C "$common" cat-file -e "$revision^{commit}" 2>/dev/null; then
     echo "Run git submodule update --init --recursive extern/moonlight-common-c from the repository root." >&2
     exit 1
 fi
-patches=(../../patches/moonlight-common-c-{apollo-server-command,loopback-private,netbird-ports,input-timing,video-counts}.patch)
+patches=(../../patches/moonlight-common-c-{apollo-server-command,loopback-private,netbird-ports,input-timing,video-counts,switch-receive-buffer}.patch)
 stage_script="$PWD/../crates/stream/native/stage.cmake"
 cache_key=$({
     echo "$revision" "$ports" "$nx" "$arm" "$ports_id"
     "$arm-gcc" --version
-    sha256sum deps/native.sh deps/video_loss.h deps/peers.c deps/direct.c "$stage_script" ../../app/src/switch/wrapper.c "${patches[@]}" \
+    sha256sum deps/receive-buffer.h deps/native.sh deps/video_loss.h deps/peers.c deps/direct.c "$stage_script" ../../app/src/switch/wrapper.c "${patches[@]}" \
         "$ports/include/mbedtls/version.h" "$nx/include/switch.h"
 } | sha256sum | cut -c1-20)
 staged="$deps/common-$cache_key"
@@ -69,7 +69,7 @@ if [[ ! -f "$staged/libmoonlight.a" ]]; then
     for patch in "${patches[@]}"; do
         sed 's/\r$//' "$patch" | git -C "$tmp" -c core.autocrlf=false apply --ignore-whitespace -
     done
-    cp deps/video_loss.h "$tmp/src/"
+    cp deps/receive-buffer.h deps/video_loss.h "$tmp/src/"
     cp deps/peers.c deps/direct.c ../../app/src/switch/wrapper.c "$tmp/"
     (
         cd "$tmp"

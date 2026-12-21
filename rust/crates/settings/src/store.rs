@@ -258,23 +258,48 @@ impl ProfileStore {
         }
         true
     }
+    /// Pre-alpha.10 entries have random IDs, and a user or import can
+    /// reuse any preset name. Never overwrite or rebind an ambiguous entry.
+    /// Supply a clean preset alongside it with an unambiguous label.
+    pub fn restore_switch_presets(&mut self) {
+        for &(name, height, fps, bitrate) in PRESETS {
+            if self.profiles.len() >= MAX_PROFILES {
+                break;
+            }
+            let mut template = preset(name, height, fps, bitrate);
+            let default_name = format!("{name} (default)");
+            if self.profiles.iter().any(|p| {
+                if p.name != name && p.name != default_name {
+                    return false;
+                }
+                template.id.clone_from(&p.id);
+                template.name.clone_from(&p.name);
+                p == &template
+            }) {
+                continue;
+            }
+            template.name = if self.profiles.iter().any(|p| p.name == name) {
+                default_name
+            } else {
+                name.to_owned()
+            };
+            template.id = format!("switch-preset-{}", name.replace(' ', "-"));
+            if self.get(&template.id).is_some() {
+                template.id = self.new_id();
+            }
+            self.profiles.push(template);
+        }
+    }
+
     pub fn add_missing_defaults(&mut self) -> usize {
         let count = self.profiles.len();
         for &(name, resolution_height, fps, bitrate_kbps) in PRESETS {
             if self.profiles.iter().any(|p| p.name == name) {
                 continue;
             }
-            let low_latency_pacing = name == "720p 60 Low Latency";
-            self.profiles.push(Profile {
-                id: self.new_id(),
-                name: name.into(),
-                resolution_height,
-                fps,
-                bitrate_kbps,
-                low_latency_pacing,
-                frames_queue_size: if low_latency_pacing { 2 } else { 3 },
-                ..Profile::default()
-            });
+            let mut p = preset(name, resolution_height, fps, bitrate_kbps);
+            p.id = self.new_id();
+            self.profiles.push(p);
         }
         if self.active.is_empty() {
             if let Some(p) = self.profiles.iter().find(|p| p.name == "720p 60 10M") {
@@ -283,4 +308,40 @@ impl ProfileStore {
         }
         self.profiles.len() - count
     }
+}
+
+fn preset(name: &str, resolution_height: i32, fps: i32, bitrate_kbps: i32) -> Profile {
+    let low_latency_pacing = name == "720p 60 Low Latency";
+    Profile {
+        name: name.into(),
+        resolution_height,
+        fps,
+        bitrate_kbps,
+        low_latency_pacing,
+        frames_queue_size: if low_latency_pacing { 2 } else { 3 },
+        ..Profile::default()
+    }
+}
+
+#[test]
+fn switch_presets_restore_clean_values_without_overwriting_legacy_bindings() {
+    let mut store = ProfileStore::default();
+    store.add_missing_defaults();
+    let id = store.profiles[0].id.clone();
+    store.select_for_host("pc", &id);
+    store.profiles[0].bitrate_kbps = 7777;
+    store.restore_switch_presets();
+    let mut loaded = ProfileStore::default();
+    loaded
+        .import(
+            json!({"profiles":store.list().iter().map(Profile::to_json).collect::<Vec<_>>()}),
+            false,
+        )
+        .unwrap();
+    loaded.restore_switch_presets();
+    assert_eq!(loaded.profiles.len(), PRESETS.len() + 1);
+    store.restore_switch_presets();
+    assert_eq!(store.profiles.len(), PRESETS.len() + 1);
+    assert_eq!(store.profiles.last().unwrap().bitrate_kbps, PRESETS[0].3);
+    assert_eq!(store.selected_for_host("pc").unwrap().bitrate_kbps, 7777);
 }

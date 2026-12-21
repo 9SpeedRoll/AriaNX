@@ -424,6 +424,18 @@ fn packets_pan_and_invalid_inputs() {
         Ok(Effect::PacketPrompt { current: 1392 })
     );
     assert_eq!(p.settings().stream.packet_size, 0);
+    assert_eq!(
+        p.apply(AdaptiveSocketBuffer, Toggle(true)),
+        Err(Error::Disabled)
+    );
+    assert!(!p.settings().stream.adaptive_socket_buffer);
+    let caps = Capabilities {
+        external_nx: true,
+        ..Default::default()
+    };
+    let mut p = SettingsPage::new(&mut s, Page::Video, caps);
+    p.apply(AdaptiveSocketBuffer, Toggle(true)).unwrap();
+    assert!(p.settings().stream.adaptive_socket_buffer);
     p.apply(PacketSize, Number(1)).unwrap();
     assert_eq!(p.settings().stream.packet_size, 200);
     p.apply(PacketSize, Number(99999)).unwrap();

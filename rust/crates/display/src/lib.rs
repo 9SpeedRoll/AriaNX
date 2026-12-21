@@ -100,6 +100,8 @@ pub struct Pairing {
 pub struct Page {
     pub mouse_hints: bool,
     pub borealis_grey: bool,
+    pub switch_dark: bool,
+    pub sidebar_separator: Option<usize>,
     pub title: String,
     pub tabs: Vec<String>,
     pub tab: usize,
@@ -121,6 +123,7 @@ pub struct Page {
     pub slider_touch: bool,
     /// Enable the rightmost + Save hint as a touch target.
     pub save_touch: bool,
+    pub end_session_touch: bool,
     library: Vec<(usize, layout::Line)>,
     scroll: Option<scroll::Position>,
     qr: Option<QrCode>,
@@ -131,6 +134,8 @@ impl Page {
         Self {
             mouse_hints: false,
             borealis_grey: false,
+            switch_dark: false,
+            sidebar_separator: None,
             title: title.into(),
             tabs: vec![],
             tab: 0,
@@ -146,6 +151,7 @@ impl Page {
             pairing: None,
             slider_touch: false,
             save_touch: false,
+            end_session_touch: false,
             library: Vec::new(),
             scroll: None,
             qr: None,

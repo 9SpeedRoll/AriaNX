@@ -271,7 +271,7 @@ fn countdown_keeps_one_deadline_and_allows_app_exit() {
     let result = countdown(
         &mut w,
         &request,
-        true,
+        artemis_settings::Theme::BorealisGrey,
         || {
             // Each redraw consumes 10 ms of the current second.
             elapsed.set(elapsed.get() + 5);
@@ -293,7 +293,13 @@ fn countdown_keeps_one_deadline_and_allows_app_exit() {
     assert_eq!(w.writes.get(), 0);
     w.graphics = false;
     assert!(matches!(
-        countdown(&mut w, &request, false, || Duration::ZERO, |_| u64::MAX),
+        countdown(
+            &mut w,
+            &request,
+            artemis_settings::Theme::Pink,
+            || Duration::ZERO,
+            |_| u64::MAX
+        ),
         Reply::Exit
     ));
     assert_eq!(w.writes.get(), 1);
@@ -302,7 +308,7 @@ fn countdown_keeps_one_deadline_and_allows_app_exit() {
         countdown(
             &mut w,
             &request,
-            false,
+            artemis_settings::Theme::Pink,
             || Duration::ZERO,
             |_| unreachable!()
         ),

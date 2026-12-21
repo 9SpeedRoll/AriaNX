@@ -51,6 +51,7 @@ pub struct Hud {
     dirty: bool,
     history: VecDeque<[f32; 3]>,
     target_fps: i32,
+    jitter_since: Option<u64>,
     running: bool,
     summary: Summary,
     last_summary: Option<u64>,
@@ -75,6 +76,20 @@ impl Hud {
         if previous != self.flow.stage {
             self.log
                 .push(crate::debug_view::Event::VideoGap(self.flow.stage));
+        }
+        // RTT variation comes from the transport. Frame arrival intervals
+        // also reflect an idle desktop or a variable-rate encoder.
+        if next
+            .network
+            .and_then(|n| n.round_trip)
+            .is_some_and(|r| r.variance_ms >= 20)
+        {
+            if elapsed > 1000 {
+                self.jitter_since = None;
+            }
+            self.jitter_since.get_or_insert(now_ms);
+        } else {
+            self.jitter_since = None;
         }
         self.sample = next;
         let decode = next.snapshot.decode;
@@ -232,6 +247,22 @@ impl Hud {
         }
     }
 
+    fn network_status(&self) -> (&'static str, Color) {
+        if self.loss.high() {
+            ("Check stream: loss", PINK)
+        } else if self
+            .jitter_since
+            .zip(self.time)
+            .is_some_and(|(start, now)| now.saturating_sub(start) >= 2000)
+        {
+            ("Check stream: jitter", PINK)
+        } else if self.loss.sampled() || self.sample.network.and_then(|n| n.round_trip).is_some() {
+            ("Healthy", GREEN)
+        } else {
+            ("Sampling", MUTED)
+        }
+    }
+
     fn performance(&mut self, f: &mut Frame) {
         // Keep the complete 510 px controller/touch panel on the left.
         f.fill_rect([570, 34, 674, 652], [12, 12, 20, 245]);
@@ -241,23 +272,13 @@ impl Hud {
         let d = s.decode;
         let q = s.queue;
         let ready = s.pipeline.first_present.is_some();
-        let healthy = self.flow.stage == Stage::Live
-            && self.flow.loss.is_some_and(|loss| loss <= 0.10)
-            && !self.loss.high()
-            && d.current.receive_ms <= 8.0
-            && d.current.decoding_ms <= 12.0
-            && s.render.rendered_fps >= f64::from(self.target_fps) * 0.90
-            && m.connection_poor != Some(true);
-        let status = if !ready {
-            "Waiting for video"
+        let (status, accent) = if !ready {
+            ("Waiting for video", MUTED)
         } else if self.flow.stage != Stage::Live {
-            self.stage_label(self.flow.stage)
-        } else if healthy {
-            "Healthy"
+            (self.stage_label(self.flow.stage), PINK)
         } else {
-            "Check stream"
+            self.network_status()
         };
-        let accent = if healthy { GREEN } else { PINK };
         let mut text = |x, y, width, size, color, right, label: &str| {
             self.labels
                 .draw(f, [x, y, width], label, size, color, right);
@@ -275,7 +296,7 @@ impl Hud {
             }
         };
         for (i, (title, number, color)) in [
-            ("Rendered FPS", value(s.render.rendered_fps), accent),
+            ("Rendered FPS", value(s.render.rendered_fps), WHITE),
             ("Bitrate (Mbps)", value(d.video_mbps), WHITE),
             (
                 if self.loss.available() {
@@ -683,6 +704,41 @@ mod tests {
             println!("HUD {enabled} draws {draws} work mean/p99/max us {}/{}/{} interval mean/p99/max us {}/{}/{} low1 {:.2} over25ms {}",costs.iter().sum::<u128>()/600,costs[593],costs[599],gaps.iter().sum::<u128>()/600,gaps[593],gaps[599],6e6/gaps[594..].iter().sum::<u128>() as f64,gaps.iter().filter(|&&g|g>25000).count());
             assert_eq!(draws, if enabled { 40 } else { 0 });
         }
+    }
+
+    #[test]
+    fn quiet_desktop_and_network_warnings_are_independent() {
+        use artemis_playback::telemetry::{NetworkReadings, RoundTrip};
+        let mut h = Hud {
+            target_fps: 60,
+            ..Default::default()
+        };
+        let mut m = Metrics::default();
+        m.snapshot.render.rendered_fps = 35.;
+        h.observe(0, &m);
+        assert_eq!(h.network_status().0, "Sampling");
+        h.loss.observe(0, [0, 0, 100, 0, 0, 100, 0]);
+        assert_eq!(h.network_status().0, "Healthy");
+        m.snapshot.render.rendered_fps = 60.;
+        m.network = Some(NetworkReadings {
+            round_trip: Some(RoundTrip {
+                ms: 50,
+                variance_ms: 25,
+            }),
+            ..Default::default()
+        });
+        h.observe(1000, &m);
+        assert_eq!(h.network_status().0, "Healthy");
+        h.observe(2000, &m);
+        h.observe(3000, &m);
+        assert_eq!(h.network_status().0, "Check stream: jitter");
+        m.network = None;
+        h.observe(4000, &m);
+        assert_eq!(h.network_status().0, "Healthy");
+        h.loss.observe(4000, [0, 0, 100, 0, 0, 100, 6]);
+        assert_eq!(h.network_status().0, "Check stream: loss");
+        h.loss.observe(9500, [0, 0, 100, 0, 0, 100, 0]);
+        assert_eq!(h.network_status().0, "Healthy");
     }
 
     #[test]

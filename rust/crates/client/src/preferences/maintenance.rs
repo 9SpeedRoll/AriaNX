@@ -95,6 +95,7 @@ fn wait<T>(
     let rx = job?;
     let mut page = Page::rows(title, ["Working…"]);
     page.borealis_grey = menu.borealis_grey();
+    page.switch_dark = menu.switch_dark();
     page.footer.clear();
     if !show(screen, &page) {
         return Ok(None);

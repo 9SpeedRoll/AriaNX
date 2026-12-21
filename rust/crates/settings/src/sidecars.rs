@@ -128,6 +128,7 @@ impl Settings {
             self.unlock_all_frame_rates = advanced["unlock_all_frame_rates"] == true;
             for key in [
                 "packet_size",
+                "adaptive_socket_buffer_opt_in",
                 "force_full_range_video",
                 "prevent_packet_loss",
             ] {
@@ -179,6 +180,7 @@ impl Settings {
             &json!({
                 "unlock_all_frame_rates":self.unlock_all_frame_rates,
                 "packet_size":p.packet_size,"prevent_packet_loss":p.prevent_packet_loss,
+                "adaptive_socket_buffer_opt_in":p.adaptive_socket_buffer,
                 "force_full_range_video":p.force_full_range_video
             }),
         )?;

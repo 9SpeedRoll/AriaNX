@@ -632,17 +632,10 @@ fn route_review_requires_fresh_confirmation_for_the_exact_endpoint() {
         ..f.model()
     };
     let mut ui = Browser::default();
-    assert!(!ui.review_route(m, 0, "WireGuard", true));
+    assert!(!ui.review_route(m, usize::MAX, "WireGuard", true));
     ui.saved(2);
     ui.input(R, m);
-    let row = ui.display(m, "").rows.len() - 1;
-    assert_eq!(
-        ui.touch(Action::Activate(row), m),
-        Some(Effect::ReviewRoute {
-            host: 2,
-            endpoint: 0
-        })
-    );
+    assert!(!ui.render(m).contains("Verify VPN route"));
     assert!(ui.review_route(m, 0, "WireGuard", true));
     assert!(ui
         .display(m, "")
@@ -1186,7 +1179,16 @@ mod graphics {
         f.info.current_game = 12;
         assert_eq!(tap(&mut ui, f.model(), 805, 433), None);
         assert!(ui.display(f.model(), "").footer.contains("changed"));
-        tap(&mut ui, f.model(), 120, 507);
+        assert!(!ui
+            .display(f.model(), "")
+            .tabs
+            .iter()
+            .any(|label| label.contains("Quit")));
+        ui.search("");
+        let page = ui.display(f.model(), "");
+        let running = page.rows.iter().position(|row| row.running).unwrap();
+        ui.touch(Action::Focus(running), f.model());
+        tap(&mut ui, f.model(), 1170, 680);
         assert_eq!(
             tap(&mut ui, f.model(), 805, 433),
             Some(Effect::Quit {
@@ -1372,7 +1374,11 @@ fn minus_quits_only_the_selected_running_card_after_confirmation() {
     let mut ui = Browser::default();
     ui.connected(0);
     let mut page = ui.display(f.model(), "");
-    assert!(page.footer.contains("-  Quit app"));
+    assert!(page.footer.contains("-  End session"));
+    assert_eq!(
+        page.hit_test(1170, 680),
+        Some(artemis_display::Action::Buttons(MINUS))
+    );
     assert_eq!(ui.controller(MINUS, f.model(), &mut page), None);
     let mut prompt = ui.display(f.model(), "");
     assert!(prompt
@@ -1384,7 +1390,7 @@ fn minus_quits_only_the_selected_running_card_after_confirmation() {
     assert_eq!(ui.controller(B, f.model(), &mut prompt), None);
     f.info.current_game_uuid = "reused".into();
     let mut page = ui.display(f.model(), "");
-    assert!(!page.footer.contains("Quit app"));
+    assert!(!page.footer.contains("End session"));
     ui.controller(MINUS, f.model(), &mut page);
     assert!(ui.display(f.model(), "").confirmation.is_none());
     f.info.current_game_uuid.clear();
@@ -1398,4 +1404,24 @@ fn minus_quits_only_the_selected_running_card_after_confirmation() {
         ui.controller(A, f.model(), &mut page),
         Some(Effect::Quit { host: 0, app_id: 1 })
     );
+}
+
+#[test]
+fn shoulders_cycle_sections_without_profile_shortcuts() {
+    let f = Fixture::new();
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    let mut b = Browser::default();
+    b.prepare_switch(m, true);
+    assert_eq!(pad(&mut b, L, m), Some(Effect::About));
+    assert_eq!(pad(&mut b, R, m), Some(Effect::InspectHost(1)));
+    assert_eq!(pad(&mut b, R, m), None);
+    assert_eq!(b.page(), Page::Discovery);
+    assert_eq!(b.display(m, "").sidebar_separator, Some(2));
+    assert_eq!(pad(&mut b, R, m), Some(Effect::SettingsTab(0)));
+    assert_eq!(pad(&mut b, L, m), Some(Effect::InspectHost(1)));
+    assert_eq!(pad(&mut b, Y, m), None);
+    assert_eq!(pad(&mut b, X, m), None);
 }

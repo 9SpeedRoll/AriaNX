@@ -47,6 +47,10 @@ impl ProfileEditor {
             layouts: stream::layouts(settings),
         }
     }
+    pub(crate) fn set_external_nx(&mut self, ready: bool) {
+        self.caps.external_nx = ready;
+    }
+
     pub fn draft(&self) -> &Profile {
         &self.draft
     }
