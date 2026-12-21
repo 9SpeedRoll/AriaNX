@@ -8,6 +8,16 @@ struct Info {
     drops: u32,
 }
 
+fn adaptive(enabled: bool, provider: artemis_remote::ProviderId, external: bool) -> bool {
+    use artemis_remote::ProviderId::*;
+    enabled
+        && match provider {
+            NetBird | Tailscale => true,
+            Off => external,
+            WireGuard => false,
+        }
+}
+
 fn packet_size(info: Info, requested: i32) -> Option<i32> {
     // Leave space for IP, UDP and stream headers. Relay and pending paths
     // use the same conservative ceiling as the built-in NetBird provider.
@@ -33,8 +43,28 @@ mod live {
     };
 
     extern "C" {
+        fn artemis_set_adaptive_buffer(enabled: bool);
         fn artemis_nbx_query(ip: u32, playing: bool, info: *mut Info) -> bool;
     }
+    // Moonlight owns one connection at a time. Reset the native flag even
+    // when startup fails before any sockets are created.
+    pub(crate) struct BufferMode;
+    impl BufferMode {
+        pub(crate) fn start(
+            enabled: bool,
+            provider: artemis_remote::ProviderId,
+            external: bool,
+        ) -> Self {
+            unsafe { artemis_set_adaptive_buffer(adaptive(enabled, provider, external)) };
+            Self
+        }
+    }
+    impl Drop for BufferMode {
+        fn drop(&mut self) {
+            unsafe { artemis_set_adaptive_buffer(false) };
+        }
+    }
+
     static BUSY: AtomicBool = AtomicBool::new(false);
     static SAMPLE: Mutex<Option<(Info, u32)>> = Mutex::new(None);
 
@@ -54,7 +84,10 @@ mod live {
             .name("nbx-monitor".into())
             .spawn(move || {
                 let mut info = Info::default();
-                if unsafe { artemis_nbx_query(ip, false, &mut info) } && reply.send(info).is_ok() {
+                if unsafe { artemis_nbx_query(ip, false, &mut info) }
+                    && reply.send(info).is_ok()
+                    && info.path != 4
+                {
                     let mut previous = info.drops;
                     while let Err(mpsc::RecvTimeoutError::Timeout) =
                         wait.recv_timeout(Duration::from_secs(5))
@@ -79,6 +112,11 @@ mod live {
             return None;
         }
         let info = first.recv_timeout(Duration::from_millis(120)).ok()?;
+        // External Tailscale NX v3 has no path/MTU command. Keep the
+        // negotiated packet size and use only the buffer policy.
+        if info.path == 4 {
+            return Some(stop);
+        }
         stream.packet_size = packet_size(info, stream.packet_size)?;
         stream.network = 1; // STREAM_CFG_REMOTE; AUTO would replace the chosen size.
         Some(stop)
@@ -116,4 +154,17 @@ fn packet_limits() {
     }
     info.mtu = 40;
     assert_eq!(packet_size(info, 1392), None);
+}
+
+#[test]
+fn adaptive_requires_matching_provider_and_profile() {
+    use artemis_remote::ProviderId::*;
+    for provider in [NetBird, Tailscale] {
+        assert!(adaptive(true, provider, false));
+        assert!(!adaptive(false, provider, false));
+    }
+    assert!(!adaptive(true, WireGuard, false));
+    assert!(!adaptive(true, Off, false));
+    assert!(adaptive(true, Off, true));
+    assert!(!adaptive(false, Off, true));
 }

@@ -40,6 +40,7 @@ pub enum Field {
     LowLatency,
     QueueSize,
     PacketSize,
+    AdaptiveSocketBuffer,
     Scale,
     Zoom,
     PanX,

@@ -1,7 +1,17 @@
 // Switch BSD reserves socket buffers from a fixed pool. Try the requested
 // size first, then the floor. Search only if the floor actually fits.
 // A failed setsockopt leaves the last successful reservation intact.
-static int ar_set_receive_buffer(SOCKET fd, int *size) {
+extern bool artemis_adaptive_buffer(void);
+static int ar_set_receive_buffer(SOCKET fd, int* size) {
+    if (!artemis_adaptive_buffer()) {
+        // Unmodified Moonlight size sequence for LAN and opted-out profiles.
+        for (;;) {
+            int result = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (char*)size, sizeof(*size));
+            if (result == 0 || *size <= RCV_BUFFER_SIZE_MIN) return result;
+            *size -= RCV_BUFFER_SIZE_STEP;
+            if (*size < RCV_BUFFER_SIZE_MIN) *size = RCV_BUFFER_SIZE_MIN;
+        }
+    }
     const int request = *size;
     int rc = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (char*)size, sizeof(*size));
     if (rc == 0 || request <= RCV_BUFFER_SIZE_MIN || LastSocketError() != ENOBUFS)

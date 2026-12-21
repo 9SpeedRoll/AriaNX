@@ -10,7 +10,7 @@
 #include "stream-sockets.h"
 #endif
 
-extern int artemis_main(int argc, const char *const *argv);
+extern int artemis_main(int argc, const char* const* argv);
 #ifdef ARTEMIS_CLIENT
 #include "nbx.h"
 extern bool artemis_finish_network(void);
@@ -31,7 +31,7 @@ void artemis_user_exit(void) {
 #endif
 
 // Keep IPC requests bounded. Never substitute pseudo-random data on service failure.
-bool artemis_csrng(uint8_t *dest, size_t len) {
+bool artemis_csrng(uint8_t* dest, size_t len) {
     if (R_FAILED(csrngInitialize()))
         return false;
     while (len) {
@@ -47,7 +47,7 @@ bool artemis_csrng(uint8_t *dest, size_t len) {
 
 // Horizon's Rust std calls these POSIX entries when hashing map keys and
 // configuring worker stacks. They are absent from devkitA64 newlib.
-ssize_t getrandom(void *dest, size_t len, unsigned int flags) {
+ssize_t getrandom(void* dest, size_t len, unsigned int flags) {
     if (flags || len > (size_t)PTRDIFF_MAX) {
         errno = EINVAL;
         return -1;
@@ -70,9 +70,9 @@ long sysconf(int key) {
 }
 
 #ifdef ARTEMIS_RELAY
-extern bool aria_relay(const char *name);
+extern bool aria_relay(const char* name);
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     if (argc == 1 && argv && aria_relay(argv[0]))
         return EXIT_SUCCESS;
     if (consoleInit(NULL)) {
@@ -86,7 +86,7 @@ int main(int argc, char **argv) {
 }
 #else
 static BrowserPad browser_pad;
-static PrintConsole *console;
+static PrintConsole* console;
 
 bool artemis_docked(void) {
     return appletGetOperationMode() == AppletOperationMode_Console;
@@ -127,7 +127,7 @@ static bool restore_pending;
 
 static bool shortcut_foreground(void) {
     return playing && !(events & EventExit) &&
-        appletGetFocusState() == AppletFocusState_InFocus;
+           appletGetFocusState() == AppletFocusState_InFocus;
 }
 
 // The applet's media flag suppresses idle dimming and automatic sleep for
@@ -186,7 +186,7 @@ u32 artemis_capture_short(void) {
 
 // 0 = unsupported, bit 0 = service open, 1 = fresh data available,
 // 2 = button held, 3 = short HOME redirected. Rust checks sample progression.
-u32 artemis_home_sample(u64 *number) {
+u32 artemis_home_sample(u64* number) {
     if (!shortcut_foreground() || restore_pending)
         return 0;
     if (!home_open) {
@@ -216,7 +216,7 @@ bool artemis_redirect_home(void) {
     return home_redirected;
 }
 
-static void on_applet_event(AppletHookType hook, void *unused) {
+static void on_applet_event(AppletHookType hook, void* unused) {
     (void)unused;
     switch (hook) {
         case AppletHookType_OnExitRequest:
@@ -320,7 +320,7 @@ bool artemis_stream_tick(void) {
 
 // Keep IP and profile checks in one nifm session. Only the opaque profile
 // identifier leaves this function. Some firmware/services may omit it.
-bool artemis_browser_network(uint8_t *ip, uint8_t *mask, uint8_t *gateway, uint8_t *uuid) {
+bool artemis_browser_network(uint8_t* ip, uint8_t* mask, uint8_t* gateway, uint8_t* uuid) {
     if (R_FAILED(nifmInitialize(NifmServiceType_User))) return false;
     uint32_t address, subnet, router;
     Result rc = nifmGetCurrentIpConfigInfo(&address, &subnet, gateway ? &router : NULL, NULL, NULL);
@@ -332,7 +332,7 @@ bool artemis_browser_network(uint8_t *ip, uint8_t *mask, uint8_t *gateway, uint8
         else
             memset(uuid, 0, sizeof(profile.uuid));
         // Do not retain any other profile fields on the stack.
-        volatile uint8_t *bytes = (volatile uint8_t *)&profile;
+        volatile uint8_t* bytes = (volatile uint8_t*)&profile;
         for (size_t i = 0; i < sizeof(profile); i++) bytes[i] = 0;
     }
     nifmExit();
@@ -344,11 +344,11 @@ bool artemis_browser_network(uint8_t *ip, uint8_t *mask, uint8_t *gateway, uint8
 }
 
 // Transport users need only the IPv4 subnet. Avoid extra IPC on that path.
-bool artemis_network(uint8_t *ip, uint8_t *mask) {
+bool artemis_network(uint8_t* ip, uint8_t* mask) {
     return artemis_browser_network(ip, mask, NULL, NULL);
 }
 
-bool artemis_open_web(const char *url) {
+bool artemis_open_web(const char* url) {
     WebCommonConfig config;
     if (R_FAILED(webPageCreate(&config, url))) return false;
     Result rc = webConfigShow(&config, NULL);
@@ -379,7 +379,7 @@ bool artemis_resume_console(void) {
     return artemis_console_ready();
 }
 
-bool artemis_host_keyboard(const char *title, const char *initial, char *out, size_t capacity) {
+bool artemis_host_keyboard(const char* title, const char* initial, char* out, size_t capacity) {
     SwkbdConfig keyboard;
     if (R_FAILED(swkbdCreate(&keyboard, 0)))
         return false;
@@ -393,7 +393,7 @@ bool artemis_host_keyboard(const char *title, const char *initial, char *out, si
     return R_SUCCEEDED(result);
 }
 
-uint64_t artemis_poll_browser(bool *cancel_touch) {
+uint64_t artemis_poll_browser(bool* cancel_touch) {
     u32 batch = pump_events();
     if (batch & EventExit)
         return UINT64_MAX;
@@ -423,7 +423,7 @@ static int startup_error(void) {
     }
 }
 
-static int run_client(int argc, char **argv, AppletType type) {
+static int run_client(int argc, char** argv, AppletType type) {
     Result pad_result = browser_pad_open(&browser_pad);
     if (R_FAILED(pad_result)) {
         printf("AriaNX-Rust could not start controllers (0x%08X).\n", (unsigned)pad_result);
@@ -457,7 +457,7 @@ static int run_client(int argc, char **argv, AppletType type) {
     }
 #if ARTEMIS_SWITCH_WIFI_PRIORITY
     bool optimized = hosversionAtLeast(4, 0, 0) &&
-        R_SUCCEEDED(appletSetWirelessPriorityMode(AppletWirelessPriorityMode_OptimizedForWlan));
+                     R_SUCCEEDED(appletSetWirelessPriorityMode(AppletWirelessPriorityMode_OptimizedForWlan));
 #endif
 #if ARTEMIS_SWITCH_UI_PRIORITY
     // Prefer the first allowed core while keeping the entire original mask.
@@ -472,12 +472,12 @@ static int run_client(int argc, char **argv, AppletType type) {
             moved = R_SUCCEEDED(svcSetThreadCoreMask(CUR_THREAD_HANDLE, preferred, (u32)mask));
     }
     bool raised = R_SUCCEEDED(svcGetThreadPriority(&priority, CUR_THREAD_HANDLE)) &&
-        priority > 0x20 && R_SUCCEEDED(svcSetThreadPriority(CUR_THREAD_HANDLE, 0x20));
+                  priority > 0x20 && R_SUCCEEDED(svcSetThreadPriority(CUR_THREAD_HANDLE, 0x20));
 #endif
 
     // Only redirect stderr on netloader launches. Keep stdout on the Switch.
     int debug = __nxlink_host.s_addr ? nxlinkStdioForDebug() : -1;
-    int status = artemis_main(argc, (const char *const *)argv);
+    int status = artemis_main(argc, (const char* const*)argv);
     if (debug >= 0)
         close(debug);
 #if ARTEMIS_SWITCH_UI_PRIORITY
@@ -494,7 +494,7 @@ static int run_client(int argc, char **argv, AppletType type) {
     return status;
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     if (!artemis_resume_console())
         return EXIT_FAILURE;
     AppletType type = appletGetAppletType();

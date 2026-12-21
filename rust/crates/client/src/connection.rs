@@ -335,7 +335,12 @@ impl Connection {
                 } else {
                     None
                 };
-                (negotiated, monitor)
+                let buffers = crate::nbx::BufferMode::start(
+                    request.profile.adaptive_socket_buffer,
+                    client.stream_provider(),
+                    monitor.is_some(),
+                );
+                (negotiated, (monitor, buffers))
             };
             // SETUP runs synchronously on this thread. Bind the prepared route
             // before connect so the stream always stops before the guard drops.
