@@ -3,6 +3,7 @@
 use artemis_display::{Action, Page, Row};
 use artemis_host_ui::keys::{B, PLUS};
 use artemis_locale::Catalog;
+use artemis_update::APP_AUTHOR;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
@@ -103,7 +104,7 @@ impl About {
     fn branded(catalog: &Catalog, version: &str, name: &str, summary: &str) -> Self {
         let (updates, _) = labels(catalog.code());
         let title = format!(
-            "{name} v{}   /   9SpeedRoll",
+            "{name} v{}   /   {APP_AUTHOR}",
             version.trim_start_matches('v')
         );
         let mut tabs =
@@ -127,12 +128,13 @@ impl About {
         let about = vec![
             Row::new(updates),
             text(summary),
-            text(format!("{name}  ·  9SpeedRoll")),
+            text(format!("{name}  ·  {APP_AUTHOR}")),
             text("Apollo  ·  Sunshine  ·  Vibepollo"),
             text(format!("{name}  ·  GPL-3.0")),
         ];
         let mut credits = [
             ("XITRIX", "Moonlight-Switch"),
+            ("9SpeedRoll Team", name),
             ("antoinebou12", "Artemis Switch"),
             ("Rock88", "Moonlight-NX"),
             ("Natinusala", "Borealis"),
@@ -246,6 +248,8 @@ mod tests {
             ui.input(Action::Tab(2));
             let credits = ui.display();
             assert_eq!(credits.rows[0].label, "XITRIX");
+            assert_eq!(credits.rows[1].label, "9SpeedRoll Team");
+            assert_eq!(credits.rows[1].detail, "AriaNX-Rust");
             assert!(credits.rows.iter().any(|r| r.detail.contains("Vibepollo")));
             assert!(credits.rows.iter().any(|r| r.label.contains("#110")));
             assert_eq!(ui.input(Action::Back), Some(Effect::Back));

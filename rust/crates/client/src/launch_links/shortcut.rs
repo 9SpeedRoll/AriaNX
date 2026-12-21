@@ -1,7 +1,7 @@
 //! Install-free hbmenu shortcuts. A compact entry point opens the current
 //! client when supported. Older loaders get a standalone copy instead.
 use super::{launch_url, App, HostLibrary, Pending, MAX_ARGV, SHORTCUT_PREFIX};
-use artemis_update::verify_nro;
+use artemis_update::{nro_author, verify_nro, APP_AUTHOR};
 use image::{codecs::jpeg::JpegEncoder, imageops, ExtendedColorType, Rgb, RgbImage};
 use std::{
     fs::{self, File},
@@ -15,7 +15,6 @@ const NACP: usize = 0x4000;
 const MAIN_TITLE: &str = "AriaNX-Rust";
 const TITLE_PREFIX: &str = "AriaNX-Rust  /  ";
 const COPY_TITLE: &str = "AriaNX-Rust (copy)  /  ";
-const AUTHOR: &[u8] = b"9SpeedRoll\0";
 const CLIENT_ICON: &[u8] = include_bytes!("../../../../../resources/img/moonlight_icon.jpg");
 const V1: &[u8; 16] = b"ArtemisShortcut1";
 const MAGIC: &[u8; 16] = b"ArtemisShortcut2";
@@ -71,7 +70,7 @@ impl Layout {
         let shortcut_title = title
             .strip_prefix(TITLE_PREFIX)
             .or_else(|| title.strip_prefix(COPY_TITLE));
-        if !slot[0x200..].starts_with(AUTHOR)
+        if nro_author(&slot[0x200..]).is_none()
             || (title != MAIN_TITLE && !shortcut_title.is_some_and(|s| valid_identity(s, "")))
         {
             return Err(invalid());
@@ -258,7 +257,7 @@ fn metadata(file: &mut File, layout: &Layout, title: &str) -> io::Result<Vec<u8>
     for slot in bytes[..0x3000].as_chunks_mut::<0x300>().0 {
         slot.fill(0);
         slot[..name.len()].copy_from_slice(name);
-        slot[0x200..0x200 + AUTHOR.len()].copy_from_slice(AUTHOR);
+        slot[0x200..0x200 + APP_AUTHOR.len()].copy_from_slice(APP_AUTHOR.as_bytes());
     }
     Ok(bytes)
 }
@@ -366,7 +365,7 @@ fn write_forwarder(
     let manifest = serde_json::to_vec_pretty(&serde_json::json!({
         "schema": "arianx-rust.launch.v1",
         "title": title,
-        "author": "9SpeedRoll",
+        "author": APP_AUTHOR,
         "path": super::RUST_NRO,
         "argv": [super::RUST_NRO, format!("{}{stem}", super::SHORTCUT_ARG)],
         "icon": "icon.jpg"

@@ -2,6 +2,15 @@
 //! Three page-aligned segments are required. Only the updater requires Rust assets.
 use std::io::{self, Read, Seek, SeekFrom};
 
+pub const APP_AUTHOR: &str = "9SpeedRoll";
+
+/// Older installations and standalone shortcuts predate the author change.
+pub fn nro_author(field: &[u8]) -> Option<&'static str> {
+    [APP_AUTHOR, "9SpeedRoll"]
+        .into_iter()
+        .find(|author| field.starts_with(author.as_bytes()) && field.get(author.len()) == Some(&0))
+}
+
 const PAGE: u64 = 0x1000;
 const MIN_PROGRAM: u64 = 3 * PAGE;
 const NACP_SIZE: u64 = 0x4000;
@@ -31,14 +40,16 @@ pub fn verify_rust_nro(file: &mut (impl Read + Seek)) -> io::Result<()> {
     file.seek(SeekFrom::Start(offset))?;
     // nacptool writes at least twelve language records. Newer versions
     // can populate the remaining four with the same name and author.
+    let mut author = None;
     let mut slot = [0; 0x300];
     for i in 0..16 {
         file.read_exact(&mut slot)?;
         if i >= 12 && slot.iter().all(|&b| b == 0) {
             continue;
         }
+        let publisher = nro_author(&slot[0x200..]).ok_or_else(mismatch)?;
         if !slot[..0x200].starts_with(b"AriaNX-Rust\0")
-            || !slot[0x200..].starts_with(b"9SpeedRoll\0")
+            || *author.get_or_insert(publisher) != publisher
         {
             return Err(mismatch());
         }

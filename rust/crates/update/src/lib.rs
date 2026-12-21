@@ -22,7 +22,7 @@ pub use catalog::*;
 pub use lifecycle::*;
 #[cfg(feature = "network")]
 pub use network::UpdateClient;
-pub use nro::{verify_nro, verify_rust_nro};
+pub use nro::{nro_author, verify_nro, verify_rust_nro, APP_AUTHOR};
 pub use recovery::{inspect_recovery, recover, recover_cancellable, Recovery};
 pub use staging::*;
 pub use token::*;

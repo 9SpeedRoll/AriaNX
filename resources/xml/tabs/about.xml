@@ -82,6 +82,14 @@
                 height="auto"
                 fontSize="15"
                 textColor="@theme/brls/header/subtitle"
+                text="9SpeedRoll &amp; 9SpeedRoll Team"
+                marginTop="8"/>
+
+            <brls:Label
+                width="100%"
+                height="auto"
+                fontSize="15"
+                textColor="@theme/brls/header/subtitle"
                 text="@i18n/about/thanks_artemis"
                 marginTop="8"/>
 
