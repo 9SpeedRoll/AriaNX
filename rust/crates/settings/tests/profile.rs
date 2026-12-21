@@ -141,12 +141,17 @@ fn normalization_and_fsr() {
 }
 
 #[test]
-fn adaptive_buffer_is_opt_out_for_existing_profiles() {
+fn adaptive_buffer_requires_explicit_opt_in() {
     let mut profile = Profile::from_json(json!({})).unwrap();
-    assert!(profile.adaptive_socket_buffer);
-    profile.adaptive_socket_buffer = false;
+    assert!(!profile.adaptive_socket_buffer);
+    assert_eq!(profile.frames_queue_size, 3);
+    assert!(!profile.low_latency_pacing);
+    assert_eq!(profile.resolved_packet_size(), 1392);
+    let legacy = Profile::from_json(json!({"adaptive_socket_buffer": true})).unwrap();
+    assert!(!legacy.adaptive_socket_buffer);
+    profile.adaptive_socket_buffer = true;
     assert!(
-        !Profile::from_json(profile.to_json())
+        Profile::from_json(profile.to_json())
             .unwrap()
             .adaptive_socket_buffer
     );

@@ -331,7 +331,11 @@ impl Connection {
             let (negotiated, _nbx_monitor) = {
                 let mut negotiated = negotiated;
                 let monitor = if client.route() == artemis_host::Route::Direct {
-                    crate::nbx::attach(client.stream_address(), &mut negotiated.stream)
+                    crate::nbx::attach(
+                        client.stream_address(),
+                        &mut negotiated.stream,
+                        request.profile.adaptive_socket_buffer,
+                    )
                 } else {
                     None
                 };

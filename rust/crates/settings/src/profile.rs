@@ -106,6 +106,8 @@ pub struct Profile {
     pub low_latency_pacing: bool,
     pub frames_queue_size: i32,
     pub packet_size: i32,
+    // Older builds wrote true even when the user never touched the toggle.
+    #[serde(rename = "adaptive_socket_buffer_opt_in")]
     pub adaptive_socket_buffer: bool,
     pub custom_resolution_enabled: bool,
     pub custom_width: i32,
@@ -167,7 +169,7 @@ impl Default for Profile {
             low_latency_pacing: false,
             frames_queue_size: 3,
             packet_size: 0,
-            adaptive_socket_buffer: true,
+            adaptive_socket_buffer: false,
             custom_resolution_enabled: false,
             custom_width: 1920,
             custom_height: 1080,

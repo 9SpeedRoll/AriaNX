@@ -8,34 +8,16 @@
  
  #if defined(__vita__)
  #define TCPv4_MSS 512
-@@ -373,27 +374,9 @@
+@@ -373,6 +374,12 @@
          bufferSize = n3ds_max_buf_size;
  #endif
      if (bufferSize != 0) {
--        // We start at the requested recv buffer value and step down until we find
--        // a value that the OS will accept.
--        for (;;) {
--            err = setsockopt(s, SOL_SOCKET, SO_RCVBUF, (char*)&bufferSize, sizeof(bufferSize));
--            if (err == 0) {
--                // Successfully set a buffer size
--                break;
--            }
--            else if (bufferSize <= RCV_BUFFER_SIZE_MIN) {
--                // Failed to set a buffer size within the allowable range
--                Limelog("Set rcv buffer size failed: %d\n", LastSocketError());
--                break;
--            }
--            else if (bufferSize - RCV_BUFFER_SIZE_STEP <= RCV_BUFFER_SIZE_MIN) {
--                // Last shot - we're trying the minimum
--                bufferSize = RCV_BUFFER_SIZE_MIN;
--            }
--            else {
--                // Lower the requested size by another step
--                bufferSize -= RCV_BUFFER_SIZE_STEP;
--            }
-+        err = ar_set_receive_buffer(s, &bufferSize);
-+        if (err != 0) {
-+            Limelog("Set rcv buffer size failed: %d\n", LastSocketError());
-         }
- 
- #if defined(LC_DEBUG)
++        if (artemis_adaptive_buffer()) {
++            err = ar_set_receive_buffer(s, &bufferSize);
++            if (err != 0) {
++                Limelog("Set rcv buffer size failed: %d\n", LastSocketError());
++            }
++        } else
+         // We start at the requested recv buffer value and step down until we find
+         // a value that the OS will accept.
+         for (;;) {

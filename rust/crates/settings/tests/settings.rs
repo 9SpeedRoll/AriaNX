@@ -163,7 +163,7 @@ fn global_nonpreset_stream_values_survive_sidecars_and_unrelated_edits() {
     .unwrap();
     fs::write(
         dir.join("artemis_advanced_stream.json"),
-        r#"{"packet_size":1024}"#,
+        r#"{"packet_size":1024,"adaptive_socket_buffer":true}"#,
     )
     .unwrap();
     let mut s = Settings::load(&dir).unwrap();
@@ -172,8 +172,8 @@ fn global_nonpreset_stream_values_survive_sidecars_and_unrelated_edits() {
         (900, 8)
     );
     assert_eq!(s.stream.packet_size, 1024);
-    assert!(s.stream.adaptive_socket_buffer);
-    s.stream.adaptive_socket_buffer = false;
+    assert!(!s.stream.adaptive_socket_buffer);
+    s.stream.adaptive_socket_buffer = true;
     let mut profiles = ProfileStore::default();
     profiles.import(json!({
         "profiles":[{"id":"named","name":"Named","resolution_height":900,"frames_queue_size":8}],
@@ -195,7 +195,7 @@ fn global_nonpreset_stream_values_survive_sidecars_and_unrelated_edits() {
     assert_eq!(saved["settings"]["frames_queue_size"], 8);
     let reopened = Settings::load(&dir).unwrap();
     let p = reopened.effective_profile(&profiles, "unbound");
-    assert!(!p.adaptive_socket_buffer);
+    assert!(p.adaptive_socket_buffer);
     assert_eq!(p.dimensions(1920, 1080), (1200, 900));
     assert_eq!(
         (p.frames_queue_size, p.keyboard_fingers, p.volume),
