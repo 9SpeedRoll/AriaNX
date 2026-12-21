@@ -69,6 +69,18 @@ fn video(window: &Window) -> Result<()> {
         return Err("HEVC configuration failed".into());
     }
     renderer.begin();
+    let mut player = crate::player(
+        window,
+        receiver,
+        Options {
+            threads: 1,
+            ..Default::default()
+        },
+    )?;
+    player.set_pacing(
+        artemis_playback::telemetry::Pacing::LowLatency,
+        window.refresh(),
+    );
     // A live decoder retains reference pictures until the next access unit.
     // Exercise steady-state presentation without explicitly draining FFmpeg.
     for i in 0..4 {
@@ -81,18 +93,17 @@ fn video(window: &Window) -> Result<()> {
             return Err("Fixture rejected".into());
         }
     }
-    let mut player = crate::player(
-        receiver,
-        Options {
-            threads: 1,
-            ..Default::default()
-        },
-    )?;
-    player.set_pacing(
-        artemis_playback::telemetry::Pacing::LowLatency,
-        window.refresh(),
-    );
     let deadline = Instant::now() + Duration::from_secs(2);
+    #[cfg(any(windows, target_os = "linux"))]
+    loop {
+        if matches!(window.poll(), Some(Event::VideoReady)) {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err("Missing SDL video wakeup".into());
+        }
+        window.wait_input(Duration::from_millis(50));
+    }
     let next = loop {
         if let Some(frame) = player
             .pump_scheduled()
@@ -256,7 +267,7 @@ fn controls(ui: &Ui) -> Result<()> {
     let source = Size::new(64, 48);
     ui.window.fixture_unplug()?;
     #[cfg(any(windows, target_os = "linux"))]
-    ui.window.wait_input(); // Peeking must preserve all three events.
+    ui.window.wait_input(Duration::from_millis(8)); // Peeking must preserve all three events.
     let mut resets = 0;
     for _ in 0..64 {
         if matches!(ui.window.poll(), Some(Event::InputReset)) {

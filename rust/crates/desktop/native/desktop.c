@@ -15,6 +15,9 @@ typedef struct {
 #endif
     int count;
     bool tracking;
+#ifdef ARTEMIS_EVENT_INPUT
+    Uint32 video_event;
+#endif
 } Desktop;
 
 typedef struct {
@@ -52,8 +55,25 @@ Desktop *desktop_open(int fixture, const char *title, int hidden) {
         desktop_close(d);
         return NULL;
     }
+#ifdef ARTEMIS_EVENT_INPUT
+    // One type per window lifetime, reused across connections.
+    d->video_event = SDL_RegisterEvents(1);
+#endif
     return d;
 }
+
+#ifdef ARTEMIS_EVENT_INPUT
+Uint32 desktop_video_event(Desktop *d) { return d->video_event; }
+
+// Called from the stream or decoder thread. The queue owns the picture.
+// This event carries no pointer and is harmless after a disconnect.
+void desktop_wake_video(Uint32 type) {
+    SDL_Event event;
+    SDL_zero(event);
+    event.type = type;
+    SDL_PushEvent(&event);
+}
+#endif
 
 const char *desktop_error(void) { return SDL_GetError(); }
 char *desktop_home(void) { return SDL_GetPrefPath("9SpeedRoll", "Artemis"); }
@@ -177,6 +197,9 @@ static int pad_index(Desktop *d, SDL_JoystickID id) {
 int desktop_poll(Desktop *d, Event *out) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
+#ifdef ARTEMIS_EVENT_INPUT
+        if (d->video_event && e.type == d->video_event) return 17;
+#endif
         switch (e.type) {
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED: return 1;

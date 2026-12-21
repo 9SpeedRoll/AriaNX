@@ -290,6 +290,7 @@ pub fn play(
                 .ok_or("Invalid video queue length")?;
         let video = Video {
             player: crate::player(
+                window,
                 receiver,
                 Options {
                     hardware: profile.use_hw_decoding,
@@ -656,19 +657,25 @@ pub fn play(
                     )?;
                 }
             }
-            // For adaptive playback and input-only sessions the old wait
-            // was a fixed sleep. Wake immediately on SDL events instead.
-            // Low latency keeps the decoder's early notification path.
             #[cfg(any(windows, target_os = "linux"))]
-            if input_only || !menu.live().profile.low_latency_pacing {
-                window.wait_input();
-                continue;
+            {
+                // SDL handles both HID and decoder notifications. Bound the
+                // wait for non-SDL work (feedback, held actions and teardown).
+                let budget = Duration::from_millis(if releasing { 1 } else { 8 });
+                window.wait_input(
+                    video
+                        .as_ref()
+                        .map_or(budget, |v| v.player.presentation_wait(budget)),
+                );
             }
-            let budget = Duration::from_millis(2);
-            if let Some(v) = &video {
-                v.player.wait_for_video(budget);
-            } else {
-                sleep(budget);
+            #[cfg(not(any(windows, target_os = "linux")))]
+            {
+                let budget = Duration::from_millis(2);
+                if let Some(v) = &video {
+                    v.player.wait_for_video(budget);
+                } else {
+                    sleep(budget);
+                }
             }
         }
     })();

@@ -23,6 +23,8 @@ pub(crate) const SLOTS: usize = 3;
 struct Output {
     limit: usize,
     ready: VecDeque<Batch>,
+    #[cfg(any(windows, target_os = "linux"))]
+    frame_ready: Option<Arc<dyn Fn() + Send + Sync>>,
     skipped: u64,
 }
 
@@ -67,6 +69,8 @@ impl Player {
         let output = Arc::new(Mutex::new(Output {
             limit: SLOTS,
             ready: VecDeque::with_capacity(SLOTS),
+            #[cfg(any(windows, target_os = "linux"))]
+            frame_ready: None,
             skipped: 0,
         }));
         let results = output.clone();
@@ -137,8 +141,18 @@ impl Player {
                     {
                         output.skipped += frames.len() as u64;
                     }
+                    #[cfg(any(windows, target_os = "linux"))]
+                    let notify = output
+                        .frame_ready
+                        .as_ref()
+                        .filter(|_| output.ready.len() == 1)
+                        .cloned();
                     drop(output);
                     signal.notify_one();
+                    #[cfg(any(windows, target_os = "linux"))]
+                    if let Some(notify) = notify {
+                        notify();
+                    }
                     // AVFrame unref can run native cleanup.
                     drop(retired);
                     if terminal {
@@ -157,6 +171,34 @@ impl Player {
             thread: Some(thread),
         });
         Ok(player)
+    }
+
+    /// Install before connecting. Signal only the empty-to-nonempty transition,
+    /// outside the producer lock. The callback must return without waiting for
+    /// the owner. The regular decoder notification remains available as well.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub fn set_event_waker(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.owner.event_wake = true;
+        if let Some(worker) = &self.worker {
+            worker.output.lock().frame_ready = Some(Arc::new(wake));
+        } else {
+            self.receiver.state.lock().packet_ready = Some(Arc::new(wake));
+        }
+    }
+
+    /// A producer may already have published when the owner drains its event
+    /// queue. Never wait on a busy publication lock or strand queued work.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn has_work(&self) -> bool {
+        match &self.worker {
+            Some(worker) => !worker.output.0.try_lock().is_ok_and(|o| o.ready.is_empty()),
+            None => !self
+                .receiver
+                .state
+                .0
+                .try_lock()
+                .is_ok_and(|s| s.pending.is_empty()),
+        }
     }
 
     /// Stop after the producer and presentation surface have retired. Keep

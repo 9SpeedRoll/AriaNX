@@ -91,6 +91,8 @@ pub(crate) struct Owner {
     retired: QueueStats,
     pacing: Pacing,
     pub(crate) interactive: bool,
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) event_wake: bool,
     adaptive_reserve: bool,
     period: Duration,
     next: Duration,
@@ -110,6 +112,8 @@ impl Owner {
             retired: QueueStats::default(),
             pacing: Pacing::default(),
             interactive: false,
+            #[cfg(any(windows, target_os = "linux"))]
+            event_wake: false,
             adaptive_reserve: false,
             period: Duration::from_secs_f64(1.0 / 60.0),
             next: Duration::ZERO,
@@ -254,7 +258,16 @@ impl Owner {
     }
 
     fn draw_due(&mut self, now: Duration, platform: Platform, queued: bool) -> bool {
-        let desktop = self.interactive && self.queue.as_ref().is_some_and(|q| q.wake_on_decode);
+        let desktop = self.queue.as_ref().is_some_and(|q| {
+            // A notification can arrive just after an empty refresh. Recover
+            // that slot at 60/60 without enabling early acquisition above 720p.
+            #[cfg(any(windows, target_os = "linux"))]
+            if self.event_wake {
+                return q.wake_on_decode
+                    || (q.source_fps == 60 && self.period == Duration::from_nanos(16_666_667));
+            }
+            self.interactive && q.wake_on_decode
+        });
         if (!desktop && platform != Platform::Switch) || self.pacing != Pacing::LowLatency {
             return self.due(now);
         }
@@ -340,6 +353,24 @@ impl Player {
     /// picture per refresh. None keeps the previous display contents.
     pub fn pump_scheduled(&mut self) -> Result<Option<ScheduledFrame>, Error> {
         self.schedule(Platform::current(), None)
+    }
+
+    /// Maximum time the desktop event loop may sleep after a scheduled pump.
+    /// Keep the existing pacing clock, including recovery into a vacant draw.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub fn presentation_wait(&self, budget: Duration) -> Duration {
+        if self.has_work() {
+            return Duration::ZERO;
+        }
+        let Some(queue) = &self.owner.queue else {
+            return budget;
+        };
+        let due = if self.owner.empty_slot && queue.frames.newest().is_some() {
+            self.owner.picture_due()
+        } else {
+            self.owner.next
+        };
+        due.saturating_sub(self.owner.epoch.elapsed()).min(budget)
     }
 
     /// Bound event-driven waits by the next input/lifecycle deadline. Other
@@ -701,6 +732,41 @@ mod tests {
         owner.next = now + Duration::from_millis(2);
         owner.recover_phase(now, period);
         assert_eq!(owner.next, now + Duration::from_millis(2));
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn desktop_packet_wake_coalesces_and_recovers_an_empty_refresh() {
+        use std::sync::mpsc;
+        let (tx, rx) = crate::channel(4).unwrap();
+        let mut player = Player::new(rx, Default::default());
+        let (wake, events) = mpsc::channel();
+        player.set_event_waker(move || wake.send(()).unwrap());
+        player.set_pacing(Pacing::LowLatency, 60);
+        let idle = Duration::from_millis(8);
+        assert_eq!(player.presentation_wait(idle), idle);
+        assert!(tx.configure(artemis_stream::HEVC_MAIN10, 1920, 1080, 60));
+        tx.begin();
+        for number in 1..=2 {
+            assert!(tx.enqueue(number, true, 0, [&[1_u8][..]].into_iter()));
+        }
+        assert_eq!(events.try_iter().count(), 1);
+        // Even after the event is consumed, an outstanding packet prevents sleep.
+        assert_eq!(player.presentation_wait(idle), Duration::ZERO);
+        let first = player.receiver.pop().unwrap();
+        player.receiver.pop().unwrap();
+        assert!(tx.enqueue(3, true, 0, [&[1_u8][..]].into_iter()));
+        assert_eq!(events.try_iter().count(), 1);
+
+        let owner = &mut player.owner;
+        owner.begin(first.generation, first.config);
+        assert!(!owner.queue.as_ref().unwrap().wake_on_decode);
+        let period = owner.period;
+        assert!(owner.draw_due(Duration::ZERO, Platform::Other, true));
+        assert!(owner.draw_due(period, Platform::Other, false));
+        let late = period + Duration::from_millis(1);
+        assert!(owner.draw_due(late, Platform::Other, true));
+        assert!(!owner.draw_due(period * 2, Platform::Other, true));
     }
 
     #[test]

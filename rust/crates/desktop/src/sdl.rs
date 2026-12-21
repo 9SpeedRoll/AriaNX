@@ -5,6 +5,8 @@ use artemis_display::Frame;
 use artemis_input::{Button::*, Motors, Pad, MAX_CONTROLLERS};
 use artemis_pad::{Backend, Sample};
 use artemis_video::presentation::{DisplayTransform, PresentationPlan, ScaleMode, Size};
+#[cfg(any(windows, target_os = "linux"))]
+use std::time::Duration;
 use std::{
     ffi::{c_char, c_void, CStr, CString},
     path::PathBuf,
@@ -55,6 +57,10 @@ extern "C" {
     fn desktop_fixture_unplug() -> i32;
     #[cfg(any(windows, target_os = "linux"))]
     fn SDL_WaitEventTimeout(event: *mut c_void, timeout_ms: i32) -> bool;
+    #[cfg(any(windows, target_os = "linux"))]
+    fn desktop_video_event(d: Handle) -> u32;
+    #[cfg(any(windows, target_os = "linux"))]
+    fn desktop_wake_video(event: u32);
     fn desktop_poll(d: Handle, event: *mut Raw) -> i32;
     fn desktop_pad(d: Handle, index: i32, buttons: *mut u32, axes: *mut f32) -> u32;
     fn desktop_rumble(d: Handle, id: u32, low: u16, high: u16);
@@ -78,6 +84,7 @@ pub enum Event {
     Gamepad(i32),
     PadEdge,
     PadMotion,
+    VideoReady,
     Menu(artemis_display::Action),
     Drag(u64, f32, f32),
     Finger(u64, bool, f32, f32),
@@ -245,12 +252,33 @@ impl Window {
     pub fn fixture_unplug(&self) -> Result<()> {
         check(unsafe { desktop_fixture_unplug() })
     }
+    pub fn wake_on_video(&self, _player: &mut artemis_playback::Player) {
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            // SAFETY: only the registered integer crosses threads. SDL_PushEvent
+            // is thread-safe. The stream and player shut down before the window.
+            let event = unsafe { desktop_video_event(self.handle()) };
+            if event != 0 {
+                _player.set_event_waker(move || unsafe { desktop_wake_video(event) });
+            }
+        }
+    }
+
     #[cfg(any(windows, target_os = "linux"))]
-    pub fn wait_input(&self) {
-        // SAFETY: Window is main-thread only. NULL leaves the event queued
-        // for desktop_poll, including any borrowed SDL text.
+    pub fn wait_input(&self, budget: Duration) {
+        if budget.is_zero() {
+            return;
+        }
+        let ms = budget.as_millis().min(i32::MAX as u128) as i32;
+        if ms == 0 {
+            // SDL accepts whole milliseconds. Avoid spinning for the final fraction.
+            std::thread::sleep(budget);
+            return;
+        }
+        // SAFETY: only the owner pumps SDL. NULL preserves the event for
+        // desktop_poll, including any borrowed SDL text.
         unsafe {
-            SDL_WaitEventTimeout(ptr::null_mut(), 2);
+            SDL_WaitEventTimeout(ptr::null_mut(), ms);
         }
     }
     pub fn poll(&self) -> Option<Event> {
@@ -287,6 +315,7 @@ impl Window {
             14 => Event::Drag(e.finger, e.x, e.y),
             15 => Event::PadEdge,
             16 => Event::PadMotion,
+            17 => Event::VideoReady,
             _ => return None,
         })
     }

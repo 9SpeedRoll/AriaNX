@@ -101,6 +101,12 @@ pub struct Packet {
 struct State {
     #[cfg(all(feature = "stream", feature = "ffmpeg"))]
     wake: Option<std::sync::mpsc::SyncSender<()>>,
+    #[cfg(all(
+        feature = "stream",
+        feature = "ffmpeg",
+        any(windows, target_os = "linux")
+    ))]
+    packet_ready: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(feature = "stream")]
     telemetry: telemetry::Telemetry,
     capacity: usize,
@@ -184,6 +190,12 @@ pub fn channel(capacity: usize) -> Option<(Renderer, Receiver)> {
     let state = Arc::new(Mutex::new(State {
         #[cfg(all(feature = "stream", feature = "ffmpeg"))]
         wake: None,
+        #[cfg(all(
+            feature = "stream",
+            feature = "ffmpeg",
+            any(windows, target_os = "linux")
+        ))]
+        packet_ready: None,
         #[cfg(feature = "stream")]
         telemetry: telemetry::Telemetry::new(),
         capacity,
@@ -392,6 +404,14 @@ impl Renderer {
             drop(state);
             // Coalesce wakeups, never the packets themselves.
             let _ = wake.try_send(());
+        } else {
+            #[cfg(any(windows, target_os = "linux"))]
+            if state.pending.len() == 1 {
+                if let Some(notify) = state.packet_ready.clone() {
+                    drop(state);
+                    notify();
+                }
+            }
         }
         true
     }

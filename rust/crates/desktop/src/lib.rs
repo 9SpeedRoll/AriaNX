@@ -204,19 +204,20 @@ fn run(ui: &mut Ui, console: &mut Console) -> Result<()> {
 }
 
 fn player(
+    window: &Window,
     receiver: artemis_playback::Receiver,
     options: artemis_playback::Options,
 ) -> Result<artemis_playback::Player> {
     #[cfg(feature = "interactive")]
-    {
-        let mut player = artemis_playback::Player::interactive(receiver, options)?;
-        player.set_adaptive_reserve(
-            std::env::var_os("ARIA_ADAPTIVE_RESERVE").as_deref() == Some(std::ffi::OsStr::new("1")),
-        );
-        Ok(player)
-    }
+    let mut player = artemis_playback::Player::interactive(receiver, options)?;
+    #[cfg(feature = "interactive")]
+    player.set_adaptive_reserve(
+        std::env::var_os("ARIA_ADAPTIVE_RESERVE").as_deref() == Some(std::ffi::OsStr::new("1")),
+    );
     #[cfg(not(feature = "interactive"))]
-    Ok(artemis_playback::Player::new(receiver, options))
+    let mut player = artemis_playback::Player::new(receiver, options);
+    window.wake_on_video(&mut player);
+    Ok(player)
 }
 
 fn action(ui: &mut Ui, console: &mut Console) -> Result<bool> {
