@@ -32,6 +32,17 @@ impl GameplayClock {
         true
     }
 
+    pub(crate) fn input_wait(&self, now: std::time::Duration, menu: bool) -> std::time::Duration {
+        // Menus bypass the gameplay clock. Keep an idle wait for uncapped
+        // sessions without video to avoid spinning an entire CPU core.
+        if menu {
+            return std::time::Duration::from_millis(4);
+        }
+        self.deadline()
+            .map_or(std::time::Duration::from_millis(1), |due| {
+                due.saturating_sub(now)
+            })
+    }
     pub(crate) fn deadline(&self) -> Option<std::time::Duration> {
         (!self.interval.is_zero()).then_some(self.next)
     }
@@ -222,6 +233,19 @@ pub(crate) fn poll() -> Action {
 mod tests {
     use super::*;
 
+    #[test]
+    fn input_only_accounts_for_processing_and_stalls() {
+        use std::time::Duration as D;
+        for (hz, us) in [(125, 7500), (250, 3500), (500, 1500)] {
+            let mut clock = GameplayClock::new(hz);
+            assert!(clock.due(D::ZERO));
+            assert_eq!(
+                clock.input_wait(D::from_micros(500), false),
+                D::from_micros(us)
+            );
+            assert_eq!(clock.input_wait(D::from_millis(80), false), D::ZERO);
+        }
+    }
     #[test]
     fn gameplay_sampling_caps_real_intervals_without_catch_up() {
         let us = std::time::Duration::from_micros;

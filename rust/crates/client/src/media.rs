@@ -555,7 +555,7 @@ pub fn play(
                 pads.flush_release(|packet| connection.send(Command::Input(packet)));
                 // Input-only sessions have no video pump or frame timeout.
                 if input_only {
-                    std::thread::sleep(Duration::from_millis(4));
+                    std::thread::sleep(hid_clock.input_wait(epoch.elapsed(), menu.visible()));
                     continue;
                 }
             } else {
@@ -640,7 +640,7 @@ pub fn play(
                         if !device.update(&mut video.layer, &mut menu, output) {
                             break Ok(End::Exit);
                         }
-                        std::thread::sleep(Duration::from_millis(4));
+                        std::thread::sleep(hid_clock.input_wait(epoch.elapsed(), menu.visible()));
                         continue;
                     }
                 } else {
