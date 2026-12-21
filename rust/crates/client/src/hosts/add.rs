@@ -152,14 +152,7 @@ impl Routes {
         for (index, c) in candidates.iter().enumerate() {
             let address: Address = c.target_address.parse()?;
             let route = identity(&c.provider_id, &c.peer_id)?;
-            let label = match route {
-                Some((provider, _)) => provider.name(),
-                None if index > 0 => "Custom",
-                None if address.is_remote() => "Remote",
-                None => "Local",
-            };
             let mut endpoint = HostEndpoint {
-                label: label.into(),
                 address: saved_address(saved, &address)?,
                 priority: if candidates.len() == 1 {
                     c.priority

@@ -177,6 +177,7 @@ pub struct Subnet {
 /// until a new PIN exchange succeeds. Refresh after a successful Quit.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
+    Endpoint(usize, usize, EndpointAction),
     About,
     Exit,
     Settings,
@@ -247,6 +248,17 @@ pub enum Page {
     HostSettings,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointAction {
+    Add,
+    Edit,
+    Label,
+    Test,
+    Up,
+    Down,
+    Remove,
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Row<'a> {
     Host(usize),
@@ -257,6 +269,9 @@ enum Row<'a> {
     Candidate(usize),
     Subnet(usize),
     Connect,
+    Addresses,
+    Address(usize),
+    Endpoint(EndpointAction, &'static str),
     CheckHost,
     Pair,
     ReviewRoute(usize, &'a str),
@@ -305,6 +320,8 @@ pub struct Browser {
     candidates: Vec<DiscoveryCandidate>,
     subnets: Vec<Subnet>,
     scan: Scan,
+    addresses: bool,
+    selected_address: Option<usize>,
     status: Option<HostStatus>,
     prompt: Option<Prompt>,
     web: Option<WebConfig>,
@@ -325,6 +342,8 @@ impl Default for Browser {
             candidates: vec![],
             scan: Scan::Idle,
             subnets: vec![],
+            addresses: false,
+            selected_address: None,
             status: None,
             prompt: None,
             web: None,
@@ -357,11 +376,43 @@ impl Browser {
             .any(|e| !e.extra.contains_key("provider_id") && !e.extra.contains_key("peer_id"));
         // Focus Wake only after a failed reachability check. A failed
         // certificate or revoked pairing must never suggest waking the host.
-        if self.page == Page::HostOptions {
-            self.row =
-                usize::from(status == HostStatus::Offline && has_lan && self.can_wake(model));
+        if self.page == Page::HostOptions && !self.addresses {
+            self.row = if status == HostStatus::Offline && has_lan && self.can_wake(model) {
+                self.rows(model)
+                    .iter()
+                    .position(|row| matches!(row, Row::Wake))
+                    .unwrap_or(0)
+            } else {
+                0
+            };
         }
+
         self.status = Some(status);
+    }
+
+    fn address_label(&self, model: Model<'_>, index: usize) -> String {
+        let Some(host) = model.hosts.list().get(self.host) else {
+            return String::new();
+        };
+        let mut ordered = host.endpoints.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|e| e.priority);
+        let Some(endpoint) = ordered.get(index) else {
+            return String::new();
+        };
+        let address = endpoint.address.as_str();
+        let marker = if matches!(&self.status, Some(HostStatus::Ready(a)) if a==address) {
+            "Verified / "
+        } else if index == 0 {
+            "Preferred / "
+        } else {
+            ""
+        };
+        let address = view::label(address, 256);
+        if endpoint.label.trim().is_empty() {
+            format!("{marker}{address}")
+        } else {
+            format!("{marker}{}  /  {address}", view::label(&endpoint.label, 24))
+        }
     }
 
     fn connect_label(&self) -> String {
@@ -504,8 +555,38 @@ impl Browser {
                 .map(Row::ImportSettings)
                 .collect(),
             Page::HostOptions => {
+                if self.addresses {
+                    use EndpointAction::*;
+                    let n = model
+                        .hosts
+                        .list()
+                        .get(self.host)
+                        .map_or(0, |h| h.endpoints.len());
+                    if let Some(i) = self.selected_address.filter(|i| *i < n) {
+                        let mut actions = vec![
+                            Row::Endpoint(Test, "Test address"),
+                            Row::Endpoint(Edit, "Edit address"),
+                            Row::Endpoint(Label, "Label (optional)"),
+                        ];
+                        if i > 0 {
+                            actions.push(Row::Endpoint(Up, "Move up"));
+                        }
+                        if i + 1 < n {
+                            actions.push(Row::Endpoint(Down, "Move down"));
+                        }
+                        if n > 1 {
+                            actions.push(Row::Endpoint(Remove, "Remove address"));
+                        }
+                        return actions;
+                    }
+                    return (0..n)
+                        .map(Row::Address)
+                        .chain([Row::Endpoint(Add, "Add address")])
+                        .collect();
+                }
                 let mut rows = vec![
                     Row::Connect,
+                    Row::Addresses,
                     Row::Wake,
                     Row::Pair,
                     Row::Profile,
@@ -530,6 +611,7 @@ impl Browser {
                 if self.main_tabs.is_some() {
                     rows.push(Row::CheckHost);
                 }
+
                 rows
             }
             Page::HostSettings => {
@@ -583,6 +665,8 @@ impl Browser {
     }
 
     fn go(&mut self, page: Page) {
+        self.addresses = false;
+        self.selected_address = None;
         if self.page != page {
             self.scan = if page == Page::Discovery {
                 Scan::Requested
@@ -619,7 +703,8 @@ impl Browser {
             label,
             identity: host.credential_id(),
             // The route can change without rotating the saved credential.
-            favorite_host: (self.page == Page::Favorites).then(|| Box::new(host.clone())),
+            favorite_host: (self.page == Page::Favorites || self.addresses)
+                .then(|| Box::new(host.clone())),
             quit_app,
             game_uuid: model.apps.map(|s| s.info.current_game_uuid.clone()),
             profile: model.selected_profile(host).map(|p| p.id.clone()),
@@ -900,6 +985,15 @@ impl Browser {
             }
             return None;
         }
+        if self.addresses && keys & B != 0 {
+            if let Some(i) = self.selected_address.take() {
+                self.row = i;
+            } else {
+                self.addresses = false;
+                self.row = 0;
+            }
+            return None;
+        }
         if let Some(screen) = screen {
             return self.navigate(keys, model, screen);
         }
@@ -1045,7 +1139,7 @@ impl Browser {
                     });
                 }
             }
-        } else if matches!(self.page, Page::HostSettings | Page::HostOptions) {
+        } else if !self.addresses && matches!(self.page, Page::HostSettings | Page::HostOptions) {
             if self.page == Page::HostOptions && keys & ZL != 0 {
                 return Some(Effect::CheckHost(self.host));
             }
@@ -1066,6 +1160,35 @@ impl Browser {
             return None;
         }
         match row {
+            Row::Addresses => {
+                self.addresses = true;
+                self.row = 0;
+                None
+            }
+            Row::Address(i) => {
+                self.selected_address = Some(i);
+                self.row = 0;
+                None
+            }
+            Row::Endpoint(action, _) => {
+                let i = self.selected_address.take().unwrap_or(0);
+                self.row = match action {
+                    EndpointAction::Add => current,
+                    EndpointAction::Up => i.saturating_sub(1),
+                    EndpointAction::Down => i + 1,
+                    _ => i,
+                };
+                let effect = Effect::Endpoint(self.host, i, action);
+                if action == EndpointAction::Remove {
+                    return self.queue_prompt(
+                        model,
+                        format!("Remove {}?", self.address_label(model, i)),
+                        effect,
+                        None,
+                    );
+                }
+                Some(effect)
+            }
             Row::Manual => Some(Effect::AddHost),
             Row::Discover => Some(Effect::Discover),
             Row::Import => {

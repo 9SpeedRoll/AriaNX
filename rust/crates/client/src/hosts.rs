@@ -147,6 +147,77 @@ impl Library {
         &self.home
     }
 
+    pub(crate) fn change_endpoint(
+        &mut self,
+        index: usize,
+        i: usize,
+        action: artemis_host_ui::EndpointAction,
+        value: &str,
+    ) -> Result<()> {
+        use artemis_host_ui::EndpointAction::*;
+        let mut host = self.target(index)?.host;
+        let key = host.profile_key("").to_owned();
+        let endpoints = &mut host.endpoints;
+        endpoints.sort_by_key(|e| e.priority);
+        let value = value.trim();
+        if i >= endpoints.len() || value.chars().any(char::is_control) {
+            return Err("Invalid address selection".into());
+        }
+        match action {
+            Add | Edit => {
+                let address: Address = value.parse()?;
+                for (j, e) in endpoints.iter().enumerate() {
+                    if action == Edit && i == j {
+                        continue;
+                    }
+                    let old: Address = e.address.parse()?;
+                    if wake_key(old.host()) == wake_key(address.host())
+                        && old.http_port() == address.http_port()
+                    {
+                        return Err("Duplicate address".into());
+                    }
+                }
+                // Validate just the new destination. Other legacy routes may
+                // still need verification and must stay blocked independently.
+                let mut candidate = Host::default();
+                candidate.add_endpoint("", &address.to_string());
+                check_bindings(&self.hosts, &candidate)?;
+                if action == Add {
+                    endpoints.push(HostEndpoint {
+                        address: address.to_string(),
+                        ..Default::default()
+                    });
+                } else {
+                    if binding(&endpoints[i])?.is_some() {
+                        return Err(
+                            "Add and verify a new VPN address before removing this one".into()
+                        );
+                    }
+                    endpoints[i].address = address.to_string();
+                }
+            }
+            Label => endpoints[i].label = value.into(),
+            Up if i > 0 => endpoints.swap(i, i - 1),
+            Down if i + 1 < endpoints.len() => endpoints.swap(i, i + 1),
+            Remove if endpoints.len() > 1 => {
+                endpoints.remove(i);
+            }
+            _ => return Err("Keep at least one address".into()),
+        }
+        for (priority, e) in endpoints.iter_mut().enumerate() {
+            e.priority = priority as i32;
+        }
+        host.ensure_endpoints();
+        if key != host.profile_key("") {
+            host.extra
+                .insert("artemis_profile_address".into(), key.into());
+        }
+        let mut next = self.settings.clone();
+        self.hosts.write_to(&mut next)?;
+        next.hosts[index] = serde_json::to_value(host)?;
+        self.commit_hosts(HostLibrary::from_settings(&next)?)
+    }
+
     pub fn rename(&mut self, index: usize, name: &str) -> Result<()> {
         let name = name.trim();
         if name.is_empty() || name.chars().any(char::is_control) {
@@ -354,6 +425,19 @@ impl PendingPin {
 }
 
 impl Target {
+    pub(crate) fn single_endpoint(&self, i: usize) -> Result<Self> {
+        let mut target = self.clone();
+        target.host.endpoints.sort_by_key(|e| e.priority);
+        target.host.endpoints = vec![target
+            .host
+            .endpoints
+            .get(i)
+            .ok_or("Unknown address")?
+            .clone()];
+        target.host.ensure_endpoints();
+        Ok(target)
+    }
+
     pub(crate) fn pairing_address(&self) -> &str {
         self.host.preferred_address()
     }
@@ -549,13 +633,7 @@ fn identity<'a>(provider: &str, peer: &'a str) -> Result<Binding<'a>> {
 fn binding(saved: &HostEndpoint) -> Result<Binding<'_>> {
     let invalid = "Incomplete saved VPN route";
     match (saved.extra.get("provider_id"), saved.extra.get("peer_id")) {
-        (None, None)
-            if !["WireGuard", "NetBird", "Tailscale", "VPN"]
-                .iter()
-                .any(|id| saved.label.trim().eq_ignore_ascii_case(id)) =>
-        {
-            Ok(None)
-        }
+        (None, None) => Ok(None),
         (Some(provider), Some(peer)) => {
             let id = provider.as_str().filter(|s| !s.is_empty()).ok_or(invalid)?;
             identity(id, peer.as_str().ok_or(invalid)?)
@@ -882,14 +960,7 @@ fn probe(
         mac: info.mac,
         ..Host::default()
     };
-    let label = if let Some((id, _)) = binding {
-        id.name()
-    } else if endpoint.address.is_remote() {
-        "Remote"
-    } else {
-        "Local"
-    };
-    host.add_endpoint(label, &endpoint.address.to_string());
+    host.add_endpoint("", &endpoint.address.to_string());
     let saved = &mut host.endpoints[0];
     saved.priority = priority;
     if let Some((id, peer)) = binding {
@@ -1070,7 +1141,7 @@ mod tests {
         );
         assert!(saved.list().is_empty());
         assert_eq!(*probe.0.borrow(), ["offline:47989", "10.0.0.1:52000"]);
-        assert_eq!(add.host.endpoints[2].label, "Custom");
+        assert!(add.host.endpoints[2].label.is_empty());
     }
 
     // Public /serverinfo may mask the MAC until paired HTTPS is available.

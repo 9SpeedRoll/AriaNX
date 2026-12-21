@@ -229,7 +229,7 @@ fn changed_link_cannot_publish_a_new_or_replacement_pin_after_server_acceptance(
                 ui.text(Some(&address)).unwrap();
                 wait(&mut ui);
             } else {
-                for key in [R, DOWN, DOWN, A, A] {
+                for key in [R, DOWN, DOWN, DOWN, A, A] {
                     ui.input(key).unwrap();
                 }
             }

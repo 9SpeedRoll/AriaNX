@@ -93,7 +93,14 @@ impl Host {
             .unwrap_or_default()
     }
     pub fn profile_key<'a>(&'a self, server_mac: &'a str) -> &'a str {
-        stable_host_profile_key(&self.mac, server_mac, self.preferred_address())
+        stable_host_profile_key(
+            &self.mac,
+            server_mac,
+            self.extra
+                .get("artemis_profile_address")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| self.preferred_address()),
+        )
     }
 
     fn sync_addresses(&mut self) {
@@ -106,13 +113,9 @@ impl Host {
     pub fn ensure_endpoints(&mut self) {
         self.endpoints.retain(|e| !e.address.is_empty());
         if self.endpoints.is_empty() {
-            for (label, address, priority) in [
-                ("Local", &self.address, 0),
-                ("Remote", &self.remote_address, 1),
-            ] {
+            for (address, priority) in [(&self.address, 0), (&self.remote_address, 1)] {
                 if !address.is_empty() && (priority == 0 || *address != self.address) {
                     self.endpoints.push(HostEndpoint {
-                        label: label.into(),
                         address: address.clone(),
                         priority,
                         ..Default::default()
@@ -143,9 +146,6 @@ impl Host {
         {
             old.extra.extend(incoming.extra);
             return;
-        }
-        if incoming.label.is_empty() {
-            incoming.label = "Custom".into();
         }
         incoming.priority = self
             .endpoints

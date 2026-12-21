@@ -64,6 +64,7 @@ enum Text {
     Address,
     Subnet(Subnet),
     Search,
+    Endpoint(usize, usize, artemis_host_ui::EndpointAction),
     Host(usize),
     Profile(String),
 }
@@ -415,6 +416,10 @@ impl Console {
             Text::Address => self.add(AddInput::typed(value)?)?,
             Text::Subnet(network) => self.add(AddInput::subnet(value, network)?)?,
             Text::Search => self.browser.search(value),
+            Text::Endpoint(h, i, a) => {
+                self.library.change_endpoint(h, i, a, value)?;
+                self.browser.clear_status();
+            }
             Text::Host(host) => self.library.rename(host, value)?,
             Text::Profile(id) => self.library.rename_profile(&id, value)?,
         }
@@ -1427,6 +1432,37 @@ impl Console {
             }
             Effect::CheckHost(i) => self.check_host(i, false)?,
             Effect::Wake(i) => self.wake(i)?,
+            Effect::Endpoint(h, i, a) => {
+                use artemis_host_ui::EndpointAction::*;
+                let target = self.library.target(h)?;
+                let host = &self.library.hosts.list()[h];
+                let mut endpoints = host.endpoints.iter().collect::<Vec<_>>();
+                endpoints.sort_by_key(|e| e.priority);
+                let e = endpoints.get(i).ok_or("Unknown address")?;
+                match a {
+                    Add => {
+                        self.keyboard(Text::Endpoint(h, i, a), "Add IP or hostname", String::new())
+                    }
+                    Edit => {
+                        self.keyboard(Text::Endpoint(h, i, a), "Edit address", e.address.clone())
+                    }
+                    Label => {
+                        self.keyboard(Text::Endpoint(h, i, a), "Label (optional)", e.label.clone())
+                    }
+                    Test => {
+                        let check = target.single_endpoint(i)?;
+                        self.browser.clear_status();
+                        self.start("Testing address...    B  Cancel", move |cancel| {
+                            Ok(Reply::Checked(h, check.check_host(&cancel)?))
+                        })?;
+                        self.watched = Some((h, target));
+                    }
+                    _ => {
+                        self.library.change_endpoint(h, i, a, "")?;
+                        self.browser.clear_status();
+                    }
+                }
+            }
             Effect::RenameHost(i) => {
                 let name = self
                     .library
@@ -1843,7 +1879,7 @@ mod tests {
             ..Default::default()
         }))
         .unwrap();
-        for key in [R, DOWN, DOWN, A] {
+        for key in [R, DOWN, DOWN, DOWN, A] {
             ui.input(key).unwrap();
         }
         assert!(ui.page().confirmation.is_some());
@@ -2170,6 +2206,51 @@ mod tests {
     }
 
     #[test]
+    fn address_menu_preserves_host_and_tests_only_selected_route() {
+        use artemis_host_ui::EndpointAction::*;
+        let home = Home::new("address-menu");
+        let mut ui = home.open();
+        ui.apply(Reply::Found(Host {
+            hostname: "Room".into(),
+            address: "pc.local".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+        let id = ui.library.hosts.list()[0].credential_id();
+        for k in [R, DOWN, A, DOWN, A] {
+            ui.input(k).unwrap();
+        }
+        assert!(matches!(ui.take_action(), Some(Action::Keyboard { .. })));
+        ui.text(None).unwrap();
+        assert_eq!(ui.library.hosts.list()[0].endpoints.len(), 1);
+        ui.input(A).unwrap();
+        ui.take_action();
+        ui.text(Some("100.64.1.2")).unwrap();
+        let lib = ui.library_mut();
+        assert!(lib.change_endpoint(0, 0, Add, "PC.local:47989").is_err());
+        lib.change_endpoint(0, 1, Label, "VPN").unwrap();
+        lib.change_endpoint(0, 1, Up, "").unwrap();
+        let mut reopened = home.open();
+        let lib = reopened.library_mut();
+        let host = &lib.hosts.list()[0];
+        assert_eq!(host.credential_id(), id);
+        assert_eq!(host.profile_key(""), "pc.local");
+        assert_eq!(host.endpoints[0].label, "VPN");
+        assert_eq!(host.connection_addresses(), ["100.64.1.2", "pc.local"]);
+        let check = lib.target(0).unwrap().single_endpoint(1).unwrap();
+        assert_eq!(check.pairing_address(), "pc.local");
+        lib.change_endpoint(0, 0, Label, "").unwrap();
+        assert!(lib.hosts.list()[0].endpoints[0].label.is_empty());
+        lib.change_endpoint(0, 1, Edit, "other.local").unwrap();
+        lib.change_endpoint(0, 0, Remove, "").unwrap();
+        assert!(lib.change_endpoint(0, 0, Remove, "").is_err());
+        assert_eq!(
+            home.open().library.hosts.list()[0].connection_addresses(),
+            ["other.local"]
+        );
+    }
+
+    #[test]
     fn host_and_profile_shortcuts_survive_reload_and_list_changes() {
         let home = Home::new("shortcuts");
         let mut ui = home.open();
@@ -2213,7 +2294,7 @@ mod tests {
         ui.input(X).unwrap();
         ui.input(A).unwrap();
         assert!(home.open().library.profiles.get(&visible).is_none());
-        for _ in 0..5 {
+        for _ in 0..6 {
             ui.input(DOWN).unwrap();
         }
         ui.input(A).unwrap();
@@ -2375,19 +2456,19 @@ mod tests {
         ui.input(UP).unwrap();
         assert_eq!(ui.page().selected, 1);
         ui.touch(Tap::Tab(3)).unwrap();
-        ui.touch(Tap::Activate(6)).unwrap();
+        ui.touch(Tap::Activate(7)).unwrap();
         ui.input(B).unwrap();
-        assert_eq!(ui.page().selected, 6);
+        assert_eq!(ui.page().selected, 7);
         ui.input(A).unwrap();
         ui.touch(Tap::Confirm).unwrap();
         assert_eq!(ui.page().rows[ui.page().selected].label, "Studio");
         ui.input(R).unwrap();
-        ui.touch(Tap::Activate(5)).unwrap();
+        ui.touch(Tap::Activate(6)).unwrap();
         assert!(
             matches!(ui.take_action(), Some(Action::Keyboard {initial,..}) if initial=="Studio")
         );
         ui.text(None).unwrap();
-        ui.touch(Tap::Activate(6)).unwrap();
+        ui.touch(Tap::Activate(7)).unwrap();
         ui.input(A).unwrap();
         assert_eq!(ui.page().selected, 0);
         assert_eq!(ui.page().rows[0].label, "Desk");

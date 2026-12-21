@@ -442,7 +442,8 @@ fn host_status_uses_active_address_and_only_focuses_wake_for_an_offline_host() {
     assert_eq!(ui.input(ZL, m), Some(Effect::CheckHost(1)));
     assert_eq!(ui.touch(Action::Tab(5), m), Some(Effect::CheckHost(1)));
     ui.checked(m, 1, HostStatus::Offline);
-    assert_eq!(ui.display(m, "").selected, 1);
+    assert_eq!(ui.display(m, "").rows[1].label, "Addresses");
+    assert_eq!(ui.display(m, "").selected, 2);
     assert_eq!(ui.input(A, m), Some(Effect::Wake(1)));
     ui.checked(m, 1, HostStatus::Unverified);
     assert_eq!(ui.display(m, "").selected, 0);
@@ -543,6 +544,7 @@ fn host_options_require_explicit_pair_and_removal_confirmation() {
     assert_eq!(ui.page(), Page::HostOptions);
     ui.input(DOWN, m);
     ui.input(DOWN, m);
+    ui.input(DOWN, m);
     assert_eq!(ui.input(A, m), None);
     assert!(ui.render(m).contains("Pair again"));
     assert_eq!(ui.input(A | B, m), None);
@@ -550,7 +552,7 @@ fn host_options_require_explicit_pair_and_removal_confirmation() {
     assert_eq!(ui.input(A, m), Some(Effect::Pair(0)));
     ui.input(B, m);
     ui.input(R, m);
-    for _ in 0..5 {
+    for _ in 0..6 {
         ui.input(DOWN, m);
     }
     assert_eq!(ui.input(A, m), Some(Effect::RenameHost(0)));
@@ -567,10 +569,10 @@ fn identity_import_requires_separate_consent_for_each_source_and_selected_host()
     let mut f = Fixture::new();
     let mut ui = Browser::default();
     for (index, source, folder) in [
-        (7, IdentitySource::Artemis, "Artemis-Switch"),
-        (8, IdentitySource::Moonlight, "Moonlight-Switch"),
-        (9, IdentitySource::AriaNx, "AriaNX"),
-        (10, IdentitySource::ArtemisNx, "Artemis-NX"),
+        (8, IdentitySource::Artemis, "Artemis-Switch"),
+        (9, IdentitySource::Moonlight, "Moonlight-Switch"),
+        (10, IdentitySource::AriaNx, "AriaNX"),
+        (11, IdentitySource::ArtemisNx, "Artemis-NX"),
     ] {
         let m = Model {
             apps: None,
@@ -599,7 +601,7 @@ fn identity_import_requires_separate_consent_for_each_source_and_selected_host()
     };
     ui.saved(0);
     ui.input(R, m);
-    ui.input(UP, m);
+    ui.input(UP, m); // Last identity source
     assert_eq!(ui.input(A, m), None);
     let removed = f.hosts.list()[0].clone();
     assert!(f.hosts.remove(&removed));
@@ -1068,17 +1070,18 @@ mod graphics {
         tap(&mut ui, m, 120, 367);
         assert_eq!(ui.page(), Page::HostOptions);
         assert_eq!(
-            tap(&mut ui, m, 450, 353),
+            tap(&mut ui, m, 450, 425),
             Some(Effect::Profile {
                 host: 1,
                 action: ProfileAction::Pick
             })
         );
-        tap(&mut ui, m, 450, 280);
+        tap(&mut ui, m, 450, 353);
         assert!(ui.display(m, "").confirmation.is_some());
         assert!(ui.touch(Action::Activate(2), m).is_none());
         assert_eq!(tap(&mut ui, m, 805, 433), Some(Effect::Pair(1)));
-        tap(&mut ui, m, 450, 585);
+        ui.touch(Action::Focus(7), m);
+        ui.touch(Action::Activate(7), m);
         assert!(ui.display(m, "").confirmation.is_some());
         assert_eq!(tap(&mut ui, m, 505, 433), None);
         assert_eq!(ui.page(), Page::HostOptions);

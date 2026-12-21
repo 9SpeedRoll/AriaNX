@@ -287,6 +287,9 @@ impl Browser {
                         item.detail = label(address, 40);
                         "Verify VPN route".into()
                     }
+                    Row::Addresses => "Addresses".into(),
+                    Row::Address(i) => self.address_label(model, i),
+                    Row::Endpoint(_, title) => title.into(),
                     Row::CheckHost => "Check host".into(),
                     Row::Wake => "Wake on LAN".into(),
                     Row::Pair => "Pair again".into(),
@@ -323,7 +326,13 @@ impl Browser {
                         item.detail = "Show QR code".into();
                         "Web configuration".into()
                     }
-                    Row::Disconnect => "Disconnect".into(),
+                    Row::Disconnect => {
+                        if let Some(session) = model.apps {
+                            item.detail =
+                                format!("Active address / {}", label(session.address, 256));
+                        }
+                        "Disconnect".into()
+                    }
                 };
                 item
             }),
@@ -376,7 +385,13 @@ impl Browser {
             screen.tab = tabs.active(self);
             screen.title = "AriaNX-Rust".into();
         }
+        if self.addresses {
+            screen.title = self
+                .selected_address
+                .map_or_else(|| "Addresses".into(), |i| self.address_label(model, i));
+        }
         let hints = match self.page {
+            Page::HostOptions if self.addresses=>"B  Back     A  Select",
             Page::ImportSettings => "B  Back     A  Select",
             Page::Hosts if rows.is_empty() => "B  Exit    X  Add    Y  Discover    R  Import settings    -  Settings    ZL  About",
             Page::Hosts => "B  Exit    A  Connect    X  Add    Y  Discover    ZR  Favorites    R  Options    -  Settings    ZL  About",
@@ -531,6 +546,9 @@ impl Browser {
     /// Use the same validation and confirmation path for controller and touch.
     /// Never turn a second tap on a grid tile into confirmation of its prompt.
     pub fn touch(&mut self, action: Action, model: Model<'_>) -> Option<Effect> {
+        if action == Action::Back && self.addresses {
+            return self.input(B, model);
+        }
         if action == Action::Back && self.prompt.is_none() && self.web.is_none() {
             if let Some(tabs) = self.main_tabs {
                 return self.root_back(tabs.active(self));

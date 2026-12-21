@@ -48,6 +48,7 @@ impl Browser {
             Page::Hosts => "Saved hosts",
             Page::ImportSettings => "Import settings",
             Page::Favorites => "Favorites",
+            Page::HostOptions if self.addresses => "Addresses",
             Page::HostOptions => "Host options",
             Page::Discovery => "Discovered hosts",
             Page::Applications => "[Applications]    Host settings",
@@ -113,6 +114,9 @@ impl Browser {
                 Row::Discover => "Discover".into(),
                 Row::Import => "Import settings".into(),
                 Row::Connect => self.connect_label(),
+                Row::Addresses => "Addresses".into(),
+                Row::Address(i) => self.address_label(model, *i),
+                Row::Endpoint(_, title) => (*title).into(),
                 Row::CheckHost => "Check host".into(),
                 Row::Pair => "Pair again".into(),
                 Row::ImportSettings(source) => source.directory().into(),
@@ -141,7 +145,10 @@ impl Browser {
                 }
                 Row::More(limit) => format!("Load more apps  (up to {limit})"),
                 Row::Web => "Web configuration  /  Show QR code".into(),
-                Row::Disconnect => "Disconnect".into(),
+                Row::Disconnect => format!(
+                    "Disconnect  /  Active address: {}",
+                    label(model.apps.map_or("", |s| s.address), 256)
+                ),
             };
             let marker = if i == current { ">" } else { " " };
             let _ = writeln!(text, "{marker} {}", label(&line, 74));
@@ -160,6 +167,7 @@ impl Browser {
             Page::Hosts => "A Connect    X Add host    Y Discover    L Wake    R Host options\n- Settings    ZL About    ZR Favorites    + Exit\n",
             Page::Favorites => "A Launch    Y Unstar    B Back\n",
             Page::Discovery => "A Add selected host    X Add addresses    Y Scan again    B Back\n",
+            Page::HostOptions if self.addresses => "A Select    B Back\n",
             Page::HostOptions => "A Select    B Back    ZL Check host\nR New profile    Y Edit    L Rename    X Delete profile\n",
             Page::Applications => "A Select    Y Refresh    X Favorite    L Search    - Quit running app\nR Manage profiles    Left/Right Tabs    B Disconnect\n",
             Page::HostSettings => "A Select    Left/Right Tabs    B Applications\nR New profile    Y Edit    L Rename    X Delete profile\n",

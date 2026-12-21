@@ -354,6 +354,39 @@ fn migrated_row_needs_pairing_then_updates_only_the_confirmed_endpoint() {
 }
 
 #[test]
+fn address_edits_preserve_verified_peer_pin_and_favorites() {
+    use artemis_host_ui::EndpointAction::*;
+    let mut f = Fixture::new("address-edit");
+    let before = f.lib.target(0).unwrap();
+    credentials::load_or_create(&before.dir).unwrap();
+    f.verify(Reply::Paired).unwrap().save(&mut f.lib).unwrap();
+    f.lib.change_endpoint(0, 1, Label, "Away").unwrap();
+    f.lib.change_endpoint(0, 1, Up, "").unwrap();
+    assert!(f.lib.change_endpoint(0, 0, Edit, "pc.example").is_err());
+    let loaded = Library::open(f.lib.home()).unwrap();
+    let saved = loaded.target(0).unwrap();
+    assert_eq!(saved.dir, before.dir);
+    assert_eq!(saved.host.favorites, before.host.favorites);
+    assert_eq!(credentials::load_pin(&saved.dir).unwrap(), b"new-pin");
+    let route = saved.single_endpoint(0).unwrap();
+    assert_eq!(route.host.endpoints.len(), 1);
+    let endpoint = &route.host.endpoints[0];
+    assert_eq!(endpoint.label, "Away");
+    assert_eq!(endpoint.extra["custom"], 42);
+    assert_eq!(
+        binding(endpoint).unwrap(),
+        Some((ProviderId::NetBird, "stable"))
+    );
+    let cancel = Cancellation::default();
+    cancel.cancel();
+    assert!(route
+        .try_routes(&cancel, |_| -> Result<()> {
+            panic!("cancelled route attempted")
+        })
+        .is_err());
+}
+
+#[test]
 fn pinned_host_refuses_downgrade_changed_pin_or_stale_peer() {
     let mut fixture = Fixture::new("pinned");
     let target = fixture.lib.target(0).unwrap();
