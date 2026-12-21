@@ -33,20 +33,8 @@ pub struct Report {
 }
 
 #[derive(Clone, Default)]
-pub struct Monitor(
-    Arc<Mutex<Report>>,
-    Arc<Mutex<Option<(std::time::Instant, crate::UdpReport)>>>,
-);
+pub struct Monitor(Arc<Mutex<Report>>);
 impl Monitor {
-    // The presentation loop must never wait for a network thread.
-    pub fn stream(&self) -> Option<(Report, crate::UdpReport)> {
-        let (at, udp) = self.1.try_lock().ok()?.as_ref().copied()?;
-        let route = *self.0.try_lock().ok()?;
-        (!route.recent && at.elapsed() < std::time::Duration::from_secs(3)).then_some((route, udp))
-    }
-    pub(super) fn publish_udp(&self, report: Option<crate::UdpReport>) {
-        *self.1.lock().unwrap() = report.map(|r| (std::time::Instant::now(), r));
-    }
     pub fn read(&self) -> Report {
         *self.0.lock().unwrap()
     }
@@ -71,7 +59,6 @@ impl Tracking {
         }
     }
     pub fn stop(&self) {
-        self.monitor.publish_udp(None);
         *self.monitor.0.lock().unwrap() = Report {
             control: if self.control == Control::SignInRequired {
                 Control::SignInRequired

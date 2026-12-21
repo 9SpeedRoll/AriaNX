@@ -292,32 +292,6 @@ fn write_failure_recovery_and_wrong_library_refusal() {
     assert!(!logs.enabled());
 }
 
-#[test]
-fn packet_and_percentile_log_survives_both_redaction_passes() {
-    let f = Fixture::new();
-    let mut library = f.open();
-    let mut logs = Logging::open(&library).unwrap();
-    logs.set_recording(&mut library, true).unwrap();
-    let mut probe = crate::stream_probe::Probe::default();
-    probe.frames = [1080, 19513, 1, 28, 17, 0];
-    probe.timings.jitter.push(1430);
-    probe.timings.decode.push(8100);
-    probe.fence.push(16300);
-    let rows = probe.lines(1000, [1950, 1740, 2009, 0, 293], Some(4010), Some(30));
-    assert!(rows[3].contains("#19513 1080 pkts (no parity)"));
-    let mut hud = crate::hud::Hud::default();
-    hud.loss
-        .observe(1000, [1950, 1740, 2009, 0, 293, 2100, 150]);
-    let line = format!(
-        "probe t=365.388s Tailscale-nx (name match)  Direct  | RTT 8 ms | {} | {}",
-        hud.loss.log(),
-        rows.join(" | ")
-    );
-    logs.stream(Severity::Info, &line);
-    let preview = logs.review("1").unwrap();
-    assert!(preview.body().contains(&line));
-}
-
 #[cfg(feature = "switch-media")]
 #[test]
 fn playback_metrics_survive_both_redaction_passes() {

@@ -40,16 +40,15 @@ else
     flags+=(-mtp=soft)
 fi
 "$arm-gcc" "${flags[@]}" -c ../main.c -o "$out.o"
-"$arm-gcc" "${flags[@]}" -c udp.c -o "$out-udp.o"
 "$arm-gcc" "${flags[@]}" -c target/tsnx/native/driver/tsnx_ssl.c -o "$out-ssl.o"
 if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
     "$arm-ld" -T "$nx/switch.ld" -pie --no-dynamic-linker --gc-sections -z text -z now \
         -z pack-relative-relocs --build-id=sha1 --spare-dynamic-tags=0 --require-defined=main \
-        "$gcc/crti.o" "$gcc/crtbegin.o" "$out.o" "$out-ssl.o" "$out-udp.o" --start-group "$archive" \
+        "$gcc/crti.o" "$gcc/crtbegin.o" "$out.o" "$out-ssl.o" --start-group "$archive" \
         "-L$nx/lib" "-L$libdir/lib/pic" "-L$gcc" -lnx -lc -lm -lsysbase -lgcc \
         --end-group "$gcc/crtend.o" "$gcc/crtn.o" -o "$out.elf"
 else
-    "$arm-gcc" "${flags[@]}" "-specs=$nx/switch.specs" "$out.o" "$out-ssl.o" "$out-udp.o" \
+    "$arm-gcc" "${flags[@]}" "-specs=$nx/switch.specs" "$out.o" "$out-ssl.o" \
         "$archive" "-L$nx/lib" -lnx -o "$out.elf"
 fi
 undefined=$("$arm-nm" -u "$out.elf")

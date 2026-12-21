@@ -1,7 +1,7 @@
 //! Graphical bottom bar. Keep the original strings for console output.
 use crate::{
     canvas::BLACK,
-    layout::{Rect, ACCEPT, BACK, CANCEL, SAVE_CHANGES},
+    layout::{Rect, ACCEPT, BACK, CANCEL},
     text::Text,
     Confirmation, Frame, Layout, Mode, Page,
 };
@@ -226,23 +226,9 @@ fn confirmation_hints<'a>(page: &Page, dialog: &'a Confirmation) -> [Hint<'a>; 2
 
 pub(crate) fn confirmation(text: &mut Text, f: &mut Frame, page: &Page, dialog: &Confirmation) {
     let mode = f.mode();
-    let save = page.save_touch.then(|| {
-        let label = page
-            .footer
-            .rsplit_once("  + ")
-            .map_or("Save", |(_, label)| label);
-        (
-            SAVE_CHANGES,
-            Hint {
-                icons: legend("+", page.footer_swaps).unwrap(),
-                label,
-            },
-        )
-    });
     for (r, hint) in [CANCEL, ACCEPT]
         .into_iter()
         .zip(confirmation_hints(page, dialog))
-        .chain(save)
     {
         let Rect(x, y, w, h) = f.physical(r.inset(14));
         let mut style = Style {

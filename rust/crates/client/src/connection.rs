@@ -57,8 +57,6 @@ pub struct Request {
 pub enum Command {
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     Telemetry(artemis_playback::telemetry::Probe),
-    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
-    Keyframe(Instant),
     Input(Input),
     Text(String),
     Server(u8),
@@ -122,7 +120,7 @@ impl QueueStats {
 struct Sender {
     tx: mpsc::SyncSender<(Command, Option<Instant>)>,
     stats: Arc<QueueStats>,
-    measure_input: std::sync::atomic::AtomicBool,
+    measure_input: bool,
 }
 
 struct Receiver {
@@ -138,7 +136,7 @@ impl Sender {
             Self {
                 tx,
                 stats: stats.clone(),
-                measure_input: false.into(),
+                measure_input: false,
             },
             Receiver { rx, stats },
         )
@@ -147,9 +145,8 @@ impl Sender {
     fn offer(&self, command: Command) -> bool {
         let queued = self.stats.pending.fetch_add(1, Ordering::Relaxed);
         if queued < CAPACITY || command.release() {
-            let stamp = (self.measure_input.load(Ordering::Relaxed)
-                && matches!(command, Command::Input(_)))
-            .then(Instant::now);
+            let stamp =
+                (self.measure_input && matches!(command, Command::Input(_))).then(Instant::now);
             if self.tx.try_send((command, stamp)).is_ok() {
                 return true;
             }
@@ -327,6 +324,16 @@ impl Connection {
                 client.negotiate_with(&launch, artemis_stream::launch_query(), &token, || {
                     launched.store(true, Ordering::Release);
                 })?;
+            #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+            let (negotiated, _nbx_monitor) = {
+                let mut negotiated = negotiated;
+                let monitor = if client.route() == artemis_host::Route::Direct {
+                    crate::nbx::attach(client.stream_address(), &mut negotiated.stream)
+                } else {
+                    None
+                };
+                (negotiated, monitor)
+            };
             // SETUP runs synchronously on this thread. Bind the prepared route
             // before connect so the stream always stops before the guard drops.
             #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
@@ -361,14 +368,6 @@ impl Connection {
             });
             commands.run(&token, |command| match command {
                 Command::Input(input) => stream.send(*input),
-                #[cfg(all(target_os = "horizon", feature = "switch-media"))]
-                Command::Keyframe(queued) => {
-                    // Never execute a stale request while draining the input FIFO.
-                    if queued.elapsed() < Duration::from_millis(500) && !token.cancelled() {
-                        stream.request_keyframe();
-                    }
-                    Ok(())
-                }
                 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
                 Command::Telemetry(probe) => {
                     if let Ok(slot) = DEVICES.try_lock() {
@@ -459,9 +458,9 @@ impl Connection {
     }
 
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
-    pub(crate) fn measure_input(&self, enabled: bool) {
-        if let Some(sender) = &self.commands {
-            sender.measure_input.store(enabled, Ordering::Relaxed);
+    pub(crate) fn measure_input(&mut self, enabled: bool) {
+        if let Some(sender) = &mut self.commands {
+            sender.measure_input = enabled;
         }
     }
 

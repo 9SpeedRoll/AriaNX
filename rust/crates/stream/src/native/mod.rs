@@ -324,13 +324,6 @@ impl Stream {
         })
     }
 
-    /// Signal the native control worker without resetting the local video pipeline.
-    #[cfg(target_os = "horizon")]
-    pub fn request_keyframe(&self) {
-        // SAFETY: the connection owner holds the live Stream until stop.
-        unsafe { ffi::LiRequestIdrFrame() }
-    }
-
     pub fn host_features(&self) -> u32 {
         unsafe { (self.api.features)() }
     }

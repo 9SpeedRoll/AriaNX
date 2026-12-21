@@ -80,7 +80,6 @@ enum Listener {
     },
 }
 pub(crate) struct Relay {
-    pub stats: crate::udp::Stats,
     host: Ipv4Addr,
     listeners: Vec<(Mapping, Listener)>,
     streams: Vec<Stream>,
@@ -90,7 +89,6 @@ impl Relay {
     pub fn new(host: Ipv4Addr) -> Self {
         Self {
             host,
-            stats: Default::default(),
             listeners: Vec::new(),
             streams: Vec::new(),
             buf: vec![0; 65536],
@@ -181,46 +179,22 @@ impl Relay {
                     client,
                 } => {
                     for _ in 0..64 {
-                        match socket.recv_from(&mut self.buf) {
-                            Ok((n, src)) if src.ip().is_loopback() => {
-                                if net.udp_send_to(*overlay, &self.buf[..n], remote).is_ok() {
-                                    *client = Some(src);
-                                } else {
-                                    self.stats.counters.upstream_errors += 1;
-                                }
-                            }
-                            Ok(_) => self.stats.counters.unexpected_source += 1,
-                            Err(e) => {
-                                if e.kind() != io::ErrorKind::WouldBlock {
-                                    self.stats.counters.upstream_errors += 1;
-                                }
-                                break;
-                            }
+                        let Ok((n, src)) = socket.recv_from(&mut self.buf) else {
+                            break;
+                        };
+                        if src.ip().is_loopback()
+                            && net.udp_send_to(*overlay, &self.buf[..n], remote).is_ok()
+                        {
+                            *client = Some(src)
                         }
                     }
                     if let Some(dst) = *client {
-                        // Match the outer transport read limit. Keep client-to-peer
-                        // reads at 64, the Switch outbound packet queue capacity.
-                        for i in 0..crate::udp::DRAIN {
-                            let (n, src, queued) = match net.udp_recv_timed(*overlay, &mut self.buf)
-                            {
-                                Ok(packet) => packet,
-                                Err(NetError::WouldBlock) => break,
-                                Err(_) => {
-                                    self.stats.counters.forward_errors += 1;
-                                    break;
-                                }
+                        for _ in 0..64 {
+                            let Ok((n, src)) = net.udp_recv_from(*overlay, &mut self.buf) else {
+                                break;
                             };
-                            if i + 1 == crate::udp::DRAIN {
-                                self.stats.counters.full_drains += 1;
-                            }
-                            if src != remote {
-                                self.stats.counters.unexpected_source += 1;
-                            } else if matches!(socket.send_to(&self.buf[..n], dst), Ok(written) if written == n)
-                            {
-                                self.stats.sent(queued);
-                            } else {
-                                self.stats.counters.forward_errors += 1;
+                            if src == remote {
+                                let _ = socket.send_to(&self.buf[..n], dst);
                             }
                         }
                     }
@@ -260,138 +234,9 @@ mod tests {
         }
         a.poll(now);
     }
-    fn datagram(port: u16) -> Vec<u8> {
-        let mut peer = stack(3);
-        let socket = peer.udp_bind(port).unwrap();
-        peer.udp_send_to(socket, &[7; 1024], ([127, 0, 0, 2], port).into())
-            .unwrap();
-        let packet = peer.take_outbound().next().unwrap();
-        packet
-    }
-
-    #[test]
-    fn udp_burst_replay() {
-        // Controlled 60 Hz input, with a 3 ms service stall every twentieth
-        // frame in the burst run. Only complete frames count as delivered.
-        // This models service times and exercises the real virtual socket.
-        fn summary(mut v: Vec<usize>) -> (usize, usize) {
-            v.sort_unstable();
-            (
-                v.iter().sum::<usize>() / v.len(),
-                v[(v.len() * 99).div_ceil(100) - 1],
-            )
-        }
-        for burst in [false, true] {
-            for tuned in [false, true] {
-                let mut net = stack(2);
-                let limit = if tuned {
-                    crate::udp::configure(&mut net);
-                    crate::udp::DRAIN
-                } else {
-                    net.configure_udp(64 * 1024, || 0);
-                    net.set_budget(320 * 1024);
-                    64
-                };
-                let id = net.udp_bind(5001).unwrap();
-                let packet = datagram(5001);
-                let mut ages = Vec::new();
-                let mut times = Vec::new();
-                let mut missing = 0;
-                for frame in 1..=200 {
-                    let spike = burst && frame % 20 == 0;
-                    let count = if spike { 256 } else { 24 };
-                    for _ in 0..count {
-                        net.inject(packet.clone());
-                    }
-                    let received = (0..limit)
-                        .take_while(|_| net.udp_recv_timed(id, &mut [0; 1024]).is_ok())
-                        .count();
-                    assert_eq!(net.buffer_usage(), 0);
-                    missing += count - received;
-                    if received == count {
-                        let age = if spike { 3250 } else { 250 };
-                        ages.push(age);
-                        times.push(frame * 1_000_000 / 60 + age);
-                    }
-                }
-                let p = net.take_udp_pressure();
-                assert_eq!(missing as u64, p.socket_evicted);
-                assert_eq!(times.len(), if burst && !tuned { 190 } else { 200 });
-                let intervals = times.windows(2).map(|v| v[1] - v[0]).collect();
-                println!("replay burst={burst} tuned={tuned} lost={missing} complete={} modeled avg/p99 us age={:?} interval={:?}",times.len(),summary(ages),summary(intervals));
-            }
-        }
-    }
-
-    #[test]
-    fn udp_pressure_attributes_evictions_and_rejections() {
-        let mut net = stack(2);
-        crate::udp::configure(&mut net);
-        let id = net.udp_bind(5001).unwrap();
-        let packet = datagram(5001);
-        for _ in 0..600 {
-            net.inject(packet.clone());
-        }
-        let mut stats = crate::udp::Stats::default();
-        let first = stats.snapshot(&mut net);
-        assert!(first.peak_socket <= crate::udp::SOCKET_BYTES);
-        assert_eq!(first.peak_socket, net.buffer_usage());
-        assert!(first.socket_evictions > 0);
-        assert_eq!(first.budget_evictions + first.rejected, 0);
-        let mut received = 0;
-        while net.udp_recv_timed(id, &mut [0; 1024]).is_ok() {
-            received += 1;
-        }
-        assert_eq!(received + first.socket_evictions, 600);
-        net.inject(packet.clone());
-        net.set_budget(net.buffer_usage());
-        net.inject(packet);
-        net.udp_bind(5002).unwrap();
-        net.inject(datagram(5002));
-        let second = stats.snapshot(&mut net);
-        assert_eq!(second.socket_evictions, first.socket_evictions);
-        assert_eq!((second.budget_evictions, second.rejected), (1, 1));
-    }
-
-    #[test]
-    fn udp_relay_bounds_each_pass_and_counts_failed_sends() {
-        let mut net = stack(2);
-        crate::udp::configure(&mut net);
-        let overlay = net.udp_bind(5001).unwrap();
-        let mut relay = Relay::new(Ipv4Addr::new(127, 0, 0, 3));
-        // Mismatched address families force send_to to fail without network I/O.
-        relay.listeners.push((
-            Mapping {
-                protocol: Protocol::Udp,
-                local: 5001,
-                remote: 5001,
-            },
-            Listener::Udp {
-                socket: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
-                overlay,
-                client: Some("[::1]:5001".parse().unwrap()),
-            },
-        ));
-        if let Listener::Udp { socket, .. } = &relay.listeners[0].1 {
-            socket.set_nonblocking(true).unwrap();
-        }
-        let packet = datagram(5001);
-        for _ in 0..257 {
-            net.inject(packet.clone());
-        }
-        relay.pump(&mut net);
-        assert_eq!(relay.stats.counters.forward_errors, 256);
-        assert_eq!(relay.stats.counters.full_drains, 1);
-        relay.pump(&mut net);
-        let r = relay.stats.snapshot(&mut net);
-        assert_eq!((r.forward_errors, r.forwarded), (257, 0));
-        assert!(r.age.is_none());
-    }
-
     #[test]
     fn virtual_udp_round_trip_and_release() {
         let (mut a, mut b) = (stack(2), stack(3));
-        crate::udp::configure(&mut a);
         let reserve = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = reserve.local_addr().unwrap().port();
         drop(reserve);
@@ -424,10 +269,6 @@ mod tests {
         }
         let n = local.recv(&mut buf).unwrap();
         assert_eq!(&buf[..n], b"reply");
-        let report = relay.stats.snapshot(&mut a);
-        assert_eq!(report.forwarded, 1);
-        assert_eq!(report.age.unwrap().samples, 1);
-        assert!(relay.stats.snapshot(&mut a).age.is_none());
         relay.stop(&mut a);
         assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok());
     }

@@ -44,7 +44,7 @@ pub(crate) struct StreamWaits {
     fallback: u64,
     conversion_us: Option<u64>,
     draw_us: Option<u64>,
-    pub(crate) hid_gap_us: Option<u64>,
+    hid_gap_us: Option<u64>,
     display_us: Option<[u64; 3]>,
 }
 

@@ -157,10 +157,8 @@ pub(crate) struct Network {
 // Only the UI thread accesses this slot. The worker owns just its channels
 // and the native read, never a reference to a stream, window or console.
 #[cfg(feature = "switch-media")]
-pub(crate) static STREAM_NETWORK: crate::lifecycle::network::Reader<(
-    Option<Network>,
-    crate::stream_probe::Peers,
-)> = crate::lifecycle::network::Reader::new();
+pub(crate) static STREAM_NETWORK: crate::lifecycle::network::Reader<Option<Network>> =
+    crate::lifecycle::network::Reader::new();
 
 pub(crate) fn read_network() -> Option<Network> {
     let mut ip = [0; 4];

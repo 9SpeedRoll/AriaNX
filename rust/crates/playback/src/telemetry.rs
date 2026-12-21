@@ -12,12 +12,10 @@ pub use artemis_video::{
 use std::time::{Duration, Instant};
 
 mod diagnostics;
-mod distribution;
 pub use artemis_benchmark::{DeviceReadings, Link, RuntimeMetadata};
 #[cfg(all(target_os = "horizon", target_arch = "aarch64"))]
 pub use diagnostics::capture_device;
 pub use diagnostics::{DeviceSampler, NetworkReadings, Probe, RoundTrip};
-pub use distribution::{Samples, Timings};
 
 /// Timing for one complete access unit. A zero host latency is unavailable.
 #[derive(Debug, Default, Copy, Clone)]
@@ -60,10 +58,6 @@ pub struct FrameStamp {
 
 #[derive(Debug, Default, Copy, Clone)]
 pub struct Metrics {
-    /// Same monotonic epoch as the transport and frame stamps.
-    pub sampled_at: Duration,
-    /// Sequence gaps observed on input, even before a decode window closes.
-    pub missing_frames: u64,
     pub snapshot: StreamSnapshot,
     pub last_received: Option<Transport>,
     pub last_decoded: Option<FrameStamp>,
@@ -93,7 +87,6 @@ pub struct Metrics {
 pub(super) struct Telemetry {
     epoch: Instant,
     delivery: artemis_video::delivery::Delivery,
-    timings: Timings,
     decoder: DecoderStats,
     pipeline: Pipeline,
     metrics: Metrics,
@@ -114,7 +107,6 @@ impl Telemetry {
         Self {
             epoch: Instant::now(),
             delivery: Default::default(),
-            timings: Timings::default(),
             decoder: DecoderStats::default(),
             pipeline: Pipeline::default(),
             metrics: Metrics::default(),
@@ -182,7 +174,6 @@ impl Telemetry {
             .received(unit.submitted, unit.number as u32, unit.bytes, assembly);
         self.metrics.received += 1;
         self.metrics.bytes = self.metrics.bytes.saturating_add(unit.bytes);
-        self.timings.arrival(self.metrics.last_received, unit);
         self.metrics.last_received = Some(*unit);
         if unit.host_latency_tenths_ms != 0 {
             self.host_samples += 1;
@@ -204,12 +195,14 @@ impl Telemetry {
 impl crate::State {
     fn metrics(&self) -> Metrics {
         let mut metrics = self.telemetry.metrics;
-        metrics.sampled_at = self.telemetry.epoch.elapsed();
-        metrics.missing_frames = self.telemetry.decoder.missing_frames();
         metrics.snapshot.pipeline = self.telemetry.pipeline.snapshot();
         let mut delivery = self.telemetry.delivery.stats();
         if metrics.last_received.is_none_or(|unit| {
-            metrics.sampled_at.saturating_sub(unit.submitted) >= Duration::from_millis(100)
+            self.telemetry
+                .epoch
+                .elapsed()
+                .saturating_sub(unit.submitted)
+                >= Duration::from_millis(100)
         }) {
             delivery.steady_fps = None;
         }

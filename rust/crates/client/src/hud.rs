@@ -6,11 +6,8 @@ use artemis_overlay::{Overlay, Page};
 use artemis_playback::telemetry::{Link, Metrics, RuntimeMetadata};
 use std::collections::VecDeque;
 
-mod flow;
-pub use flow::Stage;
 mod fresh;
 mod graph;
-mod loss;
 
 const POINTS: usize = 30;
 type Color = [u8; 4];
@@ -31,8 +28,6 @@ enum View {
 
 #[derive(Default)]
 pub struct Hud {
-    flow: flow::Flow,
-    pub(crate) loss: loss::Loss,
     fresh: fresh::History,
     log: crate::debug_view::DebugView,
     stats_visible: bool,
@@ -41,9 +36,6 @@ pub struct Hud {
     labels: Labels,
     transparent: Option<Frame>,
     debug_lines: Vec<String>,
-    pub(crate) probe_lines: Vec<String>,
-    pub(crate) route: Option<String>,
-    pub(crate) udp_active: Option<bool>,
     previous: Vec<String>,
     anchor: Option<i32>,
     sample: Metrics,
@@ -65,19 +57,15 @@ impl Hud {
         {
             return;
         }
-        let mut next = *metrics;
-        let elapsed = self
-            .time
-            .replace(now_ms)
-            .map_or(0, |t| now_ms.saturating_sub(t));
-        let previous = self.flow.stage;
-        self.flow.sample(&self.sample, &mut next, elapsed);
-        if previous != self.flow.stage {
-            self.log
-                .push(crate::debug_view::Event::VideoGap(self.flow.stage));
-        }
-        self.sample = next;
-        let decode = next.snapshot.decode;
+        self.time = Some(now_ms);
+        // A stalled decoder can keep reporting the previous window's loss.
+        // PerformanceTab measures the counter deltas between HUD refreshes.
+        let decode = metrics.snapshot.decode;
+        let loss = decode
+            .performance_counters()
+            .loss_percent_since(self.sample.snapshot.decode.performance_counters());
+        self.sample = *metrics;
+        self.sample.frame_loss_percent = loss;
         if self.history.len() == POINTS {
             self.history.pop_front();
         }
@@ -87,21 +75,6 @@ impl Hud {
             metrics.device.map_or(0.0, |d| d.link.signal()),
         ]);
         self.dirty = true;
-    }
-
-    /// Called on the existing telemetry tick, outside the presentation path.
-    pub fn recover(
-        &mut self,
-        now_ms: u64,
-        since_display: std::time::Duration,
-        send: impl FnOnce() -> bool,
-    ) -> Option<u8> {
-        if !self.flow.recover(now_ms, since_display, send) {
-            return None;
-        }
-        self.log
-            .push(crate::debug_view::Event::Keyframe(self.flow.requests));
-        Some(self.flow.requests)
     }
 
     /// Force an upload to a newly opened renderer without losing history.
@@ -153,25 +126,6 @@ impl Hud {
             let capacity = live.profile.frames_queue_size.clamp(1, 16) as usize + 5;
             if live.debug {
                 self.debug_lines = debug_lines(&self.sample, capacity);
-                self.debug_lines.extend(self.route.iter().cloned());
-                if self.loss.available() {
-                    self.debug_lines.push(format!(
-                        "{} {} | {}",
-                        self.loss.title(),
-                        self.loss.value(),
-                        self.loss.summary()
-                    ));
-                }
-                self.debug_lines.extend(self.probe_lines.iter().cloned());
-                let state = match self.flow.stage {
-                    Stage::Live => "Fresh frame",
-                    stage => self.stage_label(stage),
-                };
-                self.debug_lines.push(format!(
-                    "{state} | Last shown {} ms ago | Keyframes queued this gap: {}",
-                    self.flow.age.as_millis(),
-                    self.flow.requests
-                ));
                 if self.fresh.has_samples() {
                     self.debug_lines.extend(self.fresh.lines());
                 }
@@ -224,14 +178,6 @@ impl Hud {
         }
     }
 
-    fn stage_label(&self, stage: Stage) -> &'static str {
-        match (stage, self.udp_active) {
-            (Stage::Receive, Some(false)) => "Video UDP silent",
-            (Stage::Receive, Some(true)) => "UDP, no frame",
-            _ => stage.label(),
-        }
-    }
-
     fn performance(&mut self, f: &mut Frame) {
         // Keep the complete 510 px controller/touch panel on the left.
         f.fill_rect([570, 34, 674, 652], [12, 12, 20, 245]);
@@ -241,17 +187,10 @@ impl Hud {
         let d = s.decode;
         let q = s.queue;
         let ready = s.pipeline.first_present.is_some();
-        let healthy = self.flow.stage == Stage::Live
-            && self.flow.loss.is_some_and(|loss| loss <= 0.10)
-            && !self.loss.high()
-            && d.current.receive_ms <= 8.0
-            && d.current.decoding_ms <= 12.0
-            && s.render.rendered_fps >= f64::from(self.target_fps) * 0.90
+        let healthy = d.lite_healthy(m.frame_loss_percent, s.render.rendered_fps)
             && m.connection_poor != Some(true);
         let status = if !ready {
             "Waiting for video"
-        } else if self.flow.stage != Stage::Live {
-            self.stage_label(self.flow.stage)
         } else if healthy {
             "Healthy"
         } else {
@@ -262,10 +201,7 @@ impl Hud {
             self.labels
                 .draw(f, [x, y, width], label, size, color, right);
         };
-        text(596, 48, 390, 29, WHITE, false, "Stream Performance");
-        if let Some(path) = self.route.as_deref() {
-            text(596, 81, 620, 17, WHITE, false, path);
-        }
+        text(596, 56, 390, 30, WHITE, false, "Stream Performance");
         text(988, 61, 228, 21, accent, true, status);
         let value = |v: f64| {
             if ready {
@@ -276,24 +212,22 @@ impl Hud {
         };
         for (i, (title, number, color)) in [
             ("Rendered FPS", value(s.render.rendered_fps), accent),
-            ("Bitrate (Mbps)", value(d.video_mbps), WHITE),
             (
-                if self.loss.available() {
-                    self.loss.title()
+                "Bitrate (Mbps)",
+                value(if d.video_mbps > 0.0 {
+                    d.video_mbps
                 } else {
-                    "Frame gaps"
-                },
-                if self.loss.available() {
-                    self.loss.value()
-                } else {
-                    self.flow
-                        .loss
-                        .map_or_else(|| "–".into(), |loss| format!("{loss:.2}%"))
-                },
+                    s.pipeline.video_mbps
+                }),
+                WHITE,
+            ),
+            (
+                "Frame loss",
+                format!("{:.2}%", m.frame_loss_percent),
                 accent,
             ),
             (
-                "Stream RTT",
+                "Round trip",
                 m.network
                     .and_then(|n| n.round_trip)
                     .map_or_else(|| "–".into(), |r| format!("{} ms", r.ms)),
@@ -339,10 +273,6 @@ impl Hud {
             });
             graph::draw(f, y, color, levels);
         }
-        if self.loss.available() {
-            self.labels
-                .draw(f, [596, 341, 620], &self.loss.summary(), 16, WHITE, false);
-        }
         let mut row = |x, y, caption: &str, detail: String| {
             self.labels.draw(f, [x, y, 136], caption, 18, MUTED, false);
             self.labels
@@ -369,26 +299,13 @@ impl Hud {
             "Pipeline",
             format!("{:.2} ms", s.pipeline.client_pipeline.mean),
         );
-        if self.flow.stage != Stage::Live {
-            row(
-                596,
-                447,
-                "Last frame",
-                format!(
-                    "{:.1}s ago / {} IDR",
-                    self.flow.age.as_secs_f64(),
-                    self.flow.requests
-                ),
-            );
-        } else {
-            row(
-                596,
-                447,
-                "Host latency",
-                m.host_latency_ms
-                    .map_or_else(|| "–".into(), |ms| format!("{ms:.2} ms")),
-            );
-        }
+        row(
+            596,
+            447,
+            "Host latency",
+            m.host_latency_ms
+                .map_or_else(|| "–".into(), |ms| format!("{ms:.2} ms")),
+        );
         let device = m.device.unwrap_or_default();
         row(
             920,
@@ -489,7 +406,7 @@ impl Hud {
                 f,
                 [596, 619, 620],
                 &format!(
-                    "{source}Median {:.1}    Decode p99 {:.2} ms    Gaps {:.2}%",
+                    "{source}Median {:.1} FPS    Decode p99 {:.2} ms    Loss {:.2}%",
                     b.rendered_fps.median, b.decode_ms.p99, b.network_drop_percent
                 ),
                 17,
@@ -527,7 +444,7 @@ fn debug_lines(m: &Metrics, capacity: usize) -> Vec<String> {
         format!("Decoding frame rate: {:.2} FPS", d.decoded_fps),
         format!("Rendering frame rate: {:.2} FPS", r.rendered_fps),
         format!(
-            "Missing frame numbers (session): {}",
+            "Frames dropped by your network connection: {}",
             d.network_dropped_frames
         ),
         format!(
@@ -566,10 +483,8 @@ fn debug_lines(m: &Metrics, capacity: usize) -> Vec<String> {
             "Queue overflow | paced skips: {} | {}",
             q.overflow, q.skipped
         ),
-        format!(
-            "Scheduled holds {} | Presented {}",
-            q.scheduled_holds, m.presented
-        ),
+        format!("Scheduled frame holds: {}", q.scheduled_holds),
+        format!("Frames presented by local clock: {}", m.presented),
         format!(
             "Playout resyncs | queue input: {} | {:.2} FPS",
             q.resyncs, q.source_fps
@@ -586,7 +501,7 @@ fn debug_lines(m: &Metrics, capacity: usize) -> Vec<String> {
 fn debug(f: &mut Frame, labels: &mut Labels, lines: &[String], previous: &[String], corner: i32) {
     let right = corner % 2 == 1;
     let top = if corner >= 2 {
-        700usize.saturating_sub(22 * lines.len())
+        720 - 20 - 22 * lines.len()
     } else {
         30
     };
@@ -653,9 +568,6 @@ mod tests {
                 let t = Instant::now();
                 if enabled {
                     metrics.presented = i;
-                    if i % 15 == 0 {
-                        hud.loss.observe(i * 1000 / 60, [450,380,385,4,1,460,10]);
-                    }
                     hud.observe(i * 1000 / 60, &metrics);
                     if hud.update(mode, &overlay, 0) {
                         hud.draw(Some(&mut frame)).unwrap();
@@ -683,54 +595,6 @@ mod tests {
             println!("HUD {enabled} draws {draws} work mean/p99/max us {}/{}/{} interval mean/p99/max us {}/{}/{} low1 {:.2} over25ms {}",costs.iter().sum::<u128>()/600,costs[593],costs[599],gaps.iter().sum::<u128>()/600,gaps[593],gaps[599],6e6/gaps[594..].iter().sum::<u128>() as f64,gaps.iter().filter(|&&g|g>25000).count());
             assert_eq!(draws, if enabled { 40 } else { 0 });
         }
-    }
-
-    #[test]
-    fn live_overlay_reports_stall_recovery_and_an_unknown_loss_window() {
-        use artemis_playback::telemetry::{FrameStamp, Transport};
-        use std::time::Duration;
-        let mut overlay = menu();
-        overlay.activate(Action::Logs);
-        overlay.back();
-        let mut hud = Hud::default();
-        let stamp = FrameStamp {
-            number: Some(1),
-            elapsed: Duration::from_secs(1),
-        };
-        let mut m = Metrics {
-            sampled_at: stamp.elapsed,
-            received: 1,
-            decoded: 1,
-            presented: 1,
-            last_received: Some(Transport {
-                submitted: stamp.elapsed,
-                ..Default::default()
-            }),
-            last_decoded: Some(stamp),
-            last_presented: Some(stamp),
-            ..Default::default()
-        };
-        hud.observe(1000, &m);
-        hud.update(Mode::Handheld, &overlay, 0);
-        m.sampled_at += Duration::from_millis(1500);
-        hud.observe(2500, &m);
-        assert_eq!(hud.flow.loss, None);
-        assert_eq!(
-            hud.recover(2500, Duration::from_millis(1500), || true),
-            Some(1)
-        );
-        assert!(hud.update(Mode::Handheld, &overlay, 0));
-        assert!(hud.log.console().contains("No new input frames"));
-        assert!(hud.log.console().contains("Keyframe request #1 queued"));
-        m.sampled_at += Duration::from_millis(250);
-        m.presented += 1;
-        m.last_presented = Some(FrameStamp {
-            elapsed: m.sampled_at,
-            number: Some(2),
-        });
-        hud.observe(2750, &m);
-        assert!(hud.log.console().contains("Video resumed"));
-        assert_eq!(hud.flow.requests, 0);
     }
 
     #[test]

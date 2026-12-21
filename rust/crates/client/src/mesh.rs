@@ -104,8 +104,6 @@ mod native {
 
 #[derive(Default)]
 struct Snapshot {
-    #[cfg(feature = "switch-tailscale")]
-    monitor: Option<artemis_tsnx::Monitor>,
     generation: u64,
     pending: bool,
     waiting_for_routes: bool,
@@ -190,16 +188,6 @@ impl Mesh {
     pub(crate) fn set_pending_for_test(&self, pending: bool) {
         self.snapshot.lock().unwrap().pending = pending;
     }
-    #[cfg(feature = "switch-tailscale")]
-    pub(crate) fn tailscale_monitor(&self) -> Option<artemis_tsnx::Monitor> {
-        let s = self.snapshot.lock().unwrap();
-        if s.status.active_provider == Some(ProviderId::Tailscale as i32) {
-            s.monitor.clone()
-        } else {
-            None
-        }
-    }
-
     pub fn status(&self) -> MeshStatus {
         self.snapshot.lock().unwrap().status.clone()
     }
@@ -408,7 +396,6 @@ fn run(manager: Manager, slot: Slot, snapshot: Shared, rx: mpsc::Receiver<Comman
                         .tailscale
                         .as_ref()
                         .map(|(_, launch)| launch.monitor());
-                    snapshot.lock().unwrap().monitor = monitor.clone();
                 }
                 *slot.lock().unwrap() = *settings;
                 if id == ProviderId::Off {

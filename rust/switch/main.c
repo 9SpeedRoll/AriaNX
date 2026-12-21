@@ -12,6 +12,7 @@
 
 extern int artemis_main(int argc, const char *const *argv);
 #ifdef ARTEMIS_CLIENT
+#include "nbx.h"
 extern bool artemis_finish_network(void);
 #include "forwarder-exit.h"
 

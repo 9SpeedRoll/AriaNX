@@ -584,7 +584,7 @@ fn dirty_mesh_status_refreshes_the_visible_page_before_next_input() {
     };
     let mut menu = Preferences::settings_with(&fixture.lib, caps, "en-US").unwrap();
     menu.menu_mut().select_tab(2);
-    let status = "Connection";
+    let status = menu.menu.text("settings/wireguard_status").to_owned();
     let detail = |menu: &Preferences| {
         menu.display()
             .rows
@@ -618,7 +618,7 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
     let mut menu = Preferences::settings_with(&fixture.lib, caps, "en-US").unwrap();
     let mut w = FakeWindow::new([
         Action::Tab(2),
-        Action::Adjust(1, 1),
+        Action::Adjust(0, 1),
         Action::Back,
         Action::Confirm,
     ]);
@@ -639,7 +639,7 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
         Action::Activate(0),
         Action::Activate(2),
         Action::Tab(2),
-        Action::Adjust(1, 1),
+        Action::Adjust(0, 1),
         Action::Buttons(1 << 10),
     ]);
     let mut called = false;

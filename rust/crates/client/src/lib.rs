@@ -34,8 +34,6 @@ pub mod playing_input;
 pub mod preferences;
 pub mod session;
 mod slider;
-#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-mod stream_probe;
 #[cfg(target_os = "horizon")]
 mod switch;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
@@ -44,3 +42,6 @@ mod switch_system;
 mod updates;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 mod virtual_controls;
+
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+mod nbx;

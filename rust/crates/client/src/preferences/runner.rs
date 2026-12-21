@@ -366,13 +366,7 @@ fn drive_with_sidebar<S: Surface>(
                     let result = match action {
                         #[cfg(feature = "switch-tailscale")]
                         Effect::Connect(4) if library.mesh.capabilities().tailscale => {
-                            tailscale::run(library, screen, false)
-                        }
-                        #[cfg(feature = "switch-tailscale")]
-                        Effect::Action(Field::TailscaleQr)
-                            if library.mesh.capabilities().tailscale =>
-                        {
-                            tailscale::run(library, screen, true)
+                            tailscale::run(library, screen)
                         }
                         Effect::Connect(_) | Effect::Disconnect | Effect::ReconnectNetBird => {
                             library.mesh_effect(&action).map(|_| true)

@@ -293,10 +293,6 @@ impl Browser {
                     Row::Endpoint(_, title) => title.into(),
                     Row::CheckHost => "Check host".into(),
                     Row::Wake => "Wake on LAN".into(),
-                    Row::WakeMac => {
-                        item.detail = self.wake_mac(model);
-                        "Wake-on-LAN MAC".into()
-                    }
                     Row::Pair => "Pair again".into(),
                     Row::ImportSettings(source) => source.directory().into(),
                     Row::ImportIdentity(source) => {
