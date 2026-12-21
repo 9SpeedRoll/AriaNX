@@ -139,15 +139,3 @@ fn normalization_and_fsr() {
     p.set_fsr_preset(0);
     assert_eq!((p.upscaling_mode, p.rcas, p.rcas_strength), (2, true, 0.35));
 }
-
-#[test]
-fn adaptive_buffer_is_opt_out_for_existing_profiles() {
-    let mut profile = Profile::from_json(json!({})).unwrap();
-    assert!(profile.adaptive_socket_buffer);
-    profile.adaptive_socket_buffer = false;
-    assert!(
-        !Profile::from_json(profile.to_json())
-            .unwrap()
-            .adaptive_socket_buffer
-    );
-}

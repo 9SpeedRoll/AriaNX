@@ -76,7 +76,6 @@
             "preset_docked_4_3": "Docked 1440×1080 (4:3)",
             "force_full_range": "Full-range video",
             "prevent_packet_loss": "Packet-loss guard",
-            "adaptive_socket_buffer": "Adaptive socket buffer (NetBird / Tailscale)",
             "low_latency_pacing": "Low latency pacing",
             "low_latency_pacing_hint": "Adaptive present deadline and latest-frame-wins; lower lag, may stutter on unstable Wi-Fi",
             "frames_queue_size": "Frame queue size",

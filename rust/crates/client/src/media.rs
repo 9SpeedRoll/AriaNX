@@ -541,9 +541,6 @@ pub fn play(
             }
             if due {
                 network_tick = Instant::now();
-                if let (Some(log), Some(report)) = (logging, crate::nbx::report()) {
-                    log.stream(Severity::Info, &report);
-                }
                 #[cfg(feature = "switch-remote")]
                 if let Some(log) = logging {
                     log.netbird_pump(ui.library_mut());

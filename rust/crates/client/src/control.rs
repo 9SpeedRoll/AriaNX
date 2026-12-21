@@ -80,9 +80,6 @@ impl<T: Transport> Transport for Interruptible<'_, T> {
 
 /// Holds the route lease. A failed mapping must abort the request before dialing.
 pub trait Relay: Send + Sync {
-    fn provider(&self) -> artemis_remote::ProviderId {
-        artemis_remote::ProviderId::Off
-    }
     #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
     fn stream_ports(self: Arc<Self>) -> Result<artemis_remote::StreamPorts> {
         Err("Tunnel does not support UDP mapping".into())
@@ -98,10 +95,6 @@ pub trait Relay: Send + Sync {
 }
 
 impl Relay for artemis_remote::Lease {
-    fn provider(&self) -> artemis_remote::ProviderId {
-        self.target().provider
-    }
-
     fn has_stream_tcp(&self, local: u16, remote: u16) -> bool {
         artemis_remote::Lease::has_stream_tcp(self, local, remote)
     }
@@ -414,14 +407,6 @@ impl<T: Transport> Connected<T> {
             (Some(relay), Route::Loopback | Route::NetBird) => relay.clone().stream_ports(),
             _ => Err("Inconsistent stream route".into()),
         }
-    }
-
-    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
-    pub(crate) fn stream_provider(&self) -> artemis_remote::ProviderId {
-        self.endpoint
-            .relay
-            .as_ref()
-            .map_or(artemis_remote::ProviderId::Off, |r| r.provider())
     }
 
     pub fn route(&self) -> Route {
