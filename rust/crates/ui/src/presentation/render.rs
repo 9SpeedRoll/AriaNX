@@ -36,6 +36,7 @@ pub struct Item {
     pub value: String,
     pub section: String,
     pub enabled: bool,
+    pub(super) adjustable: bool,
 }
 impl Item {
     pub(super) fn new(op: Op, title: &str) -> Self {
@@ -46,6 +47,7 @@ impl Item {
             value: String::new(),
             section: String::new(),
             enabled: true,
+            adjustable: false,
         }
     }
     pub(super) fn value(mut self, value: &str) -> Self {
@@ -330,8 +332,18 @@ impl Menu {
         }
         match &self.source {
             Source::Global { .. } => format!(
-                "{b} {}  L/R  < >  {a} {edit}  + {}",
+                "{b} {}  L/R Sections{}  {a} {edit}  + {}",
                 get("hints/back"),
+                if self
+                    .panel
+                    .rows
+                    .get(self.panel.focus)
+                    .is_some_and(|r| r.adjustable)
+                {
+                    "  < > Adjust"
+                } else {
+                    ""
+                },
                 self.catalog.frontend("Save")
             ),
             Source::Host {
@@ -339,7 +351,9 @@ impl Menu {
             } => format!("{b} {cancel}  < >  {a} {edit}  + {confirm}"),
             Source::Host { .. } => {
                 let mut hint = format!("{b} {}  {a} {confirm}", get("hints/back"));
-                if matches!(self.panel.selected(),Some(Op::Profile(id)) if !id.is_empty()) {
+                if !self.read_only_profiles
+                    && matches!(self.panel.selected(),Some(Op::Profile(id)) if !id.is_empty())
+                {
                     let _ = write!(
                         hint,
                         "  {y} {edit}  {x} {}  + {}",

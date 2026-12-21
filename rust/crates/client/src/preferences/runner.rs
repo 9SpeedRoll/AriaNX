@@ -59,6 +59,9 @@ pub(crate) fn run(
             settings
         }
     };
+    if host.is_some() {
+        preferences.menu.lock_profiles(&library.profiles);
+    }
     if !drive_with_sidebar(
         &mut preferences,
         library,
@@ -144,12 +147,16 @@ impl Applets for Window {
     fn capture(&mut self) -> Result<Reply<u64>> {
         Native.capture()
     }
-    fn capture_prompt_themed(&mut self, request: &ButtonRequest, grey: bool) -> Result<Reply<u64>> {
+    fn capture_prompt_themed(
+        &mut self,
+        request: &ButtonRequest,
+        theme: artemis_settings::Theme,
+    ) -> Result<Reply<u64>> {
         let start = std::time::Instant::now();
         Ok(countdown(
             self,
             request,
-            grey,
+            theme,
             || start.elapsed(),
             native::capture,
         ))
@@ -161,7 +168,7 @@ impl Applets for Window {
 fn countdown(
     screen: &mut impl Surface,
     request: &ButtonRequest,
-    grey: bool,
+    theme: artemis_settings::Theme,
     mut elapsed: impl FnMut() -> Duration,
     mut read: impl FnMut(u32) -> u64,
 ) -> Reply<u64> {
@@ -172,7 +179,8 @@ fn countdown(
             continue;
         }
         let mut page = Page::rows(&request.title, [Row::new(clean(&request.prompt))]);
-        page.borealis_grey = grey;
+        page.borealis_grey = theme == artemis_settings::Theme::BorealisGrey;
+        page.switch_dark = theme == artemis_settings::Theme::SwitchDark;
         page.rows[0].detail = format!("{} s", 4 - second);
         page.footer = if mask == 0 {
             String::new()

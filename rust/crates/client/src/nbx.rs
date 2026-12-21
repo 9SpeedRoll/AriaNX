@@ -12,10 +12,7 @@ fn adaptive(enabled: bool, external_nx: bool) -> bool {
     enabled && external_nx
 }
 
-fn packet_size(enabled: bool, info: Info, requested: i32) -> Option<i32> {
-    if !enabled {
-        return None;
-    }
+fn packet_size(info: Info, requested: i32) -> Option<i32> {
     // Leave space for IP, UDP and stream headers. Relay and pending paths
     // use the same conservative ceiling as the built-in NetBird provider.
     let ceiling = match info.path {
@@ -108,7 +105,6 @@ mod live {
     pub(crate) fn attach(
         address: &str,
         stream: &mut artemis_stream::StreamOptions,
-        enabled: bool,
     ) -> Option<mpsc::Sender<()>> {
         let ip = u32::from_ne_bytes(address.parse::<Ipv4Addr>().ok()?.octets());
         if BUSY.swap(true, Ordering::AcqRel) {
@@ -148,11 +144,13 @@ mod live {
             return None;
         }
         let info = first.recv_timeout(Duration::from_millis(120)).ok()?;
-        // The IPC heartbeat remains independent of socket and packet sizing.
-        if let Some(size) = packet_size(enabled, info, stream.packet_size) {
-            stream.packet_size = size;
-            stream.network = 1; // STREAM_CFG_REMOTE preserves the chosen size.
+        // External Tailscale NX v3 has no path/MTU command. Keep the
+        // negotiated packet size and use only the buffer policy.
+        if info.path == 4 {
+            return Some(stop);
         }
+        stream.packet_size = packet_size(info, stream.packet_size)?;
+        stream.network = 1; // STREAM_CFG_REMOTE; AUTO would replace the chosen size.
         Some(stop)
     }
 
@@ -178,22 +176,16 @@ fn packet_limits() {
         mtu: 1280,
         ..Default::default()
     };
-    assert_eq!(packet_size(true, info, 1392), None);
+    assert_eq!(packet_size(info, 1392), None);
     info.path = 1;
-    assert_eq!(packet_size(true, info, 1392), Some(1200));
-    assert_eq!(packet_size(true, info, 960), Some(960));
+    assert_eq!(packet_size(info, 1392), Some(1200));
+    assert_eq!(packet_size(info, 960), Some(960));
     for path in [2, 3] {
         info.path = path;
-        assert_eq!(packet_size(true, info, 1392), Some(1024));
+        assert_eq!(packet_size(info, 1392), Some(1024));
     }
-    for path in 0..=4 {
-        info.path = path;
-        assert_eq!(packet_size(false, info, 1392), None);
-    }
-    assert_eq!(packet_size(true, info, 1392), None);
-    info.path = 1;
     info.mtu = 40;
-    assert_eq!(packet_size(true, info, 1392), None);
+    assert_eq!(packet_size(info, 1392), None);
 }
 
 #[test]

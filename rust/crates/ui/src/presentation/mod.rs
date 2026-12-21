@@ -187,6 +187,7 @@ enum Source {
 }
 
 pub struct Menu {
+    read_only_profiles: bool,
     source: Source,
     buttons: [&'static str; 4],
     caps: Capabilities,
@@ -310,6 +311,7 @@ impl Menu {
             ["X", "Y"]
         };
         Ok(Self {
+            read_only_profiles: false,
             source,
             buttons: [a, b, x, y],
             caps,

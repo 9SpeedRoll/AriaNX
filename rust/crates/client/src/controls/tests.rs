@@ -1103,11 +1103,11 @@ fn interrupted_overlay_drag_ignores_other_fingers_until_release() {
         assert_eq!(r.menu.model.page(), Page::Quick);
         assert_eq!(r.menu.live().profile.volume, 50);
     }
-    // The ninth row (More) is reachable with one swipe, then a tap.
+    // The last row (More) is reachable with one swipe, then a tap.
     r.contact(&[(3, 291, 598)]);
-    r.contact(&[(3, 291, 390)]);
+    r.contact(&[(3, 291, 215)]);
     r.contact(&[]);
-    assert_eq!(r.menu.page().unwrap().visible_rows(), 2..9);
+    assert_eq!(r.menu.page().unwrap().visible_rows(), 4..11);
     r.contact(&[(4, 291, 598)]);
     r.contact(&[]);
     assert_eq!(r.menu.model.page(), Page::More);

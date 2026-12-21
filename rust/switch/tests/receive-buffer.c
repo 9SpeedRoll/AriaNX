@@ -1,6 +1,10 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
+static bool enabled = true;
+bool artemis_adaptive_buffer(void) {
+    return enabled;
+}
 #include <sys/socket.h>
 #define SOCKET int
 #define RCV_BUFFER_SIZE_MIN 32767
@@ -42,4 +46,7 @@ int main(void) {
     calls = limit = 0;
     int size = 65536;
     assert(ar_set_receive_buffer(7, &size) == -1 && calls == 1);
+    enabled = false;
+    calls = 0;
+    assert(ar_set_receive_buffer(7, &size) == -1 && calls == 4);
 }

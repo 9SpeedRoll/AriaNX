@@ -81,6 +81,12 @@ enum Reply {
     Paired(usize, Box<PendingPin>),
     RouteReview(Box<crate::hosts::RouteReview>),
     RouteVerified(Box<crate::hosts::VerifiedRoute>),
+    RouteConnected(Box<crate::hosts::VerifiedRoute>),
+    Alternate(
+        Box<crate::hosts::VerifiedRoute>,
+        usize,
+        artemis_host_ui::EndpointAction,
+    ),
     Apps(usize, Box<Applications>),
     Quit(Result<()>),
 }
@@ -143,6 +149,7 @@ pub struct Console {
     executable: Option<PathBuf>,
     art: crate::art::ArtWorker,
     shortcut: Option<crate::launch_links::Pending>,
+    exit_prompt: bool,
     route_review: Option<Box<crate::hosts::RouteReview>>,
     forgotten: Option<Box<Forgotten>>,
     library: Library,
@@ -204,6 +211,7 @@ impl Console {
             executable: None,
             art: crate::art::ArtWorker::new(library.home()),
             shortcut: None,
+            exit_prompt: false,
             route_review: None,
             forgotten: None,
             library,
@@ -433,6 +441,30 @@ impl Console {
             Text::Subnet(network) => self.add(AddInput::subnet(value, network)?)?,
             Text::Search => self.browser.search(value),
             Text::Endpoint(h, i, a) => {
+                use artemis_host_ui::EndpointAction::{Add, Edit};
+                if matches!(a, Add | Edit)
+                    && !self
+                        .library
+                        .mesh
+                        .routes()
+                        .manual(value.trim().parse()?)?
+                        .is_direct()
+                {
+                    let target = self.library.target(h)?;
+                    let address = value.trim().parse()?;
+                    self.start(
+                        "Verifying host certificate...    B  Cancel",
+                        move |cancel| {
+                            let review = target.alternate(h, address)?;
+                            Ok(Reply::Alternate(
+                                Box::new(review.verify(None, cancel)?),
+                                i,
+                                a,
+                            ))
+                        },
+                    )?;
+                    return Ok(());
+                }
                 self.library.change_endpoint(h, i, a, value)?;
                 self.browser.clear_status();
             }
@@ -590,7 +622,16 @@ impl Console {
         let home = self.library.home().to_owned();
         let retry = input.clone();
         self.start_host_check(move |cancel| {
-            if let AddInput::Selected(candidate) = &input {
+            let manual;
+            let candidate = match &input {
+                AddInput::Selected(c) => Some(c),
+                AddInput::Typed(list) if list.len() == 1 => {
+                    manual = routes.manual(list[0].clone())?;
+                    Some(&manual)
+                }
+                _ => None,
+            };
+            if let Some(candidate) = candidate {
                 if let Some(review) = routes.selected_route(candidate, &saved, &home)? {
                     return Ok(Reply::RouteVerified(Box::new(review.verify(None, cancel)?)));
                 }
@@ -737,13 +778,30 @@ impl Console {
         Ok(())
     }
 
+    fn verify_connect_route(&mut self, review: crate::hosts::RouteReview) -> Result<()> {
+        review.check_selection(&self.library)?;
+        let index = review.host;
+        let identity = self.library.hosts.list()[index].credential_id();
+        self.authenticate(
+            review.address().to_owned(),
+            review.pair().then_some(PairSource::Route),
+            move |pin, cancel| {
+                Ok(Reply::RouteConnected(Box::new(
+                    review.verify(pin.as_deref(), cancel)?,
+                )))
+            },
+        )?;
+        self.pending.as_mut().unwrap().retry = Some(Retry::Connect(index, identity));
+        Ok(())
+    }
+
     fn connect(&mut self, index: usize, renew: bool) -> Result<()> {
         if cfg!(all(target_os = "horizon", not(feature = "switch-tls"))) {
             return Err("This build needs switch-tls for pairing and apps".into());
         }
         let target = self.library.target(index)?;
         if !renew && target.has_pin()? {
-            self.load_apps(index)?;
+            self.open_apps(index, Reload::Other, true)?;
             let identity = self.library.hosts.list()[index].credential_id();
             self.pending.as_mut().unwrap().retry = Some(Retry::Connect(index, identity));
             return Ok(());
@@ -756,17 +814,25 @@ impl Console {
             } else {
                 PairSource::Connect
             }),
-            move |pin, cancel| {
-                Ok(Reply::Paired(
-                    index,
-                    Box::new(target.stage_pair(
-                        pin.as_deref().ok_or("Missing PIN")?,
-                        cancel,
-                        renew,
-                    )?),
-                ))
+            move |pin, cancel| match target.stage_pair(
+                pin.as_deref().ok_or("Missing PIN")?,
+                cancel,
+                renew,
+            ) {
+                Ok(pin) => Ok(Reply::Paired(index, Box::new(pin))),
+                Err(error) if !renew => match target.pending_review(index, error.as_ref())? {
+                    Some(review) => Ok(Reply::RouteReview(Box::new(review))),
+                    None => Err(error),
+                },
+                Err(error) => Err(error),
             },
         )?;
+        if !renew {
+            self.pending.as_mut().unwrap().retry = Some(Retry::Connect(
+                index,
+                self.library.hosts.list()[index].credential_id(),
+            ));
+        }
         self.watched = Some((index, snapshot));
         Ok(())
     }
@@ -776,6 +842,10 @@ impl Console {
     }
 
     fn request_apps(&mut self, index: usize, reload: Reload) -> Result<()> {
+        self.open_apps(index, reload, false)
+    }
+
+    fn open_apps(&mut self, index: usize, reload: Reload, interactive: bool) -> Result<()> {
         let status = if matches!(reload, Reload::Manual) {
             // Back still belongs to the current tab or confirmation.
             "Loading applications..."
@@ -786,10 +856,13 @@ impl Console {
         let target = self.library.target(index)?;
         let snapshot = target.clone();
         self.start(status, move |cancel| {
-            Ok(Reply::Apps(
-                index,
-                Box::new(target.applications_cancellable(&cancel)?),
-            ))
+            match target.open_apps(&cancel, interactive) {
+                Ok(apps) => Ok(Reply::Apps(index, Box::new(apps))),
+                Err(error) => match target.pending_review(index, error.as_ref())? {
+                    Some(review) => Ok(Reply::RouteReview(Box::new(review))),
+                    None => Err(error),
+                },
+            }
         })?;
         if let Some(pending) = &mut self.pending {
             pending.reload = reload;
@@ -1113,16 +1186,29 @@ impl Console {
                 pin.save()?;
                 self.load_apps(index)?;
             }
+            Reply::Alternate(verified, i, action) => {
+                verified.save_alternate(&mut self.library, i, action)?;
+                self.browser.clear_status();
+                self.message = "Verified VPN address saved.".into();
+            }
+            Reply::RouteConnected(verified) => {
+                let index = verified.save(&mut self.library)?;
+                self.load_apps(index)?;
+            }
             Reply::RouteReview(review) => {
+                if self.browser.host_index() != review.host {
+                    return Err("Saved host changed. Select it again.".into());
+                }
+                if !review.changed_peer()? {
+                    return self.verify_connect_route(*review);
+                }
                 review.check_selection(&self.library)?;
-                if self.browser.host_index() != review.host
-                    || !self.browser.review_route(
-                        model(&self.library, None, self.wol.as_ref()),
-                        review.endpoint,
-                        review.provider(),
-                        review.pair(),
-                    )
-                {
+                if !self.browser.review_route(
+                    model(&self.library, None, self.wol.as_ref()),
+                    review.endpoint,
+                    review.provider(),
+                    review.pair(),
+                ) {
                     return Err("Review the saved host again".into());
                 }
                 self.route_review = Some(review);
@@ -1231,6 +1317,8 @@ impl Console {
         let mut page = self.browser.display(snapshot, &self.message);
         page.borealis_grey =
             self.library.settings.global.theme == artemis_settings::Theme::BorealisGrey;
+        page.switch_dark =
+            self.library.settings.global.theme == artemis_settings::Theme::SwitchDark;
         page.tab_focus = self.browser.tab_focus();
         let profile = &self.library.settings.stream;
         page.footer_swaps = [profile.swap_ui_ab, profile.swap_ui_xy];
@@ -1272,6 +1360,20 @@ impl Console {
                     .into(),
                 back: if profile.swap_ui_ab { 'A' } else { 'B' },
             });
+        }
+        if self.exit_prompt {
+            page.confirmation = Some(artemis_display::Confirmation {
+                message: if self.apps.is_some() {
+                    "Exit AriaNX?\nKeep the PC session running."
+                } else {
+                    "Exit AriaNX?"
+                }
+                .into(),
+                cancel: "B  Cancel".into(),
+                accept: "A  Exit AriaNX".into(),
+            });
+            page.footer.clear();
+            page.tab_focus = None;
         }
         page
     }
@@ -1360,7 +1462,7 @@ impl Console {
 
     pub fn touch(&mut self, action: artemis_display::Action) -> Result<bool> {
         use artemis_display::Action;
-        if self.stream_error.is_some() {
+        if self.exit_prompt || self.stream_error.is_some() {
             return self.input(match action {
                 Action::Confirm => artemis_host_ui::keys::A,
                 Action::Back => B,
@@ -1404,8 +1506,27 @@ impl Console {
     }
 
     fn route_input(&mut self, keys: u64, page: Option<&mut artemis_display::Page>) -> Result<bool> {
-        if keys & PLUS != 0 {
+        // The platform shutdown sentinel must never wait for user input.
+        if keys == u64::MAX {
             return Ok(false);
+        }
+        if self.exit_prompt {
+            if keys == B {
+                self.exit_prompt = false;
+            }
+            return Ok(keys != artemis_host_ui::keys::A);
+        }
+        if keys & PLUS != 0 {
+            if keys == PLUS
+                && self.pending.is_none()
+                && self.stream_error.is_none()
+                && self.text.is_none()
+                && self.action.is_none()
+                && self.page().confirmation.is_none()
+            {
+                self.exit_prompt = true;
+            }
+            return Ok(true);
         }
         if self.stream_error.is_some() {
             if keys & (artemis_host_ui::keys::A | B) != 0 {
@@ -1583,16 +1704,6 @@ impl Console {
                 self.library.import_identity(host, source)?;
                 self.message = "Identity imported. Choose Connect to pair with a PIN.".into();
             }
-            Effect::ReviewRoute { host, endpoint } => {
-                let target = self.library.target(host)?;
-                self.route_review = None;
-                self.start("Checking VPN route...    B  Cancel", move |cancel| {
-                    cancel.check()?;
-                    Ok(Reply::RouteReview(Box::new(
-                        target.review_route(host, endpoint)?,
-                    )))
-                })?;
-            }
             Effect::VerifyRoute {
                 host,
                 endpoint,
@@ -1613,15 +1724,7 @@ impl Console {
                     return Err("VPN route changed".into());
                 }
                 review.check_selection(&self.library)?;
-                self.authenticate(
-                    address,
-                    pair.then_some(PairSource::Route),
-                    move |pin, cancel| {
-                        Ok(Reply::RouteVerified(Box::new(
-                            review.verify(pin.as_deref(), cancel)?,
-                        )))
-                    },
-                )?;
+                self.verify_connect_route(*review)?;
             }
             Effect::CheckHost(i) => self.check_host(i, false)?,
             Effect::Wake(i) => self.wake(i)?,
@@ -2370,7 +2473,7 @@ mod tests {
     fn graphical_controller_reaches_settings_and_yields_to_busy_cancellation() {
         let home = Home::new("sidebar");
         let mut ui = home.open();
-        for key in [LEFT, R, R] {
+        for key in [LEFT, DOWN, DOWN] {
             let mut page = ui.graphical_page();
             assert!(ui.graphical_input(key, &mut page).unwrap());
             assert!(ui.take_action().is_none());
@@ -2441,7 +2544,18 @@ mod tests {
         assert_eq!(ui.take_profile_action(), None);
         ui.input(artemis_host_ui::keys::ZL).unwrap();
         assert!(matches!(ui.take_action(), Some(Action::About)));
-        assert!(!ui.input(PLUS).unwrap());
+        assert!(ui.input(PLUS).unwrap());
+        assert!(ui
+            .page()
+            .confirmation
+            .unwrap()
+            .message
+            .contains("Exit AriaNX?"));
+        assert!(ui.input(PLUS).unwrap());
+        assert!(ui.input(B).unwrap());
+        assert!(ui.page().confirmation.is_none());
+        assert!(ui.input(PLUS).unwrap());
+        assert!(!ui.input(A).unwrap());
         assert!(!ui.input(u64::MAX).unwrap());
     }
 
@@ -2837,7 +2951,7 @@ mod tests {
         }
         let mut ui = home.open();
         ui.stream_failed("Audio device failed");
-        assert!(!ui.input(PLUS | A).unwrap());
+        assert!(ui.input(PLUS | A).unwrap());
         assert!(ui.pending.is_none());
     }
 

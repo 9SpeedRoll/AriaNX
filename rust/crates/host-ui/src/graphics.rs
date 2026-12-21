@@ -53,7 +53,6 @@ fn sidebar(page: Page) -> &'static [(&'static str, u64)] {
             ("Refresh", Y),
             ("Search", L),
             ("Manage profiles", R),
-            ("Quit running app", MINUS),
         ],
         Page::HostSettings => &[
             ("Applications", ZL),
@@ -62,7 +61,6 @@ fn sidebar(page: Page) -> &'static [(&'static str, u64)] {
             ("Edit profile", Y),
             ("Rename profile", L),
             ("Delete profile", X),
-            ("Quit running app", MINUS),
         ],
     }
 }
@@ -85,7 +83,7 @@ fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
                 .as_ref()
                 .map(|a| label(&a.name, 64))
                 .unwrap_or_else(|| format!("App #{app_id}"));
-            format!("Quit this application?\n{name}\nUnsaved work may be lost.")
+            format!("End this PC session?\n{name}\nUnsaved work may be lost.")
         }
         Effect::OpenFavorite { app, .. } => {
             let host = prompt.favorite_host.as_deref().map(favorite_host).unwrap_or_default();
@@ -109,7 +107,7 @@ fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
         ),
         Effect::Pair(_) => "Pair again with this host?\nVerify the PIN on the host.".into(),
         Effect::VerifyRoute { address, provider, pair, .. } => format!(
-            "Save this VPN route?\n{}  /  {}\n{}",
+            "VPN peer changed. Trust this route?\n{}  /  {}\n{}",
             label(provider, 16), label(address, 24),
             if *pair { "Pair by PIN on this host." } else { "Verify the saved certificate." }
         ),
@@ -170,7 +168,6 @@ impl Browser {
                         | "Sending wake packets..."
                         | "Loading applications..."
                         | "Testing address..."
-                        | "Checking VPN route..."
                         | "Waiting for remote access..."
                 )
             }) {
@@ -290,10 +287,6 @@ impl Browser {
                         }
                         self.connect_label()
                     }
-                    Row::ReviewRoute(_, address) => {
-                        item.detail = label(address, 40);
-                        "Verify VPN route".into()
-                    }
                     Row::Addresses => "Addresses".into(),
                     Row::Address(i) => self.address_label(model, i),
                     Row::Endpoint(_, title) => title.into(),
@@ -373,6 +366,9 @@ impl Browser {
             .iter()
             .map(|entry| entry.0.into())
             .collect();
+        if self.switch_picker && self.page == Page::HostSettings {
+            screen.tabs.truncate(2);
+        }
         if self.page == Page::Hosts && rows.is_empty() {
             screen.tabs[3] = "Import settings".into();
         }
@@ -394,6 +390,10 @@ impl Browser {
                 })
                 .collect();
             screen.tab = tabs.active(self);
+            screen.sidebar_separator = self
+                .switch_settings_tabs()
+                .map(|r| r.start.saturating_sub(1))
+                .filter(|&n| n > 0);
             screen.title = "AriaNX-Rust".into();
         }
         if self.addresses {
@@ -402,29 +402,39 @@ impl Browser {
                 .map_or_else(|| "Addresses".into(), |i| self.address_label(model, i));
         }
         let hints = match self.page {
+            Page::HostOptions if self.main_tabs.is_some() && !self.addresses => "B  Tabs     L/R Sections     A  Select     ZL  Check host",
+            Page::Favorites if self.main_tabs.is_some() => "B  Tabs     L/R Sections     A  Launch     Y  Unstar",
             Page::HostOptions if self.addresses=>"B  Back     A  Select",
             Page::ImportSettings => "B  Back     A  Select",
             Page::Hosts if rows.is_empty() => "B  Exit    X  Add    Y  Discover    R  Import settings    -  Settings    ZL  About",
             Page::Hosts => "B  Exit    A  Connect    X  Add    Y  Discover    ZR  Favorites    R  Options    -  Settings    ZL  About",
             Page::Favorites => "B  Back     A  Launch     Y  Unstar",
-            Page::Discovery if self.main_tabs.is_some() => "B  Back     A  Select     X  Add addresses     Y  Scan again",
+            Page::Discovery if self.main_tabs.is_some() => "B  Tabs     L/R Sections     A  Select     X  Add addresses     Y  Scan again",
             Page::Discovery => "B  Back     A  Add host     X  Add addresses     Y  Scan again",
             Page::Applications if screen.rows.get(screen.selected).is_some_and(|row| row.running) =>
-                "B  Disconnect     A  Select     -  Quit app     X  Favorite     Y  Refresh",
+                "B  Back     A  Select     X  Favorite     Y  Refresh     -  End session",
             Page::Applications => "B  Disconnect     A  Select     X  Favorite     Y  Refresh     ZL / ZR  Tabs",
             Page::HostOptions => "B  Back     A  Select     ZL  Check host     R  New profile     Y  Edit     L  Rename     X  Delete profile",
+            Page::HostSettings if self.switch_picker => "B  Back     A  Select     ZL / ZR  Tabs",
             Page::HostSettings => "B  Back     A  Select     R  New profile     Y  Edit     L  Rename     X  Delete profile",
         };
         screen.footer_status = !status.is_empty();
         screen.footer = footer(if self.sidebar_focus.is_some() {
             if self.main_tabs.is_some() {
-                "B  Exit       A  Select"
+                "B  Exit       L/R Sections       A  Select"
             } else {
                 "B  Back       A  Select"
             }
         } else {
             hints
         });
+        screen.end_session_touch = self.page == Page::Applications
+            && self.sidebar_focus.is_none()
+            && status.is_empty()
+            && screen
+                .rows
+                .get(screen.selected)
+                .is_some_and(|row| row.running);
         screen.confirmation = self.prompt.as_ref().map(|p| confirmation(p, model));
         screen
     }
@@ -456,10 +466,18 @@ impl Browser {
             return self.input(keys, model);
         }
         let current_tab = screen.tab.min(count - 1);
+        if self.main_tabs.is_some() && !self.addresses && matches!(keys, L | R) {
+            let from = self.sidebar_focus.unwrap_or(current_tab);
+            let next = (from + if keys == L { count - 1 } else { 1 }) % count;
+            return self.touch(Action::Tab(next), model);
+        }
         if keys & B != 0 && self.main_tabs.is_some() {
             return self.root_back(current_tab);
         }
         if let Some(index) = self.sidebar_focus {
+            if keys == MINUS && matches!(self.page, Page::Applications | Page::HostSettings) {
+                return None;
+            }
             if keys & B != 0 {
                 // Both panes belong to the same AppListView in Borealis.
                 if self.page == Page::HostSettings {

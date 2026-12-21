@@ -66,7 +66,7 @@ pub trait Applets {
     fn capture_prompt_themed(
         &mut self,
         request: &ButtonRequest,
-        _grey: bool,
+        _theme: artemis_settings::Theme,
     ) -> Result<Reply<u64>> {
         self.capture_prompt(request)
     }
@@ -277,7 +277,7 @@ impl Chord {
         &mut self,
         cmd: Command,
         applets: &mut impl Applets,
-        grey: bool,
+        theme: artemis_settings::Theme,
     ) -> Result<Option<Reply<Command>>> {
         let cmd = if matches!(cmd, Command::Accept) {
             let cmd = match (self.next.is_some(), self.row) {
@@ -307,7 +307,7 @@ impl Chord {
                 self.next = Some(Vec::new())
             }
             Command::Accept | Command::Edit => {
-                match applets.capture_prompt_themed(&self.request, grey)? {
+                match applets.capture_prompt_themed(&self.request, theme)? {
                     Reply::Exit | Reply::Submitted(u64::MAX) => return Ok(Some(Reply::Exit)),
                     Reply::Cancelled => return Ok(Some(Reply::Cancelled)),
                     Reply::Submitted(mask) => {
@@ -934,6 +934,9 @@ impl Preferences {
         &mut self.menu
     }
 
+    fn switch_dark(&self) -> bool {
+        self.menu.draft_theme().unwrap_or(self.saved_theme) == artemis_settings::Theme::SwitchDark
+    }
     fn borealis_grey(&self) -> bool {
         self.menu.draft_theme().unwrap_or(self.saved_theme) == artemis_settings::Theme::BorealisGrey
     }
@@ -950,6 +953,7 @@ impl Preferences {
             crate::localized::settings(c, &mut page);
         }
         page.borealis_grey = self.borealis_grey();
+        page.switch_dark = self.switch_dark();
         page
     }
 
@@ -1116,7 +1120,7 @@ impl Preferences {
         home: &Path,
         applets: &mut impl Applets,
     ) -> Result<Outcome> {
-        let grey = self.borealis_grey();
+        let theme = self.menu.draft_theme().unwrap_or(self.saved_theme);
         if let Some(dialog) = &mut self.dialog {
             let reply = match dialog {
                 Dialog::Reader(reader) => {
@@ -1135,7 +1139,7 @@ impl Preferences {
                     return Ok(outcome);
                 }
                 Dialog::Files(picker) => picker.respond(cmd, applets, &self.menu)?,
-                Dialog::Buttons(chord) => chord.respond(cmd, applets, grey)?,
+                Dialog::Buttons(chord) => chord.respond(cmd, applets, theme)?,
             };
             cmd = match reply {
                 None => return Ok(Outcome::Stay),
@@ -1275,6 +1279,38 @@ mod tests {
             }
             fs::remove_dir(&self.home).unwrap()
         }
+    }
+
+    #[test]
+    fn switch_named_profiles_are_selection_only() {
+        let mut t = Test::new("readonly");
+        let mut p = Preferences::profiles_at(&t.lib, 0, ProfileAction::Pick).unwrap();
+        p.menu.lock_profiles(&t.lib.profiles);
+        let before = t.lib.profiles.clone();
+        t.stay(&mut p, &[DOWN, Y, X, PLUS]);
+        assert_eq!(t.lib.profiles, before);
+        assert!(!p.display().footer.contains("Edit"));
+        assert!(p.display().confirmation.is_none());
+        let _ = t.send(&mut p, A).unwrap();
+        assert!(t.lib.profiles.selected_for_host("pc.local").is_some());
+        assert_eq!(t.lib.profiles.list(), before.list());
+        let mut p = Preferences::profiles_at(&t.lib, 0, ProfileAction::Manage).unwrap();
+        p.menu.lock_profiles(&t.lib.profiles);
+        assert_eq!(p.display().rows.len(), 2);
+    }
+
+    #[test]
+    fn dark_theme_previews_and_survives_a_restart() {
+        let mut t = Test::new("switch-dark");
+        let mut p = Preferences::settings(&t.lib).unwrap();
+        t.focus(&mut p, Field::Theme);
+        t.stay(&mut p, &[1 << 14, 1 << 14]);
+        assert!(p.display().switch_dark);
+        assert_eq!(t.send(&mut p, PLUS).unwrap(), Outcome::Saved(vec![]));
+        assert_eq!(
+            Settings::load(&t.home).unwrap().global.theme,
+            artemis_settings::Theme::SwitchDark
+        );
     }
 
     #[test]

@@ -108,6 +108,11 @@ impl LiveSettings {
                 }
                 return Ok(());
             }
+            // A Switch preset is read-only. A temporary keyboard change
+            // belongs to this stream, never to all PCs using the preset.
+            if cfg!(target_os = "horizon") {
+                return Ok(());
+            }
             let mut stored = library
                 .profiles
                 .get(&profile.id)

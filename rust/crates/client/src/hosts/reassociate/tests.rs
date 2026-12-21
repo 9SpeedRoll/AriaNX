@@ -335,24 +335,35 @@ impl Transport for Reply {
 }
 
 #[test]
-fn console_does_not_activate_the_proxy_until_route_confirmation() {
-    use artemis_host_ui::keys::*;
-    let mut fixture = Fixture::new("prompt");
-    let mut lib = Library::open(fixture.lib.home()).unwrap();
-    std::mem::swap(&mut lib.mesh, &mut fixture.lib.mesh);
-    let mut console = crate::console::Console::new(lib);
-    for key in [R, UP, A] {
-        assert!(console.input(key).unwrap());
+fn connect_stops_before_a_new_vpn_peer_and_requires_review_only_for_changes() {
+    let fixture = Fixture::new("connect-review");
+    let mut target = fixture.lib.target(0).unwrap();
+    target.host.endpoints[1].priority = -1;
+    for changed in [false, true] {
+        if changed {
+            let extra = &mut target.host.endpoints[1].extra;
+            extra.insert(
+                "provider_id".into(),
+                ProviderId::NetBird.runtime_id().into(),
+            );
+            extra.insert("peer_id".into(), "previous".into());
+        }
+        for pinned in [false, true] {
+            let error = target
+                .attempt_routes(
+                    &Cancellation::default(),
+                    pinned,
+                    true,
+                    |_, _| -> Result<()> { panic!("review must precede dialing") },
+                )
+                .unwrap_err();
+            let review = target.pending_review(0, error.as_ref()).unwrap().unwrap();
+            assert_eq!(review.endpoint, 1);
+            assert_eq!(review.changed_peer().unwrap(), changed);
+            assert!(review.pair());
+        }
     }
-    wait(|| console.poll());
-    let prompt = console.page().confirmation.unwrap().message;
-    assert!(
-        prompt.contains("NetBird") && prompt.contains("192.0.2.80:50000") && prompt.contains("PIN")
-    );
-    console.input(B).unwrap();
-    assert!(console.page().confirmation.is_none());
     assert_eq!(*fixture.events.lock().unwrap(), ["start"]);
-    assert!(!console.library_mut().target(0).unwrap().has_pin().unwrap());
 }
 
 #[test]
@@ -463,5 +474,45 @@ fn pinned_host_refuses_downgrade_changed_pin_or_stale_peer() {
     assert_eq!(
         binding(&fixture.lib.hosts.list()[0].endpoints[1]).unwrap(),
         Some((ProviderId::NetBird, "replacement"))
+    );
+}
+
+#[test]
+fn adding_a_vpn_address_needs_the_selected_hosts_pin_and_preserves_its_lan() {
+    use artemis_host_ui::EndpointAction::{Add, Remove};
+    let mut f = Fixture::new("alternate-verified");
+    f.lib.change_endpoint(0, 1, Remove, "").unwrap();
+    let address = "192.0.2.80:50000";
+    let before = f.lib.hosts.clone();
+    assert!(f
+        .lib
+        .target(0)
+        .unwrap()
+        .alternate(0, address.parse().unwrap())
+        .is_err());
+    assert!(f.lib.change_endpoint(0, 0, Add, address).is_err());
+    let dir = f.identity();
+    credentials::save_pin(&dir, b"existing").unwrap();
+    let cancel = Cancellation::default();
+    let check = |response| {
+        let review = f.lib.target(0)?.alternate(0, address.parse()?)?;
+        let endpoint = review.open(&cancel)?;
+        review.check_server(
+            endpoint,
+            response,
+            b"existing".to_vec(),
+            b"fixture-client",
+            &cancel,
+        )
+    };
+    assert!(check(Reply::PinMismatch).is_err());
+    assert_eq!(f.lib.hosts, before);
+    let verified = check(Reply::Paired).unwrap();
+    verified.save_alternate(&mut f.lib, 0, Add).unwrap();
+    let saved = &f.lib.hosts.list()[0];
+    assert_eq!(saved.endpoints[0], before.list()[0].endpoints[0]);
+    assert_eq!(
+        binding(&saved.endpoints[1]).unwrap(),
+        Some((ProviderId::NetBird, "stable"))
     );
 }

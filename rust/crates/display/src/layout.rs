@@ -265,6 +265,9 @@ impl Page {
         if back.contains(x, y) {
             return Some(Action::Back);
         }
+        if self.end_session_touch && Rect(1080, BACK.1, 160, BACK.3).contains(x, y) {
+            return Some(Action::Buttons(1 << 11));
+        }
         if self.save_touch && Rect(1100, BACK.1, 144, BACK.3).contains(x, y) {
             return Some(Action::Buttons(1 << 10));
         }

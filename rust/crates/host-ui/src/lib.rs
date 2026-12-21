@@ -191,10 +191,6 @@ pub enum Effect {
     Connect(usize),
     Pair(usize),
     RetryForgotten(String),
-    ReviewRoute {
-        host: usize,
-        endpoint: usize,
-    },
     VerifyRoute {
         host: usize,
         endpoint: usize,
@@ -275,7 +271,6 @@ enum Row<'a> {
     Endpoint(EndpointAction, &'static str),
     CheckHost,
     Pair,
-    ReviewRoute(usize, &'a str),
     ImportSettings(IdentitySource),
     ImportIdentity(IdentitySource),
     Wake,
@@ -317,6 +312,7 @@ pub struct Browser {
     focus: Option<App>,
     sidebar_focus: Option<usize>,
     main_tabs: Option<tabs::MainTabs>,
+    switch_picker: bool,
     filter: String,
     limit: usize,
     candidates: Vec<DiscoveryCandidate>,
@@ -339,6 +335,7 @@ impl Default for Browser {
             focus: None,
             sidebar_focus: None,
             main_tabs: None,
+            switch_picker: false,
             filter: String::new(),
             limit: PAGE_SIZE,
             candidates: vec![],
@@ -597,16 +594,6 @@ impl Browser {
                     Row::Delete,
                 ];
                 rows.extend(IdentitySource::ALL.into_iter().map(Row::ImportIdentity));
-                if let Some(host) = model.hosts.list().get(self.host) {
-                    for (index, endpoint) in host.endpoints.iter().enumerate() {
-                        // The VPN route tables support literal IPv4 targets.
-                        let address = endpoint.address.trim();
-                        let ip = address.split(':').next().unwrap_or_default();
-                        if ip.parse::<std::net::Ipv4Addr>().is_ok() {
-                            rows.push(Row::ReviewRoute(index, address));
-                        }
-                    }
-                }
                 // The root sidebar replaces the host shortcuts. Keep an
                 // explicit check reachable on touch, including VPN hosts
                 // that deliberately skip passive checks on selection.
@@ -768,7 +755,7 @@ impl Browser {
         provider: &str,
         pair: bool,
     ) -> bool {
-        if self.page != Page::HostOptions || self.prompt.is_some() {
+        if !matches!(self.page, Page::HostOptions | Page::Hosts) || self.prompt.is_some() {
             return false;
         }
         let Some(route) = model
@@ -787,7 +774,7 @@ impl Browser {
         };
         self.prompt(
             model,
-            format!("{action} and save {provider} for {address}?"),
+            format!("VPN peer changed. {action} and save {provider} for {address}?"),
             Effect::VerifyRoute {
                 host: self.host,
                 endpoint,
@@ -1164,6 +1151,9 @@ impl Browser {
             if self.page == Page::HostOptions && keys & ZL != 0 {
                 return Some(Effect::CheckHost(self.host));
             }
+            if self.switch_picker && keys & (L | R | X | Y) != 0 {
+                return None;
+            }
             if keys & R != 0 {
                 return self.profile(model, ProfileAction::New);
             }
@@ -1257,10 +1247,6 @@ impl Browser {
                     source,
                 },
             ),
-            Row::ReviewRoute(endpoint, _) => Some(Effect::ReviewRoute {
-                host: self.host,
-                endpoint,
-            }),
             Row::Wake => self.wake(model),
             Row::WakeMac => Some(Effect::WakeMac(self.host)),
             Row::Rename => Some(Effect::RenameHost(self.host)),

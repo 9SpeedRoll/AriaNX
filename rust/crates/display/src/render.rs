@@ -36,6 +36,17 @@ const PINK: Palette = Palette {
     muted: [72, 48, 60, 255],
     separator: [72, 48, 60, 255],
 };
+const DARK: Palette = Palette {
+    surface: [45, 45, 45, 255],
+    sidebar: [38, 38, 38, 255],
+    focus: [61, 68, 68, 255],
+    ring: [0, 232, 213, 255],
+    accent: [59, 245, 218, 255],
+    button: [66, 66, 66, 255],
+    text: WHITE,
+    muted: [202, 202, 202, 255],
+    separator: [104, 104, 104, 255],
+};
 const GREY: Palette = Palette {
     surface: [235, 235, 235, 255],
     sidebar: [240, 240, 240, 255],
@@ -157,7 +168,13 @@ impl Renderer {
 
     /// Reserve the right side of the title bar without moving any hitboxes.
     pub(crate) fn draw_with_header(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
-        self.palette = if page.borealis_grey { GREY } else { PINK };
+        self.palette = if page.switch_dark {
+            DARK
+        } else if page.borealis_grey {
+            GREY
+        } else {
+            PINK
+        };
         if page.mouse_hints {
             // Keyboard is already in the localized footer.
             f.rgba_mut().fill(0);
@@ -227,6 +244,12 @@ impl Renderer {
                     f.scroll(122, 612, p.offset);
                 }
                 for (i, r) in page.tab_boxes() {
+                    if page.sidebar_separator == Some(i) {
+                        f.fill(
+                            Rect(r.0 + 12, r.1.saturating_sub(3), r.2 - 24, 2),
+                            self.palette.muted,
+                        );
+                    }
                     let active = page.current_tab() == i;
                     if page.scroll.is_none() && page.focused_tab() == Some(i) {
                         highlight(self.palette, f, r, 11);
@@ -369,7 +392,14 @@ impl Renderer {
         );
         for (i, digit) in pairing.pin.chars().take(4).enumerate() {
             let cell = Rect(430 + i * 108, y + 144, 96, 116);
-            f.fill(cell, WHITE);
+            f.fill(
+                cell,
+                if self.palette.text == WHITE {
+                    DARK.button
+                } else {
+                    WHITE
+                },
+            );
             f.fill(
                 Rect(cell.0, cell.1 + cell.3, cell.2, 4),
                 if self.palette.button == WHITE {

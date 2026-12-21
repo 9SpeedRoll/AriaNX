@@ -94,6 +94,12 @@ impl Library {
         } else {
             ProfileStore::load(&home)?
         };
+        #[cfg(target_os = "horizon")]
+        let profiles = {
+            let mut profiles = profiles;
+            profiles.restore_switch_presets();
+            profiles
+        };
         let mesh = Mesh::open(&home, &settings.global);
         Ok(Self {
             home,
@@ -154,6 +160,17 @@ impl Library {
         action: artemis_host_ui::EndpointAction,
         value: &str,
     ) -> Result<()> {
+        self.commit_endpoint(index, i, action, value, None)
+    }
+
+    fn commit_endpoint(
+        &mut self,
+        index: usize,
+        i: usize,
+        action: artemis_host_ui::EndpointAction,
+        value: &str,
+        verified: Option<&artemis_remote::Target>,
+    ) -> Result<()> {
         use artemis_host_ui::EndpointAction::*;
         let mut host = self.target(index)?.host;
         let key = host.profile_key("").to_owned();
@@ -180,20 +197,34 @@ impl Library {
                 // Validate just the new destination. Other legacy routes may
                 // still need verification and must stay blocked independently.
                 let mut candidate = Host::default();
-                candidate.add_endpoint("", &address.to_string());
+                let route = self.mesh.routes().manual(address.clone())?;
+                if identity(&route.provider_id, &route.peer_id)?
+                    != verified.map(|v| (v.provider, v.peer_id.as_str()))
+                {
+                    return Err("VPN route changed. Add the address again.".into());
+                }
+                let mut new = HostEndpoint {
+                    address: address.to_string(),
+                    ..Default::default()
+                };
+                if let Some(peer) = verified {
+                    new.extra
+                        .insert("provider_id".into(), peer.provider.runtime_id().into());
+                    new.extra
+                        .insert("peer_id".into(), peer.peer_id.clone().into());
+                }
+                candidate.endpoints.push(new.clone());
                 check_bindings(&self.hosts, &candidate)?;
                 if action == Add {
-                    endpoints.push(HostEndpoint {
-                        address: address.to_string(),
-                        ..Default::default()
-                    });
+                    endpoints.push(new);
                 } else {
                     if binding(&endpoints[i])?.is_some() {
                         return Err(
                             "Add and verify a new VPN address before removing this one".into()
                         );
                     }
-                    endpoints[i].address = address.to_string();
+                    endpoints[i].address = new.address;
+                    endpoints[i].extra.extend(new.extra);
                 }
             }
             Label => endpoints[i].label = value.into(),
@@ -396,6 +427,18 @@ pub struct Target {
     routes: Routes,
 }
 
+// Only interactive Connect can authorize a migration. Background status,
+// refresh, shortcut and stream requests never propose a change of trust.
+#[derive(Debug)]
+pub(crate) struct ReviewNeeded(usize, artemis_remote::Target);
+
+impl std::fmt::Display for ReviewNeeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Choose Connect to verify this VPN address.")
+    }
+}
+impl std::error::Error for ReviewNeeded {}
+
 pub struct Applications {
     pub host: Connected<Desktop>,
     pub apps: Vec<App>,
@@ -453,7 +496,16 @@ impl Target {
     }
 
     pub fn applications_cancellable(&self, cancel: &Cancellation) -> Result<Applications> {
-        let (host, apps) = self.applications_with(&self.authenticated(cancel)?, cancel)?;
+        self.open_apps(cancel, false)
+    }
+
+    pub(crate) fn open_apps(
+        &self,
+        cancel: &Cancellation,
+        interactive: bool,
+    ) -> Result<Applications> {
+        let authenticated = self.authenticated(cancel)?;
+        let (host, apps) = self.read_apps(&authenticated, cancel, interactive)?;
         #[cfg(target_os = "horizon")]
         let mut host = host;
         #[cfg(target_os = "horizon")]
@@ -469,12 +521,22 @@ impl Target {
 
     // Keep all idempotent reads inside the same route attempt. Failed leases
     // are dropped before trying the next endpoint. Never retry launch or quit.
+    #[cfg(test)]
     fn applications_with<T: crate::control::Transport + Clone>(
         &self,
         authenticated: &T,
         cancel: &Cancellation,
     ) -> Result<(Connected<T>, Vec<App>)> {
-        self.route_attempts(cancel, true, |endpoint, inferred| {
+        self.read_apps(authenticated, cancel, false)
+    }
+
+    fn read_apps<T: crate::control::Transport + Clone>(
+        &self,
+        authenticated: &T,
+        cancel: &Cancellation,
+        interactive: bool,
+    ) -> Result<(Connected<T>, Vec<App>)> {
+        self.attempt_routes(cancel, true, interactive, |endpoint, inferred| {
             let host = self.connect_saved(endpoint, authenticated.clone(), inferred, cancel)?;
             let apps = host.apps_cancellable(cancel)?;
             cancel.check()?;
@@ -531,13 +593,23 @@ impl Target {
         &self,
         cancel: &Cancellation,
         pinned: bool,
+        attempt: impl FnMut(Endpoint, bool) -> Result<T>,
+    ) -> Result<T> {
+        self.attempt_routes(cancel, pinned, false, attempt)
+    }
+
+    fn attempt_routes<T>(
+        &self,
+        cancel: &Cancellation,
+        pinned: bool,
+        interactive: bool,
         mut attempt: impl FnMut(Endpoint, bool) -> Result<T>,
     ) -> Result<T> {
-        let mut endpoints: Vec<_> = self.host.endpoints.iter().collect();
-        endpoints.sort_by_key(|e| e.priority);
+        let mut endpoints: Vec<_> = self.host.endpoints.iter().enumerate().collect();
+        endpoints.sort_by_key(|(_, e)| e.priority);
         let mut tunnel = false;
         let mut last = None;
-        for saved in endpoints {
+        for (index, saved) in endpoints {
             cancel.check()?;
             let expected = binding(saved)?;
             // LAN alternatives may precede a tunnel. After choosing a VPN,
@@ -549,7 +621,7 @@ impl Target {
             // belong to the built-in VPN now. Acquire the current peer lease
             // only for a pinned connection. Never rewrite a stored binding,
             // use DNS to infer one, or fall through to direct on failure.
-            let owner = if pinned && expected.is_none() {
+            let owner = if interactive || (pinned && expected.is_none()) {
                 let address: Address = saved.address.parse()?;
                 match address.host().parse::<std::net::Ipv4Addr>() {
                     Ok(ip) => self
@@ -562,6 +634,13 @@ impl Target {
             } else {
                 None
             };
+            if interactive {
+                if let Some(peer) = &owner {
+                    if expected != Some((peer.provider, peer.peer_id.as_str())) {
+                        return Err(ReviewNeeded(index, peer.clone()).into());
+                    }
+                }
+            }
             let route = match &owner {
                 Some(peer) => identity(peer.provider.runtime_id(), &peer.peer_id)?,
                 None => expected,
@@ -570,7 +649,7 @@ impl Target {
             let result = self
                 .routes
                 .attempt_endpoint(&saved.address, route, cancel, |endpoint| {
-                    attempt(endpoint, owner.is_some())
+                    attempt(endpoint, owner.is_some() && expected.is_none())
                 });
             match result {
                 Ok(value) => return Ok(value),
@@ -661,7 +740,7 @@ impl Target {
         transport: &impl crate::control::Transport,
         cancel: &Cancellation,
     ) -> Result<Endpoint> {
-        self.try_routes(cancel, |endpoint| {
+        self.attempt_routes(cancel, false, true, |endpoint, _| {
             let info = endpoint.probe(&Interruptible(transport, cancel))?;
             if let (Some(saved), Some(actual)) = (
                 normalize_mac_address(&self.host.mac),
@@ -797,7 +876,7 @@ struct TunnelOwned;
 
 impl std::fmt::Display for TunnelOwned {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Choose Connect to use the VPN. If unpaired, choose Verify VPN route.")
+        f.write_str("Choose Connect on the saved PC to verify the VPN address.")
     }
 }
 

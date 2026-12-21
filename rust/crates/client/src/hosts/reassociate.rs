@@ -42,6 +42,35 @@ fn saved_pin(target: &Target) -> Result<Option<Vec<u8>>> {
 }
 
 impl Target {
+    pub(crate) fn alternate(mut self, host: usize, address: Address) -> Result<RouteReview> {
+        let endpoint = self.host.endpoints.len();
+        self.host.endpoints.push(HostEndpoint {
+            address: address.to_string(),
+            ..Default::default()
+        });
+        let review = self.review_route(host, endpoint)?;
+        if review.pair() {
+            return Err("Choose Connect to pair before adding a VPN address.".into());
+        }
+        Ok(review)
+    }
+
+    /// The failed attempt stopped before dialing the changed or unbound peer.
+    pub(crate) fn pending_review(
+        &self,
+        host: usize,
+        error: &(dyn std::error::Error + 'static),
+    ) -> Result<Option<RouteReview>> {
+        let Some(ReviewNeeded(index, expected)) = error.downcast_ref::<ReviewNeeded>() else {
+            return Ok(None);
+        };
+        let review = self.clone().review_route(host, *index)?;
+        if &review.owner != expected {
+            return Err("VPN peer changed. Try Connect again.".into());
+        }
+        Ok(Some(review))
+    }
+
     pub(crate) fn review_route(self, host: usize, endpoint: usize) -> Result<RouteReview> {
         let saved = self
             .host
@@ -86,8 +115,7 @@ impl Routes {
                 if let Some((provider, peer)) = binding(endpoint)? {
                     if provider.runtime_id() != candidate.provider_id || peer != candidate.peer_id {
                         return Err(
-                            "VPN device changed. Open the saved PC and verify its VPN route."
-                                .into(),
+                            "VPN peer changed. Choose Connect on the saved PC to review.".into(),
                         );
                     }
                     return Ok(None);
@@ -104,7 +132,7 @@ impl Routes {
                     return Err("VPN device changed. Scan again under Add host.".into());
                 }
                 if review.pair() {
-                    return Err("Open the saved PC and choose Verify VPN route to pair it.".into());
+                    return Err("Choose Connect on the saved PC to pair by PIN.".into());
                 }
                 return Ok(Some(review));
             }
@@ -114,6 +142,14 @@ impl Routes {
 }
 
 impl RouteReview {
+    pub fn changed_peer(&self) -> Result<bool> {
+        Ok(
+            binding(&self.target.host.endpoints[self.endpoint])?.is_some_and(|(provider, peer)| {
+                provider != self.owner.provider || peer != self.owner.peer_id
+            }),
+        )
+    }
+
     pub fn pair(&self) -> bool {
         self.old_pin.is_none()
     }
@@ -192,9 +228,15 @@ impl RouteReview {
             }
             cancel.check()?;
             let client = credentials::load_or_create(&self.target.dir)?;
-            let pin = endpoint.pair(&plain, &client, code, cancel.clone(), |der| {
-                Desktop::paired(client.cert_pem(), client.key_pem(), der)
-            })?;
+            let pin = endpoint.pair_with_probe(
+                &plain,
+                &client,
+                code,
+                cancel.clone(),
+                None,
+                |der| Desktop::paired(client.cert_pem(), client.key_pem(), der),
+                Some(info),
+            )?;
             (client, pin)
         } else {
             (
@@ -229,6 +271,26 @@ impl RouteReview {
 }
 
 impl VerifiedRoute {
+    pub(crate) fn save_alternate(
+        self,
+        lib: &mut Library,
+        i: usize,
+        action: artemis_host_ui::EndpointAction,
+    ) -> Result<()> {
+        let mut r = self.review;
+        r.check_current()?;
+        let endpoint = r.target.host.endpoints.pop().ok_or("Missing new address")?;
+        if r.pair()
+            || r.endpoint != r.target.host.endpoints.len()
+            || lib.hosts.list().get(r.host) != Some(&r.target.host)
+            || HostLibrary::from_settings(&Settings::load(lib.home())?)? != lib.hosts
+        {
+            return Err("Saved host changed. Add the address again.".into());
+        }
+        r.check_selection(lib)?;
+        lib.commit_endpoint(r.host, i, action, &endpoint.address, Some(&r.owner))
+    }
+
     pub fn save(self, lib: &mut Library) -> Result<usize> {
         self.save_with(lib, Library::commit_hosts)
     }

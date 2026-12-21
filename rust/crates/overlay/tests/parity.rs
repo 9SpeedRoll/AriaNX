@@ -117,6 +117,12 @@ fn focused_quick_menu_and_live_audio_are_isolated_from_settings() {
             Shortcut(MOVE_RIGHT),
             Volume,
             Touch,
+            Shortcut(artemis_input::Shortcut {
+                id: "switch_window",
+                name: "Switch window",
+                keys: &[0xa4, 9]
+            }),
+            Open(Page::ConfirmClose),
             Open(Page::More)
         ]
     );
@@ -540,7 +546,29 @@ fn performance_skips_read_only_rows_and_gates_benchmark_export() {
 }
 
 #[test]
-fn disconnect_acts_on_first_press_and_honors_current_quit_policy() {
+fn close_window_needs_a_second_selection_and_preserves_os_keys() {
+    for (os, key) in [
+        (HostDeviceOs::Windows, 0x73),
+        (HostDeviceOs::Linux, 0x73),
+        (HostDeviceOs::MacOs, 0x51),
+    ] {
+        let mut s = Settings::default();
+        s.global.host_device_os = os;
+        let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
+        assert!(m.activate(Open(Page::ConfirmClose)).is_empty());
+        assert_eq!(m.focused(), Some(Action::Back));
+        assert!(m.press(A).is_empty());
+        assert_eq!(m.page(), Page::Quick);
+        m.activate(Open(Page::ConfirmClose));
+        m.press(Down);
+        assert!(
+            matches!(m.press(A).as_slice(), [Effect::Shortcut(s)] if s.keys.last()==Some(&key))
+        );
+    }
+}
+
+#[test]
+fn disconnect_confirms_only_when_it_also_ends_the_pc_session() {
     for allowed in [false, true] {
         let mut s = Settings::default();
         s.global.show_performance_tab = false;
@@ -553,6 +581,12 @@ fn disconnect_acts_on_first_press_and_honors_current_quit_policy() {
         assert_eq!(m.rows()[0].title, "Disconnect");
         m.caps.can_quit = allowed;
         assert!(m.activate(Confirm { quit: !allowed }).is_empty());
+        if allowed {
+            assert!(m.press(A).is_empty());
+            assert_eq!(m.page(), Page::ConfirmQuit);
+            assert_eq!(m.focused(), Some(Action::Back));
+            m.press(Down);
+        }
         assert_eq!(
             m.press(A),
             [Effect::ReleaseInput, Effect::Disconnect { quit: allowed }]

@@ -101,8 +101,12 @@ impl<'a> SettingsPage<'a> {
             Theme,
             Frontend("Theme"),
             Control::Choice {
-                selected: usize::from(g.theme == settings::Theme::BorealisGrey),
-                options: vec![Frontend("Pink"), Frontend("Borealis Grey")],
+                selected: g.theme as usize,
+                options: vec![
+                    Frontend("Pink"),
+                    Frontend("Borealis Grey"),
+                    Frontend("Switch Dark"),
+                ],
             },
         ));
         let rows = screen.section(Some(K("settings/quality")));
@@ -400,7 +404,11 @@ impl<'a> SettingsPage<'a> {
                 return Ok(Effect::Restart);
             }
             (Theme, Select(i)) => {
-                g.theme = [settings::Theme::Pink, settings::Theme::BorealisGrey][i]
+                g.theme = [
+                    settings::Theme::Pink,
+                    settings::Theme::BorealisGrey,
+                    settings::Theme::SwitchDark,
+                ][i]
             }
             (Encryption, Toggle(v)) => g.stream_encryption = v,
             (InputPolling, Select(i)) => g.input_poll_hz = settings::INPUT_RATES[i],

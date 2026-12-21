@@ -279,6 +279,8 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
             page = menu.display();
             page.borealis_grey =
                 ui.library_mut().settings.global.theme == artemis_settings::Theme::BorealisGrey;
+            page.switch_dark =
+                ui.library_mut().settings.global.theme == artemis_settings::Theme::SwitchDark;
             let profile = &ui.library_mut().settings.stream;
             page.footer_swaps = [profile.swap_ui_ab, profile.swap_ui_xy];
             page.footer_status = true;
@@ -313,6 +315,16 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
             action
         } else {
             let keys = ui.buttons(keys);
+            use artemis_host_ui::keys::{L, R};
+            if matches!(keys, L | R) {
+                if let Some((_, range)) = ui.settings_sidebar() {
+                    return ui.touch(artemis_display::Action::Tab(if keys == L {
+                        range.end - 1
+                    } else {
+                        0
+                    }));
+                }
+            }
             if keys & (B | PLUS) != 0 {
                 return Ok(true);
             }
