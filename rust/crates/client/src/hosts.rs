@@ -474,8 +474,8 @@ impl Target {
         authenticated: &T,
         cancel: &Cancellation,
     ) -> Result<(Connected<T>, Vec<App>)> {
-        self.try_routes(cancel, |endpoint| {
-            let host = endpoint.connect_cancellable(authenticated.clone(), cancel)?;
+        self.route_attempts(cancel, true, |endpoint, inferred| {
+            let host = self.connect_saved(endpoint, authenticated.clone(), inferred, cancel)?;
             let apps = host.apps_cancellable(cancel)?;
             cancel.check()?;
             Ok((host, apps))
@@ -491,15 +491,47 @@ impl Target {
 
     pub(crate) fn connect_cancellable(&self, cancel: &Cancellation) -> Result<Connected<Desktop>> {
         let authenticated = self.authenticated(cancel)?;
-        self.try_routes(cancel, |endpoint| {
-            endpoint.connect_cancellable(authenticated.clone(), cancel)
+        self.route_attempts(cancel, true, |endpoint, inferred| {
+            self.connect_saved(endpoint, authenticated.clone(), inferred, cancel)
         })
+    }
+
+    // Both callers have loaded the saved client credentials and pinned TLS
+    // certificate. An IP match alone never authorizes a different host.
+    fn connect_saved<T: crate::control::Transport>(
+        &self,
+        endpoint: Endpoint,
+        pinned: T,
+        inferred: bool,
+        cancel: &Cancellation,
+    ) -> Result<Connected<T>> {
+        let connected = endpoint.connect_host(pinned, cancel)?;
+        if inferred {
+            if let (Some(saved), Some(actual)) = (
+                normalize_mac_address(&self.host.mac),
+                normalize_mac_address(&connected.info().mac),
+            ) {
+                if saved != actual {
+                    return Err("Host changed. Check the address under Addresses.".into());
+                }
+            }
+        }
+        Ok(connected)
     }
 
     fn try_routes<T>(
         &self,
         cancel: &Cancellation,
         mut attempt: impl FnMut(Endpoint) -> Result<T>,
+    ) -> Result<T> {
+        self.route_attempts(cancel, false, |endpoint, _| attempt(endpoint))
+    }
+
+    fn route_attempts<T>(
+        &self,
+        cancel: &Cancellation,
+        pinned: bool,
+        mut attempt: impl FnMut(Endpoint, bool) -> Result<T>,
     ) -> Result<T> {
         let mut endpoints: Vec<_> = self.host.endpoints.iter().collect();
         endpoints.sort_by_key(|e| e.priority);
@@ -513,10 +545,33 @@ impl Target {
             if expected.is_none() && tunnel {
                 continue;
             }
-            tunnel |= expected.is_some();
-            let result =
-                self.routes
-                    .attempt_endpoint(&saved.address, expected, cancel, &mut attempt);
+            // A literal saved while using LAN or the external sysmodule can
+            // belong to the built-in VPN now. Acquire the current peer lease
+            // only for a pinned connection. Never rewrite a stored binding,
+            // use DNS to infer one, or fall through to direct on failure.
+            let owner = if pinned && expected.is_none() {
+                let address: Address = saved.address.parse()?;
+                match address.host().parse::<std::net::Ipv4Addr>() {
+                    Ok(ip) => self
+                        .routes
+                        .manager()?
+                        .route_owner(ip.into())
+                        .map_err(|_| "VPN is updating. Try Connect again in a moment.")?,
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
+            let route = match &owner {
+                Some(peer) => identity(peer.provider.runtime_id(), &peer.peer_id)?,
+                None => expected,
+            };
+            tunnel |= route.is_some();
+            let result = self
+                .routes
+                .attempt_endpoint(&saved.address, route, cancel, |endpoint| {
+                    attempt(endpoint, owner.is_some())
+                });
             match result {
                 Ok(value) => return Ok(value),
                 Err(err) => {
@@ -544,6 +599,16 @@ impl Target {
         cancel: Cancellation,
         renew: bool,
     ) -> Result<PendingPin> {
+        self.stage_pair_with_probe(pin, cancel, renew, None)
+    }
+
+    pub(super) fn stage_pair_with_probe(
+        &self,
+        pin: &str,
+        cancel: Cancellation,
+        renew: bool,
+        probe: Option<(Endpoint, artemis_host::ServerInfo)>,
+    ) -> Result<PendingPin> {
         cancel.check()?;
         let previous = self
             .has_pin()?
@@ -554,7 +619,23 @@ impl Target {
         }
         // Probe alternatives before consuming the single-use pairing token.
         // Never replay a PIN exchange against a second endpoint.
-        let endpoint = self.preflight(&Desktop::plain(), &cancel)?;
+        let (endpoint, info) = if let Some((endpoint, info)) = probe {
+            self.routes.manager()?;
+            if info.current_game != 0 {
+                return Err("Close the running game before pairing".into());
+            }
+            if let (Some(a), Some(b)) = (
+                normalize_mac_address(&self.host.mac),
+                normalize_mac_address(&info.mac),
+            ) {
+                if a != b {
+                    return Err("Host identity changed".into());
+                }
+            }
+            (endpoint, Some(info))
+        } else {
+            (self.preflight(&Desktop::plain(), &cancel)?, None)
+        };
         cancel.check()?;
         let identity = if renew {
             credentials::for_pairing(&self.dir)?
@@ -563,7 +644,9 @@ impl Target {
         };
         let tls = |der: &[u8]| Desktop::paired(identity.cert_pem(), identity.key_pem(), der);
         let pinned = previous.as_deref().map(tls).transpose()?;
-        let peer = endpoint.pair_checked(&Desktop::plain(), &identity, pin, cancel, pinned, tls)?;
+        let peer = endpoint.pair_with_probe(
+            &Desktop::plain(), &identity, pin, cancel, pinned, tls, info,
+        )?;
         Ok(PendingPin {
             dir: self.dir.clone(),
             routes: self.routes.clone(),
@@ -714,7 +797,7 @@ struct TunnelOwned;
 
 impl std::fmt::Display for TunnelOwned {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Address belongs to the VPN. Select its verified peer.")
+        f.write_str("Choose Connect to use the VPN. If unpaired, choose Verify VPN route.")
     }
 }
 
@@ -863,11 +946,13 @@ impl Routes {
         let manager = self.manager()?;
         match binding {
             Some((id, peer)) => {
+                let _ = cancel.progress.acquiring.set(());
                 let lease = manager
                     .acquire_peer(id, peer, &address.to_string())
-                    .map_err(|_| "VPN peer unavailable or changed")?;
+                    .map_err(|_| "VPN device unavailable. Check Mesh Network and the saved IP.")?;
                 self.manager()?;
                 cancel.check()?;
+                let _ = cancel.progress.leased.set(());
                 attempt(Endpoint::from_lease(lease)?)
             }
             None => self.direct(address, cancel, attempt),
@@ -934,14 +1019,40 @@ impl Routes {
         transport: &impl crate::control::Transport,
         cancel: &Cancellation,
     ) -> Result<Host> {
+        self.probe_route(candidate, transport, cancel).map(|(host, _, _)| host)
+    }
+
+    fn probe_route(
+        &self,
+        candidate: &DiscoveryCandidate,
+        transport: &impl crate::control::Transport,
+        cancel: &Cancellation,
+    ) -> Result<(Host, Endpoint, artemis_host::ServerInfo)> {
         cancel.check()?;
         let expected = identity(&candidate.provider_id, &candidate.peer_id)?;
-        let host =
-            self.attempt_endpoint(&candidate.target_address, expected, cancel, |endpoint| {
-                probe(endpoint, expected, candidate.priority, transport, cancel)
-            })?;
+        let result = self.attempt_endpoint(
+            &candidate.target_address, expected, cancel, |endpoint| {
+                let started = std::time::Instant::now();
+                let get = || probe_route(&endpoint, expected, candidate.priority, transport, cancel);
+                // Only retry a fast, failed read-only discovery GET. Keep the
+                // original lease. Never replay pairing or a TLS rejection.
+                let (host, info) = match get() {
+                    Err(e) if matches!(expected, Some((ProviderId::Tailscale, _)))
+                        && started.elapsed() < std::time::Duration::from_secs(1)
+                        && matches!(e.downcast_ref::<artemis_transport::Error>(),
+                            Some(artemis_transport::Error::Http | artemis_transport::Error::Connection)) =>
+                    {
+                        cancel.check()?;
+                        let _ = cancel.progress.retry_probe.set(());
+                        get()?
+                    }
+                    other => other?,
+                };
+                Ok((host, endpoint, info))
+            },
+        )?;
         self.manager()?;
-        Ok(host)
+        Ok(result)
     }
 }
 
@@ -952,12 +1063,22 @@ fn probe(
     transport: &impl crate::control::Transport,
     cancel: &Cancellation,
 ) -> Result<Host> {
+    probe_route(&endpoint, binding, priority, transport, cancel).map(|(host, _)| host)
+}
+
+fn probe_route(
+    endpoint: &Endpoint,
+    binding: Binding<'_>,
+    priority: i32,
+    transport: &impl crate::control::Transport,
+    cancel: &Cancellation,
+) -> Result<(Host, artemis_host::ServerInfo)> {
     cancel.check()?;
     let info = endpoint.probe(&Interruptible(transport, cancel))?;
     cancel.check()?;
     let mut host = Host {
-        hostname: info.hostname,
-        mac: info.mac,
+        hostname: info.hostname.clone(),
+        mac: info.mac.clone(),
         ..Host::default()
     };
     host.add_endpoint("", &endpoint.address.to_string());
@@ -969,7 +1090,7 @@ fn probe(
             .insert("provider_id".into(), id.runtime_id().into());
         saved.extra.insert("peer_id".into(), peer.into());
     }
-    Ok(host)
+    Ok((host, info))
 }
 
 #[cfg(test)]
@@ -1439,6 +1560,37 @@ mod tests {
             std::fs::remove_file(item.unwrap().path()).unwrap();
         }
         std::fs::remove_dir(home).unwrap();
+    }
+
+    #[test]
+    fn pinned_saved_ip_uses_active_vpn_without_changing_the_original_record() {
+        let events = Arc::default();
+        let mesh = mesh(Arc::clone(&events), None);
+        wait(|| mesh.status().online == 1);
+        let mut host = Host::default();
+        host.add_endpoint("Remote", "192.0.2.80");
+        host.add_endpoint("Other", "10.0.0.1");
+        let target = Target {
+            host,
+            dir: PathBuf::new(),
+            routes: mesh.routes(),
+        };
+        let mut calls = 0;
+        let err = target
+            .route_attempts(
+                &Cancellation::default(),
+                true,
+                |endpoint, inferred| -> Result<()> {
+                    calls += 1;
+                    assert!(inferred && endpoint.direct_path.is_none());
+                    Err("fixture: certificate mismatch".into())
+                },
+            )
+            .unwrap_err();
+        assert_eq!(calls, 1);
+        assert!(err.to_string().contains("certificate mismatch"));
+        assert_eq!(binding(&target.host.endpoints[0]).unwrap(), None);
+        assert_eq!(*events.lock().unwrap(), ["start", "activate", "deactivate"]);
     }
 
     #[test]

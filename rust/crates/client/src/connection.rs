@@ -327,21 +327,6 @@ impl Connection {
                 client.negotiate_with(&launch, artemis_stream::launch_query(), &token, || {
                     launched.store(true, Ordering::Release);
                 })?;
-            #[cfg(all(target_os = "horizon", feature = "switch-media"))]
-            let (negotiated, _nbx_monitor) = {
-                let mut negotiated = negotiated;
-                let monitor = if client.route() == artemis_host::Route::Direct {
-                    crate::nbx::attach(client.stream_address(), &mut negotiated.stream)
-                } else {
-                    None
-                };
-                let buffers = crate::nbx::BufferMode::start(
-                    request.profile.adaptive_socket_buffer,
-                    client.stream_provider(),
-                    monitor.is_some(),
-                );
-                (negotiated, (monitor, buffers))
-            };
             // SETUP runs synchronously on this thread. Bind the prepared route
             // before connect so the stream always stops before the guard drops.
             #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]

@@ -61,6 +61,7 @@ impl<T: Transport> Transport for Interruptible<'_, T> {
     }
 
     fn send(&self, url: &str, request: &Request) -> Result<Vec<u8>> {
+        let _ = self.1.progress.sending.set(());
         self.0.send_cancellable(url, request, self.1)
     }
 
@@ -72,15 +73,13 @@ impl<T: Transport> Transport for Interruptible<'_, T> {
         _cancel: Option<&crate::pair::Cancellation>,
     ) -> Result<Vec<u8>> {
         self.1.check()?;
+        let _ = self.1.progress.sending.set(());
         self.0.send_resolved(url, request, ip, Some(self.1))
     }
 }
 
 /// Holds the route lease. A failed mapping must abort the request before dialing.
 pub trait Relay: Send + Sync {
-    fn provider(&self) -> artemis_remote::ProviderId {
-        artemis_remote::ProviderId::Off
-    }
     #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
     fn stream_ports(self: Arc<Self>) -> Result<artemis_remote::StreamPorts> {
         Err("Tunnel does not support UDP mapping".into())
@@ -96,10 +95,6 @@ pub trait Relay: Send + Sync {
 }
 
 impl Relay for artemis_remote::Lease {
-    fn provider(&self) -> artemis_remote::ProviderId {
-        self.target().provider
-    }
-
     fn has_stream_tcp(&self, local: u16, remote: u16) -> bool {
         artemis_remote::Lease::has_stream_tcp(self, local, remote)
     }
@@ -281,6 +276,48 @@ impl Endpoint {
         self.connect_probed(pinned, probe.https_port, cancel)
     }
 
+    // Only translate failures at the interactive connection boundary.
+    // Protocol and recovery callers still need typed transport errors.
+    pub(crate) fn connect_host<T: Transport>(
+        &self,
+        pinned: T,
+        cancel: &crate::pair::Cancellation,
+    ) -> Result<Connected<T>> {
+        if self.route == Route::Direct {
+            return self.connect_cancellable(pinned, cancel);
+        }
+        let info = self
+            .probe(&Interruptible(&pinned, cancel))
+            .map_err(|e| self.vpn_error(e, self.address.http_port(), false))?;
+        self.connect_probed(pinned, info.https_port, cancel)
+            .map_err(|e| self.vpn_error(e, info.https_port, true))
+    }
+
+    fn vpn_error(
+        &self,
+        error: Box<dyn std::error::Error + Send + Sync>,
+        port: u16,
+        https: bool,
+    ) -> Box<dyn std::error::Error + Send + Sync> {
+        use artemis_transport::Error;
+        if self.route == Route::Direct {
+            return error;
+        }
+        match error.downcast_ref::<Error>() {
+            Some(Error::Connection | Error::Timeout) if https => {
+                format!("VPN reached PC. Check Sunshine HTTPS on port {port}.").into()
+            }
+            Some(Error::Connection | Error::Timeout) => {
+                format!("VPN cannot reach PC on port {port}. Check Sunshine and Mesh Network.")
+                    .into()
+            }
+            Some(Error::CertificateRejected) => {
+                "Certificate mismatch. Check the saved IP before pairing again.".into()
+            }
+            _ => error,
+        }
+    }
+
     // Preserve the original error unless a previously pinned health service
     // is reachable. A fresh host has no trusted identity for this check.
     fn diagnose_unavailable<T: Transport>(
@@ -327,7 +364,12 @@ impl Endpoint {
             Some(https_port),
             Request::server_info(true, self.route),
         )?;
-        let info = host::parse_server_info(&xml)?;
+        // Foundation Sunshine can return HTTP 200 with a GameStream 401
+        // for a revoked client. Only interpret this on pinned HTTPS.
+        let info = match host::parse_server_info(&xml) {
+            Err(host::Error::Host { code: 401, .. }) => return Err(PairingRequired.into()),
+            other => other?,
+        };
         if !info.paired {
             return Err(PairingRequired.into());
         }
@@ -365,14 +407,6 @@ impl<T: Transport> Connected<T> {
             (Some(relay), Route::Loopback | Route::NetBird) => relay.clone().stream_ports(),
             _ => Err("Inconsistent stream route".into()),
         }
-    }
-
-    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
-    pub(crate) fn stream_provider(&self) -> artemis_remote::ProviderId {
-        self.endpoint
-            .relay
-            .as_ref()
-            .map_or(artemis_remote::ProviderId::Off, |r| r.provider())
     }
 
     pub fn route(&self) -> Route {

@@ -519,7 +519,7 @@ fn wake_checks_override_without_rendering_secure_on_secret() {
     let mut f = Fixture::new();
     let mut ui = Browser::default();
     assert_eq!(ui.input(L, f.model()), None);
-    assert!(ui.render(f.model()).contains("valid MAC"));
+    assert!(ui.render(f.model()).contains("Open Addresses"));
     f.wol.set(
         "pc.local",
         WakeOnLanOverride {

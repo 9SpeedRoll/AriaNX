@@ -9,6 +9,7 @@ struct Screen {
     frames: Vec<String>,
     themes: Vec<bool>,
     console: bool,
+    codes: Vec<bool>,
 }
 impl Screen {
     fn new(events: impl IntoIterator<Item = Action>) -> Self {
@@ -26,6 +27,7 @@ impl Surface for Screen {
     fn show_page(&mut self, page: &Page) -> bool {
         let text = console_page(page);
         assert!(!text.contains("private-fixture"));
+        self.codes.push(page.qr_code().is_some());
         self.frames.push(text);
         self.themes.push(page.borealis_grey);
         !self.console
@@ -68,13 +70,9 @@ fn settings_save_opens_local_choices_before_any_connection() {
         .display()
         .rows
         .iter()
-        .position(|r| r.label == menu.menu.text("settings/remote_access_connect"))
+        .position(|r| r.label == "Other sign-in options")
         .unwrap();
-    let mut screen = Screen::new([
-        Action::Activate(connect),
-        Action::Buttons(1 << 10),
-        Action::Activate(1),
-    ]);
+    let mut screen = Screen::new([Action::Activate(connect), Action::Activate(1)]);
     screen.answers.push_back(Reply::Cancelled);
     assert!(drive(
         &mut menu,
@@ -101,7 +99,7 @@ fn credentials_are_masked_and_dropped_on_mismatch_or_keyboard_error() {
         "different",
     ]);
     assert!(
-        matches!(options(&t.lib, &mut screen), Err(Stop::Error(msg)) if msg.contains("did not match"))
+        matches!(options(&t.lib, &mut screen, false), Err(Stop::Error(msg)) if msg.contains("did not match"))
     );
     assert!(
         matches!(new_password(&mut screen), Err(Stop::Error(msg)) if !msg.contains("private-fixture"))
@@ -121,7 +119,10 @@ fn protected_device_requires_unlock_and_explicit_removal() {
     std::fs::write(&state, header).unwrap();
     let mut screen = Screen::new([Action::Activate(0)]);
     screen.answers.push_back(Reply::Cancelled);
-    assert!(matches!(options(&t.lib, &mut screen), Err(Stop::Back)));
+    assert!(matches!(
+        options(&t.lib, &mut screen, false),
+        Err(Stop::Back)
+    ));
     assert!(screen.answers.is_empty());
     assert!(screen
         .frames
@@ -129,11 +130,14 @@ fn protected_device_requires_unlock_and_explicit_removal() {
         .any(|s| s.contains("Change passphrase")));
 
     let mut screen = Screen::new([Action::Activate(4), Action::Activate(0), Action::Back]);
-    assert!(matches!(options(&t.lib, &mut screen), Err(Stop::Back)));
+    assert!(matches!(
+        options(&t.lib, &mut screen, false),
+        Err(Stop::Back)
+    ));
     let mut screen = Screen::new([Action::Activate(4), Action::Activate(1)]);
     screen.enter(&["private-fixture-password"]);
     assert!(
-        matches!(options(&t.lib, &mut screen), Err(Stop::Error(msg)) if !msg.contains("private-fixture"))
+        matches!(options(&t.lib, &mut screen, false), Err(Stop::Error(msg)) if !msg.contains("private-fixture"))
     );
     assert!(screen.answers.is_empty());
     assert_eq!(std::fs::read(&state).unwrap(), header);
@@ -151,7 +155,7 @@ fn offline_unlock_failure_stops_interactive_launch_before_approval() {
     std::fs::write(dir.join("state.bin"), b"ARTTS01\0\x01\0\x01\0").unwrap();
     let mut screen = Screen::new([Action::Activate(2)]);
     screen.enter(&["private-fixture-password"]);
-    assert!(matches!(connect(&mut t.lib, &mut screen),
+    assert!(matches!(connect(&mut t.lib, &mut screen, false),
         Err(Stop::Error(msg)) if msg.contains("sign-in failed")));
     assert!(screen
         .frames
@@ -175,7 +179,7 @@ fn new_sign_in_choices_are_local_until_launch() {
             screen.enter(&["private-fixture-key"]);
         }
         screen.enter(&["private-fixture-password", "private-fixture-password"]);
-        let (_launch, handle) = options(&t.lib, &mut screen).unwrap();
+        let (_launch, handle) = options(&t.lib, &mut screen, false).unwrap();
         assert_eq!(handle.is_some(), method == 2);
         assert!(screen.answers.is_empty());
         assert_eq!(artemis_tsnx::saved_protection(t.lib.home()), Ok(None));
@@ -210,7 +214,7 @@ fn approval_needs_separate_consent_for_browser_and_qr() {
         let mut screen = Screen::new(events.into_iter().chain([Action::Back]));
         let mut count = 0;
         assert_eq!(
-            approve(&t.lib, &mut screen, &Pending::default(), |url| {
+            approve(&t.lib, &mut screen, &Pending::default(), false, |url| {
                 assert!(url.ends_with("/private-fixture/0"));
                 count += 1;
                 false
@@ -231,7 +235,7 @@ fn new_challenge_discards_consent_from_previous_frame() {
         ..Default::default()
     };
     assert_eq!(
-        approve(&t.lib, &mut screen, &pending, |_| unreachable!()),
+        approve(&t.lib, &mut screen, &pending, false, |_| unreachable!()),
         Err(Stop::Back)
     );
     assert!(screen.frames.last().unwrap().contains("> Cancel"));
@@ -250,7 +254,7 @@ fn swapped_buttons_and_console_fallback_still_require_consent() {
     screen.console = true;
     let mut opened = 0;
     assert_eq!(
-        approve(&t.lib, &mut screen, &Pending::default(), |_| {
+        approve(&t.lib, &mut screen, &Pending::default(), false, |_| {
             opened += 1;
             true
         }),
@@ -258,4 +262,54 @@ fn swapped_buttons_and_console_fallback_still_require_consent() {
     );
     assert_eq!(opened, 1);
     assert!(screen.events.is_empty());
+}
+
+#[test]
+fn mesh_qr_shortcut_saves_before_storage_prompt_and_can_cancel() {
+    let mut t = Test::new("ts-qr-setup");
+    let mut menu = Preferences::settings_with(&t.lib, t.lib.mesh.capabilities(), "en-US").unwrap();
+    menu.menu_mut().select_tab(2);
+    let setup = menu
+        .display()
+        .rows
+        .iter()
+        .position(|r| r.label == "Set Up Connection")
+        .unwrap();
+    let mut screen = Screen::new([
+        Action::Activate(setup),
+        Action::Activate(3),
+        Action::Activate(setup + 1),
+        Action::Back,
+    ]);
+    assert!(drive(
+        &mut menu,
+        &mut t.lib,
+        &mut screen,
+        None,
+        &mut |_, _, _| unreachable!()
+    )
+    .unwrap());
+    assert_eq!(t.lib.settings.global.remote_access_provider, 4);
+    assert!(screen
+        .frames
+        .iter()
+        .any(|s| s.contains("Save Tailscale device")));
+    assert!(!screen.frames.iter().any(|s| s.contains("Use key file")));
+    assert!(!t.lib.mesh.pending());
+    assert!(screen.events.is_empty());
+}
+
+#[test]
+fn qr_shortcut_only_shows_first_challenge() {
+    let t = Test::new("ts-qr-first");
+    let mut screen = Screen::new([Action::Focus(0), Action::Back]);
+    let pending = Pending {
+        replace: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        approve(&t.lib, &mut screen, &pending, true, |_| unreachable!()),
+        Err(Stop::Back)
+    );
+    assert_eq!(screen.codes, [false, true, false]);
 }

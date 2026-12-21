@@ -7,6 +7,7 @@ use artemis_remote::{matches_allowed_ips, subnet_shortcuts};
 pub(crate) use retry::{Forgotten, Recovered};
 use std::{collections::HashSet, net::Ipv4Addr};
 
+#[derive(Clone)]
 pub(crate) enum AddInput {
     Typed(Vec<Address>),
     Selected(DiscoveryCandidate),
@@ -75,6 +76,7 @@ pub(crate) struct Addition {
     pub(crate) target: Target,
     pub(crate) host: Host,
     forgotten_slot: bool,
+    probed: Option<(Endpoint, artemis_host::ServerInfo)>,
 }
 
 pub(crate) enum AddOutcome {
@@ -181,8 +183,8 @@ impl Routes {
                 continue;
             }
             tunnel |= !c.is_direct();
-            match self.probe_candidate(c, transport, cancel) {
-                Ok(mut primary) => {
+            match self.probe_route(c, transport, cancel) {
+                Ok((mut primary, endpoint, info)) => {
                     host.hostname = primary.hostname.clone();
                     host.mac = primary.mac.clone();
                     let mut staged = saved.clone();
@@ -219,11 +221,18 @@ impl Routes {
                         target,
                         host,
                         forgotten_slot,
+                        probed: (c.is_direct() || c.provider_id == ProviderId::Tailscale.runtime_id())
+                            .then_some((endpoint, info)),
                     });
                 }
                 Err(e) => {
-                    tunnel |= e.is::<TunnelOwned>();
-                    last = Some(e);
+                    if e.is::<TunnelOwned>() {
+                        tunnel = true;
+                        last =
+                            Some("Open Add host and select the PC listed under your VPN.".into());
+                    } else {
+                        last = Some(e);
+                    }
                 }
             }
         }
@@ -233,21 +242,98 @@ impl Routes {
 }
 
 impl Addition {
+    /// A name is only a lookup hint. Authenticate the one responding
+    /// endpoint with the existing pin before attaching it to a saved PC.
+    pub(crate) fn verified_alternate(
+        &self,
+        saved: &HostLibrary,
+        home: &Path,
+        cancel: &Cancellation,
+    ) -> Result<Option<Host>> {
+        self.verify_alternate_with(saved, home, |target, route, port| {
+            let _ = cancel.progress.alternate.set(());
+            let connected = route.connect_probed(target.authenticated(cancel)?, port, cancel)?;
+            cancel.check()?;
+            self.target.routes.manager()?;
+            Ok(connected.info().hostname.clone())
+        })
+    }
+
+    fn verify_alternate_with(
+        &self,
+        saved: &HostLibrary,
+        home: &Path,
+        verify: impl FnOnce(&Target, &Endpoint, u16) -> Result<String>,
+    ) -> Result<Option<Host>> {
+        let [endpoint] = self.host.endpoints.as_slice() else { return Ok(None) };
+        if !self.forgotten_slot || self.host.hostname.trim().is_empty() {
+            return Ok(None);
+        }
+        let incoming = binding(endpoint)?;
+        if !matches!(incoming, None | Some((ProviderId::Tailscale, _))) {
+            return Ok(None);
+        }
+        let mut matches = saved.list().iter().filter(|old| {
+            old.hostname.eq_ignore_ascii_case(&self.host.hostname)
+        });
+        let Some(old) = matches.next() else { return Ok(None) };
+        if matches.next().is_some() {
+            return Err("Multiple PCs have this name. Check the saved addresses.".into());
+        }
+        // In either order, prefer the active saved PC over an orphaned
+        // client identity, but never override a conflicting server pin.
+        if incoming.is_none() && !old.endpoints.iter().any(|e| {
+            matches!(binding(e), Ok(Some((ProviderId::Tailscale, _))))
+        }) {
+            return Ok(None);
+        }
+        let dir = home.join("key").join(old.credential_id());
+        if !credentials::has_pin(&dir)? {
+            return Ok(None);
+        }
+        if self.target.has_pin()?
+            && credentials::load_pin(&self.target.dir)? != credentials::load_pin(&dir)?
+        {
+            return Err("Saved certificates differ. Check the PC before pairing again.".into());
+        }
+        let target = Target {
+            host: self.target.host.clone(),
+            routes: self.target.routes.clone(),
+            dir,
+        };
+        let (route, info) = self.probed.as_ref().ok_or("PC route expired")?;
+        if !verify(&target, route, info.https_port)?.eq_ignore_ascii_case(&old.hostname) {
+            return Err("PC name changed during verification. Check the saved PC.".into());
+        }
+        // Keep the LAN MAC for waking the PC. The virtual adapter may
+        // report a different MAC or none. Retain the original address too.
+        let mut merged = old.clone();
+        merged.endpoints.push(endpoint.clone());
+        merged.ensure_endpoints();
+        Ok(Some(merged))
+    }
+
     /// Never replace a pin during Add. Re-pair is a separate confirmed action.
     pub(crate) fn authenticate(
         mut self,
         pin: Option<String>,
         cancel: Cancellation,
     ) -> Result<AddOutcome> {
+        let probed = self.probed.take();
         if let Some(pin) = pin {
-            let pending = self.target.stage_pair(&pin, cancel, false)?;
+            let pending = self.target.stage_pair_with_probe(&pin, cancel, false, probed)?;
             return Ok(AddOutcome::Paired(self.host, Box::new(pending)));
         } else {
             let old = self
                 .forgotten_slot
                 .then(|| credentials::load_pin(&self.target.dir))
                 .transpose()?;
-            let verified = match self.target.connect_cancellable(&cancel) {
+            let result = if let Some((route, info)) = probed {
+                route.connect_probed(self.target.authenticated(&cancel)?, info.https_port, &cancel)
+            } else {
+                self.target.connect_cancellable(&cancel)
+            };
+            let verified = match result {
                 Ok(verified) => verified,
                 Err(error) => {
                     cancel.check()?;
@@ -272,5 +358,64 @@ impl Addition {
         }
         self.target.routes.manager()?;
         Ok(AddOutcome::Host(self.host))
+    }
+}
+
+#[cfg(test)]
+mod alternate_tests {
+    use super::*;
+
+    fn pc(vpn: bool) -> Host {
+        let mut host = Host { hostname: "Desk".into(), ..Default::default() };
+        host.add_endpoint("", if vpn { "100.90.80.70" } else { "192.168.0.2" });
+        if vpn {
+            let extra = &mut host.endpoints[0].extra;
+            extra.insert("provider_id".into(), ProviderId::Tailscale.runtime_id().into());
+            extra.insert("peer_id".into(), "stable".into());
+        }
+        host
+    }
+
+    #[test]
+    fn both_orders_require_the_original_certificate_and_preserve_both_routes() {
+        for vpn_first in [true, false] {
+            let home = std::env::temp_dir().join(format!(
+                "aria-route-order-{}-{vpn_first}", std::process::id()
+            ));
+            let mut lib = Library::open(&home).unwrap();
+            lib.remember(pc(vpn_first)).unwrap();
+            let original = lib.target(0).unwrap().dir;
+            std::fs::create_dir_all(&original).unwrap();
+            credentials::save_pin(&original, b"paired").unwrap();
+            let host = pc(!vpn_first);
+            let dir = home.join("key").join(host.credential_id());
+            let address = host.preferred_address().parse().unwrap();
+            let add = Addition {
+                target: Target { host: host.clone(), dir: dir.clone(), routes: lib.mesh.routes() },
+                host, forgotten_slot: true, probed: Some((Endpoint::direct(address),
+                    artemis_host::parse_server_info(&include_str!("../../../host/tests/server.xml")
+                        .replace("47984", "49000")).unwrap())) ,
+            };
+            assert!(add.verify_alternate_with(&lib.hosts, &home, |_, _, _| Err("rejected".into())).is_err());
+            assert_eq!(lib.hosts.list()[0].endpoints.len(), 1);
+            std::fs::create_dir_all(&dir).unwrap();
+            credentials::save_pin(&dir, b"different").unwrap();
+            assert!(add.verify_alternate_with(&lib.hosts, &home, |_, _, _| panic!()).is_err());
+            credentials::save_pin(&dir, b"paired").unwrap();
+            let merged = add.verify_alternate_with(&lib.hosts, &home, |target, route, port| {
+                assert_eq!(target.dir, original);
+                assert_eq!(port, 49000);
+                assert_eq!(route.address.to_string(), add.host.preferred_address());
+                Ok("desk".into())
+            }).unwrap().unwrap();
+            assert_eq!(lib.remember(merged).unwrap(), 0);
+            let restored = Library::open(&home).unwrap();
+            assert_eq!(restored.hosts.list().len(), 1);
+            assert_eq!(restored.target(0).unwrap().dir, original);
+            let endpoints = &restored.hosts.list()[0].endpoints;
+            assert_eq!(endpoints.len(), 2);
+            assert_eq!(endpoints.iter().filter(|e| binding(e).unwrap().is_some()).count(), 1);
+            std::fs::remove_dir_all(home).unwrap();
+        }
     }
 }

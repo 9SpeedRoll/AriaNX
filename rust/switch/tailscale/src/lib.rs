@@ -21,6 +21,8 @@ mod entropy;
 #[cfg(feature = "live")]
 mod relay;
 #[cfg(feature = "live")]
+pub use relay::take_tcp_trace;
+#[cfg(feature = "live")]
 mod udp;
 #[cfg(feature = "live")]
 pub use udp::UdpReport;

@@ -209,6 +209,7 @@ pub enum Effect {
         source: IdentitySource,
     },
     Wake(usize),
+    WakeMac(usize),
     CheckHost(usize),
     RenameHost(usize),
     DeleteHost(usize),
@@ -278,6 +279,7 @@ enum Row<'a> {
     ImportSettings(IdentitySource),
     ImportIdentity(IdentitySource),
     Wake,
+    WakeMac,
     Rename,
     Delete,
     Profile,
@@ -581,7 +583,7 @@ impl Browser {
                     }
                     return (0..n)
                         .map(Row::Address)
-                        .chain([Row::Endpoint(Add, "Add address")])
+                        .chain([Row::Endpoint(Add, "Add address"), Row::WakeMac])
                         .collect();
                 }
                 let mut rows = vec![
@@ -907,6 +909,25 @@ impl Browser {
         Some(effect)
     }
 
+    fn wake_mac(&self, model: Model<'_>) -> String {
+        use artemis_discovery::wol::normalize_mac_address;
+        let Some(host) = model.hosts.list().get(self.host) else {
+            return String::new();
+        };
+        let saved = model
+            .wol
+            .and_then(|store| normalize_mac_address(&store.get(host.profile_key("")).mac));
+        let source = if saved.is_some() { "Manual" } else { "Host" };
+        let Some(mac) = saved.or_else(|| normalize_mac_address(&host.mac)) else {
+            return "Enter LAN MAC".into();
+        };
+        let display = (0..6)
+            .map(|i| &mac[i * 2..i * 2 + 2])
+            .collect::<Vec<_>>()
+            .join(":");
+        format!("{source}  {display}")
+    }
+
     fn can_wake(&self, model: Model<'_>) -> bool {
         let Some(host) = model.hosts.list().get(self.host) else {
             return false;
@@ -920,7 +941,7 @@ impl Browser {
 
     fn wake(&mut self, model: Model<'_>) -> Option<Effect> {
         if !self.can_wake(model) {
-            self.notice = "Wake-on-LAN needs a valid MAC or override.";
+            self.notice = "Open Addresses and set the Wake-on-LAN MAC.";
             return None;
         }
         Some(Effect::Wake(self.host))
@@ -1241,6 +1262,7 @@ impl Browser {
                 endpoint,
             }),
             Row::Wake => self.wake(model),
+            Row::WakeMac => Some(Effect::WakeMac(self.host)),
             Row::Rename => Some(Effect::RenameHost(self.host)),
             Row::Delete => self.prompt(
                 model,
