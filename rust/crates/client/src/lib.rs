@@ -44,3 +44,6 @@ mod switch_system;
 mod updates;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 mod virtual_controls;
+
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+mod nbx;
