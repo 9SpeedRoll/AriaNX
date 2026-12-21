@@ -180,9 +180,9 @@ fn options(
         let home = lib.home().to_owned();
         let state = work(lib, screen, move || artemis_tsnx::saved_protection(&home))?;
         let mut rows = vec![
-            "Use key file or saved device",
+            if state.is_some() { "Connect with saved login" } else { "Use auth key file" },
             "Enter a one-time key",
-            "Sign in with browser or QR",
+            "Sign in with QR code or browser",
         ];
         let title = match state {
             Some(Protection::Passphrase) => {
@@ -195,11 +195,26 @@ fn options(
             }
             None => "Tailscale / New device",
         };
+        if state.is_some() {
+            rows.push("Sign out of Tailscale");
+        }
         let method = if qr {
-            2
+            if state.is_some() { 0 } else { 2 }
         } else {
             choose(lib, screen, title, &rows)?
         };
+        if state.is_some() && method == rows.len() - 1 {
+            if choose(
+                lib,
+                screen,
+                "Remove the saved Tailscale login from this Switch?",
+                &["Cancel", "Sign out and forget login"],
+            )? == 1 {
+                let home = lib.home().to_owned();
+                work(lib, screen, move || artemis_tsnx::forget_login(&home))?;
+            }
+            return Err(Stop::Back);
+        }
         let (mut launch, handle) = match method {
             0 => (Launch::default(), None),
             1 => {

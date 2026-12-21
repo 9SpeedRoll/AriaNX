@@ -245,9 +245,23 @@ impl Menu {
             Control::Action(_) if activate => Edit::Activate,
             _ => return Ok(Signal::Stay),
         };
+        // Session controls can use the live configuration without committing edits.
+        if accept && self.caps.tailscale {
+            if field == Field::Connect && self.mesh.active_provider == Some(4) {
+                return Ok(Signal::Effect(Effect::Disconnect));
+            }
+            if matches!(field, Field::TailscaleConnect | Field::Connect)
+                && self.mesh.active_provider.is_none()
+                && live.settings.global.remote_access_provider == 4
+                && matches!(&self.source, Source::Global { draft, effects, .. }
+                    if draft.global == live.settings.global && effects.is_empty())
+            {
+                return Ok(Signal::Effect(Effect::Action(field)));
+            }
+        }
         // Starting sign-in is an explicit action. Persist the selected provider
         // first, replacing any deferred connection from the provider selector.
-        if matches!(field, Field::TailscaleQr | Field::Connect)
+        if matches!(field, Field::TailscaleConnect | Field::Connect)
             && matches!(&self.source, Source::Global { draft, .. } if draft.global.remote_access_provider == 4)
             && self.mesh.active_provider.is_none()
             && self.caps.tailscale
@@ -258,7 +272,7 @@ impl Menu {
             let mut saved = self.save(live)?;
             if let Signal::Saved(effects) = &mut saved {
                 effects.retain(|e| !same_effect(e, &Effect::Connect(4)));
-                effects.push(if field == Field::TailscaleQr {
+                effects.push(if field == Field::TailscaleConnect {
                     Effect::Action(field)
                 } else {
                     Effect::Connect(4)

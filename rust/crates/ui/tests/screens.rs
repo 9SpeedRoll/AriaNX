@@ -473,10 +473,10 @@ fn mesh_state_hides_secrets_and_tracks_active_provider_separately() {
     assert_eq!(page.settings().global.remote_access_provider, 4);
     assert_eq!(
         &fields(&page.screen())[..4],
-        &[Status, Provider, TailscaleQr, Connect]
+        &[Status, Provider, TailscaleConnect, Connect]
     );
     page.mesh.active_provider = Some(4);
-    assert!(page.screen().row(TailscaleQr).is_none());
+    assert!(page.screen().row(TailscaleConnect).is_none());
     assert!(page.screen().row(VpnRoute).is_some());
     page.mesh.active_provider = None;
     assert_eq!(

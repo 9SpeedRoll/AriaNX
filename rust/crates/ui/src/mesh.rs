@@ -146,8 +146,12 @@ pub(crate) fn screen(g: &GlobalSettings, caps: Capabilities, m: &MeshStatus) -> 
     if active.is_some() {
         rows.push(Row::new(
             Connect,
-            K("settings/remote_access_disconnect"),
-            Control::Action(Some(L("Save to apply"))),
+            if active == Some(4) {
+                L("Disconnect from Tailscale")
+            } else {
+                K("settings/remote_access_disconnect")
+            },
+            Control::Action((active != Some(4)).then_some(L("Save to apply"))),
         ));
     }
     let rows = screen.section(Some(L("Setup")));
@@ -173,14 +177,14 @@ pub(crate) fn screen(g: &GlobalSettings, caps: Capabilities, m: &MeshStatus) -> 
     );
     if provider == 4 && caps.tailscale && active.is_none() {
         rows.push(Row::new(
-            TailscaleQr,
-            L("Sign in with QR code"),
-            Control::Action(Some(L("Saves settings"))),
+            TailscaleConnect,
+            L("Connect to Tailscale"),
+            Control::Action(Some(L("Use saved login or sign in"))),
         ));
         rows.push(Row::new(
             Connect,
-            L("Other sign-in options"),
-            Control::Action(Some(L("Saved device, browser or key"))),
+            L("Sign in / Sign out"),
+            Control::Action(Some(L("QR code, key or account settings"))),
         ));
     }
     match provider {
@@ -306,7 +310,7 @@ pub(crate) fn apply(
                 Effect::Connect(id)
             });
         }
-        (TailscaleQr, Activate) => return Ok(Effect::Action(TailscaleQr)),
+        (TailscaleConnect, Activate) => return Ok(Effect::Action(TailscaleConnect)),
         (Connect, Activate) => {
             g.wireguard_enabled = false;
             return Ok(if m.active_provider.is_some() {

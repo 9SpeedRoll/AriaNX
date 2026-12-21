@@ -6,7 +6,7 @@ use artemis_ui::{Label, MeshStatus};
 
 pub(super) fn startup_error(reason: &str) -> Label {
     Label::Literal(match reason {
-        "passphrase is required" => "Choose Other sign-in options to unlock",
+        "passphrase is required" => "Choose Connect to Tailscale to unlock",
         "Tailscale state authentication failed" => {
             "Check the Tailscale passphrase and saved device"
         }

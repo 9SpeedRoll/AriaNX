@@ -70,9 +70,9 @@ fn settings_save_opens_local_choices_before_any_connection() {
         .display()
         .rows
         .iter()
-        .position(|r| r.label == "Other sign-in options")
+        .position(|r| r.label == "Sign in / Sign out")
         .unwrap();
-    let mut screen = Screen::new([Action::Activate(connect), Action::Activate(1)]);
+    let mut screen = Screen::new([Action::Activate(connect), Action::Activate(1), Action::Back]);
     screen.answers.push_back(Reply::Cancelled);
     assert!(drive(
         &mut menu,
@@ -129,6 +129,13 @@ fn protected_device_requires_unlock_and_explicit_removal() {
         .iter()
         .any(|s| s.contains("Change passphrase")));
 
+    let mut direct = Screen::new([]);
+    direct.answers.push_back(Reply::Cancelled);
+    assert!(matches!(options(&t.lib, &mut direct, true), Err(Stop::Back)));
+    assert!(direct.answers.is_empty());
+    let mut cancel = Screen::new([Action::Activate(5), Action::Activate(0)]);
+    assert!(matches!(options(&t.lib, &mut cancel, false), Err(Stop::Back)));
+    assert!(state.exists());
     let mut screen = Screen::new([Action::Activate(4), Action::Activate(0), Action::Back]);
     assert!(matches!(
         options(&t.lib, &mut screen, false),
@@ -280,6 +287,7 @@ fn mesh_qr_shortcut_saves_before_storage_prompt_and_can_cancel() {
         Action::Activate(3),
         Action::Activate(setup + 1),
         Action::Back,
+        Action::Back,
     ]);
     assert!(drive(
         &mut menu,
@@ -296,6 +304,7 @@ fn mesh_qr_shortcut_saves_before_storage_prompt_and_can_cancel() {
         .any(|s| s.contains("Save Tailscale device")));
     assert!(!screen.frames.iter().any(|s| s.contains("Use key file")));
     assert!(!t.lib.mesh.pending());
+    assert!(screen.frames.last().unwrap().contains("Connect to Tailscale"));
     assert!(screen.events.is_empty());
 }
 

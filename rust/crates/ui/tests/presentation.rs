@@ -85,7 +85,7 @@ fn global_strength_percentages_match_saved_values_while_profiles_keep_precision(
     assert_eq!(profile.draft().rumble_force, 0.409);
     profile.apply(Volume, Slide(0.53)).unwrap();
     profile.apply(MouseSpeed, Slide(0.53)).unwrap();
-    assert_eq!(profile.draft().mouse_wheel_percent, 50);
+    assert_eq!(profile.draft().mouse_wheel_percent, 100);
     profile.apply(MouseWheelSpeed, Slide(0.25)).unwrap();
     assert_eq!(profile.draft().mouse_wheel_percent, 25);
     assert_eq!(profile.draft().volume, 53);

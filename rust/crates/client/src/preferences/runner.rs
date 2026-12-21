@@ -350,6 +350,21 @@ fn drive_with_sidebar<S: Surface>(
                     return Ok(false);
                 }
             }
+            #[cfg(feature = "switch-tailscale")]
+            Outcome::Effect(Effect::Action(field @ (Field::TailscaleConnect | Field::Connect)))
+                if library.mesh.capabilities().tailscale =>
+            {
+                if !tailscale::run(library, screen, field == Field::TailscaleConnect)? {
+                    return Ok(false);
+                }
+                library.poll_mesh()?;
+                menu.menu_mut().set_mesh_status(library.mesh.status());
+            }
+            Outcome::Effect(Effect::Disconnect) => {
+                library.mesh_effect(&Effect::Disconnect)?;
+                library.poll_mesh()?;
+                menu.menu_mut().set_mesh_status(library.mesh.status());
+            }
             Outcome::Effect(effect) => {
                 if !handle(effect, library, screen)? {
                     return Ok(false);
@@ -361,6 +376,11 @@ fn drive_with_sidebar<S: Surface>(
                 }
                 // Settings were committed before Saved. A restart notice must
                 // not suppress a later VPN selection in the same transaction.
+                let stay_on_mesh = effects.iter().any(|action| {
+                    matches!(action, Effect::Connect(4) | Effect::Action(Field::TailscaleConnect))
+                        || (matches!(action, Effect::Disconnect)
+                            && library.mesh.status().active_provider == Some(4))
+                });
                 let mut failure = None;
                 for action in effects {
                     let result = match action {
@@ -369,7 +389,7 @@ fn drive_with_sidebar<S: Surface>(
                             tailscale::run(library, screen, false)
                         }
                         #[cfg(feature = "switch-tailscale")]
-                        Effect::Action(Field::TailscaleQr)
+                        Effect::Action(Field::TailscaleConnect)
                             if library.mesh.capabilities().tailscale =>
                         {
                             tailscale::run(library, screen, true)
@@ -393,7 +413,10 @@ fn drive_with_sidebar<S: Surface>(
                 if let Some(error) = failure {
                     return Err(error);
                 }
-                return Ok(true);
+                if !stay_on_mesh || !menu.menu_mut().resume_mesh(library.mesh.status()) {
+                    return Ok(true);
+                }
+                menu.saved_theme = library.settings.global.theme;
             }
         }
         page = sidebar.display(menu);

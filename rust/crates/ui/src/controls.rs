@@ -92,7 +92,7 @@ pub enum Field {
     NetBirdServer,
     NetBirdKey,
     NetBirdDirect,
-    TailscaleQr,
+    TailscaleConnect,
     TailscalePath,
     ActiveVpn,
     VpnRoute,

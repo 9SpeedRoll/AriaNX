@@ -275,7 +275,13 @@ impl Browser {
                     Row::Candidate(i) => {
                         let c = &self.candidates[i];
                         item.detail = label(&c.target_address, 260);
-                        let route = if c.is_direct() { "LAN" } else { &c.provider_id };
+                        let route = if c.is_direct() {
+                            "LAN"
+                        } else if c.provider_id.eq_ignore_ascii_case("tailscale") {
+                            "Tailscale"
+                        } else {
+                            &c.provider_id
+                        };
                         format!("{}  {}", label(route, 32), label(&c.display_name, 96))
                     }
                     Row::Connect => {

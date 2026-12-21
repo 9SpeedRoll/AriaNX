@@ -161,7 +161,11 @@ fn leaving_add_host_drops_discovery_data_before_returning_on_another_network() {
         }],
     );
     browser.prepare_switch(m, true);
-    assert_eq!(browser.display(m, "").rows.len(), 4);
+    let page = browser.display(m, "");
+    assert_eq!(page.rows.len(), 4);
+    for prefix in ["Tailscale", "LAN"] {
+        assert!(page.rows.iter().any(|row| row.label.starts_with(prefix)));
+    }
     assert_eq!(
         browser.touch(Action::Tab(0), m),
         Some(Effect::InspectHost(0))

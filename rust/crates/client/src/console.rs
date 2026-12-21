@@ -442,7 +442,7 @@ impl Console {
                     String::new()
                 } else {
                     artemis_discovery::wol::normalize_mac_address(value)
-                        .ok_or("Enter a MAC like 00:11:22:33:44:55 or leave it blank for Auto.")?
+                        .ok_or("Enter 12 hex digits, e.g. AABBCCDDEEFF. All zeros are invalid.")?
                 };
                 let mut store = WakeOnLanOverridesStore::load(self.library.home())?;
                 let mut config = store.get(&key);
@@ -2264,7 +2264,13 @@ mod tests {
         let page = ui.browser.page();
         ui.handle(page, Some(Effect::WakeMac(0))).unwrap();
         ui.take_action();
-        ui.text(Some("12:34:56:78:9a:bc")).unwrap();
+        for value in ["12:34:56:78:9a:bc", "12-34-56-78-9A-bC", "123456789abc"] {
+            ui.text(Some(value)).unwrap();
+            assert_eq!(home.open().wol.as_ref().unwrap().get(&key).mac, "123456789ABC");
+            ui.handle(page, Some(Effect::WakeMac(0))).unwrap();
+            ui.take_action();
+        }
+        assert!(ui.text(Some("000000000000")).is_err());
         assert_eq!(
             home.open().wol.as_ref().unwrap().get(&key).mac,
             "123456789ABC"
