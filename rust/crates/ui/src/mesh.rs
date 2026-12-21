@@ -15,6 +15,7 @@ const PROVIDERS: [i32; 4] = [0, 1, 2, 4];
 pub struct MeshStatus {
     pub active_provider: Option<i32>,
     pub status: Option<Label>,
+    pub route: Option<Label>,
     pub address: String,
     pub online: usize,
     pub peers: usize,
@@ -79,19 +80,109 @@ pub(crate) fn screen(g: &GlobalSettings, caps: Capabilities, m: &MeshStatus) -> 
     if caps.wireguard.is_none() && !caps.netbird && !caps.tailscale {
         return screen;
     }
-    let rows = screen.section(Some(K("settings/remote_access")));
     let provider = g.remote_access_provider;
-    rows.push(Row::choice(
-        Provider,
-        "settings/remote_access_provider",
-        index(&PROVIDERS, provider, 0),
-        [
-            K("settings/remote_access_off"),
-            K("settings/wireguard"),
-            K("settings/netbird"),
-            K("settings/tailscale_experimental"),
-        ],
-    ));
+    let active = m.active_provider;
+    let rows = screen.section(Some(L("Connection")));
+    let info = |field, title, value| Row::new(field, title, Control::ReadOnly(Some(value)));
+    let state = match (&m.status, active) {
+        (
+            Some(Label::Key(
+                "settings/remote_access_off" | "artemis/settings/wireguard_status_stopped",
+            ))
+            | None,
+            None,
+        ) => L("No connection"),
+        (Some(status), _) => status.clone(),
+        _ => K("artemis/settings/remote_access_connected"),
+    };
+    rows.push(info(Status, L("Connection"), state));
+    if let Some(id) = active {
+        let name = match id {
+            1 => K("settings/wireguard"),
+            2 => K("settings/netbird"),
+            4 => L("Tailscale"),
+            _ => L("VPN"),
+        };
+        rows.push(info(ActiveVpn, L("Connected via"), name));
+        rows.push(info(
+            Address,
+            K("settings/remote_access_vpn_address"),
+            if m.address.is_empty() {
+                K("settings/remote_access_unassigned")
+            } else {
+                V(m.address.clone())
+            },
+        ));
+        if id != 1 {
+            rows.push(info(
+                Peers,
+                L("Peers"),
+                V(format!("{} online / {} total", m.online, m.peers)),
+            ));
+        }
+        if id == 4 {
+            rows.push(info(
+                VpnRoute,
+                L("Peer route"),
+                m.route.clone().unwrap_or(L("No recent connection")),
+            ));
+        } else if id == 2 {
+            let text = match (m.direct_udp, m.rtt_ms) {
+                (true, Some(ms)) => V(format!("Direct UDP ({ms} ms)")),
+                (true, None) => L("Direct UDP"),
+                _ if !g.netbird_direct_udp => L("Relay only"),
+                _ => L("Relay or waiting for a direct path"),
+            };
+            rows.push(info(Ice, L("Peer route"), text));
+        }
+    }
+    if let Some(err) = &m.last_error {
+        rows.push(info(
+            LastError,
+            K("settings/remote_access_last_error"),
+            err.clone(),
+        ));
+    }
+    if active.is_some() {
+        rows.push(Row::new(
+            Connect,
+            K("settings/remote_access_disconnect"),
+            Control::Action(Some(L("Save to apply"))),
+        ));
+    }
+    let rows = screen.section(Some(L("Setup")));
+    rows.push(
+        Row::new(
+            Provider,
+            if active.is_none() {
+                L("Set Up Connection")
+            } else {
+                K("settings/remote_access_provider")
+            },
+            Control::Choice {
+                selected: index(&PROVIDERS, provider, 0),
+                options: vec![
+                    K("settings/remote_access_off"),
+                    K("settings/wireguard"),
+                    K("settings/netbird"),
+                    K("settings/tailscale_experimental"),
+                ],
+            },
+        )
+        .with_detail((provider == 0).then_some(L("Choose a VPN"))),
+    );
+    if provider == 4 && caps.tailscale && active.is_none() {
+        rows.push(Row::new(
+            TailscaleQr,
+            L("Sign in with QR code"),
+            Control::Action(Some(L("Saves settings"))),
+        ));
+        rows.push(Row::new(
+            Connect,
+            L("Other sign-in options"),
+            Control::Action(Some(L("Saved device, browser or key"))),
+        ));
+    }
     match provider {
         1 => rows.push(Row::new(
             WireGuardPath,
@@ -130,7 +221,7 @@ pub(crate) fn screen(g: &GlobalSettings, caps: Capabilities, m: &MeshStatus) -> 
         4 => rows.extend([
             Row::new(
                 TailscalePath,
-                K("settings/tailscale_auth_key_file"),
+                L("Auth key file (optional)"),
                 Control::Action(Some(file_path(
                     &g.tailscale_auth_key_path,
                     &m.default_tailscale_path,
@@ -156,47 +247,16 @@ pub(crate) fn screen(g: &GlobalSettings, caps: Capabilities, m: &MeshStatus) -> 
             "settings/remote_access_auto_connect",
             g.remote_access_auto_connect,
         ),
-        Row::action(
-            Connect,
-            K(if m.active_provider.is_some() {
-                "settings/remote_access_disconnect"
-            } else {
-                "settings/remote_access_connect"
-            }),
-        ),
     ]);
-
-    let rows = screen.section(Some(K("settings/remote_access_status")));
-    let mut info =
-        |field, title, value| rows.push(Row::new(field, title, Control::ReadOnly(Some(value))));
-    info(
-        Status,
-        K("settings/wireguard_status"),
-        m.status.clone().unwrap_or(K("settings/remote_access_off")),
-    );
-    info(
-        Address,
-        K("settings/remote_access_vpn_address"),
-        if m.address.is_empty() {
-            K("settings/remote_access_unassigned")
-        } else {
-            V(m.address.clone())
-        },
-    );
-    if provider != 1 {
-        info(
-            Peers,
-            K("settings/remote_access_peers"),
-            V(format!("{} / {}", m.online, m.peers)),
-        )
+    if active.is_none() && provider != 4 {
+        rows.push(Row::new(
+            Connect,
+            K("settings/remote_access_connect"),
+            Control::Action(Some(L("Save to apply"))),
+        ));
     }
-    if let Some(err) = &m.last_error {
-        info(
-            LastError,
-            K("settings/remote_access_last_error"),
-            err.clone(),
-        )
-    }
+    let rows = screen.section(Some(L("VPN support")));
+    let mut info = |field, title, value| rows.push(info(field, title, value));
     if let Some(real) = caps.wireguard {
         info(
             WireGuardBackend,
@@ -214,15 +274,6 @@ pub(crate) fn screen(g: &GlobalSettings, caps: Capabilities, m: &MeshStatus) -> 
             K("settings/remote_access_backend_netbird"),
             K("settings/remote_access_backend_isolated_real"),
         );
-        if provider == 2 {
-            let text = match (g.netbird_direct_udp, m.direct_udp, m.rtt_ms) {
-                (false, _, _) => L("Off (Relay only)"),
-                (_, false, _) => L("On - Relay fallback / waiting"),
-                (_, _, None) => L("On - Direct UDP (active)"),
-                (_, _, Some(ms)) => V(format!("On - Direct UDP ({ms} ms)")),
-            };
-            info(Ice, L("NetBird ICE Mode"), text);
-        }
     }
     if caps.tailscale {
         info(
@@ -255,6 +306,7 @@ pub(crate) fn apply(
                 Effect::Connect(id)
             });
         }
+        (TailscaleQr, Activate) => return Ok(Effect::Action(TailscaleQr)),
         (Connect, Activate) => {
             g.wireguard_enabled = false;
             return Ok(if m.active_provider.is_some() {

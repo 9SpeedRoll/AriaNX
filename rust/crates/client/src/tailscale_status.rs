@@ -6,7 +6,7 @@ use artemis_ui::{Label, MeshStatus};
 
 pub(super) fn startup_error(reason: &str) -> Label {
     Label::Literal(match reason {
-        "passphrase is required" => "Choose Connect to unlock Tailscale",
+        "passphrase is required" => "Choose Other sign-in options to unlock",
         "Tailscale state authentication failed" => {
             "Check the Tailscale passphrase and saved device"
         }
@@ -18,19 +18,20 @@ pub(super) fn startup_error(reason: &str) -> Label {
         | "empty or oversized auth key file"
         | "no auth key found in file"
         | "invalid auth key"
-        | "invalid one-off login key" => "Check the key or choose Connect to sign in",
+        | "invalid one-off login key" => "Check the key or sign in with QR code",
         _ => "Check Tailscale settings and network connection",
     })
 }
 
 pub(super) fn apply(status: &mut MeshStatus, report: Report, pending: bool) {
+    status.route = None;
     // The lifecycle worker retires a failed registration before publication.
     if report.control == Control::SignInRequired
         && status.active_provider.is_none()
         && status.last_error.is_some()
     {
         status.status = Some(Label::Literal("Sign-in required"));
-        status.last_error = Some(Label::Literal("Choose Connect to sign in again"));
+        status.last_error = Some(Label::Literal("Sign in with QR code again"));
         return;
     }
     if status.active_provider != Some(ProviderId::Tailscale as i32) || status.last_error.is_some() {
@@ -67,7 +68,16 @@ pub(super) fn apply(status: &mut MeshStatus, report: Report, pending: bool) {
             if let Some(ms) = report.rtt_ms {
                 text.push_str(&format!(" ({ms} ms)"));
             }
-            Label::Value(text)
+            if report.transport.is_some() {
+                status.route = Some(Label::Value(text));
+                if retry {
+                    Label::Literal("Reconnecting")
+                } else {
+                    Label::Key("artemis/settings/remote_access_connected")
+                }
+            } else {
+                Label::Value(text)
+            }
         }
     };
     status.status = Some(label);

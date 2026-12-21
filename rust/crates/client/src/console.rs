@@ -66,6 +66,7 @@ enum Text {
     Search,
     Endpoint(usize, usize, artemis_host_ui::EndpointAction),
     Host(usize),
+    WakeMac(String),
     Profile(String),
 }
 
@@ -93,10 +94,16 @@ enum PairSource {
     Route,
 }
 
+enum Retry {
+    Add(AddInput),
+    Connect(usize, String),
+}
+
 struct Pending {
     task: JoinHandle<Result<Reply>>,
     cancel: Cancellation,
     pairing: Option<(String, String)>,
+    retry: Option<Retry>,
     reload: Reload,
     notice: Option<String>,
 }
@@ -114,6 +121,7 @@ impl Pending {
             task,
             cancel,
             pairing: None,
+            retry: None,
             reload: Reload::Other,
             notice: None,
         })
@@ -154,6 +162,7 @@ pub struct Console {
     text: Option<Text>,
     message: String,
     stream_error: Option<String>,
+    retry: Option<Retry>,
 }
 
 fn model<'a>(
@@ -214,6 +223,7 @@ impl Console {
             text: None,
             message: String::new(),
             stream_error: None,
+            retry: None,
         }
     }
 
@@ -421,6 +431,21 @@ impl Console {
                 self.browser.clear_status();
             }
             Text::Host(host) => self.library.rename(host, value)?,
+            Text::WakeMac(key) => {
+                let mac = if value.trim().is_empty() {
+                    String::new()
+                } else {
+                    artemis_discovery::wol::normalize_mac_address(value)
+                        .ok_or("Enter a MAC like 00:11:22:33:44:55 or leave it blank for Auto.")?
+                };
+                let mut store = WakeOnLanOverridesStore::load(self.library.home())?;
+                let mut config = store.get(&key);
+                config.mac = mac;
+                store.set(&key, config);
+                store.save(self.library.home())?;
+                self.wol = Some(store);
+                self.message = "Wake-on-LAN MAC saved".into();
+            }
             Text::Profile(id) => self.library.rename_profile(&id, value)?,
         }
         Ok(())
@@ -461,7 +486,7 @@ impl Console {
         let pin = source.is_some().then(generate_pin).transpose()?;
         let prompt = pin.as_ref().map(|code| (address, code.clone()));
         let message = if source.is_some() {
-            ""
+            "Checking host before pairing...    B  Cancel"
         } else {
             "Verifying host certificate...    B  Cancel"
         };
@@ -490,6 +515,9 @@ impl Console {
     /// The code is empty once the server replies and verification begins.
     pub fn pairing(&self) -> Option<(&str, &str)> {
         let pending = self.pending.as_ref().filter(|p| !p.cancel.cancelled())?;
+        if !pending.cancel.requesting_pin() {
+            return None;
+        }
         let (address, pin) = pending.pairing.as_ref()?;
         Some((address, if pending.cancel.verifying() { "" } else { pin }))
     }
@@ -498,11 +526,19 @@ impl Console {
         let routes = self.library.mesh.routes();
         let saved = self.library.hosts.clone();
         let home = self.library.home().to_owned();
+        let retry = input.clone();
         self.start("Checking host...    B  Cancel", move |cancel| {
+            if let AddInput::Selected(candidate) = &input {
+                if let Some(review) = routes.selected_route(candidate, &saved, &home)? {
+                    return Ok(Reply::RouteVerified(Box::new(review.verify(None, cancel)?)));
+                }
+            }
             Ok(Reply::CheckAdd(Box::new(
                 routes.check_add(input, &saved, &home, &cancel)?,
             )))
-        })
+        })?;
+        self.pending.as_mut().unwrap().retry = Some(Retry::Add(retry));
+        Ok(())
     }
 
     pub fn set_discovery(&mut self, discovery: Discovery) {
@@ -599,7 +635,12 @@ impl Console {
         self.browser.clear_status();
         let check = target.clone();
         self.start("Checking host...    B  Cancel", move |cancel| {
-            Ok(Reply::Checked(index, check.check_host(&cancel)?))
+            let result = if passive {
+                check.check_host(&cancel)
+            } else {
+                check.check_selected_host(&cancel)
+            };
+            Ok(Reply::Checked(index, result?))
         })?;
         self.watched = Some((index, target));
         Ok(())
@@ -638,7 +679,10 @@ impl Console {
         }
         let target = self.library.target(index)?;
         if !renew && target.has_pin()? {
-            return self.load_apps(index);
+            self.load_apps(index)?;
+            let identity = self.library.hosts.list()[index].credential_id();
+            self.pending.as_mut().unwrap().retry = Some(Retry::Connect(index, identity));
+            return Ok(());
         }
         let snapshot = target.clone();
         self.authenticate(
@@ -812,6 +856,13 @@ impl Console {
             return false;
         };
         if !worker.task.is_finished() {
+            if worker.pairing.is_some()
+                && worker.cancel.requesting_pin()
+                && !self.message.is_empty()
+            {
+                self.message.clear();
+                return true;
+            }
             if worker.cancel.verifying() {
                 if let Some((_, pin)) = &mut worker.pairing {
                     if !pin.is_empty() {
@@ -886,7 +937,26 @@ impl Console {
             if saving {
                 self.pair_event("local completion failed".into());
             }
-            self.error(&err.to_string());
+            let reason = match err.downcast_ref::<artemis_transport::Error>() {
+                Some(artemis_transport::Error::Connection | artemis_transport::Error::Timeout)
+                    if pending.retry.is_some() =>
+                {
+                    if pending.cancel.requesting_pin() {
+                        "Pairing interrupted. Check Sunshine on the PC and retry.".to_owned()
+                    } else {
+                        "PC did not respond. Check Sunshine and the network, then retry.".to_owned()
+                    }
+                }
+                _ => err.to_string(),
+            };
+            self.error(&reason);
+            if let Some(input) = pending.retry {
+                self.retry = Some(input);
+                self.stream_error = Some(std::mem::take(&mut self.message));
+            }
+        } else if let Some(next) = self.pending.as_mut().filter(|_| pending.retry.is_some()) {
+            // Carry only the original host selection, never a PIN or lease.
+            next.retry = pending.retry;
         } else if saving {
             self.pair_event("saved".into());
         } else if let Some(notice) = pending.notice {
@@ -902,12 +972,17 @@ impl Console {
         match reply {
             Reply::Found(host) => {
                 self.browser.saved(self.library.remember(host)?);
-                self.message = "Saved host".into();
+                self.message = "Host address saved. Choose Connect to open apps.".into();
             }
             Reply::CheckAdd(addition) => {
+                let saved = addition.target.has_pin()?;
+                if saved {
+                    self.pairing_count = self.pairing_count.wrapping_add(1);
+                    self.pair_event("source=Add stage=checking saved certificate".into());
+                }
                 self.authenticate(
                     addition.target.pairing_address().to_owned(),
-                    (!addition.target.has_pin()?).then_some(PairSource::Add),
+                    (!saved).then_some(PairSource::Add),
                     move |pin, cancel| {
                         Ok(match addition.authenticate(pin, cancel)? {
                             AddOutcome::Host(host) => Reply::Found(host),
@@ -927,7 +1002,7 @@ impl Console {
             }
             Reply::Recovered(recovered) => {
                 self.browser.saved(recovered.save(&mut self.library)?);
-                self.message = "Saved host".into();
+                self.message = "Host address saved. Choose Connect to open apps.".into();
             }
             Reply::Discovered(candidates, subnets) => {
                 self.browser.discovered_with_subnets(candidates, subnets)
@@ -1249,6 +1324,26 @@ impl Console {
         if self.stream_error.is_some() {
             if keys & (artemis_host_ui::keys::A | B) != 0 {
                 self.stream_error = None;
+                if let Some(input) = self.retry.take() {
+                    if keys == artemis_host_ui::keys::A {
+                        match input {
+                            Retry::Add(selection) => self.add(selection)?,
+                            Retry::Connect(index, identity) => {
+                                if !self
+                                    .library
+                                    .hosts
+                                    .list()
+                                    .get(index)
+                                    .is_some_and(|h| h.credential_id() == identity)
+                                {
+                                    return Err("Saved host changed. Select it again.".into());
+                                }
+                                self.connect(index, false)?;
+                            }
+                        }
+                    }
+                    return Ok(true);
+                }
                 // A retired job can still be joining. Its poll will start
                 // the one required refresh once this dialog is gone.
                 if self.pending.is_none() {
@@ -1432,6 +1527,24 @@ impl Console {
             }
             Effect::CheckHost(i) => self.check_host(i, false)?,
             Effect::Wake(i) => self.wake(i)?,
+            Effect::WakeMac(i) => {
+                let host = self.library.hosts.list().get(i).ok_or("Unknown host")?;
+                let key = host.profile_key("").to_owned();
+                if key.is_empty() {
+                    return Err("Save a host address first".into());
+                }
+                let initial = self
+                    .wol
+                    .as_ref()
+                    .ok_or("Cannot read Wake-on-LAN settings")?
+                    .get(&key)
+                    .mac;
+                self.keyboard(
+                    Text::WakeMac(key),
+                    "Wake-on-LAN MAC (blank for Auto)",
+                    initial,
+                );
+            }
             Effect::Endpoint(h, i, a) => {
                 use artemis_host_ui::EndpointAction::*;
                 let target = self.library.target(h)?;
@@ -1453,7 +1566,7 @@ impl Console {
                         let check = target.single_endpoint(i)?;
                         self.browser.clear_status();
                         self.start("Testing address...    B  Cancel", move |cancel| {
-                            Ok(Reply::Checked(h, check.check_host(&cancel)?))
+                            Ok(Reply::Checked(h, check.check_selected_host(&cancel)?))
                         })?;
                         self.watched = Some((h, target));
                     }
@@ -2020,30 +2133,53 @@ mod tests {
             assert!(Instant::now() < until);
             thread::sleep(Duration::from_millis(2));
         }
-        let code = ui.pairing().unwrap().1.to_owned();
-        assert_eq!(code.len(), 4);
-        assert!(ui.message.is_empty());
-        let page = ui.graphical_page();
-        assert!(page.footer.is_empty() && page.tab_focus.is_none());
-        assert!(page.pairing.is_some_and(|p| p.pin == code && p.back == 'B'));
-        assert!(ui
-            .authenticate(
-                address.clone(),
-                Some(PairSource::Add),
-                |_, _| unreachable!()
-            )
-            .is_err());
-        assert!(ui.pairing().unwrap().1 == code);
-        assert_eq!(
-            ui.pairing_events().collect::<Vec<_>>(),
-            ["Pairing attempt 1 source=Add"]
-        );
-        assert!(ui.library.hosts.list().is_empty());
-        ui.input(B).unwrap();
         assert!(ui.pairing().is_none());
+        assert!(ui.message.contains("Checking host"));
+        assert!(ui.graphical_page().pairing.is_none());
+        assert!(ui.library.hosts.list().is_empty());
+        drop(socket);
         drop(http);
         wait(&mut ui);
+        let dialog = ui.graphical_page().confirmation.unwrap();
+        assert!(dialog.accept.contains("Retry") && dialog.cancel.contains("Back"));
+        assert!(ui
+            .pairing_events()
+            .any(|e| e.contains("stage=checking host") && e.contains("result=failed")));
+        ui.touch(artemis_display::Action::Confirm).unwrap();
+        assert!(ui.pending.is_some());
+        wait(&mut ui);
+        assert!(ui.graphical_page().confirmation.is_some());
+        ui.input(B).unwrap();
+        assert!(ui.graphical_page().confirmation.is_none());
         assert!(ui.library.hosts.list().is_empty() && home.open().library.hosts.list().is_empty());
+    }
+
+    #[test]
+    fn wake_mac_editor_keeps_host_identity_and_clears_to_auto() {
+        let home = Home::new("wol-mac");
+        let mut ui = home.open();
+        let mut host = Host::default();
+        host.add_endpoint("LAN", "192.0.2.4");
+        host.mac = "00:11:22:33:44:55".into();
+        let key = host.profile_key("").to_owned();
+        ui.library.remember(host).unwrap();
+        let page = ui.browser.page();
+        ui.handle(page, Some(Effect::WakeMac(0))).unwrap();
+        ui.take_action();
+        ui.text(Some("12:34:56:78:9a:bc")).unwrap();
+        assert_eq!(
+            home.open().wol.as_ref().unwrap().get(&key).mac,
+            "123456789ABC"
+        );
+        assert_eq!(ui.library.hosts.list()[0].mac, "00:11:22:33:44:55");
+        ui.handle(page, Some(Effect::WakeMac(0))).unwrap();
+        ui.take_action();
+        assert!(ui.text(Some("bad")).is_err());
+        assert_eq!(ui.wol.as_ref().unwrap().get(&key).mac, "123456789ABC");
+        ui.handle(page, Some(Effect::WakeMac(0))).unwrap();
+        ui.take_action();
+        ui.text(Some("")).unwrap();
+        assert_eq!(home.open().wol.as_ref().unwrap().get(&key).mac, "");
     }
 
     #[test]
@@ -2831,7 +2967,7 @@ mod tests {
         let input = format!("{}, 127.0.0.1:9", initial.address);
         ui.text(Some(&input)).unwrap();
         wait(&mut ui);
-        assert_eq!(ui.message, "Saved host");
+        assert!(ui.message.starts_with("Host address saved"));
         assert_eq!(
             home.open().library.hosts.list()[0].connection_addresses()[1],
             "127.0.0.1:9"

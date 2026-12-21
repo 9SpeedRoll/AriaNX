@@ -65,6 +65,10 @@ impl Progress {
 }
 
 impl Cancellation {
+    pub(crate) fn requesting_pin(&self) -> bool {
+        self.progress.requested.get().is_some()
+    }
+
     /// Progress only. This is not proof of a successful pairing.
     pub(crate) fn verifying(&self) -> bool {
         self.progress.certificate.get().is_some()

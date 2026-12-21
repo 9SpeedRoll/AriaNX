@@ -245,6 +245,27 @@ impl Menu {
             Control::Action(_) if activate => Edit::Activate,
             _ => return Ok(Signal::Stay),
         };
+        // Starting sign-in is an explicit action. Persist the selected provider
+        // first, replacing any deferred connection from the provider selector.
+        if matches!(field, Field::TailscaleQr | Field::Connect)
+            && matches!(&self.source, Source::Global { draft, .. } if draft.global.remote_access_provider == 4)
+            && self.mesh.active_provider.is_none()
+            && self.caps.tailscale
+        {
+            if !accept {
+                return Ok(Signal::Stay);
+            }
+            let mut saved = self.save(live)?;
+            if let Signal::Saved(effects) = &mut saved {
+                effects.retain(|e| !same_effect(e, &Effect::Connect(4)));
+                effects.push(if field == Field::TailscaleQr {
+                    Effect::Action(field)
+                } else {
+                    Effect::Connect(4)
+                });
+            }
+            return Ok(saved);
+        }
         self.change(field, edit)
     }
 

@@ -295,7 +295,8 @@ pub fn serve_forgotten(
         }
     };
     check(false);
-    let Ok(pin) = retry.recv_timeout(std::time::Duration::from_secs(15)) else {
+    // The user must approve the retry before host preflight starts.
+    let Ok(_) = retry.recv_timeout(std::time::Duration::from_secs(15)) else {
         return;
     };
     info(&mut accept(&http), port, false, ANONYMOUS);
@@ -304,6 +305,9 @@ pub fn serve_forgotten(
     if restored {
         return;
     }
+    let pin = retry
+        .recv_timeout(std::time::Duration::from_secs(15))
+        .unwrap();
     let (retried, id) = exchange(&http, server, &pin);
     assert_eq!(retried, client);
     let mut confirmation = tls(&https, &config);
@@ -324,9 +328,6 @@ pub fn serve_add_or_pair(
     if previous.is_none() {
         info(&mut accept(&http), port, false, ANONYMOUS);
     }
-    let pin = retry
-        .recv_timeout(std::time::Duration::from_secs(15))
-        .unwrap();
     info(&mut accept(&http), port, false, ANONYMOUS);
     info(&mut accept(&http), port, false, ANONYMOUS);
     if let Some(client) = previous {
@@ -334,6 +335,9 @@ pub fn serve_add_or_pair(
         assert!(switched.read(&mut [0; 1]).is_err());
         assert!(switched.conn.peer_certificates().is_none());
     }
+    let pin = retry
+        .recv_timeout(std::time::Duration::from_secs(15))
+        .unwrap();
     let (client, id) = exchange(&http, server, &pin);
     let config = tls_config(server, &client);
     let mut confirmation = tls(&https, &config);
@@ -394,7 +398,7 @@ pub fn guard_repair(
     assert!(http.accept().is_err());
 }
 
-fn wait_for(ui: &mut Console, mut ready: impl FnMut(&mut Console) -> bool) {
+pub(super) fn wait_for(ui: &mut Console, mut ready: impl FnMut(&mut Console) -> bool) {
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
@@ -420,6 +424,13 @@ fn show_pin(ui: &mut Console, http: &TcpListener, port: u16, physical: u64) -> S
     assert!(matches!(ui.take_action(), Some(Action::Keyboard { .. })));
     ui.text(Some(&address)).unwrap();
     info(&mut accept(http), port, false, ANONYMOUS);
+    wait_for(ui, |u| {
+        u.render_text(false)
+            .contains("Checking host before pairing")
+    });
+    assert!(ui.pairing().is_none());
+    info(&mut accept(http), port, false, ANONYMOUS);
+    info(&mut accept(http), port, false, ANONYMOUS);
     wait_for(ui, |u| u.pairing().is_some());
     let page = ui.graphical_page();
     let prompt = page.pairing.expect("missing graphical PIN dialog");
@@ -429,8 +440,6 @@ fn show_pin(ui: &mut Console, http: &TcpListener, port: u16, physical: u64) -> S
     assert!(ui
         .pairing()
         .is_some_and(|(host, code)| host == address && code == prompt.pin));
-    info(&mut accept(http), port, false, ANONYMOUS);
-    info(&mut accept(http), port, false, ANONYMOUS);
     prompt.pin
 }
 
@@ -723,8 +732,15 @@ fn add_and_reopen(client_only: bool) {
     assert!(ui.pairing().is_none());
     info(&mut accept(&http), port, false, ANONYMOUS);
     info(&mut tls(&https, &config), port, true, &id);
-    wait_for(&mut ui, |u| u.render_text(false).ends_with("Saved host"));
+    wait_for(&mut ui, |u| {
+        u.render_text(false).contains("Host address saved")
+    });
     assert_eq!(ui.library_mut().hosts.list().len(), 1);
+    let events = ui.pairing_events().collect::<Vec<_>>();
+    assert!(events
+        .iter()
+        .any(|e| e.contains("checking saved certificate")));
+    assert!(!events.iter().any(|e| e.contains("requesting certificate")));
     connect(&mut ui);
     drop(ui);
     fs::remove_dir_all(home).unwrap();

@@ -7,6 +7,7 @@ use artemis_remote::{matches_allowed_ips, subnet_shortcuts};
 pub(crate) use retry::{Forgotten, Recovered};
 use std::{collections::HashSet, net::Ipv4Addr};
 
+#[derive(Clone)]
 pub(crate) enum AddInput {
     Typed(Vec<Address>),
     Selected(DiscoveryCandidate),
@@ -222,8 +223,13 @@ impl Routes {
                     });
                 }
                 Err(e) => {
-                    tunnel |= e.is::<TunnelOwned>();
-                    last = Some(e);
+                    if e.is::<TunnelOwned>() {
+                        tunnel = true;
+                        last =
+                            Some("Open Add host and select the PC listed under your VPN.".into());
+                    } else {
+                        last = Some(e);
+                    }
                 }
             }
         }
