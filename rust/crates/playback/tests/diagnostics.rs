@@ -73,7 +73,7 @@ fn stalled_device_read_never_queues_a_second_refresh_or_replaces_network_stats()
     tx.begin();
     let probe = player.diagnostic_probe().unwrap();
     let (release, wait) = mpsc::channel();
-    let sampler = DeviceSampler::start(move || {
+    let mut sampler = DeviceSampler::start(move || {
         wait.recv_timeout(Duration::from_secs(5)).unwrap();
         DeviceReadings {
             battery_percent: Some(77),
@@ -99,7 +99,9 @@ fn stalled_device_read_never_queues_a_second_refresh_or_replaces_network_stats()
         assert!(!sampler.request(&probe));
     }
     assert_eq!(player.metrics().device, Some(previous));
+    assert!(!sampler.finish(std::time::Instant::now()));
     release.send(()).unwrap();
+    assert!(sampler.finish(deadline));
     drop(sampler);
     assert_eq!(player.metrics().device.unwrap().battery_percent, Some(77));
     assert_eq!(player.metrics().network, Some(network));

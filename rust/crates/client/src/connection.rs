@@ -19,6 +19,12 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 mod tests;
 
+// Probes carry weak session references. A slow service call can span a
+// disconnect without retaining the player or blocking display retirement.
+#[cfg(all(target_os = "horizon", feature = "switch-media"))]
+pub(crate) static DEVICES: Mutex<Option<artemis_playback::telemetry::DeviceSampler>> =
+    Mutex::new(None);
+
 /// Acknowledge media on an input-only session without starting any devices.
 pub struct Discard;
 
@@ -322,13 +328,15 @@ impl Connection {
             // before connect so the stream always stops before the guard drops.
             #[cfg(any(feature = "switch-remote", feature = "switch-tailscale"))]
             let _ports = client.stream_ports()?;
-            // Drop after Stream, including on error. Joining an in-flight
-            // service read must never delay input delivery or LiStopConnection.
             #[cfg(all(target_os = "horizon", feature = "switch-media"))]
-            let devices = artemis_playback::telemetry::DeviceSampler::start(
-                artemis_playback::telemetry::capture_device,
-            )
-            .ok();
+            if let Ok(mut devices) = DEVICES.try_lock() {
+                if devices.is_none() {
+                    *devices = artemis_playback::telemetry::DeviceSampler::start(
+                        artemis_playback::telemetry::capture_device,
+                    )
+                    .ok();
+                }
+            }
             let stream = startup.connect(
                 client.stream_server(&negotiated.session),
                 negotiated.stream,
@@ -352,8 +360,10 @@ impl Connection {
                 Command::Input(input) => stream.send(*input),
                 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
                 Command::Telemetry(probe) => {
-                    if let Some(devices) = &devices {
-                        devices.request(probe);
+                    if let Ok(slot) = DEVICES.try_lock() {
+                        if let Some(devices) = slot.as_ref() {
+                            devices.request(probe);
+                        }
                     }
                     probe.clone().capture_network(&stream);
                     Ok(())

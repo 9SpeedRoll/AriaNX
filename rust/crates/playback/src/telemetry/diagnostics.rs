@@ -107,6 +107,22 @@ impl DeviceSampler {
     }
 }
 
+impl DeviceSampler {
+    /// Keep ownership on timeout so the platform can prevent module unload.
+    pub fn finish(&mut self, deadline: std::time::Instant) -> bool {
+        self.requests.take();
+        while self.worker.as_ref().is_some_and(|w| !w.is_finished()) {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        true
+    }
+}
 impl Drop for DeviceSampler {
     fn drop(&mut self) {
         drop(self.requests.take());

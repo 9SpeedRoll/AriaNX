@@ -198,7 +198,10 @@ pub extern "C" fn artemis_finish_network() -> bool {
     #[cfg(feature = "switch-media")]
     {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        STREAM_NETWORK.finish(deadline)
+        crate::connection::DEVICES
+            .try_lock()
+            .is_ok_and(|mut slot| slot.as_mut().is_none_or(|worker| worker.finish(deadline)))
+            && STREAM_NETWORK.finish(deadline)
     }
     #[cfg(not(feature = "switch-media"))]
     true
