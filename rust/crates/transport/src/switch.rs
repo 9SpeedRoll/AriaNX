@@ -24,6 +24,47 @@ pub fn shutdown_switch_transport() {
 const MAX_INFORMATIONAL: usize = 8;
 const MAX_HEAD_BYTES: usize = 32 * 1024;
 
+// The sysmodule handles 100.64.0.0/10 through ordinary sockets. Match the
+// built-in VPN serverinfo deadline without extending LAN or custom budgets.
+fn probe_timeout_ms(path: &str, ip: Option<IpAddr>, host: &str, ms: u32) -> u32 {
+    if ms == 1000 && path == "/serverinfo" {
+        if let Some(IpAddr::V4(addr)) = ip.or_else(|| host.parse().ok()).map(|ip| ip.to_canonical())
+        {
+            if matches!(addr.octets(), [100, 64..=127, _, _]) {
+                return 20_000;
+            }
+        }
+    }
+    ms
+}
+
+#[test]
+fn only_extend_direct_tailnet_server_info() {
+    for (host, expected) in [
+        ("100.63.255.255", 1000),
+        ("100.64.0.0", 20_000),
+        ("100.88.1.2", 20_000),
+        ("100.127.255.255", 20_000),
+        ("100.128.0.0", 1000),
+        ("192.168.0.1", 1000),
+    ] {
+        assert_eq!(probe_timeout_ms("/serverinfo", None, host, 1000), expected);
+    }
+    let ip = Some("100.64.1.2".parse().unwrap());
+    assert_eq!(probe_timeout_ms("/serverinfo", ip, "pc", 1000), 20_000);
+    assert_eq!(probe_timeout_ms("/serverinfo", ip, "pc", 20_000), 20_000);
+    assert_eq!(probe_timeout_ms("/pair", ip, "pc", 1000), 1000);
+    assert_eq!(
+        probe_timeout_ms(
+            "/serverinfo",
+            Some("127.0.0.1".parse().unwrap()),
+            "100.64.1.2",
+            1000
+        ),
+        1000
+    );
+}
+
 impl Transport {
     pub(super) fn send_inner(
         &self,
@@ -34,21 +75,36 @@ impl Transport {
         // shutdown is allowed to return, including on errors and cancellation.
         let guard = NETWORK.begin()?;
         let start = Instant::now();
-        let deadline = start + Duration::from_millis(request.timeout_ms.into());
-        let connect_ms = request.connect_timeout_ms.unwrap_or(request.timeout_ms);
-        let connect_by = deadline.min(start + Duration::from_millis(connect_ms.into()));
         let uri = request.uri(self.tls.is_some())?;
         let authority = uri.authority().ok_or(Error::InvalidRequest)?;
         let (host, port) = crate::address(authority, self.tls.is_some())?;
+        let timeout_ms = probe_timeout_ms(uri.path(), self.dial_ip, host, request.timeout_ms);
+        let deadline = start + Duration::from_millis(timeout_ms.into());
+        let connect_ms = match request.connect_timeout_ms {
+            Some(ms) if ms != request.timeout_ms => ms,
+            _ => timeout_ms,
+        };
+        let connect_by = deadline.min(start + Duration::from_millis(connect_ms.into()));
         let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
         if !target.starts_with('/') {
             return Err(Error::InvalidRequest);
         }
+        let tcp = match self.dial_ip {
+            Some(ip) => connect(&guard, &ip.to_string(), port, connect_by, cancelled),
+            None => connect(&guard, host, port, connect_by, cancelled),
+        };
+        if TRACE {
+            if let Err(ref error) = tcp {
+                trace(
+                    "connect_request",
+                    format_args!("{host}:{port}"),
+                    start,
+                    error,
+                );
+            }
+        }
         let stream = Socket {
-            tcp: match self.dial_ip {
-                Some(ip) => connect(&guard, &ip.to_string(), port, connect_by, cancelled)?,
-                None => connect(&guard, host, port, connect_by, cancelled)?,
-            },
+            tcp: tcp?,
             deadline,
             cancelled,
         };
@@ -63,6 +119,9 @@ impl Transport {
             let mut stream = stream;
             stream.deadline = connect_by;
             tls.complete_io(&mut stream).map_err(|e| {
+                if TRACE {
+                    trace_io("tls", format_args!("{host}:{port}"), start, &e);
+                }
                 if crate::tls::credential_rejected(&e) {
                     return Error::CertificateRejected;
                 }
@@ -88,6 +147,39 @@ impl Transport {
     }
 }
 
+// Opt in at build time only. Never log URLs, credentials or response bodies.
+const TRACE: bool = cfg!(target_os = "horizon") && option_env!("ARTEMIS_CONNECT_TRACE").is_some();
+
+fn trace(
+    stage: &str,
+    destination: impl std::fmt::Display,
+    start: Instant,
+    result: &dyn std::fmt::Debug,
+) {
+    use std::sync::{Mutex, OnceLock};
+    static LOG: OnceLock<Mutex<Option<std::fs::File>>> = OnceLock::new();
+    let elapsed = start.elapsed().as_millis();
+    let log = LOG
+        .get_or_init(|| Mutex::new(std::fs::File::create("sdmc:/switch/AriaNX-connect.log").ok()));
+    if let Ok(mut file) = log.lock() {
+        if let Some(out) = file.as_mut() {
+            let _ = writeln!(
+                out,
+                "stage={stage} destination={destination} elapsed_ms={elapsed} result={result:?}"
+            );
+        }
+    }
+}
+
+fn trace_io(stage: &str, destination: impl std::fmt::Display, start: Instant, error: &io::Error) {
+    trace(
+        stage,
+        destination,
+        start,
+        &format_args!("{:?} errno={:?}", error.kind(), error.raw_os_error()),
+    );
+}
+
 fn connect(
     guard: &workers::RequestGuard<'_>,
     host: &str,
@@ -102,9 +194,13 @@ fn connect(
     }
     let host = host.to_owned();
     run_worker(guard, deadline, cancelled, move || {
-        let addresses = (host.as_str(), port)
-            .to_socket_addrs()
-            .map_err(|_| Error::Connection)?;
+        let start = Instant::now();
+        let addresses = (host.as_str(), port).to_socket_addrs().map_err(|e| {
+            if TRACE {
+                trace_io("resolve", &host, start, &e);
+            }
+            Error::Connection
+        })?;
         dial(addresses, deadline)
     })
 }
@@ -162,7 +258,16 @@ fn dial(
     deadline: Instant,
 ) -> Result<TcpStream, Error> {
     for address in addresses {
-        match TcpStream::connect_timeout(&address, remaining(deadline)?) {
+        let timeout = remaining(deadline)?;
+        let start = TRACE.then(Instant::now);
+        let result = TcpStream::connect_timeout(&address, timeout);
+        if let Some(start) = start {
+            match &result {
+                Ok(_) => trace("tcp", address, start, &"connected"),
+                Err(e) => trace_io("tcp", address, start, e),
+            }
+        }
+        match result {
             Ok(stream) => return Ok(stream),
             Err(e) if e.kind() == io::ErrorKind::TimedOut => return Err(Error::Timeout),
             Err(_) => continue,
