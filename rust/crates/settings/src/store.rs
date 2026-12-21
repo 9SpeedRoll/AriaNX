@@ -109,6 +109,14 @@ impl ProfileStore {
     /// Validate every record before mutating the library. As in schema 14,
     /// references to a conflicting ID continue to identify the original.
     pub fn import(&mut self, doc: Value, rename_on_conflict: bool) -> serde_json::Result<usize> {
+        if doc
+            .get("schema_version")
+            .is_some_and(|v| !matches!(v.as_u64(), Some(0..=14)))
+        {
+            return Err(serde::de::Error::custom(
+                "unsupported stream profile schema",
+            ));
+        }
         let doc: Document = serde_json::from_value(doc)?;
         // A compact array of empty objects can otherwise expand to millions
         // of fully populated profiles with freshly generated IDs.

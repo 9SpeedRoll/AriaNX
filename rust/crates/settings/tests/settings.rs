@@ -349,3 +349,16 @@ fn exporting_a_settings_snapshot_never_includes_remote_access_credentials() {
     fs::remove_file(path).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn newer_profiles_are_rejected_before_mutation() {
+    let mut store = ProfileStore::default();
+    let before = store.clone();
+    assert!(store
+        .import(
+            json!({"schema_version":15,"profiles":[{"id":"p","future_option":true}]}),
+            false
+        )
+        .is_err());
+    assert_eq!(store, before);
+}
