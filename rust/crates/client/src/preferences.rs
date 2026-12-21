@@ -529,6 +529,10 @@ fn menu_display(menu: &Menu) -> Page {
         });
         let [a, b, ..] = menu.buttons();
         page.footer = format!("{b} {cancel}    {a} {accept}");
+        if let Some(save) = menu.save_reminder() {
+            page.save_touch = true;
+            page.footer.push_str(&format!("    + {save}"));
+        }
     }
     page
 }
@@ -1874,14 +1878,14 @@ mod tests {
         };
         let mut p = Preferences::settings_with(&t.lib, caps, "en-US").unwrap();
         p.menu.select_tab(2);
-        t.tap(&mut p, 1);
+        t.tap(&mut p, 2);
         assert_eq!(p.display().rows[1].label, "View config");
         t.tap(&mut p, 1);
         assert!(p.render().contains("Config file not found."));
         t.stay(&mut p, &[B]);
         let file = t.home.join("wg0.conf");
         fs::write(&file,"[Interface]\nPrivateKey = sensitive-fixture\nAddress = 10.0.0.1/32\n[Peer]\nPresharedKey = another-secret").unwrap();
-        t.tap(&mut p, 1);
+        t.tap(&mut p, 2);
         t.tap(&mut p, 1);
         let text = p.render();
         assert!(text.contains("PrivateKey = [REDACTED]"), "{text}");
@@ -1889,7 +1893,7 @@ mod tests {
         assert!(!text.contains("sensitive-fixture") && !text.contains("another-secret"));
         t.stay(&mut p, &[B]);
         fs::write(&file, include_str!("../../remote/tests/fixtures/wg0.conf")).unwrap();
-        t.tap(&mut p, 1);
+        t.tap(&mut p, 2);
         t.tap(&mut p, 0);
         assert_eq!(p.display().rows[1].label, "wg0.conf");
         t.tap(&mut p, 1);
@@ -1919,8 +1923,8 @@ mod tests {
         )
         .unwrap();
         p.menu.select_tab(2);
-        t.touch(&mut p, Action::Adjust(0, 1));
-        t.tap(&mut p, 1);
+        t.touch(&mut p, Action::Adjust(1, 1));
+        t.tap(&mut p, 2);
         t.tap(&mut p, 0);
         t.tap(&mut p, 1);
         assert!(!p.menu.waiting());
@@ -1950,7 +1954,8 @@ mod tests {
         t.focus(&mut p, Field::Theme);
         t.stay(&mut p, &[RIGHT, A]);
         let dialog = p.display();
-        assert_eq!(dialog.footer, "A Keep editing    B Discard");
+        assert_eq!(dialog.footer, "A Keep editing    B Discard    + Save");
+        assert_eq!(dialog.hit_test(640, 353), Some(Action::Buttons(1 << 10)));
         assert_eq!(
             dialog.confirmation.as_ref().unwrap().message,
             "Discard unsaved changes?"

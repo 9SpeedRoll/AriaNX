@@ -2,6 +2,17 @@
 // without assuming that libnx granted the requested receive buffer.
 #include <sys/socket.h>
 #include <stdint.h>
+#include <poll.h>
+#include <errno.h>
+
+// Keep the pollfd layout and event constants in the Switch SDK.
+int artemis_tsnx_readable(int fd) {
+    struct pollfd p = {fd, POLLIN, 0};
+    int rc = poll(&p, 1, 0);
+    if (rc < 0) return errno == EINTR ? 0 : -1;
+    if (p.revents & POLLIN) return 1; // drain data before a simultaneous FIN
+    return p.revents & (POLLERR | POLLHUP | POLLNVAL) ? -1 : 0;
+}
 
 static int receive_size(int fd) {
     int bytes = 0;

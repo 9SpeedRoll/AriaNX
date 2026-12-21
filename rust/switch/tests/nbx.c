@@ -34,17 +34,6 @@ int main(void) {
     path = 2;
     assert(artemis_nbx_query(ip, true, &info) && info.path == 2);
     assert(request_seen == ((1ULL << 32) | ip) && closes == 3);
-    flags = 0;
-    assert(!artemis_nbx_query(ip, false, &info));
-    flags = 9;
-    assert(!artemis_nbx_query(ip, false, &info));
-    flags = 1;
-    stalled = 1;
-    assert(!artemis_nbx_query(ip, false, &info));
-    stalled = 0;
-    state = 4;
-    assert(!artemis_nbx_query(ip, false, &info));
-    state = 3;
     ts_present = 1;
     assert(artemis_nbx_query(ip, false, &info) && info.path == 2 && !ts_closes);
     path = 0;

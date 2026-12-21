@@ -30,6 +30,26 @@ impl Target {
         self.check_with(&Desktop::plain(), pinned, cancel)
     }
 
+    /// Explicit address checks may use the saved certificate over a VPN.
+    /// Background status checks never open a relay.
+    pub(crate) fn check_selected_host(&self, cancel: &Cancellation) -> Result<HostStatus> {
+        match self.check_host(cancel) {
+            // Preserve LAN availability and wake behavior. Only retry an
+            // unbound literal route that the active VPN refused to dial directly.
+            Err(err) if err.is::<TunnelOwned>() && self.has_pin()? => {
+                let pinned = self.authenticated(cancel)?;
+                self.route_attempts(cancel, true, |endpoint, inferred| {
+                    if !inferred {
+                        return Err(TunnelOwned.into());
+                    }
+                    let connected = self.connect_saved(endpoint, pinned.clone(), true, cancel)?;
+                    Ok(HostStatus::Ready(connected.address().to_string()))
+                })
+            }
+            result => result,
+        }
+    }
+
     fn check_with<T: Transport + Clone>(
         &self,
         plain: &impl Transport,

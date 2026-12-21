@@ -157,6 +157,9 @@ impl Menu {
     pub fn text<'a>(&'a self, key: &'a str) -> &'a str {
         self.catalog.get(key)
     }
+    pub fn save_reminder(&self) -> Option<&str> {
+        self.discard_prompt().then(|| self.catalog.frontend("Save"))
+    }
     pub fn confirming(&self) -> bool {
         matches!(
             self.modal.as_ref().map(|m| m.rows.as_slice()),

@@ -385,6 +385,10 @@ bool artemis_host_keyboard(const char* title, const char* initial, char* out, si
         return false;
     swkbdConfigMakePresetDefault(&keyboard);
     swkbdConfigSetHeaderText(&keyboard, title);
+    if (strcmp(title, "Wake-on-LAN MAC (blank for Auto)") == 0) {
+        swkbdConfigSetSubText(&keyboard, "12 hex digits, upper or lower case. Colons and hyphens are optional.");
+        swkbdConfigSetGuideText(&keyboard, "AA:BB:CC:DD:EE:FF or AABBCCDDEEFF");
+    }
     swkbdConfigSetInitialText(&keyboard, initial);
     swkbdConfigSetStringLenMax(&keyboard, 254);
     Result result = swkbdShow(&keyboard, out, capacity);

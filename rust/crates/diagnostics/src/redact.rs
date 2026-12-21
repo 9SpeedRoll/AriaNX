@@ -135,3 +135,18 @@ pub(super) fn sanitize(text: &str, bytes: usize) -> String {
     }
     output
 }
+
+#[test]
+fn pc_check_events_survive_without_exposing_private_fields() {
+    for event in [
+        "PC check started",
+        "PC check completed last_stage=saved certificate by name elapsed_ms=1234",
+        "PC check failed last_stage=VPN mapping elapsed_ms=500",
+        "PC check cancel requested last_stage=HTTP transport elapsed_ms=23",
+        "stage=checking PC reply_lost=false cleanup_requested=false result=failed",
+    ] {
+        let line = format!("[INFO] [Stream] Pairing attempt 1 {event}");
+        assert_eq!(sanitize(&line, 512), line);
+    }
+    assert_eq!(sanitize("PC check host=private", 512), "<redacted>");
+}

@@ -341,6 +341,15 @@ impl Menu {
     pub fn waiting(&self) -> bool {
         self.pending.is_some()
     }
+    /// Inline VPN actions commit settings before opening their own dialogs.
+    pub fn resume_mesh(&mut self, status: MeshStatus) -> bool {
+        if !matches!(self.source, Source::Global { page: Page::Mesh, .. }) {
+            return false;
+        }
+        self.closed = false;
+        self.set_mesh_status(status);
+        true
+    }
     pub fn set_mesh_status(&mut self, status: MeshStatus) {
         self.mesh = status;
         if matches!(

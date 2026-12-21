@@ -20,6 +20,7 @@ impl Rect {
 }
 pub(crate) const SIDEBAR_WIDTH: usize = 410;
 pub(crate) const PANEL: Rect = Rect(36, 34, 510, 652);
+pub(crate) const SAVE_CHANGES: Rect = Rect(330, 323, 620, 68);
 pub(crate) const CANCEL: Rect = Rect(330, 409, 298, 68);
 pub(crate) const ACCEPT: Rect = Rect(652, 409, 298, 68);
 pub(crate) const QR: Rect = Rect(860, 184, 368, 368);
@@ -246,7 +247,9 @@ impl Page {
             return cancel.contains(x, y).then_some(Action::Back);
         }
         if self.confirmation.is_some() {
-            return if CANCEL.contains(x, y) {
+            return if self.save_touch && SAVE_CHANGES.contains(x, y) {
+                Some(Action::Buttons(1 << 10))
+            } else if CANCEL.contains(x, y) {
                 Some(Action::Back)
             } else if ACCEPT.contains(x, y) {
                 Some(Action::Confirm)

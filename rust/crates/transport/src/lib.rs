@@ -102,6 +102,7 @@ impl fmt::Display for Error {
 
 #[derive(Clone)]
 pub struct Transport {
+    interrupt: Option<SocketInterrupt>,
     dial_ip: Option<std::net::IpAddr>,
     tls: Option<Arc<ClientConfig>>,
     /// Only a mutually authenticated transport can derive an identity probe.
@@ -116,12 +117,32 @@ impl fmt::Debug for Transport {
     }
 }
 
+/// One operation owns the socket. The UI can wake it without owning a file descriptor.
+#[derive(Clone, Default)]
+pub struct SocketInterrupt(std::sync::Arc<std::sync::Mutex<std::sync::Weak<std::net::TcpStream>>>);
+
+impl SocketInterrupt {
+    pub fn shutdown(&self) {
+        let socket = self.0.lock().unwrap().upgrade();
+        if let Some(socket) = socket {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
 impl Transport {
+    pub fn interruptible(&self, interrupt: SocketInterrupt) -> Self {
+        let mut transport = self.clone();
+        transport.interrupt = Some(interrupt);
+        transport
+    }
+
     /// HTTP only, for unauthenticated discovery and pairing.
     pub fn plain() -> Self {
         Self {
             tls: None,
             paired_pin: None,
+            interrupt: None,
             dial_ip: None,
         }
     }
@@ -131,6 +152,7 @@ impl Transport {
     pub fn paired(client_pem: &[u8], key_pem: &[u8], server_der: &[u8]) -> Result<Self, Error> {
         let pin: Arc<[u8]> = server_der.into();
         Ok(Self {
+            interrupt: None,
             dial_ip: None,
             tls: Some(tls::config(pin.clone(), Some((client_pem, key_pem)))?),
             paired_pin: Some(pin),
@@ -148,6 +170,7 @@ impl Transport {
     pub fn identity_transport(&self) -> Result<Self, Error> {
         let pin = self.paired_pin.clone().ok_or(Error::Credentials)?;
         Ok(Self {
+            interrupt: None,
             dial_ip: None,
             tls: Some(tls::config(pin, None)?),
             paired_pin: None,

@@ -110,7 +110,7 @@ enum Command {
 }
 struct Request {
     command: Command,
-    reply: Sender<Reply>,
+    reply: mpsc::SyncSender<Reply>,
 }
 // A paused UI must never accumulate a queue of whole peer maps.
 struct Update {
@@ -163,12 +163,15 @@ impl RustProvider {
     }
     fn request(&self, command: Command) -> Reply {
         let worker = self.worker.as_ref().ok_or("Tailscale stopped")?;
-        let (reply, rx) = mpsc::channel();
+        let (reply, rx) = mpsc::sync_channel(0);
         worker
             .commands
             .send(Request { command, reply })
             .map_err(|_| "Tailscale worker exited")?;
-        rx.recv().map_err(|_| "Tailscale worker exited")?
+        rx.recv_timeout(Duration::from_secs(3)).map_err(|e| match e {
+            RecvTimeoutError::Timeout => "Tailscale worker timed out",
+            RecvTimeoutError::Disconnected => "Tailscale worker exited",
+        })?
     }
 }
 impl Drop for RustProvider {
@@ -571,7 +574,14 @@ impl Driver {
             };
             match rx.recv_timeout(wait) {
                 Ok(request) => {
-                    let _ = request.reply.send(self.command(request.command, now));
+                    // A timed-out caller cannot own or later release a new relay.
+                    let activating = matches!(&request.command, Command::Activate(..));
+                    let result = self.command(request.command, now);
+                    let activated = activating && result.is_ok();
+                    if request.reply.send(result).is_err() && activated {
+                        self.stop_route();
+                        self.publish_status();
+                    }
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {}
