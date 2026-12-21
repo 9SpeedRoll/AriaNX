@@ -1071,18 +1071,11 @@ mod tests {
         let before = fs::read(&source).unwrap();
         let relay = fs::read(source.with_file_name("relay.nro")).unwrap();
         assert!((0x3000..=1024 * 1024).contains(&relay.len()));
-        assert!(
-            before
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .enumerate()
-                .any(|(i, chunk)| {
-                    *chunk == (relay.len() as u64).to_le_bytes()
-                        && before[(i + 1) * 8..].starts_with(&relay)
-                }),
-            "missing embedded launcher program"
-        );
+        // The menus no longer create shortcuts. The linker can discard the
+        // relay template, but existing compact links must still hand off to
+        // this build. Check the separate relay produced by package.sh.
+        artemis_update::verify_nro(&mut io::Cursor::new(&relay)).unwrap();
+        assert_eq!(relay[0x18..0x1c], (relay.len() as u32).to_le_bytes());
         let compact = Scratch::new("built-compact");
         exercise_relay(&compact.0, &source, &relay);
         let target = create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).unwrap();
