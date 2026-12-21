@@ -739,7 +739,7 @@ fn stale_launch_quit_and_deleted_app_confirmations_are_rejected() {
 fn refreshed_grid_cannot_change_what_the_user_confirmed() {
     use artemis_display::Action;
     // In a manual refresh the prompt can outlive the snapshot used to open it.
-    for (key, running) in [(MINUS, 1), (A, 0), (A, 1), (STICK_R, 0)] {
+    for (key, running) in [(MINUS, 1), (A, 0), (A, 1)] {
         let mut f = Fixture::new();
         f.info.current_game = running;
         let original = f.apps[0].clone();
@@ -784,7 +784,7 @@ fn refreshed_grid_cannot_change_what_the_user_confirmed() {
 
 #[test]
 fn reorder_alone_preserves_the_selected_app_and_uses_current_server_order() {
-    for (key, running) in [(MINUS, 1), (A, 0), (A, 1), (STICK_R, 0)] {
+    for (key, running) in [(MINUS, 1), (A, 0), (A, 1)] {
         let mut f = Fixture::new();
         f.info.current_game = running;
         f.apps[0].uuid = "same".into();
@@ -797,12 +797,6 @@ fn reorder_alone_preserves_the_selected_app_and_uses_current_server_order() {
         let app = f.apps[7].clone();
         let expected = match key {
             MINUS => Effect::Quit { host: 0, app_id: 1 },
-            STICK_R => Effect::Forwarder {
-                host: 0,
-                app,
-                from_favorite: false,
-                standalone: false,
-            },
             _ => Effect::Launch(LaunchAction {
                 host: 0,
                 app,
@@ -825,7 +819,7 @@ fn unknown_or_ambiguous_running_ids_show_an_error_instead_of_a_prompt() {
     assert!(ui.render(f.model()).contains("Invalid application ID."));
     f.info.current_game = 1;
     f.apps.push(f.apps[0].clone());
-    for key in [MINUS, A, STICK_R] {
+    for key in [MINUS, A] {
         ui.input(key, f.model());
         let page = ui.display(f.model(), "");
         assert!(page.confirmation.is_none());
@@ -1252,16 +1246,8 @@ mod graphics {
             assert!(changes > 0);
         }
         ui.touch(Action::Focus(1), m);
-        ui.input(X, m);
-        assert!(matches!(
-            ui.touch(Action::Confirm, m),
-            Some(Effect::Forwarder {
-                host: 1,
-                from_favorite: true,
-                standalone: false,
-                ..
-            })
-        ));
+        assert_eq!(ui.input(X, m), None);
+        assert!(ui.display(m, "").confirmation.is_none());
         assert!(matches!(
             ui.touch(Action::Favorite(0), m),
             Some(Effect::Favorite {
@@ -1347,114 +1333,27 @@ mod graphics {
 }
 
 #[test]
-fn favorite_shortcut_toggles_without_launching_and_rechecks_on_confirm() {
-    use artemis_display::Action;
+fn application_and_favorite_menus_leave_shortcut_creation_to_the_launcher() {
     let mut f = Fixture::new();
     let host = f.hosts.list()[0].clone();
-    let mut app = f.apps[0].clone();
-    app.name = "Back\n\u{202e}".repeat(21);
-    assert!(f.hosts.set_favorite(&host, &app, true));
-    let m = Model {
+    assert!(f.hosts.set_favorite(&host, &f.apps[0], true));
+    let mut grid = Browser::default();
+    grid.connected(0);
+    let mut favorites = Browser::default();
+    let offline = Model {
         apps: None,
         ..f.model()
     };
-    let mut ui = Browser::default();
-    ui.input(ZR, m);
-    assert_eq!(ui.page(), Page::Favorites);
-    let compact = "Compact link    X  Standalone copy";
-    let standalone = "Standalone copy    X  Compact link";
-    for expected in [compact, standalone, compact, standalone] {
-        assert_eq!(ui.input(X, m), None);
-        let text = ui.render(m);
-        assert!(text.contains(expected));
-        assert!(text.lines().all(|line| line.len() <= 78));
-        let prompt = ui.display(m, "").confirmation.unwrap();
-        assert_eq!(prompt.message.lines().count(), 3);
-        assert!(prompt.message.ends_with(expected));
-        assert!(!prompt.message.contains('\u{202e}'));
+    favorites.input(ZR, offline);
+    assert_eq!(favorites.page(), Page::Favorites);
+    for (mut ui, model, key) in [(grid, f.model(), STICK_R), (favorites, offline, X)] {
+        assert_eq!(ui.input(key, model), None);
+        let screen = ui.display(model, "");
+        assert!(screen.confirmation.is_none());
+        assert!(!screen.tabs.iter().any(|t| t == "Create shortcut"));
+        assert!(!screen.footer.contains("Shortcut"));
+        assert!(!ui.render(model).contains("Shortcut"));
     }
-    assert!(matches!(
-        ui.input(A, m),
-        Some(Effect::Forwarder {
-            host: 0,
-            standalone: true,
-            from_favorite: true,
-            ..
-        })
-    ));
-    assert_eq!(ui.input(X, m), None);
-    assert!(ui.render(m).contains(compact));
-    assert!(f.hosts.set_favorite(&host, &app, false));
-    let removed = Model {
-        apps: None,
-        ..f.model()
-    };
-    assert_eq!(ui.input(X, removed), None);
-    assert_eq!(ui.touch(Action::Confirm, removed), None);
-    assert!(ui.display(removed, "").footer.contains("changed"));
-}
-
-#[test]
-fn shortcut_from_app_grid_requires_confirmation_and_rechecks_identity() {
-    use artemis_display::Action;
-    let mut fixture = Fixture::new();
-    let mut ui = Browser::default();
-    ui.connected(0);
-    let model = fixture.model();
-    assert_eq!(ui.input(STICK_R, model), None);
-    let text = ui.render(model);
-    assert!(text.starts_with("AriaNX-Rust\n"));
-    assert!(
-        text.contains("hbmenu shortcut") && text.contains("Compact link    X  Standalone copy")
-    );
-    assert_eq!(ui.input(X, model), None);
-    assert!(ui
-        .render_console(model)
-        .contains("Standalone copy    X  Compact link"));
-    assert_eq!(ui.input(B, model), None);
-    assert!(ui.display(model, "").confirmation.is_none());
-    ui.touch(Action::Focus(4), model);
-    let screen = ui.display(model, "");
-    let tap = screen.hit_test(120, 577).unwrap();
-    assert_eq!(ui.touch(tap, model), None);
-    let dialog = ui.display(model, "").confirmation.unwrap();
-    assert!(screen.title.starts_with("AriaNX-Rust  /  "));
-    assert!(dialog.message.contains("Title 04"));
-    assert!(dialog
-        .message
-        .ends_with("Compact link    X  Standalone copy"));
-    assert_eq!(ui.input(X | A, model), None);
-    assert_eq!(
-        ui.display(model, "").confirmation.unwrap().message,
-        dialog.message
-    );
-    assert_eq!(ui.input(X, model), None);
-    assert_eq!(
-        ui.display(model, "").confirmation.unwrap().message,
-        "Create an hbmenu shortcut?\nTitle 04\nStandalone copy    X  Compact link"
-    );
-    assert_eq!(
-        ui.touch(Action::Confirm, model),
-        Some(Effect::Forwarder {
-            host: 0,
-            from_favorite: false,
-            standalone: true,
-            app: fixture.apps[3].clone()
-        })
-    );
-    ui.input(STICK_R, model);
-    fixture.apps.remove(3);
-    assert_eq!(ui.input(X, fixture.model()), None);
-    assert!(ui.render(fixture.model()).contains("Title 04"));
-    assert_eq!(ui.input(A, fixture.model()), None);
-    assert!(ui.render(fixture.model()).contains("changed"));
-    ui.touch(Action::Focus(0), fixture.model());
-    ui.input(STICK_R, fixture.model());
-    assert!(ui.display(fixture.model(), "").confirmation.is_none());
-    ui.touch(Action::Focus(1), fixture.model());
-    ui.input(STICK_R, fixture.model());
-    fixture.info.paired = false;
-    assert_eq!(ui.input(A, fixture.model()), Some(Effect::Disconnect));
 }
 
 #[test]

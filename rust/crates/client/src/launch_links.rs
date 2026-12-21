@@ -4,7 +4,6 @@
 #[cfg(any(test, target_os = "horizon"))]
 mod relay;
 mod shortcut;
-pub(crate) use shortcut::ShortcutSource;
 pub use shortcut::{create_forwarder, from_forwarder};
 
 use crate::address::Address;

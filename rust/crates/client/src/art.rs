@@ -319,14 +319,6 @@ impl ArtWorker {
         self.fetch = None;
         self.key.clear();
     }
-
-    pub(crate) fn cover(&self, key: &str, app: &App) -> Option<Art> {
-        self.slots
-            .iter()
-            .find(|s| s.key == key && same(&s.app, app))?
-            .art
-            .clone()
-    }
 }
 
 impl Slot {
@@ -505,7 +497,6 @@ mod tests {
         assert!(worker.fetch.is_none());
         assert!(page.rows[0].art.is_some());
         assert!(page.rows[1].art.is_none());
-        assert!(worker.cover(&key("other"), &game).is_none());
         assert!(worker.active.is_none());
     }
 

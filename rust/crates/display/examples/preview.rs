@@ -66,13 +66,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         row.running = false;
     }
     favorites.favorites([4, 3]);
-    favorites.tabs = vec![
-        "Favorites".into(),
-        "Saved hosts".into(),
-        "Create shortcut".into(),
-        "Unstar".into(),
-    ];
-    favorites.footer = "B  Back     A  Launch     X  Shortcut     Y  Unstar".into();
+    favorites.tabs = vec!["Favorites".into(), "Saved hosts".into(), "Unstar".into()];
+    favorites.footer = "B  Back     A  Launch     Y  Unstar".into();
     favorites.selected = 5;
     page.rows.insert(0, Row::new("Profile  720p  /  60 fps"));
     page.applications(false);
@@ -83,7 +78,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Search",
         "Manage profiles",
         "Quit running app",
-        "Create shortcut",
     ]
     .into_iter()
     .map(String::from)

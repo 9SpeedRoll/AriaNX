@@ -19,12 +19,6 @@ impl Console {
         let prior = self.apps.as_ref().ok_or("Connection closed.")?;
         let (host, selected) = match &effect {
             Effect::Launch(action) => (action.host, Some(&action.app)),
-            Effect::Forwarder {
-                host,
-                app,
-                from_favorite: false,
-                ..
-            } => (*host, Some(app)),
             Effect::Quit { host, app_id } => (*host, App::unique(&prior.apps, *app_id)),
             _ => return Err("Unexpected application action".into()),
         };
@@ -48,10 +42,8 @@ impl Console {
         let Some(order) = order.filter(|_| unchanged) else {
             return Err("Host or application changed. Please choose again.".into());
         };
-        match &mut effect {
-            Effect::Launch(action) => action.app.server_order = order,
-            Effect::Forwarder { app, .. } => app.server_order = order,
-            _ => {}
+        if let Effect::Launch(action) = &mut effect {
+            action.app.server_order = order;
         }
         self.dispatch(effect).map(|_| ())
     }

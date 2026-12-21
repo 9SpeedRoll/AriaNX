@@ -32,12 +32,7 @@ fn sidebar(page: Page) -> &'static [(&'static str, u64)] {
             ("Favorites", ZR),
         ],
         Page::ImportSettings => &[("Import settings", 0), ("Saved hosts", B)],
-        Page::Favorites => &[
-            ("Favorites", 0),
-            ("Saved hosts", B),
-            ("Create shortcut", X),
-            ("Unstar", Y),
-        ],
+        Page::Favorites => &[("Favorites", 0), ("Saved hosts", B), ("Unstar", Y)],
         Page::Discovery => &[
             ("Discovered hosts", 0),
             ("Scan again", Y),
@@ -59,7 +54,6 @@ fn sidebar(page: Page) -> &'static [(&'static str, u64)] {
             ("Search", L),
             ("Manage profiles", R),
             ("Quit running app", MINUS),
-            ("Create shortcut", STICK_R),
         ],
         Page::HostSettings => &[
             ("Applications", ZL),
@@ -93,11 +87,6 @@ fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
                 .unwrap_or_else(|| format!("App #{app_id}"));
             format!("Quit this application?\n{name}\nUnsaved work may be lost.")
         }
-        Effect::Forwarder { app, standalone, .. } => format!(
-            "Create an hbmenu shortcut?\n{}\n{}",
-            label(&app.name, 64),
-            super::view::shortcut_mode(*standalone)
-        ),
         Effect::OpenFavorite { app, .. } => {
             let host = prompt.favorite_host.as_deref().map(favorite_host).unwrap_or_default();
             format!("Launch this application?\n{}  /  {}", label(&host, 24), label(&app.name, 34))
@@ -391,12 +380,12 @@ impl Browser {
             Page::ImportSettings => "B  Back     A  Select",
             Page::Hosts if rows.is_empty() => "B  Exit    X  Add    Y  Discover    R  Import settings    -  Settings    ZL  About",
             Page::Hosts => "B  Exit    A  Connect    X  Add    Y  Discover    ZR  Favorites    R  Options    -  Settings    ZL  About",
-            Page::Favorites => "B  Back     A  Launch     X  Shortcut     Y  Unstar",
+            Page::Favorites => "B  Back     A  Launch     Y  Unstar",
             Page::Discovery if self.main_tabs.is_some() => "B  Back     A  Select     X  Add addresses     Y  Scan again",
             Page::Discovery => "B  Back     A  Add host     X  Add addresses     Y  Scan again",
             Page::Applications if screen.rows.get(screen.selected).is_some_and(|row| row.running) =>
-                "B  Disconnect     A  Select     -  Quit app     X  Favorite     Y  Refresh     R3  Shortcut",
-            Page::Applications => "B  Disconnect     A  Select     X  Favorite     Y  Refresh     ZL / ZR  Tabs     R3  Shortcut",
+                "B  Disconnect     A  Select     -  Quit app     X  Favorite     Y  Refresh",
+            Page::Applications => "B  Disconnect     A  Select     X  Favorite     Y  Refresh     ZL / ZR  Tabs",
             Page::HostOptions => "B  Back     A  Select     ZL  Check host     R  New profile     Y  Edit     L  Rename     X  Delete profile",
             Page::HostSettings => "B  Back     A  Select     R  New profile     Y  Edit     L  Rename     X  Delete profile",
         };

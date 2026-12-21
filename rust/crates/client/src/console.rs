@@ -69,7 +69,6 @@ enum Text {
 }
 
 enum Reply {
-    Shortcut,
     Found(Host),
     CheckAdd(Box<Addition>),
     Forgotten(Box<Forgotten>),
@@ -868,7 +867,7 @@ impl Console {
             }
         }
         // A quit that reached the server cannot be undone by pressing B.
-        if pending.cancel.cancelled() && !matches!(result, Ok(Reply::Quit(_) | Reply::Shortcut)) {
+        if pending.cancel.cancelled() && !matches!(result, Ok(Reply::Quit(_))) {
             if self.apps.is_none() {
                 self.watched = None;
             }
@@ -928,7 +927,6 @@ impl Console {
             Reply::Discovered(candidates, subnets) => {
                 self.browser.discovered_with_subnets(candidates, subnets)
             }
-            Reply::Shortcut => self.message = "Created shortcut in the homebrew menu".into(),
             Reply::Checked(index, status) => {
                 self.message = status.label().into();
                 self.browser
@@ -1308,7 +1306,7 @@ impl Console {
             {
                 match effect {
                     Effect::Refresh(_) => return Ok(true),
-                    Effect::Launch(_) | Effect::Quit { .. } | Effect::Forwarder { .. } => {
+                    Effect::Launch(_) | Effect::Quit { .. } => {
                         pending.reload = Reload::Queued(Box::new(effect));
                         self.message = "Loading applications...    B  Cancel".into();
                         return Ok(true);
@@ -1482,40 +1480,6 @@ impl Console {
                 self.open_link(link)?;
             }
             Effect::Profile { host, action } => self.profile(host, action)?,
-            Effect::Forwarder {
-                host,
-                app,
-                from_favorite,
-                standalone,
-            } => {
-                let source = self
-                    .executable
-                    .clone()
-                    .ok_or("Launch from the SD card to create shortcuts")?;
-                let hosts = self.library.hosts.clone();
-                let key = hosts
-                    .list()
-                    .get(host)
-                    .ok_or("Unknown host")?
-                    .credential_id();
-                let cover = self.art.cover(&key, &app);
-                self.start_with(
-                    Cancellation::default(),
-                    "Writing shortcut to SD card...",
-                    move |cancel| {
-                        cancel.check()?;
-                        crate::launch_links::ShortcutSource::new(&source, standalone).create(
-                            Path::new("sdmc:/switch"),
-                            &hosts,
-                            host,
-                            &app,
-                            from_favorite,
-                            cover.as_ref().map(|a| a.pixels()),
-                        )?;
-                        Ok(Reply::Shortcut)
-                    },
-                )?;
-            }
             Effect::Launch(request) => {
                 self.art.clear();
                 let apps = self.apps.as_ref().ok_or("Not connected")?;

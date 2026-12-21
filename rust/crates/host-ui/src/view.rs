@@ -10,14 +10,6 @@ pub(super) fn label(value: &str, width: usize) -> String {
         .collect()
 }
 
-pub(super) fn shortcut_mode(standalone: bool) -> &'static str {
-    if standalone {
-        "Standalone copy    X  Compact link"
-    } else {
-        "Compact link    X  Standalone copy"
-    }
-}
-
 impl Browser {
     /// Plain ASCII with no terminal escape sequences.
     pub fn render(&self, model: Model<'_>) -> String {
@@ -46,12 +38,7 @@ impl Browser {
             }
         }
         if let Some(p) = &self.prompt {
-            let message = match &p.effect {
-                Effect::Forwarder { standalone, .. } => {
-                    format!("{}    {}", p.label, shortcut_mode(*standalone))
-                }
-                _ => label(&p.label, 76),
-            };
+            let message = label(&p.label, 76);
             let _ = writeln!(text, "\n{message}\n\nA Confirm    B Cancel");
             return text;
         }
@@ -171,10 +158,10 @@ impl Browser {
             Page::ImportSettings => "A Select    B Back\n",
             Page::Hosts if rows.is_empty() => "X Add host    Y Discover    R Import settings\n- Settings    ZL About    ZR Favorites    + Exit\n",
             Page::Hosts => "A Connect    X Add host    Y Discover    L Wake    R Host options\n- Settings    ZL About    ZR Favorites    + Exit\n",
-            Page::Favorites => "A Launch    X Shortcut    Y Unstar    B Back\n",
+            Page::Favorites => "A Launch    Y Unstar    B Back\n",
             Page::Discovery => "A Add selected host    X Add addresses    Y Scan again    B Back\n",
             Page::HostOptions => "A Select    B Back    ZL Check host\nR New profile    Y Edit    L Rename    X Delete profile\n",
-            Page::Applications => "A Select    Y Refresh    X Favorite    L Search    - Quit running app\nR Manage profiles    R3 Shortcut    Left/Right Tabs    B Disconnect\n",
+            Page::Applications => "A Select    Y Refresh    X Favorite    L Search    - Quit running app\nR Manage profiles    Left/Right Tabs    B Disconnect\n",
             Page::HostSettings => "A Select    Left/Right Tabs    B Applications\nR New profile    Y Edit    L Rename    X Delete profile\n",
         });
         if !self.notice.is_empty() {

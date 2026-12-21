@@ -228,13 +228,6 @@ pub enum Effect {
         host: usize,
         app: App,
     },
-    Forwarder {
-        host: usize,
-        app: App,
-        from_favorite: bool,
-        /// Copy the entire client for loaders without next-load support.
-        standalone: bool,
-    },
     Launch(LaunchAction),
     Quit {
         host: usize,
@@ -614,19 +607,6 @@ impl Browser {
         self.queue_prompt(model, label, effect, None)
     }
 
-    fn shortcut(&mut self, model: Model<'_>, app: App) -> Option<Effect> {
-        self.prompt(
-            model,
-            format!("hbmenu shortcut? {}", view::label(&app.name, 21)),
-            Effect::Forwarder {
-                host: self.host,
-                app,
-                from_favorite: self.page == Page::Favorites,
-                standalone: false,
-            },
-        )
-    }
-
     fn queue_prompt(
         &mut self,
         model: Model<'_>,
@@ -764,14 +744,11 @@ impl Browser {
                             .as_mut()
                             .is_some_and(|app| app.id == *app_id && s.revalidate(app))
                 }),
-                Effect::OpenFavorite { app, .. } | Effect::Forwarder { app, .. }
-                    if p.favorite_host.is_some() =>
-                {
+                Effect::OpenFavorite { app, .. } if p.favorite_host.is_some() => {
                     let mut matches = host.favorites.iter().filter(|f| f.id == app.id);
                     matches.next().is_some_and(|f| f.selection() == *app)
                         && matches.next().is_none()
                 }
-                Effect::Forwarder { app, .. } => model.apps.is_some_and(|s| s.revalidate(app)),
                 Effect::Launch(action) => model.apps.is_some_and(|s| {
                     let expected = if action.resume { action.app.id } else { 0 };
                     s.info.current_game == expected && s.revalidate(&mut action.app)
@@ -915,16 +892,11 @@ impl Browser {
             }
             return None;
         }
-        if let Some(prompt) = &mut self.prompt {
+        if self.prompt.is_some() {
             if keys & B != 0 {
                 self.prompt = None;
             } else if keys == A {
                 return self.confirm(model);
-            } else if keys == X {
-                // Keep the captured identity and revalidate only on Confirm.
-                if let Effect::Forwarder { standalone, .. } = &mut prompt.effect {
-                    *standalone = !*standalone;
-                }
             }
             return None;
         }
@@ -1022,8 +994,6 @@ impl Browser {
         }
         let row = *rows.get(current)?;
         if let Row::Favorite(host, favorite) = row {
-            // favorite_tab.cpp offers Y to unstar and X to create a shortcut.
-            // Neither action should start pairing or fall through to launch.
             self.host = host;
             let app = favorite.selection();
             if keys & Y != 0 {
@@ -1033,22 +1003,18 @@ impl Browser {
                     on: false,
                 });
             }
-            if keys & (A | X) == 0 {
+            if keys & A == 0 {
                 return None;
             }
             if app.id <= 0 || app.name.trim().is_empty() {
                 self.notice = "Invalid application ID.";
                 return None;
             }
-            return if keys & X != 0 {
-                self.shortcut(model, app)
-            } else {
-                self.prompt(
-                    model,
-                    format!("Launch {}?", view::label(&app.name, 40)),
-                    Effect::OpenFavorite { host, app },
-                )
-            };
+            return self.prompt(
+                model,
+                format!("Launch {}?", view::label(&app.name, 40)),
+                Effect::OpenFavorite { host, app },
+            );
         }
         if self.page == Page::Applications {
             if keys & Y != 0 {
@@ -1061,18 +1027,15 @@ impl Browser {
                 return self.profile(model, ProfileAction::Manage);
             }
             if let Row::App(app) = row {
-                if keys & (A | X | STICK_R) == 0 {
+                if keys & (A | X) == 0 {
                     return None;
                 }
                 if model.apps?.unique_app(app.id).is_none() {
                     self.notice = "Invalid application ID.";
                     return None;
                 }
-                // The list may refresh while the launch or shortcut prompt is open.
+                // The list may refresh while the launch prompt is open.
                 self.focus = Some(app.clone());
-                if keys & STICK_R != 0 {
-                    return self.shortcut(model, app.clone());
-                }
                 if keys & X != 0 {
                     let on = !model.hosts.list()[self.host].is_favorite(app.id);
                     return Some(Effect::Favorite {
@@ -1081,9 +1044,6 @@ impl Browser {
                         on,
                     });
                 }
-            } else if keys & STICK_R != 0 {
-                self.notice = "Select an application first.";
-                return None;
             }
         } else if matches!(self.page, Page::HostSettings | Page::HostOptions) {
             if self.page == Page::HostOptions && keys & ZL != 0 {
