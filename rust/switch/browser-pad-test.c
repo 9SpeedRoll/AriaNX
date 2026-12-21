@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include "forwarder-exit.h"
 
 typedef uint64_t u64;
 typedef uint32_t u32, Result, HidNpadIdType;
@@ -197,6 +198,13 @@ static void joycon_navigation(BrowserPad *input) {
 #endif
 
 int main(void) {
+    const char loader[] = "sphaira 1.0";
+    const u64 forwarder = UINT64_C(0x05446530aca7e000);
+    assert(sphaira_home_forwarder(forwarder, loader, sizeof(loader)));
+    assert(!sphaira_home_forwarder(UINT64_C(0x01006f8002326000), loader, sizeof(loader)));
+    assert(!sphaira_home_forwarder(forwarder, "nx-hbloader", 11));
+    assert(!sphaira_home_forwarder(forwarder, loader, 4));
+    assert(!sphaira_home_forwarder(forwarder, NULL, 0));
     BrowserPad input = {0};
     const u32 cases[][2] = {{0,0}, {4,0}, {5,1}, {6,2}, {7,2}, {8,3}, {17,3}, {18,5}, {22,5}};
     for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {

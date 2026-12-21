@@ -13,6 +13,20 @@
 extern int artemis_main(int argc, const char *const *argv);
 #ifdef ARTEMIS_CLIENT
 extern bool artemis_finish_network(void);
+#include "forwarder-exit.h"
+
+// libnx reads this during appletExit(). Mode 1 requests a normal
+// application exit via ISelfController even for an NRO. Keep the default
+// loader return for hbmenu, updater relaunches and non-forwarder launches.
+extern u32 __nx_applet_exit_mode;
+
+void artemis_user_exit(void) {
+    u64 id = 0;
+    if (appletGetAppletType() == AppletType_Application &&
+        R_SUCCEEDED(svcGetInfo(&id, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)) &&
+        sphaira_home_forwarder(id, envGetLoaderInfo(), envGetLoaderInfoSize()))
+        __nx_applet_exit_mode = 1;
+}
 #endif
 
 // Keep IPC requests bounded. Never substitute pseudo-random data on service failure.

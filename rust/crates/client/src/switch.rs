@@ -13,6 +13,7 @@ use std::ffi::{c_char, CStr, CString};
 const HOME: &str = "sdmc:/switch/AriaNX-Rust";
 
 extern "C" {
+    fn artemis_user_exit();
     fn artemis_suspend_console() -> bool;
     fn artemis_resume_console() -> bool;
     pub(crate) fn artemis_console_ready() -> bool;
@@ -614,6 +615,9 @@ fn run(args: &[u8]) -> i32 {
         };
         let result = input.and_then(|active| {
             if !active {
+                // SAFETY: explicit browser exit on the applet thread. The
+                // updater and OS shutdown take separate paths.
+                unsafe { artemis_user_exit() };
                 return Ok(false);
             }
             dispatch(&mut window, &mut ui, logging.as_mut(), &mut debug)
