@@ -74,7 +74,7 @@ link_program() {
             --end-group "$gcc/crtend.o" "$gcc/crtn.o" -o "$program.elf"
     else
         "$arm-gcc" "${cflags[@]}" "-specs=$nx/switch.specs" "$program.o" "$@" \
-            -Wl,--start-group "$archive" "${artemis_libs[@]}" "-L$nx/lib" -lnx -Wl,--end-group -o "$program.elf"
+            -Wl,--start-group "$archive" "${artemis_libs[@]}" "-L$nx/lib" -lnx -lm -Wl,--end-group -o "$program.elf"
     fi
 }
 
