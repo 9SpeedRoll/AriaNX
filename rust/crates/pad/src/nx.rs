@@ -1,8 +1,8 @@
 use crate::{sample::hid::Raw, Backend, Pads, Peripherals, Sample, TouchSnapshot};
 use artemis_input::{ConsoleSample, Motors, MAX_CONTROLLERS};
 use std::{
+    cell::Cell,
     marker::PhantomData,
-    rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -21,8 +21,9 @@ extern "C" {
 
 static OPEN: AtomicBool = AtomicBool::new(false);
 
-/// Owns the shim's single HID state. Never move it or share it across threads.
-pub struct Libnx(PhantomData<Rc<()>>);
+/// Single owner, Send but not Sync. The UI opens and closes the shim.
+/// A scoped worker can borrow it exclusively while the UI presents.
+pub struct Libnx(PhantomData<Cell<()>>);
 pub type SwitchPads = Pads<Libnx>;
 
 impl Pads<Libnx> {
@@ -44,7 +45,7 @@ impl Pads<Libnx> {
 
 impl Backend for Libnx {
     fn start_console_motion(&mut self) -> bool {
-        // SAFETY: Libnx exclusively owns HID on the UI thread.
+        // SAFETY: The sampler holds exclusive access to the shim.
         unsafe { artemis_pad_console_start() != 0 }
     }
     fn read_console_motion(&mut self) -> Option<ConsoleSample> {
@@ -54,7 +55,7 @@ impl Backend for Libnx {
         (unsafe { artemis_pad_console_read(&mut sample) } != 0).then_some(sample)
     }
     fn stop_console_motion(&mut self) {
-        // SAFETY: the UI-thread owner is the only caller. Stop is idempotent.
+        // SAFETY: the exclusive owner is the only caller. Stop is idempotent.
         unsafe { artemis_pad_console_stop() }
     }
     fn peripherals(&mut self) -> Peripherals {
@@ -67,7 +68,7 @@ impl Backend for Libnx {
     }
     fn previous_touch(&self, index: u32) -> Option<TouchSnapshot> {
         let mut snapshot = TouchSnapshot::default();
-        // SAFETY: The Libnx guard owns this UI-thread snapshot until the next poll.
+        // SAFETY: The Libnx guard owns this exclusive snapshot until the next poll.
         (unsafe { artemis_pad_previous_touch(index, &mut snapshot) } != 0).then_some(snapshot)
     }
     fn sample(&mut self, out: &mut [Sample; MAX_CONTROLLERS]) -> usize {

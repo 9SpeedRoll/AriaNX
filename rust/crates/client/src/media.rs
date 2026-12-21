@@ -1,12 +1,12 @@
 //! Switch playback loop. Only the application thread acquires the default
-//! window, touches HID or submits decoded pictures to the GPU.
+//! window or submits pictures. HID is lent exclusively during video work.
 use crate::{
     connection::{Command, Connection, Discard, Request},
     control::{Connected, Result},
     controls::{Outcome, StreamMenu},
     desktop::Desktop,
     layer::Layer,
-    lifecycle::{before_present, FrameStop, InputState, VideoGate},
+    lifecycle::{before_present, gameplay, FrameStop, InputState, VideoGate},
     logging::{Logging, Severity, StreamWaits},
     playing_input::PlayingInput,
     switch::Window,
@@ -87,6 +87,7 @@ impl Video {
         scale: ScaleMode,
         transform: DisplayTransform,
         input_due: Option<Instant>,
+        lane: &gameplay::Lane<'_, artemis_pad::Libnx>,
     ) -> Result<Progress> {
         let p = &menu.live().profile;
         if self.low_latency != Some(p.low_latency_pacing) {
@@ -120,7 +121,9 @@ impl Video {
             {
                 return true;
             }
-            interrupted = before_present(crate::lifecycle::poll(), || connection.can_present());
+            interrupted = before_present(lane.applet(crate::lifecycle::poll), || {
+                connection.can_present()
+            });
             if interrupted.is_some() {
                 return false;
             }
@@ -154,7 +157,7 @@ impl Video {
         // Decoding, composing an edited overlay on an idle stream and CPU
         // download can each outlive the loop's initial foreground check.
         let check = || {
-            before_present(crate::lifecycle::poll(), || {
+            before_present(lane.applet(crate::lifecycle::poll), || {
                 connection.can_present() && self.player.can_redraw(picture)
             })
         };
@@ -206,9 +209,9 @@ impl Video {
             // This upload belongs to the display, not the decoder generation.
             // A generation reset must not consume a dirty overlay without
             // applying it to the next picture on this same display.
-            if let Some(reason) =
-                before_present(crate::lifecycle::poll(), || connection.can_present())
-            {
+            if let Some(reason) = before_present(lane.applet(crate::lifecycle::poll), || {
+                connection.can_present()
+            }) {
                 return Ok(Progress::Interrupted(reason));
             }
             display
@@ -396,7 +399,7 @@ pub fn play(
     let library = ui.library_mut();
     let mut system = StreamSystem::new(library.settings.global.overlay_system_button);
     let mut gate = VideoGate::default();
-    let mut hid_clock = crate::lifecycle::GameplayClock::new(library.settings.global.input_poll_hz);
+    let hz = library.settings.global.input_poll_hz;
     let mut pads = PlayingInput::open(&library.settings, &profile)?;
     let mut menu = StreamMenu::from_preferences(&library.settings, preferences, host);
     menu.set_initial_rotation(pads.transform.rotation);
@@ -478,239 +481,286 @@ pub fn play(
         println!("\x1b[2J\x1b[H{status}\nL + R + Minus + Plus  Disconnect");
     }
     let mut background = false;
-    let outcome: Result<End> = (|| loop {
-        match crate::lifecycle::poll() {
-            crate::lifecycle::Action::Continue => (),
-            crate::lifecycle::Action::Disconnect => {
-                // The host may still accept a launch while the owner is
-                // stopping. Decide after join, separately from B / Cancel.
-                background = true;
-                break Ok(End::Refresh);
+    let play = |lane: &gameplay::Lane<'_, artemis_pad::Libnx>, active: bool| -> Result<End> {
+        loop {
+            let mut lease = lane.claim();
+            let report = std::mem::take(&mut lease.report);
+            if measure {
+                video.waits.gameplay(&report);
             }
-            crate::lifecycle::Action::Exit => break Ok(End::Exit),
-        }
-        // The browser's applet loop is suspended during play. Keep link
-        // changes flowing to the provider worker, including input-only mode.
-        let due = network_tick.elapsed() >= Duration::from_secs(2);
-        if let Some(snapshot) = network.poll(due) {
-            let started = measure.then(Instant::now);
-            crate::switch::apply_network(ui, snapshot);
-            if let Some(start) = started {
-                video.waits.network(start.elapsed());
-            }
-        }
-        if due {
-            network_tick = Instant::now();
-            #[cfg(feature = "switch-remote")]
-            if let Some(log) = logging {
-                log.netbird_pump(ui.library_mut());
-            }
-        }
-        if connection.host_ended()? {
-            break Ok(End::Refresh);
-        }
-        if connection.finished() {
-            break Err("Stream startup or input failed".into());
-        }
-        if let Some(audio) = &control {
-            if audio.shutdown_requested() {
-                break Err("Audio device failed".into());
-            }
-            audio.set_volume(volume(&menu.live().profile));
-        }
-        let now = epoch.elapsed().as_millis() as u64;
-        let output = mode();
-        video
-            .virtual_controls
-            .sync(&mut pads, output, menu.live().profile.pointer_mode)?;
-        let visible = input_only
-            || video
-                .retained
-                .as_ref()
-                .is_some_and(|f| video.player.can_redraw(f));
-        // Only throttle gameplay reads. Startup, recovery, overlay and
-        // teardown bypass the clock. Presentation still runs every pass.
-        let skipped_input =
-            connected && visible && !menu.visible() && !hid_clock.due(epoch.elapsed());
-        if skipped_input {
-            pads.flush_release(|packet| connection.send(Command::Input(packet)));
-            // Input-only sessions have no video pump or frame timeout.
-            if input_only {
-                std::thread::sleep(Duration::from_millis(4));
-                continue;
-            }
-        } else {
-            let sampled_at = measure.then(|| epoch.elapsed());
-            let mut capture = pads.sample(now);
-            let Some(server) = connection.server_info() else {
-                if gate.sample(false, capture.cancel, capture.quit) == InputState::Cancel {
+            let gameplay::State {
+                pads,
+                clock: hid_clock,
+                ..
+            } = &mut *lease;
+            let pads = &mut **pads;
+            match crate::lifecycle::poll() {
+                crate::lifecycle::Action::Continue => (),
+                crate::lifecycle::Action::Disconnect => {
+                    // The host may still accept a launch while the owner is
+                    // stopping. Decide after join, separately from B / Cancel.
+                    background = true;
                     break Ok(End::Refresh);
                 }
-                if let Some(screen) = &mut input_screen {
-                    if !screen.starting(status) {
-                        break Ok(End::Exit);
-                    }
+                crate::lifecycle::Action::Exit => break Ok(End::Exit),
+            }
+            // The browser's applet loop is suspended during play. Keep link
+            // changes flowing to the provider worker, including input-only mode.
+            let due = network_tick.elapsed() >= Duration::from_secs(2);
+            if let Some(snapshot) = network.poll(due) {
+                let started = measure.then(Instant::now);
+                crate::switch::apply_network(ui, snapshot);
+                if let Some(start) = started {
+                    video.waits.network(start.elapsed());
                 }
-                std::thread::sleep(Duration::from_millis(8));
-                continue;
-            };
-            if !connected {
-                menu.install_negotiated_info(server);
-                connected = true;
+            }
+            if due {
+                network_tick = Instant::now();
+                #[cfg(feature = "switch-remote")]
                 if let Some(log) = logging {
-                    log.stream(Severity::Info, "Stream connected");
-                }
-                last_frame = Instant::now();
-                if let Some(screen) = &mut input_screen {
-                    screen.first = true;
+                    log.netbird_pump(ui.library_mut());
                 }
             }
-            let state = gate.sample(visible, capture.cancel, capture.quit);
-            let gameplay = state == InputState::Ready
-                && menu.gameplay_focus()
-                && !capture.quit
-                && !capture.overlay
-                && !capture.mouse;
-            match system.tick(now, menu.live().guide_system, gameplay) {
-                Some(Shortcut::Overlay) => capture.overlay = true,
-                Some(Shortcut::Guide) => pads.pulse_guide(now),
-                None => (),
+            if connection.host_ended()? {
+                break Ok(End::Refresh);
             }
-            if measure {
-                video
-                    .waits
-                    .hid(sampled_at.filter(|_| gameplay && !capture.overlay && !capture.mouse));
+            if connection.finished() {
+                break Err("Stream startup or input failed".into());
             }
-            if state == InputState::Ready {
-                if capture.overlay || capture.mouse {
-                    system.pause();
+            if let Some(audio) = &control {
+                if audio.shutdown_requested() {
+                    break Err("Audio device failed".into());
                 }
-                let frame = video
-                    .display
+                audio.set_volume(volume(&menu.live().profile));
+            }
+            let now = epoch.elapsed().as_millis() as u64;
+            let output = mode();
+            video
+                .virtual_controls
+                .sync(pads, output, menu.live().profile.pointer_mode)?;
+            let visible = input_only
+                || video
+                    .retained
                     .as_ref()
-                    .map(|(_, size, _)| *size)
-                    .unwrap_or_default();
-                match menu.frame(&mut pads, capture, &connection, now, frame, screen(output)) {
-                    Outcome::Disconnect { quit } => {
-                        break Ok(if quit && !input_only {
-                            End::Quit
-                        } else {
-                            End::Refresh
-                        })
-                    }
-                    Outcome::Exit => break Ok(End::Exit),
-                    Outcome::Continue => (),
-                }
-                if !menu.gameplay_focus() {
-                    video.waits.hid(None);
-                    system.pause();
-                }
-                if menu.take_applet_returned() {
-                    crate::lifecycle::network::interrupt();
-                    video.waits.hid(None);
-                    last_frame = Instant::now();
-                    continue;
-                }
-                if let Some(device) = &mut input_screen {
-                    if !connection.can_present() {
-                        continue;
-                    }
-                    if !device.update(&mut video.layer, &mut menu, output) {
-                        break Ok(End::Exit);
-                    }
+                    .is_some_and(|f| video.player.can_redraw(f));
+            // Only throttle gameplay reads. Startup, recovery, overlay and
+            // teardown bypass the clock. Presentation still runs every pass.
+            let returned = report.capture.filter(|capture| visible || capture.quit);
+            let skipped_input = returned.is_none()
+                && connected
+                && visible
+                && !menu.visible()
+                && !hid_clock.due(epoch.elapsed());
+            if skipped_input {
+                pads.flush_release(|packet| connection.send(Command::Input(packet)));
+                // Input-only sessions have no video pump or frame timeout.
+                if input_only {
                     std::thread::sleep(Duration::from_millis(4));
                     continue;
                 }
             } else {
-                if state == InputState::Cancel {
-                    break Ok(End::Refresh);
-                }
-                if state == InputState::Release {
-                    menu.suspend_input(&mut pads);
-                }
-                pads.flush_release(|packet| connection.send(Command::Input(packet)));
-            }
-        }
-        if now >= next_sample {
-            next_sample = now.saturating_add(artemis_benchmark::SAMPLE_INTERVAL_MS);
-            video.player.connection_status(connection.status());
-            if let Some(probe) = video.player.diagnostic_probe() {
-                connection.send(Command::Telemetry(probe));
-            }
-            menu.set_video_codec(video.player.negotiated_codec());
-            let metrics = video.player.metrics();
-            video.hud.observe(now, &metrics);
-            let mut runtime = metrics.runtime();
-            runtime.operation_mode = match output {
-                Mode::Handheld => OperationMode::Handheld,
-                Mode::Docked => OperationMode::Docked,
-            };
-            menu.observe_with_link(
-                now,
-                &metrics.snapshot,
-                &runtime,
-                metrics
-                    .device
-                    .map_or(artemis_benchmark::Link::Unknown, |d| d.link),
-            );
-            if let Some(log) = logging.filter(|log| log.enabled()) {
-                if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
-                    log.telemetry_with_waits(
-                        &sample,
-                        connection.take_input_dwell_us(),
-                        video.waits.take(sample.elapsed),
-                    );
-                }
-            }
-        }
-        let input_due = hid_clock
-            .deadline()
-            .filter(|_| connected && visible && !menu.visible())
-            .map(|due| epoch + due);
-        let progress = video.pump(
-            &connection,
-            &mut menu,
-            output,
-            pads.mode,
-            pads.transform,
-            input_due.filter(|_| skipped_input),
-        )?;
-        match progress {
-            Progress::Interrupted(FrameStop::Exit) => break Ok(End::Exit),
-            Progress::Interrupted(FrameStop::Disconnect) => {
-                background = true;
-                break Ok(End::Refresh);
-            }
-            _ if !connection.can_present() => continue,
-            Progress::Presented => last_frame = Instant::now(),
-            Progress::InputDue(deadline) => {
-                if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-                    std::thread::sleep(remaining);
-                }
-            }
-            Progress::Waiting | Progress::Interrupted(FrameStop::Stale) => {
-                if last_frame.elapsed() > Duration::from_secs(15) {
-                    match crate::lifecycle::poll() {
-                        crate::lifecycle::Action::Exit => break Ok(End::Exit),
-                        crate::lifecycle::Action::Disconnect => {
-                            background = true;
-                            break Ok(End::Refresh);
-                        }
-                        crate::lifecycle::Action::Continue if !connection.can_present() => continue,
-                        crate::lifecycle::Action::Continue => {
-                            break Err("Video stopped arriving".into())
+                let sampled_at = measure.then(|| epoch.elapsed());
+                let mut capture = returned.unwrap_or_else(|| pads.sample(now));
+                let Some(server) = connection.server_info() else {
+                    if gate.sample(false, capture.cancel, capture.quit) == InputState::Cancel {
+                        break Ok(End::Refresh);
+                    }
+                    if let Some(screen) = &mut input_screen {
+                        if !screen.starting(status) {
+                            break Ok(End::Exit);
                         }
                     }
+                    std::thread::sleep(Duration::from_millis(8));
+                    continue;
+                };
+                if !connected {
+                    menu.install_negotiated_info(server);
+                    connected = true;
+                    if let Some(log) = logging {
+                        log.stream(Severity::Info, "Stream connected");
+                    }
+                    last_frame = Instant::now();
+                    if let Some(screen) = &mut input_screen {
+                        screen.first = true;
+                    }
                 }
-                let budget = input_due.map_or(Duration::from_millis(2), |deadline| {
-                    deadline
-                        .saturating_duration_since(Instant::now())
-                        .min(Duration::from_millis(4))
+                let state = gate.sample(visible, capture.cancel, capture.quit);
+                let gameplay = state == InputState::Ready
+                    && menu.gameplay_focus()
+                    && !capture.quit
+                    && !capture.overlay
+                    && !capture.mouse;
+                match system.tick(now, menu.live().guide_system, gameplay) {
+                    Some(Shortcut::Overlay) => capture.overlay = true,
+                    Some(Shortcut::Guide) => pads.pulse_guide(now),
+                    None => (),
+                }
+                if measure && returned.is_none() {
+                    video
+                        .waits
+                        .hid(sampled_at.filter(|_| gameplay && !capture.overlay && !capture.mouse));
+                }
+                if state == InputState::Ready {
+                    if returned.is_some() {
+                        menu.accept_gameplay(&report);
+                    }
+                    if capture.overlay || capture.mouse {
+                        system.pause();
+                    }
+                    let frame = video
+                        .display
+                        .as_ref()
+                        .map(|(_, size, _)| *size)
+                        .unwrap_or_default();
+                    match menu.frame(pads, capture, &connection, now, frame, screen(output)) {
+                        Outcome::Disconnect { quit } => {
+                            break Ok(if quit && !input_only {
+                                End::Quit
+                            } else {
+                                End::Refresh
+                            })
+                        }
+                        Outcome::Exit => break Ok(End::Exit),
+                        Outcome::Continue => (),
+                    }
+                    if !menu.gameplay_focus() {
+                        video.waits.hid(None);
+                        system.pause();
+                    }
+                    if menu.take_applet_returned() {
+                        crate::lifecycle::network::interrupt();
+                        video.waits.hid(None);
+                        last_frame = Instant::now();
+                        continue;
+                    }
+                    if let Some(device) = &mut input_screen {
+                        if !connection.can_present() {
+                            continue;
+                        }
+                        if !device.update(&mut video.layer, &mut menu, output) {
+                            break Ok(End::Exit);
+                        }
+                        std::thread::sleep(Duration::from_millis(4));
+                        continue;
+                    }
+                } else {
+                    if state == InputState::Cancel {
+                        break Ok(End::Refresh);
+                    }
+                    if state == InputState::Release {
+                        menu.suspend_input(pads);
+                    }
+                    pads.flush_release(|packet| connection.send(Command::Input(packet)));
+                }
+            }
+            if now >= next_sample {
+                next_sample = now.saturating_add(artemis_benchmark::SAMPLE_INTERVAL_MS);
+                video.player.connection_status(connection.status());
+                if let Some(probe) = video.player.diagnostic_probe() {
+                    connection.send(Command::Telemetry(probe));
+                }
+                menu.set_video_codec(video.player.negotiated_codec());
+                let metrics = video.player.metrics();
+                video.hud.observe(now, &metrics);
+                let mut runtime = metrics.runtime();
+                runtime.operation_mode = match output {
+                    Mode::Handheld => OperationMode::Handheld,
+                    Mode::Docked => OperationMode::Docked,
+                };
+                menu.observe_with_link(
+                    now,
+                    &metrics.snapshot,
+                    &runtime,
+                    metrics
+                        .device
+                        .map_or(artemis_benchmark::Link::Unknown, |d| d.link),
+                );
+                if let Some(log) = logging.filter(|log| log.enabled()) {
+                    if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
+                        log.telemetry_with_waits(
+                            &sample,
+                            connection.take_input_dwell_us(),
+                            video.waits.take(sample.elapsed),
+                        );
+                    }
+                }
+            }
+            let input_due = hid_clock
+                .deadline()
+                .filter(|_| connected && visible && !menu.visible())
+                .map(|due| epoch + due);
+            let scale = pads.mode;
+            let transform = pads.transform;
+            let window = input_due
+                .filter(|_| active && menu.can_lend_input() && connection.can_present())
+                .map(|_| gameplay::Window {
+                    features: connection.features().unwrap_or_default(),
+                    frame: video
+                        .display
+                        .as_ref()
+                        .map(|(_, size, _)| *size)
+                        .unwrap_or_default(),
+                    screen: screen(output),
                 });
-                video.player.wait_for_video(budget);
+            lane.lend(lease, window);
+            let progress = video.pump(
+                &connection,
+                &mut menu,
+                output,
+                scale,
+                transform,
+                input_due.filter(|_| skipped_input && window.is_none()),
+                lane,
+            )?;
+            let reclaimed = lane.claim();
+            let sampled = reclaimed.report.count > 0;
+            drop(reclaimed);
+            match progress {
+                Progress::Interrupted(FrameStop::Exit) => break Ok(End::Exit),
+                Progress::Interrupted(FrameStop::Disconnect) => {
+                    background = true;
+                    break Ok(End::Refresh);
+                }
+                _ if !connection.can_present() => continue,
+                Progress::Presented => last_frame = Instant::now(),
+                Progress::InputDue(deadline) => {
+                    if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                        std::thread::sleep(remaining);
+                    }
+                }
+                Progress::Waiting | Progress::Interrupted(FrameStop::Stale) => {
+                    if last_frame.elapsed() > Duration::from_secs(15) {
+                        match crate::lifecycle::poll() {
+                            crate::lifecycle::Action::Exit => break Ok(End::Exit),
+                            crate::lifecycle::Action::Disconnect => {
+                                background = true;
+                                break Ok(End::Refresh);
+                            }
+                            crate::lifecycle::Action::Continue if !connection.can_present() => {
+                                continue
+                            }
+                            crate::lifecycle::Action::Continue => {
+                                break Err("Video stopped arriving".into())
+                            }
+                        }
+                    }
+                    if sampled {
+                        continue;
+                    }
+                    let budget = input_due.map_or(Duration::from_millis(2), |deadline| {
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .min(Duration::from_millis(4))
+                    });
+                    video.player.wait_for_video(budget);
+                }
             }
         }
-    })();
+    };
+    let outcome = {
+        let (live, send) = connection.gameplay_port();
+        gameplay::run(&mut pads, epoch, hz, !input_only, live, send, play)
+    };
     // Release the borrow before teardown, even if a service read is stalled.
     drop(network);
     system.pause();

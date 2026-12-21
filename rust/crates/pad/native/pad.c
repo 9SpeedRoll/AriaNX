@@ -1,5 +1,5 @@
-// The app owns HID, padConfigureInput and appletMainLoop. All calls here
-// run on its UI thread, including queued rumble and motion feedback.
+// One exclusive sampler. The UI opens/closes it and handles feedback.
+// During presentation a scoped worker can borrow the entire sampler.
 #include <switch.h>
 #include <string.h>
 #include <stddef.h>
@@ -51,7 +51,7 @@ static u32 generation;
 static bool touch_enabled, mouse_enabled, keyboard_enabled;
 static bool mouse_seen, keyboard_seen, touch_seen;
 static u64 mouse_last, keyboard_last, touch_last;
-// One UI-thread owner. Keep libnx's 17 large touch records off the stack.
+// One exclusive owner. Keep libnx's 17 large touch records off the stack.
 static HidTouchScreenState screens[17];
 static size_t earlier_touches;
 

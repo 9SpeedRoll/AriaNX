@@ -61,6 +61,21 @@ impl StreamWaits {
         self.previous_hid = sample;
     }
 
+    pub(crate) fn gameplay(&mut self, report: &crate::lifecycle::gameplay::Report) {
+        if report.count > 0 {
+            self.hid(Some(report.first));
+            self.polls += report.count - 1;
+            self.previous_hid = Some(report.last);
+            if report.count > 1 {
+                self.hid_gap_us = Some(
+                    self.hid_gap_us
+                        .unwrap_or(0)
+                        .max(report.max_gap.as_micros() as u64),
+                );
+            }
+        }
+    }
+
     pub(crate) fn conversion(&mut self, duration: std::time::Duration) {
         let us = duration.as_micros() as u64;
         self.conversion_us = Some(self.conversion_us.unwrap_or(0).max(us));

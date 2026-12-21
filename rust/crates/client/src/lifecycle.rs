@@ -2,6 +2,7 @@
 //! batch, before sampling controls or submitting a frame. Stopping the session
 //! still follows the ordinary release, join and GPU retirement path.
 
+pub(crate) mod gameplay;
 pub(crate) mod network;
 
 pub(crate) struct GameplayClock {

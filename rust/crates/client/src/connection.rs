@@ -1,5 +1,5 @@
 //! Dedicated owner for Moonlight. Keep all calls, including stop, on this
-//! thread. GPU work and HID sampling stay on the application thread.
+//! thread. Gameplay borrows only a nonblocking queue endpoint.
 use crate::{
     control::{Connected, Result, Transport},
     launch::Launch,
@@ -447,6 +447,25 @@ impl Connection {
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     pub(crate) fn take_input_dwell_us(&self) -> Option<u64> {
         self.commands.as_ref()?.stats.take_input_us()
+    }
+
+    // Borrow only the FIFO and the disconnect signal. The event receiver
+    // stays on the UI thread and stop cannot drop the sender until join.
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    pub(crate) fn gameplay_port(
+        &self,
+    ) -> (
+        impl Fn() -> bool + Send + '_,
+        impl Fn(Input) -> bool + Send + '_,
+    ) {
+        let lost = &self.lost;
+        let tx = self.commands.as_ref();
+        (
+            move || lost.get().is_none(),
+            move |packet| {
+                lost.get().is_none() && tx.is_some_and(|tx| tx.offer(Command::Input(packet)))
+            },
+        )
     }
 
     pub fn send(&self, command: Command) -> bool {

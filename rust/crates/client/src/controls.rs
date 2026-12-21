@@ -82,6 +82,10 @@ pub enum Outcome {
     Exit,
 }
 
+struct Submitted {
+    open: Option<Page>,
+}
+
 pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     host: Connected<T>,
     catalog: Option<std::rc::Rc<crate::localized::Catalog>>,
@@ -89,6 +93,7 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     owner: Option<u32>,
     changes: Vec<Action>,
     opening: bool,
+    gameplay_submitted: Option<Submitted>,
     initial_rotation: Option<Rotation>,
     cursor: Option<[i32; 2]>,
     wait_neutral: bool,
@@ -144,6 +149,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             owner: None,
             changes: vec![],
             opening: false,
+            gameplay_submitted: None,
             initial_rotation: None,
             cursor: None,
             wait_neutral: false,
@@ -391,6 +397,25 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         input.pause_gameplay();
     }
 
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn can_lend_input(&self) -> bool {
+        !self.visible() && !self.wait_neutral && !self.opening && self.outcome == Outcome::Continue
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn accept_gameplay(&mut self, report: &crate::lifecycle::gameplay::Report) {
+        self.gameplay_submitted = report.submitted.then_some(Submitted {
+            open: match report.gesture {
+                Some(Gesture::OpenOverlay) => Some(Page::Quick),
+                Some(Gesture::ShowKeyboard) => Some(Page::Keyboard),
+                _ => None,
+            },
+        });
+        self.touch_seen |= report.touch;
+        self.motion_queued |= report.motion;
+        self.button_queued |= report.button;
+    }
+
     /// Consume one capture from PlayingInput::sample. Do not submit again.
     pub fn frame<B: Backend>(
         &mut self,
@@ -404,6 +429,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         if self.outcome != Outcome::Continue {
             return self.outcome;
         }
+        let submitted = self.gameplay_submitted.take();
         if let Some(rotation) = self.initial_rotation.take() {
             let t = input.transform;
             input.set_view(
@@ -474,8 +500,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.apply(effects, input, q, now);
         let was_visible = self.visible();
         let gameplay_keyboard = self.view.gameplay_keyboard();
-        if !was_visible || gameplay_keyboard {
-            let mut open = None;
+        let mut open = None;
+        if let Some(done) = submitted {
+            open = done.open;
+        } else if !was_visible || gameplay_keyboard {
             self.touch_seen |= input.peripherals().touch_count != 0;
             input.submit(
                 now,
@@ -499,10 +527,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                     _ => {}
                 },
             );
-            if let Some(page) = open.filter(|_| !gameplay_keyboard) {
-                self.show(page);
-                self.begin_overlay(input, now);
-            }
+        }
+        // Both input paths open after processing the triggering sample.
+        if let Some(page) = open.filter(|_| !was_visible) {
+            self.show(page);
+            self.begin_overlay(input, now);
         }
         if was_visible {
             if !gameplay_keyboard {

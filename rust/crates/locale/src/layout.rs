@@ -67,11 +67,24 @@ const TOP: [Key; 10] = [Q, W, E, R, T, Y, U, I, O, P];
 const MIDDLE: [Key; 9] = [A, S, D, F, G, H, J, K, L];
 const BOTTOM: [Key; 7] = [Z, X, C, V, B, N, M];
 
+// Leave the letter, digit and modifier touch targets in place.
+fn function_row(delete: bool) -> Vec<Button> {
+    let mut row = FUNCTION_KEYS.map(|k| Button::key(k, 56.)).to_vec();
+    for key in row.iter_mut().step_by(4) {
+        key.margin_right = 12.;
+    }
+    row.extend([Home, End, PageUp, PageDown].map(|key| Button::key(key, 70.)));
+    if delete {
+        row.push(Button::key(Delete, 74.));
+    }
+    row
+}
+
 fn compact_rows(numbers: bool) -> Vec<Vec<Button>> {
     let (first, second) = if numbers {
         let mut row = characters(&NUMBER_KEYS, 73.7);
         row.extend(characters(&[Oem5], 73.7));
-        (characters(&FUNCTION_KEYS, 67.3), row)
+        (function_row(false), row)
     } else {
         (characters(&TOP, 90.), characters(&MIDDLE, 90.))
     };
@@ -107,11 +120,7 @@ fn compact_rows(numbers: bool) -> Vec<Vec<Button>> {
 }
 
 fn full_rows(ansi: bool) -> Vec<Vec<Button>> {
-    let mut functions = FUNCTION_KEYS.map(|k| Button::key(k, 74.)).to_vec();
-    functions.push(Button::key(Delete, 74.));
-    for key in functions.iter_mut().step_by(4) {
-        key.margin_right = 15.;
-    }
+    let functions = function_row(true);
     let mut digits = characters(&NUMBER_KEYS, 74.);
     digits.extend(characters(&[Minus, Plus], 74.));
     digits.push(Button::key(Backspace, 120.));

@@ -6,7 +6,7 @@ macro_rules! key_table {
         #[repr(u8)]
         pub enum Key { $( $key = $code, )+ }
         impl Key {
-            pub const ALL: [Self;78] = [$( Self::$key, )+];
+            pub const ALL: [Self;82] = [$( Self::$key, )+];
             pub fn code(self)->u8{self as u8}
             pub(crate) fn english(self)->[&'static str;3]{
                 match self { $( Self::$key => $legend, )+ }
@@ -75,6 +75,10 @@ F10 = 0x79 => ["F10","F10",""],
 F11 = 0x7A => ["F11","F11",""],
 F12 = 0x7B => ["F12","F12",""],
 Tab = 0x09 => ["Tab","Tab",""],
+Home = 0x24 => ["Home","Home",""],
+End = 0x23 => ["End","End",""],
+PageUp = 0x21 => ["PgUp","PgUp",""],
+PageDown = 0x22 => ["PgDn","PgDn",""],
 Delete = 0x2E => ["Delete","Delete",""],
 Oem1 = 0xBA => [";",":",""],
 Oem2 = 0xBF => ["/","?",""],

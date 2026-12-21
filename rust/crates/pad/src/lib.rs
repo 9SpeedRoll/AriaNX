@@ -1,4 +1,4 @@
-//! UI-thread adapter between artemis-input and the stream owner's input queue.
+//! Single-owner adapter between artemis-input and the stream owner's input queue.
 //! The Switch build links native/pad.c at final link. No C build on desktop.
 use artemis_input::{self as input, Event, Motors, Pad, Sensor, MAX_CONTROLLERS};
 use artemis_stream::{self as stream, Input};

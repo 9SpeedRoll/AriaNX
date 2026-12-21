@@ -385,6 +385,19 @@ fn key_packets(r: &Rig) -> Vec<(u16, bool)> {
         .collect()
 }
 
+#[test]
+fn every_screen_key_reaches_the_host_queue_and_releases() {
+    let mut rig = Rig::new(Settings::default());
+    for key in artemis_locale::Key::ALL {
+        let code = u16::from(key.code());
+        rig.sink.packets.borrow_mut().clear();
+        for held in [&[code][..], &[]] {
+            assert!(rig.input.screen_keys(held, |packet| rig.sink.input(packet)));
+        }
+        assert_eq!(key_packets(&rig), [(code, true), (code, false)], "{key:?}");
+    }
+}
+
 fn touch_keyboard() -> Rig {
     let mut s = Settings::default();
     s.stream.keyboard_fingers = 3;
@@ -1669,4 +1682,26 @@ fn performance_indicators_track_link_power_and_mode_changes() {
     assert!(rows.contains(&("Battery".into(), "-".into())));
     assert!(rows.contains(&("Network".into(), "-".into())));
     assert!(rows.contains(&("Operation mode".into(), "-".into())));
+}
+
+#[test]
+fn worker_gesture_transfers_to_menu_and_blocks_another_loan() {
+    for (gesture, page) in [
+        (Gesture::OpenOverlay, Page::Quick),
+        (Gesture::ShowKeyboard, Page::Keyboard),
+    ] {
+        let mut rig = Rig::new(Settings::default());
+        assert!(rig.menu.can_lend_input());
+        rig.menu
+            .accept_gameplay(&crate::lifecycle::gameplay::Report {
+                submitted: true,
+                gesture: Some(gesture),
+                ..Default::default()
+            });
+        rig.frame(Buttons::default());
+        assert_eq!(rig.menu.model.page(), page);
+        assert_eq!(rig.menu.gameplay_focus(), page == Page::Keyboard);
+        assert!(!rig.menu.can_lend_input());
+        assert!(rig.menu.gameplay_submitted.is_none());
+    }
 }
