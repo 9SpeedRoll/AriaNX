@@ -1785,7 +1785,7 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
         s.queue.pacing = Some(mode);
         if let Some(trace) = r.menu.comparison_decoded() {
             trace.push([step as i64; 6]);
-            r.menu.comparison_present([step as i64; 9]);
+            r.menu.comparison_present([step as i64; 18]);
         }
         r.menu.observe(step as u64 * 250, &s, &runtime);
         if step < 560 {
@@ -1839,6 +1839,10 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
         );
         assert_eq!(run["decoded"].as_array().unwrap().len(), 120);
         assert_eq!(run["presented"].as_array().unwrap().len(), 120);
+        assert_eq!(
+            run["presented"][0].as_array().unwrap().len(),
+            data["presented_columns"].as_array().unwrap().len()
+        );
     }
     std::fs::remove_file(file).unwrap();
     std::fs::remove_dir(path).unwrap();

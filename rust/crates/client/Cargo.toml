@@ -45,6 +45,7 @@ artemis-transport = { path = "../transport" }
 [features]
 switch-gpu-overlap = []
 switch-queued-prep = ["artemis-playback/switch-queued-prep"]
+switch-prep-trial = ["switch-queued-prep", "artemis-playback/switch-prep-trial"]
 switch-adaptive-reserve = []
 stream-hud = ["dep:artemis-playback"]
 switch-remote = ["artemis-remote/switch-wireguard", "artemis-remote/switch-netbird"]

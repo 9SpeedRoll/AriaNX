@@ -71,6 +71,10 @@ pub struct ScheduledFrame {
     pub frame: Frame,
     pub decoded: Decoded,
     pub selected: Duration,
+    /// Comparison-only timing in the same epoch as selection. Zero timestamps
+    /// mean no preparation callback ran (e.g. an Adaptive hold).
+    pub preparation: [i64; 6],
+    pub selection_trace: [i64; 3],
     recorded: core::cell::Cell<bool>,
     /// Decoder generation this picture belongs to. Copy it out before a
     /// long-lived borrow of the queue or retained frame would block a reset.
@@ -100,6 +104,11 @@ pub(crate) struct Owner {
     empty_slot: bool,
     reuse_after: Duration,
     prepared_due: Option<Duration>,
+    recovery: artemis_video::pacing::StallRecovery,
+    trial_start: Option<Duration>,
+    trial_block: Option<u8>,
+    // First preparation survives a second pump at the original deadline.
+    pending_prep: Option<[i64; 6]>,
     last_log: Duration,
     last_display: (Duration, Option<u32>),
     lite: PerformanceLite,
@@ -123,6 +132,10 @@ impl Owner {
             empty_slot: false,
             reuse_after: Duration::ZERO,
             prepared_due: None,
+            recovery: Default::default(),
+            trial_start: None,
+            trial_block: None,
+            pending_prep: None,
             last_log: Duration::ZERO,
             last_display: (Duration::ZERO, None),
             lite: PerformanceLite::default(),
@@ -164,6 +177,8 @@ impl Owner {
         self.retired.depth = 0;
         self.queue = None;
         self.prepared_due = None;
+        self.pending_prep = None;
+        self.recovery = Default::default();
         self.next = Duration::ZERO;
         self.empty_slot = false;
         self.reuse_after = Duration::ZERO;
@@ -213,11 +228,12 @@ impl Owner {
         }
         // Read cached frame metadata under the existing generation guard.
         if let (Some(frame), Some(codec)) = (frames.last(), state.negotiated_codec()) {
-            state.telemetry.metrics.snapshot.decoded_video = Some(artemis_benchmark::DecodedVideo {
-                width: frame.width() as u32,
-                height: frame.height() as u32,
-                codec,
-            });
+            state.telemetry.metrics.snapshot.decoded_video =
+                Some(artemis_benchmark::DecodedVideo {
+                    width: frame.width() as u32,
+                    height: frame.height() as u32,
+                    codec,
+                });
         }
         let t = &mut state.telemetry;
         let us = now.saturating_sub(start).as_micros() as u64;
@@ -264,11 +280,23 @@ impl Owner {
         }
     }
 
-    // Split only the existing occupied wait. After the early opportunity,
-    // sleep to the original deadline even if input could not be lent.
+    fn queued_prep_enabled(&self) -> bool {
+        if !cfg!(feature = "switch-queued-prep") {
+            return false;
+        }
+        // Alternate every five seconds within each 30s capture. Opposite
+        // ordering limits bias from a gradual shift in arrival timing.
+        match (self.trial_block, self.pacing) {
+            (Some(block), Pacing::LowLatency) => block % 2 == 1,
+            (Some(block), Pacing::Balanced) => block % 2 == 0,
+            _ => true,
+        }
+    }
+
+    // Split only the occupied wait. Selection still uses the original deadline.
     fn prepare_due(&self, platform: Platform) -> Duration {
         let due = self.picture_due();
-        if !cfg!(feature = "switch-queued-prep")
+        if !self.queued_prep_enabled()
             || platform != Platform::Switch
             || self.period != Duration::from_nanos(16_666_667)
             || self.queue.as_ref().is_none_or(|q| q.source_fps != 60)
@@ -502,6 +530,17 @@ impl Player {
     /// Capture every picture handed to the owner, including later pacing skips.
     /// Drain on metrics ticks. No allocation or additional clocks during decode.
     pub fn comparison_trace(&mut self, target: Option<&mut Vec<[i64; 6]>>) {
+        if cfg!(feature = "switch-prep-trial") {
+            if target.is_some() {
+                let now = self.owner.epoch.elapsed();
+                let start = *self.owner.trial_start.get_or_insert(now);
+                self.owner.trial_block =
+                    Some((now.saturating_sub(start).as_secs() / 5).min(5) as u8);
+            } else {
+                self.owner.trial_start = None;
+                self.owner.trial_block = None;
+            }
+        }
         if let Some(target) = target {
             let trace = self
                 .owner
@@ -510,6 +549,7 @@ impl Player {
             target.append(trace);
         } else {
             self.owner.trace = None;
+            self.owner.pending_prep = None;
         }
     }
 
@@ -647,7 +687,33 @@ impl Player {
                 if !prepare(frame) {
                     return Ok(None);
                 }
-                if cfg!(feature = "switch-queued-prep")
+                if self.owner.trace.is_some() && self.owner.pending_prep.is_none() {
+                    let queued = self
+                        .owner
+                        .queue
+                        .as_ref()
+                        .is_some_and(|q| q.frames.newest().is_some());
+                    let due = self.owner.picture_due();
+                    let kind = if !queued {
+                        1
+                    } else if now < due {
+                        2
+                    } else {
+                        3
+                    };
+                    self.owner.pending_prep = Some([
+                        self.owner.trial_block.map_or(-1, i64::from),
+                        i64::from(
+                            self.owner.queued_prep_enabled()
+                                && !self.owner.pacing.policy().preparation_lead().is_zero(),
+                        ),
+                        kind,
+                        due.as_micros() as i64,
+                        now.as_micros() as i64,
+                        self.owner.epoch.elapsed().as_micros() as i64,
+                    ]);
+                }
+                if self.owner.queued_prep_enabled()
                     && now < self.owner.picture_due()
                     && self
                         .owner
@@ -698,7 +764,19 @@ impl Player {
             self.owner.period,
             queue.frames.target_depth(),
         );
-        let Some(((frame, decoded), _)) = queue.frames.draw(now, cost) else {
+        let depth = queue.frames.depth();
+        let trial = cfg!(feature = "switch-prep-trial")
+            && platform == Platform::Switch
+            && bounded
+            && self.owner.pacing == Pacing::Balanced;
+        let choice = if trial {
+            queue
+                .frames
+                .draw_recovering(now, cost, &mut self.owner.recovery)
+        } else {
+            queue.frames.draw(now, cost)
+        };
+        let Some(((frame, decoded), _)) = choice else {
             return Ok(None);
         };
         let generation = queue.generation;
@@ -718,6 +796,23 @@ impl Player {
         }
         state.telemetry.metrics.last_selected = Some(decoded.stamp(now));
         Ok(Some(ScheduledFrame {
+            selection_trace: [
+                depth as i64,
+                self.owner.next.as_micros() as i64,
+                if trial && self.owner.recovery.checked {
+                    i64::from(self.owner.recovery.corrected)
+                } else {
+                    -1
+                },
+            ],
+            preparation: self.owner.pending_prep.take().unwrap_or([
+                self.owner.trial_block.map_or(-1, i64::from),
+                0,
+                0,
+                0,
+                0,
+                0,
+            ]),
             recorded: core::cell::Cell::new(false),
             frame,
             decoded,
@@ -895,6 +990,35 @@ mod tests {
                 owner.draw_due(Duration::from_millis(1), Platform::Switch, true),
                 mode == Pacing::Extreme
             );
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    #[cfg(feature = "switch-prep-trial")]
+    fn crossover_only_changes_prep_not_selection() {
+        let (_tx, rx) = crate::switch_channel(3).unwrap();
+        let mut owner = Owner::new(&rx);
+        let mut config = Config::new(artemis_decoder::Format::H264, 1280, 720);
+        config.fps = 60;
+        owner.begin(1, config);
+        owner.next = Duration::from_millis(100);
+        for mode in [Pacing::LowLatency, Pacing::Balanced] {
+            owner.pacing = mode;
+            for block in 0..6 {
+                owner.trial_block = Some(block);
+                let lead = match mode {
+                    Pacing::LowLatency if block % 2 == 1 => 2,
+                    Pacing::Balanced if block % 2 == 0 => 5,
+                    _ => 0,
+                };
+                assert_eq!(
+                    owner.prepare_due(Platform::Switch),
+                    Duration::from_millis(100 - lead)
+                );
+                assert_eq!(owner.picture_due(), Duration::from_millis(100));
+                assert!(!owner.draw_due(Duration::from_millis(99), Platform::Switch, true));
+            }
         }
     }
 
