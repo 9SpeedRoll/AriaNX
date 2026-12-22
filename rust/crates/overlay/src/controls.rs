@@ -76,7 +76,9 @@ impl Overlay {
         }
         match a {
             LowLatency | Pointer | GuideSystem | MouseHold | KeyboardType | KeyboardLocale
-            | KeyboardFingers | Upscaling | Slot | Rotate | Scale => self.change(a, forward),
+            | KeyboardFingers | Upscaling | Slot | Rotate | Scale | FpsPosition => {
+                self.change(a, forward)
+            }
             _ => vec![],
         }
     }
@@ -179,6 +181,7 @@ impl Overlay {
             ResetZoom => l.zoom = ZoomPan::default(),
             Logs => l.logs ^= true,
             ShowFps => self.show_fps ^= true,
+            FpsPosition => l.fps_position = adjacent(l.fps_position as usize, 9, forward) as u8,
             Debug => l.debug ^= true,
             _ => return vec![],
         }

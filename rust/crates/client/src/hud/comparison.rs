@@ -33,7 +33,7 @@ impl Banner {
         false
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame, labels: &mut Labels) {
+    pub(super) fn draw(&self, frame: &mut Frame, labels: &mut Labels, below_badge: bool) {
         if !self.visible {
             return;
         }
@@ -82,10 +82,10 @@ impl Banner {
                 PINK,
             ),
         };
-        // Outside the four possible corner panels, in 1280 x 720 logical units.
-        frame.fill_rect([460, 12, 360, 62], [22, 19, 33, 236]);
-        frame.fill_rect([460, 12, 4, 62], color);
-        labels.draw(frame, [478, 18, 332], &title, 20, WHITE, false);
-        labels.draw(frame, [478, 44, 332], &detail, 18, color, false);
+        let y = if below_badge { 86 } else { 12 };
+        frame.fill_rect([460, y, 360, 62], [22, 19, 33, 236]);
+        frame.fill_rect([460, y, 4, 62], color);
+        labels.draw(frame, [478, y + 6, 332], &title, 20, WHITE, false);
+        labels.draw(frame, [478, y + 32, 332], &detail, 18, color, false);
     }
 }

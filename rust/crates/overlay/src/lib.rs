@@ -113,6 +113,7 @@ pub enum Action {
     ResetBenchmark,
     Logs,
     ShowFps,
+    FpsPosition,
     Debug,
     Confirm {
         quit: bool,
@@ -169,6 +170,7 @@ pub struct Live {
     pub guide_system: i32,
     pub mouse_hold: i32,
     pub logs: bool,
+    pub fps_position: u8,
     pub debug: bool,
     pub hints: bool,
 }
@@ -307,6 +309,14 @@ impl Overlay {
                 guide_system: g.guide_system_button,
                 mouse_hold: g.mouse_input_hold_time.clamp(0, 5),
                 logs: g.write_log,
+                fps_position: settings.fps_position.filter(|&x| x < 9).unwrap_or_else(|| {
+                    match g.debug_stats_corner {
+                        1 => 2,
+                        2 => 6,
+                        3 => 8,
+                        _ => 0,
+                    }
+                }),
                 debug: false,
                 hints: true,
             },

@@ -58,6 +58,8 @@ pub struct Settings {
     pub zoom_pan: ZoomPan,
     /// DisplayTransformStore's device-wide rotation in degrees.
     pub display_rotation: u16,
+    /// Row-major 3x3 badge anchor. Older setups inherit the debug corner.
+    pub fps_position: Option<u8>,
     pub pointer: PointerSettings,
     /// Wire-format entries, for key symbol validation by the input module.
     pub shortcuts: Vec<Value>,
@@ -77,6 +79,7 @@ impl Default for Settings {
         Self {
             zoom_pan: ZoomPan::default(),
             display_rotation: 0,
+            fps_position: None,
             pointer: PointerSettings::default(),
             shortcuts: Vec::new(),
             unlock_all_frame_rates: false,

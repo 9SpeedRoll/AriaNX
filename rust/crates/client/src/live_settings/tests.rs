@@ -104,6 +104,7 @@ fn live(l: &Library) -> Live {
         mouse_buttons: vec![],
         guide_system: 0,
         mouse_hold: 0,
+        fps_position: 0,
         logs: false,
         debug: false,
         hints: false,
@@ -356,9 +357,11 @@ fn rotation_uses_independent_display_store_without_replacing_zoom() {
     let mut session = LiveSettings::new(&l, 0).unwrap();
     let mut v = live(&l);
     v.rotation = v.rotation.next();
-    session.record([Action::Rotate].into_iter(), &v);
+    v.fps_position = 7;
+    session.record([Action::Rotate, Action::FpsPosition].into_iter(), &v);
     session.save(&mut l).unwrap();
     assert_eq!(home.reload().settings.display_rotation, 90);
+    assert_eq!(home.reload().settings.fps_position, Some(7));
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains(r#""zoom": 3.0"#) && text.contains(r#""other": 42"#));
     assert_eq!(home.reload().settings.zoom_pan.zoom, 2.);

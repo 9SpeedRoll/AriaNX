@@ -48,16 +48,17 @@ impl Badge {
                 .map(|ms| (ms * 10.).round() as u32),
         }
     }
-    fn bounds(corner: i32) -> [usize; 4] {
+    fn bounds(position: u8) -> [usize; 4] {
+        let index = usize::from(position);
         [
-            if corner % 2 == 0 { 18 } else { 1018 },
-            if corner < 2 { 18 } else { 642 },
+            [18, 518, 1018][index % 3],
+            [18, 330, 642][index / 3],
             244,
             60,
         ]
     }
-    fn draw(self, frame: &mut Frame, labels: &mut Labels, corner: i32) {
-        let rect = Self::bounds(corner);
+    fn draw(self, frame: &mut Frame, labels: &mut Labels, position: u8) {
+        let rect = Self::bounds(position);
         let [x, y, _, h] = rect;
         frame.fill_rect(rect, [22, 19, 33, 236]);
         frame.fill_rect([x, y, 4, h], GREEN);
@@ -96,6 +97,7 @@ pub struct Hud {
     comparison: comparison::Banner,
     stats_visible: bool,
     fps_badge: Option<Badge>,
+    fps_position: u8,
     badge_pending: bool,
     mode: Mode,
     view: View,
@@ -225,7 +227,9 @@ impl Hud {
         } else {
             self.fps_badge
         };
-        let badge_changed = self.fps_badge != badge;
+        let moved = badge.is_some() && self.fps_position != live.fps_position;
+        self.fps_position = live.fps_position;
+        let badge_changed = moved || self.fps_badge != badge;
         let badge_toggled = self.fps_badge.is_some() != badge.is_some();
         self.fps_badge = badge;
         let next = match overlay.page() {
@@ -242,7 +246,12 @@ impl Hud {
             && self.log.update(live.logs, &self.sample);
         let changed = next != self.view || mode != self.mode || self.stats_visible != live.debug;
         self.stats_visible = live.debug;
-        if badge_toggled || log_changed || changed || (was_visible && !self.comparison.visible()) {
+        if moved
+            || badge_toggled
+            || log_changed
+            || changed
+            || (was_visible && !self.comparison.visible())
+        {
             // Otherwise disabling just one panel can leave stale pixels in
             // the shared transparent frame. Both panels can move together.
             self.anchor = None;
@@ -348,11 +357,19 @@ impl Hud {
                     accent,
                 );
                 self.previous.clone_from(&self.debug_lines);
+                let mut log_corner = corner ^ 3;
                 if let Some(badge) = self.fps_badge {
-                    badge.draw(frame, &mut self.labels, corner);
+                    badge.draw(frame, &mut self.labels, self.fps_position);
+                    if [0, 2, 6, 8][log_corner as usize] == self.fps_position {
+                        log_corner ^= 2;
+                    }
                 }
-                self.log.draw(frame, corner ^ 3);
-                self.comparison.draw(frame, &mut self.labels);
+                self.log.draw(frame, log_corner);
+                self.comparison.draw(
+                    frame,
+                    &mut self.labels,
+                    self.fps_badge.is_some() && self.fps_position == 1,
+                );
                 Some(frame)
             }
             _ => menu.map(|f| &*f),
@@ -361,7 +378,7 @@ impl Hud {
 
     #[cfg(any(test, target_os = "horizon"))]
     pub(crate) fn badge_region(&self) -> Option<[u32; 4]> {
-        let View::Debug(corner) = self.view else {
+        let View::Debug(_) = self.view else {
             return None;
         };
         self.fps_badge?;
@@ -369,7 +386,7 @@ impl Hud {
             return None;
         }
         let width = self.mode.dimensions().0;
-        Some(Badge::bounds(corner).map(|v| (v * width / 1280) as u32))
+        Some(Badge::bounds(self.fps_position).map(|v| (v * width / 1280) as u32))
     }
 
     fn stage_label(&self, stage: Stage) -> &'static str {
@@ -1063,6 +1080,34 @@ mod tests {
         h.observe(1000, &Metrics::default());
         assert!(h.update(Mode::Docked, &overlay, 0));
         assert_eq!(h.debug_lines.last().unwrap(), "Waiting for decoded video");
+    }
+
+    #[test]
+    fn fps_grid_moves_crop_and_clears_previous_position() {
+        let mut overlay = menu();
+        overlay.activate(Action::ShowFps);
+        let mut h = Hud::default();
+        for mode in [Mode::Handheld, Mode::Docked] {
+            for index in 0..9 {
+                assert_eq!(overlay.live().fps_position, index);
+                overlay.back();
+                assert!(h.update(mode, &overlay, 0));
+                let [x, y, w, height] = h.badge_region().unwrap().map(|n| n as usize);
+                let (width, rows) = mode.dimensions();
+                assert_eq!(x, [18, 518, 1018][index as usize % 3] * width / 1280);
+                assert_eq!(y, [18, 330, 642][index as usize / 3] * width / 1280);
+                assert!(x + w <= width && y + height <= rows);
+                let pixels = h.draw(None).unwrap().rgba();
+                assert_ne!(pixels[(y * width + x) * 4 + 3], 0);
+                assert_eq!(
+                    pixels.chunks_exact(4).filter(|p| p[3] != 0).count(),
+                    w * height
+                );
+                overlay.show(Page::Quick);
+                overlay.select_tab(Page::Performance);
+                overlay.activate(Action::FpsPosition);
+            }
+        }
     }
 
     #[test]

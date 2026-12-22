@@ -32,6 +32,7 @@ pub struct LiveSettings {
     profile: Option<Binding>,
     keyboard: Option<i32>,
     rotation: Option<u16>,
+    fps_position: Option<u8>,
     edits: Edits,
 }
 
@@ -60,6 +61,7 @@ impl LiveSettings {
             profile: binding(library, key),
             keyboard: None,
             rotation: None,
+            fps_position: None,
             edits: Edits::default(),
         }
     }
@@ -70,6 +72,7 @@ impl LiveSettings {
             match action {
                 Action::KeyboardType => self.keyboard = Some(live.profile.keyboard_type),
                 // artemis_display.json is device-wide and outside C++ profile rollback.
+                Action::FpsPosition => self.fps_position = Some(live.fps_position),
                 Action::Rotate => self.rotation = Some(live.rotation as u16),
                 _ if self.profile.is_none() => self.edits.record(action, live),
                 _ => {}
@@ -97,6 +100,12 @@ impl LiveSettings {
             .filter(|r| *r != library.settings.display_rotation)
         {
             library.settings.save_display_rotation(&home, degrees)?;
+        }
+        if let Some(pos) = self
+            .fps_position
+            .filter(|&pos| Some(pos) != library.settings.fps_position)
+        {
+            library.settings.save_fps_position(&home, pos)?;
         }
         if let Some(profile) = self.profile {
             let Some(kind) = self.keyboard else {
