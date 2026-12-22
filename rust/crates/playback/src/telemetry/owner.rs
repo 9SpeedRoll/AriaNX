@@ -86,6 +86,7 @@ struct Queue {
 
 pub(crate) struct Owner {
     epoch: Instant,
+    trace: Option<Vec<[i64; 6]>>,
     pub(crate) batch: Vec<Decoded>,
     queue: Option<Queue>,
     retired: QueueStats,
@@ -107,6 +108,7 @@ impl Owner {
     pub(crate) fn new(receiver: &Receiver) -> Self {
         Self {
             epoch: receiver.state.lock().telemetry.epoch,
+            trace: None,
             batch: Vec::with_capacity(4),
             queue: None,
             retired: QueueStats::default(),
@@ -133,6 +135,7 @@ impl Owner {
         let mut q = queue.frames.stats();
         q.overflow += old.overflow;
         q.skipped += old.skipped;
+        q.skip_timing.merge(old.skip_timing);
         q.empty += old.empty;
         q.selected += old.selected;
         q.early += old.early;
@@ -140,6 +143,7 @@ impl Owner {
         q.scheduled_holds += old.scheduled_holds;
         q.max_push_burst = q.max_push_burst.max(old.max_push_burst);
         let r = &mut q.recoveries;
+        r.unknown_arrival += old.recoveries.unknown_arrival;
         r.quick_runs += old.recoveries.quick_runs;
         r.received_by_first += old.recoveries.received_by_first;
         r.decoded_by_first += old.recoveries.decoded_by_first;
@@ -173,7 +177,7 @@ impl Owner {
                 generation,
                 // Long 1080p60 replays lost cadence despite better median
                 // latency. Keep the original schedule above a 720p workload.
-                desktop_wake: self.pacing == Pacing::LowLatency
+                desktop_wake: self.pacing != Pacing::Adaptive
                     && matches!(config.fps, 30 | 60)
                     && config.width.saturating_mul(config.height) <= 1280 * 720,
                 source_fps: config.fps,
@@ -240,7 +244,9 @@ impl Owner {
 
     /// Earliest time a queued Low Latency picture may be selected.
     fn picture_due(&self) -> Duration {
-        if self.empty_slot {
+        if self.pacing == Pacing::Extreme {
+            Duration::ZERO
+        } else if self.empty_slot {
             self.reuse_after
         } else {
             self.next
@@ -251,17 +257,49 @@ impl Owner {
     // Without a gentle correction, one jitter spike can leave every later
     // frame waiting nearly a full refresh. Recover only on regular 60/60
     // draws with excess picture age. Never catch up by drawing twice.
-    fn recover_phase(&mut self, now: Duration, queued_before_prepare: Duration) {
+    fn recover_phase(&mut self, now: Duration, queued_before_prepare: Duration, bounded: bool) {
+        // Balanced tolerates a little over one refresh of queue age.
+        // This only changes phase recovery after jitter, never startup delay.
+        let threshold = Duration::from_millis(if bounded && self.pacing == Pacing::Balanced {
+            20
+        } else {
+            5
+        });
         if self.period != Duration::from_nanos(16_666_667)
-            || queued_before_prepare <= Duration::from_millis(5)
+            || queued_before_prepare <= threshold
             || self.next.saturating_sub(now) < self.period * 3 / 4
         {
             return;
         }
-        self.next = self.next.saturating_sub(Duration::from_micros(250));
+        let step = if bounded {
+            Duration::from_millis(4).min(queued_before_prepare - threshold)
+        } else {
+            Duration::from_micros(250)
+        };
+        self.next = self.next.saturating_sub(step);
+    }
+
+    fn finish_selection(&mut self, now: Duration, age: Option<Duration>, bounded: bool) {
+        if self.pacing == Pacing::Extreme {
+            return;
+        }
+        if let Some(age) = age {
+            self.recover_phase(now, age, bounded);
+        }
+        // A late acquire must not leave a second occupied tick a few ms away.
+        if bounded {
+            self.next = self.next.max(now + self.period * 3 / 4);
+        }
     }
 
     fn draw_due(&mut self, now: Duration, platform: Platform, queued: bool) -> bool {
+        // Only an explicit Extreme selection bypasses the software wait.
+        // Idle polls still advance at the normal cadence.
+        if self.pacing == Pacing::Extreme && queued {
+            self.next = now + self.period;
+            self.empty_slot = false;
+            return true;
+        }
         let desktop = self.queue.as_ref().is_some_and(|q| {
             // A notification can arrive just after an empty refresh. Recover
             // that slot at 60/60 without enabling early acquisition above 720p.
@@ -272,7 +310,7 @@ impl Owner {
             }
             self.interactive && q.desktop_wake
         });
-        if (!desktop && platform != Platform::Switch) || self.pacing != Pacing::LowLatency {
+        if (!desktop && platform != Platform::Switch) || self.pacing == Pacing::Adaptive {
             return self.due(now);
         }
         // AVFrameQueue::pop immediately selects the newest available picture.
@@ -345,10 +383,10 @@ impl Player {
         self.owner.pacing = pacing;
         if let Some(worker) = &self.worker {
             let limit = match pacing {
-                Pacing::LowLatency => 2,
+                Pacing::Extreme | Pacing::LowLatency | Pacing::Balanced => 2,
                 Pacing::Adaptive => crate::player::worker::SLOTS,
             };
-            worker.set_limit(limit);
+            worker.set_limit(limit, Platform::current() == Platform::Switch);
         }
         self.owner.period = Duration::from_secs_f64(1.0 / refresh_hz.clamp(1, 1000) as f64);
     }
@@ -369,7 +407,7 @@ impl Player {
         let Some(queue) = &self.owner.queue else {
             return budget;
         };
-        let due = if self.owner.empty_slot && queue.frames.newest().is_some() {
+        let due = if queue.frames.newest().is_some() {
             self.owner.picture_due()
         } else {
             self.owner.next
@@ -428,14 +466,39 @@ impl Player {
         self.schedule(Platform::current(), Some(&mut prepare))
     }
 
-    fn drain_ready(&mut self) -> Result<(), Error> {
+    /// Supply previous geometry only while gameplay input is serviced
+    /// independently. The old picture can never become fresh output here.
+    pub fn pump_gameplay(
+        &mut self,
+        previous: Option<&ScheduledFrame>,
+        mut prepare: impl FnMut(&Frame) -> bool,
+    ) -> Result<Option<ScheduledFrame>, Error> {
+        self.schedule_gameplay(Platform::current(), Some(&mut prepare), previous)
+    }
+
+    /// Capture every picture handed to the owner, including later pacing skips.
+    /// Drain on metrics ticks. No allocation or additional clocks during decode.
+    pub fn comparison_trace(&mut self, target: Option<&mut Vec<[i64; 6]>>) {
+        if let Some(target) = target {
+            let trace = self
+                .owner
+                .trace
+                .get_or_insert_with(|| Vec::with_capacity(256));
+            target.append(trace);
+        } else {
+            self.owner.trace = None;
+        }
+    }
+
+    fn drain_ready(&mut self) -> Result<Option<u64>, Error> {
         if self.decoder_failed() {
             return Err(Error::DecoderUnavailable);
         }
+        let mut starting = None;
         let mut ready = self
             .worker
             .as_ref()
-            .map(|worker| worker.poll())
+            .map(|worker| worker.poll(&mut starting))
             .transpose()?
             .map(IntoIterator::into_iter);
         let limit = if ready.is_some() {
@@ -469,7 +532,20 @@ impl Player {
                 continue;
             };
             for (frame, decoded) in frames.into_iter().zip(self.owner.batch.iter().copied()) {
-                queue.frames.push(
+                if let Some(trace) = &mut self.owner.trace {
+                    if trace.len() < trace.capacity() {
+                        let t = decoded.transport;
+                        trace.push([
+                            t.map_or(-1, |u| i64::from(u.number)),
+                            t.map_or(-1, |u| u.receive_us as i64),
+                            t.map_or(-1, |u| u.enqueue_us as i64),
+                            t.map_or(-1, |u| u.submitted.as_micros() as i64),
+                            decoded.timing.decode_done.as_micros() as i64,
+                            queue.frames.stats().depth as i64,
+                        ]);
+                    }
+                }
+                queue.frames.push_with_arrival(
                     (frame, decoded),
                     decoded.timing.decode_done,
                     Some(FrameTiming {
@@ -478,10 +554,11 @@ impl Player {
                         network_complete: decoded.transport.map_or(Duration::ZERO, |t| t.submitted),
                         ..decoded.timing
                     }),
+                    decoded.transport.map(|t| t.arrival).unwrap_or_default(),
                 );
             }
         }
-        Ok(())
+        Ok(starting)
     }
 
     fn schedule(
@@ -489,7 +566,16 @@ impl Player {
         platform: Platform,
         prepare: Option<&mut dyn FnMut(&Frame) -> bool>,
     ) -> Result<Option<ScheduledFrame>, Error> {
-        self.drain_ready()?;
+        self.schedule_gameplay(platform, prepare, None)
+    }
+
+    fn schedule_gameplay(
+        &mut self,
+        platform: Platform,
+        prepare: Option<&mut dyn FnMut(&Frame) -> bool>,
+        previous: Option<&ScheduledFrame>,
+    ) -> Result<Option<ScheduledFrame>, Error> {
+        let starting = self.drain_ready()?;
         let mut now = self.owner.epoch.elapsed();
         if !self.is_live() {
             self.owner.clear();
@@ -500,18 +586,37 @@ impl Player {
             self.worker.is_some()
                 && self.owner.queue.as_ref().is_some_and(|q| {
                     if platform == Platform::Switch {
-                        self.owner.pacing == Pacing::LowLatency && matches!(q.source_fps, 30 | 60)
+                        matches!(q.source_fps, 30 | 60)
                     } else {
                         q.desktop_wake
                     }
                 })
-                && now >= self.owner.picture_due()
         }) {
-            if let Some((frame, _)) = self.owner.queue.as_ref().and_then(|q| q.frames.newest()) {
+            // A matching hint permits only preparation. draw_due below still
+            // enforces the paced preset deadlines after the second poll.
+            let candidate = self.owner.queue.as_ref().and_then(|q| {
+                if let Some((frame, _)) = q.frames.newest() {
+                    // Adaptive can hold a queued picture. Keep acquisition
+                    // after selection in that case, as before.
+                    return (self.owner.pacing != Pacing::Adaptive
+                        && now >= self.owner.picture_due())
+                    .then_some(frame);
+                }
+                previous
+                    .filter(|p| {
+                        platform == Platform::Switch
+                            && starting == Some(p.generation)
+                            && q.generation == p.generation
+                            && self.can_redraw(p)
+                    })
+                    .map(|p| &p.frame)
+            });
+            if let Some(frame) = candidate {
                 if !prepare(frame) {
                     return Ok(None);
                 }
-                regular_start = (!self.owner.empty_slot).then_some(now);
+                regular_start = (self.owner.pacing != Pacing::Adaptive && !self.owner.empty_slot)
+                    .then_some(now);
                 // A display wait can span a decoder publication. Take one
                 // more bounded snapshot without holding any lock across it.
                 self.drain_ready()?;
@@ -522,7 +627,7 @@ impl Player {
                 }
             }
         }
-        let queued = self.owner.pacing == Pacing::LowLatency
+        let queued = self.owner.pacing != Pacing::Adaptive
             && self
                 .owner
                 .queue
@@ -542,18 +647,24 @@ impl Player {
         let Some(queue) = &mut self.owner.queue else {
             return Ok(None);
         };
+        let bounded = matches!(self.owner.pacing, Pacing::LowLatency | Pacing::Balanced)
+            && self.owner.period == Duration::from_nanos(16_666_667)
+            && queue.source_fps == 60
+            && queue.frames.target_depth() == 1;
         let Some(((frame, decoded), _)) = queue.frames.draw(now, cost) else {
             return Ok(None);
         };
         let generation = queue.generation;
-        if let Some(start) = regular_start.filter(|_| {
-            queue.source_fps == 60 && (self.owner.interactive || platform == Platform::Switch)
-        }) {
-            // Acquisition cost isn't a queue backlog. A picture that
-            // arrived during the wait has no recoverable delay.
-            self.owner
-                .recover_phase(now, start.saturating_sub(decoded.timing.decode_done));
-        }
+        let age = regular_start
+            .filter(|_| {
+                queue.source_fps == 60 && (self.owner.interactive || platform == Platform::Switch)
+            })
+            .map(|start| {
+                // Acquisition cost isn't a queue backlog. A picture that
+                // arrived during the wait has no recoverable delay.
+                start.saturating_sub(decoded.timing.decode_done)
+            });
+        self.owner.finish_selection(now, age, bounded);
         let mut state = self.receiver.state.lock();
         if state.generation != generation {
             return Ok(None);
@@ -653,7 +764,11 @@ impl Player {
     fn with_queue(&self, mut metrics: Metrics) -> Metrics {
         metrics.snapshot.queue = self.owner.totals();
         if let Some(worker) = &self.worker {
-            metrics.snapshot.queue.skipped += worker.skipped();
+            let q = &mut metrics.snapshot.queue;
+            let (count, timing) = worker.skipped();
+            q.handoff_skips = count;
+            q.skip_timing.merge(timing);
+            q.skipped += q.handoff_skips;
         }
         if let Some(q) = &self.owner.queue {
             metrics.snapshot.queue_target = q.frames.target_depth();
@@ -713,6 +828,140 @@ mod cadence_replay;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_extreme_releases_a_picture_one_ms_after_selection() {
+        let (_tx, rx) = crate::switch_channel(3).unwrap();
+        for mode in [
+            Pacing::Balanced,
+            Pacing::LowLatency,
+            Pacing::Adaptive,
+            Pacing::Extreme,
+        ] {
+            let mut owner = Owner::new(&rx);
+            owner.pacing = mode;
+            assert!(owner.draw_due(Duration::ZERO, Platform::Switch, true));
+            assert_eq!(
+                owner.draw_due(Duration::from_millis(1), Platform::Switch, true),
+                mode == Pacing::Extreme
+            );
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn paced_modes_prepare_during_decode_but_wait_to_select() {
+        for pacing in [Pacing::LowLatency, Pacing::Balanced, Pacing::Adaptive] {
+            let bytes = include_bytes!("../../../decoder/tests/data/test.h264");
+            let (tx, rx) = crate::switch_channel(3).unwrap();
+            let mut player = Player::threaded(
+                rx,
+                crate::Options {
+                    threads: 1,
+                    low_delay: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            player.set_pacing(Pacing::LowLatency, 60);
+            assert!(tx.configure(artemis_stream::H264, 32, 24, 60));
+            tx.begin();
+            assert!(tx.enqueue(1, true, 100, [&bytes[..486]].into_iter()));
+            assert!(tx.enqueue(2, false, 300, [&bytes[486..575]].into_iter()));
+            player.wait_on_platform(Duration::from_secs(2), Platform::Switch);
+            let previous = player.schedule(Platform::Switch, None).unwrap().unwrap();
+            // Seed the retained picture before exercising Adaptive's initial hold.
+            player.owner.pacing = pacing;
+            player.owner.queue.as_mut().unwrap().frames = FrameQueue::new(3, 60, pacing);
+            // Hold a future slot open through a real FFmpeg publication.
+            let deadline = Duration::from_secs(60);
+            player.owner.next = deadline;
+            player
+                .worker
+                .as_ref()
+                .unwrap()
+                .simulate_start(previous.generation);
+            let mut prepared = false;
+            let next = player
+                .schedule_gameplay(
+                    Platform::Switch,
+                    Some(&mut |_| {
+                        prepared = true;
+                        true
+                    }),
+                    Some(&previous),
+                )
+                .unwrap();
+            assert!(prepared && next.is_none());
+            assert!(tx.enqueue(3, false, 200, [&bytes[575..]].into_iter()));
+            player.wait_on_platform(Duration::from_secs(2), Platform::Switch);
+            assert!(player.schedule(Platform::Switch, None).unwrap().is_none());
+            assert_eq!(player.owner.next, deadline);
+            assert_eq!(player.owner.totals().depth, 1);
+            player.owner.next = Duration::ZERO;
+            let fresh = player
+                .schedule(
+                    Platform::Switch,
+                    Some(&mut |_| {
+                        assert_ne!(pacing, Pacing::Adaptive);
+                        true
+                    }),
+                )
+                .unwrap();
+            if pacing == Pacing::Adaptive {
+                assert!(fresh.is_none());
+                assert_eq!(player.owner.totals().depth, 1);
+            } else {
+                assert_eq!(fresh.unwrap().frame.pts(), Some(200));
+            }
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn extreme_start_hint_prepares_once_without_representing_previous_picture() {
+        let bytes = include_bytes!("../../../decoder/tests/data/test.h264");
+        let (tx, rx) = crate::switch_channel(3).unwrap();
+        let mut player = Player::threaded(
+            rx,
+            crate::Options {
+                threads: 1,
+                low_delay: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        player.set_pacing(Pacing::Extreme, 60);
+        assert!(tx.configure(artemis_stream::H264, 32, 24, 60));
+        tx.begin();
+        assert!(tx.enqueue(1, true, 100, [&bytes[..486]].into_iter()));
+        assert!(tx.enqueue(2, false, 300, [&bytes[486..575]].into_iter()));
+        player.wait_on_platform(Duration::from_secs(2), Platform::Switch);
+        let previous = player.schedule(Platform::Switch, None).unwrap().unwrap();
+        let mut calls = 0;
+        for hint in [
+            Some(previous.generation + 1),
+            Some(previous.generation),
+            None,
+        ] {
+            if let Some(generation) = hint {
+                player.worker.as_ref().unwrap().simulate_start(generation);
+            }
+            let frame = player
+                .schedule_gameplay(
+                    Platform::Switch,
+                    Some(&mut |_| {
+                        calls += 1;
+                        true
+                    }),
+                    Some(&previous),
+                )
+                .unwrap();
+            assert!(frame.is_none());
+        }
+        assert_eq!(calls, 1);
+        assert_eq!(player.owner.totals().selected, 1);
+    }
 
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
@@ -791,14 +1040,14 @@ mod tests {
         for frame in 0..120 {
             let decoded = period * frame;
             assert!(owner.draw_due(now, Platform::Switch, true));
-            owner.recover_phase(now, now - decoded);
+            owner.finish_selection(now, Some(now - decoded), false);
             let step = owner.next - now;
             assert!(step >= period - Duration::from_micros(250) && step <= period);
             now = owner.next;
         }
         assert_eq!(now - period * 120, Duration::from_millis(5));
         owner.next = now + Duration::from_millis(2);
-        owner.recover_phase(now, period);
+        owner.finish_selection(now, Some(period), false);
         assert_eq!(owner.next, now + Duration::from_millis(2));
     }
 
