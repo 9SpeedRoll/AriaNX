@@ -5,7 +5,6 @@ use super::*;
 pub(super) enum Recovery {
     Current,
     Observe,
-    LowerBy(Duration),
     Skip,
     Gradual {
         step: u64,

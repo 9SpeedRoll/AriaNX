@@ -103,7 +103,6 @@ impl StreamSnapshot {
 #[derive(Default)]
 pub struct Benchmark {
     accumulator: Accumulator,
-    frozen: Option<std::sync::Arc<Accumulator>>,
     running: bool,
     last_tick: Option<u64>,
 }
@@ -113,7 +112,6 @@ impl Benchmark {
         if self.running {
             return false;
         }
-        self.frozen = None;
         self.running = true;
         self.last_tick = None;
         self.accumulator = Accumulator::new(target_fps);
@@ -141,21 +139,8 @@ impl Benchmark {
     pub fn running(&self) -> bool {
         self.running
     }
-    /// Move the samples without sorting or copying them on the presentation thread.
-    pub fn freeze(&mut self) {
-        if self.running {
-            self.running = false;
-            self.frozen = Some(std::sync::Arc::new(std::mem::take(&mut self.accumulator)));
-        }
-    }
-    pub fn frozen(&self) -> Option<std::sync::Arc<Accumulator>> {
-        self.frozen.clone()
-    }
-    fn samples(&self) -> &Accumulator {
-        self.frozen.as_deref().unwrap_or(&self.accumulator)
-    }
     pub fn sample_count(&self) -> usize {
-        self.samples().len()
+        self.accumulator.len()
     }
     pub fn can_save(&self) -> bool {
         !self.running && self.sample_count() >= 2
@@ -165,11 +150,11 @@ impl Benchmark {
     }
     /// Cheap enough for navigation, which must see the same row indices as drawing.
     pub fn cadence(&self) -> Option<crate::CadenceCounters> {
-        self.samples().cadence()
+        self.accumulator.cadence()
     }
 
     pub fn snapshot(&self) -> Summary {
-        self.samples().summarize()
+        self.accumulator.summarize()
     }
 
     pub fn stop(&mut self) -> Summary {
@@ -180,7 +165,6 @@ impl Benchmark {
     pub fn reset(&mut self) {
         self.running = false;
         self.last_tick = None;
-        self.frozen = None;
         self.accumulator.reset();
     }
 }

@@ -107,15 +107,19 @@ fn global_tabs_match_switch_defaults() {
     let caps = Capabilities::default();
     assert_eq!(
         Page::available(caps).collect::<Vec<_>>(),
-        [Page::Video, Page::Controls, Page::Developer]
+        [
+            Page::Video,
+            Page::Controls,
+            Page::Performance,
+            Page::General,
+            Page::Developer
+        ]
     );
     let mut page = |p| SettingsPage::new(&mut s, p, caps).screen();
     let video = page(Page::Video);
     assert_eq!(
         fields(&video),
         [
-            Language,
-            Theme,
             Fps,
             Resolution,
             AspectRatio,
@@ -123,24 +127,12 @@ fn global_tabs_match_switch_defaults() {
             DecoderThreads,
             Hardware,
             Bitrate,
-            Encryption,
+            FullRange,
             Dithering,
             Upscaling,
             Rcas,
             RcasStrength,
-            AudioBackend,
-            Sops,
-            PlayAudio,
-            AudioConfiguration,
-            TerminateApp,
-            Amplification,
             CustomResolution,
-            FullRange,
-            PreventPacketLoss,
-            LowLatency,
-            QueueSize,
-            PacketSize,
-            AdaptiveSocketBuffer,
             Scale,
             Zoom,
             PanX,
@@ -152,6 +144,34 @@ fn global_tabs_match_switch_defaults() {
     );
     assert!(!video.row(Hardware).unwrap().enabled);
     assert!(!video.row(Dithering).unwrap().enabled);
+    assert_eq!(
+        fields(&page(Page::Performance)),
+        [
+            LowLatency,
+            QueueSize,
+            JitterBuffer,
+            SpikeBuffer,
+            GradualRelease,
+            PreallocateFrames,
+            PreventPacketLoss,
+            PacketSize,
+            AdaptiveSocketBuffer,
+            Encryption
+        ]
+    );
+    assert_eq!(
+        fields(&page(Page::General)),
+        [
+            Language,
+            Theme,
+            AudioBackend,
+            PlayAudio,
+            AudioConfiguration,
+            Amplification,
+            Sops,
+            TerminateApp
+        ]
+    );
     let controls = page(Page::Controls);
     assert_eq!(
         fields(&controls),
@@ -229,6 +249,7 @@ fn profile_dialog_order_and_only_profile_controls() {
             Codec,
             DecoderThreads,
             Bitrate,
+            FullRange,
             Dithering,
             Upscaling,
             FsrPreset,
@@ -245,10 +266,9 @@ fn profile_dialog_order_and_only_profile_controls() {
             Volume,
             Sops,
             TerminateApp,
-            FullRange,
-            PreventPacketLoss,
             LowLatency,
             QueueSize,
+            PreventPacketLoss,
             PacketSize,
             AdaptiveSocketBuffer,
             MappingLayout,
@@ -279,6 +299,10 @@ fn profile_dialog_order_and_only_profile_controls() {
         Theme,
         HostOs,
         Encryption,
+        JitterBuffer,
+        SpikeBuffer,
+        GradualRelease,
+        PreallocateFrames,
         Zoom,
         DebugView,
         Provider,
@@ -427,7 +451,7 @@ fn mesh_state_hides_secrets_and_tracks_active_provider_separately() {
         tailscale: true,
         ..Default::default()
     };
-    assert_eq!(Page::available(caps).count(), 4);
+    assert_eq!(Page::available(caps).count(), 6);
     let mut page = SettingsPage::new(&mut s, Page::Mesh, caps);
     assert_eq!(fields(&page.screen()), [Status, Provider]);
     assert_eq!(

@@ -171,6 +171,7 @@ fn theme_picker_previews_only_the_global_draft_and_commits_on_save() {
     use artemis_settings::Theme::{BorealisGrey, Pink};
     let mut h = Harness::new("theme");
     let mut m = h.settings();
+    m.select_tab(3);
     assert_eq!(m.draft_theme(), Some(Pink));
     h.stay(&mut m, [Down, Accept]);
     let picker = m.view();
@@ -188,6 +189,7 @@ fn theme_picker_previews_only_the_global_draft_and_commits_on_save() {
     assert_eq!(m.draft_theme(), None);
     assert!(!h.home.join("settings.json").exists());
     let mut m = h.settings();
+    m.select_tab(3);
     h.stay(&mut m, [Down, Right, Next]);
     assert_eq!(m.draft_theme(), Some(BorealisGrey));
     assert_eq!(h.send(&mut m, Save), Signal::Saved(vec![]));
@@ -196,6 +198,7 @@ fn theme_picker_previews_only_the_global_draft_and_commits_on_save() {
     h.s = Settings::load(&h.home).unwrap();
     assert_eq!(h.profiles().draft_theme(), None);
     let mut m = h.settings();
+    m.select_tab(3);
     h.stay(&mut m, [Down, Accept]);
     assert_eq!(m.view().selected, 1);
     h.stay(&mut m, [Up, Accept]);
@@ -211,6 +214,7 @@ fn theme_labels_resolve_in_every_menu_language_including_the_picker() {
         h.s.global.app_locale = code.into();
         let catalog = artemis_locale::Catalog::new(code, "en-US").unwrap();
         let mut m = h.settings();
+        m.select_tab(3);
         let theme = catalog.frontend("Theme");
         let pink = catalog.frontend("Pink");
         let grey = catalog.frontend("Borealis Grey");
@@ -247,6 +251,7 @@ fn clean_back_ignores_reverted_edits_and_background_link_changes() {
 fn dirty_prompt_keeps_the_edit_on_cancel_and_plus_saves() {
     let mut h = Harness::new("dirty-back");
     let mut m = h.settings();
+    m.select_tab(3);
     h.stay(&mut m, [Down, Right, Back, Accept]);
     assert!(!m.confirming());
     assert_eq!(m.focused_field(), Some(Theme));
@@ -263,6 +268,7 @@ fn dirty_prompt_keeps_the_edit_on_cancel_and_plus_saves() {
 fn global_navigation_keyboard_modal_and_save() {
     let mut h = Harness::new("global");
     let mut m = h.settings();
+    m.select_tab(3);
     assert_eq!(m.focused_field(), Some(Language));
     h.stay(
         &mut m,
@@ -273,6 +279,7 @@ fn global_navigation_keyboard_modal_and_save() {
         ],
     );
     assert_eq!(m.focused_field(), Some(Language));
+    m.select_tab(0);
     h.focus(&mut m, Fps);
     h.stay(&mut m, [Command::pad(1 << 14)]);
     assert_eq!(h.s.stream.fps, 60);
@@ -281,7 +288,9 @@ fn global_navigation_keyboard_modal_and_save() {
     assert_eq!(h.send(&mut m, Command::Confirm), Signal::Close);
     assert!(!h.home.join("settings.json").exists());
     let mut m = h.settings();
+    m.select_tab(3);
     h.stay(&mut m, [Accept, Down, Down, Accept]);
+    m.select_tab(0);
     h.focus(&mut m, Fps);
     h.stay(&mut m, [Right]);
     h.focus(&mut m, CustomResolution);
@@ -303,6 +312,7 @@ fn global_navigation_keyboard_modal_and_save() {
     };
     assert!(!b.can_clear);
     h.stay(&mut m, [Buttons(vec![2, 4]), Command::key("Tab")]);
+    m.select_tab(4);
     h.focus(&mut m, CheckUpdate);
     assert_eq!(
         h.send(&mut m, Accept),
@@ -492,7 +502,7 @@ fn explicit_disconnect_survives_netbird_direct_udp_edits() {
         active_provider: Some(2),
         ..Default::default()
     });
-    h.stay(&mut m, [Next, Next]);
+    h.stay(&mut m, [Next, Next, Next, Next]);
     h.focus(&mut m, Connect);
     h.stay(&mut m, [Accept]);
     h.focus(&mut m, NetBirdDirect);
@@ -598,7 +608,7 @@ fn secrets_never_echo_and_network_changes_defer() {
         "",
     )
     .unwrap();
-    h.stay(&mut m, [Next, Next, Down, Down, Accept, Down]);
+    h.stay(&mut m, [Next, Next, Next, Next, Down, Down, Accept, Down]);
     let Signal::Keyboard(request) = h.send(&mut m, Accept) else {
         panic!()
     };
@@ -638,7 +648,9 @@ fn adaptive_buffer_tracks_external_nx_in_both_menus() {
     h.p.select_for_host("host", &id);
     let mut profile = h.profiles();
     h.stay(&mut profile, [Edit]);
-    for mut m in [h.settings(), profile] {
+    let mut global = h.settings();
+    global.select_tab(2);
+    for mut m in [global, profile] {
         let index = m
             .view()
             .rows

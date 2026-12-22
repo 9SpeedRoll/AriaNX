@@ -21,6 +21,8 @@ use std::time::Duration;
 
 #[allow(clippy::large_enum_variant)] // Moved directly into the platform worker.
 pub enum Action {
+    #[cfg(target_os = "horizon")]
+    CombinationTest(usize),
     About,
     Keyboard {
         title: String,
@@ -1252,6 +1254,16 @@ impl Console {
         Ok(())
     }
 
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    pub(crate) fn test_profile(&self, index: usize, apps: &Applications) -> Result<Profile> {
+        let host = self.library.hosts.list().get(index).ok_or("Unknown host")?;
+        let key = model(&self.library, Some(apps), None).profile_key(host);
+        Ok(self
+            .library
+            .settings
+            .effective_profile(&self.library.profiles, key))
+    }
+
     pub(crate) fn profile_key(&self, index: usize) -> Result<&str> {
         let host = self.library.hosts.list().get(index).ok_or("Unknown host")?;
         if let Some(apps) = self.apps.as_deref() {
@@ -1725,6 +1737,12 @@ impl Console {
                 }
                 review.check_selection(&self.library)?;
                 self.verify_connect_route(*review)?;
+            }
+            #[cfg(target_os = "horizon")]
+            Effect::CombinationTest(i) => self.action = Some(Action::CombinationTest(i)),
+            #[cfg(not(target_os = "horizon"))]
+            Effect::CombinationTest(_) => {
+                return Err("Combination Test requires Switch playback".into())
             }
             Effect::CheckHost(i) => self.check_host(i, false)?,
             Effect::Wake(i) => self.wake(i)?,

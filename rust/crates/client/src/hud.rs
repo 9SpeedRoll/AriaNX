@@ -1,6 +1,6 @@
 //! In-stream HUD. Call observe at telemetry cadence, update on every
 //! presentation, and draw only if the menu layer or HUD changed.
-use artemis_benchmark::{normalize_fps, SAMPLE_INTERVAL_MS};
+use artemis_benchmark::{normalize_fps, Summary, SAMPLE_INTERVAL_MS};
 use artemis_display::{Frame, Labels, Mode};
 use artemis_overlay::{ComparisonStatus, Overlay, Page};
 use artemis_playback::telemetry::{Link, Metrics, RuntimeMetadata};
@@ -19,9 +19,9 @@ type Color = [u8; 4];
 const WHITE: Color = [250, 249, 255, 255];
 const MUTED: Color = [189, 186, 205, 255];
 const GREEN: Color = [105, 231, 184, 255];
-const RULE: Color = [69, 67, 86, 255];
 const PINK: Color = [255, 167, 204, 255];
 const BLUE: Color = [130, 200, 255, 255];
+const RULE: Color = [69, 67, 86, 255];
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -115,9 +115,12 @@ pub struct Hud {
     history: VecDeque<[f32; 3]>,
     target_fps: i32,
     stream_label: String,
-    results: Option<std::sync::Arc<artemis_overlay::ResultPage>>,
+    results: Option<std::sync::Arc<artemis_overlay::ComparisonPage>>,
     stream_key: Option<(Option<artemis_benchmark::DecodedVideo>, i32, i32)>,
     jitter_since: Option<u64>,
+    running: bool,
+    summary: Summary,
+    last_summary: Option<u64>,
 }
 
 impl Hud {
@@ -201,23 +204,6 @@ impl Hud {
         self.update_video(mode, overlay, corner, true)
     }
 
-    /// Keep the latest sample pending until a fresh picture can carry both
-    /// the left menu readings and the dashboard. A stopped stream must still
-    /// show its diagnostics. Check elapsed time on the existing pump only.
-    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn passive_performance(
-        &self,
-        overlay: &Overlay,
-        since_frame: std::time::Duration,
-    ) -> bool {
-        self.dirty
-            && self.view == View::Performance
-            && overlay.page() == Page::Performance
-            && self.results.is_none()
-            && overlay.results.is_none()
-            && since_frame < std::time::Duration::from_millis(100)
-    }
-
     pub(crate) fn update_video(
         &mut self,
         mode: Mode,
@@ -256,13 +242,14 @@ impl Hud {
             }
             _ => View::Hidden,
         };
+        let benchmark = &overlay.benchmark;
         let log_changed = (self.dirty || self.log.enabled() != live.logs)
             && self.log.update(live.logs, &self.sample);
         let results = overlay
-            .active_result()
+            .results
+            .as_ref()
             .filter(|_| next == View::Performance);
-        let page_changed = self.results.as_ref().map(std::sync::Arc::as_ptr)
-            != results.map(std::sync::Arc::as_ptr);
+        let page_changed = self.results.as_ref().map(|r| r.stamp) != results.map(|r| r.stamp);
         if page_changed {
             self.results = results.cloned();
         }
@@ -280,6 +267,22 @@ impl Hud {
             // Otherwise disabling just one panel can leave stale pixels in
             // the shared transparent frame. Both panels can move together.
             self.anchor = None;
+        }
+        let running = benchmark.running();
+        let count = benchmark.sample_count();
+        // Percentile calculation sorts the samples. Never repeat it at video FPS.
+        let summarize = next == View::Performance
+            && (running != self.running
+                || (count != self.summary.sample_count
+                    && (!running
+                        || changed
+                        || self
+                            .last_summary
+                            .is_none_or(|t| now.saturating_sub(t) >= 1000))));
+        if summarize {
+            self.summary = benchmark.snapshot();
+            self.running = running;
+            self.last_summary = Some(now);
         }
         self.target_fps = live.profile.fps.max(1);
         if next == View::Performance || (matches!(next, View::Debug(_)) && live.debug) {
@@ -321,7 +324,7 @@ impl Hud {
         // A standalone countdown only needs one update per displayed second.
         let refresh = match next {
             View::Hidden => false,
-            View::Performance => dirty && self.results.is_none(),
+            View::Performance => dirty,
             View::Debug(_) => {
                 badge_changed
                     || banner_changed
@@ -329,7 +332,7 @@ impl Hud {
                     || (dirty && (live.debug || live.logs))
             }
         };
-        changed || refresh
+        changed || summarize || refresh
     }
 
     /// Pass a freshly drawn mutable menu only on a dirty tick. The only
@@ -424,9 +427,8 @@ impl Hud {
 
     fn performance(&mut self, f: &mut Frame) {
         // Keep the complete 510 px controller/touch panel on the left.
-        let height = if self.results.is_some() { 652 } else { 555 };
-        f.fill_rect([570, 34, 674, height], [12, 12, 20, 245]);
-        f.fill_rect([572, 36, 670, height - 4], [30, 29, 43, 248]);
+        f.fill_rect([570, 34, 674, 652], [12, 12, 20, 245]);
+        f.fill_rect([572, 36, 670, 648], [30, 29, 43, 248]);
         let m = self.sample;
         let s = m.snapshot;
         let d = s.decode;
@@ -442,20 +444,7 @@ impl Hud {
                 .draw(f, [x, y, width], label, size, color, right);
         };
         if let Some(page) = &self.results {
-            let single = page.kind != artemis_overlay::ResultKind::Comparison;
-            text(
-                596,
-                50,
-                620,
-                27,
-                WHITE,
-                false,
-                if single {
-                    "Benchmark results"
-                } else {
-                    "Pacing comparison"
-                },
-            );
+            text(596, 50, 620, 27, WHITE, false, "Pacing comparison");
             text(596, 93, 620, 18, GREEN, false, &page.heading);
             text(596, 125, 620, 17, MUTED, false, &page.context);
             let columns = [
@@ -466,12 +455,10 @@ impl Hud {
                 (1012, 92),
                 (1108, 104),
             ];
-            let headers = if single {
-                ["Stage (ms)", "Avg", "Median", "p95", "p99", "Max"]
-            } else {
-                ["Preset", "FPS", "Delay", "Gap p99", "Hitches", "Lost"]
-            };
-            for (i, label) in headers.iter().enumerate() {
+            for (i, label) in ["Preset", "FPS", "Delay", "Gap p99", "Hitches", "Lost"]
+                .iter()
+                .enumerate()
+            {
                 let (x, w) = columns[i];
                 text(x, 184, w, 18, MUTED, i != 0, label);
             }
@@ -499,11 +486,7 @@ impl Hud {
                 16,
                 MUTED,
                 false,
-                if single {
-                    "Timing percentiles summarize samples taken about every 250 ms."
-                } else {
-                    "Delay = average client pipeline in ms, excluding network."
-                },
+                "Delay = average client pipeline in ms, excluding network.",
             );
             text(
                 596,
@@ -512,11 +495,7 @@ impl Hud {
                 16,
                 MUTED,
                 false,
-                if single {
-                    "Pipeline includes decode, queue wait and rendering."
-                } else {
-                    "99% of frame gaps were at or below Gap p99 (ms)."
-                },
+                "99% of frame gaps were at or below Gap p99 (ms).",
             );
             text(
                 596,
@@ -525,15 +504,7 @@ impl Hud {
                 16,
                 MUTED,
                 false,
-                if single {
-                    if page.kind == artemis_overlay::ResultKind::Detail {
-                        "The comparison table uses individual frames for FPS and gaps."
-                    } else {
-                        "Use Compare all 4 modes for individual frame gaps."
-                    }
-                } else {
-                    "Lost = network frame drops. Conditions can vary by mode."
-                },
+                "Lost = network frame drops. Conditions can vary by mode.",
             );
             return;
         }
@@ -710,6 +681,96 @@ impl Hud {
             true,
         );
         graph::draw(f, 540, GREEN, self.fresh.levels(self.target_fps));
+        f.fill_rect([596, 589, 620, 1], RULE);
+        let b = &self.summary;
+        let status = if self.running {
+            "Recording"
+        } else if b.sample_count > 0 {
+            "Complete"
+        } else {
+            "Ready"
+        };
+        self.labels
+            .draw(f, [596, 597, 180], "Benchmark", 19, WHITE, false);
+        self.labels.draw(
+            f,
+            [1050, 597, 166],
+            status,
+            18,
+            if self.running { GREEN } else { PINK },
+            true,
+        );
+        if b.sample_count == 0 {
+            let hint = if self.running {
+                "Waiting for the first presented frame"
+            } else {
+                "Start a benchmark to measure stream stability."
+            };
+            self.labels.draw(f, [596, 626, 620], hint, 18, MUTED, false);
+        } else {
+            self.labels.draw(
+                f,
+                [740, 597, 94],
+                &format!("{:.0} / 100", b.stability_score),
+                17,
+                PINK,
+                false,
+            );
+            self.labels.draw(
+                f,
+                [837, 597, 208],
+                &format!("{} samples Â· {:.1} s", b.sample_count, b.duration_seconds),
+                17,
+                WHITE,
+                true,
+            );
+            let source = b
+                .cadence
+                .and_then(|c| c.rtp_fps())
+                .map_or_else(String::new, |fps| format!("Source {fps:.2} FPS    "));
+            let breakdown = b.cadence.map_or_else(
+                || {
+                    format!(
+                        "Empty checks {}    Skips {}    Resyncs {}",
+                        b.counters.queue_underflows,
+                        b.counters.queue_skipped_frames,
+                        b.counters.queue_resyncs
+                    )
+                },
+                |c| {
+                    format!(
+                        "{}   Queue {:.1} ms   Skips {}   paced {}   handoff {}   full {}",
+                        c.mode_label(),
+                        b.queue_wait_ms.mean,
+                        b.counters.queue_skipped_frames,
+                        b.counters
+                            .queue_pacing_skips
+                            .saturating_sub(c.handoff_skips),
+                        c.handoff_skips,
+                        b.counters.queue_overflow_drops
+                    )
+                },
+            );
+            self.labels.draw(
+                f,
+                [596, 617, 620],
+                &format!(
+                    "{source}Median {:.1}    Decode p99 {:.2} ms    Gaps {:.2}%",
+                    b.rendered_fps.median, b.decode_ms.p99, b.network_drop_percent
+                ),
+                17,
+                WHITE,
+                false,
+            );
+            self.labels
+                .draw(f, [596, 637, 620], &breakdown, 16, MUTED, false);
+            if let Some(c) = b.cadence {
+                let a = c.skip_timing;
+                self.labels.draw(f, [596,657,620],
+                    &format!("Skipped frames    Late first packet {}    Assembly {}    On time {}    Unknown {}",
+                        a.first,a.assembly,a.on_time,a.unknown),16, WHITE,false);
+            }
+        }
     }
 }
 
@@ -949,9 +1010,7 @@ mod tests {
             let mut frame = Frame::new(mode);
             for stamp in [8, 7, 8] {
                 overlay.results = Some(
-                    artemis_overlay::ResultPage {
-                        details: Vec::new(),
-                        kind: artemis_overlay::ResultKind::Comparison,
+                    artemis_overlay::ComparisonPage {
                         stamp,
                         heading: stamp.to_string(),
                         context: "1280x720".into(),
@@ -972,46 +1031,6 @@ mod tests {
     }
 
     #[test]
-    fn passive_dashboard_waits_for_fresh_video_but_not_navigation_or_stalls() {
-        use std::time::Duration;
-        let overlay = menu();
-        let mut hud = Hud::default();
-        let mut layer = crate::layer::Layer::default();
-        let build = || {
-            let mut page = artemis_display::Page::rows("Performance", ["FPS", "Start", "Show FPS"]);
-            page.layout = artemis_display::Layout::Overlay;
-            page.rows[0].disabled = true;
-            page.selected = 1;
-            page
-        };
-        for mode in [Mode::Handheld, Mode::Docked] {
-            assert!(layer.update(mode, Some(build())));
-            assert!(hud.update_video(mode, &overlay, 0, true));
-            for tick in 1..=4 {
-                hud.observe(
-                    (if mode == Mode::Handheld { 0 } else { 1000 }) + tick * 250,
-                    &Metrics::default(),
-                );
-                let mut page = build();
-                page.rows[0].detail = tick.to_string();
-                assert!(layer.readings_only(Some(&page)));
-                assert!(hud.passive_performance(&overlay, Duration::from_millis(9)));
-                assert!(!hud.passive_performance(&overlay, Duration::from_millis(100)));
-                let mut moved = build();
-                moved.selected = 2;
-                assert!(!layer.readings_only(Some(&moved)));
-                let mut toggled = build();
-                toggled.rows[2].detail = "On".into();
-                assert!(!layer.readings_only(Some(&toggled)));
-                assert!(!layer.readings_only(None));
-                assert!(layer.update(mode, Some(page)));
-                assert!(hud.update_video(mode, &overlay, 0, true));
-                assert!(!hud.update_video(mode, &overlay, 0, false));
-            }
-        }
-    }
-
-    #[test]
     fn sampled_dashboard_reuses_menu_and_only_redraws_on_change() {
         let mut overlay = menu();
         let mut hud = Hud::default();
@@ -1028,9 +1047,10 @@ mod tests {
         hud.observe(250, &Metrics::default());
         assert!(hud.update(mode, &overlay, 0));
         overlay.benchmark.start(60);
+        assert!(hud.update(mode, &overlay, 0));
         assert!(!hud.update(mode, &overlay, 0));
         overlay.benchmark.stop();
-        assert!(!hud.update(mode, &overlay, 0));
+        assert!(hud.update(mode, &overlay, 0));
         overlay.back();
         assert!(hud.update(mode, &overlay, 0));
         assert!(hud.draw(None).is_none());

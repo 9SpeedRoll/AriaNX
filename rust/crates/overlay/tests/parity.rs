@@ -573,24 +573,23 @@ fn performance_skips_read_only_rows_and_gates_benchmark_export() {
     snapshot.queue.recoveries.later = 1;
     snapshot.queue.recoveries.quick_runs = 2;
     m.benchmark.tick(251, Some(&snapshot));
-    assert!(!m
-        .rows()
-        .iter()
-        .any(|r| r.title == "Empty queue checks" || r.title == "Benchmark"));
-    assert!(m.activate(ViewBenchmark).is_empty());
+    let detail = |title| {
+        m.rows()
+            .into_iter()
+            .find(|r| r.title == title)
+            .unwrap()
+            .detail
+    };
+    assert_eq!(detail("Active source FPS"), "—");
+    assert_eq!(detail("Empty queue checks"), "7");
+    assert_eq!(detail("Decoded within 5 ms"), "2 / 4");
+    assert_eq!(detail("Arrival delays > 5 ms"), "—");
     assert!(m.activate(SaveBenchmark).is_empty());
     assert!(m.activate(ResetBenchmark).is_empty());
     m.press(A);
-    assert_eq!(
-        m.activate(ViewBenchmark),
-        [Effect::LoadBenchmark { current: true }]
-    );
     assert_eq!(m.activate(SaveBenchmark), [Effect::SaveBenchmark]);
     m.activate(ResetBenchmark);
     assert_eq!(m.benchmark.sample_count(), 0);
-    m.press(Down);
-    assert_eq!(m.focused(), Some(BenchmarkHistory));
-    assert_eq!(m.press(A), [Effect::LoadBenchmark { current: false }]);
     m.press(Down);
     assert_eq!(m.focused(), Some(ComparePacing));
     m.press(Down);

@@ -55,7 +55,7 @@ impl Overlay {
     pub(crate) fn adjust(&mut self, a: Action, forward: bool) -> Vec<Effect> {
         use Action::*;
         let Some(row) = self
-            .menu_rows()
+            .menu_rows(false)
             .into_iter()
             .find(|r| r.enabled && r.action == a)
         else {

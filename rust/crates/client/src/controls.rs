@@ -716,22 +716,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 Effect::Clipboard { action, request } => self.clipboard(action, request),
                 Effect::SaveBenchmark => self.export(),
                 Effect::ComparePacing => self.toggle_comparison(),
-                Effect::LoadResults(direction) => {
-                    let kind = self
-                        .model
-                        .results
-                        .as_ref()
-                        .map_or(artemis_overlay::ResultKind::Comparison, |p| p.kind);
-                    self.load_history(direction, kind);
-                }
-                Effect::LoadBenchmark { current } => self.load_history(
-                    0,
-                    if current {
-                        artemis_overlay::ResultKind::Current
-                    } else {
-                        artemis_overlay::ResultKind::Benchmark
-                    },
-                ),
+                Effect::LoadResults(direction) => self.load_history(direction),
             }
         }
     }

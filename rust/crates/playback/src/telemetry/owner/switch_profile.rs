@@ -5,7 +5,6 @@ mod parity;
 mod rates;
 mod resume;
 mod selection;
-mod thresholds;
 use nudge::Recovery;
 
 use super::super::distribution::Timings;
@@ -326,14 +325,7 @@ fn trial(
             assert!(now >= gate && now >= t.decode_done);
             assert!(last_id.is_none_or(|v| v < id));
             last_id = Some(id);
-            let mut age =
-                (!adaptive && regular).then(|| start.max(gate).saturating_sub(t.decode_done));
-            if let Recovery::LowerBy(offset) = policy {
-                // Only the difference between age and threshold enters recover_phase.
-                // Shift that input so the normal selection and minimum interval still apply.
-                assert!(offset <= owner.pacing.policy().phase_threshold(true));
-                age = age.map(|a| a + offset);
-            }
+            let age = (!adaptive && regular).then(|| start.max(gate).saturating_sub(t.decode_done));
             let bounded = matches!(owner.pacing, Pacing::LowLatency | Pacing::Balanced);
             if let Recovery::Gradual {
                 step,
