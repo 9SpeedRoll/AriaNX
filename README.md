@@ -59,7 +59,7 @@ git submodule update --init --recursive extern/netbird-switch extern/wg-nx
 ARTEMIS_SWITCH_REMOTE=1 ARTEMIS_SWITCH_TAILSCALE=1 bash rust/switch/package.sh
 ```
 
-Both configurations write `rust/switch/build/AriaNX-Rust.nro`. The Rust client owns the menus and streaming lifecycle. The package also compiles native media, protocol and platform code. The older CMake client has a separate build.
+Both configurations write `rust/switch/build/AriaNX-Rust.nro`. The Rust client owns the menus and streaming lifecycle. The package also compiles native media, protocol and platform code. The older C++ client source is kept for reference and is no longer built by CI.
 
 ## Run local checks
 
