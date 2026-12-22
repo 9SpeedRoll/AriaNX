@@ -57,6 +57,42 @@ fn renew_lease(
     }
 }
 
+pub(crate) fn join_finished<T>(workers: &mut Vec<std::thread::JoinHandle<T>>) {
+    let mut i = 0;
+    while i < workers.len() {
+        if workers[i].is_finished() {
+            let _ = workers.swap_remove(i).join();
+        } else {
+            i += 1;
+        }
+    }
+}
+
+#[test]
+fn cleanup_only_joins_finished_workers() {
+    use std::{
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+    let (send, wait) = mpsc::channel();
+    let mut workers = vec![thread::spawn(move || {
+        let _ = wait.recv_timeout(Duration::from_secs(5));
+    })];
+    let deadline = Instant::now() + Duration::from_secs(4);
+    for _ in 0..32 {
+        workers.push(thread::spawn(|| {}));
+        while !workers[1].is_finished() {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        join_finished(&mut workers);
+        assert_eq!(workers.len(), 1);
+    }
+    send.send(()).unwrap();
+    workers.pop().unwrap().join().unwrap();
+}
+
 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
 mod live {
     use super::*;
@@ -103,6 +139,20 @@ mod live {
         }
     }
 
+    // Horizon has no pthread_detach implementation. Retain handles until
+    // join can reclaim their stacks without waiting for a live IPC call.
+    static WORKERS: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+    pub(crate) fn reclaim_workers() {
+        let mut workers = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+        join_finished(&mut workers);
+    }
+    fn track(worker: std::thread::JoinHandle<()>) {
+        WORKERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(worker);
+    }
+
     // Never wait on system IPC from a UI frame. A blocked or exited
     // worker loses its positive result after two missed refreshes.
     pub(crate) struct Availability {
@@ -115,20 +165,25 @@ mod live {
             let (stop, wait) = mpsc::channel();
             let result = std::sync::Arc::new(Mutex::new(None));
             let sample = result.clone();
-            let _ = std::thread::Builder::new()
-                .name("nx-status".into())
-                .spawn(move || loop {
-                    let ready = unsafe { artemis_nx_available() };
-                    if let Ok(mut value) = sample.lock() {
-                        *value = ready.then(std::time::Instant::now);
-                    }
-                    if !matches!(
-                        wait.recv_timeout(Duration::from_secs(2)),
-                        Err(mpsc::RecvTimeoutError::Timeout)
-                    ) {
-                        break;
-                    }
-                });
+            reclaim_workers();
+            if let Ok(worker) =
+                std::thread::Builder::new()
+                    .name("nx-status".into())
+                    .spawn(move || loop {
+                        let ready = unsafe { artemis_nx_available() };
+                        if let Ok(mut value) = sample.lock() {
+                            *value = ready.then(std::time::Instant::now);
+                        }
+                        if !matches!(
+                            wait.recv_timeout(Duration::from_secs(2)),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            break;
+                        }
+                    })
+            {
+                track(worker);
+            }
             Self { stop, result }
         }
 
@@ -165,7 +220,8 @@ mod live {
         }
         let (stop, wait) = mpsc::channel();
         let (reply, first) = mpsc::channel();
-        if std::thread::Builder::new()
+        reclaim_workers();
+        if let Ok(worker) = std::thread::Builder::new()
             .name("nbx-monitor".into())
             .spawn(move || {
                 let mut info = Info::default();
@@ -208,8 +264,9 @@ mod live {
                 }
                 BUSY.store(false, Ordering::Release);
             })
-            .is_err()
         {
+            track(worker);
+        } else {
             BUSY.store(false, Ordering::Release);
             return None;
         }

@@ -85,7 +85,22 @@ fn choose(ui: &Console, w: &mut Window, page: Page) -> Result<Pick> {
 }
 
 // Keep authentication, the app list and the NX probe off the applet thread.
-fn connect(ui: &Console, w: &mut Window, target: Target, page: &mut Page) -> Result<HostCheck> {
+fn connect(
+    ui: &Console,
+    w: &mut Window,
+    target: Target,
+    page: &mut Page,
+    timeout: Duration,
+) -> Result<HostCheck> {
+    // A cancelled request may still be unwinding TLS. Keep its handle
+    // until the next check rather than detaching a two-MiB stack.
+    type HostWorker = thread::JoinHandle<Result<(Applications, bool)>>;
+    static PENDING: std::sync::Mutex<Vec<HostWorker>> = std::sync::Mutex::new(Vec::new());
+    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    crate::nbx::join_finished(&mut pending);
+    if !pending.is_empty() {
+        return Err("Previous host check is still closing. Try again shortly.".into());
+    }
     let cancel = Cancellation::default();
     let token = cancel.clone();
     let task = thread::Builder::new()
@@ -101,10 +116,12 @@ fn connect(ui: &Console, w: &mut Window, target: Target, page: &mut Page) -> Res
         let keys = w.poll();
         if keys == u64::MAX {
             cancel.cancel();
+            pending.push(task);
             return Ok(HostCheck::Exit);
         }
         if ui.buttons(keys) & B != 0 || matches!(w.touch(page, None), Some(Action::Back)) {
             cancel.cancel();
+            pending.push(task);
             return Ok(HostCheck::Back);
         }
         if task.is_finished() {
@@ -113,8 +130,9 @@ fn connect(ui: &Console, w: &mut Window, target: Target, page: &mut Page) -> Res
                 .map_err(|_| "Host worker failed")?
                 .map(|(apps, nx)| HostCheck::Ready(apps, nx));
         }
-        if start.elapsed() > Duration::from_secs(30) {
+        if start.elapsed() >= timeout {
             cancel.cancel();
+            pending.push(task);
             return Err("Test host connection timed out".into());
         }
     }
@@ -150,11 +168,12 @@ pub(crate) fn run(
     if !w.show(&loading) {
         return Err("Display unavailable".into());
     }
-    let (mut apps, nx) = match connect(ui, w, target.clone(), &mut loading)? {
-        HostCheck::Ready(apps, nx) => (apps, nx),
-        HostCheck::Back => return Ok(true),
-        HostCheck::Exit => return Ok(false),
-    };
+    let (mut apps, nx) =
+        match connect(ui, w, target.clone(), &mut loading, Duration::from_secs(30))? {
+            HostCheck::Ready(apps, nx) => (apps, nx),
+            HostCheck::Back => return Ok(true),
+            HostCheck::Exit => return Ok(false),
+        };
     if apps.apps.is_empty() {
         return Err("No applications on this host".into());
     }
@@ -239,10 +258,17 @@ pub(crate) fn run(
         .open(logs.join(&name))?;
     writeln!(file, "{HEADER}")?;
     file.sync_all()?;
+    drop(file);
+    let append = |run: &mut Run, index, status: &str| -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new().append(true).open(logs.join(&name))?;
+        run.write(&mut file, index, status)?;
+        file.sync_all()
+    };
     let mut completed = 0;
     let mut i = 0;
     let mut attempt = 1;
     while i < count {
+        crate::nbx::reclaim_workers();
         let case = Case::at(i, nx);
         let mut run = Run::new(case, nx, &profile);
         run.attempt = attempt;
@@ -250,16 +276,8 @@ pub(crate) fn run(
         if !w.show(&progress) {
             return Err("Display unavailable".into());
         }
-        let started = Instant::now();
-        // Read fresh host state after teardown settles, not before the countdown.
-        let settle = if attempt > 1 {
-            5
-        } else if i > 0 {
-            2
-        } else {
-            1
-        };
-        while started.elapsed() < Duration::from_secs(settle) {
+        // Allow the previous host session to retire inside the ten-second budget.
+        while (i > 0 || attempt > 1) && run.elapsed() < Duration::from_secs(4) {
             let keys = w.poll();
             if keys == u64::MAX {
                 return Ok(false);
@@ -271,7 +289,13 @@ pub(crate) fn run(
             }
         }
         {
-            let fresh = connect(ui, w, target.clone(), &mut progress);
+            let fresh = connect(
+                ui,
+                w,
+                target.clone(),
+                &mut progress,
+                (super::WARMUP + super::MEASURE).saturating_sub(run.elapsed()),
+            );
             match fresh {
                 Ok(HostCheck::Ready(next, matched))
                     if matched == nx
@@ -292,8 +316,7 @@ pub(crate) fn run(
                     if let Err(e) = &other {
                         run.record_error(e.as_ref());
                     }
-                    run.write(&mut file, i + 1, status)?;
-                    file.sync_all()?;
+                    append(&mut run, i + 1, status)?;
                     return match other {
                         Err(e) => Err(e),
                         Ok(HostCheck::Exit) => Ok(false),
@@ -335,9 +358,7 @@ pub(crate) fn run(
             Err(_) if run.matched.is_some_and(|m| m != nx) => "nx_changed",
             Err(_) => "stream_failed",
         };
-        let saved = run
-            .write(&mut file, i + 1, status)
-            .and_then(|_| file.sync_all());
+        let saved = append(&mut run, i + 1, status);
         if matches!(result, Ok(End::Exit)) || !unsafe { artemis_console_ready() } {
             return Ok(false);
         }
@@ -350,9 +371,10 @@ pub(crate) fn run(
             result?;
         }
         if status == "stream_failed" {
-            if attempt == 1 && run.matched.is_none() {
-                attempt += 1;
-                continue;
+            if run.failure == "IO OutOfMemory" {
+                return Err(
+                    "Out of memory. Results saved. Restart AriaNX before testing again.".into(),
+                );
             }
             let prompt = Page::rows(
                 format!("Combination Test  /  Run {} failed", i + 1),

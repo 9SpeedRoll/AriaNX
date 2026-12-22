@@ -58,6 +58,7 @@ pub(crate) struct Run {
     pub failure: String,
     pub nx: bool,
     pub matched: Option<bool>,
+    started: std::time::Instant,
     first: Option<Duration>,
     previous: Option<Duration>,
     pipeline: Vec<u64>,
@@ -76,6 +77,7 @@ impl Run {
             failure: String::new(),
             nx,
             matched: None,
+            started: std::time::Instant::now(),
             first: None,
             previous: None,
             pipeline: Vec::with_capacity(2000),
@@ -116,17 +118,22 @@ impl Run {
         };
     }
 
+    fn sample_start(&self) -> Duration {
+        self.first.unwrap_or(WARMUP + MEASURE).max(WARMUP)
+    }
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
     pub fn observe_loss(&mut self, now: Duration, missing: u64) {
-        if self
-            .first
-            .is_some_and(|first| now.saturating_sub(first) >= WARMUP)
-        {
+        if now >= self.sample_start() && !self.finished(now) {
             self.loss.get_or_insert((missing, missing)).1 = missing;
         }
     }
     pub fn finished(&self, now: Duration) -> bool {
-        self.first
-            .is_some_and(|first| now.saturating_sub(first) >= WARMUP + MEASURE)
+        now >= WARMUP + MEASURE
+    }
+    pub fn has_samples(&self) -> bool {
+        self.frames != 0
     }
     pub fn presented(
         &mut self,
@@ -134,8 +141,8 @@ impl Run {
         pipeline: Option<Duration>,
         queue: Option<Duration>,
     ) {
-        let age = now.saturating_sub(*self.first.get_or_insert(now));
-        if age < WARMUP || age >= WARMUP + MEASURE {
+        self.first.get_or_insert(now);
+        if now < WARMUP || self.finished(now) {
             return;
         }
         self.frames += 1;
@@ -153,8 +160,10 @@ impl Run {
     fn write(&mut self, out: &mut impl Write, index: u8, status: &str) -> io::Result<()> {
         let t = self.case.tuning();
         let gaps = self.intervals.iter().filter(|&&i| i > 50_000).count();
-        let fps = if status == "complete" {
-            format!("{:.2}", self.frames as f64 / MEASURE.as_secs_f64())
+        let start = self.sample_start().min(WARMUP + MEASURE);
+        let sample = (WARMUP + MEASURE) - start;
+        let fps = if status == "complete" && !sample.is_zero() {
+            format!("{:.2}", self.frames as f64 / sample.as_secs_f64())
         } else {
             String::new()
         };
@@ -196,13 +205,13 @@ impl Run {
             self.attempt,
             self.phase,
             self.failure,
-            WARMUP.as_secs(),
-            MEASURE.as_secs()
+            start.as_secs_f64(),
+            sample.as_secs_f64()
         )
     }
 }
 
-const HEADER:&str="run,status,jitter_smoothing,spike_protection,gradual_release,preallocate_frames,adaptive_socket,nx_expected,nx_matched,frames,rendered_fps,pipeline_samples,gaps_over_50ms,pipeline_mean_ms,pipeline_p99_ms,queue_mean_ms,queue_p99_ms,interval_mean_ms,interval_p99_ms,missing_frames,target_fps,profile_height,bitrate_kbps,attempt,phase,error,warmup_s,measure_s";
+const HEADER:&str="run,status,jitter_smoothing,spike_protection,gradual_release,preallocate_frames,adaptive_socket,nx_expected,nx_matched,frames,rendered_fps,pipeline_samples,gaps_over_50ms,pipeline_mean_ms,pipeline_p99_ms,queue_mean_ms,queue_p99_ms,interval_mean_ms,interval_p99_ms,missing_frames,target_fps,profile_height,bitrate_kbps,attempt,phase,error,setup_and_warmup_s,measure_s";
 
 #[test]
 fn matrix_covers_each_allowed_combination_once() {
@@ -269,4 +278,19 @@ fn errors_keep_codes_but_drop_server_text() {
     r.failure.clear();
     r.record_error(&artemis_stream::Error::Start(-42));
     assert!(r.failure.contains("-42"));
+}
+
+#[test]
+fn late_start_does_not_extend_the_case() {
+    let mut r = Run::new(Case(0), false, &Profile::default());
+    assert!(r.finished(Duration::from_secs(10)));
+    assert!(!r.has_samples());
+    for s in [8, 9, 10] {
+        r.presented(Duration::from_secs(s), None, None);
+    }
+    let mut buf = Vec::new();
+    r.write(&mut buf, 1, "complete").unwrap();
+    let csv = String::from_utf8(buf).unwrap();
+    assert!(csv.contains(",2,1.00,"));
+    assert!(csv.trim().ends_with(",8,2"));
 }

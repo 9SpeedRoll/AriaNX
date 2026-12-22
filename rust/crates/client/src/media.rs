@@ -640,10 +640,10 @@ pub fn play(
                 crate::lifecycle::Action::Exit => break Ok(End::Exit),
             }
             if let Some(run) = test.as_deref() {
-                if run.finished(epoch.elapsed()) {
-                    break Ok(End::Measured);
-                }
-                if epoch.elapsed() >= Duration::from_secs(75) {
+                if run.finished(run.elapsed()) {
+                    if run.has_samples() {
+                        break Ok(End::Measured);
+                    }
                     break Err("Combination test timed out".into());
                 }
             }
@@ -836,7 +836,7 @@ pub fn play(
                 menu.set_video_codec(video.player.negotiated_codec());
                 let metrics = video.player.metrics();
                 if let Some(run) = test.as_deref_mut() {
-                    run.observe_loss(epoch.elapsed(), metrics.missing_frames);
+                    run.observe_loss(run.elapsed(), metrics.missing_frames);
                 }
                 video.hud.observe(now, &metrics);
                 if sysmodule {
@@ -995,7 +995,7 @@ pub fn play(
                         run.phase = "playback";
                         let (at, _) = video.player.last_display();
                         run.presented(
-                            epoch.elapsed(),
+                            run.elapsed(),
                             frame
                                 .decoded
                                 .transport

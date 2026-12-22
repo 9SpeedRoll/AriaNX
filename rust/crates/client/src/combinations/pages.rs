@@ -25,14 +25,14 @@ pub(super) fn setup(app: &str, nx: bool, fps: i32, remember: bool) -> Page {
             value("Application", app),
             value("Save as test default", if remember { "Yes" } else { "No" }),
             info(
-                "Playback time",
-                format!("{} min {} s + reconnects", seconds / 60, seconds % 60),
+                "Test time",
+                format!("{} min {} s + cleanup", seconds / 60, seconds % 60),
             ),
             info(
                 "Each run",
                 format!(
-                    "{} s warmup + {} s sample",
-                    WARMUP.as_secs(),
+                    "{} s incl. setup, up to {} s sample",
+                    (WARMUP + MEASURE).as_secs(),
                     MEASURE.as_secs()
                 ),
             ),
