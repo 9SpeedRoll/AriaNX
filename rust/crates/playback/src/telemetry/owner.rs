@@ -189,11 +189,12 @@ impl Owner {
                 frames: FrameQueue::new(config.queue_depth.into(), config.fps, self.pacing)
                     .with_tuning(self.tuning)
                     .with_adaptive_reserve(self.adaptive_reserve)
-                    // Needs a spare refresh between pictures to place them.
+                    // Pictures spaced wider than a refresh never share one. At
+                    // equal rates they would, so keep the older schedule there.
                     .with_playout(
                         self.interactive
                             && config.fps > 0
-                            && self.period * 4 * config.fps <= Duration::from_secs(3),
+                            && self.period * 11 * config.fps <= Duration::from_secs(10),
                     ),
             });
         }
@@ -1138,7 +1139,8 @@ mod tests {
         for (interactive, pacing, hz, fps, expected) in [
             (true, Pacing::Balanced, 144, 60, true),
             (true, Pacing::Balanced, 60, 60, false),
-            (true, Pacing::Balanced, 144, 120, false),
+            (true, Pacing::Balanced, 144, 120, true),
+            (true, Pacing::Balanced, 144, 144, false),
             (true, Pacing::LowLatency, 144, 60, false),
             // Switch and the older desktop client never set interactive.
             (false, Pacing::Balanced, 144, 60, false),
