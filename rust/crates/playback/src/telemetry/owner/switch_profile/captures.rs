@@ -58,6 +58,11 @@ fn compare(scene: &str, trace: &str) {
         for (_, mode) in modes[..3].iter().copied() {
             sensitivity(&format!("{scene}/{name}"), &input, mode, &costs);
         }
+        if name == "Balanced" && scene != "custom" {
+            for (mode, lead) in [(Mode::PacedOverlap, 2000), (Mode::BalancedOverlap, 5000)] {
+                one_miss(scene, &input, mode, lead, &costs);
+            }
+        }
         // Test 9 Balanced is now Low Latency. A custom recording may come
         // from another revision, so avoid claiming a policy match for it.
         for (policy, mode) in modes {
@@ -167,5 +172,40 @@ fn switch_profile_replay_controls() {
                 sensitivity(&format!("{scene:?}/{seed}"), &input, mode, &costs);
             }
         }
+    }
+}
+
+// Sample evenly across eligible early calls in the same 30-second recording.
+// Each trial follows the undisturbed run exactly until its single extra wait.
+fn one_miss(scene: &str, input: &[Picture], mode: Mode, lead: u64, costs: &[(Duration, Duration)]) {
+    for fixed in [false, true] {
+        let run = |wait| experiment(input, lead, mode, Duration::ZERO, costs, wait);
+        let clean = run(if fixed {
+            Wait::FixedRelease
+        } else {
+            Wait::Independent
+        });
+        let trials = 32.min(clean.early_calls);
+        assert!(trials > 0);
+        let mut mean = [0.; 6];
+        let mut worst = 0;
+        for i in 0..trials {
+            let ordinal = (2 * i + 1) * clean.early_calls / (2 * trials);
+            let r = run(Wait::OneMiss { fixed, ordinal });
+            assert!(r.early_calls > ordinal);
+            worst = worst.max(r.long);
+            for (sum, value) in mean.iter_mut().zip([
+                r.delay.mean,
+                r.delay.p99,
+                r.gaps.mean,
+                r.gaps.p99,
+                r.long as f64,
+                (r.q.skipped + r.q.overflow) as f64,
+            ]) {
+                *sum += value / trials as f64;
+            }
+        }
+        let [pipe, p99, gap, tail, long, skips] = mean;
+        println!("one-miss {scene} {mode:?} fixed={fixed} trials={trials} eligible={} pipeline={pipe:.2}/{p99:.2} gap={gap:.2}/{tail:.2} long={long:.2} worst_long={worst} skips={skips:.2}",clean.early_calls);
     }
 }

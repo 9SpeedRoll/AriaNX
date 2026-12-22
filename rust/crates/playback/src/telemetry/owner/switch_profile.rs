@@ -103,6 +103,7 @@ struct Report {
     dips: f64,
     short: usize,
     long: usize,
+    early_calls: usize,
 }
 
 fn replay(input: &[Picture], lead_us: u64, mode: Mode, phase: Duration) -> Report {
@@ -124,6 +125,7 @@ enum Wait {
     Independent,
     FixedRelease,
     Contended,
+    OneMiss { fixed: bool, ordinal: usize },
     BusyHint,
 }
 
@@ -149,6 +151,7 @@ fn experiment(
     if adaptive {
         owner.pacing = Pacing::Adaptive;
     }
+    let mut early_calls = 0;
     let mut reserved = false;
     let overlap_decode = matches!(
         mode,
@@ -225,14 +228,24 @@ fn experiment(
             if let Some(&id) = frames.newest() {
                 // An early reservation survives a return to the paced wait.
                 if !reserved {
-                    // Early calls may wait until the original release time.
-                    // Also stress a missed release with one extra refresh
-                    // on every 32nd submission that starts early.
-                    if start < gate && matches!(wait, Wait::FixedRelease | Wait::Contended) {
-                        now = gate;
-                        if wait == Wait::Contended && latency.len() % 32 == 0 {
+                    if start < gate {
+                        // Fixed releases absorb the entire head start. The
+                        // periodic stress checks submission indices, whereas
+                        // OneMiss targets exactly one eligible acquisition.
+                        if matches!(
+                            wait,
+                            Wait::FixedRelease
+                                | Wait::Contended
+                                | Wait::OneMiss { fixed: true, .. }
+                        ) {
+                            now = gate;
+                        }
+                        if (wait == Wait::Contended && latency.len() % 32 == 0)
+                            || matches!(wait,Wait::OneMiss {ordinal,..} if ordinal==early_calls)
+                        {
                             now += owner.period;
                         }
+                        early_calls += 1;
                     }
                     now += acquire(id);
                 }
@@ -314,6 +327,7 @@ fn experiment(
         dips: 100. * below as f64 / windows.max(1) as f64,
         short,
         long,
+        early_calls,
         q,
         delay: Distribution::summarize(latency),
         gaps,
