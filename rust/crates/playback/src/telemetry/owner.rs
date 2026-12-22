@@ -180,7 +180,7 @@ impl Owner {
                 generation,
                 // Long 1080p60 replays lost cadence despite better median
                 // latency. Keep the original schedule above a 720p workload.
-                desktop_wake: self.pacing != Pacing::Adaptive
+                desktop_wake: !self.pacing.policy().uses_credit()
                     && matches!(config.fps, 30 | 60)
                     && config.width.saturating_mul(config.height) <= 1280 * 720,
                 source_fps: config.fps,
@@ -247,7 +247,7 @@ impl Owner {
 
     /// Earliest time a queued Low Latency picture may be selected.
     fn picture_due(&self) -> Duration {
-        if self.pacing == Pacing::Extreme {
+        if !self.pacing.policy().software_wait() {
             Duration::ZERO
         } else if self.empty_slot {
             self.reuse_after
@@ -268,11 +268,7 @@ impl Owner {
         {
             return due;
         }
-        due.saturating_sub(Duration::from_millis(match self.pacing {
-            Pacing::LowLatency => 2,
-            Pacing::Balanced => 5,
-            _ => 0,
-        }))
+        due.saturating_sub(self.pacing.policy().preparation_lead())
     }
 
     // An empty draw followed by a late picture moves the clock forward.
@@ -282,11 +278,7 @@ impl Owner {
     fn recover_phase(&mut self, now: Duration, queued_before_prepare: Duration, bounded: bool) {
         // Balanced tolerates a little over one refresh of queue age.
         // This only changes phase recovery after jitter, never startup delay.
-        let threshold = Duration::from_millis(if bounded && self.pacing == Pacing::Balanced {
-            20
-        } else {
-            5
-        });
+        let threshold = self.pacing.policy().phase_threshold(bounded);
         if self.period != Duration::from_nanos(16_666_667)
             || queued_before_prepare <= threshold
             || self.next.saturating_sub(now) < self.period * 3 / 4
@@ -302,7 +294,7 @@ impl Owner {
     }
 
     fn finish_selection(&mut self, now: Duration, age: Option<Duration>, bounded: bool) {
-        if self.pacing == Pacing::Extreme {
+        if !self.pacing.policy().software_wait() {
             return;
         }
         if let Some(age) = age {
@@ -317,7 +309,7 @@ impl Owner {
     fn draw_due(&mut self, now: Duration, platform: Platform, queued: bool) -> bool {
         // Only an explicit Extreme selection bypasses the software wait.
         // Idle polls still advance at the normal cadence.
-        if self.pacing == Pacing::Extreme && queued {
+        if !self.pacing.policy().software_wait() && queued {
             self.next = now + self.period;
             self.empty_slot = false;
             return true;
@@ -332,7 +324,7 @@ impl Owner {
             }
             self.interactive && q.desktop_wake
         });
-        if (!desktop && platform != Platform::Switch) || self.pacing == Pacing::Adaptive {
+        if (!desktop && platform != Platform::Switch) || self.pacing.policy().uses_credit() {
             return self.due(now);
         }
         // AVFrameQueue::pop immediately selects the newest available picture.
@@ -404,10 +396,7 @@ impl Player {
         self.owner.clear();
         self.owner.pacing = pacing;
         if let Some(worker) = &self.worker {
-            let limit = match pacing {
-                Pacing::Extreme | Pacing::LowLatency | Pacing::Balanced => 2,
-                Pacing::Adaptive => crate::player::worker::SLOTS,
-            };
+            let limit = pacing.policy().handoff_limit(crate::player::worker::SLOTS);
             worker.set_limit(limit, Platform::current() == Platform::Switch);
         }
         self.owner.period = Duration::from_secs_f64(1.0 / refresh_hz.clamp(1, 1000) as f64);
@@ -624,7 +613,7 @@ impl Player {
                 if let Some((frame, _)) = q.frames.newest() {
                     // Adaptive can hold a queued picture. Keep acquisition
                     // after selection in that case, as before.
-                    if self.owner.pacing == Pacing::Adaptive {
+                    if self.owner.pacing.policy().uses_credit() {
                         return None;
                     }
                     if now >= self.owner.picture_due() {
@@ -662,7 +651,7 @@ impl Player {
                     // Do not charge an early acquisition to phase recovery.
                     regular_start = (!self.owner.empty_slot).then_some(self.owner.picture_due());
                 } else {
-                    regular_start = (self.owner.pacing != Pacing::Adaptive
+                    regular_start = (!self.owner.pacing.policy().uses_credit()
                         && !self.owner.empty_slot)
                         .then_some(now);
                 }
@@ -676,7 +665,7 @@ impl Player {
                 }
             }
         }
-        let queued = self.owner.pacing != Pacing::Adaptive
+        let queued = !self.owner.pacing.policy().uses_credit()
             && self
                 .owner
                 .queue
@@ -696,10 +685,11 @@ impl Player {
         let Some(queue) = &mut self.owner.queue else {
             return Ok(None);
         };
-        let bounded = matches!(self.owner.pacing, Pacing::LowLatency | Pacing::Balanced)
-            && self.owner.period == Duration::from_nanos(16_666_667)
-            && queue.source_fps == 60
-            && queue.frames.target_depth() == 1;
+        let bounded = self.owner.pacing.policy().bounded(
+            queue.source_fps,
+            self.owner.period,
+            queue.frames.target_depth(),
+        );
         let Some(((frame, decoded), _)) = queue.frames.draw(now, cost) else {
             return Ok(None);
         };

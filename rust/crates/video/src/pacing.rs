@@ -15,6 +15,10 @@ pub enum Pacing {
     Balanced,
 }
 
+mod policy;
+pub use policy::PacingPolicy;
+use policy::Selection;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PresentCost {
     pub render_p95_ms: f64,
@@ -169,7 +173,7 @@ pub struct FrameQueue<T> {
 
 impl<T> FrameQueue<T> {
     pub fn new(depth: usize, fps: u32, mode: Pacing) -> Self {
-        let max_buffer = if mode != Pacing::Adaptive { 1 } else { 2 };
+        let max_buffer = mode.policy().reserve_limit();
         Self {
             queue: VecDeque::new(),
             limit: burst_capacity(depth),
@@ -189,7 +193,7 @@ impl<T> FrameQueue<T> {
     /// and the compressed and decoded burst capacities stay unchanged.
     pub fn with_adaptive_reserve(mut self, enabled: bool) -> Self {
         if enabled
-            && self.mode == Pacing::Adaptive
+            && self.mode.policy().uses_credit()
             && matches!(self.fps, 30 | 60)
             && self.target > 0
         {
@@ -214,7 +218,7 @@ impl<T> FrameQueue<T> {
     }
 
     pub fn stats(&self) -> QueueStats {
-        let source_fps = if self.mode != Pacing::Adaptive && self.filter.interval > 0.0 {
+        let source_fps = if !self.mode.policy().uses_credit() && self.filter.interval > 0.0 {
             1e9 / self.filter.interval
         } else {
             self.adaptive.arrivals.fps
@@ -245,17 +249,15 @@ impl<T> FrameQueue<T> {
             network_complete: now,
             decode_done: now,
         });
-        let deadline = match self.mode {
-            Pacing::Adaptive => {
+        let deadline = match self.mode.policy().selection {
+            Selection::Credit => {
                 if let Some(reserve) = &mut self.reserve {
                     reserve.record(now, &mut self.target);
                 }
                 self.adaptive.arrivals.record(now, self.fps);
                 Duration::ZERO
             }
-            Pacing::Extreme | Pacing::LowLatency | Pacing::Balanced => {
-                self.filter.record(now, self.fps)
-            }
+            Selection::Fresh { .. } => self.filter.record(now, self.fps),
         };
         self.queue.push_back(Queued {
             measured,
@@ -300,9 +302,9 @@ impl<T> FrameQueue<T> {
                 self.stats.skip_timing.record(skipped.arrival);
             }
             self.stats.overflow += excess as u64;
-            match self.mode {
-                Pacing::Adaptive => self.adaptive.reset(),
-                Pacing::Extreme | Pacing::LowLatency | Pacing::Balanced => {
+            match self.mode.policy().selection {
+                Selection::Credit => self.adaptive.reset(),
+                Selection::Fresh { .. } => {
                     let step = nominal_ns(self.fps) as u64;
                     self.filter.seed(now, step as f64);
                     for (i, frame) in self.queue.iter_mut().enumerate() {
@@ -319,8 +321,8 @@ impl<T> FrameQueue<T> {
     pub fn draw(&mut self, now: Duration, cost: Option<PresentCost>) -> Option<(T, FrameTiming)> {
         self.burst = 0;
         let depth = self.queue.len();
-        let due = match self.mode {
-            Pacing::Extreme | Pacing::LowLatency | Pacing::Balanced => {
+        let due = match self.mode.policy().selection {
+            Selection::Fresh { .. } => {
                 if self.stats.selected > 0 && depth <= self.target + 1 {
                     if let Some(front) = self.queue.front() {
                         let cap = if self.fps > 0 {
@@ -335,12 +337,8 @@ impl<T> FrameQueue<T> {
                 }
                 // Only retain already decoded pictures. Never wait to fill a reserve.
                 // The age limit applies at selection, before GPU submission.
-                let (keep, limit_ms) = match self.mode {
-                    Pacing::LowLatency if depth == 2 => (1, 24),
-                    Pacing::Balanced => (2, 44),
-                    _ => (0, 0),
-                };
-                if self.target == 1 && self.fps == 60 && depth >= 2 && keep > 0 {
+                let (keep, limit_ms) = self.mode.policy().retention(self.fps, self.target, depth);
+                if keep > 0 {
                     let first = depth.saturating_sub(keep + 1);
                     (first..depth - 1)
                         .find(|&i| {
@@ -356,7 +354,7 @@ impl<T> FrameQueue<T> {
                     depth
                 }
             }
-            Pacing::Adaptive => {
+            Selection::Credit => {
                 self.adaptive.record_draw(now);
                 // A learned cadence can include intentional 24/30 fps
                 // holds. Let those run until the source is truly paused.
@@ -440,7 +438,7 @@ impl<T> FrameQueue<T> {
                 self.stats.empty += 1;
                 self.misses.get_or_insert((now, now)).1 = now;
             }
-            if self.mode == Pacing::Adaptive {
+            if self.mode.policy().uses_credit() {
                 self.adaptive.reset();
             }
             return None;

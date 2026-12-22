@@ -53,20 +53,17 @@ fn switch_profile_replay_parity() {
                 let prepare = owner.prepare_due(platform);
                 let due = owner.picture_due();
                 let regular = !owner.empty_slot;
-                let queued = mode != Pacing::Adaptive && q.newest().is_some();
+                let queued = !mode.policy().uses_credit() && q.newest().is_some();
                 let draw = owner.draw_due(now, platform, queued);
                 let mut selected = u64::MAX;
                 if draw {
                     counts[0] += 1;
                     if let Some((frame, t)) = q.draw(now, None) {
                         selected = frame;
-                        let bounded = fps == 60
-                            && hz == 60
-                            && matches!(mode, Pacing::LowLatency | Pacing::Balanced)
-                            && q.target_depth() == 1;
+                        let bounded = mode.policy().bounded(fps, owner.period, q.target_depth());
                         owner.finish_selection(
                             now,
-                            (regular && fps == 60 && mode != Pacing::Adaptive)
+                            (regular && fps == 60 && !mode.policy().uses_credit())
                                 .then(|| now - t.decode_done),
                             bounded,
                         );
