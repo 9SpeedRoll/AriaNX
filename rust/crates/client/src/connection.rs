@@ -285,6 +285,7 @@ pub struct Connection {
     accepted: Arc<AtomicBool>,
     ready: Arc<OnceLock<Ready>>,
     lost: Arc<OnceLock<i32>>,
+    pub(crate) failed_stage: Arc<OnceLock<(i32, i32)>>,
     owner: Option<JoinHandle<Result<()>>>,
 }
 
@@ -311,6 +312,8 @@ impl Connection {
         let connected = ready.clone();
         let lost = Arc::new(OnceLock::new());
         let terminated = lost.clone();
+        let failed_stage = Arc::new(OnceLock::new());
+        let failed = failed_stage.clone();
         let status = Arc::new(AtomicI32::new(-1));
         let quality = status.clone();
         let owner = Builder::new().stack_size(2 * 1024 * 1024).spawn(move || {
@@ -341,7 +344,7 @@ impl Connection {
                 };
                 let buffers = crate::nbx::BufferMode::start(
                     request.profile.adaptive_socket_buffer,
-                    monitor.is_some(),
+                    monitor.as_ref().is_some_and(|m| m.matched_at_setup),
                 );
                 (negotiated, (monitor, buffers))
             };
@@ -364,6 +367,9 @@ impl Connection {
                 video,
                 audio,
                 move |event| {
+                    if let Event::StageFailed { stage, code } = event {
+                        let _ = failed.set((stage, code));
+                    }
                     if let Event::Terminated(code) = event {
                         let _ = terminated.set(code);
                     }
@@ -420,6 +426,7 @@ impl Connection {
             accepted,
             ready,
             lost,
+            failed_stage,
             owner: Some(owner),
         })
     }

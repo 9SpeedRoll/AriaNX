@@ -30,6 +30,15 @@ pub enum Theme {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GlobalSettings {
+    #[serde(
+        rename = "rust_performance_profile",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub performance_profile: String,
+    pub jitter_buffer: bool,
+    pub spike_buffer: bool,
+    pub gradual_release: bool,
+    pub preallocate_frames: bool,
     pub stream_encryption: bool,
     pub click_by_tap: bool,
     pub wireguard_enabled: bool,
@@ -74,6 +83,11 @@ pub struct GlobalSettings {
 impl Default for GlobalSettings {
     fn default() -> Self {
         Self {
+            performance_profile: String::new(),
+            jitter_buffer: false,
+            spike_buffer: false,
+            gradual_release: false,
+            preallocate_frames: false,
             stream_encryption: false,
             click_by_tap: false,
             wireguard_enabled: false,
@@ -218,6 +232,17 @@ pub(crate) fn decode(mut row: Map<String, Value>) -> serde_json::Result<(GlobalS
         .is_some_and(|v| Theme::deserialize(v).is_err())
     {
         row.remove("rust_theme");
+    }
+    // Expand the old opt-in once. Explicit individual preferences win.
+    if row.remove("rust_soup") == Some(json!(true)) {
+        for key in [
+            "jitter_buffer",
+            "spike_buffer",
+            "gradual_release",
+            "preallocate_frames",
+        ] {
+            row.entry(key).or_insert(json!(true));
+        }
     }
     let mut global: GlobalSettings = serde_json::from_value(Value::Object(row.clone()))?;
     global.normalize();

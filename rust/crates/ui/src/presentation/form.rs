@@ -162,6 +162,13 @@ impl Menu {
                     .enumerate()
                     .map(|(i, v)| Item::new(Op::Select(field, i), v.resolve(&self.catalog)))
                     .collect();
+                if field == Field::PerformanceProfile {
+                    for (i, item) in items.iter_mut().enumerate() {
+                        if let Some(detail) = crate::scenarios::detail(i, self.caps.external_nx) {
+                            item.value = detail;
+                        }
+                    }
+                }
                 // The physical Y shortcut has no touch event. Expose each
                 // editable layout separately after the normal selector rows.
                 if field == Field::MappingLayout {

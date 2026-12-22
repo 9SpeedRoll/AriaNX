@@ -306,8 +306,10 @@ impl Renderer {
         }
         for (i, r) in page.boxes() {
             let row = &page.rows[i];
-            let focused =
-                page.scroll.is_none() && page.focused_tab().is_none() && page.selected() == Some(i);
+            let focused = page.scroll.is_none()
+                && page.focused_tab().is_none()
+                && page.selected() == Some(i)
+                && (!row.disabled || page.rows.iter().any(|r| !r.disabled));
             let line = page.line(i);
             let kind = page.library.get(line).map(|&(_, kind)| kind);
             if page.layout == Layout::Grid && kind != Some(Line::Bar) {
