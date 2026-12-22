@@ -825,6 +825,9 @@ mod stress;
 #[cfg(all(test, not(target_os = "horizon")))]
 mod cadence_replay;
 
+#[cfg(all(test, not(target_os = "horizon")))]
+mod switch_profile;
+
 #[cfg(test)]
 mod tests {
     use super::*;
