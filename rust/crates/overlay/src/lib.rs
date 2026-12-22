@@ -108,6 +108,8 @@ pub enum Action {
     Paste,
     ComparePacing,
     Results,
+    ViewBenchmark,
+    BenchmarkHistory,
     OlderRun,
     NewerRun,
     StartBenchmark,
@@ -149,6 +151,9 @@ pub enum Effect {
     SaveBenchmark,
     ComparePacing,
     LoadResults(i8),
+    LoadBenchmark {
+        current: bool,
+    },
     Dismiss,
     Disconnect {
         quit: bool,
@@ -255,8 +260,16 @@ impl ComparisonStatus {
     }
 }
 
-/// One page of comparison history, formatted on the file worker.
-pub struct ComparisonPage {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ResultKind {
+    Comparison,
+    Benchmark,
+    Current,
+}
+
+/// One results page, formatted on the file worker.
+pub struct ResultPage {
+    pub kind: ResultKind,
     pub stamp: u64,
     pub heading: String,
     pub context: String,
@@ -265,7 +278,7 @@ pub struct ComparisonPage {
 }
 
 pub struct Overlay {
-    pub results: Option<std::sync::Arc<ComparisonPage>>,
+    pub results: Option<std::sync::Arc<ResultPage>>,
     live: Live,
     pointer: PointerMemory,
     os: pad::HostDeviceOs,
@@ -539,8 +552,12 @@ impl Overlay {
     }
 
     pub fn back(&mut self) -> Vec<Effect> {
-        if self.results.take().is_some() {
-            self.focus = Some(Action::Results);
+        if let Some(page) = self.results.take() {
+            self.focus = Some(match page.kind {
+                ResultKind::Comparison => Action::Results,
+                ResultKind::Current => Action::ViewBenchmark,
+                ResultKind::Benchmark => Action::BenchmarkHistory,
+            });
             return vec![];
         }
         if self.page == Page::Closed {
@@ -559,7 +576,7 @@ impl Overlay {
     }
 
     pub fn focused(&self) -> Option<Action> {
-        let rows = self.menu_rows(false);
+        let rows = self.menu_rows();
         self.focus
             .filter(|a| rows.iter().any(|r| r.enabled && r.action == *a))
             .or_else(|| rows.iter().find(|r| r.enabled).map(|r| r.action))
@@ -589,7 +606,7 @@ impl Overlay {
             }
             Up | Down => {
                 let actions: Vec<_> = self
-                    .menu_rows(false)
+                    .menu_rows()
                     .into_iter()
                     .filter(|r| r.enabled)
                     .map(|r| r.action)
@@ -616,7 +633,7 @@ impl Overlay {
     }
 
     fn enabled(&self, a: Action) -> bool {
-        self.menu_rows(false)
+        self.menu_rows()
             .iter()
             .any(|row| row.enabled && row.action == a)
     }
@@ -665,6 +682,8 @@ impl Overlay {
             },
             Results if self.results.is_some() => return self.back(),
             Results => Effect::LoadResults(0),
+            ViewBenchmark => Effect::LoadBenchmark { current: true },
+            BenchmarkHistory => Effect::LoadBenchmark { current: false },
             OlderRun => Effect::LoadResults(-1),
             NewerRun => Effect::LoadResults(1),
             ComparePacing if self.comparison_status.running() => Effect::ComparePacing,
@@ -675,7 +694,7 @@ impl Overlay {
                 return vec![];
             }
             StopBenchmark => {
-                self.benchmark.stop();
+                self.benchmark.freeze();
                 self.focus = Some(StartBenchmark);
                 return vec![];
             }

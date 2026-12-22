@@ -290,7 +290,6 @@ impl Browser {
                     Row::Addresses => "Addresses".into(),
                     Row::Address(i) => self.address_label(model, i),
                     Row::Endpoint(_, title) => title.into(),
-                    Row::CombinationTest => "Combination Test".into(),
                     Row::CheckHost => "Check host".into(),
                     Row::Wake => "Wake on LAN".into(),
                     Row::WakeMac => {

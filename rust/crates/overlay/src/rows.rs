@@ -105,7 +105,7 @@ impl Overlay {
     }
 
     pub fn rows(&self) -> Vec<Row> {
-        let mut rows = self.menu_rows(true);
+        let mut rows = self.menu_rows();
         for row in &mut rows {
             if row.action == Action::Open(Page::Mouse) && self.host.denies_pointer_input(false) {
                 row.detail = "Host denies mouse input".into();
@@ -119,8 +119,7 @@ impl Overlay {
         rows
     }
 
-    // Only compute benchmark percentiles for display, never on button input.
-    pub(crate) fn menu_rows(&self, render: bool) -> Vec<Row> {
+    pub(crate) fn menu_rows(&self) -> Vec<Row> {
         use Action::*;
         let l = &self.live;
         let p = &l.profile;
@@ -467,7 +466,7 @@ impl Overlay {
                     row(ResetZoom, "Reset zoom and pan", ""),
                 ]
             }
-            Page::Performance => self.performance_rows(render),
+            Page::Performance => self.performance_rows(),
             Page::ConfirmQuit => {
                 // Default to Back. Recheck the live grant before exposing the action.
                 let mut rows = vec![row(Back, "Cancel", "Unsaved work may be lost")];
@@ -484,14 +483,16 @@ impl Overlay {
         }
     }
 
-    fn performance_rows(&self, render: bool) -> Vec<Row> {
+    fn performance_rows(&self) -> Vec<Row> {
         use Action::*;
-        if self.results.is_some() {
-            return vec![
-                row(OlderRun, "Older comparison", ""),
-                row(NewerRun, "Newer comparison", ""),
-                row(Results, "Back to live stats", ""),
-            ];
+        if let Some(page) = &self.results {
+            let mut rows = Vec::new();
+            if page.kind != crate::ResultKind::Current {
+                rows.push(row(OlderRun, "Older run", ""));
+                rows.push(row(NewerRun, "Newer run", ""));
+            }
+            rows.push(row(Results, "Back to live stats", ""));
+            return rows;
         }
         let mut rows = Vec::new();
         if let Some(m) = &self.metrics {
@@ -528,51 +529,11 @@ impl Overlay {
                 .map(|(title, value)| row(Info, title, value)),
         );
         let b = &self.benchmark;
-        let snapshot = (render && (b.sample_count() != 0 || b.running())).then(|| b.snapshot());
-        let summary = snapshot
-            .as_ref()
-            .map_or_else(|| "Ready".into(), |s| s.status_text(b.running()));
-        rows.extend([
-            // The viewport ends at the first actionable row on entry.
-            row(
-                Info,
-                "Video codec",
-                self.video_codec.unwrap_or("Waiting for video"),
-            ),
-            row(Info, "Benchmark", summary),
-        ]);
-        if let Some(c) = b.cadence() {
-            let ratio = |n, total| {
-                if total == 0 {
-                    "—".to_owned()
-                } else {
-                    format!("{n} / {total}")
-                }
-            };
-            rows.push(row(
-                Info,
-                "Active source FPS",
-                c.rtp_fps()
-                    .map_or_else(|| "—".into(), |v| format!("{v:.2} FPS")),
-            ));
-            rows.push(row(
-                Info,
-                "Empty queue checks",
-                snapshot
-                    .as_ref()
-                    .map_or_else(String::new, |s| s.counters.queue_underflows.to_string()),
-            ));
-            rows.push(row(
-                Info,
-                "Decoded within 5 ms",
-                ratio(c.quick_runs, c.recovered_runs),
-            ));
-            rows.push(row(
-                Info,
-                "Arrival delays > 5 ms",
-                ratio(c.assembly_delays, c.assembly_intervals),
-            ));
-        }
+        rows.push(row(
+            Info,
+            "Video codec",
+            self.video_codec.unwrap_or("Waiting for video"),
+        ));
         if self.comparison_status.running() {
             rows.push(row(
                 ComparePacing,
@@ -588,6 +549,10 @@ impl Overlay {
                 },
                 Row {
                     enabled: b.can_save() && self.caps.benchmark_export,
+                    ..row(ViewBenchmark, "View benchmark", "")
+                },
+                Row {
+                    enabled: b.can_save() && self.caps.benchmark_export,
                     ..row(SaveBenchmark, "Save benchmark", "")
                 },
                 Row {
@@ -596,6 +561,7 @@ impl Overlay {
                 },
             ]);
             if self.caps.benchmark_export && !b.running() {
+                rows.push(row(BenchmarkHistory, "Benchmark history", ""));
                 rows.push(row(
                     ComparePacing,
                     "Compare all 4 modes",

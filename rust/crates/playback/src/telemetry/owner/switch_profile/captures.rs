@@ -48,6 +48,9 @@ fn compare(scene: &str, trace: &str) {
             nudge::compare(scene, &input, &costs);
         }
         if matches!(name, "LowLatency" | "Balanced") {
+            if std::env::var_os("ARTEMIS_REPLAY_THRESHOLDS").is_some() {
+                thresholds::compare(scene, &input, &costs, name == "Balanced");
+            }
             compare_trial(
                 &format!("{scene}/{name}"),
                 &input,

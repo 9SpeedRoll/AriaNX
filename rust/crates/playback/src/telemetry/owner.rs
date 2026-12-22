@@ -9,7 +9,7 @@ use artemis_decoder::{
     ffmpeg::{Error, Frame},
     Config, Platform,
 };
-use artemis_video::pacing::{FrameQueue, FrameTuning, QueueStats};
+use artemis_video::pacing::{FrameQueue, QueueStats};
 
 /// DecoderStats estimates backlog from all received units. Locally rejected
 /// units can never produce a frame. Measure actual outstanding units instead
@@ -94,7 +94,6 @@ pub(crate) struct Owner {
     pub(crate) interactive: bool,
     #[cfg(any(windows, target_os = "linux"))]
     pub(crate) event_wake: bool,
-    tuning: FrameTuning,
     adaptive_reserve: bool,
     period: Duration,
     next: Duration,
@@ -118,7 +117,6 @@ impl Owner {
             interactive: false,
             #[cfg(any(windows, target_os = "linux"))]
             event_wake: false,
-            tuning: FrameTuning::default(),
             adaptive_reserve: false,
             period: Duration::from_secs_f64(1.0 / 60.0),
             next: Duration::ZERO,
@@ -187,7 +185,6 @@ impl Owner {
                     && config.width.saturating_mul(config.height) <= 1280 * 720,
                 source_fps: config.fps,
                 frames: FrameQueue::new(config.queue_depth.into(), config.fps, self.pacing)
-                    .with_tuning(self.tuning)
                     .with_adaptive_reserve(self.adaptive_reserve),
             });
         }
@@ -398,10 +395,6 @@ impl Player {
     }
 
     /// Configure the next queue without changing the saved profile depth.
-    pub fn set_frame_tuning(&mut self, tuning: FrameTuning) {
-        self.owner.tuning = tuning;
-    }
-
     pub fn set_adaptive_reserve(&mut self, enabled: bool) {
         self.owner.adaptive_reserve = enabled;
     }
@@ -562,13 +555,6 @@ impl Player {
                 continue;
             };
             for (frame, decoded) in frames.into_iter().zip(self.owner.batch.iter().copied()) {
-                if self.owner.tuning.tracks_arrivals() {
-                    queue.frames.observe_transport(
-                        decoded
-                            .transport
-                            .map(|t| (t.number, t.rtp_timestamp, t.enqueue_us)),
-                    );
-                }
                 if let Some(trace) = &mut self.owner.trace {
                     if trace.len() < trace.capacity() {
                         let t = decoded.transport;

@@ -5,10 +5,7 @@ pub(super) enum Job {
     Clipboard(u64, crate::pair::Cancellation),
     Export,
     Comparison,
-    History(
-        i8,
-        std::sync::mpsc::Receiver<artemis_overlay::ComparisonPage>,
-    ),
+    History(i8, std::sync::mpsc::Receiver<artemis_overlay::ResultPage>),
 }
 
 pub(super) fn spawn(
@@ -50,8 +47,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             self.view.notice("Another operation is in progress");
             return;
         }
-        let report = self.benchmark_report(self.model.benchmark.snapshot(), self.runtime.clone());
+        let Some(samples) = self.model.benchmark.frozen() else {
+            return;
+        };
+        let mut report = self.benchmark_report(Default::default(), self.runtime.clone());
         match spawn(move || {
+            report.summary = samples.summarize();
             report.save_in(home)?;
             Ok(String::new())
         }) {
@@ -118,13 +119,13 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                     match rx.try_recv() {
                         Ok(page) => self.model.results = Some(page.into()),
                         Err(_) => self.view.notice(if result.is_err() {
-                            "Could not read comparison history"
+                            "Could not read benchmark files"
                         } else if direction == 0 {
-                            "No readable comparisons. Run Compare all 4 modes."
+                            "No saved runs of this type yet"
                         } else if direction < 0 {
-                            "No older comparisons"
+                            "No older runs"
                         } else {
-                            "Already at newest comparison"
+                            "Already at newest run"
                         }),
                     }
                 }
