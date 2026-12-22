@@ -4,6 +4,11 @@
 #include <string.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
+#ifdef _WIN32
+#define COBJMACROS
+#include <libavutil/hwcontext_d3d11va.h>
+#include <d3d11_4.h>
+#endif
 #include <libavutil/mem.h>
 #include <libavutil/pixdesc.h>
 
@@ -103,7 +108,50 @@ const AVCodec *art_vita_h264(void) {
 }
 #endif
 
-static int setup_device(Decoder *d, const AVCodec *codec, const char *name) {
+#ifdef _WIN32
+// Decode on the renderer's device, so a picture never leaves GPU memory.
+static int share_device(AVBufferRef **out, ID3D11Device *device) {
+    static const GUID multithread = {0x9b7e4e00, 0x342c, 0x4106,
+                                     {0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0}};
+    // The renderer and the decoder use this device from different threads.
+    ID3D11Multithread *guard = NULL;
+    ID3D11DeviceContext *context = NULL;
+    ID3D11Device_GetImmediateContext(device, &context);
+    HRESULT hr = ID3D11DeviceContext_QueryInterface(context, &multithread, (void **)&guard);
+    ID3D11DeviceContext_Release(context);
+    if (FAILED(hr)) return AVERROR(ENOSYS);
+    ID3D11Multithread_SetMultithreadProtected(guard, TRUE);
+    ID3D11Multithread_Release(guard);
+    AVBufferRef *ref = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
+    if (!ref) return AVERROR(ENOMEM);
+    AVD3D11VADeviceContext *hw = ((AVHWDeviceContext *)ref->data)->hwctx;
+    // FFmpeg releases this reference with the device context.
+    ID3D11Device_AddRef(device);
+    hw->device = device;
+    int ret = av_hwdevice_ctx_init(ref);
+    if (ret < 0) av_buffer_unref(&ref);
+    else *out = ref;
+    return ret;
+}
+#endif
+
+// Borrow the texture and slice of an 8-bit picture. Zero means download it.
+int art_d3d11(const AVFrame *f, void **texture, int *slice) {
+#ifdef _WIN32
+    if (f->format != AV_PIX_FMT_D3D11 || !f->data[0]) return 0;
+    D3D11_TEXTURE2D_DESC desc;
+    ID3D11Texture2D_GetDesc((ID3D11Texture2D *)f->data[0], &desc);
+    if (desc.Format != DXGI_FORMAT_NV12) return 0;
+    *texture = f->data[0];
+    *slice = (int)(intptr_t)f->data[1];
+    return 1;
+#else
+    (void)f; (void)texture; (void)slice;
+    return 0;
+#endif
+}
+
+static int setup_device(Decoder *d, const AVCodec *codec, const char *name, void *shared) {
     enum AVHWDeviceType type = av_hwdevice_find_type_by_name(name);
     if (type == AV_HWDEVICE_TYPE_NONE) return AVERROR(ENOSYS);
     d->requested = AV_PIX_FMT_NONE;
@@ -120,10 +168,16 @@ static int setup_device(Decoder *d, const AVCodec *codec, const char *name) {
     }
     d->ctx->opaque = d;
     d->ctx->get_format = select_format;
+#ifdef _WIN32
+    if (shared) return share_device(&d->ctx->hw_device_ctx, shared);
+#else
+    (void)shared;
+#endif
     return av_hwdevice_ctx_create(&d->ctx->hw_device_ctx, type, NULL, NULL, 0);
 }
 
-static int decoder_open(Decoder **out, const AVCodec *codec, const Options *o, const char *device) {
+static int decoder_open(Decoder **out, const AVCodec *codec, const Options *o, const char *device,
+                        void *shared) {
     Decoder *d = av_mallocz(sizeof(*d));
     if (!d) return AVERROR(ENOMEM);
     AVCodecContext *ctx = d->ctx = avcodec_alloc_context3(codec);
@@ -155,7 +209,7 @@ static int decoder_open(Decoder **out, const AVCodec *codec, const Options *o, c
     int ret = 0;
     if (device) {
         ctx->extra_hw_frames = o->extra_frames;
-        ret = setup_device(d, codec, device);
+        ret = setup_device(d, codec, device, shared);
     } else if (codec->id == AV_CODEC_ID_AV1) {
         ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
         if (o->skip_grain) ret = av_dict_set(&opts, "apply_grain", "0", 0);
@@ -171,9 +225,10 @@ static int decoder_open(Decoder **out, const AVCodec *codec, const Options *o, c
     return 0;
 }
 
-int art_decoder_open(Decoder **out, const AVCodec *codec, const Options *o, const char *device) {
+int art_decoder_open(Decoder **out, const AVCodec *codec, const Options *o, const char *device,
+                     void *shared) {
     codec_lock();
-    int ret = decoder_open(out, codec, o, device);
+    int ret = decoder_open(out, codec, o, device, shared);
     codec_unlock();
     return ret;
 }

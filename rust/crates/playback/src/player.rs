@@ -4,7 +4,7 @@ pub(crate) mod worker;
 use alloc::vec::Vec;
 pub use artemis_decoder::Nv12Frame;
 use artemis_decoder::{
-    ffmpeg::{Decoder, Error, Frame},
+    ffmpeg::{D3d11Device, Decoder, Error, Frame},
     Backend, Config,
 };
 
@@ -14,6 +14,8 @@ pub struct Options {
     pub threads: i32,
     pub low_delay: bool,
     pub force_full: bool,
+    /// Direct3D 11 device that draws the video, when it can also decode it.
+    pub device: Option<D3d11Device>,
 }
 
 impl Default for Options {
@@ -23,6 +25,7 @@ impl Default for Options {
             threads: 4,
             low_delay: true,
             force_full: false,
+            device: None,
         }
     }
 }
@@ -252,7 +255,7 @@ impl Player {
                 self.options.low_delay
             );
             self.active = Some(ActiveDecoder {
-                decoder: Decoder::open(open_config)?,
+                decoder: Decoder::open_shared(open_config, self.options.device)?,
                 config,
                 generation: packet.generation,
             });

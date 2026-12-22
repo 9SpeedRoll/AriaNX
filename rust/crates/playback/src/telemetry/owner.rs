@@ -188,7 +188,13 @@ impl Owner {
                 source_fps: config.fps,
                 frames: FrameQueue::new(config.queue_depth.into(), config.fps, self.pacing)
                     .with_tuning(self.tuning)
-                    .with_adaptive_reserve(self.adaptive_reserve),
+                    .with_adaptive_reserve(self.adaptive_reserve)
+                    // Needs a spare refresh between pictures to place them.
+                    .with_playout(
+                        self.interactive
+                            && config.fps > 0
+                            && self.period * 4 * config.fps <= Duration::from_secs(3),
+                    ),
             });
         }
         self.batch.clear();
@@ -257,9 +263,15 @@ impl Owner {
         }
     }
 
+    fn playout_due(&self) -> Option<Duration> {
+        self.queue.as_ref()?.frames.playout_due()
+    }
+
     /// Earliest time a queued Low Latency picture may be selected.
     fn picture_due(&self) -> Duration {
-        if !self.pacing.policy().software_wait() {
+        if let Some(due) = self.playout_due() {
+            due
+        } else if !self.pacing.policy().software_wait() {
             Duration::ZERO
         } else if self.empty_slot {
             self.reuse_after
@@ -319,6 +331,10 @@ impl Owner {
     }
 
     fn draw_due(&mut self, now: Duration, platform: Platform, queued: bool) -> bool {
+        if self.queue.as_ref().is_some_and(|q| q.frames.has_playout()) {
+            // Stream time paces the pictures. Refresh slots would only move them.
+            return self.playout_due().is_some_and(|due| now >= due);
+        }
         // Only an explicit Extreme selection bypasses the software wait.
         // Idle polls still advance at the normal cadence.
         if !self.pacing.policy().software_wait() && queued {
@@ -436,6 +452,8 @@ impl Player {
         };
         let due = if queue.frames.newest().is_some() {
             self.owner.picture_due()
+        } else if queue.frames.has_playout() {
+            return budget;
         } else {
             self.owner.next
         };
@@ -583,7 +601,7 @@ impl Player {
                         ]);
                     }
                 }
-                queue.frames.push_with_arrival(
+                queue.frames.push_stamped(
                     (frame, decoded),
                     decoded.timing.decode_done,
                     Some(FrameTiming {
@@ -593,6 +611,7 @@ impl Player {
                         ..decoded.timing
                     }),
                     decoded.transport.map(|t| t.arrival).unwrap_or_default(),
+                    decoded.transport.map(|t| t.rtp_timestamp),
                 );
             }
         }
@@ -1109,6 +1128,29 @@ mod tests {
                 owner.draw_due(Duration::from_millis(1), Platform::Other, true),
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn playout_clock_needs_a_faster_desktop_screen_and_never_runs_on_switch() {
+        let (_tx, receiver) = crate::switch_channel(3).unwrap();
+        let mut config = Config::new(artemis_decoder::Format::Hevc, 1280, 720);
+        for (interactive, pacing, hz, fps, expected) in [
+            (true, Pacing::Balanced, 144, 60, true),
+            (true, Pacing::Balanced, 60, 60, false),
+            (true, Pacing::Balanced, 144, 120, false),
+            (true, Pacing::LowLatency, 144, 60, false),
+            // Switch and the older desktop client never set interactive.
+            (false, Pacing::Balanced, 144, 60, false),
+            (false, Pacing::Balanced, 60, 30, false),
+        ] {
+            let mut owner = Owner::new(&receiver);
+            owner.interactive = interactive;
+            owner.pacing = pacing;
+            owner.period = Duration::from_secs_f64(1.0 / hz as f64);
+            config.fps = fps;
+            owner.begin(1, config);
+            assert_eq!(owner.queue.as_ref().unwrap().frames.has_playout(), expected);
         }
     }
 

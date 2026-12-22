@@ -4,7 +4,10 @@ use super::{Backend, Error, Options, Player, Receiver};
 use crate::telemetry::Decoded;
 use crate::Mutex;
 use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
-use artemis_decoder::{ffmpeg::TransferFrame, Config};
+use artemis_decoder::{
+    ffmpeg::{Frame, TransferFrame},
+    Config,
+};
 use core::{
     cell::Cell,
     marker::PhantomData,
@@ -45,6 +48,15 @@ pub(crate) struct Worker {
     stop: Arc<AtomicBool>,
     wake: mpsc::SyncSender<()>,
     thread: Option<thread::JoinHandle<()>>,
+}
+
+/// Pictures the renderer can draw stay in GPU memory. Copy others to system
+/// memory here, so the readback never delays input or presentation.
+fn transfer(frame: Frame) -> Result<TransferFrame, Error> {
+    if cfg!(not(target_os = "horizon")) && frame.hardware() && frame.d3d11().is_none() {
+        return TransferFrame::new(frame.download()?);
+    }
+    TransferFrame::new(frame)
 }
 
 impl Player {
@@ -119,7 +131,7 @@ impl Player {
                         signal.notify_one();
                     }
                     let frames = decoder.decode_packet(packet, |frames, _| {
-                        frames.into_iter().map(TransferFrame::new).collect()
+                        frames.into_iter().map(transfer).collect()
                     });
                     if hinted && frames.as_ref().is_ok_and(|frames| frames.is_empty()) {
                         results.lock().starting = None;

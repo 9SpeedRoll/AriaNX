@@ -591,6 +591,7 @@ pub fn play(
         threads: profile.decoder_threads,
         low_delay: true,
         force_full: profile.force_full_range_video,
+        device: None,
     };
     let mut player = if input_only {
         Player::new(receiver, options)

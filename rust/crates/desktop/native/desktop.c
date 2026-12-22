@@ -1,5 +1,9 @@
 // SDL types stay on this side of the ABI. All calls run on the main thread.
 #include <SDL3/SDL.h>
+#ifdef _WIN32
+#define COBJMACROS
+#include <d3d11.h>
+#endif
 
 typedef struct {
     SDL_Window *window;
@@ -39,6 +43,8 @@ void desktop_close(Desktop *d) {
 
 Desktop *desktop_open(int fixture, const char *title, int hidden) {
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    // The decoder shares this device from its own thread.
+    SDL_SetHint(SDL_HINT_RENDER_DIRECT3D_THREADSAFE, "1");
     if (fixture &&
         (!SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE) ||
          !SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE) ||
@@ -118,9 +124,19 @@ int desktop_overlay(Desktop *d, const Uint8 *pixels) {
     return SDL_UpdateTexture(d->overlay, NULL, pixels, 1280 * 4);
 }
 
+// Direct3D 11 device behind the renderer, or NULL for any other backend.
+void *desktop_d3d11(Desktop *d) {
+#ifdef _WIN32
+    return SDL_GetPointerProperty(SDL_GetRendererProperties(d->renderer),
+                                  SDL_PROP_RENDERER_D3D11_DEVICE_POINTER, NULL);
+#else
+    (void)d;
+    return NULL;
+#endif
+}
+
 // Pixels are either tightly packed RGBA32 or two planes of NV12.
-int desktop_upload(Desktop *d, int w, int h, const Uint8 *pixels, const Uint8 *uv,
-                   int bt709, int full) {
+static int video_texture(Desktop *d, int w, int h, int uv, int bt709, int full) {
     SDL_Colorspace color = SDL_COLORSPACE_SRGB;
     if (uv) color = bt709 ? (full ? SDL_COLORSPACE_BT709_FULL : SDL_COLORSPACE_BT709_LIMITED)
                           : (full ? SDL_COLORSPACE_BT601_FULL : SDL_COLORSPACE_BT601_LIMITED);
@@ -142,8 +158,38 @@ int desktop_upload(Desktop *d, int w, int h, const Uint8 *pixels, const Uint8 *u
         d->height = h;
         d->color = color;
     }
+    return 1;
+}
+
+int desktop_upload(Desktop *d, int w, int h, const Uint8 *pixels, const Uint8 *uv,
+                   int bt709, int full) {
+    if (!video_texture(d, w, h, uv != NULL, bt709, full)) return 0;
     if (uv) return SDL_UpdateNVTexture(d->texture, NULL, pixels, w, uv, (w + 1) & ~1);
     return SDL_UpdateTexture(d->texture, NULL, pixels, w * 4);
+}
+
+// Copy one decoder surface inside the GPU. The source must be NV12 on the
+// device from desktop_d3d11.
+int desktop_surface(Desktop *d, int w, int h, void *source, unsigned slice, int bt709, int full) {
+#ifdef _WIN32
+    ID3D11Device *device = desktop_d3d11(d);
+    if (!device || !video_texture(d, w, h, 1, bt709, full)) return 0;
+    ID3D11Resource *target = SDL_GetPointerProperty(SDL_GetTextureProperties(d->texture),
+                                                    SDL_PROP_TEXTURE_D3D11_TEXTURE_POINTER, NULL);
+    // Draws already queued still refer to the previous picture.
+    if (!target || !SDL_FlushRenderer(d->renderer)) return 0;
+    ID3D11DeviceContext *context;
+    ID3D11Device_GetImmediateContext(device, &context);
+    // NV12 needs even edges. The visible size can be odd.
+    D3D11_BOX box = {0, 0, 0, (w + 1) & ~1, (h + 1) & ~1, 1};
+    ID3D11DeviceContext_CopySubresourceRegion(context, target, 0, 0, 0, 0,
+                                              (ID3D11Resource *)source, slice, &box);
+    ID3D11DeviceContext_Release(context);
+    return 1;
+#else
+    (void)d; (void)w; (void)h; (void)source; (void)slice; (void)bt709; (void)full;
+    return 0;
+#endif
 }
 
 int desktop_draw(Desktop *d, const float *rects, int degrees, Uint8 *probe) {

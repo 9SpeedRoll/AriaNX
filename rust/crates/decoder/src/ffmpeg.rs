@@ -70,6 +70,24 @@ impl From<FrameError> for Error {
     }
 }
 
+/// The Direct3D 11 device that draws the video. Decoding on it keeps each
+/// picture in GPU memory.
+#[derive(Clone, Copy, Debug)]
+pub struct D3d11Device(NonNull<c_void>);
+
+// SAFETY: ID3D11Device is free-threaded. Opening a decoder enables the lock on
+// its immediate context before any second thread uses it.
+unsafe impl Send for D3d11Device {}
+
+impl D3d11Device {
+    /// # Safety
+    /// `device` must be null or an ID3D11Device that outlives every decoder
+    /// opened with it.
+    pub unsafe fn new(device: *mut c_void) -> Option<Self> {
+        NonNull::new(device).map(Self)
+    }
+}
+
 #[repr(C)]
 struct Options {
     width: c_int,
@@ -105,7 +123,9 @@ extern "C" {
         codec: *const c_void,
         opts: *const Options,
         device: *const c_char,
+        shared: *mut c_void,
     ) -> c_int;
+    fn art_d3d11(frame: *const c_void, texture: *mut *mut c_void, slice: *mut c_int) -> c_int;
     fn art_decoder_free(decoder: *mut c_void);
     fn art_send(decoder: *mut c_void, data: *const u8, len: c_int, pts: i64) -> c_int;
     fn art_receive(decoder: *mut c_void, out: *mut *mut c_void) -> c_int;
@@ -127,6 +147,7 @@ pub struct Decoder {
     backend: Backend,
     plan: ThreadPlan,
     ten_bit: bool,
+    shared: bool,
     drained: bool,
 }
 
@@ -215,7 +236,7 @@ impl Decoder {
             let mut out = ptr::null_mut();
             // SAFETY: codec is non-null, device is null or a C literal, and
             // the shim copies the options and cleans up on failed opens.
-            let err = unsafe { art_decoder_open(&mut out, codec, &opts, device) };
+            let err = unsafe { art_decoder_open(&mut out, codec, &opts, device, ptr::null_mut()) };
             if err < 0 {
                 diag!("decoder open failed backend={:?} err={}", backend, err);
                 last = Error::Native(err);
@@ -227,10 +248,81 @@ impl Decoder {
                 backend,
                 plan,
                 ten_bit: config.format.ten_bit(),
+                shared: false,
                 drained: false,
             });
         }
         Err(last)
+    }
+
+    /// Prefer decoding on the renderer's device. Use a private device if the
+    /// driver refuses, which costs a copy through system memory.
+    pub fn open_shared(config: Config, device: Option<D3d11Device>) -> Result<Self, Error> {
+        if let Some(device) = device.filter(|_| config.hardware) {
+            match Self::open_on(config, device) {
+                Ok(decoder) => return Ok(decoder),
+                Err(_error) => diag!("shared decoder failed err={:?}", _error),
+            }
+        }
+        Self::open(config)
+    }
+
+    fn open_on(config: Config, device: D3d11Device) -> Result<Self, Error> {
+        let platform = Platform::current();
+        if !platform
+            .candidates(config.format, true)
+            .contains(&Backend::D3d11Va)
+            || !platform.supports_dimensions(config.width, config.height)
+            || config.fps > i32::MAX as u32
+        {
+            return Err(Error::DecoderUnavailable);
+        }
+        let mut slice = 0;
+        // SAFETY: output points to a live int, codec is a static FFmpeg descriptor.
+        let codec = unsafe { art_codec(config.format as i32, &mut slice) };
+        if codec.is_null() {
+            return Err(Error::DecoderUnavailable);
+        }
+        let plan = config.threading(platform, Backend::D3d11Va, slice != 0);
+        let opts = Options {
+            width: config.width as i32,
+            height: config.height as i32,
+            fps: if config.fps == 0 {
+                60
+            } else {
+                config.fps as i32
+            },
+            threads: plan.count,
+            slice: (plan.mode == ThreadMode::Slice).into(),
+            low_delay: plan.low_delay.into(),
+            skip_grain: plan.disable_film_grain.into(),
+            // The surface pool is fixed. Leave room for a full presentation
+            // queue, the worker's output and the picture on screen.
+            extra_frames: i32::from(config.queue_depth.max(1)) + 12,
+        };
+        let mut out = ptr::null_mut();
+        // SAFETY: codec is non-null, the name is a C literal, and the caller of
+        // D3d11Device::new keeps the device alive. The shim adds its own reference.
+        let err = unsafe {
+            art_decoder_open(
+                &mut out,
+                codec,
+                &opts,
+                c"d3d11va".as_ptr(),
+                device.0.as_ptr(),
+            )
+        };
+        if err < 0 {
+            return Err(Error::Native(err));
+        }
+        Ok(Self {
+            raw: NonNull::new(out).ok_or(Error::DecoderUnavailable)?,
+            backend: Backend::D3d11Va,
+            plan,
+            ten_bit: config.format.ten_bit(),
+            shared: true,
+            drained: false,
+        })
     }
 
     pub fn backend(&self) -> Backend {
@@ -294,7 +386,9 @@ impl Decoder {
                 if status == 0 {
                     break;
                 }
-                frames.push(Frame::owned(raw, self.ten_bit)?);
+                let mut frame = Frame::owned(raw, self.ten_bit)?;
+                frame.shared = self.shared;
+                frames.push(frame);
             }
             if result == 0 {
                 return Ok(frames);
@@ -311,9 +405,10 @@ pub struct Frame {
     raw: NonNull<c_void>,
     info: Info,
     ten_bit: bool,
+    shared: bool,
 }
 
-/// Exclusive handoff of a decoded software or Switch NVTEGRA picture.
+/// Exclusive handoff of a decoded software, Switch NVTEGRA or shared D3D11 picture.
 /// Keep the decoder, frame borrows and GPU mappings on their owner threads.
 pub struct TransferFrame(Frame);
 
@@ -325,7 +420,10 @@ unsafe impl Send for TransferFrame {}
 
 impl TransferFrame {
     pub fn new(frame: Frame) -> Result<Self, Error> {
-        if frame.hardware() && !(cfg!(target_os = "horizon") && frame.info.nvtegra != 0) {
+        if frame.hardware()
+            && frame.d3d11().is_none()
+            && !(cfg!(target_os = "horizon") && frame.info.nvtegra != 0)
+        {
             return Err(Error::HardwareFrame);
         }
         Ok(Self(frame))
@@ -354,7 +452,12 @@ impl Frame {
         unsafe {
             art_info(raw.as_ptr(), &mut info);
         }
-        let f = Self { raw, info, ten_bit };
+        let f = Self {
+            raw,
+            info,
+            ten_bit,
+            shared: false,
+        };
         if !Platform::current().supports_dimensions(f.info.width as u32, f.info.height as u32) {
             return Err(FrameError::InvalidSize.into());
         }
@@ -421,7 +524,17 @@ impl Frame {
         )
     }
 
-    fn download(&self) -> Result<Self, Error> {
+    /// Texture and array slice on the renderer's own device. The texture is
+    /// valid while this Frame lives.
+    pub fn d3d11(&self) -> Option<(*mut c_void, u32)> {
+        let (mut texture, mut slice) = (ptr::null_mut(), 0);
+        // SAFETY: a live AVFrame and valid out pointers. Nothing is retained.
+        (self.shared && unsafe { art_d3d11(self.as_ptr(), &mut texture, &mut slice) } != 0)
+            .then_some((texture, slice as u32))
+    }
+
+    /// Copy a GPU picture into system memory.
+    pub fn download(&self) -> Result<Self, Error> {
         let mut ptr = ptr::null_mut();
         // A Main10 session can produce 8-bit surfaces. Only fall back to
         // the negotiated profile when the device format is unknown.

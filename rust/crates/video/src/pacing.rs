@@ -15,6 +15,7 @@ pub enum Pacing {
     Balanced,
 }
 
+mod playout;
 mod policy;
 pub use policy::PacingPolicy;
 use policy::Selection;
@@ -168,6 +169,7 @@ pub struct FrameQueue<T> {
     mode: Pacing,
     adaptive: Adaptive,
     reserve: Option<Reserve>,
+    playout: Option<playout::Playout>,
     filter: ArrivalFilter,
     stats: QueueStats,
     burst: u64,
@@ -185,6 +187,7 @@ impl<T> FrameQueue<T> {
             mode,
             adaptive: Adaptive::default(),
             reserve: None,
+            playout: None,
             filter: ArrivalFilter::default(),
             stats: QueueStats::default(),
             burst: 0,
@@ -207,6 +210,24 @@ impl<T> FrameQueue<T> {
             self.target = usize::from(self.fps == 60 && self.target == 2);
         }
         self
+    }
+
+    /// Show pictures at their stream time instead of on arrival. Only for
+    /// Balanced on a screen that refreshes faster than the stream.
+    pub fn with_playout(mut self, enabled: bool) -> Self {
+        self.playout = (enabled && self.mode == Pacing::Balanced).then(Default::default);
+        self
+    }
+
+    /// When the oldest queued picture should be shown. None without a playout
+    /// clock or a picture.
+    pub fn playout_due(&self) -> Option<Duration> {
+        self.playout.as_ref()?;
+        self.queue.front().map(|frame| frame.deadline)
+    }
+
+    pub fn has_playout(&self) -> bool {
+        self.playout.is_some()
     }
 
     pub fn with_tuning(mut self, tuning: FrameTuning) -> Self {
@@ -308,6 +329,18 @@ impl<T> FrameQueue<T> {
         timing: Option<FrameTiming>,
         arrival: Arrival,
     ) {
+        self.push_stamped(frame, now, timing, arrival, None)
+    }
+
+    /// Supply the 90 kHz RTP timestamp when known. Only a playout clock uses it.
+    pub fn push_stamped(
+        &mut self,
+        frame: T,
+        now: Duration,
+        timing: Option<FrameTiming>,
+        arrival: Arrival,
+        rtp: Option<u32>,
+    ) {
         let timing = timing.filter(|t| !t.decode_done.is_zero());
         let measured = timing.is_some();
         let timing = timing.unwrap_or(FrameTiming {
@@ -324,7 +357,15 @@ impl<T> FrameQueue<T> {
                 self.adaptive.arrivals.record(now, self.fps);
                 Duration::ZERO
             }
-            Selection::Fresh { .. } => self.filter.record(now, self.fps),
+            Selection::Fresh { .. } => {
+                let deadline = self.filter.record(now, self.fps);
+                match (&mut self.playout, rtp) {
+                    (Some(clock), Some(rtp)) => clock.due(rtp, now),
+                    // Never hold a picture without a stream time.
+                    (Some(_), None) => now,
+                    (None, _) => deadline,
+                }
+            }
         };
         self.queue.push_back(Queued {
             measured,
@@ -371,6 +412,8 @@ impl<T> FrameQueue<T> {
             self.stats.overflow += excess as u64;
             match self.mode.policy().selection {
                 Selection::Credit => self.adaptive.reset(),
+                // Stream times stay valid after a burst.
+                Selection::Fresh { .. } if self.playout.is_some() => {}
                 Selection::Fresh { .. } => {
                     let step = nominal_ns(self.fps) as u64;
                     self.filter.seed(now, step as f64);
@@ -412,6 +455,15 @@ impl<T> FrameQueue<T> {
         self.burst = 0;
         let depth = self.queue.len();
         let due = match self.mode.policy().selection {
+            Selection::Fresh { .. } if self.playout.is_some() && depth > 0 => {
+                // After a stall several pictures are due. Show the newest.
+                let due = self.queue.iter().rposition(|f| f.deadline <= now);
+                let Some(due) = due else {
+                    self.stats.scheduled_holds += 1;
+                    return None;
+                };
+                due + 1
+            }
             Selection::Fresh { .. } => {
                 if self.stats.selected > 0 && depth <= self.target + 1 {
                     if let Some(front) = self.queue.front() {

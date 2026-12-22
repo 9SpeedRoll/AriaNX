@@ -405,3 +405,37 @@ fn worker_failure_survives_reset_before_first_poll() {
     assert!(player.pump_scheduled().is_err());
     assert!(!player.is_live());
 }
+
+/// Playback failed on Windows when the worker handed over a D3D11 picture.
+/// Without a video device the decoder uses software and this still passes.
+#[test]
+fn hardware_pictures_reach_the_owner_in_system_memory() {
+    const BLACK: &[u8] = include_bytes!("../../client/tests/native_loopback/black.h264");
+    let (tx, rx) = channel(9).unwrap();
+    let mut player = Player::interactive(
+        rx,
+        Options {
+            hardware: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    player.set_pacing(Pacing::LowLatency, 60);
+    start(&tx, 1280, 720);
+    let deadline = Instant::now() + TIMEOUT;
+    let mut number = 0;
+    let frame = loop {
+        assert!(Instant::now() < deadline, "missing scheduled picture");
+        number += 1;
+        packet(&tx, number, number as u64 * 16667, true, BLACK);
+        player.wait_for_video(Duration::from_millis(50));
+        if let Some(output) = player.pump_scheduled().unwrap() {
+            break output;
+        }
+    };
+    println!("backend {:?}", player.backend());
+    assert!(!frame.frame.hardware());
+    assert!(frame.frame.to_nv12(false).is_ok());
+    drop(frame);
+    player.shutdown_with_pump(|| {});
+}

@@ -1,6 +1,9 @@
 //! Main-thread SDL lifetime and event boundary.
 use artemis_client::control::Result;
-use artemis_decoder::{ColorSpace, Nv12Frame};
+use artemis_decoder::{
+    ffmpeg::{D3d11Device, Frame as Picture},
+    ColorSpace, Nv12Frame,
+};
 use artemis_display::Frame;
 use artemis_input::{Button::*, Motors, Pad, MAX_CONTROLLERS};
 use artemis_pad::{Backend, Sample};
@@ -42,6 +45,16 @@ extern "C" {
     fn desktop_mouse(d: Handle, enabled: i32) -> i32;
     fn desktop_web(url: *const c_char) -> i32;
     fn desktop_size(d: Handle, w: *mut i32, h: *mut i32) -> i32;
+    fn desktop_d3d11(d: Handle) -> *mut c_void;
+    fn desktop_surface(
+        d: Handle,
+        w: i32,
+        h: i32,
+        source: *mut c_void,
+        slice: u32,
+        bt709: i32,
+        full: i32,
+    ) -> i32;
     fn desktop_upload(
         d: Handle,
         w: i32,
@@ -220,6 +233,47 @@ impl Window {
             self.rgba(size, scratch)?;
         }
         self.draw(size, mode, transform, probe)
+    }
+    /// Device for decoding straight into this window's GPU memory.
+    pub fn d3d11(&self) -> Option<D3d11Device> {
+        // SAFETY: the renderer owns the device. The stream and player shut
+        // down before the window, and each decoder holds its own reference.
+        unsafe { D3d11Device::new(desktop_d3d11(self.handle())) }
+    }
+    /// Draw a picture that is already in GPU memory. False means the caller
+    /// must take the system memory path.
+    pub fn surface(
+        &self,
+        picture: &Picture,
+        full: bool,
+        mode: ScaleMode,
+        transform: DisplayTransform,
+    ) -> Result<bool> {
+        let color = picture.color(full);
+        let Some((texture, slice)) = picture
+            .d3d11()
+            .filter(|_| color.space != ColorSpace::Bt2020)
+        else {
+            return Ok(false);
+        };
+        let size = Size::new(picture.width().try_into()?, picture.height().try_into()?);
+        // SAFETY: the picture owns the texture for the whole call and came
+        // from a decoder opened on this window's device.
+        let copied = unsafe {
+            desktop_surface(
+                self.handle(),
+                size.width,
+                size.height,
+                texture,
+                slice,
+                (color.space == ColorSpace::Bt709).into(),
+                color.full_range.into(),
+            )
+        } != 0;
+        if copied {
+            self.draw(size, mode, transform, None)?;
+        }
+        Ok(copied)
     }
     pub fn refresh(&self) -> u32 {
         unsafe { desktop_refresh(self.handle()) as u32 }

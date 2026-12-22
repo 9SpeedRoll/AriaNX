@@ -145,16 +145,23 @@ impl Video {
         if !drawable {
             return Ok(false);
         }
-        let Ok(image) = next.frame.to_nv12(full) else {
-            self.player.recover();
-            return Err("Video decoder failed. Start a new session.".into());
-        };
-        let layout = image.layout();
-        let size = Size::new(layout.width.try_into()?, layout.height.try_into()?);
+        let size = Size::new(
+            next.frame.width().try_into()?,
+            next.frame.height().try_into()?,
+        );
         if !self.player.can_redraw(&next) {
             return Ok(false);
         }
-        window.video(&image, input.mode, input.transform, &mut self.scratch, None)?;
+        if !window.surface(&next.frame, full, input.mode, input.transform)? {
+            let Ok(image) = next.frame.to_nv12(full) else {
+                self.player.recover();
+                return Err("Video decoder failed. Start a new session.".into());
+            };
+            if !self.player.can_redraw(&next) {
+                return Ok(false);
+            }
+            window.video(&image, input.mode, input.transform, &mut self.scratch, None)?;
+        }
         self.player
             .record_presentation(&next, false, Default::default(), None);
         self.retained = Some(next);
@@ -295,6 +302,7 @@ pub fn play(
                     threads: profile.decoder_threads,
                     low_delay: true,
                     force_full: profile.force_full_range_video,
+                    device: window.d3d11(),
                 },
             )?,
             source: Size::default(),
