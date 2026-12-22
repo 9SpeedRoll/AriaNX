@@ -99,6 +99,7 @@ pub(crate) struct Owner {
     next: Duration,
     empty_slot: bool,
     reuse_after: Duration,
+    prepared_due: Option<Duration>,
     last_log: Duration,
     last_display: (Duration, Option<u32>),
     lite: PerformanceLite,
@@ -121,6 +122,7 @@ impl Owner {
             next: Duration::ZERO,
             empty_slot: false,
             reuse_after: Duration::ZERO,
+            prepared_due: None,
             last_log: Duration::ZERO,
             last_display: (Duration::ZERO, None),
             lite: PerformanceLite::default(),
@@ -161,6 +163,7 @@ impl Owner {
         self.retired = self.totals();
         self.retired.depth = 0;
         self.queue = None;
+        self.prepared_due = None;
         self.next = Duration::ZERO;
         self.empty_slot = false;
         self.reuse_after = Duration::ZERO;
@@ -251,6 +254,25 @@ impl Owner {
         } else {
             self.next
         }
+    }
+
+    // Split only the existing occupied wait. After the early opportunity,
+    // sleep to the original deadline even if input could not be lent.
+    fn prepare_due(&self, platform: Platform) -> Duration {
+        let due = self.picture_due();
+        if !cfg!(feature = "switch-queued-prep")
+            || platform != Platform::Switch
+            || self.period != Duration::from_nanos(16_666_667)
+            || self.queue.as_ref().is_none_or(|q| q.source_fps != 60)
+            || self.prepared_due == Some(due)
+        {
+            return due;
+        }
+        due.saturating_sub(Duration::from_millis(match self.pacing {
+            Pacing::LowLatency => 2,
+            Pacing::Balanced => 5,
+            _ => 0,
+        }))
     }
 
     // An empty draw followed by a late picture moves the clock forward.
@@ -438,10 +460,14 @@ impl Player {
             .as_ref()
             .is_some_and(|q| q.frames.newest().is_some());
         if queued {
-            let remaining = self
-                .owner
-                .picture_due()
-                .saturating_sub(self.owner.epoch.elapsed());
+            let now = self.owner.epoch.elapsed();
+            let early = self.owner.prepare_due(platform);
+            let wake = if now < early {
+                early
+            } else {
+                self.owner.picture_due()
+            };
+            let remaining = wake.saturating_sub(now);
             if !remaining.is_zero() {
                 std::thread::sleep(remaining.min(budget));
             }
@@ -598,8 +624,17 @@ impl Player {
                 if let Some((frame, _)) = q.frames.newest() {
                     // Adaptive can hold a queued picture. Keep acquisition
                     // after selection in that case, as before.
-                    return (self.owner.pacing != Pacing::Adaptive
-                        && now >= self.owner.picture_due())
+                    if self.owner.pacing == Pacing::Adaptive {
+                        return None;
+                    }
+                    if now >= self.owner.picture_due() {
+                        return Some(frame);
+                    }
+                    // The Switch client supplies a retained picture only
+                    // while gameplay input runs independently of GPU waits.
+                    return (now >= self.owner.prepare_due(platform)
+                        && previous
+                            .is_some_and(|p| p.generation == q.generation && self.can_redraw(p)))
                     .then_some(frame);
                 }
                 previous
@@ -615,8 +650,22 @@ impl Player {
                 if !prepare(frame) {
                     return Ok(None);
                 }
-                regular_start = (self.owner.pacing != Pacing::Adaptive && !self.owner.empty_slot)
-                    .then_some(now);
+                if cfg!(feature = "switch-queued-prep")
+                    && now < self.owner.picture_due()
+                    && self
+                        .owner
+                        .queue
+                        .as_ref()
+                        .is_some_and(|q| q.frames.newest().is_some())
+                {
+                    self.owner.prepared_due = Some(self.owner.picture_due());
+                    // Do not charge an early acquisition to phase recovery.
+                    regular_start = (!self.owner.empty_slot).then_some(self.owner.picture_due());
+                } else {
+                    regular_start = (self.owner.pacing != Pacing::Adaptive
+                        && !self.owner.empty_slot)
+                        .then_some(now);
+                }
                 // A display wait can span a decoder publication. Take one
                 // more bounded snapshot without holding any lock across it.
                 self.drain_ready()?;
@@ -901,6 +950,23 @@ mod tests {
             assert!(player.schedule(Platform::Switch, None).unwrap().is_none());
             assert_eq!(player.owner.next, deadline);
             assert_eq!(player.owner.totals().depth, 1);
+            let lead = match pacing {
+                Pacing::LowLatency => 2,
+                Pacing::Balanced => 5,
+                _ => 0,
+            };
+            let expected = if cfg!(feature = "switch-queued-prep") {
+                lead
+            } else {
+                0
+            };
+            assert_eq!(
+                player.owner.prepare_due(Platform::Switch),
+                deadline - Duration::from_millis(expected)
+            );
+            assert_eq!(player.owner.picture_due(), deadline);
+            player.owner.prepared_due = Some(deadline);
+            assert_eq!(player.owner.prepare_due(Platform::Switch), deadline);
             player.owner.next = Duration::ZERO;
             let fresh = player
                 .schedule(
