@@ -25,6 +25,8 @@ fn confirm(
     message: &str,
 ) -> Reply<()> {
     let mut page = menu.display();
+    // The page behind the dialog may offer + Save. There is nothing to save here.
+    page.save_touch = false;
     let back = menu.menu.buttons()[1];
     let cancel = menu.menu.text("common/cancel");
     page.confirmation = Some(Confirmation {

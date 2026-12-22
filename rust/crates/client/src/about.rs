@@ -211,7 +211,7 @@ mod tests {
         assert!(page.title.starts_with("Aria v1.0 "));
         assert!(page.rows[0].label.starts_with("XITRIX"));
         ui.input(Action::Tab(1));
-        assert!(ui.display().rows[1].label.starts_with("Aria  "));
+        assert!(ui.display().rows[0].label.starts_with("Aria  "));
     }
     #[test]
     fn bundled_languages_keep_the_fork_publisher_and_upstream_credits() {

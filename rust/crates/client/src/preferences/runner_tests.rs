@@ -42,6 +42,8 @@ struct FakeWindow {
     detached: bool,
     resized: Cell<bool>,
     frames: Vec<String>,
+    /// Any confirmation that offered + Save.
+    confirmed_with_save: bool,
     themes: Vec<bool>,
     slider_values: Vec<Option<u8>>,
     writes: Cell<usize>,
@@ -68,6 +70,7 @@ impl Applets for FakeWindow {
 impl Surface for FakeWindow {
     fn show_page(&mut self, page: &Page) -> bool {
         self.frames.push(page.title.clone());
+        self.confirmed_with_save |= page.confirmation.is_some() && page.save_touch;
         self.themes.push(page.borealis_grey);
         self.graphics
     }
@@ -546,6 +549,7 @@ fn clear_requires_separate_unambiguous_confirmation_and_honors_swaps() {
         Some(&logging)
     ));
     assert!(menu.dialog.is_none());
+    assert!(!w.confirmed_with_save);
     assert!(files.iter().all(|p| p.exists()));
     let mut w = FakeWindow::new([Action::Buttons(u64::MAX)]);
     assert!(!maintenance::open(
