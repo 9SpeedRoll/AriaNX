@@ -51,6 +51,16 @@ fi
 version=$(tr -d '\r\n' < ../VERSION)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || { echo "Invalid app version" >&2; exit 1; }
 export ARTEMIS_VERSION="$version"
+# The launcher has 15 printable bytes. Keep the sequence visible there and
+# retain the full alpha base in About and the update checker.
+launcher_version=$version
+if [[ $version =~ ^([0-9]+\.[0-9]+\.[0-9]+)-alpha\.[0-9]+\.test\.([1-9][0-9]*)$ ]]; then
+    launcher_version="${BASH_REMATCH[1]}-test.${BASH_REMATCH[2]}"
+fi
+if (( ${#launcher_version} > 15 )); then
+    echo "Version too long for the Switch launcher: $launcher_version" >&2
+    exit 1
+fi
 if [[ $ARTEMIS_SWITCH_TAILSCALE == 1 ]]; then
     source tailscale/native.sh
 fi
@@ -131,7 +141,7 @@ if [[ $ARTEMIS_SWITCH_TAILSCALE == 1 ]]; then
     }
 fi
 
-"$tools/nacptool" --create "$title" 9SpeedRoll "$version" "$out.nacp"
+"$tools/nacptool" --create "$title" 9SpeedRoll "$launcher_version" "$out.nacp"
 # Never replace a completed local build with a partial or invalid package.
 temp=$(mktemp -d "build/$name-XXXXXXXX")
 "$tools/elf2nro" "$out.elf" "$temp/$name.nro" "--icon=$icon" "--nacp=$out.nacp"
