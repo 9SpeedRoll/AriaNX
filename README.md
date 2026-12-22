@@ -77,4 +77,6 @@ On Windows with Visual Studio x64 C++ build tools, run `pwsh -File rust/switch/t
 
 Thanks to [Moonlight](https://github.com/moonlight-stream) for the streaming ecosystem, [Artemis Classic](https://github.com/ClassicOldSong/moonlight-android) and [Artemide](https://github.com/derflacco/moonlight-android) for client design inspiration, and [Apollo](https://github.com/ClassicOldSong/Apollo), [Vibepollo](https://github.com/Nonary/Vibepollo) and [Sunshine](https://github.com/LizardByte/Sunshine) for compatible hosts.
 
-See [LICENSE](LICENSE) and the notices in the source files and dependencies.
+AriaNX is distributed under the [GNU General Public License, version 3](LICENSE) (GPL-3.0-only), following Moonlight-Switch. This covers the Rust client too: it was written with reference to the earlier code and is not a clean-room rewrite. Bundled and third-party components keep their own notices and licences.
+
+See also the [full credits](docs/source/credits.md).

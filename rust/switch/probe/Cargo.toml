@@ -1,6 +1,7 @@
 [workspace]
 
 [package]
+license = "GPL-3.0-only"
 name = "artemis-probe"
 edition = "2021"
 version = "0.1.0"
