@@ -230,7 +230,8 @@ impl Inbox {
         remote: super::SocketAddr,
         buf: &mut [u8],
         stats: &mut Stats,
-    ) {
+    ) -> bool {
+        let mut sent = false;
         // Never hold the producer lock across a virtual stack call.
         for _ in 0..64 {
             let mut r = self.outgoing.lock().unwrap();
@@ -245,8 +246,11 @@ impl Inbox {
             drop(r);
             if net.udp_send_to(overlay, &buf[..n], remote).is_err() {
                 stats.counters.upstream_errors += 1;
+            } else {
+                sent = true;
             }
         }
+        sent
     }
 }
 

@@ -173,6 +173,7 @@ fn receive_buffer(socket: &UdpSocket) -> Option<u32> {
 
 pub(crate) struct Network {
     pub(crate) timing: bool,
+    poll_timed_out: bool,
     pub(crate) stages: crate::udp::Stages,
     pub(crate) worker_cores: u32,
     pub(crate) outer_packets: u64,
@@ -261,6 +262,7 @@ impl Network {
         }
         Ok(Self {
             timing: false,
+            poll_timed_out: false,
             stages: crate::udp::Stages::default(),
             #[cfg(target_os = "horizon")]
             // SAFETY: Network is created on the dedicated provider worker.
@@ -288,8 +290,9 @@ impl Network {
             _context: ssl::Context::new()?,
         })
     }
-    pub fn command_wait(&self, saturated: bool) -> Duration {
-        if saturated {
+    pub fn command_wait(&mut self, work_pending: bool) -> Duration {
+        self.poll_timed_out = false;
+        if work_pending {
             return Duration::ZERO;
         }
         #[cfg(target_os = "horizon")]
@@ -299,11 +302,20 @@ impl Network {
             }
             // SAFETY: the nonblocking socket stays open for this bounded poll.
             // On poll errors retain the old wait rather than spinning.
-            if unsafe { artemis_tsnx_wait_udp(socket.as_raw_fd()) } >= 0 {
-                return Duration::ZERO;
-            }
+            let result = unsafe { artemis_tsnx_wait_udp(socket.as_raw_fd()) };
+            return self.finish_poll(result);
         }
         Duration::from_millis(1)
+    }
+
+    #[cfg(any(test, target_os = "horizon"))]
+    fn finish_poll(&mut self, result: i32) -> Duration {
+        self.poll_timed_out = result == 0;
+        if result < 0 {
+            Duration::from_millis(1)
+        } else {
+            Duration::ZERO
+        }
     }
 
     pub fn pump(
@@ -357,6 +369,7 @@ impl Network {
                 }
             }
         }
+        let dispatched = self.timing.then(crate::udp::clock_us);
         #[cfg(not(target_os = "horizon"))]
         let had_stream = !self.streams.is_empty();
         self.pending.retain(|&id, p| {
@@ -379,6 +392,7 @@ impl Network {
         if !had_stream && !self.streams.is_empty() {
             self.advertise(e, true, t);
         }
+        let connected = self.timing.then(crate::udp::clock_us);
         self.streams.retain(|&id, s| {
             if s.pump(id, e, t, &mut self.buf).is_ok() {
                 true
@@ -387,7 +401,10 @@ impl Network {
                 false
             }
         });
-        self.stages.control.finish(control);
+        if let (Some(start), Some(dispatch), Some(connect)) = (control, dispatched, connected) {
+            self.stages
+                .record_control(start, dispatch, connect, crate::udp::clock_us());
+        }
         self.drain_udp(relay.is_some(), |event| match event {
             Receive::Packet(src, data) => e.handle_udp(src, data, t),
             Receive::VideoReady => {
@@ -399,6 +416,14 @@ impl Network {
     }
 
     fn drain_udp(&mut self, active: bool, mut handle: impl FnMut(Receive<'_>)) -> bool {
+        // Only skip one speculative receive. A packet racing the timeout
+        // makes the next poll readable. Full turns and sends bypass that poll.
+        if std::mem::take(&mut self.poll_timed_out) && active {
+            if self.timing {
+                self.stages.idle_skipped += 1;
+            }
+            return false;
+        }
         if let Some(socket) = &self.udp {
             let limit = if active {
                 DIRECT_LIMIT

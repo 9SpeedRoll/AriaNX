@@ -28,11 +28,26 @@ impl Stage {
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Stages {
     pub control: Stage,
+    /// Dispatch, connection setup and stream service for the same slowest turn.
+    pub slow_control_us: [u64; 3],
+    pub idle_skipped: u64,
     pub recv: Stage,
     pub ingest: Stage,
     pub relay: Stage,
     pub flush: Stage,
     pub wait: Stage,
+}
+
+impl Stages {
+    pub(crate) fn record_control(&mut self, start: u64, dispatch: u64, connect: u64, end: u64) {
+        let elapsed = end - start;
+        self.control.calls += 1;
+        self.control.total_us += elapsed;
+        if elapsed > self.control.max_us {
+            self.control.max_us = elapsed;
+            self.slow_control_us = [dispatch - start, connect - dispatch, end - connect];
+        }
+    }
 }
 
 pub(crate) fn clock_us() -> u64 {

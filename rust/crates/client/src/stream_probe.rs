@@ -110,6 +110,12 @@ pub(crate) fn builtin(monitor: &artemis_tsnx::Monitor) -> Option<(String, [Strin
                 stage.calls, stage.total_us, stage.max_us
             );
         }
+        let [dispatch, connect, streams] = s.slow_control_us;
+        let _ = write!(
+            log,
+            " idleSkipped={} slowCtlUs={dispatch},{connect},{streams}",
+            s.idle_skipped
+        );
     }
     Some((title, lines, log))
 }

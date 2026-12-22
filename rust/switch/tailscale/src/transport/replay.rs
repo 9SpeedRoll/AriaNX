@@ -22,6 +22,47 @@ fn desktop_batch(socket: &UdpSocket, buf: &mut [u8]) -> i32 {
 }
 
 #[test]
+fn idle_poll_skips_only_one_read_and_resumes_on_readiness_or_error() {
+    let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = socket.local_addr().unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let mut net = Network::new().unwrap();
+    net.udp = Some(socket);
+    net.timing = true;
+    net.test_batch = Some(desktop_batch);
+    for _ in 0..553 {
+        assert_eq!(net.finish_poll(0), Duration::ZERO);
+        assert!(!net.drain_udp(true, |_| unreachable!()));
+    }
+    assert_eq!(net.stages.idle_skipped, 553);
+    assert_eq!(net.stages.recv.calls, 0);
+    for result in [1, -1] {
+        sender.send_to(&[42], addr).unwrap();
+        assert_eq!(net.finish_poll(result).is_zero(), result == 1);
+        let mut packets = 0;
+        net.drain_udp(true, |event| {
+            if let Receive::Packet(_, data) = event {
+                assert_eq!(data, [42]);
+                packets += 1;
+            }
+        });
+        assert_eq!(packets, 1);
+    }
+    // A datagram just after timeout is available on the next unpolled turn.
+    net.finish_poll(0);
+    sender.send_to(&[1], addr).unwrap();
+    assert!(!net.drain_udp(true, |_| unreachable!()));
+    assert_eq!(net.command_wait(true), Duration::ZERO);
+    net.drain_udp(true, |_| {});
+    assert_eq!(net.outer_packets, 3);
+    net.stages.record_control(0, 10, 20, 100);
+    net.stages.record_control(100, 150, 160, 180);
+    assert_eq!(net.stages.slow_control_us, [10, 10, 80]);
+    assert_eq!(net.stages.control.total_us, 180);
+}
+
+#[test]
 fn release_boundaries_match_on_short_batches_and_fallback() {
     for fallback in [false, true] {
         let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

@@ -51,7 +51,7 @@ fn conversation(kind: u8, native: bool, video_inbox: bool) -> Vec<Vec<u8>> {
             }
         }
         tick += 1;
-        relay.pump(&mut a);
+        assert_eq!(relay.pump(&mut a), native);
         exchange(&mut a, &mut b, tick);
         for seq in 0..8 {
             let (n, src) = b.udp_recv_from(host, &mut buf).unwrap();
@@ -63,7 +63,7 @@ fn conversation(kind: u8, native: bool, video_inbox: bool) -> Vec<Vec<u8>> {
         }
         tick += 1;
         exchange(&mut a, &mut b, tick);
-        relay.pump(&mut a);
+        assert!(!relay.pump(&mut a));
         for _ in 0..8 {
             let n = if q.is_null() {
                 local.recv(&mut buf).unwrap()

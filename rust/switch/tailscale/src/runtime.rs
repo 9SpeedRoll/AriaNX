@@ -585,13 +585,14 @@ impl Driver {
             let mut waiting = None;
             let wait = if let Some((_, _, relay)) = &mut self.active {
                 let start = timing.then(crate::udp::clock_us);
-                relay.pump(self.engine.net());
+                let sent = relay.pump(self.engine.net());
                 self.network.stages.relay.finish(start);
                 let start = timing.then(crate::udp::clock_us);
                 self.engine.flush(now);
                 self.network.stages.flush.finish(start);
                 waiting = timing.then(crate::udp::clock_us);
-                self.network.command_wait(saturated)
+                // Flush queues outer sends for the next engine I/O pass.
+                self.network.command_wait(saturated || sent)
             } else {
                 Duration::from_millis(10)
             };

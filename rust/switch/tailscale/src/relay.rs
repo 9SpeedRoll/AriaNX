@@ -288,14 +288,15 @@ impl Relay {
         }
     }
 
-    pub fn pump(&mut self, net: &mut Netstack) {
+    pub fn pump(&mut self, net: &mut Netstack) -> bool {
+        let mut sent = false;
         let mut skip = 0u32;
         for (i, (m, listener)) in self.listeners.iter().enumerate() {
             if let Listener::Udp { video, overlay, .. } = listener {
                 if let Some(q) = video.native() {
                     skip |= 1 << i;
                     let remote = (self.host, m.remote).into();
-                    q.upstream(net, *overlay, remote, &mut self.buf, &mut self.stats);
+                    sent |= q.upstream(net, *overlay, remote, &mut self.buf, &mut self.stats);
                     if net.readiness(*overlay).readable {
                         q.drain(net, *overlay, remote, &mut self.buf, &mut self.stats);
                     }
@@ -307,6 +308,7 @@ impl Relay {
         #[cfg(not(target_os = "horizon"))]
         let mask = None;
         self.pump_remaining(net, mask, skip);
+        sent
     }
 
     #[cfg(test)]
