@@ -346,8 +346,16 @@ fn controls(ui: &Ui) -> Result<()> {
     if !hud.refresh(ui, &mut menu, false, false)? {
         return Err("Performance overlay did not clear".into());
     }
-    // Quick Actions opens on Disconnect. Move to Show keyboard first.
-    tap(&mut menu, 81)?;
+    // Find the row by name, since the order of Quick Actions changes.
+    let page = menu.page().ok_or("Missing Quick Actions")?;
+    let row = page
+        .rows
+        .iter()
+        .position(|r| r.label == "Show keyboard")
+        .ok_or("Missing keyboard action")?;
+    for _ in page.selected..row {
+        tap(&mut menu, 81)?;
+    }
     tap(&mut menu, 40)?;
     let mode = artemis_display::Mode::Handheld;
     let grid = menu.keyboard_frame(mode).ok_or("Missing keyboard grid")?;
