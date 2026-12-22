@@ -86,6 +86,11 @@ impl Counters {
 /// A recovery belongs to the interval in which its next frame arrives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CadenceCounters {
+    pub skip_timing: artemis_video::pacing::SkipTiming,
+    pub pacing: Option<artemis_video::pacing::Pacing>,
+    pub queue_target: usize,
+    pub handoff_skips: u64,
+    pub unknown_arrival: u64,
     pub rtp_intervals: u64,
     pub rtp_ticks: u64,
     pub assembly_intervals: u64,
@@ -98,13 +103,28 @@ pub struct CadenceCounters {
 }
 
 impl CadenceCounters {
+    pub fn mode_label(self) -> &'static str {
+        match self.pacing {
+            Some(artemis_video::pacing::Pacing::Adaptive) => "Smooth",
+            Some(artemis_video::pacing::Pacing::Extreme) => "Extreme",
+            Some(artemis_video::pacing::Pacing::Balanced) => "Balanced",
+            Some(artemis_video::pacing::Pacing::LowLatency) => "Low latency",
+            None => "Mixed or unknown",
+        }
+    }
+
     pub fn rtp_fps(self) -> Option<f64> {
         (self.rtp_ticks != 0 && self.rtp_intervals != 0)
             .then(|| 90_000.0 * self.rtp_intervals as f64 / self.rtp_ticks as f64)
     }
 
-    fn delta(self, first: Self) -> Self {
+    pub fn delta(self, first: Self) -> Self {
         Self {
+            skip_timing: self.skip_timing.since(first.skip_timing),
+            pacing: self.pacing,
+            queue_target: self.queue_target,
+            handoff_skips: self.handoff_skips.saturating_sub(first.handoff_skips),
+            unknown_arrival: self.unknown_arrival.saturating_sub(first.unknown_arrival),
             rtp_intervals: self.rtp_intervals.saturating_sub(first.rtp_intervals),
             rtp_ticks: self.rtp_ticks.saturating_sub(first.rtp_ticks),
             assembly_intervals: self
@@ -274,7 +294,15 @@ impl Accumulator {
 
     pub(crate) fn cadence(&self) -> Option<CadenceCounters> {
         let first = self.samples.first()?.cadence?;
-        Some(self.samples.last()?.cadence?.delta(first))
+        let mut c = self.samples.last()?.cadence?.delta(first);
+        if self
+            .samples
+            .iter()
+            .any(|s| s.cadence.and_then(|v| v.pacing) != c.pacing)
+        {
+            c.pacing = None;
+        }
+        Some(c)
     }
 
     pub fn summarize(&self) -> Summary {

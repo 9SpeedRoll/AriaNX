@@ -66,8 +66,8 @@ impl Catalog {
             "Performance" => "artemis/overlay/performance",
             "Disconnect" => "artemis/overlay/disconnect",
             "Keyboard" | "Show keyboard" => "artemis/overlay/show_keyboard",
-            "Move window left" => "artemis/overlay/move_window_left",
-            "Move window right" => "artemis/overlay/move_window_right",
+            "Move window left" => "artemis/overlay/shortcut/move_window_left",
+            "Move window right" => "artemis/overlay/shortcut/move_window_right",
             "Host shortcuts" => "artemis/overlay/host_shortcuts",
             "Send keyboard shortcuts to the host" => "artemis/overlay/host_shortcuts_hint",
             "Restart server" => "artemis/overlay/restart_server",
@@ -172,8 +172,6 @@ impl Catalog {
             self.translated(match english {
                 "Keyboard" | "Show keyboard" => "mouse_input/keyboard",
                 "Mouse controls" => "mouse_input/mouse",
-                "Move window left" => "artemis/overlay/shortcut/move_window_left",
-                "Move window right" => "artemis/overlay/shortcut/move_window_right",
                 _ => return None,
             })
         }) else {

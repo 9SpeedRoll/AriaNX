@@ -161,7 +161,7 @@ pub(crate) fn run(
     if !matches!(profile.fps, 30 | 60) {
         return Err("Choose a 30 or 60 FPS profile for this test".into());
     }
-    profile.low_latency_pacing = false;
+    profile.set_pacing_preset(artemis_settings::PacingPreset::Smooth);
     profile.frames_queue_size = 3;
     profile.terminate_app_on_disconnect = false;
     let count = Case::count(nx);
@@ -194,7 +194,7 @@ pub(crate) fn run(
                     if remember { "Yes" } else { "No" }
                 ),
                 format!(
-                    "{} FPS • Adaptive pacing • Queue 3 • Temporary settings",
+                    "{} FPS • Smooth pacing • Queue 3 • Temporary settings",
                     profile.fps
                 ),
                 if nx {

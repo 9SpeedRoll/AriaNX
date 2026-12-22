@@ -117,7 +117,7 @@ fn global_edits_never_change_saved_profiles() {
         video.apply(ProfileName, Text("x".into())),
         Err(Error::Hidden)
     );
-    video.apply(LowLatency, Toggle(true)).unwrap();
+    video.apply(LowLatency, Select(1)).unwrap();
     assert_eq!(video.settings().stream.fps, 60);
     assert_eq!(video.settings().stream.client_refresh_rate_x100, 0);
     assert_eq!(video.settings().global.app_locale, "ko");
@@ -150,15 +150,13 @@ fn global_edits_never_change_saved_profiles() {
         Err(Error::Hidden)
     );
     assert_eq!(store, before);
-    assert!(
-        !settings
-            .effective_profile(&store, "host")
-            .low_latency_pacing
+    assert_eq!(
+        settings.effective_profile(&store, "host").pacing_preset(),
+        artemis_settings::PacingPreset::Balanced
     );
-    assert!(
-        settings
-            .effective_profile(&store, "other")
-            .low_latency_pacing
+    assert_eq!(
+        settings.effective_profile(&store, "other").pacing_preset(),
+        artemis_settings::PacingPreset::LowLatency
     );
 }
 
@@ -364,7 +362,7 @@ fn imported_global_resolution_and_queue_are_visible_without_expanding_named_pres
         page.apply(field, Select(index)).unwrap();
     }
     let mut page = SettingsPage::new(&mut s, Page::Performance, caps);
-    page.apply(LowLatency, Toggle(true)).unwrap();
+    page.apply(LowLatency, Select(1)).unwrap();
     assert_eq!(page.settings().stream.resolution_height, 900);
     assert_eq!(page.settings().stream.frames_queue_size, 8);
     let mut video = SettingsPage::new(&mut s, Page::Video, caps);

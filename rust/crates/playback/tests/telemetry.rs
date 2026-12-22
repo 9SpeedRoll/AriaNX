@@ -201,9 +201,9 @@ mod native {
     }
 
     #[test]
-    fn low_latency_selects_newest_and_commits_only_successful_current_draws() {
+    fn extreme_selects_newest_and_commits_only_successful_current_draws() {
         let (tx, mut player) = player();
-        player.set_pacing(Pacing::LowLatency, 60);
+        player.set_pacing(Pacing::Extreme, 60);
         let mut benchmark = Benchmark::default();
         assert!(benchmark.start(5));
         assert!(!player.tick_benchmark(&mut benchmark));
@@ -238,6 +238,8 @@ mod native {
         let received = m.last_received.unwrap();
         let decoded = m.last_decoded.unwrap();
         let selected = m.last_selected.unwrap();
+        let video = m.snapshot.decoded_video.unwrap();
+        assert_eq!((video.width, video.height, video.codec), (32, 24, "H.264"));
         let presented = m.last_presented.unwrap();
         assert_eq!(decoded.number, Some(received.number));
         assert_eq!(selected.number, decoded.number);
@@ -267,6 +269,7 @@ mod native {
         let halted = player.metrics();
         assert_eq!(halted.presented, 1);
         assert_eq!(halted.last_decoded, None);
+        assert_eq!(halted.snapshot.decoded_video, None);
         assert_eq!(halted.last_selected, None);
         assert_eq!(halted.last_presented, None);
         assert!(!player.tick_benchmark(&mut benchmark));

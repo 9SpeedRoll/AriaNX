@@ -325,14 +325,15 @@ impl ProfileStore {
 }
 
 fn preset(name: &str, resolution_height: i32, fps: i32, bitrate_kbps: i32) -> Profile {
-    let low_latency_pacing = name == "720p 60 Low Latency";
+    let low_latency = name == "720p 60 Low Latency";
     Profile {
         name: name.into(),
         resolution_height,
         fps,
         bitrate_kbps,
-        low_latency_pacing,
-        frames_queue_size: if low_latency_pacing { 2 } else { 3 },
+        low_latency_pacing: true,
+        balanced_pacing: !low_latency,
+        frames_queue_size: if low_latency { 2 } else { 3 },
         ..Profile::default()
     }
 }
