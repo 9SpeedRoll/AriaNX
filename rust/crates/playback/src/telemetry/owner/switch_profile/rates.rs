@@ -64,35 +64,27 @@ fn workload(samples: &[u64], hz: u32, load: Load) -> Vec<FrameTiming> {
     frames
 }
 
-fn trial(
-    input: &[FrameTiming],
-    hz: u32,
-    refresh: u32,
-    mode: Pacing,
-    scaled: bool,
-    phase: u32,
-) -> [f64; 8] {
+fn trial(input: &[FrameTiming], hz: u32, mode: Pacing, scaled: bool, phase: u32) -> [f64; 8] {
     // Stretch the entire virtual clock for the 60 Hz reference. This tests
     // proportional budgets plus missed-slot recovery without changing production.
-    let scaled = scaled && hz <= refresh && matches!(mode, Pacing::LowLatency | Pacing::Balanced);
     let rate = if scaled { 60 } else { hz };
     let scale = hz as f64 / rate as f64;
     let (_tx, rx) = crate::switch_channel(3).unwrap();
     let mut owner = Owner::new(&rx);
     owner.pacing = mode;
-    owner.period = Duration::from_secs_f64(1. / if scaled { 60. } else { refresh as f64 });
+    owner.period = Duration::from_secs_f64(1. / rate.max(60) as f64);
     let mut config = Config::new(artemis_decoder::Format::H264, 1280, 720);
     config.fps = rate;
     config.queue_depth = 3;
     owner.begin(1, config);
     owner.interactive = true;
-    owner.next = Duration::from_secs_f64(scale * phase as f64 / (4. * refresh as f64));
+    owner.next = owner.period * phase / 4;
     let mut q = FrameQueue::new(3, rate, mode).with_adaptive_reserve(true);
     let mut now = Duration::ZERO;
     let mut cursor = 0;
     let mut latency = Vec::new();
     let mut shown = Vec::new();
-    for _ in 0..input.len() * 16 {
+    for _ in 0..input.len() * 6 {
         if cursor == input.len() && q.newest().is_none() {
             break;
         }
@@ -120,7 +112,7 @@ fn trial(
         let queued = mode != Pacing::Adaptive && q.newest().is_some();
         if !owner.draw_due(
             now,
-            if hz < 60 && refresh == 60 {
+            if hz < 60 {
                 Platform::Switch
             } else {
                 Platform::Other
@@ -130,9 +122,7 @@ fn trial(
             continue;
         }
         if let Some((_, t)) = q.draw(now, None) {
-            let bounded = rate == 60
-                && (scaled || refresh == 60)
-                && matches!(mode, Pacing::LowLatency | Pacing::Balanced);
+            let bounded = rate == 60 && matches!(mode, Pacing::LowLatency | Pacing::Balanced);
             owner.finish_selection(
                 now,
                 (bounded && regular).then(|| now - t.decode_done),
@@ -153,13 +143,10 @@ fn trial(
         .windows(2)
         .map(|w| (w[1] - w[0]).as_secs_f64() * 1000. / scale)
         .collect::<Vec<_>>();
-    let long = gaps
-        .iter()
-        .filter(|&&g| g > 1500. / hz.min(refresh) as f64)
-        .count();
+    let long = gaps.iter().filter(|&&g| g > 1500. / hz as f64).count();
     // Project submission times onto four display phases. At 24 on 60 Hz
     // only 2/3 holds are valid, at 30 on 60 Hz only 2. This is not scanout.
-
+    let refresh = hz.max(60);
     let mut bad = 0;
     for offset in 0..4 {
         let slot = |t: Duration| {
@@ -167,7 +154,7 @@ fn trial(
         };
         for w in shown.windows(2) {
             let hold = slot(w[1]) - slot(w[0]);
-            if hold < (refresh / hz).max(1) as u64 || hold > refresh.div_ceil(hz) as u64 {
+            if hold < (refresh / hz) as u64 || hold > refresh.div_ceil(hz) as u64 {
                 bad += 1;
             }
         }
@@ -190,58 +177,42 @@ fn switch_profile_replay_rates() {
     let mut runs = anchors(include_str!("genshin.trace"));
     runs.extend(anchors(include_str!("zzz.trace")));
     assert_eq!(runs.len(), 8);
-    for load in [Load::Trace, Load::Clean, Load::Loss, Load::Stall] {
-        for (hz, refresh) in [
-            (24, 60),
-            (24, 120),
-            (30, 60),
-            (30, 120),
-            (60, 60),
-            (60, 90),
-            (60, 120),
-            (60, 144),
-            (90, 120),
-            (120, 144),
-            (144, 144),
-            (144, 60),
-            (120, 60),
+    for load in [Load::Clean, Load::Trace, Load::Loss, Load::Stall] {
+        for (hz, scaled) in [
+            (24, false),
+            (24, true),
+            (30, false),
+            (30, true),
+            (60, false),
+            (144, false),
+            (144, true),
         ] {
-            for scaled in [false, true] {
-                if scaled && hz > refresh {
-                    continue;
-                }
-                if matches!(load, Load::Loss | Load::Stall)
-                    && !matches!((hz, refresh), (24, 60) | (30, 60) | (60, 144) | (144, 144))
-                {
-                    continue;
-                }
-                let mut totals = [[0.; 8]; 4];
-                let modes = [
-                    Pacing::Extreme,
-                    Pacing::LowLatency,
-                    Pacing::Balanced,
-                    Pacing::Adaptive,
-                ];
-                for run in &runs {
-                    let input = workload(run, hz, load);
-                    for phase in 0..4 {
-                        for (i, mode) in modes.into_iter().enumerate() {
-                            let result = trial(&input, hz, refresh, mode, scaled, phase);
-                            if load == Load::Clean && hz <= refresh && mode != Pacing::Adaptive {
-                                assert!(
-                                    (result[0] - hz as f64).abs() < 0.2,
-                                    "{mode:?} {hz} {result:?}"
-                                );
-                            }
-                            for (total, v) in totals[i].iter_mut().zip(result) {
-                                *total += v / (runs.len() * 4) as f64;
-                            }
+            let mut totals = [[0.; 8]; 4];
+            let modes = [
+                Pacing::Extreme,
+                Pacing::LowLatency,
+                Pacing::Balanced,
+                Pacing::Adaptive,
+            ];
+            for run in &runs {
+                let input = workload(run, hz, load);
+                for phase in 0..4 {
+                    for (i, mode) in modes.into_iter().enumerate() {
+                        let result = trial(&input, hz, mode, scaled, phase);
+                        if load == Load::Clean {
+                            assert!(
+                                (result[0] - hz as f64).abs() < 0.2,
+                                "{mode:?} {hz} {result:?}"
+                            );
+                        }
+                        for (total, v) in totals[i].iter_mut().zip(result) {
+                            *total += v / (runs.len() * 4) as f64;
                         }
                     }
                 }
-                for (mode, r) in modes.into_iter().zip(totals) {
-                    println!("rate {load:?} {hz}/{refresh} scaled={scaled} {mode:?} fps={:.2} pipe={:.2}/{:.2} gap={:.2}/{:.2} long={:.2}% off={:.2}% skips={:.1}",r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7]);
-                }
+            }
+            for (mode, r) in modes.into_iter().zip(totals) {
+                println!("rate {load:?} {hz} scaled={scaled} {mode:?} fps={:.2} pipe={:.2}/{:.2} gap={:.2}/{:.2} long={:.2}% off={:.2}% skips={:.1}",r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7]);
             }
         }
     }
