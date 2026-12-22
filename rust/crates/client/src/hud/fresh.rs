@@ -82,15 +82,6 @@ fn stats(values: &mut [u64], max: bool) -> String {
 }
 
 impl History {
-    // Reuse commit samples. The compact view needs no copies or sorting.
-    pub(super) fn gpu_peaks(&self, count: usize) -> [u64; 2] {
-        self.frames
-            .iter()
-            .rev()
-            .take(count)
-            .fold([0, 0], |[a, f], s| [a.max(s.waits[0]), f.max(s.waits[1])])
-    }
-
     pub(super) fn levels(&self, fps: i32) -> impl ExactSizeIterator<Item = f32> + '_ {
         let n = self.frames.len().min(POINTS);
         self.frames
@@ -100,6 +91,10 @@ impl History {
     }
 
     // Only called for visible HUD refreshes, outside the decoder lock.
+    pub(super) fn has_samples(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
     pub(super) fn lines(&self) -> [String; 3] {
         let mut buf = [0u64; WINDOW];
         let mut collect = |field: fn(&Sample) -> Option<u64>, max| {

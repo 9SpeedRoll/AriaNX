@@ -100,9 +100,16 @@ fn global_edits_never_change_saved_profiles() {
         .confirm(&mut store, "host")
         .unwrap();
     let before = store.clone();
-    let mut video = SettingsPage::new(&mut settings, Page::Video, Capabilities::default());
+    let mut video = SettingsPage::new(&mut settings, Page::General, Capabilities::default());
     assert_eq!(video.apply(Language, Select(7)), Ok(Effect::Restart));
-    video.apply(Fps, Select(2)).unwrap();
+    SettingsPage::new(&mut settings, Page::Video, Capabilities::default())
+        .apply(Fps, Select(2))
+        .unwrap();
+    let mut video = SettingsPage::new(&mut settings, Page::Performance, Capabilities::default());
+    assert!(!video.settings().global.jitter_buffer);
+    video.apply(JitterBuffer, Toggle(true)).unwrap();
+    assert!(video.settings().global.jitter_buffer);
+    assert!(!video.settings().stream.adaptive_socket_buffer);
     video.apply(Encryption, Toggle(true)).unwrap();
     assert_eq!(video.apply(FsrPreset, Select(2)), Err(Error::Hidden));
     assert_eq!(video.apply(Volume, Slide(0.5)), Err(Error::Hidden));
@@ -110,7 +117,7 @@ fn global_edits_never_change_saved_profiles() {
         video.apply(ProfileName, Text("x".into())),
         Err(Error::Hidden)
     );
-    video.apply(LowLatency, Select(1)).unwrap();
+    video.apply(LowLatency, Toggle(true)).unwrap();
     assert_eq!(video.settings().stream.fps, 60);
     assert_eq!(video.settings().stream.client_refresh_rate_x100, 0);
     assert_eq!(video.settings().global.app_locale, "ko");
@@ -143,13 +150,15 @@ fn global_edits_never_change_saved_profiles() {
         Err(Error::Hidden)
     );
     assert_eq!(store, before);
-    assert_eq!(
-        settings.effective_profile(&store, "host").pacing_preset(),
-        artemis_settings::PacingPreset::Balanced
+    assert!(
+        !settings
+            .effective_profile(&store, "host")
+            .low_latency_pacing
     );
-    assert_eq!(
-        settings.effective_profile(&store, "other").pacing_preset(),
-        artemis_settings::PacingPreset::LowLatency
+    assert!(
+        settings
+            .effective_profile(&store, "other")
+            .low_latency_pacing
     );
 }
 
@@ -338,22 +347,33 @@ fn imported_global_resolution_and_queue_are_visible_without_expanding_named_pres
     assert_eq!(editor.apply(QueueSize, Select(5)), Err(Error::Invalid));
     assert_eq!(editor.apply(Resolution, Select(7)), Err(Error::Invalid));
 
-    let mut page = SettingsPage::new(&mut s, Page::Video, caps);
     for (field, label, index) in [(Resolution, "900p", 5), (QueueSize, "8", 5)] {
+        let mut page = SettingsPage::new(
+            &mut s,
+            if field == Resolution {
+                Page::Video
+            } else {
+                Page::Performance
+            },
+            caps,
+        );
         let screen = page.screen();
         let row = screen.row(field).unwrap();
         assert_eq!(row.detail(&c).as_deref(), Some(label));
         assert!(matches!(row.control, Control::Choice { selected, .. } if selected == index));
         page.apply(field, Select(index)).unwrap();
     }
-    page.apply(LowLatency, Select(1)).unwrap();
+    let mut page = SettingsPage::new(&mut s, Page::Performance, caps);
+    page.apply(LowLatency, Toggle(true)).unwrap();
     assert_eq!(page.settings().stream.resolution_height, 900);
     assert_eq!(page.settings().stream.frames_queue_size, 8);
-    page.apply(Resolution, Select(6)).unwrap();
+    let mut video = SettingsPage::new(&mut s, Page::Video, caps);
+    video.apply(Resolution, Select(6)).unwrap();
+    assert_eq!(video.apply(Resolution, Select(7)), Err(Error::Invalid));
+    let mut page = SettingsPage::new(&mut s, Page::Performance, caps);
     page.apply(QueueSize, Select(4)).unwrap();
     assert_eq!(page.settings().stream.resolution_height, 1080);
     assert_eq!(page.settings().stream.frames_queue_size, 5);
-    assert_eq!(page.apply(Resolution, Select(7)), Err(Error::Invalid));
     assert_eq!(page.apply(QueueSize, Select(5)), Err(Error::Invalid));
 }
 
@@ -416,7 +436,7 @@ fn aspect_edit_keeps_custom_and_native_dimensions() {
 #[test]
 fn packets_pan_and_invalid_inputs() {
     let mut s = Settings::default();
-    let mut p = SettingsPage::new(&mut s, Page::Video, Capabilities::default());
+    let mut p = SettingsPage::new(&mut s, Page::Performance, Capabilities::default());
     assert_eq!(
         p.apply(PacketSize, Select(4)),
         Ok(Effect::PacketPrompt { current: 1392 })
@@ -431,7 +451,7 @@ fn packets_pan_and_invalid_inputs() {
         external_nx: true,
         ..Default::default()
     };
-    let mut p = SettingsPage::new(&mut s, Page::Video, caps);
+    let mut p = SettingsPage::new(&mut s, Page::Performance, caps);
     p.apply(AdaptiveSocketBuffer, Toggle(true)).unwrap();
     assert!(p.settings().stream.adaptive_socket_buffer);
     p.apply(PacketSize, Number(1)).unwrap();
@@ -442,6 +462,8 @@ fn packets_pan_and_invalid_inputs() {
     assert_eq!(p.settings().stream.packet_size, 1346);
     p.apply(QueueSize, Select(4)).unwrap();
     assert_eq!(p.settings().stream.frames_queue_size, 5);
+    assert_eq!(p.apply(PacketSize, Number(-2)), Err(Error::Invalid));
+    let mut p = SettingsPage::new(&mut s, Page::Video, caps);
     p.apply(Zoom, Slide(1.)).unwrap();
     p.apply(PanX, Slide(1.)).unwrap();
     p.apply(PanY, Slide(0.)).unwrap();
@@ -460,10 +482,29 @@ fn packets_pan_and_invalid_inputs() {
         (Fps, Select(5)),
         (Bitrate, Slide(f32::NAN)),
         (Resolution, Select(usize::MAX)),
-        (PacketSize, Number(-2)),
         (Upscaling, Toggle(true)),
     ] {
         assert_eq!(p.apply(field, edit), Err(Error::Invalid));
     }
     assert_eq!(p.settings().stream, original);
+}
+
+#[test]
+fn jitter_and_nx_socket_settings_are_independent_at_profile_selection() {
+    let mut settings = Settings::default();
+    let profiles = ProfileStore::default();
+    let caps = Capabilities {
+        external_nx: true,
+        ..Default::default()
+    };
+    for sockets in [false, true] {
+        for jitter in [true, false] {
+            let mut video = SettingsPage::new(&mut settings, Page::Performance, caps);
+            video.apply(AdaptiveSocketBuffer, Toggle(sockets)).unwrap();
+            video.apply(JitterBuffer, Toggle(jitter)).unwrap();
+            let profile = settings.effective_profile(&profiles, "pc");
+            assert_eq!(settings.global.jitter_buffer, jitter);
+            assert_eq!(profile.adaptive_socket_buffer, sockets);
+        }
+    }
 }

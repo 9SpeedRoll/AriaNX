@@ -206,6 +206,7 @@ pub enum Effect {
     },
     Wake(usize),
     WakeMac(usize),
+    CombinationTest(usize),
     CheckHost(usize),
     RenameHost(usize),
     DeleteHost(usize),
@@ -269,6 +270,7 @@ enum Row<'a> {
     Addresses,
     Address(usize),
     Endpoint(EndpointAction, &'static str),
+    CombinationTest,
     CheckHost,
     Pair,
     ImportSettings(IdentitySource),
@@ -598,6 +600,9 @@ impl Browser {
                 // explicit check reachable on touch, including VPN hosts
                 // that deliberately skip passive checks on selection.
                 if self.main_tabs.is_some() {
+                    if cfg!(target_os = "horizon") {
+                        rows.insert(1, Row::CombinationTest);
+                    }
                     rows.push(Row::CheckHost);
                 }
 
@@ -1213,6 +1218,7 @@ impl Browser {
             Row::Candidate(i) => Some(Effect::SaveCandidate(self.candidates.get(i)?.clone())),
             Row::Subnet(i) => Some(Effect::AddSubnet(self.subnets.get(i)?.clone())),
             Row::Connect => Some(Effect::Connect(self.host)),
+            Row::CombinationTest => Some(Effect::CombinationTest(self.host)),
             Row::CheckHost => Some(Effect::CheckHost(self.host)),
             Row::Pair => self.prompt(
                 model,

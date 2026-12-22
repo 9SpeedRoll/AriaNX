@@ -22,7 +22,7 @@ use artemis_playback::{telemetry::ScheduledFrame, Options, Player};
 use artemis_render::{Renderer, Submission};
 use artemis_settings::Profile;
 use artemis_video::{
-    pacing::Pacing,
+    pacing::{FrameTuning, Pacing},
     presentation::{DisplayTransform, ScaleMode, Size},
 };
 use std::time::{Duration, Instant};
@@ -67,7 +67,7 @@ struct Video {
     hud: crate::hud::Hud,
     corner: i32,
     virtual_controls: crate::virtual_controls::VirtualControls,
-    pacing: Option<Pacing>,
+    low_latency: Option<bool>,
     measure: bool,
     waits: StreamWaits,
     probe: crate::stream_probe::Probe,
@@ -90,26 +90,26 @@ impl Video {
         scale: ScaleMode,
         transform: DisplayTransform,
         input_due: Option<Instant>,
-        input_lent: bool,
-        last_frame: Instant,
         lane: &gameplay::Lane<'_, artemis_pad::Libnx>,
     ) -> Result<Progress> {
         let p = &menu.live().profile;
-        let pacing = menu.effective_pacing();
-        if self.pacing != Some(pacing) {
-            self.player.set_pacing(pacing, 60);
-            self.pacing = Some(pacing);
+        if self.low_latency != Some(p.low_latency_pacing) {
+            self.player.set_pacing(
+                if p.low_latency_pacing {
+                    Pacing::LowLatency
+                } else {
+                    Pacing::Adaptive
+                },
+                60,
+            );
+            self.low_latency = Some(p.low_latency_pacing);
         }
         let mut defer = None;
         let mut interrupted = None;
         let mut failed = false;
         let mut draw_start = None;
         self.watch.mark(Step::Decode);
-        let previous = self
-            .retained
-            .as_ref()
-            .filter(|_| input_lent && !menu.visible());
-        let result = self.player.pump_gameplay(previous, |frame| {
+        let result = self.player.pump_prepared(|frame| {
             // Don't start potentially blocking display work just before a
             // controller read. Leave the refresh slot open until that read.
             if let Some(deadline) = input_due.filter(|t| {
@@ -152,12 +152,7 @@ impl Video {
             return Ok(Progress::Waiting);
         }
         let next = result.map_err(|_| "Video decoder failed. Start a new session.")?;
-        if next.is_none()
-            && self
-                .retained
-                .as_ref()
-                .is_some_and(|f| !self.player.can_redraw(f))
-        {
+        if next.is_none() && self.retained.as_ref().is_some_and(|f| !self.player.can_redraw(f)) {
             self.retained = None;
         }
         let picture = next.as_ref().or(self.retained.as_ref());
@@ -169,8 +164,7 @@ impl Video {
         if let Some(picture) = picture {
             let frame = &picture.frame;
             let size = Size::new(frame.width() as i32, frame.height() as i32);
-            if !matches!(&self.display,Some((_,old,old_output)) if *old==size && *old_output==output)
-            {
+            if !matches!(&self.display,Some((_,old,old_output)) if *old==size && *old_output==output) {
                 if let Some(reason) = check() {
                     return Ok(Progress::Interrupted(reason));
                 }
@@ -201,24 +195,10 @@ impl Video {
             ),
             full_range: p.force_full_range_video,
         };
-        let page = menu.page();
-        // Decide before either cache consumes the change. A telemetry-only
-        // draw of the retained picture can steal the next video submission.
-        if next.is_none()
-            && picture.is_some()
-            && menu.visible()
-            && self.last_view == Some(view)
-            && self
-                .hud
-                .passive_performance(menu.overlay(), last_frame.elapsed())
-            && self.layer.readings_only(page.as_ref())
-        {
-            return Ok(Progress::Waiting);
-        }
-        let dirty = self.virtual_controls.refresh(&mut self.layer, output, page);
-        let hud_dirty = self
-            .hud
-            .update_video(output, menu.overlay(), self.corner, next.is_some());
+        let dirty = self
+            .virtual_controls
+            .refresh(&mut self.layer, output, menu.page());
+        let hud_dirty = self.hud.update(output, menu.overlay(), self.corner);
         if picture.is_none() && !dirty && !hud_dirty {
             return Ok(Progress::Waiting);
         }
@@ -231,14 +211,9 @@ impl Video {
         if dirty || hud_dirty {
             let (w, h) = output.dimensions();
             let visible = self.layer.page().is_some();
-            let hidden = !visible && !menu.visible() && !self.virtual_controls.has_pad();
-            let keyboard = menu.keyboard_frame(output);
-            let badge = if hidden && keyboard.is_none() {
-                self.hud.badge_region()
-            } else {
-                None
-            };
-            let overlay = keyboard.or_else(|| self.hud.draw(self.layer.draw()));
+            let overlay = menu
+                .keyboard_frame(output)
+                .or_else(|| self.hud.draw(self.layer.draw()));
             let pixels = self.virtual_controls.compose(output, visible, overlay);
             // This upload belongs to the display, not the decoder generation.
             // A generation reset must not consume a dirty overlay without
@@ -248,11 +223,9 @@ impl Video {
             }) {
                 return Ok(Progress::Interrupted(reason));
             }
-            match (pixels, badge) {
-                (Some(src), Some(bounds)) => display.set_badge(src, w as u32, h as u32, bounds),
-                _ => display.set_overlay(pixels, w as u32, h as u32),
-            }
-            .map_err(|_| "Overlay upload failed")?;
+            display
+                .set_overlay(pixels, w as u32, h as u32)
+                .map_err(|_| "Overlay upload failed")?;
         }
         if let Some(reason) = check() {
             return Ok(Progress::Interrupted(reason));
@@ -337,17 +310,6 @@ impl Video {
             return Ok(Progress::Waiting);
         }
         let (at, rtt) = self.player.last_display();
-        menu.comparison_present([
-            next.decoded.transport.map_or(-1, |u| i64::from(u.number)),
-            next.decoded.timing.network_complete.as_micros() as i64,
-            next.decoded.timing.decode_done.as_micros() as i64,
-            next.selected.as_micros() as i64,
-            at.as_micros() as i64,
-            t.acquire_us as i64,
-            t.fence_us as i64,
-            t.present_us as i64,
-            i64::from(menu.visible()),
-        ]);
         self.hud.fresh(
             at,
             next.decoded.transport,
@@ -361,6 +323,7 @@ impl Video {
 
 #[derive(PartialEq)]
 pub enum End {
+    Measured,
     Exit,
     Refresh,
     Quit,
@@ -454,11 +417,16 @@ pub fn play(
     preferences: StreamPreferences,
     encrypted: bool,
     input_window: Option<&mut Window>,
+    mut test: Option<&mut crate::combinations::Run>,
 ) -> Result<End> {
     let _lifecycle = crate::lifecycle::Playback::begin();
     let input_only = input_window.is_some();
     let profile = preferences.profile.clone();
-    let mut settings = ui.live_settings(host, &profile)?;
+    let mut settings = if test.is_some() {
+        None
+    } else {
+        Some(ui.live_settings(host, &profile)?)
+    };
     let library = ui.library_mut();
     let mut system = StreamSystem::new(library.settings.global.overlay_system_button);
     let mut gate = VideoGate::default();
@@ -477,6 +445,17 @@ pub fn play(
     if input_only {
         menu.set_input_only();
     }
+    let testing = test.is_some();
+    let g = &library.settings.global;
+    let tuning = test.as_ref().map_or(
+        FrameTuning {
+            jitter_buffer: g.jitter_buffer,
+            spike_buffer: g.spike_buffer,
+            gradual_release: g.gradual_release,
+            preallocate_frames: g.preallocate_frames,
+        },
+        |run| run.case.tuning(),
+    );
     let request = Request {
         app: app.clone(),
         profile: profile.clone(),
@@ -536,6 +515,9 @@ pub fn play(
         Player::threaded_with_setup(receiver, options, crate::lifecycle::schedule_decoder)
             .map_err(|_| "Cannot start video decoder thread")?
     };
+    if !input_only {
+        player.set_frame_tuning(tuning);
+    }
     player.set_adaptive_reserve(cfg!(feature = "switch-adaptive-reserve"));
     let mut video = Video {
         watch,
@@ -546,7 +528,7 @@ pub fn play(
         corner: library.settings.global.debug_stats_corner,
         virtual_controls,
         player,
-        pacing: None,
+        low_latency: None,
         measure: !input_only && logging.is_some_and(Logging::enabled),
         waits: StreamWaits::default(),
         probe: Default::default(),
@@ -625,6 +607,14 @@ pub fn play(
                 }
                 crate::lifecycle::Action::Exit => break Ok(End::Exit),
             }
+            if let Some(run) = test.as_deref() {
+                if run.finished(epoch.elapsed()) {
+                    break Ok(End::Measured);
+                }
+                if epoch.elapsed() >= Duration::from_secs(75) {
+                    break Err("Combination test timed out".into());
+                }
+            }
             // The browser's applet loop is suspended during play. Keep link
             // changes flowing to the provider worker, including input-only mode.
             video.watch.mark(Step::Network);
@@ -675,9 +665,7 @@ pub fn play(
                     .is_some_and(|f| video.player.can_redraw(f));
             // Only throttle gameplay reads. Startup, recovery, overlay and
             // teardown bypass the clock. Presentation still runs every pass.
-            let returned = report
-                .capture
-                .filter(|capture| visible || capture.quit || capture.overlay);
+            let returned = report.capture.filter(|capture| visible || capture.quit || capture.overlay);
             let skipped_input = returned.is_none()
                 && connected
                 && visible
@@ -693,6 +681,9 @@ pub fn play(
             } else {
                 let sampled_at = measure.then(|| epoch.elapsed());
                 let mut capture = returned.unwrap_or_else(|| pads.sample(now));
+                if test.is_some() && (capture.cancel || capture.quit || capture.overlay) {
+                    break Ok(End::Refresh);
+                }
                 let Some(server) = connection.server_info() else {
                     if gate.sample(false, capture.cancel, capture.quit) == InputState::Cancel {
                         break Ok(End::Refresh);
@@ -706,6 +697,12 @@ pub fn play(
                     continue;
                 };
                 if !connected {
+                    if let Some(run) = test.as_deref_mut() {
+                        run.matched = Some(crate::nbx::matched());
+                        if run.matched != Some(run.nx) {
+                            break Err("NX peer availability changed".into());
+                        }
+                    }
                     menu.install_negotiated_info(server);
                     connected = true;
                     if let Some(log) = logging {
@@ -727,6 +724,9 @@ pub fn play(
                     Some(Shortcut::Guide) => pads.pulse_guide(now),
                     None => (),
                 }
+                if testing && capture.overlay {
+                    break Ok(End::Refresh);
+                }
                 if measure && returned.is_none() {
                     video
                         .waits
@@ -736,10 +736,7 @@ pub fn play(
                     menu.suspend_input(pads);
                 }
                 let recovery_menu = gate.recovery_menu(
-                    &state,
-                    capture.overlay,
-                    menu.visible(),
-                    menu.gameplay_focus(),
+                    &state, capture.overlay, menu.visible(), menu.gameplay_focus(),
                 );
                 if state == InputState::Ready || recovery_menu {
                     if returned.is_some() && !recovery_menu {
@@ -800,6 +797,9 @@ pub fn play(
                 }
                 menu.set_video_codec(video.player.negotiated_codec());
                 let metrics = video.player.metrics();
+                if let Some(run) = test.as_deref_mut() {
+                    run.observe_loss(epoch.elapsed(), metrics.missing_frames);
+                }
                 video.hud.observe(now, &metrics);
                 if sysmodule {
                     video.hud.route = Some(
@@ -851,8 +851,6 @@ pub fn play(
                     Mode::Handheld => OperationMode::Handheld,
                     Mode::Docked => OperationMode::Docked,
                 };
-                video.player.comparison_trace(menu.comparison_decoded());
-                menu.capture_route(video.hud.route.as_deref());
                 menu.observe_with_link(
                     now,
                     &metrics.snapshot,
@@ -861,8 +859,6 @@ pub fn play(
                         .device
                         .map_or(artemis_benchmark::Link::Unknown, |d| d.link),
                 );
-                // Arm the trace on the same tick as the first measured sample.
-                video.player.comparison_trace(menu.comparison_decoded());
                 if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
                     let input = connection.take_input_dwell_us();
                     let waits = video.waits.take(sample.elapsed);
@@ -937,8 +933,6 @@ pub fn play(
                 scale,
                 transform,
                 input_due.filter(|_| skipped_input && window.is_none()),
-                window.is_some(),
-                last_frame,
                 lane,
             )?;
             let reclaimed = lane.claim();
@@ -951,7 +945,21 @@ pub fn play(
                     break Ok(End::Refresh);
                 }
                 _ if !connection.can_present() => continue,
-                Progress::Presented => last_frame = Instant::now(),
+                Progress::Presented => {
+                    last_frame = Instant::now();
+                    if let (Some(run), Some(frame)) = (test.as_deref_mut(), video.retained.as_ref())
+                    {
+                        let (at, _) = video.player.last_display();
+                        run.presented(
+                            epoch.elapsed(),
+                            frame
+                                .decoded
+                                .transport
+                                .and_then(|unit| at.checked_sub(unit.submitted)),
+                            frame.selected.checked_sub(frame.decoded.timing.decode_done),
+                        );
+                    }
+                }
                 Progress::InputDue(deadline) => {
                     if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
                         std::thread::sleep(remaining);
@@ -1011,7 +1019,9 @@ pub fn play(
         }
     });
     let changes: Vec<_> = menu.changes().collect();
-    settings.record(changes.into_iter(), menu.live());
+    if let Some(settings) = &mut settings {
+        settings.record(changes.into_iter(), menu.live());
+    }
     let pointer_summary = menu.pointer_summary();
     let joined = menu.shutdown(|| {
         if !exiting {
@@ -1026,7 +1036,7 @@ pub fn play(
         }
     });
     drop(pads);
-    let saved = if connected {
+    let saved = if let Some(settings) = settings.filter(|_| connected) {
         settings.save(ui.library_mut())
     } else {
         Ok(())
@@ -1055,7 +1065,7 @@ pub fn play(
         }
         std::thread::sleep(Duration::from_millis(8));
     }
-    let confirmed = !input_only && connection.host_accepted();
+    let confirmed = test.is_none() && !input_only && connection.host_accepted();
     if exiting {
         if confirmed {
             let quit = host

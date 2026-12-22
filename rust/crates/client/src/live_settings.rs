@@ -32,8 +32,6 @@ pub struct LiveSettings {
     profile: Option<Binding>,
     keyboard: Option<i32>,
     rotation: Option<u16>,
-    fps_position: Option<u8>,
-    show_fps: Option<bool>,
     edits: Edits,
 }
 
@@ -62,8 +60,6 @@ impl LiveSettings {
             profile: binding(library, key),
             keyboard: None,
             rotation: None,
-            fps_position: None,
-            show_fps: None,
             edits: Edits::default(),
         }
     }
@@ -74,8 +70,6 @@ impl LiveSettings {
             match action {
                 Action::KeyboardType => self.keyboard = Some(live.profile.keyboard_type),
                 // artemis_display.json is device-wide and outside C++ profile rollback.
-                Action::ShowFps => self.show_fps = Some(live.show_fps),
-                Action::FpsPosition => self.fps_position = Some(live.fps_position),
                 Action::Rotate => self.rotation = Some(live.rotation as u16),
                 _ if self.profile.is_none() => self.edits.record(action, live),
                 _ => {}
@@ -103,18 +97,6 @@ impl LiveSettings {
             .filter(|r| *r != library.settings.display_rotation)
         {
             library.settings.save_display_rotation(&home, degrees)?;
-        }
-        if let Some(pos) = self
-            .fps_position
-            .filter(|&pos| Some(pos) != library.settings.fps_position)
-        {
-            library.settings.save_fps_position(&home, pos)?;
-        }
-        if let Some(show) = self
-            .show_fps
-            .filter(|&show| show != library.settings.show_fps)
-        {
-            library.settings.save_fps_visibility(&home, show)?;
         }
         if let Some(profile) = self.profile {
             let Some(kind) = self.keyboard else {
@@ -171,7 +153,7 @@ struct Edits {
     volume_amplification: Option<bool>,
     mouse_speed_multiplier: Option<i32>,
     mouse_wheel_percent: Option<i32>,
-    pacing: Option<artemis_settings::PacingPreset>,
+    low_latency_pacing: Option<bool>,
     force_full_range_video: Option<bool>,
     keyboard_type: Option<i32>,
     keyboard_fingers: Option<i32>,
@@ -219,7 +201,7 @@ impl Edits {
             }
             MouseWheelSpeed => self.mouse_wheel_percent = Some(p.mouse_wheel_percent),
             MouseSpeed => self.mouse_speed_multiplier = Some(p.mouse_speed_multiplier),
-            LowLatency => self.pacing = Some(p.pacing_preset()),
+            LowLatency => self.low_latency_pacing = Some(p.low_latency_pacing),
             FullRange => self.force_full_range_video = Some(p.force_full_range_video),
             KeyboardFingers => self.keyboard_fingers = Some(p.keyboard_fingers),
             KeyboardLocale => self.keyboard_locale = Some(p.keyboard_locale),
@@ -254,9 +236,6 @@ impl Edits {
     }
 
     fn apply(self, s: &mut Settings) {
-        if let Some(preset) = self.pacing {
-            s.stream.set_pacing_preset(preset);
-        }
         macro_rules! assign {
             ($dst:ident, $($field:ident),+ $(,)?) => {
                 $(if let Some(value) = self.$field {
@@ -271,6 +250,7 @@ impl Edits {
             volume_amplification,
             mouse_speed_multiplier,
             mouse_wheel_percent,
+            low_latency_pacing,
             force_full_range_video,
             keyboard_type,
             keyboard_fingers,

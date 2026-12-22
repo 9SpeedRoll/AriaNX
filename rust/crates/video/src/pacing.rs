@@ -11,13 +11,7 @@ pub enum Pacing {
     #[default]
     Adaptive,
     LowLatency,
-    Extreme,
-    Balanced,
 }
-
-mod policy;
-pub use policy::PacingPolicy;
-use policy::Selection;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PresentCost {
@@ -54,8 +48,6 @@ pub struct FrameTiming {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Recoveries {
-    /// No transport match for the recovering frame. Do not blame delivery.
-    pub unknown_arrival: u64,
     /// From the FIRST empty draw to the next decoded picture. The existing
     /// recovery buckets below measure from the last draw in the run.
     pub quick_runs: u64,
@@ -69,55 +61,8 @@ pub struct Recoveries {
     pub longest_ms: f64,
 }
 
-/// Excess spacing relative to consecutive RTP timestamps, not one-way latency.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Arrival {
-    #[default]
-    Unknown,
-    OnTime,
-    FirstPacketLate,
-    AssemblyLate,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SkipTiming {
-    pub first: u64,
-    pub assembly: u64,
-    pub on_time: u64,
-    pub unknown: u64,
-}
-
-impl SkipTiming {
-    pub fn record(&mut self, arrival: Arrival) {
-        match arrival {
-            Arrival::FirstPacketLate => self.first += 1,
-            Arrival::AssemblyLate => self.assembly += 1,
-            Arrival::OnTime => self.on_time += 1,
-            Arrival::Unknown => self.unknown += 1,
-        }
-    }
-    pub fn merge(&mut self, other: Self) {
-        self.first += other.first;
-        self.assembly += other.assembly;
-        self.on_time += other.on_time;
-        self.unknown += other.unknown;
-    }
-    pub fn since(self, prev: Self) -> Self {
-        Self {
-            first: self.first.saturating_sub(prev.first),
-            assembly: self.assembly.saturating_sub(prev.assembly),
-            on_time: self.on_time.saturating_sub(prev.on_time),
-            unknown: self.unknown.saturating_sub(prev.unknown),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct QueueStats {
-    pub skip_timing: SkipTiming,
-    pub pacing: Option<Pacing>,
-    /// Subset of skipped retired before the presentation queue.
-    pub handoff_skips: u64,
     pub depth: usize,
     pub selected: u64,
     pub early: u64,
@@ -139,8 +84,6 @@ impl QueueStats {
 }
 
 struct Queued<T> {
-    measured: bool,
-    arrival: Arrival,
     frame: T,
     timing: FrameTiming,
     deadline: Duration,
@@ -156,9 +99,6 @@ pub fn burst_capacity(depth: usize) -> usize {
 // refreshes of jitter before draining a tail, including at startup.
 const IDLE_TAIL: Duration = Duration::from_millis(50);
 const SOURCE_PAUSE: Duration = Duration::from_millis(100);
-
-mod recovery;
-pub use recovery::StallRecovery;
 
 pub struct FrameQueue<T> {
     queue: VecDeque<Queued<T>>,
@@ -176,7 +116,7 @@ pub struct FrameQueue<T> {
 
 impl<T> FrameQueue<T> {
     pub fn new(depth: usize, fps: u32, mode: Pacing) -> Self {
-        let max_buffer = mode.policy().reserve_limit();
+        let max_buffer = if mode == Pacing::LowLatency { 1 } else { 2 };
         Self {
             queue: VecDeque::new(),
             limit: burst_capacity(depth),
@@ -196,16 +136,69 @@ impl<T> FrameQueue<T> {
     /// and the compressed and decoded burst capacities stay unchanged.
     pub fn with_adaptive_reserve(mut self, enabled: bool) -> Self {
         if enabled
-            && self.mode.policy().uses_credit()
+            && self.mode == Pacing::Adaptive
             && matches!(self.fps, 30 | 60)
             && self.target > 0
         {
             self.reserve = Some(Reserve::new(self.target, self.fps));
-            // Start with one safety frame for full-rate motion when the
-            // profile allows two. An idle source releases it immediately.
-            self.target = usize::from(self.fps == 60 && self.target == 2);
+            self.target = 0;
         }
         self
+    }
+
+    pub fn with_tuning(mut self, tuning: FrameTuning) -> Self {
+        if tuning.preallocate_frames {
+            self.queue.reserve_exact(self.limit.min(32) + 1);
+        }
+        if tuning.tracks_arrivals() {
+            self = self.with_adaptive_reserve(true);
+            if let Some(r) = &mut self.reserve {
+                r.transport = Some(TransportTiming {
+                    tuning,
+                    ..Default::default()
+                });
+            }
+        }
+        self
+    }
+
+    /// Supply frame number, 90 kHz RTP timestamp and completion time in us before push.
+    pub fn observe_transport(&mut self, sample: Option<(i32, u32, u64)>) {
+        let Some(r) = &mut self.reserve else { return };
+        let Some(s) = &mut r.transport else { return };
+        let previous = std::mem::replace(&mut s.last, sample);
+        let delta = previous
+            .zip(sample)
+            .and_then(|((n, t, a), (next, stamp, b))| {
+                let ticks = stamp.wrapping_sub(t);
+                let gap = Duration::from_micros(b.checked_sub(a)?);
+                if next != n.wrapping_add(1)
+                    || a == 0
+                    || !(1..9000).contains(&ticks)
+                    || gap >= SOURCE_PAUSE
+                {
+                    return None;
+                }
+                let expected = Duration::from_micros((u64::from(ticks) * 100 + 4) / 9);
+                Some((gap, gap.abs_diff(expected)))
+            });
+        if let Some((gap, error)) = delta {
+            let mut margin = Duration::ZERO;
+            if s.tuning.jitter_buffer {
+                s.jitter_us += (error.as_micros() as f64 - s.jitter_us) / 16.0;
+                margin = Duration::from_micros((3.0 * s.jitter_us) as u64 + 500);
+            }
+            if s.tuning.spike_buffer {
+                margin = margin.max(error);
+            }
+            // One late frame under a full period needs at most one spare.
+            r.adjust(gap, margin / 2, &mut self.target);
+        } else {
+            s.jitter_us = 0.0;
+            self.target = 0;
+            r.trim = false;
+            r.stable = Duration::ZERO;
+        }
     }
 
     pub fn capacity(&self) -> usize {
@@ -221,50 +214,43 @@ impl<T> FrameQueue<T> {
     }
 
     pub fn stats(&self) -> QueueStats {
-        let source_fps = if !self.mode.policy().uses_credit() && self.filter.interval > 0.0 {
+        let source_fps = if self.mode == Pacing::LowLatency && self.filter.interval > 0.0 {
             1e9 / self.filter.interval
         } else {
             self.adaptive.arrivals.fps
         };
         QueueStats {
-            pacing: Some(self.mode),
             depth: self.queue.len(),
             source_fps,
-            jitter_ms: self.filter.jitter / 1e6,
+            jitter_ms: self
+                .reserve
+                .as_ref()
+                .and_then(|r| r.transport.as_ref())
+                .map_or(self.filter.jitter / 1e6, |s| s.jitter_us / 1000.0),
             ..self.stats
         }
     }
 
     pub fn push(&mut self, frame: T, now: Duration, timing: Option<FrameTiming>) {
-        self.push_with_arrival(frame, now, timing, Arrival::Unknown)
-    }
-
-    pub fn push_with_arrival(
-        &mut self,
-        frame: T,
-        now: Duration,
-        timing: Option<FrameTiming>,
-        arrival: Arrival,
-    ) {
-        let timing = timing.filter(|t| !t.decode_done.is_zero());
-        let measured = timing.is_some();
-        let timing = timing.unwrap_or(FrameTiming {
-            network_complete: now,
-            decode_done: now,
-        });
-        let deadline = match self.mode.policy().selection {
-            Selection::Credit => {
+        let timing = timing
+            .filter(|t| !t.decode_done.is_zero())
+            .unwrap_or(FrameTiming {
+                network_complete: now,
+                decode_done: now,
+            });
+        let deadline = match self.mode {
+            Pacing::Adaptive => {
                 if let Some(reserve) = &mut self.reserve {
-                    reserve.record(now, &mut self.target);
+                    if reserve.transport.is_none() {
+                        reserve.record(now, &mut self.target);
+                    }
                 }
                 self.adaptive.arrivals.record(now, self.fps);
                 Duration::ZERO
             }
-            Selection::Fresh { .. } => self.filter.record(now, self.fps),
+            Pacing::LowLatency => self.filter.record(now, self.fps),
         };
         self.queue.push_back(Queued {
-            measured,
-            arrival,
             frame,
             timing,
             deadline,
@@ -275,7 +261,6 @@ impl<T> FrameQueue<T> {
             // A decoded picture can wait for the owner to drain it. Attribute
             // the first check to decode completion, not the later queue push.
             let r = &mut self.stats.recoveries;
-            r.unknown_arrival += u64::from(timing.network_complete.is_zero());
             r.quick_runs +=
                 u64::from(timing.decode_done.saturating_sub(first) <= Duration::from_millis(5));
             r.received_by_first +=
@@ -301,13 +286,11 @@ impl<T> FrameQueue<T> {
 
         if self.queue.len() > self.limit {
             let excess = self.queue.len() - (self.target + 1);
-            for skipped in self.queue.drain(..excess) {
-                self.stats.skip_timing.record(skipped.arrival);
-            }
+            self.queue.drain(..excess);
             self.stats.overflow += excess as u64;
-            match self.mode.policy().selection {
-                Selection::Credit => self.adaptive.reset(),
-                Selection::Fresh { .. } => {
+            match self.mode {
+                Pacing::Adaptive => self.adaptive.reset(),
+                Pacing::LowLatency => {
                     let step = nominal_ns(self.fps) as u64;
                     self.filter.seed(now, step as f64);
                     for (i, frame) in self.queue.iter_mut().enumerate() {
@@ -322,33 +305,10 @@ impl<T> FrameQueue<T> {
     /// Returns a fresh frame and its timestamps. None means hold the previous
     /// frame or wait for startup. Pass the latest present cost if available.
     pub fn draw(&mut self, now: Duration, cost: Option<PresentCost>) -> Option<(T, FrameTiming)> {
-        self.draw_inner(now, cost, None)
-    }
-
-    /// Trial only. Keep deadline and accounting identical to ordinary draws.
-    pub fn draw_recovering(
-        &mut self,
-        now: Duration,
-        cost: Option<PresentCost>,
-        recovery: &mut StallRecovery,
-    ) -> Option<(T, FrameTiming)> {
-        self.draw_inner(now, cost, Some(recovery))
-    }
-
-    pub fn depth(&self) -> usize {
-        self.queue.len()
-    }
-
-    fn draw_inner(
-        &mut self,
-        now: Duration,
-        cost: Option<PresentCost>,
-        recovery: Option<&mut StallRecovery>,
-    ) -> Option<(T, FrameTiming)> {
         self.burst = 0;
         let depth = self.queue.len();
-        let due = match self.mode.policy().selection {
-            Selection::Fresh { .. } => {
+        let due = match self.mode {
+            Pacing::LowLatency => {
                 if self.stats.selected > 0 && depth <= self.target + 1 {
                     if let Some(front) = self.queue.front() {
                         let cap = if self.fps > 0 {
@@ -361,26 +321,9 @@ impl<T> FrameQueue<T> {
                         self.stats.early += u64::from(now < front.deadline.saturating_sub(gate));
                     }
                 }
-                // Only retain already decoded pictures. Never wait to fill a reserve.
-                // The age limit applies at selection, before GPU submission.
-                let (keep, limit_ms) = self.mode.policy().retention(self.fps, self.target, depth);
-                if keep > 0 {
-                    let first = depth.saturating_sub(keep + 1);
-                    (first..depth - 1)
-                        .find(|&i| {
-                            let t = self.queue[i].timing;
-                            self.queue[i].measured
-                                && !t.network_complete.is_zero()
-                                && t.network_complete <= t.decode_done
-                                && t.decode_done <= now
-                                && now - t.network_complete <= Duration::from_millis(limit_ms)
-                        })
-                        .map_or(depth, |i| i + 1)
-                } else {
-                    depth
-                }
+                depth
             }
-            Selection::Credit => {
+            Pacing::Adaptive => {
                 self.adaptive.record_draw(now);
                 // A learned cadence can include intentional 24/30 fps
                 // holds. Let those run until the source is truly paused.
@@ -411,19 +354,7 @@ impl<T> FrameQueue<T> {
                     // Trim to target + 1, then select the oldest retained frame.
                     depth.saturating_sub(self.target).max(1)
                 } else {
-                    // A full-rate source can briefly drain its spare pictures
-                    // during jitter. Don't repeat the last image merely to
-                    // refill the reserve while a fresh picture is ready.
-                    let target = if self.reserve.is_some()
-                        && self.fps == 60
-                        && depth > 0
-                        && self.adaptive.arrivals.fps >= 54.0
-                    {
-                        self.target.min(depth)
-                    } else {
-                        self.target
-                    };
-                    let due = self.adaptive.due(depth, target);
+                    let due = self.adaptive.due(depth, self.target);
                     if due == 0
                         && idle_tail
                         && self
@@ -464,7 +395,7 @@ impl<T> FrameQueue<T> {
                 self.stats.empty += 1;
                 self.misses.get_or_insert((now, now)).1 = now;
             }
-            if self.mode.policy().uses_credit() {
+            if self.mode == Pacing::Adaptive {
                 self.adaptive.reset();
             }
             return None;
@@ -473,41 +404,41 @@ impl<T> FrameQueue<T> {
         // earned a smaller reserve. Never postpone a sparse tail to refill.
         let mut due = due;
         if let Some(reserve) = &mut self.reserve {
-            // Credit can leave a permanent extra frame after a burst even
-            // when the reserve target stayed the same. Retire at most one
-            // stale picture on a real draw, never on a scheduled hold.
-            let behind = self.fps == 60
-                && due == 1
-                && depth > self.target + 1
-                && self.adaptive.arrivals.fps >= 54.0
-                && self.queue.front().is_some_and(|frame| {
-                    now.saturating_sub(frame.timing.decode_done)
-                        >= reserve.period * (self.target as u32 + 1)
-                });
-            if (std::mem::take(&mut reserve.trim) || behind) && depth > self.target + due {
-                due += 1;
-            }
-        }
-        if let Some(recovery) = recovery {
-            if self.mode == Pacing::Balanced
-                && self.fps == 60
-                && self.target == 1
-                && recovery.correct(now, &self.queue, due)
-            {
+            if std::mem::take(&mut reserve.trim) && depth > self.target + due {
                 due += 1;
             }
         }
         self.stats.skipped += (due - 1) as u64;
-        for skipped in self.queue.drain(..due - 1) {
-            self.stats.skip_timing.record(skipped.arrival);
-        }
+        self.queue.drain(..due - 1);
         let selected = self.queue.pop_front()?;
         self.stats.selected += 1;
         Some((selected.frame, selected.timing))
     }
 }
 
+#[derive(Default, Clone, Copy)]
+pub struct FrameTuning {
+    pub jitter_buffer: bool,
+    pub spike_buffer: bool,
+    pub gradual_release: bool,
+    pub preallocate_frames: bool,
+}
+
+impl FrameTuning {
+    pub fn tracks_arrivals(self) -> bool {
+        self.jitter_buffer || self.spike_buffer
+    }
+}
+
+#[derive(Default)]
+struct TransportTiming {
+    tuning: FrameTuning,
+    last: Option<(i32, u32, u64)>,
+    jitter_us: f64,
+}
+
 struct Reserve {
+    transport: Option<TransportTiming>,
     ceiling: usize,
     period: Duration,
     last: Option<Duration>,
@@ -518,6 +449,7 @@ struct Reserve {
 impl Reserve {
     fn new(ceiling: usize, fps: u32) -> Self {
         Self {
+            transport: None,
             ceiling,
             period: Duration::from_secs_f64(1.0 / f64::from(fps)),
             last: None,
@@ -538,17 +470,28 @@ impl Reserve {
             *target = 0;
             return;
         }
-        let error = gap.abs_diff(self.period);
+        self.adjust(gap, gap.abs_diff(self.period), target);
+    }
+
+    fn adjust(&mut self, gap: Duration, error: Duration, target: &mut usize) {
         let desired = if error >= self.period / 2 {
             2
-        } else if error >= self.period / 4
-            || (self.ceiling == 2 && self.period == Duration::from_nanos(16_666_667))
-        {
+        } else if error >= self.period / 4 {
             1
         } else {
             0
         }
         .min(self.ceiling);
+        if desired < *target
+            && self
+                .transport
+                .as_ref()
+                .is_some_and(|s| !s.tuning.gradual_release)
+        {
+            *target = desired;
+            self.trim = true;
+            return;
+        }
         if desired >= *target {
             self.stable = Duration::ZERO;
             if desired > *target {

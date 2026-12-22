@@ -171,20 +171,20 @@ pub fn overlay(c: &Catalog, model: &Overlay, page: &mut Page) {
             }
             _ => (),
         }
-        let touch = matches!(action, Some(Action::Touch));
+        let touch = kind == Quick && row.label == "Touch screen";
         translate(c, &mut row.label);
         match kind {
             // Only local hints and feedback are translatable. The other
             // details can include a server command named "Restart server".
-            More if touch && matches!(row.detail.as_str(), "On" | "Off") => {
-                row.detail = c.overlay_touch_state(row.detail == "On").into();
-            }
             More => {
                 if matches!(action, Some(Action::Open(Shortcuts | Commands)))
                     || (action.is_some() && model.feedback_action() == action)
                 {
                     translate(c, &mut row.detail);
                 }
+            }
+            Quick if touch && matches!(row.detail.as_str(), "On" | "Off") => {
+                row.detail = c.overlay_touch_state(row.detail == "On").into();
             }
             Performance
                 if matches!(

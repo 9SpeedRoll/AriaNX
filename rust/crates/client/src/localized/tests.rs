@@ -187,18 +187,38 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
         );
         let page = localized_rows(&c, &model, "Quick Actions");
         assert_ne!(page.title, "Quick Actions", "{code}");
-        let keyboard = if *code == "fr" {
-            "artemis/overlay/show_keyboard"
+        let keys = if *code == "fr" {
+            [
+                "artemis/overlay/show_keyboard",
+                "artemis/overlay/move_window_left",
+                "artemis/overlay/move_window_right",
+            ]
         } else {
-            "mouse_input/keyboard"
+            [
+                "mouse_input/keyboard",
+                "artemis/overlay/shortcut/move_window_left",
+                "artemis/overlay/shortcut/move_window_right",
+            ]
         };
-        assert_eq!(page.rows[6].label, c.frontend("Disconnect"));
+        assert_eq!(page.rows[0].label, c.frontend("Disconnect"));
         assert_eq!(page.rows[2].label, c.frontend("Mouse mode"));
         assert_ne!(page.rows[2].label, "Mouse mode", "{code}");
-        assert_eq!(page.rows[5].label, c.get(keyboard));
-        assert_eq!(page.rows[4].label, c.get("streaming/volume"));
-        assert_eq!(page.rows[0].label, c.frontend("Task switcher"));
+        for (i, key) in [1, 4, 5].into_iter().zip(keys) {
+            let row = &page.rows[i];
+            assert_eq!(row.label, c.get(key), "{code} {key}");
+        }
+        assert_eq!(page.rows[6].label, c.get("streaming/volume"));
+        assert_eq!(page.rows[7].label, c.get("artemis/overlay/touch_controls"));
         assert_eq!(page.rows.last().unwrap().label, c.frontend("More"));
+        if *code == "fr" {
+            assert_eq!(page.rows[7].detail, c.get("artemis/overlay/touch_on"));
+            model.activate(Action::Touch);
+            assert_eq!(
+                localized_rows(&c, &model, "Quick Actions").rows[7].detail,
+                c.get("artemis/overlay/touch_off")
+            );
+        }
+
         assert_ne!(page.rows[3].label, "Host shortcuts", "{code}");
         assert_ne!(
             page.rows[3].detail, "Send keyboard shortcuts to the host",
@@ -206,19 +226,6 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
         );
         model.activate(Action::Open(OverlayPage::More));
         let page = localized_rows(&c, &model, "More");
-        let touch = page.rows.len() - 2;
-        assert_eq!(
-            page.rows[touch].label,
-            c.get("artemis/overlay/touch_controls")
-        );
-        if *code == "fr" {
-            assert_eq!(page.rows[touch].detail, c.get("artemis/overlay/touch_on"));
-            model.activate(Action::Touch);
-            assert_eq!(
-                localized_rows(&c, &model, "More").rows[touch].detail,
-                c.get("artemis/overlay/touch_off")
-            );
-        }
         assert_eq!(page.rows[0].label, c.get("streaming/mouse_speed"));
         assert_eq!(page.rows[1].label, c.frontend("USB wheel speed"));
         assert_ne!(page.rows[4].label, "Server commands", "{code}");
@@ -276,17 +283,6 @@ fn shortcut_labels_follow_the_host_os() {
                     continue;
                 };
                 let id = match (os, shortcut.id) {
-                    (_, "switch_window") => {
-                        assert_eq!(
-                            row.detail,
-                            if os == MacOs {
-                                "Command+Tab"
-                            } else {
-                                "Alt+Tab"
-                            }
-                        );
-                        continue;
-                    }
                     (Windows, "meta") => "meta_windows",
                     (Linux, "meta") => "meta_linux",
                     (MacOs, "meta") => "meta_macos",

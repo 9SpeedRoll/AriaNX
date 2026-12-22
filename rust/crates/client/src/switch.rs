@@ -383,6 +383,12 @@ fn perform(
             );
         }
         Action::About => return about(ui, window),
+        #[cfg(feature = "switch-media")]
+        Action::CombinationTest(index) => {
+            return crate::combinations::live::run(ui, index, window, logging.as_deref())
+        }
+        #[cfg(not(feature = "switch-media"))]
+        Action::CombinationTest(_) => return Err("This build omits streaming".into()),
         Action::Web(url) => {
             if let Err(message) = artemis_host_ui::WebConfig::open(&url, |address| {
                 // SAFETY: the applet borrows this C string synchronously.
@@ -414,10 +420,11 @@ fn perform(
                 artemis_overlay::StreamPreferences::new(profile),
                 encrypted,
                 input_only.then_some(&mut *window),
+                None,
             ) {
                 Ok(End::Exit) => Ok(false),
                 Ok(End::Quit) => ui.quit_after_stream(id, uuid).map(|_| true),
-                Ok(End::Refresh) => ui.refresh().map(|_| true),
+                Ok(End::Refresh | End::Measured) => ui.refresh().map(|_| true),
                 Err(error) => {
                     debug.push(Event::ActionFailed);
                     ui.stream_failed(&error.to_string());

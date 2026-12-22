@@ -31,7 +31,7 @@ pub(crate) struct Layer {
     mode: Mode,
 }
 
-fn same(a: &Page, b: &Page, ignore_readings: bool) -> bool {
+fn same(a: &Page, b: &Page) -> bool {
     a.layout == Layout::Overlay
         && b.layout == Layout::Overlay
         && a.confirmation.is_none()
@@ -48,7 +48,7 @@ fn same(a: &Page, b: &Page, ignore_readings: bool) -> bool {
             a.art.is_none()
                 && b.art.is_none()
                 && a.label == b.label
-                && ((ignore_readings && a.disabled) || a.detail == b.detail)
+                && a.detail == b.detail
                 && a.percent == b.percent
                 && a.disabled == b.disabled
                 && a.running == b.running
@@ -58,12 +58,6 @@ fn same(a: &Page, b: &Page, ignore_readings: bool) -> bool {
 }
 
 impl Layer {
-    /// Compare without committing a page. Navigation, scroll, control values
-    /// and notices must still repaint immediately, even on a stalled stream.
-    pub(crate) fn readings_only(&self, next: Option<&Page>) -> bool {
-        matches!((&self.current, next), (Some(a), Some(b)) if same(a, b, true))
-    }
-
     pub fn reset(&mut self) {
         self.current = None;
     }
@@ -72,7 +66,7 @@ impl Layer {
     pub fn update(&mut self, mode: Mode, next: Option<Page>) -> bool {
         if self.mode == mode
             && match (&self.current, &next) {
-                (Some(a), Some(b)) => same(a, b, false),
+                (Some(a), Some(b)) => same(a, b),
                 (None, None) => true,
                 _ => false,
             }

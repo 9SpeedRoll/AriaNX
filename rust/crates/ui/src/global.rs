@@ -13,6 +13,8 @@ use artemis_settings::{self as settings, HostDeviceOs, Settings, ZoomPan};
 pub enum Page {
     Video,
     Controls,
+    Performance,
+    General,
     Mesh,
     Developer,
 }
@@ -21,16 +23,25 @@ impl Page {
         match self {
             Self::Video => "Video",
             Self::Controls => "Controls & Input",
+            Self::Performance => "Performance",
+            Self::General => "General",
             Self::Mesh => "Mesh Network",
             Self::Developer => "Developer Options",
         }
     }
     pub fn available(caps: Capabilities) -> impl Iterator<Item = Self> {
-        [Self::Video, Self::Controls, Self::Mesh, Self::Developer]
-            .into_iter()
-            .filter(move |&p| {
-                p != Self::Mesh || caps.wireguard.is_some() || caps.netbird || caps.tailscale
-            })
+        [
+            Self::Video,
+            Self::Controls,
+            Self::Performance,
+            Self::General,
+            Self::Mesh,
+            Self::Developer,
+        ]
+        .into_iter()
+        .filter(move |&p| {
+            p != Self::Mesh || caps.wireguard.is_some() || caps.netbird || caps.tailscale
+        })
     }
 }
 
@@ -63,6 +74,8 @@ impl<'a> SettingsPage<'a> {
     pub fn screen(&self) -> Screen {
         match self.page {
             Page::Video => self.video(),
+            Page::General => self.general(),
+            Page::Performance => self.performance(),
             Page::Controls => self.controls(),
             Page::Developer => self.developer(),
             Page::Mesh => mesh::screen(&self.settings.global, self.caps, &self.mesh),
@@ -75,7 +88,7 @@ impl<'a> SettingsPage<'a> {
             named: false,
         }
     }
-    fn video(&self) -> Screen {
+    fn general(&self) -> Screen {
         let mut screen = Screen::new(L(self.page.title()));
         let g = &self.settings.global;
         let s = self.stream();
@@ -109,6 +122,59 @@ impl<'a> SettingsPage<'a> {
                 ],
             },
         ));
+        s.add(
+            screen.section(Some(K("artemis/settings/profile_section_audio"))),
+            &[AudioBackend, PlayAudio, AudioConfiguration, Amplification],
+        );
+        s.add(
+            screen.section(Some(K("settings/stream_settings"))),
+            &[Sops, TerminateApp],
+        );
+        screen
+    }
+
+    fn performance(&self) -> Screen {
+        let mut screen = Screen::new(L(self.page.title()));
+        let g = &self.settings.global;
+        let s = self.stream();
+        s.add(
+            screen.section(Some(Frontend("Frame pacing"))),
+            stream::PACING,
+        );
+        let rows = screen.section(Some(Frontend("Frame buffering")));
+        rows.push(Row::new(
+            JitterBuffer,
+            Frontend("Jitter smoothing"),
+            Control::Toggle(g.jitter_buffer),
+        ));
+        rows.push(Row::new(
+            SpikeBuffer,
+            Frontend("Spike protection"),
+            Control::Toggle(g.spike_buffer),
+        ));
+        rows.push(Row::new(
+            GradualRelease,
+            Frontend("Gradual buffer release"),
+            Control::Toggle(g.gradual_release),
+        ));
+        rows.push(Row::new(
+            PreallocateFrames,
+            Frontend("Preallocate frame queue"),
+            Control::Toggle(g.preallocate_frames),
+        ));
+        let rows = screen.section(Some(Frontend("Network")));
+        s.add(rows, stream::NETWORK);
+        rows.push(Row::new(
+            Encryption,
+            L("Stream Encryption"),
+            Control::Toggle(g.stream_encryption),
+        ));
+        screen
+    }
+
+    fn video(&self) -> Screen {
+        let mut screen = Screen::new(L(self.page.title()));
+        let s = self.stream();
         let rows = screen.section(Some(K("settings/quality")));
         s.add(
             rows,
@@ -123,13 +189,9 @@ impl<'a> SettingsPage<'a> {
                 DecoderThreads,
                 Hardware,
                 Bitrate,
+                FullRange,
             ],
         );
-        rows.push(Row::new(
-            Encryption,
-            L("Stream Encryption"),
-            Control::Toggle(g.stream_encryption),
-        ));
         if self.caps.upscaling {
             s.add(
                 screen.section(Some(K("settings/image_adjustments"))),
@@ -137,23 +199,8 @@ impl<'a> SettingsPage<'a> {
             );
         }
         s.add(
-            screen.section(Some(K("settings/stream_settings"))),
-            &[
-                AudioBackend,
-                Sops,
-                PlayAudio,
-                AudioConfiguration,
-                TerminateApp,
-                Amplification,
-            ],
-        );
-        s.add(
             screen.section(Some(K("artemis/settings/title"))),
             stream::CUSTOM,
-        );
-        s.add(
-            screen.section(Some(K("artemis/settings/frame_rate_video"))),
-            stream::ADVANCED,
         );
         let rows = screen.section(Some(K("artemis/settings/presentation")));
         s.add(rows, &[Scale]);
@@ -410,6 +457,10 @@ impl<'a> SettingsPage<'a> {
                     settings::Theme::SwitchDark,
                 ][i]
             }
+            (JitterBuffer, Toggle(v)) => g.jitter_buffer = v,
+            (SpikeBuffer, Toggle(v)) => g.spike_buffer = v,
+            (GradualRelease, Toggle(v)) => g.gradual_release = v,
+            (PreallocateFrames, Toggle(v)) => g.preallocate_frames = v,
             (Encryption, Toggle(v)) => g.stream_encryption = v,
             (InputPolling, Select(i)) => g.input_poll_hz = settings::INPUT_RATES[i],
             (HostOs, Select(i)) => g.host_device_os = OS[i],

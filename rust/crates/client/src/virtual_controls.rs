@@ -116,11 +116,6 @@ impl VirtualControls {
         std::mem::take(&mut self.dirty) || changed
     }
 
-    #[cfg(target_os = "horizon")]
-    pub fn has_pad(&self) -> bool {
-        self.pad.is_some()
-    }
-
     /// A menu or keyboard replaces the pad. When only debug text is active
     /// composite over the static controls without modifying either cache.
     pub fn compose<'a>(
