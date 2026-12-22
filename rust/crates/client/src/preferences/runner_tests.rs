@@ -358,7 +358,6 @@ fn recording_uses_commit_and_review_stays_local() {
     fs::write(fixture.lib.home().join("vpn.log"), "tunnel sample\n").unwrap();
     let mut menu = Preferences::settings(&fixture.lib).unwrap();
     let home = fixture.lib.home().to_owned();
-    menu.menu_mut().select_tab(3);
     // Preview Grey without committing. Even the worker progress page follows it.
     for cmd in [Command::Down, Command::Right] {
         assert_eq!(
@@ -610,7 +609,7 @@ fn dirty_mesh_status_refreshes_the_visible_page_before_next_input() {
         ..Default::default()
     };
     let mut menu = Preferences::settings_with(&fixture.lib, caps, "en-US").unwrap();
-    menu.menu_mut().select_tab(4);
+    menu.menu_mut().select_tab(2);
     let status = "Connection";
     let detail = |menu: &Preferences| {
         menu.display()
@@ -644,7 +643,7 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
     };
     let mut menu = Preferences::settings_with(&fixture.lib, caps, "en-US").unwrap();
     let mut w = FakeWindow::new([
-        Action::Tab(4),
+        Action::Tab(2),
         Action::Adjust(1, 1),
         Action::Back,
         Action::Confirm,
@@ -663,10 +662,9 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
     let home = fixture.lib.home().to_owned();
     let mut menu = Preferences::settings_with(&fixture.lib, caps, "en-US").unwrap();
     let mut w = FakeWindow::new([
-        Action::Tab(3),
         Action::Activate(0),
         Action::Activate(2),
-        Action::Tab(4),
+        Action::Tab(2),
         Action::Adjust(1, 1),
         Action::Buttons(1 << 10),
     ]);

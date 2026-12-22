@@ -1303,7 +1303,6 @@ mod tests {
     fn dark_theme_previews_and_survives_a_restart() {
         let mut t = Test::new("switch-dark");
         let mut p = Preferences::settings(&t.lib).unwrap();
-        p.menu.select_tab(3);
         t.focus(&mut p, Field::Theme);
         t.stay(&mut p, &[1 << 14, 1 << 14]);
         assert!(p.display().switch_dark);
@@ -1738,14 +1737,12 @@ mod tests {
         t.lib.settings.global.app_locale = "ja".into();
         t.lib.settings.stream.rumble_force = 0.5;
         let mut p = Preferences::settings(&t.lib).unwrap();
-        p.menu.select_tab(3);
         let mut page = p.display();
         // Japanese resources omit settings/language, so its label falls back.
         assert_eq!(page.rows[0].label, "Language");
         assert_eq!(page.rows[0].detail, "日本語");
         assert!(page.rows.iter().any(|r| !r.label.is_ascii()));
-        assert_eq!(page.tabs[1], "操作と入力");
-        assert_eq!(page.tabs.last().unwrap(), "開発者向けオプション");
+        assert_eq!(page.tabs[1..], ["操作と入力", "開発者向けオプション"]);
         let mut touch = artemis_display::Touch::default();
         assert!(touch.sample(&mut page, Some((120, 227))).is_none());
         let action = touch.sample(&mut page, None).unwrap();
@@ -1916,7 +1913,7 @@ mod tests {
             ..Default::default()
         };
         let mut p = Preferences::settings_with(&t.lib, caps, "en-US").unwrap();
-        p.menu.select_tab(4);
+        p.menu.select_tab(2);
         t.tap(&mut p, 2);
         assert_eq!(p.display().rows[1].label, "View config");
         t.tap(&mut p, 1);
@@ -1961,7 +1958,7 @@ mod tests {
             "PrivateKey=fixture-sensitive-value",
         )
         .unwrap();
-        p.menu.select_tab(4);
+        p.menu.select_tab(2);
         t.touch(&mut p, Action::Adjust(1, 1));
         t.tap(&mut p, 2);
         t.tap(&mut p, 0);
@@ -1990,7 +1987,6 @@ mod tests {
             .rows
             .iter()
             .any(|r| matches!(r.label.as_str(), "Confirm" | "Cancel")));
-        p.menu.select_tab(3);
         t.focus(&mut p, Field::Theme);
         t.stay(&mut p, &[RIGHT, A]);
         let dialog = p.display();
@@ -2014,7 +2010,6 @@ mod tests {
             artemis_settings::Theme::BorealisGrey
         );
         let mut p = Preferences::settings(&t.lib).unwrap();
-        p.menu.select_tab(3);
         t.focus(&mut p, Field::Theme);
         t.stay(&mut p, &[RIGHT, A]);
         assert_eq!(t.send(&mut p, B).unwrap(), Outcome::Close);
@@ -2029,7 +2024,7 @@ mod tests {
         let mut t = Test::new("swap");
         t.lib.settings.stream.swap_ui_ab = true;
         let mut p = Preferences::settings(&t.lib).unwrap();
-        t.stay(&mut p, &[R, R, R, R]);
+        t.stay(&mut p, &[R, R]);
         t.focus(&mut p, Field::CheckUpdate);
         assert_eq!(
             t.send(&mut p, B).unwrap(),

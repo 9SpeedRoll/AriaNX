@@ -22,7 +22,7 @@ use artemis_playback::{telemetry::ScheduledFrame, Options, Player};
 use artemis_render::{Renderer, Submission};
 use artemis_settings::Profile;
 use artemis_video::{
-    pacing::{FrameTuning, Pacing},
+    pacing::Pacing,
     presentation::{DisplayTransform, ScaleMode, Size},
 };
 use std::time::{Duration, Instant};
@@ -361,7 +361,6 @@ impl Video {
 
 #[derive(PartialEq)]
 pub enum End {
-    Measured,
     Exit,
     Refresh,
     Quit,
@@ -455,16 +454,11 @@ pub fn play(
     preferences: StreamPreferences,
     encrypted: bool,
     input_window: Option<&mut Window>,
-    mut test: Option<&mut crate::combinations::Run>,
 ) -> Result<End> {
     let _lifecycle = crate::lifecycle::Playback::begin();
     let input_only = input_window.is_some();
     let profile = preferences.profile.clone();
-    let mut settings = if test.is_some() {
-        None
-    } else {
-        Some(ui.live_settings(host, &profile)?)
-    };
+    let mut settings = ui.live_settings(host, &profile)?;
     let library = ui.library_mut();
     let mut system = StreamSystem::new(library.settings.global.overlay_system_button);
     let mut gate = VideoGate::default();
@@ -483,17 +477,6 @@ pub fn play(
     if input_only {
         menu.set_input_only();
     }
-    let testing = test.is_some();
-    let g = &library.settings.global;
-    let tuning = test.as_ref().map_or(
-        FrameTuning {
-            jitter_buffer: g.jitter_buffer,
-            spike_buffer: g.spike_buffer,
-            gradual_release: g.gradual_release,
-            preallocate_frames: g.preallocate_frames,
-        },
-        |run| run.case.tuning(),
-    );
     let request = Request {
         app: app.clone(),
         profile: profile.clone(),
@@ -553,9 +536,6 @@ pub fn play(
         Player::threaded_with_setup(receiver, options, crate::lifecycle::schedule_decoder)
             .map_err(|_| "Cannot start video decoder thread")?
     };
-    if !input_only {
-        player.set_frame_tuning(tuning);
-    }
     player.set_adaptive_reserve(cfg!(feature = "switch-adaptive-reserve"));
     let mut video = Video {
         watch,
@@ -602,13 +582,6 @@ pub fn play(
             Some(control),
         )
     };
-    if let Some(run) = test.as_deref_mut() {
-        run.phase = if host.running_matches(app) {
-            "resume"
-        } else {
-            "launch"
-        };
-    }
     let mut measure = video.measure;
     connection.measure_input(measure);
     let epoch = Instant::now();
@@ -651,14 +624,6 @@ pub fn play(
                     break Ok(End::Refresh);
                 }
                 crate::lifecycle::Action::Exit => break Ok(End::Exit),
-            }
-            if let Some(run) = test.as_deref() {
-                if run.finished(run.elapsed()) {
-                    if run.has_samples() {
-                        break Ok(End::Measured);
-                    }
-                    break Err("Combination test timed out".into());
-                }
             }
             // The browser's applet loop is suspended during play. Keep link
             // changes flowing to the provider worker, including input-only mode.
@@ -728,9 +693,6 @@ pub fn play(
             } else {
                 let sampled_at = measure.then(|| epoch.elapsed());
                 let mut capture = returned.unwrap_or_else(|| pads.sample(now));
-                if test.is_some() && (capture.cancel || capture.quit || capture.overlay) {
-                    break Ok(End::Refresh);
-                }
                 let Some(server) = connection.server_info() else {
                     if gate.sample(false, capture.cancel, capture.quit) == InputState::Cancel {
                         break Ok(End::Refresh);
@@ -744,13 +706,6 @@ pub fn play(
                     continue;
                 };
                 if !connected {
-                    if let Some(run) = test.as_deref_mut() {
-                        run.phase = "first_frame";
-                        run.matched = Some(crate::nbx::matched());
-                        if run.matched != Some(run.nx) {
-                            break Err("NX peer availability changed".into());
-                        }
-                    }
                     menu.install_negotiated_info(server);
                     connected = true;
                     if let Some(log) = logging {
@@ -771,9 +726,6 @@ pub fn play(
                     Some(Shortcut::Overlay) => capture.overlay = true,
                     Some(Shortcut::Guide) => pads.pulse_guide(now),
                     None => (),
-                }
-                if testing && capture.overlay {
-                    break Ok(End::Refresh);
                 }
                 if measure && returned.is_none() {
                     video
@@ -848,9 +800,6 @@ pub fn play(
                 }
                 menu.set_video_codec(video.player.negotiated_codec());
                 let metrics = video.player.metrics();
-                if let Some(run) = test.as_deref_mut() {
-                    run.observe_loss(run.elapsed(), metrics.missing_frames);
-                }
                 video.hud.observe(now, &metrics);
                 if sysmodule {
                     video.hud.route = Some(
@@ -1002,22 +951,7 @@ pub fn play(
                     break Ok(End::Refresh);
                 }
                 _ if !connection.can_present() => continue,
-                Progress::Presented => {
-                    last_frame = Instant::now();
-                    if let (Some(run), Some(frame)) = (test.as_deref_mut(), video.retained.as_ref())
-                    {
-                        run.phase = "playback";
-                        let (at, _) = video.player.last_display();
-                        run.presented(
-                            run.elapsed(),
-                            frame
-                                .decoded
-                                .transport
-                                .and_then(|unit| at.checked_sub(unit.submitted)),
-                            frame.selected.checked_sub(frame.decoded.timing.decode_done),
-                        );
-                    }
-                }
+                Progress::Presented => last_frame = Instant::now(),
                 Progress::InputDue(deadline) => {
                     if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
                         std::thread::sleep(remaining);
@@ -1076,23 +1010,8 @@ pub fn play(
             exiting = !tick();
         }
     });
-    if let Some(run) = test
-        .as_deref_mut()
-        .filter(|_| outcome.is_err() || stopped.is_err())
-    {
-        if let Some((stage, code)) = connection.failed_stage.get() {
-            run.phase = "stream_start";
-            run.failure = format!("Moonlight stage {stage} ({code})");
-        } else if let Some(code) = connection.terminated().filter(|c| *c != 0) {
-            run.failure = format!("Stream ended ({code})");
-        } else if connection.host_accepted() && !connected {
-            run.phase = "stream_start";
-        }
-    }
     let changes: Vec<_> = menu.changes().collect();
-    if let Some(settings) = &mut settings {
-        settings.record(changes.into_iter(), menu.live());
-    }
+    settings.record(changes.into_iter(), menu.live());
     let pointer_summary = menu.pointer_summary();
     let joined = menu.shutdown(|| {
         if !exiting {
@@ -1107,7 +1026,7 @@ pub fn play(
         }
     });
     drop(pads);
-    let saved = if let Some(settings) = settings.filter(|_| connected) {
+    let saved = if connected {
         settings.save(ui.library_mut())
     } else {
         Ok(())
@@ -1136,7 +1055,7 @@ pub fn play(
         }
         std::thread::sleep(Duration::from_millis(8));
     }
-    let confirmed = test.is_none() && !input_only && connection.host_accepted();
+    let confirmed = !input_only && connection.host_accepted();
     if exiting {
         if confirmed {
             let quit = host

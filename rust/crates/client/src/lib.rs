@@ -2,8 +2,6 @@
 pub mod about;
 pub mod address;
 pub mod art;
-#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-mod combinations;
 #[cfg(feature = "native-stream")]
 pub mod connection;
 pub mod console;
