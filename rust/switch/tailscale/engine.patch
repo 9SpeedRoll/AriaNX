@@ -185,7 +185,7 @@
                  Some((p.path.last_active?, ActivePeer { name, path, latency }))
 --- a/crates/tsnx-core/src/netstack.rs
 +++ b/crates/tsnx-core/src/netstack.rs
-@@ -178,10 +178,25 @@
+@@ -178,16 +178,31 @@
      Listener { port: u16, listening: Option<SocketHandle>, ready: VecDeque<SocketHandle>, backlog: usize },
      /// UDP is handled here rather than by smoltcp: received datagrams are
      /// queued as they arrive, so an idle socket costs nothing.
@@ -212,6 +212,13 @@
      iface: Interface,
      sockets: SocketSet<'static>,
      dev: Queues,
+     socks: BTreeMap<SockId, Sock>,
+     /// Closed TCP sockets still finishing their shutdown handshake.
+-    closing: Vec<SocketHandle>,
++    closing: Vec<(SocketHandle, Instant)>,
+     next_id: SockId,
+     next_port: u16,
+     addrs: Vec<IpAddr>,
 @@ -247,6 +262,9 @@
              addrs: Vec::new(),
              used: 0,
@@ -284,7 +291,34 @@
      }
 
      pub fn readiness(&self, id: SockId) -> Readiness {
-@@ -618,16 +661,24 @@
+@@ -519,7 +562,7 @@
+         match self.socks.remove(&id) {
+             Some(Sock::Tcp(h)) => {
+                 self.sockets.get_mut::<tcp::Socket>(h).close();
+-                self.closing.push(h);
++                self.closing.push((h, self.last_now));
+             }
+             Some(Sock::Listener { listening, ready, .. }) => {
+                 if let Some(h) = listening {
+@@ -527,7 +570,7 @@
+                 }
+                 for h in ready {
+                     self.sockets.get_mut::<tcp::Socket>(h).abort();
+-                    self.closing.push(h);
++                    self.closing.push((h, self.last_now));
+                 }
+             }
+             Some(Sock::Udp { rx_bytes, .. }) => {
+@@ -559,7 +602,7 @@
+     /// live connection matters more than a polite goodbye on a dead one.
+     fn new_tcp(&mut self) -> Result<SocketHandle, NetError> {
+         while self.used.saturating_add(2 * TCP_MIN) > self.budget && !self.closing.is_empty() {
+-            let h = self.closing.remove(0);
++            let (h, _) = self.closing.remove(0);
+             // Dropped without its RST; the peer gets one if it sends again.
+             self.remove_tcp(h);
+         }
+@@ -618,17 +661,25 @@
          let cost = data.capacity();
          // Full: drop the oldest datagrams of this socket (a reader that falls
          // behind wants fresh data; a stalled one shouldn't pin stale bytes).
@@ -313,3 +347,22 @@
 +        rx.push_back((src, data, (self.udp_clock_us)()));
          None
      }
+
+@@ -722,10 +773,15 @@
+     fn reap_closing(&mut self) {
+         let sockets = &mut self.sockets;
+         let mut freed = 0;
+-        self.closing.retain(|&h| {
++        // A vanished peer can leave FIN_WAIT or LAST_ACK pending indefinitely.
++        // Give the final reply time to drain, then return the buffers to video.
++        // Only handles already removed from the application's socket map qualify.
++        let now = self.last_now;
++        self.closing.retain(|&(h, since)| {
++            let expired = now.as_nanos().saturating_sub(since.as_nanos()) >= 10_000_000_000;
+             // TIME_WAIT only guards against stray old segments; not worth
+             // holding a socket's buffers for.
+-            let done = matches!(sockets.get::<tcp::Socket>(h).state(), tcp::State::Closed | tcp::State::TimeWait);
++            let done = expired || matches!(sockets.get::<tcp::Socket>(h).state(), tcp::State::Closed | tcp::State::TimeWait);
+             if done {
+                 freed += tcp_buffers(sockets.get::<tcp::Socket>(h));
+                 sockets.remove(h);

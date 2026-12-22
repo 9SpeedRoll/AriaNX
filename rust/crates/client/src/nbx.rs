@@ -44,6 +44,15 @@ mod live {
         fn artemis_set_adaptive_buffer(enabled: bool);
         fn artemis_nbx_query(ip: u32, playing: bool, info: *mut Info) -> bool;
     }
+    /// Called on the host connection worker, never from a display frame.
+    pub(crate) fn tailscale_routes(ip: Ipv4Addr) -> bool {
+        let mut info = Info::default();
+        // SAFETY: the native query writes one Info synchronously. Path 4 is
+        // exclusive to connected, routing Tailscale NX and excludes our own IP.
+        let found = unsafe { artemis_nbx_query(u32::from_ne_bytes(ip.octets()), false, &mut info) };
+        found && info.path == 4
+    }
+
     // Moonlight owns one connection at a time. Reset the native flag even
     // when startup fails before any sockets are created.
     pub(crate) struct BufferMode;

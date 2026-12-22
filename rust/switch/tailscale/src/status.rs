@@ -36,8 +36,25 @@ pub struct Report {
 pub struct Monitor(
     Arc<Mutex<Report>>,
     Arc<Mutex<Option<(std::time::Instant, crate::UdpReport)>>>,
+    #[cfg(target_os = "horizon")] Arc<std::sync::atomic::AtomicU32>,
+    Arc<std::sync::atomic::AtomicBool>,
 );
 impl Monitor {
+    /// A borrowed handle for read-only kernel accounting on the heartbeat.
+    #[cfg(target_os = "horizon")]
+    pub fn worker_handle(&self) -> u32 {
+        // Only the diagnostic heartbeat requests this handle. Renew one
+        // reporting interval without putting shared state in the packet loop.
+        self.3.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.2.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub(super) fn take_timing_request(&self) -> bool {
+        #[cfg(target_os = "horizon")]
+        let request = &self.3;
+        #[cfg(not(target_os = "horizon"))]
+        let request = &self.2;
+        request.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
     // The presentation loop must never wait for a network thread.
     pub fn stream(&self) -> Option<(Report, crate::UdpReport)> {
         let (at, udp) = self.1.try_lock().ok()?.as_ref().copied()?;
@@ -62,6 +79,15 @@ pub(super) struct Tracking {
 
 impl Tracking {
     pub fn new(monitor: Monitor) -> Self {
+        #[cfg(target_os = "horizon")]
+        {
+            extern "C" {
+                fn threadGetCurHandle() -> u32;
+            }
+            // SAFETY: Tracking is created on the driver thread itself.
+            let handle = unsafe { threadGetCurHandle() };
+            monitor.2.store(handle, std::sync::atomic::Ordering::Relaxed);
+        }
         Self {
             monitor,
             control: Control::Connecting,
@@ -71,6 +97,8 @@ impl Tracking {
         }
     }
     pub fn stop(&self) {
+        #[cfg(target_os = "horizon")]
+        self.monitor.2.store(0, std::sync::atomic::Ordering::Relaxed);
         self.monitor.publish_udp(None);
         *self.monitor.0.lock().unwrap() = Report {
             control: if self.control == Control::SignInRequired {

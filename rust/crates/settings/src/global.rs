@@ -43,7 +43,6 @@ pub struct GlobalSettings {
     pub tailscale_control_public_key: String,
     pub tailscale_hostname: String,
     pub tailscale_auth_key_path: String,
-    pub tailscale_direct_connections: bool,
     pub netbird_direct_udp: bool,
     pub remote_access_prefer_lan: bool,
     pub remote_access_auto_connect: bool,
@@ -89,7 +88,6 @@ impl Default for GlobalSettings {
                 "mkey:7d2792f9c98d753d2042471536801949104c247f95eac770f8fb321595e2173b".into(),
             tailscale_hostname: TAILSCALE_HOSTNAME.into(),
             tailscale_auth_key_path: String::new(),
-            tailscale_direct_connections: false,
             netbird_direct_udp: false,
             remote_access_prefer_lan: true,
             remote_access_auto_connect: false,
@@ -260,6 +258,8 @@ pub(crate) fn encode(global: &GlobalSettings, stream: &Profile) -> Value {
     let mut global = global.clone();
     global.normalize();
     let mut row = json!(global);
+    // Older clients still read this flag. Replace any saved relay-only preference.
+    row["tailscale_direct_connections"] = json!(true);
     let Value::Object(mut fields) = stream.fields() else {
         unreachable!()
     };

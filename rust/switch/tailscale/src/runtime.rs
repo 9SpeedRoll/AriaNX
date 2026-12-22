@@ -46,7 +46,6 @@ pub struct Config {
     /// None reuses an existing registration. An empty path tries the normal
     /// Artemis file locations, then an existing registration.
     pub auth_file: Option<PathBuf>,
-    pub direct: bool,
 }
 
 fn create_engine(
@@ -168,10 +167,11 @@ impl RustProvider {
             .commands
             .send(Request { command, reply })
             .map_err(|_| "Tailscale worker exited")?;
-        rx.recv_timeout(Duration::from_secs(3)).map_err(|e| match e {
-            RecvTimeoutError::Timeout => "Tailscale worker timed out",
-            RecvTimeoutError::Disconnected => "Tailscale worker exited",
-        })?
+        rx.recv_timeout(Duration::from_secs(3))
+            .map_err(|e| match e {
+                RecvTimeoutError::Timeout => "Tailscale worker timed out",
+                RecvTimeoutError::Disconnected => "Tailscale worker exited",
+            })?
     }
 }
 impl Drop for RustProvider {
@@ -237,7 +237,6 @@ impl Provider for RustProvider {
             password = None;
         }
         let engine = create_engine(&config, &id, auth)?;
-        let direct = config.direct;
         let (commands, rx) = mpsc::channel();
         let snapshots = Snapshot::default();
         let tx = Arc::clone(&snapshots);
@@ -245,7 +244,7 @@ impl Provider for RustProvider {
         let join = thread::Builder::new()
             .stack_size(1024 * 1024)
             .spawn(move || {
-                let Ok(network) = Network::new(direct) else {
+                let Ok(network) = Network::new() else {
                     return;
                 };
                 let mut driver = Driver {
@@ -394,6 +393,12 @@ impl Driver {
                 self.engine.net().take_udp_pressure();
                 self.network.udp_send_errors = 0;
                 self.network.udp_recv_errors = 0;
+                self.network.outer_packets = 0;
+                self.network.batch_calls = 0;
+                self.network.batched_packets = 0;
+                self.network.outer_full = 0;
+                self.network.stages = Default::default();
+                self.network.timing = false;
                 self.active = Some((target, key, relay));
                 self.publish_status();
             }
@@ -546,7 +551,9 @@ impl Driver {
             }
             let now = Tick::from_nanos(clock.elapsed().as_nanos() as u64);
             self.engine.handle_timeout(now);
-            self.network.pump(&mut self.engine, now);
+            let saturated = self
+                .network
+                .pump(&mut self.engine, now, self.active.as_mut().map(|(_, _, r)| r));
             while let Some(event) = self.engine.poll_event() {
                 if !self.handle_event(event, &mut save) {
                     break 'drive;
@@ -561,18 +568,36 @@ impl Driver {
                     r.direct_enabled = self.network.direct_enabled();
                     r.tunnel_send_errors = self.network.udp_send_errors;
                     r.tunnel_recv_errors = self.network.udp_recv_errors;
+                    r.worker_cores = self.network.worker_cores;
+                    r.outer_packets = self.network.outer_packets;
+                    r.batch_calls = self.network.batch_calls;
+                    r.batched_packets = self.network.batched_packets;
+                    r.batch_disabled = self.network.batch_disabled;
+                    r.outer_full = self.network.outer_full;
+                    r.stages = std::mem::take(&mut self.network.stages);
                     self.tracking.monitor.publish_udp(Some(r));
                 }
+                self.network.timing =
+                    self.tracking.monitor.take_timing_request() && self.active.is_some();
                 next_status = now + Duration::from_secs(1);
             }
+            let timing = self.network.timing && self.active.is_some();
+            let mut waiting = None;
             let wait = if let Some((_, _, relay)) = &mut self.active {
+                let start = timing.then(crate::udp::clock_us);
                 relay.pump(self.engine.net());
+                self.network.stages.relay.finish(start);
+                let start = timing.then(crate::udp::clock_us);
                 self.engine.flush(now);
-                Duration::from_millis(1)
+                self.network.stages.flush.finish(start);
+                waiting = timing.then(crate::udp::clock_us);
+                self.network.command_wait(saturated)
             } else {
                 Duration::from_millis(10)
             };
-            match rx.recv_timeout(wait) {
+            let request = rx.recv_timeout(wait);
+            self.network.stages.wait.finish(waiting);
+            match request {
                 Ok(request) => {
                     // A timed-out caller cannot own or later release a new relay.
                     let activating = matches!(&request.command, Command::Activate(..));
@@ -601,7 +626,6 @@ pub fn probe() -> bool {
         hostname: "fixture".into(),
         control_key: String::new(),
         auth_file: None,
-        direct: false,
     };
     // Keep the full provider vtable in the link check without starting a worker.
     let id = Identity::new(&[1; 32], &[2; 32], &[3; 32]);
@@ -627,7 +651,6 @@ mod tests {
             hostname: "fixture".into(),
             control_key: " \t\r\n".into(),
             auth_file: None,
-            direct: false,
         };
         let id = Identity::new(&[1; 32], &[2; 32], &[3; 32]);
         assert_eq!(
@@ -646,7 +669,6 @@ mod tests {
             hostname: "fixture".into(),
             control_key: String::new(),
             auth_file: None,
-            direct: false,
         };
         let id = Identity::new(&[1; 32], &[2; 32], &[3; 32]);
         let engine = create_engine(&cfg, &id, None).unwrap();
@@ -654,7 +676,7 @@ mod tests {
             engine,
             tracking: Tracking::new(Monitor::default()),
             login: None,
-            network: Network::new(false).unwrap(),
+            network: Network::new().unwrap(),
             dir: Directory::default(),
             active: None,
             snapshots: Snapshot::default(),
@@ -677,7 +699,9 @@ mod tests {
         };
         let _ = endpoints(&mut d.engine);
         d.network.advertise(&mut d.engine, true, now);
-        assert!(endpoints(&mut d.engine).is_none());
+        assert!(d.network.direct_enabled());
+        // The fixture has no LAN address until its first connection.
+        assert_eq!(endpoints(&mut d.engine), Some(vec![]));
         for ip in [Ipv4Addr::new(192, 0, 2, 1), Ipv4Addr::new(192, 0, 2, 2)] {
             crate::transport::advertise_udp(&mut d.engine, &socket, Some(ip), now);
             assert_eq!(endpoints(&mut d.engine), Some(vec![(ip, port).into()]));

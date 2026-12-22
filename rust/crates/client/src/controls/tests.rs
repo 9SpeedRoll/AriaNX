@@ -1272,9 +1272,17 @@ fn mouse_hints_follow_physical_swaps_and_configured_chord() {
     info.permission = Some(0x800);
     r.menu.install_negotiated_info(&info);
     r.open();
-    assert_eq!(r.menu.page().unwrap().rows[2].detail, "\u{e0e4} + \u{e0e5}");
-    r.press(Down);
-    r.press(Down);
+    r.press(Rb);
+    let page = r.menu.page().unwrap();
+    let mouse = page
+        .rows
+        .iter()
+        .position(|row| row.label == "Mouse mode")
+        .unwrap();
+    assert_eq!(page.rows[mouse].detail, "\u{e0e4} + \u{e0e5}");
+    for _ in 0..mouse {
+        r.press(Down);
+    }
     r.press(A);
     let page = r.menu.page().unwrap();
     for (row, glyphs) in page.rows.iter().zip([
@@ -1444,7 +1452,10 @@ fn denied_pointer_preserves_translated_mode_and_touch_state() {
     r.open();
     let c = r.menu.catalog.clone().unwrap();
     let quick = r.menu.page().unwrap();
-    assert_eq!(quick.rows[2].detail, "Souris bloquée par l’hôte");
+    assert_eq!(
+        quick.rows[2].detail,
+        format!("{} · Tactile bloqué par l’hôte", c.frontend("Touchscreen"))
+    );
     r.activate(Action::Open(Page::More));
     let more = r.menu.page().unwrap();
     let idx = more.rows.len() - 2;
@@ -1483,10 +1494,18 @@ fn default_mouse_action_opens_directly_without_a_binding() {
     r.menu.install_negotiated_info(&info);
     r.open();
     let page = r.menu.page().unwrap();
-    assert_eq!(page.rows[2].label, "Mouse mode");
-    assert!(page.rows[2].detail.is_empty());
-    r.press(Down);
-    r.press(Down);
+    assert_eq!(page.rows[2].label, "Pointer mode");
+    r.press(Rb);
+    let page = r.menu.page().unwrap();
+    let mouse = page
+        .rows
+        .iter()
+        .position(|row| row.label == "Mouse mode")
+        .unwrap();
+    assert!(page.rows[mouse].detail.is_empty());
+    for _ in 0..mouse {
+        r.press(Down);
+    }
     r.press(A);
     assert_eq!(r.menu.model.page(), Page::Mouse);
     r.frame([]);

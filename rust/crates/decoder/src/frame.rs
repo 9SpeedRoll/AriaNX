@@ -315,6 +315,23 @@ impl Nv12Frame {
             data,
         })
     }
+    /// Only recycle an identical layout so no previous pixels become padding.
+    #[cfg(any(feature = "ffmpeg", test))]
+    pub(crate) fn recycled(
+        previous: Option<Self>,
+        width: usize,
+        height: usize,
+        color: Color,
+    ) -> Result<Self, FrameError> {
+        if let Some(mut frame) = previous {
+            if (frame.layout.width, frame.layout.height) == (width, height) {
+                frame.color = color;
+                return Ok(frame);
+            }
+        }
+        Self::new(width, height, color)
+    }
+
     pub fn layout(&self) -> Layout {
         self.layout
     }
@@ -347,5 +364,26 @@ impl Nv12Frame {
             rgba.copy_from_slice(&transform.rgba(y, uv[pair], uv[pair + 1]));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod recycling {
+    use super::*;
+
+    #[test]
+    fn reuse_updates_color_and_rebuilds_for_new_geometry() {
+        let old = Nv12Frame::new(1280, 720, Color::default()).unwrap();
+        let ptr = old.data.as_ptr();
+        let color = Color {
+            full_range: true,
+            ..Color::default()
+        };
+        let same = Nv12Frame::recycled(Some(old), 1280, 720, color).unwrap();
+        assert_eq!(same.data.as_ptr(), ptr);
+        assert_eq!(same.color, color);
+        let changed = Nv12Frame::recycled(Some(same), 720, 1280, color).unwrap();
+        assert_eq!(changed.layout(), Layout::new(720, 1280, 256).unwrap());
+        assert!(Nv12Frame::recycled(Some(changed), 0, 720, color).is_err());
     }
 }

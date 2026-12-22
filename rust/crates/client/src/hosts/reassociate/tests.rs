@@ -431,7 +431,7 @@ fn address_edits_preserve_verified_peer_pin_and_favorites() {
     let cancel = Cancellation::default();
     cancel.cancel();
     assert!(route
-        .try_routes(&cancel, |_| -> Result<()> {
+        .route_attempts(&cancel, false, |_, _| -> Result<()> {
             panic!("cancelled route attempted")
         })
         .is_err());

@@ -581,14 +581,6 @@ impl Target {
         Ok(connected)
     }
 
-    fn try_routes<T>(
-        &self,
-        cancel: &Cancellation,
-        mut attempt: impl FnMut(Endpoint) -> Result<T>,
-    ) -> Result<T> {
-        self.route_attempts(cancel, false, |endpoint, _| attempt(endpoint))
-    }
-
     fn route_attempts<T>(
         &self,
         cancel: &Cancellation,
@@ -603,6 +595,21 @@ impl Target {
         cancel: &Cancellation,
         pinned: bool,
         interactive: bool,
+        attempt: impl FnMut(Endpoint, bool) -> Result<T>,
+    ) -> Result<T> {
+        #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+        let external = crate::nbx::tailscale_routes;
+        #[cfg(not(all(target_os = "horizon", feature = "switch-media")))]
+        let external = |_| false;
+        self.attempt_with_sysmodule(cancel, pinned, interactive, external, attempt)
+    }
+
+    fn attempt_with_sysmodule<T>(
+        &self,
+        cancel: &Cancellation,
+        pinned: bool,
+        interactive: bool,
+        external: impl Fn(std::net::Ipv4Addr) -> bool,
         mut attempt: impl FnMut(Endpoint, bool) -> Result<T>,
     ) -> Result<T> {
         let mut endpoints: Vec<_> = self.host.endpoints.iter().enumerate().collect();
@@ -646,11 +653,24 @@ impl Target {
                 None => expected,
             };
             tunnel |= route.is_some();
-            let result = self
-                .routes
-                .attempt_endpoint(&saved.address, route, cancel, |endpoint| {
-                    attempt(endpoint, owner.is_some() && expected.is_none())
-                });
+            // Tailscale NX routes ordinary sockets. Keep the saved peer for
+            // built-in mode and require pinned TLS on this temporary route.
+            // Never retry a failed built-in lease over another transport.
+            let via_nx = pinned
+                && matches!(expected, Some((ProviderId::Tailscale, _)))
+                && self.routes.manager()?.active_provider().is_none()
+                && saved
+                    .address
+                    .parse::<Address>()?
+                    .host()
+                    .parse::<std::net::Ipv4Addr>()
+                    .is_ok_and(|ip| matches!(ip.octets(), [100, 64..=127, _, _]) && external(ip));
+            let result = self.routes.attempt_endpoint(
+                &saved.address,
+                if via_nx { None } else { route },
+                cancel,
+                |endpoint| attempt(endpoint, via_nx || (owner.is_some() && expected.is_none())),
+            );
             match result {
                 Ok(value) => return Ok(value),
                 Err(err) => {
@@ -1639,6 +1659,56 @@ mod tests {
             std::fs::remove_file(item.unwrap().path()).unwrap();
         }
         std::fs::remove_dir(home).unwrap();
+    }
+
+    #[test]
+    fn saved_tailscale_ip_uses_routing_sysmodule_only_for_pinned_connections() {
+        let off = Mesh::fake(Manager::new(vec![]).unwrap());
+        let mut host = Host::default();
+        host.add_endpoint("Away", "100.64.1.42:51000");
+        host.add_endpoint("LAN", "192.0.2.9");
+        let extra = &mut host.endpoints[0].extra;
+        extra.insert("provider_id".into(), "tailscale".into());
+        extra.insert("peer_id".into(), "stable".into());
+        let mut target = Target {
+            host,
+            dir: PathBuf::new(),
+            routes: off.routes(),
+        };
+        let cancel = Cancellation::default();
+        for (pinned, routing) in [(false, true), (true, false), (true, true)] {
+            let result = target.attempt_with_sysmodule(
+                &cancel,
+                pinned,
+                true,
+                |ip| {
+                    assert!(pinned);
+                    assert_eq!(ip.octets(), [100, 64, 1, 42]);
+                    routing
+                },
+                |ep, inferred| {
+                    assert!(inferred);
+                    assert_eq!(ep.address.to_string(), "100.64.1.42:51000");
+                    assert_eq!(ep.direct_path.unwrap().stream_host(), "100.64.1.42");
+                    Ok(())
+                },
+            );
+            assert_eq!(result.is_ok(), pinned && routing);
+        }
+        assert_eq!(
+            binding(&target.host.endpoints[0]).unwrap(),
+            Some((ProviderId::Tailscale, "stable"))
+        );
+        target.host.endpoints[0].address = "192.168.0.99".into();
+        assert!(target
+            .attempt_with_sysmodule(
+                &cancel,
+                true,
+                true,
+                |_| panic!("not a tailnet IP"),
+                |_, _| -> Result<()> { panic!("must not fall through to LAN") }
+            )
+            .is_err());
     }
 
     #[test]

@@ -2,9 +2,10 @@ use crate::{Packet, Receiver};
 #[cfg(feature = "stream")]
 pub(crate) mod worker;
 use alloc::vec::Vec;
+pub use artemis_decoder::Nv12Frame;
 use artemis_decoder::{
     ffmpeg::{Decoder, Error, Frame},
-    Backend, Config, Nv12Frame,
+    Backend, Config,
 };
 
 #[derive(Clone, Copy, Debug)]

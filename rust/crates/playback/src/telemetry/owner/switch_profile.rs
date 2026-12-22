@@ -6,6 +6,7 @@ mod rates;
 mod resume;
 mod selection;
 mod thresholds;
+mod tunnel;
 use nudge::Recovery;
 
 use super::super::distribution::Timings;

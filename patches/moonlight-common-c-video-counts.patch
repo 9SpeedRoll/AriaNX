@@ -1,6 +1,51 @@
 --- a/src/VideoStream.c
 +++ b/src/VideoStream.c
-@@ -159,6 +159,8 @@
+@@ -1,3 +1,7 @@
+ #include "Limelight-internal.h"
++#include "video_timing.h"
++extern void* ariaInboxOpen(int fd, uint16_t port) __attribute__((weak));
++extern int ariaInboxRead(const void*, char*, int, int) __attribute__((weak));
++extern void ariaInboxClose(const void*) __attribute__((weak));
+
+ #define FIRST_FRAME_MAX 1500
+@@ -91,5 +92,13 @@
+     bool useSelect;
+     int waitingForVideoMs;
+     bool encrypted;
++    const bool measure = atomic_load(&ariaMeasure) != 0;
++    uint64_t lastPacket = 0;
++    if (measure) {
++        ariaRegisterReceiver();
++        int bytes = 0;
++        socklen_t size = sizeof(bytes);
++        if (!getsockopt(rtpSocket, SOL_SOCKET, SO_RCVBUF, &bytes, &size) && bytes > 0) atomic_store(&ariaRcvbuf, bytes);
++    }
+
+     encrypted = !!(EncryptionFeaturesEnabled & SS_ENC_VIDEO);
+@@ -135,8 +147,21 @@
+         }
+
++        uint64_t before = measure ? ariaClock() : 0;
+-        err = recvUdpSocket(rtpSocket,
++        err = context ? ariaInboxRead(context, encrypted ? encryptedBuffer : buffer,
++                                      receiveSize, UDP_RECV_POLL_TIMEOUT_MS)
++                      : recvUdpSocket(rtpSocket,
+                             encrypted ? encryptedBuffer : buffer,
+                             receiveSize,
+                             useSelect);
++        if (measure && err >= 0) {
++            uint64_t now = ariaClock();
++            if (lastPacket) ariaDuration(1, ariaUs(before - lastPacket));
++            lastPacket = err > 0 ? now : 0;
++            if (err > 0) {
++                ariaDuration(0, ariaUs(now - before));
++                atomic_fetch_add_explicit(&ariaBytes, (unsigned)err, memory_order_relaxed);
++            }
++            else atomic_fetch_add_explicit(&ariaTimeouts, 1, memory_order_relaxed);
++        }
+         if (err < 0) {
+             Limelog("Video Receive: recvUdpSocket() failed: %d\n", (int)LastSocketError());
+@@ -159,6 +179,8 @@
              continue;
          }
 
@@ -9,7 +54,7 @@
          if (!receivedDataFromPeer) {
              receivedDataFromPeer = true;
              Limelog("Received first video packet after %d ms\n", waitingForVideoMs);
-@@ -227,6 +229,12 @@
+@@ -227,6 +249,12 @@
          packet->timestamp = BE32(packet->timestamp);
          packet->ssrc = BE32(packet->ssrc);
 
@@ -22,6 +67,29 @@
          queueStatus = RtpvAddPacket(&rtpQueue, packet, err, (PRTPV_QUEUE_ENTRY)&buffer[decryptedSize]);
 
          if (queueStatus == RTPF_RET_QUEUED) {
+@@ -245,3 +274,8 @@
++static void ariaVideoReceiver(void* inbox) {
++    VideoReceiveThreadProc(inbox);
++    if (inbox) ariaInboxClose(inbox);
++}
++
+ void notifyKeyFrameReceived(void) {
+     // Remember that we got a full frame successfully
+     receivedFullFrame = true;
+@@ -339,6 +373,12 @@
+     VideoCallbacks.start();
+
+-    err = PltCreateThread("VideoRecv", VideoReceiveThreadProc, NULL, &receiveThread);
++    void* inbox = NULL;
++    if (ariaInboxOpen && ariaInboxRead && ariaInboxClose && RemoteAddr.ss_family == AF_INET &&
++        ((struct sockaddr_in*)&RemoteAddr)->sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
++        StreamConfig.packetSize + MAX_RTP_HEADER_SIZE + sizeof(ENC_VIDEO_HEADER) <= 2048)
++        inbox = ariaInboxOpen((int)rtpSocket, VideoPortNumber);
++    err = PltCreateThread("VideoRecv", ariaVideoReceiver, inbox, &receiveThread);
+     if (err != 0) {
++        if (inbox) ariaInboxClose(inbox);
+         VideoCallbacks.stop();
+         closeSocket(rtpSocket);
 --- a/src/RtpVideoQueue.c
 +++ b/src/RtpVideoQueue.c
 @@ -1,6 +1,101 @@

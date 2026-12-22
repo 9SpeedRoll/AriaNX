@@ -62,6 +62,8 @@ struct Video {
     // Drop the renderer (including any fenced frame) before the decoder.
     display: Option<(Renderer, Size, Mode)>,
     retained: Option<ScheduledFrame>,
+    // Renderer::present copies both planes synchronously. One lazy slot suffices.
+    fallback: Option<artemis_playback::Nv12Frame>,
     last_view: Option<crate::layer::VideoView>,
     player: Player,
     hud: crate::hud::Hud,
@@ -287,7 +289,7 @@ impl Video {
             };
         if !direct {
             let conversion = self.measure.then(Instant::now);
-            let image = frame.to_nv12(view.full_range);
+            let image = frame.to_nv12_reusing(view.full_range, self.fallback.take());
             if let Some(start) = conversion {
                 self.waits.conversion(start.elapsed());
             }
@@ -299,6 +301,7 @@ impl Video {
                 self.retained = None;
                 return Err("Video download failed. Start a new session.".into());
             };
+            let image = self.fallback.insert(image);
             let color = image.color.transform();
             match display.present(
                 image.luma(),
@@ -487,12 +490,33 @@ pub fn play(
     let (renderer, receiver) =
         artemis_playback::switch_channel(profile.frames_queue_size.clamp(1, 16) as usize)
             .ok_or("Invalid video queue length")?;
-    let watch = if let Some(log) = logging.filter(|l| !input_only && l.enabled()) {
+    let diagnostic_log = logging.filter(|l| !input_only && l.enabled());
+    let measuring = diagnostic_log.is_some();
+    #[cfg(feature = "switch-tailscale")]
+    let builtin = library.mesh.tailscale_monitor();
+    let cpu_label = diagnostic_log.map(|_| std::sync::Arc::new(std::sync::Mutex::new(None)));
+    unsafe extern "C" {
+        fn ariaEnableTiming(enabled: u32);
+    }
+    // SAFETY: initialize before the single video receiver starts.
+    unsafe { ariaEnableTiming(u32::from(diagnostic_log.is_some())) };
+    let watch = if let Some(log) = diagnostic_log {
+        unsafe extern "C" {
+            fn threadGetCurHandle() -> u32;
+        }
+        // SAFETY: read only the current UI thread's borrowed handle.
+        let main_thread = unsafe { threadGetCurHandle() };
+        let mut cpu = crate::receive_timing::CpuSampler::default();
+        let label = cpu_label.clone();
+        #[cfg(feature = "switch-tailscale")]
+        let tunnel = builtin.clone();
         let read = receiver.progress_reader();
         let mut baseline: Option<[u32; 4]> = None;
         Heartbeat::start(log, Duration::from_millis(500), move || {
             unsafe extern "C" {
                 fn ariaReadProgress(out: *mut u32);
+                fn ariaTakeTiming(out: *mut u64);
+                fn ar_stream_cpu_ticks(out: *mut u64, main: u32, worker: u32);
                 fn ar_video_wait_stage() -> u32;
             }
             let mut totals = [0; 4];
@@ -516,6 +540,21 @@ pub fn play(
             } else {
                 line.push_str(" playback=busy");
             }
+            let mut timing = [0u64; 37];
+            // SAFETY: two 17-bin histograms and three counters, no retained pointer.
+            unsafe { ariaTakeTiming(timing.as_mut_ptr()) };
+            line.push_str(&crate::receive_timing::summary(&timing));
+            #[cfg(feature = "switch-tailscale")]
+            let worker = tunnel.as_ref().map_or(0, |m| m.worker_handle());
+            #[cfg(not(feature = "switch-tailscale"))]
+            let worker = 0;
+            let mut ticks = [0; 6];
+            // SAFETY: six synchronous outputs. A retired thread reports unavailable.
+            unsafe { ar_stream_cpu_ticks(ticks.as_mut_ptr(), main_thread, worker) };
+            let text = cpu.sample(ticks, &mut line);
+            if let Some(mut slot) = label.as_ref().and_then(|v| v.try_lock().ok()) {
+                *slot = text;
+            }
             line
         }).unwrap_or_else(|_| {
             log.stream(Severity::Info, "Stream watch unavailable");
@@ -533,14 +572,24 @@ pub fn play(
     let mut player = if input_only {
         Player::new(receiver, options)
     } else {
-        Player::threaded_with_setup(receiver, options, crate::lifecycle::schedule_decoder)
-            .map_err(|_| "Cannot start video decoder thread")?
+        Player::threaded_with_setup(receiver, options, move || {
+            crate::lifecycle::schedule_decoder();
+            if measuring {
+                unsafe extern "C" {
+                    fn ariaRegisterDecoder();
+                }
+                // SAFETY: register once on the decoder thread before its loop.
+                unsafe { ariaRegisterDecoder() };
+            }
+        })
+        .map_err(|_| "Cannot start video decoder thread")?
     };
     player.set_adaptive_reserve(cfg!(feature = "switch-adaptive-reserve"));
     let mut video = Video {
         watch,
         display: None,
         retained: None,
+        fallback: None,
         last_view: None,
         hud: Default::default(),
         corner: library.settings.global.debug_stats_corner,
@@ -552,8 +601,6 @@ pub fn play(
         probe: Default::default(),
         layer: Layer::default(),
     };
-    #[cfg(feature = "switch-tailscale")]
-    let builtin = library.mesh.tailscale_monitor();
     let address = host.address().host();
     let sysmodule = library.mesh.status().active_provider.is_none()
         && (address
@@ -864,6 +911,9 @@ pub fn play(
                 // Arm the trace on the same tick as the first measured sample.
                 video.player.comparison_trace(menu.comparison_decoded());
                 if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
+                    if let Some(mut slot) = cpu_label.as_ref().and_then(|v| v.try_lock().ok()) {
+                        video.hud.cpu_line = slot.take();
+                    }
                     let input = connection.take_input_dwell_us();
                     let waits = video.waits.take(sample.elapsed);
                     let span = sample.elapsed.saturating_sub(probe_at).as_millis() as u64;

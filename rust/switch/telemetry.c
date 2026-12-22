@@ -3,6 +3,24 @@
 #include <Limelight.h>
 #include <stdint.h>
 
+// The diagnostic heartbeat is the only caller. Return raw ticks so the
+// reader uses the same timebase for CPU time and elapsed time. Missing or
+// retired handles and unsupported queries are unavailable, never 0% load.
+void ar_stream_cpu_ticks(uint64_t *values, uint32_t main_thread, uint32_t tunnel) {
+    extern void ariaVideoThreads(uint32_t *out);
+    uint32_t threads[4] = {main_thread, 0, 0, tunnel};
+    ariaVideoThreads(threads + 1);
+    const u32 kind = hosversionAtLeast(13, 0, 0)
+        ? InfoType_ThreadTickCount : InfoType_ThreadTickCountDeprecated;
+    values[0] = armGetSystemTick();
+    for (unsigned i = 0; i < 4; ++i) {
+        u64 ticks;
+        values[i+1] = threads[i] && R_SUCCEEDED(svcGetInfo(&ticks, kind, threads[i], TickCountInfo_Total))
+            ? ticks : UINT64_MAX;
+    }
+    values[5] = armGetSystemTickFreq();
+}
+
 #ifndef ARTEMIS_SWITCH_RUNTIME_CLOCKS
 #define ARTEMIS_SWITCH_RUNTIME_CLOCKS 1
 #endif

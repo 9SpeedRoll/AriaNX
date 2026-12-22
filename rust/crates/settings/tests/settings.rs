@@ -12,6 +12,21 @@ fn render_trace_is_opt_in_and_preserves_troubleshooting_settings() {
 }
 
 #[test]
+fn tailscale_always_saves_direct_for_older_clients() {
+    let dir = std::env::temp_dir().join(format!("artemis-ts-direct-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("settings.json");
+    for old in [json!({}), json!({"tailscale_direct_connections": false})] {
+        fs::write(&path, json!({"settings": old}).to_string()).unwrap();
+        let settings = Settings::load(&dir).unwrap();
+        settings.save(&dir).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["settings"]["tailscale_direct_connections"], true);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn tailscale_has_a_distinct_switch_name_and_preserves_custom_names() {
     let mut settings = GlobalSettings::default();
     assert_eq!(settings.tailscale_hostname, "arianx-rust");

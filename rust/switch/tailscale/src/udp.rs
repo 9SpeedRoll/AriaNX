@@ -7,6 +7,34 @@ pub(crate) const SOCKET_BYTES: usize = 512 * 1024;
 pub(crate) const SHARED_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const DRAIN: usize = 256;
 
+// Worker-local timing. No reads of the clock when diagnostic logging is off.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Stage {
+    pub calls: u64,
+    pub total_us: u64,
+    pub max_us: u64,
+}
+impl Stage {
+    pub(crate) fn finish(&mut self, start: Option<u64>) {
+        if let Some(start) = start {
+            let elapsed = clock_us().saturating_sub(start);
+            self.calls += 1;
+            self.total_us += elapsed;
+            self.max_us = self.max_us.max(elapsed);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Stages {
+    pub control: Stage,
+    pub recv: Stage,
+    pub ingest: Stage,
+    pub relay: Stage,
+    pub flush: Stage,
+    pub wait: Stage,
+}
+
 pub(crate) fn clock_us() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_micros() as u64
@@ -20,6 +48,7 @@ pub(crate) fn configure(net: &mut Netstack) {
 /// enqueue through successful loopback send, not transit or video decoding.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct UdpReport {
+    pub stages: Stages,
     pub interval: u64,
     pub socket_bytes: Option<u32>,
     pub direct_enabled: bool,
@@ -30,11 +59,24 @@ pub struct UdpReport {
     pub rejected: u64,
     pub forwarded: u64,
     pub forward_errors: u64,
+    pub send_batches: u64,
+    pub send_batched: u64,
+    pub send_fallback: u64,
+    pub send_disabled: bool,
+    pub video_queued: u64,
+    pub video_evicted: u64,
+    pub video_peak: usize,
     pub upstream_errors: u64,
     pub unexpected_source: u64,
     pub full_drains: u64,
     pub tunnel_send_errors: u64,
     pub tunnel_recv_errors: u64,
+    pub worker_cores: u32,
+    pub outer_packets: u64,
+    pub batch_calls: u64,
+    pub batched_packets: u64,
+    pub batch_disabled: bool,
+    pub outer_full: u64,
     pub age: Option<Age>,
 }
 

@@ -32,6 +32,8 @@ pub mod mesh;
 pub mod pair;
 pub mod playing_input;
 pub mod preferences;
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+mod receive_timing;
 pub mod session;
 mod slider;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]

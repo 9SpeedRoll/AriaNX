@@ -466,6 +466,14 @@ impl Frame {
 
     /// Download if needed, retaining the original frame's effective range.
     pub fn to_nv12(&self, force_full: bool) -> Result<Nv12Frame, Error> {
+        self.to_nv12_reusing(force_full, None)
+    }
+
+    pub fn to_nv12_reusing(
+        &self,
+        force_full: bool,
+        previous: Option<Nv12Frame>,
+    ) -> Result<Nv12Frame, Error> {
         let downloaded;
         let src = if self.hardware() {
             downloaded = self.download()?;
@@ -473,7 +481,8 @@ impl Frame {
         } else {
             self
         };
-        let mut out = Nv12Frame::new(src.width(), src.height(), self.color(force_full))?;
+        let mut out =
+            Nv12Frame::recycled(previous, src.width(), src.height(), self.color(force_full))?;
         src.pack_into(&mut out.data, 256)?;
         Ok(out)
     }

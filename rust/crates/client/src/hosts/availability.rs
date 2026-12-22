@@ -58,7 +58,10 @@ impl Target {
     ) -> Result<HostStatus> {
         let mut reached = false;
         let expected = normalize_mac_address(&self.host.mac);
-        let result = self.try_routes(cancel, |endpoint| {
+        // A saved Tailscale address can use the external sysmodule with
+        // pinned TLS. Keep built-in peer inference exclusive to explicit checks.
+        let external = pinned.is_some() && self.routes.manager()?.active_provider().is_none();
+        let result = self.route_attempts(cancel, external, |endpoint, _| {
             let info = endpoint.probe(&Interruptible(plain, cancel))?;
             reached = true;
             let mac = if let Some(tls) = pinned.as_ref() {

@@ -48,11 +48,14 @@ pub(crate) fn builtin(monitor: &artemis_tsnx::Monitor) -> Option<(String, [Strin
             r.forwarded, r.forward_errors
         ),
     ];
-    let log = format!(
+    let mut log = format!(
         concat!(
             "Built-in UDP interval={} rcvbufBytes={} socketPeak={} poolPeak={} ",
             "socketEvict={} poolEvict={} rejected={} delivered={} forwardErr={} ",
+            "sendBatches={} sendBatched={} sendFallback={} sendDisabled={} ",
+            "videoQueued={} videoEvicted={} videoPeak={} ",
             "upstreamErr={} wrongSource={} drainLimit={} outerSendErr={} outerRecvErr={} ",
+            "coreMask={:#x} outerPackets={} batches={} batched={} batchDisabled={} outerFull={} ",
             "ageSamples={} ageUsMeanP99Max={}"
         ),
         r.interval,
@@ -65,17 +68,49 @@ pub(crate) fn builtin(monitor: &artemis_tsnx::Monitor) -> Option<(String, [Strin
         r.rejected,
         r.forwarded,
         r.forward_errors,
+        r.send_batches,
+        r.send_batched,
+        r.send_fallback,
+        r.send_disabled,
+        r.video_queued,
+        r.video_evicted,
+        r.video_peak,
         r.upstream_errors,
         r.unexpected_source,
         r.full_drains,
         r.tunnel_send_errors,
         r.tunnel_recv_errors,
+        r.worker_cores,
+        r.outer_packets,
+        r.batch_calls,
+        r.batched_packets,
+        r.batch_disabled,
+        r.outer_full,
         r.age.map_or(0, |a| a.samples),
         r.age.map_or_else(
             || "n/a".to_owned(),
             |a| format!("{},{},{}", a.mean_us, a.p99_us, a.max_us)
         )
     );
+    let s = r.stages;
+    if s.control.calls != 0 {
+        use std::fmt::Write;
+        log.push_str(" stageCallsTotalMaxUs");
+        for (name, stage) in [
+            ("control", s.control),
+            ("recv", s.recv),
+            ("ingest", s.ingest),
+            ("relay", s.relay),
+            ("flush", s.flush),
+            ("wait", s.wait),
+        ] {
+            let _ = write!(
+                log,
+                " {name}={},{},{}",
+                stage.calls, stage.total_us, stage.max_us
+            );
+        }
+    }
     Some((title, lines, log))
 }
 

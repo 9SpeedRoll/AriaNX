@@ -336,7 +336,6 @@ impl Mesh {
                     // Preserve the distinction between omitted and malformed pins.
                     control_key: g.tailscale_control_public_key.clone(),
                     auth_file: Some(g.tailscale_auth_key_path.trim().into()),
-                    direct: g.tailscale_direct_connections,
                 };
                 inputs.tailscale = Some((config, launch));
             }

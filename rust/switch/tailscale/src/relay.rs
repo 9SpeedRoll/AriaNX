@@ -6,6 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tsnx_core::netstack::{NetError, Netstack, SockId};
+mod batch;
+mod video;
 
 // Bounded metadata only. Never retain URLs, certificates or PINs.
 static TRACE: std::sync::Mutex<std::collections::VecDeque<String>> =
@@ -150,6 +152,7 @@ impl Stream {
 enum Listener {
     Tcp(TcpListener),
     Udp {
+        video: video::Port,
         socket: UdpSocket,
         overlay: SockId,
         client: Option<SocketAddr>,
@@ -169,7 +172,7 @@ impl Relay {
             stats: Default::default(),
             listeners: Vec::new(),
             streams: Vec::new(),
-            buf: vec![0; 65536],
+            buf: vec![0; 65536 + batch::EXTRA],
         }
     }
     pub fn bind(&mut self, net: &mut Netstack, ports: &[Mapping]) -> Result<(), &'static str> {
@@ -194,6 +197,7 @@ impl Relay {
                         socket.set_nonblocking(true)?;
                         let overlay = net.udp_bind(0).map_err(|_| io::ErrorKind::AddrInUse)?;
                         Ok(Listener::Udp {
+                            video: video::Port::register(m.local),
                             socket,
                             overlay,
                             client: None,
@@ -225,12 +229,72 @@ impl Relay {
             net.abort(stream.overlay);
         }
     }
+    #[cfg(target_os = "horizon")]
+    fn listener_mask(&self) -> Option<u32> {
+        use std::os::fd::AsRawFd;
+        extern "C" {
+            fn artemis_tsnx_listener_mask(fds: *const i32, count: usize) -> i64;
+        }
+        let mut fds = [0; 32];
+        if !(2..=fds.len()).contains(&self.listeners.len()) {
+            return None;
+        }
+        for (fd, (_, listener)) in fds.iter_mut().zip(&self.listeners) {
+            *fd = match listener {
+                Listener::Tcp(socket) => socket.as_raw_fd(),
+                Listener::Udp { socket, .. } => socket.as_raw_fd(),
+            };
+        }
+        // SAFETY: descriptors and their owners stay live for the zero-timeout poll.
+        let bits = unsafe { artemis_tsnx_listener_mask(fds.as_ptr(), self.listeners.len()) };
+        u32::try_from(bits).ok()
+    }
+
+    // No loopback IPC or speculative socket reads between direct batches.
+    // Only drain a negotiated video port with a live, matching reader.
+    pub(super) fn deliver_video(&mut self, net: &mut Netstack) {
+        for (mapping, listener) in &self.listeners {
+            let Listener::Udp {
+                video,
+                overlay,
+                client: Some(dst),
+                ..
+            } = listener
+            else {
+                continue;
+            };
+            if !net.readiness(*overlay).readable {
+                continue;
+            }
+            if let Some(q) = video.receiver(dst.port()) {
+                q.drain(
+                    net,
+                    *overlay,
+                    (self.host, mapping.remote).into(),
+                    &mut self.buf,
+                    &mut self.stats,
+                );
+            }
+        }
+    }
+
     pub fn pump(&mut self, net: &mut Netstack) {
-        for (m, listener) in &mut self.listeners {
+        #[cfg(target_os = "horizon")]
+        let mask = self.listener_mask();
+        #[cfg(not(target_os = "horizon"))]
+        let mask = None;
+        self.pump_ready(net, mask);
+    }
+
+    fn pump_ready(&mut self, net: &mut Netstack, mask: Option<u32>) {
+        for (index, (m, listener)) in self.listeners.iter_mut().enumerate() {
+            let ready = mask.map(|bits| bits & (1 << index) != 0);
             let remote = SocketAddr::from((self.host, m.remote));
             match listener {
                 Listener::Tcp(server) => {
-                    if self.streams.len() >= 16 || readable(server) != Ok(true) {
+                    if self.streams.len() >= 16
+                        || !ready.unwrap_or_else(|| readable(server) == Ok(true))
+                    {
                         continue;
                     }
                     let Ok((socket, src)) = server.accept() else {
@@ -260,15 +324,22 @@ impl Relay {
                     }
                 }
                 Listener::Udp {
+                    video,
                     socket,
                     overlay,
                     client,
                 } => {
-                    for _ in 0..64 {
-                        if readable(socket) != Ok(true) {
+                    // The mask describes only the first read. Recheck for
+                    // each subsequent datagram. Always drain overlay replies.
+                    for read in 0..64 {
+                        let can_read = match (read, ready) {
+                            (0, Some(value)) => value,
+                            _ => readable(socket) == Ok(true),
+                        };
+                        if !can_read {
                             break;
                         }
-                        match socket.recv_from(&mut self.buf) {
+                        match socket.recv_from(&mut self.buf[..65536]) {
                             Ok((n, src)) if src.ip().is_loopback() => {
                                 if net.udp_send_to(*overlay, &self.buf[..n], remote).is_ok() {
                                     *client = Some(src);
@@ -286,10 +357,22 @@ impl Relay {
                         }
                     }
                     if let Some(dst) = *client {
-                        // Match the outer transport read limit. Keep client-to-peer
-                        // reads at 64, the Switch outbound packet queue capacity.
+                        if !net.readiness(*overlay).readable {
+                            continue;
+                        }
+                        if let Some(q) = video.receiver(dst.port()) {
+                            q.drain(net, *overlay, remote, &mut self.buf, &mut self.stats);
+                            continue;
+                        }
+                        // Drain queued overlay traffic, including relay traffic
+                        // that did not pass through the direct socket.
+                        let mut out = batch::Batch::default();
+                        let send = |bytes: &mut [u8], lengths: &[u32]| {
+                            batch::send(socket, dst, bytes, lengths)
+                        };
                         for i in 0..crate::udp::DRAIN {
-                            let (n, src, queued) = match net.udp_recv_timed(*overlay, &mut self.buf)
+                            let (n, src, queued) = match net
+                                .udp_recv_timed(*overlay, out.space(&mut self.buf))
                             {
                                 Ok(packet) => packet,
                                 Err(NetError::WouldBlock) => break,
@@ -303,13 +386,11 @@ impl Relay {
                             }
                             if src != remote {
                                 self.stats.counters.unexpected_source += 1;
-                            } else if matches!(socket.send_to(&self.buf[..n], dst), Ok(written) if written == n)
-                            {
-                                self.stats.sent(queued);
-                            } else {
-                                self.stats.counters.forward_errors += 1;
+                            } else if out.push(n, queued) || self.stats.counters.send_disabled {
+                                out.flush(&mut self.buf, &mut self.stats, send);
                             }
                         }
+                        out.flush(&mut self.buf, &mut self.stats, send);
                     }
                 }
             }
@@ -319,7 +400,12 @@ impl Relay {
                 true
             } else {
                 s.trace("closed");
-                net.close(s.overlay);
+                if s.local_eof && s.remote_eof {
+                    net.close(s.overlay);
+                } else {
+                    // A failed or timed-out relay has no remaining reply to deliver.
+                    net.abort(s.overlay);
+                }
                 false
             }
         });
@@ -355,6 +441,70 @@ mod tests {
             .unwrap();
         let packet = peer.take_outbound().next().unwrap();
         packet
+    }
+
+    #[test]
+    #[ignore = "set ARIA_RTP_TRACE to a two-column file of 90 kHz RTP timestamps and data packet counts"]
+    fn udp_trace_replay() {
+        let text = std::fs::read_to_string(std::env::var("ARIA_RTP_TRACE").unwrap()).unwrap();
+        let frames: Vec<(u64, usize)> = text.lines().map(|line| {
+            let (t, n) = line.split_once(' ').unwrap();
+            (t.parse().unwrap(), n.parse().unwrap())
+        }).collect();
+        for mode in ["trace", "steady", "stall"] {
+            for saved in [0, 175, 300] {
+                let mut net = stack(2);
+                crate::udp::configure(&mut net);
+                let id = net.udp_bind(5001).unwrap();
+                let packet = datagram(5001);
+                let mut stats = crate::udp::Stats::default();
+                let mut buf = vec![0; 65536 + batch::EXTRA];
+                let mut out = batch::Batch::default();
+                let mut now = 0;
+                let mut ages = Vec::new();
+                let mut times = Vec::new();
+                let mut calls = 0;
+                for (i, &(t, n)) in frames.iter().enumerate() {
+                    let (at, count) = if mode == "trace" {
+                        ((t - frames[0].0) * 100 / 9, n)
+                    } else {
+                        (i as u64 * 1_000_000 / 60, 24)
+                    };
+                    now = now.max(at);
+                    if mode == "stall" && i % 60 == 30 {
+                        now += 20_000;
+                    }
+                    // Test 13 busy intervals averaged ~653 us/packet, of which
+                    // ~352 us was relay wall time. Vary only the assumed
+                    // amortizable share. This is a virtual clock, not libnx.
+                    let mut send = |bytes: &mut [u8], lengths: &[u32]| {
+                        assert_eq!(bytes.len(), 1024 * lengths.len());
+                        assert!(bytes.iter().all(|&x| x == 7));
+                        calls += 1;
+                        now += (653 - saved) * lengths.len() as u64 + saved;
+                        lengths.len() as i32
+                    };
+                    for k in 0..count {
+                        net.inject(packet.clone());
+                        let (size, _, queued) = net.udp_recv_timed(id, out.space(&mut buf)).unwrap();
+                        if out.push(size, queued) || saved == 0 || k + 1 == count {
+                            out.flush(&mut buf, &mut stats, &mut send);
+                        }
+                    }
+                    times.push(now);
+                    ages.push(now - at);
+                }
+                let summarize = |mut v: Vec<u64>| {
+                    v.sort_unstable();
+                    (v.iter().sum::<u64>() / v.len() as u64, v[(v.len()*99).div_ceil(100)-1])
+                };
+                assert_eq!(stats.counters.forward_errors, 0);
+                assert_eq!(net.buffer_usage(), 0);
+                println!("{mode} saved={saved} packets={} calls={calls} latency={:?} interval={:?}",
+                    stats.counters.forwarded, summarize(ages),
+                    summarize(times.windows(2).map(|v| v[1]-v[0]).collect()));
+            }
+        }
     }
 
     #[test]
@@ -455,6 +605,7 @@ mod tests {
                 remote: 5001,
             },
             Listener::Udp {
+                video: video::Port::register(5001),
                 socket: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
                 overlay,
                 client: Some("[::1]:5001".parse().unwrap()),
@@ -477,7 +628,65 @@ mod tests {
     }
 
     #[test]
+    fn video_reaches_reader_before_control_poll_without_stealing_audio() {
+        let mut net = stack(2);
+        crate::udp::configure(&mut net);
+        let mut relay = Relay::new(Ipv4Addr::new(127, 0, 0, 3));
+        let mut clients = Vec::new();
+        for port in [5021, 5022] {
+            let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            client.set_nonblocking(true).unwrap();
+            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            socket.set_nonblocking(true).unwrap();
+            client.send_to(b"ping", socket.local_addr().unwrap()).unwrap();
+            relay.listeners.push((
+                Mapping { protocol: Protocol::Udp, local: port, remote: port },
+                Listener::Udp {
+                    video: video::Port::register(port),
+                    socket,
+                    overlay: net.udp_bind(port).unwrap(),
+                    client: None,
+                },
+            ));
+            clients.push(client);
+        }
+        let q = video::tsnx_video_open(5021, clients[0].local_addr().unwrap().port());
+        assert!(!q.is_null());
+        relay.pump_ready(&mut net, Some(2));
+        assert!(matches!(relay.listeners[0].1, Listener::Udp { client: None, .. }));
+        assert!(matches!(relay.listeners[1].1, Listener::Udp { client: Some(_), .. }));
+        relay.pump_ready(&mut net, Some(1));
+        net.inject(datagram(5022));
+        let video = datagram(5021);
+        let mut buf = [0; 1024];
+        for batch in [16, 16, 16, 1] {
+            for _ in 0..batch {
+                net.inject(video.clone());
+            }
+            relay.deliver_video(&mut net);
+            for _ in 0..batch {
+                // SAFETY: sole reader with a valid handle until close below.
+                assert_eq!(unsafe { video::tsnx_video_read(q, buf.as_mut_ptr(), 1024, 0) }, 1024);
+                assert_eq!(buf, [7; 1024]);
+            }
+            assert_eq!(unsafe { video::tsnx_video_read(q, buf.as_mut_ptr(), 1024, 0) }, 0);
+        }
+        assert_eq!(relay.stats.counters.forwarded, 49);
+        assert_eq!(clients[1].recv(&mut buf).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        relay.pump_ready(&mut net, Some(0));
+        assert_eq!(clients[1].recv(&mut buf).unwrap(), 1024);
+        assert_eq!(relay.stats.counters.forwarded, 50);
+        // SAFETY: release the only reader handle once.
+        unsafe { video::tsnx_video_close(q) };
+    }
+
+    #[test]
     fn virtual_udp_round_trip_and_release() {
+        udp_round_trip(false);
+        udp_round_trip(true);
+    }
+
+    fn udp_round_trip(use_inbox: bool) {
         let (mut a, mut b) = (stack(2), stack(3));
         crate::udp::configure(&mut a);
         let reserve = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -492,6 +701,11 @@ mod tests {
         relay.bind(&mut a, &[m, m]).unwrap();
         let remote = b.udp_bind(port).unwrap();
         let local = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let inbox = use_inbox.then(|| {
+            let q = video::tsnx_video_open(port, local.local_addr().unwrap().port());
+            assert!(!q.is_null());
+            q
+        });
         local
             .set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
@@ -510,15 +724,59 @@ mod tests {
                 break;
             }
         }
-        let n = local.recv(&mut buf).unwrap();
+        let n = if let Some(q) = inbox {
+            // SAFETY: fresh receiver handle, valid storage, single close.
+            let n = unsafe {
+                let n = video::tsnx_video_read(q, buf.as_mut_ptr(), buf.len() as i32, 50);
+                video::tsnx_video_close(q);
+                n
+            };
+            assert_eq!(n, 5);
+            local.set_nonblocking(true).unwrap();
+            assert_eq!(
+                local.recv(&mut [0; 16]).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            n as usize
+        } else {
+            local.recv(&mut buf).unwrap()
+        };
         assert_eq!(&buf[..n], b"reply");
         let report = relay.stats.snapshot(&mut a);
+        assert_eq!(report.video_queued, u64::from(use_inbox));
         assert_eq!(report.forwarded, 1);
         assert_eq!(report.age.unwrap().samples, 1);
         assert!(relay.stats.snapshot(&mut a).age.is_none());
         relay.stop(&mut a);
         assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok());
     }
+    #[test]
+    fn unreachable_peer_releases_closing_buffers_without_disturbing_live_sockets() {
+        let (mut a, mut b) = (stack(2), stack(3));
+        crate::udp::configure(&mut a);
+        let peer = SocketAddr::from(([127, 0, 0, 3], 47989));
+        let listener = b.tcp_listen(peer.port(), 4).unwrap();
+        let live = a.tcp_connect(peer).unwrap();
+        for t in 1..=20 {
+            exchange(&mut a, &mut b, t);
+        }
+        let _live_peer = b.tcp_accept(listener).unwrap();
+        let baseline = a.buffer_usage();
+        assert!(baseline > 0);
+        let lost = a.tcp_connect(peer).unwrap();
+        for t in 21..=40 {
+            exchange(&mut a, &mut b, t);
+        }
+        let _lost_peer = b.tcp_accept(listener).unwrap();
+        a.close(lost);
+        // No more packets arrive from the peer, including the FIN acknowledgement.
+        a.poll(Tick::from_millis(1040));
+        assert!(a.buffer_usage() > baseline);
+        a.poll(Tick::from_millis(10040));
+        assert_eq!(a.buffer_usage(), baseline);
+        assert_eq!(a.send(live, b"still open"), Ok(10));
+    }
+
     #[test]
     fn back_to_back_tcp_requests_keep_the_final_reply_after_fin() {
         let (mut a, mut b) = (stack(2), stack(3));

@@ -105,6 +105,7 @@ pub struct Hud {
     transparent: Option<Frame>,
     debug_lines: Vec<String>,
     pub(crate) probe_lines: Vec<String>,
+    pub(crate) cpu_line: Option<String>,
     pub(crate) route: Option<String>,
     pub(crate) udp_active: Option<bool>,
     previous: Vec<String>,
@@ -424,7 +425,13 @@ impl Hud {
 
     fn performance(&mut self, f: &mut Frame) {
         // Keep the complete 510 px controller/touch panel on the left.
-        let height = if self.results.is_some() { 652 } else { 555 };
+        let height = if self.results.is_some() {
+            652
+        } else if self.cpu_line.is_some() {
+            587
+        } else {
+            555
+        };
         f.fill_rect([570, 34, 674, height], [12, 12, 20, 245]);
         f.fill_rect([572, 36, 670, height - 4], [30, 29, 43, 248]);
         let m = self.sample;
@@ -549,7 +556,7 @@ impl Hud {
             if ready {
                 format!("{v:.1}")
             } else {
-                "â€“".into()
+                "–".into()
             }
         };
         for (i, (title, number, color)) in [
@@ -566,7 +573,7 @@ impl Hud {
                 } else {
                     self.flow
                         .loss
-                        .map_or_else(|| "â€“".into(), |loss| format!("{loss:.2}%"))
+                        .map_or_else(|| "–".into(), |loss| format!("{loss:.2}%"))
                 },
                 accent,
             ),
@@ -574,7 +581,7 @@ impl Hud {
                 "Stream RTT",
                 m.network
                     .and_then(|n| n.round_trip)
-                    .map_or_else(|| "â€“".into(), |r| format!("{} ms", r.ms)),
+                    .map_or_else(|| "–".into(), |r| format!("{} ms", r.ms)),
                 WHITE,
             ),
         ]
@@ -631,7 +638,7 @@ impl Hud {
             363,
             "Queue",
             format!(
-                "{} / {} Â· {:.1} ms",
+                "{} / {} · {:.1} ms",
                 q.depth, s.queue_target, s.pipeline.queue_wait.mean
             ),
         );
@@ -664,7 +671,7 @@ impl Hud {
                 447,
                 "Host latency",
                 m.host_latency_ms
-                    .map_or_else(|| "â€“".into(), |ms| format!("{ms:.2} ms")),
+                    .map_or_else(|| "–".into(), |ms| format!("{ms:.2} ms")),
             );
         }
         let device = m.device.unwrap_or_default();
@@ -704,12 +711,15 @@ impl Hud {
         self.labels.draw(
             f,
             [1084, 550, 132],
-            &format!("0â€“{:.0} ms", 3000.0 / self.target_fps as f32),
+            &format!("0–{:.0} ms", 3000.0 / self.target_fps as f32),
             17,
             MUTED,
             true,
         );
         graph::draw(f, 540, GREEN, self.fresh.levels(self.target_fps));
+        if let Some(line) = &self.cpu_line {
+            self.labels.draw(f, [596, 590, 620], line, 17, WHITE, false);
+        }
     }
 }
 

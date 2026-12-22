@@ -1,5 +1,7 @@
 //! Nonblocking transport for engine work. DNS and TCP connect run off the
 //! engine thread so a stalled DERP region cannot block an existing stream.
+#[cfg(target_os = "horizon")]
+use std::os::fd::AsRawFd;
 use std::{
     collections::{HashMap, VecDeque},
     io::{self, Read, Write},
@@ -16,6 +18,23 @@ use tsnx_core::{
     engine::{Engine, Io},
     time::Instant as Tick,
 };
+
+// Limit work between control/command checks, independently of video delivery.
+const DIRECT_LIMIT: usize = 48;
+const VIDEO_BATCH: usize = 16; // matches artemis_tsnx_batch in udp.c
+
+enum Receive<'a> {
+    Packet(SocketAddr, &'a [u8]),
+    VideoReady,
+}
+
+#[cfg(any(test, target_os = "horizon"))]
+fn datagram(slot: &[u8]) -> Option<(SocketAddr, &[u8])> {
+    let ip = Ipv4Addr::new(slot[0], slot[1], slot[2], slot[3]);
+    let port = u16::from_be_bytes([slot[4], slot[5]]);
+    let len = usize::from(u16::from_ne_bytes([slot[6], slot[7]]));
+    Some((SocketAddr::from((ip, port)), slot.get(8..8 + len)?))
+}
 #[cfg(target_os = "horizon")]
 #[path = "ssl.rs"]
 mod ssl;
@@ -143,7 +162,6 @@ impl Connecting {
 
 #[cfg(target_os = "horizon")]
 fn receive_buffer(socket: &UdpSocket) -> Option<u32> {
-    use std::os::fd::AsRawFd;
     extern "C" {
         fn artemis_tsnx_rcvbuf(fd: i32) -> i32;
     }
@@ -154,6 +172,18 @@ fn receive_buffer(socket: &UdpSocket) -> Option<u32> {
 }
 
 pub(crate) struct Network {
+    pub(crate) timing: bool,
+    pub(crate) stages: crate::udp::Stages,
+    pub(crate) worker_cores: u32,
+    pub(crate) outer_packets: u64,
+    pub(crate) batch_calls: u64,
+    pub(crate) batched_packets: u64,
+    pub(crate) batch_disabled: bool,
+    #[cfg(any(test, target_os = "horizon"))]
+    batch_misses: u8,
+    #[cfg(all(test, not(target_os = "horizon")))]
+    test_batch: Option<fn(&UdpSocket, &mut [u8]) -> i32>,
+    pub(crate) outer_full: u64,
     pub(crate) rcvbuf: Option<u32>,
     pub(crate) udp_send_errors: u64,
     pub(crate) udp_recv_errors: u64,
@@ -201,39 +231,88 @@ impl Network {
             })
     }
 
-    pub fn advertise(&self, e: &mut Engine, online: bool, t: Tick) {
+    pub fn advertise(&mut self, e: &mut Engine, online: bool, t: Tick) {
+        // Startup and link changes only. A failed bind must leave DERP usable.
+        if online && self.udp.is_none() {
+            if let Ok(socket) = Self::bind_udp() {
+                #[cfg(target_os = "horizon")]
+                {
+                    self.rcvbuf = receive_buffer(&socket);
+                }
+                self.udp = Some(socket);
+            }
+        }
         if let Some(socket) = &self.udp {
             let ip = if online { self.interface_ip() } else { None };
             advertise_udp(e, socket, ip, t);
         }
     }
 
-    pub fn new(direct: bool) -> io::Result<Self> {
-        let udp = if direct {
-            let socket = UdpSocket::bind(("0.0.0.0", 0))?;
-            socket.set_nonblocking(true)?;
-            Some(socket)
-        } else {
-            None
-        };
+    fn bind_udp() -> io::Result<UdpSocket> {
+        let socket = UdpSocket::bind(("0.0.0.0", 0))?;
+        socket.set_nonblocking(true)?;
+        Ok(socket)
+    }
+
+    pub fn new() -> io::Result<Self> {
         #[cfg(target_os = "horizon")]
-        let rcvbuf = udp.as_ref().and_then(receive_buffer);
-        #[cfg(not(target_os = "horizon"))]
-        let rcvbuf = None;
+        extern "C" {
+            fn artemis_tsnx_worker_cores() -> u32;
+        }
         Ok(Self {
-            rcvbuf,
+            timing: false,
+            stages: crate::udp::Stages::default(),
+            #[cfg(target_os = "horizon")]
+            // SAFETY: Network is created on the dedicated provider worker.
+            worker_cores: unsafe { artemis_tsnx_worker_cores() },
+            #[cfg(not(target_os = "horizon"))]
+            worker_cores: 0,
+            outer_packets: 0,
+            batch_calls: 0,
+            batched_packets: 0,
+            batch_disabled: false,
+            #[cfg(any(test, target_os = "horizon"))]
+            batch_misses: 0,
+            #[cfg(all(test, not(target_os = "horizon")))]
+            test_batch: None,
+            outer_full: 0,
+            rcvbuf: None,
             udp_send_errors: 0,
             udp_recv_errors: 0,
             jobs: Vec::new(),
             pending: HashMap::new(),
             streams: HashMap::new(),
-            udp,
+            udp: None,
             buf: vec![0; 65536],
             #[cfg(target_os = "horizon")]
             _context: ssl::Context::new()?,
         })
     }
-    pub fn pump(&mut self, e: &mut Engine, t: Tick) {
+    pub fn command_wait(&self, saturated: bool) -> Duration {
+        if saturated {
+            return Duration::ZERO;
+        }
+        #[cfg(target_os = "horizon")]
+        if let Some(socket) = &self.udp {
+            extern "C" {
+                fn artemis_tsnx_wait_udp(fd: i32) -> i32;
+            }
+            // SAFETY: the nonblocking socket stays open for this bounded poll.
+            // On poll errors retain the old wait rather than spinning.
+            if unsafe { artemis_tsnx_wait_udp(socket.as_raw_fd()) } >= 0 {
+                return Duration::ZERO;
+            }
+        }
+        Duration::from_millis(1)
+    }
+
+    pub fn pump(
+        &mut self,
+        e: &mut Engine,
+        t: Tick,
+        mut relay: Option<&mut crate::relay::Relay>,
+    ) -> bool {
+        let control = self.timing.then(crate::udp::clock_us);
         self.jobs.retain(|job| !job.is_finished());
         for _ in 0..512 {
             let Some(work) = e.poll_io() else { break };
@@ -308,9 +387,74 @@ impl Network {
                 false
             }
         });
+        self.stages.control.finish(control);
+        self.drain_udp(relay.is_some(), |event| match event {
+            Receive::Packet(src, data) => e.handle_udp(src, data, t),
+            Receive::VideoReady => {
+                if let Some(r) = &mut relay {
+                    r.deliver_video(e.net());
+                }
+            }
+        })
+    }
+
+    fn drain_udp(&mut self, active: bool, mut handle: impl FnMut(Receive<'_>)) -> bool {
         if let Some(socket) = &self.udp {
-            for _ in 0..crate::udp::DRAIN {
-                let (n, src) = match socket.recv_from(&mut self.buf) {
+            let limit = if active {
+                DIRECT_LIMIT
+            } else {
+                crate::udp::DRAIN
+            };
+            let mut received = 0;
+            let mut published = 0;
+            while received < limit {
+                #[cfg(target_os = "horizon")]
+                let batch = Some(read_batch as fn(&UdpSocket, &mut [u8]) -> i32);
+                #[cfg(all(test, not(target_os = "horizon")))]
+                let batch = self.test_batch;
+                #[cfg(any(test, target_os = "horizon"))]
+                if let Some(read) = batch.filter(|_| {
+                    active && !self.batch_disabled && limit - received >= VIDEO_BATCH
+                }) {
+                    let start = self.timing.then(crate::udp::clock_us);
+                    let n = read(socket, &mut self.buf);
+                    self.stages.recv.finish(start);
+                    if n > 0 && n as usize <= VIDEO_BATCH {
+                        let ingest = self.timing.then(crate::udp::clock_us);
+                        self.batch_calls += 1;
+                        for slot in self.buf.chunks_exact(2048).take(n as usize) {
+                            if let Some((src, data)) = datagram(slot) {
+                                handle(Receive::Packet(src, data));
+                                self.batched_packets += 1;
+                                self.outer_packets += 1;
+                            } else {
+                                self.udp_recv_errors += 1;
+                            }
+                        }
+                        // Publish before the next socket IPC. Count this in ingest
+                        // so relay.calls still measures full worker turns.
+                        handle(Receive::VideoReady);
+                        self.stages.ingest.finish(ingest);
+                        received += n as usize;
+                        published = received;
+                        if (n as usize) < VIDEO_BATCH {
+                            break;
+                        }
+                        continue;
+                    }
+                    if n == 0 && self.batch_calls != 0 {
+                        break;
+                    }
+                    // An unproven SDK implementation can return zero even
+                    // with packets pending. Confirm using recv_from below.
+                    if n < 0 {
+                        self.batch_disabled = true;
+                    }
+                }
+                let start = self.timing.then(crate::udp::clock_us);
+                let packet = socket.recv_from(&mut self.buf);
+                self.stages.recv.finish(start);
+                let (n, src) = match packet {
                     Ok(packet) => packet,
                     Err(e) => {
                         if e.kind() != io::ErrorKind::WouldBlock {
@@ -319,10 +463,45 @@ impl Network {
                         break;
                     }
                 };
-                e.handle_udp(src, &self.buf[..n], t);
+                #[cfg(any(test, target_os = "horizon"))]
+                if batch.is_some() && active && !self.batch_disabled && self.batch_calls == 0 {
+                    // Allow a packet to race the empty batch before falling back.
+                    self.batch_misses += 1;
+                    self.batch_disabled = self.batch_misses >= 3;
+                }
+                let ingest = self.timing.then(crate::udp::clock_us);
+                handle(Receive::Packet(src, &self.buf[..n]));
+                received += 1;
+                self.outer_packets += 1;
+                if active && received - published == VIDEO_BATCH {
+                    handle(Receive::VideoReady);
+                    published = received;
+                }
+                self.stages.ingest.finish(ingest);
+            }
+            // A short single-packet fallback run ends on WouldBlock. Don't
+            // leave its tail waiting behind a control or listener poll.
+            if active && received != published {
+                let ingest = self.timing.then(crate::udp::clock_us);
+                handle(Receive::VideoReady);
+                self.stages.ingest.finish(ingest);
+            }
+            if received == limit {
+                self.outer_full += 1;
+                return true;
             }
         }
+        false
     }
+}
+
+#[cfg(target_os = "horizon")]
+fn read_batch(socket: &UdpSocket, buf: &mut [u8]) -> i32 {
+    extern "C" {
+        fn artemis_tsnx_batch(fd: i32, buf: *mut u8, size: usize) -> i32;
+    }
+    // SAFETY: udp.c checks capacity for 16 slots. Neither pointer nor fd escapes.
+    unsafe { artemis_tsnx_batch(socket.as_raw_fd(), buf.as_mut_ptr(), buf.len()) }
 }
 
 // Direct UDP listens on all interfaces. Advertise the current LAN address
@@ -336,4 +515,62 @@ pub(crate) fn advertise_udp(e: &mut Engine, socket: &UdpSocket, ip: Option<Ipv4A
         .filter(|(_, addr)| addr.port() != 0)
         .map(|(ip, addr)| SocketAddr::from((ip, addr.port())));
     e.set_local_endpoints(endpoint.as_slice(), t);
+}
+
+#[cfg(all(test, not(target_os = "horizon")))]
+#[path = "transport/replay.rs"]
+mod replay;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_preserves_ipv4_port_payload_and_rejects_truncation() {
+        let mut slot = [0u8; 2048];
+        slot[..6].copy_from_slice(&[192, 0, 2, 1, 0x12, 0x34]);
+        slot[6..8].copy_from_slice(&3u16.to_ne_bytes());
+        slot[8..11].copy_from_slice(b"udp");
+        let (addr, data) = datagram(&slot).unwrap();
+        assert_eq!(addr, SocketAddr::from(([192, 0, 2, 1], 0x1234)));
+        assert_eq!(data, b"udp");
+        slot[6..8].copy_from_slice(&2040u16.to_ne_bytes());
+        assert_eq!(datagram(&slot).unwrap().1.len(), 2040);
+        slot[6..8].copy_from_slice(&u16::MAX.to_ne_bytes());
+        assert!(datagram(&slot).is_none());
+    }
+
+    #[test]
+    fn full_pass_services_commands_without_sleeping() {
+        let mut net = Network::new().unwrap();
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let target = socket.local_addr().unwrap();
+        net.udp = Some(socket);
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut packets = Vec::new();
+        for i in 0..=DIRECT_LIMIT {
+            sender.send_to(&[i as u8], target).unwrap();
+        }
+        let mut published = Vec::new();
+        let full = net.drain_udp(true, |event| match event {
+            Receive::Packet(_, data) => packets.extend_from_slice(data),
+            Receive::VideoReady => published.push(packets.len()),
+        });
+        assert_eq!(published, [16, 32, 48]);
+        assert_eq!(packets.len(), DIRECT_LIMIT);
+        assert!(full);
+        assert_eq!(net.command_wait(full), Duration::ZERO);
+        let full = net.drain_udp(true, |event| match event {
+            Receive::Packet(_, data) => packets.extend_from_slice(data),
+            Receive::VideoReady => published.push(packets.len()),
+        });
+        assert_eq!(published, [16, 32, 48, 49]);
+        assert!(!net.drain_udp(true, |_| panic!("empty socket published work")));
+        assert!(!full);
+        assert_eq!(packets, (0..=DIRECT_LIMIT as u8).collect::<Vec<_>>());
+        assert_eq!(net.outer_full, 1);
+        assert_eq!(net.outer_packets, DIRECT_LIMIT as u64 + 1);
+        assert_eq!(net.command_wait(full), Duration::from_millis(1));
+    }
 }
