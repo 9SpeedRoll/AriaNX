@@ -103,6 +103,10 @@ fn global_edits_never_change_saved_profiles() {
     let mut video = SettingsPage::new(&mut settings, Page::Video, Capabilities::default());
     assert_eq!(video.apply(Language, Select(7)), Ok(Effect::Restart));
     video.apply(Fps, Select(2)).unwrap();
+    assert!(!video.settings().global.soup);
+    video.apply(Soup, Toggle(true)).unwrap();
+    assert!(video.settings().global.soup);
+    assert!(!video.settings().stream.adaptive_socket_buffer);
     video.apply(Encryption, Toggle(true)).unwrap();
     assert_eq!(video.apply(FsrPreset, Select(2)), Err(Error::Hidden));
     assert_eq!(video.apply(Volume, Slide(0.5)), Err(Error::Hidden));

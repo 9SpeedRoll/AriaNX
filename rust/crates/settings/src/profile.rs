@@ -109,7 +109,6 @@ pub struct Profile {
     // Older builds wrote true even when the user never touched the toggle.
     #[serde(rename = "adaptive_socket_buffer_opt_in")]
     pub adaptive_socket_buffer: bool,
-    pub soup: bool,
     pub custom_resolution_enabled: bool,
     pub custom_width: i32,
     pub custom_height: i32,
@@ -171,7 +170,6 @@ impl Default for Profile {
             frames_queue_size: 3,
             packet_size: 0,
             adaptive_socket_buffer: false,
-            soup: false,
             custom_resolution_enabled: false,
             custom_width: 1920,
             custom_height: 1080,

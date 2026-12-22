@@ -439,9 +439,13 @@ pub fn play(
     if input_only {
         menu.set_input_only();
     }
+    // Apply the bundle to this launch only. The NX probe still gates socket tuning.
+    let soup = library.settings.global.soup && !input_only;
+    let mut launch_profile = profile.clone();
+    launch_profile.adaptive_socket_buffer |= soup;
     let request = Request {
         app: app.clone(),
-        profile: profile.clone(),
+        profile: launch_profile,
         encrypted,
         screen: screen_size,
         controllers: pads.sample(0).controllers,
@@ -498,7 +502,7 @@ pub fn play(
         Player::threaded_with_setup(receiver, options, crate::lifecycle::schedule_decoder)
             .map_err(|_| "Cannot start video decoder thread")?
     };
-    player.set_soup(profile.soup);
+    player.set_soup(soup);
     player.set_adaptive_reserve(cfg!(feature = "switch-adaptive-reserve"));
     let mut video = Video {
         watch,
