@@ -1,6 +1,6 @@
 //! A fresh connection per case. Only the test launch copy is modified.
 use artemis_host::App;
-use artemis_settings::Profile;
+use artemis_settings::{PacingPreset, Profile};
 use artemis_video::pacing::FrameTuning;
 use std::path::Path;
 use std::{
@@ -51,8 +51,54 @@ impl Case {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Distinct,
+    Exhaustive,
+    Only(PacingPreset),
+}
+impl Scope {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Distinct => "All presets (distinct)",
+            Self::Exhaustive => "All presets (exhaustive)",
+            Self::Only(p) => p.label(),
+        }
+    }
+    fn cases(self, nx: bool) -> Vec<(PacingPreset, Case)> {
+        let mut out = Vec::new();
+        // Compare the same switches across presets before advancing the mask.
+        for i in 0..Case::count(nx) {
+            let case = Case::at(i, nx);
+            for preset in PacingPreset::ALL {
+                if matches!(self,Self::Only(p) if p!=preset) {
+                    continue;
+                }
+                let active = case.active(preset);
+                if self == Self::Exhaustive || case.0 == active.0 {
+                    out.push((preset, case));
+                }
+            }
+        }
+        out
+    }
+}
+impl Case {
+    // All test profiles use a three-frame queue at 30 or 60 FPS.
+    fn active(self, preset: PacingPreset) -> Self {
+        if !artemis_overlay::pacing_mode(preset).policy().uses_credit() {
+            Self(self.0 & !7)
+        } else if !self.tuning().tracks_arrivals() {
+            Self(self.0 & !4)
+        } else {
+            self
+        }
+    }
+}
+
 pub(crate) struct Run {
     pub case: Case,
+    preset: PacingPreset,
     pub attempt: u32,
     pub phase: &'static str,
     pub failure: String,
@@ -72,6 +118,7 @@ impl Run {
     fn new(case: Case, nx: bool, p: &Profile) -> Self {
         Self {
             case,
+            preset: p.pacing_preset(),
             attempt: 1,
             phase: "host_check",
             failure: String::new(),
@@ -195,9 +242,10 @@ impl Run {
             .loss
             .map(|(a, b)| b.saturating_sub(a).to_string())
             .unwrap_or_default();
+        let active = self.case.active(self.preset).tuning();
         writeln!(
             out,
-            ",{},{},{},{},{},{},{},{},{}",
+            ",{},{},{},{},{},{},{},{},{},{},{},{},{}",
             missing,
             self.profile.0,
             self.profile.1,
@@ -205,13 +253,17 @@ impl Run {
             self.attempt,
             self.phase,
             self.failure,
+            self.preset.label(),
+            active.jitter_buffer,
+            active.spike_buffer,
+            active.gradual_release,
             start.as_secs_f64(),
             sample.as_secs_f64()
         )
     }
 }
 
-const HEADER:&str="run,status,jitter_smoothing,spike_protection,gradual_release,preallocate_frames,adaptive_socket,nx_expected,nx_matched,frames,rendered_fps,pipeline_samples,gaps_over_50ms,pipeline_mean_ms,pipeline_p99_ms,queue_mean_ms,queue_p99_ms,interval_mean_ms,interval_p99_ms,missing_frames,target_fps,profile_height,bitrate_kbps,attempt,phase,error,setup_and_warmup_s,measure_s";
+const HEADER:&str="run,status,jitter_smoothing,spike_protection,gradual_release,preallocate_frames,adaptive_socket,nx_expected,nx_matched,frames,rendered_fps,pipeline_samples,gaps_over_50ms,pipeline_mean_ms,pipeline_p99_ms,queue_mean_ms,queue_p99_ms,interval_mean_ms,interval_p99_ms,missing_frames,target_fps,profile_height,bitrate_kbps,attempt,phase,error,pacing_preset,jitter_active,spike_active,gradual_active,setup_and_warmup_s,measure_s";
 
 #[test]
 fn matrix_covers_each_allowed_combination_once() {
@@ -293,4 +345,51 @@ fn late_start_does_not_extend_the_case() {
     let csv = String::from_utf8(buf).unwrap();
     assert!(csv.contains(",2,1.00,"));
     assert!(csv.trim().ends_with(",8,2"));
+}
+
+#[test]
+fn pacing_matrix_covers_every_effective_case_once() {
+    for nx in [false, true] {
+        let factor = if nx { 2 } else { 1 };
+        let full = Scope::Exhaustive.cases(nx);
+        let distinct = Scope::Distinct.cases(nx);
+        assert_eq!(full.len(), 64 * factor);
+        assert_eq!(distinct.len(), 20 * factor);
+        for (preset, case) in full {
+            let active = case.active(preset);
+            assert_eq!(
+                distinct
+                    .iter()
+                    .filter(|(p, c)| *p == preset && c.0 == active.0)
+                    .count(),
+                1
+            );
+        }
+        for preset in PacingPreset::ALL {
+            let rows = Scope::Only(preset).cases(nx);
+            assert_eq!(
+                rows.len(),
+                factor
+                    * if preset == PacingPreset::Smooth {
+                        14
+                    } else {
+                        2
+                    }
+            );
+            assert!(rows
+                .iter()
+                .all(|(p, c)| *p == preset && (nx || !c.socket())));
+        }
+    }
+}
+#[test]
+fn csv_distinguishes_requested_and_effective_timing() {
+    let mut p = Profile::default();
+    p.set_pacing_preset(PacingPreset::Balanced);
+    let mut r = Run::new(Case(31), true, &p);
+    let mut out = Vec::new();
+    r.write(&mut out, 128, "cancelled").unwrap();
+    let line = String::from_utf8(out).unwrap();
+    assert!(line.starts_with("128,cancelled,true,true,true,true,true,"));
+    assert!(line.contains(",Balanced,false,false,false,"));
 }

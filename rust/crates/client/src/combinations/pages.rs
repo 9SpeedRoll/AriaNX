@@ -1,4 +1,4 @@
-use super::{Case, MEASURE, WARMUP};
+use super::{Run, Scope, MEASURE, WARMUP};
 use artemis_display::{Page, Row};
 
 pub(super) fn value(label: &str, detail: impl ToString) -> Row {
@@ -15,14 +15,15 @@ pub(super) fn info(label: &str, detail: impl ToString) -> Row {
     }
 }
 
-pub(super) fn setup(app: &str, nx: bool, fps: i32, remember: bool) -> Page {
-    let count = Case::count(nx);
+pub(super) fn setup(app: &str, nx: bool, fps: i32, remember: bool, scope: Scope) -> Page {
+    let count = scope.cases(nx).len() as u8;
     let seconds = u64::from(count) * (WARMUP + MEASURE).as_secs();
     Page::rows(
         "Combination Test",
         [
             value("Start test", format!("{count} runs")),
             value("Application", app),
+            value("Frame pacing", scope.label()),
             value("Save as test default", if remember { "Yes" } else { "No" }),
             info(
                 "Test time",
@@ -36,25 +37,32 @@ pub(super) fn setup(app: &str, nx: bool, fps: i32, remember: bool) -> Page {
                     MEASURE.as_secs()
                 ),
             ),
-            info("Test playback", format!("{fps} FPS, Smooth, 3 frames")),
             info(
-                "Adaptive socket buffer",
-                if nx {
-                    "Test both modes"
-                } else {
-                    "Off (no NX peer)"
-                },
+                "Test playback",
+                format!(
+                    "{fps} FPS, 3 frames, {}",
+                    if nx { "NX" } else { "socket tuning off" }
+                ),
             ),
         ],
     )
 }
 
-pub(super) fn progress(i: u8, nx: bool, attempt: u32, app: &str) -> Page {
-    let case = Case::at(i, nx);
+pub(super) fn progress(i: u8, count: u8, run: &Run, app: &str) -> Page {
+    let case = run.case;
     let t = case.tuning();
+    let active = case.active(run.preset).tuning();
     let on = |v| if v { "On" } else { "Off" };
+    let state = |requested: bool, enabled: bool| {
+        if requested && !enabled {
+            "On (inactive)"
+        } else {
+            on(requested)
+        }
+    };
+    let attempt = run.attempt;
     let mut page = Page::rows(
-        format!("Combination Test  /  Run {} of {}", i + 1, Case::count(nx)),
+        format!("Combination Test  /  Run {} of {}", i + 1, count),
         [
             info(
                 if attempt > 1 {
@@ -64,13 +72,23 @@ pub(super) fn progress(i: u8, nx: bool, attempt: u32, app: &str) -> Page {
                 },
                 app,
             ),
-            info("Jitter smoothing", on(t.jitter_buffer)),
-            info("Spike protection", on(t.spike_buffer)),
-            info("Gradual buffer release", on(t.gradual_release)),
+            info("Frame pacing", run.preset.label()),
+            info(
+                "Jitter smoothing",
+                state(t.jitter_buffer, active.jitter_buffer),
+            ),
+            info(
+                "Spike protection",
+                state(t.spike_buffer, active.spike_buffer),
+            ),
+            info(
+                "Gradual buffer release",
+                state(t.gradual_release, active.gradual_release),
+            ),
             info("Preallocate frame queue", on(t.preallocate_frames)),
         ],
     );
-    if nx {
+    if run.nx {
         page.rows
             .push(info("Adaptive socket buffer", on(case.socket())));
     }
@@ -80,12 +98,16 @@ pub(super) fn progress(i: u8, nx: bool, attempt: u32, app: &str) -> Page {
 
 #[test]
 fn test_pages() {
-    let setup = setup("Desktop", true, 60, false);
-    assert_eq!(setup.rows.iter().take_while(|r| !r.disabled).count(), 3);
-    assert_eq!(setup.rows[0].detail, "32 runs");
-    assert_eq!(progress(0, false, 1, "Desktop").rows.len(), 5);
-    let progress = progress(1, true, 2, "Desktop");
-    assert_eq!(progress.rows[5].detail, "On");
+    let setup = setup("Desktop", true, 60, false, Scope::Distinct);
+    assert_eq!(setup.rows.iter().take_while(|r| !r.disabled).count(), 4);
+    assert_eq!(setup.rows[0].detail, "40 runs");
+    let mut p = artemis_settings::Profile::default();
+    p.set_pacing_preset(artemis_settings::PacingPreset::Extreme);
+    let run = Run::new(super::Case(31), true, &p);
+    let progress = progress(84, 128, &run, "Desktop");
+    assert_eq!(progress.rows[1].detail, "Extreme");
+    assert_eq!(progress.rows[2].detail, "On (inactive)");
+    assert_eq!(progress.rows[6].detail, "On");
     assert!(progress.rows.iter().all(|r| r.disabled));
     if let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") {
         use artemis_display::{Frame, Mode, Renderer};

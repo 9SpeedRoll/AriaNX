@@ -1,6 +1,6 @@
 use super::{
     pages::{self, info, value},
-    saved_default, Case, Run, HEADER,
+    saved_default, Run, Scope, HEADER,
 };
 use crate::{
     console::Console,
@@ -181,10 +181,10 @@ pub(crate) fn run(
     if !matches!(profile.fps, 30 | 60) {
         return Err("Choose a 30 or 60 FPS profile for this test".into());
     }
-    profile.set_pacing_preset(artemis_settings::PacingPreset::Smooth);
+    let mut scope = Scope::Distinct;
     profile.frames_queue_size = 3;
     profile.terminate_app_on_disconnect = false;
-    let count = Case::count(nx);
+
     let mut selected = saved_default(&default, &apps.apps);
     let mut remember = false;
     let mut focus = 0;
@@ -217,7 +217,7 @@ pub(crate) fn run(
             picking = false;
         }
         let app = &apps.apps[selected.ok_or("Choose an app")?];
-        let mut page = pages::setup(&app.name, nx, profile.fps, remember);
+        let mut page = pages::setup(&app.name, nx, profile.fps, remember, scope);
         page.selected = focus;
         match choose(ui, w, page)? {
             Pick::Row(0) => break app.clone(),
@@ -225,8 +225,27 @@ pub(crate) fn run(
                 focus = 1;
                 picking = true;
             }
-            Pick::Row(_) => {
+            Pick::Row(2) => {
                 focus = 2;
+                let options = [Scope::Distinct, Scope::Exhaustive]
+                    .into_iter()
+                    .chain(artemis_settings::PacingPreset::ALL.map(Scope::Only))
+                    .collect::<Vec<_>>();
+                let mut page = Page::rows(
+                    "Combination Test  /  Frame pacing",
+                    options
+                        .iter()
+                        .map(|o| value(o.label(), format!("{} runs", o.cases(nx).len()))),
+                );
+                page.selected = options.iter().position(|o| *o == scope).unwrap_or(0);
+                match choose(ui, w, page)? {
+                    Pick::Row(j) => scope = options[j],
+                    Pick::Back => (),
+                    Pick::Exit => return Ok(false),
+                }
+            }
+            Pick::Row(_) => {
+                focus = 3;
                 remember = !remember;
             }
             Pick::Back => return Ok(true),
@@ -264,15 +283,18 @@ pub(crate) fn run(
         run.write(&mut file, index, status)?;
         file.sync_all()
     };
+    let cases = scope.cases(nx);
+    let count = cases.len() as u8;
     let mut completed = 0;
     let mut i = 0;
     let mut attempt = 1;
     while i < count {
         crate::nbx::reclaim_workers();
-        let case = Case::at(i, nx);
+        let (preset, case) = cases[i as usize];
+        profile.set_pacing_preset(preset);
         let mut run = Run::new(case, nx, &profile);
         run.attempt = attempt;
-        let mut progress = themed(ui, pages::progress(i, nx, attempt, &app.name));
+        let mut progress = themed(ui, pages::progress(i, count, &run, &app.name));
         if !w.show(&progress) {
             return Err("Display unavailable".into());
         }
@@ -377,7 +399,7 @@ pub(crate) fn run(
                 );
             }
             let prompt = Page::rows(
-                format!("Combination Test  /  Run {} failed", i + 1),
+                format!("{}  /  Run {} failed", preset.label(), i + 1),
                 [
                     value("Retry", ""),
                     value("Skip this run", ""),
@@ -408,6 +430,7 @@ pub(crate) fn run(
         },
         [
             value("Done", ""),
+            info("Frame pacing", scope.label()),
             info("Completed", format!("{completed} of {count}")),
             info("Application", &app.name),
             info("Saved in logs", &name),
