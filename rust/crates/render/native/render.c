@@ -117,7 +117,6 @@ typedef struct {
     VideoBlock commands, bindings;
     AVBufferRef *held;
     Import *source;
-    Surface *layer;
     DkFence fence;
     bool pending;
     uint32_t reports_offset, stages[MAX_PASSES], count;
@@ -132,8 +131,7 @@ typedef struct {
     DkDevice device;
     DkQueue queue;
     DkSwapchain swapchain;
-    Surface target[2], plane[2], post[POST_COUNT], layers[SLOTS], *overlay;
-    DkImageRect destination;
+    Surface target[2], plane[2], post[POST_COUNT], overlay;
     VideoBlock code, upload;
     DkShader shaders[SHADER_COUNT];
     Submission slots[SLOTS], *work;
@@ -279,7 +277,7 @@ bool ar_video_close(Video *v, int64_t timeout_ns) {
         release_surface(&v->plane[i]);
     }
     for (unsigned i = 0; i < POST_COUNT; ++i) release_surface(&v->post[i]);
-    for (unsigned i = 0; i < SLOTS; ++i) release_surface(&v->layers[i]);
+    release_surface(&v->overlay);
     trace_line("close surfaces released v=%p", v);
     video_block_destroy(&v->code);
     trace_line("close code destroyed v=%p", v);
@@ -547,7 +545,6 @@ static bool retire_slot(Video *v, Submission *s) {
         if (dkQueueIsInErrorState(v->queue)) return false;
         collect_counters(v, s);
         s->pending = false;
-        s->layer = NULL;
         s->source = NULL;
         trace_line("retire_slot freeing held v=%p held=%p", v, s->held);
         art_buffer_unref(&s->held);
@@ -586,57 +583,43 @@ bool ar_video_prepare(Video *v, bool overlap) {
     return acquire(v);
 }
 
-// Command lists retain their own surface until retirement. Two distinct
-// readers imply two pending submissions, so only the oldest must retire.
-static bool reading(Video *v, Surface *s) {
-    return v->slots[0].layer == s || v->slots[1].layer == s;
-}
-
-int ar_video_overlay(Video *v, const uint8_t *rgba, uint32_t stride, const uint32_t *dst,
-                     uint32_t w, uint32_t h) {
-    v->overlay = NULL;
-    if (!rgba) {
-        for (unsigned i = 0; i < SLOTS; ++i)
-            if (!reading(v, &v->layers[i])) release_surface(&v->layers[i]);
-        return 1;
-    }
-    Surface *s = NULL;
-    for (unsigned i = 0; i < SLOTS; ++i) {
-        Surface *candidate = &v->layers[i];
-        if (reading(v, candidate)) continue;
-        s = candidate;
-        if (s->rect.width == w && s->rect.height == h) break;
-    }
-    if (!s) {
-        Submission *oldest = &v->slots[1 - v->last];
-        s = oldest->layer;
-        if (!retire_slot(v, oldest)) return -1;
-    }
-    if (s->rect.width != w || s->rect.height != h) release_surface(s);
+// Called on the UI thread only when overlay content changes. Keep one linear
+// GPU-readable surface, never the caller's pointer. The next frame can reuse
+// the image directly without a CPU upload or an extra graphics shader.
+int ar_video_overlay(Video *v, const uint8_t *rgba, uint32_t w, uint32_t h) {
+    Surface *s = &v->overlay;
+    if (!rgba && !s->memory.handle) return 1;
+    if (!retire(v)) return -1;
+    if (!rgba || w != s->rect.width || h != s->rect.height)
+        release_surface(s);
+    if (!rgba) return 1;
     if (!s->memory.handle && !surface(v, s, w, h, DkImageFormat_RGBA8_Unorm,
                                DkImageFlags_PitchLinear | DkImageFlags_Usage2DEngine)) {
         release_surface(s);
         return 0;
     }
-    uint8_t *out = dkMemBlockGetCpuAddr(s->memory.handle);
-    uint32_t pitch = overlay_pitch(w);
-    if (pitch == stride && stride == w * 4) memcpy(out, rgba, stride * h);
-    else for (uint32_t y = 0; y < h; ++y)
-        memcpy(out + y * pitch, rgba + y * stride, w * 4);
-    v->destination = (DkImageRect){dst[0], dst[1], 0, dst[2], dst[3], 1};
-    v->overlay = s;
+
+    uint8_t *dst = dkMemBlockGetCpuAddr(s->memory.handle);
+    uint32_t line = w * 4, pitch = overlay_pitch(w);
+    if (line == pitch) {
+        memcpy(dst, rgba, line * h);
+    } else {
+        for (uint32_t y = 0; y < h; ++y) {
+            memcpy(dst + y * pitch, rgba + y * line, line);
+            memset(dst + y * pitch + line, 0, pitch - line);
+        }
+    }
     return 1;
 }
 
 static void composite(Video *v, Surface *target) {
-    Surface *s = v->overlay;
-    v->work->layer = s;
-    if (!s) return;
+    Surface *s = &v->overlay;
+    if (!s->memory.handle) return;
     // Finish all 3D work before the 2D engine reads the swapchain. Blend in
     // screen coordinates, including the bars left by Fit. Use nearest filtering
     // to avoid mixing RGB from fully transparent straight-alpha pixels.
     dkCmdBufBarrier(v->work->cmd, DkBarrier_Full, 0);
-    dkCmdBufBlitImage(v->work->cmd, &s->view, &s->rect, &target->view, &v->destination,
+    dkCmdBufBlitImage(v->work->cmd, &s->view, &s->rect, &target->view, &target->rect,
                       DkBlitFlag_ModeAlphaBlend | DkBlitFlag_FilterNearest, 0);
     // The frame fence covers both reads of the overlay and writes to the target.
     dkCmdBufBarrier(v->work->cmd, DkBarrier_Full, 0);
@@ -773,7 +756,8 @@ int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, co
     bool changed = !v->pool || v->pool->data != frame->hw_frames_ctx->data;
     if (changed)
         trace_line("present_nvtegra changed v=%p pool=%p ctx=%p", v, v->pool, frame->hw_frames_ctx->data);
-    // Only direct draws may overlap. Software planes and post targets remain shared and require both fences before mutation.
+    // Only direct draws may overlap. Software planes, post targets and
+    // overlay uploads remain shared and require both fences before mutation.
     if (changed || v->acquired < 0 || p->passes[0].shader || v->post[0].memory.handle) {
         if (!retire(v)) {
             trace_line("present_nvtegra retire failed v=%p", v);

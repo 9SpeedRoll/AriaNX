@@ -54,11 +54,8 @@ export ARTEMIS_VERSION="$version"
 # The launcher has 15 printable bytes. Keep the sequence visible there and
 # retain the full alpha base in About and the update checker.
 launcher_version=$version
-if [[ $version =~ ^([0-9]+\.[0-9]+\.[0-9]+)-alpha\.([0-9]+)\.test\.([1-9][0-9]*)$ ]]; then
-    launcher_version="${BASH_REMATCH[1]}-a${BASH_REMATCH[2]}.test${BASH_REMATCH[3]}"
-    if (( ${#launcher_version} > 15 )); then
-        launcher_version=${launcher_version/.test/test}
-    fi
+if [[ $version =~ ^([0-9]+\.[0-9]+\.[0-9]+)-alpha\.[0-9]+\.test\.([1-9][0-9]*)$ ]]; then
+    launcher_version="${BASH_REMATCH[1]}-test.${BASH_REMATCH[2]}"
 fi
 if (( ${#launcher_version} > 15 )); then
     echo "Version too long for the Switch launcher: $launcher_version" >&2

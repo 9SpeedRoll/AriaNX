@@ -130,6 +130,7 @@ impl<'a> SettingsPage<'a> {
             L("Stream Encryption"),
             Control::Toggle(g.stream_encryption),
         ));
+        rows.push(Row::new(Soup, L("Soup"), Control::Toggle(g.soup)));
         if self.caps.upscaling {
             s.add(
                 screen.section(Some(K("settings/image_adjustments"))),
@@ -410,6 +411,7 @@ impl<'a> SettingsPage<'a> {
                     settings::Theme::SwitchDark,
                 ][i]
             }
+            (Soup, Toggle(v)) => g.soup = v,
             (Encryption, Toggle(v)) => g.stream_encryption = v,
             (InputPolling, Select(i)) => g.input_poll_hz = settings::INPUT_RATES[i],
             (HostOs, Select(i)) => g.host_device_os = OS[i],

@@ -104,8 +104,6 @@ fn live(l: &Library) -> Live {
         mouse_buttons: vec![],
         guide_system: 0,
         mouse_hold: 0,
-        fps_position: 0,
-        show_fps: l.settings.show_fps,
         logs: false,
         debug: false,
         hints: false,
@@ -344,28 +342,6 @@ fn remember_uses_final_zoom_even_without_an_action_and_off_clears_it() {
 }
 
 #[test]
-fn fps_visibility_survives_relaunch_with_or_without_a_profile() {
-    for bound in [false, true] {
-        let (home, mut l) = Home::open();
-        if bound {
-            bind(&mut l, true);
-        }
-        assert!(!l.settings.show_fps);
-        for visible in [true, false] {
-            let mut session = LiveSettings::new(&l, 0).unwrap();
-            let mut v = live(&l);
-            v.show_fps = visible;
-            v.fps_position = 7;
-            session.record([Action::ShowFps, Action::FpsPosition].into_iter(), &v);
-            session.save(&mut l).unwrap();
-            l = home.reload();
-            assert_eq!(l.settings.show_fps, visible);
-            assert_eq!(l.settings.fps_position, Some(7));
-        }
-    }
-}
-
-#[test]
 fn rotation_uses_independent_display_store_without_replacing_zoom() {
     let (home, mut l) = Home::open();
     bind(&mut l, true);
@@ -380,11 +356,9 @@ fn rotation_uses_independent_display_store_without_replacing_zoom() {
     let mut session = LiveSettings::new(&l, 0).unwrap();
     let mut v = live(&l);
     v.rotation = v.rotation.next();
-    v.fps_position = 7;
-    session.record([Action::Rotate, Action::FpsPosition].into_iter(), &v);
+    session.record([Action::Rotate].into_iter(), &v);
     session.save(&mut l).unwrap();
     assert_eq!(home.reload().settings.display_rotation, 90);
-    assert_eq!(home.reload().settings.fps_position, Some(7));
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains(r#""zoom": 3.0"#) && text.contains(r#""other": 42"#));
     assert_eq!(home.reload().settings.zoom_pan.zoom, 2.);

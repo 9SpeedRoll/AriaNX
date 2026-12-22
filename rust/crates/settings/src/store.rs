@@ -128,7 +128,21 @@ impl ProfileStore {
         let profiles = doc
             .profiles
             .into_iter()
-            .map(Profile::from_json)
+            .map(|row| {
+                let old_soup = row.get("soup").is_some_and(|v| v == true);
+                let mut profile = Profile::from_json(row)?;
+                if old_soup && matches!(profile.name.as_str(), "Soup" | "Soup (default)") {
+                    // Preserve IDs and edits. Only undo the socket opt-in on an untouched preset.
+                    let mut original = preset(&profile.name, 720, 60, 10000);
+                    original.id.clone_from(&profile.id);
+                    original.adaptive_socket_buffer = true;
+                    if profile == original {
+                        profile.name = "720p 60 10M (legacy)".into();
+                        profile.adaptive_socket_buffer = false;
+                    }
+                }
+                Ok::<_, serde_json::Error>(profile)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let before = self.profiles.len();
         for mut profile in profiles {
@@ -311,15 +325,14 @@ impl ProfileStore {
 }
 
 fn preset(name: &str, resolution_height: i32, fps: i32, bitrate_kbps: i32) -> Profile {
-    let low_latency = name == "720p 60 Low Latency";
+    let low_latency_pacing = name == "720p 60 Low Latency";
     Profile {
         name: name.into(),
         resolution_height,
         fps,
         bitrate_kbps,
-        low_latency_pacing: true,
-        balanced_pacing: !low_latency,
-        frames_queue_size: if low_latency { 2 } else { 3 },
+        low_latency_pacing,
+        frames_queue_size: if low_latency_pacing { 2 } else { 3 },
         ..Profile::default()
     }
 }
@@ -345,4 +358,25 @@ fn switch_presets_restore_clean_values_without_overwriting_legacy_bindings() {
     assert_eq!(store.profiles.len(), PRESETS.len() + 1);
     assert_eq!(store.profiles.last().unwrap().bitrate_kbps, PRESETS[0].3);
     assert_eq!(store.selected_for_host("pc").unwrap().bitrate_kbps, 7777);
+}
+
+#[test]
+fn legacy_soup_preserves_host_binding_and_unmarked_names() {
+    let mut old = preset("Soup", 720, 60, 10000);
+    old.id = "old".into();
+    old.adaptive_socket_buffer = true;
+    let mut row = old.to_json();
+    row["soup"] = json!(true);
+    old.id = "mine".into();
+    let mut store = ProfileStore::default();
+    store
+        .import(
+            json!({"profiles":[row,old.to_json()],"host_profile":{"pc":"old"}}),
+            false,
+        )
+        .unwrap();
+    let migrated = store.selected_for_host("pc").unwrap();
+    assert_eq!(migrated.id, "old");
+    assert!(!migrated.adaptive_socket_buffer);
+    assert_eq!(store.get("mine"), Some(&old));
 }

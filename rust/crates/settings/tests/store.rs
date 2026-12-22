@@ -18,14 +18,6 @@ fn seeds_once_and_hidden_selections_remain_visible() {
             .count(),
         1
     );
-    for profile in s.list() {
-        let expected = if profile.name == "720p 60 Low Latency" {
-            PacingPreset::LowLatency
-        } else {
-            PacingPreset::Balanced
-        };
-        assert_eq!(profile.pacing_preset(), expected, "{}", profile.name);
-    }
     p.hidden = true;
     assert!(s.update(p.clone()));
     assert_eq!(s.add_missing_defaults(), 0);

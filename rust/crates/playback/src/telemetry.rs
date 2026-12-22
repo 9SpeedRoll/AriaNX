@@ -22,7 +22,6 @@ pub use distribution::{Samples, Timings};
 /// Timing for one complete access unit. A zero host latency is unavailable.
 #[derive(Debug, Default, Copy, Clone)]
 pub struct Transport {
-    pub arrival: artemis_video::pacing::Arrival,
     pub number: i32,
     pub bytes: u64,
     pub presentation_us: u64,
@@ -36,7 +35,6 @@ pub struct Transport {
 impl From<&DecodeUnit<'_>> for Transport {
     fn from(unit: &DecodeUnit<'_>) -> Self {
         Self {
-            arrival: Default::default(),
             number: unit.number,
             presentation_us: unit.presentation_us,
             receive_us: unit.receive_us,
@@ -163,7 +161,6 @@ impl Telemetry {
         self.delivery.reset_window();
         self.metrics.last_received = None;
         self.metrics.last_decoded = None;
-        self.metrics.snapshot.decoded_video = None;
         self.metrics.last_selected = None;
         self.metrics.last_presented = None;
     }
@@ -185,7 +182,7 @@ impl Telemetry {
             .received(unit.submitted, unit.number as u32, unit.bytes, assembly);
         self.metrics.received += 1;
         self.metrics.bytes = self.metrics.bytes.saturating_add(unit.bytes);
-        unit.arrival = self.timings.arrival(self.metrics.last_received, unit);
+        self.timings.arrival(self.metrics.last_received, unit);
         self.metrics.last_received = Some(*unit);
         if unit.host_latency_tenths_ms != 0 {
             self.host_samples += 1;

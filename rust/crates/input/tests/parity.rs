@@ -378,7 +378,7 @@ fn presets_and_quick_rows_match_host() {
         for s in presets {
             validate_shortcut(s.name, s.keys).unwrap();
         }
-        assert!(menu.contains(&MOVE_LEFT) && menu.contains(&MOVE_RIGHT));
+        assert!(!menu.contains(&MOVE_LEFT) && !menu.contains(&MOVE_RIGHT));
         assert_eq!(menu.iter().any(|s| s.id == "game_bar"), os == Windows);
         let find = |id: &str| *menu.iter().find(|s| s.id == id).unwrap();
         assert_eq!(
@@ -406,6 +406,8 @@ fn presets_and_quick_rows_match_host() {
             Q::Mouse,
             Q::MouseSpeed,
             Q::Keyboard,
+            Q::MoveLeft,
+            Q::MoveRight,
             Q::ToggleTouch,
             Q::HostShortcuts,
             Q::Volume
@@ -416,10 +418,10 @@ fn presets_and_quick_rows_match_host() {
         reset_display: None,
     }));
     assert_eq!(
-        rows[5..],
+        rows[7..],
         [Q::RestartServer(3), Q::ServerCommands, Q::Volume]
     );
-    assert_eq!(rows[5].shortcut(), None);
+    assert_eq!(rows[7].shortcut(), None);
     assert_eq!(volume_percent(0.5, true), 250);
     assert_eq!(
         PointerMode::Absolute.toggle().toggle(),

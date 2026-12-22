@@ -28,7 +28,6 @@ pub(super) struct Flow {
     pub loss: Option<f64>,
     pub requests: u8,
     last_request: Option<u64>,
-    silent_ms: u64,
 }
 
 impl Flow {
@@ -59,16 +58,7 @@ impl Flow {
         let age = |stamp| m.sampled_at.saturating_sub(stamp);
         self.age = m.last_presented.map_or(Duration::ZERO, |s| age(s.elapsed));
         const GAP: Duration = Duration::from_millis(500);
-        // Count elapsed telemetry time even before the first presentation.
-        // Keep recovery tied to actual presentation age, not this HUD signal.
-        self.silent_ms = if m.last_presented.is_some() || m.received != previous.received {
-            0
-        } else {
-            self.silent_ms.saturating_add(elapsed_ms)
-        };
-        self.stage = if Duration::from_millis(self.silent_ms) >= GAP {
-            Stage::Receive
-        } else if self.age < GAP {
+        self.stage = if self.age < GAP {
             Stage::Live
         } else if m.last_received.is_none_or(|r| age(r.submitted) >= GAP) {
             Stage::Receive

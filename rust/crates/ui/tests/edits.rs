@@ -103,6 +103,10 @@ fn global_edits_never_change_saved_profiles() {
     let mut video = SettingsPage::new(&mut settings, Page::Video, Capabilities::default());
     assert_eq!(video.apply(Language, Select(7)), Ok(Effect::Restart));
     video.apply(Fps, Select(2)).unwrap();
+    assert!(!video.settings().global.soup);
+    video.apply(Soup, Toggle(true)).unwrap();
+    assert!(video.settings().global.soup);
+    assert!(!video.settings().stream.adaptive_socket_buffer);
     video.apply(Encryption, Toggle(true)).unwrap();
     assert_eq!(video.apply(FsrPreset, Select(2)), Err(Error::Hidden));
     assert_eq!(video.apply(Volume, Slide(0.5)), Err(Error::Hidden));
@@ -110,7 +114,7 @@ fn global_edits_never_change_saved_profiles() {
         video.apply(ProfileName, Text("x".into())),
         Err(Error::Hidden)
     );
-    video.apply(LowLatency, Select(1)).unwrap();
+    video.apply(LowLatency, Toggle(true)).unwrap();
     assert_eq!(video.settings().stream.fps, 60);
     assert_eq!(video.settings().stream.client_refresh_rate_x100, 0);
     assert_eq!(video.settings().global.app_locale, "ko");
@@ -143,13 +147,15 @@ fn global_edits_never_change_saved_profiles() {
         Err(Error::Hidden)
     );
     assert_eq!(store, before);
-    assert_eq!(
-        settings.effective_profile(&store, "host").pacing_preset(),
-        artemis_settings::PacingPreset::Balanced
+    assert!(
+        !settings
+            .effective_profile(&store, "host")
+            .low_latency_pacing
     );
-    assert_eq!(
-        settings.effective_profile(&store, "other").pacing_preset(),
-        artemis_settings::PacingPreset::LowLatency
+    assert!(
+        settings
+            .effective_profile(&store, "other")
+            .low_latency_pacing
     );
 }
 
@@ -346,7 +352,7 @@ fn imported_global_resolution_and_queue_are_visible_without_expanding_named_pres
         assert!(matches!(row.control, Control::Choice { selected, .. } if selected == index));
         page.apply(field, Select(index)).unwrap();
     }
-    page.apply(LowLatency, Select(1)).unwrap();
+    page.apply(LowLatency, Toggle(true)).unwrap();
     assert_eq!(page.settings().stream.resolution_height, 900);
     assert_eq!(page.settings().stream.frames_queue_size, 8);
     page.apply(Resolution, Select(6)).unwrap();
