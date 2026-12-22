@@ -2,6 +2,7 @@
 mod captures;
 mod parity;
 mod rates;
+mod selection;
 
 use super::super::distribution::Timings;
 use super::*;
@@ -105,6 +106,8 @@ struct Report {
     short: usize,
     long: usize,
     early_calls: usize,
+    checks: usize,
+    trims: usize,
 }
 
 fn replay(input: &[Picture], lead_us: u64, mode: Mode, phase: Duration) -> Report {
@@ -138,6 +141,21 @@ fn experiment(
     costs: &[(Duration, Duration)],
     wait: Wait,
 ) -> Report {
+    trial(input, lead_us, mode, phase, costs, wait, false)
+}
+
+fn trial(
+    input: &[Picture],
+    lead_us: u64,
+    mode: Mode,
+    phase: Duration,
+    costs: &[(Duration, Duration)],
+    wait: Wait,
+    recover: bool,
+) -> Report {
+    let mut recovery = artemis_video::pacing::StallRecovery::default();
+    let mut checks = 0;
+    let mut trims = 0;
     let (_tx, rx) = crate::switch_channel(3).unwrap();
     let mut owner = Owner::new(&rx);
     owner.pacing = Pacing::LowLatency;
@@ -276,7 +294,17 @@ fn experiment(
         if !owner.draw_due(now, Platform::Switch, frames.newest().is_some()) {
             continue;
         }
-        if let Some((id, t)) = frames.draw(now, None) {
+        let choice = if recover && balanced {
+            let selected = frames.draw_recovering(now, None, &mut recovery);
+            if selected.is_some() {
+                checks += recovery.checked as usize;
+                trims += recovery.corrected as usize;
+            }
+            selected
+        } else {
+            frames.draw(now, None)
+        };
+        if let Some((id, t)) = choice {
             assert!(now >= gate && now >= t.decode_done);
             assert!(last_id.is_none_or(|v| v < id));
             last_id = Some(id);
@@ -329,6 +357,8 @@ fn experiment(
         short,
         long,
         early_calls,
+        checks,
+        trims,
         q,
         delay: Distribution::summarize(latency),
         gaps,

@@ -44,6 +44,14 @@ fn compare(scene: &str, trace: &str) {
         let costs = (0..draws)
             .map(|_| pair(lines.next().unwrap()))
             .collect::<Vec<_>>();
+        if matches!(name, "LowLatency" | "Balanced") {
+            compare_trial(
+                &format!("{scene}/{name}"),
+                &input,
+                &costs,
+                name == "Balanced",
+            );
+        }
         let ingress = Distribution::summarize(input.windows(2).map(|w| {
             (w[1].timing.network_complete - w[0].timing.network_complete).as_secs_f64() * 1000.
         }));
@@ -164,6 +172,9 @@ fn switch_profile_replay_controls() {
                 .iter()
                 .map(|p| (p.acquire, us(284)))
                 .collect::<Vec<_>>();
+            for balanced in [false, true] {
+                compare_trial(&format!("{scene:?}/{seed}"), &input, &costs, balanced);
+            }
             for mode in [
                 Mode::DecodeOverlap,
                 Mode::PacedOverlap,
@@ -207,5 +218,57 @@ fn one_miss(scene: &str, input: &[Picture], mode: Mode, lead: u64, costs: &[(Dur
         }
         let [pipe, p99, gap, tail, long, skips] = mean;
         println!("one-miss {scene} {mode:?} fixed={fixed} trials={trials} eligible={} pipeline={pipe:.2}/{p99:.2} gap={gap:.2}/{tail:.2} long={long:.2} worst_long={worst} skips={skips:.2}",clean.early_calls);
+    }
+}
+
+// Factorial replay: hold arrivals and service samples fixed across each pair.
+// The clocked display model sweeps four independent initial refresh phases.
+fn compare_trial(scene: &str, input: &[Picture], costs: &[(Duration, Duration)], balanced: bool) {
+    let (name, mode, clocked, pacing) = if balanced {
+        (
+            "B",
+            Mode::BalancedOverlap,
+            Mode::DisplayBalancedOverlap,
+            Pacing::Balanced,
+        )
+    } else {
+        (
+            "L",
+            Mode::PacedOverlap,
+            Mode::DisplayPacedOverlap,
+            Pacing::LowLatency,
+        )
+    };
+    let lead = pacing.policy().preparation_lead().as_micros() as u64;
+    for (model, wait, kind, phases) in [
+        ("independent", Wait::Independent, mode, 1),
+        ("fixed", Wait::FixedRelease, mode, 1),
+        ("contended", Wait::Contended, mode, 1),
+        ("clocked", Wait::Independent, clocked, 4),
+    ] {
+        for phase in 0..phases {
+            for early in [false, true] {
+                for recover in [false, true] {
+                    if !balanced && recover {
+                        continue;
+                    }
+                    let r = trial(
+                        input,
+                        if early { lead } else { 0 },
+                        kind,
+                        us(phase * 4167),
+                        costs,
+                        wait,
+                        recover,
+                    );
+                    assert!(r.trims <= r.checks);
+                    if !recover || !balanced {
+                        assert_eq!(r.checks, 0);
+                    }
+                    println!("factor {scene} {name} {model} {phase} {} {} {:.4} {:.4} {:.4} {:.4} {:.4} {} {} {} {} {}",
+                        early as u8,recover as u8,r.fps,r.delay.mean,r.delay.p99,r.gaps.mean,r.gaps.p99,r.long,r.q.skipped,r.checks,r.trims,r.early_calls);
+                }
+            }
+        }
     }
 }

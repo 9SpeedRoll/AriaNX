@@ -27,7 +27,8 @@ def extract(path):
                 raise ValueError("Invalid decoder timestamps")
             yield f"{submitted - previous} {decoded - submitted}"
             previous = submitted
-        for _, _, _, selected, presented, acquire, _, _, menu in p:
+        # Test 13 appends GPU preparation and recovery telemetry.
+        for _, _, _, selected, presented, acquire, _, _, menu, *_ in p:
             if menu or presented < selected or acquire < 0:
                 raise ValueError("Invalid display sample")
             yield f"{acquire} {presented - selected}"
