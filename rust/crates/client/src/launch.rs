@@ -54,7 +54,9 @@ impl Launch<'_> {
         // Match the encoder's RTSP color range to the Switch renderer.
         stream.color_range = i32::from(p.force_full_range_video);
         stream.packet_size = p.resolved_packet_size();
-        if route == Route::NetBird {
+        // Every in-app tunnel has a smaller MTU than Ethernet. Loopback also hides
+        // the VPN from Moonlight, so its own remote cap does not apply.
+        if route != Route::Direct {
             stream.packet_size = stream.packet_size.min(1024);
         }
         let surround = p.stream_audio_configuration == 1;
@@ -256,6 +258,19 @@ mod tests {
         for route in [Route::Direct, Route::Loopback, Route::NetBird] {
             let (_, native) = launch.plan(&host, route).unwrap();
             assert_eq!(native.color_range, 1);
+            // The profile requests 1392.
+            let size = if route == Route::Direct { 1392 } else { 1024 };
+            assert_eq!(native.packet_size, size);
+            let small = Profile {
+                packet_size: 512,
+                ..full.clone()
+            };
+            let launch = Launch {
+                profile: &small,
+                ..launch
+            };
+            let (_, native) = launch.plan(&host, route).unwrap();
+            assert_eq!(native.packet_size, 512);
         }
     }
 }

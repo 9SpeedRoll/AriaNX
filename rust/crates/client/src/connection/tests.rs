@@ -35,6 +35,7 @@ fn stop_pumps_on_caller_until_owner_returns_and_joins_once() {
         ready: Arc::new(OnceLock::new()),
         accepted: Arc::new(AtomicBool::new(false)),
         lost: Arc::new(OnceLock::new()),
+        failed_stage: Arc::new(OnceLock::new()),
         owner: Some(owner),
     };
     assert!(!connection.can_present());
@@ -76,6 +77,7 @@ fn host_termination_during_join_vetoes_a_pending_decoder_restart() {
             ready: Arc::new(OnceLock::from(ready())),
             accepted: Arc::new(AtomicBool::new(true)),
             lost,
+            failed_stage: Arc::new(OnceLock::new()),
             owner: Some(owner),
         };
         assert!(connection.can_present());
@@ -114,6 +116,7 @@ fn host_drop_prevents_drawing_even_before_the_ui_reads_the_event() {
             ready: Arc::new(OnceLock::from(ready())),
             accepted: Arc::new(AtomicBool::new(true)),
             lost: Arc::new(OnceLock::new()),
+            failed_stage: Arc::new(OnceLock::new()),
             owner: Some(owner),
         };
         assert!(connection.can_present());
