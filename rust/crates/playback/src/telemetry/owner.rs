@@ -216,11 +216,12 @@ impl Owner {
         }
         // Read cached frame metadata under the existing generation guard.
         if let (Some(frame), Some(codec)) = (frames.last(), state.negotiated_codec()) {
-            state.telemetry.metrics.snapshot.decoded_video = Some(artemis_benchmark::DecodedVideo {
-                width: frame.width() as u32,
-                height: frame.height() as u32,
-                codec,
-            });
+            state.telemetry.metrics.snapshot.decoded_video =
+                Some(artemis_benchmark::DecodedVideo {
+                    width: frame.width() as u32,
+                    height: frame.height() as u32,
+                    codec,
+                });
         }
         let t = &mut state.telemetry;
         let us = now.saturating_sub(start).as_micros() as u64;

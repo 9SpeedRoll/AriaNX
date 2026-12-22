@@ -147,11 +147,17 @@ fn protected_device_requires_unlock_and_explicit_removal() {
 
     let mut direct = Screen::new([]);
     direct.answers.push_back(Reply::Cancelled);
-    assert!(matches!(options(&t.lib, &mut direct, true), Err(Stop::Back)));
+    assert!(matches!(
+        options(&t.lib, &mut direct, true),
+        Err(Stop::Back)
+    ));
     assert!(direct.answers.is_empty());
     assert!(direct.frames.is_empty());
     let mut cancel = Screen::new([Action::Activate(5), Action::Activate(0)]);
-    assert!(matches!(options(&t.lib, &mut cancel, false), Err(Stop::Back)));
+    assert!(matches!(
+        options(&t.lib, &mut cancel, false),
+        Err(Stop::Back)
+    ));
     assert!(state.exists());
     let mut screen = Screen::new([Action::Activate(4), Action::Activate(0), Action::Back]);
     assert!(matches!(
@@ -321,7 +327,11 @@ fn mesh_qr_shortcut_saves_before_storage_prompt_and_can_cancel() {
         .any(|s| s.contains("Save Tailscale device")));
     assert!(!screen.frames.iter().any(|s| s.contains("Use key file")));
     assert!(!t.lib.mesh.pending());
-    assert!(screen.frames.last().unwrap().contains("Connect to Tailscale"));
+    assert!(screen
+        .frames
+        .last()
+        .unwrap()
+        .contains("Connect to Tailscale"));
     assert!(screen.events.is_empty());
 }
 

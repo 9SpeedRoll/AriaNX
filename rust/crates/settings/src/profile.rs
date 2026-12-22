@@ -90,7 +90,12 @@ pub enum PacingPreset {
 }
 
 impl PacingPreset {
-    pub const ALL: [Self; 4] = [Self::Extreme, Self::LowLatency, Self::Balanced, Self::Smooth];
+    pub const ALL: [Self; 4] = [
+        Self::Extreme,
+        Self::LowLatency,
+        Self::Balanced,
+        Self::Smooth,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {

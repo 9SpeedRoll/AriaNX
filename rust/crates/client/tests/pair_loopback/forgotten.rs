@@ -86,8 +86,7 @@ fn forgotten_host_requires_consent_and_keeps_raced_pins() {
             let (tx, rx) = mpsc::channel();
             let task = scope.spawn(|| {
                 host::serve_forgotten(
-                    http,
-                    https,
+                    (http, https),
                     server,
                     identity.cert_pem(),
                     rotated,

@@ -104,6 +104,7 @@ pub(crate) struct Run {
     pub failure: String,
     pub nx: bool,
     pub matched: Option<bool>,
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     started: std::time::Instant,
     first: Option<Duration>,
     previous: Option<Duration>,
@@ -124,6 +125,7 @@ impl Run {
             failure: String::new(),
             nx,
             matched: None,
+            #[cfg(all(target_os = "horizon", feature = "switch-media"))]
             started: std::time::Instant::now(),
             first: None,
             previous: None,
@@ -168,6 +170,7 @@ impl Run {
     fn sample_start(&self) -> Duration {
         self.first.unwrap_or(WARMUP + MEASURE).max(WARMUP)
     }
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     pub fn elapsed(&self) -> Duration {
         self.started.elapsed()
     }

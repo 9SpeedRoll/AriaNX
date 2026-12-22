@@ -330,9 +330,7 @@ fn dark_sidebar_renders_in_handheld_and_docked_modes() {
         renderer.draw(&mut frame, &page);
         let pixels = frame.rgba();
         assert_eq!(pixels[..4], [45, 45, 45, 255]);
-        assert!(pixels
-            .chunks_exact(4)
-            .any(|rgba| rgba == [0, 232, 213, 255]));
+        assert!(pixels.as_chunks::<4>().0.contains(&[0, 232, 213, 255]));
         if let Some(directory) = std::env::var_os("ARIANX_UI_REVIEW") {
             std::fs::write(
                 std::path::Path::new(&directory).join(format!("dark-{mode:?}.rgba")),

@@ -341,7 +341,7 @@ impl Overlay {
                 mouse_hold: g.mouse_input_hold_time.clamp(0, 5),
                 logs: g.write_log,
                 show_fps: settings.show_fps,
-                fps_position: settings.fps_position.filter(|&x| x < 9).unwrap_or_else(|| {
+                fps_position: settings.fps_position.filter(|&x| x < 9).unwrap_or({
                     match g.debug_stats_corner {
                         1 => 2,
                         2 => 6,

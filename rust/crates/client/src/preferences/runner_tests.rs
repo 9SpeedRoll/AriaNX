@@ -530,16 +530,32 @@ fn local_log_reader_opens_at_latest_attempt_after_redacted_history() {
     let fixture = Test::new("log-tail");
     let old = "[2026-12-21 14:21:02] [INFO] [Stream] <redacted>\n".repeat(30);
     let latest = "[2026-12-21 14:26:50] [INFO] [Stream] Pairing attempt 0 PC check failed last_stage=HTTP transport elapsed_ms=27\n";
-    fs::write(fixture.lib.home().join("stream_diag.log"), format!("{old}{latest}")).unwrap();
-    fs::write(fixture.lib.home().join("vpn.log"), format!("{old}latest VPN event\n")).unwrap();
+    fs::write(
+        fixture.lib.home().join("stream_diag.log"),
+        format!("{old}{latest}"),
+    )
+    .unwrap();
+    fs::write(
+        fixture.lib.home().join("vpn.log"),
+        format!("{old}latest VPN event\n"),
+    )
+    .unwrap();
     let mut logging = Logging::open(&fixture.lib).unwrap();
     let menu = Preferences::settings(&fixture.lib).unwrap();
     let mut reader = Reader::logs(logging.review("1").unwrap()).unwrap();
     let page = reader.display(&menu.menu);
-    let text = page.rows.iter().map(|r| r.label.as_str()).collect::<String>();
+    let text = page
+        .rows
+        .iter()
+        .map(|r| r.label.as_str())
+        .collect::<String>();
     assert!(text.ends_with(latest.trim_end()));
     assert!(reader.respond(Command::PageUp));
-    assert!(reader.display(&menu.menu).rows.iter().any(|r| r.label.contains("<redacted>")));
+    assert!(reader
+        .display(&menu.menu)
+        .rows
+        .iter()
+        .any(|r| r.label.contains("<redacted>")));
     assert!(reader.touch(Action::Tab(1)));
     let page = reader.display(&menu.menu);
     assert_eq!(page.rows[page.selected].label, "latest VPN event");

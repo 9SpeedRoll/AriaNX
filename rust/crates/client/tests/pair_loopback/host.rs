@@ -270,8 +270,7 @@ pub fn serve(http: TcpListener, https: TcpListener, server: Identity, scenario: 
 /// Deliberately revoke the client's pairing or present a newly installed
 /// server certificate. A fresh pairing must reuse the existing client identity.
 pub fn serve_forgotten(
-    http: TcpListener,
-    https: TcpListener,
+    (http, https): (TcpListener, TcpListener),
     server: &Identity,
     client_pem: &[u8],
     rotated: bool,
@@ -295,7 +294,12 @@ pub fn serve_forgotten(
             if sunshine_401 && !paired {
                 request(&mut socket, "serverinfo", &expected);
                 let xml = r#"<root status_code="401" status_message="The client is not authorized. Certificate verification failed."/>"#;
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}", xml.len()).unwrap();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}",
+                    xml.len()
+                )
+                .unwrap();
                 socket.flush().unwrap();
             } else {
                 info(&mut socket, port, paired, &expected);

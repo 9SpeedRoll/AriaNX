@@ -221,8 +221,9 @@ impl Routes {
                         target,
                         host,
                         forgotten_slot,
-                        probed: (c.is_direct() || c.provider_id == ProviderId::Tailscale.runtime_id())
-                            .then_some((endpoint, info)),
+                        probed: (c.is_direct()
+                            || c.provider_id == ProviderId::Tailscale.runtime_id())
+                        .then_some((endpoint, info)),
                     });
                 }
                 Err(e) => {
@@ -265,7 +266,9 @@ impl Addition {
         home: &Path,
         verify: impl FnOnce(&Target, &Endpoint, u16) -> Result<String>,
     ) -> Result<Option<Host>> {
-        let [endpoint] = self.host.endpoints.as_slice() else { return Ok(None) };
+        let [endpoint] = self.host.endpoints.as_slice() else {
+            return Ok(None);
+        };
         if !self.forgotten_slot || self.host.hostname.trim().is_empty() {
             return Ok(None);
         }
@@ -273,18 +276,24 @@ impl Addition {
         if !matches!(incoming, None | Some((ProviderId::Tailscale, _))) {
             return Ok(None);
         }
-        let mut matches = saved.list().iter().filter(|old| {
-            old.hostname.eq_ignore_ascii_case(&self.host.hostname)
-        });
-        let Some(old) = matches.next() else { return Ok(None) };
+        let mut matches = saved
+            .list()
+            .iter()
+            .filter(|old| old.hostname.eq_ignore_ascii_case(&self.host.hostname));
+        let Some(old) = matches.next() else {
+            return Ok(None);
+        };
         if matches.next().is_some() {
             return Err("Multiple PCs have this name. Check the saved addresses.".into());
         }
         // In either order, prefer the active saved PC over an orphaned
         // client identity, but never override a conflicting server pin.
-        if incoming.is_none() && !old.endpoints.iter().any(|e| {
-            matches!(binding(e), Ok(Some((ProviderId::Tailscale, _))))
-        }) {
+        if incoming.is_none()
+            && !old
+                .endpoints
+                .iter()
+                .any(|e| matches!(binding(e), Ok(Some((ProviderId::Tailscale, _)))))
+        {
             return Ok(None);
         }
         let dir = home.join("key").join(old.credential_id());
@@ -321,7 +330,9 @@ impl Addition {
     ) -> Result<AddOutcome> {
         let probed = self.probed.take();
         if let Some(pin) = pin {
-            let pending = self.target.stage_pair_with_probe(&pin, cancel, false, probed)?;
+            let pending = self
+                .target
+                .stage_pair_with_probe(&pin, cancel, false, probed)?;
             return Ok(AddOutcome::Paired(self.host, Box::new(pending)));
         } else {
             let old = self
@@ -329,7 +340,11 @@ impl Addition {
                 .then(|| credentials::load_pin(&self.target.dir))
                 .transpose()?;
             let result = if let Some((route, info)) = probed {
-                route.connect_probed(self.target.authenticated(&cancel)?, info.https_port, &cancel)
+                route.connect_probed(
+                    self.target.authenticated(&cancel)?,
+                    info.https_port,
+                    &cancel,
+                )
             } else {
                 self.target.connect_cancellable(&cancel)
             };
@@ -366,11 +381,17 @@ mod alternate_tests {
     use super::*;
 
     fn pc(vpn: bool) -> Host {
-        let mut host = Host { hostname: "Desk".into(), ..Default::default() };
+        let mut host = Host {
+            hostname: "Desk".into(),
+            ..Default::default()
+        };
         host.add_endpoint("", if vpn { "100.90.80.70" } else { "192.168.0.2" });
         if vpn {
             let extra = &mut host.endpoints[0].extra;
-            extra.insert("provider_id".into(), ProviderId::Tailscale.runtime_id().into());
+            extra.insert(
+                "provider_id".into(),
+                ProviderId::Tailscale.runtime_id().into(),
+            );
             extra.insert("peer_id".into(), "stable".into());
         }
         host
@@ -380,7 +401,8 @@ mod alternate_tests {
     fn both_orders_require_the_original_certificate_and_preserve_both_routes() {
         for vpn_first in [true, false] {
             let home = std::env::temp_dir().join(format!(
-                "aria-route-order-{}-{vpn_first}", std::process::id()
+                "aria-route-order-{}-{vpn_first}",
+                std::process::id()
             ));
             let mut lib = Library::open(&home).unwrap();
             lib.remember(pc(vpn_first)).unwrap();
@@ -391,30 +413,53 @@ mod alternate_tests {
             let dir = home.join("key").join(host.credential_id());
             let address = host.preferred_address().parse().unwrap();
             let add = Addition {
-                target: Target { host: host.clone(), dir: dir.clone(), routes: lib.mesh.routes() },
-                host, forgotten_slot: true, probed: Some((Endpoint::direct(address),
-                    artemis_host::parse_server_info(&include_str!("../../../host/tests/server.xml")
-                        .replace("47984", "49000")).unwrap())) ,
+                target: Target {
+                    host: host.clone(),
+                    dir: dir.clone(),
+                    routes: lib.mesh.routes(),
+                },
+                host,
+                forgotten_slot: true,
+                probed: Some((
+                    Endpoint::direct(address),
+                    artemis_host::parse_server_info(
+                        &include_str!("../../../host/tests/server.xml").replace("47984", "49000"),
+                    )
+                    .unwrap(),
+                )),
             };
-            assert!(add.verify_alternate_with(&lib.hosts, &home, |_, _, _| Err("rejected".into())).is_err());
+            assert!(add
+                .verify_alternate_with(&lib.hosts, &home, |_, _, _| Err("rejected".into()))
+                .is_err());
             assert_eq!(lib.hosts.list()[0].endpoints.len(), 1);
             std::fs::create_dir_all(&dir).unwrap();
             credentials::save_pin(&dir, b"different").unwrap();
-            assert!(add.verify_alternate_with(&lib.hosts, &home, |_, _, _| panic!()).is_err());
+            assert!(add
+                .verify_alternate_with(&lib.hosts, &home, |_, _, _| panic!())
+                .is_err());
             credentials::save_pin(&dir, b"paired").unwrap();
-            let merged = add.verify_alternate_with(&lib.hosts, &home, |target, route, port| {
-                assert_eq!(target.dir, original);
-                assert_eq!(port, 49000);
-                assert_eq!(route.address.to_string(), add.host.preferred_address());
-                Ok("desk".into())
-            }).unwrap().unwrap();
+            let merged = add
+                .verify_alternate_with(&lib.hosts, &home, |target, route, port| {
+                    assert_eq!(target.dir, original);
+                    assert_eq!(port, 49000);
+                    assert_eq!(route.address.to_string(), add.host.preferred_address());
+                    Ok("desk".into())
+                })
+                .unwrap()
+                .unwrap();
             assert_eq!(lib.remember(merged).unwrap(), 0);
             let restored = Library::open(&home).unwrap();
             assert_eq!(restored.hosts.list().len(), 1);
             assert_eq!(restored.target(0).unwrap().dir, original);
             let endpoints = &restored.hosts.list()[0].endpoints;
             assert_eq!(endpoints.len(), 2);
-            assert_eq!(endpoints.iter().filter(|e| binding(e).unwrap().is_some()).count(), 1);
+            assert_eq!(
+                endpoints
+                    .iter()
+                    .filter(|e| binding(e).unwrap().is_some())
+                    .count(),
+                1
+            );
             std::fs::remove_dir_all(home).unwrap();
         }
     }

@@ -298,8 +298,10 @@ fn packet_and_percentile_log_survives_both_redaction_passes() {
     let mut library = f.open();
     let mut logs = Logging::open(&library).unwrap();
     logs.set_recording(&mut library, true).unwrap();
-    let mut probe = crate::stream_probe::Probe::default();
-    probe.frames = [1080, 19513, 1, 28, 17, 0];
+    let mut probe = crate::stream_probe::Probe {
+        frames: [1080, 19513, 1, 28, 17, 0],
+        ..Default::default()
+    };
     probe.timings.jitter.push(1430);
     probe.timings.decode.push(8100);
     probe.fence.push(16300);
@@ -406,14 +408,28 @@ fn independent_watch_records_while_presentation_is_blocked() {
         count += 1;
         send.send(count).unwrap();
         format!("udpTotal={count} assembledTotal=0 decoded=0 shown=0")
-    }).unwrap();
-    for step in [Step::Input, Step::Network, Step::Controls, Step::Metrics, Step::Decode,
-        Step::Prepare, Step::Overlay, Step::Wait, Step::Present] {
+    })
+    .unwrap();
+    for step in [
+        Step::Input,
+        Step::Network,
+        Step::Controls,
+        Step::Metrics,
+        Step::Decode,
+        Step::Prepare,
+        Step::Overlay,
+        Step::Wait,
+        Step::Present,
+    ] {
         watch.mark(step);
     }
     // No presentation loop ticks, telemetry drains or frame arrivals here.
     for n in 1..=4 {
-        assert_eq!(recv.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), n);
+        assert_eq!(
+            recv.recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap(),
+            n
+        );
     }
     drop(watch);
     let review = logs.review("1").unwrap();
@@ -440,7 +456,8 @@ fn watch_timing_replay() {
         let watch = if enabled {
             Heartbeat::start(&logs, ms(500), move || {
                 format!("shown={:?}", read().map(|m| m.presented))
-            }).unwrap()
+            })
+            .unwrap()
         } else {
             Heartbeat::default()
         };
@@ -449,12 +466,15 @@ fn watch_timing_replay() {
         for i in 0..240 {
             let stalled = i % 20 == 19;
             let start = Instant::now();
-            for stage in [Input, Network, Controls, Metrics, Decode, Prepare, Overlay, Present] {
+            for stage in [
+                Input, Network, Controls, Metrics, Decode, Prepare, Overlay, Present,
+            ] {
                 watch.mark(stage);
             }
             std::thread::sleep(if stalled { ms(75) } else { ms(2) });
             let now = Instant::now();
-            samples[stalled as usize].push(((now - start).as_micros(), (now - previous).as_micros()));
+            samples[stalled as usize]
+                .push(((now - start).as_micros(), (now - previous).as_micros()));
             previous = now;
             watch.mark(Wait);
             std::thread::sleep(ms(14));
@@ -463,10 +483,17 @@ fn watch_timing_replay() {
             let stats = |mut values: Vec<u128>| {
                 values.sort_unstable();
                 let count = values.len();
-                (values.iter().sum::<u128>() / count as u128, values[(count * 99).div_ceil(100) - 1])
+                (
+                    values.iter().sum::<u128>() / count as u128,
+                    values[(count * 99).div_ceil(100) - 1],
+                )
             };
             let (work, intervals) = pairs.into_iter().unzip();
-            println!("watch={enabled} {kind} avg/p99 us simulated input-to-submit {:?} interval {:?}", stats(work), stats(intervals));
+            println!(
+                "watch={enabled} {kind} avg/p99 us simulated input-to-submit {:?} interval {:?}",
+                stats(work),
+                stats(intervals)
+            );
         }
     }
 }

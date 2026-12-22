@@ -373,7 +373,13 @@ impl Menu {
 
     /// Inline VPN actions commit settings before opening their own dialogs.
     pub fn resume_mesh(&mut self, status: MeshStatus) -> bool {
-        if !matches!(self.source, Source::Global { page: Page::Mesh, .. }) {
+        if !matches!(
+            self.source,
+            Source::Global {
+                page: Page::Mesh,
+                ..
+            }
+        ) {
             return false;
         }
         self.closed = false;

@@ -165,7 +165,8 @@ impl VideoGate {
         menu_visible: bool,
         gameplay_focus: bool,
     ) -> bool {
-        self.recovering && *state != InputState::Cancel
+        self.recovering
+            && *state != InputState::Cancel
             && (chord || (menu_visible && !gameplay_focus))
     }
 

@@ -107,7 +107,10 @@ impl Video {
         status: i32,
     ) -> Result<bool> {
         let live = menu.live();
-        let pacing = (artemis_overlay::frame_pacing(&live.profile), window.refresh());
+        let pacing = (
+            artemis_overlay::frame_pacing(&live.profile),
+            window.refresh(),
+        );
         if self.pacing != Some(pacing) {
             self.player.set_pacing(pacing.0, pacing.1);
             self.pacing = Some(pacing);

@@ -630,7 +630,12 @@ mod tests {
         let rows = Row::message_rows(&path);
         assert!(rows.len() > 1);
         assert!(rows[0].label.contains('\n'));
-        assert_eq!(rows.iter().flat_map(|r| r.label.lines()).collect::<String>(), path);
+        assert_eq!(
+            rows.iter()
+                .flat_map(|r| r.label.lines())
+                .collect::<String>(),
+            path
+        );
         let page = Page::rows("Download verified", rows);
         let mut renderer = Renderer::default();
         for mode in [Mode::Handheld, Mode::Docked] {

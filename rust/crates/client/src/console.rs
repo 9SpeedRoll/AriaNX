@@ -528,7 +528,11 @@ impl Console {
     }
 
     fn reap_check(&mut self) {
-        if self.retiring_check.as_ref().is_some_and(JoinHandle::is_finished) {
+        if self
+            .retiring_check
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+        {
             let _ = self.retiring_check.take().unwrap().join();
             self.pair_event("PC check worker stopped".into());
         }
@@ -538,8 +542,12 @@ impl Console {
     // repeated retries to accumulate workers. Join before socket shutdown.
     fn retire_check(&mut self) -> bool {
         self.reap_check();
-        let Some(pending) = self.pending.as_ref() else { return false };
-        let Some(start) = pending.host_check else { return false };
+        let Some(pending) = self.pending.as_ref() else {
+            return false;
+        };
+        let Some(start) = pending.host_check else {
+            return false;
+        };
         let elapsed = start.elapsed();
         let cancelled = pending.cancel.cancelled();
         if !cancelled && elapsed < std::time::Duration::from_secs(20) {
@@ -551,7 +559,8 @@ impl Console {
         let result = if cancelled { "cancelled" } else { "timed out" };
         self.pair_event(format!(
             "PC check {result} last_stage={} elapsed_ms={}",
-            pending.cancel.progress.host_stage(), elapsed.as_millis()
+            pending.cancel.progress.host_stage(),
+            elapsed.as_millis()
         ));
         if self.apps.is_none() {
             self.watched = None;
@@ -2387,7 +2396,10 @@ mod tests {
         ui.take_action();
         for value in ["12:34:56:78:9a:bc", "12-34-56-78-9A-bC", "123456789abc"] {
             ui.text(Some(value)).unwrap();
-            assert_eq!(home.open().wol.as_ref().unwrap().get(&key).mac, "123456789ABC");
+            assert_eq!(
+                home.open().wol.as_ref().unwrap().get(&key).mac,
+                "123456789ABC"
+            );
             ui.handle(page, Some(Effect::WakeMac(0))).unwrap();
             ui.take_action();
         }
@@ -2694,12 +2706,17 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             ui.start_host_check(move |_| {
                 let _ = rx.recv_timeout(Duration::from_secs(3));
-                Ok(Reply::Found(Host { address: "late.local".into(), ..Default::default() }))
-            }).unwrap();
+                Ok(Reply::Found(Host {
+                    address: "late.local".into(),
+                    ..Default::default()
+                }))
+            })
+            .unwrap();
             if back {
                 ui.input(B).unwrap();
             } else {
-                *ui.pending.as_mut().unwrap().host_check.as_mut().unwrap() -= Duration::from_secs(21);
+                *ui.pending.as_mut().unwrap().host_check.as_mut().unwrap() -=
+                    Duration::from_secs(21);
             }
             assert!(ui.poll());
             assert!(ui.pending.is_none());

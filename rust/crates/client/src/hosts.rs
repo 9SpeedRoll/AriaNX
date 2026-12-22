@@ -744,7 +744,13 @@ impl Target {
         let tls = |der: &[u8]| Desktop::paired(identity.cert_pem(), identity.key_pem(), der);
         let pinned = previous.as_deref().map(tls).transpose()?;
         let peer = endpoint.pair_with_probe(
-            &Desktop::plain(), &identity, pin, cancel, pinned, tls, info,
+            &Desktop::plain(),
+            &identity,
+            pin,
+            cancel,
+            pinned,
+            tls,
+            info,
         )?;
         Ok(PendingPin {
             dir: self.dir.clone(),
@@ -1118,7 +1124,8 @@ impl Routes {
         transport: &impl crate::control::Transport,
         cancel: &Cancellation,
     ) -> Result<Host> {
-        self.probe_route(candidate, transport, cancel).map(|(host, _, _)| host)
+        self.probe_route(candidate, transport, cancel)
+            .map(|(host, _, _)| host)
     }
 
     fn probe_route(
@@ -1129,17 +1136,24 @@ impl Routes {
     ) -> Result<(Host, Endpoint, artemis_host::ServerInfo)> {
         cancel.check()?;
         let expected = identity(&candidate.provider_id, &candidate.peer_id)?;
-        let result = self.attempt_endpoint(
-            &candidate.target_address, expected, cancel, |endpoint| {
+        let result =
+            self.attempt_endpoint(&candidate.target_address, expected, cancel, |endpoint| {
                 let started = std::time::Instant::now();
-                let get = || probe_route(&endpoint, expected, candidate.priority, transport, cancel);
+                let get =
+                    || probe_route(&endpoint, expected, candidate.priority, transport, cancel);
                 // Only retry a fast, failed read-only discovery GET. Keep the
                 // original lease. Never replay pairing or a TLS rejection.
                 let (host, info) = match get() {
-                    Err(e) if matches!(expected, Some((ProviderId::Tailscale, _)))
-                        && started.elapsed() < std::time::Duration::from_secs(1)
-                        && matches!(e.downcast_ref::<artemis_transport::Error>(),
-                            Some(artemis_transport::Error::Http | artemis_transport::Error::Connection)) =>
+                    Err(e)
+                        if matches!(expected, Some((ProviderId::Tailscale, _)))
+                            && started.elapsed() < std::time::Duration::from_secs(1)
+                            && matches!(
+                                e.downcast_ref::<artemis_transport::Error>(),
+                                Some(
+                                    artemis_transport::Error::Http
+                                        | artemis_transport::Error::Connection
+                                )
+                            ) =>
                     {
                         cancel.check()?;
                         let _ = cancel.progress.retry_probe.set(());
@@ -1148,8 +1162,7 @@ impl Routes {
                     other => other?,
                 };
                 Ok((host, endpoint, info))
-            },
-        )?;
+            })?;
         self.manager()?;
         Ok(result)
     }

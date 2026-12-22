@@ -131,7 +131,7 @@ fn test_pages() {
                 let path = std::path::Path::new(&dir).join(format!("{name}-{theme}.ppm"));
                 let mut out = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
                 writeln!(out, "P6\n{w} {h}\n255").unwrap();
-                for pixel in f.rgba().chunks_exact(4) {
+                for pixel in f.rgba().as_chunks::<4>().0.iter() {
                     out.write_all(&pixel[..3]).unwrap();
                 }
             }

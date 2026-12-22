@@ -391,9 +391,11 @@ fn drive_with_sidebar<S: Surface>(
                 // Settings were committed before Saved. A restart notice must
                 // not suppress a later VPN selection in the same transaction.
                 let stay_on_mesh = effects.iter().any(|action| {
-                    matches!(action, Effect::Connect(4) | Effect::Action(Field::TailscaleConnect))
-                        || (matches!(action, Effect::Disconnect)
-                            && library.mesh.status().active_provider == Some(4))
+                    matches!(
+                        action,
+                        Effect::Connect(4) | Effect::Action(Field::TailscaleConnect)
+                    ) || (matches!(action, Effect::Disconnect)
+                        && library.mesh.status().active_provider == Some(4))
                 });
                 let mut failure = None;
                 for action in effects {

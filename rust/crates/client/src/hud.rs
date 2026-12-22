@@ -43,7 +43,7 @@ impl Badge {
         let p = m.snapshot.pipeline;
         Self {
             fps: m.snapshot.render.rendered_fps.round() as u32,
-            rtt: m.network.and_then(|n| n.round_trip).map(|r| r.ms as u32),
+            rtt: m.network.and_then(|n| n.round_trip).map(|r| r.ms),
             stages: [p.decode.mean, p.queue_wait.mean, p.render.mean]
                 .map(|ms| (ms * 10.).round() as u32),
         }
@@ -104,6 +104,7 @@ pub struct Hud {
     labels: Labels,
     transparent: Option<Frame>,
     debug_lines: Vec<String>,
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     pub(crate) probe_lines: Vec<String>,
     pub(crate) cpu_line: Option<String>,
     pub(crate) route: Option<String>,
@@ -1195,7 +1196,12 @@ mod tests {
                 let pixels = h.draw(None).unwrap().rgba();
                 assert_ne!(pixels[(y * width + x) * 4 + 3], 0);
                 assert_eq!(
-                    pixels.chunks_exact(4).filter(|p| p[3] != 0).count(),
+                    pixels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .filter(|p| p[3] != 0)
+                        .count(),
                     w * height
                 );
                 overlay.show(Page::Quick);

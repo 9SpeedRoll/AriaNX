@@ -177,6 +177,37 @@ impl Hud {
     }
 }
 
+pub(super) fn debug(
+    f: &mut Frame,
+    labels: &mut Labels,
+    lines: &[String],
+    previous: &[String],
+    corner: i32,
+    accent: Color,
+) {
+    const WIDTH: usize = 416;
+    const ROW: usize = 19;
+    let x = if corner % 2 == 1 { 1262 - WIDTH } else { 18 };
+    let top = if corner >= 2 {
+        700usize.saturating_sub(ROW * lines.len())
+    } else {
+        24
+    };
+    for (i, line) in lines.iter().enumerate() {
+        if previous.get(i) == Some(line) {
+            continue;
+        }
+        let y = top + i * ROW;
+        f.fill_rect([x, y, WIDTH, ROW], [18, 18, 28, 220]);
+        let color = match i {
+            0 => accent,
+            1 => WHITE,
+            _ => [213, 213, 228, 255],
+        };
+        labels.draw(f, [x + 8, y + 1, WIDTH - 16], line, 17, color, false);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,36 +271,5 @@ mod tests {
         assert_eq!(h.recent.fps, None);
         assert_eq!(h.pressure(), Some("Queue delay"));
         assert!(h.compact_lines()[0].starts_with("Smooth"));
-    }
-}
-
-pub(super) fn debug(
-    f: &mut Frame,
-    labels: &mut Labels,
-    lines: &[String],
-    previous: &[String],
-    corner: i32,
-    accent: Color,
-) {
-    const WIDTH: usize = 416;
-    const ROW: usize = 19;
-    let x = if corner % 2 == 1 { 1262 - WIDTH } else { 18 };
-    let top = if corner >= 2 {
-        700usize.saturating_sub(ROW * lines.len())
-    } else {
-        24
-    };
-    for (i, line) in lines.iter().enumerate() {
-        if previous.get(i) == Some(line) {
-            continue;
-        }
-        let y = top + i * ROW;
-        f.fill_rect([x, y, WIDTH, ROW], [18, 18, 28, 220]);
-        let color = match i {
-            0 => accent,
-            1 => WHITE,
-            _ => [213, 213, 228, 255],
-        };
-        labels.draw(f, [x + 8, y + 1, WIDTH - 16], line, 17, color, false);
     }
 }
