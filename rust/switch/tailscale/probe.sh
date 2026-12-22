@@ -18,7 +18,7 @@ test -f "$std/ready" || { echo "Prepare the patched std with rust/switch/archive
 bash prepare.sh --cached
 export __CARGO_TESTS_ONLY_SRC_ROOT
 __CARGO_TESTS_ONLY_SRC_ROOT=$(native_path "$std/library")
-export CARGO_TARGET_AARCH64_NINTENDO_SWITCH_NEWLIB_RUSTFLAGS='-Ctarget-cpu=cortex-a57 --cfg=getrandom_backend="custom"'
+export CARGO_TARGET_AARCH64_NINTENDO_SWITCH_NEWLIB_RUSTFLAGS='-Ctarget-cpu=cortex-a57 --cfg=getrandom_backend="custom" --cfg=chacha20_force_neon'
 cargo=(rustup run "$nightly" cargo)
 args=(--locked --features live,probe -Zjson-target-spec --target "$(native_path "$std/switch/$target.json")")
 deps=$("${cargo[@]}" tree "${args[@]}" --edges normal --prefix none)

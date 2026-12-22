@@ -19,6 +19,8 @@ pub extern "C" fn artemis_main(_: i32, _: *const *const std::ffi::c_char) -> i32
 #[path = "../../entropy.rs"]
 mod entropy;
 #[cfg(feature = "live")]
+mod lane;
+#[cfg(feature = "live")]
 mod relay;
 #[cfg(feature = "live")]
 pub use relay::take_tcp_trace;

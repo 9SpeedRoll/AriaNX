@@ -171,6 +171,40 @@ fn receive_buffer(socket: &UdpSocket) -> Option<u32> {
         .filter(|&n| n > 0)
 }
 
+/// Take encrypted IPv4 datagrams that can go out now. Keep relay, TCP and dial
+/// work in order for the worker, which owns those connections.
+pub(crate) fn take_datagrams(
+    e: &mut Engine,
+    deferred: &mut VecDeque<Io>,
+) -> Vec<(SocketAddr, Vec<u8>)> {
+    let mut datagrams = Vec::new();
+    while let Some(io) = e.poll_io() {
+        match io {
+            Io::SendUdp { dst, data } if dst.is_ipv4() => datagrams.push((dst, data)),
+            io => deferred.push_back(io),
+        }
+    }
+    datagrams
+}
+
+/// Returns the number of datagrams the socket refused.
+pub(crate) fn send_datagrams(socket: &UdpSocket, datagrams: Vec<(SocketAddr, Vec<u8>)>) -> u64 {
+    datagrams
+        .iter()
+        .filter(|(dst, data)| !matches!(socket.send_to(data, dst), Ok(n) if n == data.len()))
+        .count() as u64
+}
+
+/// Share the worker's core preference. Only one of the two runs the engine.
+#[cfg(target_os = "horizon")]
+pub(crate) fn prefer_worker_core() -> u32 {
+    extern "C" {
+        fn artemis_tsnx_worker_cores() -> u32;
+    }
+    // SAFETY: this only changes the calling thread's own core mask.
+    unsafe { artemis_tsnx_worker_cores() }
+}
+
 pub(crate) struct Network {
     pub(crate) timing: bool,
     poll_timed_out: bool,
@@ -183,7 +217,14 @@ pub(crate) struct Network {
     #[cfg(any(test, target_os = "horizon"))]
     batch_misses: u8,
     #[cfg(all(test, not(target_os = "horizon")))]
-    test_batch: Option<fn(&UdpSocket, &mut [u8]) -> i32>,
+    pub(crate) test_batch: Option<fn(&UdpSocket, &mut [u8]) -> i32>,
+    #[cfg(all(test, not(target_os = "horizon")))]
+    pub(crate) test_poll: Option<fn(&UdpSocket) -> i32>,
+    #[cfg(all(test, not(target_os = "horizon")))]
+    pub(crate) test_control_after_turn: bool,
+    /// Control datagrams sent between receive batches, then by the sender.
+    #[cfg(all(test, not(target_os = "horizon")))]
+    pub(crate) test_early_sends: Arc<[std::sync::atomic::AtomicUsize; 2]>,
     pub(crate) outer_full: u64,
     pub(crate) rcvbuf: Option<u32>,
     pub(crate) udp_send_errors: u64,
@@ -191,7 +232,9 @@ pub(crate) struct Network {
     jobs: Vec<JoinHandle<()>>,
     pending: HashMap<u32, Connecting>,
     streams: HashMap<u32, Stream>,
-    udp: Option<UdpSocket>,
+    udp: Option<Arc<UdpSocket>>,
+    /// Engine I/O taken out of order by the control sender. Runs first.
+    pub(crate) deferred: VecDeque<Io>,
     buf: Vec<u8>,
     // Must drop after all TLS connections.
     #[cfg(target_os = "horizon")]
@@ -210,6 +253,9 @@ impl Drop for Network {
 impl Network {
     pub fn direct_enabled(&self) -> bool {
         self.udp.is_some()
+    }
+    pub fn direct_socket(&self) -> Option<Arc<UdpSocket>> {
+        self.udp.clone()
     }
     #[cfg(target_os = "horizon")]
     fn interface_ip(&self) -> Option<Ipv4Addr> {
@@ -240,7 +286,7 @@ impl Network {
                 {
                     self.rcvbuf = receive_buffer(&socket);
                 }
-                self.udp = Some(socket);
+                self.udp = Some(Arc::new(socket));
             }
         }
         if let Some(socket) = &self.udp {
@@ -256,17 +302,13 @@ impl Network {
     }
 
     pub fn new() -> io::Result<Self> {
-        #[cfg(target_os = "horizon")]
-        extern "C" {
-            fn artemis_tsnx_worker_cores() -> u32;
-        }
         Ok(Self {
             timing: false,
             poll_timed_out: false,
             stages: crate::udp::Stages::default(),
             #[cfg(target_os = "horizon")]
-            // SAFETY: Network is created on the dedicated provider worker.
-            worker_cores: unsafe { artemis_tsnx_worker_cores() },
+            // Network is created on the dedicated provider worker.
+            worker_cores: prefer_worker_core(),
             #[cfg(not(target_os = "horizon"))]
             worker_cores: 0,
             outer_packets: 0,
@@ -277,6 +319,12 @@ impl Network {
             batch_misses: 0,
             #[cfg(all(test, not(target_os = "horizon")))]
             test_batch: None,
+            #[cfg(all(test, not(target_os = "horizon")))]
+            test_poll: None,
+            #[cfg(all(test, not(target_os = "horizon")))]
+            test_control_after_turn: false,
+            #[cfg(all(test, not(target_os = "horizon")))]
+            test_early_sends: Arc::default(),
             outer_full: 0,
             rcvbuf: None,
             udp_send_errors: 0,
@@ -285,6 +333,7 @@ impl Network {
             pending: HashMap::new(),
             streams: HashMap::new(),
             udp: None,
+            deferred: VecDeque::new(),
             buf: vec![0; 65536],
             #[cfg(target_os = "horizon")]
             _context: ssl::Context::new()?,
@@ -303,6 +352,11 @@ impl Network {
             // SAFETY: the nonblocking socket stays open for this bounded poll.
             // On poll errors retain the old wait rather than spinning.
             let result = unsafe { artemis_tsnx_wait_udp(socket.as_raw_fd()) };
+            return self.finish_poll(result);
+        }
+        #[cfg(all(test, not(target_os = "horizon")))]
+        if let (Some(socket), Some(poll)) = (&self.udp, self.test_poll) {
+            let result = poll(socket);
             return self.finish_poll(result);
         }
         Duration::from_millis(1)
@@ -327,7 +381,9 @@ impl Network {
         let control = self.timing.then(crate::udp::clock_us);
         self.jobs.retain(|job| !job.is_finished());
         for _ in 0..512 {
-            let Some(work) = e.poll_io() else { break };
+            let Some(work) = self.deferred.pop_front().or_else(|| e.poll_io()) else {
+                break;
+            };
             match work {
                 Io::Connect {
                     id,
@@ -405,14 +461,36 @@ impl Network {
             self.stages
                 .record_control(start, dispatch, connect, crate::udp::clock_us());
         }
-        self.drain_udp(relay.is_some(), |event| match event {
+        let outgoing = self.udp.clone();
+        #[cfg(all(test, not(target_os = "horizon")))]
+        let outgoing = outgoing.filter(|_| !self.test_control_after_turn);
+        #[cfg(all(test, not(target_os = "horizon")))]
+        let early = Arc::clone(&self.test_early_sends);
+        let mut deferred = std::mem::take(&mut self.deferred);
+        let mut errors = 0;
+        let full = self.drain_udp(relay.is_some(), |event| match event {
             Receive::Packet(src, data) => e.handle_udp(src, data, t),
             Receive::VideoReady => {
                 if let Some(r) = &mut relay {
                     r.deliver_datagrams(e.net());
+                    // A full turn can spend several milliseconds in each
+                    // socket read. Input must not wait for all of them.
+                    if let Some(socket) = &outgoing {
+                        if r.send_control(e.net()) {
+                            e.flush(t);
+                            let datagrams = take_datagrams(e, &mut deferred);
+                            #[cfg(all(test, not(target_os = "horizon")))]
+                            early[0]
+                                .fetch_add(datagrams.len(), std::sync::atomic::Ordering::Relaxed);
+                            errors += send_datagrams(socket, datagrams);
+                        }
+                    }
                 }
             }
-        })
+        });
+        self.deferred = deferred;
+        self.udp_send_errors += errors;
+        full
     }
 
     fn drain_udp(&mut self, active: bool, mut handle: impl FnMut(Receive<'_>)) -> bool {
@@ -544,7 +622,7 @@ pub(crate) fn advertise_udp(e: &mut Engine, socket: &UdpSocket, ip: Option<Ipv4A
 
 #[cfg(all(test, not(target_os = "horizon")))]
 #[path = "transport/replay.rs"]
-mod replay;
+pub(crate) mod replay;
 
 #[cfg(test)]
 mod tests {
@@ -571,7 +649,7 @@ mod tests {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         socket.set_nonblocking(true).unwrap();
         let target = socket.local_addr().unwrap();
-        net.udp = Some(socket);
+        net.udp = Some(Arc::new(socket));
         let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let mut packets = Vec::new();
         for i in 0..=DIRECT_LIMIT {

@@ -1,6 +1,6 @@
 //! Media and control attach before the first outbound packet. Only a live
 //! built-in relay owning the negotiated port can accept that attachment.
-use crate::udp::Stats;
+use crate::{lane::Signal, udp::Stats};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
@@ -38,10 +38,13 @@ pub(super) struct Inbox {
     outgoing: Mutex<Ring>,
     state: Mutex<Ring>,
     ready: Condvar,
+    // ENet only. RTP pings can wait for the next worker turn.
+    wake: Option<Arc<dyn Signal>>,
 }
 
 #[derive(Default)]
 struct Slot {
+    wake: Option<Arc<dyn Signal>>,
     live: Weak<Inbox>,
     // Keep a closed ENet sender alive until the worker takes its final batch.
     closing: Option<Arc<Inbox>>,
@@ -51,8 +54,16 @@ static PORTS: Mutex<Vec<(u16, Arc<Link>)>> = Mutex::new(Vec::new());
 
 pub(super) struct Port(Arc<Link>);
 impl Port {
+    #[cfg(test)]
     pub(super) fn register(port: u16) -> Self {
-        let link = Arc::new(Mutex::new(Slot::default()));
+        Self::with_wake(port, None)
+    }
+
+    pub(super) fn with_wake(port: u16, wake: Option<Arc<dyn Signal>>) -> Self {
+        let link = Arc::new(Mutex::new(Slot {
+            wake,
+            ..Slot::default()
+        }));
         PORTS.lock().unwrap().push((port, link.clone()));
         Self(link)
     }
@@ -72,6 +83,15 @@ impl Port {
         slot.closing
             .take()
             .or_else(|| slot.live.upgrade().filter(|q| q.client == 0))
+    }
+
+    /// Only queued ENet work. Leaves pings and received media to the worker.
+    pub(super) fn control(&self) -> Option<Arc<Inbox>> {
+        let mut slot = self.0.lock().unwrap();
+        if slot.closing.is_some() {
+            return slot.closing.take();
+        }
+        slot.live.upgrade().filter(|q| q.kind == 3)
     }
 
     pub(super) fn stop_control(&self) -> Option<Arc<Inbox>> {
@@ -148,6 +168,7 @@ impl Inbox {
             outgoing: Mutex::new(Ring::allocate(stride * outbound)?),
             state: Mutex::new(Ring::allocate(stride * capacity)?),
             ready: Condvar::new(),
+            wake: slot.wake.clone().filter(|_| kind == 3),
         });
         slot.live = Arc::downgrade(&q);
         Some(q)
@@ -305,6 +326,10 @@ pub(super) unsafe extern "C" fn tsnx_pipe_send(
     r.bytes[start..start + len].copy_from_slice(bytes);
     r.sizes[tail] = len as u16;
     r.len += 1;
+    drop(r);
+    if let Some(wake) = &q.wake {
+        wake.signal();
+    }
     len as i32
 }
 

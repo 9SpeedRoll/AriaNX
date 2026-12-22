@@ -4,7 +4,7 @@ use super::*;
 
 // Only replace the native syscall. Use the same slot parser, batch boundaries,
 // short reads and fallback logic as a Switch. Actual IPC delays are unknown.
-fn desktop_batch(socket: &UdpSocket, buf: &mut [u8]) -> i32 {
+pub(crate) fn desktop_batch(socket: &UdpSocket, buf: &mut [u8]) -> i32 {
     let mut count = 0;
     for slot in buf.as_chunks_mut::<2048>().0.iter_mut().take(VIDEO_BATCH) {
         match socket.recv_from(&mut slot[8..]) {
@@ -28,7 +28,7 @@ fn idle_poll_skips_only_one_read_and_resumes_on_readiness_or_error() {
     let addr = socket.local_addr().unwrap();
     socket.set_nonblocking(true).unwrap();
     let mut net = Network::new().unwrap();
-    net.udp = Some(socket);
+    net.udp = Some(Arc::new(socket));
     net.timing = true;
     net.test_batch = Some(desktop_batch);
     for _ in 0..553 {
@@ -70,7 +70,7 @@ fn release_boundaries_match_on_short_batches_and_fallback() {
         let addr = socket.local_addr().unwrap();
         socket.set_nonblocking(true).unwrap();
         let mut net = Network::new().unwrap();
-        net.udp = Some(socket);
+        net.udp = Some(Arc::new(socket));
         net.test_batch = Some(if fallback { |_, _| -1 } else { desktop_batch });
         for n in [1, 15, 16, 17, 31, 32, 33, 47, 48, 0] {
             for i in 0..n {
@@ -125,7 +125,7 @@ fn direct_schedule_replay() {
     let addr = socket.local_addr().unwrap();
     socket.set_nonblocking(true).unwrap();
     let mut net = Network::new().unwrap();
-    net.udp = Some(socket);
+    net.udp = Some(Arc::new(socket));
     net.test_batch = Some(desktop_batch);
     let mut before = Vec::new();
     let mut after = Vec::new();

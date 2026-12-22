@@ -182,10 +182,12 @@ pub(crate) struct Relay {
     listeners: Vec<(Mapping, Listener)>,
     streams: Vec<Stream>,
     buf: Vec<u8>,
+    wake: Option<std::sync::Arc<dyn crate::lane::Signal>>,
 }
 impl Relay {
     pub fn new(host: Ipv4Addr) -> Self {
         Self {
+            wake: None,
             host,
             stats: Default::default(),
             listeners: Vec::new(),
@@ -193,6 +195,26 @@ impl Relay {
             buf: vec![0; 65536 + batch::EXTRA],
         }
     }
+    /// Set before binding. Ports keep the signal for their ENet clients.
+    pub fn with_wake(mut self, wake: Option<std::sync::Arc<dyn crate::lane::Signal>>) -> Self {
+        self.wake = wake;
+        self
+    }
+
+    /// Hand queued ENet packets to the virtual stack without socket calls.
+    pub fn send_control(&mut self, net: &mut Netstack) -> bool {
+        let mut sent = false;
+        for (mapping, listener) in &self.listeners {
+            if let Listener::Udp { video, overlay, .. } = listener {
+                if let Some(q) = video.control() {
+                    let remote = (self.host, mapping.remote).into();
+                    sent |= q.upstream(net, *overlay, remote, &mut self.buf, &mut self.stats);
+                }
+            }
+        }
+        sent
+    }
+
     pub fn bind(&mut self, net: &mut Netstack, ports: &[Mapping]) -> Result<(), &'static str> {
         let start = self.listeners.len();
         for &m in ports {
@@ -215,7 +237,7 @@ impl Relay {
                         socket.set_nonblocking(true)?;
                         let overlay = net.udp_bind(0).map_err(|_| io::ErrorKind::AddrInUse)?;
                         Ok(Listener::Udp {
-                            video: video::Port::register(m.local),
+                            video: video::Port::with_wake(m.local, self.wake.clone()),
                             socket,
                             overlay,
                             client: None,

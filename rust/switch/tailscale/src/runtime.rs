@@ -1,8 +1,9 @@
 use crate::{
+    lane::{Lane, Signal},
     login::{store, Launch, Prompt, Protection},
     relay::Relay,
     state::{Identity, Kdf},
-    transport::Network,
+    transport::{send_datagrams, take_datagrams, Network},
 };
 use artemis_remote::{
     ports::{split_target, Mapping, PortMap},
@@ -13,8 +14,11 @@ use artemis_tailscale::{
     Key, CAPABILITY,
 };
 use std::{
-    net::Ipv4Addr,
+    collections::VecDeque,
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    ops::{Deref, DerefMut},
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
@@ -22,7 +26,7 @@ use std::{
 };
 use tsnx_core::{
     control::{client::ControlConfig, CAPABILITY_VERSION},
-    engine::{Engine, EngineConfig, Event},
+    engine::{Engine, EngineConfig, Event, Io},
     time::Instant as Tick,
 };
 use zeroize::Zeroizing;
@@ -248,13 +252,16 @@ impl Provider for RustProvider {
                     return;
                 };
                 let mut driver = Driver {
-                    engine,
+                    engine: Held::new(engine),
+                    sender: None,
                     tracking: Tracking::new(launch.monitor),
                     login: launch.prompt,
                     network,
                     dir: Directory::default(),
                     active: None,
                     snapshots: tx,
+                    #[cfg(test)]
+                    test_worker_only: false,
                 };
                 if started.send(()).is_err() {
                     return;
@@ -332,16 +339,144 @@ impl Provider for RustProvider {
     }
 }
 
+/// The worker's engine. Empty only between lending and reclaiming it.
+struct Held(Option<Box<Engine>>);
+impl Held {
+    fn new(engine: Engine) -> Self {
+        Self(Some(Box::new(engine)))
+    }
+}
+impl Deref for Held {
+    type Target = Engine;
+    fn deref(&self) -> &Engine {
+        self.0.as_ref().expect("engine is lent to the sender")
+    }
+}
+impl DerefMut for Held {
+    fn deref_mut(&mut self) -> &mut Engine {
+        self.0.as_mut().expect("engine is lent to the sender")
+    }
+}
+
+type Route = (Target, Key, Relay);
+
+/// Everything the control sender needs while the worker waits.
+struct Loan {
+    engine: Box<Engine>,
+    route: Route,
+    socket: Arc<UdpSocket>,
+    deferred: VecDeque<Io>,
+    #[cfg(all(test, not(target_os = "horizon")))]
+    test_sends: Arc<[std::sync::atomic::AtomicUsize; 2]>,
+}
+impl Loan {
+    fn send_control(&mut self, now: Tick) -> Outgoing {
+        self.route.2.send_control(self.engine.net());
+        self.engine.flush(now);
+        let datagrams = take_datagrams(&mut self.engine, &mut self.deferred);
+        #[cfg(all(test, not(target_os = "horizon")))]
+        self.test_sends[1].fetch_add(datagrams.len(), Ordering::Relaxed);
+        (Arc::clone(&self.socket), datagrams)
+    }
+}
+type Outgoing = (Arc<UdpSocket>, Vec<(SocketAddr, Vec<u8>)>);
+
+/// Sends Moonlight's control packets during the worker's idle wait. Without
+/// it, the packets go out on the next worker turn.
+struct ControlSender {
+    lane: Arc<Lane<Loan>>,
+    errors: Arc<AtomicU64>,
+    join: Option<JoinHandle<()>>,
+}
+impl ControlSender {
+    fn spawn(clock: Instant) -> Option<Self> {
+        let lane = Arc::new(Lane::default());
+        let errors = Arc::new(AtomicU64::new(0));
+        let (serving, failed) = (Arc::clone(&lane), Arc::clone(&errors));
+        // An engine turn can do the same work here as on the worker.
+        let join = thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                #[cfg(target_os = "horizon")]
+                crate::transport::prefer_worker_core();
+                serving.serve(
+                    |loan: &mut Loan| {
+                        loan.send_control(Tick::from_nanos(clock.elapsed().as_nanos() as u64))
+                    },
+                    |(socket, datagrams)| {
+                        failed.fetch_add(send_datagrams(&socket, datagrams), Ordering::Relaxed);
+                    },
+                );
+            })
+            .ok()?;
+        Some(Self {
+            lane,
+            errors,
+            join: Some(join),
+        })
+    }
+}
+impl Drop for ControlSender {
+    fn drop(&mut self) {
+        self.lane.stop();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
 struct Driver {
-    engine: Engine,
+    engine: Held,
+    sender: Option<ControlSender>,
     tracking: Tracking,
     login: Option<Prompt>,
     network: Network,
     dir: Directory,
-    active: Option<(Target, Key, Relay)>,
+    active: Option<Route>,
     snapshots: Snapshot,
+    #[cfg(test)]
+    test_worker_only: bool,
 }
 impl Driver {
+    /// Lend the engine for one idle wait. False means a control packet
+    /// arrived after the last drain and needs another turn first.
+    fn lend(&mut self) -> bool {
+        let Some(sender) = &self.sender else {
+            return true;
+        };
+        let Some(socket) = self.network.direct_socket() else {
+            return true;
+        };
+        let (Some(route), Some(engine)) = (self.active.take(), self.engine.0.take()) else {
+            unreachable!("only an active route is lent");
+        };
+        let loan = Loan {
+            engine,
+            route,
+            socket,
+            deferred: std::mem::take(&mut self.network.deferred),
+            #[cfg(all(test, not(target_os = "horizon")))]
+            test_sends: Arc::clone(&self.network.test_early_sends),
+        };
+        match sender.lane.lend(loan) {
+            Ok(()) => true,
+            Err(loan) => {
+                self.restore(loan);
+                false
+            }
+        }
+    }
+    fn restore(&mut self, loan: Loan) {
+        self.engine.0 = Some(loan.engine);
+        self.active = Some(loan.route);
+        self.network.deferred = loan.deferred;
+    }
+    fn reclaim(&mut self) {
+        if self.engine.0.is_none() {
+            let loan = self.sender.as_ref().unwrap().lane.reclaim();
+            self.restore(loan);
+        }
+    }
     fn stop_route(&mut self) {
         if let Some((_, _, mut relay)) = self.active.take() {
             self.tracking.monitor.publish_udp(None);
@@ -387,11 +522,18 @@ impl Driver {
                 if self.active.is_some() {
                     return Err("route already in use".into());
                 }
-                let mut relay = Relay::new(host);
+                let wake = self
+                    .sender
+                    .as_ref()
+                    .map(|s| Arc::clone(&s.lane) as Arc<dyn Signal>);
+                let mut relay = Relay::new(host).with_wake(wake);
                 relay.bind(self.engine.net(), &ports)?;
                 self.tracking.recent = None;
                 self.engine.net().take_udp_pressure();
                 self.network.udp_send_errors = 0;
+                if let Some(sender) = &self.sender {
+                    sender.errors.store(0, Ordering::Relaxed);
+                }
                 self.network.udp_recv_errors = 0;
                 self.network.outer_packets = 0;
                 self.network.batch_calls = 0;
@@ -543,6 +685,11 @@ impl Driver {
         mut save: impl FnMut(Key) -> Result<(), &'static str>,
     ) {
         let clock = Instant::now();
+        self.sender = ControlSender::spawn(clock);
+        #[cfg(test)]
+        if self.test_worker_only {
+            self.sender = None;
+        }
         let mut next_status = Tick::from_nanos(0);
         self.network
             .advertise(&mut self.engine, true, Tick::from_nanos(0));
@@ -570,7 +717,11 @@ impl Driver {
                     let mut r = relay.stats.snapshot(self.engine.net());
                     r.socket_bytes = self.network.rcvbuf;
                     r.direct_enabled = self.network.direct_enabled();
-                    r.tunnel_send_errors = self.network.udp_send_errors;
+                    r.tunnel_send_errors = self.network.udp_send_errors
+                        + self
+                            .sender
+                            .as_ref()
+                            .map_or(0, |s| s.errors.load(Ordering::Relaxed));
                     r.tunnel_recv_errors = self.network.udp_recv_errors;
                     r.worker_cores = self.network.worker_cores;
                     r.outer_packets = self.network.outer_packets;
@@ -589,6 +740,9 @@ impl Driver {
             let mut waiting = None;
             let wait = if let Some((_, _, relay)) = &mut self.active {
                 let start = timing.then(crate::udp::clock_us);
+                if let Some(sender) = &self.sender {
+                    sender.lane.begin_drain();
+                }
                 let sent = relay.pump(self.engine.net());
                 self.network.stages.relay.finish(start);
                 let start = timing.then(crate::udp::clock_us);
@@ -596,11 +750,17 @@ impl Driver {
                 self.network.stages.flush.finish(start);
                 waiting = timing.then(crate::udp::clock_us);
                 // Flush queues outer sends for the next engine I/O pass.
-                self.network.command_wait(saturated || sent)
+                // Relay work set aside during the receive must not wait either.
+                let pending =
+                    saturated || sent || !self.network.deferred.is_empty() || !self.lend();
+                self.network.command_wait(pending)
             } else {
                 Duration::from_millis(10)
             };
             let request = rx.recv_timeout(wait);
+            self.reclaim();
+            // The sender may have advanced the engine's clock during the wait.
+            let now = Tick::from_nanos(clock.elapsed().as_nanos() as u64);
             self.network.stages.wait.finish(waiting);
             match request {
                 Ok(request) => {
@@ -619,6 +779,8 @@ impl Driver {
         }
         self.tracking.stop();
         self.stop_route();
+        // Join before the network and its socket are dropped.
+        self.sender = None;
     }
 }
 
@@ -643,6 +805,9 @@ pub fn probe() -> bool {
     matches!(e.poll_io(), Some(tsnx_core::engine::Io::Connect {host, port:443, ..}) if host=="127.0.0.1")
 }
 
+#[cfg(all(test, not(target_os = "horizon")))]
+mod sender_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,7 +831,7 @@ mod tests {
         assert!(create_engine(&cfg, &id, None).is_ok());
     }
 
-    fn fixture() -> Driver {
+    pub(super) fn engine(id: &Identity) -> Engine {
         let cfg = Config {
             host: "127.0.0.1".into(),
             port: 443,
@@ -675,10 +840,15 @@ mod tests {
             control_key: String::new(),
             auth_file: None,
         };
+        create_engine(&cfg, id, None).unwrap()
+    }
+
+    pub(super) fn fixture() -> Driver {
         let id = Identity::new(&[1; 32], &[2; 32], &[3; 32]);
-        let engine = create_engine(&cfg, &id, None).unwrap();
         Driver {
-            engine,
+            test_worker_only: false,
+            engine: Held::new(engine(&id)),
+            sender: None,
             tracking: Tracking::new(Monitor::default()),
             login: None,
             network: Network::new().unwrap(),

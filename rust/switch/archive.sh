@@ -48,7 +48,7 @@ if [[ ! -f "$std/ready" ]]; then
 fi
 export __CARGO_TESTS_ONLY_SRC_ROOT
 __CARGO_TESTS_ONLY_SRC_ROOT=$(native_path "$std/library")
-export CARGO_TARGET_AARCH64_NINTENDO_SWITCH_NEWLIB_RUSTFLAGS='-Ctarget-cpu=cortex-a57 --cfg=getrandom_backend="custom"'
+export CARGO_TARGET_AARCH64_NINTENDO_SWITCH_NEWLIB_RUSTFLAGS='-Ctarget-cpu=cortex-a57 --cfg=getrandom_backend="custom" --cfg=chacha20_force_neon'
 out="$cache/target"
 if [[ ${ARTEMIS_CHECK_ABI:-0} == 1 ]]; then
     # Check the same patched sources as std, isolated from application dependencies.

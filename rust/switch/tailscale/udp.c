@@ -54,7 +54,7 @@ int ariaInboxRead(const void *q, char *data, int len, int timeout) {
 }
 void ariaInboxClose(const void *q) { tsnx_video_close(q); }
 
-// Only the dedicated tunnel worker calls this. Keep its original priority.
+// Only the tunnel worker and its control sender call this. Keep their priority.
 // Prefer the second available core (UI prefers first, decoder prefers last)
 // without pinning it there. Return the effective mask, even on setup failure.
 uint32_t artemis_tsnx_worker_cores(void) {
