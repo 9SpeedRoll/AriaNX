@@ -218,9 +218,14 @@ impl Video {
         if dirty || hud_dirty {
             let (w, h) = output.dimensions();
             let visible = self.layer.page().is_some();
-            let overlay = menu
-                .keyboard_frame(output)
-                .or_else(|| self.hud.draw(self.layer.draw()));
+            let hidden = !visible && !menu.visible() && !self.virtual_controls.has_pad();
+            let keyboard = menu.keyboard_frame(output);
+            let badge = if hidden && keyboard.is_none() {
+                self.hud.badge_region()
+            } else {
+                None
+            };
+            let overlay = keyboard.or_else(|| self.hud.draw(self.layer.draw()));
             let pixels = self.virtual_controls.compose(output, visible, overlay);
             // This upload belongs to the display, not the decoder generation.
             // A generation reset must not consume a dirty overlay without
@@ -230,9 +235,11 @@ impl Video {
             }) {
                 return Ok(Progress::Interrupted(reason));
             }
-            display
-                .set_overlay(pixels, w as u32, h as u32)
-                .map_err(|_| "Overlay upload failed")?;
+            match (pixels, badge) {
+                (Some(src), Some(bounds)) => display.set_badge(src, w as u32, h as u32, bounds),
+                _ => display.set_overlay(pixels, w as u32, h as u32),
+            }
+            .map_err(|_| "Overlay upload failed")?;
         }
         if let Some(reason) = check() {
             return Ok(Progress::Interrupted(reason));
