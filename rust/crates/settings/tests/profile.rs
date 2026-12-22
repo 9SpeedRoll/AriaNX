@@ -2,6 +2,21 @@ use artemis_settings::*;
 use serde_json::json;
 
 #[test]
+fn mouse_defaults_only_fill_missing_profile_values() {
+    let p = Profile::from_json(json!({})).unwrap();
+    assert_eq!((p.mouse_speed_multiplier, p.mouse_wheel_percent), (47, 100));
+    let saved = Profile::from_json(json!({
+        "mouse_speed_multiplier": 42, "mouse_wheel_percent": 50
+    }))
+    .unwrap();
+    assert_eq!(
+        (saved.mouse_speed_multiplier, saved.mouse_wheel_percent),
+        (42, 50)
+    );
+    assert_eq!(Profile::from_json(saved.to_json()).unwrap(), saved);
+}
+
+#[test]
 fn four_pointer_choices_preserve_all_six_saved_modes() {
     use PointerMode::*;
     assert_eq!(Profile::default().pointer_mode, NaturalTrackpad);

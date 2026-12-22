@@ -4,7 +4,9 @@ use crate::{
     usb::Usb,
     Backend, Keys, Pads, Sample,
 };
-use artemis_input::{Contact, Event, Gesture, PointerMode, TouchContext, TouchPhase, TouchProfile};
+use artemis_input::{
+    Contact, Event, Gesture, MouseSettings, PointerMode, TouchContext, TouchPhase, TouchProfile,
+};
 use artemis_stream::{Controller, Input};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -447,9 +449,14 @@ impl<B: Backend> Pads<B> {
             let mut run = |sample: MouseRun, pad| {
                 let physical = [1, 4, 2].map(|bit| sample.buttons & bit != 0);
                 ok &= mouse.stream(physical, pad, ctx.mouse, now_ms, &mut emit);
-                let [x, y] =
-                    (options.rotate)(sample.movement.map(|v| v as f32 * ctx.mouse.speed()));
-                ok &= mouse.movement(x, y, &mut emit);
+                if ctx.mouse.speed_percent == MouseSettings::DEFAULT_SPEED_PERCENT {
+                    let [x, y] = (options.rotate)(sample.movement.map(|v| v as f32));
+                    ok &= mouse.move_counts(x as i32, y as i32, &mut emit);
+                } else {
+                    let [x, y] =
+                        (options.rotate)(sample.movement.map(|v| v as f32 * ctx.mouse.speed()));
+                    ok &= mouse.movement(x, y, &mut emit);
+                }
                 if sample.wheel != [0, 0] {
                     let scale = f32::from(ctx.mouse.wheel_percent) / 100.;
                     let [x, y] = sample.wheel.map(|v| v as f32 * scale);

@@ -25,13 +25,16 @@ impl Default for MouseSettings {
             swap_buttons: false,
             swap_sticks: false,
             invert_scroll: false,
-            speed_percent: 47,
-            wheel_percent: 50,
+            speed_percent: Self::DEFAULT_SPEED_PERCENT,
+            wheel_percent: 100,
         }
     }
 }
 
 impl MouseSettings {
+    // The legacy slider's nearest setting to 1x is actually 0.993x.
+    pub const DEFAULT_SPEED_PERCENT: u8 = 47;
+
     pub fn speed(self) -> f32 {
         0.1 + self.speed_percent.min(100) as f32 / 100.0 * 1.9
     }
@@ -54,7 +57,8 @@ pub struct Mouse {
     touch: Option<MouseButton>,
     tap_until: Option<u64>,
     last_tick: Option<u64>,
-    movement: [f32; 2],
+    fraction: [f32; 2],
+    pending_counts: [i32; 2],
     wheel: [f32; 2],
     last_wheel: Option<u64>,
     axis: WheelAxis,
@@ -242,18 +246,28 @@ impl Mouse {
     }
 
     /// Supply scaled, stream-oriented deltas. Preserve subpixel movement.
-    pub fn movement(&mut self, dx: f32, dy: f32, mut send: impl FnMut(Event) -> bool) -> bool {
-        self.movement[0] += dx;
-        self.movement[1] += dy;
-        let [x, y] = self.movement.map(|v| v as i16);
-        if x == 0 && y == 0 {
+    pub fn movement(&mut self, dx: f32, dy: f32, send: impl FnMut(Event) -> bool) -> bool {
+        let x = self.fraction[0] + dx;
+        let y = self.fraction[1] + dy;
+        self.fraction = [x.fract(), y.fract()];
+        self.move_counts(x as i32, y as i32, send)
+    }
+
+    /// Raw USB counts bypass fractional scaling but share retries and tap ordering.
+    pub fn move_counts(&mut self, dx: i32, dy: i32, mut send: impl FnMut(Event) -> bool) -> bool {
+        self.pending_counts[0] = self.pending_counts[0].saturating_add(dx);
+        self.pending_counts[1] = self.pending_counts[1].saturating_add(dy);
+        if self.pending_counts == [0, 0] {
             return true;
         }
+        let [x, y] = self
+            .pending_counts
+            .map(|v| v.clamp(i16::MIN as i32, i16::MAX as i32) as i16);
         if !self.release_tap(&mut send) || !send(Event::MouseMove(x, y)) {
             return false;
         }
-        self.movement[0] -= x as f32;
-        self.movement[1] -= y as f32;
+        self.pending_counts[0] -= i32::from(x);
+        self.pending_counts[1] -= i32::from(y);
         true
     }
 

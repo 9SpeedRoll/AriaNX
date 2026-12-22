@@ -200,7 +200,7 @@ impl Default for Profile {
             swap_mouse_scroll: false,
             swap_mouse_sticks: false,
             mouse_speed_multiplier: 47,
-            mouse_wheel_percent: 50,
+            mouse_wheel_percent: 100,
             swap_ui_ab: false,
             swap_ui_xy: false,
             deadzone_left: 0.0,

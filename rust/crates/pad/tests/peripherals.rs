@@ -514,7 +514,7 @@ fn brief_one_and_two_finger_taps_survive_without_repeating_other_inputs() {
             mouse(1, false),
             mouse(3, true),
             mouse(3, false),
-            Input::Scroll(60)
+            Input::Scroll(120)
         ]
     );
     p.peripherals.wheel = [0, 0];
@@ -829,7 +829,7 @@ fn short_mouse_drag_and_release_keep_their_motion_and_wheel_order() {
             Input::MouseMove(4, 0),
             mouse(3, true),
             Input::MouseMove(6, 0),
-            Input::Scroll(60),
+            Input::Scroll(120),
             mouse(3, false),
             Input::MouseMove(0, 8)
         ]
@@ -1124,13 +1124,53 @@ fn additional_fingers_preempt_the_touchpad_hold_without_a_left_click() {
 }
 
 #[test]
+fn default_usb_motion_preserves_each_count_across_reversals_bursts_and_stalls() {
+    let mut p = Pads::new(Fake::default());
+    let opts = native();
+    for (now, x, y) in [(0, 1, -1), (1, -1, 1), (1, 320, -160), (501, -1, 0)] {
+        p.peripherals.movement = [x, y];
+        assert_eq!(
+            submit_at(&mut p, &opts, now).0,
+            [Input::MouseMove(x as i16, y as i16)]
+        );
+    }
+}
+
+#[test]
+fn fractional_motion_cannot_swallow_an_opposite_usb_count() {
+    let mut p = Pads::new(Fake::default());
+    let mut opts = native();
+    opts.touch.mouse.speed_percent = 0;
+    p.peripherals.movement = [5, -5];
+    assert!(submit(&mut p, &opts).0.is_empty());
+    p.peripherals.movement = [-1, 1];
+    assert_eq!(submit(&mut p, &native()).0, [Input::MouseMove(-1, 1)]);
+    p.peripherals.movement = [5, -5];
+    assert_eq!(submit(&mut p, &opts).0, [Input::MouseMove(1, -1)]);
+}
+
+#[test]
+fn rejected_usb_counts_retry_once_even_after_a_speed_change() {
+    let mut p = Pads::new(Fake::default());
+    let mut opts = native();
+    p.peripherals.movement = [1, -1];
+    assert!(!p.submit_frame(0, &opts, |_| false, |_| {}));
+    p.peripherals.movement = [0, 0];
+    opts.touch.mouse.speed_percent = 100;
+    assert_eq!(submit_at(&mut p, &opts, 1).0, [Input::MouseMove(1, -1)]);
+    assert!(submit_at(&mut p, &opts, 2).0.is_empty());
+}
+
+#[test]
 fn wheel_speed_preserves_fractional_ticks_and_inversion() {
     let mut p = Pads::new(Fake::default());
     let mut opts = native();
     p.peripherals.wheel = [0, 1];
-    assert_eq!(submit(&mut p, &opts).0, [Input::Scroll(60)]);
-    opts.touch.mouse.wheel_percent = 100;
     assert_eq!(submit(&mut p, &opts).0, [Input::Scroll(120)]);
+    opts.touch.mouse.wheel_percent = 50;
+    assert_eq!(submit(&mut p, &opts).0, [Input::Scroll(60)]);
+    opts.touch.mouse.wheel_percent = 60;
+    assert_eq!(submit(&mut p, &opts).0, [Input::Scroll(72)]);
     opts.touch.mouse.invert_scroll = true;
     opts.touch.mouse.wheel_percent = 33;
     let total: i16 = (0..5)
@@ -1157,8 +1197,8 @@ fn physical_mouse_rotates_and_taps_still_work_in_trackpad_mode() {
         [
             mouse(2, true),
             mouse(3, true),
-            Input::MouseMove(0, 9),
-            Input::Scroll(-60)
+            Input::MouseMove(0, 10),
+            Input::Scroll(-120)
         ]
     );
     p.peripherals = Peripherals::default();
@@ -1167,7 +1207,6 @@ fn physical_mouse_rotates_and_taps_still_work_in_trackpad_mode() {
     touch(&mut p, &[]);
     assert_eq!(submit(&mut p, &opts).0, [mouse(1, true)]);
     p.peripherals.movement = [10, 0];
-    // The first movement left a fractional pixel in the accumulator.
     assert_eq!(
         submit_at(&mut p, &opts, 11).0,
         [mouse(1, false), Input::MouseMove(0, 10)]
