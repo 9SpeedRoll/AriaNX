@@ -392,7 +392,7 @@ impl Network {
             Receive::Packet(src, data) => e.handle_udp(src, data, t),
             Receive::VideoReady => {
                 if let Some(r) = &mut relay {
-                    r.deliver_video(e.net());
+                    r.deliver_datagrams(e.net());
                 }
             }
         })
@@ -422,7 +422,7 @@ impl Network {
                     if n > 0 && n as usize <= VIDEO_BATCH {
                         let ingest = self.timing.then(crate::udp::clock_us);
                         self.batch_calls += 1;
-                        for slot in self.buf.chunks_exact(2048).take(n as usize) {
+                        for slot in self.buf.as_chunks::<2048>().0.iter().take(n as usize) {
                             if let Some((src, data)) = datagram(slot) {
                                 handle(Receive::Packet(src, data));
                                 self.batched_packets += 1;

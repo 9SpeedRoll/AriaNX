@@ -1,0 +1,355 @@
+--- a/src/AudioStream.c
++++ b/src/AudioStream.c
+@@ -1,5 +1,13 @@
+ #include "Limelight-internal.h"
+
++#include "native-pipe.h"
++static void* nativeRtp;
+ static SOCKET rtpSocket = INVALID_SOCKET;
++static void releaseRtp(void) {
++    if (nativeRtp) ariaInboxClose(nativeRtp);
++    else if (rtpSocket != INVALID_SOCKET) closeSocket(rtpSocket);
++    nativeRtp = NULL;
++    rtpSocket = INVALID_SOCKET;
++}
+
+ static LINKED_BLOCKING_QUEUE packetQueue;
+@@ -55,8 +63,10 @@
+             AudioPingPayload.sequenceNumber = BE32(pingCount);
+
+-            sendto(rtpSocket, (char*)&AudioPingPayload, sizeof(AudioPingPayload), 0, (struct sockaddr*)&saddr, AddrLen);
++            if (nativeRtp) ariaPipeSend(nativeRtp, (char*)&AudioPingPayload, sizeof(AudioPingPayload));
++            else sendto(rtpSocket, (char*)&AudioPingPayload, sizeof(AudioPingPayload), 0, (struct sockaddr*)&saddr, AddrLen);
+         }
+         else {
+-            sendto(rtpSocket, legacyPingData, sizeof(legacyPingData), 0, (struct sockaddr*)&saddr, AddrLen);
++            if (nativeRtp) ariaPipeSend(nativeRtp, legacyPingData, sizeof(legacyPingData));
++            else sendto(rtpSocket, legacyPingData, sizeof(legacyPingData), 0, (struct sockaddr*)&saddr, AddrLen);
+         }
+
+@@ -94,6 +104,7 @@
+     // For GFE 3.22 compatibility, we must start the audio ping thread before the RTSP handshake.
+     // It will not reply to our RTSP PLAY request until the audio ping has been received.
+-    rtpSocket = bindUdpSocket(RemoteAddr.ss_family, &LocalAddr, AddrLen, 0, SOCK_QOS_TYPE_AUDIO);
+-    if (rtpSocket == INVALID_SOCKET) {
++    nativeRtp = ariaAttach(&RemoteAddr, AudioPortNumber, ARIA_AUDIO);
++    if (!nativeRtp) rtpSocket = bindUdpSocket(RemoteAddr.ss_family, &LocalAddr, AddrLen, 0, SOCK_QOS_TYPE_AUDIO);
++    if (!nativeRtp && rtpSocket == INVALID_SOCKET) {
+         return LastSocketFail();
+     }
+@@ -125,5 +136,5 @@
+ // Tear down the audio stream once we're done with it
+ void destroyAudioStream(void) {
+-    if (rtpSocket != INVALID_SOCKET) {
++    if (nativeRtp || rtpSocket != INVALID_SOCKET) {
+         if (pingThreadStarted) {
+             PltInterruptThread(&udpPingThread);
+@@ -131,6 +142,5 @@
+         }
+
+-        closeSocket(rtpSocket);
+-        rtpSocket = INVALID_SOCKET;
++        releaseRtp();
+     }
+
+@@ -248,5 +258,5 @@
+     packetsToDrop = 500 / AudioPacketDuration;
+
+-    if (setNonFatalRecvTimeoutMs(rtpSocket, UDP_RECV_POLL_TIMEOUT_MS) < 0) {
++    if (!nativeRtp && setNonFatalRecvTimeoutMs(rtpSocket, UDP_RECV_POLL_TIMEOUT_MS) < 0) {
+         // SO_RCVTIMEO failed, so use select() to wait
+         useSelect = true;
+@@ -268,5 +278,7 @@
+         }
+
+-        packet->header.size = recvUdpSocket(rtpSocket, &packet->data[0], MAX_PACKET_SIZE, useSelect);
++        packet->header.size = nativeRtp ?
++            ariaInboxRead(nativeRtp, (char*)packet->data, MAX_PACKET_SIZE, UDP_RECV_POLL_TIMEOUT_MS) :
++            recvUdpSocket(rtpSocket, &packet->data[0], MAX_PACKET_SIZE, useSelect);
+         if (packet->header.size < 0) {
+             Limelog("Audio Receive: recvUdpSocket() failed: %d\n", (int)LastSocketError());
+@@ -450,5 +462,5 @@
+     if (err != 0) {
+         AudioCallbacks.stop();
+-        closeSocket(rtpSocket);
++        // destroyAudioStream joins AudioPing before releasing the endpoint.
+         AudioCallbacks.cleanup();
+         return err;
+@@ -461,5 +473,5 @@
+             PltInterruptThread(&receiveThread);
+             PltJoinThread(&receiveThread);
+-            closeSocket(rtpSocket);
++            // destroyAudioStream joins AudioPing before releasing the endpoint.
+             AudioCallbacks.cleanup();
+             return err;
+--- a/src/VideoStream.c
++++ b/src/VideoStream.c
+@@ -12,5 +12,13 @@
+ static RTP_VIDEO_QUEUE rtpQueue;
+
++#include "native-pipe.h"
++static void* nativeRtp;
+ static SOCKET rtpSocket = INVALID_SOCKET;
++static void releaseRtp(void) {
++    if (nativeRtp) ariaInboxClose(nativeRtp);
++    else if (rtpSocket != INVALID_SOCKET) closeSocket(rtpSocket);
++    nativeRtp = NULL;
++    rtpSocket = INVALID_SOCKET;
++}
+ static SOCKET firstFrameSocket = INVALID_SOCKET;
+
+@@ -76,8 +84,10 @@
+             VideoPingPayload.sequenceNumber = BE32(pingCount);
+
+-            sendto(rtpSocket, (char*)&VideoPingPayload, sizeof(VideoPingPayload), 0, (struct sockaddr*)&saddr, AddrLen);
++            if (nativeRtp) ariaPipeSend(nativeRtp, (char*)&VideoPingPayload, sizeof(VideoPingPayload));
++            else sendto(rtpSocket, (char*)&VideoPingPayload, sizeof(VideoPingPayload), 0, (struct sockaddr*)&saddr, AddrLen);
+         }
+         else {
+-            sendto(rtpSocket, legacyPingData, sizeof(legacyPingData), 0, (struct sockaddr*)&saddr, AddrLen);
++            if (nativeRtp) ariaPipeSend(nativeRtp, legacyPingData, sizeof(legacyPingData));
++            else sendto(rtpSocket, legacyPingData, sizeof(legacyPingData), 0, (struct sockaddr*)&saddr, AddrLen);
+         }
+
+@@ -102,5 +112,5 @@
+         int bytes = 0;
+         socklen_t size = sizeof(bytes);
+-        if (!getsockopt(rtpSocket, SOL_SOCKET, SO_RCVBUF, &bytes, &size) && bytes > 0) atomic_store(&ariaRcvbuf, bytes);
++        if (!nativeRtp && !getsockopt(rtpSocket, SOL_SOCKET, SO_RCVBUF, &bytes, &size) && bytes > 0) atomic_store(&ariaRcvbuf, bytes);
+     }
+
+@@ -112,5 +122,5 @@
+     buffer = NULL;
+
+-    if (setNonFatalRecvTimeoutMs(rtpSocket, UDP_RECV_POLL_TIMEOUT_MS) < 0) {
++    if (!nativeRtp && setNonFatalRecvTimeoutMs(rtpSocket, UDP_RECV_POLL_TIMEOUT_MS) < 0) {
+         // SO_RCVTIMEO failed, so use select() to wait
+         useSelect = true;
+@@ -280,5 +290,5 @@
+ static void ariaVideoReceiver(void* inbox) {
+     VideoReceiveThreadProc(inbox);
+-    if (inbox) ariaInboxClose(inbox);
++    if (inbox && inbox != nativeRtp) ariaInboxClose(inbox);
+ }
+
+@@ -344,7 +354,6 @@
+         firstFrameSocket = INVALID_SOCKET;
+     }
+-    if (rtpSocket != INVALID_SOCKET) {
+-        closeSocket(rtpSocket);
+-        rtpSocket = INVALID_SOCKET;
++    if (nativeRtp || rtpSocket != INVALID_SOCKET) {
++        releaseRtp();
+     }
+
+@@ -367,8 +376,10 @@
+     }
+
+-    rtpSocket = bindUdpSocket(RemoteAddr.ss_family, &LocalAddr, AddrLen,
++    if (StreamConfig.packetSize + MAX_RTP_HEADER_SIZE + sizeof(ENC_VIDEO_HEADER) <= 2048)
++        nativeRtp = ariaAttach(&RemoteAddr, VideoPortNumber, ARIA_VIDEO);
++    if (!nativeRtp) rtpSocket = bindUdpSocket(RemoteAddr.ss_family, &LocalAddr, AddrLen,
+                               RTP_RECV_PACKETS_BUFFERED * (StreamConfig.packetSize + MAX_RTP_HEADER_SIZE),
+                               SOCK_QOS_TYPE_VIDEO);
+-    if (rtpSocket == INVALID_SOCKET) {
++    if (!nativeRtp && rtpSocket == INVALID_SOCKET) {
+         VideoCallbacks.cleanup();
+         return LastSocketError();
+@@ -377,6 +388,6 @@
+     VideoCallbacks.start();
+
+-    void* inbox = NULL;
+-    if (ariaInboxOpen && ariaInboxRead && ariaInboxClose && RemoteAddr.ss_family == AF_INET &&
++    void* inbox = nativeRtp;
++    if (!nativeRtp && ariaInboxOpen && ariaInboxRead && ariaInboxClose && RemoteAddr.ss_family == AF_INET &&
+         ((struct sockaddr_in*)&RemoteAddr)->sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
+         StreamConfig.packetSize + MAX_RTP_HEADER_SIZE + sizeof(ENC_VIDEO_HEADER) <= 2048)
+@@ -384,7 +395,7 @@
+     err = PltCreateThread("VideoRecv", ariaVideoReceiver, inbox, &receiveThread);
+     if (err != 0) {
+-        if (inbox) ariaInboxClose(inbox);
++        if (inbox && inbox != nativeRtp) ariaInboxClose(inbox);
+         VideoCallbacks.stop();
+-        closeSocket(rtpSocket);
++        releaseRtp();
+         VideoCallbacks.cleanup();
+         return err;
+@@ -397,5 +408,5 @@
+             PltInterruptThread(&receiveThread);
+             PltJoinThread(&receiveThread);
+-            closeSocket(rtpSocket);
++            releaseRtp();
+             VideoCallbacks.cleanup();
+             return err;
+@@ -418,5 +429,5 @@
+                 PltJoinThread(&decoderThread);
+             }
+-            closeSocket(rtpSocket);
++            releaseRtp();
+             VideoCallbacks.cleanup();
+             return LastSocketError();
+@@ -438,5 +449,5 @@
+             PltJoinThread(&decoderThread);
+         }
+-        closeSocket(rtpSocket);
++        releaseRtp();
+         if (firstFrameSocket != INVALID_SOCKET) {
+             closeSocket(firstFrameSocket);
+--- a/src/ControlStream.c
++++ b/src/ControlStream.c
+@@ -1787,4 +1787,6 @@
+         }
+
++        extern void ariaControlAttach(ENetSocket, const ENetAddress*);
++        ariaControlAttach(client->socket, &remoteAddress);
+         client->intercept = ignoreDisconnectIntercept;
+
+--- a/enet/unix.c
++++ b/enet/unix.c
+@@ -615,7 +615,31 @@
+ extern int artemis_fast_udp_enet_wait(int fd, uint32_t* condition, uint32_t timeout_ms);
+
++#include "native-pipe.h"
++
++// Moonlight owns one control host. Other ENet hosts (including RTSP)
++// continue to use the OS. Attach before connect, detach after thread joins.
++static ENetSocket controlFd = ENET_SOCKET_NULL;
++static void* controlPipe;
++static ENetAddress controlPeer;
++
++void ariaControlAttach(ENetSocket fd, const ENetAddress* remote) {
++    if (controlPipe || remote->address.ss_family != AF_INET) return;
++    const struct sockaddr_in* peer = (const struct sockaddr_in*)&remote->address;
++    void* q = ariaAttach(&remote->address, ntohs(peer->sin_port), ARIA_CONTROL);
++    if (q) {
++        controlPeer = *remote;
++        controlFd = fd;
++        controlPipe = q;
++    }
++}
++
+ void
+ enet_socket_destroy (ENetSocket socket)
+ {
++    if (controlPipe && socket == controlFd) {
++        ariaInboxClose(controlPipe);
++        controlPipe = NULL;
++        controlFd = ENET_SOCKET_NULL;
++    }
+     if (socket != -1) {
+       artemis_fast_udp_unregister((int)socket);
+@@ -632,4 +656,15 @@
+ {
+     int sentLength;
++    if (controlPipe && socket == controlFd) {
++        unsigned char packet[4096];
++        size_t n = 0;
++        if (!peerAddress || !enet_address_equal((ENetAddress*)peerAddress, &controlPeer)) return -1;
++        for (size_t i = 0; i < bufferCount; i++) {
++            if (buffers[i].dataLength > sizeof(packet) - n) return -1;
++            if (buffers[i].dataLength) memcpy(packet+n, buffers[i].data, buffers[i].dataLength);
++            n += buffers[i].dataLength;
++        }
++        return ariaPipeSend(controlPipe, packet, n);
++    }
+
+     if (peerAddress != NULL && peerAddress->address.ss_family == AF_INET) {
+@@ -795,4 +830,10 @@
+ {
+     int recvLength;
++    if (controlPipe && socket == controlFd) {
++        if (bufferCount != 1 || buffers[0].dataLength > 0x7fffffff) return -1;
++        int n = ariaInboxRead(controlPipe, buffers[0].data, (int)buffers[0].dataLength, 0);
++        if (n > 0 && peerAddress) *peerAddress = controlPeer;
++        return n;
++    }
+
+     if (bufferCount >= 1) {
+@@ -931,4 +972,14 @@
+ enet_socket_wait (ENetSocket socket, enet_uint32 * condition, enet_uint32 timeout)
+ {
++    if (controlPipe && socket == controlFd) {
++        enet_uint32 flags = *condition & ENET_SOCKET_WAIT_SEND;
++        if (*condition & ENET_SOCKET_WAIT_RECEIVE) {
++            int ready = ariaPipeWait(controlPipe, flags ? 0 : timeout);
++            if (ready < 0) return -1;
++            if (ready) flags |= ENET_SOCKET_WAIT_RECEIVE;
++        }
++        *condition = flags;
++        return 0;
++    }
+     {
+         int fast = artemis_fast_udp_enet_wait((int)socket, (uint32_t*)condition, (uint32_t)timeout);
+--- a/stage/RtspConnection.c
++++ b/stage/RtspConnection.c
+@@ -398,4 +398,8 @@
+     int responseBufferSize;
+     int connectRetries;
++    void* pipe = NULL;
++    extern void* ariaRtspStart(uint16_t, const void*, size_t) __attribute__((weak));
++    extern int ariaRtspRead(void*, void*, size_t, uint32_t) __attribute__((weak));
++    extern void ariaRtspClose(void*) __attribute__((weak));
+
+     *error = -1;
+@@ -403,4 +407,11 @@
+     responseBuffer = NULL;
+     connectRetries = 0;
++
++    if (loopbackRtsp && ariaRtspStart && ariaRtspRead && ariaRtspClose) {
++        serializedMessage = sealRtspMessage(request, &messageLen);
++        if (serializedMessage == NULL) return false;
++        pipe = ariaRtspStart(RtspPortNumber, serializedMessage, messageLen);
++        if (pipe) goto Receive;
++    }
+
+     // Retry up to 10 seconds if we receive ECONNREFUSED errors from the host PC.
+@@ -427,8 +438,9 @@
+     } while (connectRetries++ < (RTSP_CONNECT_TIMEOUT_SEC * 1000) / RTSP_RETRY_DELAY_MS && !ConnectionInterrupted);
+     if (sock == INVALID_SOCKET) {
++        free(serializedMessage);
+         return ret;
+     }
+
+-    serializedMessage = sealRtspMessage(request, &messageLen);
++    if (!serializedMessage) serializedMessage = sealRtspMessage(request, &messageLen);
+     if (serializedMessage == NULL) {
+         closeSocket(sock);
+@@ -447,4 +459,5 @@
+     }
+
++Receive:
+     // Read the response until the server closes the connection
+     offset = 0;
+@@ -469,4 +482,18 @@
+         }
+
++        if (pipe) {
++            // Short bounded waits let cancellation interrupt a stalled peer.
++            int left = RTSP_RECEIVE_TIMEOUT_SEC * 1000;
++            do {
++                if (ConnectionInterrupted) { *error = EINTR; goto Exit; }
++                err = ariaRtspRead(pipe, &responseBuffer[offset], responseBufferSize - offset, 100);
++                left -= 100;
++            } while (err == -2 && left > 0);
++            if (err < 0) {
++                *error = err == -2 ? ETIMEDOUT : ECONNRESET;
++                goto Exit;
++            }
++            goto ProcessChunk;
++        }
+         pfd.fd = sock;
+         pfd.events = POLLIN;
+@@ -484,4 +511,5 @@
+
+         err = recv(sock, &responseBuffer[offset], responseBufferSize - offset, 0);
++ProcessChunk:
+         if (err < 0) {
+             // Error reading
+@@ -536,5 +564,6 @@
+     }
+
+-    closeSocket(sock);
++    if (pipe) ariaRtspClose(pipe);
++    else closeSocket(sock);
+     sock = INVALID_SOCKET;
+     return ret;

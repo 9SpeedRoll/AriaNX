@@ -7,6 +7,7 @@ use std::{
 };
 use tsnx_core::netstack::{NetError, Netstack, SockId};
 mod batch;
+mod rtsp;
 mod video;
 
 // Bounded metadata only. Never retain URLs, certificates or PINs.
@@ -150,7 +151,7 @@ impl Stream {
 }
 
 enum Listener {
-    Tcp(TcpListener),
+    Tcp(TcpListener, rtsp::Port),
     Udp {
         video: video::Port,
         socket: UdpSocket,
@@ -190,7 +191,7 @@ impl Relay {
                     Protocol::Tcp => {
                         let listener = TcpListener::bind(addr)?;
                         listener.set_nonblocking(true)?;
-                        Ok(Listener::Tcp(listener))
+                        Ok(Listener::Tcp(listener, rtsp::Port::register(m.local)))
                     }
                     Protocol::Udp => {
                         let socket = UdpSocket::bind(addr)?;
@@ -217,8 +218,9 @@ impl Relay {
     }
     fn release(&mut self, net: &mut Netstack, start: usize) {
         for (_, listener) in self.listeners.drain(start..) {
-            if let Listener::Udp { overlay, .. } = listener {
-                net.close(overlay);
+            match listener {
+                Listener::Udp { overlay, .. } => net.close(overlay),
+                Listener::Tcp(_, mut port) => port.stop(net),
             }
         }
     }
@@ -230,7 +232,7 @@ impl Relay {
         }
     }
     #[cfg(target_os = "horizon")]
-    fn listener_mask(&self) -> Option<u32> {
+    fn listener_mask(&self, skip: u32) -> Option<u32> {
         use std::os::fd::AsRawFd;
         extern "C" {
             fn artemis_tsnx_listener_mask(fds: *const i32, count: usize) -> i64;
@@ -239,25 +241,33 @@ impl Relay {
         if !(2..=fds.len()).contains(&self.listeners.len()) {
             return None;
         }
-        for (fd, (_, listener)) in fds.iter_mut().zip(&self.listeners) {
-            *fd = match listener {
-                Listener::Tcp(socket) => socket.as_raw_fd(),
+        let mut count = 0;
+        for (i, (_, listener)) in self.listeners.iter().enumerate() {
+            if skip & (1 << i) != 0 {
+                continue;
+            }
+            fds[count] = match listener {
+                Listener::Tcp(socket, _) => socket.as_raw_fd(),
                 Listener::Udp { socket, .. } => socket.as_raw_fd(),
             };
+            count += 1;
+        }
+        if count == 0 {
+            return Some(0);
         }
         // SAFETY: descriptors and their owners stay live for the zero-timeout poll.
-        let bits = unsafe { artemis_tsnx_listener_mask(fds.as_ptr(), self.listeners.len()) };
-        u32::try_from(bits).ok()
+        let bits = unsafe { artemis_tsnx_listener_mask(fds.as_ptr(), count) };
+        Some(expand_mask(u32::try_from(bits).ok()?, skip, self.listeners.len()))
     }
 
     // No loopback IPC or speculative socket reads between direct batches.
-    // Only drain a negotiated video port with a live, matching reader.
-    pub(super) fn deliver_video(&mut self, net: &mut Netstack) {
+    // Only drain negotiated ports with a live, matching reader.
+    pub(super) fn deliver_datagrams(&mut self, net: &mut Netstack) {
         for (mapping, listener) in &self.listeners {
             let Listener::Udp {
                 video,
                 overlay,
-                client: Some(dst),
+                client,
                 ..
             } = listener
             else {
@@ -266,7 +276,7 @@ impl Relay {
             if !net.readiness(*overlay).readable {
                 continue;
             }
-            if let Some(q) = video.receiver(dst.port()) {
+            if let Some(q) = video.native().or_else(|| video.receiver(client.as_ref()?.port())) {
                 q.drain(
                     net,
                     *overlay,
@@ -279,19 +289,41 @@ impl Relay {
     }
 
     pub fn pump(&mut self, net: &mut Netstack) {
+        let mut skip = 0u32;
+        for (i, (m, listener)) in self.listeners.iter().enumerate() {
+            if let Listener::Udp { video, overlay, .. } = listener {
+                if let Some(q) = video.native() {
+                    skip |= 1 << i;
+                    let remote = (self.host, m.remote).into();
+                    q.upstream(net, *overlay, remote, &mut self.buf, &mut self.stats);
+                    if net.readiness(*overlay).readable {
+                        q.drain(net, *overlay, remote, &mut self.buf, &mut self.stats);
+                    }
+                }
+            }
+        }
         #[cfg(target_os = "horizon")]
-        let mask = self.listener_mask();
+        let mask = self.listener_mask(skip);
         #[cfg(not(target_os = "horizon"))]
         let mask = None;
-        self.pump_ready(net, mask);
+        self.pump_remaining(net, mask, skip);
     }
 
+    #[cfg(test)]
     fn pump_ready(&mut self, net: &mut Netstack, mask: Option<u32>) {
+        self.pump_remaining(net, mask, 0);
+    }
+
+    fn pump_remaining(&mut self, net: &mut Netstack, mask: Option<u32>, skip: u32) {
         for (index, (m, listener)) in self.listeners.iter_mut().enumerate() {
+            if skip & (1 << index) != 0 {
+                continue;
+            }
             let ready = mask.map(|bits| bits & (1 << index) != 0);
             let remote = SocketAddr::from((self.host, m.remote));
             match listener {
-                Listener::Tcp(server) => {
+                Listener::Tcp(server, port) => {
+                    port.pump(net, remote, &mut self.buf[..16384]);
                     if self.streams.len() >= 16
                         || !ready.unwrap_or_else(|| readable(server) == Ok(true))
                     {
@@ -412,9 +444,22 @@ impl Relay {
     }
 }
 
+#[cfg(any(test, target_os = "horizon"))]
+fn expand_mask(mut bits: u32, skip: u32, count: usize) -> u32 {
+    let mut mask = 0;
+    for i in 0..count {
+        if skip & (1 << i) == 0 {
+            mask |= (bits & 1) << i;
+            bits >>= 1;
+        }
+    }
+    mask
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod native;
     use tsnx_core::time::Instant as Tick;
     fn stack(last: u8) -> Netstack {
         tsnx_core::rng::seed(&[last; 32]);
@@ -663,7 +708,7 @@ mod tests {
             for _ in 0..batch {
                 net.inject(video.clone());
             }
-            relay.deliver_video(&mut net);
+            relay.deliver_datagrams(&mut net);
             for _ in 0..batch {
                 // SAFETY: sole reader with a valid handle until close below.
                 assert_eq!(unsafe { video::tsnx_video_read(q, buf.as_mut_ptr(), 1024, 0) }, 1024);

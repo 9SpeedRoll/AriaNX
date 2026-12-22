@@ -6,7 +6,7 @@ use super::*;
 // short reads and fallback logic as a Switch. Actual IPC delays are unknown.
 fn desktop_batch(socket: &UdpSocket, buf: &mut [u8]) -> i32 {
     let mut count = 0;
-    for slot in buf.chunks_exact_mut(2048).take(VIDEO_BATCH) {
+    for slot in buf.as_chunks_mut::<2048>().0.iter_mut().take(VIDEO_BATCH) {
         match socket.recv_from(&mut slot[8..]) {
             Ok((len, SocketAddr::V4(src))) => {
                 slot[..4].copy_from_slice(&src.ip().octets());

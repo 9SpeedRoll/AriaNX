@@ -17,6 +17,30 @@
 extern const void *tsnx_video_open(uint16_t port, uint16_t client);
 extern int tsnx_video_read(const void *, uint8_t *, int, int);
 extern void tsnx_video_close(const void *);
+extern const void *tsnx_pipe_open(uint16_t, uint8_t);
+extern int tsnx_pipe_send(const void *, const uint8_t *, size_t);
+extern int tsnx_pipe_wait(const void *, uint32_t);
+extern void *tsnx_rtsp_start(uint16_t, const void *, size_t);
+extern int tsnx_rtsp_read(void *, void *, size_t, uint32_t);
+extern void tsnx_rtsp_close(void *);
+
+void *ariaRtspStart(uint16_t port, const void *data, size_t len) {
+    return tsnx_rtsp_start(port, data, len);
+}
+int ariaRtspRead(void *client, void *data, size_t len, uint32_t ms) {
+    return tsnx_rtsp_read(client, data, len, ms);
+}
+void ariaRtspClose(void *client) { tsnx_rtsp_close(client); }
+
+void *ariaPipeOpen(uint16_t port, uint8_t kind) {
+    return (void *)tsnx_pipe_open(port, kind);
+}
+int ariaPipeSend(const void *q, const void *data, size_t len) {
+    return tsnx_pipe_send(q, data, len);
+}
+int ariaPipeWait(const void *q, uint32_t ms) {
+    return tsnx_pipe_wait(q, ms);
+}
 
 void *ariaInboxOpen(int fd, uint16_t port) {
     struct sockaddr_in local = {0};
