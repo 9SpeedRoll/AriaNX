@@ -106,9 +106,6 @@ impl Panel {
                     let _ = updates.send_blocking(Update::Web(url.to_owned()));
                     Ok(Outcome::Stay)
                 }
-                Some(Effect::CheckUpdates) => {
-                    Err("Update checks are unavailable in this build.".into())
-                }
                 None => Ok(Outcome::Stay),
             },
             Self::Settings(menu, _) => {

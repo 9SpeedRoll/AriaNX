@@ -44,8 +44,6 @@ mod stream_probe;
 mod switch;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 mod switch_system;
-#[cfg(any(test, all(target_os = "horizon", feature = "switch-tls")))]
-mod updates;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 mod virtual_controls;
 

@@ -62,10 +62,8 @@
 
     </brls:Box>
     <brls:Box id="developer_extra" axis="column" width="100%" height="auto">
-    <brls:Header id="maintenance_header" title="Updates &amp; Logs" paddingTop="24"/>
-    <brls:DetailCell id="check_update"/>
+    <brls:Header id="maintenance_header" title="Logs" paddingTop="24"/>
     <brls:BooleanCell id="record_diag_logs"/>
-    <brls:DetailCell id="upload_logs"/>
     <brls:DetailCell id="clear_logs"/>
 
     </brls:Box>

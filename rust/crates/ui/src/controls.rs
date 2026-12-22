@@ -89,7 +89,6 @@ pub enum Field {
     ShowPerformance,
     DebugView,
     RenderTrace,
-    CheckUpdate,
     RecordLogs,
     UploadLogs,
     ClearLogs,

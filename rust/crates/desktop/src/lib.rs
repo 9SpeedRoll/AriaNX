@@ -357,9 +357,6 @@ fn about(ui: &mut Ui, console: &mut Console) -> Result<bool> {
             Some(Effect::Web(url)) if !ui.window.web(url) => {
                 notice = Some("Browser unavailable. Scan the QR code instead.".into())
             }
-            Some(Effect::CheckUpdates) => {
-                notice = Some("Update checks are unavailable in this build.".into())
-            }
             _ => {}
         }
     }

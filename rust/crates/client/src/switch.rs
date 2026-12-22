@@ -224,18 +224,6 @@ fn version() -> &'static str {
     option_env!("ARTEMIS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
-fn updates(library: &Library, executable: &std::path::Path, window: &mut Window) -> Result<bool> {
-    #[cfg(feature = "switch-tls")]
-    {
-        crate::updates::run(library, executable, version(), window)
-    }
-    #[cfg(not(feature = "switch-tls"))]
-    {
-        let _ = (library, executable, window);
-        Err("Update checks require TLS".into())
-    }
-}
-
 fn effect(
     effect: Effect,
     library: &mut Library,
@@ -254,7 +242,6 @@ fn effect(
             unsafe { ar_video_set_trace(enabled) };
             Ok(true)
         }
-        Effect::Action(artemis_ui::Field::CheckUpdate) => updates(library, executable, window),
         Effect::Restart => Err("Restart AriaNX-Rust to apply the change".into()),
         Effect::Connect(_) | Effect::Disconnect | Effect::ReconnectNetBird => {
             library.mesh_effect(&effect)?;
@@ -339,15 +326,6 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
                 // SAFETY: About supplies a fixed project URL. The applet borrows it synchronously.
                 if !unsafe { artemis_open_web(url.as_ptr()) } {
                     message = "Browser unavailable. Scan the QR code on another device.";
-                }
-            }
-            Some(Effect::CheckUpdates) => {
-                let source = ui
-                    .executable()
-                    .unwrap_or_else(|| std::path::Path::new(""))
-                    .to_owned();
-                if !updates(ui.library_mut(), &source, window)? {
-                    return Ok(false);
                 }
             }
             None => (),
@@ -515,12 +493,6 @@ fn record_pairing(ui: &mut Console, logging: Option<&Logging>) {
 }
 
 fn run(args: &[u8]) -> i32 {
-    // A directly launched updater backup can restore a missing primary even
-    // when the normal settings directory is unreadable.
-    #[cfg(feature = "switch-tls")]
-    if let Some(status) = crate::updates::recover_startup() {
-        return status;
-    }
     // First boot is independent of any other client. Migration is opt-in.
     let Ok(library) = Library::open(HOME) else {
         println!("Could not load AriaNX-Rust settings or profiles.\nB / +  Exit");

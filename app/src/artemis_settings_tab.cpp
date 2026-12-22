@@ -3,7 +3,6 @@
 #include <filesystem>
 
 #include "Settings.hpp"
-#include "SwitchAutoUpdater.hpp"
 #include "helper.hpp"
 #include "streaming/StreamProfileStore.hpp"
 
@@ -769,119 +768,12 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
 
     refreshRemoteAccessRows();
 
-
-    checkUpdate->setText("Check for Updates");
-    checkUpdate->setDetailText(fmt::format("v{}", APP_VERSION));
-    checkUpdate->registerClickAction([this](View*) {
-        if (updateBusy_)
-            return true;
-        updateBusy_ = true;
-        checkUpdate->setDetailText("Checking...");
-        auto aliveGuard = alive_;
-        artemis::updater::checkForUpdateAsync(
-            [this, aliveGuard](const artemis::updater::ReleaseList& info) {
-                if (!aliveGuard->load())
-                    return;
-                updateBusy_ = false;
-                if (!info.error.empty()) {
-                    checkUpdate->setDetailText("Check failed");
-                    auto* dlg = new brls::Dialog(
-                        fmt::format("Update check failed:\n{}", info.error));
-                    dlg->addButton("OK", [] {});
-                    dlg->open();
-                    return;
-                }
-                updateBusy_ = false;
-                checkUpdate->setDetailText(fmt::format("v{}", APP_VERSION));
-                artemis::updater::chooseVersion(info, [this, aliveGuard](const auto& info) {
-                    if (!*aliveGuard || updateBusy_) return;
-                    updateBusy_ = true;
-                    checkUpdate->setDetailText("Downloading 0%");
-                    artemis::updater::downloadAndInstallAsync(
-                        info,
-                        [this, aliveGuard](int pct) {
-                            if (aliveGuard->load()) {
-                                checkUpdate->setDetailText(
-                                    fmt::format("Downloading {}%", pct));
-                            }
-                        },
-                        [this, aliveGuard, tag = info.tag](
-                            const artemis::updater::InstallResult& res) {
-                            if (aliveGuard->load())
-                                updateBusy_ = false;
-                            if (!res.ok) {
-                                if (aliveGuard->load())
-                                    checkUpdate->setDetailText("Install failed");
-                                auto* errDlg = new brls::Dialog(fmt::format(
-                                    "Update install failed:\n{}", res.error));
-                                errDlg->addButton("OK", [] {});
-                                errDlg->open();
-                                return;
-                            }
-                            if (aliveGuard->load()) {
-                                checkUpdate->setDetailText(
-                                    fmt::format("Installed {}", tag));
-                            }
-                            auto* doneDlg = new brls::Dialog(fmt::format(
-                                "Installed {} to:\n{}\n\nRelaunch now?",
-                                tag, res.installedPath));
-                            doneDlg->addButton("Later", [] {});
-                            doneDlg->addButton(
-                                "Relaunch",
-                                [path = res.installedPath]() {
-                                    if (!artemis::updater::relaunchUpdatedNro(
-                                            path)) {
-                                        auto* manualDlg = new brls::Dialog(
-                                            "Update installed. Please restart "
-                                            "AriaNX manually.");
-                                        manualDlg->addButton("OK", [] {});
-                                        manualDlg->open();
-                                    }
-                                });
-                            doneDlg->open();
-                        });
-                });
-            });
-        return true;
-    });
-
     recordDiagLogs->init(
         "Record Diagnostic Logs", Settings::instance().record_diag_logs(),
         [](bool value) {
             Settings::instance().set_record_diag_logs(value);
             Settings::instance().save();
         });
-
-    uploadLogs->setText("Push Diagnostic Logs");
-    uploadLogs->setDetailText("stream_diag + vpn");
-    uploadLogs->registerClickAction([this](View*) {
-        if (uploadBusy_)
-            return true;
-        uploadBusy_ = true;
-        uploadLogs->setDetailText("Uploading...");
-        auto aliveGuard = alive_;
-        artemis::updater::uploadDiagnosticLogsAsync(
-            [this, aliveGuard](const artemis::updater::LogUploadResult& res) {
-                if (!aliveGuard->load())
-                    return;
-                uploadBusy_ = false;
-                if (!res.ok) {
-                    uploadLogs->setDetailText("Upload failed");
-                    auto* dlg = new brls::Dialog(
-                        fmt::format("Log upload failed:\n{}", res.error));
-                    dlg->addButton("OK", [] {});
-                    dlg->open();
-                    return;
-                }
-                uploadLogs->setDetailText(
-                    fmt::format("Uploaded #{}", res.issueNumber));
-                auto* dlg = new brls::Dialog(fmt::format(
-                    "Diagnostic logs uploaded as issue #{}.", res.issueNumber));
-                dlg->addButton("OK", [] {});
-                dlg->open();
-            });
-        return true;
-    });
 
     clearLogs->setText("Clear Diagnostic Logs");
     clearLogs->setDetailText("Delete local logs");
@@ -919,9 +811,7 @@ ArtemisSettingsTab::ArtemisSettingsTab() {
     netbirdIceStatus->removeFromSuperView(true);
     tailscaleBackendStatus->removeFromSuperView(true);
     maintenanceHeader->removeFromSuperView(true);
-    checkUpdate->removeFromSuperView(true);
     recordDiagLogs->removeFromSuperView(true);
-    uploadLogs->removeFromSuperView(true);
     clearLogs->removeFromSuperView(true);
 #endif
 

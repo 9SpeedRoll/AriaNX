@@ -14,7 +14,6 @@ pub fn nro_author(field: &[u8]) -> Option<&'static str> {
 const PAGE: u64 = 0x1000;
 const MIN_PROGRAM: u64 = 3 * PAGE;
 const NACP_SIZE: u64 = 0x4000;
-pub(crate) const MIN_NRO: u64 = MIN_PROGRAM + 0x38 + NACP_SIZE;
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid NRO layout")

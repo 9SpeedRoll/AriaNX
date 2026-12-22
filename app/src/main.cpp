@@ -47,7 +47,6 @@ unsigned int sceLibcHeapSize             = 24 * 1024 * 1024;
 #include "DiscoverManager.hpp"
 #include "MoonlightSession.hpp"
 #include "Settings.hpp"
-#include "SwitchAutoUpdater.hpp"
 #include "SwitchMoonlightSessionDecoderAndRenderProvider.hpp"
 #if defined(__SWITCH__) && (defined(ENABLE_NETBIRD) || defined(ENABLE_WIREGUARD) || defined(ENABLE_TAILSCALE))
 #include "vpn/WireGuardManager.hpp"
@@ -109,7 +108,6 @@ void preferSwitchCore(int ordinal) {
 int main(int argc, char* argv[]) {
     // Enable recording for Twitter memes
 #ifdef __SWITCH__
-    artemis::updater::setCurrentNroPath(argc > 0 ? argv[0] : nullptr);
     appletInitializeGamePlayRecording();
     appletSetWirelessPriorityMode(AppletWirelessPriorityMode_OptimizedForWlan);
 

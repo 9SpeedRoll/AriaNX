@@ -9,7 +9,6 @@ use artemis_update::APP_AUTHOR;
 pub enum Effect {
     Back,
     Web(&'static str),
-    CheckUpdates,
 }
 
 // Keep XITRIX first. These are attribution links, never update sources.
@@ -32,7 +31,10 @@ const LINKS: [(&str, &str); 9] = [
         "https://github.com/derflacco/moonlight-android",
     ),
     ("Nonary / Vibepollo", "https://github.com/Nonary/Vibepollo"),
-    ("9SpeedRoll / AriaNX", "https://github.com/9SpeedRoll/AriaNX"),
+    (
+        "9SpeedRoll / AriaNX",
+        "https://github.com/9SpeedRoll/AriaNX",
+    ),
     ("about/link_patreon", "https://www.patreon.com/xitrix"),
     (
         "about/link_gbatemp",
@@ -40,33 +42,20 @@ const LINKS: [(&str, &str); 9] = [
     ),
 ];
 
-// Older language files still identify this fork as the upstream app and do
-// not have an updater label. Keep credits separate from the actual publisher.
-fn labels(code: &str) -> (&'static str, &'static str) {
+// Older language files still identify this fork as the upstream app.
+fn summary_for(code: &str) -> &'static str {
     match code {
-        "de" => ("Nach Updates suchen", "PC-Spiele auf die Switch streamen"),
-        "es" => (
-            "Buscar actualizaciones",
-            "Transmite juegos del PC a la Switch",
-        ),
-        "fr" => (
-            "Rechercher des mises à jour",
-            "Diffusez les jeux du PC sur la Switch",
-        ),
-        "it" => (
-            "Cerca aggiornamenti",
-            "Trasmetti i giochi dal PC alla Switch",
-        ),
-        "ja" => ("更新を確認", "PC ゲームを Switch にストリーミング"),
-        "ko" => ("업데이트 확인", "PC 게임을 Switch로 스트리밍"),
-        "pt-BR" => (
-            "Verificar atualizações",
-            "Transmita jogos do PC para o Switch",
-        ),
-        "ru" => ("Проверить обновления", "Трансляция игр с ПК на Switch"),
-        "zh-Hans" => ("检查更新", "将电脑游戏串流到 Switch"),
-        "zh-Hant" => ("檢查更新", "將電腦遊戲串流到 Switch"),
-        _ => ("Check for updates", "Stream games from your PC to Switch"),
+        "de" => "PC-Spiele auf die Switch streamen",
+        "es" => "Transmite juegos del PC a la Switch",
+        "fr" => "Diffusez les jeux du PC sur la Switch",
+        "it" => "Trasmetti i giochi dal PC alla Switch",
+        "ja" => "PC ゲームを Switch にストリーミング",
+        "ko" => "PC 게임을 Switch로 스트리밍",
+        "pt-BR" => "Transmita jogos do PC para o Switch",
+        "ru" => "Трансляция игр с ПК на Switch",
+        "zh-Hans" => "将电脑游戏串流到 Switch",
+        "zh-Hant" => "將電腦遊戲串流到 Switch",
+        _ => "Stream games from your PC to Switch",
     }
 }
 
@@ -89,7 +78,7 @@ fn text(label: impl Into<String>) -> Row {
 
 impl About {
     pub fn new(catalog: &Catalog, version: &str) -> Self {
-        Self::branded(catalog, version, "AriaNX-Rust", labels(catalog.code()).1)
+        Self::branded(catalog, version, "AriaNX-Rust", summary_for(catalog.code()))
     }
 
     pub fn aria(catalog: &Catalog, version: &str) -> Self {
@@ -102,7 +91,6 @@ impl About {
     }
 
     fn branded(catalog: &Catalog, version: &str, name: &str, summary: &str) -> Self {
-        let (updates, _) = labels(catalog.code());
         let title = format!(
             "{name} v{}   /   {APP_AUTHOR}",
             version.trim_start_matches('v')
@@ -126,7 +114,6 @@ impl About {
             .map(|(key, _)| Row::new(catalog.get(key)))
             .collect();
         let about = vec![
-            Row::new(updates),
             text(summary),
             text(format!("{name}  ·  {APP_AUTHOR}")),
             text("Apollo  ·  Sunshine  ·  Vibepollo"),
@@ -181,7 +168,7 @@ impl About {
         page
     }
 
-    /// The host application runs web and update effects. Keep the selected
+    /// The host application runs web effects. Keep the selected
     /// project's QR visible if its browser applet cannot be opened.
     pub fn input(&mut self, action: Action) -> Option<Effect> {
         match action {
@@ -200,7 +187,6 @@ impl About {
                 if matches!(action, Action::Activate(_)) && !row.disabled {
                     return match self.tab {
                         0 => Some(Effect::Web(LINKS.get(i)?.1)),
-                        1 if i == 0 => Some(Effect::CheckUpdates),
                         _ => None,
                     };
                 }
@@ -225,7 +211,7 @@ mod tests {
         assert!(page.title.starts_with("Aria v1.0 "));
         assert!(page.rows[0].label.starts_with("XITRIX"));
         ui.input(Action::Tab(1));
-        assert!(ui.display().rows[2].label.starts_with("Aria  "));
+        assert!(ui.display().rows[1].label.starts_with("Aria  "));
     }
     #[test]
     fn bundled_languages_keep_the_fork_publisher_and_upstream_credits() {
@@ -243,7 +229,7 @@ mod tests {
             );
             ui.input(Action::Buttons(R));
             assert_eq!(ui.display().tab, 1);
-            assert_eq!(ui.input(Action::Activate(0)), Some(Effect::CheckUpdates));
+            assert_eq!(ui.input(Action::Activate(0)), None);
             assert_eq!(ui.input(Action::Activate(2)), None);
             ui.input(Action::Tab(2));
             let credits = ui.display();

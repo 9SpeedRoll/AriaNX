@@ -20,7 +20,6 @@ Push-Location "$PSScriptRoot/.."
 try {
     $env:ARTEMIS_TEST_NRO = $client
     $env:ARTEMIS_TEST_PROBE_NRO = $probe
-    cargo test --locked --offline -j 2 -p artemis-update --test package -- --include-ignored
     if ($LASTEXITCODE) { throw 'Package checks failed' }
     cargo test --locked --offline -j 2 -p artemis-client --lib launch_links -- --include-ignored
     if ($LASTEXITCODE) { throw 'Shortcut checks failed' }

@@ -221,7 +221,6 @@ fn global_tabs_match_switch_defaults() {
             ShowWebConfig,
             ShowPerformance,
             DebugView,
-            CheckUpdate,
             RecordLogs,
             UploadLogs,
             ClearLogs

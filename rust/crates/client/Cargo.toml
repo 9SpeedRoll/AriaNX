@@ -49,7 +49,7 @@ switch-queued-prep = ["artemis-playback/switch-queued-prep"]
 switch-adaptive-reserve = []
 stream-hud = ["dep:artemis-playback"]
 switch-remote = ["artemis-remote/switch-wireguard", "artemis-remote/switch-netbird"]
-switch-tls = ["artemis-transport/switch-tls", "artemis-update/network", "artemis-diagnostics/upload"]
+switch-tls = ["artemis-transport/switch-tls", "artemis-diagnostics/upload"]
 native-stream = ["artemis-stream/native"]
 test-switch-transport = ["artemis-transport/test-switch-transport"]
 test-switch-rtsp = ["native-stream", "switch-remote", "artemis-stream/test-switch-rtsp"]
@@ -68,7 +68,6 @@ socket2 = { version = "0.6.7", features = ["all"] }
 
 [target.'cfg(not(target_os = "horizon"))'.dev-dependencies]
 artemis-playback = { path = "../playback" }
-artemis-update = { path = "../update", features = ["network"] }
 aes = "0.9"
 x509-cert = "0.3"
 rsa = { version = "0.10", features = ["pkcs1v15"] }

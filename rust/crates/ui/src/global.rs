@@ -395,15 +395,7 @@ impl<'a> SettingsPage<'a> {
                 Control::Toggle(g.render_trace),
             ),
         ]);
-        screen.section(Some(L("Updates & Logs"))).extend([
-            Row::action(CheckUpdate, L("Check for Updates")).with_detail(Some(
-                crate::Label::Value(format!(
-                    "v{}",
-                    option_env!("ARTEMIS_VERSION")
-                        .unwrap_or(env!("CARGO_PKG_VERSION"))
-                        .trim_start_matches('v')
-                )),
-            )),
+        screen.section(Some(L("Logs"))).extend([
             Row::new(
                 RecordLogs,
                 L("Record Diagnostic Logs"),
@@ -505,7 +497,7 @@ impl<'a> SettingsPage<'a> {
                 g.render_trace = v;
                 return Ok(Effect::RenderTrace(v));
             }
-            (CheckUpdate | UploadLogs | ClearLogs, Activate) => return Ok(Effect::Action(field)),
+            (UploadLogs | ClearLogs, Activate) => return Ok(Effect::Action(field)),
             (Zoom | PanX | PanY, Slide(v)) => {
                 if field == Zoom {
                     z.zoom = 1. + 3. * v;

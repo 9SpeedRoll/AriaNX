@@ -19,10 +19,8 @@ class AboutTab : public brls::Box {
 
   private:
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
-    bool updateBusy = false;
 
     BRLS_BIND(brls::Header, versionLabel, "version_label");
-    BRLS_BIND(brls::DetailCell, checkUpdate, "check_update");
     BRLS_BIND(LinkCell, github, "github");
     BRLS_BIND(LinkCell, moonlightSwitch, "moonlight_switch");
     BRLS_BIND(LinkCell, apollo, "apollo");

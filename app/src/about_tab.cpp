@@ -1,5 +1,4 @@
 #include "about_tab.hpp"
-#include "SwitchAutoUpdater.hpp"
 #include <fmt/core.h>
 
 #include <utility>
@@ -23,94 +22,6 @@ AboutTab::AboutTab() {
 
     versionLabel->setSubtitle(fmt::format(
         fmt::runtime("about/version"_i18n), APP_VERSION));
-
-#ifdef __SWITCH__
-    checkUpdate->setText("Check for Updates");
-    checkUpdate->setDetailText(fmt::format("v{}", APP_VERSION));
-    checkUpdate->registerClickAction([this](View*) {
-        if (updateBusy) {
-            return true;
-        }
-        updateBusy = true;
-        checkUpdate->setDetailText("Checking...");
-        auto aliveGuard = alive;
-
-        artemis::updater::checkForUpdateAsync(
-            [this, aliveGuard](const artemis::updater::ReleaseList& info) {
-                if (!*aliveGuard) {
-                    return;
-                }
-                if (!info.error.empty()) {
-                    updateBusy = false;
-                    checkUpdate->setDetailText("Check failed");
-                    auto* dlg = new brls::Dialog(
-                        fmt::format("Update check failed:\n{}", info.error));
-                    dlg->addButton("OK", [] {});
-                    dlg->open();
-                    return;
-                }
-                updateBusy = false;
-                checkUpdate->setDetailText(fmt::format("v{}", APP_VERSION));
-                artemis::updater::chooseVersion(info, [this, aliveGuard](const auto& info) {
-                    if (!*aliveGuard || updateBusy) return;
-                    updateBusy = true;
-                    checkUpdate->setDetailText("Downloading 0%");
-                    artemis::updater::downloadAndInstallAsync(
-                        info,
-                        [this, aliveGuard](int pct) {
-                            if (*aliveGuard) {
-                                checkUpdate->setDetailText(
-                                    fmt::format("Downloading {}%", pct));
-                            }
-                        },
-                        [this, aliveGuard, tag = info.tag](
-                            const artemis::updater::InstallResult& res) {
-                            if (*aliveGuard) {
-                                updateBusy = false;
-                            }
-                            if (!res.ok) {
-                                if (*aliveGuard) {
-                                    checkUpdate->setDetailText("Install failed");
-                                }
-                                auto* errDlg = new brls::Dialog(fmt::format(
-                                    "Update install failed:\n{}", res.error));
-                                errDlg->addButton("OK", [] {});
-                                errDlg->open();
-                                return;
-                            }
-
-                            if (*aliveGuard) {
-                                checkUpdate->setDetailText(
-                                    fmt::format("Installed {}", tag));
-                            }
-                            auto* doneDlg = new brls::Dialog(fmt::format(
-                                "Installed {} to:\n{}\n\n"
-                                "Relaunch now to load the new version?",
-                                tag, res.installedPath));
-                            doneDlg->addButton("Later", [] {});
-                            doneDlg->addButton(
-                                "Relaunch",
-                                [path = res.installedPath]() {
-                                    if (!artemis::updater::relaunchUpdatedNro(
-                                            path)) {
-                                        auto* manualDlg = new brls::Dialog(
-                                            "Update installed, but your loader "
-                                            "does not support auto-relaunch.\n"
-                                            "Please close and reopen Artemis "
-                                            "Switch manually.");
-                                        manualDlg->addButton("OK", [] {});
-                                        manualDlg->open();
-                                    }
-                                });
-                            doneDlg->open();
-                        });
-                });
-            });
-        return true;
-    });
-#else
-    checkUpdate->setVisibility(brls::Visibility::GONE);
-#endif
 
     std::string githubLink = "https://github.com/9SpeedRoll/AriaNX";
     github->addGestureRecognizer(new TapGestureRecognizer(github));

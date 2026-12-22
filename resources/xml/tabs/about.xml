@@ -30,10 +30,6 @@
                 title="@i18n/about/title"
                 paddingTop="40"/>
 
-            <brls:DetailCell
-                id="check_update"
-                marginTop="12"/>
-
             <brls:Label
                 width="100%"
                 height="auto"

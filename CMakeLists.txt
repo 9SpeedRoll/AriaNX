@@ -750,24 +750,6 @@ elseif (PLATFORM_PSV)
         )
     endif()
 elseif (PLATFORM_SWITCH)
-    set(ARTEMIS_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
-    set(ARTEMIS_UPDATE_TOKEN_HEADER "${ARTEMIS_GENERATED_INCLUDE_DIR}/UpdateTokenConfig.hpp")
-    set(_artemis_token_arg)
-    if (DEFINED ARTEMIS_UPDATE_TOKEN AND NOT "${ARTEMIS_UPDATE_TOKEN}" STREQUAL "")
-        set(_artemis_token_arg --token "${ARTEMIS_UPDATE_TOKEN}")
-    endif ()
-    execute_process(
-        COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_update_token_header.py"
-                --out "${ARTEMIS_UPDATE_TOKEN_HEADER}"
-                --env-file "${CMAKE_CURRENT_SOURCE_DIR}/.env.updater.local"
-                ${_artemis_token_arg}
-        RESULT_VARIABLE _artemis_token_rc)
-    if (NOT _artemis_token_rc EQUAL 0)
-        message(FATAL_ERROR "Failed to generate UpdateTokenConfig.hpp (rc=${_artemis_token_rc})")
-    endif ()
-    unset(_artemis_token_arg)
-    target_include_directories(${PROJECT_NAME} PRIVATE "${ARTEMIS_GENERATED_INCLUDE_DIR}")
-
     if (USE_DEKO3D)
         gen_dksh("${PROJECT_RESOURCES}/shaders")
     endif ()

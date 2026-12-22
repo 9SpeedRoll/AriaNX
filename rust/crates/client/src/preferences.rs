@@ -2030,10 +2030,10 @@ mod tests {
         t.lib.settings.stream.swap_ui_ab = true;
         let mut p = Preferences::settings(&t.lib).unwrap();
         t.stay(&mut p, &[R, R, R, R]);
-        t.focus(&mut p, Field::CheckUpdate);
+        t.focus(&mut p, Field::ClearLogs);
         assert_eq!(
             t.send(&mut p, B).unwrap(),
-            Outcome::Effect(Effect::Action(Field::CheckUpdate))
+            Outcome::Effect(Effect::Action(Field::ClearLogs))
         );
         assert_eq!(t.send(&mut p, A).unwrap(), Outcome::Close);
     }

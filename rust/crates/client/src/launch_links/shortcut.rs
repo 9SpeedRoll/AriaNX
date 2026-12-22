@@ -472,7 +472,7 @@ mod tests {
         }
         let mut nacp = vec![0; NACP];
         nacp[..MAIN_TITLE.len()].copy_from_slice(MAIN_TITLE.as_bytes());
-        nacp[0x200..0x20a].copy_from_slice(b"9SpeedRoll\0");
+        nacp[0x200..0x20b].copy_from_slice(b"9SpeedRoll\0");
         nacp[0x3060..0x3065].copy_from_slice(b"1.0.0");
         bytes.extend_from_slice(&nacp);
         bytes.extend_from_slice(b"romfs!!");

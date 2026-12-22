@@ -161,57 +161,6 @@ fn live_drag_redraws_in_place_and_saves_the_last_value() {
 }
 
 #[test]
-fn update_check_uses_same_window_before_returning_to_touch_input() {
-    let mut fixture = Test::new("runner-effect");
-    let mut menu = developer_settings(&fixture.lib);
-    let i = menu
-        .display()
-        .rows
-        .iter()
-        .position(|r| r.label == "Check for Updates")
-        .unwrap();
-    let mut w = FakeWindow::new([Action::Activate(i), Action::Tab(0), Action::Back]);
-    w.resized.set(true);
-    let original = std::ptr::from_ref(&w);
-    let mut effects = Vec::new();
-    assert!(drive(
-        &mut menu,
-        &mut fixture.lib,
-        &mut w,
-        None,
-        &mut |effect, _, screen| {
-            assert!(screen.graphics);
-            assert!(std::ptr::eq(original, screen));
-            effects.push(effect);
-            Ok(true)
-        }
-    )
-    .unwrap());
-    assert_eq!(effects, [Effect::Action(Field::CheckUpdate)]);
-    assert!(w.graphics);
-    assert_eq!(w.writes.get(), 0);
-    assert_eq!(w.frames.len(), 4);
-    assert!(w.frames.last().unwrap().starts_with("Video"));
-
-    let mut menu = developer_settings(&fixture.lib);
-    let mut w = FakeWindow::new([Action::Activate(i)]);
-    let home = fixture.lib.home().to_owned();
-    assert!(!drive(
-        &mut menu,
-        &mut fixture.lib,
-        &mut w,
-        None,
-        &mut |effect, lib, _| {
-            assert_eq!(effect, Effect::Action(Field::CheckUpdate));
-            assert_eq!(lib.home(), home);
-            Ok(false)
-        }
-    )
-    .unwrap());
-    assert!(w.graphics);
-}
-
-#[test]
 fn applet_errors_keep_the_window_and_detached_console_writes_are_blocked() {
     let mut fixture = Test::new("runner-exit");
     for detached in [true, false] {
