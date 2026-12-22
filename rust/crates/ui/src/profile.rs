@@ -88,15 +88,7 @@ impl ProfileEditor {
         stream.add(rows, stream::CUSTOM);
         stream.add(
             rows,
-            &[
-                NativeScale,
-                Hardware,
-                Codec,
-                Hdr,
-                DecoderThreads,
-                Bitrate,
-                FullRange,
-            ],
+            &[NativeScale, Hardware, Codec, Hdr, DecoderThreads, Bitrate],
         );
 
         let rows = screen.section(Some(K("artemis/settings/profile_section_presentation")));
@@ -121,14 +113,7 @@ impl ProfileEditor {
         );
         let rows = screen.section(Some(K("artemis/settings/profile_section_stream")));
         stream.add(rows, &[Sops, TerminateApp]);
-        stream.add(
-            screen.section(Some(Label::Frontend("Frame pacing"))),
-            stream::PACING,
-        );
-        stream.add(
-            screen.section(Some(Label::Frontend("Network"))),
-            stream::NETWORK,
-        );
+        stream.add(rows, stream::ADVANCED);
 
         let rows = screen.section(Some(K("artemis/settings/profile_section_controller")));
         rows.push(Row::choice(

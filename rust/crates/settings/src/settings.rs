@@ -119,7 +119,6 @@ impl Settings {
             result.mapping_layouts = doc.mapping_layouts;
             result.extra = doc.extra;
             result.extra_settings = doc.settings;
-            result.extra_settings.remove("rust_soup");
             // Explicitly clearing a combo must not resurrect an old value.
             result.extra_settings.remove("overlay_buttons");
             if result
