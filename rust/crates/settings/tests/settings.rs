@@ -365,3 +365,22 @@ fn newer_profiles_are_rejected_before_mutation() {
         .is_err());
     assert_eq!(store, before);
 }
+
+#[test]
+fn fresh_global_uses_balanced_and_explicit_pacing_survives_reload() {
+    let dir = std::env::temp_dir().join(format!("artemis-pacing-{}", std::process::id()));
+    let mut s = Settings::load(&dir).unwrap();
+    assert_eq!(s.stream.pacing_preset(), PacingPreset::Balanced);
+    for mode in [
+        PacingPreset::Balanced,
+        PacingPreset::Extreme,
+        PacingPreset::LowLatency,
+        PacingPreset::Smooth,
+    ] {
+        s.stream.set_pacing_preset(mode);
+        s.save(&dir).unwrap();
+        s = Settings::load(&dir).unwrap();
+        assert_eq!(s.stream.pacing_preset(), mode);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
