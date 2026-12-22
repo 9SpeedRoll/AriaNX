@@ -487,6 +487,21 @@ impl Overlay {
         use Action::*;
         if let Some(page) = &self.results {
             let mut rows = Vec::new();
+            for (i, mode) in page.columns.iter().take(page.details.len()).enumerate() {
+                rows.push(row(
+                    ModeDetails(i),
+                    &mode[0],
+                    if self.detail == Some(i) {
+                        "Viewing"
+                    } else {
+                        "Details"
+                    },
+                ));
+            }
+            if self.detail.is_some() {
+                rows.push(row(Results, "Back to comparison", ""));
+                return rows;
+            }
             if page.kind != crate::ResultKind::Current {
                 rows.push(row(OlderRun, "Older run", ""));
                 rows.push(row(NewerRun, "Newer run", ""));

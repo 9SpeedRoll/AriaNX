@@ -1870,6 +1870,16 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
     let latest = r.menu.model.results.as_ref().unwrap();
     assert_eq!(latest.columns[2][0], "Balanced");
     let stamp = latest.stamp;
+    for (i, mode) in artemis_settings::PacingPreset::ALL.iter().enumerate() {
+        r.activate(Action::ModeDetails(i));
+        let detail = r.menu.model.active_result().unwrap();
+        assert!(detail.heading.starts_with(mode.label()));
+        assert_eq!(detail.columns[3][0], "Pipeline");
+        assert!(r.menu.worker.is_none());
+        assert_eq!(r.menu.effective_pacing(), original);
+    }
+    r.press(B);
+    assert_eq!(r.menu.model.active_result().unwrap().details.len(), 4);
     r.activate(Action::OlderRun);
     r.wait_job();
     assert_eq!(r.menu.model.results.as_ref().unwrap().stamp, 9);

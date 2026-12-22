@@ -14,7 +14,7 @@ struct Saved {
 struct Run {
     preset: String,
     fresh: Fresh,
-    report: Report,
+    report: serde_json::Value,
 }
 #[derive(Deserialize)]
 struct Fresh {
@@ -28,11 +28,6 @@ struct Fresh {
 struct Report {
     profile: Profile,
     stats: Stats,
-    summary: Summary,
-}
-#[derive(Deserialize)]
-struct Summary {
-    network_drop_percent: f64,
 }
 #[derive(Deserialize)]
 struct Profile {
@@ -49,7 +44,8 @@ struct Stats {
 
 impl Saved {
     fn page(self, stamp: u64) -> Option<ResultPage> {
-        let first = &self.runs[0].report;
+        let first = Report::deserialize(&self.runs[0].report).ok()?;
+        let mut details = Vec::with_capacity(4);
         let p = &first.profile;
         let fps = p.fps.clamp(1, 60);
         let cutoff = 1500. / fps as f64;
@@ -61,7 +57,18 @@ impl Saved {
                 return None;
             }
             let f = &r.fresh;
-            let lost = r.report.summary.network_drop_percent;
+            let lost = r.report["summary"]["network_drop_percent"].as_f64()?;
+            let mut detail = single(&r.report, stamp, ResultKind::Detail)?;
+            detail.heading = format!(
+                "{}   ·   {}",
+                r.preset,
+                r.report["stats"]["captured_at"].as_str()?.replace('T', " ")
+            );
+            detail.notes[1] = format!(
+                "{}   ·   {:.1} fresh FPS   ·   {:.1} ms p99 gap",
+                r.preset, f.fps, f.gap_ms_p99
+            );
+            details.push(detail.into());
             let hits = f
                 .hitches
                 .or_else(|| (fps == 60).then_some(f.gaps_over_25ms));
@@ -135,6 +142,7 @@ impl Saved {
             }),
         ];
         Some(ResultPage {
+            details,
             kind: ResultKind::Comparison,
             stamp,
             heading,
@@ -224,6 +232,7 @@ fn single(report: &serde_json::Value, stamp: u64, kind: ResultKind) -> Option<Re
         format!("CPU / GPU / memory    {} MHz", clocks.join(" / ")),
     ];
     Some(ResultPage {
+        details: Vec::new(),
         kind,
         stamp,
         heading,
@@ -344,6 +353,7 @@ fn saved_hardware_comparisons() {
     let mut current = None;
     while let Some(page) = read(&dir, ResultKind::Comparison, current, -1).unwrap() {
         assert!(current.is_none_or(|stamp| page.stamp < stamp));
+        assert_eq!(page.details.len(), 4);
         println!("{} | {} | {}", page.heading, page.notes[0], page.notes[1]);
         current = Some(page.stamp);
     }

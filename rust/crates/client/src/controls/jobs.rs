@@ -115,6 +115,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             Job::History(direction, rx) => {
                 if self.model.page() == Page::Performance
                     && (direction == 0 || self.model.results.is_some())
+                    && !self
+                        .model
+                        .active_result()
+                        .is_some_and(|p| p.kind == artemis_overlay::ResultKind::Detail)
                 {
                     match rx.try_recv() {
                         Ok(page) => self.model.results = Some(page.into()),

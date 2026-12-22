@@ -259,10 +259,10 @@ impl Hud {
         let log_changed = (self.dirty || self.log.enabled() != live.logs)
             && self.log.update(live.logs, &self.sample);
         let results = overlay
-            .results
-            .as_ref()
+            .active_result()
             .filter(|_| next == View::Performance);
-        let page_changed = self.results.as_ref().map(|r| r.stamp) != results.map(|r| r.stamp);
+        let page_changed = self.results.as_ref().map(std::sync::Arc::as_ptr)
+            != results.map(std::sync::Arc::as_ptr);
         if page_changed {
             self.results = results.cloned();
         }
@@ -526,7 +526,11 @@ impl Hud {
                 MUTED,
                 false,
                 if single {
-                    "Use Compare all 4 modes for individual frame gaps."
+                    if page.kind == artemis_overlay::ResultKind::Detail {
+                        "The comparison table uses individual frames for FPS and gaps."
+                    } else {
+                        "Use Compare all 4 modes for individual frame gaps."
+                    }
                 } else {
                     "Lost = network frame drops. Conditions can vary by mode."
                 },
@@ -946,6 +950,7 @@ mod tests {
             for stamp in [8, 7, 8] {
                 overlay.results = Some(
                     artemis_overlay::ResultPage {
+                        details: Vec::new(),
                         kind: artemis_overlay::ResultKind::Comparison,
                         stamp,
                         heading: stamp.to_string(),

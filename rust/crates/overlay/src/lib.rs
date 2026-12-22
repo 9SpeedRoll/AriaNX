@@ -110,6 +110,7 @@ pub enum Action {
     Results,
     ViewBenchmark,
     BenchmarkHistory,
+    ModeDetails(usize),
     OlderRun,
     NewerRun,
     StartBenchmark,
@@ -262,6 +263,7 @@ impl ComparisonStatus {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ResultKind {
+    Detail,
     Comparison,
     Benchmark,
     Current,
@@ -269,6 +271,7 @@ pub enum ResultKind {
 
 /// One results page, formatted on the file worker.
 pub struct ResultPage {
+    pub details: Vec<std::sync::Arc<ResultPage>>,
     pub kind: ResultKind,
     pub stamp: u64,
     pub heading: String,
@@ -278,6 +281,7 @@ pub struct ResultPage {
 }
 
 pub struct Overlay {
+    detail: Option<usize>,
     pub results: Option<std::sync::Arc<ResultPage>>,
     live: Live,
     pointer: PointerMemory,
@@ -362,6 +366,7 @@ impl Overlay {
             slot: 0,
             diagnostics: None,
             comparison_status: ComparisonStatus::Idle,
+            detail: None,
             results: None,
             benchmark: Benchmark::default(),
             metrics: None,
@@ -408,6 +413,7 @@ impl Overlay {
         if !matches!(self.page, Page::Mouse | Page::Keyboard) {
             return vec![];
         }
+        self.detail = None;
         self.results = None;
         self.history.clear();
         self.focus = None;
@@ -495,6 +501,7 @@ impl Overlay {
             && self.tabs().contains(&self.page)
             && self.tabs().contains(&page)
         {
+            self.detail = None;
             self.results = None;
             self.page = page;
             self.last_tab = page;
@@ -528,6 +535,8 @@ impl Overlay {
     }
 
     fn close(&mut self, effect: Effect) -> Vec<Effect> {
+        self.detail = None;
+        self.results = None;
         self.history.clear();
         self.focus = None;
         self.feedback = None;
@@ -551,10 +560,23 @@ impl Overlay {
         vec![]
     }
 
+    pub fn active_result(&self) -> Option<&std::sync::Arc<ResultPage>> {
+        let root = self.results.as_ref()?;
+        Some(
+            self.detail
+                .and_then(|i| root.details.get(i))
+                .unwrap_or(root),
+        )
+    }
+
     pub fn back(&mut self) -> Vec<Effect> {
+        if let Some(index) = self.detail.take() {
+            self.focus = Some(Action::ModeDetails(index));
+            return vec![];
+        }
         if let Some(page) = self.results.take() {
             self.focus = Some(match page.kind {
-                ResultKind::Comparison => Action::Results,
+                ResultKind::Comparison | ResultKind::Detail => Action::Results,
                 ResultKind::Current => Action::ViewBenchmark,
                 ResultKind::Benchmark => Action::BenchmarkHistory,
             });
@@ -680,6 +702,10 @@ impl Overlay {
                 strength: 32767,
                 duration_ms: 250,
             },
+            ModeDetails(index) => {
+                self.detail = Some(index);
+                return vec![];
+            }
             Results if self.results.is_some() => return self.back(),
             Results => Effect::LoadResults(0),
             ViewBenchmark => Effect::LoadBenchmark { current: true },
