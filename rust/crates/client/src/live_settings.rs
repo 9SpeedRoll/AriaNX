@@ -33,6 +33,7 @@ pub struct LiveSettings {
     keyboard: Option<i32>,
     rotation: Option<u16>,
     fps_position: Option<u8>,
+    show_fps: Option<bool>,
     edits: Edits,
 }
 
@@ -62,6 +63,7 @@ impl LiveSettings {
             keyboard: None,
             rotation: None,
             fps_position: None,
+            show_fps: None,
             edits: Edits::default(),
         }
     }
@@ -72,6 +74,7 @@ impl LiveSettings {
             match action {
                 Action::KeyboardType => self.keyboard = Some(live.profile.keyboard_type),
                 // artemis_display.json is device-wide and outside C++ profile rollback.
+                Action::ShowFps => self.show_fps = Some(live.show_fps),
                 Action::FpsPosition => self.fps_position = Some(live.fps_position),
                 Action::Rotate => self.rotation = Some(live.rotation as u16),
                 _ if self.profile.is_none() => self.edits.record(action, live),
@@ -106,6 +109,12 @@ impl LiveSettings {
             .filter(|&pos| Some(pos) != library.settings.fps_position)
         {
             library.settings.save_fps_position(&home, pos)?;
+        }
+        if let Some(show) = self
+            .show_fps
+            .filter(|&show| show != library.settings.show_fps)
+        {
+            library.settings.save_fps_visibility(&home, show)?;
         }
         if let Some(profile) = self.profile {
             let Some(kind) = self.keyboard else {

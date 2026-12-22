@@ -105,6 +105,7 @@ fn live(l: &Library) -> Live {
         guide_system: 0,
         mouse_hold: 0,
         fps_position: 0,
+        show_fps: l.settings.show_fps,
         logs: false,
         debug: false,
         hints: false,
@@ -340,6 +341,28 @@ fn remember_uses_final_zoom_even_without_an_action_and_off_clears_it() {
     session.record([Action::Zoom, Action::Debug, Action::Info].into_iter(), &v);
     session.save(&mut l).unwrap();
     assert_eq!(home.files(), before);
+}
+
+#[test]
+fn fps_visibility_survives_relaunch_with_or_without_a_profile() {
+    for bound in [false, true] {
+        let (home, mut l) = Home::open();
+        if bound {
+            bind(&mut l, true);
+        }
+        assert!(!l.settings.show_fps);
+        for visible in [true, false] {
+            let mut session = LiveSettings::new(&l, 0).unwrap();
+            let mut v = live(&l);
+            v.show_fps = visible;
+            v.fps_position = 7;
+            session.record([Action::ShowFps, Action::FpsPosition].into_iter(), &v);
+            session.save(&mut l).unwrap();
+            l = home.reload();
+            assert_eq!(l.settings.show_fps, visible);
+            assert_eq!(l.settings.fps_position, Some(7));
+        }
+    }
 }
 
 #[test]

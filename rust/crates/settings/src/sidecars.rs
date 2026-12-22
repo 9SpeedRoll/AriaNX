@@ -99,7 +99,7 @@ impl Settings {
         if !matches!(degrees, 0 | 90 | 180 | 270) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        self.save_display_field(dir, "rotation", degrees)?;
+        self.save_display_field(dir, "rotation", json!(degrees))?;
         self.display_rotation = degrees;
         Ok(())
     }
@@ -108,12 +108,23 @@ impl Settings {
         if position > 8 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        self.save_display_field(dir, "fps_position", position.into())?;
+        self.save_display_field(dir, "fps_position", json!(position))?;
         self.fps_position = Some(position);
         Ok(())
     }
 
-    fn save_display_field(&self, dir: &Path, key: &str, value: u16) -> io::Result<()> {
+    pub fn save_fps_visibility(&mut self, dir: &Path, visible: bool) -> io::Result<()> {
+        self.save_display_field(dir, "show_fps", json!(visible))?;
+        self.show_fps = visible;
+        Ok(())
+    }
+
+    fn save_display_field(
+        &self,
+        dir: &Path,
+        key: &str,
+        value: serde_json::Value,
+    ) -> io::Result<()> {
         let path = dir.join("artemis_display.json");
         let mut doc = storage::read(&path)?.unwrap_or_else(|| {
             json!({
@@ -123,7 +134,7 @@ impl Settings {
         if doc["schema_version"] != 1 {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        doc[key] = json!(value);
+        doc[key] = value;
         storage::write(&path, &doc)
     }
 
@@ -131,6 +142,7 @@ impl Settings {
         // Older clients ignore a malformed or unsupported display transform.
         if let Ok(Some(doc)) = storage::read(&dir.join("artemis_display.json")) {
             if doc["schema_version"] == 1 {
+                self.show_fps = doc["show_fps"].as_bool().unwrap_or(false);
                 self.fps_position = doc["fps_position"]
                     .as_u64()
                     .filter(|&i| i < 9)

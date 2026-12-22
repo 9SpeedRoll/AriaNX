@@ -180,7 +180,7 @@ impl Overlay {
             Remember => p.remember_zoom_pan ^= true,
             ResetZoom => l.zoom = ZoomPan::default(),
             Logs => l.logs ^= true,
-            ShowFps => self.show_fps ^= true,
+            ShowFps => l.show_fps ^= true,
             FpsPosition => l.fps_position = adjacent(l.fps_position as usize, 9, forward) as u8,
             Debug => l.debug ^= true,
             _ => return vec![],

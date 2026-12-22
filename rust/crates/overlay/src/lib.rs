@@ -171,6 +171,7 @@ pub struct Live {
     pub mouse_hold: i32,
     pub logs: bool,
     pub fps_position: u8,
+    pub show_fps: bool,
     pub debug: bool,
     pub hints: bool,
 }
@@ -264,7 +265,6 @@ pub struct Overlay {
     pub diagnostics: Option<pad::Diagnostics>,
     /// Feed Benchmark::tick even while the menu is closed.
     pub comparison_status: ComparisonStatus,
-    pub show_fps: bool,
     pub benchmark: Benchmark,
     pub metrics: Option<LiteStatus>,
     pub video_codec: Option<&'static str>,
@@ -309,6 +309,7 @@ impl Overlay {
                 guide_system: g.guide_system_button,
                 mouse_hold: g.mouse_input_hold_time.clamp(0, 5),
                 logs: g.write_log,
+                show_fps: settings.show_fps,
                 fps_position: settings.fps_position.filter(|&x| x < 9).unwrap_or_else(|| {
                     match g.debug_stats_corner {
                         1 => 2,
@@ -334,7 +335,6 @@ impl Overlay {
             slot: 0,
             diagnostics: None,
             comparison_status: ComparisonStatus::Idle,
-            show_fps: false,
             benchmark: Benchmark::default(),
             metrics: None,
             video_codec: None,

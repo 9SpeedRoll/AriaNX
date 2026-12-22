@@ -217,7 +217,7 @@ impl Hud {
             && self.comparison.update(overlay.comparison_status, now);
         let live = overlay.live();
         // Reuse the dashboard window. The full debug panel already includes FPS.
-        let enabled = overlay.page() == Page::Closed && overlay.show_fps && !live.debug;
+        let enabled = overlay.page() == Page::Closed && live.show_fps && !live.debug;
         self.badge_pending |= self.dirty;
         let badge = if !enabled {
             None

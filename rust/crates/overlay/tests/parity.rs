@@ -595,7 +595,7 @@ fn performance_skips_read_only_rows_and_gates_benchmark_export() {
     m.press(Down);
     assert_eq!(m.focused(), Some(ShowFps));
     m.press(A);
-    assert!(m.show_fps);
+    assert!(m.live().show_fps);
     m.press(Down);
     assert_eq!(m.focused(), Some(FpsPosition));
     m.press(Left);

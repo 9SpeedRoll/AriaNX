@@ -596,8 +596,8 @@ impl Overlay {
                 ));
             }
         }
-        rows.push(toggle(ShowFps, "Show FPS and latency", self.show_fps));
-        if self.show_fps {
+        rows.push(toggle(ShowFps, "Show FPS and latency", self.live.show_fps));
+        if self.live.show_fps {
             let positions = [
                 "Top left",
                 "Top center",

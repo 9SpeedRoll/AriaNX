@@ -60,6 +60,7 @@ pub struct Settings {
     pub display_rotation: u16,
     /// Row-major 3x3 badge anchor. Older setups inherit the debug corner.
     pub fps_position: Option<u8>,
+    pub show_fps: bool,
     pub pointer: PointerSettings,
     /// Wire-format entries, for key symbol validation by the input module.
     pub shortcuts: Vec<Value>,
@@ -80,6 +81,7 @@ impl Default for Settings {
             zoom_pan: ZoomPan::default(),
             display_rotation: 0,
             fps_position: None,
+            show_fps: false,
             pointer: PointerSettings::default(),
             shortcuts: Vec::new(),
             unlock_all_frame_rates: false,
