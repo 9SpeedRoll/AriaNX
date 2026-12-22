@@ -81,27 +81,6 @@ impl PointerMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PacingPreset {
-    Extreme,
-    LowLatency,
-    Balanced,
-    Smooth,
-}
-
-impl PacingPreset {
-    pub const ALL: [Self; 4] = [Self::Extreme, Self::LowLatency, Self::Balanced, Self::Smooth];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Extreme => "Extreme",
-            Self::LowLatency => "Low Latency",
-            Self::Balanced => "Balanced",
-            Self::Smooth => "Smooth",
-        }
-    }
-}
-
 /// Named profile values. Use from_json and to_json for legacy compatibility.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -125,17 +104,12 @@ pub struct Profile {
     pub force_full_range_video: bool,
     pub prevent_packet_loss: bool,
     pub low_latency_pacing: bool,
-    // Keep the old on/off value readable by older clients.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub balanced_pacing: bool,
-    /// Never infer the unpaced mode from a legacy low-latency toggle.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub extreme_pacing: bool,
     pub frames_queue_size: i32,
     pub packet_size: i32,
     // Older builds wrote true even when the user never touched the toggle.
     #[serde(rename = "adaptive_socket_buffer_opt_in")]
     pub adaptive_socket_buffer: bool,
+    pub soup: bool,
     pub custom_resolution_enabled: bool,
     pub custom_width: i32,
     pub custom_height: i32,
@@ -194,11 +168,10 @@ impl Default for Profile {
             force_full_range_video: false,
             prevent_packet_loss: false,
             low_latency_pacing: false,
-            balanced_pacing: false,
-            extreme_pacing: false,
             frames_queue_size: 3,
             packet_size: 0,
             adaptive_socket_buffer: false,
+            soup: false,
             custom_resolution_enabled: false,
             custom_width: 1920,
             custom_height: 1080,
@@ -284,24 +257,6 @@ pub(crate) enum Scope {
 }
 
 impl Profile {
-    pub fn pacing_preset(&self) -> PacingPreset {
-        if !self.low_latency_pacing {
-            PacingPreset::Smooth
-        } else if self.balanced_pacing {
-            PacingPreset::Balanced
-        } else if self.extreme_pacing {
-            PacingPreset::Extreme
-        } else {
-            PacingPreset::LowLatency
-        }
-    }
-
-    pub fn set_pacing_preset(&mut self, preset: PacingPreset) {
-        self.low_latency_pacing = preset != PacingPreset::Smooth;
-        self.balanced_pacing = preset == PacingPreset::Balanced;
-        self.extreme_pacing = preset == PacingPreset::Extreme;
-    }
-
     pub fn normalize(&mut self) {
         self.normalize_for(Scope::Named);
     }

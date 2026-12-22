@@ -201,9 +201,9 @@ mod native {
     }
 
     #[test]
-    fn extreme_selects_newest_and_commits_only_successful_current_draws() {
+    fn low_latency_selects_newest_and_commits_only_successful_current_draws() {
         let (tx, mut player) = player();
-        player.set_pacing(Pacing::Extreme, 60);
+        player.set_pacing(Pacing::LowLatency, 60);
         let mut benchmark = Benchmark::default();
         assert!(benchmark.start(5));
         assert!(!player.tick_benchmark(&mut benchmark));

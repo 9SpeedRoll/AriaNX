@@ -161,11 +161,6 @@ fn cadence_counts_only_the_recording_and_preserves_legacy_csv() {
         );
         if i == 58 || i == 116 {
             s.delivery = Some(d.stats());
-            s.queue.pacing = Some(artemis_video::pacing::Pacing::LowLatency);
-            s.queue.handoff_skips = u64::from(i) / 58;
-            s.queue.skipped = s.queue.handoff_skips * 3;
-            s.queue.skip_timing.first = s.queue.handoff_skips;
-            s.queue.skip_timing.assembly = s.queue.handoff_skips * 2;
             s.queue.empty = i as u64;
             s.queue.recoveries.within_2_ms = i as u64 / 2;
             s.queue.recoveries.quick_runs = i as u64 / 2;
@@ -185,11 +180,6 @@ fn cadence_counts_only_the_recording_and_preserves_legacy_csv() {
     );
     let json = r.to_json();
     assert!(json.contains(r#""rtp_fps": 58.0000"#));
-    assert!(json.contains(r#""pacing": "Low latency""#));
-    assert!(json.contains(r#""decoder_handoff_skips": 1"#));
-    assert!(json.contains(r#""scheduler_skips": 2"#));
-    assert!(json.contains(r#""skips_first_packet_gap_over_5ms": 1"#));
-    assert!(json.contains(r#""skips_assembly_gap_only_over_5ms": 2"#));
     assert!(json.contains(r#""empty_runs_recovered_within_5ms": 29"#));
     assert_eq!(csv_header().split(',').count(), 92);
 }

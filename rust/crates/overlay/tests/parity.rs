@@ -22,29 +22,6 @@ fn menu() -> Overlay {
     let s = Settings::default();
     Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default())
 }
-
-#[test]
-fn frame_pacing_cycles_all_presets_in_session() {
-    use artemis_video::pacing::Pacing;
-    let mut m = menu();
-    m.select_tab(Page::Options);
-    for (label, mode) in [
-        ("Smooth", Pacing::Adaptive),
-        ("Extreme", Pacing::Extreme),
-        ("Low Latency", Pacing::LowLatency),
-        ("Balanced", Pacing::Balanced),
-    ] {
-        m.activate(LowLatency);
-        let row = m
-            .rows()
-            .into_iter()
-            .find(|r| r.action == LowLatency)
-            .unwrap();
-        assert_eq!(row.title, "Frame pacing");
-        assert_eq!(row.detail, label);
-        assert_eq!(artemis_overlay::frame_pacing(&m.live().profile), mode);
-    }
-}
 fn actions(m: &Overlay) -> Vec<Action> {
     m.rows()
         .into_iter()
@@ -132,19 +109,23 @@ fn focused_quick_menu_and_live_audio_are_isolated_from_settings() {
     assert_eq!(
         actions(&m),
         [
-            Shortcut(artemis_input::TASK_SWITCHER),
-            Shortcut(artemis_input::close_window(
-                artemis_input::HostDeviceOs::Windows
-            )),
+            Confirm { quit: false },
+            Open(Page::Keyboard),
             Open(Page::Mouse),
             Open(Page::Shortcuts),
+            Shortcut(MOVE_LEFT),
+            Shortcut(MOVE_RIGHT),
             Volume,
-            Open(Page::Keyboard),
-            Confirm { quit: false },
+            Touch,
+            Shortcut(artemis_input::Shortcut {
+                id: "switch_window",
+                name: "Switch window",
+                keys: &[0xa4, 9]
+            }),
+            Open(Page::ConfirmClose),
             Open(Page::More)
         ]
     );
-    m.activate(Open(Page::More));
     assert_eq!(
         m.activate(Touch),
         [Effect::ReleaseInput, Effect::Changed(Touch)]
@@ -152,7 +133,6 @@ fn focused_quick_menu_and_live_audio_are_isolated_from_settings() {
     assert_eq!(m.live().profile.pointer_mode, PointerMode::Disabled);
     m.activate(Touch);
     assert_eq!(m.live().profile.pointer_mode, PointerMode::GamingTrackpad);
-    m.back();
     m.slide(Volume, 1.5);
     assert_eq!(m.live().profile.volume, 500);
     m.press(Left);
@@ -180,43 +160,13 @@ fn menu_uses_host_os_for_labels_and_real_timed_key_events() {
             HostDeviceOs::Windows => ("Win", "Ctrl+V"),
             HostDeviceOs::Linux => ("Super", "Ctrl+V"),
         };
-        assert!(!actions(&m).contains(&Shortcut(MOVE_LEFT)));
-        assert!(!actions(&m).contains(&Shortcut(MOVE_RIGHT)));
-        assert_eq!(
-            m.rows()[0].detail,
-            if os == HostDeviceOs::MacOs {
-                "Ctrl+Option+Tab"
-            } else {
-                "Ctrl+Alt+Tab"
-            }
-        );
-        assert_eq!(
-            m.activate(Shortcut(artemis_input::TASK_SWITCHER)),
-            [Effect::Shortcut(artemis_input::TASK_SWITCHER)]
-        );
+        assert_eq!(m.rows()[4].detail, format!("{meta_key}+Shift+Left"));
         m.activate(Open(Page::Shortcuts));
-        assert!(!actions(&m).contains(&Shortcut(artemis_input::TASK_SWITCHER)));
-        assert!(m
-            .rows()
-            .iter()
-            .any(|r| matches!(r.action, Shortcut(s) if s.id=="switch_window")
-                && r.detail
-                    == if os == HostDeviceOs::MacOs {
-                        "Command+Tab"
-                    } else {
-                        "Alt+Tab"
-                    }));
         assert!(m
             .rows()
             .iter()
             .any(|r| r.title == "Paste" && r.detail == paste_keys));
-        for (action, arrow) in [(MOVE_LEFT, "Left"), (MOVE_RIGHT, "Right")] {
-            assert!(m
-                .rows()
-                .iter()
-                .any(|r| r.action == Shortcut(action)
-                    && r.detail == format!("{meta_key}+Shift+{arrow}")));
-        }
+        assert!(!actions(&m).contains(&Shortcut(MOVE_LEFT)));
         assert!(m.rows().iter().any(|r| r.title == meta));
         assert_eq!(
             m.rows().iter().any(|r| r.title == "Game Bar"),
@@ -394,9 +344,7 @@ fn controller_swaps_and_mouse_keyboard_focus_are_independent() {
     assert_eq!(m.page(), Page::Mouse);
     assert_eq!(m.press(A), [Effect::ReleaseInput, Effect::Dismiss]);
     m.show(Page::Quick);
-    for _ in 0..5 {
-        m.press(Down);
-    }
+    m.press(Down);
     m.press(B);
     assert_eq!(m.page(), Page::Keyboard);
     m.press(A);
@@ -591,12 +539,6 @@ fn performance_skips_read_only_rows_and_gates_benchmark_export() {
     m.activate(ResetBenchmark);
     assert_eq!(m.benchmark.sample_count(), 0);
     m.press(Down);
-    assert_eq!(m.focused(), Some(ComparePacing));
-    m.press(Down);
-    assert_eq!(m.focused(), Some(ShowFps));
-    m.press(A);
-    assert!(m.show_fps);
-    m.press(Down);
     assert_eq!(m.focused(), Some(Logs));
     m.press(Down);
     m.press(A);
@@ -604,23 +546,24 @@ fn performance_skips_read_only_rows_and_gates_benchmark_export() {
 }
 
 #[test]
-fn close_window_sends_the_displayed_keys_directly() {
-    for (os, label, keys) in [
-        (HostDeviceOs::Windows, "Alt+F4", [0xa4, 0x73]),
-        (HostDeviceOs::Linux, "Alt+F4", [0xa4, 0x73]),
-        (HostDeviceOs::MacOs, "Command+Q", [0x5b, 0x51]),
+fn close_window_needs_a_second_selection_and_preserves_os_keys() {
+    for (os, key) in [
+        (HostDeviceOs::Windows, 0x73),
+        (HostDeviceOs::Linux, 0x73),
+        (HostDeviceOs::MacOs, 0x51),
     ] {
         let mut s = Settings::default();
         s.global.host_device_os = os;
         let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
-        let action = m
-            .rows()
-            .into_iter()
-            .find(|r| r.detail == label)
-            .unwrap()
-            .action;
-        assert!(matches!(m.activate(action).as_slice(), [Effect::Shortcut(s)] if s.keys == keys));
+        assert!(m.activate(Open(Page::ConfirmClose)).is_empty());
+        assert_eq!(m.focused(), Some(Action::Back));
+        assert!(m.press(A).is_empty());
         assert_eq!(m.page(), Page::Quick);
+        m.activate(Open(Page::ConfirmClose));
+        m.press(Down);
+        assert!(
+            matches!(m.press(A).as_slice(), [Effect::Shortcut(s)] if s.keys.last()==Some(&key))
+        );
     }
 }
 
@@ -635,12 +578,9 @@ fn disconnect_confirms_only_when_it_also_ends_the_pc_session() {
         m.press(Rb);
         assert_eq!(m.tabs(), [Page::Quick, Page::Options, Page::Display]);
         assert_eq!(m.page(), Page::Quick);
-        assert!(actions(&m).contains(&Confirm { quit: false }));
+        assert_eq!(m.rows()[0].title, "Disconnect");
         m.caps.can_quit = allowed;
         assert!(m.activate(Confirm { quit: !allowed }).is_empty());
-        for _ in 0..6 {
-            m.press(Down);
-        }
         if allowed {
             assert!(m.press(A).is_empty());
             assert_eq!(m.page(), Page::ConfirmQuit);
@@ -661,20 +601,20 @@ fn explicit_quit_is_distinct_from_detaching() {
     let mut m = menu();
     m.caps.can_quit = true;
     let quit = Open(Page::ConfirmQuit);
-    assert!(actions(&m).contains(&quit));
-    assert!(actions(&m).contains(&Confirm { quit: false }));
+    assert!(!actions(&m).contains(&quit));
     assert!(m.activate(Confirm { quit: true }).is_empty());
+    m.activate(Open(Page::More));
     m.activate(quit);
     assert_eq!(m.focused(), Some(Action::Back));
     m.press(A);
-    assert_eq!(m.page(), Page::Quick);
+    assert_eq!(m.page(), Page::More);
     assert_eq!(m.focused(), Some(quit));
     m.press(A);
     m.press(Down);
     m.caps.can_quit = false;
     assert!(m.activate(Confirm { quit: true }).is_empty());
     m.press(A);
-    assert_eq!(m.page(), Page::Quick);
+    assert_eq!(m.page(), Page::More);
     assert!(!actions(&m).contains(&quit));
     m.caps.can_quit = true;
     m.activate(quit);

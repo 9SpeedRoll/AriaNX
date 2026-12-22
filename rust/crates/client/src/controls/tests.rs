@@ -157,12 +157,6 @@ impl Rig {
         }
         panic!("worker did not finish");
     }
-    fn focus_keyboard(&mut self) {
-        for _ in 0..5 {
-            self.press(Down);
-        }
-        assert_eq!(self.menu.model.focused(), Some(Action::Open(Page::Keyboard)));
-    }
     fn open(&mut self) {
         self.reopen(Page::Quick);
     }
@@ -568,7 +562,7 @@ fn idle_keyboard_drops_only_the_caption_strip_after_four_seconds() {
         let mut r = Rig::new(settings);
         let mut layer = crate::layer::Layer::default();
         r.open();
-        r.focus_keyboard();
+        r.press(Down);
         r.frame([A]);
         let opened = r.now;
         r.frame([]);
@@ -604,7 +598,7 @@ fn idle_keyboard_drops_only_the_caption_strip_after_four_seconds() {
         assert!(r.menu.page().unwrap().footer.is_empty());
         r.press(B);
         r.open();
-        r.focus_keyboard();
+        r.press(Down);
         r.press(A);
         assert!(!r.menu.page().unwrap().footer.is_empty());
     }
@@ -639,7 +633,7 @@ fn localized_overlay_and_keyboard_preserve_keycaps_and_selected_layout() {
     let page = r.menu.page().unwrap();
     assert_eq!(page.title, "Rapide");
     assert!(page.footer.contains("Sélectionner"));
-    r.focus_keyboard();
+    r.press(Down);
     r.press(A);
     let keyboard = r.menu.page().unwrap();
     assert!(keyboard.footer.contains("Touche"));
@@ -660,7 +654,7 @@ fn keyboard_language_selector_and_physical_key_holds() {
     s.stream.keyboard_type = 1;
     let mut r = Rig::new(s);
     r.open();
-    r.focus_keyboard();
+    r.press(Down);
     r.press(A);
     r.press(Start);
     assert_eq!(r.menu.page().unwrap().rows.len(), 10);
@@ -690,7 +684,7 @@ fn keyboard_language_selector_and_physical_key_holds() {
 fn sticky_modifier_and_touch_handoff_retry_before_gameplay() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    r.focus_keyboard();
+    r.press(Down);
     r.press(A);
     r.press(Down);
     r.press(Down);
@@ -729,7 +723,7 @@ fn sticky_modifier_and_touch_handoff_retry_before_gameplay() {
 fn simultaneous_touch_release_latches_both_modifiers() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    r.focus_keyboard();
+    r.press(Down);
     r.press(A);
     let grid = artemis_overlay::keyboard::Grid::new(0, 0);
     let mut sample = Peripherals {
@@ -757,7 +751,7 @@ fn simultaneous_touch_release_latches_both_modifiers() {
 fn desktop_quick_actions_keyboard_sends_one_press_and_releases_it() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    r.menu.frontend_action(display::Action::Activate(5));
+    r.menu.frontend_action(display::Action::Activate(1));
     r.frame([]);
     r.frame([]);
     assert_eq!(r.menu.model.page(), Page::Keyboard);
@@ -786,7 +780,7 @@ fn desktop_quick_actions_keyboard_sends_one_press_and_releases_it() {
 fn text_applet_waits_for_pending_modifier_release() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    r.focus_keyboard();
+    r.press(Down);
     r.press(A);
     r.press(Down);
     r.press(Down);
@@ -807,7 +801,7 @@ fn text_applet_waits_for_pending_modifier_release() {
 fn holding_usb_escape_interrupts_keyboard_once_and_releases_keys() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    r.focus_keyboard();
+    r.press(Down);
     r.press(A);
     r.frame([A]);
     let mut sample = Peripherals {
@@ -835,18 +829,10 @@ fn controller_queue_releases_and_resumes_without_dismissing_button() {
     r.frame([A]);
     r.open();
     r.sink.packets.borrow_mut().clear();
-    for _ in 0..3 {
-        r.press(Down);
-    }
-    r.press(A);
-    assert_eq!(r.menu.model.page(), Page::Shortcuts);
-    for _ in 0..4 {
-        r.press(Down);
-    }
-    assert_eq!(
-        r.menu.model.focused(),
-        Some(Action::Shortcut(artemis_input::MOVE_LEFT))
-    );
+    r.press(Down);
+    r.press(Down);
+    r.press(Down);
+    r.press(Down);
     r.press(A);
     r.now += 100;
     r.frame([]);
@@ -906,7 +892,7 @@ fn chord_is_local_and_failed_releases_block_menu_actions_until_retried() {
         .borrow()
         .iter()
         .any(|e| matches!(e,Input::Controller(c) if c.buttons==0)));
-    r.focus_keyboard();
+    r.press(Down);
     r.press(A);
     assert_eq!(r.menu.model.page(), Page::Keyboard);
 }
@@ -1014,25 +1000,25 @@ fn overlay_slider_drag_is_live_and_cannot_toggle_another_row() {
     let mut r = Rig::new(s);
     r.open();
     // A tap on the label focuses the row without setting a loud volume.
-    r.contact(&[(1, 488, 410)]);
+    r.contact(&[(1, 488, 552)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.volume, 40);
     assert_eq!(r.menu.model.focused(), Some(Action::Volume));
     assert_eq!(r.menu.changes().count(), 0);
 
-    r.contact(&[(2, 291, 456)]);
-    r.contact(&[(2, 510, 456)]);
+    r.contact(&[(2, 291, 598)]);
+    r.contact(&[(2, 510, 598)]);
     assert_eq!(r.menu.live().profile.volume, 500);
-    r.contact(&[(2, 0, 456)]);
+    r.contact(&[(2, 0, 598)]);
     assert_eq!(r.menu.live().profile.volume, 0);
-    r.contact(&[(2, 291, 314)]);
+    r.contact(&[(2, 291, 456)]);
     assert_eq!(r.menu.live().profile.volume, 250);
     r.contact(&[]);
     assert_eq!(r.menu.model.page(), Page::Quick);
     assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Volume]);
 
     // A vertical swipe starting on the same track never edits the value.
-    r.contact(&[(3, 72, 456)]);
+    r.contact(&[(3, 72, 598)]);
     r.contact(&[(3, 74, 309)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.volume, 250);
@@ -1107,12 +1093,12 @@ fn scrolled_overlay_drag_keeps_the_original_track_in_view() {
 fn interrupted_overlay_drag_ignores_other_fingers_until_release() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    for interruption in [vec![(1, 291, 456), (2, 291, 314)], vec![(2, 291, 314)]] {
-        r.contact(&[(1, 72, 456)]);
-        r.contact(&[(1, 291, 456)]);
+    for interruption in [vec![(1, 291, 598), (2, 291, 456)], vec![(2, 291, 456)]] {
+        r.contact(&[(1, 72, 598)]);
+        r.contact(&[(1, 291, 598)]);
         assert_eq!(r.menu.live().profile.volume, 50);
         r.contact(&interruption);
-        r.contact(&[(2, 291, 314)]);
+        r.contact(&[(2, 291, 456)]);
         r.contact(&[]);
         assert_eq!(r.menu.model.page(), Page::Quick);
         assert_eq!(r.menu.live().profile.volume, 50);
@@ -1121,7 +1107,7 @@ fn interrupted_overlay_drag_ignores_other_fingers_until_release() {
     r.contact(&[(3, 291, 598)]);
     r.contact(&[(3, 291, 215)]);
     r.contact(&[]);
-    assert_eq!(r.menu.page().unwrap().visible_rows(), 2..9);
+    assert_eq!(r.menu.page().unwrap().visible_rows(), 4..11);
     r.contact(&[(4, 291, 598)]);
     r.contact(&[]);
     assert_eq!(r.menu.model.page(), Page::More);
@@ -1139,7 +1125,7 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
     sample.touches[0] = artemis_pad::Finger {
         id: 1,
         x: 291,
-        y: 456,
+        y: 598,
     };
     r.pad.1.set(sample);
     r.frame([]);
@@ -1293,9 +1279,7 @@ fn automatic_recovery_keeps_tab_and_disabled_pointer_memory_only() {
     s.stream.pointer_mode = AbsoluteSwapped;
     let mut r = Rig::new(s.clone());
     r.open();
-    r.activate(Action::Open(Page::More));
     r.activate(Action::Touch);
-    r.activate(Action::Back);
     assert_eq!(r.menu.live().profile.pointer_mode, Disabled);
     r.frame([]);
     r.press(Rb);
@@ -1316,9 +1300,7 @@ fn automatic_recovery_keeps_tab_and_disabled_pointer_memory_only() {
     r.activate(Action::Open(Page::Clipboard));
     assert_eq!(r.menu.model.page(), Page::Options);
     r.press(Lb);
-    r.activate(Action::Open(Page::More));
     r.activate(Action::Touch);
-    r.activate(Action::Back);
     assert_eq!(r.menu.live().profile.pointer_mode, AbsoluteSwapped);
     assert!(r.host.0.lock().unwrap().is_empty());
 }
@@ -1407,17 +1389,14 @@ fn pointer_warnings_follow_actual_packet_type_and_keep_the_controls_usable() {
                     ""
                 };
                 r.menu.model.select_tab(Page::Quick);
-                r.activate(Action::Open(Page::More));
-                let more = r.menu.page().unwrap();
-                let touch = &more.rows[more.rows.len() - 2];
+                let quick = r.menu.page().unwrap();
                 let state = if mode == Disabled { "Off" } else { "On" };
                 assert_eq!(
-                    touch.detail,
+                    quick.rows[7].detail,
                     format!("{state}{suffix}"),
                     "{mode:?} / {features}"
                 );
-                assert!(!touch.disabled);
-                r.activate(Action::Back);
+                assert!(!quick.rows[7].disabled);
                 r.menu.model.select_tab(Page::Options);
                 let options = r.menu.page().unwrap();
                 assert_eq!(
@@ -1442,11 +1421,8 @@ fn denied_pointer_preserves_translated_mode_and_touch_state() {
     let c = r.menu.catalog.clone().unwrap();
     let quick = r.menu.page().unwrap();
     assert_eq!(quick.rows[2].detail, "Souris bloquée par l’hôte");
-    r.activate(Action::Open(Page::More));
-    let more = r.menu.page().unwrap();
-    let idx = more.rows.len() - 2;
     assert_eq!(
-        more.rows[idx].detail,
+        quick.rows[7].detail,
         format!(
             "{} · Tactile bloqué par l’hôte",
             c.overlay_touch_state(true)
@@ -1454,11 +1430,10 @@ fn denied_pointer_preserves_translated_mode_and_touch_state() {
     );
     r.activate(Action::Touch);
     assert_eq!(
-        r.menu.page().unwrap().rows[idx].detail,
+        r.menu.page().unwrap().rows[7].detail,
         c.overlay_touch_state(false)
     );
     r.activate(Action::Touch);
-    r.activate(Action::Back);
     r.frame([]); // Release the toggle before changing tabs.
     r.press(Rb);
     assert_eq!(
@@ -1527,6 +1502,7 @@ fn default_mouse_action_opens_directly_without_a_binding() {
 fn negotiated_server_change_blocks_held_quit_input() {
     let mut r = Rig::new(Settings::default());
     r.open();
+    r.activate(Action::Open(Page::More));
     r.activate(Action::Open(Page::ConfirmQuit));
     r.press(Down);
     let mut info = r.menu.host.info().clone();
@@ -1606,9 +1582,6 @@ fn opening_chord_with_accept_held_cannot_disconnect_until_neutral() {
         assert_eq!(r.menu.model.page(), Page::Quick);
         assert_eq!(r.menu.page().unwrap().selected, 0);
         assert_eq!(r.frame([]), Outcome::Continue);
-        for _ in 0..6 {
-            r.press(Down);
-        }
         assert_eq!(r.frame([accept]), Outcome::Disconnect { quit: false });
     }
 }
@@ -1616,13 +1589,13 @@ fn opening_chord_with_accept_held_cannot_disconnect_until_neutral() {
 #[test]
 fn disconnect_needs_a_fresh_touch_after_opening() {
     let mut r = Rig::new(Settings::default());
-    r.contact(&[(1, 291, 560)]);
+    r.contact(&[(1, 291, 140)]);
     r.frame([Back, Start]);
     r.frame([Back, Start]);
     r.frame([]);
     r.contact(&[]);
     assert_eq!(r.menu.model.page(), Page::Quick);
-    r.contact(&[(2, 291, 560)]);
+    r.contact(&[(2, 291, 140)]);
     r.contact(&[]);
     assert_eq!(r.frame([]), Outcome::Disconnect { quit: false });
 }
@@ -1632,11 +1605,11 @@ fn confirmed_quit_is_only_an_intent_even_during_shutdown() {
     for quit in [false, true] {
         let mut r = Rig::new(Settings::default());
         r.open();
-        for _ in 0..6 {
-            r.press(Down);
-        }
         if quit {
-            r.press(Down); // Disconnect and end session
+            r.press(Up); // More
+            r.press(A);
+            r.press(Up); // Back
+            r.press(Up); // Disconnect and quit app
             r.press(A);
             assert_eq!(r.menu.model.page(), Page::ConfirmQuit);
             r.press(Down);
@@ -1744,105 +1717,4 @@ fn worker_gesture_transfers_to_menu_and_blocks_another_loan() {
         assert!(!rig.menu.can_lend_input());
         assert!(rig.menu.gameplay_submitted.is_none());
     }
-}
-
-#[test]
-fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
-    let mut r = Rig::new(Settings::default());
-    let dir = std::env::temp_dir().join(format!(
-        "aria-compare-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    r.menu.configure("App", &dir, (1280, 720));
-    let original = r.menu.effective_pacing();
-    r.open();
-    r.menu.model.select_tab(Page::Performance);
-    r.activate(Action::ComparePacing);
-    assert!(!r.menu.visible());
-    let mut s = StreamSnapshot::default();
-    s.pipeline.first_present = Some(Duration::ZERO);
-    let runtime = RuntimeMetadata::default();
-    for step in 0usize..=560 {
-        let mode = r.menu.effective_pacing();
-        assert_eq!(
-            mode,
-            artemis_overlay::pacing_mode(
-                artemis_settings::PacingPreset::ALL[step.saturating_sub(1usize) / 140]
-            )
-        );
-        s.queue.pacing = Some(mode);
-        if let Some(trace) = r.menu.comparison_decoded() {
-            trace.push([step as i64; 6]);
-            r.menu.comparison_present([step as i64; 9]);
-        }
-        r.menu.observe(step as u64 * 250, &s, &runtime);
-        if step < 560 {
-            let ComparisonStatus::Running {
-                index,
-                warmup,
-                seconds,
-                remaining,
-                ..
-            } = r.menu.model.comparison_status
-            else {
-                panic!()
-            };
-            assert_eq!(index, step / 140 + 1);
-            assert_eq!(warmup, step % 140 < 20);
-            assert_eq!(remaining, 140 - (step / 4) as u64);
-            assert_eq!(
-                seconds,
-                if warmup { 5 } else { 35 } - (step % 140 / 4) as u64
-            );
-        }
-    }
-    assert_eq!(r.menu.effective_pacing(), original);
-    assert_eq!(r.menu.changes().count(), 0);
-    assert!(!r.menu.model.comparison_status.running());
-    r.wait_job();
-    assert_eq!(r.menu.model.comparison_status, ComparisonStatus::Saved);
-    let path = dir.join("benchmarks");
-    let file = std::fs::read_dir(&path)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    let runs = data["runs"].as_array().unwrap();
-    assert_eq!(runs.len(), 4);
-    for (run, mode) in runs.iter().zip(artemis_settings::PacingPreset::ALL) {
-        assert_eq!(run["preset"], mode.label());
-        assert_eq!(
-            run["report"]["summary"]["duration_seconds"].as_f64(),
-            Some(30.)
-        );
-        assert_eq!(run["decoded"].as_array().unwrap().len(), 120);
-        assert_eq!(run["presented"].as_array().unwrap().len(), 120);
-    }
-    std::fs::remove_file(file).unwrap();
-    std::fs::remove_dir(path).unwrap();
-    std::fs::remove_dir(dir).unwrap();
-}
-
-#[test]
-fn pacing_comparison_cancel_restores_immediately() {
-    let mut r = Rig::new(Settings::default());
-    r.menu.configure("App", &std::env::temp_dir(), (1280, 720));
-    let original = r.menu.effective_pacing();
-    r.open();
-    r.menu.model.select_tab(Page::Performance);
-    r.activate(Action::ComparePacing);
-    assert!(r.menu.model.comparison_status.running());
-    r.frame([]); // Release the activation buttons before reopening.
-    r.reopen(Page::Performance);
-    r.activate(Action::ComparePacing);
-    assert!(!r.menu.model.comparison_status.running());
-    assert_eq!(r.menu.effective_pacing(), original);
-    assert!(r.menu.worker.is_none());
-    assert_eq!(r.menu.changes().count(), 0);
 }

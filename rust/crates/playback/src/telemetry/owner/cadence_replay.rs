@@ -64,7 +64,7 @@ fn simulate(fps: f64, stalls: bool) {
         if let Some(((id, sent), timing)) = frames.draw(now, None) {
             let age = now - timing.decode_done;
             if regular {
-                owner.finish_selection(now, Some(age), true);
+                owner.recover_phase(now, age);
             }
             if sent >= ms(2000) {
                 latency.push((now - sent).as_secs_f64() * 1000.);
@@ -118,94 +118,4 @@ fn simulate(fps: f64, stalls: bool) {
     if stalls {
         assert!(gaps.max >= 70.);
     }
-}
-
-// Compare at the same queue capacity and replay identical arrival and decode
-// timestamps. Delay is measured from complete frame to selection for draw.
-#[test]
-fn compare_reserves_at_60hz() {
-    for delay in [0, 32_000] {
-        let low = reserve_replay(Pacing::LowLatency, delay, false);
-        assert_eq!(low, reserve_replay(Pacing::LowLatency, delay, true));
-        let fixed = reserve_replay(Pacing::Adaptive, delay, false);
-        let dynamic = reserve_replay(Pacing::Adaptive, delay, true);
-        assert!(dynamic.0 < fixed.0);
-        assert!(dynamic.1 <= fixed.1 + 0.001);
-    }
-}
-
-fn reserve_replay(pacing: Pacing, delay: u64, reserve: bool) -> (f64, f64, u64) {
-    let (_tx, rx) = crate::switch_channel(3).unwrap();
-    let mut o = Owner::new(&rx);
-    o.pacing = pacing;
-    let cost = 2577;
-    let mut q = FrameQueue::new(3, 60, pacing).with_adaptive_reserve(reserve);
-    let us = Duration::from_micros;
-    let mut done = Duration::ZERO;
-    let mut input = Vec::new();
-    for i in 0u64..1479 {
-        let src = us(5000 + (i as f64 * 1e6 / 60.0) as u64);
-        let recv = src
-            + us(if i % 120 == 62 {
-                delay
-            } else {
-                (i * 971) % 3001
-            });
-        done = done.max(recv) + us(cost);
-        input.push((i, recv, done));
-    }
-    let mut input = input.into_iter().peekable();
-    let mut prev = None;
-    let mut gap = Vec::new();
-    let mut lat = Vec::new();
-    for _ in 0..8000 {
-        let now = input.peek().map_or(o.next, |v| v.2.min(o.next));
-        while input.peek().is_some_and(|v| v.2 <= now) {
-            let (i, recv, d) = input.next().unwrap();
-            q.push(
-                i,
-                d,
-                Some(FrameTiming {
-                    network_complete: recv,
-                    decode_done: d,
-                }),
-            );
-        }
-        let regular = !o.empty_slot;
-        if o.draw_due(now, Platform::Switch, q.newest().is_some()) {
-            if let Some((_, t)) = q.draw(now, None) {
-                if regular && pacing == Pacing::LowLatency {
-                    o.finish_selection(now, Some(now - t.decode_done), true);
-                }
-                if let Some(p) = prev {
-                    let g: Duration = now - p;
-                    gap.push(g.as_secs_f64() * 1000.);
-                }
-                prev = Some(now);
-                lat.push((now - t.network_complete).as_secs_f64() * 1000.);
-            }
-        }
-        if input.peek().is_none() && q.newest().is_none() {
-            break;
-        }
-    }
-    let max = gap.iter().copied().fold(0.0, f64::max);
-    let long = gap.iter().filter(|&&g| g > 25.).count();
-    let s = q.stats();
-    let tail = lat[lat.len() - 120..].iter().sum::<f64>() / 120.;
-    let stats = |mut v: Vec<f64>| {
-        v.sort_by(f64::total_cmp);
-        (
-            v.iter().sum::<f64>() / v.len() as f64,
-            v[(v.len() * 99).div_ceil(100) - 1],
-        )
-    };
-    std::println!("{pacing:?} delay {delay} reserve={reserve} skips {} empty {} resync {} holds {} max={max:.2} long={long} end={tail:.2} age {:.2?} interval {:.2?}",s.skipped,s.empty,s.resyncs,s.scheduled_holds,stats(lat.clone()),stats(gap));
-
-    assert!(input.peek().is_none() && q.newest().is_none());
-    if delay == 0 {
-        assert_eq!(lat.len(), 1479);
-        assert_eq!(s.skipped, 0);
-    }
-    (stats(lat).0, max, s.skipped)
 }

@@ -313,19 +313,7 @@ impl Report {
             let rate = t.rtp_fps().map_or_else(|| "null".to_owned(), number);
             writeln!(out, "    \"cadence\": {{").unwrap();
             writeln!(out, "      \"rtp_fps\": {rate},").unwrap();
-            writeln!(out, "      \"pacing\": \"{}\",", t.mode_label()).unwrap();
             for (key, value) in [
-                ("final_queue_target", t.queue_target as u64),
-                ("decoder_handoff_skips", t.handoff_skips),
-                ("skips_first_packet_gap_over_5ms", t.skip_timing.first),
-                ("skips_assembly_gap_only_over_5ms", t.skip_timing.assembly),
-                ("skips_no_assembly_delay_over_5ms", t.skip_timing.on_time),
-                ("skips_unknown_arrival", t.skip_timing.unknown),
-                (
-                    "scheduler_skips",
-                    c.queue_pacing_skips.saturating_sub(t.handoff_skips),
-                ),
-                ("empty_runs_unknown_arrival", t.unknown_arrival),
                 ("rtp_intervals", t.rtp_intervals),
                 ("assembly_intervals", t.assembly_intervals),
                 ("assembly_delays_over_5ms", t.assembly_delays),

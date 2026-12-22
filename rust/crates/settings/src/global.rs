@@ -188,6 +188,7 @@ const PROFILE_ONLY: &[&str] = &[
     "prevent_packet_loss",
     "packet_size",
     "adaptive_socket_buffer_opt_in",
+    "soup",
     "custom_resolution_enabled",
     "custom_width",
     "custom_height",

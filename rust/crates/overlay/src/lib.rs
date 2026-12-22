@@ -16,22 +16,6 @@ use artemis_video::presentation::Rotation;
 pub use input::*;
 pub use rows::Row;
 
-/// Resolve the same saved or live profile on Switch and desktop.
-pub fn frame_pacing(profile: &Profile) -> artemis_video::pacing::Pacing {
-    pacing_mode(profile.pacing_preset())
-}
-
-pub fn pacing_mode(preset: artemis_settings::PacingPreset) -> artemis_video::pacing::Pacing {
-    use artemis_settings::PacingPreset;
-    use artemis_video::pacing::Pacing;
-    match preset {
-        PacingPreset::Extreme => Pacing::Extreme,
-        PacingPreset::Smooth => Pacing::Adaptive,
-        PacingPreset::LowLatency => Pacing::LowLatency,
-        PacingPreset::Balanced => Pacing::Balanced,
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Quick,
@@ -46,6 +30,7 @@ pub enum Page {
     Display,
     Performance,
     ConfirmQuit,
+    ConfirmClose,
     Mouse,
     Keyboard,
     Closed,
@@ -106,13 +91,11 @@ pub enum Action {
     Edit,
     Upload,
     Paste,
-    ComparePacing,
     StartBenchmark,
     StopBenchmark,
     SaveBenchmark,
     ResetBenchmark,
     Logs,
-    ShowFps,
     Debug,
     Confirm {
         quit: bool,
@@ -143,7 +126,6 @@ pub enum Effect {
     },
     /// Export benchmark.snapshot() with the active profile and platform metadata.
     SaveBenchmark,
-    ComparePacing,
     Dismiss,
     Disconnect {
         quit: bool,
@@ -206,48 +188,6 @@ impl StreamPreferences {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ComparisonStatus {
-    #[default]
-    Idle,
-    Running {
-        index: usize,
-        preset: artemis_settings::PacingPreset,
-        warmup: bool,
-        seconds: u64,
-        remaining: u64,
-    },
-    Saving,
-    Saved,
-    Failed,
-    Cancelled,
-    Busy,
-}
-
-impl ComparisonStatus {
-    pub fn running(self) -> bool {
-        matches!(self, Self::Running { .. })
-    }
-
-    pub fn detail(self) -> String {
-        match self {
-            Self::Idle => "2m 20s",
-            Self::Running {
-                index,
-                preset,
-                seconds,
-                ..
-            } => return format!("{index}/4 {} {seconds}s", preset.label()),
-            Self::Saving => "Saving...",
-            Self::Saved => "4 saved",
-            Self::Failed => "Save failed",
-            Self::Cancelled => "Cancelled",
-            Self::Busy => "Busy",
-        }
-        .into()
-    }
-}
-
 pub struct Overlay {
     live: Live,
     pointer: PointerMemory,
@@ -261,8 +201,6 @@ pub struct Overlay {
     slot: usize,
     pub diagnostics: Option<pad::Diagnostics>,
     /// Feed Benchmark::tick even while the menu is closed.
-    pub comparison_status: ComparisonStatus,
-    pub show_fps: bool,
     pub benchmark: Benchmark,
     pub metrics: Option<LiteStatus>,
     pub video_codec: Option<&'static str>,
@@ -323,8 +261,6 @@ impl Overlay {
             connected: 0,
             slot: 0,
             diagnostics: None,
-            comparison_status: ComparisonStatus::Idle,
-            show_fps: false,
             benchmark: Benchmark::default(),
             metrics: None,
             video_codec: None,
@@ -603,7 +539,7 @@ impl Overlay {
             Back => return self.back(),
             Confirm { quit } => return self.close(Effect::Disconnect { quit }),
             Shortcut(s) => {
-                if self.page == Page::Shortcuts {
+                if matches!(self.page, Page::Shortcuts | Page::ConfirmClose) {
                     self.back();
                 }
                 Effect::Shortcut(s)
@@ -632,8 +568,6 @@ impl Overlay {
                 strength: 32767,
                 duration_ms: 250,
             },
-            ComparePacing if self.comparison_status.running() => Effect::ComparePacing,
-            ComparePacing => return self.close(Effect::ComparePacing),
             StartBenchmark => {
                 self.benchmark.start(self.live.profile.fps);
                 self.focus = Some(StopBenchmark);

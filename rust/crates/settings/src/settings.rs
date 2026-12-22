@@ -82,8 +82,6 @@ impl Default for Settings {
             unlock_all_frame_rates: false,
             stream: Profile {
                 video_codec: VideoCodec::H265,
-                low_latency_pacing: true,
-                balanced_pacing: true,
                 ..Profile::default()
             },
             global: GlobalSettings::default(),
@@ -137,10 +135,6 @@ impl Settings {
         let Value::Object(fields) = global::encode(&self.global, &stream) else {
             unreachable!()
         };
-        // Optional flags are omitted when false. Do not revive a prior mode
-        // from the preserved settings JSON after switching presets.
-        settings.remove("balanced_pacing");
-        settings.remove("extreme_pacing");
         settings.extend(fields);
         let mut root = Value::Object(self.extra.clone());
         root["settings"] = Value::Object(settings);

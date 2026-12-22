@@ -262,7 +262,7 @@ impl ProfileStore {
     /// reuse any preset name. Never overwrite or rebind an ambiguous entry.
     /// Supply a clean preset alongside it with an unambiguous label.
     pub fn restore_switch_presets(&mut self) {
-        for &(name, height, fps, bitrate) in PRESETS {
+        for &(name, height, fps, bitrate) in PRESETS.iter().chain(&[("Soup", 720, 60, 10000)]) {
             if self.profiles.len() >= MAX_PROFILES {
                 break;
             }
@@ -311,15 +311,16 @@ impl ProfileStore {
 }
 
 fn preset(name: &str, resolution_height: i32, fps: i32, bitrate_kbps: i32) -> Profile {
-    let low_latency = name == "720p 60 Low Latency";
+    let low_latency_pacing = name == "720p 60 Low Latency";
     Profile {
         name: name.into(),
+        soup: name == "Soup",
+        adaptive_socket_buffer: name == "Soup",
         resolution_height,
         fps,
         bitrate_kbps,
-        low_latency_pacing: true,
-        balanced_pacing: !low_latency,
-        frames_queue_size: if low_latency { 2 } else { 3 },
+        low_latency_pacing,
+        frames_queue_size: if low_latency_pacing { 2 } else { 3 },
         ..Profile::default()
     }
 }
@@ -340,9 +341,12 @@ fn switch_presets_restore_clean_values_without_overwriting_legacy_bindings() {
         )
         .unwrap();
     loaded.restore_switch_presets();
-    assert_eq!(loaded.profiles.len(), PRESETS.len() + 1);
+    assert_eq!(loaded.profiles.len(), PRESETS.len() + 2);
     store.restore_switch_presets();
-    assert_eq!(store.profiles.len(), PRESETS.len() + 1);
-    assert_eq!(store.profiles.last().unwrap().bitrate_kbps, PRESETS[0].3);
+    assert_eq!(store.profiles.len(), PRESETS.len() + 2);
+    let soup = loaded.profiles.last().unwrap();
+    assert!(soup.soup && soup.adaptive_socket_buffer);
+    assert_eq!(loaded.profiles.iter().filter(|p| p.soup).count(), 1);
+    assert_eq!(store.profiles[PRESETS.len()].bitrate_kbps, PRESETS[0].3);
     assert_eq!(store.selected_for_host("pc").unwrap().bitrate_kbps, 7777);
 }
