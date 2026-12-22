@@ -8,6 +8,7 @@ fn switch_profile_replay_selection() {
     for (version, trace) in [
         (11, include_str!("balanced11.trace")),
         (12, include_str!("balanced12.trace")),
+        (13, include_str!("balanced13.trace")),
     ] {
         let mut values = trace.split_whitespace().map(|s| s.parse::<u64>().unwrap());
         let n = values.next().unwrap();
@@ -61,7 +62,10 @@ fn switch_profile_replay_selection() {
             let g = Distribution::summarize(gaps);
             let opportunities = slots.len() / 3;
             if !recover {
-                assert!(matches * 100 >= opportunities * 99);
+                assert_eq!(matches, opportunities, "Test {version} baseline");
+            } else if version == 13 {
+                // Confirm the same four rejected recovery checks as the Switch.
+                assert_eq!((matches, checks, trims), (opportunities, 4, 0));
             }
             assert_eq!(
                 q.stats().selected + q.stats().skipped + q.stats().overflow + q.depth() as u64,

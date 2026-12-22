@@ -34,9 +34,31 @@ def extract(path):
             yield f"{acquire} {presented - selected}"
 
 
+def selection(path):
+    """Reconstruct Balanced selection slots without retaining absolute frame IDs."""
+    run = json.loads(path.read_bytes())["runs"][2]
+    if run["preset"] != "Balanced" or run["report"]["profile"]["fps"] != 60:
+        raise ValueError("Expected Balanced at 60 FPS")
+    decoded, presented = run["decoded"], run["presented"]
+    origin = min(decoded[0][3], presented[0][1]) - 1
+    rows = {x[0]: x[3:5] for x in decoded}
+    for frame in presented:
+        rows.setdefault(frame[0], frame[1:3])
+    ids = {key: i for i, key in enumerate(sorted(rows))}
+    yield str(len(rows))
+    for key in ids:
+        submitted, done = rows[key]
+        yield f"{submitted - origin} {done - origin}"
+    for frame in presented:
+        yield f"{ids[frame[0]]} {frame[3] - origin} {frame[4] - origin}"
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("comparison", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--selection", action="store_true",
+                        help="Export Balanced selection opportunities instead of service times")
     args = parser.parse_args()
-    args.output.write_bytes(("\n".join(extract(args.comparison)) + "\n").encode("ascii"))
+    export = selection if args.selection else extract
+    args.output.write_bytes(("\n".join(export(args.comparison)) + "\n").encode("ascii"))
