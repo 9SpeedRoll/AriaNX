@@ -1,5 +1,6 @@
 //! Measured decoder input and independent display service samples, in microseconds.
 use super::*;
+use std::format;
 
 fn pair(line: &str) -> (Duration, Duration) {
     let (a, b) = line.split_once(' ').unwrap();
@@ -54,6 +55,9 @@ fn compare(scene: &str, trace: &str) {
             "  device fps={} skips={} long={} pipeline={}/{} gap={}/{}",
             header[5], header[3], header[4], header[6], header[7], header[8], header[9]
         );
+        for (_, mode) in modes[..3].iter().copied() {
+            sensitivity(&format!("{scene}/{name}"), &input, mode, &costs);
+        }
         // Test 9 Balanced is now Low Latency. A custom recording may come
         // from another revision, so avoid claiming a policy match for it.
         for (policy, mode) in modes {
@@ -114,5 +118,54 @@ fn switch_profile_replay_captures() {
     } else {
         compare("Genshin", include_str!("genshin.trace"));
         compare("ZZZ", include_str!("zzz.trace"));
+    }
+}
+
+fn sensitivity(scene: &str, input: &[Picture], mode: Mode, costs: &[(Duration, Duration)]) {
+    let lead = match mode {
+        Mode::PacedOverlap => 2000,
+        Mode::BalancedOverlap => 5000,
+        _ => 0,
+    };
+    let cases: &[(u64, Wait)] = if lead == 0 {
+        &[(0, Wait::Independent), (0, Wait::BusyHint)]
+    } else {
+        &[
+            (0, Wait::Independent),
+            (lead, Wait::Independent),
+            (lead, Wait::FixedRelease),
+            (lead, Wait::Contended),
+        ]
+    };
+    for &(us, wait) in cases {
+        let r = experiment(input, us, mode, Duration::ZERO, costs, wait);
+        print_report(scene, &format!("{mode:?}/{us}/{wait:?}"), r);
+    }
+}
+
+#[test]
+fn switch_profile_replay_controls() {
+    for scene in [
+        Scene::Clean60,
+        Scene::Jitter60,
+        Scene::Sparse,
+        Scene::Stalls,
+    ] {
+        for seed in SEEDS {
+            let input = pictures(seed, scene);
+            // Keep acquisition costs paired by submission even when an
+            // early start observes a different newest source picture.
+            let costs = input
+                .iter()
+                .map(|p| (p.acquire, us(284)))
+                .collect::<Vec<_>>();
+            for mode in [
+                Mode::DecodeOverlap,
+                Mode::PacedOverlap,
+                Mode::BalancedOverlap,
+            ] {
+                sensitivity(&format!("{scene:?}/{seed}"), &input, mode, &costs);
+            }
+        }
     }
 }
