@@ -36,7 +36,6 @@ artemis-video = { path = "../video" }
 artemis-discovery = { path = "../discovery" }
 artemis-pairing = { path = "../pairing" }
 getrandom = "0.4.4"
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 zeroize = "1"
@@ -45,7 +44,6 @@ artemis-transport = { path = "../transport" }
 
 [features]
 switch-gpu-overlap = []
-switch-queued-prep = ["artemis-playback/switch-queued-prep"]
 switch-adaptive-reserve = []
 stream-hud = ["dep:artemis-playback"]
 switch-remote = ["artemis-remote/switch-wireguard", "artemis-remote/switch-netbird"]

@@ -120,16 +120,6 @@ struct State {
 }
 
 impl State {
-    fn negotiated_codec(&self) -> Option<&'static str> {
-        Some(match self.config.as_ref()?.format {
-            Format::H264 => "H.264",
-            Format::Hevc => "HEVC (H.265)",
-            Format::HevcMain10 => "HEVC (H.265) 10-bit",
-            Format::Av1 => "AV1",
-            Format::Av1Main10 => "AV1 10-bit",
-        })
-    }
-
     fn stop(&mut self) {
         self.reset("stop");
         self.running = false;
@@ -455,7 +445,13 @@ impl Receiver {
 
     /// The active stream setup, independent of the requested profile.
     pub fn negotiated_codec(&self) -> Option<&'static str> {
-        self.state.lock().negotiated_codec()
+        Some(match self.state.lock().config.as_ref()?.format {
+            Format::H264 => "H.264",
+            Format::Hevc => "HEVC (H.265)",
+            Format::HevcMain10 => "HEVC (H.265) 10-bit",
+            Format::Av1 => "AV1",
+            Format::Av1Main10 => "AV1 10-bit",
+        })
     }
 
     pub fn is_current(&self, generation: u64) -> bool {

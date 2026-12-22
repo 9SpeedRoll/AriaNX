@@ -263,17 +263,7 @@ impl Stream<'_> {
                 "artemis/settings/prevent_packet_loss",
                 p.prevent_packet_loss,
             ),
-            LowLatency => Row::new(
-                f,
-                F("Frame pacing"),
-                Control::Choice {
-                    selected: index(&settings::PacingPreset::ALL, p.pacing_preset(), 3),
-                    options: settings::PacingPreset::ALL
-                        .into_iter()
-                        .map(|v| F(v.label()))
-                        .collect(),
-                },
-            ),
+            LowLatency => toggle("artemis/settings/low_latency_pacing", p.low_latency_pacing),
             QueueSize => {
                 let depths = choices(&QUEUES, p.frames_queue_size, named);
                 Row::choice(
@@ -513,7 +503,7 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
         }
         (FullRange, Toggle(v)) => p.force_full_range_video = v,
         (PreventPacketLoss, Toggle(v)) => p.prevent_packet_loss = v,
-        (LowLatency, Select(i)) => p.set_pacing_preset(settings::PacingPreset::ALL[i]),
+        (LowLatency, Toggle(v)) => p.low_latency_pacing = v,
         (QueueSize, Select(i)) => {
             p.frames_queue_size = choices(&QUEUES, p.frames_queue_size, named)[i]
         }

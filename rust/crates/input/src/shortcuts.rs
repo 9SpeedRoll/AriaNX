@@ -15,12 +15,6 @@ pub struct Shortcut {
     pub keys: &'static [u16],
 }
 
-pub const TASK_SWITCHER: Shortcut = Shortcut {
-    id: "task_switcher",
-    name: "Task switcher",
-    keys: &[0xa2, 0xa4, 9],
-};
-
 pub const MOVE_LEFT: Shortcut = Shortcut {
     id: "move_window_left",
     name: "Move window left",
@@ -32,24 +26,9 @@ pub const MOVE_RIGHT: Shortcut = Shortcut {
     keys: &[0x5b, 0xa0, 0x27],
 };
 
-pub fn close_window(os: HostDeviceOs) -> Shortcut {
-    Shortcut {
-        id: "close_window",
-        name: if os == HostDeviceOs::MacOS {
-            "Quit focused app"
-        } else {
-            "Close window"
-        },
-        keys: if os == HostDeviceOs::MacOS {
-            &[0x5b, 0x51]
-        } else {
-            &[0xa4, 0x73]
-        },
-    }
-}
-
 pub fn standard_shortcuts(os: HostDeviceOs) -> Vec<Shortcut> {
     let preset = |id, name, keys| Shortcut { id, name, keys };
+    let switcher = preset("task_switcher", "Task switcher", &[0xa2, 0xa4, 9]);
     let mut shortcuts = vec![
         preset("escape", "Escape", &[0x1b]),
         preset("fullscreen", "Fullscreen", &[0x7a]),
@@ -60,17 +39,17 @@ pub fn standard_shortcuts(os: HostDeviceOs) -> Vec<Shortcut> {
     ];
     if os == HostDeviceOs::MacOS {
         shortcuts.extend([
-            close_window(os),
+            preset("close_window", "Close window", &[0x5b, 0x51]),
             preset("paste", "Paste", &[0x5b, 0x56]),
             preset("meta", "Command menu", &[0x5b]),
             preset("task_manager", "Force quit", &[0x5b, 0xa4, 0x1b]),
-            TASK_SWITCHER,
+            switcher,
             preset("switch_host_ime", "Switch keyboard language", &[0xa2, 0x20]),
             preset("desktop", "Hide application", &[0x5b, 0x48]),
         ]);
     } else {
         shortcuts.extend([
-            close_window(os),
+            preset("close_window", "Close window", &[0xa4, 0x73]),
             preset("paste", "Paste", &[0xa2, 0x56]),
             preset(
                 "meta",
@@ -82,7 +61,7 @@ pub fn standard_shortcuts(os: HostDeviceOs) -> Vec<Shortcut> {
                 &[0x5b],
             ),
             preset("desktop", "Show desktop", &[0x5b, 0x44]),
-            TASK_SWITCHER,
+            switcher,
             preset("task_manager", "Task manager", &[0xa2, 0xa0, 0x1b]),
             preset("switch_host_ime", "Switch keyboard language", &[0x5b, 0x20]),
         ]);
@@ -93,7 +72,13 @@ pub fn standard_shortcuts(os: HostDeviceOs) -> Vec<Shortcut> {
     shortcuts
 }
 
-pub use standard_shortcuts as shortcut_menu;
+/// The two window actions have dedicated rows outside the dropdown.
+pub fn shortcut_menu(os: HostDeviceOs) -> Vec<Shortcut> {
+    standard_shortcuts(os)
+        .into_iter()
+        .filter(|s| *s != MOVE_LEFT && *s != MOVE_RIGHT)
+        .collect()
+}
 
 const SYMBOLS: &[(&str, u16)] = &[
     ("BACKSPACE", 8),

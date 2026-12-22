@@ -22,13 +22,10 @@ pub(crate) const SLOTS: usize = 3;
 
 struct Output {
     limit: usize,
-    // Single-use hint, never an output picture. Cleared on mode changes.
-    starting: Option<u64>,
     ready: VecDeque<Batch>,
     #[cfg(any(windows, target_os = "linux"))]
     frame_ready: Option<Arc<dyn Fn() + Send + Sync>>,
     skipped: u64,
-    skip_timing: artemis_video::pacing::SkipTiming,
 }
 
 pub(crate) struct Batch {
@@ -38,7 +35,6 @@ pub(crate) struct Batch {
 }
 
 pub(crate) struct Worker {
-    overlap: Arc<AtomicBool>,
     output: Arc<Mutex<Output>>,
     published: Arc<Condvar>,
     late_waits: Cell<u8>,
@@ -72,16 +68,12 @@ impl Player {
         let (wake, ready_wake) = mpsc::sync_channel(1);
         let output = Arc::new(Mutex::new(Output {
             limit: SLOTS,
-            starting: None,
             ready: VecDeque::with_capacity(SLOTS),
             #[cfg(any(windows, target_os = "linux"))]
             frame_ready: None,
             skipped: 0,
-            skip_timing: Default::default(),
         }));
         let results = output.clone();
-        let overlap = Arc::new(AtomicBool::new(false));
-        let announce = overlap.clone();
         let published = Arc::new(Condvar::new());
         let signal = published.clone();
         let stop = Arc::new(AtomicBool::new(false));
@@ -105,25 +97,9 @@ impl Player {
                     };
                     let generation = packet.generation;
                     let config = packet.config;
-                    // Signal early preparation on Switch across all pacing modes.
-                    // Skip the hint if the owner is busy or already has work.
-                    let hinted = announce.load(Ordering::Relaxed)
-                        && results.0.try_lock().is_ok_and(|mut out| {
-                            if !out.ready.is_empty() || !announce.load(Ordering::Relaxed) {
-                                return false;
-                            }
-                            out.starting = Some(generation);
-                            true
-                        });
-                    if hinted {
-                        signal.notify_one();
-                    }
                     let frames = decoder.decode_packet(packet, |frames, _| {
                         frames.into_iter().map(TransferFrame::new).collect()
                     });
-                    if hinted && frames.as_ref().is_ok_and(|frames| frames.is_empty()) {
-                        results.lock().starting = None;
-                    }
                     let batch = match frames {
                         Ok(frames) if frames.is_empty() => continue,
                         Ok(frames) => {
@@ -150,7 +126,6 @@ impl Player {
                     // Once published, a terminal error must survive queue resets.
                     let terminal = batch.result.is_err();
                     let mut output = results.lock();
-                    output.starting = None;
                     let limit = output.limit;
                     let ready = &mut output.ready;
                     let retired = if ready.len() >= limit {
@@ -160,16 +135,11 @@ impl Player {
                     };
                     ready.push_back(batch);
                     if let Some(Batch {
-                        result: Ok((_, frames, timings)),
+                        result: Ok((_, frames, _)),
                         ..
                     }) = &retired
                     {
                         output.skipped += frames.len() as u64;
-                        for decoded in timings {
-                            output
-                                .skip_timing
-                                .record(decoded.transport.map(|t| t.arrival).unwrap_or_default());
-                        }
                     }
                     #[cfg(any(windows, target_os = "linux"))]
                     let notify = output
@@ -193,7 +163,6 @@ impl Player {
                 }
             })?;
         player.worker = Some(Worker {
-            overlap,
             output,
             published,
             late_waits: Cell::new(0),
@@ -247,18 +216,13 @@ impl Player {
 }
 
 impl Worker {
-    #[cfg(test)]
-    pub(crate) fn simulate_start(&self, generation: u64) {
-        self.output.lock().starting = Some(generation);
-    }
-
     /// A publication between poll and wait must never cost a whole HID tick.
     /// Check under the publisher's lock, and return immediately on contention.
     pub(crate) fn wait_for_output(&self, timeout: Duration) {
         let Ok(output) = self.output.0.try_lock() else {
             return;
         };
-        if !output.ready.is_empty() || output.starting.is_some() || timeout.is_zero() {
+        if !output.ready.is_empty() || timeout.is_zero() {
             return;
         }
         // Some Windows condition variables round a 4 ms timeout up to
@@ -282,16 +246,13 @@ impl Worker {
         self.late_waits.get() >= 2
     }
 
-    pub(crate) fn set_limit(&self, limit: usize, overlap: bool) {
+    pub(crate) fn set_limit(&self, limit: usize) {
         // Keep already published frames on mode changes. The next poll
-        // drains the snapshot and the active policy selects a picture.
-        let mut output = self.output.lock();
-        output.limit = limit;
-        output.starting = None;
-        self.overlap.store(overlap, Ordering::Relaxed);
+        // drains the snapshot and low-latency pacing selects the newest.
+        self.output.lock().limit = limit;
     }
 
-    pub(crate) fn poll(&self, starting: &mut Option<u64>) -> Result<[Option<Batch>; SLOTS], Error> {
+    pub(crate) fn poll(&self) -> Result<[Option<Batch>; SLOTS], Error> {
         if self.thread.as_ref().is_some_and(|t| t.is_finished()) {
             return Err(Error::DecoderUnavailable);
         }
@@ -299,7 +260,6 @@ impl Worker {
         // Take a single snapshot so a second lock attempt cannot strand
         // the newest picture for a whole refresh. Stop at a decoder error.
         let mut output = self.output.0.try_lock().ok();
-        *starting = output.as_mut().and_then(|o| o.starting.take());
         let mut failed = false;
         Ok(core::array::from_fn(|_| {
             if failed {
@@ -310,9 +270,8 @@ impl Worker {
             Some(batch)
         }))
     }
-    pub(crate) fn skipped(&self) -> (u64, artemis_video::pacing::SkipTiming) {
-        let out = self.output.lock();
-        (out.skipped, out.skip_timing)
+    pub(crate) fn skipped(&self) -> u64 {
+        self.output.lock().skipped
     }
     fn stop(&mut self) {
         self.stop.store(true, Ordering::Release);
@@ -335,7 +294,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extreme_selects_the_new_picture_published_during_display_wait() {
+    fn new_picture_published_during_display_wait_wins_the_same_slot() {
         let bytes = include_bytes!("../../../decoder/tests/data/test.h264");
         let (tx, rx) = crate::switch_channel(3).unwrap();
         let mut player = Player::threaded(
@@ -347,7 +306,7 @@ mod tests {
             },
         )
         .unwrap();
-        player.set_pacing(crate::telemetry::Pacing::Extreme, 60);
+        player.set_pacing(crate::telemetry::Pacing::LowLatency, 60);
         assert!(tx.configure(artemis_stream::H264, 32, 24, 60));
         tx.begin();
         let worker = player.worker.as_ref().unwrap();

@@ -5,7 +5,6 @@ edition = "2021"
 publish = false
 
 [features]
-switch-queued-prep = []
 default = ["stream"]
 stream = ["dep:artemis-stream", "dep:artemis-video", "dep:artemis-benchmark"]
 ffmpeg = ["artemis-decoder/ffmpeg"]

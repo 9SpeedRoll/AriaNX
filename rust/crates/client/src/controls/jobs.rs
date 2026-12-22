@@ -4,14 +4,9 @@ use std::{thread, time::Duration};
 pub(super) enum Job {
     Clipboard(u64, crate::pair::Cancellation),
     Export,
-    Comparison,
-    History(
-        i8,
-        std::sync::mpsc::Receiver<artemis_overlay::ComparisonPage>,
-    ),
 }
 
-pub(super) fn spawn(
+fn spawn(
     work: impl FnOnce() -> Result<String> + Send + 'static,
 ) -> std::io::Result<JoinHandle<Result<String>>> {
     thread::Builder::new()
@@ -21,7 +16,7 @@ pub(super) fn spawn(
 
 impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub(super) fn clipboard(&mut self, action: Action, request: u64) {
-        if self.worker.is_none() && self.comparison.is_none() {
+        if self.worker.is_none() {
             let host = self.host.clone();
             let token = crate::pair::Cancellation::default();
             let cancel = token.clone();
@@ -50,24 +45,6 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             self.view.notice("Another operation is in progress");
             return;
         }
-        let report = self.benchmark_report(self.model.benchmark.snapshot(), self.runtime.clone());
-        match spawn(move || {
-            report.save_in(home)?;
-            Ok(String::new())
-        }) {
-            Ok(handle) => {
-                self.worker = Some((Job::Export, handle));
-                self.view.notice("Saving benchmark...");
-            }
-            Err(_) => self.view.notice("Could not start benchmark export"),
-        }
-    }
-
-    pub(super) fn benchmark_report(
-        &self,
-        summary: bench::Summary,
-        runtime: RuntimeMetadata,
-    ) -> bench::Report {
         let p = &self.live().profile;
         let (width, height) = p.dimensions(self.screen.0, self.screen.1);
         let profile = bench::Profile {
@@ -83,11 +60,23 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             }
             .into(),
         };
-        let mut report = bench::Report::new(profile, runtime, summary);
-        report.decoded_video = self.decoded_video;
+        let mut report = bench::Report::new(
+            profile,
+            self.runtime.clone(),
+            self.model.benchmark.snapshot(),
+        );
         report.host = self.host.info().hostname.clone();
         report.app = self.app.clone();
-        report
+        match spawn(move || {
+            report.save_in(home)?;
+            Ok(String::new())
+        }) {
+            Ok(handle) => {
+                self.worker = Some((Job::Export, handle));
+                self.view.notice("Saving benchmark...");
+            }
+            Err(_) => self.view.notice("Could not start benchmark export"),
+        }
     }
 
     pub(super) fn poll_worker(&mut self) -> Vec<Effect> {
@@ -110,33 +99,6 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                     });
                 }
                 self.model.finish_clipboard(id, result)
-            }
-            Job::History(direction, rx) => {
-                if self.model.page() == Page::Performance
-                    && (direction == 0 || self.model.results.is_some())
-                {
-                    match rx.try_recv() {
-                        Ok(page) => self.model.results = Some(page.into()),
-                        Err(_) => self.view.notice(if result.is_err() {
-                            "Could not read comparison history"
-                        } else if direction == 0 {
-                            "No readable comparisons. Run Compare all 4 modes."
-                        } else if direction < 0 {
-                            "No older comparisons"
-                        } else {
-                            "Already at newest comparison"
-                        }),
-                    }
-                }
-                vec![]
-            }
-            Job::Comparison => {
-                self.model.comparison_status = if result.is_ok() {
-                    ComparisonStatus::Saved
-                } else {
-                    ComparisonStatus::Failed
-                };
-                vec![]
             }
             Job::Export => {
                 self.model.report(Effect::SaveBenchmark, result.is_ok());
