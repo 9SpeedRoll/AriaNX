@@ -1,0 +1,43 @@
+{
+  "name": "aria-trace",
+  "program_id": "0x4200000041525452",
+  "program_id_range_min": "0x4200000041525452",
+  "program_id_range_max": "0x4200000041525452",
+  "is_retail": true,
+  "pool_partition": 2,
+  "is_64_bit": true,
+  "version": "0x0",
+  "system_resource_size": "0x0",
+  "optimize_memory_allocation": false,
+  "disable_device_address_space_merge": false,
+  "enable_alias_region_extra_size": false,
+  "prevent_code_reads": false,
+  "signature_key_generation": 0,
+  "address_space_type": 3,
+  "main_thread_stack_size": "0x10000",
+  "main_thread_priority": 56,
+  "default_cpu_id": 3,
+  "filesystem_access": { "permissions": "0x200000" },
+  "service_access": ["fsp-srv"],
+  "kernel_capabilities": [
+    {"type": "kernel_flags", "value": {
+      "highest_thread_priority": 56, "lowest_thread_priority": 56,
+      "lowest_cpu_id": 0, "highest_cpu_id": 3
+    }},
+    {"type": "syscalls", "value": {
+      "MapMemory": 4, "UnmapMemory": 5, "QueryMemory": 6,
+      "ExitProcess": 7, "CreateThread": 8, "StartThread": 9, "ExitThread": 10,
+      "SleepThread": 11, "GetThreadPriority": 12, "GetThreadCoreMask": 14,
+      "SetThreadCoreMask": 15, "GetCurrentProcessorNumber": 16,
+      "CloseHandle": 22, "WaitSynchronization": 24,
+      "ArbitrateLock": 26, "ArbitrateUnlock": 27,
+      "WaitProcessWideKeyAtomic": 28, "SignalProcessWideKey": 29,
+      "GetSystemTick": 30, "ConnectToNamedPort": 31, "SendSyncRequest": 33,
+      "GetProcessId": 36, "GetThreadId": 37, "Break": 38,
+      "ReturnFromException": 40, "GetInfo": 41
+    }},
+    {"type": "application_type", "value": 0},
+    {"type": "min_kernel_version", "value": "0x0030"},
+    {"type": "handle_table_size", "value": 64}
+  ]
+}
