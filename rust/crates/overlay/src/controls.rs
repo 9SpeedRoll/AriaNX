@@ -75,8 +75,8 @@ impl Overlay {
             return self.slide(a, next);
         }
         match a {
-            Pointer | GuideSystem | MouseHold | KeyboardType | KeyboardLocale | KeyboardFingers
-            | Upscaling | Slot | Rotate | Scale => self.change(a, forward),
+            LowLatency | Pointer | GuideSystem | MouseHold | KeyboardType | KeyboardLocale
+            | KeyboardFingers | Upscaling | Slot | Rotate | Scale => self.change(a, forward),
             _ => vec![],
         }
     }
@@ -118,7 +118,11 @@ impl Overlay {
                 self.pointer.swapped = p.pointer_mode != AbsoluteSwapped;
                 p.pointer_mode = p.pointer_mode.with_swapped(self.pointer.swapped);
             }
-            LowLatency => p.low_latency_pacing ^= true,
+            LowLatency => p.set_pacing_preset(cycle(
+                p.pacing_preset(),
+                &artemis_settings::PacingPreset::ALL,
+                forward,
+            )),
             FullRange => p.force_full_range_video ^= true,
             Amplification => {
                 p.volume_amplification ^= true;
@@ -174,6 +178,7 @@ impl Overlay {
             Remember => p.remember_zoom_pan ^= true,
             ResetZoom => l.zoom = ZoomPan::default(),
             Logs => l.logs ^= true,
+            ShowFps => self.show_fps ^= true,
             Debug => l.debug ^= true,
             _ => return vec![],
         }

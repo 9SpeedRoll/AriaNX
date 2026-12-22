@@ -153,7 +153,7 @@ struct Edits {
     volume_amplification: Option<bool>,
     mouse_speed_multiplier: Option<i32>,
     mouse_wheel_percent: Option<i32>,
-    low_latency_pacing: Option<bool>,
+    pacing: Option<artemis_settings::PacingPreset>,
     force_full_range_video: Option<bool>,
     keyboard_type: Option<i32>,
     keyboard_fingers: Option<i32>,
@@ -201,7 +201,7 @@ impl Edits {
             }
             MouseWheelSpeed => self.mouse_wheel_percent = Some(p.mouse_wheel_percent),
             MouseSpeed => self.mouse_speed_multiplier = Some(p.mouse_speed_multiplier),
-            LowLatency => self.low_latency_pacing = Some(p.low_latency_pacing),
+            LowLatency => self.pacing = Some(p.pacing_preset()),
             FullRange => self.force_full_range_video = Some(p.force_full_range_video),
             KeyboardFingers => self.keyboard_fingers = Some(p.keyboard_fingers),
             KeyboardLocale => self.keyboard_locale = Some(p.keyboard_locale),
@@ -236,6 +236,9 @@ impl Edits {
     }
 
     fn apply(self, s: &mut Settings) {
+        if let Some(preset) = self.pacing {
+            s.stream.set_pacing_preset(preset);
+        }
         macro_rules! assign {
             ($dst:ident, $($field:ident),+ $(,)?) => {
                 $(if let Some(value) = self.$field {
@@ -250,7 +253,6 @@ impl Edits {
             volume_amplification,
             mouse_speed_multiplier,
             mouse_wheel_percent,
-            low_latency_pacing,
             force_full_range_video,
             keyboard_type,
             keyboard_fingers,

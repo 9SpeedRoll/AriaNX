@@ -4,9 +4,10 @@ use std::{thread, time::Duration};
 pub(super) enum Job {
     Clipboard(u64, crate::pair::Cancellation),
     Export,
+    Comparison,
 }
 
-fn spawn(
+pub(super) fn spawn(
     work: impl FnOnce() -> Result<String> + Send + 'static,
 ) -> std::io::Result<JoinHandle<Result<String>>> {
     thread::Builder::new()
@@ -16,7 +17,7 @@ fn spawn(
 
 impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub(super) fn clipboard(&mut self, action: Action, request: u64) {
-        if self.worker.is_none() {
+        if self.worker.is_none() && self.comparison.is_none() {
             let host = self.host.clone();
             let token = crate::pair::Cancellation::default();
             let cancel = token.clone();
@@ -45,6 +46,24 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             self.view.notice("Another operation is in progress");
             return;
         }
+        let report = self.benchmark_report(self.model.benchmark.snapshot(), self.runtime.clone());
+        match spawn(move || {
+            report.save_in(home)?;
+            Ok(String::new())
+        }) {
+            Ok(handle) => {
+                self.worker = Some((Job::Export, handle));
+                self.view.notice("Saving benchmark...");
+            }
+            Err(_) => self.view.notice("Could not start benchmark export"),
+        }
+    }
+
+    pub(super) fn benchmark_report(
+        &self,
+        summary: bench::Summary,
+        runtime: RuntimeMetadata,
+    ) -> bench::Report {
         let p = &self.live().profile;
         let (width, height) = p.dimensions(self.screen.0, self.screen.1);
         let profile = bench::Profile {
@@ -60,23 +79,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             }
             .into(),
         };
-        let mut report = bench::Report::new(
-            profile,
-            self.runtime.clone(),
-            self.model.benchmark.snapshot(),
-        );
+        let mut report = bench::Report::new(profile, runtime, summary);
         report.host = self.host.info().hostname.clone();
         report.app = self.app.clone();
-        match spawn(move || {
-            report.save_in(home)?;
-            Ok(String::new())
-        }) {
-            Ok(handle) => {
-                self.worker = Some((Job::Export, handle));
-                self.view.notice("Saving benchmark...");
-            }
-            Err(_) => self.view.notice("Could not start benchmark export"),
-        }
+        report
     }
 
     pub(super) fn poll_worker(&mut self) -> Vec<Effect> {
@@ -99,6 +105,14 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                     });
                 }
                 self.model.finish_clipboard(id, result)
+            }
+            Job::Comparison => {
+                self.model.comparison_status = if result.is_ok() {
+                    ComparisonStatus::Saved
+                } else {
+                    ComparisonStatus::Failed
+                };
+                vec![]
             }
             Job::Export => {
                 self.model.report(Effect::SaveBenchmark, result.is_ok());

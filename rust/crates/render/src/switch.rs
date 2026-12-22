@@ -103,14 +103,7 @@ mod ffi {
             shaders: *const Shader,
             count: u32,
         ) -> *mut c_void;
-        pub fn ar_video_overlay(
-            handle: *mut c_void,
-            rgba: *const u8,
-            stride: u32,
-            dst: *const u32,
-            w: u32,
-            h: u32,
-        ) -> i32;
+        pub fn ar_video_overlay(handle: *mut c_void, rgba: *const u8, w: u32, h: u32) -> i32;
         pub fn ar_video_mapping(frame: *const c_void, mapping: *mut Mapping) -> bool;
         pub fn ar_video_prepare(handle: *mut c_void, overlap: bool) -> bool;
         pub fn ar_video_present_nvtegra(
@@ -304,65 +297,23 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<(), Error> {
-        self.upload_layer(rgba, width, height, [0, 0, width, height])
-    }
-
-    /// Replace the layer with one badge from a full RGBA8 canvas.
-    /// Bounds are [x, y, width, height]. Everything outside is transparent.
-    pub fn set_badge(
-        &mut self,
-        pixels: &[u8],
-        w: u32,
-        h: u32,
-        bounds: [u32; 4],
-    ) -> Result<(), Error> {
-        self.upload_layer(Some(pixels), w, h, bounds)
-    }
-
-    fn upload_layer(
-        &mut self,
-        rgba: Option<&[u8]>,
-        width: u32,
-        height: u32,
-        [x, y, w, h]: [u32; 4],
-    ) -> Result<(), Error> {
         if self.failed {
             return Err(Error::Device);
         }
-        let mut dst = [0; 4];
-        let mut stride = 0;
-        let ptr = if let Some(bytes) = rgba {
-            if !(1..=1920).contains(&width)
-                || !(1..=1080).contains(&height)
-                || bytes.len() != (width * height * 4) as usize
-                || !(1..=width).contains(&w)
-                || !(1..=height).contains(&h)
-                || x > width - w
-                || y > height - h
+        let (ptr, w, h) = match rgba {
+            None => (std::ptr::null(), 0, 0),
+            Some(bytes)
+                if (1..=1920).contains(&width)
+                    && (1..=1080).contains(&height)
+                    && bytes.len() == (width * height * 4) as usize =>
             {
-                return Err(Error::InvalidOverlay);
+                (bytes.as_ptr(), width, height)
             }
-            let screen = self.geometry.screen();
-            let sw = screen.width as u32;
-            let sh = screen.height as u32;
-            let left = x * sw / width;
-            let top = y * sh / height;
-            dst = [
-                left,
-                top,
-                ((x + w) * sw).div_ceil(width) - left,
-                ((y + h) * sh).div_ceil(height) - top,
-            ];
-            stride = width * 4;
-            bytes[((y * width + x) * 4) as usize..].as_ptr()
-        } else {
-            std::ptr::null()
+            Some(_) => return Err(Error::InvalidOverlay),
         };
-        // SAFETY: checked canvas and crop bound every strided read. Native
-        // copies both the destination rectangle and pixels before returning.
-        match unsafe {
-            ffi::ar_video_overlay(self.handle.as_ptr(), ptr, stride, dst.as_ptr(), w, h)
-        } {
+        // SAFETY: dimensions bound the row/stride arithmetic. Native code
+        // retires the previous frame, then copies the slice before returning.
+        match unsafe { ffi::ar_video_overlay(self.handle.as_ptr(), ptr, w, h) } {
             1 => Ok(()),
             0 => Err(Error::OverlayUnavailable),
             _ => {
@@ -562,31 +513,21 @@ mod ffi {
         OPEN.store(false, SeqCst);
         true
     }
-    pub unsafe fn ar_video_overlay(
-        _: *mut c_void,
-        ptr: *const u8,
-        stride: u32,
-        dst: *const u32,
-        w: u32,
-        h: u32,
-    ) -> i32 {
+    pub unsafe fn ar_video_overlay(_: *mut c_void, ptr: *const u8, w: u32, h: u32) -> i32 {
         assert!(OPEN.load(SeqCst));
+        if !SIGNALED.load(SeqCst) {
+            return -1;
+        }
         let mut image = OVERLAY.lock().unwrap();
         image.clear();
         if !ptr.is_null() {
             if FAIL.load(SeqCst) {
                 return 0;
             }
-            // SAFETY: the renderer checks the rectangle and every row.
-            unsafe {
-                assert!(*dst.add(2) > 0 && *dst.add(3) > 0);
-                for row in 0..h {
-                    image.extend_from_slice(std::slice::from_raw_parts(
-                        ptr.add((row * stride) as usize),
-                        (w * 4) as usize,
-                    ));
-                }
-            }
+            // SAFETY: set_overlay passes a validated live slice for this call.
+            image.extend_from_slice(unsafe {
+                std::slice::from_raw_parts(ptr, (w * h * 4) as usize)
+            });
         }
         1
     }
@@ -858,22 +799,7 @@ mod ffi {
         FAIL.store(false, SeqCst);
         r.set_overlay(Some(&expected), 3, 1).unwrap();
         SIGNALED.store(false, SeqCst);
-        let canvas = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-        for bounds in [
-            [0, 0, 0, 1],
-            [1, 0, 2, 1],
-            [0, u32::MAX, 1, 1],
-            [0, 0, 1, u32::MAX],
-        ] {
-            assert_eq!(
-                r.set_badge(&canvas, 2, 2, bounds),
-                Err(Error::InvalidOverlay)
-            );
-        }
-        assert_eq!(*OVERLAY.lock().unwrap(), expected);
-        r.set_badge(&canvas, 2, 2, [1, 0, 1, 2]).unwrap();
-        let expected = [5, 6, 7, 8, 13, 14, 15, 16];
-        EXPECTED_WAIT.store(1_000_000_000, SeqCst);
+        assert_eq!(r.set_overlay(None, 0, 0), Err(Error::Device));
         drop(r);
         assert_eq!(*OVERLAY.lock().unwrap(), expected);
         assert!(!Renderer::recover_display());

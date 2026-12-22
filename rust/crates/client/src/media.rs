@@ -67,7 +67,7 @@ struct Video {
     hud: crate::hud::Hud,
     corner: i32,
     virtual_controls: crate::virtual_controls::VirtualControls,
-    low_latency: Option<bool>,
+    pacing: Option<Pacing>,
     measure: bool,
     waits: StreamWaits,
     probe: crate::stream_probe::Probe,
@@ -90,26 +90,25 @@ impl Video {
         scale: ScaleMode,
         transform: DisplayTransform,
         input_due: Option<Instant>,
+        input_lent: bool,
         lane: &gameplay::Lane<'_, artemis_pad::Libnx>,
     ) -> Result<Progress> {
         let p = &menu.live().profile;
-        if self.low_latency != Some(p.low_latency_pacing) {
-            self.player.set_pacing(
-                if p.low_latency_pacing {
-                    Pacing::LowLatency
-                } else {
-                    Pacing::Adaptive
-                },
-                60,
-            );
-            self.low_latency = Some(p.low_latency_pacing);
+        let pacing = menu.effective_pacing();
+        if self.pacing != Some(pacing) {
+            self.player.set_pacing(pacing, 60);
+            self.pacing = Some(pacing);
         }
         let mut defer = None;
         let mut interrupted = None;
         let mut failed = false;
         let mut draw_start = None;
         self.watch.mark(Step::Decode);
-        let result = self.player.pump_prepared(|frame| {
+        let previous = self
+            .retained
+            .as_ref()
+            .filter(|_| input_lent && !menu.visible());
+        let result = self.player.pump_gameplay(previous, |frame| {
             // Don't start potentially blocking display work just before a
             // controller read. Leave the refresh slot open until that read.
             if let Some(deadline) = input_due.filter(|t| {
@@ -152,7 +151,12 @@ impl Video {
             return Ok(Progress::Waiting);
         }
         let next = result.map_err(|_| "Video decoder failed. Start a new session.")?;
-        if next.is_none() && self.retained.as_ref().is_some_and(|f| !self.player.can_redraw(f)) {
+        if next.is_none()
+            && self
+                .retained
+                .as_ref()
+                .is_some_and(|f| !self.player.can_redraw(f))
+        {
             self.retained = None;
         }
         let picture = next.as_ref().or(self.retained.as_ref());
@@ -164,7 +168,8 @@ impl Video {
         if let Some(picture) = picture {
             let frame = &picture.frame;
             let size = Size::new(frame.width() as i32, frame.height() as i32);
-            if !matches!(&self.display,Some((_,old,old_output)) if *old==size && *old_output==output) {
+            if !matches!(&self.display,Some((_,old,old_output)) if *old==size && *old_output==output)
+            {
                 if let Some(reason) = check() {
                     return Ok(Progress::Interrupted(reason));
                 }
@@ -198,7 +203,9 @@ impl Video {
         let dirty = self
             .virtual_controls
             .refresh(&mut self.layer, output, menu.page());
-        let hud_dirty = self.hud.update(output, menu.overlay(), self.corner);
+        let hud_dirty = self
+            .hud
+            .update_video(output, menu.overlay(), self.corner, next.is_some());
         if picture.is_none() && !dirty && !hud_dirty {
             return Ok(Progress::Waiting);
         }
@@ -211,14 +218,9 @@ impl Video {
         if dirty || hud_dirty {
             let (w, h) = output.dimensions();
             let visible = self.layer.page().is_some();
-            let hidden = !visible && !menu.visible() && !self.virtual_controls.has_pad();
-            let keyboard = menu.keyboard_frame(output);
-            let badge = if hidden && keyboard.is_none() {
-                self.hud.badge_region()
-            } else {
-                None
-            };
-            let overlay = keyboard.or_else(|| self.hud.draw(self.layer.draw()));
+            let overlay = menu
+                .keyboard_frame(output)
+                .or_else(|| self.hud.draw(self.layer.draw()));
             let pixels = self.virtual_controls.compose(output, visible, overlay);
             // This upload belongs to the display, not the decoder generation.
             // A generation reset must not consume a dirty overlay without
@@ -228,11 +230,9 @@ impl Video {
             }) {
                 return Ok(Progress::Interrupted(reason));
             }
-            match (pixels, badge) {
-                (Some(src), Some(bounds)) => display.set_badge(src, w as u32, h as u32, bounds),
-                _ => display.set_overlay(pixels, w as u32, h as u32),
-            }
-            .map_err(|_| "Overlay upload failed")?;
+            display
+                .set_overlay(pixels, w as u32, h as u32)
+                .map_err(|_| "Overlay upload failed")?;
         }
         if let Some(reason) = check() {
             return Ok(Progress::Interrupted(reason));
@@ -317,6 +317,17 @@ impl Video {
             return Ok(Progress::Waiting);
         }
         let (at, rtt) = self.player.last_display();
+        menu.comparison_present([
+            next.decoded.transport.map_or(-1, |u| i64::from(u.number)),
+            next.decoded.timing.network_complete.as_micros() as i64,
+            next.decoded.timing.decode_done.as_micros() as i64,
+            next.selected.as_micros() as i64,
+            at.as_micros() as i64,
+            t.acquire_us as i64,
+            t.fence_us as i64,
+            t.present_us as i64,
+            i64::from(menu.visible()),
+        ]);
         self.hud.fresh(
             at,
             next.decoded.transport,
@@ -515,7 +526,7 @@ pub fn play(
         corner: library.settings.global.debug_stats_corner,
         virtual_controls,
         player,
-        low_latency: None,
+        pacing: None,
         measure: !input_only && logging.is_some_and(Logging::enabled),
         waits: StreamWaits::default(),
         probe: Default::default(),
@@ -644,7 +655,9 @@ pub fn play(
                     .is_some_and(|f| video.player.can_redraw(f));
             // Only throttle gameplay reads. Startup, recovery, overlay and
             // teardown bypass the clock. Presentation still runs every pass.
-            let returned = report.capture.filter(|capture| visible || capture.quit || capture.overlay);
+            let returned = report
+                .capture
+                .filter(|capture| visible || capture.quit || capture.overlay);
             let skipped_input = returned.is_none()
                 && connected
                 && visible
@@ -703,7 +716,10 @@ pub fn play(
                     menu.suspend_input(pads);
                 }
                 let recovery_menu = gate.recovery_menu(
-                    &state, capture.overlay, menu.visible(), menu.gameplay_focus(),
+                    &state,
+                    capture.overlay,
+                    menu.visible(),
+                    menu.gameplay_focus(),
                 );
                 if state == InputState::Ready || recovery_menu {
                     if returned.is_some() && !recovery_menu {
@@ -815,6 +831,7 @@ pub fn play(
                     Mode::Handheld => OperationMode::Handheld,
                     Mode::Docked => OperationMode::Docked,
                 };
+                video.player.comparison_trace(menu.comparison_decoded());
                 menu.observe_with_link(
                     now,
                     &metrics.snapshot,
@@ -823,6 +840,8 @@ pub fn play(
                         .device
                         .map_or(artemis_benchmark::Link::Unknown, |d| d.link),
                 );
+                // Arm the trace on the same tick as the first measured sample.
+                video.player.comparison_trace(menu.comparison_decoded());
                 if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
                     let input = connection.take_input_dwell_us();
                     let waits = video.waits.take(sample.elapsed);
@@ -897,6 +916,7 @@ pub fn play(
                 scale,
                 transform,
                 input_due.filter(|_| skipped_input && window.is_none()),
+                window.is_some(),
                 lane,
             )?;
             let reclaimed = lane.claim();

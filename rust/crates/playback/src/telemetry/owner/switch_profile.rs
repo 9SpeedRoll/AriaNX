@@ -116,25 +116,6 @@ fn simulate(
     phase: Duration,
     costs: &[(Duration, Duration)],
 ) -> Report {
-    experiment(input, lead_us, mode, phase, costs, Wait::Independent)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Wait {
-    Independent,
-    FixedRelease,
-    Contended,
-    BusyHint,
-}
-
-fn experiment(
-    input: &[Picture],
-    lead_us: u64,
-    mode: Mode,
-    phase: Duration,
-    costs: &[(Duration, Duration)],
-    wait: Wait,
-) -> Report {
     let (_tx, rx) = crate::switch_channel(3).unwrap();
     let mut owner = Owner::new(&rx);
     owner.pacing = Pacing::LowLatency;
@@ -201,13 +182,12 @@ fn experiment(
         let mut start = available.max(wake);
         let can_hint = last.is_some()
             && frames.newest().is_none()
-            && (available <= input[cursor].timing.network_complete
-                || (wait == Wait::BusyHint && available < input[cursor].timing.decode_done));
+            && available <= input[cursor].timing.network_complete;
         // A start hint can only help an empty queue with retained geometry.
         if (mode == Mode::AdaptiveOverlap || overlap_decode) && !reserved && can_hint {
             let p = &input[cursor];
-            if p.timing.network_complete <= start {
-                start = start.max(available.max(p.timing.network_complete) + acquire(cursor));
+            if available <= p.timing.network_complete && p.timing.network_complete <= start {
+                start = start.max(p.timing.network_complete + acquire(cursor));
                 reserved = true;
             }
         }
@@ -225,15 +205,6 @@ fn experiment(
             if let Some(&id) = frames.newest() {
                 // An early reservation survives a return to the paced wait.
                 if !reserved {
-                    // Early calls may wait until the original release time.
-                    // Also stress a missed release with one extra refresh
-                    // on every 32nd submission that starts early.
-                    if start < gate && matches!(wait, Wait::FixedRelease | Wait::Contended) {
-                        now = gate;
-                        if wait == Wait::Contended && latency.len() % 32 == 0 {
-                            now += owner.period;
-                        }
-                    }
                     now += acquire(id);
                 }
                 now = now.max(gate);

@@ -133,60 +133,39 @@ impl Overlay {
         let back = || row(Back, "Back", "");
         match self.page {
             Page::Quick => {
-                let quit = self.can_quit() && p.terminate_app_on_disconnect;
-                vec![
-                    if quit {
-                        row(
-                            Open(Page::ConfirmQuit),
-                            "Disconnect & end session",
-                            "Quit on PC",
-                        )
-                    } else {
-                        row(Confirm { quit: false }, "Disconnect", "Keep PC session")
-                    },
-                    row(Open(Page::Keyboard), "Show keyboard", ""),
+                let mut rows = vec![
+                    shortcut(pad::TASK_SWITCHER, self.os),
+                    shortcut(pad::close_window(self.os), self.os),
                     row(Open(Page::Mouse), "Mouse mode", ""),
                     row(
                         Open(Page::Shortcuts),
                         "Host shortcuts",
                         "Send keyboard shortcuts to the host",
                     ),
-                    shortcut(pad::MOVE_LEFT, self.os),
-                    shortcut(pad::MOVE_RIGHT, self.os),
                     slider(
                         Volume,
                         "Volume",
                         p.volume as f32 / self.max_volume(),
                         format!("{}%", p.volume),
                     ),
-                    toggle(
-                        Touch,
-                        "Touch screen",
-                        p.pointer_mode != PointerMode::Disabled,
-                    ),
-                    shortcut(
-                        if self.os == pad::HostDeviceOs::MacOS {
-                            pad::Shortcut {
-                                name: "Switch app",
-                                keys: &[0x5b, 9],
-                                ..SWITCH_WINDOW
-                            }
-                        } else {
-                            SWITCH_WINDOW
-                        },
-                        self.os,
-                    ),
-                    row(
-                        Open(Page::ConfirmClose),
-                        if self.os == pad::HostDeviceOs::MacOS {
-                            "Quit focused app"
-                        } else {
-                            "Close window"
-                        },
-                        "On PC",
-                    ),
-                    row(Open(Page::More), "More", "Mouse speed"),
-                ]
+                    row(Open(Page::Keyboard), "Show keyboard", ""),
+                ];
+                if !self.can_quit() || !p.terminate_app_on_disconnect {
+                    rows.push(row(
+                        Confirm { quit: false },
+                        "Disconnect",
+                        "Keep PC session",
+                    ));
+                }
+                if self.can_quit() {
+                    rows.push(row(
+                        Open(Page::ConfirmQuit),
+                        "Disconnect & end session",
+                        "Quit on PC",
+                    ));
+                }
+                rows.push(row(Open(Page::More), "More", "Mouse speed & touch"));
+                rows
             }
             Page::More => {
                 let mut rows = vec![slider(
@@ -216,19 +195,26 @@ impl Overlay {
                         "Run a command advertised by the server",
                     ));
                 }
-                if self.can_quit() && !p.terminate_app_on_disconnect {
-                    rows.push(row(
-                        Open(Page::ConfirmQuit),
-                        "Disconnect & end session",
-                        "Quit on PC",
-                    ));
-                }
+                rows.push(toggle(
+                    Touch,
+                    "Touch screen",
+                    p.pointer_mode != PointerMode::Disabled,
+                ));
                 rows.push(back());
                 rows
             }
             Page::Shortcuts => pad::shortcut_menu(self.os)
                 .into_iter()
-                .filter(|s| s.id != "close_window")
+                .filter(|s| s.id != "close_window" && *s != pad::TASK_SWITCHER)
+                .chain([if self.os == pad::HostDeviceOs::MacOS {
+                    pad::Shortcut {
+                        name: "Switch app",
+                        keys: &[0x5b, 9],
+                        ..SWITCH_WINDOW
+                    }
+                } else {
+                    SWITCH_WINDOW
+                }])
                 .map(|s| shortcut(s, self.os))
                 .chain([back()])
                 .collect(),
@@ -266,7 +252,7 @@ impl Overlay {
                     ));
                 }
                 rows.extend([
-                    toggle(LowLatency, "Low-latency pacing", p.low_latency_pacing),
+                    row(LowLatency, "Frame pacing", p.pacing_preset().label()),
                     toggle(FullRange, "Force full range", p.force_full_range_video),
                     toggle(
                         Amplification,
@@ -482,20 +468,6 @@ impl Overlay {
                 ]
             }
             Page::Performance => self.performance_rows(render),
-            Page::ConfirmClose => {
-                let mut rows = vec![row(Back, "Cancel", "Unsaved work may be lost")];
-                if let Some(close) = pad::standard_shortcuts(self.os)
-                    .into_iter()
-                    .find(|s| s.id == "close_window")
-                {
-                    let mut action = shortcut(close, self.os);
-                    if self.os == pad::HostDeviceOs::MacOS {
-                        action.title = "Quit focused app".into();
-                    }
-                    rows.push(action);
-                }
-                rows
-            }
             Page::ConfirmQuit => {
                 // Default to Back. Recheck the live grant before exposing the action.
                 let mut rows = vec![row(Back, "Cancel", "Unsaved work may be lost")];
@@ -594,20 +566,38 @@ impl Overlay {
                 ratio(c.assembly_delays, c.assembly_intervals),
             ));
         }
+        if self.comparison_status.running() {
+            rows.push(row(
+                ComparePacing,
+                "Cancel comparison",
+                self.comparison_status.detail(),
+            ));
+        } else {
+            rows.extend([
+                if b.running() {
+                    row(StopBenchmark, "Stop benchmark", "")
+                } else {
+                    row(StartBenchmark, "Start benchmark", "")
+                },
+                Row {
+                    enabled: b.can_save() && self.caps.benchmark_export,
+                    ..row(SaveBenchmark, "Save benchmark", "")
+                },
+                Row {
+                    enabled: b.can_reset(),
+                    ..row(ResetBenchmark, "Reset benchmark", "")
+                },
+            ]);
+            if self.caps.benchmark_export && !b.running() {
+                rows.push(row(
+                    ComparePacing,
+                    "Compare all 4 modes",
+                    self.comparison_status.detail(),
+                ));
+            }
+        }
         rows.extend([
-            if b.running() {
-                row(StopBenchmark, "Stop benchmark", "")
-            } else {
-                row(StartBenchmark, "Start benchmark", "")
-            },
-            Row {
-                enabled: b.can_save() && self.caps.benchmark_export,
-                ..row(SaveBenchmark, "Save benchmark", "")
-            },
-            Row {
-                enabled: b.can_reset(),
-                ..row(ResetBenchmark, "Reset benchmark", "")
-            },
+            toggle(ShowFps, "Show FPS and latency", self.show_fps),
             toggle(Logs, "Show logs", self.live.logs),
             toggle(Debug, "Debug info", self.live.debug),
         ]);
