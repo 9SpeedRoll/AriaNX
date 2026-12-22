@@ -91,6 +91,7 @@ impl Video {
         transform: DisplayTransform,
         input_due: Option<Instant>,
         input_lent: bool,
+        last_frame: Instant,
         lane: &gameplay::Lane<'_, artemis_pad::Libnx>,
     ) -> Result<Progress> {
         let p = &menu.live().profile;
@@ -200,9 +201,21 @@ impl Video {
             ),
             full_range: p.force_full_range_video,
         };
-        let dirty = self
-            .virtual_controls
-            .refresh(&mut self.layer, output, menu.page());
+        let page = menu.page();
+        // Decide before either cache consumes the change. A telemetry-only
+        // draw of the retained picture can steal the next video submission.
+        if next.is_none()
+            && picture.is_some()
+            && menu.visible()
+            && self.last_view == Some(view)
+            && self
+                .hud
+                .passive_performance(menu.overlay(), last_frame.elapsed())
+            && self.layer.readings_only(page.as_ref())
+        {
+            return Ok(Progress::Waiting);
+        }
+        let dirty = self.virtual_controls.refresh(&mut self.layer, output, page);
         let hud_dirty = self
             .hud
             .update_video(output, menu.overlay(), self.corner, next.is_some());
@@ -925,6 +938,7 @@ pub fn play(
                 transform,
                 input_due.filter(|_| skipped_input && window.is_none()),
                 window.is_some(),
+                last_frame,
                 lane,
             )?;
             let reclaimed = lane.claim();

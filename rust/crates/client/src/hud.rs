@@ -204,6 +204,23 @@ impl Hud {
         self.update_video(mode, overlay, corner, true)
     }
 
+    /// Keep the latest sample pending until a fresh picture can carry both
+    /// the left menu readings and the dashboard. A stopped stream must still
+    /// show its diagnostics. Check elapsed time on the existing pump only.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn passive_performance(
+        &self,
+        overlay: &Overlay,
+        since_frame: std::time::Duration,
+    ) -> bool {
+        self.dirty
+            && self.view == View::Performance
+            && overlay.page() == Page::Performance
+            && self.results.is_none()
+            && overlay.results.is_none()
+            && since_frame < std::time::Duration::from_millis(100)
+    }
+
     pub(crate) fn update_video(
         &mut self,
         mode: Mode,
@@ -1027,6 +1044,46 @@ mod tests {
             assert_eq!(overlay.page(), Page::Performance);
             assert!(hud.update(mode, &overlay, 0));
             assert!(hud.results.is_none());
+        }
+    }
+
+    #[test]
+    fn passive_dashboard_waits_for_fresh_video_but_not_navigation_or_stalls() {
+        use std::time::Duration;
+        let overlay = menu();
+        let mut hud = Hud::default();
+        let mut layer = crate::layer::Layer::default();
+        let build = || {
+            let mut page = artemis_display::Page::rows("Performance", ["FPS", "Start", "Show FPS"]);
+            page.layout = artemis_display::Layout::Overlay;
+            page.rows[0].disabled = true;
+            page.selected = 1;
+            page
+        };
+        for mode in [Mode::Handheld, Mode::Docked] {
+            assert!(layer.update(mode, Some(build())));
+            assert!(hud.update_video(mode, &overlay, 0, true));
+            for tick in 1..=4 {
+                hud.observe(
+                    (if mode == Mode::Handheld { 0 } else { 1000 }) + tick * 250,
+                    &Metrics::default(),
+                );
+                let mut page = build();
+                page.rows[0].detail = tick.to_string();
+                assert!(layer.readings_only(Some(&page)));
+                assert!(hud.passive_performance(&overlay, Duration::from_millis(9)));
+                assert!(!hud.passive_performance(&overlay, Duration::from_millis(100)));
+                let mut moved = build();
+                moved.selected = 2;
+                assert!(!layer.readings_only(Some(&moved)));
+                let mut toggled = build();
+                toggled.rows[2].detail = "On".into();
+                assert!(!layer.readings_only(Some(&toggled)));
+                assert!(!layer.readings_only(None));
+                assert!(layer.update(mode, Some(page)));
+                assert!(hud.update_video(mode, &overlay, 0, true));
+                assert!(!hud.update_video(mode, &overlay, 0, false));
+            }
         }
     }
 
