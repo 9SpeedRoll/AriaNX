@@ -118,7 +118,7 @@ impl Text {
 
     // Compute breaks once when opening a full-width list. Keep navigation
     // indices stable when the Switch is docked while reading the prompt.
-    fn message_line(&mut self, text: &str) -> usize {
+    fn message_line(&mut self, text: &str, width: usize) -> usize {
         let mut widths = [0; 2];
         let mut space = None;
         for (n, (i, ch)) in text.char_indices().enumerate() {
@@ -132,7 +132,7 @@ impl Text {
                 let px = mode.scale(crate::render::ITEM);
                 widths[index] += self.glyph(ch, px).advance;
                 let dots = self.glyph('.', px).advance * 3;
-                if n >= 512 || widths[index] + dots > mode.scale(crate::render::MESSAGE_WIDTH) {
+                if n >= 512 || widths[index] + dots > mode.scale(width) {
                     return space.unwrap_or(i);
                 }
             }
@@ -226,8 +226,18 @@ impl Text {
     }
 }
 impl crate::Row {
-    /// Full-width, inert paragraphs. Two lines share one 69-unit list slot.
+    /// Full-width, inert paragraphs. Two lines share one 69-unit list slot,
+    /// and longer paragraphs continue in the next slot.
     pub fn message_rows(text: &str) -> Vec<Self> {
+        Self::wrap(text, crate::render::MESSAGE_WIDTH)
+    }
+
+    /// The same for pages with a sidebar.
+    pub fn tab_message_rows(text: &str) -> Vec<Self> {
+        Self::wrap(text, crate::render::TAB_MESSAGE_WIDTH)
+    }
+
+    fn wrap(text: &str, width: usize) -> Vec<Self> {
         let mut font = Text::default();
         let mut rows = Vec::new();
         for paragraph in text.lines() {
@@ -236,7 +246,7 @@ impl crate::Row {
             while !rest.is_empty() {
                 let mut label = String::new();
                 for _ in 0..2 {
-                    let (line, tail) = rest.split_at(font.message_line(rest));
+                    let (line, tail) = rest.split_at(font.message_line(rest, width));
                     if !label.is_empty() {
                         label.push('\n');
                     }
@@ -248,6 +258,7 @@ impl crate::Row {
                 }
                 rows.push(Self {
                     disabled: true,
+                    continued: !rest.is_empty(),
                     ..Self::new(label)
                 });
             }

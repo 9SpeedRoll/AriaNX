@@ -89,11 +89,7 @@ impl Details {
             ..Default::default()
         });
         for label in std::iter::once(self.features).chain(self.commands) {
-            page.rows.push(Row {
-                label,
-                disabled: true,
-                ..Default::default()
-            });
+            page.rows.extend(Row::tab_message_rows(&label));
         }
     }
 

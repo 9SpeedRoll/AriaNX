@@ -72,11 +72,22 @@ impl Page {
             };
             return self.focus(next);
         }
-        if dir & 2 != 0 {
-            return self.focus(i.saturating_sub(cols));
-        }
-        if dir & 8 != 0 {
-            return self.focus(i + cols);
+        if dir & 10 != 0 {
+            let up = dir & 2 != 0;
+            // Plain text has no focus to move. Scroll on the first press.
+            let i = if !up && cols == 1 && self.rows.iter().all(|r| r.disabled) {
+                i.max(crate::layout::LIST_SLOTS - 1)
+                    .min(self.rows.len() - 1)
+            } else {
+                i
+            };
+            return self.focus(if cols == 1 {
+                crate::step(i, self.rows.len(), up, |i| self.rows[i].continued)
+            } else if up {
+                i.saturating_sub(cols)
+            } else {
+                i + cols
+            });
         }
         if dir & 5 != 0 {
             let left = dir & 1 != 0;

@@ -10,6 +10,8 @@ use qrcodegen::QrCode;
 const TITLE: usize = 28;
 pub(crate) const ITEM: usize = 22;
 pub(crate) const MESSAGE_WIDTH: usize = 1232 - 48 - 2 * 18 - 8;
+/// The same row beside the sidebar.
+pub(crate) const TAB_MESSAGE_WIDTH: usize = MESSAGE_WIDTH + 48 - SIDEBAR_WIDTH - 24;
 const ITEM_SIZES: &[usize] = &[ITEM, 20, 18];
 const DIALOG: usize = 24;
 
@@ -304,12 +306,48 @@ impl Renderer {
             };
             f.scroll(top, end, p.offset);
         }
+        // Slots of one long text share a single highlight and even line spacing.
+        let block = |i: usize| -> std::ops::RangeInclusive<usize> {
+            let (mut first, mut last) = (i, i);
+            while first > 0 && page.rows[first - 1].continued {
+                first -= 1;
+            }
+            while last + 1 < page.rows.len() && page.rows[last].continued {
+                last += 1;
+            }
+            first..=last
+        };
+        let focus = page
+            .selected()
+            .filter(|_| page.scroll.is_none() && page.focused_tab().is_none())
+            .filter(|&i| !page.rows[i].disabled || page.rows.iter().any(|r| !r.disabled));
+        let focus_block = focus.map(&block).filter(|b| b.start() != b.end());
+        if let Some(b) = &focus_block {
+            let mut area: Option<Rect> = None;
+            for (i, r) in page.boxes().filter(|(i, _)| b.contains(i)) {
+                let mut h = r.3;
+                if i == *b.end() && !page.rows[i].label.contains('\n') {
+                    h -= r.3 / 2;
+                }
+                area = Some(area.map_or(Rect(r.0, r.1, r.2, h), |a| {
+                    Rect(a.0, a.1, a.2, r.1 + h - a.1)
+                }));
+            }
+            if let Some(Rect(x, y, w, h)) = area {
+                // Use the gaps between rows as padding.
+                let area = Rect(x, y - 3, w, h + 6);
+                highlight(self.palette, f, area, 11);
+            }
+        }
         for (i, r) in page.boxes() {
             let row = &page.rows[i];
-            let focused = page.scroll.is_none()
-                && page.focused_tab().is_none()
-                && page.selected() == Some(i)
-                && (!row.disabled || page.rows.iter().any(|r| !r.disabled));
+            if page.layout == Layout::List && (row.continued || i > 0 && page.rows[i - 1].continued)
+            {
+                let framed = focus_block.as_ref().is_some_and(|b| b.contains(&i));
+                self.paragraph(f, r, row, framed);
+                continue;
+            }
+            let focused = focus == Some(i);
             let line = page.line(i);
             let kind = page.library.get(line).map(|&(_, kind)| kind);
             if page.layout == Layout::Grid && kind != Some(Line::Bar) {
@@ -435,6 +473,25 @@ impl Renderer {
         );
     }
 
+    /// One slot of a text that spans several. Lines keep an even pitch
+    /// across slots, with a rule only where the text ends.
+    fn paragraph(&mut self, f: &mut Frame, r: Rect, row: &Row, framed: bool) {
+        let Rect(x, y, w, h) = r;
+        if !row.continued && !framed {
+            f.fill(Rect(x + 6, y + h - 1, w - 12, 1), self.palette.separator);
+        }
+        let color = if row.disabled {
+            self.palette.muted
+        } else {
+            self.palette.text
+        };
+        let pitch = (h + 6) / 2;
+        for (i, line) in row.label.splitn(2, '\n').enumerate() {
+            let area = Rect(x + 18, y + 2 + i * pitch, w - 44, h - pitch);
+            self.text.draw(f, area, line, ITEM, color);
+        }
+    }
+
     fn line(&mut self, f: &mut Frame, r: Rect, row: &Row, focused: bool, slider: bool) {
         let Rect(x, y, w, h) = r;
         if focused {
@@ -456,7 +513,7 @@ impl Renderer {
         let bounds = Rect(left, y + 4, end - left, h - 8);
         if w <= PANEL.2 {
             self.overlay_row(f, bounds, row, color);
-        } else if row.disabled && row.detail.is_empty() && row.label.contains('\n') {
+        } else if row.detail.is_empty() && row.label.contains('\n') {
             let half = bounds.3 / 2;
             for (i, line) in row.label.splitn(2, '\n').enumerate() {
                 let area = Rect(left, bounds.1 + i * half, bounds.2 - 8, half);
@@ -651,6 +708,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_long_paragraph_is_one_item() {
+        assert!(Row::message_rows("Short").iter().all(|r| !r.continued));
+        let mut rows = vec![Row::new("Cancel")];
+        rows.extend(Row::message_rows(&"word ".repeat(100)));
+        let end = rows.len() - 1;
+        assert!(end > 2 && end < 6);
+        assert!(rows[1..end].iter().all(|r| r.continued) && !rows[end].continued);
+        rows.push(Row::new("Install"));
+        let mut page = Page::rows("Update", rows);
+        // One press reaches the whole paragraph and one press leaves it.
+        let (up, down) = (1 << 13, 1 << 15);
+        for (key, at) in [(down, end), (down, end + 1), (up, end), (up, 0)] {
+            page.buttons(key);
+            assert_eq!(page.selected, at);
+        }
+        page.selected = end;
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut frame = Frame::new(mode);
+            Renderer::default().draw(&mut frame, &page);
+            let stride = mode.dimensions().0;
+            let pixel = |x, y| {
+                let at = (mode.scale(y) * stride + mode.scale(x)) * 4;
+                frame.rgba()[at..at + 3].to_vec()
+            };
+            let slots: Vec<_> = page.boxes().map(|(_, r)| r).collect();
+            // No rule and no border where two slots meet, only the fill.
+            for r in &slots[1..end] {
+                for y in r.1 + r.3 - 2..r.1 + 77 {
+                    assert_eq!(pixel(900, y), PINK.focus[..3], "{mode:?} {y}");
+                }
+            }
+            assert_eq!(pixel(900, slots[1].1 - 1), PINK.ring[..3]);
+        }
+    }
+
+    #[test]
+    fn a_paragraph_taller_than_the_screen_scrolls_through_every_slot() {
+        // Item 0, a paragraph in 1..=20, then item 21.
+        let next = |i, up| crate::step(i, 22, up, |i| (1..20).contains(&i));
+        let walk = |mut i, up| {
+            let mut seen = vec![i];
+            while next(i, up) != i {
+                i = next(i, up);
+                seen.push(i);
+            }
+            seen
+        };
+        let down: Vec<_> = [0].into_iter().chain(7..=21).collect();
+        assert_eq!(walk(0, false), down);
+        assert_eq!(walk(21, true), down.into_iter().rev().collect::<Vec<_>>());
     }
 
     #[test]

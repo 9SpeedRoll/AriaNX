@@ -141,7 +141,7 @@ impl About {
             catalog
                 .get("about/thanks_community_body")
                 .lines()
-                .map(|s| text(s.trim_start_matches('\u{e016}').trim())),
+                .flat_map(|s| Row::tab_message_rows(s.trim_start_matches('\u{e016}').trim())),
         );
         Self {
             title,

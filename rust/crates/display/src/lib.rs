@@ -54,6 +54,40 @@ pub struct Row {
     pub disabled: bool,
     /// Slider position, clamped to 0..=100 on display.
     pub percent: Option<u8>,
+    /// The next row carries on this row's text. They draw as one item.
+    pub continued: bool,
+}
+
+/// Next focus in a list where `continued` joins the slots of one long text.
+/// A text that fits on screen takes one step. A taller one scrolls by slot.
+pub fn step(i: usize, len: usize, up: bool, continued: impl Fn(usize) -> bool) -> usize {
+    let page = layout::LIST_SLOTS - 1;
+    if up {
+        let top = i.max(page) - page;
+        let mut start = i;
+        while start > 0 && continued(start - 1) {
+            if start <= top {
+                return i - 1;
+            }
+            start -= 1;
+        }
+        // Stay put at the first item, keeping its text in view.
+        return if start == 0 { i } else { start - 1 };
+    }
+    if i + 1 >= len {
+        return i;
+    }
+    let mut next = i + 1;
+    // The viewport ends at the focus once it has scrolled.
+    let end = if !continued(i) {
+        next + page
+    } else {
+        next.max(page)
+    };
+    while next < end && next + 1 < len && continued(next) {
+        next += 1;
+    }
+    next
 }
 
 impl Row {

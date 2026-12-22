@@ -182,11 +182,14 @@ impl Browser {
             let mut screen = Screen::rows("Host web configuration", ["Open in browser"]);
             // console_url validates an ASCII authority and port. Even if the
             // platform cannot open a web applet the QR stays on this page.
+            let lines: Vec<_> = web.url.as_bytes().chunks(46).collect();
+            let slots = lines.len().div_ceil(2);
             screen
                 .rows
-                .extend(web.url.as_bytes().chunks(46).map(|part| Item {
-                    label: String::from_utf8_lossy(part).into_owned(),
+                .extend(lines.chunks(2).enumerate().map(|(i, pair)| Item {
+                    label: String::from_utf8_lossy(&pair.join(&b'\n')).into_owned(),
                     disabled: true,
+                    continued: i + 1 < slots,
                     ..Item::default()
                 }));
             screen.set_qr(Some(&web.url));

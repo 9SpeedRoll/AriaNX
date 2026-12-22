@@ -33,7 +33,7 @@ impl Page {
         match self.library.first() {
             Some((_, Line::Bar)) => 2,
             _ if self.layout == Layout::Grid => 1,
-            _ => 6,
+            _ => crate::layout::LIST_SLOTS - 1,
         }
     }
 }

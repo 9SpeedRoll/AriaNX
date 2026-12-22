@@ -8,24 +8,31 @@ struct Section {
     name: String,
     text: String,
     starts: Vec<usize>,
+    /// Matches starts. False where the source text begins a new line.
+    wrapped: Vec<bool>,
+    columns: usize,
     row: usize,
 }
 impl Section {
     fn new(name: &str, body: &str, columns: usize) -> Self {
         let mut text = String::with_capacity(body.len());
         let mut starts = vec![0];
+        let mut wrapped = vec![false];
         let mut col = 0;
         for ch in body.chars() {
             if ch == '\n' {
                 starts.push(text.len());
+                wrapped.push(false);
                 col = 0;
                 continue;
             }
             if ch.is_control() || matches!(ch,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {
                 continue;
             }
-            if col == columns {
+            // Two lines share one list slot.
+            if col == 2 * columns {
                 starts.push(text.len());
+                wrapped.push(true);
                 col = 0;
             }
             text.push(ch);
@@ -35,6 +42,8 @@ impl Section {
             name: name.into(),
             text,
             starts,
+            wrapped,
+            columns,
             row: 0,
         }
     }
@@ -53,6 +62,22 @@ impl Section {
     fn line(&self, i: usize) -> &str {
         let end = self.starts.get(i + 1).copied().unwrap_or(self.text.len());
         &self.text[self.starts[i]..end]
+    }
+    fn continued(&self, i: usize) -> bool {
+        self.wrapped.get(i + 1) == Some(&true)
+    }
+    fn display(&self, i: usize) -> Row {
+        let mut label = self.line(i).to_owned();
+        if let Some((at, _)) = label.char_indices().nth(self.columns) {
+            label.insert(at, '\n');
+        }
+        Row {
+            continued: self.continued(i),
+            ..Row::new(label)
+        }
+    }
+    fn step(&mut self, up: bool) {
+        self.row = artemis_display::step(self.row, self.starts.len(), up, |i| self.continued(i));
     }
 }
 
@@ -209,7 +234,7 @@ impl Reader {
                 section.row + 1,
                 section.starts.len()
             ),
-            range.clone().map(|i| Row::new(section.line(i))),
+            range.clone().map(|i| section.display(i)),
         );
         page.selected = section.row - range.start;
         page.footer = format!("{} {}    ZL/ZR", menu.buttons()[1], menu.text("hints/back"));
@@ -249,8 +274,8 @@ impl Reader {
         let end = section.starts.len() - 1;
         match cmd {
             Command::Back | Command::Save => return false,
-            Command::Up => section.row = section.row.saturating_sub(1),
-            Command::Down => section.row = (section.row + 1).min(end),
+            Command::Up => section.step(true),
+            Command::Down => section.step(false),
             Command::PageUp => section.row = section.row.saturating_sub(7),
             Command::PageDown => section.row = (section.row + 7).min(end),
             Command::Previous | Command::Left => {

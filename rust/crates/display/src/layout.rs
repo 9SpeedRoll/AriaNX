@@ -18,6 +18,8 @@ impl Rect {
         x >= self.0 && y >= self.1 && x < self.0 + self.2 && y < self.1 + self.3
     }
 }
+/// Rows visible at once in a list or overlay.
+pub(crate) const LIST_SLOTS: usize = 7;
 pub(crate) const SIDEBAR_WIDTH: usize = 410;
 pub(crate) const PANEL: Rect = Rect(36, 34, 510, 652);
 pub(crate) const SAVE_CHANGES: Rect = Rect(330, 323, 620, 68);

@@ -380,16 +380,23 @@ fn publishing_requires_full_review_and_two_distinct_choices() {
         assert!(reader.prepare(Action::Buttons(8), &menu.menu).is_none());
         assert!(reader.touch(Action::Tab(2)));
         assert!(reader.prepare(Action::Buttons(8), &menu.menu).is_none());
-        let mut labels = String::new();
+        // One step can pass a whole wrapped line. Collect every row shown.
+        let mut shown = std::collections::BTreeMap::new();
         for _ in 0..100 {
             let page = reader.display(&menu.menu);
-            labels.push_str(&page.rows[page.selected].label);
+            let position = page.title.rsplit_once("  ").unwrap().1;
+            let row: usize = position.split_once('/').unwrap().0.parse().unwrap();
+            for (i, r) in page.rows[..=page.selected].iter().enumerate() {
+                shown.insert(row + i - page.selected, r.label.replace('\n', ""));
+            }
             if page.footer.contains("Prepare public issue") {
                 break;
             }
             assert!(reader.prepare(Action::Buttons(8), &menu.menu).is_none());
             assert!(reader.respond(Command::Down));
         }
+        assert!(shown.keys().copied().eq(1..=shown.len()));
+        let labels: String = shown.into_values().collect();
         assert!(labels.contains("PUBLIC GitHub issue"));
         assert!(labels.contains("9SpeedRoll/AriaNX"));
         assert!(labels.contains("Anyone can read both logs."));
@@ -496,7 +503,7 @@ fn local_log_reader_opens_at_latest_attempt_after_redacted_history() {
     let text = page
         .rows
         .iter()
-        .map(|r| r.label.as_str())
+        .map(|r| r.label.replace('\n', ""))
         .collect::<String>();
     assert!(text.ends_with(latest.trim_end()));
     assert!(reader.respond(Command::PageUp));
