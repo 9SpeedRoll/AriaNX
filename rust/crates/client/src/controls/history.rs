@@ -1,6 +1,6 @@
 //! Read one saved comparison off the render thread. Serde skips both raw traces.
 use super::*;
-use artemis_overlay::ComparisonPage;
+use artemis_overlay::{ResultKind, ResultPage};
 use serde::Deserialize;
 use std::io::BufReader;
 
@@ -14,7 +14,7 @@ struct Saved {
 struct Run {
     preset: String,
     fresh: Fresh,
-    report: Report,
+    report: serde_json::Value,
 }
 #[derive(Deserialize)]
 struct Fresh {
@@ -28,11 +28,6 @@ struct Fresh {
 struct Report {
     profile: Profile,
     stats: Stats,
-    summary: Summary,
-}
-#[derive(Deserialize)]
-struct Summary {
-    network_drop_percent: f64,
 }
 #[derive(Deserialize)]
 struct Profile {
@@ -48,8 +43,9 @@ struct Stats {
 }
 
 impl Saved {
-    fn page(self, stamp: u64) -> Option<ComparisonPage> {
-        let first = &self.runs[0].report;
+    fn page(self, stamp: u64) -> Option<ResultPage> {
+        let first = Report::deserialize(&self.runs[0].report).ok()?;
+        let mut details = Vec::with_capacity(4);
         let p = &first.profile;
         let fps = p.fps.clamp(1, 60);
         let cutoff = 1500. / fps as f64;
@@ -61,7 +57,18 @@ impl Saved {
                 return None;
             }
             let f = &r.fresh;
-            let lost = r.report.summary.network_drop_percent;
+            let lost = r.report["summary"]["network_drop_percent"].as_f64()?;
+            let mut detail = single(&r.report, stamp, ResultKind::Detail)?;
+            detail.heading = format!(
+                "{}   ·   {}",
+                r.preset,
+                r.report["stats"]["captured_at"].as_str()?.replace('T', " ")
+            );
+            detail.notes[1] = format!(
+                "{}   ·   {:.1} fresh FPS   ·   {:.1} ms p99 gap",
+                r.preset, f.fps, f.gap_ms_p99
+            );
+            details.push(detail.into());
             let hits = f
                 .hitches
                 .or_else(|| (fps == 60).then_some(f.gaps_over_25ms));
@@ -99,6 +106,25 @@ impl Saved {
             p.bitrate_kbps as f64 / 1000.,
             stats.app
         );
+        let takeaway = match (best, smooth) {
+            (Some((_, fast)), Some((_, steady))) if fast == steady => {
+                format!("{fast} had both the lowest delay and fewest hitches.")
+            }
+            (Some((ms, _)), Some((_, steady))) => {
+                let delay = self
+                    .runs
+                    .iter()
+                    .find(|r| &r.preset == steady)
+                    .unwrap()
+                    .fresh
+                    .pipeline_ms_mean;
+                format!(
+                    "{steady} costs {:.1} ms more than the fastest mode.",
+                    delay - ms
+                )
+            }
+            _ => "Repeat in a similar scene for a fuller comparison.".into(),
+        };
         let notes = [
             best.map_or("No valid delay samples".into(), |(ms, name)| {
                 format!("Lowest delay   {name}  ({ms:.1} ms)")
@@ -109,13 +135,15 @@ impl Saved {
             if self.version.ends_with(".test.13") {
                 "Test 13 varied GPU prep during the comparison.".into()
             } else {
-                format!("A hitch is a gap over {cutoff:.1} ms. Each mode ran separately.")
+                takeaway
             },
             self.route_sample.map_or("Route not recorded".into(), |s| {
                 format!("Route sample   {s}")
             }),
         ];
-        Some(ComparisonPage {
+        Some(ResultPage {
+            details,
+            kind: ResultKind::Comparison,
             stamp,
             heading,
             context,
@@ -125,14 +153,109 @@ impl Saved {
     }
 }
 
+fn single(report: &serde_json::Value, stamp: u64, kind: ResultKind) -> Option<ResultPage> {
+    let s = &report["stats"];
+    let summary = &report["summary"];
+    let profile = &report["profile"];
+    let runtime = &report["runtime"];
+    let fps = summary["rendered_fps_mean"].as_f64()?;
+    let duration = summary["duration_seconds"].as_f64()?;
+    let lost = summary["network_drop_percent"].as_f64()?;
+    let score = summary["stability_score"].as_f64()?;
+    let target = profile["fps"].as_f64()?;
+    let samples = s["sample_count"].as_u64()?;
+    let when = if kind == ResultKind::Current {
+        "Current run".into()
+    } else {
+        s["captured_at"].as_str()?.replace('T', " ")
+    };
+    let heading = format!("{when}  ·  {duration:.1} s  ·  {samples} samples");
+    let pacing = s["cadence"]["pacing"].as_str().unwrap_or("Mode unknown");
+    let context = format!(
+        "{}×{}  ·  {target:.0} FPS  ·  {pacing}  ·  {}",
+        profile["width"].as_i64()?,
+        profile["height"].as_i64()?,
+        s["app"].as_str().unwrap_or("")
+    );
+    let columns = [
+        ("Decode", "decode_ms"),
+        ("Queue wait", "queue_wait_ms"),
+        ("Render", "render_ms"),
+        ("Pipeline", "client_pipeline_ms"),
+    ]
+    .map(|(name, key)| {
+        let [avg, median, p95, p99, max] = ["mean", "median", "p95", "p99", "max"].map(|field| {
+            s[key][field]
+                .as_f64()
+                .map_or_else(|| "-".into(), |x| format!("{x:.1}"))
+        });
+        [name.to_owned(), avg, median, p95, p99, max]
+    });
+    let skips = s["queue_skipped_frames"]
+        .as_u64()
+        .map_or_else(|| "-".into(), |n| n.to_string());
+    let clocks = ["cpu_clock_hz", "gpu_clock_hz", "memory_clock_hz"].map(|key| {
+        runtime[key]
+            .as_u64()
+            .filter(|v| *v != 0)
+            .map_or_else(|| "-".into(), |v| (v / 1_000_000).to_string())
+    });
+    let rate = |key: &str| {
+        s[key]["mean"]
+            .as_f64()
+            .map_or_else(|| "-".into(), |v| format!("{v:.1}"))
+    };
+    let conclusion = if samples < 8 || duration < 2. {
+        "Short sample. Record longer for a useful comparison."
+    } else if fps <= 0. {
+        "No fresh output measured."
+    } else if lost >= 0.5 {
+        "Network drops recorded. Repeat on a stable connection."
+    } else if s["queue_wait_ms"]["mean"]
+        .as_f64()
+        .is_some_and(|q| q > 1000. / target.clamp(1., 60.))
+    {
+        "Over one frame in the queue. Try a faster preset."
+    } else if fps < target.min(60.) * 0.97 {
+        "Below target. Compare received and decoded FPS."
+    } else {
+        "Near target on average. Compare modes to check hitches."
+    };
+    let notes = [
+        conclusion.to_owned(),
+        format!(
+            "Received {}   Decoded {}   Rendered {fps:.1} FPS",
+            rate("received_fps"),
+            rate("decoded_fps")
+        ),
+        format!("Stability {score:.0}/100   Network loss {lost:.2}%   Skips {skips}"),
+        format!("CPU / GPU / memory    {} MHz", clocks.join(" / ")),
+    ];
+    Some(ResultPage {
+        details: Vec::new(),
+        kind,
+        stamp,
+        heading,
+        context,
+        columns,
+        notes,
+    })
+}
+
 fn read(
     dir: &Path,
+    kind: ResultKind,
     current: Option<u64>,
     direction: i8,
-) -> std::io::Result<Option<ComparisonPage>> {
+) -> std::io::Result<Option<ResultPage>> {
     let entries = match std::fs::read_dir(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         other => other?,
+    };
+    let prefix = if kind == ResultKind::Comparison {
+        "pacing_"
+    } else {
+        "benchmark_"
     };
     let mut files = Vec::new();
     for entry in entries {
@@ -140,7 +263,7 @@ fn read(
         let name = entry.file_name();
         let Some(stamp) = name
             .to_str()
-            .and_then(|s| s.strip_prefix("pacing_"))
+            .and_then(|s| s.strip_prefix(prefix))
             .and_then(|s| s.strip_suffix(".json"))
             .and_then(|s| s.parse::<u64>().ok())
         else {
@@ -164,6 +287,14 @@ fn read(
         let Ok(file) = std::fs::File::open(path) else {
             continue;
         };
+        if kind == ResultKind::Benchmark {
+            if let Ok(report) = serde_json::from_reader(BufReader::new(file)) {
+                if let Some(page) = single(&report, stamp, kind) {
+                    return Ok(Some(page));
+                }
+            }
+            continue;
+        }
         let Ok(saved) = serde_json::from_reader::<_, Saved>(BufReader::with_capacity(65536, file))
         else {
             continue;
@@ -176,7 +307,7 @@ fn read(
 }
 
 impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
-    pub(super) fn load_history(&mut self, direction: i8) {
+    pub(super) fn load_history(&mut self, direction: i8, kind: ResultKind) {
         let Some(home) = self.home.clone() else {
             return;
         };
@@ -185,9 +316,26 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             return;
         }
         let current = self.model.results.as_ref().map(|p| p.stamp);
+        let run = if kind == ResultKind::Current {
+            let Some(samples) = self.model.benchmark.frozen() else {
+                return;
+            };
+            Some((
+                samples,
+                self.benchmark_report(Default::default(), self.runtime.clone()),
+            ))
+        } else {
+            None
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         match jobs::spawn(move || {
-            if let Some(page) = read(&home.join("benchmarks"), current, direction)? {
+            let page = if let Some((samples, mut report)) = run {
+                report.summary = samples.summarize();
+                single(&serde_json::from_str(&report.to_json())?, 0, kind)
+            } else {
+                read(&home.join("benchmarks"), kind, current, direction)?
+            };
+            if let Some(page) = page {
                 let _ = tx.send(page);
             }
             Ok(String::new())
@@ -203,10 +351,22 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
 fn saved_hardware_comparisons() {
     let dir = std::path::PathBuf::from(std::env::var_os("ARTEMIS_HISTORY_DIR").unwrap());
     let mut current = None;
-    while let Some(page) = read(&dir, current, -1).unwrap() {
+    while let Some(page) = read(&dir, ResultKind::Comparison, current, -1).unwrap() {
         assert!(current.is_none_or(|stamp| page.stamp < stamp));
+        assert_eq!(page.details.len(), 4);
         println!("{} | {} | {}", page.heading, page.notes[0], page.notes[1]);
         current = Some(page.stamp);
     }
     assert!(current.is_some());
+}
+
+#[test]
+#[ignore = "set ARTEMIS_HISTORY_DIR to a directory of saved single runs"]
+fn saved_single_runs() {
+    let dir = std::path::PathBuf::from(std::env::var_os("ARTEMIS_HISTORY_DIR").unwrap());
+    let page = read(&dir, ResultKind::Benchmark, None, -1)
+        .unwrap()
+        .unwrap();
+    println!("{} | {} | {}", page.heading, page.notes[0], page.notes[3]);
+    assert_eq!(page.columns[3][0], "Pipeline");
 }

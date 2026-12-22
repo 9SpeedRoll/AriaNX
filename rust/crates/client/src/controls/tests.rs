@@ -1668,6 +1668,13 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     }
     r.reopen(Page::Performance);
     r.activate(Action::StopBenchmark);
+    r.activate(Action::ViewBenchmark);
+    r.wait_job();
+    let result = r.menu.model.results.as_ref().unwrap();
+    assert!(result.kind == artemis_overlay::ResultKind::Current);
+    assert!(result.notes[0].contains("Short sample"));
+    assert_eq!(result.columns[1][0], "Queue wait");
+    r.activate(Action::Results);
     r.activate(Action::SaveBenchmark);
     r.wait_job();
     let path = dir.join("benchmarks");
@@ -1676,6 +1683,13 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
         .map(|e| e.unwrap().path())
         .collect::<Vec<_>>();
     assert_eq!(files.len(), 2);
+    r.activate(Action::ResetBenchmark);
+    r.activate(Action::BenchmarkHistory);
+    r.wait_job();
+    let saved = r.menu.model.results.as_ref().unwrap();
+    assert!(saved.kind == artemis_overlay::ResultKind::Benchmark);
+    assert!(saved.heading.contains("2 samples"));
+    r.activate(Action::Results);
     for file in files {
         assert!(std::fs::metadata(&file).unwrap().len() > 0);
         std::fs::remove_file(file).unwrap();
@@ -1856,6 +1870,16 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
     let latest = r.menu.model.results.as_ref().unwrap();
     assert_eq!(latest.columns[2][0], "Balanced");
     let stamp = latest.stamp;
+    for (i, mode) in artemis_settings::PacingPreset::ALL.iter().enumerate() {
+        r.activate(Action::ModeDetails(i));
+        let detail = r.menu.model.active_result().unwrap();
+        assert!(detail.heading.starts_with(mode.label()));
+        assert_eq!(detail.columns[3][0], "Pipeline");
+        assert!(r.menu.worker.is_none());
+        assert_eq!(r.menu.effective_pacing(), original);
+    }
+    r.press(B);
+    assert_eq!(r.menu.model.active_result().unwrap().details.len(), 4);
     r.activate(Action::OlderRun);
     r.wait_job();
     assert_eq!(r.menu.model.results.as_ref().unwrap().stamp, 9);

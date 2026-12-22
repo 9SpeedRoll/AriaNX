@@ -16,6 +16,7 @@ pub(super) struct Comparison {
 }
 
 struct Run {
+    samples: bench::Benchmark,
     report: bench::Report,
     trace: Trace,
 }
@@ -134,8 +135,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             return;
         }
         let mut c = self.comparison.take().unwrap();
-        let report = self.benchmark_report(c.benchmark.stop(), runtime.clone());
+        // Capture metadata at the mode boundary. Leave all sample sorting to
+        // the same worker that already processes the raw frame traces.
+        c.benchmark.freeze();
+        let report = self.benchmark_report(Default::default(), runtime.clone());
         c.runs.push(Run {
+            samples: std::mem::take(&mut c.benchmark),
             report,
             trace: std::mem::take(&mut c.trace),
         });
@@ -181,7 +186,8 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
         serde_json::to_string(version)?,
         serde_json::to_string(&route)?
     )?;
-    for (i, run) in runs.into_iter().enumerate() {
+    for (i, mut run) in runs.into_iter().enumerate() {
+        run.report.summary = run.samples.snapshot();
         if i != 0 {
             file.write_all(b",")?;
         }
