@@ -396,21 +396,33 @@ fn gameplay_timing_replay() {
             true
         }
     }
-    fn stats(times: &[Instant]) -> (f64, f64) {
-        let mut gaps: Vec<_> = times
-            .windows(2)
-            .map(|p| (p[1] - p[0]).as_secs_f64() * 1e3)
-            .collect();
+    fn stats(mut gaps: Vec<f64>) -> (f64, f64) {
         gaps.sort_by(f64::total_cmp);
         (
             gaps.iter().sum::<f64>() / gaps.len() as f64,
             gaps[(gaps.len() * 99).div_ceil(100) - 1],
         )
     }
-    for stall in [false, true] {
+    // Uniform virtual input arrivals every 100 us over the same complete
+    // draw cycles. One read per draw models StreamingView::draw on Switch.
+    fn wait(times: &[Instant], draws: &[Instant]) -> (f64, f64) {
+        let mut arrivals = Vec::new();
+        let mut t = draws[1];
+        let mut i = 0;
+        while t < draws[draws.len() - 2] {
+            while times[i] < t {
+                i += 1;
+            }
+            arrivals.push((times[i] - t).as_secs_f64() * 1e3);
+            t += Duration::from_micros(100);
+        }
+        stats(arrivals)
+    }
+    for (base, stall) in [(2, false), (12, false), (12, true)] {
         for enabled in [false, true] {
             let mut reads = Vec::with_capacity(1000);
             let mut frames = Vec::with_capacity(121);
+            let mut draws = Vec::with_capacity(121);
             let s = Settings::default();
             let mut pads = PlayingInput::new(Pads::new(Timer(&mut reads)), &s, &s.stream);
             let epoch = Instant::now();
@@ -440,6 +452,7 @@ fn gameplay_timing_replay() {
                             thread::sleep(next.min(due).saturating_duration_since(Instant::now()));
                             continue;
                         }
+                        draws.push(Instant::now());
                         lane.lend(
                             ui,
                             active.then_some(Window {
@@ -451,9 +464,15 @@ fn gameplay_timing_replay() {
                         let work = if stall && frames.len() % 8 == 7 {
                             32
                         } else {
-                            2
+                            base
                         };
-                        thread::sleep(Duration::from_millis(work));
+                        let until = Instant::now() + Duration::from_millis(2);
+                        while Instant::now() < until {
+                            std::hint::spin_loop();
+                        }
+                        if work > 2 {
+                            thread::sleep(Duration::from_millis(work - 2));
+                        }
                         drop(lane.claim());
                         frames.push(Instant::now());
                         next = (next + Duration::from_nanos(16_666_667)).max(Instant::now());
@@ -461,7 +480,16 @@ fn gameplay_timing_replay() {
                 },
             );
             drop(pads);
-            println!("stall={stall} worker={enabled} reads={} gap avg/p99 ms {:.3?} frame avg/p99 ms {:.3?}", reads.len(), stats(&reads), stats(&frames));
+            let gaps = |times: &[Instant]| {
+                stats(
+                    times
+                        .windows(2)
+                        .map(|p| (p[1] - p[0]).as_secs_f64() * 1e3)
+                        .collect(),
+                )
+            };
+            println!("work={base} stall={stall} worker={enabled} avg/p99 ms draw-only wait {:.3?} Rust wait {:.3?} read gap {:.3?} frame {:.3?}",
+                wait(&draws, &draws), wait(&reads, &draws), gaps(&reads), gaps(&frames));
         }
     }
 }
