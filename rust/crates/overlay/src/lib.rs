@@ -16,6 +16,22 @@ use artemis_video::presentation::Rotation;
 pub use input::*;
 pub use rows::Row;
 
+/// Resolve the same saved or live profile on Switch and desktop.
+pub fn frame_pacing(profile: &Profile) -> artemis_video::pacing::Pacing {
+    pacing_mode(profile.pacing_preset())
+}
+
+pub fn pacing_mode(preset: artemis_settings::PacingPreset) -> artemis_video::pacing::Pacing {
+    use artemis_settings::PacingPreset;
+    use artemis_video::pacing::Pacing;
+    match preset {
+        PacingPreset::Extreme => Pacing::Extreme,
+        PacingPreset::Smooth => Pacing::Adaptive,
+        PacingPreset::LowLatency => Pacing::LowLatency,
+        PacingPreset::Balanced => Pacing::Balanced,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Quick,
@@ -30,7 +46,6 @@ pub enum Page {
     Display,
     Performance,
     ConfirmQuit,
-    ConfirmClose,
     Mouse,
     Keyboard,
     Closed,
@@ -91,11 +106,17 @@ pub enum Action {
     Edit,
     Upload,
     Paste,
+    ComparePacing,
+    Results,
+    OlderRun,
+    NewerRun,
     StartBenchmark,
     StopBenchmark,
     SaveBenchmark,
     ResetBenchmark,
     Logs,
+    ShowFps,
+    FpsPosition,
     Debug,
     Confirm {
         quit: bool,
@@ -126,6 +147,8 @@ pub enum Effect {
     },
     /// Export benchmark.snapshot() with the active profile and platform metadata.
     SaveBenchmark,
+    ComparePacing,
+    LoadResults(i8),
     Dismiss,
     Disconnect {
         quit: bool,
@@ -151,6 +174,8 @@ pub struct Live {
     pub guide_system: i32,
     pub mouse_hold: i32,
     pub logs: bool,
+    pub fps_position: u8,
+    pub show_fps: bool,
     pub debug: bool,
     pub hints: bool,
 }
@@ -188,7 +213,59 @@ impl StreamPreferences {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ComparisonStatus {
+    #[default]
+    Idle,
+    Running {
+        index: usize,
+        preset: artemis_settings::PacingPreset,
+        warmup: bool,
+        seconds: u64,
+        remaining: u64,
+    },
+    Saving,
+    Saved,
+    Failed,
+    Cancelled,
+    Busy,
+}
+
+impl ComparisonStatus {
+    pub fn running(self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+
+    pub fn detail(self) -> String {
+        match self {
+            Self::Idle => "2m 20s",
+            Self::Running {
+                index,
+                preset,
+                seconds,
+                ..
+            } => return format!("{index}/4 {} {seconds}s", preset.label()),
+            Self::Saving => "Saving...",
+            Self::Saved => "4 saved",
+            Self::Failed => "Save failed",
+            Self::Cancelled => "Cancelled",
+            Self::Busy => "Busy",
+        }
+        .into()
+    }
+}
+
+/// One page of comparison history, formatted on the file worker.
+pub struct ComparisonPage {
+    pub stamp: u64,
+    pub heading: String,
+    pub context: String,
+    pub columns: [[String; 6]; 4],
+    pub notes: [String; 4],
+}
+
 pub struct Overlay {
+    pub results: Option<std::sync::Arc<ComparisonPage>>,
     live: Live,
     pointer: PointerMemory,
     os: pad::HostDeviceOs,
@@ -201,6 +278,7 @@ pub struct Overlay {
     slot: usize,
     pub diagnostics: Option<pad::Diagnostics>,
     /// Feed Benchmark::tick even while the menu is closed.
+    pub comparison_status: ComparisonStatus,
     pub benchmark: Benchmark,
     pub metrics: Option<LiteStatus>,
     pub video_codec: Option<&'static str>,
@@ -245,6 +323,15 @@ impl Overlay {
                 guide_system: g.guide_system_button,
                 mouse_hold: g.mouse_input_hold_time.clamp(0, 5),
                 logs: g.write_log,
+                show_fps: settings.show_fps,
+                fps_position: settings.fps_position.filter(|&x| x < 9).unwrap_or_else(|| {
+                    match g.debug_stats_corner {
+                        1 => 2,
+                        2 => 6,
+                        3 => 8,
+                        _ => 0,
+                    }
+                }),
                 debug: false,
                 hints: true,
             },
@@ -261,6 +348,8 @@ impl Overlay {
             connected: 0,
             slot: 0,
             diagnostics: None,
+            comparison_status: ComparisonStatus::Idle,
+            results: None,
             benchmark: Benchmark::default(),
             metrics: None,
             video_codec: None,
@@ -306,6 +395,7 @@ impl Overlay {
         if !matches!(self.page, Page::Mouse | Page::Keyboard) {
             return vec![];
         }
+        self.results = None;
         self.history.clear();
         self.focus = None;
         self.page = self.resume_tab();
@@ -392,6 +482,7 @@ impl Overlay {
             && self.tabs().contains(&self.page)
             && self.tabs().contains(&page)
         {
+            self.results = None;
             self.page = page;
             self.last_tab = page;
             self.focus = None;
@@ -448,6 +539,10 @@ impl Overlay {
     }
 
     pub fn back(&mut self) -> Vec<Effect> {
+        if self.results.take().is_some() {
+            self.focus = Some(Action::Results);
+            return vec![];
+        }
         if self.page == Page::Closed {
             return vec![];
         }
@@ -539,7 +634,7 @@ impl Overlay {
             Back => return self.back(),
             Confirm { quit } => return self.close(Effect::Disconnect { quit }),
             Shortcut(s) => {
-                if matches!(self.page, Page::Shortcuts | Page::ConfirmClose) {
+                if self.page == Page::Shortcuts {
                     self.back();
                 }
                 Effect::Shortcut(s)
@@ -568,6 +663,12 @@ impl Overlay {
                 strength: 32767,
                 duration_ms: 250,
             },
+            Results if self.results.is_some() => return self.back(),
+            Results => Effect::LoadResults(0),
+            OlderRun => Effect::LoadResults(-1),
+            NewerRun => Effect::LoadResults(1),
+            ComparePacing if self.comparison_status.running() => Effect::ComparePacing,
+            ComparePacing => return self.close(Effect::ComparePacing),
             StartBenchmark => {
                 self.benchmark.start(self.live.profile.fps);
                 self.focus = Some(StopBenchmark);

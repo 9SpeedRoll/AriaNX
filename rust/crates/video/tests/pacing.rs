@@ -5,6 +5,98 @@ fn ms(t: u64) -> Duration {
 }
 
 #[test]
+fn low_latency_pair_keeps_one_successor_only_inside_the_assembly_budget() {
+    for (depth, fps, complete, draw, expected) in [
+        (2, 60, 1, 25, 1),
+        (3, 60, 1, 26, 2),
+        (3, 60, 0, 27, 2),
+        (1, 60, 1, 27, 2),
+        (3, 30, 1, 27, 2),
+    ] {
+        let mut q = FrameQueue::new(depth, fps, Pacing::LowLatency);
+        for (id, received, done) in [(1, complete, 6), (2, 20, 23)] {
+            q.push(
+                id,
+                ms(done),
+                Some(FrameTiming {
+                    network_complete: ms(received),
+                    decode_done: ms(done),
+                }),
+            );
+        }
+        assert_eq!(q.draw(ms(draw), None).unwrap().0, expected);
+        if expected == 1 {
+            assert_eq!(q.stats().skipped, 0);
+            assert_eq!(q.draw(ms(44), None).unwrap().0, 2);
+        } else {
+            assert_eq!(q.stats().skipped, 1);
+        }
+        assert!(q.newest().is_none());
+    }
+}
+
+#[test]
+fn balanced_limits_age_and_retains_at_most_two_successors() {
+    for (mode, draw, expected) in [
+        (Pacing::Extreme, 60, 4),
+        (Pacing::LowLatency, 60, 4),
+        (Pacing::Balanced, 60, 2),
+        (Pacing::Balanced, 65, 2),
+        (Pacing::Balanced, 66, 3),
+        (Pacing::Balanced, 86, 4),
+    ] {
+        let mut q = FrameQueue::new(2, 60, mode);
+        for (id, received) in [(1, 15), (2, 21), (3, 41), (4, 55)] {
+            let timing = FrameTiming {
+                network_complete: ms(received),
+                decode_done: ms(received + 2),
+            };
+            q.push(id, timing.decode_done, Some(timing));
+        }
+        assert_eq!(q.draw(ms(draw), None).unwrap().0, expected);
+        assert_eq!(q.stats().depth, 4 - expected);
+    }
+}
+
+#[test]
+fn balanced_flushes_a_burst_without_timestamps() {
+    let mut q = FrameQueue::new(3, 60, Pacing::Balanced);
+    for id in 1..=3 {
+        q.push(id, ms(id), None);
+    }
+    assert_eq!(q.draw(ms(8), None).unwrap().0, 3);
+    assert_eq!(q.stats().skipped, 2);
+    assert!(q.newest().is_none());
+}
+
+#[test]
+fn skips_keep_the_discarded_pictures_arrival_not_the_replacements() {
+    let mut q = FrameQueue::new(2, 60, Pacing::LowLatency);
+    for (id, arrival) in [
+        Arrival::AssemblyLate,
+        Arrival::FirstPacketLate,
+        Arrival::OnTime,
+        Arrival::Unknown,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        q.push_with_arrival(id, ms(id as u64 + 1), None, arrival);
+    }
+    assert_eq!(q.draw(ms(20), None).unwrap().0, 3);
+    assert_eq!(
+        q.stats().skip_timing,
+        SkipTiming {
+            first: 1,
+            assembly: 1,
+            on_time: 1,
+            unknown: 0
+        }
+    );
+    assert_eq!(q.stats().skipped, 3);
+}
+
+#[test]
 fn variable_reserve_respects_depth_and_recovers_one_step_at_a_time() {
     for depth in 1..=5 {
         let mut q = FrameQueue::new(depth, 60, Pacing::Adaptive).with_adaptive_reserve(true);
@@ -15,7 +107,8 @@ fn variable_reserve_respects_depth_and_recovers_one_step_at_a_time() {
             let _ = q.draw(now, None);
             q.target_depth()
         };
-        assert_eq!(tick(now), 0);
+        let floor = usize::from(depth >= 3);
+        assert_eq!(tick(now), floor);
         now += step + ms(5);
         assert_eq!(tick(now), (depth - 1).min(1));
         now += step + ms(10);
@@ -23,7 +116,7 @@ fn variable_reserve_respects_depth_and_recovers_one_step_at_a_time() {
         assert_eq!(tick(now), peak);
         for i in 1..=240 {
             now += step;
-            assert_eq!(tick(now), peak.saturating_sub(i / 120));
+            assert_eq!(tick(now), peak.saturating_sub(i / 120).max(floor));
         }
         now += ms(500);
         assert_eq!(tick(now), 0);
@@ -388,34 +481,4 @@ fn recovery_attributes_the_first_empty_check_without_replaying_it() {
         (r.quick_runs, r.received_by_first, r.decoded_by_first),
         (2, 2, 1)
     );
-}
-
-#[test]
-fn soup_tracks_rtp_wrap_spikes_decay_and_discontinuities() {
-    let mut q = FrameQueue::new(3, 60, Pacing::Adaptive).with_soup(true);
-    let mut us = 1000;
-    for i in 0..=242i32 {
-        let gap = if i == 1 { 36667 } else { 16667 };
-        us += gap;
-        q.observe_transport(Some((i, (i as u32 * 1500).wrapping_sub(750), us)));
-        q.push(i, Duration::from_micros(us), None);
-        match i {
-            1 => {
-                assert_eq!(q.target_depth(), 2);
-                assert_eq!(q.stats().jitter_ms, 1.25);
-            }
-            120 => assert_eq!(q.target_depth(), 2),
-            121 => assert_eq!(q.target_depth(), 1),
-            242 => assert_eq!(q.target_depth(), 0),
-            _ => {}
-        }
-    }
-    q.observe_transport(Some((243, 243 * 1500 - 750, us + 40000)));
-    assert_eq!(q.target_depth(), 2);
-    q.observe_transport(Some((244, 244 * 1500 - 750, us + 200000)));
-    assert_eq!(q.target_depth(), 0);
-    q.observe_transport(Some((246, 246 * 1500 - 750, us + 230000)));
-    assert_eq!(q.stats().jitter_ms, 0.);
-    q.observe_transport(None);
-    assert_eq!(q.target_depth(), 0);
 }

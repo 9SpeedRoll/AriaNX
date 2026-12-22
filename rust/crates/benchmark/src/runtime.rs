@@ -7,10 +7,19 @@ use std::time::Duration;
 
 pub const SAMPLE_INTERVAL_MS: u64 = 250;
 
+/// Last decoded picture before scaling, paired with its negotiated codec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodedVideo {
+    pub width: u32,
+    pub height: u32,
+    pub codec: &'static str,
+}
+
 /// Measurements from a single active session. Optional decoder-window values
 /// override live pipeline averages when the native decoder provides them.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StreamSnapshot {
+    pub decoded_video: Option<DecodedVideo>,
     pub delivery: Option<artemis_video::delivery::DeliveryStats>,
     pub decode: DecodeStats,
     pub render: RenderStats,
@@ -22,6 +31,28 @@ pub struct StreamSnapshot {
 }
 
 impl StreamSnapshot {
+    pub fn cadence_counters(&self) -> crate::CadenceCounters {
+        let q = self.queue;
+        let r = q.recoveries;
+        let d = self.delivery.unwrap_or_default();
+        crate::CadenceCounters {
+            skip_timing: q.skip_timing,
+            pacing: q.pacing,
+            queue_target: self.queue_target,
+            handoff_skips: q.handoff_skips,
+            unknown_arrival: r.unknown_arrival,
+            rtp_intervals: d.intervals,
+            rtp_ticks: d.ticks,
+            assembly_intervals: d.compared,
+            assembly_delays: d.delayed,
+            recovered_runs: r.within_2_ms + r.within_5_ms + r.later,
+            quick_runs: r.quick_runs,
+            received_by_first: r.received_by_first,
+            decoded_by_first: r.decoded_by_first,
+            scheduled_holds: q.scheduled_holds,
+        }
+    }
+
     pub fn sample(&self, timestamp_ms: u64) -> Option<Sample> {
         let p = self.pipeline;
         let present = p.first_present?;
@@ -32,20 +63,7 @@ impl StreamSnapshot {
         let prefer = |v: f64, fallback: f64| if v > 0.0 { v as f32 } else { fallback as f32 };
         Some(Sample {
             timestamp_ms,
-            cadence: self.delivery.map(|d| {
-                let r = q.recoveries;
-                crate::CadenceCounters {
-                    rtp_intervals: d.intervals,
-                    rtp_ticks: d.ticks,
-                    assembly_intervals: d.compared,
-                    assembly_delays: d.delayed,
-                    recovered_runs: r.within_2_ms + r.within_5_ms + r.later,
-                    quick_runs: r.quick_runs,
-                    received_by_first: r.received_by_first,
-                    decoded_by_first: r.decoded_by_first,
-                    scheduled_holds: q.scheduled_holds,
-                }
-            }),
+            cadence: self.delivery.map(|_| self.cadence_counters()),
             host_fps: d.host_fps as f32,
             received_fps: d.received_fps as f32,
             decoded_fps: d.decoded_fps as f32,
