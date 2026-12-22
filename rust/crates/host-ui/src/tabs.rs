@@ -38,6 +38,8 @@ impl MainTabs {
                 [
                     "Video",
                     "Controls & Input",
+                    "Performance",
+                    "General",
                     "Mesh Network",
                     "Developer Options",
                 ]

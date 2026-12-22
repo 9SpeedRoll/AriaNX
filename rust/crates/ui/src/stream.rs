@@ -52,14 +52,8 @@ pub(crate) struct Stream<'a> {
     pub named: bool,
 }
 
-pub(crate) const ADVANCED: &[Field] = &[
-    FullRange,
-    PreventPacketLoss,
-    LowLatency,
-    QueueSize,
-    PacketSize,
-    AdaptiveSocketBuffer,
-];
+pub(crate) const PACING: &[Field] = &[LowLatency, QueueSize];
+pub(crate) const NETWORK: &[Field] = &[PreventPacketLoss, PacketSize, AdaptiveSocketBuffer];
 pub(crate) const CUSTOM: &[Field] = &[CustomResolution, CustomWidth, CustomHeight];
 pub(crate) const IMAGE: &[Field] = &[
     Dithering,

@@ -80,7 +80,15 @@ fn switch_main_tabs_route_hosts_and_settings_by_index_not_text() {
         browser.saved(0);
         browser.prepare_switch(m, mesh);
         let screen = browser.display(m, "");
-        let mut labels = vec!["Home[H", "Studio", "Add host", "Video", "Controls & Input"];
+        let mut labels = vec![
+            "Home[H",
+            "Studio",
+            "Add host",
+            "Video",
+            "Controls & Input",
+            "Performance",
+            "General",
+        ];
         if mesh {
             labels.push("Mesh Network");
         }

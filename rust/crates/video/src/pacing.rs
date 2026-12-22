@@ -196,6 +196,7 @@ impl<T> FrameQueue<T> {
     /// and the compressed and decoded burst capacities stay unchanged.
     pub fn with_adaptive_reserve(mut self, enabled: bool) -> Self {
         if enabled
+            && self.reserve.is_none()
             && self.mode.policy().uses_credit()
             && matches!(self.fps, 30 | 60)
             && self.target > 0
@@ -206,6 +207,63 @@ impl<T> FrameQueue<T> {
             self.target = usize::from(self.fps == 60 && self.target == 2);
         }
         self
+    }
+
+    pub fn with_tuning(mut self, tuning: FrameTuning) -> Self {
+        if tuning.preallocate_frames {
+            self.queue.reserve_exact(self.limit.min(32) + 1);
+        }
+        if tuning.tracks_arrivals() {
+            self = self.with_adaptive_reserve(true);
+            if let Some(r) = &mut self.reserve {
+                // Transport tuning starts empty and only reserves frames for measured jitter.
+                self.target = 0;
+                r.transport = Some(TransportTiming {
+                    tuning,
+                    ..Default::default()
+                });
+            }
+        }
+        self
+    }
+
+    /// Supply frame number, 90 kHz RTP timestamp and completion time in us before push.
+    pub fn observe_transport(&mut self, sample: Option<(i32, u32, u64)>) {
+        let Some(r) = &mut self.reserve else { return };
+        let Some(s) = &mut r.transport else { return };
+        let previous = std::mem::replace(&mut s.last, sample);
+        let delta = previous
+            .zip(sample)
+            .and_then(|((n, t, a), (next, stamp, b))| {
+                let ticks = stamp.wrapping_sub(t);
+                let gap = Duration::from_micros(b.checked_sub(a)?);
+                if next != n.wrapping_add(1)
+                    || a == 0
+                    || !(1..9000).contains(&ticks)
+                    || gap >= SOURCE_PAUSE
+                {
+                    return None;
+                }
+                let expected = Duration::from_micros((u64::from(ticks) * 100 + 4) / 9);
+                Some((gap, gap.abs_diff(expected)))
+            });
+        if let Some((gap, error)) = delta {
+            let mut margin = Duration::ZERO;
+            if s.tuning.jitter_buffer {
+                s.jitter_us += (error.as_micros() as f64 - s.jitter_us) / 16.0;
+                margin = Duration::from_micros((3.0 * s.jitter_us) as u64 + 500);
+            }
+            if s.tuning.spike_buffer {
+                margin = margin.max(error);
+            }
+            // One late frame under a full period needs at most one spare.
+            r.adjust(gap, margin / 2, &mut self.target);
+        } else {
+            s.jitter_us = 0.0;
+            self.target = 0;
+            r.trim = false;
+            r.stable = Duration::ZERO;
+        }
     }
 
     pub fn capacity(&self) -> usize {
@@ -230,7 +288,11 @@ impl<T> FrameQueue<T> {
             pacing: Some(self.mode),
             depth: self.queue.len(),
             source_fps,
-            jitter_ms: self.filter.jitter / 1e6,
+            jitter_ms: self
+                .reserve
+                .as_ref()
+                .and_then(|r| r.transport.as_ref())
+                .map_or(self.filter.jitter / 1e6, |s| s.jitter_us / 1000.0),
             ..self.stats
         }
     }
@@ -255,7 +317,9 @@ impl<T> FrameQueue<T> {
         let deadline = match self.mode.policy().selection {
             Selection::Credit => {
                 if let Some(reserve) = &mut self.reserve {
-                    reserve.record(now, &mut self.target);
+                    if reserve.transport.is_none() {
+                        reserve.record(now, &mut self.target);
+                    }
                 }
                 self.adaptive.arrivals.record(now, self.fps);
                 Duration::ZERO
@@ -507,7 +571,29 @@ impl<T> FrameQueue<T> {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+pub struct FrameTuning {
+    pub jitter_buffer: bool,
+    pub spike_buffer: bool,
+    pub gradual_release: bool,
+    pub preallocate_frames: bool,
+}
+
+impl FrameTuning {
+    pub fn tracks_arrivals(self) -> bool {
+        self.jitter_buffer || self.spike_buffer
+    }
+}
+
+#[derive(Default)]
+struct TransportTiming {
+    tuning: FrameTuning,
+    last: Option<(i32, u32, u64)>,
+    jitter_us: f64,
+}
+
 struct Reserve {
+    transport: Option<TransportTiming>,
     ceiling: usize,
     period: Duration,
     last: Option<Duration>,
@@ -518,6 +604,7 @@ struct Reserve {
 impl Reserve {
     fn new(ceiling: usize, fps: u32) -> Self {
         Self {
+            transport: None,
             ceiling,
             period: Duration::from_secs_f64(1.0 / f64::from(fps)),
             last: None,
@@ -538,17 +625,32 @@ impl Reserve {
             *target = 0;
             return;
         }
-        let error = gap.abs_diff(self.period);
+        self.adjust(gap, gap.abs_diff(self.period), target);
+    }
+
+    fn adjust(&mut self, gap: Duration, error: Duration, target: &mut usize) {
         let desired = if error >= self.period / 2 {
             2
         } else if error >= self.period / 4
-            || (self.ceiling == 2 && self.period == Duration::from_nanos(16_666_667))
+            || (self.transport.is_none()
+                && self.ceiling == 2
+                && self.period == Duration::from_nanos(16_666_667))
         {
             1
         } else {
             0
         }
         .min(self.ceiling);
+        if desired < *target
+            && self
+                .transport
+                .as_ref()
+                .is_some_and(|s| !s.tuning.gradual_release)
+        {
+            *target = desired;
+            self.trim = true;
+            return;
+        }
         if desired >= *target {
             self.stable = Duration::ZERO;
             if desired > *target {

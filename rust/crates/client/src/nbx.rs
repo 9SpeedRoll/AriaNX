@@ -27,6 +27,72 @@ fn packet_size(enabled: bool, info: Info, requested: i32) -> Option<i32> {
     (payload >= 256).then(|| requested.min(payload.min(ceiling) as i32))
 }
 
+// A failed status probe can mean a temporarily stalled sysmodule. Retry
+// independently of video presentation, with a 12-second lease on the other side.
+fn renew_lease(
+    mut query: impl FnMut() -> Option<Info>,
+    mut publish: impl FnMut(Option<(Info, u32)>),
+    mut cancelled: impl FnMut(u64) -> bool,
+) {
+    let mut retry = 250;
+    let mut previous = None;
+    while !cancelled(0) {
+        let delay = if let Some(info) = query() {
+            let drops = info
+                .drops
+                .wrapping_sub(previous.replace(info.drops).unwrap_or(info.drops));
+            publish(Some((info, drops)));
+            retry = 250;
+            5000
+        } else {
+            publish(None);
+            previous = None;
+            let delay = retry;
+            retry = (retry * 2).min(2000);
+            delay
+        };
+        if cancelled(delay) {
+            break;
+        }
+    }
+}
+
+pub(crate) fn join_finished<T>(workers: &mut Vec<std::thread::JoinHandle<T>>) {
+    let mut i = 0;
+    while i < workers.len() {
+        if workers[i].is_finished() {
+            let _ = workers.swap_remove(i).join();
+        } else {
+            i += 1;
+        }
+    }
+}
+
+#[test]
+fn cleanup_only_joins_finished_workers() {
+    use std::{
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+    let (send, wait) = mpsc::channel();
+    let mut workers = vec![thread::spawn(move || {
+        let _ = wait.recv_timeout(Duration::from_secs(5));
+    })];
+    let deadline = Instant::now() + Duration::from_secs(4);
+    for _ in 0..32 {
+        workers.push(thread::spawn(|| {}));
+        while !workers[1].is_finished() {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        join_finished(&mut workers);
+        assert_eq!(workers.len(), 1);
+    }
+    send.send(()).unwrap();
+    workers.pop().unwrap().join().unwrap();
+}
+
 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
 mod live {
     use super::*;
@@ -44,19 +110,47 @@ mod live {
         fn artemis_set_adaptive_buffer(enabled: bool);
         fn artemis_nbx_query(ip: u32, playing: bool, info: *mut Info) -> bool;
     }
+    static MATCHED: AtomicBool = AtomicBool::new(false);
+    pub(crate) fn matched() -> bool {
+        MATCHED.load(Ordering::Acquire)
+    }
+    // Called on the authenticated app-list worker, never on the UI thread.
+    pub(crate) fn matches_peer(address: &str) -> bool {
+        let Ok(ip) = address.parse::<Ipv4Addr>() else {
+            return false;
+        };
+        let mut info = Info::default();
+        unsafe { artemis_nbx_query(u32::from_ne_bytes(ip.octets()), false, &mut info) }
+    }
     // Moonlight owns one connection at a time. Reset the native flag even
     // when startup fails before any sockets are created.
     pub(crate) struct BufferMode;
     impl BufferMode {
         pub(crate) fn start(enabled: bool, external: bool) -> Self {
+            MATCHED.store(external, Ordering::Release);
             unsafe { artemis_set_adaptive_buffer(adaptive(enabled, external)) };
             Self
         }
     }
     impl Drop for BufferMode {
         fn drop(&mut self) {
+            MATCHED.store(false, Ordering::Release);
             unsafe { artemis_set_adaptive_buffer(false) };
         }
+    }
+
+    // Horizon has no pthread_detach implementation. Retain handles until
+    // join can reclaim their stacks without waiting for a live IPC call.
+    static WORKERS: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+    pub(crate) fn reclaim_workers() {
+        let mut workers = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+        join_finished(&mut workers);
+    }
+    fn track(worker: std::thread::JoinHandle<()>) {
+        WORKERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(worker);
     }
 
     // Never wait on system IPC from a UI frame. A blocked or exited
@@ -71,20 +165,25 @@ mod live {
             let (stop, wait) = mpsc::channel();
             let result = std::sync::Arc::new(Mutex::new(None));
             let sample = result.clone();
-            let _ = std::thread::Builder::new()
-                .name("nx-status".into())
-                .spawn(move || loop {
-                    let ready = unsafe { artemis_nx_available() };
-                    if let Ok(mut value) = sample.lock() {
-                        *value = ready.then(std::time::Instant::now);
-                    }
-                    if !matches!(
-                        wait.recv_timeout(Duration::from_secs(2)),
-                        Err(mpsc::RecvTimeoutError::Timeout)
-                    ) {
-                        break;
-                    }
-                });
+            reclaim_workers();
+            if let Ok(worker) =
+                std::thread::Builder::new()
+                    .name("nx-status".into())
+                    .spawn(move || loop {
+                        let ready = unsafe { artemis_nx_available() };
+                        if let Ok(mut value) = sample.lock() {
+                            *value = ready.then(std::time::Instant::now);
+                        }
+                        if !matches!(
+                            wait.recv_timeout(Duration::from_secs(2)),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            break;
+                        }
+                    })
+            {
+                track(worker);
+            }
             Self { stop, result }
         }
 
@@ -103,57 +202,87 @@ mod live {
     static BUSY: AtomicBool = AtomicBool::new(false);
     static SAMPLE: Mutex<Option<(Info, u32)>> = Mutex::new(None);
 
+    pub(crate) struct Monitor {
+        _stop: mpsc::Sender<()>,
+        pub(crate) matched_at_setup: bool,
+    }
+
     // Drop the sender to end monitoring. No join on the render or stream thread:
     // a service that stops replying must not block playback or shutdown.
     pub(crate) fn attach(
         address: &str,
         stream: &mut artemis_stream::StreamOptions,
         enabled: bool,
-    ) -> Option<mpsc::Sender<()>> {
+    ) -> Option<Monitor> {
         let ip = u32::from_ne_bytes(address.parse::<Ipv4Addr>().ok()?.octets());
         if BUSY.swap(true, Ordering::AcqRel) {
             return None;
         }
         let (stop, wait) = mpsc::channel();
         let (reply, first) = mpsc::channel();
-        if std::thread::Builder::new()
+        reclaim_workers();
+        if let Ok(worker) = std::thread::Builder::new()
             .name("nbx-monitor".into())
             .spawn(move || {
                 let mut info = Info::default();
-                if unsafe { artemis_nbx_query(ip, false, &mut info) }
-                    && reply.send(info).is_ok()
-                    && info.path != 4
-                {
-                    let mut previous = info.drops;
-                    while let Err(mpsc::RecvTimeoutError::Timeout) =
-                        wait.recv_timeout(Duration::from_secs(5))
-                    {
-                        if !unsafe { artemis_nbx_query(ip, true, &mut info) } {
+                let mut matched = unsafe { artemis_nbx_query(ip, false, &mut info) };
+                let _ = reply.send(matched.then_some(info));
+                // A slow initial IPC reply must not disable monitoring for the session.
+                // Only retry unmatched CGNAT destinations, never ordinary LAN streams.
+                if !matched && (ip & 0xc0ff) == 0x4064 {
+                    for ms in [250, 500, 1000, 2000, 2000, 2000] {
+                        if !matches!(
+                            wait.recv_timeout(Duration::from_millis(ms)),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                        ) {
                             break;
                         }
-                        if let Ok(mut slot) = SAMPLE.lock() {
-                            *slot = Some((info, info.drops.wrapping_sub(previous)));
+                        matched = unsafe { artemis_nbx_query(ip, false, &mut info) };
+                        if matched {
+                            break;
                         }
-                        previous = info.drops;
                     }
+                }
+                if matched && info.path != 4 {
+                    renew_lease(
+                        || unsafe { artemis_nbx_query(ip, true, &mut info) }.then_some(info),
+                        |sample| {
+                            if let Ok(mut slot) = SAMPLE.lock() {
+                                *slot = sample;
+                            }
+                        },
+                        |ms| {
+                            !matches!(
+                                wait.recv_timeout(Duration::from_millis(ms)),
+                                Err(mpsc::RecvTimeoutError::Timeout)
+                            )
+                        },
+                    );
                 }
                 if let Ok(mut slot) = SAMPLE.lock() {
                     *slot = None;
                 }
                 BUSY.store(false, Ordering::Release);
             })
-            .is_err()
         {
+            track(worker);
+        } else {
             BUSY.store(false, Ordering::Release);
             return None;
         }
-        let info = first.recv_timeout(Duration::from_millis(120)).ok()?;
+        let info = first
+            .recv_timeout(Duration::from_millis(120))
+            .ok()
+            .flatten();
         // The IPC heartbeat remains independent of socket and packet sizing.
-        if let Some(size) = packet_size(enabled, info, stream.packet_size) {
+        if let Some(size) = info.and_then(|i| packet_size(enabled, i, stream.packet_size)) {
             stream.packet_size = size;
             stream.network = 1; // STREAM_CFG_REMOTE preserves the chosen size.
         }
-        Some(stop)
+        Some(Monitor {
+            _stop: stop,
+            matched_at_setup: info.is_some(),
+        })
     }
 
     pub(crate) fn report() -> Option<String> {
@@ -164,7 +293,7 @@ mod live {
             _ => "pending",
         };
         Some(format!(
-            "NetBird NX {path} mtu={} overlay_queue_peak_B={} overlay_drops={drops}",
+            "Mesh Network VPN {path} mtu={} overlay_queue_peak_B={} overlay_drops={drops}",
             info.mtu, info.peak_bytes
         ))
     }
@@ -202,4 +331,53 @@ fn adaptive_requires_external_nx_and_profile() {
     assert!(!adaptive(false, false));
     assert!(adaptive(true, true));
     assert!(!adaptive(false, true));
+}
+
+#[test]
+fn lease_retries_immediately_then_backs_off_and_recovers() {
+    let mut attempts = [
+        Some(10),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(30),
+        Some(33),
+        None,
+    ]
+    .into_iter();
+    let mut delays = Vec::new();
+    let mut samples = Vec::new();
+    renew_lease(
+        || {
+            attempts.next().unwrap().map(|drops| Info {
+                drops,
+                ..Default::default()
+            })
+        },
+        |s| samples.push(s.map(|(_, d)| d)),
+        |ms| {
+            if ms != 0 {
+                delays.push(ms);
+            }
+            delays.len() == 9
+        },
+    );
+    assert_eq!(delays, [5000, 250, 500, 1000, 2000, 2000, 5000, 5000, 250]);
+    assert_eq!(
+        samples,
+        [
+            Some(0),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(0),
+            Some(3),
+            None
+        ]
+    );
+    renew_lease(|| panic!("cancelled"), |_| panic!("cancelled"), |_| true);
 }

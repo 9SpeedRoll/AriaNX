@@ -10,6 +10,7 @@ mod global;
 mod mesh;
 pub mod presentation;
 mod profile;
+mod scenarios;
 mod stream;
 pub use controls::*;
 pub use global::*;
