@@ -292,3 +292,5 @@ fn native_datagrams_round_trip_and_close() {
         }
     }
 }
+
+mod lifecycle;

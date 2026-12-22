@@ -21,7 +21,8 @@ pub(super) struct Port {
     active: Option<Transaction>,
 }
 struct Transaction {
-    id: SockId,
+    id: Option<SockId>,
+    retry_at: Instant,
     request: Request,
     sent: usize,
     pending: Option<Vec<u8>>,
@@ -41,38 +42,86 @@ impl Port {
 
     pub(super) fn stop(&mut self, net: &mut Netstack) {
         if let Some(t) = self.active.take() {
-            net.abort(t.id);
+            if let Some(id) = t.id {
+                net.abort(id);
+            }
         }
     }
 
     pub(super) fn pump(&mut self, net: &mut Netstack, remote: SocketAddr, buf: &mut [u8]) {
+        self.pump_with_clock(net, remote, buf, Instant::now);
+    }
+
+    pub(super) fn pump_with_clock(
+        &mut self,
+        net: &mut Netstack,
+        remote: SocketAddr,
+        buf: &mut [u8],
+        clock: impl FnOnce() -> Instant,
+    ) {
+        let now;
         if self.active.is_none() {
             let Ok(request) = self.incoming.try_recv() else {
                 return;
             };
-            if request
-                .closed
-                .try_recv()
-                .is_err_and(|e| e == mpsc::TryRecvError::Disconnected)
-            {
-                return;
-            }
-            let Ok(id) = net.tcp_connect(remote) else {
-                return;
-            };
+            now = clock();
             self.active = Some(Transaction {
-                id,
+                id: None,
+                retry_at: now,
                 request,
                 sent: 0,
                 pending: None,
-                since: Instant::now(),
+                since: now,
             });
+        } else {
+            now = clock();
         }
         let t = self.active.as_mut().unwrap();
-        match t.drive(net, buf) {
+        if t.request.closed.try_recv() == Err(mpsc::TryRecvError::Disconnected)
+            || (t.sent == 0 && now.duration_since(t.since) >= Duration::from_secs(10))
+        {
+            if let Some(id) = t.id {
+                if t.sent == t.request.bytes.len() {
+                    net.close(id);
+                } else {
+                    net.abort(id);
+                }
+            }
+            self.active = None;
+            return;
+        }
+        if now < t.retry_at {
+            return;
+        }
+        let id = match t.id {
+            Some(id) => id,
+            None => {
+                let Ok(id) = net.tcp_connect(remote) else {
+                    self.active = None;
+                    return;
+                };
+                t.id = Some(id);
+                id
+            }
+        };
+        // The virtual stack exposes a refused SYN as hangup before writability.
+        // Match Moonlight's retry interval. Never replay even a partial write.
+        if t.sent == 0 {
+            let ready = net.readiness(id);
+            if ready.hup && !ready.writable {
+                net.abort(id);
+                t.id = None;
+                t.retry_at = now + Duration::from_millis(500);
+                return;
+            }
+            if !ready.writable {
+                return;
+            }
+        }
+        match t.drive(id, net, buf) {
             Ok(false) => return,
-            Ok(true) => net.close(t.id),
-            Err(()) => net.abort(t.id),
+            Ok(true) => net.close(id),
+            Err(()) => net.abort(id),
         }
         self.active = None;
     }
@@ -85,22 +134,9 @@ impl Drop for Port {
 }
 
 impl Transaction {
-    fn drive(&mut self, net: &mut Netstack, buf: &mut [u8]) -> Result<bool, ()> {
-        if matches!(
-            self.request.closed.try_recv(),
-            Err(mpsc::TryRecvError::Disconnected)
-        ) {
-            return Ok(self.sent == self.request.bytes.len());
-        }
-        if self.sent == 0 && self.since.elapsed() > Duration::from_secs(10) {
-            return Err(());
-        }
+    fn drive(&mut self, id: SockId, net: &mut Netstack, buf: &mut [u8]) -> Result<bool, ()> {
         if self.sent < self.request.bytes.len() {
-            let ready = net.readiness(self.id);
-            if !ready.writable {
-                return if ready.hup { Err(()) } else { Ok(false) };
-            }
-            match net.send(self.id, &self.request.bytes[self.sent..]) {
+            match net.send(id, &self.request.bytes[self.sent..]) {
                 Ok(n) => self.sent += n,
                 Err(NetError::WouldBlock) => return Ok(false),
                 Err(_) => return Err(()),
@@ -110,7 +146,7 @@ impl Transaction {
         for _ in 0..4 {
             let chunk = match self.pending.take() {
                 Some(bytes) => bytes,
-                None => match net.recv(self.id, buf) {
+                None => match net.recv(id, buf) {
                     Ok(n) => buf[..n].to_vec(),
                     Err(NetError::WouldBlock) => break,
                     Err(_) => return Err(()),

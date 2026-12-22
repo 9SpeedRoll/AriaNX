@@ -40,13 +40,19 @@ pub(super) struct Inbox {
     ready: Condvar,
 }
 
-type Link = Mutex<Weak<Inbox>>;
+#[derive(Default)]
+struct Slot {
+    live: Weak<Inbox>,
+    // Keep a closed ENet sender alive until the worker takes its final batch.
+    closing: Option<Arc<Inbox>>,
+}
+type Link = Mutex<Slot>;
 static PORTS: Mutex<Vec<(u16, Arc<Link>)>> = Mutex::new(Vec::new());
 
 pub(super) struct Port(Arc<Link>);
 impl Port {
     pub(super) fn register(port: u16) -> Self {
-        let link = Arc::new(Mutex::new(Weak::new()));
+        let link = Arc::new(Mutex::new(Slot::default()));
         PORTS.lock().unwrap().push((port, link.clone()));
         Self(link)
     }
@@ -56,8 +62,22 @@ impl Port {
         self.0
             .lock()
             .unwrap()
+            .live
             .upgrade()
             .filter(|q| q.client == client)
+    }
+
+    pub(super) fn sender(&self) -> Option<Arc<Inbox>> {
+        let mut slot = self.0.lock().unwrap();
+        slot.closing
+            .take()
+            .or_else(|| slot.live.upgrade().filter(|q| q.client == 0))
+    }
+
+    pub(super) fn stop_control(&self) -> Option<Arc<Inbox>> {
+        let q = self.sender().filter(|q| q.kind == 3)?;
+        q.outgoing.lock().unwrap().stopped = true;
+        Some(q)
     }
 
     pub(super) fn native(&self) -> Option<Arc<Inbox>> {
@@ -71,7 +91,7 @@ impl Drop for Port {
             .lock()
             .unwrap()
             .retain(|(_, link)| !Arc::ptr_eq(link, &self.0));
-        if let Some(q) = self.0.lock().unwrap().upgrade() {
+        if let Some(q) = self.0.lock().unwrap().live.upgrade() {
             q.outgoing.lock().unwrap().stopped = true;
             q.state.lock().unwrap().stopped = true;
             q.ready.notify_one();
@@ -110,7 +130,7 @@ impl Inbox {
         let ports = PORTS.lock().unwrap();
         let (_, link) = ports.iter().find(|(p, _)| *p == port)?;
         let mut slot = link.lock().unwrap();
-        if slot.upgrade().is_some() || (client == 0) != (kind != 0) || kind > 3 {
+        if slot.live.upgrade().is_some() || (client == 0) != (kind != 0) || kind > 3 {
             return None;
         }
         let stride = if kind == 3 { 4096 } else { SIZE };
@@ -129,7 +149,7 @@ impl Inbox {
             state: Mutex::new(Ring::allocate(stride * capacity)?),
             ready: Condvar::new(),
         });
-        *slot = Arc::downgrade(&q);
+        slot.live = Arc::downgrade(&q);
         Some(q)
     }
 
@@ -342,7 +362,19 @@ pub(super) unsafe extern "C" fn tsnx_video_read(
 pub(super) unsafe extern "C" fn tsnx_video_close(q: *const Inbox) {
     if !q.is_null() {
         // SAFETY: called exactly once on failed thread creation or receiver exit.
-        unsafe { drop(Arc::from_raw(q)) };
+        let q = unsafe { Arc::from_raw(q) };
+        if q.kind == 3 {
+            // Resolve by identity, never by a port number reused by a new route.
+            for (_, link) in PORTS.lock().unwrap().iter() {
+                let mut slot = link.lock().unwrap();
+                if std::ptr::eq(slot.live.as_ptr(), Arc::as_ptr(&q)) {
+                    if q.outgoing.lock().unwrap().len != 0 {
+                        slot.closing = Some(q);
+                    }
+                    break;
+                }
+            }
+        }
     }
 }
 

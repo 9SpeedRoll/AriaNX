@@ -15,7 +15,10 @@ static TRACE: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
 pub fn take_tcp_trace() -> std::collections::VecDeque<String> {
-    TRACE.try_lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+    TRACE
+        .try_lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default()
 }
 
 // Match the libnx socket workaround in TsLwipRelay.cpp. Never issue
@@ -61,8 +64,14 @@ impl Stream {
             }
             q.push_back(format!(
                 "TS TCP {:?} port={} {} ms={} tx={} rx={} local_fin={} remote_fin={}",
-                self.overlay, self.port, event, self.opened.elapsed().as_millis(),
-                self.sent, self.received, self.local_eof, self.remote_eof
+                self.overlay,
+                self.port,
+                event,
+                self.opened.elapsed().as_millis(),
+                self.sent,
+                self.received,
+                self.local_eof,
+                self.remote_eof
             ));
         }
     }
@@ -100,7 +109,11 @@ impl Stream {
                     }
                 }
                 Ok(n) => self.upload.extend_from_slice(&buf[..n]),
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
                 Err(_) => return false,
             }
         }
@@ -142,7 +155,11 @@ impl Stream {
                     self.download.drain(..n);
                     self.last = Instant::now();
                 }
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
                 Err(_) => return false,
             }
         }
@@ -217,9 +234,15 @@ impl Relay {
         Ok(())
     }
     fn release(&mut self, net: &mut Netstack, start: usize) {
-        for (_, listener) in self.listeners.drain(start..) {
+        for (mapping, listener) in self.listeners.drain(start..) {
             match listener {
-                Listener::Udp { overlay, .. } => net.close(overlay),
+                Listener::Udp { overlay, video, .. } => {
+                    if let Some(q) = video.stop_control() {
+                        let remote = (self.host, mapping.remote).into();
+                        q.upstream(net, overlay, remote, &mut self.buf, &mut self.stats);
+                    }
+                    net.close(overlay);
+                }
                 Listener::Tcp(_, mut port) => port.stop(net),
             }
         }
@@ -257,7 +280,11 @@ impl Relay {
         }
         // SAFETY: descriptors and their owners stay live for the zero-timeout poll.
         let bits = unsafe { artemis_tsnx_listener_mask(fds.as_ptr(), count) };
-        Some(expand_mask(u32::try_from(bits).ok()?, skip, self.listeners.len()))
+        Some(expand_mask(
+            u32::try_from(bits).ok()?,
+            skip,
+            self.listeners.len(),
+        ))
     }
 
     // No loopback IPC or speculative socket reads between direct batches.
@@ -276,7 +303,10 @@ impl Relay {
             if !net.readiness(*overlay).readable {
                 continue;
             }
-            if let Some(q) = video.native().or_else(|| video.receiver(client.as_ref()?.port())) {
+            if let Some(q) = video
+                .native()
+                .or_else(|| video.receiver(client.as_ref()?.port()))
+            {
                 q.drain(
                     net,
                     *overlay,
@@ -293,7 +323,7 @@ impl Relay {
         let mut skip = 0u32;
         for (i, (m, listener)) in self.listeners.iter().enumerate() {
             if let Listener::Udp { video, overlay, .. } = listener {
-                if let Some(q) = video.native() {
+                if let Some(q) = video.sender() {
                     skip |= 1 << i;
                     let remote = (self.host, m.remote).into();
                     sent |= q.upstream(net, *overlay, remote, &mut self.buf, &mut self.stats);
@@ -405,16 +435,15 @@ impl Relay {
                             batch::send(socket, dst, bytes, lengths)
                         };
                         for i in 0..crate::udp::DRAIN {
-                            let (n, src, queued) = match net
-                                .udp_recv_timed(*overlay, out.space(&mut self.buf))
-                            {
-                                Ok(packet) => packet,
-                                Err(NetError::WouldBlock) => break,
-                                Err(_) => {
-                                    self.stats.counters.forward_errors += 1;
-                                    break;
-                                }
-                            };
+                            let (n, src, queued) =
+                                match net.udp_recv_timed(*overlay, out.space(&mut self.buf)) {
+                                    Ok(packet) => packet,
+                                    Err(NetError::WouldBlock) => break,
+                                    Err(_) => {
+                                        self.stats.counters.forward_errors += 1;
+                                        break;
+                                    }
+                                };
                             if i + 1 == crate::udp::DRAIN {
                                 self.stats.counters.full_drains += 1;
                             }
@@ -494,10 +523,13 @@ mod tests {
     #[ignore = "set ARIA_RTP_TRACE to a two-column file of 90 kHz RTP timestamps and data packet counts"]
     fn udp_trace_replay() {
         let text = std::fs::read_to_string(std::env::var("ARIA_RTP_TRACE").unwrap()).unwrap();
-        let frames: Vec<(u64, usize)> = text.lines().map(|line| {
-            let (t, n) = line.split_once(' ').unwrap();
-            (t.parse().unwrap(), n.parse().unwrap())
-        }).collect();
+        let frames: Vec<(u64, usize)> = text
+            .lines()
+            .map(|line| {
+                let (t, n) = line.split_once(' ').unwrap();
+                (t.parse().unwrap(), n.parse().unwrap())
+            })
+            .collect();
         for mode in ["trace", "steady", "stall"] {
             for saved in [0, 175, 300] {
                 let mut net = stack(2);
@@ -533,7 +565,8 @@ mod tests {
                     };
                     for k in 0..count {
                         net.inject(packet.clone());
-                        let (size, _, queued) = net.udp_recv_timed(id, out.space(&mut buf)).unwrap();
+                        let (size, _, queued) =
+                            net.udp_recv_timed(id, out.space(&mut buf)).unwrap();
                         if out.push(size, queued) || saved == 0 || k + 1 == count {
                             out.flush(&mut buf, &mut stats, &mut send);
                         }
@@ -543,13 +576,19 @@ mod tests {
                 }
                 let summarize = |mut v: Vec<u64>| {
                     v.sort_unstable();
-                    (v.iter().sum::<u64>() / v.len() as u64, v[(v.len()*99).div_ceil(100)-1])
+                    (
+                        v.iter().sum::<u64>() / v.len() as u64,
+                        v[(v.len() * 99).div_ceil(100) - 1],
+                    )
                 };
                 assert_eq!(stats.counters.forward_errors, 0);
                 assert_eq!(net.buffer_usage(), 0);
-                println!("{mode} saved={saved} packets={} calls={calls} latency={:?} interval={:?}",
-                    stats.counters.forwarded, summarize(ages),
-                    summarize(times.windows(2).map(|v| v[1]-v[0]).collect()));
+                println!(
+                    "{mode} saved={saved} packets={} calls={calls} latency={:?} interval={:?}",
+                    stats.counters.forwarded,
+                    summarize(ages),
+                    summarize(times.windows(2).map(|v| v[1] - v[0]).collect())
+                );
             }
         }
     }
@@ -685,9 +724,15 @@ mod tests {
             client.set_nonblocking(true).unwrap();
             let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             socket.set_nonblocking(true).unwrap();
-            client.send_to(b"ping", socket.local_addr().unwrap()).unwrap();
+            client
+                .send_to(b"ping", socket.local_addr().unwrap())
+                .unwrap();
             relay.listeners.push((
-                Mapping { protocol: Protocol::Udp, local: port, remote: port },
+                Mapping {
+                    protocol: Protocol::Udp,
+                    local: port,
+                    remote: port,
+                },
                 Listener::Udp {
                     video: video::Port::register(port),
                     socket,
@@ -700,8 +745,17 @@ mod tests {
         let q = video::tsnx_video_open(5021, clients[0].local_addr().unwrap().port());
         assert!(!q.is_null());
         relay.pump_ready(&mut net, Some(2));
-        assert!(matches!(relay.listeners[0].1, Listener::Udp { client: None, .. }));
-        assert!(matches!(relay.listeners[1].1, Listener::Udp { client: Some(_), .. }));
+        assert!(matches!(
+            relay.listeners[0].1,
+            Listener::Udp { client: None, .. }
+        ));
+        assert!(matches!(
+            relay.listeners[1].1,
+            Listener::Udp {
+                client: Some(_),
+                ..
+            }
+        ));
         relay.pump_ready(&mut net, Some(1));
         net.inject(datagram(5022));
         let video = datagram(5021);
@@ -713,13 +767,22 @@ mod tests {
             relay.deliver_datagrams(&mut net);
             for _ in 0..batch {
                 // SAFETY: sole reader with a valid handle until close below.
-                assert_eq!(unsafe { video::tsnx_video_read(q, buf.as_mut_ptr(), 1024, 0) }, 1024);
+                assert_eq!(
+                    unsafe { video::tsnx_video_read(q, buf.as_mut_ptr(), 1024, 0) },
+                    1024
+                );
                 assert_eq!(buf, [7; 1024]);
             }
-            assert_eq!(unsafe { video::tsnx_video_read(q, buf.as_mut_ptr(), 1024, 0) }, 0);
+            assert_eq!(
+                unsafe { video::tsnx_video_read(q, buf.as_mut_ptr(), 1024, 0) },
+                0
+            );
         }
         assert_eq!(relay.stats.counters.forwarded, 49);
-        assert_eq!(clients[1].recv(&mut buf).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(
+            clients[1].recv(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
         relay.pump_ready(&mut net, Some(0));
         assert_eq!(clients[1].recv(&mut buf).unwrap(), 1024);
         assert_eq!(relay.stats.counters.forwarded, 50);
@@ -831,13 +894,19 @@ mod tests {
         let port = reserve.local_addr().unwrap().port();
         drop(reserve);
         let mut relay = Relay::new(Ipv4Addr::new(127, 0, 0, 3));
-        let m = Mapping { protocol: Protocol::Tcp, local: port, remote: port };
+        let m = Mapping {
+            protocol: Protocol::Tcp,
+            local: port,
+            remote: port,
+        };
         relay.bind(&mut a, &[m]).unwrap();
         let server = b.tcp_listen(port, 4).unwrap();
         let mut tick = 0;
         for value in 1..=8 {
             let mut local = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-            local.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            local
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
             local.write_all(&[value]).unwrap();
             local.shutdown(Shutdown::Write).unwrap();
             let mut accepted = None;

@@ -86,7 +86,9 @@ impl Tracking {
             }
             // SAFETY: Tracking is created on the driver thread itself.
             let handle = unsafe { threadGetCurHandle() };
-            monitor.2.store(handle, std::sync::atomic::Ordering::Relaxed);
+            monitor
+                .2
+                .store(handle, std::sync::atomic::Ordering::Relaxed);
         }
         Self {
             monitor,
@@ -98,7 +100,9 @@ impl Tracking {
     }
     pub fn stop(&self) {
         #[cfg(target_os = "horizon")]
-        self.monitor.2.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.monitor
+            .2
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         self.monitor.publish_udp(None);
         *self.monitor.0.lock().unwrap() = Report {
             control: if self.control == Control::SignInRequired {

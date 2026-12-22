@@ -438,9 +438,9 @@ impl Network {
                 #[cfg(all(test, not(target_os = "horizon")))]
                 let batch = self.test_batch;
                 #[cfg(any(test, target_os = "horizon"))]
-                if let Some(read) = batch.filter(|_| {
-                    active && !self.batch_disabled && limit - received >= VIDEO_BATCH
-                }) {
+                if let Some(read) = batch
+                    .filter(|_| active && !self.batch_disabled && limit - received >= VIDEO_BATCH)
+                {
                     let start = self.timing.then(crate::udp::clock_us);
                     let n = read(socket, &mut self.buf);
                     self.stages.recv.finish(start);

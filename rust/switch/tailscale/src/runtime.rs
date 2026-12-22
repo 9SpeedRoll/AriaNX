@@ -418,6 +418,8 @@ impl Driver {
                 {
                     self.tracking.recent = self.active.as_ref().map(|(_, key, _)| *key);
                     self.stop_route();
+                    // Queue the final ENet disconnect before acknowledging release.
+                    self.engine.flush(now);
                     self.publish_status();
                 }
             }
@@ -551,9 +553,11 @@ impl Driver {
             }
             let now = Tick::from_nanos(clock.elapsed().as_nanos() as u64);
             self.engine.handle_timeout(now);
-            let saturated = self
-                .network
-                .pump(&mut self.engine, now, self.active.as_mut().map(|(_, _, r)| r));
+            let saturated = self.network.pump(
+                &mut self.engine,
+                now,
+                self.active.as_mut().map(|(_, _, r)| r),
+            );
             while let Some(event) = self.engine.poll_event() {
                 if !self.handle_event(event, &mut save) {
                     break 'drive;

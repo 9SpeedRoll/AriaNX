@@ -353,3 +353,34 @@
 +    else closeSocket(sock);
      sock = INVALID_SOCKET;
      return ret;
+--- a/enet/protocol.c
++++ b/enet/protocol.c
+@@ -160,5 +160,5 @@
+
+ static void
+-enet_protocol_remove_sent_unreliable_commands (ENetPeer * peer, ENetList * sentUnreliableCommands)
++enet_protocol_remove_sent_unreliable_commands (ENetPeer * peer, ENetList * sentUnreliableCommands, int accepted)
+ {
+     ENetOutgoingCommand * outgoingCommand;
+@@ -177,5 +177,6 @@
+            -- outgoingCommand -> packet -> referenceCount;
+
+            if (outgoingCommand -> packet -> referenceCount == 0)
+            {
++              if (accepted)
+               outgoingCommand -> packet -> flags |= ENET_PACKET_FLAG_SENT;
+@@ -1736,8 +1737,13 @@
+                                        host -> buffers, host -> bufferCount);
+
+-        enet_protocol_remove_sent_unreliable_commands (currentPeer, & sentUnreliableCommands);
++        enet_protocol_remove_sent_unreliable_commands (currentPeer, & sentUnreliableCommands, sentLength > 0);
+
+         if (sentLength < 0)
+           return -1;
++
++        // A full native pipe returns zero. ENet retains reliable commands
++        // for timeout retry and discards unreliable commands without blocking.
++        if (sentLength == 0)
++          goto nextPeer;
+
+         host -> totalSentData += sentLength;
