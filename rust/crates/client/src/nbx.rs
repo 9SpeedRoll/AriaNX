@@ -293,7 +293,7 @@ mod live {
             _ => "pending",
         };
         Some(format!(
-            "NetBird NX {path} mtu={} overlay_queue_peak_B={} overlay_drops={drops}",
+            "Mesh Network VPN {path} mtu={} overlay_queue_peak_B={} overlay_drops={drops}",
             info.mtu, info.peak_bytes
         ))
     }

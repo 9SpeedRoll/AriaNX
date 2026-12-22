@@ -137,6 +137,10 @@ impl<'a> SettingsPage<'a> {
         let mut screen = Screen::new(L(self.page.title()));
         let g = &self.settings.global;
         let s = self.stream();
+        screen.section(None).push(crate::scenarios::selector(
+            self.settings,
+            self.caps.external_nx,
+        ));
         s.add(
             screen.section(Some(Frontend("Frame pacing"))),
             stream::PACING,
@@ -456,6 +460,9 @@ impl<'a> SettingsPage<'a> {
                     settings::Theme::BorealisGrey,
                     settings::Theme::SwitchDark,
                 ][i]
+            }
+            (PerformanceProfile, Select(i)) => {
+                crate::scenarios::apply(self.settings, self.caps.external_nx, i)?
             }
             (JitterBuffer, Toggle(v)) => g.jitter_buffer = v,
             (SpikeBuffer, Toggle(v)) => g.spike_buffer = v,

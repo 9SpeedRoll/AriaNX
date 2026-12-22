@@ -30,6 +30,11 @@ pub enum Theme {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GlobalSettings {
+    #[serde(
+        rename = "rust_performance_profile",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub performance_profile: String,
     pub jitter_buffer: bool,
     pub spike_buffer: bool,
     pub gradual_release: bool,
@@ -79,6 +84,7 @@ pub struct GlobalSettings {
 impl Default for GlobalSettings {
     fn default() -> Self {
         Self {
+            performance_profile: String::new(),
             jitter_buffer: false,
             spike_buffer: false,
             gradual_release: false,

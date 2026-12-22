@@ -41,7 +41,11 @@ pub(super) fn setup(app: &str, nx: bool, fps: i32, remember: bool, scope: Scope)
                 "Test playback",
                 format!(
                     "{fps} FPS, 3 frames, {}",
-                    if nx { "NX" } else { "socket tuning off" }
+                    if nx {
+                        "Mesh Network VPN"
+                    } else {
+                        "socket tuning off"
+                    }
                 ),
             ),
         ],

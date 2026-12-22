@@ -147,6 +147,7 @@ fn global_tabs_match_switch_defaults() {
     assert_eq!(
         fields(&page(Page::Performance)),
         [
+            PerformanceProfile,
             LowLatency,
             QueueSize,
             JitterBuffer,

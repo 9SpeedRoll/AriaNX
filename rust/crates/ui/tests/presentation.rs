@@ -671,3 +671,72 @@ fn adaptive_buffer_tracks_external_nx_in_both_menus() {
         assert_eq!(m.view().rows[index].value, saved);
     }
 }
+
+#[test]
+fn performance_scenarios_are_global_and_follow_mesh_availability() {
+    use artemis_settings::PacingPreset::*;
+    let mut h = Harness::new("scenarios");
+    h.s.stream.bitrate_kbps = 7700;
+    let mut m = h.settings();
+    m.select_tab(2);
+    assert_eq!(m.focused_field(), Some(PerformanceProfile));
+    h.stay(&mut m, [Accept]);
+    assert_eq!(m.view().rows.len(), 6);
+    assert!(m.set_external_nx(true));
+    assert_eq!(m.focused_field(), Some(PerformanceProfile));
+    let profiles = h.p.clone();
+    for (i, (preset, mask)) in [
+        (Extreme, 0),
+        (Extreme, 0),
+        (LowLatency, 16),
+        (LowLatency, 16),
+        (Balanced, 0),
+        (Smooth, 1),
+        (Smooth, 27),
+        (LowLatency, 16),
+        (Balanced, 0),
+        (Smooth, 23),
+        (Smooth, 21),
+        (Smooth, 23),
+        (Smooth, 23),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.stay(&mut m, [Accept]);
+        assert_eq!(m.view().rows.len(), 14);
+        let name = m.view().rows[i + 1].title.clone();
+        assert!(!name.contains("NetBird"));
+        assert!(m.focus_row(i + 1));
+        h.stay(&mut m, [Accept]);
+        assert_eq!(m.view().rows[0].value, name);
+        assert!(matches!(h.send(&mut m, Save), Signal::Saved(_)));
+        let s = Settings::load(&h.home).unwrap();
+        let g = &s.global;
+        assert_eq!(g.performance_profile, name);
+        assert_eq!(s.stream.pacing_preset(), preset);
+        assert_eq!(
+            (s.stream.frames_queue_size, s.stream.bitrate_kbps),
+            (3, 7700)
+        );
+        assert_eq!(
+            [
+                g.jitter_buffer,
+                g.spike_buffer,
+                g.gradual_release,
+                g.preallocate_frames,
+                s.stream.adaptive_socket_buffer
+            ],
+            [1, 2, 4, 8, 16].map(|bit| mask & bit != 0)
+        );
+        h.s = s;
+        m = h.settings();
+        m.select_tab(2);
+        assert!(m.set_external_nx(true));
+        assert_eq!(m.view().rows[0].value, name);
+    }
+    assert_eq!(h.p, profiles);
+    h.focus(&mut m, JitterBuffer);
+    h.stay(&mut m, [Accept]);
+    assert_eq!(m.view().rows[0].value, "Custom");
+}

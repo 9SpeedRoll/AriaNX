@@ -347,6 +347,10 @@ impl Menu {
         if self.caps.external_nx == ready {
             return false;
         }
+        // The list of available scenarios changes when a mesh provider comes or goes.
+        if self.focused_field() == Some(Field::PerformanceProfile) {
+            self.modal = None;
+        }
         self.caps.external_nx = ready;
         if let Source::Host {
             editor: Some(editor),

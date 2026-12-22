@@ -19,6 +19,7 @@ pub enum Field {
     Hardware,
     Bitrate,
     Encryption,
+    PerformanceProfile,
     JitterBuffer,
     SpikeBuffer,
     GradualRelease,
