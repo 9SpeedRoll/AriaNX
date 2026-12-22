@@ -112,6 +112,8 @@ pub struct Hud {
     dirty: bool,
     history: VecDeque<[f32; 3]>,
     target_fps: i32,
+    stream_label: String,
+    stream_key: Option<(Option<artemis_benchmark::DecodedVideo>, i32, i32)>,
     jitter_since: Option<u64>,
     running: bool,
     summary: Summary,
@@ -262,6 +264,32 @@ impl Hud {
             self.last_summary = Some(now);
         }
         self.target_fps = live.profile.fps.max(1);
+        if next == View::Performance || (matches!(next, View::Debug(_)) && live.debug) {
+            let key = (
+                self.sample.snapshot.decoded_video,
+                self.target_fps,
+                live.profile.bitrate_kbps,
+            );
+            if self.stream_key != Some(key) {
+                self.stream_key = Some(key);
+                self.stream_label = match key.0 {
+                    Some(video) => {
+                        let codec = video.codec.replace(" (H.265)", "");
+                        let rate = if key.2 % 1000 == 0 {
+                            format!("{} Mbps", key.2 / 1000)
+                        } else {
+                            format!("{} kbps", key.2)
+                        };
+                        format!(
+                            "{}×{} @ {} FPS · {} · {}",
+                            video.width, video.height, key.1, codec, rate
+                        )
+                    }
+                    None => "Waiting for decoded video".into(),
+                };
+                self.dirty = true;
+            }
+        }
         if matches!(next, View::Debug(_)) && (changed || self.dirty) {
             if live.debug {
                 self.debug_lines = self.compact_lines();
@@ -386,9 +414,12 @@ impl Hud {
             self.labels
                 .draw(f, [x, y, width], label, size, color, right);
         };
-        text(596, 48, 390, 29, WHITE, false, "Stream Performance");
         if let Some(path) = self.route.as_deref() {
+            text(596, 53, 388, 17, WHITE, false, &self.stream_label);
             text(596, 81, 620, 17, WHITE, false, path);
+        } else {
+            text(596, 48, 390, 29, WHITE, false, "Stream Performance");
+            text(596, 81, 620, 17, WHITE, false, &self.stream_label);
         }
         text(988, 61, 228, 21, accent, true, status);
         let value = |v: f64| {
@@ -1004,6 +1035,34 @@ mod tests {
         fresh.observe(250, &metrics);
         fresh.update(Mode::Docked, &overlay, 3);
         assert!(hud.draw(None).unwrap().rgba() == fresh.draw(None).unwrap().rgba());
+    }
+
+    #[test]
+    fn both_overlays_follow_decoded_size_instead_of_output() {
+        let mut overlay = menu();
+        let mut h = Hud::default();
+        let mut m = Metrics::default();
+        h.observe(250, &m);
+        assert!(h.update(Mode::Handheld, &overlay, 0));
+        assert_eq!(h.stream_label, "Waiting for decoded video");
+        m.snapshot.decoded_video = Some(artemis_benchmark::DecodedVideo {
+            width: 960,
+            height: 540,
+            codec: "H.264",
+        });
+        h.observe(500, &m);
+        assert!(h.update(Mode::Handheld, &overlay, 0));
+        assert!(h.stream_label.starts_with("960×540 @ 60 FPS · H.264 · "));
+        assert!(h.stream_label.ends_with(" Mbps"));
+        overlay.activate(Action::Debug);
+        overlay.back();
+        m.snapshot.decoded_video.as_mut().unwrap().width = 1024;
+        h.observe(750, &m);
+        assert!(h.update(Mode::Docked, &overlay, 0));
+        assert!(h.debug_lines.last().unwrap().starts_with("1024×540 @ "));
+        h.observe(1000, &Metrics::default());
+        assert!(h.update(Mode::Docked, &overlay, 0));
+        assert_eq!(h.debug_lines.last().unwrap(), "Waiting for decoded video");
     }
 
     #[test]

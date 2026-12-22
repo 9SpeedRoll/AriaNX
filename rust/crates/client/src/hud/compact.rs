@@ -172,6 +172,7 @@ impl Hud {
                 self.loss.title(),
                 self.loss.value()
             ),
+            self.stream_label.clone(),
         ]
     }
 }
@@ -251,9 +252,10 @@ pub(super) fn debug(
     accent: Color,
 ) {
     const WIDTH: usize = 416;
+    const ROW: usize = 19;
     let x = if corner % 2 == 1 { 1262 - WIDTH } else { 18 };
     let top = if corner >= 2 {
-        700usize.saturating_sub(22 * lines.len())
+        700usize.saturating_sub(ROW * lines.len())
     } else {
         24
     };
@@ -261,13 +263,13 @@ pub(super) fn debug(
         if previous.get(i) == Some(line) {
             continue;
         }
-        let y = top + i * 22;
-        f.fill_rect([x, y, WIDTH, 22], [18, 18, 28, 220]);
+        let y = top + i * ROW;
+        f.fill_rect([x, y, WIDTH, ROW], [18, 18, 28, 220]);
         let color = match i {
             0 => accent,
             1 => WHITE,
             _ => [213, 213, 228, 255],
         };
-        labels.draw(f, [x + 8, y + 2, WIDTH - 16], line, 17, color, false);
+        labels.draw(f, [x + 8, y + 1, WIDTH - 16], line, 17, color, false);
     }
 }
