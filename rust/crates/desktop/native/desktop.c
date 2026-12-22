@@ -10,6 +10,9 @@ typedef struct {
     SDL_Renderer *renderer;
     SDL_Texture *texture;
     SDL_Texture *overlay;
+#ifdef _WIN32
+    ID3D11RenderTargetView *wake;
+#endif
     int width, height;
     SDL_Colorspace color;
     SDL_Gamepad *pads[8];
@@ -35,6 +38,9 @@ void desktop_close(Desktop *d) {
     for (int i = 0; i < d->count; ++i) SDL_CloseGamepad(d->pads[i]);
     if (d->overlay) SDL_DestroyTexture(d->overlay);
     if (d->texture) SDL_DestroyTexture(d->texture);
+#ifdef _WIN32
+    if (d->wake) ID3D11RenderTargetView_Release(d->wake);
+#endif
     SDL_DestroyRenderer(d->renderer);
     SDL_DestroyWindow(d->window);
     SDL_free(d);
@@ -168,6 +174,27 @@ int desktop_upload(Desktop *d, int w, int h, const Uint8 *pixels, const Uint8 *u
     return SDL_UpdateTexture(d->texture, NULL, pixels, w * 4);
 }
 
+#ifdef _WIN32
+// The 3D engine can sleep between pictures and take about 0.3 ms to wake. Give
+// it a tiny job now, so that it wakes while the video engine is still decoding.
+// Failure only costs that delay.
+static void wake_3d(Desktop *d, ID3D11Device *device, ID3D11DeviceContext *context) {
+    if (!d->wake) {
+        D3D11_TEXTURE2D_DESC desc = {1, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0},
+                                     D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+        ID3D11Texture2D *texture;
+        if (FAILED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &texture))) return;
+        HRESULT hr = ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource *)texture, NULL,
+                                                         &d->wake);
+        ID3D11Texture2D_Release(texture);
+        if (FAILED(hr)) return;
+    }
+    static const float black[4] = {0};
+    ID3D11DeviceContext_ClearRenderTargetView(context, d->wake, black);
+    ID3D11DeviceContext_Flush(context);
+}
+#endif
+
 // Copy one decoder surface inside the GPU. The source must be NV12 on the
 // device from desktop_d3d11.
 int desktop_surface(Desktop *d, int w, int h, void *source, unsigned slice, int bt709, int full) {
@@ -180,6 +207,7 @@ int desktop_surface(Desktop *d, int w, int h, void *source, unsigned slice, int 
     if (!target || !SDL_FlushRenderer(d->renderer)) return 0;
     ID3D11DeviceContext *context;
     ID3D11Device_GetImmediateContext(device, &context);
+    wake_3d(d, device, context);
     // NV12 needs even edges. The visible size can be odd.
     D3D11_BOX box = {0, 0, 0, (w + 1) & ~1, (h + 1) & ~1, 1};
     ID3D11DeviceContext_CopySubresourceRegion(context, target, 0, 0, 0, 0,
