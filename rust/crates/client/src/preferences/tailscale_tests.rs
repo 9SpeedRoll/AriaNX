@@ -108,6 +108,22 @@ fn credentials_are_masked_and_dropped_on_mismatch_or_keyboard_error() {
 }
 
 #[test]
+fn connect_with_saved_device_keeps_settings_visible() {
+    let t = Test::new("ts-fast-connect");
+    let dir = t.lib.home().join("tailscale");
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("state.bin");
+    std::fs::write(&state, b"ARTTS01\0\x01\0\0\0").unwrap();
+    let mut screen = Screen::new([]);
+    let result = options(&t.lib, &mut screen, true);
+    std::fs::remove_file(state).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    let (_, challenge) = result.unwrap();
+    assert!(challenge.is_none());
+    assert!(screen.frames.is_empty(), "{:?}", screen.frames);
+}
+
+#[test]
 fn protected_device_requires_unlock_and_explicit_removal() {
     let t = Test::new("ts-protected");
     let dir = t.lib.home().join("tailscale");
@@ -133,6 +149,7 @@ fn protected_device_requires_unlock_and_explicit_removal() {
     direct.answers.push_back(Reply::Cancelled);
     assert!(matches!(options(&t.lib, &mut direct, true), Err(Stop::Back)));
     assert!(direct.answers.is_empty());
+    assert!(direct.frames.is_empty());
     let mut cancel = Screen::new([Action::Activate(5), Action::Activate(0)]);
     assert!(matches!(options(&t.lib, &mut cancel, false), Err(Stop::Back)));
     assert!(state.exists());

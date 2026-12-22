@@ -222,22 +222,15 @@ pub(crate) fn screen(g: &GlobalSettings, caps: Capabilities, m: &MeshStatus) -> 
                 Control::Toggle(g.netbird_direct_udp),
             ),
         ]),
-        4 => rows.extend([
-            Row::new(
-                TailscalePath,
-                L("Auth key file (optional)"),
-                Control::Action(Some(file_path(
-                    &g.tailscale_auth_key_path,
-                    &m.default_tailscale_path,
-                    20,
-                ))),
-            ),
-            Row::toggle(
-                TailscaleDirect,
-                "settings/tailscale_direct_connections",
-                g.tailscale_direct_connections,
-            ),
-        ]),
+        4 => rows.push(Row::new(
+            TailscalePath,
+            L("Auth key file (optional)"),
+            Control::Action(Some(file_path(
+                &g.tailscale_auth_key_path,
+                &m.default_tailscale_path,
+                20,
+            ))),
+        )),
         _ => return screen,
     }
     rows.extend([
@@ -337,7 +330,6 @@ pub(crate) fn apply(
                 return Ok(Effect::ReconnectNetBird);
             }
         }
-        (TailscaleDirect, Toggle(v)) => g.tailscale_direct_connections = v,
         (PreferLan, Toggle(v)) => g.remote_access_prefer_lan = v,
         (AutoConnect, Toggle(v)) => g.remote_access_auto_connect = v,
         _ => return Err(Error::Invalid),

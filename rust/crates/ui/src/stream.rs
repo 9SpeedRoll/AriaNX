@@ -123,7 +123,6 @@ impl Stream<'_> {
                         .into_iter()
                         .map(|h| match h {
                             -1 => K("settings/resolution_native"),
-                            1440 => K("settings/resolution_1440p"),
                             _ => V(format!("{h}p")),
                         })
                         .collect::<Vec<_>>(),

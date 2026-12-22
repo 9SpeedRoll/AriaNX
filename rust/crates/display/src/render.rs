@@ -8,7 +8,8 @@ use qrcodegen::QrCode;
 
 // Logical sizes at 1280 x 720. See rust/DESIGN.md for the pinned reference.
 const TITLE: usize = 28;
-const ITEM: usize = 22;
+pub(crate) const ITEM: usize = 22;
+pub(crate) const MESSAGE_WIDTH: usize = 1232 - 48 - 2 * 18 - 8;
 const ITEM_SIZES: &[usize] = &[ITEM, 20, 18];
 const DIALOG: usize = 24;
 
@@ -453,6 +454,12 @@ impl Renderer {
         let bounds = Rect(left, y + 4, end - left, h - 8);
         if w <= PANEL.2 {
             self.overlay_row(f, bounds, row, color);
+        } else if row.disabled && row.detail.is_empty() && row.label.contains('\n') {
+            let half = bounds.3 / 2;
+            for (i, line) in row.label.splitn(2, '\n').enumerate() {
+                let area = Rect(left, bounds.1 + i * half, bounds.2 - 8, half);
+                self.text.draw(f, area, line, ITEM, color);
+            }
         } else {
             let detail = if row.detail.is_empty() {
                 0
@@ -615,6 +622,30 @@ mod tests {
 
     // Compare the painted pixels with full-size runs. A long label beside a
     // toggle and a long value beside a short label both need the unused space.
+    #[test]
+    fn update_messages_wrap_inside_rows_and_keep_long_paths_intact() {
+        let path = "Wé".repeat(180);
+        let rows = Row::message_rows(&path);
+        assert!(rows.len() > 1);
+        assert!(rows[0].label.contains('\n'));
+        assert_eq!(rows.iter().flat_map(|r| r.label.lines()).collect::<String>(), path);
+        let page = Page::rows("Download verified", rows);
+        let mut renderer = Renderer::default();
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut frame = Frame::new(mode);
+            renderer.draw(&mut frame, &page);
+            for (index, bounds) in page.boxes() {
+                let row = &page.rows[index];
+                assert!(row.disabled && row.label.lines().count() <= 2);
+                for line in row.label.lines() {
+                    let px = mode.scale(ITEM);
+                    let dots = renderer.text.run_width("...", px);
+                    assert!(renderer.text.run_width(line, px) + dots <= mode.scale(bounds.2 - 44));
+                }
+            }
+        }
+    }
+
     #[test]
     fn overlay_shares_width_without_shrinking_or_truncating_either_column() {
         let mut renderer = Renderer::default();

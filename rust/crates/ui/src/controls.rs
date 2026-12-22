@@ -97,7 +97,6 @@ pub enum Field {
     TailscalePath,
     ActiveVpn,
     VpnRoute,
-    TailscaleDirect,
     PreferLan,
     AutoConnect,
     Connect,

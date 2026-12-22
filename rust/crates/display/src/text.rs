@@ -115,6 +115,30 @@ impl Text {
             })
         })
     }
+
+    // Compute breaks once when opening a full-width list. Keep navigation
+    // indices stable when the Switch is docked while reading the prompt.
+    fn message_line(&mut self, text: &str) -> usize {
+        let mut widths = [0; 2];
+        let mut space = None;
+        for (n, (i, ch)) in text.char_indices().enumerate() {
+            if ch.is_whitespace() {
+                space = Some(i);
+            }
+            for (index, mode) in [crate::Mode::Handheld, crate::Mode::Docked]
+                .into_iter()
+                .enumerate()
+            {
+                let px = mode.scale(crate::render::ITEM);
+                widths[index] += self.glyph(ch, px).advance;
+                let dots = self.glyph('.', px).advance * 3;
+                if n >= 512 || widths[index] + dots > mode.scale(crate::render::MESSAGE_WIDTH) {
+                    return space.unwrap_or(i);
+                }
+            }
+        }
+        text.len()
+    }
     /// Footer geometry is computed in physical pixels. Measure exactly the
     /// glyph advances that will be painted, including the 1.5x docked scale.
     pub(crate) fn run_width(&mut self, text: &str, px: usize) -> usize {
@@ -201,6 +225,37 @@ impl Text {
         }
     }
 }
+impl crate::Row {
+    /// Full-width, inert paragraphs. Two lines share one 69-unit list slot.
+    pub fn message_rows(text: &str) -> Vec<Self> {
+        let mut font = Text::default();
+        let mut rows = Vec::new();
+        for paragraph in text.lines() {
+            let clean: String = paragraph.chars().filter(|c| !c.is_control()).collect();
+            let mut rest = clean.trim();
+            while !rest.is_empty() {
+                let mut label = String::new();
+                for _ in 0..2 {
+                    let (line, tail) = rest.split_at(font.message_line(rest));
+                    if !label.is_empty() {
+                        label.push('\n');
+                    }
+                    label.push_str(line.trim_end());
+                    rest = tail.trim_start();
+                    if rest.is_empty() {
+                        break;
+                    }
+                }
+                rows.push(Self {
+                    disabled: true,
+                    ..Self::new(label)
+                });
+            }
+        }
+        rows
+    }
+}
+
 impl Glyph {
     fn paint(&self, frame: &mut Frame, x: usize, y: usize, color: Color, Rect(l, t, w, h): Rect) {
         for (n, &a) in self.alpha.iter().enumerate() {

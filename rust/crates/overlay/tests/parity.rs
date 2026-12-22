@@ -54,6 +54,23 @@ fn actions(m: &Overlay) -> Vec<Action> {
 }
 
 #[test]
+fn quick_pointer_and_options_share_live_mode() {
+    let mut m = menu();
+    m.press(Down);
+    m.press(Down);
+    assert_eq!(m.focused(), Some(Pointer));
+    assert_eq!(m.press(A), [Effect::ReleaseInput, Effect::Changed(Pointer)]);
+    m.select_tab(Page::Options);
+    assert_eq!(m.rows()[0].detail, "Touchscreen");
+    assert_eq!(
+        m.press(Right),
+        [Effect::ReleaseInput, Effect::Changed(Pointer)]
+    );
+    m.select_tab(Page::Quick);
+    assert_eq!(m.rows()[2].detail, "Direct mouse");
+}
+
+#[test]
 fn pointer_cycle_uses_four_choices_and_only_the_current_advanced_control() {
     use PointerMode::*;
     let mut m = menu();
@@ -136,7 +153,7 @@ fn focused_quick_menu_and_live_audio_are_isolated_from_settings() {
             Shortcut(artemis_input::close_window(
                 artemis_input::HostDeviceOs::Windows
             )),
-            Open(Page::Mouse),
+            Pointer,
             Open(Page::Shortcuts),
             Volume,
             Open(Page::Keyboard),
@@ -359,9 +376,14 @@ fn controller_swaps_and_mouse_keyboard_focus_are_independent() {
     m.activate(Open(Page::Controllers));
     m.activate(SwapAb);
     m.press(A);
-    m.select_tab(Page::Quick);
-    m.press(Down);
-    m.press(Down);
+    m.select_tab(Page::Options);
+    for _ in 0..actions(&m)
+        .iter()
+        .position(|a| *a == Open(Page::Mouse))
+        .unwrap()
+    {
+        m.press(Down);
+    }
     assert_eq!(m.press(B), [Effect::ReleaseInput]);
     assert_eq!(m.page(), Page::Mouse);
     m.press(artemis_input::Button::Back);
@@ -394,6 +416,8 @@ fn controller_swaps_and_mouse_keyboard_focus_are_independent() {
     assert_eq!(m.page(), Page::Mouse);
     assert_eq!(m.press(A), [Effect::ReleaseInput, Effect::Dismiss]);
     m.show(Page::Quick);
+    assert_eq!(m.page(), Page::Options);
+    m.select_tab(Page::Quick);
     for _ in 0..5 {
         m.press(Down);
     }

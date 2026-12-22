@@ -193,8 +193,14 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
             "mouse_input/keyboard"
         };
         assert_eq!(page.rows[6].label, c.frontend("Disconnect"));
-        assert_eq!(page.rows[2].label, c.frontend("Mouse mode"));
-        assert_ne!(page.rows[2].label, "Mouse mode", "{code}");
+        assert_eq!(page.rows[2].label, c.frontend("Pointer mode"));
+        model.select_tab(OverlayPage::Options);
+        let options = localized_rows(&c, &model, "Options");
+        assert_eq!(options.rows[0].label, page.rows[2].label);
+        let mouse = c.frontend("Mouse mode");
+        assert_ne!(mouse, "Mouse mode", "{code}");
+        assert!(options.rows.iter().any(|row| row.label == mouse));
+        model.select_tab(OverlayPage::Quick);
         assert_eq!(page.rows[5].label, c.get(keyboard));
         assert_eq!(page.rows[4].label, c.get("streaming/volume"));
         assert_eq!(page.rows[0].label, c.frontend("Task switcher"));

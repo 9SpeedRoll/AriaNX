@@ -252,7 +252,6 @@ pub(crate) mod tests {
             hostname: "fixture".into(),
             control_key: String::new(),
             auth_file: Some("not-a-file".into()),
-            direct: false,
         }
     }
 

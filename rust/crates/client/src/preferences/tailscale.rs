@@ -2,7 +2,9 @@
 //! live only in the keyboard reply, launch request and scoped approval view.
 use super::*;
 use artemis_tsnx::{Launch, LoginHandle, LoginStatus, Protection};
-use std::thread;
+use std::{thread, time::Instant};
+
+const PROGRESS_DELAY: Duration = Duration::from_millis(250);
 
 #[cfg(test)]
 #[path = "tailscale_tests.rs"]
@@ -122,18 +124,29 @@ fn work<T: Send + 'static>(
 ) -> Ui<T> {
     let mut view = page(lib, "Tailscale device", &["Checking saved device…"]);
     view.footer.clear();
-    show(screen, &view)?;
     let worker = thread::Builder::new()
         .name("ts-state".into())
         .spawn(task)
         .map_err(|_| Stop::Error("Cannot start Tailscale state worker"))?;
+    // A saved login usually needs only a header read. Keep Settings on
+    // screen until there's a real wait, without delaying the worker.
+    let started = Instant::now();
+    let mut visible = false;
     let mut exit = false;
     while !worker.is_finished() {
-        if matches!(screen.next(&mut view), Some(Action::Buttons(u64::MAX)))
-            || (screen.needs_resize() && show(screen, &view).is_err())
-        {
+        if matches!(screen.next(&mut view), Some(Action::Buttons(u64::MAX))) {
             exit = true;
             break;
+        }
+        if !worker.is_finished()
+            && ((!visible && started.elapsed() >= PROGRESS_DELAY)
+                || (visible && screen.needs_resize()))
+        {
+            if show(screen, &view).is_err() {
+                exit = true;
+                break;
+            }
+            visible = true;
         }
     }
     let result = worker.join();
@@ -391,8 +404,25 @@ fn connect(lib: &mut Library, screen: &mut impl Surface, qr: bool) -> Ui<()> {
         lib.mesh_effect(&Effect::Disconnect)
             .map_err(|_| Stop::Error("Cannot stop the previous VPN"))?;
         let mut view = page(lib, "Tailscale / Disconnecting VPN", &["Cancel"]);
-        show(screen, &view)?;
+        let started = Instant::now();
+        let mut visible = false;
         while lib.mesh.pending() {
+            if !visible && started.elapsed() < PROGRESS_DELAY {
+                match screen.next(&mut view) {
+                    Some(Action::Buttons(u64::MAX)) => return Err(Stop::Exit),
+                    Some(Action::Back) => return Err(Stop::Back),
+                    Some(Action::Buttons(keys))
+                        if matches!(physical_command(keys, lib), Command::Back | Command::Save) =>
+                    {
+                        return Err(Stop::Back);
+                    }
+                    _ => continue,
+                }
+            }
+            if !visible {
+                show(screen, &view)?;
+                visible = true;
+            }
             if input(lib, screen, &mut view)?.is_some() {
                 return Err(Stop::Back);
             }

@@ -130,12 +130,16 @@ impl Overlay {
             generation: self.generation,
         };
         let back = || row(Back, "Back", "");
+        let pointer = || {
+            let mode = ["Touchpad", "Touchscreen", "Direct mouse", "Off"][p.pointer_mode.choice()];
+            row(Pointer, "Pointer mode", mode)
+        };
         match self.page {
             Page::Quick => {
                 let mut rows = vec![
                     shortcut(pad::TASK_SWITCHER, self.os),
                     shortcut(pad::close_window(self.os), self.os),
-                    row(Open(Page::Mouse), "Mouse mode", ""),
+                    pointer(),
                     row(
                         Open(Page::Shortcuts),
                         "Host shortcuts",
@@ -232,9 +236,7 @@ impl Overlay {
                 .chain([back()])
                 .collect(),
             Page::Options => {
-                let mode =
-                    ["Touchpad", "Touchscreen", "Direct mouse", "Off"][p.pointer_mode.choice()];
-                let mut rows = vec![row(Pointer, "Pointer mode", mode)];
+                let mut rows = vec![pointer()];
                 if matches!(p.pointer_mode.choice(), 0 | 2) {
                     rows.push(row(
                         Open(Page::PointerOptions),
