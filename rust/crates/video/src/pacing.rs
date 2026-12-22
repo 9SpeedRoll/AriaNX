@@ -157,6 +157,9 @@ pub fn burst_capacity(depth: usize) -> usize {
 const IDLE_TAIL: Duration = Duration::from_millis(50);
 const SOURCE_PAUSE: Duration = Duration::from_millis(100);
 
+mod recovery;
+pub use recovery::StallRecovery;
+
 pub struct FrameQueue<T> {
     queue: VecDeque<Queued<T>>,
     limit: usize,
@@ -319,6 +322,29 @@ impl<T> FrameQueue<T> {
     /// Returns a fresh frame and its timestamps. None means hold the previous
     /// frame or wait for startup. Pass the latest present cost if available.
     pub fn draw(&mut self, now: Duration, cost: Option<PresentCost>) -> Option<(T, FrameTiming)> {
+        self.draw_inner(now, cost, None)
+    }
+
+    /// Trial only. Keep deadline and accounting identical to ordinary draws.
+    pub fn draw_recovering(
+        &mut self,
+        now: Duration,
+        cost: Option<PresentCost>,
+        recovery: &mut StallRecovery,
+    ) -> Option<(T, FrameTiming)> {
+        self.draw_inner(now, cost, Some(recovery))
+    }
+
+    pub fn depth(&self) -> usize {
+        self.queue.len()
+    }
+
+    fn draw_inner(
+        &mut self,
+        now: Duration,
+        cost: Option<PresentCost>,
+        recovery: Option<&mut StallRecovery>,
+    ) -> Option<(T, FrameTiming)> {
         self.burst = 0;
         let depth = self.queue.len();
         let due = match self.mode.policy().selection {
@@ -459,6 +485,15 @@ impl<T> FrameQueue<T> {
                         >= reserve.period * (self.target as u32 + 1)
                 });
             if (std::mem::take(&mut reserve.trim) || behind) && depth > self.target + due {
+                due += 1;
+            }
+        }
+        if let Some(recovery) = recovery {
+            if self.mode == Pacing::Balanced
+                && self.fps == 60
+                && self.target == 1
+                && recovery.correct(now, &self.queue, due)
+            {
                 due += 1;
             }
         }
