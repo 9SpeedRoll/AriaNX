@@ -51,6 +51,10 @@ impl ProfileEditor {
         self.caps.external_nx = ready;
     }
 
+    pub(crate) fn set_screen(&mut self, screen: (i32, i32)) {
+        self.caps.screen = screen;
+    }
+
     pub fn draft(&self) -> &Profile {
         &self.draft
     }
@@ -95,6 +99,7 @@ impl ProfileEditor {
                 Hdr,
                 DecoderThreads,
                 Bitrate,
+                RecommendedBitrate,
                 FullRange,
             ],
         );
@@ -177,7 +182,7 @@ impl ProfileEditor {
                 self.selected_layout = i;
             }
             (Confirm | Cancel, Edit::Activate) => return Ok(Effect::Action(field)),
-            (f, e) => return stream::edit(&mut self.draft, true, f, e),
+            (f, e) => return stream::edit(&mut self.draft, self.caps, true, f, e),
         }
         Ok(Effect::None)
     }

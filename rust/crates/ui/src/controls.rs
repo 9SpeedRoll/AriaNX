@@ -18,6 +18,7 @@ pub enum Field {
     DecoderThreads,
     Hardware,
     Bitrate,
+    RecommendedBitrate,
     Encryption,
     PerformanceProfile,
     JitterBuffer,
@@ -372,6 +373,8 @@ pub enum Effect {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
+    /// Pixels of the current output, for profiles that use its native size.
+    pub screen: (i32, i32),
     pub hdr: bool,
     pub upscaling: bool,
     pub console_motion: bool,
@@ -386,6 +389,7 @@ impl Default for Capabilities {
     fn default() -> Self {
         // deko3d deliberately disables HDR. Network backends are opt-in.
         Self {
+            screen: (1920, 1080),
             hdr: false,
             upscaling: true,
             console_motion: true,

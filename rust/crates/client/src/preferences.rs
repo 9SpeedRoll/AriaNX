@@ -839,11 +839,17 @@ impl Preferences {
     /// backends. SDL and the Switch browser-only build lack deko3d filters.
     pub fn capabilities(library: &Library) -> Capabilities {
         let switch_media = cfg!(all(target_os = "horizon", feature = "switch-media"));
+        let caps = library.mesh.capabilities();
+        #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+        let caps = Capabilities {
+            screen: crate::media::output_size(),
+            ..caps
+        };
         Capabilities {
             hdr: switch_media && artemis_video::hdr::DEKO3D_HDR,
             upscaling: switch_media,
             console_motion: switch_media,
-            ..library.mesh.capabilities()
+            ..caps
         }
     }
 

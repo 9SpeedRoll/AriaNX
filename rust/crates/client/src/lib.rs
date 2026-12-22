@@ -31,6 +31,8 @@ pub mod logging;
 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
 mod media;
 pub mod mesh;
+#[cfg(any(test, target_os = "horizon"))]
+mod nav_repeat;
 pub mod pair;
 pub mod playing_input;
 pub mod preferences;

@@ -82,6 +82,17 @@ impl Profile {
         (even(w), even(h))
     }
 
+    /// Starting point for this profile's size and refresh rate, in kbps.
+    /// A display mode set for one Apollo host is not considered.
+    /// 20 Mbps at 1080p60. The 0.75 exponent reflects that larger pictures
+    /// need fewer bits per pixel. The codec is not considered.
+    pub fn recommended_bitrate_kbps(&self, screen: (i32, i32)) -> i32 {
+        let (w, h) = self.dimensions(screen.0, screen.1);
+        let area = f64::from(w) * f64::from(h) / (1920. * 1080.);
+        let rate = f64::from(self.refresh_rate_x100()) / 6000.;
+        (20000. * area.powf(0.75) * rate).round() as i32
+    }
+
     pub fn frame_rate_preset_index(&self) -> usize {
         let refresh = self.client_refresh_rate_x100.max(0);
         let matches = |rate: i32| {

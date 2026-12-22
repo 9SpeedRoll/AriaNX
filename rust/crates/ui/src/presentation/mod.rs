@@ -343,6 +343,30 @@ impl Menu {
     pub fn waiting(&self) -> bool {
         self.pending.is_some()
     }
+    /// Native resolution follows the dock while settings are open.
+    pub fn set_screen(&mut self, screen: (i32, i32)) -> bool {
+        if self.caps.screen == screen {
+            return false;
+        }
+        self.caps.screen = screen;
+        if let Source::Host {
+            editor: Some(editor),
+            ..
+        } = &mut self.source
+        {
+            editor.set_screen(screen);
+        }
+        if self
+            .panel
+            .rows
+            .iter()
+            .any(|row| matches!(row.op, Op::Field(Field::RecommendedBitrate)))
+        {
+            self.form(self.focused_field());
+            return true;
+        }
+        false
+    }
     pub fn set_external_nx(&mut self, ready: bool) -> bool {
         if self.caps.external_nx == ready {
             return false;

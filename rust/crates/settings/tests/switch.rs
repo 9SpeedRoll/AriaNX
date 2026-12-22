@@ -97,3 +97,27 @@ fn selector_preserves_ntsc_and_prefers_integer_fallback() {
     p.fps = 50;
     assert_eq!(p.frame_rate_preset_index(), 3);
 }
+
+#[test]
+fn recommended_bitrate_uses_the_launch_size_and_refresh_rate() {
+    let mut p = Profile::default();
+    for (height, fps, kbps) in [
+        (1080, 60, 20000),
+        (1080, 30, 10000),
+        (720, 60, 10887),
+        (1440, 60, 30792),
+        (360, 30, 1925),
+    ] {
+        (p.resolution_height, p.fps) = (height, fps);
+        let got = p.recommended_bitrate_kbps((1280, 720));
+        assert!((got - kbps).abs() <= 1, "{height}p{fps}: {got}");
+    }
+    (p.resolution_height, p.fps) = (-1, 60);
+    assert_eq!(p.recommended_bitrate_kbps((1920, 1080)), 20000);
+    assert!((p.recommended_bitrate_kbps((1280, 720)) - 10887).abs() <= 1);
+    p.client_refresh_rate_x100 = 5994;
+    assert_eq!(p.recommended_bitrate_kbps((1920, 1080)), 19980);
+    p.custom_resolution_enabled = true;
+    (p.custom_width, p.custom_height) = (1280, 720);
+    assert!(p.recommended_bitrate_kbps((1920, 1080)) < 11000);
+}

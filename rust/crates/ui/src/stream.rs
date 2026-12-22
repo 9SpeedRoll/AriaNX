@@ -46,6 +46,11 @@ pub fn bitrate_progress(kbps: i32) -> f32 {
     (kbps.clamp(500, 100000) - 500) as f32 / 99500.
 }
 
+/// Rounded to a value the slider can also select.
+fn recommended_bitrate(p: &Profile, caps: Capabilities) -> i32 {
+    bitrate_from_progress(bitrate_progress(p.recommended_bitrate_kbps(caps.screen)))
+}
+
 pub(crate) struct Stream<'a> {
     pub p: &'a Profile,
     pub caps: Capabilities,
@@ -165,6 +170,17 @@ impl Stream<'_> {
                 bitrate_progress(p.bitrate_kbps),
                 format!("{:.1} Mbps", p.bitrate_kbps as f64 / 1000.),
             ),
+            RecommendedBitrate => {
+                let kbps = recommended_bitrate(p, self.caps);
+                // Keep the row after it is accepted so focus does not jump.
+                let title = if p.bitrate_kbps == kbps {
+                    "Using recommended bitrate"
+                } else {
+                    "Use recommended bitrate"
+                };
+                Row::action(f, F(title))
+                    .with_detail(Some(V(format!("{:.1} Mbps", kbps as f64 / 1000.))))
+            }
             Dithering => toggle("settings/dithering", p.dithering).enabled(named || upscaling),
             DitheringStrength if p.dithering && (named || upscaling) => slider(
                 "settings/dithering",
@@ -428,7 +444,13 @@ pub(crate) fn layouts(s: &settings::Settings) -> Vec<Label> {
 }
 
 /// Call only after Screen::validate. Option indices are the visible order above.
-pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Effect, Error> {
+pub(crate) fn edit(
+    p: &mut Profile,
+    caps: Capabilities,
+    named: bool,
+    f: Field,
+    e: Edit,
+) -> Result<Effect, Error> {
     use Edit::*;
     // Settings::set_rcas_strength and set_rumble_force store whole percent.
     // Preserve the named profile's float and avoid losing a step at e.g. 53%.
@@ -456,6 +478,7 @@ pub(crate) fn edit(p: &mut Profile, named: bool, f: Field, e: Edit) -> Result<Ef
         (Hdr, Toggle(v)) => p.request_hdr = v,
         (DecoderThreads, Select(i)) => p.decoder_threads = THREADS[i],
         (Bitrate, Slide(v)) => p.bitrate_kbps = bitrate_from_progress(v),
+        (RecommendedBitrate, Activate) => p.bitrate_kbps = recommended_bitrate(p, caps),
         (Dithering, Toggle(v)) => p.dithering = v,
         (DitheringStrength, Slide(v)) => {
             p.dithering_strength = 1. + if named { 9. * v } else { (9. * v).round() }

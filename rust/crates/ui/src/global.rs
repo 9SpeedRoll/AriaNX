@@ -193,6 +193,7 @@ impl<'a> SettingsPage<'a> {
                 DecoderThreads,
                 Hardware,
                 Bitrate,
+                RecommendedBitrate,
                 FullRange,
             ],
         );
@@ -511,7 +512,7 @@ impl<'a> SettingsPage<'a> {
             (ResetZoom, Activate) => *z = ZoomPan::default(),
             (f, e) => {
                 let p = &mut self.settings.stream;
-                let effect = stream::edit(p, false, f, e)?;
+                let effect = stream::edit(p, self.caps, false, f, e)?;
                 match f {
                     SwapAb => return Ok(Effect::SwapAb(p.swap_ui_ab)),
                     SwapXy => return Ok(Effect::SwapXy(p.swap_ui_xy)),

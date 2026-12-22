@@ -47,6 +47,12 @@ fn tick() -> bool {
     unsafe { artemis_stream_tick() }
 }
 
+/// Current handheld or docked output, before any stream opens.
+pub(crate) fn output_size() -> (i32, i32) {
+    let size = screen(mode());
+    (size.width, size.height)
+}
+
 fn screen(mode: Mode) -> Size {
     let (w, h) = mode.dimensions();
     Size::new(w as i32, h as i32)

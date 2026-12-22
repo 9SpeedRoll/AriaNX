@@ -5,6 +5,7 @@ use crate::{
     debug_view::{DebugView, Event},
     hosts::Library,
     logging::Logging,
+    nav_repeat::{Repeat, Room},
 };
 use artemis_display::{Display, Page};
 use artemis_ui::Effect;
@@ -19,6 +20,7 @@ extern "C" {
     pub(crate) fn artemis_console_ready() -> bool;
     fn artemis_poll_input() -> u64;
     fn artemis_poll_browser(cancel_touch: *mut bool) -> u64;
+    fn artemis_settings_held() -> u64;
     fn artemis_browser_network(ip: *mut u8, mask: *mut u8, gateway: *mut u8, uuid: *mut u8)
         -> bool;
     fn artemis_open_web(url: *const c_char) -> bool;
@@ -33,18 +35,35 @@ extern "C" {
 
 /// Exclusive use of the default window. Release before entering playback.
 /// If graphics initialization fails the text browser remains usable.
-pub(crate) struct Window(pub(crate) Option<Display>);
+pub(crate) struct Window(pub(crate) Option<Display>, Hold);
+
+/// Held directions, limited by the page last shown.
+struct Hold {
+    repeat: Repeat,
+    room: Room,
+    clock: std::time::Instant,
+}
+
+impl Default for Hold {
+    fn default() -> Self {
+        Self {
+            repeat: Repeat::default(),
+            room: Room::default(),
+            clock: std::time::Instant::now(),
+        }
+    }
+}
 
 impl Window {
     pub(crate) fn open() -> Self {
         // SAFETY: only called on libnx's main thread with the console active.
         if unsafe { artemis_suspend_console() } {
             if let Ok(display) = Display::new() {
-                return Self(Some(display));
+                return Self(Some(display), Hold::default());
             }
             unsafe { artemis_resume_console() };
         }
-        Self(None)
+        Self(None, Hold::default())
     }
 
     pub(crate) fn close(&mut self) {
@@ -60,6 +79,7 @@ impl Window {
     }
 
     fn present(&mut self, page: &Page, cancel_touch: bool, debug: Option<&mut DebugView>) -> bool {
+        self.1.room = Room::new(page);
         if let Some(display) = &mut self.0 {
             if cancel_touch {
                 display.cancel_touch();
@@ -104,7 +124,11 @@ impl Window {
         }
         let mut interrupted = false;
         // SAFETY: the applet thread borrows this flag for one poll only.
-        let keys = unsafe { artemis_poll_browser(&mut interrupted) };
+        let down = unsafe { artemis_poll_browser(&mut interrupted) };
+        // SAFETY: same thread, reading the snapshot taken by the poll above.
+        let held = unsafe { artemis_settings_held() };
+        let now = self.1.clock.elapsed().as_millis() as u64;
+        let keys = self.1.repeat.poll(down, held, self.1.room, now);
         if interrupted || keys != 0 {
             if let Some(display) = &mut self.0 {
                 display.cancel_touch();

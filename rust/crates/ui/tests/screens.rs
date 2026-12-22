@@ -127,6 +127,7 @@ fn global_tabs_match_switch_defaults() {
             DecoderThreads,
             Hardware,
             Bitrate,
+            RecommendedBitrate,
             FullRange,
             Dithering,
             Upscaling,
@@ -249,6 +250,7 @@ fn profile_dialog_order_and_only_profile_controls() {
             Codec,
             DecoderThreads,
             Bitrate,
+            RecommendedBitrate,
             FullRange,
             Dithering,
             Upscaling,
@@ -529,4 +531,46 @@ fn mesh_state_hides_secrets_and_tracks_active_provider_separately() {
     );
     assert_eq!(setup_key_from_file(" ;x\n\nraw"), Some("raw"));
     assert_eq!(setup_key_from_file("key=\n"), None);
+}
+
+#[test]
+fn recommended_bitrate_follows_the_draft_and_changes_it_only_when_accepted() {
+    let mut s = Settings::default();
+    let caps = Capabilities {
+        screen: (1280, 720),
+        ..Default::default()
+    };
+    let detail = |screen: &Screen| {
+        let row = screen.row(RecommendedBitrate).unwrap();
+        row.detail(&Catalog::new("en-US", "").unwrap()).unwrap()
+    };
+    let mut page = SettingsPage::new(&mut s, Page::Video, caps);
+    page.apply(Bitrate, Edit::Slide(0.)).unwrap();
+    // Heights are native, 360, 480, 540, 720, 1080 and 1440.
+    for (height, mbps) in [(0, "11.0"), (4, "11.0"), (5, "20.0"), (6, "31.0")] {
+        page.apply(Resolution, Edit::Select(height)).unwrap();
+        assert_eq!(detail(&page.screen()), format!("{mbps} Mbps"));
+        assert_eq!(page.settings().stream.bitrate_kbps, 500);
+    }
+    page.apply(RecommendedBitrate, Edit::Activate).unwrap();
+    assert_eq!(page.settings().stream.bitrate_kbps, 31000);
+    let screen = page.screen();
+    assert_eq!(
+        screen.row(RecommendedBitrate).unwrap().title,
+        Label::Frontend("Using recommended bitrate")
+    );
+    // A later resolution change never overwrites the accepted value.
+    page.apply(Resolution, Edit::Select(5)).unwrap();
+    assert_eq!(page.settings().stream.bitrate_kbps, 31000);
+
+    let mut editor = ProfileEditor::create(&s, caps);
+    let half = artemis_settings::FRAME_RATE_PRESETS
+        .iter()
+        .position(|p| p.0 == 30)
+        .unwrap();
+    editor.apply(Fps, Edit::Select(half)).unwrap();
+    assert_eq!(detail(&editor.screen()), "10.0 Mbps");
+    editor.apply(RecommendedBitrate, Edit::Activate).unwrap();
+    assert_eq!(editor.draft().bitrate_kbps, 10000);
+    assert_eq!(s.stream.bitrate_kbps, 31000);
 }

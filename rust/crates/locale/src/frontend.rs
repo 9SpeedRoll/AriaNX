@@ -246,6 +246,8 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "More" => ["Plus","Mehr","Más","Altro","その他","더 보기","Mais","Ещё","更多","更多"],
         "General" => ["Général","Allgemein","General","Generale","一般","일반","Geral","Общие","常规","一般"],
         "Network" => ["Réseau","Netzwerk","Red","Rete","ネットワーク","네트워크","Rede","Сеть","网络","網路"],
+        "Use recommended bitrate" => ["Utiliser le débit recommandé","Empfohlene Bitrate verwenden","Usar la tasa recomendada","Usa bitrate consigliato","推奨ビットレートを使用","권장 비트레이트 사용","Usar bitrate recomendado","Использовать рекомендуемый битрейт","使用推荐码率","使用建議位元率"],
+        "Using recommended bitrate" => ["Débit recommandé utilisé","Empfohlene Bitrate aktiv","Tasa recomendada en uso","Bitrate consigliato in uso","推奨ビットレートを使用中","권장 비트레이트 사용 중","Bitrate recomendado em uso","Используется рекомендуемый битрейт","正在使用推荐码率","正在使用建議位元率"],
         "Frame pacing" => ["Cadence des images","Bildtakt","Ritmo de fotogramas","Cadenza fotogrammi","フレームペーシング","프레임 페이싱","Ritmo de quadros","Темп кадров","帧节奏","影格節奏"],
         "Frame buffering" => ["Tampon vidéo","Bildpuffer","Búfer de fotogramas","Buffer fotogrammi","フレームバッファ","프레임 버퍼링","Buffer de quadros","Буферизация кадров","帧缓冲","影格緩衝"],
         "Jitter smoothing" => ["Lissage de la gigue","Jitter glätten","Suavizar fluctuaciones","Riduzione jitter","ジッター平滑化","지터 완화","Suavizar jitter","Сглаживание джиттера","平滑抖动","平滑抖動"],

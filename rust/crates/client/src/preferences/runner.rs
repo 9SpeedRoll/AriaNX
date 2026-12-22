@@ -278,6 +278,10 @@ fn drive_with_sidebar<S: Surface>(
         }
         let outcome = loop {
             #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+            if menu.menu_mut().set_screen(crate::media::output_size()) {
+                break Outcome::Stay;
+            }
+            #[cfg(all(target_os = "horizon", feature = "switch-media"))]
             if menu.menu_mut().set_external_nx(nx.ready()) {
                 break Outcome::Stay;
             }
