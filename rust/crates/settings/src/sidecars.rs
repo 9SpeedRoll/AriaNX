@@ -99,6 +99,32 @@ impl Settings {
         if !matches!(degrees, 0 | 90 | 180 | 270) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        self.save_display_field(dir, "rotation", json!(degrees))?;
+        self.display_rotation = degrees;
+        Ok(())
+    }
+
+    pub fn save_fps_position(&mut self, dir: &Path, position: u8) -> io::Result<()> {
+        if position > 8 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.save_display_field(dir, "fps_position", json!(position))?;
+        self.fps_position = Some(position);
+        Ok(())
+    }
+
+    pub fn save_fps_visibility(&mut self, dir: &Path, visible: bool) -> io::Result<()> {
+        self.save_display_field(dir, "show_fps", json!(visible))?;
+        self.show_fps = visible;
+        Ok(())
+    }
+
+    fn save_display_field(
+        &self,
+        dir: &Path,
+        key: &str,
+        value: serde_json::Value,
+    ) -> io::Result<()> {
         let path = dir.join("artemis_display.json");
         let mut doc = storage::read(&path)?.unwrap_or_else(|| {
             json!({
@@ -108,16 +134,19 @@ impl Settings {
         if doc["schema_version"] != 1 {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        doc["rotation"] = json!(degrees);
-        storage::write(&path, &doc)?;
-        self.display_rotation = degrees;
-        Ok(())
+        doc[key] = value;
+        storage::write(&path, &doc)
     }
 
     pub(crate) fn load_sidecars(&mut self, dir: &Path) -> io::Result<()> {
         // Older clients ignore a malformed or unsupported display transform.
         if let Ok(Some(doc)) = storage::read(&dir.join("artemis_display.json")) {
             if doc["schema_version"] == 1 {
+                self.show_fps = doc["show_fps"].as_bool().unwrap_or(false);
+                self.fps_position = doc["fps_position"]
+                    .as_u64()
+                    .filter(|&i| i < 9)
+                    .map(|i| i as u8);
                 if let Some(degrees @ (90 | 180 | 270)) = doc["rotation"].as_u64() {
                     self.display_rotation = degrees as u16;
                 }

@@ -2,6 +2,19 @@ use artemis_settings::*;
 use serde_json::json;
 
 #[test]
+fn pacing_presets_preserve_legacy_profiles_and_round_trip() {
+    let mut p = Profile::from_json(json!({"low_latency_pacing":true})).unwrap();
+    assert_eq!(p.pacing_preset(), PacingPreset::LowLatency);
+    assert_eq!(Profile::default().pacing_preset(), PacingPreset::Smooth);
+    for preset in PacingPreset::ALL {
+        p.set_pacing_preset(preset);
+        let saved = p.to_json();
+        assert_eq!(saved["low_latency_pacing"], preset != PacingPreset::Smooth);
+        assert_eq!(Profile::from_json(saved).unwrap().pacing_preset(), preset);
+    }
+}
+
+#[test]
 fn mouse_defaults_only_fill_missing_profile_values() {
     let p = Profile::from_json(json!({})).unwrap();
     assert_eq!((p.mouse_speed_multiplier, p.mouse_wheel_percent), (47, 100));

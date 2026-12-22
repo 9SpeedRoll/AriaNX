@@ -95,6 +95,7 @@ impl RuntimeMetadata {
 /// Construct once per export so that both files share a clock and metadata.
 #[derive(Clone, Debug)]
 pub struct Report {
+    pub decoded_video: Option<crate::DecodedVideo>,
     pub profile: Profile,
     pub runtime: RuntimeMetadata,
     pub summary: Summary,
@@ -106,6 +107,7 @@ pub struct Report {
 impl Report {
     pub fn new(profile: Profile, runtime: RuntimeMetadata, summary: Summary) -> Self {
         Self {
+            decoded_video: None,
             profile,
             runtime,
             summary,
@@ -277,8 +279,16 @@ impl Report {
         let r = &self.runtime;
         let s = &self.summary;
         let c = s.counters;
+        let decoded = self.decoded_video.map_or_else(String::new, |v| {
+            format!(
+                "  \"decoded_video\": {{\"width\": {}, \"height\": {}, \"codec\": {}}},\n",
+                v.width,
+                v.height,
+                json_string(v.codec)
+            )
+        });
         let mut out = format!(concat!(
-            "{{\n",
+            "{{\n{}",
             "  \"profile\": {{\"width\": {}, \"height\": {}, \"fps\": {}, \"bitrate_kbps\": {}, \"decoder_threads\": {}, \"codec\": {}}},\n",
             "  \"runtime\": {{\"platform\": {}, \"operation_mode\": \"{}\", \"battery_percent\": {}, \"battery_charging_enabled\": {}, ",
             "\"cpu_clock_hz\": {}, \"gpu_clock_hz\": {}, \"memory_clock_hz\": {}}},\n",
@@ -288,7 +298,7 @@ impl Report {
             "    \"captured_at\": \"{}\",\n    \"host\": {},\n    \"app\": {},\n",
             "    \"sample_count\": {},\n    \"duration_seconds\": {},\n"
         ),
-            p.width, p.height, p.fps, p.bitrate_kbps, p.decoder_threads, json_string(&p.codec),
+            decoded, p.width, p.height, p.fps, p.bitrate_kbps, p.decoder_threads, json_string(&p.codec),
             json_string(&r.platform), r.operation_mode.label(),
             r.battery_percent.map(i32::from).unwrap_or(-1),
             r.battery_charging_enabled.map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
@@ -313,7 +323,19 @@ impl Report {
             let rate = t.rtp_fps().map_or_else(|| "null".to_owned(), number);
             writeln!(out, "    \"cadence\": {{").unwrap();
             writeln!(out, "      \"rtp_fps\": {rate},").unwrap();
+            writeln!(out, "      \"pacing\": \"{}\",", t.mode_label()).unwrap();
             for (key, value) in [
+                ("final_queue_target", t.queue_target as u64),
+                ("decoder_handoff_skips", t.handoff_skips),
+                ("skips_first_packet_gap_over_5ms", t.skip_timing.first),
+                ("skips_assembly_gap_only_over_5ms", t.skip_timing.assembly),
+                ("skips_no_assembly_delay_over_5ms", t.skip_timing.on_time),
+                ("skips_unknown_arrival", t.skip_timing.unknown),
+                (
+                    "scheduler_skips",
+                    c.queue_pacing_skips.saturating_sub(t.handoff_skips),
+                ),
+                ("empty_runs_unknown_arrival", t.unknown_arrival),
                 ("rtp_intervals", t.rtp_intervals),
                 ("assembly_intervals", t.assembly_intervals),
                 ("assembly_delays_over_5ms", t.assembly_delays),

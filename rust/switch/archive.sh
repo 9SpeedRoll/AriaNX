@@ -78,6 +78,10 @@ if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
     if [[ $ARTEMIS_GPU_OVERLAP == 1 ]]; then
         args+=(--features switch-gpu-overlap)
     fi
+    if [[ $ARTEMIS_QUEUED_PREP == 1 ]]; then
+        args+=(--features switch-queued-prep)
+        echo "Switch queued display preparation enabled"
+    fi
     if [[ $ARTEMIS_ADAPTIVE_RESERVE == 1 ]]; then
         args+=(--features switch-adaptive-reserve)
     fi
