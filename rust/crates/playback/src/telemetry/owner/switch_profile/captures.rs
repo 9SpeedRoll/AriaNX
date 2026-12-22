@@ -44,6 +44,9 @@ fn compare(scene: &str, trace: &str) {
         let costs = (0..draws)
             .map(|_| pair(lines.next().unwrap()))
             .collect::<Vec<_>>();
+        if name == "Balanced" && std::env::var_os("ARTEMIS_REPLAY_NUDGE").is_some() {
+            nudge::compare(scene, &input, &costs);
+        }
         if matches!(name, "LowLatency" | "Balanced") {
             compare_trial(
                 &format!("{scene}/{name}"),
@@ -259,7 +262,11 @@ fn compare_trial(scene: &str, input: &[Picture], costs: &[(Duration, Duration)],
                         us(phase * 4167),
                         costs,
                         wait,
-                        recover,
+                        if recover {
+                            Recovery::Skip
+                        } else {
+                            Recovery::Current
+                        },
                     );
                     assert!(r.trims <= r.checks);
                     if !recover || !balanced {

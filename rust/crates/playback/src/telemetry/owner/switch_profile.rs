@@ -1,8 +1,10 @@
 //! Virtual-time Switch replay. Test 2 supplied aggregate counts, not a frame trace.
 mod captures;
+mod nudge;
 mod parity;
 mod rates;
 mod selection;
+use nudge::Recovery;
 
 use super::super::distribution::Timings;
 use super::*;
@@ -23,6 +25,7 @@ enum Scene {
     Jitter60,
     Test2,
     Stalls,
+    Spotty,
     Sparse,
 }
 
@@ -52,7 +55,9 @@ fn pictures(mut seed: u32, scene: Scene) -> Vec<Picture> {
                 _ => i + 3 * ((i + 62) / 125),
             };
             let src = 5000 + (slots * 1_000_000 / 60) as u64;
-            let pause = if scene == Scene::Stalls && i % 240 == 120 {
+            let pause = if (scene == Scene::Stalls && i % 240 == 120)
+                || (scene == Scene::Spotty && i >= 120 && (i - 120) % 24 == 0)
+            {
                 80000
             } else {
                 0
@@ -141,7 +146,7 @@ fn experiment(
     costs: &[(Duration, Duration)],
     wait: Wait,
 ) -> Report {
-    trial(input, lead_us, mode, phase, costs, wait, false)
+    trial(input, lead_us, mode, phase, costs, wait, Recovery::Current)
 }
 
 fn trial(
@@ -151,8 +156,9 @@ fn trial(
     phase: Duration,
     costs: &[(Duration, Duration)],
     wait: Wait,
-    recover: bool,
+    policy: Recovery,
 ) -> Report {
+    let mut nudge = nudge::Nudge::default();
     let mut recovery = artemis_video::pacing::StallRecovery::default();
     let mut checks = 0;
     let mut trims = 0;
@@ -294,7 +300,7 @@ fn trial(
         if !owner.draw_due(now, Platform::Switch, frames.newest().is_some()) {
             continue;
         }
-        let choice = if recover && balanced {
+        let choice = if policy == Recovery::Skip && balanced {
             let selected = frames.draw_recovering(now, None, &mut recovery);
             if selected.is_some() {
                 checks += recovery.checked as usize;
@@ -308,11 +314,36 @@ fn trial(
             assert!(now >= gate && now >= t.decode_done);
             assert!(last_id.is_none_or(|v| v < id));
             last_id = Some(id);
-            owner.finish_selection(
-                now,
-                (!adaptive && regular).then(|| start.max(gate).saturating_sub(t.decode_done)),
-                matches!(owner.pacing, Pacing::LowLatency | Pacing::Balanced),
-            );
+            let age = (!adaptive && regular).then(|| start.max(gate).saturating_sub(t.decode_done));
+            let bounded = matches!(owner.pacing, Pacing::LowLatency | Pacing::Balanced);
+            if let Recovery::Gradual {
+                step,
+                measured,
+                supplement,
+            } = policy
+            {
+                assert!(balanced && bounded);
+                let action = nudge.advance(now, age, step, measured);
+                let deadline = owner.next;
+                owner.finish_selection(
+                    now,
+                    if !supplement && action.is_some() {
+                        None
+                    } else {
+                        age
+                    },
+                    bounded,
+                );
+                // Compare a replacement with a supplement. Never stack two advances.
+                if let Some(delta) = action {
+                    owner.next = owner
+                        .next
+                        .min(deadline.saturating_sub(delta))
+                        .max(now + owner.period * 3 / 4);
+                }
+            } else {
+                owner.finish_selection(now, age, bounded);
+            }
             // Test-only counterfactual. A late regular selection can otherwise
             // leave the next occupied slot only a few milliseconds away.
             if mode == Mode::Guard {
