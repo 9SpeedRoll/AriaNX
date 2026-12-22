@@ -88,7 +88,7 @@ struct Video {
     source: Size,
     retained: Option<ScheduledFrame>,
     scratch: Vec<u8>,
-    pacing: Option<(bool, u32)>,
+    pacing: Option<(Pacing, u32)>,
     last_frame: Instant,
 }
 impl Video {
@@ -107,16 +107,9 @@ impl Video {
         status: i32,
     ) -> Result<bool> {
         let live = menu.live();
-        let pacing = (live.profile.low_latency_pacing, window.refresh());
+        let pacing = (artemis_overlay::frame_pacing(&live.profile), window.refresh());
         if self.pacing != Some(pacing) {
-            self.player.set_pacing(
-                if pacing.0 {
-                    Pacing::LowLatency
-                } else {
-                    Pacing::Adaptive
-                },
-                pacing.1,
-            );
+            self.player.set_pacing(pacing.0, pacing.1);
             self.pacing = Some(pacing);
         }
         // Query SDL after draining the decoder. On eligible streams the owner

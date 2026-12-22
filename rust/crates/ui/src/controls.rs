@@ -19,7 +19,6 @@ pub enum Field {
     Hardware,
     Bitrate,
     Encryption,
-    Soup,
     Dithering,
     DitheringStrength,
     Upscaling,

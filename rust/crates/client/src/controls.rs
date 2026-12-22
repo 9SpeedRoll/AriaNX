@@ -29,7 +29,9 @@ use crate::{
 use artemis_benchmark::{self as bench, PerformanceLite, RuntimeMetadata, StreamSnapshot};
 use artemis_display as display;
 use artemis_input::{Button, Buttons, Gesture, Pad};
-use artemis_overlay::{Action, Capabilities, Effect, Live, Overlay, Page, StreamPreferences};
+use artemis_overlay::{
+    Action, Capabilities, ComparisonStatus, Effect, Live, Overlay, Page, StreamPreferences,
+};
 use artemis_pad::{Backend, LocalEvent};
 use artemis_settings::{Profile, Settings, ZoomPan};
 use artemis_stream::{Event, Input};
@@ -39,6 +41,7 @@ use std::{
     thread::JoinHandle,
 };
 
+mod comparison;
 mod jobs;
 mod keyboard;
 mod view;
@@ -90,6 +93,7 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     host: Connected<T>,
     catalog: Option<std::rc::Rc<crate::localized::Catalog>>,
     model: Overlay,
+    decoded_video: Option<bench::DecodedVideo>,
     owner: Option<u32>,
     changes: Vec<Action>,
     opening: bool,
@@ -99,6 +103,7 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     wait_neutral: bool,
     outcome: Outcome,
     view: view::View,
+    comparison: Option<comparison::Comparison>,
     worker: Option<(Job, JoinHandle<Result<String>>)>,
     home: Option<PathBuf>,
     app: String,
@@ -156,6 +161,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             wait_neutral: false,
             outcome: Outcome::Continue,
             view: Default::default(),
+            decoded_video: None,
+            comparison: None,
             worker: None,
             home: None,
             app: String::new(),
@@ -328,7 +335,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         runtime: &RuntimeMetadata,
         link: bench::Link,
     ) {
+        self.decoded_video = snapshot.decoded_video;
         self.model.benchmark.tick(now, Some(snapshot));
+        if self.comparison.is_some() {
+            self.advance_comparison(now, snapshot, runtime);
+        }
         if self
             .last_refresh
             .is_some_and(|t| now.saturating_sub(t) < bench::SAMPLE_INTERVAL_MS)
@@ -703,6 +714,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 }
                 Effect::Clipboard { action, request } => self.clipboard(action, request),
                 Effect::SaveBenchmark => self.export(),
+                Effect::ComparePacing => self.toggle_comparison(),
             }
         }
     }

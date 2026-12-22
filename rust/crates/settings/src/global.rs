@@ -30,8 +30,6 @@ pub enum Theme {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GlobalSettings {
-    #[serde(rename = "rust_soup")]
-    pub soup: bool,
     pub stream_encryption: bool,
     pub click_by_tap: bool,
     pub wireguard_enabled: bool,
@@ -77,7 +75,6 @@ pub struct GlobalSettings {
 impl Default for GlobalSettings {
     fn default() -> Self {
         Self {
-            soup: false,
             stream_encryption: false,
             click_by_tap: false,
             wireguard_enabled: false,
