@@ -79,7 +79,7 @@ pub struct ScheduledFrame {
 
 struct Queue {
     generation: u64,
-    wake_on_decode: bool,
+    desktop_wake: bool,
     source_fps: u32,
     frames: FrameQueue<(Frame, Decoded)>,
 }
@@ -173,7 +173,7 @@ impl Owner {
                 generation,
                 // Long 1080p60 replays lost cadence despite better median
                 // latency. Keep the original schedule above a 720p workload.
-                wake_on_decode: self.pacing == Pacing::LowLatency
+                desktop_wake: self.pacing == Pacing::LowLatency
                     && matches!(config.fps, 30 | 60)
                     && config.width.saturating_mul(config.height) <= 1280 * 720,
                 source_fps: config.fps,
@@ -267,10 +267,10 @@ impl Owner {
             // that slot at 60/60 without enabling early acquisition above 720p.
             #[cfg(any(windows, target_os = "linux"))]
             if self.event_wake {
-                return q.wake_on_decode
+                return q.desktop_wake
                     || (q.source_fps == 60 && self.period == Duration::from_nanos(16_666_667));
             }
-            self.interactive && q.wake_on_decode
+            self.interactive && q.desktop_wake
         });
         if (!desktop && platform != Platform::Switch) || self.pacing != Pacing::LowLatency {
             return self.due(now);
@@ -377,10 +377,17 @@ impl Player {
         due.saturating_sub(self.owner.epoch.elapsed()).min(budget)
     }
 
-    /// Bound event-driven waits by the next input/lifecycle deadline. Other
-    /// schedules retain their existing two-millisecond poll interval.
+    /// A decoded picture wakes an empty Switch queue in either pacing mode.
+    /// A queued picture still waits for its slot, including Adaptive holds.
     pub fn wait_for_video(&self, budget: Duration) {
-        if self.worker.is_none() || self.owner.queue.as_ref().is_some_and(|q| !q.wake_on_decode) {
+        self.wait_on_platform(budget, Platform::current());
+    }
+
+    fn wait_on_platform(&self, budget: Duration, platform: Platform) {
+        if self.worker.is_none()
+            || (platform != Platform::Switch
+                && self.owner.queue.as_ref().is_some_and(|q| !q.desktop_wake))
+        {
             std::thread::sleep(budget.min(Duration::from_millis(2)));
             return;
         }
@@ -491,7 +498,13 @@ impl Player {
         let mut regular_start = None;
         if let Some(prepare) = prepare.filter(|_| {
             self.worker.is_some()
-                && self.owner.queue.as_ref().is_some_and(|q| q.wake_on_decode)
+                && self.owner.queue.as_ref().is_some_and(|q| {
+                    if platform == Platform::Switch {
+                        self.owner.pacing == Pacing::LowLatency && matches!(q.source_fps, 30 | 60)
+                    } else {
+                        q.desktop_wake
+                    }
+                })
                 && now >= self.owner.picture_due()
         }) {
             if let Some((frame, _)) = self.owner.queue.as_ref().and_then(|q| q.frames.newest()) {
@@ -701,8 +714,48 @@ mod cadence_replay;
 mod tests {
     use super::*;
 
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
-    fn wake_policy_tracks_negotiated_resolution_and_cadence() {
+    fn switch_publication_interrupts_an_empty_wait_in_both_modes() {
+        let bytes = include_bytes!("../../../decoder/tests/data/test.h264");
+        for mode in [Pacing::Adaptive, Pacing::LowLatency] {
+            let (tx, rx) = crate::switch_channel(3).unwrap();
+            let mut player = Player::threaded(
+                rx,
+                crate::Options {
+                    threads: 1,
+                    low_delay: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            player.set_pacing(mode, 60);
+            assert!(tx.configure(artemis_stream::H264, 32, 24, 60));
+            tx.begin();
+            // Seed the wait policy independently of the tiny H.264 fixture.
+            let mut config = Config::new(artemis_decoder::Format::Hevc, 1920, 1080);
+            config.fps = 60;
+            player.owner.begin(0, config);
+            let producer = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                assert!(tx.enqueue(1, true, 100, [&bytes[..486]].into_iter()));
+                assert!(tx.enqueue(2, false, 300, [&bytes[486..575]].into_iter()));
+                tx
+            });
+            let start = Instant::now();
+            player.wait_on_platform(Duration::from_secs(2), Platform::Switch);
+            assert!(player.has_work(), "fell back to polling in {mode:?}");
+            assert!(start.elapsed() < Duration::from_secs(1));
+            let _tx = producer.join().unwrap();
+            // Publication before the wait must also prevent a lost wake.
+            player.wait_on_platform(Duration::from_secs(2), Platform::Switch);
+            assert!(start.elapsed() < Duration::from_secs(1));
+            assert_eq!(player.owner.totals().selected, 0);
+        }
+    }
+
+    #[test]
+    fn desktop_wake_policy_tracks_negotiated_resolution_and_cadence() {
         let (_tx, receiver) = crate::switch_channel(3).unwrap();
         let mut owner = Owner::new(&receiver);
         owner.pacing = Pacing::LowLatency;
@@ -718,7 +771,7 @@ mod tests {
             let mut config = Config::new(artemis_decoder::Format::Hevc, w, h);
             config.fps = fps;
             owner.begin(generation as u64, config);
-            assert_eq!(owner.queue.as_ref().unwrap().wake_on_decode, expected);
+            assert_eq!(owner.queue.as_ref().unwrap().desktop_wake, expected);
             owner.interactive = true;
             assert!(owner.draw_due(Duration::ZERO, Platform::Other, false));
             assert_eq!(
@@ -775,7 +828,7 @@ mod tests {
 
         let owner = &mut player.owner;
         owner.begin(first.generation, first.config);
-        assert!(!owner.queue.as_ref().unwrap().wake_on_decode);
+        assert!(!owner.queue.as_ref().unwrap().desktop_wake);
         let period = owner.period;
         assert!(owner.draw_due(Duration::ZERO, Platform::Other, true));
         assert!(owner.draw_due(period, Platform::Other, false));

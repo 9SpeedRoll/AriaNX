@@ -213,7 +213,7 @@ fn replay(
         } else if deferred {
             thread::sleep(hid.saturating_sub(start.elapsed()));
         } else if mode == Mode::Wake {
-            p.wait_for_video(hid.saturating_sub(start.elapsed()));
+            p.wait_on_platform(hid.saturating_sub(start.elapsed()), Platform::Switch);
         } else {
             thread::sleep(Duration::from_millis(2));
         }
@@ -254,7 +254,7 @@ fn replay(
     assert_eq!((last, q.depth, tail), (count, 0, 2));
     assert_eq!(m.presented + q.dropped(), m.decoded);
     assert!(stall);
-    assert_eq!(prepared > 0, mode == Mode::Wake && width == 1280);
+    assert_eq!(prepared > 0, mode == Mode::Wake && matches!(fps, 30 | 60));
     tx.halt();
     p.shutdown_with_pump(|| {});
 }
