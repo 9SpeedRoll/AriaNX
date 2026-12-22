@@ -39,7 +39,6 @@ fn title(page: Page) -> &'static str {
         Page::Shortcuts => "Host shortcuts",
         Page::Display => "Display",
         Page::ConfirmQuit => "End PC session and disconnect?",
-        Page::ConfirmClose => "Close on the host?",
         Page::Mouse => "Mouse mode",
         Page::Keyboard => "Keyboard",
         Page::Closed => "",

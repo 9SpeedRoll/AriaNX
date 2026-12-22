@@ -28,15 +28,7 @@ pub enum QuickAction {
 
 pub fn quick_actions(commands: Option<ServerCommands>) -> Vec<QuickAction> {
     use QuickAction::*;
-    let mut rows = vec![
-        Mouse,
-        MouseSpeed,
-        Keyboard,
-        MoveLeft,
-        MoveRight,
-        ToggleTouch,
-        HostShortcuts,
-    ];
+    let mut rows = vec![Mouse, MouseSpeed, Keyboard, ToggleTouch, HostShortcuts];
     if let Some(commands) = commands {
         rows.extend(commands.restart.map(RestartServer));
         rows.extend(commands.reset_display.map(ResetDisplay));
