@@ -22,7 +22,7 @@ struct Run {
 #[derive(Default)]
 struct Trace {
     decoded: Vec<[i64; 6]>,
-    presented: Vec<[i64; 18]>,
+    presented: Vec<[i64; 9]>,
 }
 
 impl Comparison {
@@ -83,7 +83,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn comparison_present(&mut self, frame: [i64; 18]) {
+    pub(crate) fn comparison_present(&mut self, frame: [i64; 9]) {
         if let Some(c) = self.comparison.as_mut().filter(|c| c.benchmark.running()) {
             c.trace.presented.push(frame);
         }
@@ -165,7 +165,7 @@ fn save(home: &Path, runs: Vec<Run>) -> Result<()> {
         file,
         r#"{{"version":{},"warmup_ms":{WARMUP},"capture_ms":{CAPTURE},
 "decoded_columns":["frame","receive_us","enqueue_us","submitted_us","decoded_us","depth_before_push"],
-"presented_columns":["frame","assembled_us","decoded_us","selected_us","presented_us","acquire_us","fence_us","present_us","menu_open","trial_block","prep_enabled","prep_kind","due_us","prep_start_us","prep_end_us","depth_at_selection","next_due_us","stall_trim"],
+"presented_columns":["frame","assembled_us","decoded_us","selected_us","presented_us","acquire_us","fence_us","present_us","menu_open"],
 "runs":["#,
         serde_json::to_string(version)?
     )?;

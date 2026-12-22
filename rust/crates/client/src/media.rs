@@ -334,15 +334,6 @@ impl Video {
             t.fence_us as i64,
             t.present_us as i64,
             i64::from(menu.visible()),
-            next.preparation[0],
-            next.preparation[1],
-            next.preparation[2],
-            next.preparation[3],
-            next.preparation[4],
-            next.preparation[5],
-            next.selection_trace[0],
-            next.selection_trace[1],
-            next.selection_trace[2],
         ]);
         self.hud.fresh(
             at,

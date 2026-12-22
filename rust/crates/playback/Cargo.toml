@@ -6,7 +6,6 @@ publish = false
 
 [features]
 switch-queued-prep = []
-switch-prep-trial = ["switch-queued-prep"]
 default = ["stream"]
 stream = ["dep:artemis-stream", "dep:artemis-video", "dep:artemis-benchmark"]
 ffmpeg = ["artemis-decoder/ffmpeg"]
