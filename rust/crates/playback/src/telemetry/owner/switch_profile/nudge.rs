@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Recovery {
     Current,
+    Observe,
     Skip,
     Gradual {
         step: u64,

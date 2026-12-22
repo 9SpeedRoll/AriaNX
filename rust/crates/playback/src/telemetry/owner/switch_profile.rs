@@ -3,6 +3,7 @@ mod captures;
 mod nudge;
 mod parity;
 mod rates;
+mod resume;
 mod selection;
 use nudge::Recovery;
 
@@ -26,6 +27,7 @@ enum Scene {
     Test2,
     Stalls,
     Spotty,
+    Recovery(usize),
     Sparse,
 }
 
@@ -50,12 +52,17 @@ fn pictures(mut seed: u32, scene: Scene) -> Vec<Picture> {
             // every 125 pictures. Neither their locations nor the delay mixture
             // below were recorded by the device.
             let slots = match scene {
-                Scene::Clean60 | Scene::Jitter60 => i,
+                Scene::Clean60 | Scene::Jitter60 | Scene::Recovery(_) => i,
                 Scene::Sparse => i + 30 * (i / 60),
                 _ => i + 3 * ((i + 62) / 125),
             };
             let src = 5000 + (slots * 1_000_000 / 60) as u64;
-            let pause = if (scene == Scene::Stalls && i % 240 == 120)
+            // End each burst at slot 120 for paired post-stall comparisons.
+            let slot = i % 600;
+            let burst = matches!(scene, Scene::Recovery(n)
+                if slot <= 120 && (120 - slot) % 24 == 0 && (120 - slot) / 24 < n);
+            let pause = if burst
+                || (scene == Scene::Stalls && i % 240 == 120)
                 || (scene == Scene::Spotty && i >= 120 && (i - 120) % 24 == 0)
             {
                 80000
@@ -103,6 +110,7 @@ fn pictures(mut seed: u32, scene: Scene) -> Vec<Picture> {
 }
 
 struct Report {
+    observed: Vec<(usize, f64, f64)>,
     q: QueueStats,
     delay: Distribution,
     gaps: Distribution,
@@ -159,6 +167,7 @@ fn trial(
     policy: Recovery,
 ) -> Report {
     let mut nudge = nudge::Nudge::default();
+    let mut observed = Vec::new();
     let mut recovery = artemis_video::pacing::StallRecovery::default();
     let mut checks = 0;
     let mut trims = 0;
@@ -193,7 +202,9 @@ fn trial(
     ) {
         owner.pacing = Pacing::Extreme;
     }
-    let mut frames = FrameQueue::new(3, 60, owner.pacing).with_adaptive_reserve(adaptive);
+    // The default Switch build uses a fixed Smooth reserve.
+    let mut frames = FrameQueue::new(3, 60, owner.pacing)
+        .with_adaptive_reserve(adaptive && policy != Recovery::Observe);
     let mut cursor = 0;
     let mut available = Duration::ZERO;
     let mut last = None;
@@ -359,6 +370,9 @@ fn trial(
             if let Some(prev) = last {
                 let dt: Duration = available - prev;
                 gaps.push(dt.as_secs_f64() * 1000.);
+                if policy == Recovery::Observe {
+                    observed.push((id, *latency.last().unwrap(), *gaps.last().unwrap()));
+                }
             }
             // Approximate the live HUD with exact 250 ms ticks. A sample
             // excludes the left edge and includes the right edge.
@@ -384,6 +398,7 @@ fn trial(
 
     assert!(gaps.min > 0.);
     Report {
+        observed,
         dips: 100. * below as f64 / windows.max(1) as f64,
         short,
         long,
