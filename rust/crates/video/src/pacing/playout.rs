@@ -2,11 +2,15 @@
 //!
 //! Show each picture at its own RTP time plus a small margin, rather than when
 //! the network happened to deliver it. The margin follows measured jitter, so
-//! a steady network adds about one millisecond. Integer work only.
+//! a steady network adds about one millisecond. After a late picture the delay
+//! eases back over many pictures, since snapping back is a second visible jolt.
+//! Integer work only.
 use std::time::Duration;
 
 /// Longest deliberate wait. Later pictures are shown on arrival.
-const CAP_US: i64 = 24_000;
+const CAP_US: i64 = 18_000;
+/// Later than this is a stall, not jitter.
+const STALL_US: i64 = 100_000;
 /// Lateness that no allowed margin can hide. A stall must not leave the
 /// margin raised after the network recovers.
 const BINS: usize = 40;
@@ -22,6 +26,8 @@ pub(super) struct Playout {
     /// Decaying counts of lateness in whole milliseconds.
     late: [u32; BINS],
     margin_us: i64,
+    /// Delay of the last picture against its stream time.
+    delay_us: i64,
 }
 
 impl Default for Playout {
@@ -32,6 +38,7 @@ impl Default for Playout {
             slice: 0,
             late: [0; BINS],
             margin_us: 0,
+            delay_us: 0,
         }
     }
 }
@@ -40,11 +47,10 @@ impl Playout {
     /// When to show a picture with this 90 kHz timestamp, ready at `ready`.
     pub(super) fn due(&mut self, rtp: u32, ready: Duration) -> Duration {
         let ready_us = ready.as_micros() as i64;
-        let ticks = match self.media {
-            // Signed distance covers wrapping and a restarted host clock.
-            Some((last, ticks)) => ticks + i64::from(rtp.wrapping_sub(last) as i32),
-            None => 0,
-        };
+        // Signed distance covers wrapping and a restarted host clock.
+        let (last, ticks) = self.media.unwrap_or((rtp, 0));
+        let step = i64::from(rtp.wrapping_sub(last) as i32);
+        let ticks = ticks + step;
         self.media = Some((rtp, ticks));
         let media_us = ticks * 100 / 9;
         let offset = ready_us - media_us;
@@ -75,8 +81,18 @@ impl Playout {
             }
             self.margin_us = ((cover as i64 + 1) * 1000).min(CAP_US);
         }
-        let due = media_us + base + self.margin_us;
-        Duration::from_micros(due.max(ready_us) as u64)
+        let mut delay = offset.max(base + self.margin_us);
+        // Play at most 1/64 faster than the stream while the delay shrinks.
+        // After a stall, return to live at once.
+        let eased = self
+            .delay_us
+            .saturating_sub(step.max(0) * 100 / 9 / 64)
+            .min(offset + CAP_US);
+        if self.delay_us - base < STALL_US {
+            delay = delay.max(eased);
+        }
+        self.delay_us = delay;
+        Duration::from_micros((media_us + delay) as u64)
     }
 }
 
@@ -111,6 +127,28 @@ mod tests {
             rtp = rtp.wrapping_add(1500);
         }
         assert!((12_000..=14_000).contains(&clock.margin_us));
+    }
+
+    #[test]
+    fn a_rare_late_picture_eases_back_without_a_second_jolt() {
+        let mut clock = Playout::default();
+        let mut now = 1_000_000;
+        let mut rtp = 0u32;
+        let mut last = 0;
+        for i in 0..400 {
+            let ready = now + if i == 300 { 10_000 } else { 0 };
+            let due = clock.due(rtp, at(ready)).as_micros() as i64;
+            let gap = due - std::mem::replace(&mut last, due);
+            if i == 300 {
+                assert!((25_000..=26_700).contains(&gap), "{gap}");
+            } else if i > 10 {
+                assert!((16_390..=16_690).contains(&gap), "{i}: {gap}");
+            }
+            now += 16_667;
+            rtp += 1500;
+        }
+        // Back to the steady delay within a second.
+        assert!(last <= now - 16_667 + 1_100);
     }
 
     #[test]
