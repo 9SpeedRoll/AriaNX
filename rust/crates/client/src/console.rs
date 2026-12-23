@@ -398,6 +398,12 @@ impl Console {
         &self.browser
     }
 
+    /// See [`Browser::row_kinds`].
+    pub fn row_kinds(&self) -> Vec<&'static str> {
+        let (apps, wol) = (self.apps.as_deref(), self.wol.as_ref());
+        self.browser.row_kinds(model(&self.library, apps, wol))
+    }
+
     pub fn take_action(&mut self) -> Option<Action> {
         self.action.take()
     }

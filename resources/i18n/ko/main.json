@@ -203,8 +203,8 @@
         "host_device_windows": "Windows",
         "host_device_macos": "macOS",
         "host_device_linux": "Linux",
-        "swap_ui_ab": "UI용 / (A/B) 교체",
-        "swap_ui_xy": "UI용 / (X/Y) 교체"
+        "swap_ui_ab": "UI용 / (A/B) 교체",
+        "swap_ui_xy": "UI용 / (X/Y) 교체"
     },
     "streaming": {
         "connection": "연결",

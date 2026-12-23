@@ -535,6 +535,42 @@ impl Browser {
         self.limit = PAGE_SIZE;
     }
 
+    /// What each row does, for clients that draw icons. Labels are translated,
+    /// so they cannot identify a row. Applications have an empty kind.
+    pub fn row_kinds(&self, model: Model<'_>) -> Vec<&'static str> {
+        self.rows(model)
+            .iter()
+            .map(|row| match row {
+                Row::Host(_) | Row::Candidate(_) => "pc",
+                Row::Favorite(..) | Row::App(_) => "",
+                Row::Manual => "pc",
+                Row::Discover | Row::Subnet(_) => "scan",
+                Row::Import | Row::ImportSettings(_) => "import",
+                Row::Connect => "connect",
+                Row::Addresses | Row::Address(_) => "addresses",
+                Row::Endpoint(action, _) => match action {
+                    EndpointAction::Add => "add",
+                    EndpointAction::Edit | EndpointAction::Label => "rename",
+                    EndpointAction::Test => "check",
+                    EndpointAction::Up => "up",
+                    EndpointAction::Down => "down",
+                    EndpointAction::Remove => "delete",
+                },
+                Row::CombinationTest | Row::CheckHost => "check",
+                Row::Pair => "pair",
+                Row::ImportIdentity(_) => "identity",
+                Row::Wake | Row::WakeMac => "wake",
+                Row::Rename => "rename",
+                Row::Delete => "delete",
+                Row::Profile => "profile",
+                Row::Manage => "manage",
+                Row::More(_) => "load",
+                Row::Web => "web",
+                Row::Disconnect => "disconnect",
+            })
+            .collect()
+    }
+
     fn rows<'a>(&self, model: Model<'a>) -> Vec<Row<'a>> {
         match self.page {
             Page::Hosts => (0..model.hosts.list().len()).map(Row::Host).collect(),

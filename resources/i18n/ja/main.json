@@ -203,8 +203,8 @@
         "host_device_windows": "Windows",
         "host_device_macos": "macOS",
         "host_device_linux": "Linux",
-        "swap_ui_ab": "UI の / (A/B) を入替",
-        "swap_ui_xy": "UI の / (X/Y) を入替"
+        "swap_ui_ab": "UI の / (A/B) を入替",
+        "swap_ui_xy": "UI の / (X/Y) を入替"
     },
     "streaming": {
         "connection": "接続",
