@@ -23,6 +23,7 @@ struct Run {
 
 #[derive(Default)]
 struct Trace {
+    network: network::Capture,
     decoded: Vec<[i64; 6]>,
     presented: Vec<[i64; 9]>,
 }
@@ -125,12 +126,14 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             c.since = Some(now);
             c.trace.decoded.reserve(2048);
             c.trace.presented.reserve(2048);
+            c.trace.network.sync(true, 4096);
             c.benchmark.start(fps);
             self.model.comparison_status = c.status(0);
             c.benchmark.tick(now, Some(snapshot));
             return;
         }
         c.benchmark.tick(now, Some(snapshot));
+        c.trace.network.drain(elapsed >= CAPTURE);
         if elapsed < CAPTURE {
             return;
         }
@@ -180,11 +183,13 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
     write!(
         file,
         r#"{{"version":{},"route_sample":{},"warmup_ms":{WARMUP},"capture_ms":{CAPTURE},
+"network_columns":{},
 "decoded_columns":["frame","receive_us","enqueue_us","submitted_us","decoded_us","depth_before_push"],
 "presented_columns":["frame","assembled_us","decoded_us","selected_us","presented_us","acquire_us","fence_us","present_us","menu_open"],
 "runs":["#,
         serde_json::to_string(version)?,
-        serde_json::to_string(&route)?
+        serde_json::to_string(&route)?,
+        serde_json::to_string(&network::COLUMNS)?
     )?;
     for (i, mut run) in runs.into_iter().enumerate() {
         run.report.summary = run.samples.snapshot();
@@ -222,6 +227,12 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
         serde_json::to_writer(&mut file, &run.trace.decoded)?;
         file.write_all(br#","presented":"#)?;
         serde_json::to_writer(&mut file, frames)?;
+        write!(
+            file,
+            r#","network_dropped_rows":{},"network_frames":"#,
+            run.trace.network.dropped
+        )?;
+        serde_json::to_writer(&mut file, run.trace.network.rows.as_ref())?;
         file.write_all(b"}")?;
     }
     file.write_all(b"]}")?;

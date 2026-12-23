@@ -579,8 +579,8 @@
         "host_device_windows": "Windows",
         "host_device_macos": "macOS",
         "host_device_linux": "Linux",
-        "swap_ui_ab": "Inverser / (A/B) dans l'interface",
-        "swap_ui_xy": "Inverser / (X/Y) dans l'interface"
+        "swap_ui_ab": "Inverser / (A/B) dans l'interface",
+        "swap_ui_xy": "Inverser / (X/Y) dans l'interface"
     },
     "streaming": {
         "connection": "Connexion",

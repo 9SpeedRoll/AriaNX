@@ -30,14 +30,24 @@ pub fn safe_stem(requested: &str) -> String {
 
 impl Report {
     pub fn save_in(&self, working_dir: impl AsRef<Path>) -> io::Result<ExportPaths> {
+        self.save_in_with_json(working_dir, |path| fs::write(path, self.to_json()))
+    }
+
+    /// Keep the paired JSON/CSV transaction for platform-specific JSON extensions.
+    pub fn save_in_with_json(
+        &self,
+        working_dir: impl AsRef<Path>,
+        write_json: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<ExportPaths> {
         let epoch = self
             .captured_at
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        self.save(
+        self.save_with_json(
             working_dir.as_ref().join("benchmarks"),
             &format!("benchmark_{epoch}"),
+            write_json,
         )
     }
 
@@ -45,6 +55,15 @@ impl Report {
     /// rename restores the prior JSON. A failed rollback leaves its backup
     /// in the staging directory for recovery.
     pub fn save(&self, directory: impl AsRef<Path>, requested: &str) -> io::Result<ExportPaths> {
+        self.save_with_json(directory, requested, |path| fs::write(path, self.to_json()))
+    }
+
+    fn save_with_json(
+        &self,
+        directory: impl AsRef<Path>,
+        requested: &str,
+        write_json: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<ExportPaths> {
         let directory = directory.as_ref();
         fs::create_dir_all(directory)?;
         let stem = safe_stem(requested);
@@ -58,7 +77,7 @@ impl Report {
         let csv = staging.join("new.csv");
         let backup = staging.join("previous.json");
         let result = (|| {
-            fs::write(&json, self.to_json())?;
+            write_json(&json)?;
             fs::write(&csv, csv_header() + &self.to_csv_row())?;
             let prior = match fs::symlink_metadata(&paths.json) {
                 Ok(meta) if meta.is_file() => {

@@ -1,0 +1,37 @@
+--- a/src/RtpVideoQueue.c
++++ b/src/RtpVideoQueue.c
+@@ -6,3 +6,4 @@
+ #include "video_loss.h"
++#include "network_trace.h"
+
+ static AriaSequence sequenceWindow;
+@@ -812,4 +813,6 @@
+
++        if (fecCurrentBlockNumber == 0)
++            netBegin(queue->currentFrameNumber, queue->bufferFirstRecvTimeUs);
+         ariaObserveBlock(queue);
+         queue->stats.packetCountVideo += queue->bufferDataPackets;
+         queue->stats.packetCountFec += queue->bufferParityPackets;
+@@ -875,4 +878,12 @@
+         // this will fail and we'll keep waiting.
++        // Sample only packets that can finish a block. No clocks outside captures.
++        uint64_t last = netFrame.session && queue->pendingFecBlockList.count >= queue->bufferDataPackets
++                      ? PltGetMicroseconds() : 0;
+         if (reconstructFrame(queue) == 0) {
++            if (last) {
++                uint64_t recovery = queue->receivedDataPackets < queue->bufferDataPackets
++                                  ? PltGetMicroseconds() - last : 0;
++                netBlock(queue->bufferDataPackets, queue->receivedDataPackets, last, recovery);
++            }
+             ariaBlock(queue, true);
+             // Stage the complete FEC block for use once reassembly is complete
+--- a/src/VideoDepacketizer.c
++++ b/src/VideoDepacketizer.c
+@@ -490,4 +490,7 @@
+             qdu->decodeUnit.rtpTimestamp = firstPacketRtpTimestamp;
+             qdu->decodeUnit.enqueueTimeUs = PltGetMicroseconds();
++            extern void ariaNetworkAssembled(uint32_t, uint32_t, uint16_t, uint64_t);
++            ariaNetworkAssembled(frameNumber, firstPacketRtpTimestamp, frameHostProcessingLatency,
++                                 qdu->decodeUnit.enqueueTimeUs);
+
+             // These might be wrong for a few frames during a transition between SDR and HDR,

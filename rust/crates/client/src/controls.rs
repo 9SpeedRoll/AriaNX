@@ -44,6 +44,7 @@ use std::{
 mod comparison;
 mod history;
 mod jobs;
+mod network;
 mod keyboard;
 mod view;
 use jobs::Job;
@@ -104,6 +105,7 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     wait_neutral: bool,
     outcome: Outcome,
     view: view::View,
+    network: network::Capture,
     comparison: Option<comparison::Comparison>,
     worker: Option<(Job, JoinHandle<Result<String>>)>,
     home: Option<PathBuf>,
@@ -163,6 +165,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             outcome: Outcome::Continue,
             view: Default::default(),
             decoded_video: None,
+            network: Default::default(),
             comparison: None,
             worker: None,
             home: None,
@@ -337,6 +340,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         link: bench::Link,
     ) {
         self.decoded_video = snapshot.decoded_video;
+        self.network.drain(false);
         self.model.benchmark.tick(now, Some(snapshot));
         if self.comparison.is_some() {
             self.advance_comparison(now, snapshot, runtime);
@@ -653,6 +657,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         q: &impl Queue,
         now: u64,
     ) {
+        // Start/stop actions change the model even when no effects are emitted.
+        self.network.sync(self.model.benchmark.running(), 16384);
         for effect in effects {
             match effect {
                 Effect::ReleaseInput => {

@@ -1679,6 +1679,10 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     r.open();
     r.menu.model.select_tab(Page::Performance);
     r.activate(Action::StartBenchmark);
+    std::sync::Arc::get_mut(&mut r.menu.network.rows)
+        .unwrap()
+        .push([42, 9000, 500, 101, 199, 209, 6, 1, 4]);
+    r.menu.network.dropped = 2;
     r.press(B);
     let mut snapshot = StreamSnapshot::default();
     snapshot.pipeline.first_present = Some(Duration::ZERO);
@@ -1702,6 +1706,17 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
         .map(|e| e.unwrap().path())
         .collect::<Vec<_>>();
     assert_eq!(files.len(), 2);
+    let json = files
+        .iter()
+        .find(|f| f.extension().unwrap() == "json")
+        .unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
+    assert_eq!(data["network_columns"], serde_json::json!(network::COLUMNS));
+    assert_eq!(
+        data["network_frames"],
+        serde_json::json!([[42, 9000, 500, 101, 199, 209, 6, 1, 4]])
+    );
+    assert_eq!(data["network_dropped_rows"], 2);
     r.activate(Action::ResetBenchmark);
     r.activate(Action::BenchmarkHistory);
     r.wait_job();
@@ -1856,6 +1871,11 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
     let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let runs = data["runs"].as_array().unwrap();
     assert_eq!(runs.len(), 4);
+    assert_eq!(data["network_columns"], serde_json::json!(network::COLUMNS));
+    for run in runs {
+        assert_eq!(run["network_frames"], serde_json::json!([]));
+        assert_eq!(run["network_dropped_rows"], 0);
+    }
     for (i, (run, mode)) in runs
         .iter()
         .zip(artemis_settings::PacingPreset::ALL)
