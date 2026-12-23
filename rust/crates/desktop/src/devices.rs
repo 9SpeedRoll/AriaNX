@@ -153,8 +153,9 @@ impl Devices {
                 self.wheel[0] += x;
                 self.wheel[1] += y;
             }
-            Event::Button(i @ 1..=3, down) => {
-                let mask = [1, 4, 2][i as usize - 1];
+            Event::Button(i @ 1..=5, down) => {
+                // SDL order: left, middle, right, back, forward.
+                let mask = [1, 4, 2, 16, 8][i as usize - 1];
                 if down {
                     self.buttons |= mask
                 } else {

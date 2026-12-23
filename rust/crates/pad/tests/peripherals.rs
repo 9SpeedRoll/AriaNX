@@ -839,6 +839,29 @@ fn short_mouse_drag_and_release_keep_their_motion_and_wheel_order() {
 }
 
 #[test]
+fn side_buttons_send_back_and_forward_and_release_on_pause() {
+    let mut p = Pads::new(Fake::default());
+    let mut opts = native();
+    // Swapping left and right leaves the side buttons alone.
+    opts.touch.mouse.swap_buttons = true;
+    p.peripherals.previous_count = 1;
+    p.peripherals.previous[0].buttons = 16; // libnx Back
+    p.peripherals.buttons = 8; // libnx Forward
+    assert_eq!(
+        submit(&mut p, &opts).0,
+        [mouse(4, true), mouse(4, false), mouse(5, true)]
+    );
+    p.peripherals.previous_count = 0;
+    assert!(submit(&mut p, &opts).0.is_empty());
+    let mut sent = Vec::new();
+    assert!(p.pause(|packet| {
+        sent.push(packet);
+        true
+    }));
+    assert!(sent.contains(&mouse(5, false)));
+}
+
+#[test]
 fn mouse_history_releases_on_menu_and_ignores_menu_clicks_on_resume() {
     let mut p = Pads::new(Fake::default());
     p.peripherals.previous_count = 1;

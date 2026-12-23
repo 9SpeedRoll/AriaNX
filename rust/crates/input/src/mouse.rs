@@ -6,6 +6,10 @@ pub enum MouseButton {
     Left = 1,
     Middle = 2,
     Right = 3,
+    /// Back.
+    X1 = 4,
+    /// Forward.
+    X2 = 5,
 }
 
 const BUTTONS: [MouseButton; 3] = [MouseButton::Left, MouseButton::Middle, MouseButton::Right];
@@ -52,6 +56,7 @@ enum WheelAxis {
 #[derive(Default)]
 pub struct Mouse {
     held: [bool; 3],
+    side: [bool; 2],
     raw_left: bool,
     mouse_and_pad: [bool; 3],
     touch: Option<MouseButton>,
@@ -88,6 +93,25 @@ impl Mouse {
                 pressed: down[i],
             }) {
                 self.held[i] = down[i];
+            } else {
+                ok = false;
+            }
+        }
+        ok
+    }
+
+    /// Physical back and forward buttons. Nothing remaps or emulates them.
+    pub fn side_buttons(&mut self, down: [bool; 2], mut send: impl FnMut(Event) -> bool) -> bool {
+        let mut ok = true;
+        for (i, button) in [MouseButton::X1, MouseButton::X2].into_iter().enumerate() {
+            if self.side[i] == down[i] {
+                continue;
+            }
+            if send(Event::MouseButton {
+                button,
+                pressed: down[i],
+            }) {
+                self.side[i] = down[i];
             } else {
                 ok = false;
             }
@@ -317,12 +341,14 @@ impl Mouse {
         ok
     }
 
-    pub fn release_all(&mut self, send: impl FnMut(Event) -> bool) -> bool {
+    pub fn release_all(&mut self, mut send: impl FnMut(Event) -> bool) -> bool {
         self.touch = None;
         self.tap_until = None;
-        let ok = self.buttons([false; 3], send);
+        let mut ok = self.buttons([false; 3], &mut send);
+        ok &= self.side_buttons([false; 2], send);
         *self = Self {
             held: self.held,
+            side: self.side,
             ..Self::default()
         };
         ok

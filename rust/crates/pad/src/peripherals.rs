@@ -53,7 +53,7 @@ pub struct MouseRun {
 }
 
 /// Current contacts and final mouse run, plus chronological HID history.
-/// Buttons use the libnx bitmask (left 1, right 2, middle 4).
+/// Buttons use the libnx bitmask (left 1, right 2, middle 4, forward 8, back 16).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Peripherals {
@@ -449,6 +449,9 @@ impl<B: Backend> Pads<B> {
             let mut run = |sample: MouseRun, pad| {
                 let physical = [1, 4, 2].map(|bit| sample.buttons & bit != 0);
                 ok &= mouse.stream(physical, pad, ctx.mouse, now_ms, &mut emit);
+                // libnx: back is bit 4 (16), forward is bit 3 (8).
+                let side = [16, 8].map(|bit| sample.buttons & bit != 0);
+                ok &= mouse.side_buttons(side, &mut emit);
                 if ctx.mouse.speed_percent == MouseSettings::DEFAULT_SPEED_PERCENT {
                     let [x, y] = (options.rotate)(sample.movement.map(|v| v as f32));
                     ok &= mouse.move_counts(x as i32, y as i32, &mut emit);
