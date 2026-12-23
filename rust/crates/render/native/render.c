@@ -104,7 +104,9 @@ typedef struct {
     DkImageRect rect;
 } Surface;
 
-enum { SLOTS = 2, CACHE_SIZE = 8 };
+// One entry per decoder surface in rotation: up to 16 references plus queued
+// and displayed pictures. Fewer would recreate a memory block on every frame.
+enum { SLOTS = 2, CACHE_SIZE = 40 };
 typedef struct {
     DkMemBlock block;
     AVBufferRef *map_ref;
