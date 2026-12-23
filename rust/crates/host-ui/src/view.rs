@@ -171,8 +171,8 @@ impl Browser {
             Page::Discovery => "A Add selected host    X Add addresses    Y Scan again    B Back\n",
             Page::HostOptions if self.addresses => "A Select    B Back\n",
             Page::HostOptions => "A Select    B Back    ZL Check host\nR New profile    Y Edit    L Rename    X Delete profile\n",
-            Page::Applications => "A Select    Y Refresh    X Favorite    L Search    - Quit running app\nR Manage profiles    Left/Right Tabs    B Disconnect\n",
-            Page::HostSettings => "A Select    Left/Right Tabs    B Applications\nR New profile    Y Edit    L Rename    X Delete profile\n",
+            Page::Applications => "A Select    Y Refresh    X Favorite    ZL Search    - Quit running app\nZR Manage profiles    L/R Tabs    B Disconnect\n",
+            Page::HostSettings => "A Select    L/R Tabs    B Applications\nZR New profile    Y Edit    ZL Rename    X Delete profile\n",
         });
         if !self.notice.is_empty() {
             let _ = writeln!(text, "\n{}", self.notice);

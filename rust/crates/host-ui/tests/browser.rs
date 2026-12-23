@@ -317,7 +317,17 @@ fn apps_grid_left_edge_yields_to_sidebar_and_modal_back_keeps_the_session() {
     let m = f.model();
     let mut ui = Browser::default();
     ui.connected(0);
-    assert_eq!(pad(&mut ui, L, m), Some(Effect::Search));
+    assert_eq!(pad(&mut ui, ZL, m), Some(Effect::Search));
+    // L and R switch the connected tabs, and never open an action.
+    for (key, page) in [
+        (R, Page::HostSettings),
+        (R, Page::Applications),
+        (L, Page::HostSettings),
+        (L, Page::Applications),
+    ] {
+        assert_eq!(pad(&mut ui, key, m), None);
+        assert_eq!(ui.page(), page);
+    }
     for (key, selected) in [(RIGHT, 2), (LEFT << 8, 1)] {
         assert_eq!(pad(&mut ui, key, m), None);
         assert_eq!(ui.display(m, "").selected, selected);
@@ -675,7 +685,7 @@ fn favorites_search_paging_and_apollo_order() {
     assert_eq!(ui.page(), Page::Applications);
     assert!(ui.render(f.model()).contains("Stream profile"));
     assert_eq!(ui.input(Y, f.model()), Some(Effect::Refresh(0)));
-    assert_eq!(ui.input(L, f.model()), Some(Effect::Search));
+    assert_eq!(ui.input(ZL, f.model()), Some(Effect::Search));
     ui.search("Title 04");
     assert_eq!(
         ui.input(X, f.model()),
@@ -866,7 +876,7 @@ fn profile_picker_and_management_remain_host_scoped() {
     let action = |action| Some(Effect::Profile { host: 0, action });
     ui.input(UP, f.model());
     assert_eq!(ui.input(A, f.model()), action(ProfileAction::Pick));
-    ui.input(ZR, f.model());
+    ui.input(R, f.model());
     assert_eq!(ui.page(), Page::HostSettings);
     assert_eq!(ui.input(Y, f.model()), action(ProfileAction::New));
     assert_eq!(ui.input(X, f.model()), None);
@@ -880,8 +890,8 @@ fn profile_picker_and_management_remain_host_scoped() {
     assert!(ui.render(m).contains("Handheld"));
     assert_eq!(ui.input(A, m), action(ProfileAction::Pick));
     assert_eq!(ui.input(Y, m), action(ProfileAction::Edit));
-    assert_eq!(ui.input(R, m), action(ProfileAction::New));
-    assert_eq!(ui.input(L, m), action(ProfileAction::Rename));
+    assert_eq!(ui.input(ZR, m), action(ProfileAction::New));
+    assert_eq!(ui.input(ZL, m), action(ProfileAction::Rename));
     ui.input(X, m);
     assert_eq!(ui.input(A, m), action(ProfileAction::Delete));
     ui.input(DOWN, m);
@@ -996,7 +1006,7 @@ fn confirmation_checks_stable_identity_and_game_uuid() {
     let mut ui = Browser::default();
     ui.connected(0);
     assert_eq!(
-        ui.input(R, f.model()),
+        ui.input(ZR, f.model()),
         Some(Effect::Profile {
             host: 0,
             action: ProfileAction::Manage

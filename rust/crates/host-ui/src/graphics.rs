@@ -49,17 +49,17 @@ fn sidebar(page: Page) -> &'static [(&'static str, u64)] {
         ],
         Page::Applications => &[
             ("Applications", 0),
-            ("Host settings", ZR),
+            ("Host settings", R),
             ("Refresh", Y),
-            ("Search", L),
-            ("Manage profiles", R),
+            ("Search", ZL),
+            ("Manage profiles", ZR),
         ],
         Page::HostSettings => &[
-            ("Applications", ZL),
+            ("Applications", L),
             ("Host settings", 0),
-            ("New profile", R),
+            ("New profile", ZR),
             ("Edit profile", Y),
-            ("Rename profile", L),
+            ("Rename profile", ZL),
             ("Delete profile", X),
         ],
     }
@@ -474,6 +474,11 @@ impl Browser {
             let from = self.sidebar_focus.unwrap_or(current_tab);
             let next = (from + if keys == L { count - 1 } else { 1 }) % count;
             return self.touch(Action::Tab(next), model);
+        }
+        // The connected tabs switch from the content and from the sidebar.
+        if matches!(self.page, Page::Applications | Page::HostSettings) && matches!(keys, L | R) {
+            self.sidebar_focus = None;
+            return self.input(keys, model);
         }
         if keys & B != 0 && self.main_tabs.is_some() {
             return self.root_back(current_tab);

@@ -3327,7 +3327,7 @@ mod tests {
         };
         assert_eq!(app.name, "Desktop");
         assert_eq!(profile.name, "App profile");
-        ui.input(L).unwrap();
+        ui.input(artemis_host_ui::keys::ZL).unwrap();
         ui.take_action();
         ui.text(Some("Desk")).unwrap();
         ui.input(A).unwrap();
@@ -3466,7 +3466,7 @@ mod tests {
                 })
                 .unwrap();
             cached.pending.as_mut().unwrap().reload = Reload::Manual;
-            cached.input(L).unwrap();
+            cached.input(artemis_host_ui::keys::ZL).unwrap();
             assert!(matches!(
                 cached.take_action(),
                 Some(Action::Keyboard { .. })

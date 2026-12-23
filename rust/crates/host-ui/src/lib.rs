@@ -1122,7 +1122,7 @@ impl Browser {
             }
         }
         if connected {
-            if keys & (LEFT | ZL | RIGHT | ZR) != 0 {
+            if keys & (LEFT | L | RIGHT | R) != 0 {
                 let next = if self.page == Page::Applications {
                     Page::HostSettings
                 } else {
@@ -1163,10 +1163,10 @@ impl Browser {
             if keys & Y != 0 {
                 return Some(Effect::Refresh(self.host));
             }
-            if keys & L != 0 {
+            if keys & ZL != 0 {
                 return Some(Effect::Search);
             }
-            if keys & R != 0 {
+            if keys & ZR != 0 {
                 return self.profile(model, ProfileAction::Manage);
             }
             if let Row::App(app) = row {
@@ -1192,10 +1192,16 @@ impl Browser {
             if self.page == Page::HostOptions && keys & ZL != 0 {
                 return Some(Effect::CheckHost(self.host));
             }
-            if self.switch_picker && keys & (L | R | X | Y) != 0 {
+            if self.switch_picker && keys & (L | R | ZL | ZR | X | Y) != 0 {
                 return None;
             }
-            if keys & R != 0 {
+            // L and R switch tabs once connected, so these move to ZL and ZR.
+            let (new, rename) = if self.page == Page::HostSettings {
+                (ZR, ZL)
+            } else {
+                (R, L)
+            };
+            if keys & new != 0 {
                 return self.profile(model, ProfileAction::New);
             }
             if keys & Y != 0 {
@@ -1204,7 +1210,7 @@ impl Browser {
             if keys & X != 0 {
                 return self.profile(model, ProfileAction::Delete);
             }
-            if keys & L != 0 {
+            if keys & rename != 0 {
                 return self.profile(model, ProfileAction::Rename);
             }
         }

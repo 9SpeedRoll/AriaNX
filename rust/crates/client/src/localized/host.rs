@@ -347,7 +347,11 @@ pub fn host_console(c: &Catalog, b: &Browser, m: Model<'_>, ansi: bool) -> Strin
         } else if line.starts_with("Search  ") || line.starts_with("Running  ") {
             let (key, text) = line.split_once("  ").unwrap();
             format!("{}  {text}", c.frontend(key))
-        } else if line.starts_with("A ") || line.starts_with("- ") || line.starts_with("R ") {
+        } else if line.starts_with("A ")
+            || line.starts_with("- ")
+            || line.starts_with("R ")
+            || line.starts_with("ZR ")
+        {
             in_footer = true;
             hints(c, line)
         } else if in_footer || line.is_empty() {
