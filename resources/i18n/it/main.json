@@ -203,8 +203,8 @@
         "host_device_windows": "Windows",
         "host_device_macos": "macOS",
         "host_device_linux": "Linux",
-        "swap_ui_ab": "Inverti / (A/B) per l'UI",
-        "swap_ui_xy": "Inverti / (X/Y) per l'UI"
+        "swap_ui_ab": "Inverti / (A/B) per l'UI",
+        "swap_ui_xy": "Inverti / (X/Y) per l'UI"
     },
     "streaming": {
         "connection": "Connessione",

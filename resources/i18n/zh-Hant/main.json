@@ -203,8 +203,8 @@
         "host_device_windows": "Windows",
         "host_device_macos": "macOS",
         "host_device_linux": "Linux",
-        "swap_ui_ab": "在介面中對調 /（A/B）",
-        "swap_ui_xy": "在介面中對調 /（X/Y）"
+        "swap_ui_ab": "在介面中對調 /（A/B）",
+        "swap_ui_xy": "在介面中對調 /（X/Y）"
     },
     "streaming": {
         "connection": "連接選項",
