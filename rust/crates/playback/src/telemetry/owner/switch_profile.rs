@@ -5,6 +5,7 @@ mod parity;
 mod rates;
 mod resume;
 mod selection;
+mod study;
 mod thresholds;
 mod tunnel;
 use nudge::Recovery;
@@ -206,7 +207,8 @@ fn trial(
     }
     // The default Switch build uses a fixed Smooth reserve.
     let mut frames = FrameQueue::new(3, 60, owner.pacing)
-        .with_adaptive_reserve(adaptive && policy != Recovery::Observe);
+        .with_adaptive_reserve(adaptive && policy != Recovery::Observe)
+        .with_empty_reserve(true);
     let mut cursor = 0;
     let mut available = Duration::ZERO;
     let mut last = None;
@@ -376,6 +378,7 @@ fn trial(
             }
             reserved = false;
             latency.push((available - t.network_complete).as_secs_f64() * 1000.);
+            study::shown(id, available);
             if let Some(prev) = last {
                 let dt: Duration = available - prev;
                 gaps.push(dt.as_secs_f64() * 1000.);

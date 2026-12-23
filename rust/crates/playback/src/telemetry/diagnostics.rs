@@ -220,6 +220,9 @@ impl Metrics {
         if let Some(poor) = self.connection_poor {
             write!(f, " link_poor={poor}")?;
         }
+        if self.queued_loss_warnings > 0 {
+            write!(f, " queued_loss={}", self.queued_loss_warnings)?;
+        }
         if let Some(network) = self.network {
             if let Some(rtt) = network.round_trip {
                 write!(f, " rtt={}ms rttvar={}ms", rtt.ms, rtt.variance_ms)?;

@@ -13,6 +13,7 @@ pub use flow::Stage;
 mod fresh;
 mod graph;
 mod loss;
+mod warning;
 
 const POINTS: usize = 30;
 type Color = [u8; 4];
@@ -95,6 +96,7 @@ pub struct Hud {
     fresh: fresh::History,
     log: crate::debug_view::DebugView,
     comparison: comparison::Banner,
+    warning: warning::Banner,
     stats_visible: bool,
     fps_badge: Option<Badge>,
     fps_position: u8,
@@ -116,6 +118,7 @@ pub struct Hud {
     dirty: bool,
     history: VecDeque<[f32; 3]>,
     target_fps: i32,
+    bitrate_kbps: i32,
     stream_label: String,
     results: Option<std::sync::Arc<artemis_overlay::ResultPage>>,
     stream_key: Option<(Option<artemis_benchmark::DecodedVideo>, i32, i32)>,
@@ -157,6 +160,10 @@ impl Hud {
             self.jitter_since = None;
         }
         self.recent.observe(now_ms, metrics);
+        self.warning.observe(
+            metrics.queued_loss_warnings,
+            metrics.connection_poor == Some(true),
+        );
         if let Some([received, decoded, shown]) = self.recent.fps {
             next.snapshot.decode.received_fps = received;
             next.snapshot.decode.decoded_fps = decoded;
@@ -232,6 +239,11 @@ impl Hud {
         // Never spend a display slot redrawing a retained frame for a countdown tick.
         let banner_changed = (fresh || !overlay.comparison_status.running())
             && self.comparison.update(overlay.comparison_status, now);
+        let warned = self.warning.visible();
+        let warning_changed = fresh
+            && self
+                .warning
+                .update(now, overlay.comparison_status.running());
         let live = overlay.live();
         // Reuse the dashboard window. The full debug panel already includes FPS.
         let enabled = overlay.page() == Page::Closed && live.show_fps && !live.debug;
@@ -252,7 +264,11 @@ impl Hud {
         let next = match overlay.page() {
             Page::Performance => View::Performance,
             Page::Closed
-                if badge.is_some() || live.debug || live.logs || self.comparison.visible() =>
+                if badge.is_some()
+                    || live.debug
+                    || live.logs
+                    || self.comparison.visible()
+                    || self.warning.visible() =>
             {
                 View::Debug(if (0..4).contains(&corner) { corner } else { 0 })
             }
@@ -278,12 +294,14 @@ impl Hud {
             || log_changed
             || changed
             || (was_visible && !self.comparison.visible())
+            || (warned && !self.warning.visible())
         {
             // Otherwise disabling just one panel can leave stale pixels in
             // the shared transparent frame. Both panels can move together.
             self.anchor = None;
         }
         self.target_fps = live.profile.fps.max(1);
+        self.bitrate_kbps = live.profile.bitrate_kbps;
         if next == View::Performance || (matches!(next, View::Debug(_)) && live.debug) {
             let key = (
                 self.sample.snapshot.decoded_video,
@@ -327,6 +345,7 @@ impl Hud {
             View::Debug(_) => {
                 badge_changed
                     || banner_changed
+                    || warning_changed
                     || log_changed
                     || (dirty && (live.debug || live.logs))
             }
@@ -381,6 +400,14 @@ impl Hud {
                     &mut self.labels,
                     self.fps_badge.is_some() && self.fps_position == 1,
                 );
+                if !self.comparison.visible() {
+                    self.warning.draw(
+                        frame,
+                        &mut self.labels,
+                        self.bitrate_kbps,
+                        self.fps_badge.is_some() && self.fps_position == 1,
+                    );
+                }
                 Some(frame)
             }
             _ => menu.map(|f| &*f),
@@ -393,7 +420,7 @@ impl Hud {
             return None;
         };
         self.fps_badge?;
-        if self.log.enabled() || self.comparison.visible() {
+        if self.log.enabled() || self.comparison.visible() || self.warning.visible() {
             return None;
         }
         let width = self.mode.dimensions().0;

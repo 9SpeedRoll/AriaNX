@@ -11,8 +11,11 @@ pub use artemis_video::{
 };
 use std::time::{Duration, Instant};
 
+mod congestion;
 mod diagnostics;
 mod distribution;
+#[cfg(test)]
+mod scenarios;
 pub use artemis_benchmark::{DeviceReadings, Link, RuntimeMetadata};
 #[cfg(all(target_os = "horizon", target_arch = "aarch64"))]
 pub use diagnostics::capture_device;
@@ -88,12 +91,15 @@ pub struct Metrics {
     pub device: Option<DeviceReadings>,
     pub network: Option<NetworkReadings>,
     pub connection_poor: Option<bool>,
+    /// Rises when repeated loss follows queueing delay on the link.
+    pub queued_loss_warnings: u32,
     /// Missing frame numbers as a percentage of expected frames this window.
     pub frame_loss_percent: f64,
 }
 
 pub(super) struct Telemetry {
     epoch: Instant,
+    congestion: congestion::Congestion,
     delivery: artemis_video::delivery::Delivery,
     timings: Timings,
     decoder: DecoderStats,
@@ -115,6 +121,7 @@ impl Telemetry {
     pub(super) fn new() -> Self {
         Self {
             epoch: Instant::now(),
+            congestion: Default::default(),
             delivery: Default::default(),
             timings: Timings::default(),
             decoder: DecoderStats::default(),
@@ -138,6 +145,8 @@ impl Telemetry {
         self.decoder = DecoderStats::new(fps);
         self.metrics.network = None;
         self.metrics.connection_poor = None;
+        self.metrics.queued_loss_warnings = 0;
+        self.congestion = Default::default();
         self.metrics.snapshot.decode = Default::default();
         self.metrics.frame_loss_percent = 0.0;
         #[cfg(feature = "ffmpeg")]
@@ -170,6 +179,11 @@ impl Telemetry {
 
     pub(super) fn received(&mut self, unit: &mut Transport) {
         unit.submitted = self.epoch.elapsed();
+        if unit.enqueue_us != 0 {
+            self.metrics.queued_loss_warnings =
+                self.congestion
+                    .observe(unit.number, unit.rtp_timestamp, unit.enqueue_us);
+        }
         let first = Duration::from_micros(unit.receive_us);
         let ready = Duration::from_micros(unit.enqueue_us);
         let transport = (unit.enqueue_us != 0 && ready >= first).then_some((first, ready));
