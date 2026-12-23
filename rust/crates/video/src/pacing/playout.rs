@@ -8,7 +8,10 @@
 use std::time::Duration;
 
 /// Longest deliberate wait. Later pictures are shown on arrival.
-const CAP_US: i64 = 18_000;
+pub(super) const BALANCED_CAP: i64 = 18_000;
+/// Smooth trades delay for steadier spacing after network stalls. The measured
+/// margin stops at `BINS` ms; only the slow return after a late picture reaches this.
+pub(super) const SMOOTH_CAP: i64 = 60_000;
 /// Later than this is a stall, not jitter.
 const STALL_US: i64 = 100_000;
 /// Lateness that no allowed margin can hide. A stall must not leave the
@@ -28,6 +31,7 @@ pub(super) struct Playout {
     margin_us: i64,
     /// Delay of the last picture against its stream time.
     delay_us: i64,
+    cap: i64,
 }
 
 impl Default for Playout {
@@ -39,11 +43,19 @@ impl Default for Playout {
             late: [0; BINS],
             margin_us: 0,
             delay_us: 0,
+            cap: BALANCED_CAP,
         }
     }
 }
 
 impl Playout {
+    pub(super) fn new(cap: i64) -> Self {
+        Self {
+            cap,
+            ..Default::default()
+        }
+    }
+
     /// When to show a picture with this 90 kHz timestamp, ready at `ready`.
     pub(super) fn due(&mut self, rtp: u32, ready: Duration) -> Duration {
         let ready_us = ready.as_micros() as i64;
@@ -79,7 +91,7 @@ impl Playout {
                 spare -= self.late[cover];
                 cover -= 1;
             }
-            self.margin_us = ((cover as i64 + 1) * 1000).min(CAP_US);
+            self.margin_us = ((cover as i64 + 1) * 1000).min(self.cap);
         }
         let mut delay = offset.max(base + self.margin_us);
         // Play at most 1/64 faster than the stream while the delay shrinks.
@@ -87,7 +99,7 @@ impl Playout {
         let eased = self
             .delay_us
             .saturating_sub(step.max(0) * 100 / 9 / 64)
-            .min(offset + CAP_US);
+            .min(offset + self.cap);
         if self.delay_us - base < STALL_US {
             delay = delay.max(eased);
         }
@@ -106,7 +118,7 @@ mod tests {
 
     #[test]
     fn steady_delivery_waits_about_a_millisecond_and_jitter_raises_the_margin() {
-        let mut clock = Playout::default();
+        let mut clock = Playout::new(BALANCED_CAP);
         let mut now = 1_000_000;
         let mut rtp = u32::MAX - 40_000; // Wrap while running.
         for _ in 0..300 {
@@ -131,7 +143,7 @@ mod tests {
 
     #[test]
     fn a_rare_late_picture_eases_back_without_a_second_jolt() {
-        let mut clock = Playout::default();
+        let mut clock = Playout::new(BALANCED_CAP);
         let mut now = 1_000_000;
         let mut rtp = 0u32;
         let mut last = 0;
@@ -153,7 +165,7 @@ mod tests {
 
     #[test]
     fn a_stall_or_restarted_clock_never_leaves_pictures_waiting() {
-        let mut clock = Playout::default();
+        let mut clock = Playout::new(BALANCED_CAP);
         let mut now = 5_000_000;
         let mut rtp = 0u32;
         for _ in 0..300 {
@@ -164,14 +176,14 @@ mod tests {
         // One second is held back, then arrives in a burst.
         for i in 0..60 {
             let ready = now + 1_000_000 + i * 3_300;
-            assert!(clock.due(rtp, at(ready)) <= at(ready + CAP_US));
+            assert!(clock.due(rtp, at(ready)) <= at(ready + BALANCED_CAP));
             rtp += 1500;
         }
         now += 60 * 16_667 + 200_000;
         rtp += 12 * 1500;
         for _ in 0..30 {
             let due = clock.due(rtp, at(now));
-            assert!(due <= at(now + CAP_US));
+            assert!(due <= at(now + BALANCED_CAP));
             now += 16_667;
             rtp += 1500;
         }
@@ -179,7 +191,7 @@ mod tests {
         for jump in [5u32, u32::MAX / 3, u32::MAX / 2 + 9] {
             rtp = rtp.wrapping_add(jump);
             for _ in 0..200 {
-                assert!(clock.due(rtp, at(now)) <= at(now + CAP_US));
+                assert!(clock.due(rtp, at(now)) <= at(now + BALANCED_CAP));
                 now += 16_667;
                 rtp = rtp.wrapping_add(1500);
             }

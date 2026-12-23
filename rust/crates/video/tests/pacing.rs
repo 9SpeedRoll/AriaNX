@@ -551,3 +551,64 @@ fn tuning_switches_separate_spikes_smoothing_and_release() {
         assert_eq!(average.target_depth(), 2);
     }
 }
+
+const FRAME: Duration = Duration::from_nanos(16_666_667);
+
+fn smooth() -> FrameQueue<u32> {
+    FrameQueue::new(3, 60, Pacing::Adaptive).with_adaptive_reserve(true)
+}
+
+#[test]
+fn empty_reserve_shows_steady_pictures_on_arrival() {
+    let mut q = smooth().with_empty_reserve(true);
+    for i in 1..=600 {
+        q.push(i, FRAME * i, None);
+        let shown = q.draw(FRAME * i, None).map(|(id, _)| id);
+        assert_eq!(shown, Some(i));
+        assert_eq!(q.target_depth(), 0);
+    }
+}
+
+#[test]
+fn smooth_on_a_faster_screen_follows_stream_time() {
+    let mut q = FrameQueue::new(3, 60, Pacing::Adaptive)
+        .with_adaptive_reserve(true)
+        .with_playout(true);
+    assert!(q.has_playout());
+    // Every tenth picture is 30 ms late, more than Balanced will cover.
+    let mut ready = Duration::ZERO;
+    let arrivals: Vec<_> = (1..=900u32)
+        .map(|i| {
+            let late = Duration::from_millis(if i % 10 == 0 { 30 } else { 0 });
+            ready = ready.max(FRAME * i + late);
+            (i, ready)
+        })
+        .collect();
+    let (mut next, mut shown) = (0, Vec::new());
+    for step in 0..151_000u32 {
+        let now = Duration::from_micros(100) * step;
+        while arrivals.get(next).is_some_and(|a| a.1 <= now) {
+            let (i, at) = arrivals[next];
+            q.push_stamped(i, at, None, Arrival::Unknown, Some(i * 1500));
+            next += 1;
+        }
+        if q.playout_due().is_some_and(|due| due <= now) {
+            if let Some((id, _)) = q.draw(now, None) {
+                shown.push((id, now));
+            }
+        }
+    }
+    for pair in shown.windows(2).filter(|p| p[0].0 > 300) {
+        let gap = pair[1].1 - pair[0].1;
+        assert!(pair[1].0 == pair[0].0 + 1, "{pair:?}");
+        assert!(gap.abs_diff(FRAME) < Duration::from_millis(1), "{pair:?}");
+    }
+    assert!(shown.len() > 880, "{}", shown.len());
+
+    // Without a stream time nothing is held.
+    let mut q = FrameQueue::new(3, 60, Pacing::Adaptive).with_playout(true);
+    q.push(1, FRAME, None);
+    assert_eq!(q.draw(FRAME, None).map(|(id, _)| id), Some(1));
+    assert!(q.draw(FRAME * 2, None).is_none());
+    assert!(!smooth().with_playout(false).has_playout());
+}

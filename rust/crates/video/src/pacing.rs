@@ -157,6 +157,10 @@ pub fn burst_capacity(depth: usize) -> usize {
 // refreshes of jitter before draining a tail, including at startup.
 const IDLE_TAIL: Duration = Duration::from_millis(50);
 const SOURCE_PAUSE: Duration = Duration::from_millis(100);
+// An adjusting reserve keeps its spare pictures after one this late, since
+// late pictures of that size tend to repeat.
+const BADLY_LATE: Duration = Duration::from_millis(50);
+const LATE_HOLD: Duration = Duration::from_secs(1);
 
 mod recovery;
 pub use recovery::StallRecovery;
@@ -212,10 +216,29 @@ impl<T> FrameQueue<T> {
         self
     }
 
+    /// Let an adjusting 60 fps reserve fall to no spare picture on a steady
+    /// network. Call after enabling the reserve.
+    pub fn with_empty_reserve(mut self, enabled: bool) -> Self {
+        if let Some(reserve) = self.reserve.as_mut().filter(|_| enabled && self.fps == 60) {
+            reserve.keeps_spare = false;
+            self.target = 0;
+        }
+        self
+    }
+
     /// Show pictures at their stream time instead of on arrival. Only for
-    /// Balanced on a screen that refreshes faster than the stream.
+    /// Balanced and Smooth on a screen that refreshes faster than the stream.
+    /// Smooth allows a longer wait, and the clock replaces its reserve.
     pub fn with_playout(mut self, enabled: bool) -> Self {
-        self.playout = (enabled && self.mode == Pacing::Balanced).then(Default::default);
+        let cap = match self.mode {
+            Pacing::Balanced => Some(playout::BALANCED_CAP),
+            Pacing::Adaptive => Some(playout::SMOOTH_CAP),
+            Pacing::LowLatency | Pacing::Extreme => None,
+        };
+        self.playout = cap.filter(|_| enabled).map(playout::Playout::new);
+        if self.playout.is_some() {
+            self.reserve = None;
+        }
         self
     }
 
@@ -348,6 +371,15 @@ impl<T> FrameQueue<T> {
             decode_done: now,
         });
         let deadline = match self.mode.policy().selection {
+            Selection::Credit if self.playout.is_some() => {
+                // Keep the arrival rate for diagnostics.
+                self.adaptive.arrivals.record(now, self.fps);
+                // Never hold a picture without a stream time.
+                match (&mut self.playout, rtp) {
+                    (Some(clock), Some(rtp)) => clock.due(rtp, now),
+                    _ => now,
+                }
+            }
             Selection::Credit => {
                 if let Some(reserve) = &mut self.reserve {
                     if reserve.transport.is_none() {
@@ -411,9 +443,9 @@ impl<T> FrameQueue<T> {
             }
             self.stats.overflow += excess as u64;
             match self.mode.policy().selection {
-                Selection::Credit => self.adaptive.reset(),
                 // Stream times stay valid after a burst.
-                Selection::Fresh { .. } if self.playout.is_some() => {}
+                _ if self.playout.is_some() => {}
+                Selection::Credit => self.adaptive.reset(),
                 Selection::Fresh { .. } => {
                     let step = nominal_ns(self.fps) as u64;
                     self.filter.seed(now, step as f64);
@@ -455,7 +487,7 @@ impl<T> FrameQueue<T> {
         self.burst = 0;
         let depth = self.queue.len();
         let due = match self.mode.policy().selection {
-            Selection::Fresh { .. } if self.playout.is_some() && depth > 0 => {
+            _ if self.playout.is_some() && depth > 0 => {
                 // After a stall several pictures are due. Show the newest.
                 let due = self.queue.iter().rposition(|f| f.deadline <= now);
                 let Some(due) = due else {
@@ -496,6 +528,7 @@ impl<T> FrameQueue<T> {
                     depth
                 }
             }
+            Selection::Credit if self.playout.is_some() => 0,
             Selection::Credit => {
                 self.adaptive.record_draw(now);
                 // A learned cadence can include intentional 24/30 fps
@@ -580,7 +613,7 @@ impl<T> FrameQueue<T> {
                 self.stats.empty += 1;
                 self.misses.get_or_insert((now, now)).1 = now;
             }
-            if self.mode.policy().uses_credit() {
+            if self.mode.policy().uses_credit() && self.playout.is_none() {
                 self.adaptive.reset();
             }
             return None;
@@ -600,7 +633,10 @@ impl<T> FrameQueue<T> {
                     now.saturating_sub(frame.timing.decode_done)
                         >= reserve.period * (self.target as u32 + 1)
                 });
-            if (std::mem::take(&mut reserve.trim) || behind) && depth > self.target + due {
+            if reserve.since_late >= LATE_HOLD
+                && (std::mem::take(&mut reserve.trim) || behind)
+                && depth > self.target + due
+            {
                 due += 1;
             }
         }
@@ -651,6 +687,8 @@ struct Reserve {
     last: Option<Duration>,
     stable: Duration,
     trim: bool,
+    keeps_spare: bool,
+    since_late: Duration,
 }
 
 impl Reserve {
@@ -662,6 +700,8 @@ impl Reserve {
             last: None,
             stable: Duration::ZERO,
             trim: false,
+            keeps_spare: true,
+            since_late: Duration::MAX,
         }
     }
 
@@ -681,10 +721,16 @@ impl Reserve {
     }
 
     fn adjust(&mut self, gap: Duration, error: Duration, target: &mut usize) {
+        self.since_late = if error >= BADLY_LATE {
+            Duration::ZERO
+        } else {
+            self.since_late.saturating_add(gap)
+        };
         let desired = if error >= self.period / 2 {
             2
         } else if error >= self.period / 4
-            || (self.transport.is_none()
+            || (self.keeps_spare
+                && self.transport.is_none()
                 && self.ceiling == 2
                 && self.period == Duration::from_nanos(16_666_667))
         {

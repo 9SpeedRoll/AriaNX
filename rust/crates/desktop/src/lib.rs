@@ -211,8 +211,9 @@ fn player(
     #[cfg(feature = "interactive")]
     let mut player = artemis_playback::Player::interactive(receiver, options)?;
     #[cfg(feature = "interactive")]
+    // Set ARIA_ADAPTIVE_RESERVE=0 to compare with a fixed Smooth reserve.
     player.set_adaptive_reserve(
-        std::env::var_os("ARIA_ADAPTIVE_RESERVE").as_deref() == Some(std::ffi::OsStr::new("1")),
+        std::env::var_os("ARIA_ADAPTIVE_RESERVE").as_deref() != Some(std::ffi::OsStr::new("0")),
     );
     #[cfg(not(feature = "interactive"))]
     let mut player = artemis_playback::Player::new(receiver, options);

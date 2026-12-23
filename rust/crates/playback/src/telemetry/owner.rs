@@ -189,6 +189,8 @@ impl Owner {
                 frames: FrameQueue::new(config.queue_depth.into(), config.fps, self.pacing)
                     .with_tuning(self.tuning)
                     .with_adaptive_reserve(self.adaptive_reserve)
+                    // Only the Switch schedule was measured without a spare.
+                    .with_empty_reserve(Platform::current() == Platform::Switch)
                     // Pictures spaced wider than a refresh never share one. At
                     // equal rates they would, so keep the older schedule there.
                     .with_playout(
@@ -1142,6 +1144,8 @@ mod tests {
             (true, Pacing::Balanced, 144, 120, true),
             (true, Pacing::Balanced, 144, 144, false),
             (true, Pacing::LowLatency, 144, 60, false),
+            (true, Pacing::Adaptive, 144, 60, true),
+            (true, Pacing::Adaptive, 60, 60, false),
             // Switch and the older desktop client never set interactive.
             (false, Pacing::Balanced, 144, 60, false),
             (false, Pacing::Balanced, 60, 30, false),
