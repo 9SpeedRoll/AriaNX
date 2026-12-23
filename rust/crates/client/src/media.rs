@@ -909,6 +909,7 @@ pub fn play(
                     run.observe_loss(run.elapsed(), metrics.missing_frames);
                 }
                 video.hud.observe(now, &metrics);
+                video.hud.raw_mouse(crate::raw_mouse::state());
                 if sysmodule {
                     video.hud.route = Some(
                         route

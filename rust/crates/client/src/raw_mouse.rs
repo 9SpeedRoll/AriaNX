@@ -1,11 +1,13 @@
 //! The optional raw USB mouse for one stream. Its native half is rawmouse.c.
 //! What happened is saved to usb-mouse.txt when the stream ends.
+use crate::hud::MouseCapture;
 use artemis_pad::{
     usb_mouse::{Layout, Merge},
     MouseSource, Peripherals,
 };
 use std::{
     path::PathBuf,
+    sync::atomic::{AtomicU8, Ordering},
     time::{Duration, Instant},
 };
 
@@ -14,6 +16,20 @@ const STALE: Duration = Duration::from_millis(100);
 /// The native queue. One read must be able to empty it, or old motion that was
 /// dropped as stale would be followed by the rest of the same backlog.
 const RING: usize = 1024;
+
+/// Read by the HUD. Zero is off, otherwise one more than the capture state.
+static STATE: AtomicU8 = AtomicU8::new(0);
+
+fn publish(state: Option<MouseCapture>) {
+    STATE.store(state.map_or(0, |s| s as u8 + 1), Ordering::Relaxed);
+}
+
+pub(crate) fn state() -> Option<MouseCapture> {
+    use MouseCapture::*;
+    [Waiting, Captured, Unsupported]
+        .get(usize::from(STATE.load(Ordering::Relaxed)).checked_sub(1)?)
+        .copied()
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -55,6 +71,7 @@ impl RawMouse {
     pub fn start(home: &std::path::Path) -> Option<Box<Self>> {
         // SAFETY: the owner stops the worker when dropped.
         unsafe { artemis_raw_mouse_start() }.then(|| {
+            publish(Some(MouseCapture::Waiting));
             Box::new(Self {
                 log: home.join("usb-mouse.txt"),
                 generation: 0,
@@ -87,6 +104,7 @@ impl MouseSource for RawMouse {
         if status.claimed == 0 {
             // The system mouse is in the frame. Forget any held raw button.
             self.merge = Merge::default();
+            publish(Some(MouseCapture::Waiting));
             return;
         }
         if status.generation != self.generation {
@@ -99,6 +117,10 @@ impl MouseSource for RawMouse {
             self.descriptor = bytes;
             self.merge = Merge::default();
         }
+        publish(Some(match self.layout {
+            Some(_) => MouseCapture::Captured,
+            None => MouseCapture::Unsupported,
+        }));
         let stale = self.read.elapsed() > STALE;
         self.read = Instant::now();
         // SAFETY: the shim writes at most the capacity given. One reader.
@@ -118,6 +140,7 @@ impl Drop for RawMouse {
     fn drop(&mut self) {
         // SAFETY: joins the worker, after which its records no longer change.
         unsafe { artemis_raw_mouse_stop() };
+        publish(None);
         let status = Self::status();
         let descriptor: String = self.descriptor.iter().map(|b| format!("{b:02x}")).collect();
         let text = format!(

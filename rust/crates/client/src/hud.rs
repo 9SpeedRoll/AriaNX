@@ -13,6 +13,9 @@ pub use flow::Stage;
 mod fresh;
 mod graph;
 mod loss;
+mod mouse;
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+pub(crate) use mouse::MouseCapture;
 mod warning;
 
 const POINTS: usize = 30;
@@ -97,6 +100,7 @@ pub struct Hud {
     log: crate::debug_view::DebugView,
     comparison: comparison::Banner,
     warning: warning::Banner,
+    mouse: mouse::Notice,
     stats_visible: bool,
     fps_badge: Option<Badge>,
     fps_position: u8,
@@ -182,6 +186,13 @@ impl Hud {
         self.dirty = true;
     }
 
+    /// `None` while the raw USB mouse is off.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    #[cfg_attr(not(target_os = "horizon"), allow(dead_code))]
+    pub(crate) fn raw_mouse(&mut self, state: Option<MouseCapture>) {
+        self.mouse.observe(state);
+    }
+
     /// Called on the existing telemetry tick, outside the presentation path.
     pub fn recover(
         &mut self,
@@ -244,6 +255,8 @@ impl Hud {
             && self
                 .warning
                 .update(now, overlay.comparison_status.running());
+        let noted = self.mouse.visible();
+        let note_changed = fresh && self.mouse.update(now, overlay.comparison_status.running());
         let live = overlay.live();
         // Reuse the dashboard window. The full debug panel already includes FPS.
         let enabled = overlay.page() == Page::Closed && live.show_fps && !live.debug;
@@ -268,7 +281,8 @@ impl Hud {
                     || live.debug
                     || live.logs
                     || self.comparison.visible()
-                    || self.warning.visible() =>
+                    || self.warning.visible()
+                    || self.mouse.visible() =>
             {
                 View::Debug(if (0..4).contains(&corner) { corner } else { 0 })
             }
@@ -295,6 +309,7 @@ impl Hud {
             || changed
             || (was_visible && !self.comparison.visible())
             || (warned && !self.warning.visible())
+            || (noted && !self.mouse.visible())
         {
             // Otherwise disabling just one panel can leave stale pixels in
             // the shared transparent frame. Both panels can move together.
@@ -346,6 +361,7 @@ impl Hud {
                 badge_changed
                     || banner_changed
                     || warning_changed
+                    || note_changed
                     || log_changed
                     || (dirty && (live.debug || live.logs))
             }
@@ -408,6 +424,11 @@ impl Hud {
                         self.fps_badge.is_some() && self.fps_position == 1,
                     );
                 }
+                self.mouse.draw(
+                    frame,
+                    &mut self.labels,
+                    self.fps_badge.is_some() && self.fps_position == 7,
+                );
                 Some(frame)
             }
             _ => menu.map(|f| &*f),
@@ -420,7 +441,11 @@ impl Hud {
             return None;
         };
         self.fps_badge?;
-        if self.log.enabled() || self.comparison.visible() || self.warning.visible() {
+        if self.log.enabled()
+            || self.comparison.visible()
+            || self.warning.visible()
+            || self.mouse.visible()
+        {
             return None;
         }
         let width = self.mode.dimensions().0;
