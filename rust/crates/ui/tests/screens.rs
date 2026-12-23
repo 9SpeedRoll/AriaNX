@@ -182,6 +182,7 @@ fn global_tabs_match_switch_defaults() {
             SwapAb,
             SwapXy,
             InputPolling,
+            RawUsbMouse,
             MappingLayout,
             DeadzoneLeft,
             DeadzoneRight,

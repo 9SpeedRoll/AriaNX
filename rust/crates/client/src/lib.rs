@@ -36,6 +36,8 @@ mod nav_repeat;
 pub mod pair;
 pub mod playing_input;
 pub mod preferences;
+#[cfg(all(target_os = "horizon", feature = "switch-media"))]
+mod raw_mouse;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 mod receive_timing;
 pub mod session;

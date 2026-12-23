@@ -267,6 +267,11 @@ impl<'a> SettingsPage<'a> {
                 options: vec![L("125 Hz"), L("250 Hz"), L("500 Hz"), Frontend("Uncapped")],
             },
         ));
+        rows.push(Row::new(
+            RawUsbMouse,
+            Frontend("Raw USB mouse (replug to capture)"),
+            Control::Toggle(g.raw_usb_mouse),
+        ));
         let mut layouts = stream::layouts(self.settings);
         layouts.push(K("settings/keys_mapping_create_new"));
         rows.push(Row::choice(
@@ -463,6 +468,7 @@ impl<'a> SettingsPage<'a> {
             (PreallocateFrames, Toggle(v)) => g.preallocate_frames = v,
             (Encryption, Toggle(v)) => g.stream_encryption = v,
             (InputPolling, Select(i)) => g.input_poll_hz = settings::INPUT_RATES[i],
+            (RawUsbMouse, Toggle(v)) => g.raw_usb_mouse = v,
             (HostOs, Select(i)) => g.host_device_os = OS[i],
             (MappingLayout, Select(i)) => {
                 if i == self.settings.mapping_layouts.len() + 2 {

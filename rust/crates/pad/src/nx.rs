@@ -23,7 +23,7 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Single owner, Send but not Sync. The UI opens and closes the shim.
 /// A scoped worker can borrow it exclusively while the UI presents.
-pub struct Libnx(PhantomData<Cell<()>>);
+pub struct Libnx(PhantomData<Cell<()>>, Option<Box<dyn crate::MouseSource>>);
 pub type SwitchPads = Pads<Libnx>;
 
 impl Pads<Libnx> {
@@ -39,7 +39,12 @@ impl Pads<Libnx> {
             OPEN.store(false, Ordering::Release);
             return Err(rc);
         }
-        Ok(Self::new(Libnx(PhantomData)))
+        Ok(Self::new(Libnx(PhantomData, None)))
+    }
+
+    /// Replace the system mouse until the sampler is dropped.
+    pub fn set_mouse_source(&mut self, source: Box<dyn crate::MouseSource>) {
+        self.backend.1 = Some(source);
     }
 }
 
@@ -63,6 +68,9 @@ impl Backend for Libnx {
         // SAFETY: the shim writes one matching repr(C) record and retains no pointer.
         unsafe {
             artemis_pad_peripherals(&mut frame);
+        }
+        if let Some(source) = &mut self.1 {
+            source.merge(&mut frame);
         }
         frame
     }

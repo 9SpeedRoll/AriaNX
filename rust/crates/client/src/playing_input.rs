@@ -124,6 +124,14 @@ impl PlayingInput<artemis_pad::Libnx> {
         let pads = artemis_pad::SwitchPads::open().map_err(|_| "Controller setup failed")?;
         Ok(Self::new(pads, settings, profile))
     }
+
+    /// Read the USB mouse directly until this session ends.
+    #[cfg(feature = "switch-media")]
+    pub(crate) fn use_raw_mouse(&mut self, home: &std::path::Path) {
+        if let Some(source) = crate::raw_mouse::RawMouse::start(home) {
+            self.pads.set_mouse_source(source);
+        }
+    }
 }
 
 impl<B: Backend> PlayingInput<B> {

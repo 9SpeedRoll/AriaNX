@@ -73,6 +73,9 @@ pub struct GlobalSettings {
     pub overlay_system_button: i32,
     #[serde(rename = "rust_input_poll_hz")]
     pub input_poll_hz: u16,
+    /// Claim the USB mouse and read its reports directly. Switch only.
+    #[serde(rename = "rust_raw_usb_mouse")]
+    pub raw_usb_mouse: bool,
     pub guide_system_button: i32,
     /// Absent means the platform default (Back + Start). An empty list disables it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,6 +123,7 @@ impl Default for GlobalSettings {
             render_trace: false,
             overlay_system_button: 0,
             input_poll_hz: 250,
+            raw_usb_mouse: false,
             guide_system_button: 0,
             overlay_buttons: None,
             mouse_input_buttons: Vec::new(),

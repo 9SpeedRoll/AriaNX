@@ -13,6 +13,12 @@ pub use sample::{MotionSample, Sample};
 mod controls;
 mod peripherals;
 mod usb;
+pub mod usb_mouse;
+
+/// Another source for the mouse part of a frame.
+pub trait MouseSource: Send {
+    fn merge(&mut self, frame: &mut Peripherals);
+}
 pub use peripherals::{Finger, FrameOptions, LocalEvent, MouseRun, Peripherals, TouchSnapshot};
 pub use usb::{usb_to_vk, Keys};
 

@@ -189,6 +189,7 @@ impl Catalog {
 #[rustfmt::skip]
 fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
     let labels:[&'static str;10] = match english {
+        "Raw USB mouse (replug to capture)" => ["Souris USB directe (rebrancher)","Direkte USB-Maus (neu einstecken)","Ratón USB directo (reconectar)","Mouse USB diretto (ricollega)","USBマウス直接読み取り（再接続で取得）","USB 마우스 직접 읽기(다시 연결)","Mouse USB direto (reconectar)","Прямая USB-мышь (переподключите)","直接读取 USB 鼠标（重新插入以接管）","直接讀取 USB 滑鼠（重新插入以接管）"],
         "Touchpad" => ["Pavé tactile","Touchpad","Panel táctil","Touchpad","タッチパッド","터치패드","Touchpad","Тачпад","触控板","觸控板"],
         "Touchscreen" => ["Écran tactile","Touchscreen","Pantalla táctil","Schermo tattile","タッチスクリーン","터치스크린","Tela sensível ao toque","Сенсорный экран","触摸屏","觸控螢幕"],
         "Direct mouse" => ["Souris directe","Direkte Maus","Ratón directo","Mouse diretto","マウス直接操作","마우스 직접 제어","Mouse direto","Прямая мышь","鼠标直控","滑鼠直控"],

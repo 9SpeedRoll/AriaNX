@@ -43,6 +43,8 @@ if [[ $lib == artemis_client ]]; then
     main_flags+=(-DARTEMIS_CLIENT)
     "$arm-gcc" "${cflags[@]}" -c preferences.c -o "$out-preferences.o"
     media_objects+=("$out-preferences.o")
+    "$arm-gcc" "${cflags[@]}" -c rawmouse.c -o "$out-rawmouse.o"
+    media_objects+=("$out-rawmouse.o")
 fi
 # Stage the patched connection before Cargo checks for Apollo command support.
 if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then

@@ -479,6 +479,9 @@ pub fn play(
     let mut gate = VideoGate::default();
     let hz = library.settings.global.input_poll_hz;
     let mut pads = PlayingInput::open(&library.settings, &profile)?;
+    if library.settings.global.raw_usb_mouse && test.is_none() {
+        pads.use_raw_mouse(library.home());
+    }
     let mut menu = StreamMenu::from_preferences(&library.settings, preferences, host);
     menu.set_initial_rotation(pads.transform.rotation);
     let mut virtual_controls =

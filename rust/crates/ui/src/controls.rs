@@ -64,6 +64,7 @@ pub enum Field {
     SwapStick,
     GuideButtons,
     InputPolling,
+    RawUsbMouse,
     GuideSystem,
     OverlayHold,
     OverlayButtons,
