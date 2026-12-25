@@ -14,6 +14,18 @@ Artemis Switch is a fork. Credit **XITRIX/Moonlight-Switch** first, then Apollo,
 | [LizardByte/Sunshine](https://github.com/LizardByte/Sunshine) | Compatibility baseline host |
 | [Punktfunk](https://punktfunk.unom.io/) | Native-first host with opt-in GameStream compatibility and host-managed virtual displays |
 
+## Remote access
+
+| Project or author | Role |
+|---|---|
+| Ryan Afrizal | First Tailscale provider for this client, in C++: subnet routers, direct UDP paths and host discovery |
+| [UnderwaterOverground/tailscale-nx](https://github.com/UnderwaterOverground/tailscale-nx) | `tsnx-core`, the engine behind built-in Tailscale, patched here (BSD-3-Clause; its TLS driver is GPL-2.0-or-later) |
+| [tailscale/tailscale-rs](https://github.com/tailscale/tailscale-rs) | Protocol code used by `tsnx-core` (BSD-3-Clause) |
+| [jmpangilinan/netbird-switch](https://github.com/jmpangilinan/netbird-switch) | NetBird support |
+| [jmpangilinan/wg-nx](https://github.com/jmpangilinan/wg-nx) | WireGuard support |
+
+Licence notices for the Tailscale engine are in [THIRD_PARTY_LICENSES.txt](../../rust/switch/tailscale/THIRD_PARTY_LICENSES.txt).
+
 ## Clients and UX inspiration
 
 | Project | Inspiration |

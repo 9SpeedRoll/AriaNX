@@ -79,4 +79,6 @@ Thanks to [Moonlight](https://github.com/moonlight-stream) for the streaming eco
 
 AriaNX is distributed under the [GNU General Public License, version 3](LICENSE) (GPL-3.0-only), following Moonlight-Switch. This covers the Rust client too: it was written with reference to the earlier code and is not a clean-room rewrite. Bundled and third-party components keep their own notices and licences.
 
+Built-in Tailscale uses `tsnx-core` from [UnderwaterOverground/tailscale-nx](https://github.com/UnderwaterOverground/tailscale-nx), which builds on [tailscale-rs](https://github.com/tailscale/tailscale-rs); see their [licence notices](rust/switch/tailscale/THIRD_PARTY_LICENSES.txt). Ryan Afrizal wrote the first Tailscale provider for this client.
+
 See also the [full credits](docs/source/credits.md).
