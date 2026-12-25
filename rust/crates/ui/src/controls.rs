@@ -293,6 +293,7 @@ impl Screen {
             (Control::Toggle(_), Edit::Toggle(_)) => true,
             (Control::Choice { options, .. }, Edit::Select(i)) => *i < options.len(),
             (Control::Slider { .. }, Edit::Slide(p)) => p.is_finite() && (0.0..=1.0).contains(p),
+            (Control::Slider { .. }, Edit::Number(n)) => field == Field::Bitrate && *n > 0,
             (Control::Number { digits, .. }, Edit::Number(n)) => {
                 (0..10_i32.pow(*digits as u32)).contains(n)
             }

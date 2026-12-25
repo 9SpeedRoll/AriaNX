@@ -75,7 +75,7 @@ impl Position {
         }
         match page.layout {
             Layout::List => 75,
-            Layout::Overlay => 71,
+            Layout::Overlay => page.overlay_rows().1,
             Layout::Grid => 264,
         }
     }

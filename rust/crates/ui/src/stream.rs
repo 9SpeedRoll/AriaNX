@@ -260,7 +260,8 @@ impl Stream<'_> {
                 p.rcas_strength,
                 percent(p.rcas_strength),
             ),
-            AudioBackend => {
+            // Audren is the Switch audio driver. A PC has nothing to choose.
+            AudioBackend if !self.caps.desktop => {
                 Row::choice(f, "settings/audio_backend", 0, [L("Audren")]).enabled(!named)
             }
             Sops => toggle("settings/usops", p.sops),
@@ -286,26 +287,21 @@ impl Stream<'_> {
                 p.custom_resolution_enabled,
             ),
             CustomWidth | CustomHeight if p.custom_resolution_enabled => {
-                let (key, current, hint) = if f == CustomWidth {
-                    (
-                        "artemis/settings/custom_width",
-                        p.custom_width,
-                        "artemis/settings/custom_width_hint",
-                    )
+                let width = f == CustomWidth;
+                let (key, current) = if width {
+                    ("artemis/settings/custom_width", p.custom_width)
                 } else {
-                    (
-                        "artemis/settings/custom_height",
-                        p.custom_height,
-                        "artemis/settings/custom_height_hint",
-                    )
+                    ("artemis/settings/custom_height", p.custom_height)
                 };
+                // Written from the clamp itself, so the two cannot drift apart.
+                let (min, max) = custom_range(width, self.caps.desktop);
                 Row::new(
                     f,
                     K(key),
                     Control::Number {
                         current,
                         digits: if named { 5 } else { 4 },
-                        hint: (!named).then_some(K(hint)),
+                        hint: (!named).then(|| V(format!("{min} - {max}"))),
                     },
                 )
             }
@@ -488,6 +484,17 @@ pub(crate) fn layouts(s: &settings::Settings) -> Vec<Label> {
     .collect()
 }
 
+/// The custom size a global setting accepts. The Switch also scales anything
+/// above 1080p's pixel count down when it is saved.
+fn custom_range(width: bool, desktop: bool) -> (i32, i32) {
+    match (width, desktop) {
+        (true, true) => (640, 7680),
+        (false, true) => (360, 4320),
+        (true, false) => (640, 1920),
+        (false, false) => (360, 1440),
+    }
+}
+
 /// Call only after Screen::validate. Option indices are the visible order above.
 pub(crate) fn edit(
     p: &mut Profile,
@@ -525,6 +532,8 @@ pub(crate) fn edit(
         (Hdr, Toggle(v)) => p.request_hdr = v,
         (DecoderThreads, Select(i)) => p.decoder_threads = THREADS[i],
         (Bitrate, Slide(v)) => p.bitrate_kbps = bitrate_from_progress(v),
+        // A typed rate is kept exactly, within the platform's range.
+        (Bitrate, Number(n)) => p.bitrate_kbps = n.clamp(500, settings::limits().max_bitrate_kbps),
         (RecommendedBitrate, Activate) => p.bitrate_kbps = recommended_bitrate(p, caps),
         (Dithering, Toggle(v)) => p.dithering = v,
         (DitheringStrength, Slide(v)) => {
@@ -566,12 +575,11 @@ pub(crate) fn edit(
                 }
             } else {
                 let mut custom = p.custom_resolution();
+                let (min, max) = custom_range(width, caps.desktop);
                 if width {
-                    let max = if caps.desktop { 7680 } else { 2560 };
-                    custom.width = n.clamp(640, max)
+                    custom.width = n.clamp(min, max)
                 } else {
-                    let max = if caps.desktop { 4320 } else { 1440 };
-                    custom.height = n.clamp(360, max)
+                    custom.height = n.clamp(min, max)
                 }
                 p.set_custom_resolution(custom);
             }

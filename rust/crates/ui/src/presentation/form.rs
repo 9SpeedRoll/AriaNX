@@ -195,6 +195,14 @@ impl Menu {
                 Edit::Select((selected + offset) % options.len())
             }
             Control::Toggle(v) => Edit::Toggle(if activate { !*v } else { forward }),
+            // A keyboard can just give the number. The arrows still step.
+            Control::Slider { detail, .. }
+                if activate && field == Field::Bitrate && self.caps.desktop =>
+            {
+                let shown = detail.split(' ').next().unwrap_or_default();
+                let initial = shown.strip_suffix(".0").unwrap_or(shown).to_owned();
+                return Ok(self.keyboard(field, title, "Mbps".into(), initial, 7, false));
+            }
             Control::Slider { progress, .. } => Edit::Slide(slider(
                 field,
                 *progress,
@@ -474,6 +482,11 @@ impl Menu {
         if !item.enabled || item.percent.is_none() {
             return false;
         }
+        // PC sliders drag and take the arrow keys, so a click needs no
+        // - and + list. Bitrate falls through to type a number.
+        if self.caps.desktop {
+            return self.focused_field() != Some(Field::Bitrate);
+        }
         let title = format!("{} / {}", item.title, item.value);
         self.modal = Some(Panel::new(
             &title,
@@ -580,6 +593,15 @@ impl Menu {
                 let edit = match f {
                     Field::NetBirdKey if text.chars().count() <= 120 => Edit::SetupKey(text),
                     Field::NetBirdServer | Field::ProfileName => Edit::Text(text),
+                    Field::Bitrate => match text.trim().replace(',', ".").parse::<f64>() {
+                        Ok(mbps) if mbps > 0. && mbps.is_finite() => {
+                            Edit::Number((mbps * 1000.).round().min(f64::from(i32::MAX)) as i32)
+                        }
+                        _ => {
+                            self.message = "Enter the bitrate in Mbps, such as 40".into();
+                            return Ok(Signal::Stay);
+                        }
+                    },
                     _ => {
                         if !text.bytes().all(|b| b.is_ascii_digit()) || text.len() > 5 {
                             return Err(invalid());

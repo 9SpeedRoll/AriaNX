@@ -595,6 +595,40 @@ fn profile_export_cannot_replace_settings_or_sidecars() {
 }
 
 #[test]
+fn a_pc_types_the_bitrate_instead_of_stepping() {
+    let mut h = Harness::new("typed-bitrate");
+    let caps = Capabilities {
+        desktop: true,
+        ..Default::default()
+    };
+    let mut m = Menu::settings(&h.s, caps, "").unwrap();
+    h.focus(&mut m, Bitrate);
+    assert!(!m.open_slider());
+    let Signal::Keyboard(request) = h.send(&mut m, Accept) else {
+        panic!("Expected a number entry")
+    };
+    assert_eq!((request.hint.as_str(), request.numeric), ("Mbps", false));
+    h.stay(&mut m, [Text("lots".into())]);
+    assert!(matches!(h.send(&mut m, Accept), Signal::Keyboard(_)));
+    h.stay(&mut m, [Text("37,3".into())]);
+    h.send(&mut m, Save);
+    assert_eq!(h.s.stream.bitrate_kbps, 37300);
+
+    // The size hints are written from the limits, so they follow them.
+    let mut m = Menu::settings(&h.s, caps, "").unwrap();
+    h.focus(&mut m, CustomResolution);
+    h.stay(&mut m, [Accept]);
+    for (field, range) in [(CustomWidth, "640 - 7680"), (CustomHeight, "360 - 4320")] {
+        h.focus(&mut m, field);
+        let Signal::Keyboard(request) = h.send(&mut m, Accept) else {
+            panic!("Expected a size entry")
+        };
+        assert_eq!(request.hint, range);
+        h.stay(&mut m, [Back]);
+    }
+}
+
+#[test]
 fn secrets_never_echo_and_network_changes_defer() {
     let mut h = Harness::new("mesh");
     h.s.global.remote_access_provider = 2;

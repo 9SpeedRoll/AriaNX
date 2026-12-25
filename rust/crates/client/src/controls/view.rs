@@ -52,6 +52,36 @@ fn tab_title(page: Page) -> &'static str {
         page => title(page),
     }
 }
+/// Where a change made from this menu ends up, so a preset is never a guess.
+/// Follows what LiveSettings saves when the stream ends.
+fn scope(page: Page, focus: Option<Action>, profile: &Profile, switch: bool) -> String {
+    use Action::*;
+    if matches!(
+        page,
+        Page::ConfirmQuit | Page::Commands | Page::Shortcuts | Page::Clipboard
+    ) {
+        return String::new();
+    }
+    let preset = (!profile.id.is_empty()).then(|| {
+        let mut name: String = profile.name.chars().take(24).collect();
+        if name.len() < profile.name.len() {
+            name.push('…');
+        }
+        name
+    });
+    match (focus, preset) {
+        (Some(ShowFps | FpsPosition | Rotate), _) => "Saved for this device".into(),
+        (Some(Action::Debug), _) => "For this stream only".into(),
+        (Some(KeyboardType), Some(name)) if profile.keyboard_type_override && !switch => {
+            format!("Saved to preset “{name}”")
+        }
+        (Some(KeyboardType), _) if !profile.keyboard_type_override => {
+            "Saved to your global settings".into()
+        }
+        (_, Some(name)) => format!("This stream only · “{name}” is unchanged"),
+        (_, None) => "Changes are saved to global settings".into(),
+    }
+}
 // Physical buttons in the bundled Switch icon font, indexed in binding order.
 fn mouse_binding(ids: &[i32]) -> String {
     const ICONS: [&str; 17] = [
@@ -278,6 +308,7 @@ impl View {
                 }),
             );
             out.slider_touch = true;
+            out.note = scope(page, focus, &live.profile, cfg!(target_os = "horizon"));
             let tabs = m.tabs();
             if let Some(current) = tabs.iter().position(|&t| t == page) {
                 out.tabs = tabs.iter().map(|&t| tab_title(t).into()).collect();
@@ -626,5 +657,37 @@ pub(super) fn edit(initial: Option<&str>) -> Edit {
             None => Edit::Failed,
         },
         _ => Edit::Failed,
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn the_menu_says_where_a_change_is_saved() {
+        let mut p = Profile::default();
+        let note = |p: &Profile, focus, switch| scope(Page::Quick, focus, p, switch);
+        assert_eq!(
+            note(&p, None, false),
+            "Changes are saved to global settings"
+        );
+        p.id = "network-mobile".into();
+        p.name = "Mobile data".into();
+        assert_eq!(
+            note(&p, None, false),
+            "This stream only · “Mobile data” is unchanged"
+        );
+        assert_eq!(
+            note(&p, Some(Action::Rotate), false),
+            "Saved for this device"
+        );
+        p.keyboard_type_override = true;
+        let keyboard = Some(Action::KeyboardType);
+        assert_eq!(note(&p, keyboard, false), "Saved to preset “Mobile data”");
+        assert_eq!(
+            note(&p, keyboard, true),
+            "This stream only · “Mobile data” is unchanged"
+        );
     }
 }

@@ -160,6 +160,8 @@ pub struct Page {
     pub footer_swaps: [bool; 2],
     /// Preserve user and host text following the Back hint verbatim.
     pub footer_status: bool,
+    /// One line above an in-stream panel's rows. Empty for none.
+    pub note: String,
     pub confirmation: Option<Confirmation>,
     pub pairing: Option<Pairing>,
     /// Only editor pages may opt into dragging progress tracks.
@@ -192,6 +194,7 @@ impl Page {
             footer: "B  Back       A  Select".into(),
             footer_swaps: [false; 2],
             footer_status: false,
+            note: String::new(),
             confirmation: None,
             pairing: None,
             slider_touch: false,

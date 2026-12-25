@@ -260,6 +260,16 @@ impl Renderer {
                         .centered(f, r.inset(4), label, size, self.palette.text);
                 }
             }
+            if !page.note.is_empty() {
+                let size = self.text.fit(f, 460, &page.note, &[20, 18, 16]);
+                self.text.draw(
+                    f,
+                    Rect(62, 106, 460, 26),
+                    &page.note,
+                    size,
+                    self.palette.muted,
+                );
+            }
             crate::hints::draw(&mut self.text, f, page);
         } else {
             f.fill(Rect(0, 0, 1280, 720), self.palette.surface);
@@ -314,7 +324,7 @@ impl Renderer {
 
         if let Some(p) = page.content_scroll() {
             let (top, end) = if overlay {
-                (116, 613)
+                (page.overlay_rows().0, 613)
             } else if page.library.is_empty() {
                 (
                     110,

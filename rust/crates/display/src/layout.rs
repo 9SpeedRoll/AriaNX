@@ -182,6 +182,15 @@ impl Page {
             )
         })
     }
+    /// Where in-stream rows start and how far apart they are. A note takes a
+    /// little from each row, so it does not cost a visible one.
+    pub(crate) fn overlay_rows(&self) -> (usize, usize) {
+        if self.note.is_empty() {
+            (116, 71)
+        } else {
+            (136, 68)
+        }
+    }
     /// Tabs across the top of the in-stream panel.
     pub(crate) fn overlay_tabs(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
         let tabs = if self.layout == Layout::Overlay {
@@ -242,7 +251,15 @@ impl Page {
             let rect = match self.layout {
                 Layout::Grid => Rect(left + n % cols * step, 110 + n / cols * 264, step - 16, 248),
                 Layout::List => Rect(left, 110 + n * 75, right - left, 69),
-                Layout::Overlay => Rect(54, 116 + n * 71, 474, 65),
+                Layout::Overlay => {
+                    let (top, pitch) = self.overlay_rows();
+                    Rect(
+                        54,
+                        top + n * pitch,
+                        474,
+                        pitch - if pitch == 71 { 6 } else { 5 },
+                    )
+                }
             };
             (i, rect)
         })
