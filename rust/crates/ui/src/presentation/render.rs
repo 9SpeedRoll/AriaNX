@@ -32,6 +32,8 @@ pub(super) enum Op {
 pub struct Item {
     pub(super) op: Op,
     pub percent: Option<u8>,
+    /// Set for an on/off setting.
+    pub toggle: Option<bool>,
     pub title: String,
     pub value: String,
     pub section: String,
@@ -43,6 +45,7 @@ impl Item {
         Self {
             op,
             percent: None,
+            toggle: None,
             title: clean(title, 256, false),
             value: String::new(),
             section: String::new(),
@@ -60,6 +63,8 @@ pub(super) struct Panel {
     pub title: String,
     pub rows: Vec<Item>,
     pub focus: usize,
+    /// The value in use, when the rows are the values of one setting.
+    pub current: Option<usize>,
 }
 impl Panel {
     pub fn new(title: &str, rows: Vec<Item>) -> Self {
@@ -68,6 +73,7 @@ impl Panel {
             title: clean(title, 256, false),
             rows,
             focus,
+            current: None,
         }
     }
     pub fn selected(&self) -> Option<&Op> {
@@ -147,6 +153,8 @@ pub struct View<'a> {
     pub save_shortcut: bool,
     /// Prompt, cancel caption, accept caption.
     pub confirm: Option<(&'a str, &'a str, &'a str)>,
+    /// Set while the rows are one setting's values, to the one in use.
+    pub choice: Option<usize>,
 }
 
 impl Menu {
@@ -159,8 +167,10 @@ impl Menu {
     pub fn text<'a>(&'a self, key: &'a str) -> &'a str {
         self.catalog.get(key)
     }
-    pub fn save_reminder(&self) -> Option<&str> {
-        self.discard_prompt().then(|| self.catalog.frontend("Save"))
+    /// The unsaved-changes prompt's third answer, beside Keep editing and Save.
+    pub fn discard_answer(&self) -> Option<&str> {
+        self.discard_prompt()
+            .then(|| self.active().rows[1].title.as_str())
     }
     pub fn confirming(&self) -> bool {
         matches!(
@@ -180,7 +190,11 @@ impl Menu {
             (
                 active.title.as_str(),
                 active.rows[0].title.as_str(),
-                active.rows[1].title.as_str(),
+                if self.discard_prompt() {
+                    self.catalog.frontend("Save")
+                } else {
+                    active.rows[1].title.as_str()
+                },
             )
         });
         let panel = if confirm.is_some() {
@@ -188,9 +202,12 @@ impl Menu {
         } else {
             active
         };
-        let mut title = panel.title.clone();
+        let mut title = panel.title.trim_end_matches('…').to_owned();
         if let Some(row) = panel.rows.get(panel.focus) {
-            if !row.section.is_empty() && row.section != title {
+            // Name the focused group on the tabbed Settings page. A profile
+            // editor's title already says where you are.
+            let grouped = matches!(self.source, Source::Global { .. });
+            if grouped && !row.section.is_empty() && row.section != title {
                 let _ = write!(title, " / {}", row.section);
             }
         }
@@ -220,6 +237,7 @@ impl Menu {
             tabs,
             tab,
             footer,
+            choice: panel.current.filter(|_| confirm.is_none()),
             confirm,
         }
     }

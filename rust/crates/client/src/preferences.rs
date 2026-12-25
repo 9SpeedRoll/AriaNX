@@ -512,6 +512,8 @@ fn menu_display(menu: &Menu) -> Page {
             detail: item.value.clone(),
             disabled: !item.enabled,
             percent: item.percent,
+            toggle: item.toggle,
+            section: item.section.clone(),
             ..Row::default()
         }),
     );
@@ -521,6 +523,7 @@ fn menu_display(menu: &Menu) -> Page {
     page.tab = view.tab;
     page.footer = view.footer;
     page.save_touch = view.save_shortcut;
+    page.choice = view.choice;
     if let Some((message, cancel, accept)) = view.confirm {
         page.confirmation = Some(Confirmation {
             message: message.replacen(" / ", "\n", 1),
@@ -529,9 +532,9 @@ fn menu_display(menu: &Menu) -> Page {
         });
         let [a, b, ..] = menu.buttons();
         page.footer = format!("{b} {cancel}    {a} {accept}");
-        if let Some(save) = menu.save_reminder() {
+        if let Some(discard) = menu.discard_answer() {
             page.save_touch = true;
-            page.footer.push_str(&format!("    + {save}"));
+            page.footer.push_str(&format!("    - {discard}"));
         }
     }
     page
@@ -849,6 +852,7 @@ impl Preferences {
             hdr: switch_media && artemis_video::hdr::DEKO3D_HDR,
             upscaling: switch_media,
             console_motion: switch_media,
+            desktop: artemis_settings::limits().desktop,
             ..caps
         }
     }
@@ -1005,8 +1009,12 @@ impl Preferences {
             if keys & (1 << 11) != 0 {
                 cmd = Command::Delete;
             }
-        } else if self.menu.confirming() && matches!(cmd, Command::Accept) {
-            cmd = Command::Confirm;
+        } else if self.menu.confirming() {
+            if matches!(cmd, Command::Accept) {
+                cmd = Command::Confirm;
+            } else if keys & (1 << 11) != 0 {
+                cmd = Command::Delete;
+            }
         }
         self.command(cmd, library, home, applets)
     }
@@ -1832,7 +1840,7 @@ mod tests {
         assert_eq!(p.display().rows[index].percent, Some(50));
         t.stay(&mut p, &[B]);
         assert!(p.display().confirmation.is_some());
-        assert_eq!(t.touch(&mut p, Action::Confirm), Outcome::Close);
+        assert_eq!(t.touch(&mut p, Action::Buttons(1 << 11)), Outcome::Close);
         assert_eq!(t.lib.settings.stream, global);
     }
 
@@ -1979,7 +1987,7 @@ mod tests {
         assert_eq!(p.menu.focused_field(), Some(Field::WireGuardPath));
         assert_eq!(t.lib.settings.global.remote_access_provider, 0);
         t.stay(&mut p, &[B]);
-        assert_eq!(t.send(&mut p, A).unwrap(), Outcome::Close);
+        assert_eq!(t.send(&mut p, 1 << 11).unwrap(), Outcome::Close);
         assert!(t.lib.settings.global.wireguard_config_path.is_empty());
     }
 
@@ -2000,11 +2008,11 @@ mod tests {
         t.focus(&mut p, Field::Theme);
         t.stay(&mut p, &[RIGHT, A]);
         let dialog = p.display();
-        assert_eq!(dialog.footer, "A Keep editing    B Discard    + Save");
-        assert_eq!(dialog.hit_test(640, 353), Some(Action::Buttons(1 << 10)));
+        assert_eq!(dialog.footer, "A Keep editing    B Save    - Don't save");
+        assert_eq!(dialog.hit_test(640, 353), Some(Action::Buttons(1 << 11)));
         assert_eq!(
             dialog.confirmation.as_ref().unwrap().message,
-            "Discard unsaved changes?"
+            "Save changes?"
         );
         assert!(dialog.hit_test(1200, 678).is_none());
         assert_eq!(t.touch(&mut p, Action::Tab(1)), Outcome::Stay);
@@ -2023,7 +2031,8 @@ mod tests {
         p.menu.select_tab(3);
         t.focus(&mut p, Field::Theme);
         t.stay(&mut p, &[RIGHT, A]);
-        assert_eq!(t.send(&mut p, B).unwrap(), Outcome::Close);
+        // Don't save leaves without writing anything.
+        assert_eq!(t.send(&mut p, 1 << 11).unwrap(), Outcome::Close);
         assert_eq!(
             t.lib.settings.global.theme,
             artemis_settings::Theme::BorealisGrey

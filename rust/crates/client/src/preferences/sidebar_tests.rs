@@ -175,7 +175,7 @@ fn discard_popup_keeps_sidebar_geometry_and_hides_its_targets() {
     assert_eq!(prompt.tab, page.tab);
     assert_eq!(prompt.tab_focus, page.tab_focus);
     assert!(prompt.save_touch);
-    assert_eq!(prompt.hit_test(640, 353), Some(Action::Buttons(1 << 10)));
+    assert_eq!(prompt.hit_test(640, 353), Some(Action::Buttons(1 << 11)));
     assert_eq!(prompt.hit_test(120, 210), None);
     assert_eq!(
         sidebar.route(Action::Buttons(B), &prompt, ui.library_mut()),
@@ -187,7 +187,11 @@ fn discard_popup_keeps_sidebar_geometry_and_hides_its_targets() {
 #[test]
 fn host_handoff_waits_for_discard_or_save_and_forgets_cancelled_requests() {
     for (reply, destination, saved) in [
-        (vec![Action::Confirm], Some(Destination::Browser(1)), false),
+        (
+            vec![Action::Buttons(1 << 11)],
+            Some(Destination::Browser(1)),
+            false,
+        ),
         (
             vec![Action::Buttons(PLUS)],
             Some(Destination::Browser(1)),

@@ -128,7 +128,7 @@ pub fn host(c: &Catalog, b: &Browser, m: Model<'_>, page: &mut Page) {
         }
         Section::HostOptions | Section::HostSettings => {
             for row in &mut page.rows {
-                if row.label == "Connect" || row.label.starts_with("Connect  /  ") {
+                if row.label == "Connect" || row.label.starts_with("Connect  ·  ") {
                     // The detail is the active address. Never translate host data.
                     row.label = row
                         .label

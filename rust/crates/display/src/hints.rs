@@ -1,7 +1,7 @@
 //! Graphical bottom bar. Keep the original strings for console output.
 use crate::{
     canvas::BLACK,
-    layout::{Rect, ACCEPT, BACK, CANCEL, SAVE_CHANGES},
+    layout::{Rect, ACCEPT, BACK, CANCEL, THIRD_ANSWER},
     text::Text,
     Confirmation, Frame, Layout, Mode, Page,
 };
@@ -234,15 +234,15 @@ fn confirmation_hints<'a>(page: &Page, dialog: &'a Confirmation) -> [Hint<'a>; 2
 
 pub(crate) fn confirmation(text: &mut Text, f: &mut Frame, page: &Page, dialog: &Confirmation) {
     let mode = f.mode();
-    let save = page.save_touch.then(|| {
+    let third = page.save_touch.then(|| {
         let label = page
             .footer
-            .rsplit_once("  + ")
-            .map_or("Save", |(_, label)| label);
+            .rsplit_once("  - ")
+            .map_or("", |(_, label)| label);
         (
-            SAVE_CHANGES,
+            THIRD_ANSWER,
             Hint {
-                icons: legend("+", page.footer_swaps).unwrap(),
+                icons: legend("-", page.footer_swaps).unwrap(),
                 label,
             },
         )
@@ -250,7 +250,7 @@ pub(crate) fn confirmation(text: &mut Text, f: &mut Frame, page: &Page, dialog: 
     for (r, hint) in [CANCEL, ACCEPT]
         .into_iter()
         .zip(confirmation_hints(page, dialog))
-        .chain(save)
+        .chain(third)
     {
         let Rect(x, y, w, h) = f.physical(r.inset(14));
         let mut style = Style {
@@ -273,7 +273,7 @@ pub(crate) fn confirmation(text: &mut Text, f: &mut Frame, page: &Page, dialog: 
 }
 
 fn ink(page: &Page) -> crate::canvas::Color {
-    if page.switch_dark {
+    if page.switch_dark || page.aria {
         crate::canvas::WHITE
     } else {
         BLACK
@@ -300,6 +300,17 @@ pub(crate) fn draw(text: &mut Text, frame: &mut Frame, page: &Page) {
     });
     let small = styles[styles.len() - 1];
     let back = &[back];
+    // A long Back caption takes more of the line rather than shrinking alone.
+    if styles[0].width(text, back) > left.2 {
+        for style in styles {
+            let start = x + style.width(text, back) + mode.scale(8);
+            let area = Rect(start, y, (x + width).saturating_sub(start), height);
+            if style.width(text, &items) <= area.2 {
+                style.row(text, frame, Rect(x, y, area.0 - x, height), back, false);
+                return style.row(text, frame, area, &items, true);
+            }
+        }
+    }
     styles
         .iter()
         .find(|s| s.width(text, back) <= left.2)

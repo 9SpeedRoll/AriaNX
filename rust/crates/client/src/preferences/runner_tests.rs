@@ -290,7 +290,7 @@ fn recording_uses_commit_and_review_stays_local() {
             },
         ]);
         if !save {
-            w.actions.push_back(Action::Confirm);
+            w.actions.push_back(Action::Buttons(1 << 11));
         }
         assert!(drive(
             &mut menu,
@@ -623,7 +623,7 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
         Action::Tab(4),
         Action::Adjust(1, 1),
         Action::Back,
-        Action::Confirm,
+        Action::Buttons(1 << 11),
     ]);
     assert!(drive(
         &mut menu,

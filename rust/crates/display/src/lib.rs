@@ -56,6 +56,10 @@ pub struct Row {
     pub percent: Option<u8>,
     /// The next row carries on this row's text. They draw as one item.
     pub continued: bool,
+    /// An on/off setting. PC frontends draw a switch in place of the value.
+    pub toggle: Option<bool>,
+    /// The settings group this row belongs to. PC frontends title each group.
+    pub section: String,
 }
 
 /// Next focus in a list where `continued` joins the slots of one long text.
@@ -135,6 +139,11 @@ pub struct Page {
     pub mouse_hints: bool,
     pub borealis_grey: bool,
     pub switch_dark: bool,
+    /// The desktop app's violet palette.
+    pub aria: bool,
+    /// The rows are the values of one setting, and this one is in use. PC
+    /// frontends draw them as a popup list.
+    pub choice: Option<usize>,
     pub sidebar_separator: Option<usize>,
     pub title: String,
     pub tabs: Vec<String>,
@@ -169,6 +178,8 @@ impl Page {
             mouse_hints: false,
             borealis_grey: false,
             switch_dark: false,
+            aria: false,
+            choice: None,
             sidebar_separator: None,
             title: title.into(),
             tabs: vec![],

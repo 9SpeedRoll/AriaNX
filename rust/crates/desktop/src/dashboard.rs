@@ -54,7 +54,23 @@ impl Dashboard {
         } else if let Some(grid) = menu.keyboard_frame(mode) {
             ui.window.overlay(Some(grid))?;
         } else {
-            ui.overlay(menu.page().as_ref(), &mut self.renderer)?;
+            let mut page = menu.page();
+            if let Some(page) = &mut page {
+                page.aria = true;
+                // Without a controller, name the keys that work.
+                if page.layout == artemis_display::Layout::Overlay
+                    && !page.mouse_hints
+                    && !ui.window.has_pad()
+                {
+                    page.footer_status = true;
+                    page.footer = if page.tabs.is_empty() {
+                        "Esc  Back      Enter  Select".into()
+                    } else {
+                        "Esc  Back      Enter  Select      Tab  Next".into()
+                    };
+                }
+            }
+            ui.overlay(page.as_ref(), &mut self.renderer)?;
         }
         self.dirty = false;
         self.updated = Instant::now();
@@ -72,5 +88,6 @@ fn key_help() -> Page {
     );
     page.layout = artemis_display::Layout::Overlay;
     page.footer = "F9  Done".into();
+    page.aria = true;
     page
 }

@@ -704,7 +704,7 @@ fn add_and_reopen(client_only: bool) {
         wait_for(&mut ui, |u| {
             let page = u.graphical_page();
             assert!(page.pairing.is_none());
-            page.rows[0].label == "Connect  /  Ready"
+            page.rows[0].label == "Connect  ·  Ready"
         });
         assert!(ui.pairing_events().all(|e| e.contains("PC check")) && ui.take_action().is_none());
         connect(&mut ui);

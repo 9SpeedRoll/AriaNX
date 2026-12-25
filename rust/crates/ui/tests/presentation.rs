@@ -185,7 +185,7 @@ fn theme_picker_previews_only_the_global_draft_and_commits_on_save() {
     assert_eq!(h.s.global.theme, Pink);
     h.stay(&mut m, [Back]);
     assert!(m.confirming());
-    assert_eq!(h.send(&mut m, Command::Confirm), Signal::Close);
+    assert_eq!(h.send(&mut m, Command::Delete), Signal::Close);
     assert_eq!(m.draft_theme(), None);
     assert!(!h.home.join("settings.json").exists());
     let mut m = h.settings();
@@ -285,7 +285,7 @@ fn global_navigation_keyboard_modal_and_save() {
     assert_eq!(h.s.stream.fps, 60);
     h.stay(&mut m, [Command::key("Escape")]);
     assert!(m.confirming());
-    assert_eq!(h.send(&mut m, Command::Confirm), Signal::Close);
+    assert_eq!(h.send(&mut m, Command::Delete), Signal::Close);
     assert!(!h.home.join("settings.json").exists());
     let mut m = h.settings();
     m.select_tab(3);

@@ -486,6 +486,13 @@ impl Menu {
         self.message.clear();
         let signal = if self.pending.is_some() {
             self.reply(cmd, &mut live)?
+        } else if self.discard_prompt() && matches!(cmd, Command::Confirm | Command::Save) {
+            // "Save changes?" takes yes to mean save.
+            self.modal = None;
+            self.save(&mut live)?
+        } else if self.discard_prompt() && matches!(cmd, Command::Delete) {
+            self.modal = None;
+            Signal::Close
         } else if matches!(cmd, Command::Confirm) {
             if !self.confirming() {
                 return Ok(Signal::Stay);
@@ -498,8 +505,6 @@ impl Menu {
             } else {
                 self.back(&live)
             }
-        } else if matches!(cmd, Command::Save) && self.discard_prompt() {
-            self.save(&mut live)?
         } else if matches!(
             cmd,
             Command::Up | Command::Down | Command::PageUp | Command::PageDown
@@ -569,10 +574,10 @@ impl Menu {
                 || draft.mapping_layouts != live.settings.mapping_layouts
             {
                 self.modal = Some(Panel::new(
-                    self.catalog.frontend("Discard unsaved changes?"),
+                    self.catalog.frontend("Save changes?"),
                     vec![
                         Item::new(Op::Cancel, self.catalog.frontend("Keep editing")),
-                        Item::new(Op::Discard, self.catalog.frontend("Discard")),
+                        Item::new(Op::Discard, self.catalog.frontend("Don't save")),
                     ],
                 ));
                 return Signal::Stay;

@@ -139,6 +139,9 @@ pub fn overlay(c: &Catalog, model: &Overlay, page: &mut Page) {
         translate(c, &mut page.title);
     }
     page.footer = hints(c, &page.footer);
+    for tab in &mut page.tabs {
+        translate(c, tab);
+    }
     if auxiliary {
         if let Some(first) = page.rows.first_mut() {
             translate(c, &mut first.label)

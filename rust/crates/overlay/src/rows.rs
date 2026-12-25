@@ -137,21 +137,21 @@ impl Overlay {
         match self.page {
             Page::Quick => {
                 let mut rows = vec![
-                    shortcut(pad::TASK_SWITCHER, self.os),
-                    shortcut(pad::close_window(self.os), self.os),
+                    row(Open(Page::Keyboard), "Show keyboard", ""),
                     pointer(),
-                    row(
-                        Open(Page::Shortcuts),
-                        "Host shortcuts",
-                        "Send keyboard shortcuts to the host",
-                    ),
                     slider(
                         Volume,
                         "Volume",
                         p.volume as f32 / self.max_volume(),
                         format!("{}%", p.volume),
                     ),
-                    row(Open(Page::Keyboard), "Show keyboard", ""),
+                    shortcut(pad::TASK_SWITCHER, self.os),
+                    shortcut(pad::close_window(self.os), self.os),
+                    row(
+                        Open(Page::Shortcuts),
+                        "Host shortcuts",
+                        "Send keyboard shortcuts to the host",
+                    ),
                 ];
                 if !self.can_quit() || !p.terminate_app_on_disconnect {
                     rows.push(row(

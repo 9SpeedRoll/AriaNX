@@ -251,8 +251,14 @@ pub fn normalize_height(height: i32) -> i32 {
     if height == -1 {
         return -1;
     }
-    [720, 360, 480, 540, 1080, 1440]
-        .into_iter()
+    let presets: &[i32] = if crate::limits().desktop {
+        &[720, 360, 480, 540, 1080, 1440, 2160]
+    } else {
+        &[720, 360, 480, 540, 1080, 1440]
+    };
+    presets
+        .iter()
+        .copied()
         .min_by_key(|&v| height.abs_diff(v))
         .unwrap()
 }
@@ -368,7 +374,8 @@ impl Profile {
     /// Keep imported heights between presets only while their aspect ratio
     /// fits the Switch decoder. This is also the editor's post-edit value.
     pub fn global_resolution_height(&self) -> i32 {
-        if self.resolution_height <= 0 || self.resolution_width() > 4096 {
+        let widest = if crate::limits().desktop { 7680 } else { 4096 };
+        if self.resolution_height <= 0 || self.resolution_width() > widest {
             normalize_height(self.resolution_height)
         } else {
             self.resolution_height

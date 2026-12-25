@@ -62,6 +62,19 @@ const GREY: Palette = Palette {
     separator: [208, 208, 208, 255],
 };
 
+// The desktop app's colors, from rust/gpui/src/theme.rs.
+const ARIA: Palette = Palette {
+    surface: [33, 34, 41, 255],
+    sidebar: [51, 53, 62, 255],
+    focus: [53, 48, 71, 255],
+    ring: [194, 181, 255, 255],
+    accent: [194, 181, 255, 255],
+    button: [51, 53, 62, 255],
+    text: [243, 242, 247, 255],
+    muted: [166, 169, 186, 255],
+    separator: [51, 53, 62, 255],
+};
+
 // Match resources/xml/activity/main.xml. The launcher's JPEG has an opaque
 // background. Keep the PNG's alpha until the header is drawn over its theme.
 static LOGO: std::sync::LazyLock<Art> = std::sync::LazyLock::new(|| {
@@ -171,7 +184,9 @@ impl Renderer {
 
     /// Reserve the right side of the title bar without moving any hitboxes.
     pub(crate) fn draw_with_header(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
-        self.palette = if page.switch_dark {
+        self.palette = if page.aria {
+            ARIA
+        } else if page.switch_dark {
             DARK
         } else if page.borealis_grey {
             GREY
@@ -217,16 +232,34 @@ impl Renderer {
         if overlay {
             f.dim();
             panel(f, PANEL, self.palette.surface, 3);
-            let title_size = self
-                .text
-                .fit(f, 460, &page.title, &[TITLE, 24, ITEM, 20, 18]);
-            self.text.draw(
-                f,
-                Rect(62, 48, 460, 60),
-                &page.title,
-                title_size,
-                self.palette.text,
-            );
+            if page.tabs.is_empty() {
+                let title_size = self
+                    .text
+                    .fit(f, 460, &page.title, &[TITLE, 24, ITEM, 20, 18]);
+                self.text.draw(
+                    f,
+                    Rect(62, 48, 460, 60),
+                    &page.title,
+                    title_size,
+                    self.palette.text,
+                );
+            } else {
+                // The tabs name the page, so they take the title's place.
+                for (i, r) in page.overlay_tabs() {
+                    let label = &page.tabs[i];
+                    let active = page.current_tab() == i;
+                    if active {
+                        f.rounded(r, 11, self.palette.focus);
+                        f.fill(
+                            Rect(r.0 + 12, r.1 + r.3 - 5, r.2 - 24, 4),
+                            self.palette.accent,
+                        );
+                    }
+                    let size = self.text.fit(f, r.2 - 8, label, &[20, 18, 16, 14]);
+                    self.text
+                        .centered(f, r.inset(4), label, size, self.palette.text);
+                }
+            }
             crate::hints::draw(&mut self.text, f, page);
         } else {
             f.fill(Rect(0, 0, 1280, 720), self.palette.surface);
@@ -400,7 +433,7 @@ impl Renderer {
                 );
             }
             if page.save_touch {
-                rounded_panel(f, SAVE_CHANGES, self.palette.button, 10, 2);
+                rounded_panel(f, THIRD_ANSWER, self.palette.button, 10, 2);
             }
             rounded_panel(f, CANCEL, self.palette.focus, 10, 2);
             rounded_panel(f, ACCEPT, self.palette.button, 10, 2);
@@ -520,16 +553,30 @@ impl Renderer {
                 self.text.draw(f, area, line, ITEM, color);
             }
         } else {
-            let detail = if row.detail.is_empty() {
+            let mut detail = if row.detail.is_empty() {
                 0
             } else {
                 bounds.2 * 45 / 100
             };
+            if detail > 0 {
+                // A long value may use the room its label leaves free.
+                let logical = |text: &mut Text, value: &str| {
+                    text.run_width(value, f.mode.scale(ITEM)) * 100 / f.mode.scale(100) + 24
+                };
+                let value = logical(&mut self.text, &row.detail);
+                let label = logical(&mut self.text, &row.label);
+                if value > detail {
+                    detail = value.min((bounds.2 - 8).saturating_sub(label).max(detail));
+                }
+            }
+            let room = bounds.2 - detail - 8;
+            // Shrink a long label a little before cutting it off.
+            let size = self.text.fit(f, room, &row.label, &[ITEM, 20, 18]);
             self.text.draw(
                 f,
-                Rect(left, bounds.1, bounds.2 - detail - 8, bounds.3),
+                Rect(left, bounds.1, room, bounds.3),
                 &row.label,
-                ITEM,
+                size.max(18),
                 color,
             );
             if detail > 0 {

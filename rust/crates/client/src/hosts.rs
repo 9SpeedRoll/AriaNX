@@ -92,7 +92,9 @@ impl Library {
             defaults.add_missing_defaults();
             defaults
         } else {
-            ProfileStore::load(&home)?
+            let mut saved = ProfileStore::load(&home)?;
+            saved.offer_network_presets();
+            saved
         };
         #[cfg(target_os = "horizon")]
         let profiles = {

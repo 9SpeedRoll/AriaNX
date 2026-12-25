@@ -1,5 +1,6 @@
 use crate::Profile;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const FRAME_RATES: [i32; 5] = [30, 40, 60, 90, 120];
 /// (integer FPS, refresh rate ×100, label) in selector order.
@@ -12,7 +13,80 @@ pub const FRAME_RATE_PRESETS: [(i32, i32, &str); 7] = [
     (120, 11988, "119.88 FPS (NTSC)"),
     (120, 0, "120 FPS"),
 ];
+/// The Switch's presets first, so their positions do not move.
+const DESKTOP_FRAME_RATE_PRESETS: [(i32, i32, &str); 10] = {
+    let [a, b, c, d, e, f, g] = FRAME_RATE_PRESETS;
+    let high = [
+        (144, 0, "144 FPS"),
+        (165, 0, "165 FPS"),
+        (240, 0, "240 FPS"),
+    ];
+    [a, b, c, d, e, f, g, high[0], high[1], high[2]]
+};
+pub fn frame_rate_presets() -> &'static [(i32, i32, &'static str)] {
+    if limits().desktop {
+        &DESKTOP_FRAME_RATE_PRESETS
+    } else {
+        &FRAME_RATE_PRESETS
+    }
+}
 const PIXELS: i32 = 1920 * 1080;
+
+/// What the decoder and display of this client can use. The defaults are the
+/// Switch limits. PC apps call [`use_desktop_limits`] before loading settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub desktop: bool,
+    /// Longest custom width and height.
+    pub custom_axis: (i32, i32),
+    /// Custom sizes above this many pixels are scaled down.
+    pub custom_pixels: i32,
+    pub max_bitrate_kbps: i32,
+    pub max_fps: i32,
+}
+
+impl Limits {
+    pub const SWITCH: Self = Self {
+        desktop: false,
+        custom_axis: (1920, 1920),
+        custom_pixels: PIXELS,
+        max_bitrate_kbps: 100_000,
+        max_fps: 120,
+    };
+    pub const DESKTOP: Self = Self {
+        desktop: true,
+        custom_axis: (7680, 4320),
+        custom_pixels: 7680 * 4320,
+        max_bitrate_kbps: 500_000,
+        max_fps: 240,
+    };
+    pub fn custom(self, width: i32, height: i32) -> (i32, i32) {
+        let mut width = width.clamp(360, self.custom_axis.0);
+        let mut height = height.clamp(360, self.custom_axis.1);
+        let pixels = i64::from(width) * i64::from(height);
+        if pixels > i64::from(self.custom_pixels) {
+            let scale = (f64::from(self.custom_pixels) / pixels as f64).sqrt();
+            width = ((f64::from(width) * scale) as i32 & !1).max(360);
+            height = ((f64::from(height) * scale) as i32 & !1).max(360);
+        }
+        (width, height)
+    }
+}
+
+static DESKTOP: AtomicBool = AtomicBool::new(false);
+
+/// Lift the Switch limits for the rest of this process.
+pub fn use_desktop_limits() {
+    DESKTOP.store(true, Ordering::Relaxed);
+}
+
+pub fn limits() -> Limits {
+    if DESKTOP.load(Ordering::Relaxed) {
+        Limits::DESKTOP
+    } else {
+        Limits::SWITCH
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -34,14 +108,7 @@ impl Default for CustomResolution {
 
 impl CustomResolution {
     pub fn normalized(mut self) -> Self {
-        self.width = self.width.clamp(360, 1920);
-        self.height = self.height.clamp(360, 1920);
-        let pixels = self.width * self.height;
-        if pixels > PIXELS {
-            let scale = (f64::from(PIXELS) / f64::from(pixels)).sqrt();
-            self.width = ((f64::from(self.width) * scale) as i32 & !1).max(360);
-            self.height = ((f64::from(self.height) * scale) as i32 & !1).max(360);
-        }
+        (self.width, self.height) = limits().custom(self.width, self.height);
         self
     }
 }
@@ -96,16 +163,15 @@ impl Profile {
     pub fn frame_rate_preset_index(&self) -> usize {
         let refresh = self.client_refresh_rate_x100.max(0);
         let matches = |rate: i32| {
-            FRAME_RATE_PRESETS
+            frame_rate_presets()
                 .iter()
                 .position(|&(fps, x100, _)| fps == self.fps && x100 == rate)
         };
         matches(refresh).or_else(|| matches(0)).unwrap_or_else(|| {
             // Preserve the original selector's tie break in favor of 60 FPS.
-            (0..FRAME_RATE_PRESETS.len()).fold(3, |best, i| {
-                if self.fps.abs_diff(FRAME_RATE_PRESETS[i].0)
-                    < self.fps.abs_diff(FRAME_RATE_PRESETS[best].0)
-                {
+            let presets = frame_rate_presets();
+            (0..presets.len()).fold(3, |best, i| {
+                if self.fps.abs_diff(presets[i].0) < self.fps.abs_diff(presets[best].0) {
                     i
                 } else {
                     best
@@ -184,4 +250,12 @@ impl SwitchStreamProfile {
         }
         self
     }
+}
+
+#[test]
+fn desktop_limits_keep_sizes_the_switch_cannot_decode() {
+    assert_eq!(Limits::SWITCH.custom(1920, 1920), (1440, 1440));
+    assert_eq!(Limits::DESKTOP.custom(3440, 1440), (3440, 1440));
+    assert_eq!(Limits::DESKTOP.custom(3840, 2160), (3840, 2160));
+    assert_eq!(Limits::DESKTOP.custom(10000, 100), (7680, 360));
 }

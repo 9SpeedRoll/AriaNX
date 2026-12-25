@@ -247,6 +247,7 @@ pub fn play(
         [
             "F10    Quick Actions",
             "F9    Type text",
+            "F11    Full screen",
             "Ctrl + Alt + Shift + Q    Disconnect",
             "LB + RB + Back + Start    Disconnect",
         ],
@@ -256,10 +257,13 @@ pub fn play(
     let mut published: Option<(bool, bool, bool)> = None;
     let mut next_panel = 0;
     let mut video_shown = frontend.is_none();
+    // Also draw into the video surface. It gives the in-stream menu a picture
+    // to sit on before the first frame arrives.
+    ui.draw(&page)?;
     if let Some(f) = frontend {
-        f.publish(page, vec![], false);
-    } else {
-        ui.draw(&page)?;
+        let mut waiting = Page::rows("Starting stream", ["Cancel connection"]);
+        waiting.footer = "Esc  Cancel".into();
+        f.publish(waiting);
     }
     let window = &ui.window;
     let devices = RefCell::new(Devices::default());
@@ -360,13 +364,12 @@ pub fn play(
                     )
                 }
                 _ if !connected => break Ok(End::Refresh),
-                _ if menu.visible() => {
-                    menu.frontend_action(gesture);
-                    next_panel = 0;
-                }
                 G::Activate(0) | G::Buttons(A) => {
-                    menu.open();
-                    devices.borrow_mut().reset(true);
+                    if !menu.visible() {
+                        menu.open();
+                        devices.borrow_mut().reset(true);
+                    }
+                    window.raise();
                 }
                 G::Back | G::Buttons(B) | G::Activate(1) if !video_shown && !input_only => {
                     break Ok(End::Refresh)
@@ -385,9 +388,7 @@ pub fn play(
                 window.text(false)?;
                 typing = false;
             }
-            if frontend.is_none() {
-                ui.status("Waiting for video")?;
-            }
+            ui.status("Waiting for video")?;
             hud.invalidate();
         }
         let frame = video
@@ -491,7 +492,6 @@ pub fn play(
                         }
                     }
                     _ if typing => {}
-                    Event::Finger(..) | Event::Drag(..) if visible && frontend.is_some() => {}
                     _ => {
                         if devices
                             .borrow_mut()
@@ -515,18 +515,14 @@ pub fn play(
                 if focused {
                     window.mouse(true)?;
                 }
-                if input_only && frontend.is_none() {
+                if input_only {
                     ui.status("Remote input connected")?;
                 }
             }
             if releasing {
                 releasing = !input.pause(send);
             }
-            if (focused || (frontend.is_some() && menu.visible()))
-                && !typing
-                && !releasing
-                && (ready || menu.visible())
-            {
+            if focused && !typing && !releasing && (ready || menu.visible()) {
                 let capture = input.sample(now);
                 match menu.frame(&mut input, capture, &conn, now, frame, screen) {
                     Outcome::Continue => {}
@@ -545,13 +541,7 @@ pub fn play(
                     devices.borrow_mut().reset(visible);
                     hud.invalidate();
                 }
-                if menu.take_applet_returned()
-                    && (if frontend.is_some() {
-                        !menu.frontend_keys().is_empty()
-                    } else {
-                        menu.keyboard_frame(Mode::Handheld).is_some()
-                    })
-                {
+                if menu.take_applet_returned() && menu.keyboard_frame(Mode::Handheld).is_some() {
                     if frontend.is_some() {
                         window.raise();
                     }
@@ -585,62 +575,49 @@ pub fn play(
                 break;
             }
         }
-        // The video owner never waits on the frontend. Republish after a
-        // dropped update and limit menu sampling independently of video FPS.
-        let redraw = if let Some(frontend) = frontend {
+        // The in-stream menu, keyboard and readouts draw over the video. The
+        // launcher only mirrors the session. The video owner never waits for
+        // it, so republish after a dropped update.
+        if let Some(frontend) = frontend {
             let showing = menu.visible();
             let diagnostics = menu.live().debug || menu.live().logs;
             let changed = published != Some((showing, typing, ready));
-            if changed || now >= next_panel && (showing || diagnostics) {
-                let mut page = menu.page().unwrap_or_else(|| {
-                    let title = if typing {
-                        "Typing to host · F9 to finish"
-                    } else if input_only {
-                        "Remote input connected"
-                    } else if ready {
-                        "Streaming"
-                    } else {
-                        "Waiting for video"
-                    };
-                    if showing {
-                        Page::rows("Mouse controls", ["Keyboard"])
-                    } else {
-                        Page::rows(
-                            title,
-                            [
-                                "Quick Actions",
-                                if input_only {
-                                    "Capture keyboard and mouse"
-                                } else if !ready {
-                                    "Cancel connection"
-                                } else {
-                                    "Return to video"
-                                },
-                            ],
-                        )
-                    }
-                });
-                if let Some(v) = &video {
-                    if diagnostics || menu.overlay().page() == artemis_overlay::Page::Performance {
-                        let m = v.player.metrics();
-                        let d = &m.snapshot.decode;
-                        page.footer_status = true;
-                        page.footer=format!("Received {:.1} fps    ·    Decoded {:.1} fps    ·    {:.1} Mbps    ·    {} presented    ·    {} skipped",d.received_fps,d.decoded_fps,d.video_mbps,m.presented,m.snapshot.queue.skipped);
-                    }
+            if changed || now >= next_panel && diagnostics {
+                let title = if typing {
+                    "Typing to host · F9 to finish"
+                } else if input_only {
+                    "Remote input connected"
+                } else if ready {
+                    "Streaming"
+                } else {
+                    "Waiting for video"
+                };
+                let mut page = Page::rows(
+                    title,
+                    [
+                        "Quick Actions",
+                        if input_only {
+                            "Capture keyboard and mouse"
+                        } else if !ready {
+                            "Cancel connection"
+                        } else {
+                            "Return to video"
+                        },
+                    ],
+                );
+                if let Some(v) = video.as_ref().filter(|_| diagnostics) {
+                    let m = v.player.metrics();
+                    let d = &m.snapshot.decode;
+                    page.footer_status = true;
+                    page.footer=format!("Received {:.1} fps    ·    Decoded {:.1} fps    ·    {:.1} Mbps    ·    {} presented    ·    {} skipped",d.received_fps,d.decoded_fps,d.video_mbps,m.presented,m.snapshot.queue.skipped);
                 }
-                let activate = showing && !published.is_some_and(|(prev, _, _)| prev);
-                if frontend.publish(page, menu.frontend_keys(), activate) {
-                    if video_shown && !showing && published.is_some_and(|(prev, _, _)| prev) {
-                        window.raise();
-                    }
+                if frontend.publish(page) {
                     published = Some((showing, typing, ready));
                 }
-                next_panel = now + if showing { 80 } else { 500 };
+                next_panel = now + 500;
             }
-            false
-        } else {
-            hud.refresh(ui, &mut menu, typing, input_only)?
-        };
+        }
+        let redraw = hud.refresh(ui, &mut menu, typing, input_only)?;
         let presented = if let Some(v) = &mut video {
             v.pump(window, &input, &mut menu, now, &mut hud, conn.status())?
         } else {

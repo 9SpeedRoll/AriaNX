@@ -6,10 +6,24 @@ use crate::{
     Row,
 };
 use artemis_locale::KEYBOARD_LOCALES;
-use artemis_settings::{self as settings, Profile, FRAME_RATES, FRAME_RATE_PRESETS};
+use artemis_settings::{self as settings, Profile, FRAME_RATES};
 use settings::{AspectRatio as Aspect, PointerMode, ScaleMode, VideoCodec};
 
-const HEIGHTS: [i32; 7] = [-1, 360, 480, 540, 720, 1080, 1440];
+const HEIGHTS: [i32; 8] = [-1, 360, 480, 540, 720, 1080, 1440, 2160];
+const HIGH_FRAME_RATES: [i32; 3] = [144, 165, 240];
+
+fn heights() -> &'static [i32] {
+    &HEIGHTS[..if settings::limits().desktop { 8 } else { 7 }]
+}
+
+/// The Switch's rates, then the ones only a PC display can show.
+fn frame_rates() -> Vec<i32> {
+    let mut rates = FRAME_RATES.to_vec();
+    if settings::limits().desktop {
+        rates.extend(HIGH_FRAME_RATES);
+    }
+    rates
+}
 const QUEUES: [i32; 5] = [1, 2, 3, 4, 5];
 const SCALES: [i32; 4] = [50, 75, 100, 200];
 const THREADS: [i32; 4] = [0, 2, 3, 4];
@@ -38,12 +52,35 @@ fn choices(presets: &[i32], current: i32, named: bool) -> Vec<i32> {
 
 /// BitrateSteps.cpp uses a zero-anchored grid on both sides of 20 Mbps.
 pub fn bitrate_from_progress(progress: f32) -> i32 {
-    let raw = 500 + (progress.clamp(0., 1.) * 99500.).round() as i32;
-    let step = if raw < 20000 { 500 } else { 1000 };
+    let limits = settings::limits();
+    let progress = progress.clamp(0., 1.);
+    // A PC slider reaches five times further, so it is squared to keep the
+    // common low rates easy to pick.
+    let progress = if limits.desktop {
+        progress * progress
+    } else {
+        progress
+    };
+    let raw = 500 + (progress * (limits.max_bitrate_kbps - 500) as f32).round() as i32;
+    let step = bitrate_step(raw);
     ((raw + step / 2) / step) * step
 }
+pub(crate) fn bitrate_step(kbps: i32) -> i32 {
+    match kbps {
+        ..20000 => 500,
+        100_000.. if settings::limits().desktop => 5000,
+        _ => 1000,
+    }
+}
 pub fn bitrate_progress(kbps: i32) -> f32 {
-    (kbps.clamp(500, 100000) - 500) as f32 / 99500.
+    let limits = settings::limits();
+    let linear = (kbps.clamp(500, limits.max_bitrate_kbps) - 500) as f32
+        / (limits.max_bitrate_kbps - 500) as f32;
+    if limits.desktop {
+        linear.sqrt()
+    } else {
+        linear
+    }
 }
 
 /// Rounded to a value the slider can also select.
@@ -104,16 +141,22 @@ impl Stream<'_> {
                 f,
                 "settings/fps",
                 p.frame_rate_preset_index(),
-                FRAME_RATE_PRESETS.map(|x| L(x.2)),
+                settings::frame_rate_presets()
+                    .iter()
+                    .map(|x| L(x.2))
+                    .collect::<Vec<_>>(),
             ),
             Fps => Row::choice(
                 f,
                 "settings/fps",
-                index(&FRAME_RATES, p.fps, 0),
-                FRAME_RATES.map(|n| V(n.to_string())),
+                index(&frame_rates(), p.fps, 0),
+                frame_rates()
+                    .into_iter()
+                    .map(|n| V(n.to_string()))
+                    .collect::<Vec<_>>(),
             ),
             Resolution => {
-                let heights = choices(&HEIGHTS, p.resolution_height, named);
+                let heights = choices(heights(), p.resolution_height, named);
                 Row::choice(
                     f,
                     "settings/resolution",
@@ -127,7 +170,7 @@ impl Stream<'_> {
                         .collect::<Vec<_>>(),
                 )
             }
-            LagWarning if p.high_resolution_may_lag() => Row::new(
+            LagWarning if !self.caps.desktop && p.high_resolution_may_lag() => Row::new(
                 f,
                 K("settings/resolution_high_warning"),
                 Control::ReadOnly(None),
@@ -164,7 +207,9 @@ impl Stream<'_> {
                 index(&THREADS, p.decoder_threads, 3),
                 [K("settings/zero_threads"), L("2"), L("3"), L("4")],
             ),
-            Hardware => toggle("settings/use_hw_decoding", p.use_hw_decoding).enabled(false),
+            Hardware if !self.caps.desktop => {
+                toggle("settings/use_hw_decoding", p.use_hw_decoding).enabled(false)
+            }
             Bitrate => slider(
                 "settings/video_bitrate",
                 bitrate_progress(p.bitrate_kbps),
@@ -462,10 +507,12 @@ pub(crate) fn edit(
         }
     };
     match (f, e) {
-        (Fps, Select(i)) if named => (p.fps, p.client_refresh_rate_x100, _) = FRAME_RATE_PRESETS[i],
-        (Fps, Select(i)) => p.fps = FRAME_RATES[i],
+        (Fps, Select(i)) if named => {
+            (p.fps, p.client_refresh_rate_x100, _) = settings::frame_rate_presets()[i]
+        }
+        (Fps, Select(i)) => p.fps = frame_rates()[i],
         (Resolution, Select(i)) => {
-            p.resolution_height = choices(&HEIGHTS, p.resolution_height, named)[i]
+            p.resolution_height = choices(heights(), p.resolution_height, named)[i]
         }
         (AspectRatio, Select(i)) => {
             p.aspect_ratio = [Aspect::Wide, Aspect::Standard][i];
@@ -520,9 +567,11 @@ pub(crate) fn edit(
             } else {
                 let mut custom = p.custom_resolution();
                 if width {
-                    custom.width = n.clamp(640, 2560)
+                    let max = if caps.desktop { 7680 } else { 2560 };
+                    custom.width = n.clamp(640, max)
                 } else {
-                    custom.height = n.clamp(360, 1440)
+                    let max = if caps.desktop { 4320 } else { 1440 };
+                    custom.height = n.clamp(360, max)
                 }
                 p.set_custom_resolution(custom);
             }

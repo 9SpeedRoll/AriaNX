@@ -93,7 +93,7 @@ impl Menu {
                     c.get("host/stream_profile_global"),
                 )
                 .value(if selected.is_empty() {
-                    c.get("hints/on")
+                    c.frontend("Selected")
                 } else {
                     ""
                 }),
@@ -113,24 +113,24 @@ impl Menu {
             let mut detail = format!(
                 "{}{}x{} {}fps",
                 if !active {
-                    ""
-                } else if self.read_only_profiles {
-                    "Selected for this host  "
+                    String::new()
+                } else if self.read_only_profiles || self.caps.desktop {
+                    "Selected for this host  ".into()
                 } else {
-                    "* "
+                    format!("{} · ", c.frontend("Selected"))
                 },
                 width,
                 height,
                 p.fps
             );
-            if self.read_only_profiles {
+            if self.read_only_profiles || self.caps.desktop {
                 detail.push_str(&format!("  {} Mbps", p.bitrate_kbps as f32 / 1000.0));
             }
             if p.hidden {
                 detail.push_str(" / ");
                 detail.push_str(c.get("artemis/settings/profile_hidden"));
             }
-            if p.high_resolution_may_lag() {
+            if !self.caps.desktop && p.high_resolution_may_lag() {
                 detail.push_str(" / ");
                 detail.push_str(c.get("settings/may_lag"));
             }

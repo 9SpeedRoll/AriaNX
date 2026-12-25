@@ -37,7 +37,7 @@ impl Options {
         };
         Self {
             target,
-            refresh: integer("refresh_rate", 60).clamp(30, 120),
+            refresh: integer("refresh_rate", 60).clamp(30, crate::limits().max_fps as _),
             scale: match integer("scale_factor", 100) {
                 scale @ (50 | 75 | 100 | 125 | 150) => scale as u32,
                 _ => 100,

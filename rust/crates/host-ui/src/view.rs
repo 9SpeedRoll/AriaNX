@@ -115,6 +115,7 @@ impl Browser {
                 Row::Import => "Import settings".into(),
                 Row::Connect => self.connect_label(),
                 Row::Addresses => "Addresses".into(),
+                Row::Identities => "Import identity".into(),
                 Row::Address(i) => self.address_label(model, *i),
                 Row::Endpoint(_, title) => (*title).into(),
                 Row::CombinationTest => "Combination Test".into(),

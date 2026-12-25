@@ -9,8 +9,8 @@ fn slider(f: Field, progress: f32, forward: bool, profile: bool) -> f32 {
     let direction = if forward { 1. } else { -1. };
     if f == Field::Bitrate {
         let kbps = bitrate_from_progress(progress);
-        let fine = kbps < 20000 || (!forward && kbps == 20000);
-        let step = if fine { 500 } else { 1000 };
+        // Stepping down from a boundary uses the finer step below it.
+        let step = crate::stream::bitrate_step(if forward { kbps } else { kbps - 1 });
         return bitrate_progress(kbps + step * direction as i32);
     }
     let steps = match f {
@@ -99,6 +99,9 @@ impl Menu {
                 if let Control::Slider { progress, .. } = row.control {
                     item.percent = Some((progress * 100.).round() as u8);
                 }
+                if let Control::Toggle(on) = row.control {
+                    item.toggle = Some(on);
+                }
                 item.enabled = row.enabled;
                 item.adjustable = row.enabled
                     && matches!(
@@ -183,6 +186,7 @@ impl Menu {
                 }
                 let mut panel = Panel::new(&title, items);
                 panel.focus = *selected;
+                panel.current = Some(*selected);
                 self.modal = Some(panel);
                 return Ok(Signal::Stay);
             }

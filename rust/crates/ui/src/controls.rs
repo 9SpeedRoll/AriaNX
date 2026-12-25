@@ -384,6 +384,8 @@ pub struct Capabilities {
     pub wireguard: Option<bool>,
     pub netbird: bool,
     pub tailscale: bool,
+    /// A PC client. Switch-only rows and advice are left out.
+    pub desktop: bool,
 }
 
 impl Default for Capabilities {
@@ -398,6 +400,7 @@ impl Default for Capabilities {
             wireguard: None,
             netbird: false,
             tailscale: false,
+            desktop: false,
         }
     }
 }

@@ -275,6 +275,8 @@ enum Row<'a> {
     Pair,
     ImportSettings(IdentitySource),
     ImportIdentity(IdentitySource),
+    /// Opens the list of sources above.
+    Identities,
     Wake,
     WakeMac,
     Rename,
@@ -321,6 +323,7 @@ pub struct Browser {
     subnets: Vec<Subnet>,
     scan: Scan,
     addresses: bool,
+    identities: bool,
     selected_address: Option<usize>,
     status: Option<HostStatus>,
     prompt: Option<Prompt>,
@@ -344,6 +347,7 @@ impl Default for Browser {
             scan: Scan::Idle,
             subnets: vec![],
             addresses: false,
+            identities: false,
             selected_address: None,
             status: None,
             prompt: None,
@@ -377,7 +381,7 @@ impl Browser {
             .any(|e| !e.extra.contains_key("provider_id") && !e.extra.contains_key("peer_id"));
         // Focus Wake only after a failed reachability check. A failed
         // certificate or revoked pairing must never suggest waking the host.
-        if self.page == Page::HostOptions && !self.addresses {
+        if self.page == Page::HostOptions && !self.submenu() {
             self.row = if status == HostStatus::Offline && has_lan && self.can_wake(model) {
                 self.rows(model)
                     .iter()
@@ -402,9 +406,9 @@ impl Browser {
         };
         let address = endpoint.address.as_str();
         let marker = if matches!(&self.status, Some(HostStatus::Ready(a)) if a==address) {
-            "Verified / "
+            "Verified · "
         } else if index == 0 {
-            "Preferred / "
+            "Preferred · "
         } else {
             ""
         };
@@ -412,13 +416,13 @@ impl Browser {
         if endpoint.label.trim().is_empty() {
             format!("{marker}{address}")
         } else {
-            format!("{marker}{}  /  {address}", view::label(&endpoint.label, 24))
+            format!("{marker}{}  ·  {address}", view::label(&endpoint.label, 24))
         }
     }
 
     fn connect_label(&self) -> String {
         match &self.status {
-            Some(status) => format!("Connect  /  {}", status.label()),
+            Some(status) => format!("Connect  ·  {}", status.label()),
             None => "Connect".into(),
         }
     }
@@ -558,7 +562,7 @@ impl Browser {
                 },
                 Row::CombinationTest | Row::CheckHost => "check",
                 Row::Pair => "pair",
-                Row::ImportIdentity(_) => "identity",
+                Row::ImportIdentity(_) | Row::Identities => "identity",
                 Row::Wake | Row::WakeMac => "wake",
                 Row::Rename => "rename",
                 Row::Delete => "delete",
@@ -621,6 +625,12 @@ impl Browser {
                         .chain([Row::Endpoint(Add, "Add address"), Row::WakeMac])
                         .collect();
                 }
+                if self.identities {
+                    return IdentitySource::ALL
+                        .into_iter()
+                        .map(Row::ImportIdentity)
+                        .collect();
+                }
                 let mut rows = vec![
                     Row::Connect,
                     Row::Addresses,
@@ -631,7 +641,7 @@ impl Browser {
                     Row::Rename,
                     Row::Delete,
                 ];
-                rows.extend(IdentitySource::ALL.into_iter().map(Row::ImportIdentity));
+                rows.push(Row::Identities);
                 // The root sidebar replaces the host shortcuts. Keep an
                 // explicit check reachable on touch, including VPN hosts
                 // that deliberately skip passive checks on selection.
@@ -694,7 +704,13 @@ impl Browser {
         current.min(rows.len().saturating_sub(1))
     }
 
+    /// A list opened from the host's options, closed again with B.
+    fn submenu(&self) -> bool {
+        self.addresses || self.identities
+    }
+
     fn go(&mut self, page: Page) {
+        self.identities = false;
         self.addresses = false;
         self.selected_address = None;
         if self.page != page {
@@ -1034,6 +1050,15 @@ impl Browser {
             }
             return None;
         }
+        if self.identities && keys & B != 0 {
+            self.identities = false;
+            self.row = self
+                .rows(model)
+                .iter()
+                .position(|row| matches!(row, Row::Identities))
+                .unwrap_or(0);
+            return None;
+        }
         if self.addresses && keys & B != 0 {
             if let Some(i) = self.selected_address.take() {
                 self.row = i;
@@ -1188,7 +1213,7 @@ impl Browser {
                     });
                 }
             }
-        } else if !self.addresses && matches!(self.page, Page::HostSettings | Page::HostOptions) {
+        } else if !self.submenu() && matches!(self.page, Page::HostSettings | Page::HostOptions) {
             if self.page == Page::HostOptions && keys & ZL != 0 {
                 return Some(Effect::CheckHost(self.host));
             }
@@ -1218,6 +1243,11 @@ impl Browser {
             return None;
         }
         match row {
+            Row::Identities => {
+                self.identities = true;
+                self.row = 0;
+                None
+            }
             Row::Addresses => {
                 self.addresses = true;
                 self.row = 0;

@@ -64,6 +64,7 @@ use ui::{menu_key, Ui};
 const HELP:&str="artemis-desktop [--home DIRECTORY] [--interface LOCAL_IPV4 NETMASK]\nartemis-desktop --self-test\nartemis-desktop --url moonlightswitch://launch?ip=HOST&appid=ID";
 
 pub fn main() -> Result<()> {
+    artemis_settings::use_desktop_limits();
     let mut args = env::args_os().skip(1).peekable();
     let mut launch = None;
     let mut home = None;
@@ -231,10 +232,11 @@ fn action(ui: &mut Ui, console: &mut Console) -> Result<bool> {
 /// Distinct from raw controller inputs and from a closed control channel.
 pub const DISCONNECT: u64 = u64::MAX - 1;
 
-/// A frontend may draw the whole stream interface outside SDL. A full channel
-/// must return false, so a slow UI never delays input sampling or presentation.
+/// A launcher that mirrors the session and can request the menu or a
+/// disconnect. The video window draws the menu itself. A full channel must
+/// return false, so a slow UI never delays input sampling or presentation.
 pub trait StreamFrontend {
-    fn publish(&self, page: Page, keys: Vec<Vec<&'static str>>, activate: bool) -> bool;
+    fn publish(&self, page: Page) -> bool;
     fn command(&self) -> Option<Gesture>;
 }
 

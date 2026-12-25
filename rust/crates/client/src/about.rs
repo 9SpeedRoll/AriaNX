@@ -82,12 +82,15 @@ impl About {
     }
 
     pub fn aria(catalog: &Catalog, version: &str) -> Self {
-        Self::branded(
+        let mut about = Self::branded(
             catalog,
             version,
             "Aria",
             "Stream games and apps from your PC",
-        )
+        );
+        // The PC build has no updater, so it does not offer one.
+        about.rows[1].remove(0);
+        about
     }
 
     fn branded(catalog: &Catalog, version: &str, name: &str, summary: &str) -> Self {

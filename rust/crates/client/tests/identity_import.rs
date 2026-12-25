@@ -38,7 +38,7 @@ fn browser_import_requires_consent_and_still_needs_a_pin() {
     assert!(lib.import_identity(0, IdentitySource::Artemis).is_err());
     assert!(lib.import_identity(2, IdentitySource::Moonlight).is_err());
     let mut ui = Console::new(lib);
-    for button in [DOWN, R, UP, UP, UP, A, B] {
+    for button in [DOWN, R, UP, A, DOWN, A, B] {
         assert!(ui.input(button).unwrap());
     }
     assert!(!home.join("key").exists());
@@ -171,7 +171,8 @@ fn side_by_side_startup_import_and_subsequent_saves_leave_all_old_clients_untouc
 
         // Only the separate per-host consent copies the client key.
         ui.input(R).unwrap();
-        ui.touch(Action::Activate(8 + index)).unwrap();
+        ui.touch(Action::Activate(8)).unwrap(); // Import identity
+        ui.touch(Action::Activate(index)).unwrap();
         ui.touch(Action::Confirm).unwrap();
         let lib = ui.library_mut();
         let slot = home.join("key").join(lib.hosts.list()[0].credential_id());

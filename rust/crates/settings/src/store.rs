@@ -1,4 +1,4 @@
-use crate::{storage, Profile};
+use crate::{storage, Profile, VideoCodec};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, io, path::Path};
@@ -51,6 +51,9 @@ struct Document {
     host_profile: BTreeMap<String, String>,
     #[serde(default)]
     active_profile_id: String,
+    /// Set once the network presets have been offered, so deleting them sticks.
+    #[serde(default)]
+    network_presets: bool,
 }
 
 /// In-memory edits must be explicitly saved. An empty saved library stays empty.
@@ -59,6 +62,7 @@ pub struct ProfileStore {
     profiles: Vec<Profile>,
     bindings: BTreeMap<String, String>,
     active: String,
+    network_presets: bool,
 }
 
 impl ProfileStore {
@@ -93,6 +97,9 @@ impl ProfileStore {
         let mut doc = json!({"schema_version":14,"profiles":self.profiles.iter().map(Profile::to_json).collect::<Vec<_>>(),"host_profile":self.bindings});
         if let Some(active) = self.active() {
             doc["active_profile_id"] = json!(active.id);
+        }
+        if self.network_presets {
+            doc["network_presets"] = json!(true);
         }
         storage::write(path.as_ref(), &doc)
     }
@@ -144,6 +151,7 @@ impl ProfileStore {
                 Ok::<_, serde_json::Error>(profile)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        self.network_presets |= doc.network_presets;
         let before = self.profiles.len();
         for mut profile in profiles {
             if self.get(&profile.id).is_some() {
@@ -305,8 +313,49 @@ impl ProfileStore {
         }
     }
 
+    /// Give a library saved before the network presets existed its copy. The
+    /// app calls this at startup, and the next save keeps the result.
+    pub fn offer_network_presets(&mut self) {
+        if !self.network_presets && !self.profiles.is_empty() {
+            self.add_network_presets();
+        }
+    }
+
+    /// Ready-made choices for the two networks a portable client meets most.
+    /// They go first in the list and are ordinary profiles from then on.
+    fn add_network_presets(&mut self) {
+        self.network_presets = true;
+        let mobile = Profile {
+            video_codec: VideoCodec::H265,
+            prevent_packet_loss: true,
+            low_latency_pacing: false,
+            balanced_pacing: false,
+            frames_queue_size: 4,
+            ..preset("Mobile data", 720, 30, 5000)
+        };
+        let wifi = Profile {
+            video_codec: VideoCodec::H265,
+            ..preset("5 GHz Wi-Fi", 1080, 60, 40000)
+        };
+        let mut at = 0;
+        // Fixed IDs keep an unsaved preset the same from one load to the next.
+        for (id, mut p) in [("network-mobile", mobile), ("network-wifi", wifi)] {
+            if self.profiles.len() >= MAX_PROFILES || self.profiles.iter().any(|q| q.name == p.name)
+            {
+                continue;
+            }
+            if self.get(id).is_some() {
+                continue;
+            }
+            p.id = id.into();
+            self.profiles.insert(at, p);
+            at += 1;
+        }
+    }
+
     pub fn add_missing_defaults(&mut self) -> usize {
         let count = self.profiles.len();
+        self.add_network_presets();
         for &(name, resolution_height, fps, bitrate_kbps) in PRESETS {
             if self.profiles.iter().any(|p| p.name == name) {
                 continue;
@@ -342,9 +391,9 @@ fn preset(name: &str, resolution_height: i32, fps: i32, bitrate_kbps: i32) -> Pr
 fn switch_presets_restore_clean_values_without_overwriting_legacy_bindings() {
     let mut store = ProfileStore::default();
     store.add_missing_defaults();
-    let id = store.profiles[0].id.clone();
+    let id = store.profiles[2].id.clone();
     store.select_for_host("pc", &id);
-    store.profiles[0].bitrate_kbps = 7777;
+    store.profiles[2].bitrate_kbps = 7777;
     store.restore_switch_presets();
     let mut loaded = ProfileStore::default();
     loaded
@@ -354,9 +403,9 @@ fn switch_presets_restore_clean_values_without_overwriting_legacy_bindings() {
         )
         .unwrap();
     loaded.restore_switch_presets();
-    assert_eq!(loaded.profiles.len(), PRESETS.len() + 1);
+    assert_eq!(loaded.profiles.len(), PRESETS.len() + 3);
     store.restore_switch_presets();
-    assert_eq!(store.profiles.len(), PRESETS.len() + 1);
+    assert_eq!(store.profiles.len(), PRESETS.len() + 3);
     assert_eq!(store.profiles.last().unwrap().bitrate_kbps, PRESETS[0].3);
     assert_eq!(store.selected_for_host("pc").unwrap().bitrate_kbps, 7777);
 }
@@ -380,4 +429,26 @@ fn legacy_soup_preserves_host_binding_and_unmarked_names() {
     assert_eq!(migrated.id, "old");
     assert!(!migrated.adaptive_socket_buffer);
     assert_eq!(store.get("mine"), Some(&old));
+}
+
+#[test]
+fn network_presets_are_offered_once_to_an_existing_library() {
+    let dir = std::env::temp_dir().join(format!("artemis-presets-{}", std::process::id()));
+    let load = |dir: &std::path::Path| {
+        let mut store = ProfileStore::load(dir).unwrap();
+        store.offer_network_presets();
+        store
+    };
+    let mut old = ProfileStore::default();
+    old.create("Mine", None);
+    old.save(&dir).unwrap();
+    let mut store = load(&dir);
+    let names = |s: &ProfileStore| s.list().iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&store), ["Mobile data", "5 GHz Wi-Fi", "Mine"]);
+    assert_eq!(store.active().unwrap().name, "Mine");
+    let id = store.list()[0].id.clone();
+    store.remove(&id);
+    store.save(&dir).unwrap();
+    assert_eq!(names(&load(&dir)), ["5 GHz Wi-Fi", "Mine"]);
+    fs::remove_dir_all(dir).unwrap();
 }

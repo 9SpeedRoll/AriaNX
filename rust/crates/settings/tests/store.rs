@@ -5,7 +5,7 @@ use std::fs;
 #[test]
 fn seeds_once_and_hidden_selections_remain_visible() {
     let mut s = ProfileStore::default();
-    assert_eq!(s.add_missing_defaults(), 18);
+    assert_eq!(s.add_missing_defaults(), 20);
     let mut p = s.active().unwrap().clone();
     assert_eq!(p.name, "720p 60 10M");
     assert!(s.list().iter().all(|p| matches!(p.fps, 30 | 60)
@@ -19,10 +19,11 @@ fn seeds_once_and_hidden_selections_remain_visible() {
         1
     );
     for profile in s.list() {
-        let expected = if profile.name == "720p 60 Low Latency" {
-            PacingPreset::LowLatency
-        } else {
-            PacingPreset::Balanced
+        let expected = match profile.name.as_str() {
+            "720p 60 Low Latency" => PacingPreset::LowLatency,
+            // Smoothness matters more than delay on a cellular link.
+            "Mobile data" => PacingPreset::Smooth,
+            _ => PacingPreset::Balanced,
         };
         assert_eq!(profile.pacing_preset(), expected, "{}", profile.name);
     }
@@ -30,8 +31,8 @@ fn seeds_once_and_hidden_selections_remain_visible() {
     assert!(s.update(p.clone()));
     assert_eq!(s.add_missing_defaults(), 0);
     s.select_for_host("device", &p.id);
-    assert_eq!(s.picker("device").count(), 18);
-    assert_eq!(s.picker("other").count(), 17);
+    assert_eq!(s.picker("device").count(), 20);
+    assert_eq!(s.picker("other").count(), 19);
     let duplicate = s.duplicate(&p.id, "").unwrap();
     assert_ne!(duplicate, p.id);
     assert_eq!(s.get(&duplicate).unwrap().name, "720p 60 10M copy");

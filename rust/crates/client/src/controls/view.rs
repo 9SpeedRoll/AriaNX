@@ -3,7 +3,6 @@ use artemis_pad::Peripherals;
 
 #[derive(Default)]
 pub(super) struct View {
-    pub(super) pending: Option<display::Action>,
     previous: Buttons,
     repeat: u64,
     held_since: u64,
@@ -42,6 +41,12 @@ fn title(page: Page) -> &'static str {
         Page::Mouse => "Mouse mode",
         Page::Keyboard => "Keyboard",
         Page::Closed => "",
+    }
+}
+fn tab_title(page: Page) -> &'static str {
+    match page {
+        Page::Quick => "Quick",
+        page => title(page),
     }
 }
 // Physical buttons in the bundled Switch icon font, indexed in binding order.
@@ -264,6 +269,11 @@ impl View {
                 }),
             );
             out.slider_touch = true;
+            let tabs = m.tabs();
+            if let Some(current) = tabs.iter().position(|&t| t == page) {
+                out.tabs = tabs.iter().map(|&t| tab_title(t).into()).collect();
+                out.tab = current;
+            }
             out.selected = self.drag_anchor.or(self.scroll).unwrap_or(selected);
             out
         };
@@ -329,52 +339,6 @@ impl View {
         None
     }
 
-    pub(super) fn frontend_keys(&self) -> Vec<Vec<&'static str>> {
-        self.keyboard
-            .as_ref()
-            .map(|k| k.frontend_keys())
-            .unwrap_or_default()
-    }
-    fn frontend_action(
-        &mut self,
-        m: &mut Overlay,
-        action: display::Action,
-        now: u64,
-    ) -> Vec<Effect> {
-        use artemis_host_ui::keys;
-        use display::Action as A;
-        if let Some(k) = &mut self.keyboard {
-            return k.frontend_action(m, action, &mut self.text, now);
-        }
-        let action = match action {
-            A::Buttons(keys::B) => A::Back,
-            A::Buttons(keys::A) => A::Activate(self.page(m).map_or(0, |(p, _)| p.selected)),
-            A::Buttons(keys::UP) => return m.press(Button::Up),
-            A::Buttons(keys::DOWN) => return m.press(Button::Down),
-            A::Buttons(keys::LEFT) => return m.press(Button::Left),
-            A::Buttons(keys::RIGHT) => return m.press(Button::Right),
-            A::Adjust(i, d) => {
-                self.tap(m, A::Focus(i));
-                return m.press(if d < 0 { Button::Left } else { Button::Right });
-            }
-            other => other,
-        };
-        if self.players.is_some() {
-            self.players = None;
-            return vec![];
-        }
-        if let Some(c) = &self.capture {
-            if action == A::Back {
-                self.capture = None;
-            } else if c.ready && matches!(action, A::Activate(_)) {
-                let c = self.capture.take().unwrap();
-                return m.set_buttons(c.action, c.ids);
-            }
-            return vec![];
-        }
-        self.tap(m, action)
-    }
-
     pub fn update(
         &mut self,
         m: &mut Overlay,
@@ -384,9 +348,6 @@ impl View {
         now: u64,
     ) -> Vec<Effect> {
         use Button::*;
-        if let Some(action) = self.pending.take() {
-            return self.frontend_action(m, action, now);
-        }
         if let Some(keyboard) = self.keyboard.as_mut().filter(|k| k.gameplay()) {
             return keyboard.update(m, None, Pad::default(), peripherals, &mut self.text, now);
         }
@@ -528,6 +489,12 @@ impl View {
         use display::Action::*;
         match action {
             Back => return m.back(),
+            Tab(i) => {
+                if let Some(&tab) = m.tabs().get(i) {
+                    self.scroll = None;
+                    m.select_tab(tab);
+                }
+            }
             Activate(0) if m.page() == Page::Mouse => {
                 return m.press(if m.live().profile.swap_ui_xy {
                     Button::Y

@@ -22,7 +22,7 @@ impl Rect {
 pub(crate) const LIST_SLOTS: usize = 7;
 pub(crate) const SIDEBAR_WIDTH: usize = 410;
 pub(crate) const PANEL: Rect = Rect(36, 34, 510, 652);
-pub(crate) const SAVE_CHANGES: Rect = Rect(330, 323, 620, 68);
+pub(crate) const THIRD_ANSWER: Rect = Rect(330, 323, 620, 68);
 pub(crate) const CANCEL: Rect = Rect(330, 409, 298, 68);
 pub(crate) const ACCEPT: Rect = Rect(652, 409, 298, 68);
 pub(crate) const QR: Rect = Rect(860, 184, 368, 368);
@@ -182,6 +182,23 @@ impl Page {
             )
         })
     }
+    /// Tabs across the top of the in-stream panel.
+    pub(crate) fn overlay_tabs(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
+        let tabs = if self.layout == Layout::Overlay {
+            &self.tabs[..]
+        } else {
+            &[]
+        };
+        // Share the width by label length, so long names stay readable.
+        let weight = |label: &String| label.chars().count() + 4;
+        let total: usize = tabs.iter().map(weight).sum();
+        let mut before = 0;
+        tabs.iter().enumerate().map(move |(i, label)| {
+            let x = 54 + 474 * before / total;
+            before += weight(label);
+            (i, Rect(x, 52, 54 + 474 * before / total - x, 52))
+        })
+    }
     /// Indices of rows rendered in the current viewport.
     pub fn visible_rows(&self) -> std::ops::Range<usize> {
         let first = self.first_line();
@@ -249,8 +266,8 @@ impl Page {
             return cancel.contains(x, y).then_some(Action::Back);
         }
         if self.confirmation.is_some() {
-            return if self.save_touch && SAVE_CHANGES.contains(x, y) {
-                Some(Action::Buttons(1 << 10))
+            return if self.save_touch && THIRD_ANSWER.contains(x, y) {
+                Some(Action::Buttons(1 << 11))
             } else if CANCEL.contains(x, y) {
                 Some(Action::Back)
             } else if ACCEPT.contains(x, y) {
@@ -273,7 +290,7 @@ impl Page {
         if self.save_touch && Rect(1100, BACK.1, 144, BACK.3).contains(x, y) {
             return Some(Action::Buttons(1 << 10));
         }
-        for (i, r) in self.tab_boxes() {
+        for (i, r) in self.tab_boxes().chain(self.overlay_tabs()) {
             if r.contains(x, y) {
                 return Some(Action::Tab(i));
             }

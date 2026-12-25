@@ -44,8 +44,8 @@ use std::{
 mod comparison;
 mod history;
 mod jobs;
-mod network;
 mod keyboard;
+mod network;
 mod view;
 use jobs::Job;
 #[cfg(test)]
@@ -262,14 +262,6 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             }
         }
         Some(page)
-    }
-    /// Accept desktop actions on the stream owner. Consume inside frame() so
-    /// release handling, neutral input and the ordinary effect queue still apply.
-    pub fn frontend_action(&mut self, action: display::Action) {
-        self.view.pending = Some(action);
-    }
-    pub fn frontend_keys(&self) -> Vec<Vec<&'static str>> {
-        self.view.frontend_keys()
     }
 
     /// Draw the keyboard for platforms with a native stream layer.

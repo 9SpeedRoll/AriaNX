@@ -65,6 +65,18 @@ fn sidebar(page: Page) -> &'static [(&'static str, u64)] {
     }
 }
 
+/// The Switch keeps one sidebar across the connected tabs. Only the key that
+/// changes tabs differs.
+fn entries(page: Page, switch_picker: bool) -> Vec<(&'static str, u64)> {
+    if switch_picker && page == Page::HostSettings {
+        let mut entries = sidebar(Page::Applications).to_vec();
+        entries[0].1 = L;
+        entries[1].1 = 0;
+        return entries;
+    }
+    sidebar(page).to_vec()
+}
+
 fn favorite_host(host: &artemis_library::Host) -> String {
     let name = if host.hostname.trim().is_empty() {
         host.preferred_address()
@@ -291,6 +303,7 @@ impl Browser {
                         self.connect_label()
                     }
                     Row::Addresses => "Addresses".into(),
+                    Row::Identities => "Import identity".into(),
                     Row::Address(i) => self.address_label(model, i),
                     Row::Endpoint(_, title) => title.into(),
                     Row::CombinationTest => "Combination Test".into(),
@@ -337,7 +350,7 @@ impl Browser {
                     Row::Disconnect => {
                         if let Some(session) = model.apps {
                             item.detail =
-                                format!("Active address / {}", label(session.address, 256));
+                                format!("Active address · {}", label(session.address, 256));
                         }
                         "Disconnect".into()
                     }
@@ -366,17 +379,18 @@ impl Browser {
         screen.selected = self.cursor(&rows);
         screen.focus_tab_swipes = true;
         screen.tab_focus = self.sidebar_focus;
-        screen.tabs = sidebar(self.page)
+        screen.tabs = entries(self.page, self.switch_picker)
             .iter()
             .map(|entry| entry.0.into())
             .collect();
-        if self.switch_picker && self.page == Page::HostSettings {
-            screen.tabs.truncate(2);
-        }
         if self.page == Page::Hosts && rows.is_empty() {
             screen.tabs[3] = "Import settings".into();
         }
         screen.tab = usize::from(self.page == Page::HostSettings);
+        // Two tabs, then actions. Keep them visibly apart.
+        if matches!(self.page, Page::Applications | Page::HostSettings) {
+            screen.sidebar_separator = Some(2);
+        }
         if let Some(tabs) = self.main_tabs {
             screen.tabs = tabs
                 .items()
@@ -400,15 +414,18 @@ impl Browser {
                 .filter(|&n| n > 0);
             screen.title = "AriaNX-Rust".into();
         }
+        if self.identities {
+            screen.title = "Import identity".into();
+        }
         if self.addresses {
             screen.title = self
                 .selected_address
                 .map_or_else(|| "Addresses".into(), |i| self.address_label(model, i));
         }
         let hints = match self.page {
-            Page::HostOptions if self.main_tabs.is_some() && !self.addresses => "B  Tabs     L/R Sections     A  Select     ZL  Check host",
+            Page::HostOptions if self.main_tabs.is_some() && !self.submenu() => "B  Tabs     L/R Sections     A  Select     ZL  Check host",
             Page::Favorites if self.main_tabs.is_some() => "B  Tabs     L/R Sections     A  Launch     Y  Unstar",
-            Page::HostOptions if self.addresses=>"B  Back     A  Select",
+            Page::HostOptions if self.submenu()=>"B  Back     A  Select",
             Page::ImportSettings => "B  Back     A  Select",
             Page::Hosts if rows.is_empty() => "B  Exit    X  Add    Y  Discover    R  Import settings    -  Settings    ZL  About",
             Page::Hosts => "B  Exit    A  Connect    X  Add    Y  Discover    ZR  Favorites    R  Options    -  Settings    ZL  About",
@@ -417,9 +434,9 @@ impl Browser {
             Page::Discovery => "B  Back     A  Add host     X  Add addresses     Y  Scan again",
             Page::Applications if screen.rows.get(screen.selected).is_some_and(|row| row.running) =>
                 "B  Back     A  Select     X  Favorite     Y  Refresh     -  End session",
-            Page::Applications => "B  Disconnect     A  Select     X  Favorite     Y  Refresh     ZL / ZR  Tabs",
+            Page::Applications => "B  Disconnect     A  Select     X  Favorite     Y  Refresh     L/R  Tabs",
             Page::HostOptions => "B  Back     A  Select     ZL  Check host     R  New profile     Y  Edit     L  Rename     X  Delete profile",
-            Page::HostSettings if self.switch_picker => "B  Back     A  Select     ZL / ZR  Tabs",
+            Page::HostSettings if self.switch_picker => "B  Back     A  Select     L/R  Tabs",
             Page::HostSettings => "B  Back     A  Select     R  New profile     Y  Edit     L  Rename     X  Delete profile",
         };
         screen.footer_status = !status.is_empty();
@@ -470,7 +487,7 @@ impl Browser {
             return self.input(keys, model);
         }
         let current_tab = screen.tab.min(count - 1);
-        if self.main_tabs.is_some() && !self.addresses && matches!(keys, L | R) {
+        if self.main_tabs.is_some() && !self.submenu() && matches!(keys, L | R) {
             let from = self.sidebar_focus.unwrap_or(current_tab);
             let next = (from + if keys == L { count - 1 } else { 1 }) % count;
             return self.touch(Action::Tab(next), model);
@@ -584,7 +601,7 @@ impl Browser {
     /// Use the same validation and confirmation path for controller and touch.
     /// Never turn a second tap on a grid tile into confirmation of its prompt.
     pub fn touch(&mut self, action: Action, model: Model<'_>) -> Option<Effect> {
-        if action == Action::Back && self.addresses {
+        if action == Action::Back && self.submenu() {
             return self.input(B, model);
         }
         if action == Action::Back && self.prompt.is_none() && self.web.is_none() {
@@ -620,9 +637,10 @@ impl Browser {
             };
         }
         if let Action::FocusTab(index) = action {
-            let count = self
-                .main_tabs
-                .map_or_else(|| sidebar(self.page).len(), |tabs| tabs.items().count());
+            let count = self.main_tabs.map_or_else(
+                || entries(self.page, self.switch_picker).len(),
+                |tabs| tabs.items().count(),
+            );
             self.sidebar_focus = (index < count).then_some(index);
             return None;
         }
@@ -630,7 +648,11 @@ impl Browser {
             if let Some(tabs) = self.main_tabs {
                 return self.activate_main(tabs, i, model);
             }
-            let key = sidebar(self.page).get(i)?.1;
+            let key = entries(self.page, self.switch_picker).get(i)?.1;
+            // Refresh, Search and Manage profiles belong to the app list.
+            if self.switch_picker && self.page == Page::HostSettings && i > 1 {
+                self.go(Page::Applications);
+            }
             return self.input(key, model);
         }
         let i = match action {

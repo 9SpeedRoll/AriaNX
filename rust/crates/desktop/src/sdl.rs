@@ -145,6 +145,11 @@ impl Window {
     pub fn dummy(&self) -> bool {
         unsafe { desktop_dummy() != 0 }
     }
+    pub fn has_pad(&self) -> bool {
+        let (mut buttons, mut axes) = (0, [0.; 6]);
+        // SAFETY: the shim bounds the index and fills six axes.
+        unsafe { desktop_pad(self.handle(), 0, &mut buttons, axes.as_mut_ptr()) != 0 }
+    }
     pub fn raise(&self) {
         unsafe { desktop_raise(self.handle()) }
     }

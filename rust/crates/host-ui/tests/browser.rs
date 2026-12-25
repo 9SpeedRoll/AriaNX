@@ -474,7 +474,7 @@ fn host_status_uses_active_address_and_only_focuses_wake_for_an_offline_host() {
     assert_eq!(ui.display(m, "").rows[0].detail, "studio.local:52000");
     assert!(ui.render(m).contains("studio.local:52000"));
     ui.checked(m, 0, HostStatus::Offline);
-    assert_eq!(ui.display(m, "").rows[0].label, "Connect  /  Ready");
+    assert_eq!(ui.display(m, "").rows[0].label, "Connect  ·  Ready");
     ui.input(B, m);
     ui.input(UP, m);
     ui.input(R, m);
@@ -591,10 +591,10 @@ fn identity_import_requires_separate_consent_for_each_source_and_selected_host()
     let mut f = Fixture::new();
     let mut ui = Browser::default();
     for (index, source, folder) in [
-        (8, IdentitySource::Artemis, "Artemis-Switch"),
-        (9, IdentitySource::Moonlight, "Moonlight-Switch"),
-        (10, IdentitySource::AriaNx, "AriaNX"),
-        (11, IdentitySource::ArtemisNx, "Artemis-NX"),
+        (0, IdentitySource::Artemis, "Artemis-Switch"),
+        (1, IdentitySource::Moonlight, "Moonlight-Switch"),
+        (2, IdentitySource::AriaNx, "AriaNX"),
+        (3, IdentitySource::ArtemisNx, "Artemis-NX"),
     ] {
         let m = Model {
             apps: None,
@@ -602,6 +602,9 @@ fn identity_import_requires_separate_consent_for_each_source_and_selected_host()
         };
         ui.saved(1);
         ui.input(R, m);
+        // One entry on the host page opens the four sources.
+        assert_eq!(ui.display(m, "").rows.len(), 9);
+        assert_eq!(ui.touch(Action::Activate(8), m), None);
         assert!(ui.display(m, "").rows[index].label.contains(folder));
         assert_eq!(ui.touch(Action::Activate(index), m), None);
         assert!(ui.render(m).contains(folder));
@@ -623,6 +626,8 @@ fn identity_import_requires_separate_consent_for_each_source_and_selected_host()
     };
     ui.saved(0);
     ui.input(R, m);
+    ui.input(UP, m); // Import identity
+    ui.input(A, m);
     ui.input(UP, m); // Last identity source
     assert_eq!(ui.input(A, m), None);
     let removed = f.hosts.list()[0].clone();
@@ -1442,4 +1447,36 @@ fn shoulders_cycle_sections_without_profile_shortcuts() {
     assert_eq!(pad(&mut b, L, m), Some(Effect::InspectHost(1)));
     assert_eq!(pad(&mut b, Y, m), None);
     assert_eq!(pad(&mut b, X, m), None);
+}
+
+#[test]
+fn connected_tabs_keep_the_same_sidebar_on_switch() {
+    let f = Fixture::new();
+    let m = f.model();
+    let mut ui = Browser::default();
+    ui.connected(0);
+    ui.prepare_switch(m, false);
+    let apps = ui.display(m, "");
+    assert_eq!(apps.tabs.len(), 5);
+    assert!(apps.footer.contains("L/R  Tabs"));
+    assert_eq!(pad(&mut ui, R, m), None);
+    let settings = ui.display(m, "");
+    assert_eq!(ui.page(), Page::HostSettings);
+    assert_eq!(settings.tabs, apps.tabs);
+    assert_eq!(settings.tab, 1);
+    assert!(settings.footer.contains("L/R  Tabs"));
+    assert_eq!(pad(&mut ui, L, m), None);
+    // The app list entries still work from Host settings.
+    for (index, effect) in [(2, Effect::Refresh(0)), (3, Effect::Search)] {
+        assert_eq!(pad(&mut ui, R, m), None);
+        assert_eq!(ui.page(), Page::HostSettings);
+        assert_eq!(
+            ui.touch(artemis_display::Action::Tab(index), m),
+            Some(effect)
+        );
+        assert_eq!(ui.page(), Page::Applications);
+    }
+    assert_eq!(pad(&mut ui, R, m), None);
+    assert_eq!(ui.touch(artemis_display::Action::Tab(0), m), None);
+    assert_eq!(ui.page(), Page::Applications);
 }

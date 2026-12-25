@@ -57,7 +57,6 @@ fn actions(m: &Overlay) -> Vec<Action> {
 fn quick_pointer_and_options_share_live_mode() {
     let mut m = menu();
     m.press(Down);
-    m.press(Down);
     assert_eq!(m.focused(), Some(Pointer));
     assert_eq!(m.press(A), [Effect::ReleaseInput, Effect::Changed(Pointer)]);
     m.select_tab(Page::Options);
@@ -67,7 +66,7 @@ fn quick_pointer_and_options_share_live_mode() {
         [Effect::ReleaseInput, Effect::Changed(Pointer)]
     );
     m.select_tab(Page::Quick);
-    assert_eq!(m.rows()[2].detail, "Direct mouse");
+    assert_eq!(m.rows()[1].detail, "Direct mouse");
 }
 
 #[test]
@@ -149,14 +148,14 @@ fn focused_quick_menu_and_live_audio_are_isolated_from_settings() {
     assert_eq!(
         actions(&m),
         [
+            Open(Page::Keyboard),
+            Pointer,
+            Volume,
             Shortcut(artemis_input::TASK_SWITCHER),
             Shortcut(artemis_input::close_window(
                 artemis_input::HostDeviceOs::Windows
             )),
-            Pointer,
             Open(Page::Shortcuts),
-            Volume,
-            Open(Page::Keyboard),
             Confirm { quit: false },
             Open(Page::More)
         ]
@@ -200,7 +199,7 @@ fn menu_uses_host_os_for_labels_and_real_timed_key_events() {
         assert!(!actions(&m).contains(&Shortcut(MOVE_LEFT)));
         assert!(!actions(&m).contains(&Shortcut(MOVE_RIGHT)));
         assert_eq!(
-            m.rows()[0].detail,
+            m.rows()[3].detail,
             if os == HostDeviceOs::MacOs {
                 "Ctrl+Option+Tab"
             } else {
@@ -418,8 +417,11 @@ fn controller_swaps_and_mouse_keyboard_focus_are_independent() {
     m.show(Page::Quick);
     assert_eq!(m.page(), Page::Options);
     m.select_tab(Page::Quick);
-    for _ in 0..5 {
-        m.press(Down);
+    for _ in 0..8 {
+        if m.focused() == Some(Open(Page::Keyboard)) {
+            break;
+        }
+        m.press(Up);
     }
     m.press(B);
     assert_eq!(m.page(), Page::Keyboard);

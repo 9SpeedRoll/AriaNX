@@ -158,7 +158,10 @@ impl Rig {
         panic!("worker did not finish");
     }
     fn focus_keyboard(&mut self) {
-        for _ in 0..5 {
+        for _ in 0..8 {
+            if self.menu.model.focused() == Some(Action::Open(Page::Keyboard)) {
+                break;
+            }
             self.press(Down);
         }
         assert_eq!(
@@ -757,35 +760,6 @@ fn simultaneous_touch_release_latches_both_modifiers() {
 }
 
 #[test]
-fn desktop_quick_actions_keyboard_sends_one_press_and_releases_it() {
-    let mut r = Rig::new(Settings::default());
-    r.open();
-    r.menu.frontend_action(display::Action::Activate(5));
-    r.frame([]);
-    r.frame([]);
-    assert_eq!(r.menu.model.page(), Page::Keyboard);
-    let keys = r.menu.frontend_keys();
-    let q = keys
-        .iter()
-        .enumerate()
-        .find_map(|(i, row)| {
-            row.iter()
-                .position(|k| k.eq_ignore_ascii_case("q"))
-                .map(|j| 256 * i + j)
-        })
-        .unwrap();
-    r.menu.frontend_action(display::Action::Activate(q));
-    r.frame([]);
-    r.frame([]);
-    assert_eq!(key_packets(&r), [(0x51, true), (0x51, false)]);
-    r.menu.frontend_action(display::Action::Back);
-    r.frame([]);
-    // The keyboard dismisses directly to gameplay.
-    assert_eq!(r.menu.model.page(), Page::Closed);
-    assert!(r.menu.frontend_keys().is_empty());
-}
-
-#[test]
 fn text_applet_waits_for_pending_modifier_release() {
     let mut r = Rig::new(Settings::default());
     r.open();
@@ -838,7 +812,7 @@ fn controller_queue_releases_and_resumes_without_dismissing_button() {
     r.frame([A]);
     r.open();
     r.sink.packets.borrow_mut().clear();
-    for _ in 0..3 {
+    for _ in 0..5 {
         r.press(Down);
     }
     r.press(A);
@@ -1017,26 +991,26 @@ fn overlay_slider_drag_is_live_and_cannot_toggle_another_row() {
     let mut r = Rig::new(s);
     r.open();
     // A tap on the label focuses the row without setting a loud volume.
-    r.contact(&[(1, 488, 410)]);
+    r.contact(&[(1, 488, 268)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.volume, 40);
     assert_eq!(r.menu.model.focused(), Some(Action::Volume));
     assert_eq!(r.menu.changes().count(), 0);
 
-    r.contact(&[(2, 291, 456)]);
-    r.contact(&[(2, 510, 456)]);
-    assert_eq!(r.menu.live().profile.volume, 500);
-    r.contact(&[(2, 0, 456)]);
-    assert_eq!(r.menu.live().profile.volume, 0);
     r.contact(&[(2, 291, 314)]);
+    r.contact(&[(2, 510, 314)]);
+    assert_eq!(r.menu.live().profile.volume, 500);
+    r.contact(&[(2, 0, 314)]);
+    assert_eq!(r.menu.live().profile.volume, 0);
+    r.contact(&[(2, 291, 456)]);
     assert_eq!(r.menu.live().profile.volume, 250);
     r.contact(&[]);
     assert_eq!(r.menu.model.page(), Page::Quick);
     assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Volume]);
 
     // A vertical swipe starting on the same track never edits the value.
-    r.contact(&[(3, 72, 456)]);
-    r.contact(&[(3, 74, 309)]);
+    r.contact(&[(3, 72, 314)]);
+    r.contact(&[(3, 74, 167)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.volume, 250);
 
@@ -1110,12 +1084,12 @@ fn scrolled_overlay_drag_keeps_the_original_track_in_view() {
 fn interrupted_overlay_drag_ignores_other_fingers_until_release() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    for interruption in [vec![(1, 291, 456), (2, 291, 314)], vec![(2, 291, 314)]] {
-        r.contact(&[(1, 72, 456)]);
-        r.contact(&[(1, 291, 456)]);
+    for interruption in [vec![(1, 291, 314), (2, 291, 456)], vec![(2, 291, 456)]] {
+        r.contact(&[(1, 72, 314)]);
+        r.contact(&[(1, 291, 314)]);
         assert_eq!(r.menu.live().profile.volume, 50);
         r.contact(&interruption);
-        r.contact(&[(2, 291, 314)]);
+        r.contact(&[(2, 291, 456)]);
         r.contact(&[]);
         assert_eq!(r.menu.model.page(), Page::Quick);
         assert_eq!(r.menu.live().profile.volume, 50);
@@ -1142,7 +1116,7 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
     sample.touches[0] = artemis_pad::Finger {
         id: 1,
         x: 291,
-        y: 456,
+        y: 314,
     };
     r.pad.1.set(sample);
     r.frame([]);
@@ -1380,8 +1354,8 @@ fn apollo_mouse_warning_follows_the_paired_clients_grants() {
         info.permission = permission;
         r.menu.install_negotiated_info(&info);
         let page = r.menu.page().unwrap();
-        assert_eq!(page.rows[2].detail.contains("denies mouse"), denied);
-        assert!(!page.rows[2].disabled);
+        assert_eq!(page.rows[1].detail.contains("denies mouse"), denied);
+        assert!(!page.rows[1].disabled);
     }
 }
 
@@ -1453,7 +1427,7 @@ fn denied_pointer_preserves_translated_mode_and_touch_state() {
     let c = r.menu.catalog.clone().unwrap();
     let quick = r.menu.page().unwrap();
     assert_eq!(
-        quick.rows[2].detail,
+        quick.rows[1].detail,
         format!("{} · Tactile bloqué par l’hôte", c.frontend("Touchscreen"))
     );
     r.activate(Action::Open(Page::More));
@@ -1494,7 +1468,7 @@ fn default_mouse_action_opens_directly_without_a_binding() {
     r.menu.install_negotiated_info(&info);
     r.open();
     let page = r.menu.page().unwrap();
-    assert_eq!(page.rows[2].label, "Pointer mode");
+    assert_eq!(page.rows[1].label, "Pointer mode");
     r.press(Rb);
     let page = r.menu.page().unwrap();
     let mouse = page

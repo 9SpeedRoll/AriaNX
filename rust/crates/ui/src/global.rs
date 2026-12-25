@@ -179,7 +179,11 @@ impl<'a> SettingsPage<'a> {
     fn video(&self) -> Screen {
         let mut screen = Screen::new(L(self.page.title()));
         let s = self.stream();
-        let rows = screen.section(Some(K("settings/quality")));
+        let rows = screen.section(Some(if self.caps.desktop {
+            L("Quality")
+        } else {
+            K("settings/quality")
+        }));
         s.add(
             rows,
             &[
@@ -267,11 +271,13 @@ impl<'a> SettingsPage<'a> {
                 options: vec![L("125 Hz"), L("250 Hz"), L("500 Hz"), Frontend("Uncapped")],
             },
         ));
-        rows.push(Row::new(
-            RawUsbMouse,
-            Frontend("Raw USB mouse (replug to capture)"),
-            Control::Toggle(g.raw_usb_mouse),
-        ));
+        if !self.caps.desktop {
+            rows.push(Row::new(
+                RawUsbMouse,
+                Frontend("Raw USB mouse (replug to capture)"),
+                Control::Toggle(g.raw_usb_mouse),
+            ));
+        }
         let mut layouts = stream::layouts(self.settings);
         layouts.push(K("settings/keys_mapping_create_new"));
         rows.push(Row::choice(
