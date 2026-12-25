@@ -8,6 +8,7 @@ mod selection;
 mod study;
 mod thresholds;
 mod tunnel;
+mod vsync;
 use nudge::Recovery;
 
 use super::super::distribution::Timings;

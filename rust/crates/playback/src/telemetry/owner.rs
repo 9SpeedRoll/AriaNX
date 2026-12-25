@@ -191,17 +191,24 @@ impl Owner {
                     .with_adaptive_reserve(self.adaptive_reserve)
                     // Only the Switch schedule was measured without a spare.
                     .with_empty_reserve(Platform::current() == Platform::Switch)
-                    // Pictures spaced wider than a refresh never share one. At
-                    // equal rates they would, so keep the older schedule there.
-                    .with_playout(
-                        self.interactive
-                            && config.fps > 0
-                            && self.period * 11 * config.fps <= Duration::from_secs(10),
-                    ),
+                    .with_playout(self.uses_playout(Platform::current(), config.fps)),
             });
         }
         self.batch.clear();
         self.epoch.elapsed()
+    }
+
+    /// Whether pictures follow their stream times. Pictures spaced wider than
+    /// a refresh never share one. At equal rates they would, so those keep the
+    /// older schedule.
+    fn uses_playout(&self, platform: Platform, fps: u32) -> bool {
+        let faster = fps > 0 && self.period * 11 * fps <= Duration::from_secs(10);
+        faster
+            && if platform == Platform::Switch {
+                matches!(self.pacing, Pacing::LowLatency | Pacing::Balanced)
+            } else {
+                self.interactive && self.pacing != Pacing::LowLatency
+            }
     }
 
     pub(crate) fn begin_drain(&mut self) -> Duration {
@@ -1135,7 +1142,7 @@ mod tests {
     }
 
     #[test]
-    fn playout_clock_needs_a_faster_desktop_screen_and_never_runs_on_switch() {
+    fn playout_clock_needs_a_faster_screen() {
         let (_tx, receiver) = crate::switch_channel(3).unwrap();
         let mut config = Config::new(artemis_decoder::Format::Hevc, 1280, 720);
         for (interactive, pacing, hz, fps, expected) in [
@@ -1146,7 +1153,7 @@ mod tests {
             (true, Pacing::LowLatency, 144, 60, false),
             (true, Pacing::Adaptive, 144, 60, true),
             (true, Pacing::Adaptive, 60, 60, false),
-            // Switch and the older desktop client never set interactive.
+            // The older desktop client never sets interactive.
             (false, Pacing::Balanced, 144, 60, false),
             (false, Pacing::Balanced, 60, 30, false),
         ] {
@@ -1157,6 +1164,20 @@ mod tests {
             config.fps = fps;
             owner.begin(1, config);
             assert_eq!(owner.queue.as_ref().unwrap().frames.has_playout(), expected);
+        }
+        // Switch never sets interactive. Its two middle presets use the clock.
+        for (pacing, hz, fps, expected) in [
+            (Pacing::LowLatency, 60, 30, true),
+            (Pacing::Balanced, 60, 30, true),
+            (Pacing::LowLatency, 60, 60, false),
+            (Pacing::Balanced, 60, 60, false),
+            (Pacing::Extreme, 60, 30, false),
+            (Pacing::Adaptive, 60, 30, false),
+        ] {
+            let mut owner = Owner::new(&receiver);
+            owner.pacing = pacing;
+            owner.period = Duration::from_secs_f64(1.0 / hz as f64);
+            assert_eq!(owner.uses_playout(Platform::Switch, fps), expected);
         }
     }
 
