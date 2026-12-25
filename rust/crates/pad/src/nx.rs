@@ -49,6 +49,9 @@ impl Pads<Libnx> {
 }
 
 impl Backend for Libnx {
+    fn mouse_captured(&self) -> bool {
+        self.1.as_ref().is_some_and(|source| source.captured())
+    }
     fn start_console_motion(&mut self) -> bool {
         // SAFETY: The sampler holds exclusive access to the shim.
         unsafe { artemis_pad_console_start() != 0 }

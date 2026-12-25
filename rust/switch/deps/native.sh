@@ -31,7 +31,7 @@ stage_script="$PWD/../crates/stream/native/stage.cmake"
 cache_key=$({
     echo "$revision" "$ports" "$nx" "$arm" "$ports_id"
     "$arm-gcc" --version
-    sha256sum deps/receive-buffer.h deps/native.sh deps/video_loss.h deps/video_timing.h deps/network_trace.h deps/peers.c deps/direct.c "$stage_script" ../../app/src/switch/wrapper.c "${patches[@]}" \
+    sha256sum deps/receive-buffer.h deps/native.sh deps/video_loss.h deps/video_timing.h deps/network_trace.h deps/peers.c deps/direct.c "$stage_script" ../crates/stream/native/ArtemisControlStream.c ../../app/src/switch/wrapper.c "${patches[@]}" \
         deps/native-pipe.h "$native_patch" "$ports/include/mbedtls/version.h" "$nx/include/switch.h"
 } | sha256sum | cut -c1-20)
 staged="$deps/common-$cache_key"
@@ -79,10 +79,11 @@ if [[ ! -f "$staged/libmoonlight.a" ]]; then
         # The script checks the patched header and Connection.c before generation.
         "$cmake_exe" -DML_SOURCE=. -DSTAGE_DIR=stage -P "$stage_script"
         sed 's/\r$//' "$native_patch_path" | git -c core.autocrlf=false apply --ignore-whitespace -
-        sources=(stage/ArtemisConnection.c stage/ArtemisInputStream.c stage/RtspConnection.c)
+        sources=(stage/ArtemisConnection.c stage/ArtemisInputStream.c stage/ArtemisControlStream.c
+                 stage/RtspConnection.c)
         for file in src/*.c; do
             case "$file" in
-                src/Connection.c|src/InputStream.c|src/RtspConnection.c) continue ;;
+                src/Connection.c|src/ControlStream.c|src/InputStream.c|src/RtspConnection.c) continue ;;
             esac
             sources+=("$file")
         done

@@ -84,12 +84,13 @@ impl<'a, B: Backend> Lane<'a, B> {
                 continue;
             };
             let at = epoch.elapsed();
-            if let Some(wait) = state
-                .clock
-                .deadline()
-                .and_then(|due| due.checked_sub(at))
-                .filter(|d| !d.is_zero())
-            {
+            // Uncapped, and the mouse that bounded it has gone. This thread
+            // runs ahead of the others, so it must never loop without sleeping.
+            let Some(due) = state.clock.deadline() else {
+                state.window = None;
+                continue;
+            };
+            if let Some(wait) = due.checked_sub(at).filter(|d| !d.is_zero()) {
                 state = self.wake.wait_timeout(state, wait).unwrap().0;
                 continue;
             }
@@ -97,6 +98,8 @@ impl<'a, B: Backend> Lane<'a, B> {
                 state.window = None;
                 continue;
             }
+            let mouse = state.pads.mouse_captured();
+            state.clock.follow_mouse(mouse);
             state.clock.due(at);
             let ms = at.as_millis() as u64;
             let State { pads, report, .. } = &mut *state;
@@ -182,11 +185,13 @@ pub(crate) fn run<B: Backend + Send, R>(
     };
     thread::scope(|scope| {
         let active = enabled
-            && hz != 0
             && thread::Builder::new()
                 .name("gameplay-hid".into())
                 .stack_size(512 * 1024)
-                .spawn_scoped(scope, || lane.poll(epoch, live, send))
+                .spawn_scoped(scope, || {
+                    super::schedule_input();
+                    lane.poll(epoch, live, send)
+                })
                 .is_ok();
         let _stop = Stop(&lane);
         play(&lane, active)
@@ -204,9 +209,13 @@ mod tests {
     struct Device {
         reads: mpsc::Sender<thread::ThreadId>,
         quit: bool,
+        mouse: bool,
     }
 
     impl Backend for Device {
+        fn mouse_captured(&self) -> bool {
+            self.mouse
+        }
         fn sample(&mut self, out: &mut [Sample; MAX_CONTROLLERS]) -> usize {
             self.reads.send(thread::current().id()).unwrap();
             out[0].device = 1;
@@ -230,7 +239,11 @@ mod tests {
         let settings = Settings::default();
         (
             PlayingInput::new(
-                Pads::new(Device { reads, quit }),
+                Pads::new(Device {
+                    reads,
+                    quit,
+                    mouse: false,
+                }),
                 &settings,
                 &settings.stream,
             ),
@@ -288,6 +301,66 @@ mod tests {
     }
 
     #[test]
+    fn a_captured_mouse_is_read_every_millisecond() {
+        for (hz, mouse, interval) in [(250, false, 4), (250, true, 1), (0, true, 1)] {
+            let (reads, rx) = mpsc::channel();
+            let settings = Settings::default();
+            let device = Device {
+                reads,
+                quit: false,
+                mouse,
+            };
+            let mut pads = PlayingInput::new(Pads::new(device), &settings, &settings.stream);
+            run(
+                &mut pads,
+                Instant::now(),
+                hz,
+                true,
+                || true,
+                |_| true,
+                |lane, _| {
+                    // The main loop reads first and learns of the mouse.
+                    lane.claim().clock.follow_mouse(mouse);
+                    lane.lend(lane.claim(), window());
+                    rx.recv_timeout(TIMEOUT).unwrap();
+                    let state = lane.claim();
+                    assert_eq!(
+                        state.clock.deadline(),
+                        Some(state.report.last + Duration::from_millis(interval))
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn an_unplugged_mouse_stops_the_uncapped_thread() {
+        let (reads, rx) = mpsc::channel();
+        let settings = Settings::default();
+        let device = Device {
+            reads,
+            quit: false,
+            mouse: false,
+        };
+        let mut pads = PlayingInput::new(Pads::new(device), &settings, &settings.stream);
+        run(
+            &mut pads,
+            Instant::now(),
+            0,
+            true,
+            || true,
+            |_| true,
+            |lane, _| {
+                // The clock still follows a mouse the next read finds gone.
+                lane.claim().clock.follow_mouse(true);
+                lane.lend(lane.claim(), window());
+                rx.recv_timeout(TIMEOUT).unwrap();
+                assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+            },
+        );
+    }
+
+    #[test]
     fn quit_freezes_sample_without_sending_or_overwriting_it() {
         let (mut pads, reads) = fixture(true);
         run(
@@ -321,7 +394,7 @@ mod tests {
                 || false,
                 |_| unreachable!(),
                 |lane, active| {
-                    assert_eq!(active, enabled && hz != 0);
+                    assert_eq!(active, enabled);
                     lane.lend(lane.claim(), window());
                     assert!(reads.recv_timeout(Duration::from_millis(12)).is_err());
                 },
@@ -383,8 +456,11 @@ fn gameplay_timing_replay() {
     use artemis_input::{Motors, MAX_CONTROLLERS};
     use artemis_pad::{Pads, Sample};
     use artemis_settings::Settings;
-    struct Timer<'a>(&'a mut Vec<Instant>);
+    struct Timer<'a>(&'a mut Vec<Instant>, bool);
     impl Backend for Timer<'_> {
+        fn mouse_captured(&self) -> bool {
+            self.1
+        }
         fn sample(&mut self, _: &mut [Sample; MAX_CONTROLLERS]) -> usize {
             self.0.push(Instant::now());
             0
@@ -419,12 +495,12 @@ fn gameplay_timing_replay() {
         stats(arrivals)
     }
     for (base, stall) in [(2, false), (12, false), (12, true)] {
-        for enabled in [false, true] {
+        for (enabled, mouse) in [(false, false), (true, false), (true, true)] {
             let mut reads = Vec::with_capacity(1000);
             let mut frames = Vec::with_capacity(121);
             let mut draws = Vec::with_capacity(121);
             let s = Settings::default();
-            let mut pads = PlayingInput::new(Pads::new(Timer(&mut reads)), &s, &s.stream);
+            let mut pads = PlayingInput::new(Pads::new(Timer(&mut reads, mouse)), &s, &s.stream);
             let epoch = Instant::now();
             run(
                 &mut pads,
@@ -441,6 +517,7 @@ fn gameplay_timing_replay() {
                         let mut ui = lane.claim();
                         let now = epoch.elapsed();
                         let returned = std::mem::take(&mut ui.report).count > 0;
+                        ui.clock.follow_mouse(mouse);
                         if !returned && ui.clock.due(now) {
                             let ms = now.as_millis() as u64;
                             ui.pads.sample(ms);
@@ -488,7 +565,7 @@ fn gameplay_timing_replay() {
                         .collect(),
                 )
             };
-            println!("work={base} stall={stall} worker={enabled} avg/p99 ms draw-only wait {:.3?} Rust wait {:.3?} read gap {:.3?} frame {:.3?}",
+            println!("work={base} stall={stall} worker={enabled} mouse={mouse} avg/p99 ms draw-only wait {:.3?} Rust wait {:.3?} read gap {:.3?} frame {:.3?}",
                 wait(&draws, &draws), wait(&reads, &draws), gaps(&reads), gaps(&frames));
         }
     }

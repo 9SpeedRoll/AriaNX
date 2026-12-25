@@ -788,3 +788,29 @@ fn usb_escape_opens_once_after_two_seconds() {
     assert!(!input.sample(4002).overlay);
     assert!(input.sample(4003).overlay);
 }
+
+#[test]
+fn a_silent_host_gets_one_release_and_then_only_the_current_state() {
+    let d = Fake::default();
+    d.players(&[[Button::A].into()]);
+    let mut input = d.session(&Settings::default(), &Profile::default());
+    let silent = Arc::new(AtomicBool::new(false));
+    input.watch_link(silent.clone());
+    assert_ne!(controller(&mut input).buttons, 0);
+
+    silent.store(true, Ordering::Relaxed);
+    assert_eq!(controller(&mut input).buttons, 0);
+    // Nothing piles up behind the release, whatever is pressed meanwhile.
+    d.players(&[[Button::B].into()]);
+    input.sample(2);
+    assert!(forward(&mut input, 0).0.is_empty());
+    d.players(&[[Button::X].into()]);
+    input.sample(3);
+    assert!(forward(&mut input, 0).0.is_empty());
+
+    silent.store(false, Ordering::Relaxed);
+    let now = controller(&mut input).buttons;
+    d.players(&[[Button::X].into()]);
+    let fresh = controller(&mut d.session(&Settings::default(), &Profile::default())).buttons;
+    assert_eq!(now, fresh);
+}

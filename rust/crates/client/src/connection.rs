@@ -164,15 +164,33 @@ impl Sender {
 const INTERRUPTED: i32 = 1;
 const FULL: i32 = 2;
 const DRAIN: Duration = Duration::from_millis(32);
+/// Input queued past this long without the host is too old to play back.
+#[cfg(any(test, feature = "native-stream"))]
+const SILENCE: Duration = Duration::from_secs(1);
+/// How often the owner looks, with or without input to send.
+const WATCH: Duration = Duration::from_millis(50);
 
 impl Receiver {
+    /// `watch` runs between commands, and while there are none.
     fn run(
         self,
         cancel: &Cancellation,
+        mut watch: impl FnMut(),
         mut send: impl FnMut(&Command) -> std::result::Result<(), StreamError>,
     ) -> std::result::Result<(), StreamError> {
         let mut deadline = None;
-        for (command, stamp) in self.rx {
+        let mut watched = Instant::now();
+        loop {
+            let next = self.rx.recv_timeout(WATCH);
+            if watched.elapsed() >= WATCH {
+                watched = Instant::now();
+                watch();
+            }
+            let (command, stamp) = match next {
+                Ok(next) => next,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
             self.stats.pending.fetch_sub(1, Ordering::Relaxed);
             if let Some(start) = stamp {
                 self.stats.observe(start.elapsed());
@@ -208,6 +226,10 @@ impl Receiver {
                             break;
                         }
                         std::thread::sleep(Duration::from_millis(1));
+                        if watched.elapsed() >= WATCH {
+                            watched = Instant::now();
+                            watch();
+                        }
                     }
                     Err(error) => return Err(error),
                 }
@@ -285,6 +307,9 @@ pub struct Connection {
     accepted: Arc<AtomicBool>,
     ready: Arc<OnceLock<Ready>>,
     lost: Arc<OnceLock<i32>>,
+    /// The host has not been heard from for a while.
+    #[cfg_attr(not(target_os = "horizon"), allow(dead_code))]
+    silent: Arc<AtomicBool>,
     pub(crate) failed_stage: Arc<OnceLock<(i32, i32)>>,
     owner: Option<JoinHandle<Result<()>>>,
 }
@@ -315,6 +340,8 @@ impl Connection {
         let failed_stage = Arc::new(OnceLock::new());
         let failed = failed_stage.clone();
         let status = Arc::new(AtomicI32::new(-1));
+        let silent = Arc::new(AtomicBool::new(false));
+        let silence = silent.clone();
         let quality = status.clone();
         let owner = Builder::new().stack_size(2 * 1024 * 1024).spawn(move || {
             let launch = Launch {
@@ -383,7 +410,10 @@ impl Connection {
                 features: stream.host_features(),
                 server: client.info().clone(),
             });
-            commands.run(&token, |command| match command {
+            #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+            crate::lifecycle::schedule_input();
+            let watch = || silence.store(stream.silence() >= SILENCE, Ordering::Relaxed);
+            commands.run(&token, watch, |command| match command {
                 Command::Input(input) => stream.send(*input),
                 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
                 Command::Keyframe(queued) => {
@@ -426,6 +456,7 @@ impl Connection {
             accepted,
             ready,
             lost,
+            silent,
             failed_stage,
             owner: Some(owner),
         })
@@ -512,6 +543,12 @@ impl Connection {
                 lost.get().is_none() && tx.is_some_and(|tx| tx.offer(Command::Input(packet)))
             },
         )
+    }
+
+    /// Set while the host is unheard, so gameplay input stops queueing.
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    pub(crate) fn silent(&self) -> Arc<AtomicBool> {
+        self.silent.clone()
     }
 
     pub fn send(&self, command: Command) -> bool {

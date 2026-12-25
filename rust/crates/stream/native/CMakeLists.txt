@@ -23,7 +23,7 @@ include(stage.cmake)
 add_subdirectory("${tls}" tls EXCLUDE_FROM_ALL)
 add_subdirectory("${ml}" ml EXCLUDE_FROM_ALL)
 get_target_property(sources moonlight-common-c SOURCES)
-list(FILTER sources EXCLUDE REGEX "(^|/)(Connection|InputStream|RtspConnection)[.]c$")
+list(FILTER sources EXCLUDE REGEX "(^|/)(Connection|ControlStream|InputStream|RtspConnection)[.]c$")
 if(ARTEMIS_TEST_SWITCH_RTSP)
     include(test_switch_rtsp.cmake)
     list(APPEND sources "${STAGE_DIR}/ArtemisTestRtsp.c")
@@ -31,7 +31,8 @@ else()
     list(APPEND sources "${STAGE_DIR}/RtspConnection.c")
 endif()
 set_property(TARGET moonlight-common-c PROPERTY SOURCES
-    ${sources} "${STAGE_DIR}/ArtemisConnection.c" "${STAGE_DIR}/ArtemisInputStream.c")
+    ${sources} "${STAGE_DIR}/ArtemisConnection.c" "${STAGE_DIR}/ArtemisInputStream.c"
+    "${STAGE_DIR}/ArtemisControlStream.c")
 if(MSVC)
     # 206c79c uses int for Mbed TLS output lengths and enables /WX.
     set_source_files_properties("${ml}/src/PlatformCrypto.c"

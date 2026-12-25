@@ -770,11 +770,10 @@ pub fn play(
             let returned = report
                 .capture
                 .filter(|capture| visible || capture.quit || capture.overlay);
-            let skipped_input = returned.is_none()
-                && connected
-                && visible
-                && !menu.visible()
-                && !hid_clock.due(epoch.elapsed());
+            let skipped_input = returned.is_none() && connected && visible && !menu.visible() && {
+                hid_clock.follow_mouse(pads.mouse_captured());
+                !hid_clock.due(epoch.elapsed())
+            };
             if skipped_input {
                 pads.flush_release(|packet| connection.send(Command::Input(packet)));
                 // Input-only sessions have no video pump or frame timeout.
@@ -1115,6 +1114,7 @@ pub fn play(
         }
     };
     let outcome = {
+        pads.watch_link(connection.silent());
         let (live, send) = connection.gameplay_port();
         gameplay::run(&mut pads, epoch, hz, !input_only, live, send, play)
     };

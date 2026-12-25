@@ -1,6 +1,11 @@
 //! UI-thread stream input. Sample once, handle local actions, then submit if
 //! gameplay owns focus. Use the same mode and transform for video presentation.
 //! The sink returns true only for packets accepted by the connection owner.
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
 use artemis_input::{
     Button, Buttons, Chord, Diagnostics, Keyboard, MenuChords, Mouse, MouseSettings, Pad,
     PointerMode, PointerSettings, TouchContext, TouchProfile, MAX_CONTROLLERS,
@@ -116,6 +121,7 @@ pub struct PlayingInput<B: Backend> {
     pub transform: DisplayTransform,
     pub pinch: bool,
     virtual_pad: Option<TouchProfile>,
+    silent: Arc<AtomicBool>,
 }
 
 #[cfg(all(target_os = "horizon", target_arch = "aarch64"))]
@@ -154,10 +160,17 @@ impl<B: Backend> PlayingInput<B> {
             transform: DisplayTransform::default(),
             pinch: false,
             virtual_pad: None,
+            silent: Default::default(),
         };
         this.configure(s, p);
         this.release_pending = false;
         this
+    }
+
+    /// Release everything and queue nothing more while the host is unheard,
+    /// so that a dropout does not end by replaying what was pressed in it.
+    pub fn watch_link(&mut self, silent: Arc<AtomicBool>) {
+        self.silent = silent;
     }
 
     /// Re-read global controls and the effective profile. Never mutate Settings.
@@ -377,7 +390,7 @@ impl<B: Backend> PlayingInput<B> {
         mut send: impl FnMut(Input) -> bool,
         mut local: impl FnMut(LocalEvent),
     ) -> bool {
-        if self.blocked || !screen.valid() {
+        if self.blocked || self.silent.load(Ordering::Relaxed) || !screen.valid() {
             return (self.paused && !self.release_pending) || self.pause(send);
         }
         if self.viewport.is_some_and(|old| old != (frame, screen))
@@ -467,6 +480,9 @@ impl<B: Backend> PlayingInput<B> {
             .controllers
             .sample(&states[..count], &self.pads.mapping);
         self.diagnostics(slot)
+    }
+    pub(crate) fn mouse_captured(&self) -> bool {
+        self.pads.mouse_captured()
     }
     pub(crate) fn peripherals(&self) -> &Peripherals {
         &self.pads.peripherals

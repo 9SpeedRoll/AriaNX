@@ -196,6 +196,8 @@ set(input "${before}${wait_text}${after}")
 string(PREPEND conn "#define LiStartConnection ArtemisStartConnection\n#define initializeInputStream ArtemisInitializeInputStream\n")
 string(PREPEND input "#define initializeInputStream ArtemisInitializeInputStream\n")
 file(MAKE_DIRECTORY "${dest}")
+# Built in place of ControlStream.c, which it includes.
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/ArtemisControlStream.c" DESTINATION "${dest}")
 file(CONFIGURE OUTPUT "${dest}/RtspConnection.c" CONTENT "@rtsp@" @ONLY)
 file(CONFIGURE OUTPUT "${dest}/ArtemisConnection.c" CONTENT "@conn@" @ONLY)
 file(CONFIGURE OUTPUT "${dest}/ArtemisInputStream.c" CONTENT "@input@" @ONLY)

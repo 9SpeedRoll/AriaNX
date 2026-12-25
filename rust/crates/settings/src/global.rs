@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 /// Zero leaves gameplay sampling uncapped.
-pub const INPUT_RATES: [u16; 4] = [125, 250, 500, 0];
+pub const INPUT_RATES: [u16; 5] = [125, 250, 500, 1000, 0];
 
 const TAILSCALE_HOSTNAME: &str = "arianx-rust";
 

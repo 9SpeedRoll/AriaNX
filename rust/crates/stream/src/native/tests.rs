@@ -93,6 +93,9 @@ extern "C" fn scroll(amount: i16) -> i32 {
 extern "C" fn features() -> u32 {
     3
 }
+extern "C" fn silence() -> u32 {
+    1500
+}
 
 static FAKE: ffi::Api = ffi::Api {
     start: stream_fake_start,
@@ -112,6 +115,7 @@ static FAKE: ffi::Api = ffi::Api {
     move_as_position: position,
     horizontal_scroll: scroll,
     features,
+    silence,
 };
 
 #[derive(Clone, Default)]

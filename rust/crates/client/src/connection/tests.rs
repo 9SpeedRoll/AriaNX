@@ -35,6 +35,7 @@ fn stop_pumps_on_caller_until_owner_returns_and_joins_once() {
         ready: Arc::new(OnceLock::new()),
         accepted: Arc::new(AtomicBool::new(false)),
         lost: Arc::new(OnceLock::new()),
+        silent: Default::default(),
         failed_stage: Arc::new(OnceLock::new()),
         owner: Some(owner),
     };
@@ -77,6 +78,7 @@ fn host_termination_during_join_vetoes_a_pending_decoder_restart() {
             ready: Arc::new(OnceLock::from(ready())),
             accepted: Arc::new(AtomicBool::new(true)),
             lost,
+            silent: Default::default(),
             failed_stage: Arc::new(OnceLock::new()),
             owner: Some(owner),
         };
@@ -116,6 +118,7 @@ fn host_drop_prevents_drawing_even_before_the_ui_reads_the_event() {
             ready: Arc::new(OnceLock::from(ready())),
             accepted: Arc::new(AtomicBool::new(true)),
             lost: Arc::new(OnceLock::new()),
+            silent: Default::default(),
             failed_stage: Arc::new(OnceLock::new()),
             owner: Some(owner),
         };
@@ -213,10 +216,14 @@ fn queue_dwell_only_times_opted_in_input_and_resets_between_windows() {
     drop(sender);
     let mut measured = vec![];
     receiver
-        .run(&Cancellation::default(), |_| {
-            measured.push(stats.take_input_us().is_some());
-            Ok(())
-        })
+        .run(
+            &Cancellation::default(),
+            || {},
+            |_| {
+                measured.push(stats.take_input_us().is_some());
+                Ok(())
+            },
+        )
         .unwrap();
     assert_eq!(measured, [false, false, true]);
     assert_eq!(stats.take_input_us(), None);
@@ -246,20 +253,24 @@ fn queue_full_between_press_and_release_preserves_order() {
         Command::Text("a".into()),
     ]);
     let mut attempts = vec![];
-    rx.run(&Cancellation::default(), |cmd| {
-        attempts.push(match cmd {
-            Command::Input(Input::Key { pressed: true, .. }) => "down",
-            Command::Input(Input::Key { pressed: false, .. }) => "up",
-            Command::Input(i) if *i == release => "mouse",
-            Command::Input(i) if *i == cancel => "cancel",
-            Command::Text(text) if text == "a" => "text",
-            _ => panic!("unexpected command"),
-        });
-        match attempts.len() {
-            2 | 3 | 5 | 7 | 9 => Err(StreamError::Input(FULL)),
-            _ => Ok(()),
-        }
-    })
+    rx.run(
+        &Cancellation::default(),
+        || {},
+        |cmd| {
+            attempts.push(match cmd {
+                Command::Input(Input::Key { pressed: true, .. }) => "down",
+                Command::Input(Input::Key { pressed: false, .. }) => "up",
+                Command::Input(i) if *i == release => "mouse",
+                Command::Input(i) if *i == cancel => "cancel",
+                Command::Text(text) if text == "a" => "text",
+                _ => panic!("unexpected command"),
+            });
+            match attempts.len() {
+                2 | 3 | 5 | 7 | 9 => Err(StreamError::Input(FULL)),
+                _ => Ok(()),
+            }
+        },
+    )
     .unwrap();
     assert_eq!(
         attempts,
@@ -284,17 +295,21 @@ fn accumulated_deltas_are_never_replayed() {
         .map(Command::Input),
     );
     let mut attempts = vec![];
-    rx.run(&Cancellation::default(), |cmd| {
-        let Command::Input(input) = cmd else {
-            unreachable!()
-        };
-        attempts.push(*input);
-        if attempts.len() < 5 {
-            Err(StreamError::Input(FULL))
-        } else {
-            Ok(())
-        }
-    })
+    rx.run(
+        &Cancellation::default(),
+        || {},
+        |cmd| {
+            let Command::Input(input) = cmd else {
+                unreachable!()
+            };
+            attempts.push(*input);
+            if attempts.len() < 5 {
+                Err(StreamError::Input(FULL))
+            } else {
+                Ok(())
+            }
+        },
+    )
     .unwrap();
     assert_eq!(attempts.len(), 5);
     assert_eq!(&attempts[3..], &[Input::HorizontalScroll(120); 2]);
@@ -308,15 +323,19 @@ fn control_channel_and_fatal_errors_are_never_retried() {
         (key(true), INTERRUPTED),
     ] {
         let mut calls = 0;
-        let result = queued([key(true), command]).run(&Cancellation::default(), |_| {
-            calls += 1;
-            assert!(calls <= 2);
-            Err(StreamError::Input(if calls == 1 {
-                UNSUPPORTED
-            } else {
-                code
-            }))
-        });
+        let result = queued([key(true), command]).run(
+            &Cancellation::default(),
+            || {},
+            |_| {
+                calls += 1;
+                assert!(calls <= 2);
+                Err(StreamError::Input(if calls == 1 {
+                    UNSUPPORTED
+                } else {
+                    code
+                }))
+            },
+        );
         assert_eq!(result, Err(StreamError::Input(code)));
         assert_eq!(calls, 2);
     }
@@ -343,16 +362,20 @@ fn full_queue_preserves_arrival_press_release_and_unplug_order() {
     let unplug = Input::Controller(Controller::default());
     let rx = queued([arrival, press, release, unplug].map(Command::Input));
     let mut attempts = vec![];
-    rx.run(&Cancellation::default(), |cmd| {
-        let Command::Input(input) = cmd else {
-            unreachable!()
-        };
-        attempts.push(*input);
-        match attempts.len() {
-            1 | 4 | 5 | 7 => Err(StreamError::Input(FULL)),
-            _ => Ok(()),
-        }
-    })
+    rx.run(
+        &Cancellation::default(),
+        || {},
+        |cmd| {
+            let Command::Input(input) = cmd else {
+                unreachable!()
+            };
+            attempts.push(*input);
+            match attempts.len() {
+                1 | 4 | 5 | 7 => Err(StreamError::Input(FULL)),
+                _ => Ok(()),
+            }
+        },
+    )
     .unwrap();
     assert_eq!(
         attempts,
@@ -374,11 +397,15 @@ fn saturated_ui_still_admits_disconnect_and_skips_stale_work() {
     let cancel = Cancellation::default();
     cancel.cancel();
     let mut calls = 0;
-    rx.run(&cancel, |cmd| {
-        assert!(cmd.release());
-        calls += 1;
-        Ok(())
-    })
+    rx.run(
+        &cancel,
+        || {},
+        |cmd| {
+            assert!(cmd.release());
+            calls += 1;
+            Ok(())
+        },
+    )
     .unwrap();
     assert_eq!(calls, 2);
 }
@@ -389,13 +416,17 @@ fn cancel_mid_retry_bounds_the_whole_drain() {
     let rx = queued(std::iter::once(key(true)).chain((0..64).map(|_| key(false))));
     let start = Instant::now();
     let mut calls = 0;
-    rx.run(&cancel, |cmd| {
-        assert!(start.elapsed() < Duration::from_secs(1));
-        assert_eq!(cmd.release(), calls > 0);
-        calls += 1;
-        cancel.cancel();
-        Err(StreamError::Input(FULL))
-    })
+    rx.run(
+        &cancel,
+        || {},
+        |cmd| {
+            assert!(start.elapsed() < Duration::from_secs(1));
+            assert_eq!(cmd.release(), calls > 0);
+            calls += 1;
+            cancel.cancel();
+            Err(StreamError::Input(FULL))
+        },
+    )
     .unwrap();
     assert!(calls >= 2);
 }
@@ -449,4 +480,28 @@ fn input_only_acknowledges_media_without_devices() {
             DecodeResult::Ok
         ));
     }
+}
+
+#[test]
+fn the_link_is_watched_without_any_input_to_send() {
+    let (tx, rx) = Sender::channel();
+    let watches = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            rx.run(
+                &Cancellation::default(),
+                || {
+                    watches.fetch_add(1, Ordering::Relaxed);
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        });
+        let start = Instant::now();
+        while watches.load(Ordering::Relaxed) < 2 && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(WATCH);
+        }
+        drop(tx);
+    });
+    assert!(watches.load(Ordering::Relaxed) >= 2);
 }

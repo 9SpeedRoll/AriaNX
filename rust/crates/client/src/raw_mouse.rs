@@ -99,6 +99,10 @@ impl RawMouse {
 }
 
 impl MouseSource for RawMouse {
+    fn captured(&self) -> bool {
+        self.layout.is_some() && Self::status().claimed != 0
+    }
+
     fn merge(&mut self, frame: &mut Peripherals) {
         let status = Self::status();
         if status.claimed == 0 {

@@ -8,6 +8,7 @@ pub(crate) mod network;
 pub(crate) struct GameplayClock {
     interval: std::time::Duration,
     next: std::time::Duration,
+    mouse: bool,
 }
 
 impl GameplayClock {
@@ -20,6 +21,24 @@ impl GameplayClock {
                 Duration::from_secs_f64(1.0 / f64::from(hz))
             },
             next: Duration::ZERO,
+            mouse: false,
+        }
+    }
+
+    /// A captured raw mouse reports every millisecond. Reading it at the
+    /// usual rate would lump reports together and hold each one back.
+    pub(crate) fn follow_mouse(&mut self, captured: bool) {
+        self.mouse = captured;
+    }
+
+    /// Zero is uncapped. A captured mouse bounds it at a millisecond, so
+    /// that the input thread can take it over.
+    fn period(&self) -> std::time::Duration {
+        let millisecond = std::time::Duration::from_millis(1);
+        match (self.mouse, self.interval.is_zero()) {
+            (false, _) => self.interval,
+            (true, true) => millisecond,
+            (true, false) => self.interval.min(millisecond),
         }
     }
 
@@ -28,7 +47,7 @@ impl GameplayClock {
             return false;
         }
         // Rebase after a stall. Never replay missed HID reads.
-        self.next = now.saturating_add(self.interval);
+        self.next = now.saturating_add(self.period());
         true
     }
 
@@ -44,13 +63,27 @@ impl GameplayClock {
             })
     }
     pub(crate) fn deadline(&self) -> Option<std::time::Duration> {
-        (!self.interval.is_zero()).then_some(self.next)
+        (!self.period().is_zero()).then_some(self.next)
     }
 }
 
 // Smaller numbers run first on Horizon. Keep the browser / HID thread
 // (0x20) and audren service (0x2b) ahead of video, even during a burst.
 const DECODER_PRIORITY: i32 = 0x2c;
+
+/// The thread that samples input, and the one that sends it, sleep until
+/// there is work. Let them run ahead of video when they wake, like the raw
+/// mouse reader. Started by pthread, they otherwise wait behind it.
+pub(crate) fn schedule_input() {
+    #[cfg(target_os = "horizon")]
+    {
+        extern "C" {
+            fn svcSetThreadPriority(thread: u32, priority: u32) -> u32;
+        }
+        // SAFETY: changes only the calling thread.
+        unsafe { svcSetThreadPriority(0xffff8000, 0x2b) };
+    }
+}
 
 fn decoder_core(allowed: u64) -> Option<(i32, u32)> {
     let mask = u32::try_from(allowed).ok()?;

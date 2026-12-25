@@ -18,6 +18,8 @@ pub mod usb_mouse;
 /// Another source for the mouse part of a frame.
 pub trait MouseSource: Send {
     fn merge(&mut self, frame: &mut Peripherals);
+    /// Whether it is reading a device now, not just waiting for one.
+    fn captured(&self) -> bool;
 }
 pub use peripherals::{Finger, FrameOptions, LocalEvent, MouseRun, Peripherals, TouchSnapshot};
 pub use usb::{usb_to_vk, Keys};
@@ -130,6 +132,10 @@ pub trait Backend {
         None
     }
     fn stop_console_motion(&mut self) {}
+    /// A mouse source reports faster than the usual input poll.
+    fn mouse_captured(&self) -> bool {
+        false
+    }
     fn peripherals(&mut self) -> Peripherals {
         Peripherals::default()
     }
@@ -220,6 +226,10 @@ impl<B: Backend> Pads<B> {
 
     pub fn samples(&self) -> &[Sample] {
         &self.samples[..self.count]
+    }
+
+    pub fn mouse_captured(&self) -> bool {
+        self.backend.mouse_captured()
     }
 
     /// Controller-only path with externally managed mouse and keyboard events.

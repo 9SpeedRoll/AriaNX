@@ -335,6 +335,12 @@ impl Stream {
         unsafe { (self.api.features)() }
     }
 
+    /// How long the host has been unheard. Queued input waits out a dropout
+    /// and is all delivered afterwards.
+    pub fn silence(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(unsafe { (self.api.silence)() }.into())
+    }
+
     /// Queue UTF-8 text as bytes, including any embedded U+0000.
     pub fn send_text(&self, text: &str) -> Result<(), Error> {
         if text.is_empty() {

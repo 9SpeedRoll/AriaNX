@@ -101,6 +101,7 @@ pub(super) struct Api {
     pub horizontal_scroll: unsafe extern "C" fn(i16) -> i32,
     pub key: unsafe extern "C" fn(i16, c_char, c_char, c_char) -> i32,
     pub features: unsafe extern "C" fn() -> u32,
+    pub silence: unsafe extern "C" fn() -> u32,
 }
 
 extern "C" {
@@ -167,6 +168,7 @@ extern "C" {
     #[cfg(target_os = "horizon")]
     pub(super) fn LiRequestIdrFrame();
     fn LiGetHostFeatureFlags() -> u32;
+    fn ArtemisControlSilenceMs() -> u32;
     fn LiSendMultiControllerEvent(
         n: i16,
         mask: i16,
@@ -205,4 +207,5 @@ pub(super) static NATIVE: Api = Api {
     horizontal_scroll: LiSendHighResHScrollEvent,
     key: LiSendKeyboardEvent2,
     features: LiGetHostFeatureFlags,
+    silence: ArtemisControlSilenceMs,
 };
