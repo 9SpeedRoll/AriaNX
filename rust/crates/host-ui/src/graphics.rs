@@ -333,10 +333,6 @@ impl Browser {
                             "Stream profile".into()
                         }
                     }
-                    Row::Manage => {
-                        item.detail = "Import or export profile.json".into();
-                        "Manage profiles".into()
-                    }
                     Row::App(app) => {
                         item.favorite = host.is_some_and(|h| h.is_favorite(app.id));
                         item.running = model.apps.is_some_and(|s| s.running(app));

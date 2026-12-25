@@ -199,13 +199,13 @@ impl Renderer {
             f.fill(Rect(0, 660, 1280, 60), [18, 22, 28, 222]);
             let mut x = 14;
             let footer = crate::hints::mouse_footer(page);
-            for (label, width) in [(page.title.as_str(), 156), (footer.as_str(), 234)]
+            for (label, width) in [(page.title.as_str(), 140), (footer.as_str(), 230)]
                 .into_iter()
                 .chain(
                     page.rows
                         .iter()
                         .skip(1)
-                        .zip([135, 135, 240, 192, 170])
+                        .zip([105, 110, 190, 170, 165, 150])
                         .map(|(row, w)| (row.label.as_str(), w)),
                 )
             {

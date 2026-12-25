@@ -17,6 +17,25 @@ impl Live {
 
 impl Overlay {
     pub(crate) fn input_button(&mut self, button: Button) -> Vec<Effect> {
+        if self.page == Page::Mouse {
+            // Desktop keys, as on the ROG Ally. Plus leaves mouse mode.
+            let code = match button {
+                Button::A => 0x0d,
+                Button::B => 0x1b,
+                Button::Left => 0x25,
+                Button::Up => 0x26,
+                Button::Right => 0x27,
+                Button::Down => 0x28,
+                Button::Start => return self.back(),
+                Button::X => return self.enter(Page::Keyboard),
+                Button::Back => {
+                    self.live.hints ^= true;
+                    return vec![];
+                }
+                _ => return vec![],
+            };
+            return vec![Effect::Key(code)];
+        }
         match pad::overlay_action(button, self.page == Page::Keyboard) {
             Some(OverlayAction::ShowKeyboard) => self.enter(Page::Keyboard),
             Some(OverlayAction::HideKeyboard | OverlayAction::Dismiss) => self.back(),

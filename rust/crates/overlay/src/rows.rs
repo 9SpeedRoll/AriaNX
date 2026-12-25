@@ -106,6 +106,11 @@ impl Overlay {
 
     pub fn rows(&self) -> Vec<Row> {
         let mut rows = self.menu_rows();
+        // B and the footer's Back already leave a submenu. Keep the row only
+        // where it is all there is to focus.
+        if rows.iter().any(|r| r.enabled && r.title != "Back") {
+            rows.retain(|r| r.action != Action::Back || r.title != "Back");
+        }
         for row in &mut rows {
             if row.action == Action::Open(Page::Mouse) && self.host.denies_pointer_input(false) {
                 row.detail = "Host denies mouse input".into();
@@ -138,6 +143,7 @@ impl Overlay {
             Page::Quick => {
                 let mut rows = vec![
                     row(Open(Page::Keyboard), "Show keyboard", ""),
+                    row(Open(Page::Mouse), "Mouse mode", ""),
                     pointer(),
                     slider(
                         Volume,
@@ -145,7 +151,6 @@ impl Overlay {
                         p.volume as f32 / self.max_volume(),
                         format!("{}%", p.volume),
                     ),
-                    shortcut(pad::TASK_SWITCHER, self.os),
                     shortcut(pad::close_window(self.os), self.os),
                     row(
                         Open(Page::Shortcuts),
@@ -167,22 +172,11 @@ impl Overlay {
                         "Quit on PC",
                     ));
                 }
-                rows.push(row(Open(Page::More), "More", "Mouse speed & touch"));
+                rows.push(row(Open(Page::More), "More", "Touch screen & commands"));
                 rows
             }
             Page::More => {
-                let mut rows = vec![slider(
-                    MouseSpeed,
-                    "Mouse speed",
-                    p.mouse_speed_multiplier as f32 / 100.,
-                    format!("{:.1}x", l.mouse_settings().speed()),
-                )];
-                rows.push(slider(
-                    MouseWheelSpeed,
-                    "USB wheel speed",
-                    p.mouse_wheel_percent as f32 / 100.,
-                    format!("{}%", p.mouse_wheel_percent),
-                ));
+                let mut rows = Vec::new();
                 if server.paired && server.can_send_commands() {
                     for (kind, title) in [
                         (CommandShortcut::Restart, "Restart server"),
@@ -208,7 +202,7 @@ impl Overlay {
             }
             Page::Shortcuts => pad::shortcut_menu(self.os)
                 .into_iter()
-                .filter(|s| s.id != "close_window" && *s != pad::TASK_SWITCHER)
+                .filter(|s| s.id != "close_window")
                 .chain([if self.os == pad::HostDeviceOs::MacOS {
                     pad::Shortcut {
                         name: "Switch app",
@@ -236,15 +230,11 @@ impl Overlay {
                 .chain([back()])
                 .collect(),
             Page::Options => {
-                let mut rows = vec![pointer()];
-                if matches!(p.pointer_mode.choice(), 0 | 2) {
-                    rows.push(row(
-                        Open(Page::PointerOptions),
-                        "Advanced pointer options",
-                        "",
-                    ));
-                }
-                rows.push(row(Open(Page::Controllers), "Controllers", count));
+                let mut rows = vec![
+                    row(Open(Page::MouseOptions), "Mouse", ""),
+                    row(Open(Page::KeyboardOptions), "Keyboard", ""),
+                    row(Open(Page::Controllers), "Controllers", count),
+                ];
                 if server.paired && server.capabilities().clipboard_sync {
                     rows.push(row(
                         Open(Page::Clipboard),
@@ -253,28 +243,39 @@ impl Overlay {
                     ));
                 }
                 rows.extend([
+                    row(Open(Page::PictureOptions), "Picture", ""),
                     row(LowLatency, "Frame pacing", p.pacing_preset().label()),
-                    toggle(FullRange, "Force full range", p.force_full_range_video),
                     toggle(
                         Amplification,
                         "Volume amplification",
                         p.volume_amplification,
                     ),
-                    row(GuideButtons, "Guide buttons", buttons(&l.guide_buttons)),
                 ]);
-                if self.caps.switch_system_buttons {
+                rows
+            }
+            Page::MouseOptions => {
+                let mut rows = vec![
+                    slider(
+                        MouseSpeed,
+                        "Mouse speed",
+                        p.mouse_speed_multiplier as f32 / 100.,
+                        format!("{:.1}x", l.mouse_settings().speed()),
+                    ),
+                    slider(
+                        MouseWheelSpeed,
+                        "USB wheel speed",
+                        p.mouse_wheel_percent as f32 / 100.,
+                        format!("{}%", p.mouse_wheel_percent),
+                    ),
+                ];
+                if matches!(p.pointer_mode.choice(), 0 | 2) {
                     rows.push(row(
-                        GuideSystem,
-                        "Guide system button",
-                        match l.guide_system {
-                            1 => "Capture",
-                            2 => "Home",
-                            _ => "Off",
-                        },
+                        Open(Page::PointerOptions),
+                        "Advanced pointer options",
+                        "",
                     ));
                 }
                 rows.extend([
-                    row(Open(Page::Mouse), "Mouse mode", ""),
                     row(
                         MouseHold,
                         "Mouse hold time",
@@ -288,30 +289,42 @@ impl Overlay {
                     toggle(SwapMouseButtons, "Swap mouse buttons", p.swap_mouse_keys),
                     toggle(SwapMouseSticks, "Swap mouse sticks", p.swap_mouse_sticks),
                     toggle(InvertScroll, "Invert scrolling", p.swap_mouse_scroll),
-                    row(
-                        KeyboardType,
-                        "Keyboard layout",
-                        match p.keyboard_type {
-                            1 => "Full",
-                            2 => "Numpad",
-                            3 => "Compact+",
-                            _ => "Compact",
-                        },
-                    ),
-                    row(
-                        KeyboardLocale,
-                        "Keyboard language",
-                        crate::keyboard::locale_name(p.keyboard_locale as usize),
-                    ),
-                    row(
-                        KeyboardFingers,
-                        "Keyboard gesture",
-                        match p.keyboard_fingers {
-                            3..=5 => format!("{} fingers", p.keyboard_fingers),
-                            _ => "Off".into(),
-                        },
-                    ),
+                    back(),
                 ]);
+                rows
+            }
+            Page::KeyboardOptions => vec![
+                row(
+                    KeyboardType,
+                    "Keyboard layout",
+                    match p.keyboard_type {
+                        1 => "Full",
+                        2 => "Numpad",
+                        3 => "Compact+",
+                        _ => "Compact",
+                    },
+                ),
+                row(
+                    KeyboardLocale,
+                    "Keyboard language",
+                    crate::keyboard::locale_name(p.keyboard_locale as usize),
+                ),
+                row(
+                    KeyboardFingers,
+                    "Keyboard gesture",
+                    match p.keyboard_fingers {
+                        3..=5 => format!("{} fingers", p.keyboard_fingers),
+                        _ => "Off".into(),
+                    },
+                ),
+                back(),
+            ],
+            Page::PictureOptions => {
+                let mut rows = vec![toggle(
+                    FullRange,
+                    "Force full range",
+                    p.force_full_range_video,
+                )];
                 if self.caps.upscaling {
                     rows.push(row(
                         Upscaling,
@@ -345,6 +358,7 @@ impl Overlay {
                         ));
                     }
                 }
+                rows.push(back());
                 rows
             }
             Page::PointerOptions => {
@@ -363,15 +377,30 @@ impl Overlay {
                 };
                 vec![option, back()]
             }
-            Page::Controllers => vec![
-                row(Connected, "Connected controllers", count),
-                row(Open(Page::Diagnostics), "Controller diagnostics", ""),
-                percent(Rumble, "Rumble force", p.rumble_force),
-                toggle(SwapStick, "Swap stick and D-pad", p.swap_stick_to_dpad),
-                toggle(SwapAb, "Swap A/B", p.swap_ui_ab),
-                toggle(SwapXy, "Swap X/Y", p.swap_ui_xy),
-                back(),
-            ],
+            Page::Controllers => {
+                let mut rows = vec![
+                    row(Connected, "Connected controllers", count),
+                    row(Open(Page::Diagnostics), "Controller diagnostics", ""),
+                    percent(Rumble, "Rumble force", p.rumble_force),
+                    toggle(SwapStick, "Swap stick and D-pad", p.swap_stick_to_dpad),
+                    toggle(SwapAb, "Swap A/B", p.swap_ui_ab),
+                    toggle(SwapXy, "Swap X/Y", p.swap_ui_xy),
+                    row(GuideButtons, "Guide buttons", buttons(&l.guide_buttons)),
+                ];
+                if self.caps.switch_system_buttons {
+                    rows.push(row(
+                        GuideSystem,
+                        "Guide system button",
+                        match l.guide_system {
+                            1 => "Capture",
+                            2 => "Home",
+                            _ => "Off",
+                        },
+                    ));
+                }
+                rows.push(back());
+                rows
+            }
             Page::Diagnostics => {
                 let mut rows = Vec::new();
                 if self.count() > 0 {

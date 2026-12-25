@@ -7,7 +7,7 @@ use std::time::Duration;
 
 impl Target {
     pub(crate) fn current(&self, library: &Library, index: usize) -> bool {
-        self.routes.manager().is_ok()
+        (self.routes.manager().is_ok() || self.routes.starting() && self.has_lan())
             && library.hosts.list().get(index).is_some_and(|h| {
                 h.mac == self.host.mac
                     && h.endpoints == self.host.endpoints
@@ -58,6 +58,24 @@ impl Target {
     ) -> Result<HostStatus> {
         let mut reached = false;
         let expected = normalize_mac_address(&self.host.mac);
+        if self.routes.starting() && self.has_lan() {
+            let status = self.lan_attempt(cancel, |endpoint| {
+                let info = endpoint.probe(&Interruptible(plain, cancel))?;
+                let Some(tls) = pinned.as_ref() else {
+                    return Ok(HostStatus::PairRequired);
+                };
+                let connected = endpoint.connect_probed(tls.clone(), info.https_port, cancel)?;
+                let actual = normalize_mac_address(&connected.info().mac);
+                if let (Some(saved), Some(actual)) = (expected.as_ref(), actual) {
+                    if saved != &actual {
+                        return Err("Host identity changed".into());
+                    }
+                }
+                Ok(HostStatus::Ready(endpoint.address.to_string()))
+            })?;
+            // Not on this LAN. Leave the verdict until the VPN can be tried.
+            return status.ok_or_else(|| "VPN is still connecting".into());
+        }
         // A saved Tailscale address can use the external sysmodule with
         // pinned TLS. Keep built-in peer inference exclusive to explicit checks.
         let external = pinned.is_some() && self.routes.manager()?.active_provider().is_none();

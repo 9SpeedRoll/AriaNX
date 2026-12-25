@@ -135,7 +135,6 @@ impl Browser {
                     let name = p.map(|p| p.name.as_str()).unwrap_or("Global settings");
                     format!("Stream profile  {}", label(name, 52))
                 }
-                Row::Manage => "Manage profiles  /  Import or export profile.json".into(),
                 Row::App(app) => {
                     let running = model.apps.is_some_and(|s| s.info.current_game == app.id);
                     let favorite = host.is_some_and(|h| h.is_favorite(app.id));

@@ -18,6 +18,8 @@ fn translated_pointer_modes_stay_distinct_and_quit_is_discoverable() {
                 "Save",
                 "Save changes?",
                 "Keep editing",
+                "Picture",
+                "Touch screen & commands",
                 "Don't save",
             ] {
                 assert_ne!(catalog.frontend(key), key, "{code}");

@@ -54,26 +54,32 @@ fn actions(m: &Overlay) -> Vec<Action> {
 }
 
 #[test]
-fn quick_pointer_and_options_share_live_mode() {
+fn quick_pointer_mode_is_live_and_not_repeated_under_options() {
     let mut m = menu();
+    m.press(Down);
     m.press(Down);
     assert_eq!(m.focused(), Some(Pointer));
     assert_eq!(m.press(A), [Effect::ReleaseInput, Effect::Changed(Pointer)]);
+    assert_eq!(m.rows()[2].detail, "Touchscreen");
     m.select_tab(Page::Options);
-    assert_eq!(m.rows()[0].detail, "Touchscreen");
+    assert!(!actions(&m).contains(&Pointer));
+    m.select_tab(Page::Quick);
+    m.press(Down);
+    m.press(Down);
     assert_eq!(
         m.press(Right),
         [Effect::ReleaseInput, Effect::Changed(Pointer)]
     );
     m.select_tab(Page::Quick);
-    assert_eq!(m.rows()[1].detail, "Direct mouse");
+    assert_eq!(m.rows()[2].detail, "Direct mouse");
 }
 
 #[test]
 fn pointer_cycle_uses_four_choices_and_only_the_current_advanced_control() {
     use PointerMode::*;
     let mut m = menu();
-    m.press(Rb);
+    m.press(Down);
+    m.press(Down);
     assert_eq!(m.live().profile.pointer_mode, NaturalTrackpad);
     for (label, mode, option) in [
         ("Touchpad", NaturalTrackpad, Some(TrackpadGaming)),
@@ -82,23 +88,28 @@ fn pointer_cycle_uses_four_choices_and_only_the_current_advanced_control() {
         ("Off", Disabled, None),
     ] {
         assert_eq!(m.live().profile.pointer_mode, mode);
-        assert_eq!(m.rows()[0].detail, label);
+        assert_eq!(m.rows()[2].detail, label);
+        m.select_tab(Page::Options);
+        m.activate(Open(Page::MouseOptions));
         let advanced = Open(Page::PointerOptions);
         assert_eq!(actions(&m).contains(&advanced), option.is_some());
         if let Some(action) = option {
             m.activate(advanced);
-            assert_eq!(actions(&m), [action, Action::Back]);
+            assert_eq!(actions(&m), [action]);
             assert_eq!(m.rows()[0].detail, "Off");
             assert_eq!(m.press(A), [Effect::ReleaseInput, Effect::Changed(action)]);
             assert_eq!(m.rows()[0].detail, "On");
             assert!(!m.live().profile.swap_mouse_keys);
             m.press(B);
             assert_eq!(m.focused(), Some(advanced));
-            m.press(Up);
         } else {
             m.activate(advanced);
-            assert_eq!(m.page(), Page::Options);
+            assert_eq!(m.page(), Page::MouseOptions);
         }
+        m.back();
+        m.select_tab(Page::Quick);
+        m.press(Down);
+        m.press(Down);
         assert_eq!(
             m.press(Right),
             [Effect::ReleaseInput, Effect::Changed(Pointer)]
@@ -108,6 +119,13 @@ fn pointer_cycle_uses_four_choices_and_only_the_current_advanced_control() {
     m.press(Left);
     m.press(Left);
     assert_eq!(m.live().profile.pointer_mode, AbsoluteSwapped);
+    m.select_tab(Page::Options);
+    m.activate(Open(Page::MouseOptions));
+    // Controller focus never lands on the hidden Back row.
+    for _ in 0..12 {
+        m.press(Down);
+        assert_ne!(m.focused(), Some(Action::Back));
+    }
     m.activate(SwapMouseButtons);
     assert!(m.live().profile.swap_mouse_keys);
     assert_eq!(m.live().profile.pointer_mode, AbsoluteSwapped);
@@ -128,12 +146,12 @@ fn advanced_profile_modes_survive_cycling_and_decoder_restart() {
             &host(),
             Default::default(),
         );
-        m.select_tab(Page::Options);
+        m.press(Down);
         m.press(Right);
         let snapshot = m.restart_preferences();
         let mut resumed =
             Overlay::from_preferences(&settings, snapshot, &host(), Default::default());
-        resumed.select_tab(Page::Options);
+        resumed.press(Down);
         resumed.press(Left);
         assert_eq!(resumed.live().profile.pointer_mode, mode);
     }
@@ -149,9 +167,9 @@ fn focused_quick_menu_and_live_audio_are_isolated_from_settings() {
         actions(&m),
         [
             Open(Page::Keyboard),
+            Open(Page::Mouse),
             Pointer,
             Volume,
-            Shortcut(artemis_input::TASK_SWITCHER),
             Shortcut(artemis_input::close_window(
                 artemis_input::HostDeviceOs::Windows
             )),
@@ -198,20 +216,17 @@ fn menu_uses_host_os_for_labels_and_real_timed_key_events() {
         };
         assert!(!actions(&m).contains(&Shortcut(MOVE_LEFT)));
         assert!(!actions(&m).contains(&Shortcut(MOVE_RIGHT)));
+        m.activate(Open(Page::Shortcuts));
+        let tasks = Shortcut(artemis_input::TASK_SWITCHER);
+        let row = m.rows().into_iter().find(|r| r.action == tasks).unwrap();
         assert_eq!(
-            m.rows()[3].detail,
+            row.detail,
             if os == HostDeviceOs::MacOs {
                 "Ctrl+Option+Tab"
             } else {
                 "Ctrl+Alt+Tab"
             }
         );
-        assert_eq!(
-            m.activate(Shortcut(artemis_input::TASK_SWITCHER)),
-            [Effect::Shortcut(artemis_input::TASK_SWITCHER)]
-        );
-        m.activate(Open(Page::Shortcuts));
-        assert!(!actions(&m).contains(&Shortcut(artemis_input::TASK_SWITCHER)));
         assert!(m
             .rows()
             .iter()
@@ -272,6 +287,13 @@ fn menu_uses_host_os_for_labels_and_real_timed_key_events() {
                 key(modifier, false)
             ]
         );
+        // Sending closes the menu, so use a fresh one.
+        let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
+        m.activate(Open(Page::Shortcuts));
+        assert_eq!(
+            m.activate(tasks),
+            [Effect::Shortcut(artemis_input::TASK_SWITCHER)]
+        );
     }
 }
 
@@ -295,7 +317,7 @@ fn commands_obey_permissions_wire_order_and_refresh() {
     m.activate(Open(Page::Commands));
     let last = m.rows()[255].action;
     assert!(!m.rows()[0].enabled);
-    assert_eq!(m.rows().len(), 257); // 256 byte indices plus Back
+    assert_eq!(m.rows().len(), 256); // one per byte index
     assert_eq!(m.activate(last), [Effect::ServerCommand(255)]);
     m.report(Effect::ServerCommand(255), false);
     assert!(m
@@ -375,7 +397,7 @@ fn controller_swaps_and_mouse_keyboard_focus_are_independent() {
     m.activate(Open(Page::Controllers));
     m.activate(SwapAb);
     m.press(A);
-    m.select_tab(Page::Options);
+    m.select_tab(Page::Quick);
     for _ in 0..actions(&m)
         .iter()
         .position(|a| *a == Open(Page::Mouse))
@@ -389,7 +411,7 @@ fn controller_swaps_and_mouse_keyboard_focus_are_independent() {
     assert!(!m.live().hints);
     let mut mouse = Mouse::default();
     let raw = Pad {
-        buttons: [Rt].into(),
+        buttons: [Rb].into(),
         ..Default::default()
     };
     let mut events = Vec::new();
@@ -413,9 +435,12 @@ fn controller_swaps_and_mouse_keyboard_focus_are_independent() {
     assert_eq!(m.press(Y), [Effect::Key(8)]);
     assert_eq!(m.press(A), [Effect::ReleaseInput]);
     assert_eq!(m.page(), Page::Mouse);
-    assert_eq!(m.press(A), [Effect::ReleaseInput, Effect::Dismiss]);
+    assert_eq!(
+        m.press(artemis_input::Button::Start),
+        [Effect::ReleaseInput, Effect::Dismiss]
+    );
     m.show(Page::Quick);
-    assert_eq!(m.page(), Page::Options);
+    assert_eq!(m.page(), Page::Quick);
     m.select_tab(Page::Quick);
     for _ in 0..8 {
         if m.focused() == Some(Open(Page::Keyboard)) {
@@ -485,15 +510,18 @@ fn live_strength_and_speed_use_the_same_whole_steps_as_settings() {
     );
     overlay.caps.upscaling = true;
     overlay.select_tab(Page::Options);
+    overlay.activate(Open(Page::PictureOptions));
     for (input, expected) in [(0.409, 0.40), (0.53, 0.53), (1., 1.)] {
         overlay.slide(RcasStrength, input);
         assert_eq!(overlay.live().profile.rcas_strength, expected);
     }
+    overlay.back();
     overlay.activate(Open(Page::Controllers));
     overlay.slide(Rumble, 0.409);
     assert_eq!(overlay.live().profile.rumble_force, 0.40);
     let mut quick = menu();
-    quick.activate(Open(Page::More));
+    quick.select_tab(Page::Options);
+    quick.activate(Open(Page::MouseOptions));
     quick.slide(MouseWheelSpeed, 0.);
     assert_eq!(quick.live().mouse_settings().wheel_percent, 1);
     quick.slide(MouseWheelSpeed, 0.75);
@@ -513,6 +541,7 @@ fn live_controls_clear_only_a_conflicting_fsr_preset() {
         let mut m = Overlay::new(&settings, profile.clone(), &host(), Capabilities::default());
         m.caps.upscaling = true;
         m.select_tab(Page::Options);
+        m.activate(Open(Page::PictureOptions));
         m
     };
     let mut m = open();
@@ -544,18 +573,25 @@ fn options_gate_platform_controls_and_skip_conflicting_system_binding() {
     s.stream.upscaling_mode = 0;
     let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
     m.select_tab(Page::Options);
+    m.activate(Open(Page::PictureOptions));
     assert!(m.activate(Upscaling).is_empty());
+    m.back();
+    m.activate(Open(Page::Controllers));
     assert!(m.activate(GuideSystem).is_empty());
     m.caps.upscaling = true;
     m.caps.switch_system_buttons = true;
     m.activate(GuideSystem);
     assert_eq!(m.live().guide_system, 2);
+    m.back();
+    m.activate(Open(Page::MouseOptions));
     assert_eq!(
         m.activate(MouseButtons),
         [Effect::CaptureButtons(MouseButtons)]
     );
     m.set_buttons(MouseButtons, vec![1, 2]);
     assert_eq!(m.live().mouse_buttons, [1, 2]);
+    m.back();
+    m.activate(Open(Page::PictureOptions));
     assert!(!actions(&m).contains(&Dithering));
     m.activate(Upscaling);
     assert_eq!(m.live().profile.upscaling_mode, 2);
@@ -564,6 +600,7 @@ fn options_gate_platform_controls_and_skip_conflicting_system_binding() {
     }
     m.slide(DitherStrength, 1.);
     assert_eq!(m.live().profile.dithering_strength, 10.);
+    m.back();
     m.activate(Open(Page::Controllers));
     m.connected = 23;
     assert_eq!(m.activate(Connected), [Effect::ConnectedPlayers(5)]);

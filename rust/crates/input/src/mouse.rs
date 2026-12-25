@@ -189,6 +189,8 @@ impl Mouse {
     }
 
     /// Raw unified pad, while the mouse overlay has focus and its keyboard is closed.
+    /// Follows the ROG Ally desktop mode: the right stick points, R clicks and
+    /// ZR right-clicks. The left stick scrolls, L slows and ZL speeds up.
     pub fn overlay(
         &mut self,
         pad: Pad,
@@ -196,15 +198,15 @@ impl Mouse {
         now_ms: u64,
         mut send: impl FnMut(Event) -> bool,
     ) -> bool {
-        let speed = match (pad.buttons.has(Button::Lb), pad.buttons.has(Button::Rb)) {
+        let speed = match (pad.buttons.has(Button::Lb), pad.buttons.has(Button::Lt)) {
             (true, false) => 5.0,
             (false, true) => 25.0,
             _ => 15.0,
         };
         let (movement, scroll) = if settings.swap_sticks {
-            (pad.right, pad.left[1])
-        } else {
             (pad.left, pad.right[1])
+        } else {
+            (pad.right, pad.left[1])
         };
         let [x, y] = movement
             .map(|axis| axis * speed)
@@ -213,7 +215,15 @@ impl Mouse {
         let moved = (x == 0.0 && y == 0.0)
             || send(Event::MouseMove((x * scale) as i16, (y * scale) as i16));
         let scroll = if scroll.abs() < 0.2 { 0.0 } else { scroll };
-        self.sample([false; 3], pad, scroll, settings, now_ms, send) && moved
+        // `sample` reads ZR as left and ZL as right, as the touchpad assist does.
+        let mut clicks = Pad::default();
+        if pad.buttons.has(Button::Rb) {
+            clicks.buttons.insert(Button::Rt);
+        }
+        if pad.buttons.has(Button::Rt) {
+            clicks.buttons.insert(Button::Lt);
+        }
+        self.sample([false; 3], clicks, scroll, settings, now_ms, send) && moved
     }
 
     /// Supply a mapped pad only for one active trackpad touch with keyboard closed.

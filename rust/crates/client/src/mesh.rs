@@ -560,6 +560,15 @@ pub struct Routes {
     prefer_lan: bool,
 }
 impl Routes {
+    /// The selected VPN is still coming up, so it cannot yet say which
+    /// addresses it owns.
+    pub(crate) fn starting(&self) -> bool {
+        let state = self.snapshot.lock().unwrap();
+        !state.closed
+            && state.generation == self.generation
+            && (state.pending || state.waiting_for_routes)
+    }
+
     pub(crate) fn manager(&self) -> Result<&Manager> {
         let state = self.snapshot.lock().unwrap();
         if state.closed || state.pending || state.generation != self.generation {

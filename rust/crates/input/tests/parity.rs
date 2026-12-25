@@ -56,13 +56,13 @@ fn overlay_mouse_speed_button_swap_scroll_pacing_and_release() {
     let mut state = Mouse::default();
     let mut events = vec![];
     let mut pad = Pad {
-        buttons: [Rb, Rt].into(),
-        right: [0.5, 0.05],
-        left: [0.0, 1.0],
+        buttons: [Lt, Rb].into(), // fast, left click
+        left: [0.5, 0.05],
+        right: [0.0, 1.0],
         ..Default::default()
     };
     state.overlay(pad, settings, 0, record(&mut events));
-    pad.right = [0.0; 2];
+    pad.left = [0.0; 2];
     state.overlay(pad, settings, 50, record(&mut events));
     assert_eq!(
         events,

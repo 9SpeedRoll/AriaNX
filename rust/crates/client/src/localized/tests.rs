@@ -142,7 +142,6 @@ fn overlay_preserves_command_names_and_swapped_buttons() {
     overlay(&c, &model, &mut page);
     assert_eq!(page.rows[0].label, "Back");
     assert_eq!(page.rows[1].label, "Keyboard");
-    assert_eq!(page.rows[2].label, c.get("hints/back"));
 }
 
 fn localized_rows(c: &Catalog, model: &Overlay, title: &str) -> Page {
@@ -193,17 +192,16 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
             "mouse_input/keyboard"
         };
         assert_eq!(page.rows[6].label, c.frontend("Disconnect"));
-        assert_eq!(page.rows[1].label, c.frontend("Pointer mode"));
-        model.select_tab(OverlayPage::Options);
-        let options = localized_rows(&c, &model, "Options");
-        assert_eq!(options.rows[0].label, page.rows[1].label);
+        assert_eq!(page.rows[2].label, c.frontend("Pointer mode"));
         let mouse = c.frontend("Mouse mode");
         assert_ne!(mouse, "Mouse mode", "{code}");
-        assert!(options.rows.iter().any(|row| row.label == mouse));
-        model.select_tab(OverlayPage::Quick);
+        assert_eq!(page.rows[1].label, mouse);
         assert_eq!(page.rows[0].label, c.get(keyboard));
-        assert_eq!(page.rows[2].label, c.get("streaming/volume"));
-        assert_eq!(page.rows[3].label, c.frontend("Task switcher"));
+        assert_eq!(page.rows[3].label, c.get("streaming/volume"));
+        assert_eq!(
+            page.rows[4].label,
+            c.get("artemis/overlay/shortcut/close_window")
+        );
         assert_eq!(page.rows.last().unwrap().label, c.frontend("More"));
         assert_ne!(page.rows[5].label, "Host shortcuts", "{code}");
         assert_ne!(
@@ -212,7 +210,7 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
         );
         model.activate(Action::Open(OverlayPage::More));
         let page = localized_rows(&c, &model, "More");
-        let touch = page.rows.len() - 2;
+        let touch = page.rows.len() - 1;
         assert_eq!(
             page.rows[touch].label,
             c.get("artemis/overlay/touch_controls")
@@ -225,25 +223,23 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
                 c.get("artemis/overlay/touch_off")
             );
         }
-        assert_eq!(page.rows[0].label, c.get("streaming/mouse_speed"));
-        assert_eq!(page.rows[1].label, c.frontend("USB wheel speed"));
-        assert_ne!(page.rows[4].label, "Server commands", "{code}");
+        assert_ne!(page.rows[2].label, "Server commands", "{code}");
         assert_ne!(
-            page.rows[4].detail, "Run a command advertised by the server",
+            page.rows[2].detail, "Run a command advertised by the server",
             "{code}"
         );
         for (index, name) in host.server_commands[..2].iter().enumerate() {
-            let matched = &page.rows[2 + index];
+            let matched = &page.rows[index];
             assert_ne!(&matched.label, name, "{code}");
             assert_eq!(&matched.detail, name, "{code}");
-            let action = model.rows()[2 + index].action;
+            let action = model.rows()[index].action;
             let effect = Effect::ServerCommand(index as u8);
             assert_eq!(model.activate(action), [effect]);
             model.report(effect, index == 0);
             let status = if index == 0 { "Sent" } else { "Send failed" };
             let updated = localized_rows(&c, &model, "More");
-            assert_eq!(updated.rows[2 + index].detail, c.frontend(status));
-            assert_ne!(updated.rows[2 + index].detail, status, "{code}");
+            assert_eq!(updated.rows[index].detail, c.frontend(status));
+            assert_ne!(updated.rows[index].detail, status, "{code}");
         }
         model.activate(Action::Open(OverlayPage::Commands));
         let page = localized_rows(&c, &model, "Server commands");
@@ -255,7 +251,6 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
                 assert_eq!(&row.label, name, "{code}");
             }
         }
-        assert_eq!(page.rows.last().unwrap().label, c.get("hints/back"));
     }
 }
 

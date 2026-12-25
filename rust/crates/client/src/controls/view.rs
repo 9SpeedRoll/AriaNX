@@ -29,6 +29,9 @@ fn title(page: Page) -> &'static str {
         Page::Quick => "Quick Actions",
         Page::More => "More",
         Page::Options => "Options",
+        Page::MouseOptions => "Mouse",
+        Page::KeyboardOptions => "Keyboard",
+        Page::PictureOptions => "Picture",
         Page::PointerOptions => "Advanced pointer options",
         Page::Controllers => "Controllers",
         Page::Diagnostics => "Diagnostics",
@@ -208,14 +211,19 @@ impl View {
             )
         } else if page == Page::Mouse {
             let (move_stick, scroll_stick) = if live.profile.swap_mouse_sticks {
-                ("\u{e105}", "\u{e104}")
-            } else {
                 ("\u{e104}", "\u{e105}")
+            } else {
+                ("\u{e105}", "\u{e104}")
             };
             let click = if live.profile.swap_mouse_keys {
-                "\u{e0e6} / \u{e0e7}"
+                "\u{e0e7} / \u{e0e5}"
             } else {
-                "\u{e0e7} / \u{e0e6}"
+                "\u{e0e5} / \u{e0e7}"
+            };
+            let (enter, escape) = if live.profile.swap_ui_ab {
+                ('\u{e0e1}', '\u{e0e0}')
+            } else {
+                ('\u{e0e0}', '\u{e0e1}')
             };
             let key = if live.profile.swap_ui_xy {
                 '\u{e0e3}'
@@ -228,8 +236,9 @@ impl View {
                     format!("{key}  Keyboard"),
                     format!("{move_stick}  Move"),
                     format!("{scroll_stick}  Scroll"),
-                    format!("{click}  Left / right click"),
-                    "\u{e0e4} / \u{e0e5}  Slow / fast".into(),
+                    format!("{click}  Click / right"),
+                    format!("{enter} / {escape}  Enter / Esc"),
+                    "\u{e0e4} / \u{e0e6}  Slow / fast".into(),
                     "\u{e0f0}  Hide hints".into(),
                 ],
             )
@@ -283,7 +292,7 @@ impl View {
         let footer = if self.capture.is_some() || self.players.is_some() {
             format!("{back} Back     {accept} OK")
         } else if page == Page::Mouse {
-            format!("{back} Back   {keyboard} Keyboard")
+            format!("+ Exit   {keyboard} Keyboard")
         } else if m.tabs().contains(&page) {
             format!("{back} Back   {accept} Select   L/R Tabs")
         } else {

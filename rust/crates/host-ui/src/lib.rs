@@ -282,7 +282,6 @@ enum Row<'a> {
     Rename,
     Delete,
     Profile,
-    Manage,
     App(&'a App),
     More(usize),
     Web,
@@ -326,6 +325,8 @@ pub struct Browser {
     identities: bool,
     selected_address: Option<usize>,
     status: Option<HostStatus>,
+    /// No certificate is saved, so there is nothing to pair "again".
+    unpaired: bool,
     prompt: Option<Prompt>,
     web: Option<WebConfig>,
     notice: &'static str,
@@ -350,6 +351,7 @@ impl Default for Browser {
             identities: false,
             selected_address: None,
             status: None,
+            unpaired: false,
             prompt: None,
             web: None,
             notice: "",
@@ -366,6 +368,11 @@ impl Browser {
     }
     pub fn clear_status(&mut self) {
         self.status = None;
+    }
+
+    /// Connect already pairs a PC that has no saved certificate.
+    pub fn set_unpaired(&mut self, unpaired: bool) {
+        self.unpaired = unpaired;
     }
 
     pub fn checked(&mut self, model: Model<'_>, index: usize, status: HostStatus) {
@@ -567,7 +574,6 @@ impl Browser {
                 Row::Rename => "rename",
                 Row::Delete => "delete",
                 Row::Profile => "profile",
-                Row::Manage => "manage",
                 Row::More(_) => "load",
                 Row::Web => "web",
                 Row::Disconnect => "disconnect",
@@ -636,26 +642,33 @@ impl Browser {
                     Row::Addresses,
                     Row::Wake,
                     Row::Pair,
+                    // The profile list ends with "Manage profiles".
                     Row::Profile,
-                    Row::Manage,
                     Row::Rename,
                     Row::Delete,
                 ];
-                rows.push(Row::Identities);
+                if self.unpaired && !matches!(self.status, Some(HostStatus::Ready(_))) {
+                    rows.retain(|row| !matches!(row, Row::Pair));
+                }
+                // Importing a key only helps before the first pairing.
+                if !matches!(self.status, Some(HostStatus::Ready(_))) {
+                    rows.push(Row::Identities);
+                }
                 // The root sidebar replaces the host shortcuts. Keep an
                 // explicit check reachable on touch, including VPN hosts
                 // that deliberately skip passive checks on selection.
                 if self.main_tabs.is_some() {
-                    if cfg!(target_os = "horizon") {
-                        rows.insert(1, Row::CombinationTest);
-                    }
                     rows.push(Row::CheckHost);
+                    // A developer tool stays out of the way at the end.
+                    if cfg!(target_os = "horizon") {
+                        rows.push(Row::CombinationTest);
+                    }
                 }
 
                 rows
             }
             Page::HostSettings => {
-                let mut rows = vec![Row::Profile, Row::Manage, Row::Disconnect];
+                let mut rows = vec![Row::Profile, Row::Disconnect];
                 if model.show_web_config {
                     rows.insert(0, Row::Web);
                 }
@@ -854,6 +867,11 @@ impl Browser {
         if matches!(p.effect, Effect::RetryForgotten(_)) {
             return (matches!(self.page, Page::Hosts | Page::Discovery) && model.apps.is_none())
                 .then_some(p.effect);
+        }
+        // Leaving stays valid whatever the running app did meanwhile.
+        if p.effect == Effect::Disconnect {
+            self.saved(self.host);
+            return Some(p.effect);
         }
         let host = model.hosts.list().get(self.host)?;
         let info = model.apps.map(|s| s.info);
@@ -1078,9 +1096,9 @@ impl Browser {
                     self.go(Page::Applications);
                     None
                 }
+                // B is easy to press by reflex, so leaving the PC asks first.
                 Page::Applications => {
-                    self.saved(self.host);
-                    Some(Effect::Disconnect)
+                    self.prompt(model, "Disconnect from this PC?".into(), Effect::Disconnect)
                 }
                 _ => {
                     self.saved(self.host);
@@ -1334,7 +1352,6 @@ impl Browser {
                 Effect::DeleteHost(self.host),
             ),
             Row::Profile => self.profile(model, ProfileAction::Pick),
-            Row::Manage => self.profile(model, ProfileAction::Manage),
             Row::Disconnect => {
                 self.saved(self.host);
                 Some(Effect::Disconnect)

@@ -893,6 +893,7 @@ fn binding_capture_uses_borealis_indices_and_waits_for_confirmation() {
     let mut r = Rig::new(Settings::default());
     r.open();
     r.press(Rb);
+    r.activate(Action::Open(Page::MouseOptions));
     r.activate(Action::MouseButtons);
     r.frame([]);
     r.frame([Lb, Rb]);
@@ -901,6 +902,7 @@ fn binding_capture_uses_borealis_indices_and_waits_for_confirmation() {
     assert!(r.menu.live().mouse_buttons.is_empty());
     r.press(A);
     assert_eq!(r.menu.live().mouse_buttons, [1, 15]);
+    r.press(B); // Back to Options.
     r.press(B);
     r.frame([Lb, Rb]);
     r.frame([Lb, Rb]);
@@ -922,7 +924,7 @@ fn custom_bindings_raw_pad_mouse_and_keyboard_swaps() {
     r.frame([Lb, Rb]);
     r.frame([]);
     assert_eq!(r.menu.model.page(), Page::Mouse);
-    r.frame([Rt]);
+    r.frame([Rb]);
     assert!(r.sink.packets.borrow().contains(&Input::MouseButton {
         button: 1,
         pressed: true
@@ -991,44 +993,45 @@ fn overlay_slider_drag_is_live_and_cannot_toggle_another_row() {
     let mut r = Rig::new(s);
     r.open();
     // A tap on the label focuses the row without setting a loud volume.
-    r.contact(&[(1, 488, 268)]);
+    r.contact(&[(1, 488, 339)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.volume, 40);
     assert_eq!(r.menu.model.focused(), Some(Action::Volume));
     assert_eq!(r.menu.changes().count(), 0);
 
-    r.contact(&[(2, 291, 314)]);
-    r.contact(&[(2, 510, 314)]);
+    r.contact(&[(2, 291, 385)]);
+    r.contact(&[(2, 510, 385)]);
     assert_eq!(r.menu.live().profile.volume, 500);
-    r.contact(&[(2, 0, 314)]);
+    r.contact(&[(2, 0, 385)]);
     assert_eq!(r.menu.live().profile.volume, 0);
-    r.contact(&[(2, 291, 456)]);
+    r.contact(&[(2, 291, 527)]);
     assert_eq!(r.menu.live().profile.volume, 250);
     r.contact(&[]);
     assert_eq!(r.menu.model.page(), Page::Quick);
     assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Volume]);
 
     // A vertical swipe starting on the same track never edits the value.
-    r.contact(&[(3, 72, 314)]);
-    r.contact(&[(3, 74, 167)]);
+    r.contact(&[(3, 72, 385)]);
+    r.contact(&[(3, 74, 238)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.volume, 250);
 
-    r.activate(Action::Open(Page::More));
+    r.press(Rb);
+    r.activate(Action::Open(Page::MouseOptions));
     r.contact(&[(4, 72, 172)]);
     r.contact(&[(4, 291, 172)]);
     assert_eq!(r.menu.live().profile.mouse_speed_multiplier, 50);
     r.contact(&[(4, 510, 243)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.mouse_speed_multiplier, 100);
-    assert_eq!(r.menu.model.page(), Page::More);
+    assert_eq!(r.menu.model.page(), Page::MouseOptions);
 }
 
 #[test]
 fn overlay_coasts_on_empty_samples_and_stops_without_editing() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    r.press(Rb);
+    r.activate(Action::Open(Page::Shortcuts));
     let before = r.menu.page().unwrap();
     assert!(before.rows.len() > 8);
     r.contact(&[(1, 200, 490)]);
@@ -1052,31 +1055,25 @@ fn overlay_coasts_on_empty_samples_and_stops_without_editing() {
 
 #[test]
 fn scrolled_overlay_drag_keeps_the_original_track_in_view() {
-    let mut s = Settings::default();
-    s.stream.upscaling_mode = 2;
-    s.stream.dithering = true;
-    s.stream.rcas = true;
-    s.stream.rcas_strength = 0.25;
-    let mut r = Rig::new(s);
-    r.menu.set_upscaling_supported(true);
+    let mut r = Rig::new(Settings::default());
     r.open();
     r.press(Rb);
-    r.press(Up); // Wrap to the last row, with dithering two rows above it.
-    assert_eq!(r.menu.model.focused(), Some(Action::RcasStrength));
+    r.activate(Action::Open(Page::MouseOptions));
+    r.press(Up); // Wrap to the last row, scrolling the sliders upwards.
+    assert_eq!(r.menu.model.focused(), Some(Action::InvertScroll));
     let before = r.menu.page().unwrap().visible_rows();
     assert!(before.start > 0);
-    r.contact(&[(1, 72, 456)]);
-    r.contact(&[(1, 291, 456)]);
-    assert_eq!(r.menu.live().profile.dithering_strength, 5.5);
+    r.contact(&[(1, 72, 172)]);
+    r.contact(&[(1, 291, 172)]);
+    assert_eq!(r.menu.live().profile.mouse_wheel_percent, 50);
     assert_eq!(r.menu.page().unwrap().visible_rows(), before);
-    r.contact(&[(1, 510, 598)]);
-    assert_eq!(r.menu.live().profile.dithering_strength, 10.);
+    r.contact(&[(1, 510, 314)]); // Leaving the track keeps the same slider.
+    assert_eq!(r.menu.live().profile.mouse_wheel_percent, 100);
     r.contact(&[]);
-    assert_eq!(r.menu.model.focused(), Some(Action::DitherStrength));
-    assert_eq!(r.menu.live().profile.rcas_strength, 0.25);
+    assert_eq!(r.menu.model.focused(), Some(Action::MouseWheelSpeed));
     assert_eq!(
         r.menu.changes().collect::<Vec<_>>(),
-        [Action::DitherStrength]
+        [Action::MouseWheelSpeed]
     );
 }
 
@@ -1084,12 +1081,12 @@ fn scrolled_overlay_drag_keeps_the_original_track_in_view() {
 fn interrupted_overlay_drag_ignores_other_fingers_until_release() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    for interruption in [vec![(1, 291, 314), (2, 291, 456)], vec![(2, 291, 456)]] {
-        r.contact(&[(1, 72, 314)]);
-        r.contact(&[(1, 291, 314)]);
+    for interruption in [vec![(1, 291, 385), (2, 291, 527)], vec![(2, 291, 527)]] {
+        r.contact(&[(1, 72, 385)]);
+        r.contact(&[(1, 291, 385)]);
         assert_eq!(r.menu.live().profile.volume, 50);
         r.contact(&interruption);
-        r.contact(&[(2, 291, 456)]);
+        r.contact(&[(2, 291, 527)]);
         r.contact(&[]);
         assert_eq!(r.menu.model.page(), Page::Quick);
         assert_eq!(r.menu.live().profile.volume, 50);
@@ -1116,7 +1113,7 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
     sample.touches[0] = artemis_pad::Finger {
         id: 1,
         x: 291,
-        y: 314,
+        y: 385,
     };
     r.pad.1.set(sample);
     r.frame([]);
@@ -1246,7 +1243,6 @@ fn mouse_hints_follow_physical_swaps_and_configured_chord() {
     info.permission = Some(0x800);
     r.menu.install_negotiated_info(&info);
     r.open();
-    r.press(Rb);
     let page = r.menu.page().unwrap();
     let mouse = page
         .rows
@@ -1261,10 +1257,11 @@ fn mouse_hints_follow_physical_swaps_and_configured_chord() {
     let page = r.menu.page().unwrap();
     for (row, glyphs) in page.rows.iter().zip([
         "\u{e0e3}",
-        "\u{e105}",
         "\u{e104}",
-        "\u{e0e6} / \u{e0e7}",
-        "\u{e0e4} / \u{e0e5}",
+        "\u{e105}",
+        "\u{e0e7} / \u{e0e5}",
+        "\u{e0e0} / \u{e0e1}",
+        "\u{e0e4} / \u{e0e6}",
         "\u{e0f0}",
     ]) {
         assert!(row.label.starts_with(glyphs), "{}", row.label);
@@ -1363,7 +1360,7 @@ fn apollo_mouse_warning_follows_the_paired_clients_grants() {
 fn pointer_warnings_follow_actual_packet_type_and_keep_the_controls_usable() {
     use artemis_settings::PointerMode::*;
     use artemis_stream::PEN_TOUCH_EVENTS;
-    for (mode, name) in [
+    for (mode, _) in [
         (Absolute, "Direct mouse"),
         (AbsoluteSwapped, "Direct mouse"),
         (NaturalTrackpad, "Touchpad"),
@@ -1394,7 +1391,7 @@ fn pointer_warnings_follow_actual_packet_type_and_keep_the_controls_usable() {
                 r.menu.model.select_tab(Page::Quick);
                 r.activate(Action::Open(Page::More));
                 let more = r.menu.page().unwrap();
-                let touch = &more.rows[more.rows.len() - 2];
+                let touch = more.rows.last().unwrap();
                 let state = if mode == Disabled { "Off" } else { "On" };
                 assert_eq!(
                     touch.detail,
@@ -1402,15 +1399,6 @@ fn pointer_warnings_follow_actual_packet_type_and_keep_the_controls_usable() {
                     "{mode:?} / {features}"
                 );
                 assert!(!touch.disabled);
-                r.activate(Action::Back);
-                r.menu.model.select_tab(Page::Options);
-                let options = r.menu.page().unwrap();
-                assert_eq!(
-                    options.rows[0].detail,
-                    format!("{name}{suffix}"),
-                    "{mode:?} / {features}"
-                );
-                assert!(!options.rows[0].disabled);
             }
         }
     }
@@ -1427,12 +1415,12 @@ fn denied_pointer_preserves_translated_mode_and_touch_state() {
     let c = r.menu.catalog.clone().unwrap();
     let quick = r.menu.page().unwrap();
     assert_eq!(
-        quick.rows[1].detail,
+        quick.rows[2].detail,
         format!("{} · Tactile bloqué par l’hôte", c.frontend("Touchscreen"))
     );
     r.activate(Action::Open(Page::More));
     let more = r.menu.page().unwrap();
-    let idx = more.rows.len() - 2;
+    let idx = more.rows.len() - 1;
     assert_eq!(
         more.rows[idx].detail,
         format!(
@@ -1448,14 +1436,13 @@ fn denied_pointer_preserves_translated_mode_and_touch_state() {
     r.activate(Action::Touch);
     r.activate(Action::Back);
     r.frame([]); // Release the toggle before changing tabs.
-    r.press(Rb);
     assert_eq!(
-        r.menu.page().unwrap().rows[0].detail,
+        r.menu.page().unwrap().rows[2].detail,
         format!("{} · Tactile bloqué par l’hôte", c.frontend("Touchscreen"))
     );
-    r.press(Right);
+    r.activate(Action::Pointer);
     assert_eq!(
-        r.menu.page().unwrap().rows[0].detail,
+        r.menu.page().unwrap().rows[2].detail,
         format!("{} · Souris bloquée par l’hôte", c.frontend("Direct mouse"))
     );
 }
@@ -1468,9 +1455,7 @@ fn default_mouse_action_opens_directly_without_a_binding() {
     r.menu.install_negotiated_info(&info);
     r.open();
     let page = r.menu.page().unwrap();
-    assert_eq!(page.rows[1].label, "Pointer mode");
-    r.press(Rb);
-    let page = r.menu.page().unwrap();
+    assert_eq!(page.rows[2].label, "Pointer mode");
     let mouse = page
         .rows
         .iter()
@@ -1493,7 +1478,7 @@ fn default_mouse_action_opens_directly_without_a_binding() {
     r.press(Back);
     assert!(r.menu.page().is_none());
     r.pad.0.set(Pad {
-        left: [1.0, 0.0],
+        right: [1.0, 0.0],
         ..Default::default()
     });
     r.now += 10;
@@ -1515,7 +1500,7 @@ fn default_mouse_action_opens_directly_without_a_binding() {
         width: 32767,
         height: 32767
     }));
-    r.press(B);
+    r.press(Start);
     assert_eq!(r.menu.cursor, None);
 }
 

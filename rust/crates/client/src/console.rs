@@ -105,6 +105,15 @@ enum PairSource {
 enum Retry {
     Add(AddInput),
     Connect(usize, String),
+    Launch(Relaunch),
+}
+
+/// The app of the last launch, so a failed stream can start it again.
+struct Relaunch {
+    host: usize,
+    identity: String,
+    app: artemis_host::App,
+    input_only: bool,
 }
 
 struct Pending {
@@ -177,6 +186,9 @@ pub struct Console {
     message: String,
     stream_error: Option<String>,
     retry: Option<Retry>,
+    launched: Option<Relaunch>,
+    /// Waiting for a fresh app list before launching again.
+    relaunch: Option<Relaunch>,
 }
 
 fn model<'a>(
@@ -239,6 +251,8 @@ impl Console {
             text: None,
             message: String::new(),
             stream_error: None,
+            launched: None,
+            relaunch: None,
             retry: None,
         }
     }
@@ -308,7 +322,7 @@ impl Console {
             }
             return Ok(());
         }
-        if self.library.mesh.pending() {
+        if self.library.mesh.pending() && !self.library.target(index)?.has_lan() {
             self.message = "Waiting for remote access...    B  Cancel".into();
         } else {
             self.load_apps(index)?;
@@ -751,7 +765,12 @@ impl Console {
 
     fn check_host(&mut self, index: usize, passive: bool) -> Result<()> {
         let target = self.library.target(index)?;
-        if passive && (self.network.is_none() || self.library.mesh.pending() || !target.passive()) {
+        let vpn_wait = self.library.mesh.pending() && !target.has_lan();
+        if self.browser.host_index() == index {
+            self.browser
+                .set_unpaired(matches!(target.has_pin(), Ok(false)));
+        }
+        if passive && (self.network.is_none() || vpn_wait || !target.passive()) {
             return Ok(());
         }
         self.browser.clear_status();
@@ -958,6 +977,7 @@ impl Console {
         }
         self.watched = None;
         self.shortcut = None;
+        self.relaunch = None;
         self.art.clear();
         self.apps = None;
         self.action = None;
@@ -991,7 +1011,12 @@ impl Console {
         }
         if self.pending.is_none() {
             if let Some(intent) = &self.shortcut {
-                if !self.library.mesh.pending() {
+                let ready = !self.library.mesh.pending()
+                    || self
+                        .library
+                        .target(intent.host())
+                        .is_ok_and(|t| t.has_lan());
+                if ready {
                     if !intent.current(&self.library.hosts) {
                         self.shortcut = None;
                         self.message = "Host, app or profile changed. Please choose again.".into();
@@ -1250,6 +1275,8 @@ impl Console {
                 self.apps = Some(apps);
                 if let Some(action) = launch {
                     self.dispatch(Effect::Launch(action))?;
+                } else if let Some(last) = self.relaunch.take() {
+                    self.launch_again(index, last)?;
                 }
             }
             Reply::Quit(result) => {
@@ -1558,9 +1585,20 @@ impl Console {
         if self.stream_error.is_some() {
             if keys & (artemis_host_ui::keys::A | B) != 0 {
                 self.stream_error = None;
+                if keys != artemis_host_ui::keys::A {
+                    self.relaunch = None;
+                }
+                if matches!(self.retry, Some(Retry::Launch(_))) {
+                    if let Some(Retry::Launch(last)) = self.retry.take() {
+                        if keys == artemis_host_ui::keys::A && self.apps.is_some() {
+                            self.relaunch = Some(last);
+                        }
+                    }
+                }
                 if let Some(input) = self.retry.take() {
                     if keys == artemis_host_ui::keys::A {
                         match input {
+                            Retry::Launch(_) => {}
                             Retry::Add(selection) => self.add(selection)?,
                             Retry::Connect(index, identity) => {
                                 if !self
@@ -1827,6 +1865,7 @@ impl Console {
                     .saved(i.min(self.library.hosts.list().len().saturating_sub(1)));
             }
             Effect::Disconnect => {
+                self.relaunch = None;
                 self.watched = None;
                 self.art.clear();
                 self.apps = None;
@@ -1871,6 +1910,19 @@ impl Console {
                     .library
                     .settings
                     .effective_profile(&self.library.profiles, key);
+                self.relaunch = None;
+                self.launched = Some(Relaunch {
+                    host: request.host,
+                    identity: self
+                        .library
+                        .hosts
+                        .list()
+                        .get(request.host)
+                        .map(|h| h.credential_id())
+                        .unwrap_or_default(),
+                    app: request.app.clone(),
+                    input_only: request.input_only,
+                });
                 self.action = Some(Action::Launch {
                     host: apps.host.clone(),
                     app: request.app,
@@ -1882,6 +1934,36 @@ impl Console {
             Effect::Quit { host, app_id } => self.quit(host, app_id)?,
         }
         Ok(true)
+    }
+
+    /// Launch only what is still there, and never over another running app.
+    fn launch_again(&mut self, index: usize, last: Relaunch) -> Result<()> {
+        let same_host = index == last.host
+            && self
+                .library
+                .hosts
+                .list()
+                .get(index)
+                .is_some_and(|h| h.credential_id() == last.identity);
+        let apps = self.apps.as_ref().ok_or("Not connected")?;
+        let running = apps.host.info().current_game;
+        let app = apps
+            .apps
+            .iter()
+            .find(|a| a.id == last.app.id && a.uuid == last.app.uuid)
+            .cloned();
+        match app {
+            Some(app) if same_host && (running == 0 || running == app.id) => {
+                self.dispatch(Effect::Launch(artemis_host_ui::LaunchAction {
+                    host: index,
+                    resume: running == app.id,
+                    app,
+                    input_only: last.input_only,
+                }))?;
+            }
+            _ => self.message = "App changed or host busy. Choose it again.".into(),
+        }
+        Ok(())
     }
 
     pub fn render(&self) -> String {
@@ -2229,7 +2311,10 @@ mod tests {
             ..Default::default()
         }))
         .unwrap();
-        for key in [R, DOWN, DOWN, DOWN, A] {
+        ui.input(R).unwrap();
+        // Only a previously paired PC offers "Pair again".
+        ui.browser.set_unpaired(false);
+        for key in [DOWN, DOWN, DOWN, A] {
             ui.input(key).unwrap();
         }
         assert!(ui.page().confirmation.is_some());
@@ -2684,7 +2769,7 @@ mod tests {
         ui.input(X).unwrap();
         ui.input(A).unwrap();
         assert!(home.open().library.profiles.get(&visible).is_none());
-        for _ in 0..6 {
+        for _ in 0..4 {
             ui.input(DOWN).unwrap();
         }
         ui.input(A).unwrap();
@@ -2876,19 +2961,19 @@ mod tests {
         ui.input(UP).unwrap();
         assert_eq!(ui.page().selected, 1);
         ui.touch(Tap::Tab(3)).unwrap();
-        ui.touch(Tap::Activate(7)).unwrap();
+        ui.touch(Tap::Activate(5)).unwrap();
         ui.input(B).unwrap();
-        assert_eq!(ui.page().selected, 7);
+        assert_eq!(ui.page().selected, 5);
         ui.input(A).unwrap();
         ui.touch(Tap::Confirm).unwrap();
         assert_eq!(ui.page().rows[ui.page().selected].label, "Studio");
         ui.input(R).unwrap();
-        ui.touch(Tap::Activate(6)).unwrap();
+        ui.touch(Tap::Activate(4)).unwrap();
         assert!(
             matches!(ui.take_action(), Some(Action::Keyboard {initial,..}) if initial=="Studio")
         );
         ui.text(None).unwrap();
-        ui.touch(Tap::Activate(7)).unwrap();
+        ui.touch(Tap::Activate(5)).unwrap();
         ui.input(A).unwrap();
         assert_eq!(ui.page().selected, 0);
         assert_eq!(ui.page().rows[0].label, "Desk");
@@ -3026,7 +3111,15 @@ mod tests {
                     Reload::Queued(_)
                 ));
             }
+            // Pretend a stream of the first app just ran.
+            ui.launched = Some(Relaunch {
+                host: 0,
+                identity: ui.library.hosts.list()[0].credential_id(),
+                app: ui.apps.as_ref().unwrap().apps[0].clone(),
+                input_only: false,
+            });
             ui.stream_failed("Video stopped arriving");
+            assert!(ui.page().confirmation.unwrap().accept.contains("Retry"));
             if matches!(timing, BeforeDismissal) {
                 wait(ui);
             }
@@ -3042,7 +3135,12 @@ mod tests {
             assert!(ui.page().confirmation.is_none());
             assert!(ui.take_action().is_none() && ui.pending.is_some());
             wait(ui);
-            assert!(ui.take_action().is_none() && ui.page().confirmation.is_none());
+            assert!(ui.page().confirmation.is_none());
+            // Retry starts the same app again; Back only reloads the list.
+            assert_eq!(
+                matches!(ui.take_action(), Some(Action::Launch { .. })),
+                dismiss == A
+            );
             assert_eq!(ui.apps.as_ref().unwrap().apps[0].name, "Desktop");
         }
     }
@@ -3311,6 +3409,7 @@ mod tests {
         assert!(home.open().library.hosts.list()[0].is_favorite(7));
         // favorite_tab.cpp launches the selected app on its own saved host.
         ui.input(B).unwrap();
+        ui.input(A).unwrap(); // Disconnect?
         ui.input(ZR).unwrap();
         ui.input(A).unwrap();
         assert!(ui.pending.is_none());

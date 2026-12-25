@@ -5,7 +5,8 @@ use artemis_display::Confirmation;
 
 impl Console {
     pub fn stream_failed(&mut self, reason: &str) {
-        self.retry = None;
+        self.retry = self.launched.take().map(super::Retry::Launch);
+        self.relaunch = None;
         self.error(reason);
         self.stream_error = Some(std::mem::take(&mut self.message));
         self.shortcut = None;
@@ -33,6 +34,7 @@ impl Console {
         let (title, accept, cancel) = match &self.retry {
             Some(super::Retry::Add(_)) => ("Could not add host", "Retry", "Back"),
             Some(super::Retry::Connect(..)) => ("Could not connect", "Retry", "Back"),
+            Some(super::Retry::Launch(_)) => ("Stream stopped", "Retry", "Back"),
             None => (title, accept, cancel),
         };
         // The panel has three lines. Console::error supplies at most 74

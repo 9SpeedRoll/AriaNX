@@ -349,8 +349,35 @@ fn apps_grid_left_edge_yields_to_sidebar_and_modal_back_keeps_the_session() {
     assert_eq!(ui.page(), Page::HostSettings);
     assert_eq!(pad(&mut ui, B, m), None);
     assert_eq!(ui.tab_focus(), Some(1));
-    assert_eq!(pad(&mut ui, B, m), Some(Effect::Disconnect));
+    // Leaving the PC asks first, and B again stays.
+    assert_eq!(pad(&mut ui, B, m), None);
+    assert!(ui.display(m, "").confirmation.is_some());
+    assert_eq!(pad(&mut ui, B, m), None);
+    assert!(ui.display(m, "").confirmation.is_none());
+    // The prompt closed back onto the app grid.
+    assert_eq!(ui.tab_focus(), None);
+    assert_eq!(pad(&mut ui, B, m), None);
+    assert_eq!(ui.tab_focus(), Some(0));
+    assert_eq!(pad(&mut ui, B, m), None);
+    assert_eq!(pad(&mut ui, A, m), Some(Effect::Disconnect));
     assert_eq!(ui.page(), Page::Hosts);
+}
+
+#[test]
+fn a_never_paired_pc_does_not_offer_to_pair_again() {
+    let f = Fixture::new();
+    let mut ui = Browser::default();
+    ui.input(R, f.model());
+    let offers = |ui: &mut Browser| {
+        ui.display(f.model(), "")
+            .rows
+            .iter()
+            .any(|row| row.label == "Pair again")
+    };
+    assert_eq!(ui.page(), Page::HostOptions);
+    assert!(offers(&mut ui));
+    ui.set_unpaired(true);
+    assert!(!offers(&mut ui));
 }
 
 #[test]
@@ -574,7 +601,7 @@ fn host_options_require_explicit_pair_and_removal_confirmation() {
     assert_eq!(ui.input(A, m), Some(Effect::Pair(0)));
     ui.input(B, m);
     ui.input(R, m);
-    for _ in 0..6 {
+    for _ in 0..5 {
         ui.input(DOWN, m);
     }
     assert_eq!(ui.input(A, m), Some(Effect::RenameHost(0)));
@@ -603,8 +630,8 @@ fn identity_import_requires_separate_consent_for_each_source_and_selected_host()
         ui.saved(1);
         ui.input(R, m);
         // One entry on the host page opens the four sources.
-        assert_eq!(ui.display(m, "").rows.len(), 9);
-        assert_eq!(ui.touch(Action::Activate(8), m), None);
+        assert_eq!(ui.display(m, "").rows.len(), 8);
+        assert_eq!(ui.touch(Action::Activate(7), m), None);
         assert!(ui.display(m, "").rows[index].label.contains(folder));
         assert_eq!(ui.touch(Action::Activate(index), m), None);
         assert!(ui.render(m).contains(folder));
@@ -754,7 +781,8 @@ fn stale_launch_quit_and_deleted_app_confirmations_are_rejected() {
     ui.input(A, f.model());
     f.apps.clear();
     assert_eq!(ui.input(A, f.model()), None);
-    assert_eq!(ui.input(B, f.model()), Some(Effect::Disconnect));
+    assert_eq!(ui.input(B, f.model()), None);
+    assert_eq!(ui.input(A, f.model()), Some(Effect::Disconnect));
 }
 
 #[test]
@@ -899,8 +927,6 @@ fn profile_picker_and_management_remain_host_scoped() {
     assert_eq!(ui.input(ZL, m), action(ProfileAction::Rename));
     ui.input(X, m);
     assert_eq!(ui.input(A, m), action(ProfileAction::Delete));
-    ui.input(DOWN, m);
-    assert_eq!(ui.input(A, m), action(ProfileAction::Manage));
     ui.input(DOWN, m);
     assert_eq!(ui.input(A, m), Some(Effect::Disconnect));
 }
@@ -1100,8 +1126,8 @@ mod graphics {
         assert!(ui.display(m, "").confirmation.is_some());
         assert!(ui.touch(Action::Activate(2), m).is_none());
         assert_eq!(tap(&mut ui, m, 805, 433), Some(Effect::Pair(1)));
-        ui.touch(Action::Focus(7), m);
-        ui.touch(Action::Activate(7), m);
+        ui.touch(Action::Focus(6), m);
+        ui.touch(Action::Activate(6), m);
         assert!(ui.display(m, "").confirmation.is_some());
         assert_eq!(tap(&mut ui, m, 505, 433), None);
         assert_eq!(ui.page(), Page::HostOptions);
@@ -1359,7 +1385,7 @@ mod graphics {
                 }
             }
             tap(&mut ui, m, 72, 670);
-            assert_eq!(tap(&mut ui, m, 450, 356), Some(Effect::Disconnect));
+            assert_eq!(tap(&mut ui, m, 450, 290), Some(Effect::Disconnect));
         }
     }
 }

@@ -538,7 +538,7 @@ impl Target {
         cancel: &Cancellation,
         interactive: bool,
     ) -> Result<(Connected<T>, Vec<App>)> {
-        self.attempt_routes(cancel, true, interactive, |endpoint, inferred| {
+        self.attempt_connect(cancel, interactive, |endpoint, inferred| {
             let host = self.connect_saved(endpoint, authenticated.clone(), inferred, cancel)?;
             let apps = host.apps_cancellable(cancel)?;
             cancel.check()?;
@@ -555,9 +555,65 @@ impl Target {
 
     pub(crate) fn connect_cancellable(&self, cancel: &Cancellation) -> Result<Connected<Desktop>> {
         let authenticated = self.authenticated(cancel)?;
-        self.route_attempts(cancel, true, |endpoint, inferred| {
+        self.attempt_connect(cancel, false, |endpoint, inferred| {
             self.connect_saved(endpoint, authenticated.clone(), inferred, cancel)
         })
+    }
+
+    /// Saved private addresses that no VPN device was bound to, best first.
+    fn lan_addresses(&self) -> Vec<(Address, IpAddr)> {
+        let mut saved: Vec<_> = self.host.endpoints.iter().collect();
+        saved.sort_by_key(|e| e.priority);
+        saved
+            .into_iter()
+            .filter(|e| matches!(binding(e), Ok(None)))
+            .filter_map(|e| {
+                let address: Address = e.address.parse().ok()?;
+                let ip: std::net::Ipv4Addr = address.host().parse().ok()?;
+                (ip.is_private() || ip.is_link_local()).then_some((address, IpAddr::V4(ip)))
+            })
+            .collect()
+    }
+
+    pub(crate) fn has_lan(&self) -> bool {
+        !self.lan_addresses().is_empty()
+    }
+
+    /// Dial the LAN without asking the VPN. Only callers that hold the saved
+    /// certificate, or only read public status, may use this.
+    fn lan_attempt<T>(
+        &self,
+        cancel: &Cancellation,
+        mut attempt: impl FnMut(Endpoint) -> Result<T>,
+    ) -> Result<Option<T>> {
+        for (address, ip) in self.lan_addresses() {
+            cancel.check()?;
+            if let Ok(value) = attempt(self.routes.lan(address, ip)) {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
+    }
+
+    /// A PC on the LAN must not wait for the VPN to finish starting. Away
+    /// from home, wait for the VPN instead of failing while it comes up.
+    fn attempt_connect<T>(
+        &self,
+        cancel: &Cancellation,
+        interactive: bool,
+        mut attempt: impl FnMut(Endpoint, bool) -> Result<T>,
+    ) -> Result<T> {
+        if self.routes.starting() && self.has_lan() {
+            if let Some(value) = self.lan_attempt(cancel, |e| attempt(e, false))? {
+                return Ok(value);
+            }
+            let started = std::time::Instant::now();
+            while self.routes.starting() && started.elapsed() < std::time::Duration::from_secs(30) {
+                cancel.check()?;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        self.attempt_routes(cancel, true, interactive, attempt)
     }
 
     // Both callers have loaded the saved client credentials and pinned TLS
@@ -918,10 +974,16 @@ pub(crate) struct DirectPath {
     vpn_active: bool,
     ip: Option<IpAddr>,
     stream_host: String,
+    /// Opened on the LAN while the VPN was starting. It never crosses the VPN,
+    /// so the VPN's later routes and state do not apply to it.
+    lan: bool,
 }
 
 impl DirectPath {
     pub(crate) fn checked_ip(&self) -> Result<Option<IpAddr>> {
+        if self.lan {
+            return Ok(self.ip);
+        }
         // Changing VPN selection also invalidates sessions opened while off.
         self.routes.manager()?;
         if let Some(ip) = self.ip {
@@ -937,6 +999,9 @@ impl DirectPath {
             .ip
             .or_else(|| self.stream_host.parse().ok())
             .ok_or("No numeric host address available at exit")?;
+        if self.lan {
+            return Ok(Some(ip));
+        }
         let checked = self.vpn_active.then_some(ip);
         if !self.routes.exit_manager()?.allows_direct_exit(checked) {
             return Err("Direct route unavailable at exit".into());
@@ -952,6 +1017,18 @@ impl DirectPath {
 }
 
 impl Routes {
+    fn lan(&self, address: Address, ip: IpAddr) -> Endpoint {
+        let mut endpoint = Endpoint::direct(address);
+        endpoint.direct_path = Some(DirectPath {
+            routes: self.clone(),
+            vpn_active: false,
+            ip: Some(ip),
+            stream_host: ip.to_string(),
+            lan: true,
+        });
+        endpoint
+    }
+
     fn require_direct(&self, ip: IpAddr) -> Result<()> {
         if self
             .manager()?
@@ -982,6 +1059,7 @@ impl Routes {
                 vpn_active,
                 ip: None,
                 stream_host: endpoint.address.host().to_owned(),
+                lan: false,
             });
             return attempt(endpoint);
         }
@@ -1021,6 +1099,7 @@ impl Routes {
                 vpn_active,
                 ip: Some(ip),
                 stream_host: ip.to_string(),
+                lan: false,
             });
             match attempt(endpoint) {
                 Ok(value) => return Ok(value),
@@ -1345,6 +1424,42 @@ mod tests {
         assert!(mesh.effect(&settings, &Effect::Connect(1)).is_err());
         mesh.effect(&settings, &Effect::Connect(2)).unwrap();
         mesh
+    }
+
+    #[test]
+    fn a_pc_on_the_lan_does_not_wait_for_a_starting_vpn() {
+        let mesh = Mesh::fake(Manager::new(vec![]).unwrap());
+        mesh.set_pending_for_test(true);
+        let target = |addresses: &[&str]| Target {
+            host: Host {
+                endpoints: addresses
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| HostEndpoint {
+                        address: (*a).into(),
+                        priority: i as i32,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            dir: PathBuf::from("unused"),
+            routes: mesh.routes(),
+        };
+        let pc = target(&["100.64.0.2", "pc.example", "192.168.1.20"]);
+        let cancel = Cancellation::default();
+        // Only the private address is tried, and the session stays usable
+        // while the VPN has yet to report its routes.
+        let ip = pc
+            .attempt_connect(&cancel, true, |endpoint, _| {
+                endpoint.direct_path.as_ref().unwrap().checked_ip()
+            })
+            .unwrap();
+        assert_eq!(ip, Some("192.168.1.20".parse().unwrap()));
+        // With no LAN address there is nothing to try early.
+        let away = target(&["100.64.0.2", "203.0.113.5"]);
+        assert!(!away.has_lan());
+        assert!(away.attempt_connect(&cancel, false, |_, _| Ok(())).is_err());
     }
 
     #[test]
@@ -1842,6 +1957,7 @@ mod tests {
             vpn_active: false,
             ip: None,
             stream_host: "pc.invalid".into(),
+            lan: false,
         };
         // An old or unresolved route must never ask the transport to dial
         // by name at exit.

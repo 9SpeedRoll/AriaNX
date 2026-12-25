@@ -171,7 +171,7 @@ fn side_by_side_startup_import_and_subsequent_saves_leave_all_old_clients_untouc
 
         // Only the separate per-host consent copies the client key.
         ui.input(R).unwrap();
-        ui.touch(Action::Activate(8)).unwrap(); // Import identity
+        ui.touch(Action::Activate(6)).unwrap(); // Import identity
         ui.touch(Action::Activate(index)).unwrap();
         ui.touch(Action::Confirm).unwrap();
         let lib = ui.library_mut();

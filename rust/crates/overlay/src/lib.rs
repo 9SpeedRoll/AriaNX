@@ -40,6 +40,9 @@ pub enum Page {
     Commands,
     Options,
     PointerOptions,
+    MouseOptions,
+    KeyboardOptions,
+    PictureOptions,
     Controllers,
     Diagnostics,
     Clipboard,
@@ -598,7 +601,8 @@ impl Overlay {
     }
 
     pub fn focused(&self) -> Option<Action> {
-        let rows = self.menu_rows();
+        // Only rows on screen: hidden Back rows must never take focus.
+        let rows = self.rows();
         self.focus
             .filter(|a| rows.iter().any(|r| r.enabled && r.action == *a))
             .or_else(|| rows.iter().find(|r| r.enabled).map(|r| r.action))
@@ -628,7 +632,7 @@ impl Overlay {
             }
             Up | Down => {
                 let actions: Vec<_> = self
-                    .menu_rows()
+                    .rows()
                     .into_iter()
                     .filter(|r| r.enabled)
                     .map(|r| r.action)

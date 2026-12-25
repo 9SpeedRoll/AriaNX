@@ -57,7 +57,8 @@ fn parse(page: &Page) -> Option<(Hint<'_>, Vec<Hint<'_>>)> {
     if page.footer_status && !(rest.starts_with("A  ") || rest.starts_with("B  ")) {
         return None;
     }
-    if !(rest.starts_with("A ") || rest.starts_with("B ")) {
+    // Mouse mode leaves with Plus, since B is the host's Escape there.
+    if !["A ", "B ", "+ "].iter().any(|k| rest.starts_with(k)) {
         return None;
     }
     let mut items = Vec::new();
@@ -388,6 +389,10 @@ mod tests {
             "\u{e0e0} Retour   \u{e0e3} Clavier"
         );
         assert_eq!(mouse_footer(&page("Send failed")), "Send failed");
+        assert_eq!(
+            mouse_footer(&page("+ Exit   X Keyboard")),
+            "\u{e0ef} Exit   \u{e0e2} Keyboard"
+        );
     }
 
     #[test]
