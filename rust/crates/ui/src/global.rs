@@ -268,7 +268,13 @@ impl<'a> SettingsPage<'a> {
             Frontend("Input polling cap"),
             Control::Choice {
                 selected: stream::index(&settings::INPUT_RATES, g.input_poll_hz, 1),
-                options: vec![L("125 Hz"), L("250 Hz"), L("500 Hz"), L("1000 Hz"), Frontend("Uncapped")],
+                options: vec![
+                    L("125 Hz"),
+                    L("250 Hz"),
+                    L("500 Hz"),
+                    L("1000 Hz"),
+                    Frontend("Uncapped"),
+                ],
             },
         ));
         if !self.caps.desktop {
