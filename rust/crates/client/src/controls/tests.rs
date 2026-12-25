@@ -993,35 +993,35 @@ fn overlay_slider_drag_is_live_and_cannot_toggle_another_row() {
     let mut r = Rig::new(s);
     r.open();
     // A tap on the label focuses the row without setting a loud volume.
-    r.contact(&[(1, 488, 350)]);
+    r.contact(&[(1, 488, 339)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.volume, 40);
     assert_eq!(r.menu.model.focused(), Some(Action::Volume));
     assert_eq!(r.menu.changes().count(), 0);
 
-    r.contact(&[(2, 291, 396)]);
-    r.contact(&[(2, 510, 396)]);
+    r.contact(&[(2, 291, 385)]);
+    r.contact(&[(2, 510, 385)]);
     assert_eq!(r.menu.live().profile.volume, 500);
-    r.contact(&[(2, 0, 396)]);
+    r.contact(&[(2, 0, 385)]);
     assert_eq!(r.menu.live().profile.volume, 0);
-    r.contact(&[(2, 291, 532)]);
+    r.contact(&[(2, 291, 527)]);
     assert_eq!(r.menu.live().profile.volume, 250);
     r.contact(&[]);
     assert_eq!(r.menu.model.page(), Page::Quick);
     assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Volume]);
 
     // A vertical swipe starting on the same track never edits the value.
-    r.contact(&[(3, 72, 396)]);
-    r.contact(&[(3, 74, 255)]);
+    r.contact(&[(3, 72, 385)]);
+    r.contact(&[(3, 74, 238)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.volume, 250);
 
     r.press(Rb);
     r.activate(Action::Open(Page::MouseOptions));
-    r.contact(&[(4, 72, 192)]);
-    r.contact(&[(4, 291, 192)]);
+    r.contact(&[(4, 72, 172)]);
+    r.contact(&[(4, 291, 172)]);
     assert_eq!(r.menu.live().profile.mouse_speed_multiplier, 50);
-    r.contact(&[(4, 510, 260)]);
+    r.contact(&[(4, 510, 243)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.mouse_speed_multiplier, 100);
     assert_eq!(r.menu.model.page(), Page::MouseOptions);
@@ -1063,11 +1063,11 @@ fn scrolled_overlay_drag_keeps_the_original_track_in_view() {
     assert_eq!(r.menu.model.focused(), Some(Action::InvertScroll));
     let before = r.menu.page().unwrap().visible_rows();
     assert!(before.start > 0);
-    r.contact(&[(1, 72, 192)]);
-    r.contact(&[(1, 291, 192)]);
+    r.contact(&[(1, 72, 172)]);
+    r.contact(&[(1, 291, 172)]);
     assert_eq!(r.menu.live().profile.mouse_wheel_percent, 50);
     assert_eq!(r.menu.page().unwrap().visible_rows(), before);
-    r.contact(&[(1, 510, 328)]); // Leaving the track keeps the same slider.
+    r.contact(&[(1, 510, 314)]); // Leaving the track keeps the same slider.
     assert_eq!(r.menu.live().profile.mouse_wheel_percent, 100);
     r.contact(&[]);
     assert_eq!(r.menu.model.focused(), Some(Action::MouseWheelSpeed));
@@ -1081,12 +1081,12 @@ fn scrolled_overlay_drag_keeps_the_original_track_in_view() {
 fn interrupted_overlay_drag_ignores_other_fingers_until_release() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    for interruption in [vec![(1, 291, 396), (2, 291, 532)], vec![(2, 291, 532)]] {
-        r.contact(&[(1, 72, 396)]);
-        r.contact(&[(1, 291, 396)]);
+    for interruption in [vec![(1, 291, 385), (2, 291, 527)], vec![(2, 291, 527)]] {
+        r.contact(&[(1, 72, 385)]);
+        r.contact(&[(1, 291, 385)]);
         assert_eq!(r.menu.live().profile.volume, 50);
         r.contact(&interruption);
-        r.contact(&[(2, 291, 532)]);
+        r.contact(&[(2, 291, 527)]);
         r.contact(&[]);
         assert_eq!(r.menu.model.page(), Page::Quick);
         assert_eq!(r.menu.live().profile.volume, 50);
@@ -1113,7 +1113,7 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
     sample.touches[0] = artemis_pad::Finger {
         id: 1,
         x: 291,
-        y: 396,
+        y: 385,
     };
     r.pad.1.set(sample);
     r.frame([]);
@@ -1125,8 +1125,8 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
     r.press(Rb);
     r.press(A);
     assert_eq!(r.input.transform.rotation as u16, 90);
-    r.contact(&[(2, 72, 396)]);
-    r.contact(&[(2, 291, 396)]);
+    r.contact(&[(2, 72, 385)]);
+    r.contact(&[(2, 291, 385)]);
     assert_eq!(r.menu.live().zoom.zoom, 2.5);
     r.contact(&[(2, 510, 598)]); // Releasing over Reset must not reset zoom.
     r.contact(&[]);

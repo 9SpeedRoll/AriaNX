@@ -1,8 +1,8 @@
-use super::{Hud, POINTS};
+use super::Hud;
 use artemis_playback::telemetry::Transport;
 use std::{collections::VecDeque, time::Duration};
 
-const WINDOW: usize = 240;
+pub(super) const WINDOW: usize = 240;
 
 struct Sample {
     pipeline: Option<u64>,
@@ -13,6 +13,9 @@ struct Sample {
 
 pub(super) struct History {
     frames: VecDeque<Sample>,
+    /// The last estimates that existed. A still screen sends frames without host
+    /// timing, and the reading should not vanish with them.
+    estimates: VecDeque<u64>,
     last: Option<Duration>,
 }
 
@@ -20,6 +23,7 @@ impl Default for History {
     fn default() -> Self {
         Self {
             frames: VecDeque::with_capacity(WINDOW),
+            estimates: VecDeque::with_capacity(WINDOW),
             last: None,
         }
     }
@@ -50,6 +54,12 @@ impl Hud {
             let host = u64::from(u.host_latency_tenths_ms) * 100;
             receive.checked_add(network + host)?.checked_add(pipeline?)
         })();
+        if let Some(estimate) = estimate {
+            if h.estimates.len() == WINDOW {
+                h.estimates.pop_front();
+            }
+            h.estimates.push_back(estimate);
+        }
         if h.frames.len() == WINDOW {
             h.frames.pop_front();
         }
@@ -92,10 +102,8 @@ impl History {
     }
 
     pub(super) fn levels(&self, fps: i32) -> impl ExactSizeIterator<Item = f32> + '_ {
-        let n = self.frames.len().min(POINTS);
         self.frames
             .iter()
-            .skip(self.frames.len() - n)
             .map(move |f| (f.gap.unwrap_or(0) as f32 * fps as f32 / 3_000_000.).min(1.))
     }
 
@@ -111,7 +119,13 @@ impl History {
             (stats(&mut buf[..n], max), n)
         };
         let (pipe, p) = collect(|s| s.pipeline, true);
-        let (end, e) = collect(|s| s.estimate, false);
+        let e = collect(|s| s.estimate, false).1;
+        let mut held = 0;
+        for &value in &self.estimates {
+            buf[held] = value;
+            held += 1;
+        }
+        let end = stats(&mut buf[..held], false);
         let n = self.frames.len();
         let mut peaks = [0; 3];
         let mut count = 0;
@@ -170,11 +184,12 @@ mod tests {
         assert!(b.contains("16.0 / 16.0 ms  (239/240)"));
         assert!(b.contains("25.0 FPS"));
         assert!(c.contains("1.2 / 2.5 / 3.0"));
-        assert_eq!(hud.fresh.levels(60).len(), POINTS);
+        assert_eq!(hud.fresh.levels(60).len(), WINDOW);
         for _ in 0..WINDOW {
             at += Duration::from_millis(16);
             hud.fresh(at, None, None, [0; 3]);
         }
-        assert!(hud.fresh.lines()[1].contains("– ms  (0/240)"));
+        // Coverage falls to zero but the last readings stay on screen.
+        assert!(hud.fresh.lines()[1].contains("16.0 / 16.0 ms  (0/240)"));
     }
 }

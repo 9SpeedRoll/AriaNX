@@ -49,7 +49,7 @@ impl StreamSnapshot {
         let fps = |v: f64| format!("{:.2} FPS", v.max(0.0));
         let mut frame_queue = format!("{} / {}", self.queue.depth, self.queue_target);
         if self.queue.jitter_ms > 0.0 {
-            frame_queue.push_str(&format!(" · j {:.1} ms", self.queue.jitter_ms));
+            frame_queue.push_str(&format!(" · jitter {:.1} ms", self.queue.jitter_ms));
         }
         let range = if settings.full_range {
             "Full"

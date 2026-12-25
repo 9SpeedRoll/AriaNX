@@ -53,33 +53,32 @@ fn tab_title(page: Page) -> &'static str {
     }
 }
 /// Where a change made from this menu ends up, so a preset is never a guess.
-/// Follows what LiveSettings saves when the stream ends.
+/// Follows what LiveSettings saves when the stream ends. Without a preset there
+/// is nothing to tell apart, and the line would only take room from the rows.
 fn scope(page: Page, focus: Option<Action>, profile: &Profile, switch: bool) -> String {
     use Action::*;
-    if matches!(
-        page,
-        Page::ConfirmQuit | Page::Commands | Page::Shortcuts | Page::Clipboard
-    ) {
+    if profile.id.is_empty()
+        || matches!(
+            page,
+            Page::ConfirmQuit | Page::Commands | Page::Shortcuts | Page::Clipboard
+        )
+    {
         return String::new();
     }
-    let preset = (!profile.id.is_empty()).then(|| {
-        let mut name: String = profile.name.chars().take(24).collect();
-        if name.len() < profile.name.len() {
-            name.push('…');
-        }
-        name
-    });
-    match (focus, preset) {
-        (Some(ShowFps | FpsPosition | Rotate), _) => "Saved for this device".into(),
-        (Some(Action::Debug), _) => "For this stream only".into(),
-        (Some(KeyboardType), Some(name)) if profile.keyboard_type_override && !switch => {
+    let mut name: String = profile.name.chars().take(24).collect();
+    if name.len() < profile.name.len() {
+        name.push('…');
+    }
+    match focus {
+        Some(ShowFps | FpsPosition | Rotate) => "Saved for this device".into(),
+        Some(Action::Debug) => "For this stream only".into(),
+        Some(KeyboardType) if profile.keyboard_type_override && !switch => {
             format!("Saved to preset “{name}”")
         }
-        (Some(KeyboardType), _) if !profile.keyboard_type_override => {
+        Some(KeyboardType) if !profile.keyboard_type_override => {
             "Saved to your global settings".into()
         }
-        (_, Some(name)) => format!("This stream only · “{name}” is unchanged"),
-        (_, None) => "Changes are saved to global settings".into(),
+        _ => format!("This stream only · “{name}” is unchanged"),
     }
 }
 // Physical buttons in the bundled Switch icon font, indexed in binding order.
@@ -668,10 +667,10 @@ mod scope_tests {
     fn the_menu_says_where_a_change_is_saved() {
         let mut p = Profile::default();
         let note = |p: &Profile, focus, switch| scope(Page::Quick, focus, p, switch);
-        assert_eq!(
-            note(&p, None, false),
-            "Changes are saved to global settings"
-        );
+        // No line at all, whichever row has focus, so rows never move.
+        for focus in [None, Some(Action::Rotate), Some(Action::KeyboardType)] {
+            assert_eq!(note(&p, focus, false), "");
+        }
         p.id = "network-mobile".into();
         p.name = "Mobile data".into();
         assert_eq!(

@@ -647,36 +647,39 @@ impl Hud {
         }
         let link = m.device.map_or(Link::Unknown, |dev| dev.link);
         let signal = link.label();
-        for (i, (title, number, color)) in [
-            ("Received", format!("{} FPS", value(d.received_fps)), BLUE),
-            ("Decoded", format!("{} FPS", value(d.decoded_fps)), GREEN),
-            (
-                if link == Link::Ethernet {
-                    "Connection"
-                } else {
-                    "Wi-Fi signal"
-                },
-                signal,
-                PINK,
-            ),
+        // Received and decoded share one tall graph, so a gap between them shows.
+        graph::panel(f, 179, 102);
+        for (i, (title, number, color, rate)) in [
+            ("Received", d.received_fps, BLUE, 0),
+            ("Decoded", d.decoded_fps, GREEN, 1),
         ]
         .into_iter()
         .enumerate()
         {
             let y = 179 + i * 58;
             self.labels
-                .draw(f, [596, y + 13, 126], title, 19, WHITE, false);
+                .draw(f, [596, y + 13, 126], title, 19, color, false);
+            let number = format!("{} FPS", value(number));
             self.labels
                 .draw(f, [1082, y + 13, 134], &number, 20, color, true);
-            let levels = self.history.iter().map(|point| {
-                if i == 2 {
-                    point[i]
-                } else {
-                    normalize_fps(point[i], self.target_fps)
-                }
-            });
-            graph::draw(f, y, color, levels);
+            let levels = self
+                .history
+                .iter()
+                .map(|point| normalize_fps(point[rate], self.target_fps));
+            graph::line(f, 179, 102, POINTS, color, levels);
         }
+        let title = if link == Link::Ethernet {
+            "Connection"
+        } else {
+            "Wi-Fi signal"
+        };
+        self.labels
+            .draw(f, [596, 308, 126], title, 19, WHITE, false);
+        self.labels
+            .draw(f, [1082, 308, 134], &signal, 20, PINK, true);
+        graph::panel(f, 295, 44);
+        let levels = self.history.iter().map(|point| point[2]);
+        graph::line(f, 295, 44, POINTS, PINK, levels);
         if self.loss.available() {
             self.labels
                 .draw(f, [596, 341, 620], &self.loss.summary(), 16, WHITE, false);
@@ -761,6 +764,8 @@ impl Hud {
         }
         self.labels
             .draw(f, [596, 550, 128], "Fresh gaps", 18, MUTED, false);
+        self.labels
+            .draw(f, [596, 570, 128], "last 240", 14, MUTED, false);
         self.labels.draw(
             f,
             [1084, 550, 132],
@@ -769,7 +774,15 @@ impl Hud {
             MUTED,
             true,
         );
-        graph::draw(f, 540, GREEN, self.fresh.levels(self.target_fps));
+        graph::panel(f, 540, 44);
+        graph::line(
+            f,
+            540,
+            44,
+            fresh::WINDOW,
+            GREEN,
+            self.fresh.levels(self.target_fps),
+        );
         if let Some(line) = &self.cpu_line {
             self.labels.draw(f, [596, 590, 620], line, 17, WHITE, false);
         }

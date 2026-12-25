@@ -151,7 +151,7 @@ fn performance_lite_matches_cpp_strings_and_thresholds() {
     assert_eq!(status.gpu, "1.50 ms");
     assert_eq!(status.packet_loss, "0.02%");
     assert_eq!(status.fps, "59.98 FPS");
-    assert_eq!(status.frame_queue, "0 / 1 · j 1.3 ms");
+    assert_eq!(status.frame_queue, "0 / 1 · jitter 1.3 ms");
     assert_eq!(status.presentation, "Fill · Full");
     assert!(status.healthy);
     assert!(!s.lite_status(settings, 1.5).healthy);
