@@ -139,9 +139,25 @@ impl Page {
             self.min_bottom() + 1
         }
     }
-    pub(crate) fn bottom_line(&self) -> usize {
+    pub fn bottom_line(&self) -> usize {
         self.content_scroll()
-            .map_or_else(|| self.line(self.selected().unwrap_or(0)), |p| p.bottom)
+            .map_or_else(|| self.resting_line(), |p| p.bottom)
+    }
+    /// The bottom line once no finger is moving the list.
+    pub(crate) fn resting_line(&self) -> usize {
+        let line = self.line(self.selected().unwrap_or(0));
+        let Some(window) = self.window.filter(|_| self.layout == Layout::Overlay) else {
+            return line;
+        };
+        let rows = self.min_bottom() + 1;
+        let window = window.min(self.total_lines().saturating_sub(1));
+        if line > window {
+            line
+        } else if line + rows <= window {
+            (line + rows - 1).max(self.min_bottom())
+        } else {
+            window.max(self.min_bottom())
+        }
     }
     pub(crate) fn first_line(&self) -> usize {
         self.bottom_line().saturating_sub(self.visible_lines() - 1)

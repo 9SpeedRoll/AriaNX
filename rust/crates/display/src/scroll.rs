@@ -51,7 +51,9 @@ impl Position {
             if page.total_lines() <= page.min_bottom() + 1 {
                 return None;
             }
-            page.line(page.selected()?).max(page.min_bottom())
+            page.selected()
+                .map(|_| page.resting_line())?
+                .max(page.min_bottom())
         };
         Some(Self {
             tabs,

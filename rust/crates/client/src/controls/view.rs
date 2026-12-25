@@ -16,6 +16,8 @@ pub(super) struct View {
     text: bool,
     keyboard: Option<keyboard::KeyboardView>,
     scroll: Option<usize>,
+    /// The page last drawn and its bottom row.
+    window: std::cell::Cell<Option<(Page, usize)>>,
 }
 struct BindingCapture {
     action: Action,
@@ -318,7 +320,13 @@ impl View {
         };
         out.mouse_hints = page == Page::Mouse && self.capture.is_none() && self.players.is_none();
         out.layout = display::Layout::Overlay;
+        out.window = self
+            .window
+            .get()
+            .filter(|(shown, _)| *shown == page)
+            .map(|(_, bottom)| bottom);
         self.touch.apply_scroll(&mut out);
+        self.window.set(Some((page, out.bottom_line())));
         let footer = if self.capture.is_some() || self.players.is_some() {
             format!("{back} Back     {accept} OK")
         } else if page == Page::Mouse {
@@ -335,16 +343,21 @@ impl View {
     fn edge(&mut self, pad: Pad, pressed: Buttons, now: u64, stick: bool) -> Option<Button> {
         use Button::*;
         let [x, y] = pad.left;
+        // Only the stronger axis counts, so scrolling cannot change a value.
+        let sideways = x.abs() > y.abs();
+        // Engage past 0.6 and hold down to 0.4, so a wavering stick does not
+        // count as a new push each time.
+        let past = |value: f32, b| value > if self.previous.has(b) { 0.4 } else { 0.6 };
         let held: Buttons = KEYS
             .into_iter()
             .filter(|&b| {
                 pad.buttons.has(b)
                     || stick
                         && match b {
-                            Up => y < -0.6,
-                            Down => y > 0.6,
-                            Left => x < -0.6,
-                            Right => x > 0.6,
+                            Up => !sideways && past(-y, Up),
+                            Down => !sideways && past(y, Down),
+                            Left => sideways && past(-x, Left),
+                            Right => sideways && past(x, Right),
                             _ => false,
                         }
             })
@@ -471,6 +484,21 @@ impl View {
                 self.repeat = now.saturating_add(crate::slider::interval_ms(
                     now.saturating_sub(self.held_since),
                 ));
+            }
+        }
+        // Holding a direction steps a slider only. A switch or a list of
+        // choices moves once per push, as it does in Settings.
+        if matches!(button, Left | Right)
+            && self.held_since != now
+            && !matches!(page, Page::Mouse | Page::Keyboard)
+        {
+            let focused = m.focused();
+            if !m
+                .rows()
+                .iter()
+                .any(|row| Some(row.action) == focused && row.progress.is_some())
+            {
+                return vec![];
             }
         }
         m.press(button)

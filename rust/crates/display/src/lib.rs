@@ -162,6 +162,9 @@ pub struct Page {
     pub footer_status: bool,
     /// One line above an in-stream panel's rows. Empty for none.
     pub note: String,
+    /// The bottom row an in-stream list last showed. It stays put while the
+    /// selected row is on screen, so tapping a row does not move the list.
+    pub window: Option<usize>,
     pub confirmation: Option<Confirmation>,
     pub pairing: Option<Pairing>,
     /// Only editor pages may opt into dragging progress tracks.
@@ -195,6 +198,7 @@ impl Page {
             footer_swaps: [false; 2],
             footer_status: false,
             note: String::new(),
+            window: None,
             confirmation: None,
             pairing: None,
             slider_touch: false,

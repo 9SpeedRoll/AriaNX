@@ -4,8 +4,8 @@ use super::{Color, Frame, RULE};
 /// The panel and its two grid lines, at thirds of the plot height.
 pub(super) fn panel(frame: &mut Frame, y: usize, height: usize) {
     frame.fill_rect([726, y, 354, height], [20, 19, 32, 255]);
-    // Inset by 12 × 10 and divide the remaining height into thirds.
-    let plot = height - 20;
+    // Inset by 12 × 10 at the top. Zero is the bottom edge.
+    let plot = height - 12;
     for offset in [10 + plot / 3, 10 + plot * 2 / 3] {
         frame.fill_rect([738, y + offset, 330, 1], RULE);
     }
@@ -23,18 +23,22 @@ pub(super) fn line(
     let scale = frame.mode().dimensions().0 as f32 / 1280.;
     let step = 330. / (slots - 1) as f32;
     let start = slots - levels.len();
-    let plot = (height - 20) as f32;
-    let mut last = None;
+    let plot = (height - 12) as f32;
+    let mut last: Option<([f32; 2], bool)> = None;
     for (i, level) in levels.enumerate() {
         let x = 738. + (start + i) as f32 * step;
         let y = y as f32 + 10. + plot * (1. - level);
         let next = [x * scale, y * scale];
-        if let Some(prev) = last {
-            stroke(frame, prev, next, 1.5 * scale, color);
+        let zero = level <= 0.;
+        if let Some((prev, was_zero)) = last {
+            // A fall to zero still shows. A run of zeros draws nothing.
+            if !(zero && was_zero) {
+                stroke(frame, prev, next, 1.5 * scale, color);
+            }
         }
-        last = Some(next);
+        last = Some((next, zero));
     }
-    if let Some(dot) = last {
+    if let Some((dot, false)) = last {
         stroke(frame, dot, dot, 4.5 * scale, color);
     }
 }

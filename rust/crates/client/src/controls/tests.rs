@@ -1912,3 +1912,77 @@ fn pacing_comparison_cancel_restores_immediately() {
     assert!(r.menu.worker.is_none());
     assert_eq!(r.menu.changes().count(), 0);
 }
+
+#[test]
+fn tapping_a_row_leaves_the_scrolled_list_where_it_is() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.menu.model.select_tab(Page::Performance);
+    r.frame([]);
+    r.contact(&[(1, 291, 560)]);
+    for y in [500, 420, 340, 260, 200] {
+        r.now += 30;
+        r.contact(&[(1, 291, y)]);
+    }
+    r.now += 200;
+    r.contact(&[(1, 291, 200)]);
+    r.contact(&[]);
+    for _ in 0..60 {
+        r.frame([]);
+    }
+    let before = r.menu.page().unwrap().visible_rows();
+    assert!(before.start > 0);
+    let at = |r: &Rig| {
+        let rows = r.menu.model.rows();
+        rows.iter()
+            .position(|x| x.action == Action::ShowFps)
+            .unwrap()
+    };
+    let index = at(&r);
+    r.contact(&[(2, 291, 146 + 71 * (index - before.start) as u32)]);
+    r.contact(&[]);
+    r.frame([]);
+    assert_eq!(r.menu.model.focused(), Some(Action::ShowFps));
+    assert_eq!(r.menu.page().unwrap().visible_rows(), before);
+}
+
+#[test]
+fn a_held_stick_steps_a_choice_once_and_ignores_the_weaker_axis() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    r.menu.model.select_tab(Page::Performance);
+    r.activate(Action::ShowFps);
+    r.press(Down);
+    assert_eq!(r.menu.model.focused(), Some(Action::FpsPosition));
+    let before = r.menu.model.live().fps_position;
+    let stick = |r: &mut Rig, left: [f32; 2], frames: usize| {
+        for _ in 0..frames {
+            r.now += 10;
+            r.pad.0.set(Pad {
+                left,
+                ..Default::default()
+            });
+            let capture = r.input.sample(r.now);
+            r.menu.frame(
+                &mut r.input,
+                capture,
+                &r.sink,
+                r.now,
+                Size::default(),
+                Size::new(1280, 720),
+            );
+        }
+    };
+    stick(&mut r, [1.0, 0.0], 100);
+    let stepped = r.menu.model.live().fps_position;
+    assert_ne!(stepped, before);
+    // Easing off without returning to rest is still the same push.
+    stick(&mut r, [0.5, 0.0], 10);
+    stick(&mut r, [0.9, 0.0], 100);
+    assert_eq!(r.menu.model.live().fps_position, stepped);
+    // A push that is mostly downward only moves the cursor.
+    stick(&mut r, [0.0, 0.0], 5);
+    stick(&mut r, [0.7, 0.9], 1);
+    assert_ne!(r.menu.model.focused(), Some(Action::FpsPosition));
+    assert_eq!(r.menu.model.live().fps_position, stepped);
+}
