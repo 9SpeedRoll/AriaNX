@@ -205,7 +205,7 @@ impl Owner {
         let faster = fps > 0 && self.period * 11 * fps <= Duration::from_secs(10);
         faster
             && if platform == Platform::Switch {
-                matches!(self.pacing, Pacing::LowLatency | Pacing::Balanced)
+                self.pacing == Pacing::Balanced
             } else {
                 self.interactive && self.pacing != Pacing::LowLatency
             }
@@ -1165,9 +1165,9 @@ mod tests {
             owner.begin(1, config);
             assert_eq!(owner.queue.as_ref().unwrap().frames.has_playout(), expected);
         }
-        // Switch never sets interactive. Its two middle presets use the clock.
+        // Switch never sets interactive. Only Balanced uses the clock there.
         for (pacing, hz, fps, expected) in [
-            (Pacing::LowLatency, 60, 30, true),
+            (Pacing::LowLatency, 60, 30, false),
             (Pacing::Balanced, 60, 30, true),
             (Pacing::LowLatency, 60, 60, false),
             (Pacing::Balanced, 60, 60, false),

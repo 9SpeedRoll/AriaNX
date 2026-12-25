@@ -227,14 +227,14 @@ impl<T> FrameQueue<T> {
     }
 
     /// Show pictures at their stream time instead of on arrival. Only on a
-    /// screen that refreshes faster than the stream, and never for Extreme.
+    /// screen that refreshes faster than the stream, and never for Low Latency
+    /// or Extreme.
     /// Smooth allows the longest wait, and the clock replaces its reserve.
     pub fn with_playout(mut self, enabled: bool) -> Self {
         let cap = match self.mode {
             Pacing::Balanced => Some(playout::BALANCED_CAP),
             Pacing::Adaptive => Some(playout::SMOOTH_CAP),
-            Pacing::LowLatency => Some(playout::LOW_LATENCY_CAP),
-            Pacing::Extreme => None,
+            Pacing::LowLatency | Pacing::Extreme => None,
         };
         self.playout = cap.filter(|_| enabled).map(playout::Playout::new);
         if self.playout.is_some() {

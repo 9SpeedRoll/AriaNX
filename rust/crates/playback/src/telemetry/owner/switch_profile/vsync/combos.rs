@@ -342,7 +342,11 @@ fn thirty_on_sixty() {
 fn clock_by_rate() {
     for fps in [24u32, 30, 40, 45, 50] {
         for pacing in [Pacing::LowLatency, Pacing::Balanced] {
+            // Low Latency has no clock.
             for clock in [false, true] {
+                if clock && pacing == Pacing::LowLatency {
+                    continue;
+                }
                 let mut total = [0f64; 4];
                 for net in NETS {
                     let mut s = Sums::default();
@@ -376,6 +380,57 @@ fn clock_by_rate() {
                 }
                 println!(
                     "RATE,{fps},{pacing:?},{clock},{:.1},{:.1},{:.1},{:.1}",
+                    total[0], total[1], total[2], total[3]
+                );
+            }
+        }
+    }
+}
+
+/// A 60 fps stream of a game that has dropped, with the clock forced on.
+#[test]
+#[ignore = "prints a comparison table"]
+fn clock_during_drops() {
+    for content in [30u32, 40, 45, 50, 55, 60] {
+        for pacing in [Pacing::LowLatency, Pacing::Balanced] {
+            // Low Latency has no clock.
+            for clock in [false, true] {
+                if clock && pacing == Pacing::LowLatency {
+                    continue;
+                }
+                let mut total = [0f64; 4];
+                for net in NETS {
+                    let mut s = Sums::default();
+                    for seed in SEEDS.into_iter().take(3) {
+                        let input = &made(f64::from(content), net, seed);
+                        for hz in [59.94, 60.05] {
+                            for phase in 0..8 {
+                                let period = 1e6 / hz;
+                                let screen = Screen {
+                                    phase: phase as f64 * period / 8.,
+                                    period,
+                                };
+                                let shown = if clock {
+                                    clocked(input, &screen, 60, pacing)
+                                } else {
+                                    play(input, &screen, pacing, 60, 0)
+                                };
+                                score(&mut s, input, &screen, &shown, net == "stalls");
+                            }
+                        }
+                    }
+                    let minutes = s.seconds / 60.;
+                    let limit = ((60. / f64::from(content)).ceil() + 0.5) * 1000. / 60.;
+                    let long = s.gap.iter().filter(|&&g| g > limit).count() as f64 / minutes;
+                    let dropped = s.dropped as f64 / minutes;
+                    let d = Distribution::summarize(s.delay);
+                    let m = [d.mean as f64, d.p99 as f64, long, dropped];
+                    for i in 0..4 {
+                        total[i] += m[i] / NETS.len() as f64;
+                    }
+                }
+                println!(
+                    "DROP,{content},{pacing:?},{clock},{:.1},{:.1},{:.1},{:.1}",
                     total[0], total[1], total[2], total[3]
                 );
             }

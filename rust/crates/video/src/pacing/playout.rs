@@ -7,8 +7,6 @@
 //! Integer work only.
 use std::time::Duration;
 
-/// Low Latency evens out ordinary jitter but waits less than a refresh.
-pub(super) const LOW_LATENCY_CAP: i64 = 12_000;
 /// Longest deliberate wait. Later pictures are shown on arrival.
 pub(super) const BALANCED_CAP: i64 = 18_000;
 /// Smooth trades delay for steadier spacing after network stalls. The measured
