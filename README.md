@@ -13,7 +13,7 @@ Install one of the recommended hosts on your PC and run AriaNX on your Switch.
 
 ## About the project
 
-**AI-assisted development.** We’re 9SpeedRoll, a team of software engineers with prior graphics development experience. AriaNX is our hobby project. We used AI tools to help with most of the development and porting work.
+**AI-assisted development.** AriaNX is our hobby project. Although we have some brief experience with graphics programming, the majority of development and porting work in this project was AI-assisted.
 
 We welcome [bug reports](https://github.com/9SpeedRoll/AriaNX/issues), compatibility reports, documentation improvements and code contributions. See the [contribution guide](CONTRIBUTING.md) for what to include.
 
