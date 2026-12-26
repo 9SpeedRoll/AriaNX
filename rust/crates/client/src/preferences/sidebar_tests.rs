@@ -93,6 +93,37 @@ fn every_saved_host_and_root_tab_stays_reachable_from_video() {
 }
 
 #[test]
+fn connection_tabs_match_the_real_settings_forms_with_or_without_mesh() {
+    let fixture = Test::new("sidebar-form-order");
+    let model = artemis_host_ui::Model {
+        hosts: &fixture.lib.hosts,
+        profiles: &fixture.lib.profiles,
+        apps: None,
+        wol: None,
+        show_web_config: false,
+    };
+    for mesh in [false, true] {
+        let caps = Capabilities {
+            netbird: mesh,
+            ..Default::default()
+        };
+        let mut menu = Preferences::settings_with(&fixture.lib, caps, "en-US").unwrap();
+        let mut browser = artemis_host_ui::Browser::default();
+        browser.prepare_switch_with_usb(model, mesh, cfg!(feature = "switch-usb-probe"));
+        let tabs = browser.display(model, "").tabs;
+        let range = browser.switch_settings_tabs().unwrap();
+        let order = browser.switch_settings_order();
+        assert_eq!(range.len(), menu.display().tabs.len());
+        assert_eq!(range.len(), order.len());
+        for (index, tab) in range.zip(order) {
+            menu.menu.select_tab(tab);
+            let form = menu.display();
+            assert_eq!(tabs[index], form.tabs[form.tab]);
+        }
+    }
+}
+
+#[test]
 fn sidebar_swipes_scroll_hosts_without_selecting_or_editing_settings() {
     let fixture = Test::new("sidebar-swipes");
     let mut ui = shell(&fixture, 11);
@@ -317,6 +348,54 @@ fn sidebar_does_not_lose_draft_or_intercept_plus_and_back() {
     .unwrap());
     assert!(screen.actions.is_empty());
     assert_eq!(sidebar.destination, None);
+}
+
+#[cfg(all(feature = "switch-usb-probe", not(target_os = "horizon")))]
+#[test]
+fn aria_link_back_keeps_unsaved_video_changes() {
+    let fixture = Test::new("aria-link-draft");
+    let mut ui = shell(&fixture, 1);
+    let mut sidebar = Sidebar::new(&ui);
+    let mut menu = Preferences::settings(ui.library_mut()).unwrap();
+    let bitrate = menu
+        .display()
+        .rows
+        .iter()
+        .position(|r| r.percent.is_some())
+        .unwrap();
+    let link = ui.browser().switch_aria_link_tab().unwrap();
+    let before = ui.library_mut().settings.stream.bitrate_kbps;
+    let mut screen = FakeWindow::new([
+        Action::Slide(bitrate, 100),
+        Action::Tab(link),
+        Action::Back,
+        Action::Buttons(PLUS),
+    ]);
+    let mut visits = 0;
+    assert!(drive_with_sidebar(
+        &mut menu,
+        ui.library_mut(),
+        &mut screen,
+        None,
+        &mut |effect, library, screen| {
+            assert_eq!(effect, Effect::Action(Field::UsbProbe));
+            visits += 1;
+            assert_eq!(library.settings.stream.bitrate_kbps, before);
+            let mut bulk = [0; 16];
+            bulk[15] = 1;
+            assert_eq!(
+                usb_probe::drive(library, screen, || bulk),
+                usb_probe::Next::Stop
+            );
+            Ok(true)
+        },
+        &mut sidebar,
+    )
+    .unwrap());
+    assert_eq!(visits, 1);
+    assert_eq!(sidebar.destination, None);
+    assert!(screen.actions.is_empty());
+    assert_eq!(ui.library_mut().settings.stream.bitrate_kbps, 10500);
 }
 
 #[test]
