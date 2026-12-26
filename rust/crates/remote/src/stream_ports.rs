@@ -6,6 +6,7 @@ use std::{cell::RefCell, marker::PhantomData, rc::Rc, sync::Arc};
 
 enum Binding {
     Direct(String),
+    Usb(u16),
     Tunnel(Arc<Lease>),
 }
 
@@ -26,6 +27,14 @@ impl StreamPorts {
             return Err(RouteError::InvalidTarget);
         }
         Self::install(Binding::Direct(address.to_owned()))
+    }
+
+    /// The USB relay mirrors a fixed GameStream port plan on loopback.
+    pub fn usb(http: u16) -> Result<Self, RouteError> {
+        if !(1029..=65514).contains(&http) {
+            return Err(RouteError::InvalidTarget);
+        }
+        Self::install(Binding::Usb(http))
     }
 
     /// Keep the exact route token, including across same-address reconnects.
@@ -59,6 +68,13 @@ impl StreamPorts {
                 match current.as_ref().ok_or(RouteError::Stale)? {
                     Binding::Direct(host) if host == address => {
                         Ok(if remote == 0 { local } else { remote })
+                    }
+                    Binding::Usb(http) if address == LOOPBACK => {
+                        let expected = crate::ports::offset_port(*http, local);
+                        if remote != 0 && remote != expected {
+                            return Err(RouteError::InvalidTarget);
+                        }
+                        Ok(expected)
                     }
                     Binding::Tunnel(lease) if address == LOOPBACK => {
                         lease.proxy_udp_port(address, local, remote)
@@ -138,6 +154,29 @@ mod callback {
             mapped
         })
         .unwrap_or(0)
+    }
+
+    #[test]
+    fn usb_setup_uses_only_the_corresponding_loopback_lanes() {
+        assert!(StreamPorts::usb(65515).is_err());
+        let ip = c"127.0.0.1".as_ptr();
+        for http in [47989, 48589] {
+            let _guard = StreamPorts::usb(http).unwrap();
+            for (local, delta) in [(47998, 9), (47999, 10), (48000, 11)] {
+                let port = http + delta;
+                // SAFETY: both addresses are static C strings.
+                unsafe {
+                    assert_eq!(artemis_proxy_udp_port(ip, local, 0), port);
+                    assert_eq!(artemis_proxy_udp_port(ip, local, port), port);
+                    assert_eq!(artemis_proxy_udp_port(ip, local, port + 1), 0);
+                    assert_eq!(
+                        artemis_proxy_udp_port(c"192.0.2.1".as_ptr(), local, port),
+                        0
+                    );
+                }
+            }
+        }
+        assert!(StreamPorts::resolve("127.0.0.1", 47998, 0).is_err());
     }
 
     #[test]

@@ -494,6 +494,13 @@ static int run_client(int argc, char** argv, AppletType type) {
     if (optimized)
         appletSetWirelessPriorityMode(AppletWirelessPriorityMode_Default);
 #endif
+#if defined(ARTEMIS_CLIENT) && defined(ARTEMIS_USB_PROBE)
+    // The bulk worker owns loopback sockets after leaving the USB page.
+    // Keep BSD available through cancellation and the last relay drop.
+    extern bool artemis_usb_finish(void);
+    if (!artemis_usb_finish())
+        svcExitProcess();
+#endif
     socketExit();
     return status;
 }
@@ -515,11 +522,6 @@ int main(int argc, char** argv) {
 #ifdef ARTEMIS_CLIENT
     // An NRO cannot return to hbmenu with a thread still executing its code.
     // Only a stuck service call at final app exit requires ending the process.
-#ifdef ARTEMIS_USB_PROBE
-    extern bool artemis_usb_finish(void);
-    if (!artemis_usb_finish())
-        svcExitProcess();
-#endif
     if (!artemis_finish_network())
         svcExitProcess();
 #endif

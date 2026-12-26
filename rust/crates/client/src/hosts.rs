@@ -1007,10 +1007,10 @@ impl DirectPath {
         self.usb.is_some()
     }
     #[cfg(feature = "switch-usb-probe")]
-    pub(crate) fn check_usb(&self, port: Option<u16>) -> Result<()> {
+    pub(crate) fn check_usb(&self, service: Option<crate::usb::Service>) -> Result<()> {
         if let Some(link) = self.usb {
             if !crate::usb::current(link, crate::usb::active())
-                || port.is_some_and(|p| !crate::usb::port_allowed(link, p))
+                || service.is_some_and(|s| !s.matches(link))
             {
                 return Err(
                     "USB session changed or unsupported host port. Reconnect with Aria Link."

@@ -32,7 +32,9 @@ pub(super) fn run(lib: &Library, screen: &mut impl Surface) -> Next {
         // SAFETY: both native probes write sixteen u32 values synchronously.
         unsafe { artemis_usb_status(values.as_mut_ptr()) };
         if values[15] == 1 && values[14] == 0 {
-            values[5] = crate::usb::active().map_or(0, |l| l.base.into());
+            let (port, errno) = crate::usb::status();
+            values[5] = port;
+            values[1] = errno;
         }
         values
     });
@@ -93,6 +95,8 @@ pub(super) fn drive(
                 "USB test stopped after reset or disconnect. Go back to retry.".into()
             } else if ready {
                 "Aria Link is ready. Verify the PC and pair with your usual PIN.".into()
+            } else if bulk != 0 && request != 0 {
+                format!("USB relay socket error {request}. Stop other relays and retry.")
             } else if bulk != 0 && invalid != 0 {
                 "Link failed. Check the app versions and close other port relays.".into()
             } else if bulk != 0 {
@@ -121,7 +125,11 @@ pub(super) fn drive(
                     message,
                     "Keep Aria Link running while you stream. Back stops USB.".into(),
                     format!("USB state {state}    AriaNX Bulk Probe    1209:0002"),
-                    "Windows uses WinUSB. Linux uses usbfs.".into(),
+                    if ready {
+                        format!("Streaming host HTTP port {port}")
+                    } else {
+                        "Windows uses WinUSB. Linux uses usbfs.".into()
+                    },
                     format!("Received {rx}    Sent {tx}    Invalid {invalid}"),
                 ]
             } else {

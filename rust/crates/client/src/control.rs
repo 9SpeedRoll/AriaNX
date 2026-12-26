@@ -213,7 +213,12 @@ impl Endpoint {
         };
         #[cfg(feature = "switch-usb-probe")]
         if let Some(path) = &self.direct_path {
-            path.check_usb(Some(local))?;
+            use crate::usb::Service;
+            path.check_usb(Some(if request.https {
+                Service::Https(local)
+            } else {
+                Service::Http(local)
+            }))?;
         }
         let url = format!("{scheme}://{authority}{}", request.path);
         let checked = self
@@ -405,6 +410,14 @@ impl<T: Transport> Connected<T> {
         any(feature = "switch-remote", feature = "switch-tailscale")
     ))]
     pub(crate) fn stream_ports(&self) -> Result<artemis_remote::StreamPorts> {
+        #[cfg(feature = "switch-usb-probe")]
+        if let Some(path) = &self.endpoint.direct_path {
+            if path.is_usb() {
+                path.check_usb(None)?;
+                return artemis_remote::StreamPorts::usb(self.address().http_port())
+                    .map_err(|_| "Could not bind USB stream ports".into());
+            }
+        }
         match (&self.endpoint.relay, self.route()) {
             (None, Route::Direct) => artemis_remote::StreamPorts::direct(self.stream_address())
                 .map_err(|_| "Could not bind stream address".into()),
@@ -688,7 +701,7 @@ impl<T: Transport> Connected<T> {
         if let Some(path) = &self.endpoint.direct_path {
             path.checked_ip()?;
             #[cfg(feature = "switch-usb-probe")]
-            path.check_usb(Some(port))?;
+            path.check_usb(Some(crate::usb::Service::Rtsp(port)))?;
         }
         if let Some(relay) = &self.endpoint.relay {
             let local = if route == Route::NetBird {

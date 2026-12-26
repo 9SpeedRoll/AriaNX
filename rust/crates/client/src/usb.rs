@@ -5,11 +5,20 @@ use aria_usb_link::{Device, Link, MAX};
 use artemis_discovery::DiscoveryCandidate;
 use std::sync::Mutex;
 
-static SESSION: Mutex<Option<Link>> = Mutex::new(None);
+// Keep the last socket failure visible until the next successful exchange or stop.
+static SESSION: Mutex<std::result::Result<Option<Link>, i32>> = Mutex::new(Ok(None));
 static DEVICE: Mutex<Option<Device>> = Mutex::new(None);
 
 pub(crate) fn active() -> Option<Link> {
-    *SESSION.lock().unwrap()
+    SESSION.lock().unwrap().as_ref().ok().copied().flatten()
+}
+
+#[cfg(target_os = "horizon")]
+pub(crate) fn status() -> (u32, u32) {
+    match *SESSION.lock().unwrap() {
+        Ok(live) => (live.map_or(0, |l| l.base.into()), 0),
+        Err(errno) => (0, errno as u32),
+    }
 }
 
 pub(crate) fn resolve(a: &Address, live: Option<Link>) -> Result<Option<Link>> {
@@ -27,8 +36,21 @@ pub(crate) fn resolve(a: &Address, live: Option<Link>) -> Result<Option<Link>> {
 pub(crate) fn current(link: Link, live: Option<Link>) -> bool {
     live == Some(link)
 }
-pub(crate) fn port_allowed(link: Link, port: u16) -> bool {
-    artemis_remote::ports::tcp_ports(link.base).contains(&port)
+pub(crate) enum Service {
+    Http(u16),
+    Https(u16),
+    Rtsp(u16),
+}
+
+impl Service {
+    pub(crate) fn matches(self, link: Link) -> bool {
+        let [http, https, rtsp] = artemis_remote::ports::tcp_ports(link.base);
+        match self {
+            Self::Http(port) => port == http,
+            Self::Https(port) => port == https,
+            Self::Rtsp(port) => port == rtsp,
+        }
+    }
 }
 
 pub(crate) fn candidate() -> Option<DiscoveryCandidate> {
@@ -43,7 +65,7 @@ pub(crate) fn candidate() -> Option<DiscoveryCandidate> {
 // Called from the single libnx worker. Never lock the socket state from the UI.
 #[no_mangle]
 extern "C" fn artemis_link_reset() {
-    *SESSION.lock().unwrap() = None;
+    *SESSION.lock().unwrap() = Ok(None);
     *DEVICE.lock().unwrap() = None;
 }
 
@@ -60,11 +82,11 @@ unsafe extern "C" fn artemis_link_exchange(bytes: *const u8, len: usize, reply: 
     let d = device.get_or_insert_with(Device::default);
     match d.exchange(data, out) {
         Ok(n) => {
-            *SESSION.lock().unwrap() = d.link();
+            *SESSION.lock().unwrap() = Ok(d.link());
             n
         }
-        Err(_) => {
-            *SESSION.lock().unwrap() = None;
+        Err(e) => {
+            *SESSION.lock().unwrap() = Err(e.raw_os_error().unwrap_or(0));
             d.reset();
             0
         }
@@ -92,8 +114,21 @@ mod tests {
         assert!(!current(link, Some(Link { nonce: 3, ..link })));
         assert!(!current(link, None));
         assert!(current(link, Some(link)));
-        assert!(port_allowed(link, 47984));
-        assert!(!port_allowed(link, 47990));
-        assert!(!port_allowed(link, 22));
+    }
+
+    #[test]
+    fn mapped_tcp_services_cannot_be_interchanged() {
+        for base in [47989, 48589] {
+            let link = Link {
+                nonce: 2,
+                peer: 33,
+                base,
+            };
+            for port in [base, base - 5, base + 21, base + 1, 22] {
+                assert_eq!(Service::Http(port).matches(link), port == base);
+                assert_eq!(Service::Https(port).matches(link), port == base - 5);
+                assert_eq!(Service::Rtsp(port).matches(link), port == base + 21);
+            }
+        }
     }
 }

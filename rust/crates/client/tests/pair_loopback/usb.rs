@@ -223,8 +223,37 @@ fn connected<T>(mut pc: Host, base: u16, run: impl FnOnce() -> T) -> T {
     })
 }
 
+// The FFI intentionally owns a single device, including in the test binary.
+static CABLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+#[ignore = "requires a running local GameStream host and ARIA_LINK_LOCAL_HTTP_PORT"]
+fn read_local_host_through_usb_frames() {
+    use artemis_client::{control::Endpoint, desktop::Desktop};
+    let base = std::env::var("ARIA_LINK_LOCAL_HTTP_PORT")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    let _cable = CABLE.lock().unwrap();
+    let _reset = Reset;
+    let (pc, local) = start(Link {
+        base,
+        nonce: 7,
+        peer: 42,
+    });
+    connected(pc, local, || {
+        // Read only public serverinfo. Both sides share the PC network stack,
+        // so the returned HTTPS port belongs to the real host's range.
+        let target = format!("127.0.0.1:{local}").parse().unwrap();
+        let info = Endpoint::direct(target).probe(&Desktop::plain()).unwrap();
+        assert_eq!(info.https_port, base - 5);
+        assert!(!info.hostname.trim().is_empty());
+    });
+}
+
 #[test]
 fn discovers_pairs_and_reopens_apps_over_usb_without_lan() {
+    let _cable = CABLE.lock().unwrap();
     let reset = Reset;
     let home = std::env::temp_dir().join(format!("aria-usb-pair-{}", std::process::id()));
     fs::create_dir(&home).unwrap();
