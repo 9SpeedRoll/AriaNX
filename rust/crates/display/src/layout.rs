@@ -42,6 +42,9 @@ impl crate::Pairing {
 // Match AppLibraryPaging.hpp and favorite_tab.cpp. Keep the model's flat
 // indices: headers and empty cells are never focus or artwork targets.
 const COLUMNS: usize = 5;
+pub(crate) const TILE_HEIGHT: usize = 224;
+#[cfg(feature = "box-art")]
+pub(crate) const TILE_WIDTH: usize = (1232 - (SIDEBAR_WIDTH + 24) + 16) / COLUMNS - 16;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Line {
     Bar,
@@ -273,7 +276,7 @@ impl Page {
                 let rect = if kind == Line::Bar {
                     Rect(left, top, right - left, 54)
                 } else {
-                    Rect(left + col * step, top, step - 16, 224)
+                    Rect(left + col * step, top, step - 16, TILE_HEIGHT)
                 };
                 if i + 1 == self.start(line + 1) {
                     top += rect.3 + 10;

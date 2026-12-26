@@ -95,43 +95,8 @@ fn header_icon(mode: crate::Mode) -> &'static Art {
     }
 }
 
-// Integrate each destination pixel's exact footprint. In a common integer
-// grid, a source pixel spans `side` units and a destination pixel spans `src`.
-// Weight colors by alpha so transparent black never darkens the outline.
 fn filter_logo(side: usize) -> Art {
-    let logo = &*LOGO;
-    let src = logo.w;
-    assert_eq!(src, logo.h);
-    let data = logo.pixels.as_chunks::<4>().0;
-    let area = (src * src) as u64;
-    let samples = |i: usize| {
-        let lo = i * src;
-        let hi = lo + src;
-        (lo / side..hi.div_ceil(side))
-            .map(move |s| (s, (hi.min((s + 1) * side) - lo.max(s * side)) as u64))
-    };
-    let mut pixels = vec![0; side * side * 4];
-    for (index, out) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let mut color = [0; 3];
-        let mut alpha = 0;
-        for (y, dy) in samples(index / side) {
-            for (x, dx) in samples(index % side) {
-                let pixel = data[y * src + x];
-                let weight = dx * dy * u64::from(pixel[3]);
-                alpha += weight;
-                for (c, sum) in color.iter_mut().enumerate() {
-                    *sum += weight * u64::from(pixel[c]);
-                }
-            }
-        }
-        out[3] = ((alpha + area / 2) / area) as u8;
-        if out[3] != 0 {
-            for c in 0..3 {
-                out[c] = ((color[c] + alpha / 2) / alpha) as u8;
-            }
-        }
-    }
-    Art::rgba(side, side, pixels).unwrap()
+    LOGO.filtered_cover(side, side)
 }
 
 pub struct Renderer {

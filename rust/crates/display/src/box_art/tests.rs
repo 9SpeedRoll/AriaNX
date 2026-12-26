@@ -110,6 +110,29 @@ fn cache_is_scoped_to_host_and_app_and_survives_restart() {
 }
 
 #[test]
+fn legacy_art_works_offline_until_a_filtered_cover_is_available() {
+    let home = Home::new();
+    let mut cache = home.cache();
+    let app = app();
+    let old = decode(PNG).unwrap();
+    disk::save(&cache.directory, &legacy_key("pc", &app).unwrap(), &old).unwrap();
+    assert_eq!(cache.cached("pc", &app).unwrap().pixels, old.pixels);
+    assert_eq!(
+        cache.load("pc", &app, offline).art.unwrap().pixels,
+        old.pixels
+    );
+    let fresh = cache
+        .load("pc", &app, |_| Ok::<_, ()>(JPEG.to_vec()))
+        .art
+        .unwrap();
+    assert_ne!(fresh.pixels, old.pixels);
+    assert_eq!(
+        home.cache().load("pc", &app, no_fetch).art.unwrap().pixels,
+        fresh.pixels
+    );
+}
+
+#[test]
 fn refresh_retains_last_good_art_and_recovers_bad_files() {
     let home = Home::new();
     let app = app();

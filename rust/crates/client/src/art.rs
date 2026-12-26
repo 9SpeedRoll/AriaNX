@@ -60,7 +60,7 @@ impl Worker {
             .spawn(move || {
                 let mut cache = Cache::new(home);
                 while let Ok(job) = jobs.recv() {
-                    let result = if let Some(fetch) = job.fetch {
+                    let mut result = if let Some(fetch) = job.fetch {
                         cache.load(&job.key, &job.app, |id| -> Result<Vec<u8>> {
                             job.cancel.check()?;
                             let bytes = fetch(id, &job.cancel)?;
@@ -73,6 +73,11 @@ impl Worker {
                             error: None,
                         }
                     };
+                    if let Some(art) = &mut result.art {
+                        if !job.cancel.cancelled() {
+                            art.prepare_tiles();
+                        }
+                    }
                     if reply.send(result).is_err() {
                         break;
                     }

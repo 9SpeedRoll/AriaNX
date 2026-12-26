@@ -11,9 +11,69 @@ pub struct Art {
     pub(crate) pixels: Arc<[u8]>,
     pub(crate) w: usize,
     pub(crate) h: usize,
+    tiles: Option<Arc<[Art; 2]>>,
+}
+
+// Integrate the whole source footprint when shrinking. When enlarging,
+// use a one-pixel footprint to interpolate between adjacent pixel centers.
+fn footprint(i: usize, src: usize, dst: usize) -> impl Iterator<Item = (usize, u64)> {
+    let unit = 2 * dst;
+    let width = 2 * src.max(dst);
+    let lo = ((2 * i + 1) * src)
+        .saturating_sub(width / 2)
+        .min(src * unit - width);
+    let hi = lo + width;
+    (lo / unit..hi.div_ceil(unit)).map(move |s| {
+        let overlap = hi.min((s + 1) * unit) - lo.max(s * unit);
+        (s, overlap as u64)
+    })
 }
 
 impl Art {
+    // Crop before filtering to keep even extreme aspect ratios bounded.
+    // Alpha-weighted colors avoid dark fringes around transparent artwork.
+    pub(crate) fn filtered_cover(&self, w: usize, h: usize) -> Art {
+        if (w, h) == self.dimensions() {
+            return self.clone();
+        }
+        let sw = self.w.min(self.h * w / h).max(1);
+        let sh = self.h.min(self.w * h / w).max(1);
+        let start = (self.h - sh) / 2 * self.w + (self.w - sw) / 2;
+        let data = self.pixels.as_chunks::<4>().0;
+        let area = (4 * sw.max(w) * sh.max(h)) as u64;
+        let mut pixels = vec![0; w * h * 4];
+        for (index, out) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let mut color = [0; 3];
+            let mut alpha = 0;
+            for (y, dy) in footprint(index / w, sh, h) {
+                for (x, dx) in footprint(index % w, sw, w) {
+                    let pixel = data[start + y * self.w + x];
+                    let weight = dx * dy * u64::from(pixel[3]);
+                    alpha += weight;
+                    for (c, sum) in color.iter_mut().enumerate() {
+                        *sum += weight * u64::from(pixel[c]);
+                    }
+                }
+            }
+            out[3] = ((alpha + area / 2) / area) as u8;
+            if out[3] != 0 {
+                for c in 0..3 {
+                    out[c] = ((color[c] + alpha / 2) / alpha) as u8;
+                }
+            }
+        }
+        Art::rgba(w, h, pixels).unwrap()
+    }
+
+    /// Prepare both Switch sizes on the artwork worker, outside the draw loop.
+    #[cfg(feature = "box-art")]
+    pub fn prepare_tiles(&mut self) {
+        use crate::layout::{TILE_HEIGHT, TILE_WIDTH};
+        self.tiles = Some(Arc::new([Mode::Handheld, Mode::Docked].map(|mode| {
+            self.filtered_cover(mode.scale(TILE_WIDTH), mode.scale(TILE_HEIGHT))
+        })));
+    }
+
     pub fn dimensions(&self) -> (usize, usize) {
         (self.w, self.h)
     }
@@ -29,6 +89,7 @@ impl Art {
             w,
             h,
             pixels: pixels.into(),
+            tiles: None,
         })
     }
     pub fn png(bytes: &[u8]) -> Option<Self> {
@@ -242,15 +303,23 @@ impl Frame {
         }
         let rad = self.mode.scale(radius).min(w / 2).min(h / 2);
         let shade = h.saturating_sub(self.mode.scale(caption));
-        let dw = w.max((h * art.w).div_ceil(art.h));
-        let dh = h.max((w * art.h).div_ceil(art.w));
+        let fallback;
+        let tile = match art
+            .tiles
+            .as_ref()
+            .and_then(|tiles| tiles.iter().find(|a| a.dimensions() == (w, h)))
+        {
+            Some(tile) => tile,
+            None => {
+                fallback = art.filtered_cover(w, h);
+                &fallback
+            }
+        };
+        let data = tile.pixels.as_chunks::<4>().0;
         for j in self.clip.start.saturating_sub(y)..h.min(self.clip.end.saturating_sub(y)) {
-            let sy = (2 * j + 1 + dh - h) * art.h / (2 * dh);
             let edge_y = j.min(h - 1 - j);
             for i in 0..w {
-                let sx = (2 * i + 1 + dw - w) * art.w / (2 * dw);
-                let start = 4 * (sy * art.w + sx);
-                let mut ink: Color = art.pixels[start..start + 4].try_into().unwrap();
+                let mut ink = data[j * w + i];
                 if j >= shade {
                     for channel in &mut ink[..3] {
                         *channel = (u16::from(*channel) * 95 / 255) as u8;
@@ -289,6 +358,44 @@ impl Frame {
 #[cfg(test)]
 mod alpha_tests {
     use super::*;
+
+    #[test]
+    fn covers_average_fine_detail_and_interpolate_without_transparent_fringes() {
+        let stripes = Art::rgba(4, 4, [BLACK, WHITE].concat().repeat(8)).unwrap();
+        let small = stripes.filtered_cover(2, 2);
+        assert_eq!(small.pixels(), [128, 128, 128, 255].repeat(4));
+
+        let edge = Art::rgba(2, 2, [WHITE, [0; 4]].concat().repeat(2)).unwrap();
+        let large = edge.filtered_cover(4, 4);
+        assert_eq!(
+            &large.pixels()[4..12],
+            &[255, 255, 255, 191, 255, 255, 255, 64]
+        );
+    }
+
+    #[cfg(feature = "box-art")]
+    #[test]
+    fn worker_tiles_match_the_application_grid_at_both_resolutions() {
+        let mut page = crate::Page::rows("Host", ["Profile", "App"]);
+        page.tabs.push("Applications".into());
+        page.applications(false);
+        let (_, bounds) = page.boxes().find(|(i, _)| *i == 1).unwrap();
+        let mut art = Art::rgba(300, 400, [BLACK, WHITE].concat().repeat(60000)).unwrap();
+        art.prepare_tiles();
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut f = Frame::new(mode);
+            let Rect(x, y, w, h) = f.physical(bounds);
+            assert!(art
+                .tiles
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|tile| tile.dimensions() == (w, h)));
+            f.cover(bounds, &art, 12, 54);
+            let at = ((y + h / 2) * mode.dimensions().0 + x + w / 2) * 4;
+            assert!((1..255).contains(&f.rgba()[at]));
+        }
+    }
 
     #[test]
     fn covers_fill_both_axes_and_clip_the_caption_at_each_corner() {

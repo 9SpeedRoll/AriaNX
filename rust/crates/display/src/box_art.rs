@@ -43,6 +43,13 @@ pub struct Outcome {
 type Key = [u8; 32];
 
 fn key(host: &str, app: &App) -> Option<Key> {
+    let mut hash = Sha256::new();
+    hash.update(b"filtered-v2");
+    hash.update(legacy_key(host, app)?);
+    Some(hash.finalize().into())
+}
+
+fn legacy_key(host: &str, app: &App) -> Option<Key> {
     if host.trim().is_empty() {
         return None;
     }
@@ -87,6 +94,7 @@ impl Cache {
     pub fn cached(&self, host: &str, app: &App) -> Option<Art> {
         self.peek(host, app)
             .or_else(|| disk::read(&self.directory, &key(host, app)?))
+            .or_else(|| disk::read(&self.directory, &legacy_key(host, app)?))
     }
 
     /// A cold miss calls the supplied connected client's box_art method once.
@@ -150,6 +158,8 @@ impl Cache {
             }
             self.memory.push_back((id, cover.clone()));
         }
+        // Keep offline covers usable without promoting unfiltered files to the new cache.
+        let art = art.or_else(|| disk::read(&self.directory, &legacy_key(host, app)?));
         Outcome { art, error }
     }
 }
@@ -193,22 +203,6 @@ pub(crate) fn jpeg(bytes: &[u8]) -> Option<Art> {
     Art::rgba(w, h, decoder.decode().ok()?)
 }
 
-// BoxArtManager scales to cover 300x400. Crop the overflow in source space
-// to keep even extreme aspect ratios within a fixed allocation.
 fn cover(image: &Art) -> Art {
-    if image.w == WIDTH && image.h == HEIGHT {
-        return image.clone();
-    }
-    let w = image.w.min(image.h * WIDTH / HEIGHT).max(1);
-    let h = image.h.min(image.w * HEIGHT / WIDTH).max(1);
-    let mut out = Vec::with_capacity(WIDTH * HEIGHT * 4);
-    for y in 0..HEIGHT {
-        let sy = (image.h - h) / 2 + y * h / HEIGHT;
-        for x in 0..WIDTH {
-            let sx = (image.w - w) / 2 + x * w / WIDTH;
-            let i = (sy * image.w + sx) * 4;
-            out.extend_from_slice(&image.pixels[i..i + 4]);
-        }
-    }
-    Art::rgba(WIDTH, HEIGHT, out).unwrap()
+    image.filtered_cover(WIDTH, HEIGHT)
 }
