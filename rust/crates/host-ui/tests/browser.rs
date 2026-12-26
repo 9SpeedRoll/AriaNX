@@ -72,28 +72,31 @@ fn switch_main_tabs_route_hosts_and_settings_by_index_not_text() {
     use artemis_display::Action;
     let mut f = Fixture::new();
     let mut browser = Browser::default();
-    for mesh in [false, true] {
+    for (mesh, usb) in [(false, false), (true, false), (false, true), (true, true)] {
         let m = Model {
             apps: None,
             ..f.model()
         };
         browser.saved(0);
-        browser.prepare_switch(m, mesh);
+        browser.prepare_switch_with_usb(m, mesh, usb);
         let screen = browser.display(m, "");
-        let mut labels = vec![
-            "Home[H",
-            "Studio",
-            "Add host",
+        let mut labels = vec!["Home[H", "Studio", "Add host"];
+        if usb {
+            labels.push("Aria Link");
+        }
+        if mesh {
+            labels.push("Mesh Network");
+        }
+        labels.extend([
             "Video",
             "Controls & Input",
             "Performance",
             "General",
-        ];
-        if mesh {
-            labels.push("Mesh Network");
-        }
-        labels.extend(["Developer Options", "About"]);
+            "Developer Options",
+            "About",
+        ]);
         assert_eq!(screen.tabs, labels);
+        assert_eq!(screen.sidebar_separator, Some(2));
         assert_eq!(screen.tab, 0);
         assert_eq!(screen.rows[0].detail, "pc.local");
         assert_eq!(pad(&mut browser, A, m), Some(Effect::Connect(0)));
@@ -112,10 +115,22 @@ fn switch_main_tabs_route_hosts_and_settings_by_index_not_text() {
             browser.touch(Action::Activate(1), m),
             Some(Effect::Discover)
         );
-        for index in 3..screen.tabs.len() - 1 {
+        assert_eq!(browser.switch_aria_link_tab(), usb.then_some(3));
+        if usb {
+            assert_eq!(browser.touch(Action::Tab(3), m), Some(Effect::AriaLink));
+        }
+        let settings = 3 + usize::from(usb)..screen.tabs.len() - 1;
+        assert_eq!(browser.switch_settings_tabs(), Some(settings.clone()));
+        let expected = if mesh {
+            vec![4, 0, 1, 2, 3, 5]
+        } else {
+            vec![0, 1, 2, 3, 4]
+        };
+        assert_eq!(browser.switch_settings_order(), expected);
+        for (index, form) in settings.zip(expected) {
             assert_eq!(
                 browser.touch(Action::Tab(index), m),
-                Some(Effect::SettingsTab(index - 3))
+                Some(Effect::SettingsTab(form))
             );
         }
         assert_eq!(
@@ -1481,7 +1496,7 @@ fn shoulders_cycle_sections_without_profile_shortcuts() {
     assert_eq!(pad(&mut b, R, m), None);
     assert_eq!(b.page(), Page::Discovery);
     assert_eq!(b.display(m, "").sidebar_separator, Some(2));
-    assert_eq!(pad(&mut b, R, m), Some(Effect::SettingsTab(0)));
+    assert_eq!(pad(&mut b, R, m), Some(Effect::SettingsTab(4)));
     assert_eq!(pad(&mut b, L, m), Some(Effect::InspectHost(1)));
     assert_eq!(pad(&mut b, Y, m), None);
     assert_eq!(pad(&mut b, X, m), None);

@@ -16,6 +16,10 @@ pub(super) enum Destination {
 pub(super) struct Sidebar {
     tabs: Vec<String>,
     settings: Range<usize>,
+    order: Vec<usize>,
+    aria_link: Option<usize>,
+    #[cfg(feature = "switch-usb-probe")]
+    pub(super) open_aria_link: bool,
     focus: Option<usize>,
     bottom: Option<usize>,
     active: bool,
@@ -30,6 +34,8 @@ impl Sidebar {
         Self {
             tabs,
             settings,
+            order: ui.browser().switch_settings_order(),
+            aria_link: ui.browser().switch_aria_link_tab(),
             ..Self::default()
         }
     }
@@ -51,9 +57,17 @@ impl Sidebar {
         if !visible {
             return page;
         }
+        let Some(offset) = self.order.iter().position(|&tab| tab == page.tab) else {
+            self.active = false;
+            return page;
+        };
         page.tabs.clone_from(&self.tabs);
-        page.tab += self.settings.start;
-        page.sidebar_separator = self.settings.start.checked_sub(1).filter(|&i| i > 0);
+        page.tab = self.settings.start + offset;
+        page.sidebar_separator = self
+            .aria_link
+            .unwrap_or(self.settings.start)
+            .checked_sub(1)
+            .filter(|&i| i > 0);
         page.tab_focus = self.focus;
         page.tab_bottom = self.bottom;
         // Preserve the tab viewport, but leave input and help to the dialog.
@@ -155,10 +169,15 @@ impl Sidebar {
         if index >= self.tabs.len() {
             return None;
         }
+        #[cfg(feature = "switch-usb-probe")]
+        if self.aria_link == Some(index) {
+            self.open_aria_link = true;
+            return None;
+        }
         if self.settings.contains(&index) {
             self.bottom = None;
             self.focus = None;
-            return Some(Action::Tab(index - self.settings.start));
+            return Some(Action::Tab(self.order[index - self.settings.start]));
         }
         self.destination = Some(if index == self.settings.end {
             Destination::About

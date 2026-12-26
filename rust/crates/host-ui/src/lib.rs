@@ -182,6 +182,7 @@ pub enum Effect {
     Exit,
     Settings,
     SettingsTab(usize),
+    AriaLink,
     /// A passive status refresh for a user-selected sidebar host.
     InspectHost(usize),
     AddHost,

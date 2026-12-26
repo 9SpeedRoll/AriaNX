@@ -36,7 +36,7 @@ fn every_saved_host_and_root_tab_stays_reachable_from_video() {
         )
         .unwrap();
     let browser = ui.graphical_page();
-    let video = 13;
+    let video = browser.tabs.iter().rposition(|s| s == "Video").unwrap();
     assert_eq!(browser.tabs[0], "Favorites");
     assert_eq!(browser.tabs[12], "Add host");
     assert_eq!(browser.tabs[video], "Video");
@@ -51,15 +51,28 @@ fn every_saved_host_and_root_tab_stays_reachable_from_video() {
         let mut menu = Preferences::settings(ui.library_mut()).unwrap();
         let page = sidebar.display(&menu);
         assert_eq!(page.tabs, browser.tabs);
+        assert_eq!(page.sidebar_separator, browser.sidebar_separator);
         assert_eq!(page.tab, video);
         assert_eq!(page.tab_focus, None);
         assert!(page.footer.starts_with("B Tabs"));
-        let action = sidebar
-            .route(Action::Tab(i), &page, ui.library_mut())
-            .unwrap();
+        let action = sidebar.route(Action::Tab(i), &page, ui.library_mut());
+        #[cfg(feature = "switch-usb-probe")]
+        if i == 13 {
+            assert_eq!(page.tabs[i], "Aria Link");
+            assert_eq!(action, None);
+            assert!(sidebar.open_aria_link);
+            assert_eq!(sidebar.destination, None);
+            ui.touch(Action::Tab(i)).unwrap();
+            assert!(matches!(
+                ui.take_action(),
+                Some(crate::console::Action::AriaLink)
+            ));
+            continue;
+        }
+        let action = action.unwrap();
         let home = fixture.lib.home();
         let outcome = menu.touch(action, ui.library_mut(), home).unwrap();
-        if i < video {
+        if i <= 12 {
             assert_eq!(outcome, Outcome::Close);
             assert_eq!(sidebar.destination, Some(Destination::Browser(i)));
             ui.touch(Action::Tab(i)).unwrap();
@@ -87,7 +100,10 @@ fn sidebar_swipes_scroll_hosts_without_selecting_or_editing_settings() {
     let menu = Preferences::settings(ui.library_mut()).unwrap();
     let mut page = sidebar.display(&menu);
     let initial = page.tab;
-    assert_eq!(initial, 13);
+    assert_eq!(
+        initial,
+        page.tabs.iter().rposition(|s| s == "Video").unwrap()
+    );
     let mut touch = artemis_display::Touch::default();
     for _ in 0..2 {
         assert_eq!(touch.sample(&mut page, Some((120, 140))), None);
@@ -126,7 +142,10 @@ fn settings_back_focus_and_swapped_buttons_route_without_touching_form() {
     let page = sidebar.display(&menu);
     assert_eq!(page.tab_focus, Some(initial));
     assert!(page.footer.starts_with("A Back  L/R Sections  B Select"));
-    for key in [LEFT, DOWN, UP, UP, UP] {
+    for key in [LEFT, DOWN, UP]
+        .into_iter()
+        .chain(std::iter::repeat_n(UP, initial - 1))
+    {
         assert_eq!(
             sidebar.route(Action::Buttons(key), &page, ui.library_mut()),
             None
@@ -255,12 +274,13 @@ fn sidebar_does_not_lose_draft_or_intercept_plus_and_back() {
         .iter()
         .position(|r| r.percent.is_some())
         .unwrap();
+    let video = sidebar.display(&menu).tab;
     let mut screen = FakeWindow::new([
         Action::Slide(bitrate, 100),
         Action::Back,
         Action::Buttons(DOWN),
         Action::Buttons(RIGHT),
-        Action::Tab(3),
+        Action::Tab(video),
         Action::Buttons(B),
         Action::Buttons(PLUS),
     ]);
@@ -300,22 +320,31 @@ fn sidebar_does_not_lose_draft_or_intercept_plus_and_back() {
 }
 
 #[test]
-fn shoulders_from_settings_reach_add_and_about() {
+fn shoulders_from_settings_reach_previous_connection_and_about() {
     use artemis_host_ui::keys::{L, R};
     let fixture = Test::new("shoulder-nav");
     let mut ui = shell(&fixture, 1);
     let mut menu = Preferences::settings(ui.library_mut()).unwrap();
     let mut sidebar = Sidebar::new(&ui);
+    let order = ui.browser().switch_settings_order();
+    menu.menu.select_tab(order[0]);
     let first = sidebar.display(&menu);
-    let add = first.tab - 1;
-    assert_eq!(first.tabs[add], "Add host");
-    assert_eq!(
-        sidebar.route(Action::Buttons(L), &first, ui.library_mut()),
-        Some(Action::Back)
-    );
-    assert_eq!(sidebar.destination, Some(Destination::Browser(add)));
+    let previous = first.tab - 1;
+    let action = sidebar.route(Action::Buttons(L), &first, ui.library_mut());
+    #[cfg(feature = "switch-usb-probe")]
+    {
+        assert_eq!(first.tabs[previous], "Aria Link");
+        assert_eq!(action, None);
+        assert!(sidebar.open_aria_link);
+    }
+    #[cfg(not(feature = "switch-usb-probe"))]
+    {
+        assert_eq!(first.tabs[previous], "Add host");
+        assert_eq!(action, Some(Action::Back));
+        assert_eq!(sidebar.destination, Some(Destination::Browser(previous)));
+    }
     let mut sidebar = Sidebar::new(&ui);
-    menu.menu.select_tab(first.tabs.len() - first.tab - 2);
+    menu.menu.select_tab(*order.last().unwrap());
     let last = sidebar.display(&menu);
     assert_eq!(
         sidebar.route(Action::Buttons(R), &last, ui.library_mut()),

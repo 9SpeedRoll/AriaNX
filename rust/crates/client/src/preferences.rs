@@ -27,6 +27,8 @@ use reader::Reader;
 
 #[cfg(any(test, target_os = "horizon"))]
 mod runner;
+#[cfg(all(feature = "switch-usb-probe", target_os = "horizon"))]
+pub(crate) use runner::aria_link;
 #[cfg(target_os = "horizon")]
 pub(crate) use runner::run;
 

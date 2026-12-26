@@ -23,6 +23,8 @@ use std::time::Duration;
 pub enum Action {
     #[cfg(target_os = "horizon")]
     CombinationTest(usize),
+    #[cfg(all(feature = "switch-usb-probe", any(test, target_os = "horizon")))]
+    AriaLink,
     About,
     Keyboard {
         title: String,
@@ -1459,9 +1461,13 @@ impl Console {
         if self.pending.is_none() && self.shortcut.is_none() && self.stream_error.is_none() {
             let mesh = artemis_ui::Page::available(self.library.mesh.capabilities())
                 .any(|p| p == artemis_ui::Page::Mesh);
-            self.browser.prepare_switch(
+            self.browser.prepare_switch_with_usb(
                 model(&self.library, self.apps.as_deref(), self.wol.as_ref()),
                 mesh,
+                cfg!(all(
+                    feature = "switch-usb-probe",
+                    any(test, target_os = "horizon")
+                )),
             );
             let can_scan = self.network.is_some() || self.discovery.is_some();
             #[cfg(feature = "switch-usb-probe")]
@@ -1728,6 +1734,12 @@ impl Console {
     fn dispatch(&mut self, effect: Effect) -> Result<bool> {
         match effect {
             Effect::About => self.action = Some(Action::About),
+            Effect::AriaLink => {
+                #[cfg(all(feature = "switch-usb-probe", any(test, target_os = "horizon")))]
+                {
+                    self.action = Some(Action::AriaLink);
+                }
+            }
             Effect::Exit => return Ok(false),
             Effect::InspectHost(index) => self.check_host(index, true)?,
             Effect::Settings | Effect::SettingsTab(_) => {
@@ -2604,14 +2616,19 @@ mod tests {
     fn graphical_controller_reaches_settings_and_yields_to_busy_cancellation() {
         let home = Home::new("sidebar");
         let mut ui = home.open();
-        for key in [LEFT, DOWN, DOWN] {
+        let controls = ui
+            .graphical_page()
+            .tabs
+            .iter()
+            .position(|s| s == "Controls & Input")
+            .unwrap();
+        for key in std::iter::once(LEFT).chain(std::iter::repeat_n(DOWN, controls)) {
             let mut page = ui.graphical_page();
             assert!(ui.graphical_input(key, &mut page).unwrap());
             assert!(ui.take_action().is_none());
         }
         let mut page = ui.graphical_page();
-        assert_eq!(page.tab_focus, Some(2));
-        assert_eq!(page.tabs[2], "Controls & Input");
+        assert_eq!(page.tab_focus, Some(controls));
         assert!(ui.graphical_input(A, &mut page).unwrap());
         assert!(matches!(
             ui.take_action(),

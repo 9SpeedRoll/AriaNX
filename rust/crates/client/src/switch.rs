@@ -371,6 +371,8 @@ fn perform(
             update_network(ui);
             ui.text(text.as_deref())?;
         }
+        #[cfg(feature = "switch-usb-probe")]
+        Action::AriaLink => return crate::preferences::aria_link(ui, window),
         Action::Preferences { host } => {
             let source = ui
                 .executable()

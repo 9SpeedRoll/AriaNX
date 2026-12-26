@@ -406,15 +406,13 @@ impl Browser {
                         .map(favorite_host)
                         .unwrap_or_default(),
                     Tab::Add => "Add host".into(),
+                    Tab::AriaLink => "Aria Link".into(),
                     Tab::Settings(_, name) => name.into(),
                     Tab::About => "About".into(),
                 })
                 .collect();
             screen.tab = tabs.active(self);
-            screen.sidebar_separator = self
-                .switch_settings_tabs()
-                .map(|r| r.start.saturating_sub(1))
-                .filter(|&n| n > 0);
+            screen.sidebar_separator = tabs.items().position(|t| t == Tab::Add).filter(|&n| n > 0);
             screen.title = "AriaNX".into();
         }
         if self.identities {

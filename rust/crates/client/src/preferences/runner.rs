@@ -26,6 +26,19 @@ use crate::{
     switch::{artemis_console_ready, Window},
 };
 
+#[cfg(all(feature = "switch-usb-probe", target_os = "horizon"))]
+pub(crate) fn aria_link(ui: &mut Console, window: &mut Window) -> Result<bool> {
+    // The root shortcut has no settings draft. Back returns straight to the browser.
+    match usb_probe::run(ui.library_mut(), window) {
+        usb_probe::Next::Stop => Ok(true),
+        usb_probe::Next::Exit => Ok(false),
+        usb_probe::Next::Connect => {
+            ui.add_usb()?;
+            Ok(true)
+        }
+    }
+}
+
 #[cfg(target_os = "horizon")]
 pub(crate) fn run(
     ui: &mut Console,
@@ -354,6 +367,11 @@ fn drive_with_sidebar<S: Surface>(
                     }
                 }
                 let Some(action) = sidebar.route(action, &page, library) else {
+                    #[cfg(feature = "switch-usb-probe")]
+                    if std::mem::take(&mut sidebar.open_aria_link) {
+                        // Reuse the developer action, including discard confirmation on Connect.
+                        break Outcome::Effect(Effect::Action(Field::UsbProbe));
+                    }
                     break Outcome::Stay;
                 };
                 let outcome = menu.touch_with(action, library, &home, screen)?;

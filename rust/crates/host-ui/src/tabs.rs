@@ -7,6 +7,7 @@ pub(crate) enum Tab {
     Favorites,
     Host(usize),
     Add,
+    AriaLink,
     Settings(usize, &'static str),
     About,
 }
@@ -16,15 +17,17 @@ pub(crate) struct MainTabs {
     favorites: bool,
     hosts: usize,
     mesh: bool,
+    aria_link: bool,
 }
 
 impl MainTabs {
-    fn new(model: Model<'_>, mesh: bool) -> Self {
+    fn new(model: Model<'_>, mesh: bool, aria_link: bool) -> Self {
         let hosts = model.hosts.list();
         Self {
             favorites: hosts.iter().any(|h| !h.favorites.is_empty()),
             hosts: hosts.len(),
             mesh,
+            aria_link,
         }
     }
 
@@ -34,20 +37,17 @@ impl MainTabs {
             .into_iter()
             .chain((0..self.hosts).map(Tab::Host))
             .chain([Tab::Add])
-            .chain(
-                [
-                    "Video",
-                    "Controls & Input",
-                    "Performance",
-                    "General",
-                    "Mesh Network",
-                    "Developer Options",
-                ]
-                .into_iter()
-                .filter(move |&name| self.mesh || name != "Mesh Network")
-                .enumerate()
-                .map(|(i, name)| Tab::Settings(i, name)),
-            )
+            .chain(self.aria_link.then_some(Tab::AriaLink))
+            // Keep form indices in artemis_ui::Page::available order. Only
+            // the graphical sidebar groups Mesh with the other connections.
+            .chain(self.mesh.then_some(Tab::Settings(4, "Mesh Network")))
+            .chain([
+                Tab::Settings(0, "Video"),
+                Tab::Settings(1, "Controls & Input"),
+                Tab::Settings(2, "Performance"),
+                Tab::Settings(3, "General"),
+                Tab::Settings(4 + usize::from(self.mesh), "Developer Options"),
+            ])
             .chain([Tab::About])
     }
 
@@ -65,8 +65,12 @@ impl Browser {
     /// Enable the Switch shell before rendering a graphical browser frame.
     /// The text console retains its own saved-host list and direct shortcuts.
     pub fn prepare_switch(&mut self, model: Model<'_>, mesh: bool) {
+        self.prepare_switch_with_usb(model, mesh, false);
+    }
+
+    pub fn prepare_switch_with_usb(&mut self, model: Model<'_>, mesh: bool, aria_link: bool) {
         self.switch_picker = true;
-        let tabs = MainTabs::new(model, mesh);
+        let tabs = MainTabs::new(model, mesh, aria_link);
         let choose_host = self.page == Page::Hosts
             || (self.page == Page::HostOptions && self.host >= tabs.hosts)
             || (self.page == Page::Favorites && !tabs.favorites);
@@ -100,6 +104,22 @@ impl Browser {
         Some(first..about)
     }
 
+    pub fn switch_aria_link_tab(&self) -> Option<usize> {
+        self.main_tabs?.items().position(|t| t == Tab::AriaLink)
+    }
+
+    /// Logical form indices, in the same order as switch_settings_tabs().
+    pub fn switch_settings_order(&self) -> Vec<usize> {
+        self.main_tabs
+            .into_iter()
+            .flat_map(MainTabs::items)
+            .filter_map(|t| match t {
+                Tab::Settings(index, _) => Some(index),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn host_name_tab(&self, index: usize) -> bool {
         self.main_tabs.is_some_and(|tabs| {
             let start = usize::from(tabs.favorites);
@@ -121,7 +141,7 @@ impl Browser {
         index: usize,
         model: Model<'_>,
     ) -> Option<Effect> {
-        if tabs != MainTabs::new(model, tabs.mesh) {
+        if tabs != MainTabs::new(model, tabs.mesh, tabs.aria_link) {
             self.notice = "Host, app or profile changed. Please choose again.";
             return None;
         }
@@ -140,6 +160,7 @@ impl Browser {
                 return Some(Effect::InspectHost(host));
             }
             Tab::Add => self.go(Page::Discovery),
+            Tab::AriaLink => return Some(Effect::AriaLink),
             Tab::Settings(index, _) => return Some(Effect::SettingsTab(index)),
             Tab::About => return Some(Effect::About),
         }
