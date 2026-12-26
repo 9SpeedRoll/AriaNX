@@ -9,6 +9,8 @@ use super::*;
 use std::vec::Vec;
 
 mod combos;
+mod floor;
+mod hitches;
 
 /// Submission to the latest point that still makes a flip.
 const LATCH: u64 = 1000;
@@ -48,6 +50,16 @@ struct Screen {
 }
 
 impl Screen {
+    /// Score the same complete refresh slots in every policy and the bound.
+    fn window(&self, input: &[Pic]) -> impl Iterator<Item = u64> + '_ {
+        let start = input[0].received + 2_000_000;
+        let end = input.last().unwrap().received;
+        (0..)
+            .map(|k| self.at(k))
+            .take_while(move |&t| t <= end)
+            .filter(move |&t| t >= start)
+    }
+
     fn at(&self, k: u64) -> u64 {
         (self.phase + k as f64 * self.period).round() as u64
     }
@@ -76,6 +88,7 @@ fn timer(
     let credit = pacing.policy().uses_credit();
     let mut q = FrameQueue::new(3, 60, pacing)
         .with_adaptive_reserve(credit)
+        .with_steady_low_latency(true)
         .with_empty_reserve(true);
     let (mut cursor, mut free) = (0, 0u64);
     let mut shown = Shown::new();
@@ -100,7 +113,13 @@ fn timer(
                 network_complete: us(p.received),
                 decode_done: us(p.decoded),
             };
-            q.push(cursor, us(p.decoded), Some(timing));
+            q.push_stamped(
+                cursor,
+                us(p.decoded),
+                Some(timing),
+                Arrival::Unknown,
+                Some(p.rtp),
+            );
             cursor += 1;
         }
         let regular = !owner.empty_slot;

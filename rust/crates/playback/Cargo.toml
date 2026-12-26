@@ -18,6 +18,9 @@ artemis-benchmark = { path = "../benchmark", optional = true }
 artemis-decoder = { path = "../decoder" }
 spin = { version = "0.10", default-features = false, features = ["spin_mutex"] }
 
+[dev-dependencies]
+artemis-video = { path = "../video", features = ["pacing-replay"] }
+
 # The owner-only diagnostics call borrows the connected Stream on Switch.
 # Horizon supplies the Moonlight archive at package time.
 [target.'cfg(all(target_os = "horizon", target_arch = "aarch64"))'.dependencies]

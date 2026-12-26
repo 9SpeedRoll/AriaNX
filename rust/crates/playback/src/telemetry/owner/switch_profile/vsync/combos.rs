@@ -17,6 +17,29 @@ fn tuning(bits: u8) -> FrameTuning {
 }
 
 fn play(input: &[Pic], screen: &Screen, pacing: Pacing, fps: u32, bits: u8) -> Shown {
+    replay(input, screen, pacing, fps, bits, true)
+}
+
+pub(super) fn replay(
+    input: &[Pic],
+    screen: &Screen,
+    pacing: Pacing,
+    fps: u32,
+    bits: u8,
+    stamped: bool,
+) -> Shown {
+    replay_with_limit(input, screen, pacing, fps, bits, stamped, usize::MAX)
+}
+
+pub(super) fn replay_with_limit(
+    input: &[Pic],
+    screen: &Screen,
+    pacing: Pacing,
+    fps: u32,
+    bits: u8,
+    stamped: bool,
+    limit: usize,
+) -> Shown {
     let (_tx, rx) = crate::switch_channel(3).unwrap();
     let mut owner = Owner::new(&rx);
     owner.pacing = pacing;
@@ -26,6 +49,7 @@ fn play(input: &[Pic], screen: &Screen, pacing: Pacing, fps: u32, bits: u8) -> S
     let mut q = FrameQueue::new(3, fps, pacing)
         .with_tuning(t)
         .with_adaptive_reserve(true)
+        .with_steady_low_latency(true)
         .with_empty_reserve(true);
     let (mut cursor, mut free) = (0, 0u64);
     let mut shown = Shown::new();
@@ -44,7 +68,15 @@ fn play(input: &[Pic], screen: &Screen, pacing: Pacing, fps: u32, bits: u8) -> S
         if now > us(end) {
             break;
         }
-        while cursor < input.len() && us(input[cursor].decoded) <= now {
+        // Worker::ready retires the oldest outstanding batch on overflow.
+        // The trace has no batch boundaries. Model one picture per batch
+        // and a single drain per wake as a sensitivity test.
+        let mut end = cursor;
+        while end < input.len() && us(input[end].decoded) <= now {
+            end += 1;
+        }
+        cursor = cursor.max(end.saturating_sub(limit));
+        while cursor < end {
             let p = input[cursor];
             if t.tracks_arrivals() {
                 q.observe_transport(Some((cursor as i32, p.rtp, p.received)));
@@ -53,7 +85,13 @@ fn play(input: &[Pic], screen: &Screen, pacing: Pacing, fps: u32, bits: u8) -> S
                 network_complete: us(p.received),
                 decode_done: us(p.decoded),
             };
-            q.push(cursor, us(p.decoded), Some(timing));
+            q.push_stamped(
+                cursor,
+                us(p.decoded),
+                Some(timing),
+                Arrival::Unknown,
+                stamped.then_some(p.rtp),
+            );
             cursor += 1;
         }
         let regular = !owner.empty_slot;
@@ -63,8 +101,10 @@ fn play(input: &[Pic], screen: &Screen, pacing: Pacing, fps: u32, bits: u8) -> S
         let Some((id, t)) = q.draw(now, None) else {
             continue;
         };
-        if regular && !credit {
-            owner.finish_selection(now, Some(now - t.decode_done), true);
+        if !credit {
+            let age = (regular && fps == 60).then_some(now - t.decode_done);
+            let bounded = pacing.policy().bounded(fps, owner.period, q.target_depth());
+            owner.finish_selection(now, age, bounded);
         }
         let k = screen.after(now.as_micros() as u64 + RENDER + LATCH);
         let k = shown.last().map_or(k, |&(_, last)| k.max(last + 1));
@@ -74,20 +114,29 @@ fn play(input: &[Pic], screen: &Screen, pacing: Pacing, fps: u32, bits: u8) -> S
     shown
 }
 
-const NETS: [&str; 9] = [
+pub(super) const NETS: [&str; 9] = [
     "clean", "mild", "moderate", "heavy", "spiky", "rare50", "stalls", "burst", "drift",
 ];
 
 /// `content` is how often the game makes a picture. Stream times follow it.
-fn made(content: f64, net: &str, mut seed: u32) -> Vec<Pic> {
+pub(super) fn made(content: f64, net: &str, seed: u32) -> Vec<Pic> {
+    generated(content, net, seed, 30)
+}
+
+pub(super) fn generated(content: f64, net: &str, mut seed: u32, seconds: u32) -> Vec<Pic> {
     let mut random = |limit: u64| {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         (u64::from(seed) * limit) >> 32
     };
     let (mut complete, mut decoded) = (0u64, 0u64);
-    (0..(content * 30.) as u64)
+    (0..(content * f64::from(seconds)) as u64)
         .map(|i| {
             let sent = 5000 + (i as f64 * 1e6 / content) as u64;
+            let net = match net.strip_prefix("mixed-") {
+                Some(_) if sent / 10_000_000 % 2 == 0 => "mild",
+                Some(second) => second,
+                None => net,
+            };
             let mut arrive = sent
                 + match net {
                     "clean" => random(500),
@@ -244,8 +293,13 @@ fn frame_buffering_matrix() {
 }
 
 /// The stream-time clock on the Switch panel model.
-fn clocked(input: &[Pic], screen: &Screen, fps: u32, pacing: Pacing) -> Shown {
-    let mut q = FrameQueue::new(3, fps, pacing).with_playout(true);
+pub(super) fn clocked(input: &[Pic], screen: &Screen, fps: u32, pacing: Pacing) -> Shown {
+    let queue = FrameQueue::new(3, fps, pacing);
+    let mut q = if pacing == Pacing::LowLatency {
+        queue.with_legacy_low_latency_clock()
+    } else {
+        queue.with_playout(true)
+    };
     let (mut cursor, mut free, mut now) = (0, 0u64, Duration::ZERO);
     let mut shown = Shown::new();
     while cursor < input.len() || q.newest().is_some() {
@@ -342,11 +396,7 @@ fn thirty_on_sixty() {
 fn clock_by_rate() {
     for fps in [24u32, 30, 40, 45, 50] {
         for pacing in [Pacing::LowLatency, Pacing::Balanced] {
-            // Low Latency has no clock.
             for clock in [false, true] {
-                if clock && pacing == Pacing::LowLatency {
-                    continue;
-                }
                 let mut total = [0f64; 4];
                 for net in NETS {
                     let mut s = Sums::default();
@@ -393,11 +443,7 @@ fn clock_by_rate() {
 fn clock_during_drops() {
     for content in [30u32, 40, 45, 50, 55, 60] {
         for pacing in [Pacing::LowLatency, Pacing::Balanced] {
-            // Low Latency has no clock.
             for clock in [false, true] {
-                if clock && pacing == Pacing::LowLatency {
-                    continue;
-                }
                 let mut total = [0f64; 4];
                 for net in NETS {
                     let mut s = Sums::default();

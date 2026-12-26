@@ -1,8 +1,10 @@
 # Run the simulated Switch scheduler from any working directory.
+[CmdletBinding(DefaultParameterSetName='Replay')]
 param(
-    [ValidateRange(0,8000)][int]$LeadUs = 5000,
+    [Parameter(ParameterSetName='Replay')][ValidateRange(0,8000)][int]$LeadUs = 5000,
     [string]$FFmpegRoot,
-    [string]$Trace
+    [Parameter(ParameterSetName='Replay')][string]$Trace,
+    [Parameter(ParameterSetName='Hitches',Mandatory)][switch]$Hitches
 )
 $ErrorActionPreference = 'Stop'
 $saved = @{}
@@ -28,7 +30,11 @@ try {
     $env:LINK = "$env:LINK ole32.lib user32.lib bcrypt.lib"
     $env:ARTEMIS_REPLAY_LEAD_US = "$LeadUs"
     $env:ARTEMIS_REPLAY_TRACE = if ($Trace) { $Trace } else { $null }
-    cargo test --locked -p artemis-playback --features ffmpeg --lib switch_profile_replay -- --nocapture --test-threads=1
+    if ($Hitches) {
+        cargo test --locked --release -p artemis-playback --features ffmpeg --lib switch_hitch -- --ignored --nocapture --test-threads=1
+    } else {
+        cargo test --locked -p artemis-playback --features ffmpeg --lib switch_profile_replay -- --nocapture --test-threads=1
+    }
     if ($LASTEXITCODE) { throw "Switch replay failed ($LASTEXITCODE)" }
 } finally {
     Pop-Location
