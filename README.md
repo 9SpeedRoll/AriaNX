@@ -1,8 +1,21 @@
 # AriaNX for Nintendo Switch
 
-Stream games and desktop applications from a PC to your Switch. AriaNX is the **client**. For the **host** on your PC, we recommend [Rubylight](https://github.com/RamazanKara/Rubylight), [Vibepollo](https://github.com/Nonary/Vibepollo) or [Apollo](https://github.com/ClassicOldSong/Apollo). [Sunshine](https://github.com/LizardByte/Sunshine) is also supported.
+AriaNX is a **Moonlight-compatible client** for streaming games and desktop applications from your PC to your Nintendo Switch. It uses Moonlight’s [moonlight-common-c](extern/moonlight-common-c) library, an open-source implementation of NVIDIA’s GameStream protocol developed through reverse engineering.
 
 [Download a prerelease](https://github.com/9SpeedRoll/AriaNX/releases)
+
+## Choose a host for your PC
+
+Install one of the recommended hosts on your PC and run AriaNX on your Switch.
+
+- **Tested by our team** — [Apollo](https://github.com/ClassicOldSong/Apollo), [Foundation Sunshine](https://github.com/AlkaidLab/foundation-sunshine) and [Rubylight](https://github.com/RamazanKara/Rubylight).
+- **Also recommended** — [Vibepollo](https://github.com/Nonary/Vibepollo) for its HDR support. We haven’t tested it or standard [Sunshine](https://github.com/LizardByte/Sunshine) with this client.
+
+## About the project
+
+**AI-assisted development.** We’re 9SpeedRoll, a team of software engineers with prior graphics development experience. AriaNX is our hobby project. We used AI tools to help with most of the development and porting work.
+
+We welcome [bug reports](https://github.com/9SpeedRoll/AriaNX/issues), compatibility reports, documentation improvements and code contributions. See the [contribution guide](CONTRIBUTING.md) for what to include.
 
 ## Install and pair
 
@@ -38,6 +51,8 @@ Start with **Balanced** for general play. For fast games, try **Low Latency**. *
 In a 720p60 Switch test, Low Latency averaged **6.26 ms** of client delay with **10 hitches**. Balanced averaged **23.54 ms** with **7 hitches**. A separate simulated replay showed why the scene matters. The revised scheduler cut hitches in one scene and increased them in another.
 
 ## Connect away from home
+
+**Untested on Switch.** Our team hasn’t tested the built-in NetBird or WireGuard connections. These are separate from external NX sysmodules. If you try either built-in option, please [share your results](CONTRIBUTING.md#report-a-bug-or-compatibility-result).
 
 Open **Mesh Network → Set Up Connection** and choose **NetBird**, **Tailscale** or **WireGuard**. For built-in Tailscale, select **Connect to Tailscale**, sign in and choose the intended peer. Direct UDP is preferred. A relay may be used when a direct connection is unavailable.
 
