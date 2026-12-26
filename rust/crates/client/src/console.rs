@@ -3453,6 +3453,7 @@ mod tests {
         ui.quit_after_stream(7, "old session".into()).unwrap();
         wait(&mut ui);
         assert!(ui.render().contains("Running app changed"));
+        ui.library.settings.global.show_host_web_config = true;
         ui.input(RIGHT).unwrap();
         let page = ui.page();
         assert!(page

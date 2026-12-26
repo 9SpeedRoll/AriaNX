@@ -307,7 +307,7 @@ fn mesh_qr_shortcut_saves_before_storage_prompt_and_can_cancel() {
         .unwrap();
     let mut screen = Screen::new([
         Action::Activate(setup),
-        Action::Activate(3),
+        Action::Activate(2),
         Action::Activate(setup + 1),
         Action::Back,
         Action::Back,

@@ -247,9 +247,9 @@ impl<B: Backend> PlayingInput<B> {
             self.release_pending |= self.pads.samples().iter().any(|s| s.single_joycon);
             self.pads.single_joycon_dpad = p.swap_stick_to_dpad;
         }
-        let motion = &mut self.pads.input.controllers.motion;
-        motion.enabled = p.forward_motion;
-        motion.allow_console = p.console_motion_fallback;
+        self.pads
+            .set_controller(p.playstation_controller, p.forward_motion);
+        self.pads.input.controllers.motion.allow_console = p.console_motion_fallback;
         self.force = p.rumble_force.clamp(0., 1.);
         self.release_pending |= old_mode != self.mode
             || old_pointer != self.touch.pointer.mode

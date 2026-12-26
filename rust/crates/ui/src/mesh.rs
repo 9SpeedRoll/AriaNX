@@ -7,8 +7,8 @@ use crate::{
 };
 use artemis_settings::GlobalSettings;
 
-// ID 3 is reserved; Tailscale occupies slot 3 but persists as 4.
-const PROVIDERS: [i32; 4] = [0, 1, 2, 4];
+// Off first, then alphabetical by name. IDs belong to saved settings.
+const PROVIDERS: [i32; 4] = [0, 2, 4, 1];
 
 /// A snapshot of runtime information. The selected provider can be disconnected.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -167,9 +167,9 @@ pub(crate) fn screen(g: &GlobalSettings, caps: Capabilities, m: &MeshStatus) -> 
                 selected: index(&PROVIDERS, provider, 0),
                 options: vec![
                     K("settings/remote_access_off"),
-                    K("settings/wireguard"),
                     K("settings/netbird"),
-                    K("settings/tailscale_experimental"),
+                    L("Tailscale"),
+                    K("settings/wireguard"),
                 ],
             },
         )
@@ -276,7 +276,7 @@ pub(crate) fn screen(g: &GlobalSettings, caps: Capabilities, m: &MeshStatus) -> 
         info(
             TailscaleBackend,
             K("settings/remote_access_backend_tailscale"),
-            K("settings/remote_access_backend_experimental"),
+            L("Available"),
         )
     }
     screen

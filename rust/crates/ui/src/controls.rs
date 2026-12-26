@@ -85,6 +85,7 @@ pub enum Field {
     SwapMouseSticks,
     MouseSpeed,
     MouseWheelSpeed,
+    ControllerType,
     ForwardMotion,
     ConsoleFallback,
     ShowWebConfig,

@@ -154,6 +154,8 @@ pub struct Page {
     pub focus_tab_swipes: bool,
     pub rows: Vec<Row>,
     pub selected: usize,
+    /// Last visible settings row after a swipe, including read-only rows.
+    pub list_bottom: Option<usize>,
     pub layout: Layout,
     pub footer: String,
     /// Logical hints from browser screens use the active face button mapping.
@@ -193,6 +195,7 @@ impl Page {
             focus_tab_swipes: false,
             rows: rows.into_iter().map(Into::into).collect(),
             selected: 0,
+            list_bottom: None,
             layout: Layout::List,
             footer: "B  Back       A  Select".into(),
             footer_swaps: [false; 2],

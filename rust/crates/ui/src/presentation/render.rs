@@ -262,14 +262,9 @@ impl Menu {
         if index >= panel.rows.len() {
             return;
         }
-        let i = if index >= panel.focus {
-            panel.rows[index..]
-                .iter()
-                .position(|r| r.enabled)
-                .map(|offset| index + offset)
-        } else {
-            panel.rows[..=index].iter().rposition(|r| r.enabled)
-        };
+        // The swipe target is the bottom edge. Keep focus on the last
+        // selectable row above it, even at a disabled tail.
+        let i = panel.rows[..=index].iter().rposition(|r| r.enabled);
         if let Some(i) = i {
             self.focus_row(i);
         }

@@ -19,7 +19,8 @@ fn host() -> ServerInfo {
     .unwrap()
 }
 fn menu() -> Overlay {
-    let s = Settings::default();
+    let mut s = Settings::default();
+    s.global.show_performance_tab = true;
     Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default())
 }
 

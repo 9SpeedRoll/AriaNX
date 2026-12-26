@@ -27,8 +27,10 @@ pub use usb::{usb_to_vk, Keys};
 // Limelight.h LI_CTYPE_XBOX. Unknown lets automatic host selection infer
 // a PlayStation pad from the Switch's motion sensors.
 const CONTROLLER_XBOX: u8 = 0x01;
-/// Preserve rumble, accelerometer, gyroscope and battery capabilities.
-pub const CONTROLLER_CAPABILITIES: u16 = 0x02 | 0x10 | 0x20 | 0x40;
+const CONTROLLER_PS: u8 = 0x02;
+/// Rumble and battery are common to both controller types.
+pub const CONTROLLER_CAPABILITIES: u16 = 0x02 | 0x40;
+const MOTION_CAPABILITIES: u16 = 0x10 | 0x20;
 
 /// Local gesture and vibration events have no host packet.
 pub fn stream_input(event: Event) -> Option<Input> {
@@ -153,6 +155,7 @@ pub trait Backend {
 /// feedback there. The output sink returns true only for accepted packets.
 pub struct Pads<B: Backend> {
     backend: B,
+    playstation: bool,
     pub input: input::Input,
     pub mapping: input::Mapping,
     /// Convert the sideways stick of a solo Joy-Con into gameplay directions.
@@ -185,9 +188,12 @@ fn route<B: Backend>(
 
 impl<B: Backend> Pads<B> {
     pub fn new(backend: B) -> Self {
+        let mut input = input::Input::default();
+        input.controllers.motion.enabled = false;
         Self {
             backend,
-            input: input::Input::default(),
+            playstation: false,
+            input,
             peripherals: Peripherals::default(),
             touch_history_pending: false,
             single_joycon_dpad: false,
@@ -253,12 +259,34 @@ impl<B: Backend> Pads<B> {
         self.submit_controllers(now_ms, assist, send) && keys_ok
     }
 
+    /// Set before the first arrival of a stream. Xbox has no motion sensors.
+    pub fn set_controller(&mut self, playstation: bool, forward_motion: bool) {
+        self.playstation = playstation;
+        self.input.controllers.motion.enabled = playstation && forward_motion;
+    }
+
     fn submit_controllers(
         &mut self,
         now_ms: u64,
         assist: bool,
         mut send: impl FnMut(Input) -> bool,
     ) -> bool {
+        let playstation = self.playstation;
+        let motion = self.input.controllers.motion.enabled;
+        let mut send = |mut packet| {
+            if let Input::ControllerArrival {
+                kind, capabilities, ..
+            } = &mut packet
+            {
+                if playstation {
+                    *kind = CONTROLLER_PS;
+                    if motion {
+                        *capabilities |= MOTION_CAPABILITIES;
+                    }
+                }
+            }
+            send(packet)
+        };
         let missing = self
             .samples()
             .first()

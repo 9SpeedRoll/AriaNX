@@ -834,6 +834,7 @@ pub struct Preferences {
     catalog: Option<std::rc::Rc<crate::localized::Catalog>>,
     saved_theme: artemis_settings::Theme,
     menu: Menu,
+    list_bottom: Option<usize>,
     dialog: Option<Dialog>,
 }
 
@@ -867,6 +868,7 @@ impl Preferences {
             saved_theme: library.settings.global.theme,
             catalog: crate::localized::catalog(&library.settings.global.app_locale, locale),
             menu,
+            list_bottom: None,
             dialog: None,
         })
     }
@@ -936,6 +938,7 @@ impl Preferences {
             saved_theme: library.settings.global.theme,
             catalog: crate::localized::catalog(&library.settings.global.app_locale, locale),
             menu,
+            list_bottom: None,
             dialog: None,
         })
     }
@@ -957,7 +960,11 @@ impl Preferences {
             Some(Dialog::Files(picker)) => picker.display(&self.menu),
             Some(Dialog::Buttons(chord)) => chord.display(&self.menu),
             Some(Dialog::Layout(editor)) => editor.display(&self.menu),
-            None => menu_display(&self.menu),
+            None => {
+                let mut page = menu_display(&self.menu);
+                page.list_bottom = self.list_bottom;
+                page
+            }
         };
         if let Some(c) = &self.catalog {
             crate::localized::settings(c, &mut page);
@@ -997,6 +1004,7 @@ impl Preferences {
         if keys == u64::MAX {
             return Ok(Outcome::Exit);
         }
+        self.list_bottom = None;
         let mut cmd = physical_command(keys, library);
         if let Some(Dialog::Layout(editor)) = &mut self.dialog {
             // Capture one physical button before applying UI swaps or shortcuts.
@@ -1037,6 +1045,9 @@ impl Preferences {
                 return Ok(Outcome::Stay);
             }
         }
+        if !matches!(action, Action::Slide(..)) {
+            self.list_bottom = None;
+        }
         let cmd = match action {
             Action::Buttons(keys) => return self.input_with(keys, library, home, applets),
             Action::Back => Command::Back,
@@ -1065,6 +1076,7 @@ impl Preferences {
                     Some(Dialog::Layout(editor)) => editor.focus(i),
                     None if matches!(action, Action::Focus(_)) => {
                         self.menu.scroll_to(i);
+                        self.list_bottom = Some(i);
                         return Ok(Outcome::Stay);
                     }
                     None => self.menu.focus_row(i),
@@ -1786,6 +1798,57 @@ mod tests {
     }
 
     #[test]
+    fn profile_controller_choice_survives_reopening_without_changing_global_input() {
+        let mut t = Test::new("controller-type");
+        let mut p = Preferences::profiles_at(&t.lib, 0, ProfileAction::New).unwrap();
+        t.focus(&mut p, Field::ControllerType);
+        let i = p.display().selected;
+        assert_eq!(p.display().rows[i].detail, "Xbox");
+        assert!(p.display().rows[i + 1].disabled);
+        t.touch(&mut p, Action::Adjust(i, 1));
+        assert_eq!(p.display().rows[i].detail, "PlayStation");
+        assert!(!p.display().rows[i + 1].disabled);
+        assert_eq!(t.send(&mut p, PLUS).unwrap(), Outcome::Saved(vec![]));
+        let profiles = ProfileStore::load(&t.home).unwrap();
+        assert!(
+            profiles
+                .selected_for_host("pc.local")
+                .unwrap()
+                .playstation_controller
+        );
+        assert!(!t.lib.settings.stream.playstation_controller);
+    }
+
+    #[test]
+    fn swipes_keep_disabled_tail_visible_in_settings_and_profiles() {
+        let mut t = Test::new("swipe-tail");
+        let mut settings = Preferences::settings(&t.lib).unwrap();
+        settings.menu.select_tab(1);
+        let profile = Preferences::profiles_at(&t.lib, 0, ProfileAction::New).unwrap();
+        for mut p in [settings, profile] {
+            let mut page = p.display();
+            let mut touch = artemis_display::Touch::default();
+            for _ in 0..12 {
+                touch.sample(&mut page, Some((590, 590)));
+                touch.sample(&mut page, Some((590, 110)));
+                let Some(action) = touch.sample(&mut page, None) else {
+                    break;
+                };
+                assert_eq!(t.touch(&mut p, action), Outcome::Stay);
+                page = p.display();
+            }
+            assert_eq!(page.visible_rows().end, page.rows.len());
+            assert!(!page.rows[page.selected].disabled);
+            let end = page.visible_rows().end;
+            touch.sample(&mut page, Some((590, 200)));
+            touch.sample(&mut page, Some((590, 275)));
+            let action = touch.sample(&mut page, None).unwrap();
+            assert_eq!(t.touch(&mut p, action), Outcome::Stay);
+            assert_eq!(p.display().visible_rows().end, end - 1);
+        }
+    }
+
+    #[test]
     fn profile_drag_uses_real_track_and_preserves_viewport_and_global_settings() {
         let mut t = Test::new("profile-track");
         let global = t.lib.settings.stream.clone();
@@ -1976,7 +2039,7 @@ mod tests {
         )
         .unwrap();
         p.menu.select_tab(4);
-        t.touch(&mut p, Action::Adjust(1, 1));
+        t.touch(&mut p, Action::Adjust(1, -1));
         t.tap(&mut p, 2);
         t.tap(&mut p, 0);
         t.tap(&mut p, 1);

@@ -145,6 +145,9 @@ impl Page {
     }
     /// The bottom line once no finger is moving the list.
     pub(crate) fn resting_line(&self) -> usize {
+        if let Some(bottom) = self.list_bottom.filter(|&i| i < self.rows.len()) {
+            return bottom;
+        }
         let line = self.line(self.selected().unwrap_or(0));
         let Some(window) = self.window.filter(|_| self.layout == Layout::Overlay) else {
             return line;

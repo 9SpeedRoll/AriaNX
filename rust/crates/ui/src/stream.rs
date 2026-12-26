@@ -116,7 +116,7 @@ pub(crate) const MOUSE: &[Field] = &[
     MouseSpeed,
     MouseWheelSpeed,
 ];
-pub(crate) const MOTION: &[Field] = &[ForwardMotion, ConsoleFallback];
+pub(crate) const MOTION: &[Field] = &[ControllerType, ForwardMotion, ConsoleFallback];
 
 impl Stream<'_> {
     pub fn add(&self, rows: &mut Vec<Row>, fields: &[Field]) {
@@ -366,12 +366,27 @@ impl Stream<'_> {
                 ],
             ),
             RememberZoom => toggle("artemis/settings/remember_zoom_pan", p.remember_zoom_pan),
-            ForwardMotion => toggle("artemis/settings/forward_motion", p.forward_motion),
+            ControllerType => Row::new(
+                f,
+                F("Controller type"),
+                Control::Choice {
+                    selected: usize::from(p.playstation_controller),
+                    options: vec![L("Xbox"), L("PlayStation")],
+                },
+            ),
+            ForwardMotion => toggle(
+                "artemis/settings/forward_motion",
+                p.playstation_controller && p.forward_motion,
+            )
+            .enabled(p.playstation_controller),
             ConsoleFallback => toggle(
                 "artemis/settings/console_motion_fallback",
-                p.console_motion_fallback && self.caps.console_motion,
+                p.playstation_controller
+                    && p.forward_motion
+                    && p.console_motion_fallback
+                    && self.caps.console_motion,
             )
-            .enabled(self.caps.console_motion),
+            .enabled(p.playstation_controller && p.forward_motion && self.caps.console_motion),
             SwapAb => toggle("settings/swap_ui_ab", p.swap_ui_ab),
             SwapXy => toggle("settings/swap_ui_xy", p.swap_ui_xy),
             DeadzoneLeft | DeadzoneRight => {
@@ -604,6 +619,7 @@ pub(crate) fn edit(
         (PacketSize, Number(n)) => p.packet_size = if n == 0 { 0 } else { n.clamp(200, 65535) },
         (Scale, Select(i)) => p.scale_mode = SCALE_MODES[i],
         (RememberZoom, Toggle(v)) => p.remember_zoom_pan = v,
+        (ControllerType, Select(i)) => p.playstation_controller = i == 1,
         (ForwardMotion, Toggle(v)) => p.forward_motion = v,
         (ConsoleFallback, Toggle(v)) => p.console_motion_fallback = v,
         (SwapAb, Toggle(v)) => p.swap_ui_ab = v,

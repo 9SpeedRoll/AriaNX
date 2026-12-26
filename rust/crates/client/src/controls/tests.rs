@@ -1631,7 +1631,9 @@ fn confirmed_quit_is_only_an_intent_even_during_shutdown() {
 
 #[test]
 fn benchmark_samples_while_hidden_and_exports_both_files() {
-    let mut r = Rig::new(Settings::default());
+    let mut s = Settings::default();
+    s.global.show_performance_tab = true;
+    let mut r = Rig::new(s);
     let dir = std::env::temp_dir().join(format!("artemis-menu-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     r.menu.configure("App", &dir, (1280, 720));
@@ -1760,7 +1762,9 @@ fn worker_gesture_transfers_to_menu_and_blocks_another_loan() {
 
 #[test]
 fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
-    let mut r = Rig::new(Settings::default());
+    let mut s = Settings::default();
+    s.global.show_performance_tab = true;
+    let mut r = Rig::new(s);
     let dir = std::env::temp_dir().join(format!(
         "aria-compare-{}-{}",
         std::process::id(),
@@ -1907,7 +1911,9 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
 
 #[test]
 fn pacing_comparison_cancel_restores_immediately() {
-    let mut r = Rig::new(Settings::default());
+    let mut s = Settings::default();
+    s.global.show_performance_tab = true;
+    let mut r = Rig::new(s);
     r.menu.configure("App", &std::env::temp_dir(), (1280, 720));
     let original = r.menu.effective_pacing();
     r.open();
@@ -1925,7 +1931,9 @@ fn pacing_comparison_cancel_restores_immediately() {
 
 #[test]
 fn tapping_a_row_leaves_the_scrolled_list_where_it_is() {
-    let mut r = Rig::new(Settings::default());
+    let mut s = Settings::default();
+    s.global.show_performance_tab = true;
+    let mut r = Rig::new(s);
     r.open();
     r.menu.model.select_tab(Page::Performance);
     r.frame([]);
@@ -1958,7 +1966,9 @@ fn tapping_a_row_leaves_the_scrolled_list_where_it_is() {
 
 #[test]
 fn a_held_stick_steps_a_choice_once_and_ignores_the_weaker_axis() {
-    let mut r = Rig::new(Settings::default());
+    let mut s = Settings::default();
+    s.global.show_performance_tab = true;
+    let mut r = Rig::new(s);
     r.open();
     r.menu.model.select_tab(Page::Performance);
     r.activate(Action::ShowFps);

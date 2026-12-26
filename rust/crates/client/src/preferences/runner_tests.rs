@@ -621,7 +621,7 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
     let mut menu = Preferences::settings_with(&fixture.lib, caps, "en-US").unwrap();
     let mut w = FakeWindow::new([
         Action::Tab(4),
-        Action::Adjust(1, 1),
+        Action::Adjust(1, -1),
         Action::Back,
         Action::Buttons(1 << 11),
     ]);
@@ -643,7 +643,7 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
         Action::Activate(0),
         Action::Activate(2),
         Action::Tab(4),
-        Action::Adjust(1, 1),
+        Action::Adjust(1, -1),
         Action::Buttons(1 << 10),
     ]);
     let mut called = false;

@@ -323,6 +323,7 @@ fn migration_preserves_data_and_uses_native_units() {
     s.stream.pointer_mode = PointerMode::AbsoluteSwapped;
     s.stream.force_full_range_video = true;
     s.stream.packet_size = 1;
+    s.stream.playstation_controller = true;
     s.stream.forward_motion = false;
     s.stream.console_motion_fallback = true;
     let p = s.snapshot();
@@ -337,6 +338,7 @@ fn migration_preserves_data_and_uses_native_units() {
     assert!(saved["settings"].get("fsr_preset").is_none());
     let restored = Settings::load(&dir).unwrap();
     assert_eq!(restored.snapshot(), p);
+    assert!(restored.stream.playstation_controller);
     assert_eq!(p.keyboard_fingers, 0);
     assert_eq!(restored.stream.keyboard_fingers, -1);
     assert_eq!(

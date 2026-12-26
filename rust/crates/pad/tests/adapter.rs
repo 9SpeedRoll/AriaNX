@@ -190,6 +190,7 @@ fn missing_handheld() -> (Device, Pads<Device>) {
         ..Default::default()
     });
     let mut pads = Pads::new(device.clone());
+    pads.set_controller(true, true);
     pads.input.controllers.motion.allow_console = true;
     (device, pads)
 }
@@ -364,7 +365,7 @@ fn frame(pads: &mut Pads<Device>, now: u64) -> Vec<Input> {
 }
 
 #[test]
-fn all_players_request_xbox_without_changing_their_masks_or_sensor_support() {
+fn all_players_default_to_xbox_without_motion() {
     for slot in 0..8 {
         let mask = 1 | (1 << slot);
         assert_eq!(
@@ -374,7 +375,7 @@ fn all_players_request_xbox_without_changing_their_masks_or_sensor_support() {
                 active_mask: mask,
                 kind: 1, // LI_CTYPE_XBOX
                 buttons: 0,
-                capabilities: 0x72,
+                capabilities: 0x42,
             })
         );
     }
@@ -399,7 +400,7 @@ fn sample_inspect_submit_and_deduplicate() {
                 active_mask: 1,
                 kind: 1,
                 buttons: 0,
-                capabilities: 0x72
+                capabilities: 0x42
             },
             Input::Controller(Controller {
                 active_mask: 1,
@@ -433,10 +434,42 @@ fn sample_inspect_submit_and_deduplicate() {
 }
 
 #[test]
+fn arrival_and_gyro_follow_the_controller_choice() {
+    for (ps, forward, kind, capabilities) in [
+        (false, true, 1, 0x42),
+        (true, false, 2, 0x42),
+        (true, true, 2, 0x72),
+    ] {
+        let device = Device::default();
+        device.0.borrow_mut().frame = vec![player(1)];
+        let mut pads = Pads::new(device);
+        pads.set_controller(ps, forward);
+        assert_eq!(
+            frame(&mut pads, 0)[0],
+            Input::ControllerArrival {
+                number: 0,
+                active_mask: 1,
+                kind,
+                buttons: 0,
+                capabilities,
+            }
+        );
+        pads.feedback(gyro_rate(60), 1., 1);
+        assert_eq!(
+            frame(&mut pads, 20)
+                .iter()
+                .any(|e| matches!(e, Input::ControllerMotion { .. })),
+            ps && forward
+        );
+    }
+}
+
+#[test]
 fn motion_feedback_is_per_controller_and_sensor() {
     let device = Device::default();
     device.0.borrow_mut().frame = vec![player(1), player(2)];
     let mut pads = Pads::new(device);
+    pads.set_controller(true, true);
     frame(&mut pads, 0);
     assert_eq!(
         pads.input.controllers.diagnostics(1).unwrap().gyroscope,
@@ -481,6 +514,7 @@ fn replug_same_slot_waits_for_host_release_and_clears_motion_rate() {
     let device = Device::default();
     device.0.borrow_mut().frame = vec![player(0x101)];
     let mut pads = Pads::new(device.clone());
+    pads.set_controller(true, true);
     frame(&mut pads, 0);
     assert!(pads.feedback(
         Feedback::MotionRate {

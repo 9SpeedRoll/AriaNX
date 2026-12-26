@@ -207,6 +207,7 @@ fn global_tabs_match_switch_defaults() {
             SwapMouseSticks,
             MouseSpeed,
             MouseWheelSpeed,
+            ControllerType,
             ForwardMotion,
             ConsoleFallback
         ]
@@ -260,6 +261,7 @@ fn profile_dialog_order_and_only_profile_controls() {
             RcasStrength,
             Scale,
             RememberZoom,
+            ControllerType,
             ForwardMotion,
             ConsoleFallback,
             PlayAudio,
@@ -322,6 +324,25 @@ fn profile_dialog_order_and_only_profile_controls() {
             .unwrap()
             .screen(),
     );
+}
+
+#[test]
+fn developer_switches_are_opt_in() {
+    let mut settings = Settings::default();
+    let page = SettingsPage::new(&mut settings, Page::Developer, Capabilities::default());
+    let screen = page.screen();
+    for field in [
+        ShowWebConfig,
+        ShowPerformance,
+        DebugView,
+        RenderTrace,
+        RecordLogs,
+    ] {
+        assert!(matches!(
+            screen.row(field).unwrap().control,
+            Control::Toggle(false)
+        ));
+    }
 }
 
 #[test]
@@ -458,7 +479,7 @@ fn mesh_state_hides_secrets_and_tracks_active_provider_separately() {
     let mut page = SettingsPage::new(&mut s, Page::Mesh, caps);
     assert_eq!(fields(&page.screen()), [Status, Provider]);
     assert_eq!(
-        page.apply(Provider, Edit::Select(2)),
+        page.apply(Provider, Edit::Select(1)),
         Ok(Effect::Connect(2))
     );
     page.apply(NetBirdKey, Edit::SetupKey("sentinel".into()))
@@ -496,7 +517,7 @@ fn mesh_state_hides_secrets_and_tracks_active_provider_separately() {
     assert_eq!(page.settings().global.remote_access_provider, 2);
     page.mesh = MeshStatus::default();
     assert_eq!(
-        page.apply(Provider, Edit::Select(3)),
+        page.apply(Provider, Edit::Select(2)),
         Ok(Effect::Connect(4))
     );
     assert_eq!(page.settings().global.remote_access_provider, 4);
@@ -514,7 +535,7 @@ fn mesh_state_hides_secrets_and_tracks_active_provider_separately() {
     );
     assert_eq!(page.settings().global.netbird_setup_key, "sentinel");
     verify_labels(&page.screen());
-    page.apply(Provider, Edit::Select(1)).unwrap();
+    page.apply(Provider, Edit::Select(3)).unwrap();
     assert!(page.screen().row(Peers).is_none());
     verify_labels(&page.screen());
     assert_eq!(
