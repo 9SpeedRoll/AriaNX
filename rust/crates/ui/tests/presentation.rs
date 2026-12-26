@@ -313,6 +313,14 @@ fn global_navigation_keyboard_modal_and_save() {
     assert!(!b.can_clear);
     h.stay(&mut m, [Buttons(vec![2, 4]), Command::key("Tab")]);
     m.select_tab(4);
+    #[cfg(feature = "switch-usb-probe")]
+    {
+        h.focus(&mut m, UsbProbe);
+        assert_eq!(
+            h.send(&mut m, Accept),
+            Signal::Effect(Effect::Action(UsbProbe))
+        );
+    }
     h.focus(&mut m, ClearLogs);
     assert_eq!(
         h.send(&mut m, Accept),

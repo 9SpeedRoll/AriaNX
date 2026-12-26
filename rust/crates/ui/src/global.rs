@@ -413,6 +413,11 @@ impl<'a> SettingsPage<'a> {
                 Control::Toggle(g.render_trace),
             ),
         ]);
+        #[cfg(feature = "switch-usb-probe")]
+        screen.section(Some(L("USB"))).push(
+            Row::action(UsbProbe, L("Test USB display link"))
+                .with_detail(Some(L("Connect a PC with a USB data cable"))),
+        );
         screen.section(Some(L("Logs"))).extend([
             Row::new(
                 RecordLogs,
@@ -516,6 +521,8 @@ impl<'a> SettingsPage<'a> {
                 g.render_trace = v;
                 return Ok(Effect::RenderTrace(v));
             }
+            #[cfg(feature = "switch-usb-probe")]
+            (UsbProbe, Activate) => return Ok(Effect::Action(field)),
             (UploadLogs | ClearLogs, Activate) => return Ok(Effect::Action(field)),
             (Zoom | PanX | PanY, Slide(v)) => {
                 if field == Zoom {

@@ -41,6 +41,15 @@ artemis_libs=()
 main_flags=()
 if [[ $lib == artemis_client ]]; then
     main_flags+=(-DARTEMIS_CLIENT)
+    if [[ ${ARTEMIS_SWITCH_USB_PROBE:-0} == 1 ]]; then
+        # Shared pid.codes test IDs, private builds only. Never distribute with these IDs.
+        [[ $(cat ../VERSION) == *.test.* ]] || { echo "USB probe requires a local test version" >&2; exit 1; }
+        for part in link probe; do
+            "$arm-gcc" "${cflags[@]}" -DARTEMIS_CLIENT -DPROBE_VID=0x1209 -DPROBE_PID=1 \
+                -c "usb-display/$part.c" -o "$out-usb-$part.o"
+            media_objects+=("$out-usb-$part.o")
+        done
+    fi
     "$arm-gcc" "${cflags[@]}" -c preferences.c -o "$out-preferences.o"
     media_objects+=("$out-preferences.o")
     "$arm-gcc" "${cflags[@]}" -c rawmouse.c -o "$out-rawmouse.o"

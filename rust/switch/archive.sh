@@ -86,6 +86,9 @@ if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
         args+=(--features switch-adaptive-reserve)
     fi
 fi
+if [[ $lib == artemis_client && ${ARTEMIS_SWITCH_USB_PROBE:-0} == 1 ]]; then
+    args+=(--features switch-usb-probe)
+fi
 if [[ $ARTEMIS_SWITCH_REMOTE == 1 ]]; then
     args+=(--features switch-remote)
 fi

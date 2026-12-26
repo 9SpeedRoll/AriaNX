@@ -111,6 +111,26 @@ fn developer_settings(lib: &Library) -> Preferences {
     menu
 }
 
+#[cfg(feature = "switch-usb-probe")]
+#[test]
+fn usb_link_returns_to_settings_except_on_applet_exit() {
+    let fixture = Test::new("usb-link");
+    let menu = developer_settings(&fixture.lib);
+    assert!(menu.render().contains("Test USB display link"));
+    for (action, keep_running) in [
+        (Action::Back, true),
+        (Action::Activate(0), true),
+        (Action::Buttons(u64::MAX), false),
+    ] {
+        let mut screen = FakeWindow::new([action]);
+        assert_eq!(
+            usb_probe::drive(&fixture.lib, &mut screen, || [0; 10]),
+            keep_running
+        );
+        assert_eq!(screen.frames, ["USB display link"]);
+    }
+}
+
 #[test]
 fn video_and_other_tabs_return_the_browsers_live_window() {
     let mut fixture = Test::new("runner-handoff");

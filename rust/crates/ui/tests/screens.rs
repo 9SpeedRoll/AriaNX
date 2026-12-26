@@ -224,6 +224,8 @@ fn global_tabs_match_switch_defaults() {
             ShowWebConfig,
             ShowPerformance,
             DebugView,
+            #[cfg(feature = "switch-usb-probe")]
+            UsbProbe,
             RecordLogs,
             UploadLogs,
             ClearLogs

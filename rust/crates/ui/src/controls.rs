@@ -93,6 +93,8 @@ pub enum Field {
     DebugView,
     RenderTrace,
     RecordLogs,
+    #[cfg(feature = "switch-usb-probe")]
+    UsbProbe,
     UploadLogs,
     ClearLogs,
     Provider,

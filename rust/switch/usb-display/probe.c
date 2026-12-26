@@ -282,17 +282,48 @@ static void worker(void *unused) {
     }
 }
 
+// Only the settings page (or standalone main) owns the worker.
+static Thread thread;
+static bool running;
+
+void artemis_usb_start(void) {
+    if (running)
+        return;
+    state = setup = received = sent = bad = port = error = failed_line = leased = negotiated = 0;
+    ueventCreate(&stop, false);
+    Result rc = threadCreate(&thread, worker, NULL, NULL, 0x8000, 0x2c, -2);
+    if (R_SUCCEEDED(rc)) {
+        rc = threadStart(&thread);
+        if (R_FAILED(rc))
+            threadClose(&thread);
+    }
+    if (R_FAILED(rc))
+        atomic_store(&error, rc);
+    else
+        running = true;
+}
+
+void artemis_usb_stop(void) {
+    if (!running)
+        return;
+    ueventSignal(&stop);
+    threadWaitForExit(&thread);
+    threadClose(&thread);
+    running = false;
+}
+
+void artemis_usb_status(u32 values[10]) {
+    const u32 snapshot[] = {state, setup, received, sent, bad, port, error, failed_line, leased, negotiated};
+    memcpy(values, snapshot, sizeof snapshot);
+}
+
+#ifndef ARTEMIS_CLIENT
 int main(void) {
     consoleInit(NULL);
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
-    ueventCreate(&stop, false);
-    Thread thread;
-    Result rc = threadCreate(&thread, worker, NULL, NULL, 0x8000, 0x2c, -2);
-    bool created = R_SUCCEEDED(rc);
-    if (created)
-        rc = threadStart(&thread);
+    artemis_usb_start();
     printf("AriaNX USB display probe  |  B or + to exit\n");
     while (appletMainLoop()) {
         padUpdate(&pad);
@@ -300,7 +331,7 @@ int main(void) {
             break;
         printf("\x1b[2;1HUSB state %u  Last setup %04x  Error %08x at line %u\n"
                "RX %u  TX %u  Invalid %u\n",
-               atomic_load(&state), atomic_load(&setup), R_FAILED(rc) ? rc : atomic_load(&error),
+               atomic_load(&state), atomic_load(&setup), atomic_load(&error),
                atomic_load(&failed_line), atomic_load(&received), atomic_load(&sent),
                atomic_load(&bad));
         printf("NCM request stage %u  DHCP lease %s   \n", atomic_load(&negotiated),
@@ -312,11 +343,8 @@ int main(void) {
             printf("Waiting for USB host offer...              \n");
         consoleUpdate(NULL);
     }
-    ueventSignal(&stop);
-    if (R_SUCCEEDED(rc))
-        threadWaitForExit(&thread);
-    if (created)
-        threadClose(&thread);
+    artemis_usb_stop();
     consoleExit(NULL);
     return 0;
 }
+#endif

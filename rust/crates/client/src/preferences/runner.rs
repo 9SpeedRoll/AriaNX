@@ -5,6 +5,9 @@ use crate::logging::Logging;
 use artemis_ui::Field;
 #[path = "maintenance.rs"]
 mod maintenance;
+#[cfg(feature = "switch-usb-probe")]
+#[path = "usb_probe.rs"]
+mod usb_probe;
 #[path = "sidebar.rs"]
 mod sidebar;
 use sidebar::{Destination, Sidebar};
@@ -363,6 +366,12 @@ fn drive_with_sidebar<S: Surface>(
             Outcome::Stay => (),
             Outcome::Exit => return Ok(false),
             Outcome::Close => return Ok(true),
+            #[cfg(all(feature = "switch-usb-probe", target_os = "horizon"))]
+            Outcome::Effect(Effect::Action(Field::UsbProbe)) => {
+                if !usb_probe::run(library, screen) {
+                    return Ok(false);
+                }
+            }
             Outcome::Effect(Effect::Action(field @ (Field::ClearLogs | Field::UploadLogs))) => {
                 if !maintenance::open(menu, screen, field, logging.as_deref()) {
                     return Ok(false);
