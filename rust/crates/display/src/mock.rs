@@ -172,6 +172,7 @@ fn window_lifecycle_keyboard_and_touch() {
     assert_eq!(Display::new().err(), Some(Error::InUse));
     assert_eq!(ui.mode(), Mode::Handheld);
     let mut page = Page::text("Artemis", "One\nTwo");
+    page.theme = crate::Theme::Pink;
     let mut drew = false;
     ui.present_with(&page, 320, |frame| {
         assert_eq!(frame.mode(), Mode::Handheld);

@@ -176,6 +176,7 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "artemis-host",
+ "artemis-settings",
  "cc",
  "png",
  "qrcodegen",

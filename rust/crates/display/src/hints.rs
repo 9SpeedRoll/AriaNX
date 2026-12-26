@@ -274,11 +274,7 @@ pub(crate) fn confirmation(text: &mut Text, f: &mut Frame, page: &Page, dialog: 
 }
 
 fn ink(page: &Page) -> crate::canvas::Color {
-    if page.switch_dark || page.aria {
-        crate::canvas::WHITE
-    } else {
-        BLACK
-    }
+    crate::render::text_color(page.theme)
 }
 
 pub(crate) fn draw(text: &mut Text, frame: &mut Frame, page: &Page) {
@@ -360,6 +356,7 @@ mod tests {
 
     fn page(footer: &str) -> Page {
         let mut page = Page::text("", "");
+        page.theme = crate::Theme::Pink;
         page.footer = footer.into();
         page
     }

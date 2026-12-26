@@ -57,7 +57,6 @@ impl LinkView {
             "Aria Link",
             [if ready { "Connect to PC" } else { "Stop USB" }],
         );
-        page.aria = true;
         let (accept, back) = if self.swap_ab { ("B", "A") } else { ("A", "B") };
         let info = if self.swap_xy { "Y" } else { "X" };
         page.footer = format!(
@@ -161,8 +160,11 @@ impl Renderer {
         let p = self.palette;
         let ready = link.phase == LinkPhase::Ready;
         let configured = ready || link.phase == LinkPhase::Waiting;
-        let on_accent = if page.borealis_grey { WHITE } else { p.surface };
-        let panel = if page.borealis_grey { WHITE } else { p.sidebar };
+        let on_accent = match page.theme {
+            Theme::BorealisGrey | Theme::AriaLight => WHITE,
+            _ => p.surface,
+        };
+        let panel = p.button;
         f.fill(Rect(0, 0, 1280, 720), p.surface);
         mark(f, Rect(92, 36, 52, 52), p.accent);
         self.text

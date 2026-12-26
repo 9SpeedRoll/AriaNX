@@ -10,6 +10,7 @@ mod scroll;
 #[cfg(any(switch, test))]
 mod switch;
 
+pub use artemis_settings::Theme;
 pub use canvas::{Art, Frame};
 pub use input::{Action, Touch};
 pub use layout::LIST_SLOTS;
@@ -141,10 +142,7 @@ pub struct Pairing {
 
 pub struct Page {
     pub mouse_hints: bool,
-    pub borealis_grey: bool,
-    pub switch_dark: bool,
-    /// The desktop app's violet palette.
-    pub aria: bool,
+    pub theme: Theme,
     /// The rows are the values of one setting, and this one is in use. PC
     /// frontends draw them as a popup list.
     pub choice: Option<usize>,
@@ -190,9 +188,7 @@ impl Page {
     pub fn rows<R: Into<Row>>(title: impl Into<String>, rows: impl IntoIterator<Item = R>) -> Self {
         Self {
             mouse_hints: false,
-            borealis_grey: false,
-            switch_dark: false,
-            aria: false,
+            theme: Theme::default(),
             choice: None,
             sidebar_separator: None,
             title: title.into(),

@@ -2,7 +2,7 @@ use crate::{
     canvas::{Color, BLACK, WHITE},
     layout::*,
     text::Text,
-    Art, Frame, Layout, Page, Pairing, Row,
+    Art, Frame, Layout, Page, Pairing, Row, Theme,
 };
 use qrcodegen::QrCode;
 pub(crate) mod link;
@@ -64,7 +64,7 @@ const GREY: Palette = Palette {
 };
 
 // The desktop app's colors, from rust/gpui/src/theme.rs.
-const ARIA: Palette = Palette {
+const ARIA_DARK: Palette = Palette {
     surface: [33, 34, 41, 255],
     sidebar: [51, 53, 62, 255],
     focus: [53, 48, 71, 255],
@@ -75,6 +75,36 @@ const ARIA: Palette = Palette {
     muted: [166, 169, 186, 255],
     separator: [51, 53, 62, 255],
 };
+
+// Keep the same violet roles on light surfaces, including a dark enough
+// accent for small labels and the active tab.
+const ARIA_LIGHT: Palette = Palette {
+    surface: [248, 247, 252, 255],
+    sidebar: [236, 234, 245, 255],
+    focus: [228, 220, 255, 255],
+    ring: [98, 66, 191, 255],
+    accent: [89, 55, 177, 255],
+    button: WHITE,
+    text: [34, 31, 45, 255],
+    muted: [85, 81, 105, 255],
+    separator: [212, 208, 228, 255],
+};
+
+impl Palette {
+    fn for_theme(theme: Theme) -> Self {
+        match theme {
+            Theme::AriaDark => ARIA_DARK,
+            Theme::AriaLight => ARIA_LIGHT,
+            Theme::Pink => PINK,
+            Theme::BorealisGrey => GREY,
+            Theme::SwitchDark => DARK,
+        }
+    }
+}
+
+pub(crate) fn text_color(theme: Theme) -> Color {
+    Palette::for_theme(theme).text
+}
 
 // Match resources/xml/activity/main.xml. The launcher's JPEG has an opaque
 // background. Keep the PNG's alpha until the header is drawn over its theme.
@@ -110,7 +140,7 @@ pub struct Renderer {
 impl Default for Renderer {
     fn default() -> Self {
         Self {
-            palette: PINK,
+            palette: Palette::for_theme(Theme::default()),
             text: Text::default(),
             star: Art::png(include_bytes!("../../../../resources/img/star.png")).unwrap(),
             play: Art::png(include_bytes!("../../../../resources/img/play.png")).unwrap(),
@@ -150,15 +180,7 @@ impl Renderer {
 
     /// Reserve the right side of the title bar without moving any hitboxes.
     pub(crate) fn draw_with_header(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
-        self.palette = if page.aria {
-            ARIA
-        } else if page.switch_dark {
-            DARK
-        } else if page.borealis_grey {
-            GREY
-        } else {
-            PINK
-        };
+        self.palette = Palette::for_theme(page.theme);
         if page.mouse_hints {
             // Keyboard is already in the localized footer.
             f.rgba_mut().fill(0);
@@ -193,7 +215,7 @@ impl Renderer {
         }
         self.draw_background(f, page, reserve);
         if let Some(pairing) = &page.pairing {
-            self.pairing(f, pairing);
+            self.pairing(f, pairing, page.theme);
         }
     }
 
@@ -207,8 +229,12 @@ impl Renderer {
             TITLE,
             self.palette.text,
         );
-        f.fill(Rect(40, 88, 1200, 2), self.palette.text);
-        f.fill(Rect(40, 646, 1200, 2), self.palette.text);
+        let line = match page.theme {
+            Theme::AriaDark | Theme::AriaLight => self.palette.separator,
+            _ => self.palette.text,
+        };
+        f.fill(Rect(40, 88, 1200, 2), line);
+        f.fill(Rect(40, 646, 1200, 2), line);
         crate::hints::draw(&mut self.text, f, page);
     }
 
@@ -425,7 +451,7 @@ impl Renderer {
         }
     }
 
-    fn pairing(&mut self, f: &mut Frame, pairing: &Pairing) {
+    fn pairing(&mut self, f: &mut Frame, pairing: &Pairing, theme: Theme) {
         let (bounds, cancel) = pairing.bounds();
         let Rect(x, y, w, h) = bounds;
         f.dim();
@@ -452,15 +478,18 @@ impl Renderer {
             let cell = Rect(430 + i * 108, y + 144, 96, 116);
             f.fill(
                 cell,
-                if self.palette.text == WHITE {
-                    DARK.button
-                } else {
-                    WHITE
+                match theme {
+                    Theme::AriaDark => self.palette.surface,
+                    Theme::SwitchDark => DARK.button,
+                    _ => WHITE,
                 },
             );
             f.fill(
                 Rect(cell.0, cell.1 + cell.3, cell.2, 4),
-                if self.palette.button == WHITE {
+                if matches!(
+                    theme,
+                    Theme::BorealisGrey | Theme::AriaDark | Theme::AriaLight
+                ) {
                     self.palette.accent
                 } else {
                     self.palette.button
@@ -752,6 +781,7 @@ mod tests {
         assert!(rows[1..end].iter().all(|r| r.continued) && !rows[end].continued);
         rows.push(Row::new("Install"));
         let mut page = Page::rows("Update", rows);
+        page.theme = Theme::Pink;
         // One press reaches the whole paragraph and one press leaves it.
         let (up, down) = (1 << 13, 1 << 15);
         for (key, at) in [(down, end), (down, end + 1), (up, end), (up, 0)] {
@@ -816,6 +846,7 @@ mod tests {
                 ),
             ] {
                 let mut page = Page::rows("Options", [Row::new(label)]);
+                page.theme = Theme::Pink;
                 page.layout = Layout::Overlay;
                 page.rows[0].detail = value.into();
                 let mut frame = Frame::new(mode);

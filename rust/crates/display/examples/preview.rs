@@ -1,6 +1,7 @@
 //! Run offline with cargo run -p artemis-display --features box-art --example preview -- <output-dir>
 use artemis_display::{
     Art, Confirmation, Frame, Layout, LinkPhase, LinkView, Mode, Page, Pairing, Renderer, Row,
+    Theme,
 };
 use std::{fs, io::BufWriter, path::PathBuf};
 
@@ -112,11 +113,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             renderer.draw(&mut frame, &link);
             save(name, &frame)?;
             if phase == LinkPhase::Ready {
-                link.aria = false;
-                link.borealis_grey = true;
+                link.theme = Theme::AriaLight;
+                renderer.draw(&mut frame, &link);
+                save("aria-light", &frame)?;
+                link.theme = Theme::BorealisGrey;
                 renderer.draw(&mut frame, &link);
                 save("aria-grey", &frame)?;
             }
+        }
+        for (name, theme) in [("dark", Theme::AriaDark), ("light", Theme::AriaLight)] {
+            let mut settings = Page::rows(
+                "Settings",
+                [
+                    "Language",
+                    "Theme",
+                    "Audio backend",
+                    "Play audio on host",
+                    "Audio configuration",
+                ],
+            );
+            settings.tabs = [
+                "Video",
+                "Controls & Input",
+                "Performance",
+                "General",
+                "Mesh Network",
+                "Developer Options",
+            ]
+            .map(String::from)
+            .to_vec();
+            settings.tab = 3;
+            settings.selected = 1;
+            settings.theme = theme;
+            settings.rows[0].detail = "System".into();
+            settings.rows[1].detail = if theme == Theme::AriaDark {
+                "Aria Dark"
+            } else {
+                "Aria Light"
+            }
+            .into();
+            settings.rows[2].detail = "Auto".into();
+            settings.rows[3].detail = "Off".into();
+            settings.rows[4].detail = "Stereo".into();
+            renderer.draw(&mut frame, &settings);
+            save(&format!("theme-{name}"), &frame)?;
         }
         renderer.draw(&mut frame, &page);
         save("apps", &frame)?;

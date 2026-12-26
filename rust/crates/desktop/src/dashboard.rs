@@ -56,7 +56,7 @@ impl Dashboard {
         } else {
             let mut page = menu.page();
             if let Some(page) = &mut page {
-                page.aria = true;
+                page.theme = artemis_display::Theme::AriaDark;
                 // Without a controller, name the keys that work.
                 if page.layout == artemis_display::Layout::Overlay
                     && !page.mouse_hints
@@ -88,6 +88,6 @@ fn key_help() -> Page {
     );
     page.layout = artemis_display::Layout::Overlay;
     page.footer = "F9  Done".into();
-    page.aria = true;
+    page.theme = artemis_display::Theme::AriaDark;
     page
 }

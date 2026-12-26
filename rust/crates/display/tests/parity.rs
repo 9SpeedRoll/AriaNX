@@ -1,5 +1,5 @@
 use artemis_display::{
-    Action, Art, Confirmation, Frame, Layout, Mode, Page, Pairing, Renderer, Row, Touch,
+    Action, Art, Confirmation, Frame, Layout, Mode, Page, Pairing, Renderer, Row, Theme, Touch,
 };
 use qrcodegen::{QrCode, QrCodeEcc};
 
@@ -325,6 +325,7 @@ fn pixel(f: &Frame, x: usize, y: usize) -> &[u8] {
 #[test]
 fn pairing_draws_four_digits_then_clears_them_and_uses_the_mapped_glyph() {
     let mut page = Page::rows("Hosts", ["Studio"]);
+    page.theme = Theme::Pink;
     let mut renderer = Renderer::default();
     let mut labels = artemis_display::Labels::default();
     for mode in [Mode::Handheld, Mode::Docked] {
@@ -362,8 +363,32 @@ fn pairing_draws_four_digits_then_clears_them_and_uses_the_mapped_glyph() {
 }
 
 #[test]
+fn aria_pairing_digits_stay_visible_on_their_own_background() {
+    let mut renderer = Renderer::default();
+    let mut page = Page::rows("Hosts", ["Desktop"]);
+    page.pairing = Some(pairing("0472"));
+    for mode in [Mode::Handheld, Mode::Docked] {
+        let mut frame = Frame::new(mode);
+        let scale = |n: usize| n * mode.dimensions().0 / 1280;
+        for (theme, ink, background) in [
+            (Theme::AriaDark, [243, 242, 247, 255], [33, 34, 41, 255]),
+            (Theme::AriaLight, [34, 31, 45, 255], [255; 4]),
+        ] {
+            page.theme = theme;
+            renderer.draw(&mut frame, &page);
+            for x in [430, 538, 646, 754] {
+                let line = scale(377);
+                assert_eq!(pixel(&frame, scale(x), line), background);
+                assert!((scale(x)..scale(x + 96)).any(|i| pixel(&frame, i, line) == ink));
+            }
+        }
+    }
+}
+
+#[test]
 fn sidebar_focus_preserves_the_active_marker_and_suppresses_row_focus() {
     let mut page = Page::rows("Hosts", ["Studio"]);
+    page.theme = Theme::Pink;
     page.tabs = vec!["Saved".into(), "Settings".into()];
     let mut renderer = Renderer::default();
     let mut f = Frame::new(Mode::Handheld);
@@ -382,6 +407,7 @@ fn sidebar_focus_preserves_the_active_marker_and_suppresses_row_focus() {
 fn rounded_focus_has_soft_edges_without_changing_touch_corners() {
     let mut renderer = Renderer::default();
     let mut page = Page::rows("Apps", ["Desktop"]);
+    page.theme = Theme::Pink;
     for mode in [Mode::Handheld, Mode::Docked] {
         let mut f = Frame::new(mode);
         let scale = |n: usize| n * mode.dimensions().0 / 1280;
@@ -448,6 +474,7 @@ fn swapped_browser_and_physical_settings_render_identical_dialog_actions() {
 #[test]
 fn only_editable_tracks_draw_a_thumb_at_the_touch_position() {
     let mut page = Page::rows("Editor", ["Bitrate"]);
+    page.theme = Theme::Pink;
     page.rows[0].percent = Some(50);
     let mut renderer = Renderer::default();
     for (mode, x, y) in [(Mode::Handheld, 640, 166), (Mode::Docked, 960, 249)] {
@@ -476,7 +503,7 @@ fn qr_matches_every_module_and_quiet_zone_at_both_resolutions() {
         let mut f = Frame::new(mode);
         renderer.draw(&mut f, &p);
         assert_eq!(f.rgba().len(), 4 * w * h);
-        assert_eq!(pixel(&f, 0, 0), [255, 209, 226, 255]);
+        assert_eq!(pixel(&f, 0, 0), [33, 34, 41, 255]);
         let scale = |n| n * w / 1280;
         let n = code.size() as usize;
         let pitch = scale(368) / (n + 8);
@@ -509,6 +536,7 @@ fn glyphs_badges_host_art_and_video_overlay_are_drawn() {
     let mut renderer = Renderer::default();
     let mut f = Frame::new(Mode::Handheld);
     let mut p = Page::text("Host", "猫");
+    p.theme = Theme::Pink;
     renderer.draw(&mut f, &p);
     let before = f.rgba().to_vec();
     p.rows[0] = Row::new("?");
@@ -565,7 +593,11 @@ fn header_icon_preserves_transparency_and_filters_edges_at_both_resolutions() {
             (false, [255, 209, 226, 255], pink_edge),
             (true, [235, 235, 235, 255], grey_edge),
         ] {
-            page.borealis_grey = grey;
+            page.theme = if grey {
+                Theme::BorealisGrey
+            } else {
+                Theme::Pink
+            };
             renderer.draw(&mut f, &page);
             assert_eq!(pixel(&f, x, y), background);
             assert_eq!(pixel(&f, x + side - 1, y + side - 1), background);
@@ -581,12 +613,16 @@ fn switching_themes_repaints_the_same_frame_without_moving_targets() {
     let mut page = Page::rows("Video", ["Resolution"]);
     let hit = page.hit_test(600, 150);
     assert!(hit.is_some());
-    for (grey, color) in [
-        (false, [255, 209, 226, 255]),
-        (true, [235, 235, 235, 255]),
-        (false, [255, 209, 226, 255]),
+    assert_eq!(page.theme, Theme::AriaDark);
+    for (theme, color) in [
+        (Theme::AriaDark, [33, 34, 41, 255]),
+        (Theme::AriaLight, [248, 247, 252, 255]),
+        (Theme::Pink, [255, 209, 226, 255]),
+        (Theme::BorealisGrey, [235, 235, 235, 255]),
+        (Theme::SwitchDark, [45, 45, 45, 255]),
+        (Theme::AriaDark, [33, 34, 41, 255]),
     ] {
-        page.borealis_grey = grey;
+        page.theme = theme;
         renderer.draw(&mut f, &page);
         assert_eq!(pixel(&f, 900, 500), color);
         assert_eq!(page.hit_test(600, 150), hit);
