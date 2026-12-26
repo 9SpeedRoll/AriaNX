@@ -25,12 +25,13 @@ struct LinkView {
 }
 
 fn worker(
-    port: u16,
+    port: Option<u16>,
     legacy: bool,
     commands: mpsc::Receiver<bool>,
-    updates: async_channel::Sender<State>,
+    updates: async_channel::Sender<(State, u16)>,
 ) {
-    let mut last = State::Checking;
+    let default_port = port.unwrap_or(bulk::DEFAULT_PORT);
+    let mut last = (State::Checking, default_port);
     let mut enabled = true;
     let mut usb = bulk::Bulk::default();
     let mut connecting = false;
@@ -38,8 +39,10 @@ fn worker(
         let state = if !enabled {
             usb = bulk::Bulk::default();
             State::Paused
+        } else if default_port == 0 {
+            State::InvalidPort
         } else if legacy {
-            link::discover(port)
+            link::discover(default_port)
         } else {
             usb.poll(port)
         };
@@ -52,13 +55,14 @@ fn worker(
         // A missing device usually exits on the first poll. Keep the
         // useful cable instructions visible between automatic retries.
         let waiting = !legacy && state == State::Waiting;
-        let debounce = waiting && !connecting && last != State::Checking;
+        let debounce = waiting && !connecting && last.0 != State::Checking;
         connecting = waiting;
-        if !debounce && state != last {
-            if updates.send_blocking(state.clone()).is_err() {
+        let update = (state, usb.port().unwrap_or(default_port));
+        if !debounce && update != last {
+            if updates.send_blocking(update.clone()).is_err() {
                 break;
             }
-            last = state;
+            last = update;
         }
         if !enabled {
             let Ok(next) = commands.recv() else { break };
@@ -75,7 +79,7 @@ fn worker(
             enabled = next;
         }
         usb.recheck();
-        last = State::Checking;
+        last.0 = State::Checking;
     }
 }
 
@@ -372,13 +376,7 @@ fn main() {
     let legacy = std::env::args().any(|arg| arg == "--ncm");
     let port = std::env::args()
         .find_map(|a| a.strip_prefix("--port=").map(str::to_owned))
-        .map(|p| {
-            p.parse::<u16>()
-                .ok()
-                .filter(|n| *n > 0)
-                .expect("Expected --port=1 through --port=65535")
-        })
-        .unwrap_or(47989);
+        .map(|p| p.parse::<u16>().unwrap_or(0));
     let (send, commands) = mpsc::channel();
     let (updates, receive) = async_channel::unbounded();
     if !smoke {
@@ -443,7 +441,7 @@ fn main() {
                                 let _ = cx.update(|_, cx| cx.quit());
                                 return;
                             }
-                            while let Ok(next) = receive.recv().await {
+                            while let Ok((next, actual_port)) = receive.recv().await {
                                 if cx
                                     .update(|_, cx| {
                                         let _ = this.update(cx, |view, cx| {
@@ -456,6 +454,7 @@ fn main() {
                                                 return;
                                             }
                                             view.state = next;
+                                            view.port = actual_port;
                                             cx.notify();
                                         });
                                     })
@@ -468,7 +467,7 @@ fn main() {
                         .detach();
                         LinkView {
                             state: State::Checking,
-                            port,
+                            port: port.unwrap_or(bulk::DEFAULT_PORT),
                             legacy,
                             focus,
                             selected: None,

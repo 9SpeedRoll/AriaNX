@@ -10,6 +10,60 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const DEFAULT_PORT: u16 = 47989;
+const VALID_PORTS: std::ops::RangeInclusive<u16> = 1029..=65514;
+
+fn parse_port(config: impl BufRead) -> Option<u16> {
+    for line in config.lines() {
+        let line = line.ok()?;
+        let key_value = line.trim_start_matches('\u{feff}').split('#').next()?;
+        let Some((key, value)) = key_value.split_once('=') else {
+            continue;
+        };
+        if key.trim() == "port" {
+            let value = value.trim();
+            if !value.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            return value.parse().ok().filter(|port| VALID_PORTS.contains(port));
+        }
+    }
+    None
+}
+
+fn rubylight_port() -> Option<u16> {
+    // Rubylight's Windows service uses this single Butterpollo config.
+    let path = std::path::PathBuf::from(std::env::var_os("PROGRAMDATA")?)
+        .join("Butterpollo/config/sunshine.conf");
+    let file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > 1024 * 1024 {
+        return None;
+    }
+    parse_port(BufReader::new(file))
+}
+
+fn probe(port: u16) -> Option<u64> {
+    server_info(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
+        .as_ref()
+        .and_then(peer_hint)
+}
+
+fn select_host(
+    explicit: Option<u16>,
+    configured: impl FnOnce() -> Option<u16>,
+    mut check: impl FnMut(u16) -> Option<u64>,
+) -> Option<(u16, u64)> {
+    if let Some(port) = explicit {
+        return check(port).map(|peer| (port, peer));
+    }
+    if let Some(port) = configured().filter(|&p| p != DEFAULT_PORT)
+        && let Some(peer) = check(port)
+    {
+        return Some((port, peer));
+    }
+    check(DEFAULT_PORT).map(|peer| (DEFAULT_PORT, peer))
+}
+
 // FNV-1a makes the same host keep its USB route across restarts. The Switch
 // still authenticates the host via the normal pinned pairing certificate.
 fn peer_hint(info: &artemis_host::ServerInfo) -> Option<u64> {
@@ -29,7 +83,7 @@ fn peer_hint(info: &artemis_host::ServerInfo) -> Option<u64> {
 #[derive(Default)]
 pub struct Bulk {
     helper: Option<Helper>,
-    peer: Option<u64>,
+    target: Option<(u16, u64)>,
     checked: Option<Instant>,
     missed_checks: u8,
 }
@@ -40,8 +94,11 @@ impl Bulk {
     pub fn recheck(&mut self) {
         self.checked = None;
     }
-    pub fn poll(&mut self, port: u16) -> State {
-        if !(1029..=65514).contains(&port) {
+    pub fn port(&self) -> Option<u16> {
+        self.target.map(|(port, _)| port)
+    }
+    pub fn poll(&mut self, explicit: Option<u16>) -> State {
+        if explicit.is_some_and(|port| !VALID_PORTS.contains(&port)) {
             return State::InvalidPort;
         }
         if self.helper.is_none()
@@ -49,9 +106,11 @@ impl Bulk {
                 .checked
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
         {
-            let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
             self.checked = Some(Instant::now());
-            let Some(peer) = server_info(addr).as_ref().and_then(peer_hint) else {
+            // Do not switch hosts underneath a live session. When the helper
+            // exits or the host stays unavailable, read the config afresh.
+            let active = self.helper.as_ref().and(self.port());
+            let Some((port, peer)) = select_host(explicit.or(active), rubylight_port, probe) else {
                 // A busy pairing handler can delay /serverinfo. Avoid tearing
                 // down a working USB session for one missed HTTP response.
                 if let Some(helper) = self.helper.as_mut() {
@@ -61,11 +120,13 @@ impl Bulk {
                     }
                 }
                 self.helper = None;
+                self.target = None;
                 return State::NoHost;
             };
             self.missed_checks = 0;
-            if self.peer != Some(peer) {
+            if self.target != Some((port, peer)) {
                 self.helper = None;
+                self.target = Some((port, peer));
             }
             if self.helper.is_none() {
                 self.helper = match Helper::start(port, peer) {
@@ -75,7 +136,6 @@ impl Bulk {
                         return State::HelperError;
                     }
                 };
-                self.peer = Some(peer);
             }
         }
         let state = self.helper.as_mut().unwrap().poll();
@@ -212,6 +272,86 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn rubylight_reads_only_the_exact_http_port() {
+        assert_eq!(
+            parse_port(&b"\xEF\xBB\xBFport = 48589\r\n"[..]),
+            Some(48589)
+        );
+        assert_eq!(
+            parse_port(&b"#port=12000\nhttps_port=50000\n  port = 48589 # override\n"[..]),
+            Some(48589)
+        );
+        for invalid in [
+            "",
+            "# port=47989",
+            "web_port=48589",
+            "port=+48589",
+            "port=65515",
+            "port=-2",
+            "port=1028",
+            "port=48589abc",
+        ] {
+            assert_eq!(parse_port(invalid.as_bytes()), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn only_try_explicit_or_configured_then_default() {
+        let mut calls = vec![];
+        let mut unavailable = |port| {
+            calls.push(port);
+            None
+        };
+        assert_eq!(
+            select_host(
+                Some(48888),
+                || panic!("explicit port must bypass config"),
+                &mut unavailable
+            ),
+            None
+        );
+        assert_eq!(select_host(None, || Some(48589), &mut unavailable), None);
+        assert_eq!(
+            select_host(None, || Some(DEFAULT_PORT), &mut unavailable),
+            None
+        );
+        assert_eq!(calls, [48888, 48589, DEFAULT_PORT, DEFAULT_PORT]);
+        assert_eq!(
+            select_host(None, || Some(48589), |p| (p == DEFAULT_PORT).then_some(12)),
+            Some((DEFAULT_PORT, 12))
+        );
+    }
+
+    #[test]
+    fn configured_port_requires_valid_local_serverinfo() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let worker = thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut buf = [0; 1024];
+            let n = c.read(&mut buf).unwrap();
+            assert!(buf[..n].starts_with(b"GET /serverinfo?"));
+            let body = r#"<root status_code="200"><hostname>Rubylight</hostname><uniqueid>PC1</uniqueid><appversion>7.1.0</appversion><currentgame>0</currentgame><state>MJOLNIR_SERVER_FREE</state><PairStatus>0</PairStatus><ServerCodecModeSupport>1</ServerCodecModeSupport></root>"#;
+            write!(
+                c,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let result = select_host(
+            None,
+            || Some(port),
+            |p| {
+                assert_eq!(p, port);
+                probe(p)
+            },
+        );
+        assert_eq!(result.unwrap().0, port);
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn stable_route_prefers_id_and_rejects_unknown_hosts() {
         let xml = |name: &str, id: &str| {
             format!(
@@ -307,7 +447,7 @@ mod tests {
         });
         for expected in [State::Ready, State::Ready, State::NoHost] {
             bulk.recheck();
-            assert_eq!(bulk.poll(port), expected);
+            assert_eq!(bulk.poll(Some(port)), expected);
         }
         assert!(!bulk.running());
         worker.join().unwrap();
@@ -325,7 +465,7 @@ mod tests {
                 .unwrap();
         });
         let mut bulk = Bulk::default();
-        assert_eq!(bulk.poll(port), State::NoHost);
+        assert_eq!(bulk.poll(Some(port)), State::NoHost);
         assert!(!bulk.running());
         worker.join().unwrap();
     }

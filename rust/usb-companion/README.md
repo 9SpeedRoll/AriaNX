@@ -4,12 +4,14 @@
 
 ## Connect the Switch
 
-1. Start a GameStream host such as [Rubylight](https://github.com/RamazanKara/Rubylight) or [Apollo](https://github.com/ClassicOldSong/Apollo) on the same PC. Open Aria Link. To select a custom HTTP port, run `.\aria-link.exe --port=47989` with the host's configured port.
+1. Start a GameStream host such as [Rubylight](https://github.com/RamazanKara/Rubylight) or [Apollo](https://github.com/ClassicOldSong/Apollo) on the same PC. Open Aria Link. Check the selected HTTP port under **Streaming host**.
 2. Connect a USB-C data cable directly between the PC and an undocked Switch. Attach the cable before opening **Settings → Developer Options → Test USB display link** in AriaNX.
 3. Wait for **USB link ready** in Aria Link. Select **Connect to PC** on the Switch. For a new PC, enter the PIN shown on the Switch in the host's pairing interface.
 4. Choose **Connect** in AriaNX, select an app or Desktop and start streaming. Keep Aria Link open. End the stream before choosing **Pause** or disconnecting the cable.
 
 Direct USB bulk uses WinUSB and the local streaming service. The PC still handles capture and encoding. Pairing and certificate verification stay in AriaNX. The connection does not require a USB network adapter, DHCP or a new IP address. The stock dock's USB accessory ports cannot provide this direct connection. Use the normal Ethernet or Wi-Fi path when docked.
+
+Aria Link checks Rubylight's `port` in `%PROGRAMDATA%\Butterpollo\config\sunshine.conf` and verifies the local host's `/serverinfo` response. If unavailable it tries the standard port `47989`. To use a specific port exclusively, run `.\aria-link.exe --port=48589` with your host's HTTP port. The app retries automatically when no host is available.
 
 ### Troubleshooting
 
