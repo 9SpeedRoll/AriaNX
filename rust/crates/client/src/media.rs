@@ -262,7 +262,7 @@ impl Video {
             } else {
                 None
             };
-            let overlay = keyboard.or_else(|| self.hud.draw(self.layer.draw()));
+            let overlay = keyboard.or_else(|| self.hud.draw_layer(&mut self.layer));
             let pixels = self.virtual_controls.compose(output, visible, overlay);
             // This upload belongs to the display, not the decoder generation.
             // A generation reset must not consume a dirty overlay without

@@ -384,6 +384,20 @@ impl Hud {
         changed || refresh
     }
 
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn draw_layer<'a>(
+        &'a mut self,
+        layer: &'a mut crate::layer::Layer,
+    ) -> Option<&'a Frame> {
+        // Only the live dashboard replaces the same panel on every sample.
+        let menu = if self.view == View::Performance && self.results.is_none() {
+            layer.dashboard(self.panel_height())
+        } else {
+            layer.draw()
+        };
+        self.draw(menu)
+    }
+
     /// Pass a freshly drawn mutable menu only on a dirty tick. The only
     /// standalone framebuffer is shared by the banner, stats and log panel.
     pub fn draw<'a>(&'a mut self, menu: Option<&'a mut Frame>) -> Option<&'a Frame> {
@@ -457,18 +471,33 @@ impl Hud {
         if !matches!(self.view, View::Debug(_)) || self.stats_visible || self.log.enabled() {
             return None;
         }
-        let bounds = match (
-            self.fps_badge.is_some(),
-            self.comparison.visible(),
-            self.warning.visible(),
-            self.mouse.visible(),
-        ) {
-            (true, false, false, false) => Badge::bounds(self.fps_position),
-            (false, true, false, false) => comparison::bounds(false),
-            (false, false, true, false) => warning::bounds(false),
-            (false, false, false, true) => mouse::bounds(false),
-            _ => return None,
+        // Keep one surface and one blit. Include unchanged widgets too,
+        // since set_badge replaces the entire previous overlay.
+        let position = self.fps_badge.map(|_| self.fps_position);
+        let below = position == Some(1);
+        let banner = if self.comparison.visible() {
+            Some(comparison::bounds(below))
+        } else {
+            self.warning.visible().then(|| warning::bounds(below))
         };
+        let bounds = [
+            position.map(Badge::bounds),
+            banner,
+            self.mouse
+                .visible()
+                .then(|| mouse::bounds(position == Some(7))),
+        ]
+        .into_iter()
+        .flatten()
+        .reduce(|[x, y, w, h], [left, top, width, height]| {
+            let (l, t) = (x.min(left), y.min(top));
+            [
+                l,
+                t,
+                (x + w).max(left + width) - l,
+                (y + h).max(top + height) - t,
+            ]
+        })?;
         let width = self.mode.dimensions().0;
         Some(bounds.map(|v| (v * width / 1280) as u32))
     }
@@ -497,16 +526,24 @@ impl Hud {
         }
     }
 
-    fn performance(&mut self, f: &mut Frame) {
-        // Keep the complete 510 px controller/touch panel on the left.
-        let height = if self.results.is_some() {
+    fn panel_height(&self) -> usize {
+        if self.results.is_some() {
             652
         } else if self.cpu_line.is_some() {
             587
         } else {
             555
-        };
-        f.fill_rect([570, 34, 674, height], [12, 12, 20, 245]);
+        }
+    }
+
+    fn performance(&mut self, f: &mut Frame) {
+        // Replace every panel pixel once. The middle is always overwritten.
+        let height = self.panel_height();
+        let border = [12, 12, 20, 245];
+        f.fill_rect([570, 34, 674, 2], border);
+        f.fill_rect([570, 36, 2, height - 4], border);
+        f.fill_rect([1242, 36, 2, height - 4], border);
+        f.fill_rect([570, 32 + height, 674, 2], border);
         f.fill_rect([572, 36, 670, height - 4], [30, 29, 43, 248]);
         let m = self.sample;
         let s = m.snapshot;
@@ -787,14 +824,13 @@ impl Hud {
             .draw(f, [596, 550, 128], "Fresh gaps", 18, MUTED, false);
         self.labels
             .draw(f, [596, 570, 128], "last 240", 14, MUTED, false);
-        self.labels.draw(
-            f,
-            [1084, 550, 132],
-            &format!("0–{:.0} ms", 3000.0 / self.target_fps as f32),
-            17,
-            MUTED,
-            true,
-        );
+        let top = format!("{:.0}", fresh::ceiling_ms(self.target_fps));
+        self.labels.draw(f, [1086, 543, 36], &top, 14, MUTED, false);
+        self.labels.draw(f, [1086, 573, 36], "0", 14, MUTED, false);
+        let gap = self.fresh.latest_gap();
+        let size = if gap.len() > 8 { 16 } else { 20 };
+        self.labels
+            .draw(f, [1117, 552, 99], &gap, size, GREEN, true);
         graph::panel(f, 540, 44);
         graph::line(
             f,
@@ -817,6 +853,42 @@ mod tests {
     use artemis_settings::Settings;
 
     include!("hud/upload_profile.rs");
+
+    #[test]
+    fn fresh_graph_and_readout_follow_the_dashboard_tick() {
+        use std::time::Duration;
+        let overlay = menu();
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut hud = Hud::default();
+            let mut frame = Frame::new(mode);
+            hud.observe(0, &Metrics::default());
+            assert!(hud.update(mode, &overlay, 0));
+            hud.fresh(Duration::ZERO, None, None, [0; 3]);
+            hud.draw(Some(&mut frame));
+            for i in 1..=240 {
+                hud.fresh(Duration::from_micros(i * 16_667), None, None, [0; 3]);
+            }
+            hud.observe(249, &Metrics::default());
+            assert!(!hud.update(mode, &overlay, 0));
+            hud.observe(250, &Metrics::default());
+            assert!(hud.update(mode, &overlay, 0));
+            hud.draw(Some(&mut frame));
+            let width = mode.dimensions().0;
+            let scale = |v| v * width / 1280;
+            let has_ink = |x, y, w, h| {
+                (scale(y)..scale(y + h)).any(|row| {
+                    frame.rgba().as_chunks::<4>().0
+                        [row * width + scale(x)..row * width + scale(x + w)]
+                        .iter()
+                        .any(|p| p[1] > 100)
+                })
+            };
+            assert!(has_ink(1086, 543, 36, 14));
+            assert!(has_ink(1086, 573, 36, 14));
+            assert!(has_ink(1117, 552, 99, 20));
+            assert!(!hud.update(mode, &overlay, 0));
+        }
+    }
 
     fn menu() -> Overlay {
         let mut settings = Settings::default();
@@ -1180,7 +1252,11 @@ mod tests {
 
             hud.raw_mouse(Some(MouseCapture::Unsupported));
             assert!(hud.update(mode, &overlay, 0));
-            assert!(hud.standalone_region().is_none());
+            let scale = |p| p * width / 1280;
+            assert_eq!(
+                hud.standalone_region().unwrap().map(|p| p as usize),
+                [430, 12, 420, 696].map(scale)
+            );
             hud.draw(None).unwrap();
             // The mouse notice lasts longer than the network warning.
             hud.observe(8500, &Metrics::default());
@@ -1190,8 +1266,8 @@ mod tests {
     }
 
     #[test]
-    fn notices_with_other_content_use_the_full_layer() {
-        for action in [Action::ShowFps, Action::Debug, Action::Logs] {
+    fn menus_debug_and_logs_keep_the_full_layer() {
+        for action in [Action::Debug, Action::Logs] {
             let mut overlay = menu();
             let mut hud = Hud::default();
             overlay.comparison_status = ComparisonStatus::Failed;
@@ -1202,6 +1278,48 @@ mod tests {
             hud.update(Mode::Handheld, &overlay, 0);
             assert!(hud.comparison.visible());
             assert!(hud.standalone_region().is_none());
+        }
+    }
+
+    #[test]
+    fn comparison_and_fps_crop_contains_every_widget_and_clears_on_expiry() {
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut overlay = menu();
+            overlay.activate(Action::ShowFps);
+            let mut hud = Hud::default();
+            let width = mode.dimensions().0;
+            for pos in 0..9 {
+                overlay.back();
+                overlay.comparison_status = ComparisonStatus::Failed;
+                assert!(hud.update(mode, &overlay, 0));
+                let [x, y, w, h] = hud.standalone_region().unwrap().map(|v| v as usize);
+                if pos == 0 {
+                    assert_eq!([x, y, w, h], [18, 12, 802, 66].map(|v| v * width / 1280));
+                }
+                let px = hud.draw(None).unwrap().rgba().as_chunks::<4>().0;
+                let mut visible = 0;
+                for (i, p) in px.iter().enumerate().filter(|(_, p)| p[3] != 0) {
+                    assert!(
+                        (x..x + w).contains(&(i % width)) && (y..y + h).contains(&(i / width)),
+                        "{pos} {i} {p:?}"
+                    );
+                    visible += 1;
+                }
+                assert_eq!(
+                    visible,
+                    (244 * 60 + 360 * 62) * width * width / (1280 * 1280)
+                );
+                overlay.comparison_status = ComparisonStatus::Idle;
+                assert!(hud.update(mode, &overlay, 0));
+                assert_eq!(
+                    hud.standalone_region().unwrap().map(|v| v as usize),
+                    Badge::bounds(pos).map(|v| v * width / 1280)
+                );
+                hud.draw(None).unwrap();
+                overlay.show(Page::Quick);
+                overlay.select_tab(Page::Performance);
+                overlay.activate(Action::FpsPosition);
+            }
         }
     }
 

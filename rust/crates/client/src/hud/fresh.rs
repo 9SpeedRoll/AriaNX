@@ -4,6 +4,11 @@ use std::{collections::VecDeque, time::Duration};
 
 pub(super) const WINDOW: usize = 240;
 
+// Three nominal frame periods fill the chart at every source rate.
+pub(super) fn ceiling_ms(fps: i32) -> f32 {
+    3000.0 / fps.max(1) as f32
+}
+
 struct Sample {
     pipeline: Option<u64>,
     estimate: Option<u64>,
@@ -102,9 +107,19 @@ impl History {
     }
 
     pub(super) fn levels(&self, fps: i32) -> impl ExactSizeIterator<Item = f32> + '_ {
+        let top = ceiling_ms(fps) * 1000.;
         self.frames
             .iter()
-            .map(move |f| (f.gap.unwrap_or(0) as f32 * fps as f32 / 3_000_000.).min(1.))
+            .map(move |f| (f.gap.unwrap_or(0) as f32 / top).min(1.))
+    }
+
+    // Display the last point at dashboard refresh time. The graph clips
+    // stalls to its ceiling, but the number must keep the actual interval.
+    pub(super) fn latest_gap(&self) -> String {
+        self.frames
+            .back()
+            .and_then(|s| s.gap)
+            .map_or_else(|| "–".into(), |us| format!("{:.1} ms", us as f64 / 1000.))
     }
 
     // Only called for visible HUD refreshes, outside the decoder lock.
@@ -164,6 +179,21 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_gap_is_the_latest_unclipped_interval() {
+        let mut hud = Hud::default();
+        assert_eq!(ceiling_ms(60), 50.);
+        assert_eq!(ceiling_ms(30), 100.);
+        assert_eq!(hud.fresh.latest_gap(), "–");
+        hud.fresh(Duration::ZERO, None, None, [0; 3]);
+        assert_eq!(hud.fresh.latest_gap(), "–");
+        hud.fresh(Duration::from_micros(16_667), None, None, [0; 3]);
+        assert_eq!(hud.fresh.latest_gap(), "16.7 ms");
+        hud.fresh(Duration::from_micros(91_667), None, None, [0; 3]);
+        assert_eq!(hud.fresh.latest_gap(), "75.0 ms");
+        assert_eq!(hud.fresh.levels(60).last(), Some(1.0));
+        assert_eq!(hud.fresh.levels(30).last(), Some(0.75));
+    }
     #[test]
     fn samples_pair_costs_before_percentiles_and_keep_missing_coverage() {
         let mut hud = Hud::default();

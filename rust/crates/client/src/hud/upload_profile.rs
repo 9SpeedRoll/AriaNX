@@ -1,4 +1,78 @@
 // Exercise the real HUD invalidation and crop decisions without a GPU.
+fn dashboard_page(reading: usize, selection: usize) -> artemis_display::Page {
+    let mut page =
+        artemis_display::Page::rows("Performance", (0..24).map(|n| format!("Reading {n}")));
+    page.layout = artemis_display::Layout::Overlay;
+    page.rows[0].disabled = true;
+    page.rows[0].detail = format!("{reading} ms");
+    page.selected = selection;
+    page
+}
+
+#[test]
+fn live_dashboard_matches_full_redraw_on_scroll_resize_and_panel_changes() {
+    let overlay = menu();
+    let mut hud = Hud::default();
+    let mut layer = crate::layer::Layer::default();
+    let mut reference = crate::layer::Layer::default();
+    let mut t = 0;
+    for mode in [Mode::Handheld, Mode::Docked] {
+        for (step, selected) in [23, 23, 23, 23, 1, 1, 2, 23].into_iter().enumerate() {
+            hud.cpu_line = (step == 2).then(|| "CPU: 1020 MHz".into());
+            let mut metrics = Metrics::default();
+            metrics.snapshot.render.rendered_fps = (60 - step) as f64;
+            hud.observe(t, &metrics);
+            t += 250;
+            assert!(hud.update(mode, &overlay, 0));
+            let page = dashboard_page(step, selected);
+            assert_eq!(page.visible_rows().contains(&0), selected < 3);
+            layer.update(mode, Some(page));
+            reference.update(mode, Some(dashboard_page(step, selected)));
+            let result = hud.draw_layer(&mut layer).unwrap().rgba().to_vec();
+            let expected = hud.draw(reference.draw()).unwrap().rgba();
+            assert!(result == expected, "dashboard mismatch at step {step}");
+        }
+        layer.reset();
+        assert!(hud.draw_layer(&mut layer).is_none());
+    }
+}
+
+#[test]
+#[ignore = "Windows CPU dashboard paint, run alone in release mode"]
+fn dashboard_paint_cost() {
+    use std::time::Instant;
+    let overlay = menu();
+    let mut hud = Hud::default();
+    for mode in [Mode::Handheld, Mode::Docked] {
+        let mut full = crate::layer::Layer::default();
+        let mut cached = crate::layer::Layer::default();
+        let mut samples = [vec![], vec![]];
+        for i in 0..264 {
+            hud.observe(i as u64 * 250, &Metrics::default());
+            hud.update(mode, &overlay, 0);
+            for j in [i % 2, 1 - i % 2] {
+                let page = dashboard_page(i, 23);
+                let start = Instant::now();
+                let f = if j == 0 {
+                    full.update(mode, Some(page));
+                    hud.draw(full.draw())
+                } else {
+                    cached.update(mode, Some(page));
+                    hud.draw_layer(&mut cached)
+                };
+                std::hint::black_box(f.unwrap().rgba());
+                if i >= 24 {
+                    samples[j].push(start.elapsed().as_secs_f64() * 1000.);
+                }
+            }
+        }
+        for (name, group) in ["full", "cached"].into_iter().zip(samples) {
+            let d = artemis_benchmark::Distribution::summarize(group);
+            println!("{mode:?} {name} mean/p99 ms {:.4}/{:.4}", d.mean, d.p99);
+        }
+    }
+}
+
 #[test]
 #[ignore = "set ARTEMIS_HUD_CAPTURE to a Compare 4 JSON file"]
 fn compare_upload_profile() {

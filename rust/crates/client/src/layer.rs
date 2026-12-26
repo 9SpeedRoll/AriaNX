@@ -29,6 +29,7 @@ pub(crate) struct Layer {
     frame: Option<Frame>,
     current: Option<Page>,
     mode: Mode,
+    dashboard_height: Option<usize>,
 }
 
 fn same(a: &Page, b: &Page, ignore_readings: bool) -> bool {
@@ -66,6 +67,7 @@ impl Layer {
 
     pub fn reset(&mut self) {
         self.current = None;
+        self.dashboard_height = None;
     }
 
     /// Returns true if a previous overlay must be cleared or a new one drawn.
@@ -79,6 +81,24 @@ impl Layer {
         {
             return false;
         }
+        // The live readings may change above the scrolled controls. Keep
+        // the menu pixels only when every visible detail is unchanged.
+        if self.dashboard_height.is_some() {
+            let same_menu = self.mode == mode
+                && self.readings_only(next.as_ref())
+                && self
+                    .current
+                    .as_ref()
+                    .zip(next.as_ref())
+                    .is_some_and(|(a, b)| {
+                        a.visible_rows() == b.visible_rows()
+                            && a.visible_rows()
+                                .all(|i| a.rows[i].detail == b.rows[i].detail)
+                    });
+            if !same_menu {
+                self.dashboard_height = None;
+            }
+        }
         self.mode = mode;
         self.current = next;
         true
@@ -88,7 +108,18 @@ impl Layer {
         self.current.as_ref()
     }
 
+    /// The live dashboard replaces its whole rectangle with straight RGBA.
+    /// Reuse the surrounding menu until the viewport or panel shape changes.
+    pub fn dashboard(&mut self, height: usize) -> Option<&mut Frame> {
+        if self.dashboard_height != Some(height) {
+            self.draw()?;
+            self.dashboard_height = Some(height);
+        }
+        self.frame.as_mut()
+    }
+
     pub fn draw(&mut self) -> Option<&mut Frame> {
+        self.dashboard_height = None;
         let page = self.current.as_ref()?;
         if self.frame.as_ref().is_none_or(|f| f.mode() != self.mode) {
             self.frame = Some(Frame::new(self.mode));
