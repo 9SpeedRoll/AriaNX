@@ -1,5 +1,7 @@
 # Aria Link for Windows
 
+**Alpha 20 is for in-house testing only.** The Switch uses [1209:0002](https://pid.codes/1209/0002/), a shared USB test ID. Keep the NRO and Windows ZIP inside the test team. Confirm the device name and the cable connection before changing any driver.
+
 **The portable Windows x64 ZIP is the default Aria Link release.** Use the ZIP that matches your USB-enabled AriaNX build. Check the enclosed `VERSION` file. Extract the entire folder and start `aria-link.exe`. Keep `aria-link-usb.exe` and the runtime DLL beside it. The helper starts and stops with Aria Link.
 
 ## Connect the Switch

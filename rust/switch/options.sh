@@ -1,5 +1,22 @@
 #!/usr/bin/env bash
 # Sourced by package.sh and archive.sh before starting any SDK or network work.
+check_private_usb_version() {
+    # Shared pid.codes IDs are non-unique. Never distribute devices using them.
+    # An in-house alpha must opt in again for each version. NCM stays local.
+    local version=$1
+    if [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+\.test\.[0-9]+$ ]]; then
+        return 0
+    fi
+    if [[ ${ARTEMIS_SWITCH_USB_BULK:-0} == 1 &&
+          $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ &&
+          ${ARTEMIS_SWITCH_USB_PRIVATE_ALPHA:-} == "$version" ]]; then
+        echo "Private Aria Link alpha only ($version). USB 1209:0002 is a shared test ID." >&2
+        return 0
+    fi
+    echo "USB test IDs require a local test version or an explicit in-house bulk alpha" >&2
+    return 1
+}
+
 switch_options() {
     local media_default=$1 flag
     shift
