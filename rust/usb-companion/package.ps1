@@ -1,10 +1,12 @@
 #Requires -Version 7.0
-# Build the two independent Cargo workspaces, then verify the exact ZIP we ship.
+# Build once, then package the same verified payload for portable and installed use.
 [CmdletBinding()]
 param(
     [string]$Version = (Get-Content -Raw -LiteralPath "$PSScriptRoot/../VERSION").Trim(),
     [string]$OutputDirectory = "$PSScriptRoot/../../dist",
-    [switch]$Offline
+    [switch]$Offline,
+    [string]$MakeNSIS,
+    [switch]$PortableOnly
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run the Windows x64 portable build on Windows.' }
@@ -13,10 +15,30 @@ if ($Version -notmatch '^\d+\.\d+\.\d+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$') {
 }
 $rust = Split-Path -Parent $PSScriptRoot
 $output = [IO.Path]::GetFullPath($OutputDirectory, $PWD.Path)
-$name = "Aria-Link-$Version-Windows-x64-portable.zip"
-$archive = Join-Path $output $name
-if ((Test-Path -LiteralPath $archive) -or (Test-Path -LiteralPath "$archive.sha256")) {
-    throw "Release already exists. Use -OutputDirectory to keep the previous build. $archive"
+$stem = "Aria-Link-$Version-Windows-x64"
+$name = "$stem-portable.zip"
+$artifacts = @($name, "$name.sha256")
+if (!$PortableOnly) {
+    $artifacts += @("$stem-Setup.exe", "$stem-Setup.exe.sha256")
+}
+foreach ($file in $artifacts) {
+    if (Test-Path -LiteralPath (Join-Path $output $file)) {
+        throw "Release file already exists. Use another -OutputDirectory to keep the previous build. $file"
+    }
+}
+if (!$PortableOnly) {
+    if (!$MakeNSIS) {
+        $MakeNSIS = Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty Source
+        if (!$MakeNSIS) {
+            $MakeNSIS = @("${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+                "$rust/../dist/aria-installer-tools/nsis-3.13/makensis.exe") |
+                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+        }
+    }
+    if (!$MakeNSIS) { throw 'Install NSIS 3.13 or specify -MakeNSIS. Use -PortableOnly for a local ZIP.' }
+    $MakeNSIS = Get-Command -CommandType Application -Name $MakeNSIS -ErrorAction Stop |
+        Select-Object -First 1 -ExpandProperty Source
 }
 
 function Build-AriaBinary([string]$Project, [string]$Binary) {
@@ -102,9 +124,27 @@ try {
     Test-AriaBinary $unpacked 'aria-link.exe'
     $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content -LiteralPath "$zip.sha256" -Value "$digest  $name" -Encoding ascii
-    Move-Item -LiteralPath $zip -Destination $archive
-    Move-Item -LiteralPath "$zip.sha256" -Destination "$archive.sha256"
-    Write-Output $archive, "$archive.sha256"
+    if (!$PortableOnly) {
+        # Installer verification runs in isolation before either format leaves staging.
+        & "$PSScriptRoot/installer.ps1" -Version $Version -Directory $work -MakeNSIS $MakeNSIS |
+            ForEach-Object { Write-Verbose $_ }
+    }
+    foreach ($file in $artifacts) {
+        $source = Join-Path $work $file
+        if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing release file $file." }
+        if ($file.EndsWith('.sha256')) {
+            $binary = $file.Substring(0, $file.Length - '.sha256'.Length)
+            $actual = (Get-FileHash -LiteralPath "$work/$binary").Hash.ToLowerInvariant()
+            if ((Get-Content -LiteralPath $source -Raw).Trim() -cne "$actual  $binary") {
+                throw "Checksum mismatch for $binary."
+            }
+        }
+    }
+    foreach ($file in $artifacts) {
+        $destination = Join-Path $output $file
+        [IO.File]::Move((Join-Path $work $file), $destination)
+        Write-Output $destination
+    }
 } finally {
     # Remove only our new, private staging directory after checking its parent.
     $resolved = (Resolve-Path -LiteralPath $work).Path

@@ -1,5 +1,5 @@
 #Requires -Version 7.0
-# Optional second step. The portable ZIP remains the default release.
+# Called by package.ps1. Can also build setup from an existing verified portable ZIP.
 [CmdletBinding()]
 param(
     [string]$Version = (Get-Content -Raw -LiteralPath "$PSScriptRoot/../VERSION").Trim(),
@@ -12,7 +12,8 @@ if ($Version -cnotmatch '^(\d+)\.(\d+)\.(\d+)(?:-alpha\.(\d+)(?:\.test\.\d+)?)?$
     throw 'Use the full AriaNX version from rust/VERSION.'
 }
 $numeric = [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4])
-$compiler = (Get-Command -CommandType Application -Name $MakeNSIS -ErrorAction Stop).Source
+$compiler = Get-Command -CommandType Application -Name $MakeNSIS -ErrorAction Stop |
+    Select-Object -First 1 -ExpandProperty Source
 $root = (Resolve-Path -LiteralPath $Directory).Path
 $stem = "Aria-Link-$Version-Windows-x64"
 $archive = Join-Path $root "$stem-portable.zip"

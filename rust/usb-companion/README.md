@@ -38,9 +38,9 @@ Starting with Alpha 19 test 3, you can install a second copy of the same NRO at 
 
 Only use `.\aria-link.exe --ncm` to reproduce CDC-NCM discovery with the old Ethernet probe. It expects the PC adapter at `192.168.247.2/30` and exchanges a UDP offer and acknowledgment with `192.168.247.1:49371`. This mode checks discovery only. Leave off `--ncm` for direct USB streaming.
 
-## Package the portable release
+## Build both Windows packages
 
-For every USB streaming release, build both the Switch NRO and this portable ZIP from the same source revision. Use Windows x64 with PowerShell 7, stable Rust MSVC, Visual Studio C++ Build Tools with the x64 redistributable, and a graphical session for the hidden smoke test. From the repository root, run
+For each USB streaming release, build the Switch NRO and both Windows packages from the same source revision. Use Windows x64 with PowerShell 7, stable Rust MSVC, Visual Studio C++ Build Tools with the x64 redistributable, [NSIS 3.13](https://nsis.sourceforge.io/Download/) and a graphical session for the hidden smoke test. From the repository root, run
 
 ```powershell
 pwsh -File rust/usb-companion/package.ps1
@@ -48,7 +48,9 @@ pwsh -File rust/usb-companion/package.ps1
 
 The script defaults to `rust/VERSION`. It builds the GPUI app and USB helper in their own Cargo workspaces with `--release --locked`. It packages the helper as `aria-link-usb.exe` alongside the app, app-local Visual C++ runtime, diagnostic launcher, README, licenses, `VERSION` and `SHA256SUMS`. It extracts the finished archive, verifies every file and runs both executables with `--smoke` and a restricted DLL search path. These checks do not use a Switch or verify a live stream.
 
-Publish `dist/Aria-Link-<version>-Windows-x64-portable.zip` and its `.zip.sha256` sidecar alongside the matching NRO. The script only creates local artifacts. Keep private `.test.*` packages local and reserve the shared USB ID for private testing.
+The same command builds the unsigned installer from that verified ZIP. It checks installation, an upgrade with a locked helper, a normal upgrade, both executables and uninstallation in an isolated folder. Only after both packages pass does it write the release files to `dist`. Publish the **portable ZIP** (recommended), **Setup.exe**, and their two `.sha256` files alongside the matching NRO. Keep private `.test.*` packages local.
+
+Setup compilation uses `makensis.exe` from PATH, the standard NSIS installation folder or `dist/aria-installer-tools/nsis-3.13`. Pass `-MakeNSIS C:\Tools\nsis-3.13\makensis.exe` to choose a specific compiler. For a local ZIP without NSIS, use `-PortableOnly`.
 
 For a private NRO built with a version override, pass that exact version. Add `-Offline` when both workspaces' dependencies are cached. Use a new `-OutputDirectory` to preserve an earlier package.
 
@@ -60,16 +62,16 @@ Keep the GPUI shader override in `Cargo.toml` so developer builds also run witho
 
 Windows builds embed `aria-link.ico` in the executable. The icon uses Aria’s [desktop mark](src/icons.rs) and [theme](src/theme.rs) at ten sizes from 16 to 256 pixels. Keep resource ID 1 in `aria-link.rc` so GPUI loads it for the window and taskbar. The portable smoke test checks the hidden window’s class icon. The ZIP needs no separate icon file.
 
-## Optional Windows installer
+## Using Windows Setup
 
-The portable ZIP remains the default. For a Start menu shortcut and removal through **Settings → Apps → Installed apps**, run **Aria-Link-<version>-Windows-x64-Setup.exe**. Setup installs for the current account under `%LOCALAPPDATA%\Programs\Aria Link` and launches the app. It leaves the USB driver, startup settings and any separate portable copy alone.
+The portable ZIP remains the default. For a Start menu shortcut and removal through **Settings → Apps → Installed apps**, run `Aria-Link-<version>-Windows-x64-Setup.exe`. Setup installs for the current account under `%LOCALAPPDATA%\Programs\Aria Link` and launches the app. It leaves the USB driver, startup settings and any separate portable copy alone.
 
 Close Aria Link before installing a newer version. Run the new setup to upgrade in place. Add `/S` for silent installation without launching the app. There is no background updater.
 
-To build setup, first run the portable packaging command above. With [NSIS](https://nsis.sourceforge.io/Download/) 3.13 on PATH, run
+To add setup to an earlier release without rebuilding its ZIP, place the original ZIP and checksum in the same directory and run
 
 ```powershell
-pwsh -File rust/usb-companion/installer.ps1
+pwsh -File rust/usb-companion/installer.ps1 -Directory dist -Version 2.0.0-alpha.20
 ```
 
-Use `-MakeNSIS C:\Tools\nsis-3.13\makensis.exe` for a portable compiler. Use `-Directory` to point to a different folder containing the ZIP and its checksum. The script verifies the archive, version and payload, tests an isolated installation and writes the optional unsigned setup EXE and SHA-256 file beside the ZIP. Building the installer does not publish it.
+For this standalone command, put NSIS on PATH or pass `-MakeNSIS`. Building the installer does not publish it.
