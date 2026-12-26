@@ -28,6 +28,16 @@ static bool retire(Video *v) {
     return retire_slot(v, &v->slots[1 - v->last]) && retire_slot(v, &v->slots[v->last]);
 }
 
+bool ar_video_pending_post(const Video *v) {
+    return v->post[0].memory.handle && v->slots[v->last].pending;
+}
+
+// Smooth can hold a queued frame. Finish only the previous shared work,
+// without acquiring a swapchain image or changing the next command slot.
+bool ar_video_retire_post(Video *v) {
+    return !ar_video_pending_post(v) || retire(v);
+}
+
 static bool acquire(Video *v) {
     if (v->acquired >= 0) return true;
     const uint64_t start = armGetSystemTick();
@@ -57,7 +67,7 @@ bool ar_video_prepare(Video *v, bool overlap, bool early_post) {
     // even on the transition back to direct video. Finish that wait here
     // so the owner can drain decodes again before choosing a picture.
     // Keep the submit-time checks for changed plans, pools and stale draws.
-    if (early_post && overlap && v->post[0].memory.handle && v->slots[v->last].pending)
+    if (early_post && overlap && ar_video_pending_post(v))
         return retire_slot(v, &v->slots[v->last]);
     return true;
 }

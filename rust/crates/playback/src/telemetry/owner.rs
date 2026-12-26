@@ -586,6 +586,23 @@ impl Player {
         self.schedule_gameplay(Platform::current(), Some(&mut prepare), previous)
     }
 
+    /// A pending shared target can also be retired on a path that normally
+    /// acquires after selection. A true second callback argument permits only
+    /// that retirement, never an early image reservation.
+    pub fn pump_gameplay_with_post(
+        &mut self,
+        previous: Option<&ScheduledFrame>,
+        pending_post: bool,
+        mut prepare: impl FnMut(&Frame, bool) -> bool,
+    ) -> Result<Option<ScheduledFrame>, Error> {
+        self.schedule_with_post(
+            Platform::current(),
+            Some(&mut prepare),
+            previous,
+            pending_post,
+        )
+    }
+
     /// Capture every picture handed to the owner, including later pacing skips.
     /// Drain on metrics ticks. Native Switch timings travel with the frame.
     pub fn comparison_trace(&mut self, target: Option<&mut Vec<DecodeRow>>) {
@@ -697,6 +714,21 @@ impl Player {
         prepare: Option<&mut dyn FnMut(&Frame) -> bool>,
         previous: Option<&ScheduledFrame>,
     ) -> Result<Option<ScheduledFrame>, Error> {
+        match prepare {
+            Some(f) => {
+                self.schedule_with_post(platform, Some(&mut |frame, _| f(frame)), previous, false)
+            }
+            None => self.schedule_with_post(platform, None, previous, false),
+        }
+    }
+
+    fn schedule_with_post(
+        &mut self,
+        platform: Platform,
+        prepare: Option<&mut dyn FnMut(&Frame, bool) -> bool>,
+        previous: Option<&ScheduledFrame>,
+        pending_post: bool,
+    ) -> Result<Option<ScheduledFrame>, Error> {
         let starting = self.drain_ready()?;
         let mut now = self.owner.epoch.elapsed();
         if !self.is_live() {
@@ -704,11 +736,21 @@ impl Player {
             return Ok(None);
         }
         let mut regular_start = None;
+        let shared = pending_post
+            && platform == Platform::Switch
+            && previous.is_some_and(|p| {
+                self.can_redraw(p)
+                    && self
+                        .owner
+                        .queue
+                        .as_ref()
+                        .is_some_and(|q| q.generation == p.generation)
+            });
         if let Some(prepare) = prepare.filter(|_| {
             self.worker.is_some()
                 && self.owner.queue.as_ref().is_some_and(|q| {
                     if platform == Platform::Switch {
-                        matches!(q.source_fps, 30 | 60)
+                        shared || matches!(q.source_fps, 30 | 60)
                     } else {
                         q.desktop_wake
                     }
@@ -717,21 +759,23 @@ impl Player {
             // A matching hint permits only preparation. draw_due below still
             // enforces the paced preset deadlines after the second poll.
             let candidate = self.owner.queue.as_ref().and_then(|q| {
+                let mixed = !matches!(q.source_fps, 30 | 60);
                 if let Some((frame, _)) = q.frames.newest() {
-                    // Adaptive can hold a queued picture. Keep acquisition
-                    // after selection in that case, as before.
-                    if self.owner.pacing.policy().uses_credit() {
-                        return None;
+                    // Adaptive can intentionally hold this picture. Mixed
+                    // rates keep their existing acquisition timing too.
+                    if self.owner.pacing.policy().uses_credit() || mixed {
+                        return (shared && now >= self.owner.picture_due())
+                            .then_some((frame, true));
                     }
                     if now >= self.owner.picture_due() {
-                        return Some(frame);
+                        return Some((frame, false));
                     }
                     // The Switch client supplies a retained picture only
                     // while gameplay input runs independently of GPU waits.
                     return (now >= self.owner.prepare_due(platform)
                         && previous
                             .is_some_and(|p| p.generation == q.generation && self.can_redraw(p)))
-                    .then_some(frame);
+                    .then_some((frame, false));
                 }
                 previous
                     .filter(|p| {
@@ -740,10 +784,10 @@ impl Player {
                             && q.generation == p.generation
                             && self.can_redraw(p)
                     })
-                    .map(|p| &p.frame)
+                    .map(|p| (&p.frame, mixed))
             });
-            if let Some(frame) = candidate {
-                if !prepare(frame) {
+            if let Some((frame, fence_only)) = candidate {
+                if !prepare(frame, fence_only) {
                     return Ok(None);
                 }
                 if cfg!(feature = "switch-queued-prep")
@@ -1078,6 +1122,67 @@ mod tests {
                 assert_eq!(player.owner.totals().depth, 1);
             } else {
                 assert_eq!(fresh.unwrap().frame.pts(), Some(200));
+            }
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn switch_shared_wait_preserves_selection_policy_at_every_rate() {
+        let bytes = include_bytes!("../../../decoder/tests/data/test.h264");
+        for mode in [
+            Pacing::Extreme,
+            Pacing::LowLatency,
+            Pacing::Balanced,
+            Pacing::Adaptive,
+        ] {
+            for fps in [30, 45, 60, 144] {
+                let (tx, rx) = crate::switch_channel(3).unwrap();
+                let mut player = Player::threaded(
+                    rx,
+                    crate::Options {
+                        threads: 1,
+                        low_delay: false,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                player.set_pacing(Pacing::Extreme, 60);
+                assert!(tx.configure(artemis_stream::H264, 32, 24, fps as i32));
+                tx.begin();
+                assert!(tx.enqueue(1, true, 100, [&bytes[..486]].into_iter()));
+                assert!(tx.enqueue(2, false, 300, [&bytes[486..575]].into_iter()));
+                player.wait_on_platform(Duration::from_secs(2), Platform::Switch);
+                let previous = player.schedule(Platform::Switch, None).unwrap().unwrap();
+                player.owner.pacing = mode;
+                player.owner.queue.as_mut().unwrap().frames = FrameQueue::new(3, fps, mode);
+                assert!(tx.enqueue(3, false, 200, [&bytes[575..]].into_iter()));
+                player.wait_on_platform(Duration::from_secs(2), Platform::Switch);
+                player.owner.next = Duration::ZERO;
+                let mut called = false;
+                let frame = player
+                    .schedule_with_post(
+                        Platform::Switch,
+                        Some(&mut |candidate, fence_only| {
+                            assert_eq!(candidate.pts(), Some(200));
+                            assert_eq!(
+                                fence_only,
+                                mode == Pacing::Adaptive || !matches!(fps, 30 | 60)
+                            );
+                            called = true;
+                            true
+                        }),
+                        Some(&previous),
+                        true,
+                    )
+                    .unwrap();
+                assert!(called, "{mode:?} at {fps}");
+                if mode == Pacing::Adaptive {
+                    assert!(frame.is_none());
+                    assert_eq!(player.owner.totals().depth, 1);
+                } else {
+                    assert_eq!(frame.unwrap().frame.pts(), Some(200));
+                }
             }
         }
     }

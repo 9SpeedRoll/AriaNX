@@ -117,39 +117,50 @@ impl Video {
             .retained
             .as_ref()
             .filter(|_| input_lent && !menu.visible());
-        let early_post = cfg!(feature = "switch-early-post-fence")
-            && pacing == Pacing::Extreme
-            && p.fps == 60
-            && previous.is_some();
-        let result = self.player.pump_gameplay(previous, |frame| {
-            // Don't start potentially blocking display work just before a
-            // controller read. Leave the refresh slot open until that read.
-            if let Some(deadline) = input_due.filter(|t| {
-                t.saturating_duration_since(Instant::now()) <= Duration::from_micros(750)
-            }) {
-                defer = Some(deadline);
-                return false;
-            }
-            let Some((display, size, current)) = self.display.as_mut() else {
-                return true;
-            };
-            if *current != output || *size != Size::new(frame.width() as i32, frame.height() as i32)
-            {
-                return true;
-            }
-            interrupted = before_present(lane.applet(crate::lifecycle::poll), || {
-                connection.can_present()
-            });
-            if interrupted.is_some() {
-                return false;
-            }
-            draw_start = self.measure.then(Instant::now);
-            self.watch.mark(Step::Prepare);
-            failed = display
-                .prepare_for_selection(cfg!(feature = "switch-gpu-overlap"), early_post)
-                .is_err();
-            !failed
-        });
+        let early_post = cfg!(all(
+            feature = "switch-early-post-fence",
+            feature = "switch-gpu-overlap"
+        )) && previous.is_some()
+            && self
+                .display
+                .as_ref()
+                .is_some_and(|(display, _, _)| display.pending_post());
+        let result =
+            self.player
+                .pump_gameplay_with_post(previous, early_post, |frame, fence_only| {
+                    // Don't start potentially blocking display work just before a
+                    // controller read. Leave the refresh slot open until that read.
+                    if let Some(deadline) = input_due.filter(|t| {
+                        t.saturating_duration_since(Instant::now()) <= Duration::from_micros(750)
+                    }) {
+                        defer = Some(deadline);
+                        return false;
+                    }
+                    let Some((display, size, current)) = self.display.as_mut() else {
+                        return true;
+                    };
+                    if *current != output
+                        || *size != Size::new(frame.width() as i32, frame.height() as i32)
+                    {
+                        return true;
+                    }
+                    interrupted = before_present(lane.applet(crate::lifecycle::poll), || {
+                        connection.can_present()
+                    });
+                    if interrupted.is_some() {
+                        return false;
+                    }
+                    draw_start = self.measure.then(Instant::now);
+                    self.watch.mark(Step::Prepare);
+                    failed = if fence_only {
+                        display.retire_post()
+                    } else {
+                        display
+                            .prepare_for_selection(cfg!(feature = "switch-gpu-overlap"), early_post)
+                    }
+                    .is_err();
+                    !failed
+                });
         if failed {
             return Err("Video display preparation failed".into());
         }

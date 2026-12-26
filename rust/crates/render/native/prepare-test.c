@@ -179,6 +179,20 @@ int main(void) {
     incorrect_ownership();
 #endif
     delayed_release();
+    // Smooth and mixed rates may only retire, even if a draw will be held.
+    Video paced = {0};
+    submit(&paced, 0);
+    unsigned before = acquisitions;
+    assert(!ar_video_pending_post(&paced) && ar_video_retire_post(&paced));
+    assert(paced.slots[0].pending);
+    paced.post[0].memory.handle = &paced;
+    assert(ar_video_pending_post(&paced));
+    timeout = true;
+    assert(!ar_video_retire_post(&paced) && paced.slots[0].held);
+    timeout = false;
+    assert(ar_video_retire_post(&paced) && !ar_video_pending_post(&paced));
+    assert(ar_video_retire_post(&paced) && !paced.work && paced.acquired == -1);
+    assert(before == acquisitions && allocated == released);
     for (unsigned mode = 0; mode < 5; ++mode) {
         Video v = {0};
         bool overlap = mode != 3, early = mode != 0;

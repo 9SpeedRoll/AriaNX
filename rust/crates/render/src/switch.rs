@@ -113,6 +113,8 @@ mod ffi {
         ) -> i32;
         pub fn ar_video_mapping(frame: *const c_void, mapping: *mut Mapping) -> bool;
         pub fn ar_video_prepare(handle: *mut c_void, overlap: bool, early_post: bool) -> bool;
+        pub fn ar_video_pending_post(handle: *const c_void) -> bool;
+        pub fn ar_video_retire_post(handle: *mut c_void) -> bool;
         pub fn ar_video_present_nvtegra(
             handle: *mut c_void,
             frame: *const c_void,
@@ -245,6 +247,21 @@ impl Renderer {
     /// An interrupted draw can reuse the reservation until submit or close.
     pub fn prepare_frame(&mut self, overlap: bool) -> Result<(), Error> {
         self.prepare_for_selection(overlap, false)
+    }
+
+    pub fn pending_post(&self) -> bool {
+        // SAFETY: only reads main-thread slot metadata. No GPU polling.
+        !self.failed && unsafe { ffi::ar_video_pending_post(self.handle.as_ptr()) }
+    }
+
+    /// Leave image acquisition after selection for paced holds and mixed rates.
+    pub fn retire_post(&mut self) -> Result<(), Error> {
+        // SAFETY: same exclusive owner and quarantine rule as prepare_frame.
+        if self.failed || !unsafe { ffi::ar_video_retire_post(self.handle.as_ptr()) } {
+            self.failed = true;
+            return Err(Error::Device);
+        }
+        Ok(())
     }
 
     /// Optionally finish the existing shared post-process fence before
@@ -603,6 +620,15 @@ mod ffi {
         !FAIL.load(SeqCst)
     }
 
+    pub unsafe fn ar_video_pending_post(_: *const c_void) -> bool {
+        OPEN.load(SeqCst)
+    }
+
+    pub unsafe fn ar_video_retire_post(_: *mut c_void) -> bool {
+        assert!(OPEN.load(SeqCst));
+        !FAIL.load(SeqCst)
+    }
+
     pub unsafe fn ar_video_present(
         _: *mut c_void,
         _: *const u8,
@@ -639,6 +665,19 @@ mod ffi {
             (*out).direct = 1;
             (*out).submit_ns = 31_000;
         }
+    }
+
+    #[test]
+    fn failed_shared_wait_also_stops_future_preparation() {
+        let _session = SESSION.lock().unwrap();
+        FAIL.store(false, SeqCst);
+        let mut renderer = Renderer::open(Size::new(2, 2), false).unwrap();
+        assert!(renderer.pending_post());
+        FAIL.store(true, SeqCst);
+        assert_eq!(renderer.retire_post(), Err(Error::Device));
+        FAIL.store(false, SeqCst);
+        assert!(!renderer.pending_post());
+        assert_eq!(renderer.prepare_frame(true), Err(Error::Device));
     }
 
     #[test]
