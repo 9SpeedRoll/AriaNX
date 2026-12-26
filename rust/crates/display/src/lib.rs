@@ -12,6 +12,7 @@ mod switch;
 
 pub use canvas::{Art, Frame};
 pub use input::{Action, Touch};
+pub use layout::LIST_SLOTS;
 pub use render::Renderer;
 pub use scroll::Position as ScrollPosition;
 #[cfg(switch)]

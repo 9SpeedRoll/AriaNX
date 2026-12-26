@@ -256,18 +256,8 @@ impl Menu {
         true
     }
 
-    /// Keep swipe scrolling usable across groups of read-only status rows.
-    pub fn scroll_to(&mut self, index: usize) {
-        let panel = self.active();
-        if index >= panel.rows.len() {
-            return;
-        }
-        // The swipe target is the bottom edge. Keep focus on the last
-        // selectable row above it, even at a disabled tail.
-        let i = panel.rows[..=index].iter().rposition(|r| r.enabled);
-        if let Some(i) = i {
-            self.focus_row(i);
-        }
+    pub fn focused_row(&self) -> usize {
+        self.active().focus
     }
 
     pub fn select_tab(&mut self, index: usize) {

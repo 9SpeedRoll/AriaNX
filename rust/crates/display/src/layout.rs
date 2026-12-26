@@ -19,7 +19,7 @@ impl Rect {
     }
 }
 /// Rows visible at once in a list or overlay.
-pub(crate) const LIST_SLOTS: usize = 7;
+pub const LIST_SLOTS: usize = 7;
 pub(crate) const SIDEBAR_WIDTH: usize = 410;
 pub(crate) const PANEL: Rect = Rect(36, 34, 510, 652);
 pub(crate) const THIRD_ANSWER: Rect = Rect(330, 323, 620, 68);

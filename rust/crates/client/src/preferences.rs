@@ -1,7 +1,7 @@
 //! Display and console adapter for settings and per-host profile menus. All applet calls
 //! are synchronous on the application's input thread. The caller owns services.
 use crate::{control::Result, hosts::Library};
-use artemis_display::{Action, Confirmation, Page, Row};
+use artemis_display::{Action, Confirmation, Page, Row, LIST_SLOTS};
 use artemis_host_ui::ProfileAction;
 use artemis_remote::config::{parse_auth_key, WireGuardConfig};
 use artemis_ui::presentation::BUTTON_NAMES;
@@ -1004,8 +1004,23 @@ impl Preferences {
         if keys == u64::MAX {
             return Ok(Outcome::Exit);
         }
-        self.list_bottom = None;
         let mut cmd = physical_command(keys, library);
+        if self.list_bottom.is_some() && matches!(cmd, Command::Idle) {
+            return Ok(Outcome::Stay);
+        }
+        let bottom = self.list_bottom.take();
+        if let Some(last) = bottom {
+            let first = last.saturating_sub(LIST_SLOTS - 1);
+            if !(first..=last).contains(&self.menu.focused_row())
+                && !matches!(
+                    cmd,
+                    Command::Back | Command::Save | Command::Previous | Command::Next
+                )
+            {
+                // Reveal the original selection before allowing a controller edit.
+                return Ok(Outcome::Stay);
+            }
+        }
         if let Some(Dialog::Layout(editor)) = &mut self.dialog {
             // Capture one physical button before applying UI swaps or shortcuts.
             if let LayoutMode::Binding { source } = editor.mode {
@@ -1024,7 +1039,13 @@ impl Preferences {
                 cmd = Command::Delete;
             }
         }
-        self.command(cmd, library, home, applets)
+        let navigate = matches!(cmd, Command::Up | Command::Down);
+        let outcome = self.command(cmd, library, home, applets)?;
+        if navigate {
+            let row = self.menu.focused_row();
+            self.list_bottom = bottom.map(|last| last.clamp(row, row + LIST_SLOTS - 1));
+        }
+        Ok(outcome)
     }
 
     /// Feed the action emitted by artemis_display::Touch for the current page.
@@ -1045,7 +1066,7 @@ impl Preferences {
                 return Ok(Outcome::Stay);
             }
         }
-        if !matches!(action, Action::Slide(..)) {
+        if !matches!(action, Action::Slide(..) | Action::Buttons(_)) {
             self.list_bottom = None;
         }
         let cmd = match action {
@@ -1075,7 +1096,7 @@ impl Preferences {
                     Some(Dialog::Buttons(c)) => c.focus(i),
                     Some(Dialog::Layout(editor)) => editor.focus(i),
                     None if matches!(action, Action::Focus(_)) => {
-                        self.menu.scroll_to(i);
+                        // Touch reports the settled viewport edge, even for disabled rows.
                         self.list_bottom = Some(i);
                         return Ok(Outcome::Stay);
                     }
@@ -1820,6 +1841,27 @@ mod tests {
     }
 
     #[test]
+    fn swipe_keeps_visible_focus_and_controller_steps_in_place() {
+        let mut t = Test::new("swipe-focus");
+        let mut p = Preferences::profiles_at(&t.lib, 0, ProfileAction::New).unwrap();
+        t.stay(&mut p, &[DOWN, DOWN]);
+        let mut page = p.display();
+        let original = page.selected;
+        let mut touch = artemis_display::Touch::default();
+        touch.sample(&mut page, Some((590, 275)));
+        touch.sample(&mut page, Some((590, 200)));
+        let action = touch.sample(&mut page, None).unwrap();
+        assert_eq!(t.touch(&mut p, action), Outcome::Stay);
+        let visible = p.display().visible_rows();
+        assert_eq!(visible.start, 1);
+        assert!(visible.contains(&original));
+        assert_eq!(p.display().selected, original);
+        assert_eq!(t.touch(&mut p, Action::Buttons(DOWN)), Outcome::Stay);
+        assert!(p.display().selected > original);
+        assert_eq!(p.display().visible_rows(), visible);
+    }
+
+    #[test]
     fn swipes_keep_disabled_tail_visible_in_settings_and_profiles() {
         let mut t = Test::new("swipe-tail");
         let mut settings = Preferences::settings(&t.lib).unwrap();
@@ -1827,6 +1869,7 @@ mod tests {
         let profile = Preferences::profiles_at(&t.lib, 0, ProfileAction::New).unwrap();
         for mut p in [settings, profile] {
             let mut page = p.display();
+            let original = page.selected;
             let mut touch = artemis_display::Touch::default();
             for _ in 0..12 {
                 touch.sample(&mut page, Some((590, 590)));
@@ -1836,6 +1879,7 @@ mod tests {
                 };
                 assert_eq!(t.touch(&mut p, action), Outcome::Stay);
                 page = p.display();
+                assert_eq!(page.selected, original);
             }
             assert_eq!(page.visible_rows().end, page.rows.len());
             assert!(!page.rows[page.selected].disabled);
@@ -1845,6 +1889,11 @@ mod tests {
             let action = touch.sample(&mut page, None).unwrap();
             assert_eq!(t.touch(&mut p, action), Outcome::Stay);
             assert_eq!(p.display().visible_rows().end, end - 1);
+            assert_eq!(p.display().selected, original);
+            assert!(!p.display().visible_rows().contains(&original));
+            assert_eq!(t.touch(&mut p, Action::Buttons(A)), Outcome::Stay);
+            assert!(p.display().visible_rows().contains(&original));
+            assert_eq!(p.display().selected, original);
         }
     }
 
