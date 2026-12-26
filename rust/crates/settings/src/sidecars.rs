@@ -93,6 +93,18 @@ impl ZoomPan {
 }
 
 impl Settings {
+    /// Legacy setups inherit one of four debug corners on a row-major 3x3 grid.
+    pub fn resolved_fps_position(&self) -> u8 {
+        self.fps_position
+            .filter(|&p| p < 9)
+            .unwrap_or(match self.global.debug_stats_corner {
+                1 => 2,
+                2 => 6,
+                3 => 8,
+                _ => 0,
+            })
+    }
+
     /// The legacy display sidecar is independent of zoom preferences and
     /// profile-session rollback. Preserve other transform data on rotation.
     pub fn save_display_rotation(&mut self, dir: &Path, degrees: u16) -> io::Result<()> {
@@ -125,7 +137,35 @@ impl Settings {
         key: &str,
         value: serde_json::Value,
     ) -> io::Result<()> {
-        let path = dir.join("artemis_display.json");
+        let _guard = storage::transaction::begin(dir)?;
+        Self::edit_display(dir, |doc| {
+            doc.insert(key.into(), value);
+        })
+    }
+
+    /// Called only inside the settings transaction. Clearing the position
+    /// restores inheritance without baking in the current debug corner.
+    pub(crate) fn save_fps_changes(&self, dir: &Path, previous: &Self) -> io::Result<()> {
+        Self::edit_display(dir, |doc| {
+            if self.show_fps != previous.show_fps {
+                doc.insert("show_fps".into(), json!(self.show_fps));
+            }
+            if self.fps_position != previous.fps_position {
+                if let Some(position) = self.fps_position {
+                    doc.insert("fps_position".into(), json!(position));
+                } else {
+                    doc.remove("fps_position");
+                }
+            }
+        })
+    }
+
+    // The caller holds the settings transaction lock across read, merge and write.
+    fn edit_display(
+        dir: &Path,
+        edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+    ) -> io::Result<()> {
+        let path = dir.join(storage::transaction::DISPLAY);
         let mut doc = storage::read(&path)?.unwrap_or_else(|| {
             json!({
                 "schema_version":1,"zoom":1.0,"pan_x":0.0,"pan_y":0.0
@@ -134,13 +174,13 @@ impl Settings {
         if doc["schema_version"] != 1 {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        doc[key] = value;
+        edit(doc.as_object_mut().ok_or(io::ErrorKind::InvalidData)?);
         storage::write(&path, &doc)
     }
 
     pub(crate) fn load_sidecars(&mut self, dir: &Path) -> io::Result<()> {
         // Older clients ignore a malformed or unsupported display transform.
-        if let Ok(Some(doc)) = storage::read(&dir.join("artemis_display.json")) {
+        if let Ok(Some(doc)) = storage::read(&dir.join(storage::transaction::DISPLAY)) {
             if doc["schema_version"] == 1 {
                 self.show_fps = doc["show_fps"].as_bool().unwrap_or(false);
                 self.fps_position = doc["fps_position"]

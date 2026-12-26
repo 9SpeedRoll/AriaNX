@@ -134,7 +134,19 @@ impl Settings {
         result.apollo_hosts = crate::apollo::Hosts::load(dir);
         Ok(result)
     }
+    /// General saves leave the device display sidecar to the stream overlay.
     pub fn save(&self, dir: impl AsRef<Path>) -> io::Result<()> {
+        self.save_with_fps(dir, self)
+    }
+
+    /// Commit the menu draft and just the FPS fields edited since it opened.
+    /// A live stream may have changed the other display fields in the meantime.
+    pub fn save_with_fps(&self, dir: impl AsRef<Path>, previous: &Self) -> io::Result<()> {
+        let moved = self.fps_position != previous.fps_position;
+        if moved && self.fps_position.is_some_and(|position| position > 8) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let edit_display = moved || self.show_fps != previous.show_fps;
         let dir = dir.as_ref();
         fs::create_dir_all(dir)?;
         let mut stream = self.stream.clone();
@@ -157,7 +169,10 @@ impl Settings {
             .iter()
             .map(|(k, v)| (k, v.normalized()))
             .collect::<BTreeMap<_, _>>();
-        storage::transaction::commit(dir, || {
+        storage::transaction::commit(dir, edit_display, || {
+            if edit_display {
+                self.save_fps_changes(dir, previous)?;
+            }
             self.save_sidecars(dir, &stream)?;
             storage::write(
                 &dir.join("artemis_stream.json"),
