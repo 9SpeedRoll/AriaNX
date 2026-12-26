@@ -118,8 +118,7 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     applet_returned: bool,
     // Session-wide input diagnostics. Never record coordinates or key data.
     touch_seen: bool,
-    borealis_grey: bool,
-    dark: bool,
+    theme: artemis_settings::Theme,
     native_touch: bool,
     motion_queued: bool,
     button_queued: bool,
@@ -177,8 +176,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             rumble: vec![],
             applet_returned: false,
             touch_seen: false,
-            borealis_grey: settings.global.theme == artemis_settings::Theme::BorealisGrey,
-            dark: settings.global.theme == artemis_settings::Theme::SwitchDark,
+            theme: settings.global.theme,
             native_touch: false,
             motion_queued: false,
             button_queued: false,
@@ -245,8 +243,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
     pub fn page(&self) -> Option<display::Page> {
         let (mut page, pointer) = self.view.page(&self.model)?;
-        page.borealis_grey = self.borealis_grey;
-        page.switch_dark = self.dark;
+        page.theme = self.theme;
         if let Some(c) = &self.catalog {
             crate::localized::overlay(c, &self.model, &mut page);
         }

@@ -384,7 +384,7 @@ fn aria_link_back_keeps_unsaved_video_changes() {
             let mut bulk = [0; 16];
             bulk[15] = 1;
             assert_eq!(
-                usb_probe::drive(library, screen, || bulk),
+                usb_probe::drive(library, screen, library.settings.global.theme, || bulk),
                 usb_probe::Next::Stop
             );
             Ok(true)
@@ -440,7 +440,7 @@ fn dark_sidebar_renders_in_handheld_and_docked_modes() {
     ui.library_mut().settings.global.theme = artemis_settings::Theme::SwitchDark;
     let menu = Preferences::settings(ui.library_mut()).unwrap();
     let page = Sidebar::new(&ui).display(&menu);
-    assert!(page.switch_dark);
+    assert_eq!(page.theme, artemis_settings::Theme::SwitchDark);
     let mut renderer = Renderer::default();
     for mode in [Mode::Handheld, Mode::Docked] {
         let mut frame = Frame::new(mode);

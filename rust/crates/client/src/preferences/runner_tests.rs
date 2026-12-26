@@ -44,7 +44,7 @@ struct FakeWindow {
     frames: Vec<String>,
     /// Any confirmation that offered + Save.
     confirmed_with_save: bool,
-    themes: Vec<bool>,
+    themes: Vec<artemis_settings::Theme>,
     slider_values: Vec<Option<u8>>,
     writes: Cell<usize>,
     actions: VecDeque<Action>,
@@ -71,7 +71,7 @@ impl Surface for FakeWindow {
     fn show_page(&mut self, page: &Page) -> bool {
         self.frames.push(page.title.clone());
         self.confirmed_with_save |= page.confirmation.is_some() && page.save_touch;
-        self.themes.push(page.borealis_grey);
+        self.themes.push(page.theme);
         self.graphics
     }
     fn redraw_slider(&mut self, page: &Page) -> bool {
@@ -113,6 +113,33 @@ fn developer_settings(lib: &Library) -> Preferences {
 
 #[cfg(feature = "switch-usb-probe")]
 #[test]
+fn aria_link_uses_the_unsaved_theme_and_returns_to_the_same_draft() {
+    use artemis_settings::Theme::{AriaDark, AriaLight};
+    let mut fixture = Test::new("link-theme-draft");
+    let mut menu = Preferences::settings(&fixture.lib).unwrap();
+    let home = fixture.lib.home().to_owned();
+    menu.menu_mut().select_tab(3);
+    for cmd in [Command::Down, Command::Right] {
+        assert_eq!(
+            menu.dispatch(cmd, &mut fixture.lib, &home, &mut Native)
+                .unwrap(),
+            Outcome::Stay
+        );
+    }
+    let mut bulk = [0; 16];
+    bulk[15] = 1;
+    let mut screen = FakeWindow::new([Action::Back]);
+    assert_eq!(
+        usb_probe::drive(&fixture.lib, &mut screen, menu.theme(), || bulk),
+        usb_probe::Next::Stop
+    );
+    assert_eq!(screen.themes, [AriaLight]);
+    assert_eq!(menu.display().theme, AriaLight);
+    assert_eq!(fixture.lib.settings.global.theme, AriaDark);
+}
+
+#[cfg(feature = "switch-usb-probe")]
+#[test]
 fn usb_link_returns_to_settings_except_on_applet_exit() {
     let fixture = Test::new("usb-link");
     let menu = developer_settings(&fixture.lib);
@@ -124,19 +151,23 @@ fn usb_link_returns_to_settings_except_on_applet_exit() {
     ] {
         let mut screen = FakeWindow::new([action]);
         assert_eq!(
-            usb_probe::drive(&fixture.lib, &mut screen, || [0; 16]) != usb_probe::Next::Exit,
+            usb_probe::drive(&fixture.lib, &mut screen, menu.theme(), || [0; 16])
+                != usb_probe::Next::Exit,
             keep_running
         );
         assert_eq!(screen.frames, ["USB display link"]);
+        assert_eq!(screen.themes, [artemis_settings::Theme::AriaDark]);
         let mut bulk_screen = FakeWindow::new([action]);
         let mut values = [0; 16];
         values[0] = 5;
         values[15] = 1;
         assert_eq!(
-            usb_probe::drive(&fixture.lib, &mut bulk_screen, || values) != usb_probe::Next::Exit,
+            usb_probe::drive(&fixture.lib, &mut bulk_screen, menu.theme(), || values)
+                != usb_probe::Next::Exit,
             keep_running
         );
         assert_eq!(bulk_screen.frames, ["Aria Link"]);
+        assert_eq!(bulk_screen.themes, [artemis_settings::Theme::AriaDark]);
     }
 }
 
@@ -270,7 +301,7 @@ fn countdown_keeps_one_deadline_and_allows_app_exit() {
     assert_eq!(mask, 3 | (1 << 10));
     assert_eq!(elapsed.get(), 4000);
     assert_eq!(w.frames.len(), 4);
-    assert_eq!(w.themes, [true; 4]);
+    assert_eq!(w.themes, [artemis_settings::Theme::BorealisGrey; 4]);
     assert_eq!(w.writes.get(), 0);
     w.graphics = false;
     assert!(matches!(
@@ -340,7 +371,7 @@ fn recording_uses_commit_and_review_stays_local() {
     let mut menu = Preferences::settings(&fixture.lib).unwrap();
     let home = fixture.lib.home().to_owned();
     menu.menu_mut().select_tab(3);
-    // Preview Grey without committing. Even the worker progress page follows it.
+    // The worker progress page follows the uncommitted theme preview.
     for cmd in [Command::Down, Command::Right] {
         assert_eq!(
             menu.dispatch(cmd, &mut fixture.lib, &home, &mut Native)
@@ -348,10 +379,10 @@ fn recording_uses_commit_and_review_stays_local() {
             Outcome::Stay
         );
     }
-    assert!(menu.display().borealis_grey);
+    assert_eq!(menu.display().theme, artemis_settings::Theme::AriaLight);
     assert_eq!(
         fixture.lib.settings.global.theme,
-        artemis_settings::Theme::Pink
+        artemis_settings::Theme::AriaDark
     );
     let mut w = FakeWindow::new([]);
     assert!(maintenance::open(
@@ -360,8 +391,8 @@ fn recording_uses_commit_and_review_stays_local() {
         Field::UploadLogs,
         Some(&logging)
     ));
-    assert_eq!(w.themes, [true]);
-    assert!(menu.display().borealis_grey);
+    assert_eq!(w.themes, [artemis_settings::Theme::AriaLight]);
+    assert_eq!(menu.display().theme, artemis_settings::Theme::AriaLight);
     assert_eq!(menu.display().tabs, ["stream_diag.log", "vpn.log"]);
     assert!(menu.render().contains("stream sample"));
     assert!(menu.render().contains("<redacted>"));
@@ -707,14 +738,16 @@ fn link_details_and_console_respect_swapped_buttons() {
     ready[15] = 1;
     let mut screen = FakeWindow::new([Action::Buttons(8), Action::Buttons(2)]);
     screen.graphics = false;
+    let theme = artemis_settings::Theme::Pink;
     assert_eq!(
-        usb_probe::drive(&fixture.lib, &mut screen, || ready),
+        usb_probe::drive(&fixture.lib, &mut screen, theme, || ready),
         usb_probe::Next::Connect
     );
     assert_eq!(screen.writes.get(), 2);
+    assert_eq!(screen.themes, [theme; 2]);
     let mut stop = FakeWindow::new([Action::Buttons(1)]);
     assert_eq!(
-        usb_probe::drive(&fixture.lib, &mut stop, || ready),
+        usb_probe::drive(&fixture.lib, &mut stop, theme, || ready),
         usb_probe::Next::Stop
     );
     for (field, value) in [(6, 0x828c), (14, 1), (14, 2)] {
@@ -722,7 +755,7 @@ fn link_details_and_console_respect_swapped_buttons() {
         failed[field] = value;
         let mut screen = FakeWindow::new([Action::Activate(0)]);
         assert_eq!(
-            usb_probe::drive(&fixture.lib, &mut screen, || failed),
+            usb_probe::drive(&fixture.lib, &mut screen, theme, || failed),
             usb_probe::Next::Stop
         );
     }
@@ -732,6 +765,7 @@ fn link_details_and_console_respect_swapped_buttons() {
 #[test]
 fn only_explicit_connect_keeps_the_ready_bulk_link() {
     let fixture = Test::new("usb-ready");
+    let theme = fixture.lib.settings.global.theme;
     for (action, next) in [
         (Action::Activate(0), usb_probe::Next::Connect),
         (Action::Back, usb_probe::Next::Stop),
@@ -742,6 +776,9 @@ fn only_explicit_connect_keeps_the_ready_bulk_link() {
         ready[0] = 5;
         ready[5] = 47989;
         ready[15] = 1;
-        assert_eq!(usb_probe::drive(&fixture.lib, &mut screen, || ready), next);
+        assert_eq!(
+            usb_probe::drive(&fixture.lib, &mut screen, theme, || ready),
+            next
+        );
     }
 }

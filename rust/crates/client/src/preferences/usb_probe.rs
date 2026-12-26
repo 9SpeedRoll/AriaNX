@@ -9,7 +9,11 @@ pub(super) enum Next {
 }
 
 #[cfg(target_os = "horizon")]
-pub(super) fn run(lib: &Library, screen: &mut impl Surface) -> Next {
+pub(super) fn run(
+    lib: &Library,
+    screen: &mut impl Surface,
+    theme: artemis_settings::Theme,
+) -> Next {
     unsafe extern "C" {
         fn artemis_usb_start();
         fn artemis_usb_status(values: *mut u32);
@@ -27,7 +31,7 @@ pub(super) fn run(lib: &Library, screen: &mut impl Surface) -> Next {
     // SAFETY: only the main thread starts or resumes the single USB worker.
     unsafe { artemis_usb_start() };
     let mut worker = Worker(true);
-    let next = drive(lib, screen, || {
+    let next = drive(lib, screen, theme, || {
         let mut values = [0; 16];
         // SAFETY: both native probes write sixteen u32 values synchronously.
         unsafe { artemis_usb_status(values.as_mut_ptr()) };
@@ -108,7 +112,7 @@ fn bulk_page(lib: &Library, values: [u32; 16], elapsed: u64, details: bool) -> P
         (Cable, "Use a USB-C data cable to connect directly\nto your PC, then open Aria Link on Windows.".into())
     };
     let stream = &lib.settings.stream;
-    let mut page = LinkView {
+    LinkView {
         phase,
         instruction,
         port: port as u16,
@@ -122,11 +126,7 @@ fn bulk_page(lib: &Library, values: [u32; 16], elapsed: u64, details: bool) -> P
         swap_ab: stream.swap_ui_ab,
         swap_xy: stream.swap_ui_xy,
     }
-    .page();
-    page.borealis_grey = lib.settings.global.theme == artemis_settings::Theme::BorealisGrey;
-    page.switch_dark = lib.settings.global.theme == artemis_settings::Theme::SwitchDark;
-    page.aria = !page.borealis_grey && !page.switch_dark;
-    page
+    .page()
 }
 
 fn ncm_page(lib: &Library, values: [u32; 16], elapsed: u64) -> Page {
@@ -156,8 +156,6 @@ fn ncm_page(lib: &Library, values: [u32; 16], elapsed: u64) -> Page {
         format!("Received {rx}    Sent {tx}    Invalid {invalid}    Resets {resets}"),
     ];
     let mut page = Page::rows("USB display link", rows.iter().map(String::as_str));
-    page.borealis_grey = lib.settings.global.theme == artemis_settings::Theme::BorealisGrey;
-    page.switch_dark = lib.settings.global.theme == artemis_settings::Theme::SwitchDark;
     let back = if lib.settings.stream.swap_ui_ab {
         "A"
     } else {
@@ -190,6 +188,7 @@ fn fallback(page: &Page) -> String {
 pub(super) fn drive(
     lib: &Library,
     screen: &mut impl Surface,
+    theme: artemis_settings::Theme,
     snapshot: impl Fn() -> [u32; 16],
 ) -> Next {
     let started = std::time::Instant::now();
@@ -220,6 +219,7 @@ pub(super) fn drive(
             } else {
                 ncm_page(lib, values, elapsed)
             };
+            page.theme = theme;
             if !screen.show_page(&page)
                 && !screen.print_console(&format!("\x1b[2J\x1b[H{}\n", fallback(&page)))
             {

@@ -115,20 +115,22 @@ fn test_pages() {
     assert!(progress.rows.iter().all(|r| r.disabled));
     if let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") {
         use artemis_display::{Frame, Mode, Renderer};
+        use artemis_settings::Theme;
         use std::io::Write;
         let mut renderer = Renderer::default();
         for (name, mut page) in [("setup", setup), ("progress", progress)] {
-            for (theme, mode) in [
-                ("default", Mode::Handheld),
-                ("dark", Mode::Docked),
-                ("grey", Mode::Handheld),
+            for (name_suffix, theme, mode) in [
+                ("default", Theme::AriaDark, Mode::Handheld),
+                ("aria-light", Theme::AriaLight, Mode::Docked),
+                ("pink", Theme::Pink, Mode::Handheld),
+                ("grey", Theme::BorealisGrey, Mode::Handheld),
+                ("dark", Theme::SwitchDark, Mode::Docked),
             ] {
-                page.switch_dark = theme == "dark";
-                page.borealis_grey = theme == "grey";
+                page.theme = theme;
                 let mut f = Frame::new(mode);
                 renderer.draw(&mut f, &page);
                 let (w, h) = mode.dimensions();
-                let path = std::path::Path::new(&dir).join(format!("{name}-{theme}.ppm"));
+                let path = std::path::Path::new(&dir).join(format!("{name}-{name_suffix}.ppm"));
                 let mut out = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
                 writeln!(out, "P6\n{w} {h}\n255").unwrap();
                 for pixel in f.rgba().as_chunks::<4>().0.iter() {

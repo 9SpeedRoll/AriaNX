@@ -23,8 +23,7 @@ use std::{
 
 fn themed(ui: &Console, mut page: Page) -> Page {
     let base = ui.page();
-    page.borealis_grey = base.borealis_grey;
-    page.switch_dark = base.switch_dark;
+    page.theme = base.theme;
     page.footer_swaps = base.footer_swaps;
     page
 }

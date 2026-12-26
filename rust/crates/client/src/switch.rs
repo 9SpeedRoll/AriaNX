@@ -293,10 +293,7 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
     loop {
         if redraw || window.0.as_ref().is_some_and(Display::needs_resize) {
             page = menu.display();
-            page.borealis_grey =
-                ui.library_mut().settings.global.theme == artemis_settings::Theme::BorealisGrey;
-            page.switch_dark =
-                ui.library_mut().settings.global.theme == artemis_settings::Theme::SwitchDark;
+            page.theme = ui.library_mut().settings.global.theme;
             let profile = &ui.library_mut().settings.stream;
             page.footer_swaps = [profile.swap_ui_ab, profile.swap_ui_xy];
             page.footer_status = true;

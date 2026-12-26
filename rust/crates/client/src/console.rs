@@ -1378,10 +1378,7 @@ impl Console {
     pub fn page(&self) -> artemis_display::Page {
         let snapshot = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
         let mut page = self.browser.display(snapshot, &self.message);
-        page.borealis_grey =
-            self.library.settings.global.theme == artemis_settings::Theme::BorealisGrey;
-        page.switch_dark =
-            self.library.settings.global.theme == artemis_settings::Theme::SwitchDark;
+        page.theme = self.library.settings.global.theme;
         page.tab_focus = self.browser.tab_focus();
         let profile = &self.library.settings.stream;
         page.footer_swaps = [profile.swap_ui_ab, profile.swap_ui_xy];

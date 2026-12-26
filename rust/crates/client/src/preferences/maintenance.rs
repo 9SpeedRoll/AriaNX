@@ -96,8 +96,7 @@ fn wait<T>(
 ) -> std::io::Result<Option<T>> {
     let rx = job?;
     let mut page = Page::rows(title, ["Working…"]);
-    page.borealis_grey = menu.borealis_grey();
-    page.switch_dark = menu.switch_dark();
+    page.theme = menu.theme();
     page.footer.clear();
     if !show(screen, &page) {
         return Ok(None);

@@ -29,7 +29,8 @@ use crate::{
 #[cfg(all(feature = "switch-usb-probe", target_os = "horizon"))]
 pub(crate) fn aria_link(ui: &mut Console, window: &mut Window) -> Result<bool> {
     // The root shortcut has no settings draft. Back returns straight to the browser.
-    match usb_probe::run(ui.library_mut(), window) {
+    let library = ui.library_mut();
+    match usb_probe::run(library, window, library.settings.global.theme) {
         usb_probe::Next::Stop => Ok(true),
         usb_probe::Next::Exit => Ok(false),
         usb_probe::Next::Connect => {
@@ -203,8 +204,7 @@ fn countdown(
             continue;
         }
         let mut page = Page::rows(&request.title, [Row::new(clean(&request.prompt))]);
-        page.borealis_grey = theme == artemis_settings::Theme::BorealisGrey;
-        page.switch_dark = theme == artemis_settings::Theme::SwitchDark;
+        page.theme = theme;
         page.rows[0].detail = format!("{} s", 4 - second);
         page.footer = if mask == 0 {
             String::new()
@@ -394,7 +394,7 @@ fn drive_with_sidebar<S: Surface>(
             Outcome::Close => return Ok(true),
             #[cfg(all(feature = "switch-usb-probe", target_os = "horizon"))]
             Outcome::Effect(Effect::Action(Field::UsbProbe)) => {
-                match usb_probe::run(library, screen) {
+                match usb_probe::run(library, screen, menu.theme()) {
                     usb_probe::Next::Stop => (),
                     usb_probe::Next::Exit => return Ok(false),
                     usb_probe::Next::Connect => {

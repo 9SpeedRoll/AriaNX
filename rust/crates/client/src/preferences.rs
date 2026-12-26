@@ -949,11 +949,8 @@ impl Preferences {
         &mut self.menu
     }
 
-    fn switch_dark(&self) -> bool {
-        self.menu.draft_theme().unwrap_or(self.saved_theme) == artemis_settings::Theme::SwitchDark
-    }
-    fn borealis_grey(&self) -> bool {
-        self.menu.draft_theme().unwrap_or(self.saved_theme) == artemis_settings::Theme::BorealisGrey
+    fn theme(&self) -> artemis_settings::Theme {
+        self.menu.draft_theme().unwrap_or(self.saved_theme)
     }
 
     pub fn display(&self) -> Page {
@@ -971,8 +968,7 @@ impl Preferences {
         if let Some(c) = &self.catalog {
             crate::localized::settings(c, &mut page);
         }
-        page.borealis_grey = self.borealis_grey();
-        page.switch_dark = self.switch_dark();
+        page.theme = self.theme();
         page
     }
 
@@ -1169,7 +1165,7 @@ impl Preferences {
         home: &Path,
         applets: &mut impl Applets,
     ) -> Result<Outcome> {
-        let theme = self.menu.draft_theme().unwrap_or(self.saved_theme);
+        let theme = self.theme();
         if let Some(dialog) = &mut self.dialog {
             let reply = match dialog {
                 Dialog::Reader(reader) => {
@@ -1349,18 +1345,29 @@ mod tests {
     }
 
     #[test]
-    fn dark_theme_previews_and_survives_a_restart() {
-        let mut t = Test::new("switch-dark");
-        let mut p = Preferences::settings(&t.lib).unwrap();
-        p.menu.select_tab(3);
-        t.focus(&mut p, Field::Theme);
-        t.stay(&mut p, &[1 << 14, 1 << 14]);
-        assert!(p.display().switch_dark);
-        assert_eq!(t.send(&mut p, PLUS).unwrap(), Outcome::Saved(vec![]));
-        assert_eq!(
-            Settings::load(&t.home).unwrap().global.theme,
-            artemis_settings::Theme::SwitchDark
-        );
+    fn every_theme_previews_then_survives_a_restart() {
+        use artemis_settings::Theme::*;
+        let mut t = Test::new("theme-restart");
+        assert_eq!(t.lib.settings.global.theme, AriaDark);
+        for (expected, keys) in [
+            (AriaLight, &[1 << 14][..]),
+            (Pink, &[1 << 14]),
+            (BorealisGrey, &[1 << 14]),
+            (SwitchDark, &[1 << 14]),
+            (AriaDark, &[1 << 12; 4]),
+        ] {
+            let saved = t.lib.settings.global.theme;
+            let mut p = Preferences::settings(&t.lib).unwrap();
+            assert_eq!(p.display().theme, saved);
+            p.menu.select_tab(3);
+            t.focus(&mut p, Field::Theme);
+            t.stay(&mut p, keys);
+            assert_eq!(p.display().theme, expected);
+            assert_eq!(t.lib.settings.global.theme, saved);
+            assert_eq!(t.send(&mut p, PLUS).unwrap(), Outcome::Saved(vec![]));
+            assert_eq!(Settings::load(&t.home).unwrap().global.theme, expected);
+            assert_eq!(t.lib.settings.global.theme, expected);
+        }
     }
 
     #[test]
@@ -2133,23 +2140,28 @@ mod tests {
         assert!(p.display().confirmation.is_some());
         assert_eq!(t.touch(&mut p, Action::Back), Outcome::Stay);
         let page = p.display();
-        assert!(page.borealis_grey);
+        assert_eq!(page.theme, artemis_settings::Theme::AriaLight);
         assert!(page.confirmation.is_none());
         let save = page.hit_test(1200, 678).unwrap();
         assert_eq!(t.touch(&mut p, save), Outcome::Saved(vec![]));
         assert_eq!(
             Settings::load(&t.home).unwrap().global.theme,
-            artemis_settings::Theme::BorealisGrey
+            artemis_settings::Theme::AriaLight
         );
         let mut p = Preferences::settings(&t.lib).unwrap();
         p.menu.select_tab(3);
         t.focus(&mut p, Field::Theme);
         t.stay(&mut p, &[RIGHT, A]);
         // Don't save leaves without writing anything.
+        assert_eq!(p.display().theme, artemis_settings::Theme::Pink);
         assert_eq!(t.send(&mut p, 1 << 11).unwrap(), Outcome::Close);
         assert_eq!(
             t.lib.settings.global.theme,
-            artemis_settings::Theme::BorealisGrey
+            artemis_settings::Theme::AriaLight
+        );
+        assert_eq!(
+            Settings::load(&t.home).unwrap().global.theme,
+            t.lib.settings.global.theme
         );
     }
 

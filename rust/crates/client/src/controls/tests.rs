@@ -183,6 +183,20 @@ impl Rig {
 }
 
 #[test]
+fn stream_controls_follow_the_saved_theme_across_tabs() {
+    use artemis_settings::Theme::*;
+    for theme in [AriaDark, AriaLight, Pink, BorealisGrey, SwitchDark] {
+        let mut settings = Settings::default();
+        settings.global.theme = theme;
+        let mut rig = Rig::new(settings);
+        rig.open();
+        assert_eq!(rig.menu.page().unwrap().theme, theme);
+        rig.menu.model.select_tab(Page::Options);
+        assert_eq!(rig.menu.page().unwrap().theme, theme);
+    }
+}
+
+#[test]
 fn volume_shortcuts_share_the_amplification_cap_and_persist_the_capped_value() {
     use crate::{hosts::Library, live_settings::LiveSettings};
     let home = std::env::temp_dir().join(format!("artemis-volume-{}", std::process::id()));

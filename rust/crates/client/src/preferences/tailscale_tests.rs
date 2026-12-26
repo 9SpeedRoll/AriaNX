@@ -7,7 +7,7 @@ struct Screen {
     events: VecDeque<Action>,
     answers: VecDeque<Reply<String>>,
     frames: Vec<String>,
-    themes: Vec<bool>,
+    themes: Vec<artemis_settings::Theme>,
     console: bool,
     codes: Vec<bool>,
 }
@@ -29,7 +29,7 @@ impl Surface for Screen {
         assert!(!text.contains("private-fixture"));
         self.codes.push(page.qr_code().is_some());
         self.frames.push(text);
-        self.themes.push(page.borealis_grey);
+        self.themes.push(page.theme);
         !self.console
     }
     fn print_console(&self, text: &str) -> bool {
@@ -83,7 +83,10 @@ fn settings_save_opens_local_choices_before_any_connection() {
     )
     .unwrap());
     assert!(screen.frames.iter().any(|s| s.contains("New device")));
-    assert!(screen.themes.iter().all(|&grey| grey));
+    assert!(screen
+        .themes
+        .iter()
+        .all(|&theme| theme == artemis_settings::Theme::BorealisGrey));
     assert!(!screen.console && screen.answers.is_empty());
     assert!(!t.lib.mesh.pending() && t.lib.mesh.status().active_provider.is_none());
     assert_eq!(artemis_tsnx::saved_protection(t.lib.home()), Ok(None));

@@ -407,8 +407,7 @@ pub enum End {
 /// device, decoder or deko3d renderer for them.
 struct InputScreen<'a> {
     window: &'a mut Window,
-    grey: bool,
-    dark: bool,
+    theme: artemis_settings::Theme,
     first: bool,
 }
 
@@ -425,8 +424,7 @@ impl InputScreen<'_> {
             .map_or((status, ""), |task| (task, "B  Cancel"));
         let mut page = Page::rows("AriaNX", [status, "L + R + Minus + Plus   Disconnect"]);
         page.footer = cancel.into();
-        page.borealis_grey = self.grey;
-        page.switch_dark = self.dark;
+        page.theme = self.theme;
         self.show(&page)
     }
 
@@ -455,8 +453,7 @@ impl InputScreen<'_> {
             ],
         );
         fallback.footer.clear();
-        fallback.borealis_grey = self.grey;
-        fallback.switch_dark = self.dark;
+        fallback.theme = self.theme;
         self.show(layer.page().unwrap_or(&fallback))
     }
 
@@ -712,8 +709,7 @@ pub fn play(
     let mut last_frame = epoch;
     let mut input_screen = input_window.map(|window| InputScreen {
         window,
-        grey: library.settings.global.theme == artemis_settings::Theme::BorealisGrey,
-        dark: library.settings.global.theme == artemis_settings::Theme::SwitchDark,
+        theme: library.settings.global.theme,
         first: true,
     });
     let mut next_sample = 0;
