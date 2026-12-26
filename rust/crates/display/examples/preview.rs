@@ -90,12 +90,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     page.selected = 1;
     let mut renderer = Renderer::default();
     for mode in [Mode::Handheld, Mode::Docked] {
-        let (width, height) = mode.dimensions();
+        let (_, height) = mode.dimensions();
         let save = |name: &str, f: &Frame| -> Result<(), Box<dyn std::error::Error>> {
             let file = fs::File::create(dir.join(format!("{name}-{height}.png")))?;
-            let mut encoder = png::Encoder::new(BufWriter::new(file), width as u32, height as u32);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.write_header()?.write_image_data(f.rgba())?;
+            f.write_png(BufWriter::new(file))?;
             Ok(())
         };
         let mut frame = Frame::new(mode);
@@ -138,7 +136,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Performance",
                 "General",
                 "Mesh Network",
-                "Developer Options",
             ]
             .map(String::from)
             .to_vec();

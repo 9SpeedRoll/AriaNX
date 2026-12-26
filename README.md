@@ -13,6 +13,19 @@ AriaNX builds on those clients with a focus on **speed and responsiveness**. The
 - **[Aria Link](rust/usb-companion/README.md).** Stream video, audio and controls over a direct USB-C data cable to a Windows PC. The first verified Switch stream used Rubylight and an existing pairing. Currently available in private USB builds with the matching portable Windows app.
 - **Optimized Tailscale networking.** The built-in tunnel passes video, audio and controls to Moonlight through memory queues, saving a local UDP send and receive per packet. On the network side, the Switch can read up to 16 datagrams in one call and send queued input between batches. [Set up remote play](#connect-away-from-home).
 
+## On the Switch
+
+Select a preview to see the full 720p screen. The illustrations, hosts and performance readings are simulated.
+
+| Aria Dark | Aria Light |
+| --- | --- |
+| **Applications**<br>[![Browse apps in Aria Dark](rust/docs/images/apps.png)](rust/docs/images/apps.png) | **Aria Link**<br>[![Connect directly over USB in Aria Light](rust/docs/images/aria-light.png)](rust/docs/images/aria-light.png) |
+| **Raw USB mouse**<br>[![Enable raw USB mouse input](rust/docs/images/mouse.png)](rust/docs/images/mouse.png) | **Performance settings**<br>[![Choose the FPS badge and its position](rust/docs/images/performance.png)](rust/docs/images/performance.png) |
+
+| During play | In the stream menu |
+| --- | --- |
+| **FPS and latency**<br>[![Check FPS, transport RTT and host processing time over a sample sunset scene](rust/docs/images/badge.png)](rust/docs/images/badge.png) | **Stream Performance**<br>[![Inspect the performance graphs and start a benchmark](rust/docs/images/dashboard.png)](rust/docs/images/dashboard.png) |
+
 ## Choose a host for your PC
 
 Install one of the recommended hosts on your PC and run AriaNX on your Switch.
@@ -38,9 +51,15 @@ Use the D-pad or stick to move, **A** to select and **B** to go back with defaul
 
 **Aria Dark** is the new default. Open **Settings → General → Theme** to preview **Aria Light**, **Pink**, **Switch Light** or **Switch Dark**. Press **+** to save. Upgrading keeps your saved theme, including Borealis Grey under its new name, Switch Light.
 
+In **Settings → Performance**, turn on **Show FPS and latency** to see the transport round trip and host processing time separately. Choose **FPS position** to move the badge. Enable **Show Performance tab** for live graphs and benchmarks in the stream menu.
+
+**Developer Options** starts hidden. Enable it under **Settings → General**, press **+** to save and reopen Settings. Aria Link and Mesh Network remain available in the sidebar.
+
 ## Choose a stream profile
 
 Start with **720p, 60 FPS, H.264 and 8 Mbps**. Test during active gameplay. A quiet desktop can use substantially less bandwidth than the configured limit.
+
+**RCAS sharpening** starts off for new installations and profiles. Existing settings and FSR presets keep their choices. Change sharpening under **Video**.
 
 **On Switch Wi-Fi, aim for around 10 Mbps.** AriaNX supports higher bitrates, but the Switch's built-in Wi-Fi can struggle with bursts of video traffic. For higher bitrates, use a USB Ethernet adapter and raise the bitrate gradually.
 

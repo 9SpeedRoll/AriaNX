@@ -1326,6 +1326,39 @@ mod tests {
         }
     }
 
+    // Render the real controls with example settings, without reading a user's library.
+    #[test]
+    #[cfg(not(target_os = "horizon"))]
+    fn switch_settings_previews() {
+        use artemis_display::{Frame, Mode, Renderer, Theme};
+        let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
+            return;
+        };
+        let mut fixture = Test::new("promo");
+        let mut renderer = Renderer::default();
+        fixture.lib.settings.show_fps = true;
+        fixture.lib.settings.fps_position = Some(2);
+        fixture.lib.settings.global.show_performance_tab = true;
+        fixture.lib.settings.global.raw_usb_mouse = true;
+        for (file, tab, field, theme) in [
+            ("performance", 2, Field::ShowFps, Theme::AriaLight),
+            ("mouse", 1, Field::RawUsbMouse, Theme::AriaDark),
+            ("general", 3, Field::Theme, Theme::AriaLight),
+        ] {
+            fixture.lib.settings.global.theme = theme;
+            let mut prefs = Preferences::settings(&fixture.lib).unwrap();
+            prefs.menu.select_tab(tab);
+            fixture.focus(&mut prefs, field);
+            let page = prefs.display();
+            let mut frame = Frame::new(Mode::Handheld);
+            renderer.draw(&mut frame, &page);
+            let path = std::path::Path::new(&dir).join(format!("{file}-720.png"));
+            frame
+                .write_png(std::io::BufWriter::new(fs::File::create(path).unwrap()))
+                .unwrap();
+        }
+    }
+
     #[test]
     fn switch_named_profiles_are_selection_only() {
         let mut t = Test::new("readonly");

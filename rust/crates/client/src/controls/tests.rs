@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(not(target_os = "horizon"))]
+mod previews;
 use crate::control::Endpoint;
 use artemis_input::{self as input, Button::*};
 use artemis_pad::{Pads, Peripherals, Sample};

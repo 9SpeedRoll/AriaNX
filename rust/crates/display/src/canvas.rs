@@ -167,6 +167,16 @@ impl Frame {
     pub fn rgba(&self) -> &[u8] {
         &self.pixels
     }
+    /// Export the same native pixels as the Switch for desktop preview fixtures.
+    #[cfg(not(switch))]
+    pub fn write_png(&self, out: impl std::io::Write) -> Result<(), png::EncodingError> {
+        let (w, h) = self.mode.dimensions();
+        let mut encoder = png::Encoder::new(out, w as u32, h as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(self.rgba())?;
+        writer.finish()
+    }
     pub fn rgba_mut(&mut self) -> &mut [u8] {
         &mut self.pixels
     }
