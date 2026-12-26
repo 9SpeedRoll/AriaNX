@@ -60,6 +60,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aria-usb-link"
+version = "0.1.0"
+
+[[package]]
 name = "artemis-audio"
 version = "0.1.0"
 dependencies = [
