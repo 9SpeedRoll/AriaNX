@@ -92,6 +92,7 @@ fn compare_at(name: &str, sources: &[Vec<Pic>], stalls: bool, rates: &[f64], fps
     }
     use Schedule::*;
     for (variant, schedule) in [
+        ("Extreme", Timer(Pacing::Extreme)),
         ("LLBefore", Unstamped(Pacing::LowLatency)),
         ("LowLatency", Timer(Pacing::LowLatency)),
         ("LowLatencyClock", Clock(Pacing::LowLatency)),
@@ -104,6 +105,7 @@ fn compare_at(name: &str, sources: &[Vec<Pic>], stalls: bool, rates: &[f64], fps
         ("LLTighter", Selection(Tighter)),
         ("LLEarly", Selection(Early)),
         ("LLTemporary", Selection(Temporary)),
+        ("WorkerExtreme", Worker(Pacing::Extreme, true)),
         ("WorkerLLBefore", Worker(Pacing::LowLatency, false)),
         ("WorkerLLAfter", Worker(Pacing::LowLatency, true)),
         ("WorkerBalanced", Worker(Pacing::Balanced, true)),

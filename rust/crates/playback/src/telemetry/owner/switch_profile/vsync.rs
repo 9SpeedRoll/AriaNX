@@ -9,6 +9,7 @@ use super::*;
 use std::vec::Vec;
 
 mod combos;
+mod fast;
 mod floor;
 mod hitches;
 mod rates;

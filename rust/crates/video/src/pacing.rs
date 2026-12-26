@@ -229,8 +229,8 @@ impl<T> FrameQueue<T> {
         self
     }
 
-    /// Switch 60 fps Low Latency can retire an older picture earlier when
-    /// the link is steady. This never changes a deadline or adds a wait.
+    /// On Switch 60/60, retire an older Low Latency picture on a steady
+    /// link or when its successor has already waited. Never delay a draw.
     pub fn with_steady_low_latency(mut self, enabled: bool) -> Self {
         self.steady = (enabled
             && self.mode == Pacing::LowLatency
@@ -574,7 +574,9 @@ impl<T> FrameQueue<T> {
                 // The age limit applies at selection, before GPU submission.
                 let (keep, limit_ms) = self.mode.policy().retention(self.fps, self.target, depth);
                 if keep > 0 {
-                    let limit_ms = if self.steady.as_ref().is_some_and(SteadyDelivery::ready) {
+                    let limit_ms = if self.steady.as_ref().is_some_and(|link| {
+                        link.shorten_pair(self.queue[0].timing, self.queue[1].timing, now)
+                    }) {
                         limit_ms.min(18)
                     } else {
                         limit_ms
@@ -785,12 +787,12 @@ struct TransportTiming {
     jitter_us: f64,
 }
 
-/// Verify two seconds of full-rate, evenly delivered pictures before
-/// shortening the lifetime of a Low Latency pair. A single outlier cancels
-/// the shortcut before selection. No sample history or extra frame storage.
+/// Track host cadence separately from network jitter. Low Latency can
+/// recognize a full-rate game even when packets arrive unevenly.
 #[derive(Default)]
 struct SteadyDelivery {
     last: Option<(u32, u64)>,
+    full_rate: u8,
     intervals: u8,
     offset: i32,
     min: i32,
@@ -798,8 +800,17 @@ struct SteadyDelivery {
 }
 
 impl SteadyDelivery {
-    fn ready(&self) -> bool {
+    fn shorten_pair(&self, older: FrameTiming, newer: FrameTiming, now: Duration) -> bool {
+        // Keep the two-second steady-link shortcut. Otherwise require a
+        // fifth of a second at 60 fps and a successor that has already
+        // waited 4 ms. Keep closely bunched handoffs for the next draw.
         self.intervals >= 120
+            || (self.full_rate >= 12
+                && newer
+                    .network_complete
+                    .saturating_sub(older.network_complete)
+                    >= Duration::from_millis(4)
+                && now.saturating_sub(newer.decode_done) >= Duration::from_millis(4))
     }
 
     fn record(&mut self, rtp: Option<u32>, timing: FrameTiming) {
@@ -808,9 +819,15 @@ impl SteadyDelivery {
                 !timing.network_complete.is_zero() && timing.network_complete <= timing.decode_done
             })
             .map(|stamp| (stamp, timing.network_complete.as_micros() as u64));
+        let mut full_rate = 0;
         if let Some(((prev, start), (stamp, end))) = self.last.zip(sample) {
             let step = stamp.wrapping_sub(prev);
             let elapsed = end.wrapping_sub(start);
+            // Allow half a millisecond of host timestamp variation per
+            // picture. Even 58 fps falls outside this band.
+            if (1455..=1545).contains(&step) && elapsed < 100_000 {
+                full_rate = self.full_rate.saturating_add(1);
+            }
             if (1470..=1530).contains(&step) && elapsed < 100_000 {
                 // Ninths of a microsecond keep the 90 kHz conversion exact.
                 self.offset += elapsed as i32 * 9 - step as i32 * 100;
@@ -818,6 +835,7 @@ impl SteadyDelivery {
                 self.max = self.max.max(self.offset);
                 if self.max - self.min <= 3000 * 9 {
                     self.last = sample;
+                    self.full_rate = full_rate;
                     self.intervals = self.intervals.saturating_add(1);
                     return;
                 }
@@ -825,6 +843,7 @@ impl SteadyDelivery {
         }
         *self = Self {
             last: sample,
+            full_rate,
             ..Self::default()
         };
     }

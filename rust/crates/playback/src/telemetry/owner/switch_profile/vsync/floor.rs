@@ -19,6 +19,62 @@ fn uninterrupted(input: &[Pic], ticks: &[u64], cost: u64) -> Option<Distribution
     Some(Distribution::summarize(delays))
 }
 
+#[test]
+#[ignore = "prints the minimum delay at Extreme's exact fresh refreshes"]
+fn switch_hitch_extreme_floor() {
+    for (name, text) in [
+        ("clean12", include_str!("../clean12.capture")),
+        ("overrun30", include_str!("../overrun30.capture")),
+    ] {
+        let (mut observed, mut best) = (Vec::new(), Vec::new());
+        let mut changed = 0usize;
+        for input in capture(text) {
+            assert!(input
+                .windows(2)
+                .all(|w| w[0].received <= w[1].received && w[0].decoded <= w[1].decoded));
+            let window = input[0].received + 2_000_000..=input.last().unwrap().received;
+            for hz in RATES {
+                let period = 1e6 / hz;
+                for phase in 0..8 {
+                    let screen = Screen {
+                        phase: phase as f64 * period / 8.,
+                        period,
+                    };
+                    let shown = combos::replay(&input, &screen, Pacing::Extreme, 60, 0, true);
+                    assert!(shown.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1));
+                    // Same backwards assignment as uninterrupted, restricted
+                    // to fresh flips. Every repeat and hitch stays in place.
+                    let mut unused = input.iter().enumerate().rev();
+                    for &(id, k) in shown.iter().rev() {
+                        let t = screen.at(k);
+                        if !window.contains(&t) {
+                            continue;
+                        }
+                        assert!(input[id].decoded + RENDER + LATCH <= t);
+                        let (newest, p) = unused
+                            .find(|(_, p)| p.decoded + RENDER + LATCH <= t)
+                            .expect("Extreme itself supplies a feasible assignment");
+                        assert!(newest >= id && p.received >= input[id].received);
+                        changed += usize::from(newest != id);
+                        observed.push((t - input[id].received) as f64 / 1000.);
+                        best.push((t - p.received) as f64 / 1000.);
+                    }
+                }
+            }
+        }
+        let slots = observed.len();
+        assert!(slots > 0);
+        let actual = Distribution::summarize(observed);
+        let floor = Distribution::summarize(best);
+        assert!(floor.mean <= actual.mean && floor.p99 <= actual.p99);
+        println!(
+            "{name} Extreme same fresh flips mean/p99={:.3}/{:.3}ms \
+             floor={:.3}/{:.3}ms changed={changed}/{slots}",
+            actual.mean, actual.p99, floor.mean, floor.p99
+        );
+    }
+}
+
 /// Bounds on repeated refreshes, not distinct hitch events. A single long
 /// freeze can force many repeats. The p99 budget applies per run and phase.
 fn missed_bounds(input: &[Pic], ticks: &[u64], cost: u64, budget: u64) -> (usize, usize) {

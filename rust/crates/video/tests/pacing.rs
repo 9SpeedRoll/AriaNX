@@ -91,6 +91,53 @@ fn switch_low_latency_retires_an_older_pair_only_after_steady_delivery() {
 }
 
 #[test]
+fn switch_low_latency_skips_an_old_picture_when_its_successor_has_waited() {
+    let pick = |enabled, steps: u32, age: u64, spacing: u64, waited, last_step: Option<u32>| {
+        let mut q = FrameQueue::new(3, 60, Pacing::LowLatency).with_steady_low_latency(enabled);
+        let now = ms(1000 + age);
+        let mut stamp = u32::MAX - 4500;
+        for i in 0..=steps {
+            let (received, done, ticks) = if i < steps {
+                let handoff = ms(1000 - u64::from(steps - 1 - i) * 17);
+                stamp = stamp.wrapping_add(1500);
+                (handoff, handoff + ms(2), Some(stamp))
+            } else {
+                (
+                    ms(1000 + spacing),
+                    now - ms(waited),
+                    last_step.map(|s| stamp.wrapping_add(s)),
+                )
+            };
+            q.push_stamped(
+                i,
+                done,
+                Some(FrameTiming {
+                    network_complete: received,
+                    decode_done: done,
+                }),
+                Arrival::Unknown,
+                ticks,
+            );
+            if i + 1 < steps {
+                assert_eq!(q.draw(done, None).unwrap().0, i);
+            }
+        }
+        q.draw(now, None).unwrap().0 == steps
+    };
+    let full = Some(1500);
+    assert!(pick(true, 12, 19, 4, 4, full));
+    assert!(pick(true, 12, 19, 10, 4, Some(1545)));
+    assert!(!pick(false, 12, 19, 10, 4, full));
+    assert!(!pick(true, 11, 19, 10, 4, full));
+    assert!(!pick(true, 12, 18, 10, 4, full));
+    assert!(!pick(true, 12, 19, 3, 4, full));
+    assert!(!pick(true, 12, 19, 10, 3, full));
+    for step in [None, Some(0), Some(1454), Some(1546), Some(3000)] {
+        assert!(!pick(true, 12, 19, 10, 4, step));
+    }
+}
+
+#[test]
 fn balanced_limits_age_and_retains_at_most_two_successors() {
     for (mode, draw, expected) in [
         (Pacing::Extreme, 60, 4),
