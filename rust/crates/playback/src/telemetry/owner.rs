@@ -1084,6 +1084,57 @@ mod tests {
 
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
+    fn extreme_rechecks_publications_during_switch_preparation() {
+        let bytes = include_bytes!("../../../decoder/tests/data/test.h264");
+        let (tx, rx) = crate::switch_channel(3).unwrap();
+        let mut player = Player::threaded(
+            rx,
+            crate::Options {
+                threads: 1,
+                low_delay: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (wake, ready) = std::sync::mpsc::channel();
+        player.set_event_waker(move || {
+            let _ = wake.send(());
+        });
+        player.set_pacing(Pacing::Extreme, 60);
+        assert!(tx.configure(artemis_stream::H264, 32, 24, 60));
+        tx.begin();
+        let published = || ready.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(tx.enqueue(1, true, 100, [&bytes[..486]].into_iter()));
+        assert!(tx.enqueue(2, false, 300, [&bytes[486..575]].into_iter()));
+        published();
+        let previous = player.schedule(Platform::Switch, None).unwrap().unwrap();
+        assert!(tx.enqueue(3, false, 200, [&bytes[575..]].into_iter()));
+        published();
+        let selected = player
+            .schedule_gameplay(
+                Platform::Switch,
+                Some(&mut |candidate| {
+                    assert_eq!(candidate.pts(), Some(200));
+                    // The decoder publishes the delayed reference while the
+                    // owner is inside the simulated GPU wait. No timed sleep.
+                    assert!(tx.enqueue(4, true, 400, [&bytes[..486]].into_iter()));
+                    published();
+                    assert_eq!(candidate.pts(), Some(200));
+                    true
+                }),
+                Some(&previous),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.frame.pts(), Some(300));
+        assert_eq!(previous.frame.pts(), Some(100));
+        assert_eq!(player.owner.totals().selected, 2);
+        assert_eq!(player.owner.totals().skipped, 1);
+        assert!(player.schedule(Platform::Switch, None).unwrap().is_none());
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
     fn extreme_start_hint_prepares_once_without_representing_previous_picture() {
         let bytes = include_bytes!("../../../decoder/tests/data/test.h264");
         let (tx, rx) = crate::switch_channel(3).unwrap();

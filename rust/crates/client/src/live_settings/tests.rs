@@ -113,6 +113,30 @@ fn live(l: &Library) -> Live {
 }
 
 #[test]
+fn rcas_off_survives_global_reload_but_named_sessions_use_the_saved_profile() {
+    let (home, mut library) = Home::open();
+    let mut current = live(&library);
+    current.profile.rcas = false;
+    let mut session = LiveSettings::new(&library, 0).unwrap();
+    session.record([Action::Rcas].into_iter(), &current);
+    session.save(&mut library).unwrap();
+    let mut library = home.reload();
+    assert!(!live(&library).profile.rcas);
+
+    let id = bind(&mut library, false);
+    let mut current = live(&library);
+    assert!(current.profile.rcas);
+    current.profile.rcas = false;
+    let mut session = LiveSettings::new(&library, 0).unwrap();
+    session.record([Action::Rcas].into_iter(), &current);
+    session.save(&mut library).unwrap();
+    let reloaded = home.reload();
+    assert!(!reloaded.settings.stream.rcas);
+    assert_eq!(live(&reloaded).profile.id, id);
+    assert!(live(&reloaded).profile.rcas);
+}
+
+#[test]
 fn advanced_pointer_edits_save_the_active_mode_without_changing_stick_buttons_or_named_profiles() {
     use PointerMode::*;
     for (action, mode) in [

@@ -1798,7 +1798,23 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
         s.queue.pacing = Some(mode);
         if let Some(trace) = r.menu.comparison_decoded() {
             trace.push([step as i64; bench::DECODE_COLUMNS.len()]);
-            r.menu.comparison_present([step as i64; 9]);
+            let sampled = step % 2 == 0;
+            r.menu.comparison_present(
+                [step as i64; 9],
+                !sampled,
+                match step % 3 {
+                    0 => None,
+                    1 => Some(0),
+                    _ => Some(360 * 62),
+                },
+                Some(0),
+                &artemis_video::stats::PassTimes {
+                    gpu_us: sampled.then_some(3330),
+                    post_process_us: sampled.then_some(2330),
+                    sharpen_us: sampled.then_some(2330),
+                    ..Default::default()
+                },
+            );
         }
         r.menu.observe(step as u64 * 250, &s, &runtime);
         if step < 560 {
@@ -1841,6 +1857,15 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
         serde_json::json!(bench::DECODE_COLUMNS)
     );
     assert_eq!(data["network_columns"], serde_json::json!(network::COLUMNS));
+    assert_eq!(
+        data["early_post_fence"],
+        cfg!(all(
+            feature = "switch-early-post-fence",
+            feature = "switch-gpu-overlap"
+        ))
+    );
+    let graphics = data["graphics_columns"].as_array().unwrap();
+    let column = |name: &str| graphics.iter().position(|c| c == name).unwrap();
     for run in runs {
         assert_eq!(run["network_frames"], serde_json::json!([]));
         assert_eq!(run["network_dropped_rows"], 0);
@@ -1865,12 +1890,32 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
             bench::DECODE_COLUMNS.len()
         );
         assert_eq!(run["presented"].as_array().unwrap().len(), 120);
+        let rows = run["graphics"].as_array().unwrap();
+        assert_eq!(rows.len(), 120);
+        for (frame, row) in run["presented"].as_array().unwrap().iter().zip(rows) {
+            let step = frame[0].as_u64().unwrap();
+            assert_eq!(row.as_array().unwrap().len(), graphics.len());
+            assert_eq!(row[column("direct")], step % 2);
+            assert_eq!(row[column("cpu_submit_us")], 0);
+            assert_eq!(row[column("retired_dither_us")], -1);
+            assert_eq!(
+                row[column("retired_sharpen_us")],
+                if step % 2 == 0 { 2330 } else { -1 }
+            );
+            assert_eq!(
+                row[column("overlay_upload_pixels")],
+                [-1, 0, 22320][(step % 3) as usize]
+            );
+        }
     }
     // An older export has no route or normalized hitch count.
     let mut legacy = data.clone();
     legacy.as_object_mut().unwrap().remove("route_sample");
+    legacy.as_object_mut().unwrap().remove("graphics_columns");
+    legacy.as_object_mut().unwrap().remove("early_post_fence");
     for row in legacy["runs"].as_array_mut().unwrap() {
         row["fresh"].as_object_mut().unwrap().remove("hitches");
+        row.as_object_mut().unwrap().remove("graphics");
     }
     let older = path.join("pacing_9.json");
     let broken = path.join("pacing_10.json");

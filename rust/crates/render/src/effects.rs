@@ -144,6 +144,38 @@ mod tests {
     }
 
     #[test]
+    fn handheld_native_720p_skips_upscaling_but_can_still_use_post_targets() {
+        let geometry = Geometry::new(Size::new(1280, 720), false).unwrap();
+        for scale in [ScaleMode::Fit, ScaleMode::Fill, ScaleMode::Stretch] {
+            for mode in [0, 2, 3, 4] {
+                for rcas in [false, true] {
+                    for dither in [false, true] {
+                        let frame = FramePlan::new(
+                            geometry,
+                            profile_filters(mode, rcas, 0.2, dither, 3.0),
+                            scale,
+                            DisplayTransform::default(),
+                            [[0.; 3]; 3],
+                            [0.; 3],
+                        )
+                        .unwrap();
+                        let expected = match (rcas, mode != 0 && dither) {
+                            (false, false) => [0; 4],
+                            (true, false) => [DECODE, RCAS, 0, 0],
+                            (false, true) => [DECODE, PRESENT, 0, 0],
+                            (true, true) => [DECODE, RCAS, PRESENT, 0],
+                        };
+                        assert_eq!(shaders(&frame), expected);
+                        if expected[0] != 0 {
+                            assert_eq!(frame.passes[0].target, [1280, 720]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn preset_selects_easu_then_rcas_then_dither() {
         for strength in [0.5, 0.35, 0.2] {
             let filters = profile_filters(2, true, strength, true, 12.);

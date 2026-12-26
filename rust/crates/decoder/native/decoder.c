@@ -65,6 +65,10 @@ typedef _Atomic(void *) ReleaseSlot;
 static char open_slot;
 static ReleaseSlot retired_buffer, retired_frame;
 
+#if ARTEMIS_FENCE_CHECKS && defined(__SWITCH__)
+void ar_video_ownership_fault(unsigned reason, const void *object);
+#endif
+
 static bool offer_release(ReleaseSlot *slot, void *ref) {
     // Keep the idle path read-only. A send starting just after this check
     // can still take the ordinary synchronous path.
@@ -315,6 +319,11 @@ int art_send(Decoder *d, const uint8_t *data, int len, int64_t pts) {
     codec_lock();
 #ifdef ARTEMIS_NVTEGRA
     if (d->requested == AV_PIX_FMT_NVTEGRA) {
+#if ARTEMIS_FENCE_CHECKS && defined(__SWITCH__)
+        // The previous sender must drain both slots before unlocking.
+        if (atomic_load(&retired_buffer) || atomic_load(&retired_frame))
+            ar_video_ownership_fault(11, d);
+#endif
         atomic_store(&retired_buffer, &open_slot);
         atomic_store(&retired_frame, &open_slot);
     }

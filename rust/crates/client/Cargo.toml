@@ -47,6 +47,7 @@ artemis-transport = { path = "../transport" }
 [features]
 switch-usb-probe = ["artemis-ui/switch-usb-probe"]
 switch-gpu-overlap = []
+switch-early-post-fence = []
 switch-queued-prep = ["artemis-playback/switch-queued-prep"]
 switch-adaptive-reserve = []
 stream-hud = ["dep:artemis-playback"]

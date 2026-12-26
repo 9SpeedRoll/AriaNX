@@ -117,6 +117,10 @@ impl Video {
             .retained
             .as_ref()
             .filter(|_| input_lent && !menu.visible());
+        let early_post = cfg!(feature = "switch-early-post-fence")
+            && pacing == Pacing::Extreme
+            && p.fps == 60
+            && previous.is_some();
         let result = self.player.pump_gameplay(previous, |frame| {
             // Don't start potentially blocking display work just before a
             // controller read. Leave the refresh slot open until that read.
@@ -142,7 +146,7 @@ impl Video {
             draw_start = self.measure.then(Instant::now);
             self.watch.mark(Step::Prepare);
             failed = display
-                .prepare_frame(cfg!(feature = "switch-gpu-overlap"))
+                .prepare_for_selection(cfg!(feature = "switch-gpu-overlap"), early_post)
                 .is_err();
             !failed
         });
@@ -236,6 +240,7 @@ impl Video {
         // Includes overlay upload, mapping and fallback conversion as well
         // as the individual GPU waits. No extra clock reads when disabled.
         let draw_start = draw_start.or_else(|| self.measure.then(Instant::now));
+        let mut upload_pixels = None;
         if dirty || hud_dirty {
             let (w, h) = output.dimensions();
             let visible = self.layer.page().is_some();
@@ -261,6 +266,11 @@ impl Video {
                 _ => display.set_overlay(pixels, w as u32, h as u32),
             }
             .map_err(|_| "Overlay upload failed")?;
+            upload_pixels = Some(match (pixels, crop) {
+                (Some(_), Some([_, _, width, height])) => width * height,
+                (Some(_), None) => (w * h) as u32,
+                (None, _) => 0,
+            });
         }
         if let Some(reason) = check() {
             return Ok(Progress::Interrupted(reason));
@@ -346,17 +356,23 @@ impl Video {
             return Ok(Progress::Waiting);
         }
         let (at, rtt) = self.player.last_display();
-        menu.comparison_present([
-            next.decoded.transport.map_or(-1, |u| i64::from(u.number)),
-            next.decoded.timing.network_complete.as_micros() as i64,
-            next.decoded.timing.decode_done.as_micros() as i64,
-            next.selected.as_micros() as i64,
-            at.as_micros() as i64,
-            t.acquire_us as i64,
-            t.fence_us as i64,
-            t.present_us as i64,
-            i64::from(menu.visible()),
-        ]);
+        menu.comparison_present(
+            [
+                next.decoded.transport.map_or(-1, |u| i64::from(u.number)),
+                next.decoded.timing.network_complete.as_micros() as i64,
+                next.decoded.timing.decode_done.as_micros() as i64,
+                next.selected.as_micros() as i64,
+                at.as_micros() as i64,
+                t.acquire_us as i64,
+                t.fence_us as i64,
+                t.present_us as i64,
+                i64::from(menu.visible()),
+            ],
+            t.direct,
+            upload_pixels,
+            t.gpu_submit_us,
+            &t.passes,
+        );
         self.hud.fresh(
             at,
             next.decoded.transport,

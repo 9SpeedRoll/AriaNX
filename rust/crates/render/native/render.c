@@ -17,21 +17,26 @@ unsigned ar_video_wait_stage(void) {
 }
 #include <stdbool.h>
 #include <stdio.h>
+#include "ownership.h"
 
 void art_buffer_unref(AVBufferRef **ref);
 void art_retire_buffer(AVBufferRef **ref);
 
 #define TRACE_PATH "sdmc:/Artemis-render-trace.log"
-static bool trace_enabled;
-static FILE *trace_file;
+// The display owner publishes a process-lifetime sink. Worker diagnostics
+// can run during startup, including a retry after a failed file open.
+static _Atomic bool trace_enabled;
+static _Atomic(FILE *) trace_file;
 static Mutex trace_mutex;
 
 static void trace_init(void) {
-    if (!trace_file) trace_file = fopen(TRACE_PATH, "w");
+    if (!atomic_load_explicit(&trace_file, memory_order_relaxed))
+        atomic_store_explicit(&trace_file, fopen(TRACE_PATH, "w"), memory_order_release);
 }
 
 static void trace_line_impl(const char *fmt, ...) {
-    if (!trace_file) return;
+    FILE *file = atomic_load_explicit(&trace_file, memory_order_acquire);
+    if (!file) return;
     char text[256];
     va_list args;
     va_start(args, fmt);
@@ -39,22 +44,22 @@ static void trace_line_impl(const char *fmt, ...) {
     va_end(args);
     uint64_t ns = armTicksToNs(armGetSystemTick());
     mutexLock(&trace_mutex);
-    fprintf(trace_file, "[%16llu] %s\n", (unsigned long long)ns, text);
-    fflush(trace_file);
+    fprintf(file, "[%16llu] %s\n", (unsigned long long)ns, text);
+    fflush(file);
     mutexUnlock(&trace_mutex);
 }
 
 #define trace_line(...) \
-    do { if (trace_enabled) trace_line_impl(__VA_ARGS__); } while (0)
+    do { if (atomic_load_explicit(&trace_enabled, memory_order_relaxed)) trace_line_impl(__VA_ARGS__); } while (0)
 
 void ar_video_set_trace(bool enabled) {
-    trace_enabled = enabled;
     if (enabled) trace_init();
+    atomic_store_explicit(&trace_enabled, enabled, memory_order_relaxed);
     trace_line(enabled ? "trace enabled" : "trace disabled");
 }
 
 void art_diag(const char *msg, size_t len) {
-    if (!trace_enabled || !msg) return;
+    if (!atomic_load_explicit(&trace_enabled, memory_order_relaxed) || !msg) return;
     trace_line_impl("diag %.*s", (int)(len > 255 ? 255 : len), msg);
 }
 
@@ -124,6 +129,7 @@ typedef struct {
     DkFence fence;
     bool pending;
     uint32_t reports_offset, stages[MAX_PASSES], count;
+    FENCE_OWNER_FIELD
 } Submission;
 
 // Owned by the UI thread. The native side re-evaluates it after any blocking
@@ -228,6 +234,7 @@ static void release_import(Import *entry) {
 }
 
 static void clear_cache(Video *v) {
+    REQUIRE_OWNER(!v->slots[0].source && !v->slots[1].source, 7, v);
     trace_line("clear_cache begin v=%p pool=%p", v, v->pool);
     for (unsigned i = 0; i < CACHE_SIZE; ++i) release_import(&v->cache[i]);
     trace_line("clear_cache imports released v=%p pool=%p", v, v->pool);
@@ -259,6 +266,10 @@ static void release_surface(Surface *s) {
 // Once the last draw completes, the SDK still controls its final channel drain.
 bool ar_video_close(Video *v, int64_t timeout_ns) {
     if (!v) return true;
+    VERIFY_OWNER(&v->slots[0]);
+    VERIFY_OWNER(&v->slots[1]);
+    REQUIRE_OWNER(v->last < SLOTS && (v->slots[v->last].pending ||
+                  !v->slots[1 - v->last].pending), 8, v);
     trace_line("close begin v=%p timeout=%lld last=%u acquired=%d", v, (long long)timeout_ns, v->last, v->acquired);
     // Both slots use the same ordered queue. Its last fence covers both
     // submissions and preserves a single timeout budget on disconnect.
@@ -390,6 +401,8 @@ fail:
 // Called only after retiring the preceding frame. Reuse matching targets, and
 // release obsolete sizes before allocating replacements for e.g. rotation.
 static bool prepare_post(Video *v, const FramePlan *frame, unsigned *skip) {
+    REQUIRE_OWNER((!frame->passes[0].shader && !v->post[0].memory.handle) ||
+                  (!v->slots[0].pending && !v->slots[1].pending), 9, v);
     for (unsigned i = 0; i < POST_COUNT; ++i) {
         Surface *s = &v->post[i];
         const Pass *pass = &frame->passes[i];
@@ -538,56 +551,7 @@ void ar_video_timings(Video *v, Timings *out) {
     v->timings = (Timings){0};
 }
 
-static bool retire_slot(Video *v, Submission *s) {
-    if (dkQueueIsInErrorState(v->queue)) return false;
-    if (s->pending) {
-        const uint64_t start = armGetSystemTick();
-        atomic_store_explicit(&gpu_wait, 1, memory_order_relaxed);
-        bool done = dkFenceWait(&s->fence, 1000000000LL) == DkResult_Success;
-        atomic_store_explicit(&gpu_wait, 0, memory_order_relaxed);
-        if (!done) return false;
-        v->timings.fence_ns += armTicksToNs(armGetSystemTick() - start);
-        if (dkQueueIsInErrorState(v->queue)) return false;
-        collect_counters(v, s);
-        s->pending = false;
-        s->layer = NULL;
-        s->source = NULL;
-        trace_line("retire_slot freeing held v=%p held=%p", v, s->held);
-        art_retire_buffer(&s->held);
-        trace_line("retire_slot held retired v=%p", v);
-    }
-    return true;
-}
-
-static bool retire(Video *v) {
-    return retire_slot(v, &v->slots[1 - v->last]) && retire_slot(v, &v->slots[v->last]);
-}
-
-static bool acquire(Video *v) {
-    if (v->acquired >= 0) return true;
-    const uint64_t start = armGetSystemTick();
-    atomic_store_explicit(&gpu_wait, 2, memory_order_relaxed);
-    int slot = dkQueueAcquireImage(v->queue, v->swapchain);
-    atomic_store_explicit(&gpu_wait, 0, memory_order_relaxed);
-    v->timings.acquire_ns = armTicksToNs(armGetSystemTick() - start);
-    if ((unsigned)slot >= 2) return false;
-    v->acquired = slot;
-    return true;
-}
-
-// Reserve only for an eligible picture. An interrupted draw keeps the same
-// image until the next submission, including any software fallback.
-bool ar_video_prepare(Video *v, bool overlap) {
-    overlap = overlap && !v->overlap_unavailable;
-    if (overlap && !v->slots[1].cmd) {
-        uint32_t reports = v->slots[0].reports_offset + REPORTS * sizeof(Counter);
-        overlap = create_slot(v, &v->slots[1], reports);
-        v->overlap_unavailable = !overlap;
-    }
-    v->work = &v->slots[overlap ? 1 - v->last : 0];
-    if (overlap ? !retire_slot(v, v->work) : !retire(v)) return false;
-    return acquire(v);
-}
+#include "prepare.h"
 
 // Command lists retain their own surface until retirement. Two distinct
 // readers imply two pending submissions, so only the oldest must retire.
@@ -615,6 +579,7 @@ int ar_video_overlay(Video *v, const uint8_t *rgba, uint32_t stride, const uint3
         s = oldest->layer;
         if (!retire_slot(v, oldest)) return -1;
     }
+    REQUIRE_OWNER(s && !reading(v, s), 10, s);
     if (s->rect.width != w || s->rect.height != h) release_surface(s);
     if (!s->memory.handle && !surface(v, s, w, h, DkImageFormat_RGBA8_Unorm,
                                DkImageFlags_PitchLinear | DkImageFlags_Usage2DEngine)) {
@@ -657,6 +622,7 @@ static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *co
     if (p) draw(v, p, slot);
     else bind_target(work->cmd, &v->target[slot], NULL);
     composite(v, &v->target[slot]);
+    CAPTURE_OWNER(work);
     const uint64_t start = armGetSystemTick();
     dkQueueSubmitCommands(v->queue, dkCmdBufFinishList(work->cmd));
     dkQueueSignalFence(v->queue, &work->fence, true);
@@ -798,6 +764,7 @@ int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, co
         }
     }
     Submission *work = v->work;
+    VERIFY_OWNER(work);
     if (work->pending || work->held || work->source) return -1;
     Import *entry = import_frame(v, frame, offset);
     if (!entry) {
@@ -813,6 +780,9 @@ int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, co
         return 0;
     }
     work->source = entry;
+    REQUIRE_OWNER(entry->block && entry->map_ref && v->pool &&
+                  entry->map_ref->data == ((AVNVTegraFrame *)work->held->data)->map_ref->data,
+                  12, work);
     uint8_t *binding = dkMemBlockGetCpuAddr(work->bindings.handle);
     DkImageDescriptor *images = (DkImageDescriptor *)(binding + IMAGES) + HW_IMAGE;
     memcpy(images, entry->images, sizeof(entry->images));

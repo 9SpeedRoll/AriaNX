@@ -20,8 +20,11 @@ for entry in av_nvtegra_syncpt_wait av_nvtegra_dfs_update; do
         media_objects+=("-Wl,--wrap=$entry")
     fi
 done
-compile_media decoder -DARTEMIS_NVTEGRA
-compile_media render
+if [[ $ARTEMIS_FENCE_CHECKS == 1 ]]; then
+    echo "Switch GPU ownership checks enabled"
+fi
+compile_media decoder -DARTEMIS_NVTEGRA "-DARTEMIS_FENCE_CHECKS=$ARTEMIS_FENCE_CHECKS"
+compile_media render "-DARTEMIS_FENCE_CHECKS=$ARTEMIS_FENCE_CHECKS"
 "$arm-gcc" "${cflags[@]}" "${artemis_cflags[@]}" -std=gnu11 -ffunction-sections -fdata-sections \
     "-DARTEMIS_SWITCH_RUNTIME_CLOCKS=$ARTEMIS_SWITCH_RUNTIME_CLOCKS" \
     -c telemetry.c -o "$out-telemetry.o"

@@ -7,6 +7,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const WARMUP: u64 = 5_000;
 const CAPTURE: u64 = 30_000;
 
+// One row per fresh presentation, in the same order as "presented".
+// Retired counters describe a previous GPU submission. Never attribute
+// those durations to the current picture or add them to its CPU waits.
+const GRAPHICS_COLUMNS: [&str; 14] = [
+    "direct",
+    "overlay_upload_pixels",
+    "cpu_submit_us",
+    "retired_gpu_us",
+    "retired_post_us",
+    "retired_upscale_us",
+    "retired_sharpen_us",
+    "retired_dither_us",
+    "show_fps",
+    "debug",
+    "logs",
+    "upscaling_mode",
+    "rcas",
+    "dithering",
+];
+
 pub(super) struct Comparison {
     runs: Vec<Run>,
     route: Option<String>,
@@ -26,6 +46,7 @@ struct Trace {
     network: network::Capture,
     decoded: Vec<bench::DecodeRow>,
     presented: Vec<[i64; 9]>,
+    graphics: Vec<[i32; GRAPHICS_COLUMNS.len()]>,
 }
 
 impl Comparison {
@@ -96,9 +117,36 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn comparison_present(&mut self, frame: [i64; 9]) {
+    pub(crate) fn comparison_present(
+        &mut self,
+        frame: [i64; 9],
+        direct: bool,
+        upload_pixels: Option<u32>,
+        submit_us: Option<u64>,
+        passes: &artemis_video::stats::PassTimes,
+    ) {
         if let Some(c) = self.comparison.as_mut().filter(|c| c.benchmark.running()) {
+            let live = self.model.live();
+            // -1 means no upload or no timestamp. A zero is a real
+            // measurement (or an explicit clear for overlay_upload_pixels).
+            let us = |v: Option<u64>| v.and_then(|u| i32::try_from(u).ok()).unwrap_or(-1);
             c.trace.presented.push(frame);
+            c.trace.graphics.push([
+                i32::from(direct),
+                upload_pixels.map_or(-1, |p| p as i32),
+                us(submit_us),
+                us(passes.gpu_us),
+                us(passes.post_process_us),
+                us(passes.upscale_us),
+                us(passes.sharpen_us),
+                us(passes.dither_us),
+                i32::from(live.show_fps),
+                i32::from(live.debug),
+                i32::from(live.logs),
+                live.profile.upscaling_mode,
+                i32::from(live.profile.rcas),
+                i32::from(live.profile.dithering),
+            ]);
         }
     }
 
@@ -126,6 +174,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             c.since = Some(now);
             c.trace.decoded.reserve(2048);
             c.trace.presented.reserve(2048);
+            c.trace.graphics.reserve(2048);
             c.trace.network.sync(true, 4096);
             c.benchmark.start(fps);
             self.model.comparison_status = c.status(0);
@@ -183,14 +232,21 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
     write!(
         file,
         r#"{{"version":{},"route_sample":{},"warmup_ms":{WARMUP},"capture_ms":{CAPTURE},
+"early_post_fence":{},
 "network_columns":{},
 "decoded_columns":{},
+"graphics_columns":{},
 "presented_columns":["frame","assembled_us","decoded_us","selected_us","presented_us","acquire_us","fence_us","present_us","menu_open"],
 "runs":["#,
         serde_json::to_string(version)?,
         serde_json::to_string(&route)?,
+        cfg!(all(
+            feature = "switch-early-post-fence",
+            feature = "switch-gpu-overlap"
+        )),
         serde_json::to_string(&network::COLUMNS)?,
-        serde_json::to_string(&bench::DECODE_COLUMNS)?
+        serde_json::to_string(&bench::DECODE_COLUMNS)?,
+        serde_json::to_string(&GRAPHICS_COLUMNS)?
     )?;
     for (i, mut run) in runs.into_iter().enumerate() {
         run.report.summary = run.samples.snapshot();
@@ -228,6 +284,8 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
         serde_json::to_writer(&mut file, &run.trace.decoded)?;
         file.write_all(br#","presented":"#)?;
         serde_json::to_writer(&mut file, frames)?;
+        file.write_all(br#","graphics":"#)?;
+        serde_json::to_writer(&mut file, &run.trace.graphics)?;
         write!(
             file,
             r#","network_dropped_rows":{},"network_frames":"#,

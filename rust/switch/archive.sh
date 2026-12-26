@@ -77,6 +77,10 @@ if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
     args+=(--features switch-media)
     if [[ $ARTEMIS_GPU_OVERLAP == 1 ]]; then
         args+=(--features switch-gpu-overlap)
+        if [[ $ARTEMIS_EARLY_POST_FENCE == 1 ]]; then
+            args+=(--features switch-early-post-fence)
+            echo "Switch Extreme early post-process fence enabled"
+        fi
     fi
     if [[ $ARTEMIS_QUEUED_PREP == 1 ]]; then
         args+=(--features switch-queued-prep)

@@ -112,7 +112,7 @@ mod ffi {
             h: u32,
         ) -> i32;
         pub fn ar_video_mapping(frame: *const c_void, mapping: *mut Mapping) -> bool;
-        pub fn ar_video_prepare(handle: *mut c_void, overlap: bool) -> bool;
+        pub fn ar_video_prepare(handle: *mut c_void, overlap: bool, early_post: bool) -> bool;
         pub fn ar_video_present_nvtegra(
             handle: *mut c_void,
             frame: *const c_void,
@@ -244,9 +244,17 @@ impl Renderer {
     /// Reserve the next display image before the decoder's final snapshot.
     /// An interrupted draw can reuse the reservation until submit or close.
     pub fn prepare_frame(&mut self, overlap: bool) -> Result<(), Error> {
+        self.prepare_for_selection(overlap, false)
+    }
+
+    /// Optionally finish the existing shared post-process fence before
+    /// playback polls the decoder a second time. Direct slots still overlap.
+    pub fn prepare_for_selection(&mut self, overlap: bool, early_post: bool) -> Result<(), Error> {
         // SAFETY: this is the unique, main-thread handle. No decoder memory
         // crosses this call. A failed wait retains the renderer for quarantine.
-        if self.failed || !unsafe { ffi::ar_video_prepare(self.handle.as_ptr(), overlap) } {
+        if self.failed
+            || !unsafe { ffi::ar_video_prepare(self.handle.as_ptr(), overlap, early_post) }
+        {
             self.failed = true;
             return Err(Error::Device);
         }
@@ -590,7 +598,7 @@ mod ffi {
         }
         1
     }
-    pub unsafe fn ar_video_prepare(_: *mut c_void, _: bool) -> bool {
+    pub unsafe fn ar_video_prepare(_: *mut c_void, _: bool, _: bool) -> bool {
         assert!(OPEN.load(SeqCst));
         !FAIL.load(SeqCst)
     }
@@ -641,7 +649,10 @@ mod ffi {
         let calls = CALLS.load(SeqCst);
         renderer.prepare_frame(false).unwrap();
         FAIL.store(true, SeqCst);
-        assert_eq!(renderer.prepare_frame(true), Err(Error::Device));
+        assert_eq!(
+            renderer.prepare_for_selection(true, true),
+            Err(Error::Device)
+        );
         FAIL.store(false, SeqCst);
         assert_eq!(renderer.prepare_frame(false), Err(Error::Device));
         assert_eq!(CALLS.load(SeqCst), calls);

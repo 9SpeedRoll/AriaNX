@@ -816,6 +816,8 @@ mod tests {
     use artemis_overlay::{Action, Capabilities};
     use artemis_settings::Settings;
 
+    include!("hud/upload_profile.rs");
+
     fn menu() -> Overlay {
         let mut settings = Settings::default();
         settings.global.show_performance_tab = true;
