@@ -50,19 +50,43 @@ enum View {
     Performance,
 }
 
+// ENet's control-peer RTT covers the full transport path. Host processing is
+// a separate running average of nonzero frameHostProcessingLatency reports.
+// An RTT of 0 ms is valid, even when the host supplies no frame timing.
+fn transport_rtt(m: &Metrics) -> Option<u32> {
+    m.network.and_then(|n| n.round_trip).map(|r| r.ms)
+}
+
+fn rtt_label(ms: Option<u32>) -> String {
+    ms.map_or_else(|| "N/A".into(), |v| format!("{v} ms"))
+}
+
+fn host_avg_tenths(m: &Metrics) -> Option<u32> {
+    m.host_latency_ms.map(|ms| (ms * 10.).round() as u32)
+}
+
+fn host_avg_label(tenths: Option<u32>) -> String {
+    tenths.map_or_else(|| "N/A".into(), |v| format!("{}.{} ms", v / 10, v % 10))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Badge {
     fps: u32,
     rtt: Option<u32>,
+    host_tenths: Option<u32>,
+    usb_route: bool,
     stages: [u32; 3],
 }
 
 impl Badge {
-    fn sample(m: &Metrics) -> Self {
+    fn sample(m: &Metrics, usb_route: bool) -> Self {
         let p = m.snapshot.pipeline;
         Self {
             fps: m.snapshot.render.rendered_fps.round() as u32,
-            rtt: m.network.and_then(|n| n.round_trip).map(|r| r.ms),
+            rtt: transport_rtt(m),
+            // Compare only displayed precision so invisible changes never upload a badge.
+            host_tenths: host_avg_tenths(m),
+            usb_route,
             stages: [p.decode.mean, p.queue_wait.mean, p.render.mean]
                 .map(|ms| (ms * 10.).round() as u32),
         }
@@ -81,25 +105,48 @@ impl Badge {
         let [x, y, _, h] = rect;
         frame.fill_rect(rect, [22, 19, 33, 236]);
         frame.fill_rect([x, y, 4, h], GREEN);
+        let route = if self.usb_route { " USB" } else { "" };
         labels.draw(
             frame,
-            [x + 13, y + 5, 102],
-            &format!("{} FPS", self.fps),
-            20,
+            [x + 13, y + 2, 111],
+            &format!("{} FPS{route}", self.fps),
+            17,
             WHITE,
             false,
         );
-        let rtt = self
-            .rtt
-            .map_or_else(|| "RTT --".into(), |ms| format!("RTT {ms} ms"));
-        labels.draw(frame, [x + 110, y + 7, 122], &rtt, 17, GREEN, true);
-        let [d, q, r] = self.stages.map(|v| v as f64 / 10.);
-        labels.draw(frame, [x + 13, y + 32, 58], "D/Q/R", 16, MUTED, false);
         labels.draw(
             frame,
-            [x + 73, y + 32, 159],
-            &format!("{d:.1}/{q:.1}/{r:.1} ms"),
+            [x + 123, y + 3, 109],
+            &self
+                .rtt
+                .map_or_else(|| "RTT N/A".into(), |v| format!("RTT {v} ms")),
             16,
+            GREEN,
+            true,
+        );
+        labels.draw(
+            frame,
+            [x + 13, y + 22, 123],
+            "Host proc avg",
+            15,
+            MUTED,
+            false,
+        );
+        labels.draw(
+            frame,
+            [x + 136, y + 22, 96],
+            &host_avg_label(self.host_tenths),
+            15,
+            WHITE,
+            true,
+        );
+        let [d, q, r] = self.stages.map(|v| v as f64 / 10.);
+        labels.draw(frame, [x + 13, y + 41, 58], "D/Q/R", 15, MUTED, false);
+        labels.draw(
+            frame,
+            [x + 73, y + 41, 159],
+            &format!("{d:.1}/{q:.1}/{r:.1} ms"),
+            15,
             WHITE,
             true,
         );
@@ -129,6 +176,7 @@ pub struct Hud {
     pub(crate) probe_lines: Vec<String>,
     pub(crate) cpu_line: Option<String>,
     pub(crate) route: Option<String>,
+    pub(crate) usb_route: bool,
     pub(crate) udp_active: Option<bool>,
     previous: Vec<String>,
     anchor: Option<i32>,
@@ -280,7 +328,7 @@ impl Hud {
             None
         } else if fresh && (self.badge_pending || self.fps_badge.is_none()) {
             self.badge_pending = false;
-            Some(Badge::sample(&self.sample))
+            Some(Badge::sample(&self.sample, self.usb_route))
         } else {
             self.fps_badge
         };
@@ -655,7 +703,7 @@ impl Hud {
             );
             return;
         }
-        if let Some(path) = self.route.as_deref() {
+        if let Some(path) = self.route.as_deref().filter(|_| !self.usb_route) {
             text(596, 53, 388, 17, WHITE, false, &self.stream_label);
             text(596, 81, 620, 17, WHITE, false, path);
         } else {
@@ -688,13 +736,7 @@ impl Hud {
                 },
                 accent,
             ),
-            (
-                "Stream RTT",
-                m.network
-                    .and_then(|n| n.round_trip)
-                    .map_or_else(|| "–".into(), |r| format!("{} ms", r.ms)),
-                WHITE,
-            ),
+            ("Transport RTT", rtt_label(transport_rtt(&m)), WHITE),
         ]
         .into_iter()
         .enumerate()
@@ -703,8 +745,6 @@ impl Hud {
             text(x, 106, 154, 18, MUTED, false, title);
             text(x, 129, 154, 27, color, false, &number);
         }
-        let link = m.device.map_or(Link::Unknown, |dev| dev.link);
-        let signal = link.label();
         // Received and decoded share one tall graph, so a gap between them shows.
         graph::panel(f, 179, 102);
         for (i, (title, number, color, rate)) in [
@@ -726,24 +766,40 @@ impl Hud {
                 .map(|point| normalize_fps(point[rate], self.target_fps));
             graph::line(f, 179, 102, POINTS, color, levels);
         }
-        let title = if link == Link::Ethernet {
-            "Connection"
+        if self.usb_route {
+            // The console may have Wi-Fi enabled while all stream traffic uses USB.
+            self.labels
+                .draw(f, [596, 308, 126], "Connection", 19, WHITE, false);
+            self.labels.draw(
+                f,
+                [726, 308, 490],
+                self.route.as_deref().unwrap_or("Aria Link · Direct USB"),
+                20,
+                GREEN,
+                false,
+            );
         } else {
-            "Wi-Fi signal"
-        };
-        self.labels
-            .draw(f, [596, 308, 126], title, 19, WHITE, false);
-        self.labels
-            .draw(f, [1082, 308, 134], &signal, 20, PINK, true);
-        graph::panel(f, 295, 44);
-        let levels = self.history.iter().map(|point| point[2]);
-        graph::line(f, 295, 44, POINTS, PINK, levels);
+            let link = m.device.map_or(Link::Unknown, |dev| dev.link);
+            let signal = link.label();
+            let title = if link == Link::Ethernet {
+                "Connection"
+            } else {
+                "Wi-Fi signal"
+            };
+            self.labels
+                .draw(f, [596, 308, 126], title, 19, WHITE, false);
+            self.labels
+                .draw(f, [1082, 308, 134], &signal, 20, PINK, true);
+            graph::panel(f, 295, 44);
+            let levels = self.history.iter().map(|point| point[2]);
+            graph::line(f, 295, 44, POINTS, PINK, levels);
+        }
         if self.loss.available() {
             self.labels
                 .draw(f, [596, 341, 620], &self.loss.summary(), 16, WHITE, false);
         }
         let mut row = |x, y, caption: &str, detail: String| {
-            self.labels.draw(f, [x, y, 136], caption, 18, MUTED, false);
+            self.labels.draw(f, [x, y, 156], caption, 18, MUTED, false);
             self.labels
                 .draw(f, [x + 131, y, 165], &detail, 18, WHITE, true);
         };
@@ -783,9 +839,9 @@ impl Hud {
             row(
                 596,
                 447,
-                "Host latency",
+                "Host processing",
                 m.host_latency_ms
-                    .map_or_else(|| "–".into(), |ms| format!("{ms:.2} ms")),
+                    .map_or_else(|| "Unavailable".into(), |v| format!("{v:.2} ms avg")),
             );
         }
         let device = m.device.unwrap_or_default();
@@ -1488,6 +1544,116 @@ mod tests {
     }
 
     #[test]
+    fn transport_and_host_latency_are_independent_and_only_visible_changes_refresh() {
+        use artemis_playback::telemetry::{NetworkReadings, RoundTrip};
+        let mut m = Metrics::default();
+        let mut hud = Hud::default();
+        assert!(hud
+            .compact_lines()
+            .iter()
+            .any(|s| s == "RTT N/A   Host proc avg N/A"));
+        m.network = Some(NetworkReadings {
+            round_trip: Some(RoundTrip {
+                ms: 0,
+                variance_ms: 7,
+            }),
+            ..Default::default()
+        });
+        hud.observe(0, &m);
+        assert!(hud
+            .compact_lines()
+            .iter()
+            .any(|s| s == "RTT 0 ms   Host proc avg N/A"));
+        let mut overlay = menu();
+        overlay.activate(Action::ShowFps);
+        overlay.back();
+        assert!(hud.update(Mode::Handheld, &overlay, 0));
+        assert_eq!(hud.fps_badge.unwrap().host_tenths, None);
+        m.host_latency_ms = Some(3.21);
+        hud.observe(250, &m);
+        assert!(hud.update(Mode::Handheld, &overlay, 0));
+        let badge = hud.fps_badge.unwrap();
+        assert_eq!((badge.rtt, badge.host_tenths), (Some(0), Some(32)));
+        m.host_latency_ms = Some(3.24);
+        hud.observe(500, &m);
+        assert!(!hud.update(Mode::Handheld, &overlay, 0));
+        m.network = None;
+        hud.observe(750, &m);
+        assert!(hud.update(Mode::Handheld, &overlay, 0));
+        assert!(hud
+            .compact_lines()
+            .iter()
+            .any(|s| s == "RTT N/A   Host proc avg 3.2 ms"));
+    }
+
+    #[test]
+    fn usb_route_keeps_transport_latency_and_hides_the_wireless_plot() {
+        use artemis_playback::telemetry::{NetworkReadings, RoundTrip};
+        let mut m = Metrics {
+            network: Some(NetworkReadings {
+                round_trip: Some(RoundTrip {
+                    ms: 12,
+                    variance_ms: 2,
+                }),
+                ..Default::default()
+            }),
+            host_latency_ms: Some(3.24),
+            ..Default::default()
+        };
+        m.snapshot.pipeline.first_present = Some(std::time::Duration::ZERO);
+        m.snapshot.pipeline.decode.mean = 2.1;
+        m.snapshot.pipeline.queue_wait.mean = 1.8;
+        m.snapshot.pipeline.render.mean = 0.4;
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut overlay = menu();
+            let mut hud = Hud {
+                usb_route: true,
+                route: Some("Aria Link | Direct USB".into()),
+                ..Default::default()
+            };
+            hud.observe(0, &m);
+            let mut sample = m;
+            sample.presented = 15;
+            sample.received = 15;
+            sample.decoded = 15;
+            hud.observe(250, &sample);
+            let mut frame = Frame::new(mode);
+            let width = mode.dimensions().0;
+            assert!(hud.update(mode, &overlay, 0));
+            hud.draw(Some(&mut frame));
+            let plot = (300 * width / 1280 * width + 740 * width / 1280) * 4;
+            assert_ne!(frame.rgba()[plot..plot + 4], [20, 19, 32, 255]);
+            let save = |which: &str, frame: &Frame| {
+                if let Some(path) = std::env::var_os("ARIANX_UI_REVIEW") {
+                    std::fs::write(
+                        std::path::Path::new(&path).join(format!("usb-{which}-{width}.rgba")),
+                        frame.rgba(),
+                    )
+                    .unwrap();
+                }
+            };
+            save("dashboard", &frame);
+            overlay.activate(Action::ShowFps);
+            overlay.back();
+            assert!(hud.update(mode, &overlay, 0));
+            let badge = hud.fps_badge.unwrap();
+            assert!(badge.usb_route);
+            assert_eq!((badge.rtt, badge.host_tenths), (Some(12), Some(32)));
+            save("badge", hud.draw(None).unwrap());
+            overlay.show(Page::Quick);
+            overlay.select_tab(Page::Performance);
+            overlay.activate(Action::Debug);
+            overlay.back();
+            assert!(hud.update(mode, &overlay, 0));
+            assert!(hud
+                .debug_lines
+                .iter()
+                .any(|s| s == "USB   RTT 12 ms   Host proc avg 3.2 ms"));
+            save("debug", hud.draw(None).unwrap());
+        }
+    }
+
+    #[test]
     fn fps_badge_reuses_samples_and_only_refreshes_on_visible_changes() {
         let mut overlay = menu();
         overlay.activate(Action::ShowFps);
@@ -1563,7 +1729,8 @@ mod tests {
             assert_eq!(bounds[2] > 1250, corner % 2 == 1);
             assert_eq!(bounds[1] < 40, corner < 2);
             assert_eq!(bounds[3] > 690, corner >= 2);
-            assert!(bounds[2] - bounds[0] < 416 && bounds[3] - bounds[1] < 154);
+            assert_eq!(bounds[2] - bounds[0] + 1, 416);
+            assert_eq!(bounds[3] - bounds[1] + 1, 9 * 19);
             assert!(!hud.update(Mode::Handheld, &overlay, corner));
         }
         hud.reset();

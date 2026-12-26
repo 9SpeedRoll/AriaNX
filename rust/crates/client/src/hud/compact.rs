@@ -172,6 +172,12 @@ impl Hud {
                 self.loss.title(),
                 self.loss.value()
             ),
+            format!(
+                "{}RTT {}   Host proc avg {}",
+                if self.usb_route { "USB   " } else { "" },
+                rtt_label(transport_rtt(&self.sample)),
+                host_avg_label(host_avg_tenths(&self.sample)),
+            ),
             self.stream_label.clone(),
         ]
     }
