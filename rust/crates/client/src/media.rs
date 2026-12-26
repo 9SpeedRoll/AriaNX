@@ -80,6 +80,12 @@ struct Video {
     // negotiated control extension may steer the host.
     phase: Option<crate::phase::Feedback>,
     phase_offered: bool,
+    // The explicit Recovery + phase action opts into feedback for its final
+    // window only. This never enables the global gameplay observer.
+    diagnostic_steering: bool,
+    recording_drain: bool,
+    // Read once per session. The image count is fixed with the swapchain.
+    triple_buffer: bool,
     measure: bool,
     waits: StreamWaits,
     probe: crate::stream_probe::Probe,
@@ -94,6 +100,12 @@ enum Progress {
 }
 
 impl Video {
+    fn release_steering(&mut self) {
+        if std::mem::take(&mut self.diagnostic_steering) {
+            crate::phase::publish(crate::phase::Message::Release);
+        }
+    }
+
     fn pump(
         &mut self,
         connection: &Connection,
@@ -106,6 +118,40 @@ impl Video {
         last_frame: Instant,
         lane: &gameplay::Lane<'_, artemis_pad::Libnx>,
     ) -> Result<Progress> {
+        let drain = menu.drain_active();
+        let recording = drain && menu.drain_recording();
+        let steering = recording && menu.steering_active() && !menu.visible();
+        if !steering {
+            self.release_steering();
+            if recording && menu.visible() {
+                menu.reset_steering();
+            }
+        }
+        if recording != self.recording_drain {
+            self.hud.diagnostic_boundary();
+            self.recording_drain = recording;
+        }
+        if drain {
+            // Pop only completed records. During warm-up discard the preceding
+            // trial's last retirements rather than attaching them to a new arm.
+            if let Some((display, _, _)) = &self.display {
+                while let Some(row) = display.take_gpu_trace() {
+                    let message = menu.drain_gpu(row);
+                    if steering {
+                        // On an incompatible host the same timing evidence is
+                        // recorded in shadow mode. Never send unnegotiated data.
+                        let supported = crate::phase::supported();
+                        let queued = message.filter(|_| supported);
+                        if let Some(m) = queued {
+                            crate::phase::publish(m);
+                            self.diagnostic_steering =
+                                matches!(m, crate::phase::Message::Report { .. });
+                        }
+                        menu.comparison_phase(supported, queued);
+                    }
+                }
+            }
+        }
         let p = &menu.live().profile;
         let pacing = menu.effective_pacing();
         let changed = self.pacing != Some(pacing);
@@ -114,6 +160,7 @@ impl Video {
             self.pacing = Some(pacing);
         }
         let phase_eligible = self.phase_offered
+            && !drain
             && !menu.visible()
             && crate::phase::Feedback::eligible(pacing, p.fps);
         if changed || !phase_eligible {
@@ -139,6 +186,21 @@ impl Video {
                 .display
                 .as_ref()
                 .is_some_and(|(display, _, _)| display.pending_post());
+        // Opt-in diagnostic only. A retained picture requires an independent
+        // input lane. Never park this owner if it owes a controller poll.
+        let recovery = previous
+            .filter(|_| recording && input_lent && input_due.is_none())
+            .and_then(|old| menu.recovery_budget().map(|budget| (old, budget)))
+            .filter(|(old, _)| {
+                self.player.can_redraw(old)
+                    && matches!(&self.display, Some((_, size, current)) if *current == output
+                        && *size == Size::new(old.frame.width() as i32, old.frame.height() as i32))
+            });
+        if let Some((old, (us, minimum))) = recovery {
+            if let Some(limit) = menu.recovery_deadline() {
+                self.player.arm_recovery_until(old, us, minimum, limit);
+            }
+        }
         let result =
             self.player
                 .pump_gameplay_with_post(previous, early_post, |frame, fence_only| {
@@ -176,6 +238,11 @@ impl Video {
                     .is_err();
                     !failed
                 });
+        if recovery.is_some() {
+            if let Some(row) = self.player.take_recovery() {
+                menu.recovery_result(row);
+            }
+        }
         if failed {
             return Err("Video display preparation failed".into());
         }
@@ -190,6 +257,34 @@ impl Video {
             return Ok(Progress::Waiting);
         }
         let next = result.map_err(|_| "Video decoder failed. Start a new session.")?;
+        // Diagnostic only. Consume one *selected* picture, leaving input,
+        // decoder, previous displayed frame and the scheduler clock running.
+        // Returning here also prevents a local HUD redraw filling the gap.
+        if recording && prepared && !menu.visible() {
+            if let (Some(fresh), Some(old), Some((display, _, _))) =
+                (next.as_ref(), previous, self.display.as_ref())
+            {
+                if let Some(unit) = fresh
+                    .decoded
+                    .transport
+                    .filter(|_| old.generation == fresh.generation && self.player.can_redraw(fresh))
+                {
+                    let sample = crate::controls::drain::Candidate {
+                        frame: i64::from(unit.number),
+                        submitted_us: fresh.decoded.timing.network_complete.as_micros() as i64,
+                        decoded_us: fresh.decoded.timing.decode_done.as_micros() as i64,
+                        selected_us: fresh.selected.as_micros() as i64,
+                        prepared,
+                    };
+                    if menu.drain_selection(sample, || {
+                        let t = display.timings();
+                        (t.acquire_us, t.fence_us)
+                    }) {
+                        return Ok(Progress::Waiting);
+                    }
+                }
+            }
+        }
         if next.is_none()
             && self
                 .retained
@@ -214,14 +309,22 @@ impl Video {
                 }
                 self.display = None;
                 prepared = false;
+                if std::mem::take(&mut self.diagnostic_steering) {
+                    crate::phase::publish(crate::phase::Message::Release);
+                }
+                if steering {
+                    menu.reset_steering();
+                }
                 if let Some(release) = self.phase.as_mut().and_then(crate::phase::Feedback::reset) {
                     crate::phase::publish(release);
                 }
                 self.last_view = None;
                 self.virtual_controls.reset(&mut self.layer);
                 self.hud.reset();
-                let renderer = Renderer::open(size, output == Mode::Docked)
-                    .map_err(|_| "Cannot open video display")?;
+                crate::controls::note_triple_buffer(self.triple_buffer);
+                let renderer =
+                    Renderer::open_buffered(size, output == Mode::Docked, self.triple_buffer)
+                        .map_err(|_| "Cannot open video display")?;
                 self.display = Some((renderer, size, output));
             }
         } else if !matches!(&self.display, Some((_, _, current)) if *current == output) {
@@ -230,13 +333,23 @@ impl Video {
         }
         self.watch.mark(Step::Overlay);
         let (display, _, _) = self.display.as_mut().ok_or("Display unavailable")?;
+        let p = &menu.live().profile;
         let view = crate::layer::VideoView {
             output,
             scale,
             transform,
             filters: artemis_render::profile_filters(
                 p.upscaling_mode,
-                p.rcas,
+                // A filter transition on an idle poll would itself refill the
+                // queue. Apply the RCAS timing control only on fresh draws.
+                if recording && next.is_none() && !menu.visible() {
+                    self.last_view
+                        .map_or(p.rcas, |previous| previous.filters.rcas)
+                } else if recording {
+                    menu.effective_rcas()
+                } else {
+                    p.rcas
+                },
                 p.rcas_strength,
                 p.dithering,
                 p.dithering_strength,
@@ -308,6 +421,9 @@ impl Video {
         let Some(picture) = picture else {
             // A local repaint never counts as fresh video or delays IDR recovery.
             self.watch.mark(Step::Present);
+            if recording {
+                display.trace_submission(-1, 4);
+            }
             return match display.present_overlay(&|| !connection.can_present()) {
                 Ok(Submission::Drawn) => Ok(Progress::Waiting),
                 Ok(Submission::Stale) => Ok(Progress::Interrupted(FrameStop::Stale)),
@@ -324,6 +440,15 @@ impl Video {
         let generation = picture.generation;
         display.set_filters(view.filters);
         self.watch.mark(Step::Present);
+        if recording {
+            display.trace_submission(
+                picture
+                    .decoded
+                    .transport
+                    .map_or(-1, |u| i64::from(u.number)),
+                if next.is_some() { 1 } else { 2 },
+            );
+        }
         let direct =
             match display.present_nvtegra(frame, view.full_range, scale, transform, &|| {
                 !connection.can_present() || !self.player.is_current_generation(generation)
@@ -340,6 +465,10 @@ impl Video {
                 self.waits.conversion(start.elapsed());
             }
             if let Some(reason) = check() {
+                // No software submission will consume the pending fallback tag.
+                if recording {
+                    display.trace_submission(0, 0);
+                }
                 return Ok(Progress::Interrupted(reason));
             }
             let Ok(image) = image else {
@@ -407,7 +536,9 @@ impl Video {
             if let Some(message) = message {
                 crate::phase::publish(message);
             }
-            menu.comparison_phase(self.phase_offered, message);
+            if !steering {
+                menu.comparison_phase(self.phase_offered, message);
+            }
         }
         menu.comparison_present(
             [
@@ -432,6 +563,50 @@ impl Video {
             rtt,
             [t.acquire_us, t.fence_us, t.present_us],
         );
+        // The intervention uses one extra native draw of the just-committed
+        // picture. Keep the decoder surface alive and leave input on its lane.
+        // Neither the player clock nor the fresh-frame history sees a repeat.
+        if recording && direct && input_lent && !menu.visible() && self.player.can_redraw(&next) {
+            if let Some(action) = menu.drain_repeat() {
+                let current =
+                    || connection.can_present() && self.player.is_current_generation(generation);
+                if let Some(reason) = before_present(lane.applet(crate::lifecycle::poll), current) {
+                    return Ok(Progress::Interrupted(reason));
+                }
+                self.watch.mark(Step::Prepare);
+                display
+                    .prepare_for_selection(
+                        cfg!(feature = "switch-gpu-overlap"),
+                        cfg!(feature = "switch-early-post-fence") && display.pending_post(),
+                    )
+                    .map_err(|_| "Repeat display preparation failed")?;
+                if let Some(reason) = before_present(lane.applet(crate::lifecycle::poll), current) {
+                    return Ok(Progress::Interrupted(reason));
+                }
+                self.watch.mark(Step::Present);
+                display.trace_submission(
+                    next.decoded.transport.map_or(-1, |u| i64::from(u.number)),
+                    action as i64,
+                );
+                let result = display.present_nvtegra(
+                    &next.frame,
+                    view.full_range,
+                    scale,
+                    transform,
+                    &|| !current(),
+                );
+                // This draw owns its own preparation and submission counters.
+                // Drop any fallback tag if the mapping became unavailable.
+                display.trace_submission(0, 0);
+                let _ = display.timings();
+                match result {
+                    Ok(Submission::Drawn) => menu.drain_repeated(action),
+                    Ok(Submission::Stale) => return Ok(Progress::Interrupted(FrameStop::Stale)),
+                    Ok(Submission::Fallback) => {}
+                    Err(_) => return Err("Repeat presentation failed".into()),
+                }
+            }
+        }
         self.retained = Some(next);
         Ok(Progress::Presented)
     }
@@ -702,6 +877,9 @@ pub fn play(
         phase: (!input_only && profile.fps == 60 && library.settings.global.rubylight_phase_lock)
             .then(crate::phase::Feedback::new),
         phase_offered: false,
+        diagnostic_steering: false,
+        recording_drain: false,
+        triple_buffer: library.settings.global.triple_buffer,
         measure: !input_only && logging.is_some_and(Logging::enabled),
         waits: StreamWaits::default(),
         probe: Default::default(),
@@ -1200,6 +1378,7 @@ pub fn play(
         gameplay::run(&mut pads, epoch, hz, !input_only, live, send, play)
     };
     // Release the borrow before teardown, even if a service read is stalled.
+    video.release_steering();
     if let Some(release) = video.phase.as_mut().and_then(crate::phase::Feedback::reset) {
         crate::phase::publish(release);
     }

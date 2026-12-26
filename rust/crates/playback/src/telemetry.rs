@@ -113,6 +113,9 @@ pub(super) struct Telemetry {
     pending: VecDeque<Transport>,
     #[cfg(feature = "ffmpeg")]
     delay: owner::Delay,
+    // The packet in the active codec call. An output can have a different PTS.
+    #[cfg(feature = "ffmpeg")]
+    pub(crate) decoding: Option<(i32, Duration)>,
     #[cfg(feature = "ffmpeg")]
     renderer: artemis_video::stats::RendererStats,
 }
@@ -133,6 +136,8 @@ impl Telemetry {
             pending: VecDeque::with_capacity(64),
             #[cfg(feature = "ffmpeg")]
             delay: Default::default(),
+            #[cfg(feature = "ffmpeg")]
+            decoding: None,
             #[cfg(feature = "ffmpeg")]
             renderer: Default::default(),
         }
@@ -161,6 +166,10 @@ impl Telemetry {
     }
 
     pub(super) fn discard(&mut self, queued: usize) {
+        #[cfg(feature = "ffmpeg")]
+        {
+            self.decoding = None;
+        }
         self.metrics.discarded_packets += queued as u64;
         self.pending.clear();
     }

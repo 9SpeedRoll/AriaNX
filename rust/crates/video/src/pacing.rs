@@ -347,6 +347,11 @@ impl<T> FrameQueue<T> {
         self.queue.back().map(|entry| &entry.frame)
     }
 
+    /// Both pictures must already belong to the owner before a catch-up.
+    pub fn pair(&self) -> Option<(&T, &T)> {
+        (self.queue.len() == 2).then(|| (&self.queue[0].frame, &self.queue[1].frame))
+    }
+
     pub fn stats(&self) -> QueueStats {
         let source_fps = if !self.mode.policy().uses_credit() && self.filter.interval > 0.0 {
             1e9 / self.filter.interval
@@ -498,7 +503,19 @@ impl<T> FrameQueue<T> {
     /// Returns a fresh frame and its timestamps. None means hold the previous
     /// frame or wait for startup. Pass the latest present cost if available.
     pub fn draw(&mut self, now: Duration, cost: Option<PresentCost>) -> Option<(T, FrameTiming)> {
-        self.draw_inner(now, cost, None)
+        self.draw_inner(now, cost, None, None)
+    }
+
+    /// One diagnostic draw. The caller validates picture IDs and generation.
+    /// Report whether this request actually changed Low Latency's selection.
+    pub fn draw_low_pair(
+        &mut self,
+        now: Duration,
+        cost: Option<PresentCost>,
+    ) -> Option<(T, FrameTiming, bool)> {
+        let mut changed = false;
+        let (picture, timing) = self.draw_inner(now, cost, None, Some(&mut changed))?;
+        Some((picture, timing, changed))
     }
 
     /// Trial only. Keep deadline and accounting identical to ordinary draws.
@@ -508,7 +525,7 @@ impl<T> FrameQueue<T> {
         cost: Option<PresentCost>,
         recovery: &mut StallRecovery,
     ) -> Option<(T, FrameTiming)> {
-        self.draw_inner(now, cost, Some(recovery))
+        self.draw_inner(now, cost, Some(recovery), None)
     }
 
     pub fn depth(&self) -> usize {
@@ -544,6 +561,7 @@ impl<T> FrameQueue<T> {
         now: Duration,
         cost: Option<PresentCost>,
         recovery: Option<&mut StallRecovery>,
+        low_pair: Option<&mut bool>,
     ) -> Option<(T, FrameTiming)> {
         self.burst = 0;
         let depth = self.queue.len();
@@ -751,6 +769,18 @@ impl<T> FrameQueue<T> {
                 && recovery.correct(now, &self.queue, due)
             {
                 due += 1;
+            }
+        }
+        if let Some(changed) = low_pair {
+            if self.mode == Pacing::LowLatency
+                && self.fps == 60
+                && self.target == 1
+                && self.playout.is_none()
+                && depth == 2
+                && due == 1
+            {
+                due = 2;
+                *changed = true;
             }
         }
         self.stats.skipped += (due - 1) as u64;

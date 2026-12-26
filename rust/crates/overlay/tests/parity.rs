@@ -3,7 +3,7 @@ use artemis_input::{Button::*, Keyboard, Mouse, Pad, MOVE_LEFT, MOVE_RIGHT};
 use artemis_overlay::{
     stream_sink,
     Action::{self, *},
-    Capabilities, Effect, Overlay, Page,
+    Capabilities, ComparisonStatus, Effect, Overlay, Page,
 };
 use artemis_settings::{HostDeviceOs, PointerMode, Settings, ZoomPan};
 use artemis_stream::Input;
@@ -617,6 +617,125 @@ fn options_gate_platform_controls_and_skip_conflicting_system_binding() {
     );
     m.connected = 0;
     assert!(m.activate(RumbleAll).is_empty());
+}
+
+#[test]
+fn diagnostics_require_video_export_a_capable_frontend_and_60_fps() {
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    for (fps, benchmark_export, drain_test) in [
+        (30, true, true),
+        (120, true, true),
+        (60, false, true),
+        (60, true, false),
+    ] {
+        settings.stream.fps = fps;
+        let caps = Capabilities {
+            benchmark_export,
+            drain_test,
+            ..Default::default()
+        };
+        let mut m = Overlay::new(&settings, settings.stream.clone(), &host(), caps);
+        m.select_tab(Page::Performance);
+        for action in [DrainTest, RecoveryTest] {
+            assert!(!actions(&m).contains(&action));
+            assert!(m.activate(action).is_empty());
+        }
+    }
+}
+
+#[test]
+fn diagnostics_are_one_shot_and_share_the_comparison_cancel_action() {
+    check_diagnostic(DrainTest, Effect::DrainTest, "Cancel drain / refill");
+    check_diagnostic(RecoveryTest, Effect::RecoveryTest, "Cancel recovery + phase");
+}
+
+fn check_diagnostic(action: Action, effect: Effect, cancel_title: &str) {
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    settings.stream.fps = 60;
+    let caps = Capabilities {
+        benchmark_export: true,
+        drain_test: true,
+        ..Default::default()
+    };
+    let mut m = Overlay::new(&settings, settings.stream.clone(), &host(), caps);
+    m.select_tab(Page::Performance);
+    m.activate(StartBenchmark);
+    assert!(m.activate(DrainTest).is_empty());
+    assert!(m.activate(RecoveryTest).is_empty());
+    m.activate(StopBenchmark);
+    m.comparison_status = ComparisonStatus::Saving;
+    assert!(m.activate(DrainTest).is_empty());
+    assert!(m.activate(RecoveryTest).is_empty());
+    m.comparison_status = ComparisonStatus::Idle;
+    let rows = m.rows();
+    let compare = rows.iter().position(|r| r.action == ComparePacing).unwrap();
+    assert_eq!(rows[compare + 1].action, DrainTest);
+    assert_eq!(rows[compare + 1].title, "Drain / refill test");
+    assert_eq!(rows[compare + 1].detail, "2m 40s · Skips + repeats");
+    assert_eq!(rows[compare + 2].action, RecoveryTest);
+    assert_eq!(rows[compare + 2].title, "Recovery + phase test");
+    assert_eq!(rows[compare + 2].detail, "2m 40s · May skip frames");
+    assert_eq!(rows[compare].detail, "2m 20s");
+    let title = rows
+        .iter()
+        .find(|r| r.action == action)
+        .unwrap()
+        .title
+        .clone();
+    assert_eq!(m.activate(action), [Effect::ReleaseInput, effect]);
+    assert_eq!(m.page(), Page::Closed);
+    assert_eq!(m.live().profile, settings.stream);
+
+    m.comparison_status = ComparisonStatus::DrainRunning {
+        recovery: action == RecoveryTest,
+        index: 3,
+        preset: artemis_settings::PacingPreset::LowLatency,
+        warmup: false,
+        seconds: 15,
+        remaining: 55,
+    };
+    m.show(Page::Quick);
+    assert_eq!(m.page(), Page::Performance);
+    assert!(m.activate(DrainTest).is_empty());
+    assert!(m.activate(RecoveryTest).is_empty());
+    let cancel = m
+        .rows()
+        .into_iter()
+        .find(|r| r.action == ComparePacing)
+        .unwrap();
+    assert_eq!(cancel.title, cancel_title);
+    if action == RecoveryTest {
+        assert_eq!(cancel.detail, "3/4 Post 15s");
+    } else {
+        assert_eq!(cancel.detail, "3/4 Low Latency 15s");
+    }
+    assert_eq!(m.activate(ComparePacing), [Effect::ComparePacing]);
+    assert_eq!(m.page(), Page::Performance);
+
+    m.comparison_status = ComparisonStatus::DrainSaving;
+    assert!(m.activate(DrainTest).is_empty());
+    assert!(m.activate(RecoveryTest).is_empty());
+    let saving = m.rows().into_iter().find(|row| row.title == title).unwrap();
+    assert_eq!(saving.detail, "Saving...");
+    assert!(!saving.enabled);
+    m.comparison_status = ComparisonStatus::DrainSaved;
+    assert_eq!(m.comparison_status.detail(), "Diagnostic saved");
+    let rows = m.rows();
+    assert_eq!(rows[compare].detail, ComparisonStatus::Idle.detail());
+    for row in &rows[compare + 1..=compare + 2] {
+        let status = if row.action == action {
+            "Saved"
+        } else {
+            "2m 40s"
+        };
+        if row.action == RecoveryTest {
+            assert_eq!(row.detail, format!("{status} · May skip frames"));
+        } else {
+            assert_eq!(row.detail, format!("{status} · Skips + repeats"));
+        }
+    }
 }
 
 #[test]

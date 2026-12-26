@@ -80,9 +80,16 @@ impl Mapping {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct TraceTag {
+    frame: i64,
+    kind: i64,
+}
+
 #[cfg(not(test))]
 mod ffi {
-    use super::{c_void, FramePlan, Mapping, RawTimings, Shader};
+    use super::{c_void, FramePlan, Mapping, RawTimings, Shader, TraceTag};
 
     /// Re-evaluated by the native side after any blocking fence wait and
     /// immediately before submission. True means the picture is obsolete and
@@ -102,6 +109,7 @@ mod ffi {
             screen_h: u32,
             shaders: *const Shader,
             count: u32,
+            triple: bool,
         ) -> *mut c_void;
         pub fn ar_video_overlay(
             handle: *mut c_void,
@@ -122,9 +130,11 @@ mod ffi {
             draw: *const FramePlan,
             stale: StaleProbe,
             context: *const c_void,
+            tag: TraceTag,
         ) -> i32;
         pub fn ar_video_close(handle: *mut c_void, timeout_ns: i64) -> bool;
         pub fn ar_video_timings(handle: *mut c_void, out: *mut RawTimings);
+        pub fn ar_video_take_gpu_trace(handle: *mut c_void, out: *mut [i64; 20]) -> bool;
         pub fn ar_video_present(
             handle: *mut c_void,
             y: *const u8,
@@ -132,6 +142,7 @@ mod ffi {
             draw: *const FramePlan,
             stale: StaleProbe,
             context: *const c_void,
+            tag: TraceTag,
         ) -> i32;
     }
 }
@@ -180,6 +191,7 @@ pub struct Renderer {
     handle: NonNull<c_void>,
     geometry: Geometry,
     filters: Filters,
+    trace_tag: TraceTag,
     failed: bool,
     display: Display,
 }
@@ -211,6 +223,12 @@ impl Renderer {
     }
 
     pub fn open(source: Size, docked: bool) -> Result<Self, Error> {
+        Self::open_buffered(source, docked, false)
+    }
+
+    /// `triple` selects three swapchain images and swap interval 0, so a newer
+    /// picture can replace a queued one. Experimental and off by default.
+    pub fn open_buffered(source: Size, docked: bool, triple: bool) -> Result<Self, Error> {
         let geometry = Geometry::new(source, docked)?;
         let display = Display::acquire()?;
         let screen = geometry.screen();
@@ -228,12 +246,14 @@ impl Renderer {
                 screen.height as u32,
                 shaders.as_ptr(),
                 shaders.len() as u32,
+                triple,
             )
         };
         Ok(Self {
             handle: NonNull::new(ptr).ok_or(Error::Device)?,
             geometry,
             filters: Filters::default(),
+            trace_tag: TraceTag::default(),
             failed: false,
             display,
         })
@@ -280,6 +300,7 @@ impl Renderer {
 
     /// Redraw local UI on black without sampling a retired decoder surface.
     pub fn present_overlay(&mut self, stale: &dyn Fn() -> bool) -> Result<Submission, Error> {
+        let tag = std::mem::take(&mut self.trace_tag);
         self.prepare_frame(false)?;
         let context: &dyn Fn() -> bool = stale;
         // SAFETY: a null plan selects clear + composite. Native code will
@@ -292,6 +313,7 @@ impl Renderer {
                 core::ptr::null(),
                 stale_trampoline,
                 core::ptr::addr_of!(context) as *const c_void,
+                tag,
             )
         } {
             1 => Ok(Submission::Drawn),
@@ -311,6 +333,22 @@ impl Renderer {
         // synchronously copies only CPU-side data to the repr(C) output.
         unsafe { ffi::ar_video_timings(self.handle.as_ptr(), &mut raw) };
         raw.into()
+    }
+
+    /// Attach one diagnostic marker to the next draw, including a software
+    /// fallback for the same picture. Zero disables the tag. Other kinds
+    /// identify fresh (1), retained (2), refill (3), overlay (4) and restore (5).
+    pub fn trace_submission(&mut self, frame: i64, kind: i64) {
+        self.trace_tag = TraceTag { frame, kind };
+    }
+
+    /// Pop an already retired submission. No additional GPU waits or reports.
+    /// At most once a second this also brackets a GPU clock read with CPU ticks.
+    pub fn take_gpu_trace(&self) -> Option<[i64; 20]> {
+        let mut row = [0; crate::GPU_TRACE_COLUMNS.len()];
+        // SAFETY: The live main-thread renderer owns the small completed FIFO.
+        // The native function fills exactly one row and keeps no pointer to it.
+        unsafe { ffi::ar_video_take_gpu_trace(self.handle.as_ptr(), &mut row) }.then_some(row)
     }
 
     /// Applies to the next frame on both packed and direct NVTEGRA paths.
@@ -411,6 +449,7 @@ impl Renderer {
         transform: DisplayTransform,
         stale: &dyn Fn() -> bool,
     ) -> Result<Submission, Error> {
+        let tag = std::mem::take(&mut self.trace_tag);
         if self.failed {
             return Err(Error::Device);
         }
@@ -422,9 +461,11 @@ impl Renderer {
         // SAFETY: frame owns the AVFrame for both calls. The native query checks
         // the hardware format and backing references before filling metadata.
         if !frame.hardware() || !unsafe { ffi::ar_video_mapping(frame.as_ptr(), &mut mapping) } {
+            self.trace_tag = tag;
             return Ok(Submission::Fallback);
         }
         let Some(offset) = mapping.chroma_offset(self.geometry) else {
+            self.trace_tag = tag;
             return Ok(Submission::Fallback);
         };
         let color = frame.color(force_full).transform();
@@ -448,10 +489,14 @@ impl Renderer {
                 &draw,
                 stale_trampoline,
                 core::ptr::addr_of!(context) as *const c_void,
+                tag,
             )
         } {
             1 => Ok(Submission::Drawn),
-            0 => Ok(Submission::Fallback),
+            0 => {
+                self.trace_tag = tag;
+                Ok(Submission::Fallback)
+            }
             2 => Ok(Submission::Stale),
             _ => {
                 self.failed = true;
@@ -475,6 +520,7 @@ impl Renderer {
         transform: DisplayTransform,
         stale: &dyn Fn() -> bool,
     ) -> Result<Submission, Error> {
+        let tag = std::mem::take(&mut self.trace_tag);
         if self.failed {
             return Err(Error::Device);
         }
@@ -492,6 +538,7 @@ impl Renderer {
                 &draw,
                 stale_trampoline,
                 core::ptr::addr_of!(context) as *const c_void,
+                tag,
             )
         } {
             1 => Ok(Submission::Drawn),
@@ -537,6 +584,7 @@ mod ffi {
     // Simulated retire fence delay for the next present. One-shot so a stale
     // test never leaks its wait into the following assertions.
     static PRESENT_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+    static TRACE: Mutex<Option<[i64; 20]>> = Mutex::new(None);
 
     pub unsafe fn threadGetCurHandle() -> u32 {
         1
@@ -565,6 +613,7 @@ mod ffi {
         sh: u32,
         _: *const Shader,
         count: u32,
+        _: bool,
     ) -> *mut c_void {
         assert_eq!(count, 7);
         assert!(!CONSOLE.load(SeqCst));
@@ -636,6 +685,7 @@ mod ffi {
         plan: *const FramePlan,
         stale: unsafe extern "C" fn(*const c_void) -> bool,
         context: *const c_void,
+        tag: TraceTag,
     ) -> i32 {
         assert!(OPEN.load(SeqCst));
         // Simulate a retire fence that outlives the caller's last check. The
@@ -654,8 +704,42 @@ mod ffi {
         if FAIL.load(SeqCst) {
             0
         } else {
+            if tag.kind != 0 {
+                let mut row = [0; 20];
+                row[..3].copy_from_slice(&[1, tag.frame, tag.kind]);
+                *TRACE.lock().unwrap() = Some(row);
+            }
             1
         }
+    }
+
+    pub unsafe fn ar_video_take_gpu_trace(_: *mut c_void, out: *mut [i64; 20]) -> bool {
+        assert!(OPEN.load(SeqCst));
+        let Some(row) = TRACE.lock().unwrap().take() else {
+            return false;
+        };
+        // SAFETY: synchronous write to the caller's full trace row.
+        unsafe { *out = row };
+        true
+    }
+
+    #[test]
+    fn trace_tags_are_one_shot_even_on_stale_submissions() {
+        let _session = SESSION.lock().unwrap();
+        FAIL.store(false, SeqCst);
+        let mut renderer = Renderer::open(Size::new(2, 2), false).unwrap();
+        renderer.trace_submission(71, 3);
+        assert_eq!(renderer.present_overlay(&|| false), Ok(Submission::Drawn));
+        assert_eq!(&renderer.take_gpu_trace().unwrap()[..3], &[1, 71, 3]);
+        assert!(renderer.take_gpu_trace().is_none());
+        renderer.trace_submission(72, 2);
+        assert_eq!(renderer.present_overlay(&|| true), Ok(Submission::Stale));
+        assert_eq!(renderer.present_overlay(&|| false), Ok(Submission::Drawn));
+        assert!(renderer.take_gpu_trace().is_none());
+        renderer.trace_submission(73, 1);
+        renderer.trace_submission(0, 0);
+        assert_eq!(renderer.present_overlay(&|| false), Ok(Submission::Drawn));
+        assert!(renderer.take_gpu_trace().is_none());
     }
 
     pub unsafe fn ar_video_timings(_: *mut c_void, out: *mut RawTimings) {

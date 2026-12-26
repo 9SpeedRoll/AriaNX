@@ -3,6 +3,15 @@ use serde_json::{json, Value};
 use std::fs;
 
 #[test]
+fn triple_buffer_defaults_off_and_round_trips() {
+    let mut settings = Settings::default();
+    assert!(!settings.global.triple_buffer);
+    settings.global.triple_buffer = true;
+    let value = serde_json::to_value(&settings.global).unwrap();
+    assert_eq!(value["rust_triple_buffer"], true);
+}
+
+#[test]
 fn switch_phase_lock_defaults_off_and_round_trips_outside_profiles() {
     let dir = std::env::temp_dir().join(format!("artemis-phase-lock-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();

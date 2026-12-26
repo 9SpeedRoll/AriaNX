@@ -2,10 +2,23 @@
 use super::*;
 use artemis_settings::PacingPreset;
 use std::io::{BufWriter, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Display queue of the latest video session, to label exported recordings.
+static TRIPLE_BUFFER: AtomicBool = AtomicBool::new(false);
+
+#[cfg_attr(
+    not(all(target_os = "horizon", feature = "switch-media")),
+    allow(dead_code)
+)]
+pub(crate) fn note_triple_buffer(on: bool) {
+    TRIPLE_BUFFER.store(on, Ordering::Relaxed);
+}
 
 const WARMUP: u64 = 5_000;
 const CAPTURE: u64 = 30_000;
+const DRAIN_CAPTURE: u64 = 35_000;
 
 // One row per fresh presentation, in the same order as "presented".
 // Retired counters describe a previous GPU submission. Never attribute
@@ -28,6 +41,8 @@ const GRAPHICS_COLUMNS: [&str; 14] = [
 ];
 
 pub(super) struct Comparison {
+    drain: bool,
+    recovery: bool,
     runs: Vec<Run>,
     route: Option<String>,
     since: Option<u64>,
@@ -36,6 +51,7 @@ pub(super) struct Comparison {
 }
 
 struct Run {
+    preset: PacingPreset,
     samples: bench::Benchmark,
     report: bench::Report,
     trace: Trace,
@@ -43,6 +59,7 @@ struct Run {
 
 #[derive(Default)]
 struct Trace {
+    drain: Option<drain::Trial>,
     network: network::Capture,
     decoded: Vec<bench::DecodeRow>,
     presented: Vec<[i64; 9]>,
@@ -60,12 +77,31 @@ struct PhaseStats {
 }
 
 impl Comparison {
+    fn duration(&self) -> u64 {
+        if self.drain {
+            DRAIN_CAPTURE
+        } else {
+            CAPTURE
+        }
+    }
+
     fn status(&self, elapsed: u64) -> ComparisonStatus {
         let warmup = !self.benchmark.running();
-        let duration = if warmup { WARMUP } else { CAPTURE };
+        let capture = self.duration();
+        let duration = if warmup { WARMUP } else { capture };
         let left = duration.saturating_sub(elapsed);
         let later = PacingPreset::ALL.len() - self.runs.len() - 1;
-        let total = left + if warmup { CAPTURE } else { 0 } + later as u64 * (WARMUP + CAPTURE);
+        let total = left + if warmup { capture } else { 0 } + later as u64 * (WARMUP + capture);
+        if self.drain {
+            return ComparisonStatus::DrainRunning {
+                recovery: self.recovery,
+                index: self.runs.len() + 1,
+                preset: self.preset(),
+                warmup,
+                seconds: left.div_ceil(1000),
+                remaining: total.div_ceil(1000),
+            };
+        }
         ComparisonStatus::Running {
             index: self.runs.len() + 1,
             preset: self.preset(),
@@ -75,7 +111,17 @@ impl Comparison {
         }
     }
     fn preset(&self) -> PacingPreset {
-        PacingPreset::ALL[self.runs.len()]
+        if self.recovery {
+            return PacingPreset::LowLatency;
+        }
+        if self.drain {
+            match self.runs.len() {
+                0 | 1 => PacingPreset::Extreme,
+                _ => PacingPreset::LowLatency,
+            }
+        } else {
+            PacingPreset::ALL[self.runs.len()]
+        }
     }
 }
 
@@ -112,7 +158,18 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         }
     }
 
-    pub(super) fn toggle_comparison(&mut self) {
+    pub(super) fn toggle_comparison(&mut self, drain: bool) {
+        self.start_comparison(drain, false);
+    }
+
+    pub(super) fn toggle_recovery(&mut self) {
+        self.start_comparison(true, true);
+    }
+
+    fn start_comparison(&mut self, drain: bool, recovery: bool) {
+        if drain && (!self.model.caps.drain_test || self.live().profile.fps != 60) {
+            return;
+        }
         if self.comparison.take().is_some() {
             self.model.comparison_status = ComparisonStatus::Cancelled;
             return;
@@ -123,6 +180,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             return;
         }
         let comparison = Comparison {
+            drain,
+            recovery,
             runs: Vec::with_capacity(4),
             route: None,
             since: None,
@@ -131,6 +190,145 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         };
         self.model.comparison_status = comparison.status(0);
         self.comparison = Some(comparison);
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn drain_active(&self) -> bool {
+        self.comparison.as_ref().is_some_and(|c| c.drain)
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn drain_recording(&self) -> bool {
+        self.comparison
+            .as_ref()
+            .is_some_and(|c| c.trace.drain.is_some())
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn drain_gpu(&mut self, row: [i64; 20]) -> Option<crate::phase::Message> {
+        let c = self.comparison.as_mut()?;
+        if let Some(trial) = &mut c.trace.drain {
+            if trial.gpu.len() < trial.gpu.capacity() {
+                if let Some(r) = &mut trial.recovery {
+                    r.observe(&c.trace.presented, &row);
+                }
+                trial.gpu.push(row);
+                if let Some(s) = trial.steering.as_mut() {
+                    return s.observe(&c.trace.presented, &row);
+                }
+            } else {
+                trial.gpu_dropped = trial.gpu_dropped.saturating_add(1);
+                return trial.steering.as_mut()?.reset();
+            }
+        }
+        None
+    }
+
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    pub(crate) fn steering_active(&self) -> bool {
+        self.comparison
+            .as_ref()
+            .and_then(|c| c.trace.drain.as_ref())
+            .is_some_and(|t| t.steering.is_some() && t.gpu_dropped == 0)
+    }
+
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    pub(crate) fn reset_steering(&mut self) {
+        if let Some(s) = self
+            .comparison
+            .as_mut()
+            .and_then(|c| c.trace.drain.as_mut())
+            .and_then(|t| t.steering.as_mut())
+        {
+            let _ = s.reset();
+        }
+    }
+
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    pub(crate) fn recovery_deadline(&self) -> Option<u64> {
+        self.comparison
+            .as_ref()?
+            .trace
+            .drain
+            .as_ref()?
+            .recovery
+            .as_ref()?
+            .attempt_deadline_us
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn recovery_budget(&mut self) -> Option<(u32, u32)> {
+        let trace = &mut self.comparison.as_mut()?.trace;
+        let trial = trace.drain.as_mut()?;
+        if trial.gpu_dropped != 0 {
+            return None;
+        }
+        trial.recovery.as_mut()?.budget(&trace.presented)
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn recovery_result(&mut self, result: [i64; 6]) {
+        if let Some(r) = self
+            .comparison
+            .as_mut()
+            .and_then(|c| c.trace.drain.as_mut())
+            .and_then(|trial| trial.recovery.as_mut())
+        {
+            r.attempt = Some(result);
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn drain_repeat(&mut self) -> Option<drain::Repeat> {
+        let trace = &mut self.comparison.as_mut()?.trace;
+        trace.drain.as_mut()?.repeat(&trace.presented)
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn drain_repeated(&mut self, action: drain::Repeat) {
+        if let Some(trial) = self
+            .comparison
+            .as_mut()
+            .and_then(|c| c.trace.drain.as_mut())
+        {
+            trial.repeated(action);
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn effective_rcas(&self) -> bool {
+        self.live().profile.rcas
+            && !self.comparison.as_ref().is_some_and(|c| {
+                c.drain
+                    && !c.recovery
+                    && c.trace.drain.is_some()
+                    && drain::Trial::rcas_off(&c.trace.presented)
+            })
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn drain_selection(
+        &mut self,
+        sample: drain::Candidate,
+        take_timings: impl FnOnce() -> (u64, u64),
+    ) -> bool {
+        let Some(c) = &mut self.comparison else {
+            return false;
+        };
+        let Some(trial) = &mut c.trace.drain else {
+            return false;
+        };
+        if !trial.choose(&c.trace.presented, sample) {
+            return false;
+        }
+        // A prepared image stays reserved. Consume only the skipped work's
+        // counters so they cannot leak into the next successful submission.
+        let (acquire, fence) = take_timings();
+        if let Some(event) = &mut trial.event {
+            event.acquire_us = Some(acquire);
+            event.fence_us = Some(fence);
+        }
+        true
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
@@ -158,6 +356,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         submit_us: Option<u64>,
         passes: &artemis_video::stats::PassTimes,
     ) {
+        let rcas = self.effective_rcas();
         if let Some(c) = self.comparison.as_mut().filter(|c| c.benchmark.running()) {
             let live = self.model.live();
             // -1 means no upload or no timestamp. A zero is a real
@@ -177,7 +376,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 i32::from(live.debug),
                 i32::from(live.logs),
                 live.profile.upscaling_mode,
-                i32::from(live.profile.rcas),
+                i32::from(rcas),
                 i32::from(live.profile.dithering),
             ]);
         }
@@ -195,6 +394,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         };
         let elapsed = now.saturating_sub(*c.since.get_or_insert(now));
         let preset = c.preset();
+        let capture = c.duration();
         let measuring = c.benchmark.running();
         self.model.comparison_status = c.status(elapsed);
         if !measuring {
@@ -205,9 +405,18 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 return;
             }
             c.since = Some(now);
-            c.trace.decoded.reserve(2048);
-            c.trace.presented.reserve(2048);
-            c.trace.graphics.reserve(2048);
+            // Establish a matched unperturbed control before each real intervention.
+            c.trace.drain = c.drain.then(|| {
+                if c.recovery {
+                    drain::Trial::recovery(c.runs.len())
+                } else {
+                    drain::Trial::new(c.runs.len() % 2 == 1)
+                }
+            });
+            let frames = if c.drain { 2304 } else { 2048 };
+            c.trace.decoded.reserve(frames);
+            c.trace.presented.reserve(frames);
+            c.trace.graphics.reserve(frames);
             c.trace.network.sync(true, 4096);
             c.benchmark.start(fps);
             self.model.comparison_status = c.status(0);
@@ -215,8 +424,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             return;
         }
         c.benchmark.tick(now, Some(snapshot));
-        c.trace.network.drain(elapsed >= CAPTURE);
-        if elapsed < CAPTURE {
+        c.trace.network.drain(elapsed >= capture);
+        if elapsed < capture {
             return;
         }
         let mut c = self.comparison.take().unwrap();
@@ -225,6 +434,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         c.benchmark.freeze();
         let report = self.benchmark_report(Default::default(), runtime.clone());
         c.runs.push(Run {
+            preset,
             samples: std::mem::take(&mut c.benchmark),
             report,
             trace: std::mem::take(&mut c.trace),
@@ -236,13 +446,18 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             return;
         }
         let home = self.home.clone().unwrap();
+        let drain = c.drain;
         match jobs::spawn(move || {
             save(&home, c.runs, c.route)?;
             Ok(String::new())
         }) {
             Ok(handle) => {
-                self.worker = Some((Job::Comparison, handle));
-                self.model.comparison_status = ComparisonStatus::Saving;
+                self.worker = Some((Job::Comparison { drain }, handle));
+                self.model.comparison_status = if drain {
+                    ComparisonStatus::DrainSaving
+                } else {
+                    ComparisonStatus::Saving
+                };
             }
             Err(_) => self.model.comparison_status = ComparisonStatus::Failed,
         }
@@ -253,7 +468,18 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
     let dir = home.join("benchmarks");
     std::fs::create_dir_all(&dir)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
-    let path = dir.join(format!("pacing_{stamp}.json"));
+    // Keep intentional gaps out of the normal four-preset comparison history.
+    let (prefix, capture) = if runs
+        .iter()
+        .any(|r| r.trace.drain.as_ref().is_some_and(|d| d.recovery.is_some()))
+    {
+        ("recovery", DRAIN_CAPTURE)
+    } else if runs.iter().any(|r| r.trace.drain.is_some()) {
+        ("drain", DRAIN_CAPTURE)
+    } else {
+        ("pacing", CAPTURE)
+    };
+    let path = dir.join(format!("{prefix}_{stamp}.json"));
     let tmp = path.with_extension("tmp");
     let mut file = BufWriter::new(
         std::fs::OpenOptions::new()
@@ -264,8 +490,9 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
     let version = option_env!("ARTEMIS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
     write!(
         file,
-        r#"{{"version":{},"route_sample":{},"warmup_ms":{WARMUP},"capture_ms":{CAPTURE},
+        r#"{{"version":{},"route_sample":{},"warmup_ms":{WARMUP},"capture_ms":{capture},
 "early_post_fence":{},
+"triple_buffer":{},
 "network_columns":{},
 "decoded_columns":{},
 "graphics_columns":{},
@@ -277,6 +504,7 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
             feature = "switch-early-post-fence",
             feature = "switch-gpu-overlap"
         )),
+        TRIPLE_BUFFER.load(Ordering::Relaxed),
         serde_json::to_string(&network::COLUMNS)?,
         serde_json::to_string(&bench::DECODE_COLUMNS)?,
         serde_json::to_string(&GRAPHICS_COLUMNS)?
@@ -310,7 +538,7 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
         write!(
             file,
             r#"{{"preset":{},"fresh":{},"report":{},"decoded":"#,
-            serde_json::to_string(PacingPreset::ALL[i].label())?,
+            serde_json::to_string(run.preset.label())?,
             stats,
             run.report.to_json()
         )?;
@@ -319,6 +547,10 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
         serde_json::to_writer(&mut file, frames)?;
         file.write_all(br#","graphics":"#)?;
         serde_json::to_writer(&mut file, &run.trace.graphics)?;
+        if let Some(trial) = &run.trace.drain {
+            file.write_all(br#","drain":"#)?;
+            serde_json::to_writer(&mut file, trial)?;
+        }
         if let Some(phase) = &run.trace.phase_lock {
             file.write_all(br#","phase_lock":"#)?;
             serde_json::to_writer(&mut file, phase)?;

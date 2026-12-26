@@ -4,7 +4,7 @@ use std::{thread, time::Duration};
 pub(super) enum Job {
     Clipboard(u64, crate::pair::Cancellation),
     Export,
-    Comparison,
+    Comparison { drain: bool },
     History(i8, std::sync::mpsc::Receiver<artemis_overlay::ResultPage>),
 }
 
@@ -146,11 +146,13 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 }
                 vec![]
             }
-            Job::Comparison => {
-                self.model.comparison_status = if result.is_ok() {
-                    ComparisonStatus::Saved
-                } else {
+            Job::Comparison { drain } => {
+                self.model.comparison_status = if result.is_err() {
                     ComparisonStatus::Failed
+                } else if drain {
+                    ComparisonStatus::DrainSaved
+                } else {
+                    ComparisonStatus::Saved
                 };
                 vec![]
             }

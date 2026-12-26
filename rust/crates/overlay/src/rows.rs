@@ -580,12 +580,36 @@ impl Overlay {
             "Video codec",
             self.video_codec.unwrap_or("Waiting for video"),
         ));
+        let diagnostics = [
+            (
+                DrainTest,
+                "Drain / refill test",
+                "Cancel drain / refill",
+                "Skips + repeats",
+            ),
+            (
+                RecoveryTest,
+                "Recovery + phase test",
+                "Cancel recovery + phase",
+                "May skip frames",
+            ),
+        ];
+        let selected = diagnostics[usize::from(self.recovery_test)];
         if self.comparison_status.running() {
             rows.push(row(
                 ComparePacing,
-                "Cancel comparison",
+                if matches!(
+                    self.comparison_status,
+                    ComparisonStatus::DrainRunning { .. }
+                ) {
+                    selected.2
+                } else {
+                    "Cancel comparison"
+                },
                 self.comparison_status.detail(),
             ));
+        } else if self.comparison_status == ComparisonStatus::DrainSaving {
+            rows.push(row(Info, selected.1, self.comparison_status.detail()));
         } else {
             rows.extend([
                 if b.running() {
@@ -608,11 +632,29 @@ impl Overlay {
             ]);
             if self.caps.benchmark_export && !b.running() {
                 rows.push(row(BenchmarkHistory, "Benchmark history", ""));
+                let drain_saved = self.comparison_status == ComparisonStatus::DrainSaved;
                 rows.push(row(
                     ComparePacing,
                     "Compare all 4 modes",
-                    self.comparison_status.detail(),
+                    if drain_saved {
+                        ComparisonStatus::Idle.detail()
+                    } else {
+                        self.comparison_status.detail()
+                    },
                 ));
+                if self.caps.drain_test
+                    && self.live.profile.fps == 60
+                    && self.comparison_status != ComparisonStatus::Saving
+                {
+                    for (action, title, _, warning) in diagnostics {
+                        let status = if drain_saved && action == selected.0 {
+                            "Saved"
+                        } else {
+                            "2m 40s"
+                        };
+                        rows.push(row(action, title, format!("{status} · {warning}")));
+                    }
+                }
                 rows.push(row(Results, "Comparison history", ""));
             }
         }

@@ -110,6 +110,8 @@ pub enum Action {
     Upload,
     Paste,
     ComparePacing,
+    DrainTest,
+    RecoveryTest,
     Results,
     ViewBenchmark,
     BenchmarkHistory,
@@ -154,6 +156,8 @@ pub enum Effect {
     /// Export benchmark.snapshot() with the active profile and platform metadata.
     SaveBenchmark,
     ComparePacing,
+    DrainTest,
+    RecoveryTest,
     LoadResults(i8),
     LoadBenchmark {
         current: bool,
@@ -171,6 +175,8 @@ pub struct Capabilities {
     pub switch_system_buttons: bool,
     pub upscaling: bool,
     pub benchmark_export: bool,
+    /// The Switch video owner can intentionally omit a selected submission.
+    pub drain_test: bool,
 }
 
 /// Only copy the global controls needed here. Never retain host credentials.
@@ -233,8 +239,18 @@ pub enum ComparisonStatus {
         seconds: u64,
         remaining: u64,
     },
+    DrainRunning {
+        recovery: bool,
+        index: usize,
+        preset: artemis_settings::PacingPreset,
+        warmup: bool,
+        seconds: u64,
+        remaining: u64,
+    },
     Saving,
     Saved,
+    DrainSaving,
+    DrainSaved,
     Failed,
     Cancelled,
     Busy,
@@ -242,7 +258,22 @@ pub enum ComparisonStatus {
 
 impl ComparisonStatus {
     pub fn running(self) -> bool {
-        matches!(self, Self::Running { .. })
+        matches!(self, Self::Running { .. } | Self::DrainRunning { .. })
+    }
+
+    /// All four recovery trials use Low Latency. Show the trial name instead.
+    pub fn recovery_arm(self) -> Option<&'static str> {
+        let Self::DrainRunning {
+            recovery: true,
+            index,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        ["Stock", "Hold", "Post", "Phase"]
+            .get(index.checked_sub(1)?)
+            .copied()
     }
 
     pub fn detail(self) -> String {
@@ -253,9 +284,19 @@ impl ComparisonStatus {
                 preset,
                 seconds,
                 ..
-            } => return format!("{index}/4 {} {seconds}s", preset.label()),
-            Self::Saving => "Saving...",
+            }
+            | Self::DrainRunning {
+                index,
+                preset,
+                seconds,
+                ..
+            } => {
+                let label = self.recovery_arm().unwrap_or(preset.label());
+                return format!("{index}/4 {label} {seconds}s");
+            }
+            Self::Saving | Self::DrainSaving => "Saving...",
             Self::Saved => "4 saved",
+            Self::DrainSaved => "Diagnostic saved",
             Self::Failed => "Save failed",
             Self::Cancelled => "Cancelled",
             Self::Busy => "Busy",
@@ -299,6 +340,8 @@ pub struct Overlay {
     pub diagnostics: Option<pad::Diagnostics>,
     /// Feed Benchmark::tick even while the menu is closed.
     pub comparison_status: ComparisonStatus,
+    // Both diagnostics share progress and save status. Label the selected one only.
+    recovery_test: bool,
     pub benchmark: Benchmark,
     pub metrics: Option<LiteStatus>,
     pub video_codec: Option<&'static str>,
@@ -362,6 +405,7 @@ impl Overlay {
             slot: 0,
             diagnostics: None,
             comparison_status: ComparisonStatus::Idle,
+            recovery_test: false,
             detail: None,
             results: None,
             benchmark: Benchmark::default(),
@@ -711,6 +755,14 @@ impl Overlay {
             NewerRun => Effect::LoadResults(1),
             ComparePacing if self.comparison_status.running() => Effect::ComparePacing,
             ComparePacing => return self.close(Effect::ComparePacing),
+            DrainTest | RecoveryTest => {
+                self.recovery_test = a == RecoveryTest;
+                return self.close(if self.recovery_test {
+                    Effect::RecoveryTest
+                } else {
+                    Effect::DrainTest
+                });
+            }
             StartBenchmark => {
                 self.benchmark.start(self.live.profile.fps);
                 self.focus = Some(StopBenchmark);

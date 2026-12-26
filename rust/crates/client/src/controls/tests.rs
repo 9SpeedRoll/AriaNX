@@ -1777,6 +1777,233 @@ fn worker_gesture_transfers_to_menu_and_blocks_another_loan() {
 }
 
 #[test]
+fn recovery_test_preserves_the_profile_and_attempts_only_during_hold() {
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    settings.stream.fps = 60;
+    settings.stream.rcas = true;
+    let mut rig = Rig::new(settings);
+    let dir = std::env::temp_dir().join(format!(
+        "aria-recovery-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    rig.menu.configure("App", &dir, (1280, 720));
+    rig.menu.model.caps.drain_test = true;
+    let original = rig.menu.effective_pacing();
+    rig.open();
+    rig.menu.model.select_tab(Page::Performance);
+    rig.activate(Action::RecoveryTest);
+    assert!(rig.menu.drain_active());
+    let mut s = StreamSnapshot::default();
+    s.pipeline.first_present = Some(Duration::ZERO);
+    for step in 0..=640 {
+        if step > 0 {
+            for j in 0..15 {
+                let id = (step - 1) * 15 + j + 1;
+                let t = 1_000_000 + id * 1_000_000 / 60;
+                assert!(rig.menu.effective_rcas());
+                if let Some((budget, min)) = rig.menu.recovery_budget() {
+                    assert!((161..=320).contains(&step));
+                    assert_eq!((budget, min), (12_000, 0));
+                    rig.menu.recovery_result([id, t, 300, budget.into(), id, 3]);
+                    assert_eq!(rig.menu.recovery_budget(), None);
+                }
+                rig.menu.comparison_present(
+                    [id, t - 12_000, t - 8500, t, t + 300, 100, 200, 200, 0],
+                    false,
+                    None,
+                    Some(2),
+                    &Default::default(),
+                );
+                if id % 6 == 0 {
+                    let mut g = [0; 20];
+                    g[1] = id;
+                    g[2] = 1;
+                    g[8] = t * 19;
+                    g[13] = g[8] + 350_000;
+                    g[14] = g[8] * 32 + 7_372_800;
+                    g[15] = g[14] + 2_000_000;
+                    g[16] = g[8] - 30;
+                    g[17] = g[8] * 32;
+                    g[18] = g[8] + 30;
+                    rig.menu.drain_gpu(g);
+                }
+                assert!(rig.menu.drain_repeat().is_none());
+            }
+        }
+        s.queue.pacing = Some(rig.menu.effective_pacing());
+        rig.menu
+            .observe(step as u64 * 250, &s, &RuntimeMetadata::default());
+        if step < 640 && step % 160 == 0 {
+            let arm = ["Stock", "Hold", "Post", "Phase"][step as usize / 160];
+            assert_eq!(rig.menu.model.comparison_status.recovery_arm(), Some(arm));
+        }
+    }
+    assert!(!rig.menu.drain_active());
+    assert_eq!(rig.menu.effective_pacing(), original);
+    rig.wait_job();
+    let file = std::fs::read_dir(dir.join("benchmarks"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(file
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("recovery_"));
+    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let runs = data["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 4);
+    for (i, run) in runs.iter().enumerate() {
+        assert_eq!(run["preset"], "Low Latency");
+        let trial = &run["drain"];
+        assert_eq!(trial["arm"], ["stock", "hold", "post", "phase"][i]);
+        assert_eq!(trial["version"], 5);
+        assert!(trial["event"].is_null());
+        assert!(trial["restore"].is_null());
+        assert!(trial["refill"].is_null());
+        assert_eq!(trial["recovery"]["attempt"].is_array(), i == 1);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn drain_test_exports_paired_trials_and_restores_after_cancel_or_completion() {
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    settings.stream.fps = 60;
+    settings.stream.rcas = true;
+    let mut rig = Rig::new(settings);
+    let dir = std::env::temp_dir().join(format!(
+        "aria-drain-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    rig.menu.configure("App", &dir, (1280, 720));
+    rig.menu.model.caps.drain_test = true;
+    let original = rig.menu.effective_pacing();
+    rig.open();
+    rig.menu.model.select_tab(Page::Performance);
+    rig.activate(Action::DrainTest);
+    assert!(rig.menu.drain_active());
+    assert!(!rig.menu.drain_recording());
+    rig.frame([]); // Release the activation buttons before reopening.
+    rig.reopen(Page::Performance);
+    rig.activate(Action::ComparePacing);
+    assert!(!rig.menu.drain_active());
+    assert_eq!(rig.menu.effective_pacing(), original);
+    assert!(!dir.exists());
+    rig.activate(Action::DrainTest);
+    assert!(rig.menu.drain_active());
+    let mut s = StreamSnapshot::default();
+    s.pipeline.first_present = Some(Duration::ZERO);
+    let runtime = RuntimeMetadata::default();
+    let mut skips = 0;
+    for step in 0..=640 {
+        if step != 0 {
+            for j in 0..15 {
+                let id = (step - 1) * 15 + j;
+                let t = 1_000_000 + id * 1_000_000 / 60;
+                let p = drain::Candidate {
+                    frame: id,
+                    submitted_us: t - 10000,
+                    decoded_us: t - 6500,
+                    selected_us: t,
+                    prepared: true,
+                };
+                if rig.menu.drain_selection(p, || {
+                    skips += 1;
+                    (150, 9000)
+                }) {
+                    continue;
+                }
+                rig.menu.comparison_present(
+                    [id, t - 10000, t - 6500, t, t + 300, 150, 9000, 240, 0],
+                    false,
+                    None,
+                    Some(2),
+                    &Default::default(),
+                );
+                if let Some(repeat) = rig.menu.drain_repeat() {
+                    assert_eq!(repeat, drain::Repeat::Refill);
+                    rig.menu.drain_repeated(repeat);
+                }
+                rig.menu.drain_gpu([id; 20]);
+            }
+        }
+        s.queue.pacing = Some(rig.menu.effective_pacing());
+        rig.menu.observe(step as u64 * 250, &s, &runtime);
+    }
+    assert_eq!(skips, 2);
+    assert!(!rig.menu.drain_active());
+    assert_eq!(rig.menu.effective_pacing(), original);
+    assert_eq!(rig.menu.changes().count(), 0);
+    rig.wait_job();
+    assert_eq!(
+        rig.menu.model.comparison_status,
+        ComparisonStatus::DrainSaved
+    );
+    let file = std::fs::read_dir(dir.join("benchmarks"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(file
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("drain_"));
+    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let runs = data["runs"].as_array().unwrap();
+    assert_eq!(data["capture_ms"], 35000);
+    assert_eq!(runs.len(), 4);
+    for (i, run) in runs.iter().enumerate() {
+        assert_eq!(
+            run["preset"],
+            ["Extreme", "Extreme", "Low Latency", "Low Latency"][i]
+        );
+        assert_ne!(run["drain"]["arm"], runs[3 - i]["drain"]["arm"]);
+        let skipped = run["drain"]["arm"] == "skip";
+        let marker = &run["drain"]["event"];
+        assert_eq!(marker["prepared"], true);
+        assert_eq!(marker["acquire_us"].as_u64(), skipped.then_some(150));
+        assert_eq!(marker["fence_us"].as_u64(), skipped.then_some(9000));
+        let rows = run["presented"].as_array().unwrap();
+        assert_eq!(skipped, i % 2 == 1);
+        assert_eq!(rows.len(), 2100 - usize::from(skipped));
+        let trial = &run["drain"];
+        assert_eq!(trial["version"], 3);
+        assert_eq!(trial["gpu"].as_array().unwrap().len(), rows.len());
+        assert!(trial["restore"].is_null());
+        assert_eq!(trial["refill"]["submitted"], skipped);
+        assert_eq!(trial["refill"]["attempted"], skipped);
+        let age = trial["refill"]["presented_us"].as_i64().unwrap()
+            - marker["selected_us"].as_i64().unwrap();
+        assert!((10_000_000..10_020_000).contains(&age));
+        assert_eq!(run["graphics"].as_array().unwrap().len(), rows.len());
+        let graphics = run["graphics"].as_array().unwrap();
+        assert_eq!(graphics.first().unwrap()[12], 1);
+        assert_eq!(graphics.iter().filter(|g| g[12] == 0).count(), 180);
+        assert_eq!(graphics.last().unwrap()[12], 1);
+        assert_eq!(rows.iter().any(|p| p[0] == marker["frame"]), !skipped);
+        assert_eq!(run["fresh"]["hitches"], u64::from(skipped));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
     let mut s = Settings::default();
     s.global.show_performance_tab = true;

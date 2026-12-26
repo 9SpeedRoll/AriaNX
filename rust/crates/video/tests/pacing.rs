@@ -5,6 +5,36 @@ fn ms(t: u64) -> Duration {
 }
 
 #[test]
+fn low_pair_only_counts_an_extra_skip_when_stock_would_hold() {
+    for (mode, fps, now, expected, changed) in [
+        (Pacing::LowLatency, 60, 23, 2, true),
+        (Pacing::LowLatency, 60, 30, 2, false),
+        (Pacing::LowLatency, 30, 23, 2, false),
+        (Pacing::Extreme, 60, 23, 2, false),
+        (Pacing::Balanced, 60, 23, 1, false),
+    ] {
+        let mut q = FrameQueue::new(3, fps, mode).with_steady_low_latency(true);
+        for (id, at) in [(1, 1), (2, 18)] {
+            assert!(q.pair().is_none());
+            q.push(
+                id,
+                ms(at + 3),
+                Some(FrameTiming {
+                    network_complete: ms(at),
+                    decode_done: ms(at + 3),
+                }),
+            );
+        }
+        assert_eq!(q.pair(), Some((&1, &2)));
+        let (selected, _, corrected) = q.draw_low_pair(ms(now), None).unwrap();
+        assert_eq!((selected, corrected), (expected, changed));
+        assert_eq!(q.stats().selected, 1);
+        assert_eq!(q.stats().skipped, u64::from(expected == 2));
+        assert!(q.pair().is_none());
+    }
+}
+
+#[test]
 fn low_latency_pair_keeps_one_successor_only_inside_the_assembly_budget() {
     for (depth, fps, complete, draw, expected) in [
         (2, 60, 1, 25, 1),

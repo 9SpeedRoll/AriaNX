@@ -18,6 +18,7 @@ unsigned ar_video_wait_stage(void) {
 #include <stdbool.h>
 #include <stdio.h>
 #include "ownership.h"
+#include "gpu_trace.h"
 
 void art_buffer_unref(AVBufferRef **ref);
 void art_retire_buffer(AVBufferRef **ref);
@@ -129,6 +130,7 @@ typedef struct {
     DkFence fence;
     bool pending;
     uint32_t reports_offset, stages[MAX_PASSES], count;
+    GpuRow trace;
     FENCE_OWNER_FIELD
 } Submission;
 
@@ -141,7 +143,7 @@ typedef struct {
     DkDevice device;
     DkQueue queue;
     DkSwapchain swapchain;
-    Surface target[2], plane[2], post[POST_COUNT], layers[SLOTS], *overlay;
+    Surface target[3], plane[2], post[POST_COUNT], layers[SLOTS], *overlay;
     DkImageRect destination;
     VideoBlock code, upload;
     DkShader shaders[SHADER_COUNT];
@@ -149,12 +151,14 @@ typedef struct {
     bool overlap_unavailable;
     unsigned last;
     int acquired;
+    unsigned images; // 2, or 3 with swap interval 0
     Import cache[CACHE_SIZE];
     unsigned evict;
     AVBufferRef *pool;
     uint32_t y_size, uv_offset, uv_size;
     uint64_t last_sample;
     Timings timings;
+    GpuTrace trace;
 } Video;
 
 enum { VERTICES = 0, IMAGES = 256, SAMPLERS = 512, UNIFORMS = 768 };
@@ -283,15 +287,15 @@ bool ar_video_close(Video *v, int64_t timeout_ns) {
     // (including the shared FFmpeg mapping) is released.
     if (v->queue) dkQueueDestroy(v->queue);
     trace_line("close queue destroyed v=%p", v);
+    // The window outlives this swapchain. Hand it back with the default pacing.
+    if (v->swapchain && v->images > 2) dkSwapchainSetSwapInterval(v->swapchain, 1);
     if (v->swapchain) dkSwapchainDestroy(v->swapchain);
     trace_line("close swapchain destroyed v=%p", v);
     for (unsigned i = 0; i < SLOTS; ++i) destroy_slot(&v->slots[i]);
     trace_line("close slots destroyed v=%p", v);
     clear_cache(v);
-    for (int i = 0; i < 2; ++i) {
-        release_surface(&v->target[i]);
-        release_surface(&v->plane[i]);
-    }
+    for (int i = 0; i < 3; ++i) release_surface(&v->target[i]);
+    for (int i = 0; i < 2; ++i) release_surface(&v->plane[i]);
     for (unsigned i = 0; i < POST_COUNT; ++i) release_surface(&v->post[i]);
     for (unsigned i = 0; i < SLOTS; ++i) release_surface(&v->layers[i]);
     trace_line("close surfaces released v=%p", v);
@@ -333,7 +337,7 @@ static bool create_slot(Video *v, Submission *s, uint32_t reports_offset) {
 }
 
 Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_h,
-                     const Shader *shaders, uint32_t count) {
+                     const Shader *shaders, uint32_t count, bool triple) {
     if (count != SHADER_COUNT) return NULL;
     uint32_t code_size = DK_SHADER_CODE_UNUSABLE_SIZE;
     for (unsigned i = 0; i < count; ++i) {
@@ -381,16 +385,20 @@ Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_
     if (!create_slot(v, &v->slots[0], reports)) goto fail;
     v->work = &v->slots[0];
 
-    const DkImage *targets[2];
-    for (int i = 0; i < 2; ++i) {
+    v->images = triple ? 3 : 2;
+    const DkImage *targets[3];
+    for (unsigned i = 0; i < v->images; ++i) {
         if (!surface(v, &v->target[i], screen_w, screen_h, DkImageFormat_RGBA8_Unorm,
                      DkImageFlags_UsageRender | DkImageFlags_UsagePresent |
                      DkImageFlags_Usage2DEngine)) goto fail;
         targets[i] = &v->target[i].image;
     }
     DkSwapchainMaker swap;
-    dkSwapchainMakerDefaults(&swap, v->device, nwindowGetDefault(), targets, 2);
+    dkSwapchainMakerDefaults(&swap, v->device, nwindowGetDefault(), targets, v->images);
     if (!(v->swapchain = dkSwapchainCreate(&swap))) goto fail;
+    // Interval 0 lets the compositor take the newest finished picture and
+    // drop a queued older one. It needs the spare image to draw that picture.
+    if (triple) dkSwapchainSetSwapInterval(v->swapchain, 0);
     trace_line("open done v=%p", v);
     return v;
 fail:
@@ -544,6 +552,26 @@ static void collect_counters(Video *v, Submission *s) {
         start = end;
     }
     v->timings.count = count;
+    if (s->trace.id) {
+        // Reuse the existing sampled counter pair, before the first pass
+        // and after the last pass. The overlay blit is outside this range.
+        s->trace.gpu_start = reports[0].timestamp;
+        s->trace.gpu_end = start;
+    }
+}
+
+bool ar_video_take_gpu_trace(Video *v, GpuRow *out) {
+    if (!gpu_trace_pop(&v->trace, out)) return false;
+    // The clock query does not submit work or wait on a fence. Capture its
+    // entire CPU bracket so downstream analysis can reject slow calibrations.
+    uint64_t begin = armGetSystemTick();
+    if (!v->trace.last_calibration || begin - v->trace.last_calibration >= armNsToTicks(1000000000)) {
+        out->calibration_start = begin;
+        out->calibration_gpu = dkDeviceGetCurrentTimestamp(v->device);
+        out->calibration_end = armGetSystemTick();
+        v->trace.last_calibration = begin;
+    }
+    return true;
 }
 
 void ar_video_timings(Video *v, Timings *out) {
@@ -613,9 +641,9 @@ static void composite(Video *v, Surface *target) {
 // 1 = submitted, 0 = device error, 2 = stale. The probe runs after every
 // blocking wait and immediately before the first GPU command, so an
 // interrupted draw keeps its reserved image until the next submission.
-static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *context) {
+static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *context, TraceTag tag) {
     if (!acquire(v)) return 0;
-    // Acquire waits for the display pipeline when both images are in use.
+    // Acquire waits for the display pipeline when every image is in use.
     if (stale && stale(context)) return 2;
     int slot = v->acquired;
     Submission *work = v->work;
@@ -626,7 +654,8 @@ static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *co
     const uint64_t start = armGetSystemTick();
     dkQueueSubmitCommands(v->queue, dkCmdBufFinishList(work->cmd));
     dkQueueSignalFence(v->queue, &work->fence, true);
-    v->timings.submit_ns = armTicksToNs(armGetSystemTick() - start);
+    const uint64_t end = armGetSystemTick();
+    v->timings.submit_ns = armTicksToNs(end - start);
     work->pending = true;
     v->last = (unsigned)(work - v->slots);
     if (dkQueueIsInErrorState(v->queue)) return 0;
@@ -635,7 +664,9 @@ static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *co
     dkQueuePresentImage(v->queue, v->swapchain, slot);
     atomic_store_explicit(&gpu_wait, 0, memory_order_relaxed);
     v->acquired = -1;
-    v->timings.present_ns = armTicksToNs(armGetSystemTick() - present);
+    const uint64_t done = armGetSystemTick();
+    v->timings.present_ns = armTicksToNs(done - present);
+    gpu_trace_submit(&v->trace, &work->trace, tag, v->last, slot, start, end, present, done);
     return !dkQueueIsInErrorState(v->queue) ? 1 : 0;
 }
 
@@ -643,7 +674,7 @@ static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *co
 // wait and nothing was submitted. An interrupted draw keeps its reserved
 // image until the next submission.
 int ar_video_present(Video *v, const uint8_t *y, const uint8_t *uv, const FramePlan *p,
-                     StaleProbe stale, const void *context) {
+                     StaleProbe stale, const void *context, TraceTag tag) {
     if (!retire(v)) return 0;
     // The retire fence may have outlived the caller's last validity check.
     if (stale && stale(context)) return 2;
@@ -651,7 +682,7 @@ int ar_video_present(Video *v, const uint8_t *y, const uint8_t *uv, const FrameP
     // allocation, import cache or video plane. Null plan means clear + blend.
     if (!p) {
         dkCmdBufClear(v->work->cmd);
-        return submit(v, NULL, stale, context);
+        return submit(v, NULL, stale, context, tag);
     }
     if (v->pool) clear_cache(v);
     uint8_t *dst = dkMemBlockGetCpuAddr(v->upload.handle);
@@ -662,7 +693,7 @@ int ar_video_present(Video *v, const uint8_t *y, const uint8_t *uv, const FrameP
         DkCopyBuf src = {dkMemBlockGetGpuAddr(v->upload.handle) + (i ? v->uv_offset : 0), 0, 0};
         dkCmdBufCopyBufferToImage(v->work->cmd, &src, &v->plane[i].view, &v->plane[i].rect, 0);
     }
-    return submit(v, p, stale, context);
+    return submit(v, p, stale, context, tag);
 }
 
 // The pool reference prevents decoder teardown from invalidating cached
@@ -738,7 +769,7 @@ static Import *import_frame(Video *v, const AVFrame *frame, uint32_t offset) {
 // probe invalidated during a blocking wait (nothing submitted) and -1 for a
 // device error.
 int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, const FramePlan *p,
-                             StaleProbe stale, const void *context) {
+                             StaleProbe stale, const void *context, TraceTag tag) {
     bool changed = !v->pool || v->pool->data != frame->hw_frames_ctx->data;
     if (changed)
         trace_line("present_nvtegra changed v=%p pool=%p ctx=%p", v, v->pool, frame->hw_frames_ctx->data);
@@ -787,7 +818,7 @@ int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, co
     DkImageDescriptor *images = (DkImageDescriptor *)(binding + IMAGES) + HW_IMAGE;
     memcpy(images, entry->images, sizeof(entry->images));
     dkCmdBufClear(work->cmd);
-    int submitted = submit(v, p, stale, context);
+    int submitted = submit(v, p, stale, context, tag);
     // Acquisition failure or stale probe: no GPU reader. A queue error
     // after submission must keep the pin until channel teardown.
     if (!work->pending) {

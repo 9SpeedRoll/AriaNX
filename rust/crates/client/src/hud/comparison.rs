@@ -24,7 +24,9 @@ impl Banner {
             self.expires = match status {
                 ComparisonStatus::Idle
                 | ComparisonStatus::Running { .. }
-                | ComparisonStatus::Saving => None,
+                | ComparisonStatus::DrainRunning { .. }
+                | ComparisonStatus::Saving
+                | ComparisonStatus::DrainSaving => None,
                 _ => Some(now.saturating_add(8000)),
             };
             return true;
@@ -50,7 +52,22 @@ impl Banner {
                 warmup,
                 seconds,
                 remaining,
+            }
+            | DrainRunning {
+                index,
+                preset,
+                warmup,
+                seconds,
+                remaining,
+                ..
             } => {
+                let (name, trial) = if let Some(arm) = self.status.recovery_arm() {
+                    ("Recovery + phase", arm)
+                } else if matches!(self.status, DrainRunning { .. }) {
+                    ("Diagnostic", preset.label())
+                } else {
+                    ("Benchmark", preset.label())
+                };
                 let phase = if warmup && seconds == 0 {
                     "Waiting for video".into()
                 } else if warmup {
@@ -59,7 +76,7 @@ impl Banner {
                     format!("Recording  {seconds}s")
                 };
                 (
-                    format!("Benchmark  {index}/4   {}", preset.label()),
+                    format!("{name}  {index}/4   {trial}"),
                     format!("{phase}     {}:{:02} left", remaining / 60, remaining % 60),
                     if warmup { BLUE } else { GREEN },
                 )
@@ -70,6 +87,12 @@ impl Banner {
                 BLUE,
             ),
             Saved => ("Benchmark done".into(), "All 4 modes saved".into(), GREEN),
+            DrainSaving => (
+                "Saving diagnostic...".into(),
+                "Writing all four trials".into(),
+                BLUE,
+            ),
+            DrainSaved => (self.status.detail(), "All 4 trials complete".into(), GREEN),
             Failed => (
                 "Benchmark save failed".into(),
                 "Check SD card space".into(),

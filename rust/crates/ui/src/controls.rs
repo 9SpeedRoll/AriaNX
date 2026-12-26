@@ -28,6 +28,8 @@ pub enum Field {
     GradualRelease,
     PreallocateFrames,
     RubylightPhaseLock,
+    TripleBufferHelp,
+    TripleBuffer,
     RubylightPhaseHelp,
     Dithering,
     DitheringStrength,

@@ -37,6 +37,8 @@ struct Output {
 pub(crate) struct Batch {
     pub generation: u64,
     pub config: Config,
+    // Validate a single successor without consuming its transfer handle.
+    pub single_size: Option<(usize, usize)>,
     pub result: Result<(Backend, Vec<TransferFrame>, Vec<Decoded>), Error>,
 }
 
@@ -48,6 +50,12 @@ pub(crate) struct Worker {
     stop: Arc<AtomicBool>,
     wake: mpsc::SyncSender<()>,
     thread: Option<thread::JoinHandle<()>>,
+}
+
+pub(crate) enum Successor {
+    Published,
+    Timeout,
+    Unavailable,
 }
 
 /// Pictures the renderer can draw stay in GPU memory. Copy others to system
@@ -130,7 +138,11 @@ impl Player {
                     if hinted {
                         signal.notify_one();
                     }
+                    let mut single_size = None;
                     let frames = decoder.decode_packet(packet, |frames, _| {
+                        if let [one] = frames.as_slice() {
+                            single_size = Some((one.width(), one.height()));
+                        }
                         frames.into_iter().map(transfer).collect()
                     });
                     if hinted && frames.as_ref().is_ok_and(|frames| frames.is_empty()) {
@@ -145,6 +157,7 @@ impl Player {
                             Batch {
                                 generation,
                                 config,
+                                single_size,
                                 result: Ok((
                                     backend,
                                     frames,
@@ -156,6 +169,7 @@ impl Player {
                         Err(error) => Batch {
                             generation,
                             config,
+                            single_size: None,
                             result: Err(error),
                         },
                     };
@@ -292,6 +306,70 @@ impl Worker {
 
     pub(crate) fn coarse_timer(&self) -> bool {
         self.late_waits.get() >= 2
+    }
+
+    /// An early-prepare hint cannot satisfy a recovery request. Wait at most
+    /// once, releasing the publication mutex, and never retry on contention.
+    pub(crate) fn wait_for_successor(&self, deadline: Instant) -> Successor {
+        let Ok(output) = self.output.0.try_lock() else {
+            return Successor::Unavailable;
+        };
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            return Successor::Timeout;
+        };
+        if !output.ready.is_empty() {
+            return Successor::Published;
+        }
+        if self.coarse_timer() {
+            return Successor::Unavailable;
+        }
+        let Ok((output, result)) = self.published.wait_timeout(output, left) else {
+            return Successor::Unavailable;
+        };
+        if result.timed_out() || Instant::now() > deadline {
+            Successor::Timeout
+        } else if output.ready.is_empty() {
+            Successor::Unavailable
+        } else {
+            Successor::Published
+        }
+    }
+
+    /// The longer diagnostic hold may begin before the decode-start hint.
+    /// Only a completed, validated publication can spend the retained slot.
+    /// Keep bursts and mismatches for the next normal owner snapshot.
+    pub(crate) fn hold_for_successor(
+        &self,
+        deadline: Instant,
+        valid: impl FnOnce(&Batch) -> bool,
+    ) -> Result<Batch, Successor> {
+        let Ok(mut output) = self.output.0.try_lock() else {
+            return Err(Successor::Unavailable);
+        };
+        while output.ready.is_empty() {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return Err(Successor::Timeout);
+            };
+            if self.coarse_timer() {
+                return Err(Successor::Unavailable);
+            }
+            // This releases the producer mutex. A hint or spurious wake
+            // cannot restart the budget or stand in for a completed decode.
+            let Ok((guard, wake)) = self.published.wait_timeout(output, left) else {
+                return Err(Successor::Unavailable);
+            };
+            if wake.timed_out() {
+                return Err(Successor::Timeout);
+            }
+            output = guard;
+        }
+        if output.ready.len() != 1 || !valid(&output.ready[0]) {
+            return Err(Successor::Unavailable);
+        }
+        if Instant::now() >= deadline {
+            return Err(Successor::Timeout);
+        }
+        Ok(output.ready.pop_front().unwrap())
     }
 
     pub(crate) fn set_limit(&self, limit: usize, overlap: bool) {

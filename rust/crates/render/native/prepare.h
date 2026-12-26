@@ -8,10 +8,12 @@ static bool retire_slot(Video *v, Submission *s) {
         bool done = dkFenceWait(&s->fence, 1000000000LL) == DkResult_Success;
         atomic_store_explicit(&gpu_wait, 0, memory_order_relaxed);
         if (!done) return false;
-        v->timings.fence_ns += armTicksToNs(armGetSystemTick() - start);
+        const uint64_t end = armGetSystemTick();
+        v->timings.fence_ns += armTicksToNs(end - start);
         if (dkQueueIsInErrorState(v->queue)) return false;
         VERIFY_OWNER(s);
         collect_counters(v, s);
+        gpu_trace_retired(&v->trace, &s->trace, start, end);
         FORGET_OWNER(s);
         s->pending = false;
         s->layer = NULL;
@@ -44,8 +46,12 @@ static bool acquire(Video *v) {
     atomic_store_explicit(&gpu_wait, 2, memory_order_relaxed);
     int slot = dkQueueAcquireImage(v->queue, v->swapchain);
     atomic_store_explicit(&gpu_wait, 0, memory_order_relaxed);
-    v->timings.acquire_ns = armTicksToNs(armGetSystemTick() - start);
-    if ((unsigned)slot >= 2) return false;
+    const uint64_t end = armGetSystemTick();
+    v->timings.acquire_ns = armTicksToNs(end - start);
+    if ((unsigned)slot >= v->images) return false;
+    v->trace.acquired_at = start;
+    v->trace.acquired_until = end;
+    v->trace.reuses = 0;
     v->acquired = slot;
     return true;
 }
@@ -61,6 +67,8 @@ bool ar_video_prepare(Video *v, bool overlap, bool early_post) {
     }
     v->work = &v->slots[overlap ? 1 - v->last : 0];
     if (overlap ? !retire_slot(v, v->work) : !retire(v)) return false;
+    // The final idempotent acquire in submit() is not an extra preparation.
+    if (v->acquired >= 0) v->trace.reuses++;
     if (!acquire(v)) return false;
 
     // A live shared target already forces retirement in present_nvtegra,

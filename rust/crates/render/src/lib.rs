@@ -12,6 +12,32 @@ pub use switch::Renderer;
 #[cfg(any(test, all(target_arch = "aarch64", target_os = "horizon")))]
 pub use timings::Timings;
 
+/// One record per tagged submission, copied only after its own fence retires.
+/// CPU ticks run at 19.2 MHz. GPU ticks run at 614.4 MHz and have a separate
+/// origin. Missing GPU samples and calibration fields are zero.
+pub const GPU_TRACE_COLUMNS: [&str; 20] = [
+    "submission_id",
+    "frame",
+    "kind",
+    "cmd_slot",
+    "image_slot",
+    "prepare_reuses",
+    "acquire_start_tick",
+    "acquire_end_tick",
+    "submit_start_tick",
+    "submit_end_tick",
+    "present_start_tick",
+    "present_end_tick",
+    "fence_start_tick",
+    "fence_end_tick",
+    "gpu_start_tick",
+    "gpu_end_tick",
+    "calibration_start_tick",
+    "calibration_gpu_tick",
+    "calibration_end_tick",
+    "dropped",
+];
+
 use artemis_video::upscaling::{Filters, UpscalingMode};
 
 /// Build each frame from the current controls. Presets have already populated

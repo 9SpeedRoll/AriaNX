@@ -161,7 +161,9 @@ fn global_tabs_match_switch_defaults() {
             AdaptiveSocketBuffer,
             Encryption,
             RubylightPhaseHelp,
-            RubylightPhaseLock
+            RubylightPhaseLock,
+            TripleBufferHelp,
+            TripleBuffer
         ]
     );
     assert_eq!(
@@ -309,6 +311,7 @@ fn profile_dialog_order_and_only_profile_controls() {
         HostOs,
         Encryption,
         RubylightPhaseLock,
+        TripleBuffer,
         JitterBuffer,
         SpikeBuffer,
         GradualRelease,
@@ -341,6 +344,12 @@ fn phase_lock_is_a_switch_only_opt_in_independent_of_performance_profiles() {
         Control::Toggle(false)
     );
     assert!(!screen.row(RubylightPhaseHelp).unwrap().enabled);
+    assert_eq!(
+        screen.row(TripleBuffer).unwrap().control,
+        Control::Toggle(false)
+    );
+    page.apply(TripleBuffer, Edit::Toggle(true)).unwrap();
+    assert!(page.settings().global.triple_buffer);
     page.apply(RubylightPhaseLock, Edit::Toggle(true)).unwrap();
     page.apply(PerformanceProfile, Edit::Select(1)).unwrap();
     assert!(page.settings().global.rubylight_phase_lock);

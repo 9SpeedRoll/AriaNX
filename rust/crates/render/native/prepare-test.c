@@ -17,6 +17,7 @@ static void ar_video_ownership_fault(unsigned reason, const void *object) {
 }
 #endif
 #include "ownership.h"
+#include "gpu_trace.h"
 
 enum { DkResult_Success = 0, REPORTS = 5 };
 typedef uint64_t Counter;
@@ -26,15 +27,18 @@ typedef struct {
     AVBufferRef *held;
     uint8_t *fence;
     unsigned reports_offset;
+    GpuRow trace;
     FENCE_OWNER_FIELD
 } Submission;
 typedef struct {
     int queue, swapchain, acquired;
+    unsigned images;
     unsigned last;
     bool overlap_unavailable;
     Submission slots[2], *work;
     struct { struct { void *handle; } memory; } post[1];
     struct { uint64_t acquire_ns, fence_ns; } timings;
+    GpuTrace trace;
 } Video;
 
 static _Atomic unsigned gpu_wait;
@@ -67,6 +71,10 @@ static bool create_slot(Video *v, Submission *s, uint32_t offset) {
 static void collect_counters(Video *v, Submission *s) {
     (void)v;
     assert(s->pending && s->held && !*s->fence && !error);
+    if (s->trace.kind == 1 && s->trace.id) {
+        s->trace.gpu_start = 10000;
+        s->trace.gpu_end = 12000;
+    }
     ++collected;
 }
 #define trace_line(...) ((void)0)
@@ -91,6 +99,7 @@ static void submit(Video *v, unsigned i) {
     CAPTURE_OWNER(s);
     s->pending = s->cmd = true;
     v->acquired = -1;
+    v->images = 2;
 }
 
 #if ARTEMIS_FENCE_CHECKS
@@ -101,7 +110,7 @@ static void submit(Video *v, unsigned i) {
 } while (0)
 
 static void incorrect_ownership(void) {
-    Video v = {0};
+    Video v = {.images = 2};
     Submission *s = &v.slots[0];
     submit(&v, 0);
     unsigned before = released;
@@ -131,7 +140,7 @@ static void incorrect_ownership(void) {
 #endif
 
 static void failures(void) {
-    Video v = {0};
+    Video v = {.images = 2};
     submit(&v, 0);
     v.post[0].memory.handle = &v;
     Submission *s = &v.slots[0];
@@ -154,7 +163,7 @@ static void failures(void) {
 }
 
 static void delayed_release(void) {
-    Video v = {0};
+    Video v = {.images = 2};
     v.post[0].memory.handle = &v;
     submit(&v, 0);
     AVBufferRef *retained = av_buffer_ref(v.slots[0].held);
@@ -173,6 +182,56 @@ static void delayed_release(void) {
     assert(allocated == released + 1 && retire(&v) && allocated == released);
 }
 
+static void drain_trace(void) {
+    Video v = {.images = 2};
+    fail_slot = false;
+    v.acquired = -1;
+    image = 0;
+    assert(ar_video_prepare(&v, true, false));
+    const uint64_t first = v.trace.acquired_at;
+    // The skipped selection holds its image until the next prepare.
+    assert(ar_video_prepare(&v, true, false));
+    assert(v.trace.acquired_at == first && v.trace.reuses == 1);
+    submit(&v, 1);
+    gpu_trace_submit(&v.trace, &v.slots[1].trace, (TraceTag){51, 1}, 1, image,
+                     first + 2, first + 3, first + 4, first + 5);
+    ticks += 6;
+    image = 1;
+    assert(ar_video_prepare(&v, true, false));
+    assert(v.trace.reuses == 0 && v.trace.acquired_at > first);
+    submit(&v, 0);
+    gpu_trace_submit(&v.trace, &v.slots[0].trace, (TraceTag){51, 3}, 0, image,
+                     first + 9, first + 10, first + 11, first + 12);
+    ticks += 6;
+    GpuRow row;
+    timeout = true;
+    assert(!retire(&v) && !gpu_trace_pop(&v.trace, &row));
+    timeout = false;
+    assert(retire(&v) && retire(&v));
+    assert(gpu_trace_pop(&v.trace, &row));
+    assert(row.id == 1 && row.frame == 51 && row.kind == 1);
+    assert(row.cmd_slot == 1 && row.image_slot == 0 && row.prepare_reuses == 1);
+    assert(row.acquire_start == (int64_t)first && row.acquire_end == row.acquire_start + 1);
+    assert(row.gpu_start == 10000 && row.gpu_end == 12000);
+    assert(row.fence_start > row.present_end && row.fence_end == row.fence_start + 1);
+    assert(gpu_trace_pop(&v.trace, &row));
+    assert(row.id == 2 && row.frame == 51 && row.kind == 3);
+    assert(row.cmd_slot == 0 && row.image_slot == 1 && row.prepare_reuses == 0);
+    assert(!row.gpu_start && !row.gpu_end && !row.dropped);
+    assert(!gpu_trace_pop(&v.trace, &row));
+    // No event from an untagged slot reuse, even after a tagged draw.
+    submit(&v, 1);
+    assert(retire(&v) && !gpu_trace_pop(&v.trace, &row));
+    assert(allocated == released && released == collected);
+    GpuRow work = {0};
+    for (int i = 0; i < GPU_TRACE_CAPACITY + 1; ++i) {
+        gpu_trace_submit(&v.trace, &work, (TraceTag){52 + i, 2}, 0, 0, 1, 2, 3, 4);
+        gpu_trace_retired(&v.trace, &work, 5, 6);
+    }
+    assert(gpu_trace_pop(&v.trace, &row) && row.frame == 53 && row.dropped == 1);
+    puts("trace owner, held image, fresh/refill, timeout, reuse and overflow OK");
+}
+
 int main(void) {
     failures();
 #if ARTEMIS_FENCE_CHECKS
@@ -180,7 +239,7 @@ int main(void) {
 #endif
     delayed_release();
     // Smooth and mixed rates may only retire, even if a draw will be held.
-    Video paced = {0};
+    Video paced = {.images = 2};
     submit(&paced, 0);
     unsigned before = acquisitions;
     assert(!ar_video_pending_post(&paced) && ar_video_retire_post(&paced));
@@ -194,7 +253,7 @@ int main(void) {
     assert(ar_video_retire_post(&paced) && !paced.work && paced.acquired == -1);
     assert(before == acquisitions && allocated == released);
     for (unsigned mode = 0; mode < 5; ++mode) {
-        Video v = {0};
+        Video v = {.images = 2};
         bool overlap = mode != 3, early = mode != 0;
         fail_slot = mode == 4;
         if (mode != 2) v.post[0].memory.handle = &v;
@@ -205,7 +264,7 @@ int main(void) {
         assert(v.work == &v.slots[overlap && !fail_slot]);
         assert(retire(&v) && allocated == released);
     }
-    Video v = {0};
+    Video v = {.images = 2};
     submit(&v, 0);
     submit(&v, 1);
     v.post[0].memory.handle = &v;
@@ -231,6 +290,7 @@ int main(void) {
         submit(&v, 1 - v.last);
     }
     assert(retire(&v) && allocated == released && released == collected);
+    drain_trace();
     printf("retired %u buffers exactly once\n", released);
     return 0;
 }

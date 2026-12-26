@@ -35,6 +35,15 @@ impl Default for History {
 }
 
 impl Hud {
+    /// Keep historic estimates and the last fresh gap inside a single arm.
+    /// Reuse the existing buffers on both entry and exit.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn diagnostic_boundary(&mut self) {
+        self.fresh.frames.clear();
+        self.fresh.estimates.clear();
+        self.fresh.last = None;
+    }
+
     /// Fresh commits only. Retained redraws never enter the window.
     pub fn fresh(
         &mut self,
@@ -221,5 +230,11 @@ mod tests {
         }
         // Coverage falls to zero but the last readings stay on screen.
         assert!(hud.fresh.lines()[1].contains("16.0 / 16.0 ms  (0/240)"));
+        // A diagnostic boundary must drop both held estimates and the gap anchor.
+        hud.diagnostic_boundary();
+        hud.fresh(at + Duration::from_secs(1), None, None, [0; 3]);
+        assert_eq!(hud.fresh.latest_gap(), "–");
+        assert!(!hud.fresh.lines()[1].contains("16.0 / 16.0 ms"));
+        assert_eq!(hud.fresh.frames.len(), 1);
     }
 }

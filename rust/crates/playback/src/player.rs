@@ -221,7 +221,23 @@ impl Player {
         }
         let generation = packet.generation;
         #[cfg(feature = "stream")]
-        let start = self.owner.begin(generation, packet.config);
+        let start = {
+            let start = self.owner.begin(generation, packet.config);
+            // Publish the actual input ID under the existing generation check.
+            // The worker's early-prepare hint can already have been consumed.
+            let mut state = self.receiver.state.lock();
+            if state.generation != generation {
+                drop(state);
+                self.owner.clear();
+                return Ok(Vec::new());
+            }
+            state.telemetry.decoding = Some((packet.number, start));
+            start
+        };
+        #[cfg(not(feature = "stream"))]
+        if !self.receiver.is_current(generation) {
+            return Ok(Vec::new());
+        }
         let result = self.decode(packet).and_then(|frames| {
             #[cfg(feature = "stream")]
             self.owner
@@ -232,9 +248,6 @@ impl Player {
     }
 
     fn decode(&mut self, packet: Packet) -> Result<Vec<Frame>, Error> {
-        if !self.receiver.is_current(packet.generation) {
-            return Ok(Vec::new());
-        }
         if self.active.is_none() {
             let config = packet.config;
             let mut open_config = config;

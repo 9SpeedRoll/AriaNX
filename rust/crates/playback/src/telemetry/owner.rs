@@ -11,6 +11,8 @@ use artemis_decoder::{
 };
 use artemis_video::pacing::{FrameQueue, FrameTuning, QueueStats};
 
+mod recovery;
+
 /// DecoderStats estimates backlog from all received units. Locally rejected
 /// units can never produce a frame. Measure actual outstanding units instead
 /// so a single recovery cannot permanently increase the reported delay.
@@ -74,6 +76,7 @@ pub struct ScheduledFrame {
     pub decoded: Decoded,
     pub selected: Duration,
     recorded: core::cell::Cell<bool>,
+    recovery_spent: core::cell::Cell<bool>,
     /// Decoder generation this picture belongs to. Copy it out before a
     /// long-lived borrow of the queue or retained frame would block a reset.
     pub generation: u64,
@@ -103,6 +106,8 @@ pub(crate) struct Owner {
     empty_slot: bool,
     reuse_after: Duration,
     prepared_due: Option<Duration>,
+    recovery: Option<recovery::Request>,
+    recovery_event: Option<[i64; 6]>,
     last_log: Duration,
     last_display: (Duration, Option<u32>),
     lite: PerformanceLite,
@@ -127,6 +132,8 @@ impl Owner {
             empty_slot: false,
             reuse_after: Duration::ZERO,
             prepared_due: None,
+            recovery: None,
+            recovery_event: None,
             last_log: Duration::ZERO,
             last_display: (Duration::ZERO, None),
             lite: PerformanceLite::default(),
@@ -168,6 +175,9 @@ impl Owner {
         self.retired.depth = 0;
         self.queue = None;
         self.prepared_due = None;
+        self.recovery = None;
+        // A reset during a wait still spends the arm's only attempt.
+        self.abort_recovery();
         self.next = Duration::ZERO;
         self.empty_slot = false;
         self.reuse_after = Duration::ZERO;
@@ -255,6 +265,7 @@ impl Owner {
                 });
         }
         let t = &mut state.telemetry;
+        t.decoding = None;
         let us = now.saturating_sub(start).as_micros() as u64;
         let mut window = t.decoder.decoded(now, frames.len() as u32, us);
         // One decode invocation can emit multiple pictures.
@@ -622,12 +633,20 @@ impl Player {
             return Err(Error::DecoderUnavailable);
         }
         let mut starting = None;
-        let mut ready = self
+        let ready = self
             .worker
             .as_ref()
             .map(|worker| worker.poll(&mut starting))
             .transpose()?
             .map(IntoIterator::into_iter);
+        self.accept_ready(ready)?;
+        Ok(starting)
+    }
+
+    fn accept_ready(
+        &mut self,
+        mut ready: Option<impl Iterator<Item = Option<crate::player::worker::Batch>>>,
+    ) -> Result<(), Error> {
         let limit = if ready.is_some() {
             crate::player::worker::SLOTS
         } else {
@@ -697,7 +716,7 @@ impl Player {
                 );
             }
         }
-        Ok(starting)
+        Ok(())
     }
 
     fn schedule(
@@ -729,6 +748,9 @@ impl Player {
         previous: Option<&ScheduledFrame>,
         pending_post: bool,
     ) -> Result<Option<ScheduledFrame>, Error> {
+        self.owner.recovery_event = None;
+        let request = self.owner.recovery.take();
+        let mut prepared = false;
         let starting = self.drain_ready()?;
         let mut now = self.owner.epoch.elapsed();
         if !self.is_live() {
@@ -790,6 +812,11 @@ impl Player {
                 if !prepare(frame, fence_only) {
                     return Ok(None);
                 }
+                prepared = !fence_only
+                    && request.is_some()
+                    && previous.is_some_and(|p| {
+                        p.frame.width() == frame.width() && p.frame.height() == frame.height()
+                    });
                 if cfg!(feature = "switch-queued-prep")
                     && now < self.owner.picture_due()
                     && self
@@ -824,6 +851,23 @@ impl Player {
         if !self.owner.draw_due(now, platform, queued) {
             return Ok(None);
         }
+        let mut catch_up = false;
+        if let Some(request) = request.filter(|_| prepared && platform == Platform::Switch) {
+            catch_up = self.try_recovery(request, previous, &mut now)?;
+            if !self.is_live() {
+                self.owner.clear();
+                return Ok(None);
+            }
+            if self
+                .owner
+                .queue
+                .as_ref()
+                .is_none_or(|q| q.generation != request.generation)
+            {
+                self.owner.abort_recovery();
+                catch_up = false;
+            }
+        }
         let cost = self
             .receiver
             .state
@@ -840,7 +884,25 @@ impl Player {
             self.owner.period,
             queue.frames.target_depth(),
         );
-        let Some(((frame, decoded), _)) = queue.frames.draw(now, cost) else {
+        let selection = if catch_up {
+            queue
+                .frames
+                .draw_low_pair(now, cost)
+                .map(|(picture, timing, changed)| {
+                    if !changed {
+                        if let Some(event) =
+                            self.owner.recovery_event.as_mut().filter(|r| r[2] == -1)
+                        {
+                            event[5] = 5;
+                        }
+                    }
+                    (picture, timing)
+                })
+        } else {
+            queue.frames.draw(now, cost)
+        };
+        let Some(((frame, decoded), _)) = selection else {
+            self.owner.abort_recovery();
             return Ok(None);
         };
         let generation = queue.generation;
@@ -854,13 +916,34 @@ impl Player {
                 start.saturating_sub(decoded.timing.decode_done)
             });
         self.owner.finish_selection(now, age, bounded);
+        if catch_up
+            && request.is_some_and(|r| r.long_hold())
+            && self
+                .owner
+                .recovery_event
+                .is_some_and(|row| matches!(row[5], 1 | 2))
+        {
+            // Keep Low's minimum separation but let the next published
+            // picture use a vacant tick after this single correction.
+            self.owner.next = now + self.owner.period * 3 / 4;
+            self.owner.reuse_after = self.owner.next;
+            self.owner.prepared_due = None;
+        }
         let mut state = self.receiver.state.lock();
         if state.generation != generation {
+            self.owner.abort_recovery();
             return Ok(None);
+        }
+        if let Some(event) = &mut self.owner.recovery_event {
+            event[4] = decoded.transport.map_or(-1, |unit| i64::from(unit.number));
+            if matches!(event[5], 1 | 2 | 5) && event[4] != event[0] + 1 {
+                event[5] = 4;
+            }
         }
         state.telemetry.metrics.last_selected = Some(decoded.stamp(now));
         Ok(Some(ScheduledFrame {
             recorded: core::cell::Cell::new(false),
+            recovery_spent: core::cell::Cell::new(false),
             frame,
             decoded,
             selected: now,

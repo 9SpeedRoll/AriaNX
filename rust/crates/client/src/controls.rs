@@ -42,6 +42,9 @@ use std::{
 };
 
 mod comparison;
+#[cfg(all(target_os = "horizon", feature = "switch-media"))]
+pub(crate) use comparison::note_triple_buffer;
+pub(crate) mod drain;
 mod history;
 mod jobs;
 mod keyboard;
@@ -143,6 +146,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             Capabilities {
                 can_quit: host.info().paired,
                 switch_system_buttons: cfg!(target_os = "horizon"),
+                drain_test: cfg!(all(target_os = "horizon", feature = "switch-media")),
                 ..Default::default()
             },
         );
@@ -282,6 +286,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.model.caps.can_quit = allowed;
     }
     pub fn set_input_only(&mut self) {
+        self.model.caps.drain_test = false;
         self.set_quit_allowed(false);
         self.set_upscaling_supported(false);
         self.model.disable_performance();
@@ -710,7 +715,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 }
                 Effect::Clipboard { action, request } => self.clipboard(action, request),
                 Effect::SaveBenchmark => self.export(),
-                Effect::ComparePacing => self.toggle_comparison(),
+                Effect::ComparePacing => self.toggle_comparison(false),
+                Effect::DrainTest => self.toggle_comparison(true),
+                Effect::RecoveryTest => self.toggle_recovery(),
                 Effect::LoadResults(direction) => {
                     let kind = self
                         .model
