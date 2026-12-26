@@ -176,7 +176,13 @@ impl Menu {
                 next.stream = draft.stream.clone();
                 next.zoom_pan = draft.zoom_pan;
                 next.mapping_layouts = draft.mapping_layouts.clone();
-                next.save(live.home)?;
+                if draft.show_fps != self.original_fps.0 {
+                    next.show_fps = draft.show_fps;
+                }
+                if draft.fps_position != self.original_fps.1 {
+                    next.fps_position = draft.fps_position;
+                }
+                next.save_with_fps(live.home, live.settings)?;
                 *live.settings = next;
                 Ok(Signal::Saved(std::mem::take(effects)))
             }

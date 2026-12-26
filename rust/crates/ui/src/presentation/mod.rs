@@ -188,6 +188,8 @@ enum Source {
 
 pub struct Menu {
     read_only_profiles: bool,
+    show_developer_options: bool,
+    original_fps: (bool, Option<u8>),
     source: Source,
     buttons: [&'static str; 4],
     caps: Capabilities,
@@ -312,6 +314,8 @@ impl Menu {
         };
         Ok(Self {
             read_only_profiles: false,
+            show_developer_options: settings.global.show_developer_options,
+            original_fps: (settings.show_fps, settings.fps_position),
             source,
             buttons: [a, b, x, y],
             caps,
@@ -570,6 +574,7 @@ impl Menu {
             if pending_connection
                 || draft.global != global
                 || draft.stream != live.settings.stream
+                || (draft.show_fps, draft.fps_position) != self.original_fps
                 || draft.zoom_pan != live.settings.zoom_pan
                 || draft.mapping_layouts != live.settings.mapping_layouts
             {

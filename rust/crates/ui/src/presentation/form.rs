@@ -121,7 +121,7 @@ impl Menu {
     pub(super) fn form_command(&mut self, cmd: Command, live: &mut Live<'_>) -> io::Result<Signal> {
         if matches!(cmd, Command::Next | Command::Previous) {
             if let Source::Global { page, .. } = &mut self.source {
-                let pages: Vec<_> = Page::available(self.caps).collect();
+                let pages: Vec<_> = Page::visible(self.caps, self.show_developer_options).collect();
                 let index = pages.iter().position(|p| p == page).ok_or_else(invalid)?;
                 let offset = if matches!(cmd, Command::Next) {
                     1

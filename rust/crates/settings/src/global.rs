@@ -60,6 +60,9 @@ pub struct GlobalSettings {
     pub remote_access_auto_connect: bool,
     pub show_host_web_config: bool,
     pub show_performance_tab: bool,
+    /// Visibility only. Hiding the page leaves diagnostic choices intact.
+    #[serde(rename = "rust_show_developer_options")]
+    pub show_developer_options: bool,
     pub host_device_os: HostDeviceOs,
     pub write_log: bool,
     pub record_diag_logs: bool,
@@ -113,6 +116,7 @@ impl Default for GlobalSettings {
             remote_access_auto_connect: false,
             show_host_web_config: false,
             show_performance_tab: false,
+            show_developer_options: false,
             host_device_os: HostDeviceOs::Windows,
             write_log: false,
             record_diag_logs: false,

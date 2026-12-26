@@ -216,7 +216,7 @@ impl Menu {
         if let Source::Global { page, .. } = &self.source {
             // Leave the global form in place behind the discard dialog.
             if self.modal.is_none() || self.discard_prompt() {
-                for p in crate::Page::available(self.caps) {
+                for p in crate::Page::visible(self.caps, self.show_developer_options) {
                     if p == *page {
                         tab = tabs.len();
                     }
@@ -267,7 +267,8 @@ impl Menu {
         let Source::Global { page, .. } = &mut self.source else {
             return;
         };
-        if let Some(next) = crate::Page::available(self.caps).nth(index) {
+        if let Some(next) = crate::Page::visible(self.caps, self.show_developer_options).nth(index)
+        {
             if *page != next {
                 *page = next;
                 self.message.clear();

@@ -29,6 +29,12 @@ impl Page {
             Self::Developer => "Developer Options",
         }
     }
+    /// Use the saved choice for the lifetime of a settings view. A draft
+    /// cannot change the sidebar indices under a pending touch or dialog.
+    pub fn visible(caps: Capabilities, developer: bool) -> impl Iterator<Item = Self> {
+        Self::available(caps).filter(move |&p| developer || p != Self::Developer)
+    }
+
     pub fn available(caps: Capabilities) -> impl Iterator<Item = Self> {
         [
             Self::Video,
@@ -129,6 +135,11 @@ impl<'a> SettingsPage<'a> {
             screen.section(Some(K("settings/stream_settings"))),
             &[Sops, TerminateApp],
         );
+        screen.section(None).push(Row::new(
+            ShowDeveloperOptions,
+            Frontend("Developer Options"),
+            Control::Toggle(g.show_developer_options),
+        ));
         screen
     }
 
@@ -139,6 +150,37 @@ impl<'a> SettingsPage<'a> {
         screen.section(None).push(crate::scenarios::selector(
             self.settings,
             self.caps.external_nx,
+        ));
+        let hud = screen.section(Some(Frontend("Performance overlay")));
+        hud.push(Row::new(
+            ShowFps,
+            Frontend("Show FPS and latency"),
+            Control::Toggle(self.settings.show_fps),
+        ));
+        if self.settings.show_fps {
+            hud.push(Row::new(
+                FpsPosition,
+                Frontend("FPS position"),
+                Control::Choice {
+                    selected: self.settings.resolved_fps_position() as usize,
+                    options: vec![
+                        K("settings/corner_top_left"),
+                        Frontend("Top center"),
+                        K("settings/corner_top_right"),
+                        Frontend("Middle left"),
+                        Frontend("Center"),
+                        Frontend("Middle right"),
+                        K("settings/corner_bottom_left"),
+                        Frontend("Bottom center"),
+                        K("settings/corner_bottom_right"),
+                    ],
+                },
+            ));
+        }
+        hud.push(Row::toggle(
+            ShowPerformance,
+            "settings/show_performance_tab",
+            g.show_performance_tab,
         ));
         s.add(
             screen.section(Some(Frontend("Frame pacing"))),
@@ -400,11 +442,6 @@ impl<'a> SettingsPage<'a> {
                 "settings/show_host_web_config",
                 g.show_host_web_config,
             ),
-            Row::toggle(
-                ShowPerformance,
-                "settings/show_performance_tab",
-                g.show_performance_tab,
-            ),
             Row::toggle(DebugView, "settings/debugging_view", g.write_log),
             Row::new(
                 RenderTrace,
@@ -469,6 +506,9 @@ impl<'a> SettingsPage<'a> {
                 return Ok(Effect::Restart);
             }
             (Theme, Select(i)) => g.theme = THEMES[i].0,
+            (ShowDeveloperOptions, Toggle(v)) => g.show_developer_options = v,
+            (ShowFps, Toggle(v)) => self.settings.show_fps = v,
+            (FpsPosition, Select(i)) => self.settings.fps_position = Some(i as u8),
             (PerformanceProfile, Select(i)) => {
                 crate::scenarios::apply(self.settings, self.caps.external_nx, i)?
             }

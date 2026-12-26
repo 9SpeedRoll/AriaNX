@@ -301,6 +301,7 @@ fn dirty_prompt_keeps_the_edit_on_cancel_and_plus_saves() {
 #[test]
 fn global_navigation_keyboard_modal_and_save() {
     let mut h = Harness::new("global");
+    h.s.global.show_developer_options = true;
     let mut m = h.settings();
     m.select_tab(3);
     assert_eq!(m.focused_field(), Some(Language));
@@ -815,4 +816,71 @@ fn performance_scenarios_are_global_and_follow_mesh_availability() {
     h.focus(&mut m, JitterBuffer);
     h.stay(&mut m, [Accept]);
     assert_eq!(m.view().rows[0].value, "Custom");
+}
+
+#[test]
+fn performance_hud_uses_the_same_display_file_as_the_stream_overlay() {
+    let mut h = Harness::new("fps-settings");
+    h.s.global.debug_stats_corner = 3;
+    let mut m = h.settings();
+    m.select_tab(2);
+    h.stay(&mut m, [Down]);
+    assert_eq!(m.focused_field(), Some(ShowFps));
+    h.stay(&mut m, [Accept, Down]);
+    assert_eq!(m.focused_field(), Some(FpsPosition));
+    assert_eq!(m.view().rows[m.focused_row()].value, "Bottom right");
+    h.stay(&mut m, [Right, Back]);
+    assert!(m.confirming());
+    assert_eq!(h.send(&mut m, Delete), Signal::Close);
+    assert!(!h.home.join("artemis_display.json").exists());
+    assert!(!h.s.show_fps);
+
+    let mut m = h.settings();
+    m.select_tab(2);
+    h.focus(&mut m, ShowFps);
+    h.stay(&mut m, [Accept, Down, Right, Right]);
+    assert!(matches!(h.send(&mut m, Save), Signal::Saved(_)));
+    let saved = Settings::load(&h.home).unwrap();
+    assert!(saved.show_fps);
+    assert_eq!(saved.fps_position, Some(1));
+    assert!(!saved.global.show_performance_tab);
+
+    let mut m = h.settings();
+    m.select_tab(2);
+    h.focus(&mut m, ShowFps);
+    h.stay(&mut m, [Accept, Down]);
+    assert_eq!(m.focused_field(), Some(ShowPerformance));
+    h.stay(&mut m, [Accept]);
+    assert!(matches!(h.send(&mut m, Save), Signal::Saved(_)));
+    let saved = Settings::load(&h.home).unwrap();
+    assert!(!saved.show_fps);
+    assert_eq!(saved.fps_position, Some(1));
+    assert!(saved.global.show_performance_tab);
+}
+
+#[test]
+fn developer_visibility_is_saved_and_skipped_by_both_tab_navigation_paths() {
+    let mut h = Harness::new("developer-visibility");
+    for enabled in [false, true] {
+        let mut m = h.settings();
+        assert_eq!(m.view().tabs.contains(&"Developer Options"), enabled);
+        m.select_tab(4);
+        assert_eq!(
+            m.focused_field(),
+            Some(if enabled { ShowWebConfig } else { Fps })
+        );
+        m.select_tab(0);
+        h.stay(&mut m, [Previous]);
+        assert_eq!(
+            m.focused_field(),
+            Some(if enabled { ShowWebConfig } else { Language })
+        );
+        m.select_tab(3);
+        h.focus(&mut m, ShowDeveloperOptions);
+        h.stay(&mut m, [Accept]);
+        assert_eq!(m.view().tabs.contains(&"Developer Options"), enabled);
+        assert!(matches!(h.send(&mut m, Save), Signal::Saved(_)));
+        h.s = Settings::load(&h.home).unwrap();
+        assert_eq!(h.s.global.show_developer_options, !enabled);
+    }
 }

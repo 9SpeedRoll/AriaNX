@@ -132,7 +132,6 @@ fn global_tabs_match_switch_defaults() {
             Dithering,
             Upscaling,
             Rcas,
-            RcasStrength,
             CustomResolution,
             Scale,
             Zoom,
@@ -149,6 +148,8 @@ fn global_tabs_match_switch_defaults() {
         fields(&page(Page::Performance)),
         [
             PerformanceProfile,
+            ShowFps,
+            ShowPerformance,
             LowLatency,
             QueueSize,
             JitterBuffer,
@@ -171,7 +172,8 @@ fn global_tabs_match_switch_defaults() {
             AudioConfiguration,
             Amplification,
             Sops,
-            TerminateApp
+            TerminateApp,
+            ShowDeveloperOptions
         ]
     );
     let controls = page(Page::Controls);
@@ -222,7 +224,6 @@ fn global_tabs_match_switch_defaults() {
             .collect::<Vec<_>>(),
         [
             ShowWebConfig,
-            ShowPerformance,
             DebugView,
             #[cfg(feature = "switch-usb-probe")]
             UsbProbe,
@@ -260,7 +261,6 @@ fn profile_dialog_order_and_only_profile_controls() {
             Upscaling,
             FsrPreset,
             Rcas,
-            RcasStrength,
             Scale,
             RememberZoom,
             ControllerType,
@@ -333,13 +333,7 @@ fn developer_switches_are_opt_in() {
     let mut settings = Settings::default();
     let page = SettingsPage::new(&mut settings, Page::Developer, Capabilities::default());
     let screen = page.screen();
-    for field in [
-        ShowWebConfig,
-        ShowPerformance,
-        DebugView,
-        RenderTrace,
-        RecordLogs,
-    ] {
+    for field in [ShowWebConfig, DebugView, RenderTrace, RecordLogs] {
         assert!(matches!(
             screen.row(field).unwrap().control,
             Control::Toggle(false)
