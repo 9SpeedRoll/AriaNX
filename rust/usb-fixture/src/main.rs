@@ -34,7 +34,13 @@ type Outcome<T> = Result<T, Box<dyn Error>>;
 const HOST: Ipv4Addr = Ipv4Addr::new(192, 168, 247, 2);
 
 mod stress;
-fn open_bulk() -> Outcome<impl FnMut(u128, u32, usize) -> Outcome<Duration>> {
+struct BulkTiming {
+    submitted: Instant,
+    out: Duration,
+    rtt: Duration,
+}
+
+fn open_bulk() -> Outcome<impl FnMut(u128, u32, usize) -> Outcome<BulkTiming>> {
     let mut devices = nusb::list_devices()
         .wait()?
         .filter(|d| d.vendor_id() == 0x1209 && d.product_id() == 2);
@@ -44,7 +50,11 @@ fn open_bulk() -> Outcome<impl FnMut(u128, u32, usize) -> Outcome<Duration>> {
     if devices.next().is_some() {
         return Err("Multiple devices share the test ID. Disconnect the others.".into());
     }
-    println!("Detected {}", info.product_string().unwrap_or("USB device"));
+    println!(
+        "Detected {} | negotiated speed {:?}",
+        info.product_string().unwrap_or("USB device"),
+        info.speed()
+    );
     if info
         .product_string()
         .is_some_and(|name| name != "AriaNX Bulk Probe")
@@ -100,7 +110,8 @@ fn open_bulk() -> Outcome<impl FnMut(u128, u32, usize) -> Outcome<Duration>> {
         if sent.actual_len != size.max(32) {
             return Err("Short OUT".into());
         }
-        let remaining = TIMEOUT.checked_sub(start.elapsed()).ok_or("OUT timeout")?;
+        let out_time = start.elapsed();
+        let remaining = TIMEOUT.checked_sub(out_time).ok_or("OUT timeout")?;
         let reply = input.transfer_blocking(rx, remaining);
         let elapsed = start.elapsed();
         reply.status.map_err(|e| format!("IN failed: {e}"))?;
@@ -112,7 +123,11 @@ fn open_bulk() -> Outcome<impl FnMut(u128, u32, usize) -> Outcome<Duration>> {
         } else if !matches_reply(request, &reply.buffer) {
             return Err("Invalid or stale PONG".into());
         }
-        Ok(elapsed)
+        Ok(BulkTiming {
+            submitted: start,
+            out: out_time,
+            rtt: elapsed,
+        })
     })
 }
 
@@ -187,7 +202,11 @@ fn run() -> Outcome<()> {
     let version = match mode.as_str() {
         "ncm" => "2.0.0-alpha.18.test.13",
         "bulk" => "2.0.0-alpha.18.test.14",
-        _ => return Err("Usage: aria-compare ncm | aria-compare bulk".into()),
+        _ => {
+            return Err(
+                "Usage: aria-compare ncm | bulk | stress <32|16384> <seconds> <Mbps...>".into(),
+            );
+        }
     };
     let os = env::consts::OS;
     let session = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -204,7 +223,8 @@ fn run() -> Outcome<()> {
     )?;
     let mut times = Vec::with_capacity(SAMPLES + 1);
     let result = if mode == "bulk" {
-        open_bulk().and_then(|mut link| collect(session, &mut times, |s, q| link(s, q, 32)))
+        open_bulk()
+            .and_then(|mut link| collect(session, &mut times, |s, q| link(s, q, 32).map(|t| t.rtt)))
     } else {
         open_ncm().and_then(|link| collect(session, &mut times, link))
     };

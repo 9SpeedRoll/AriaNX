@@ -31,7 +31,10 @@ pub(super) fn run() -> Outcome<()> {
     let path = format!("results/stress-{size}-{session}");
     let mut csv = BufWriter::new(File::create_new(format!("{path}.csv"))?);
     let mut log = File::create_new(format!("{path}.txt"))?;
-    writeln!(csv, "step,target_mbps,seq,start_ns,rtt_ns")?;
+    writeln!(
+        csv,
+        "step,target_mbps,seq,start_ns,rtt_ns,out_ns,ack_wait_ns,prepare_ns"
+    )?;
     println!("{path}");
     let mut seq = 0u32;
     for (step, rate) in rates.into_iter().enumerate() {
@@ -57,7 +60,7 @@ pub(super) fn run() -> Outcome<()> {
             }
             seq += 1;
             match exchange(session, seq, size) {
-                Ok(rtt) => samples.push(((now - start).as_nanos() as u64, rtt.as_nanos() as u64)),
+                Ok(t) => samples.push(timing_row(start, now, t)),
                 Err(e) => {
                     error = Some(e);
                     break;
@@ -78,8 +81,12 @@ pub(super) fn run() -> Outcome<()> {
             }
         }
         let elapsed = start.elapsed().as_secs_f64();
-        for (i, (t, r)) in samples.iter().enumerate() {
-            writeln!(csv, "{step},{rate},{},{t},{r}", first as usize + i)?;
+        for (i, (t, r, out, ack, prep)) in samples.iter().enumerate() {
+            writeln!(
+                csv,
+                "{step},{rate},{},{t},{r},{out},{ack},{prep}",
+                first as usize + i
+            )?;
         }
         csv.flush()?;
         if let Some(e) = error {
@@ -110,4 +117,30 @@ pub(super) fn run() -> Outcome<()> {
         writeln!(log, "{row}")?;
     }
     Ok(())
+}
+
+fn timing_row(start: Instant, before_prepare: Instant, t: BulkTiming) -> (u64, u64, u64, u64, u64) {
+    let ns = |d: Duration| d.as_nanos() as u64;
+    (
+        ns(t.submitted - start),
+        ns(t.rtt),
+        ns(t.out),
+        ns(t.rtt - t.out),
+        ns(t.submitted - before_prepare),
+    )
+}
+
+#[test]
+fn preparation_and_ack_are_separate_from_out() {
+    let start = Instant::now();
+    let before = start + Duration::from_millis(2);
+    let t = BulkTiming {
+        submitted: before + Duration::from_micros(7),
+        out: Duration::from_micros(210),
+        rtt: Duration::from_micros(500),
+    };
+    assert_eq!(
+        timing_row(start, before, t),
+        (2_007_000, 500_000, 210_000, 290_000, 7_000)
+    );
 }
