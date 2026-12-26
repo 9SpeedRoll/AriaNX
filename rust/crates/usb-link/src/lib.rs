@@ -3,7 +3,8 @@
 use io::{ErrorKind::WouldBlock, Result};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 pub const MAX: usize = 16_384;
 const HEAD: usize = 32;
@@ -17,6 +18,7 @@ const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const STREAMS: usize = 12;
 const DATAGRAM: usize = 4096;
 const QUEUE: usize = 128 * 1024;
+const QUIET: Duration = Duration::from_secs(2);
 
 fn bad() -> io::Error {
     io::ErrorKind::InvalidData.into()
@@ -121,40 +123,95 @@ fn decode(b: &[u8]) -> Result<(Link, u32, &[u8])> {
     Ok((link, seq, payload))
 }
 
+// Even a loopback connect to a closed Windows port can take 100 ms. Only
+// the PC has a dialer. Its single bounded worker exits with the sender.
+type Connect = (u16, mpsc::Sender<Result<TcpStream>>);
+fn connector() -> Result<mpsc::SyncSender<Connect>> {
+    let (tx, jobs) = mpsc::sync_channel::<Connect>(STREAMS);
+    std::thread::Builder::new()
+        .name("Aria Link TCP".into())
+        .spawn(move || {
+            while let Ok((port, reply)) = jobs.recv() {
+                let socket =
+                    TcpStream::connect_timeout(&(LOCAL, port).into(), Duration::from_millis(100));
+                let _ = reply.send(socket);
+            }
+        })?;
+    Ok(tx)
+}
+enum Socket {
+    Opening(mpsc::Receiver<Result<TcpStream>>),
+    Ready(TcpStream),
+}
+impl Socket {
+    fn ready(socket: TcpStream) -> Result<Self> {
+        socket.set_nonblocking(true)?;
+        socket.set_nodelay(true)?;
+        Ok(Self::Ready(socket))
+    }
+}
+#[derive(PartialEq)]
+enum WriteState {
+    Open,
+    Draining,
+    Closed,
+}
 // No blocking read or write may stall game traffic. TCP may queue briefly,
 // but a slow consumer is reset rather than buffering an entire response.
 struct Stream {
     id: u16,
-    socket: TcpStream,
+    socket: Socket,
     pending: Vec<u8>,
     eof: bool,
-    closing: bool,
+    write: WriteState,
 }
 impl Stream {
-    fn new(socket: TcpStream, id: u16) -> Result<Self> {
-        socket.set_nonblocking(true)?;
-        socket.set_nodelay(true)?;
-        Ok(Self {
+    fn new(socket: Socket, id: u16) -> Self {
+        Self {
             id,
             socket,
             pending: vec![],
             eof: false,
-            closing: false,
-        })
+            write: WriteState::Open,
+        }
     }
-    fn flush(&mut self) -> Result<()> {
+    fn pump(&mut self, w: &mut Writer<'_>, scratch: &mut [u8]) -> Result<()> {
+        if let Socket::Opening(result) = &self.socket {
+            match result.try_recv() {
+                Ok(s) => self.socket = Socket::ready(s?)?,
+                Err(mpsc::TryRecvError::Empty) => return Ok(()),
+                Err(_) => return Err(bad()),
+            }
+        }
+        let Socket::Ready(socket) = &mut self.socket else {
+            return Err(bad());
+        };
         if !self.pending.is_empty() {
-            match self.socket.write(&self.pending) {
+            match socket.write(&self.pending) {
                 Ok(0) => return Err(bad()),
                 Ok(n) => {
                     self.pending.drain(..n);
                 }
-                Err(e) if e.kind() == WouldBlock => return Ok(()),
+                Err(e) if e.kind() == WouldBlock => {}
                 Err(e) => return Err(e),
             }
         }
-        if self.closing && self.pending.is_empty() {
-            self.socket.shutdown(std::net::Shutdown::Write).ok();
+        if self.write == WriteState::Draining && self.pending.is_empty() {
+            socket.shutdown(std::net::Shutdown::Write).ok();
+            self.write = WriteState::Closed;
+        }
+        if !self.eof && w.room() > 5 {
+            match socket.read(&mut scratch[..w.room() - 5]) {
+                Ok(0) => {
+                    self.eof = true;
+                    w.put(FIN, self.id, &[]);
+                }
+                Ok(n) => {
+                    w.put(DATA, self.id, &scratch[..n]);
+                }
+                Err(e) if e.kind() == WouldBlock => {}
+                Err(e) => return Err(e),
+            }
         }
         Ok(())
     }
@@ -165,6 +222,7 @@ struct Lane {
     peer: Option<SocketAddr>,
 }
 struct Relay {
+    connector: Option<mpsc::SyncSender<Connect>>,
     listeners: Vec<TcpListener>,
     lanes: Vec<Option<Lane>>,
     streams: Vec<Stream>,
@@ -173,10 +231,13 @@ struct Relay {
     next: u16,
     resets: Vec<u16>,
     scratch: Box<[u8]>,
+    last_udp: Option<Instant>,
+    activity: Instant,
 }
 impl Relay {
     fn new(base: u16, device: bool) -> Result<Self> {
         let mut r = Self {
+            connector: if device { None } else { Some(connector()?) },
             listeners: vec![],
             lanes: vec![],
             streams: vec![],
@@ -192,6 +253,8 @@ impl Relay {
             next: 0,
             resets: vec![],
             scratch: vec![0; MAX].into_boxed_slice(),
+            last_udp: None,
+            activity: Instant::now(),
         };
         if device {
             for port in r.tcp_ports {
@@ -211,6 +274,56 @@ impl Relay {
         }
         Ok(r)
     }
+    fn restart(&mut self) -> Result<()> {
+        // Rebinding a TCP port can fail during TIME_WAIT. Retain only the
+        // listeners. Never forward leftover accepts, datagrams or replies.
+        self.streams.clear();
+        self.resets.clear();
+        for listener in &self.listeners {
+            let mut drained = 0;
+            loop {
+                match listener.accept() {
+                    Ok(_) if drained < STREAMS => drained += 1,
+                    Ok(_) => return Err(bad()),
+                    Err(e) if e.kind() == WouldBlock => break,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        self.last_udp = None;
+        for lane in self.lanes.iter_mut().flatten() {
+            lane.peer = None;
+            // Keep ownership throughout restart, including during ephemeral
+            // port allocation by another socket. Discard queued traffic.
+            let mut drained = 0;
+            loop {
+                match lane.socket.recv_from(&mut self.scratch) {
+                    Ok(_) if drained < 256 => drained += 1,
+                    Ok(_) => return Err(bad()),
+                    Err(e) if e.kind() == WouldBlock => break,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(())
+    }
+    fn expire(&mut self, now: Instant) {
+        // Media sessions have no TCP-style close message. Stop polling the
+        // old PC sockets and forget the client ports when the pings cease.
+        if self
+            .last_udp
+            .is_some_and(|t| now.saturating_duration_since(t) >= QUIET)
+        {
+            for slot in &mut self.lanes {
+                if self.listeners.is_empty() {
+                    *slot = None;
+                } else if let Some(lane) = slot {
+                    lane.peer = None;
+                }
+            }
+            self.last_udp = None;
+        }
+    }
     fn datagram(&mut self, i: usize, bytes: &[u8]) -> Result<()> {
         // On the PC open a connected local UDP socket only after the
         // Switch sends its first GameStream ping. Never forward elsewhere.
@@ -229,6 +342,10 @@ impl Relay {
         Ok(())
     }
     fn consume(&mut self, mut data: &[u8]) -> Result<()> {
+        if !data.is_empty() {
+            self.activity = Instant::now();
+            self.expire(self.activity);
+        }
         while !data.is_empty() {
             let kind = data[0];
             let id = u16::from_le_bytes([data[1], data[2]]);
@@ -237,6 +354,7 @@ impl Relay {
             data = &data[5 + len..];
             if kind == UDP {
                 self.datagram(id as usize, body)?;
+                self.last_udp = Some(self.activity);
                 continue;
             }
             let index = self.streams.iter().position(|c| c.id == id);
@@ -249,19 +367,20 @@ impl Relay {
                     return Err(bad());
                 }
                 let port = self.tcp_ports[body[0] as usize];
-                match TcpStream::connect_timeout(&(LOCAL, port).into(), Duration::from_millis(100))
-                    .and_then(|s| Stream::new(s, id))
-                {
-                    Ok(s) => self.streams.push(s),
-                    Err(_) => self.resets.push(id),
+                let (reply, rx) = mpsc::channel();
+                let connector = self.connector.as_ref().ok_or_else(bad)?;
+                if connector.try_send((port, reply)).is_ok() {
+                    self.streams.push(Stream::new(Socket::Opening(rx), id));
+                } else {
+                    self.resets.push(id);
                 }
             } else if let Some(i) = index {
                 let c = &mut self.streams[i];
                 if kind == RESET {
                     self.streams.swap_remove(i);
-                } else if kind == FIN {
-                    c.closing = true;
-                } else if c.closing || c.pending.len() + body.len() > QUEUE {
+                } else if kind == FIN && c.write == WriteState::Open {
+                    c.write = WriteState::Draining;
+                } else if c.write != WriteState::Open || c.pending.len() + body.len() > QUEUE {
                     self.streams.swap_remove(i);
                     self.resets.push(id);
                 } else {
@@ -272,6 +391,8 @@ impl Relay {
         Ok(())
     }
     fn produce(&mut self, w: &mut Writer<'_>) -> Result<()> {
+        let now = Instant::now();
+        self.expire(now);
         for id in self.resets.drain(..) {
             w.put(RESET, id, &[]);
         }
@@ -289,7 +410,7 @@ impl Relay {
                         break;
                     }
                 }
-                let stream = Stream::new(socket, self.next)?;
+                let stream = Stream::new(Socket::ready(socket)?, self.next);
                 w.put(OPEN, self.next, &[i as u8]);
                 self.streams.push(stream);
             }
@@ -308,34 +429,22 @@ impl Relay {
                 }
                 lane.peer = Some(addr);
                 w.put(UDP, i as u16, &self.scratch[..n]);
+                self.last_udp = Some(now);
             }
         }
         if !self.streams.is_empty() {
             self.streams.rotate_left(1);
         }
         self.streams.retain_mut(|s| {
-            if s.flush().is_err() {
+            if s.pump(w, &mut self.scratch).is_err() {
                 self.resets.push(s.id);
                 return false;
             }
-            if !s.eof && w.room() > 5 {
-                match s.socket.read(&mut self.scratch[..w.room() - 5]) {
-                    Ok(0) => {
-                        s.eof = true;
-                        w.put(FIN, s.id, &[]);
-                    }
-                    Ok(n) => {
-                        w.put(DATA, s.id, &self.scratch[..n]);
-                    }
-                    Err(e) if e.kind() == WouldBlock => {}
-                    Err(_) => {
-                        self.resets.push(s.id);
-                        return false;
-                    }
-                }
-            }
-            !(s.eof && s.closing && s.pending.is_empty())
+            !(s.eof && s.write == WriteState::Closed)
         });
+        if w.n > HEAD {
+            self.activity = now;
+        }
         Ok(())
     }
 }
@@ -372,10 +481,11 @@ impl Host {
         Ok(())
     }
     pub fn streaming(&self) -> bool {
-        self.relay.lanes.iter().any(Option::is_some)
+        self.relay.last_udp.is_some_and(|t| t.elapsed() < QUIET)
     }
     pub fn idle(&self) -> bool {
-        self.relay.streams.is_empty() && !self.streaming()
+        (self.relay.streams.is_empty() || self.relay.activity.elapsed() >= QUIET)
+            && !self.streaming()
     }
 }
 
@@ -393,15 +503,19 @@ impl Device {
     pub fn exchange(&mut self, b: &[u8], out: &mut [u8]) -> Result<usize> {
         let (link, seq, data) = decode(b)?;
         if seq == 0 {
-            if !data.is_empty() {
+            // Opening a new companion may replace a paused session. Repeating
+            // the current handshake must never discard active sockets.
+            if !data.is_empty() || self.link().is_some_and(|old| old.nonce == link.nonce) {
                 return Err(bad());
             }
-            self.reset();
-            self.session = Some(Host {
-                link,
-                seq,
-                relay: Relay::new(link.base, true)?,
-            });
+            let relay =
+                if let Some(mut old) = self.session.take().filter(|h| h.link.base == link.base) {
+                    old.relay.restart()?;
+                    old.relay
+                } else {
+                    Relay::new(link.base, true)?
+                };
+            self.session = Some(Host { link, seq, relay });
         }
         let h = self.session.as_mut().ok_or_else(bad)?;
         if link != h.link || seq != h.seq {

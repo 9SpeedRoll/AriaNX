@@ -1,14 +1,14 @@
 use super::*;
-use std::io::{Read, Write};
-use std::net::Ipv4Addr;
+use std::{net::Shutdown, time::Instant};
 
 fn link() -> Link {
     Link {
         nonce: 41,
         peer: 77,
-        base: 36207,
+        base: 47989,
     }
 }
+
 #[test]
 fn envelope_rejects_stale_truncated_and_invalid_packets() {
     let mut data = [0; MAX];
@@ -22,64 +22,272 @@ fn envelope_rejects_stale_truncated_and_invalid_packets() {
     assert!(pc.receive(&data[..n]).is_err());
     data[32] = 255;
     assert!(decode(&data[..n]).is_err());
-    assert!(Host::new(Link {
-        base: 65530,
-        ..link()
-    })
-    .is_err());
+    for base in [0, 1028, 65515, u16::MAX] {
+        assert!(Host::new(Link { base, ..link() }).is_err());
+    }
+    for (op, id, payload) in [(OPEN, 1, 3), (UDP, 6, 0), (OPEN, 0, 0)] {
+        let mut packet = Writer::new(&mut data, link(), 0).unwrap();
+        assert!(packet.put(op, id, &[payload]));
+        let n = packet.finish();
+        assert!(decode(&data[..n]).is_err());
+    }
 }
+
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+struct Pair {
+    pc: Host,
+    sw: Device,
+    down: [u8; MAX],
+    up: [u8; MAX],
+}
+
+impl Pair {
+    fn new() -> Self {
+        // Choose a free ephemeral range rather than taking a real host's ports.
+        for _ in 0..64 {
+            let base = TcpListener::bind((LOCAL, 0))
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            if !(1029..=65514).contains(&base) {
+                continue;
+            }
+            let mut pair = Self {
+                pc: Host::new(Link { base, ..link() }).unwrap(),
+                sw: Device::default(),
+                down: [0; MAX],
+                up: [0; MAX],
+            };
+            let n = pair.pc.send(&mut pair.down).unwrap();
+            if let Ok(n) = pair.sw.exchange(&pair.down[..n], &mut pair.up) {
+                pair.pc.receive(&pair.up[..n]).unwrap();
+                return pair;
+            }
+        }
+        panic!("could not open test loopback ports");
+    }
+    fn exchange(&mut self) {
+        let n = self.pc.send(&mut self.down).unwrap();
+        let n = self.sw.exchange(&self.down[..n], &mut self.up).unwrap();
+        self.pc.receive(&self.up[..n]).unwrap();
+    }
+    fn until<T>(&mut self, mut f: impl FnMut(&mut Self) -> Option<T>) -> T {
+        let start = Instant::now();
+        loop {
+            self.exchange();
+            if let Some(t) = f(self) {
+                return t;
+            }
+            assert!(start.elapsed() < TIMEOUT, "relay stalled");
+            std::thread::yield_now();
+        }
+    }
+    fn server(&mut self, i: usize) -> TcpListener {
+        let server = TcpListener::bind((LOCAL, 0)).unwrap();
+        server.set_nonblocking(true).unwrap();
+        self.pc.relay.tcp_ports[i] = server.local_addr().unwrap().port();
+        server
+    }
+    fn client(&self, i: usize) -> TcpStream {
+        let port = self.sw.session.as_ref().unwrap().relay.tcp_ports[i];
+        let socket = TcpStream::connect((LOCAL, port)).unwrap();
+        socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+        socket.set_write_timeout(Some(TIMEOUT)).unwrap();
+        socket
+    }
+    fn udp(&mut self, i: usize) -> (UdpSocket, UdpSocket) {
+        let host = UdpSocket::bind((LOCAL, 0)).unwrap();
+        let client = UdpSocket::bind((LOCAL, 0)).unwrap();
+        for socket in [&client, &host] {
+            socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+        }
+        self.pc.relay.udp_ports[i] = host.local_addr().unwrap().port();
+        let port = self.sw.session.as_ref().unwrap().relay.udp_ports[i];
+        client.connect((LOCAL, port)).unwrap();
+        client.send(b"PING").unwrap();
+        self.exchange();
+        let mut ping = [0; 4];
+        let (_, from) = host.recv_from(&mut ping).unwrap();
+        assert_eq!(&ping, b"PING");
+        host.connect(from).unwrap();
+        (client, host)
+    }
+}
+
 #[test]
 fn loopback_http_and_stream_datagrams_both_directions() {
-    let local = Ipv4Addr::LOCALHOST;
-    let server = TcpListener::bind((local, 0)).unwrap();
-    let game = UdpSocket::bind((local, 0)).unwrap();
-    let mut pc = Host::new(link()).unwrap();
-    pc.relay.tcp_ports[0] = server.local_addr().unwrap().port();
-    pc.relay.udp_ports[0] = game.local_addr().unwrap().port();
-    let mut sw = Device::default();
-    let mut down = [0; MAX];
-    let mut up = [0; MAX];
-    let round = |sw: &mut Device, pc: &mut Host, d: &mut [u8], u: &mut [u8]| {
-        let n = pc.send(d).unwrap();
-        let n = sw.exchange(&d[..n], u).unwrap();
-        pc.receive(&u[..n]).unwrap();
-    };
-    round(&mut sw, &mut pc, &mut down, &mut up);
-    let mut client = TcpStream::connect((local, 36207)).unwrap();
-    let timeout = Some(Duration::from_secs(1));
-    client.set_read_timeout(timeout).unwrap();
+    let mut pair = Pair::new();
+    let server = pair.server(0);
+    let mut client = pair.client(0);
     client.write_all(b"GET /serverinfo").unwrap();
-    let player = UdpSocket::bind((local, 0)).unwrap();
-    player.set_read_timeout(timeout).unwrap();
-    game.set_read_timeout(timeout).unwrap();
-    player.send_to(b"PING", (local, 36216)).unwrap();
-    for _ in 0..5 {
-        round(&mut sw, &mut pc, &mut down, &mut up);
-    }
-    server.set_nonblocking(true).unwrap();
-    let (mut host, _) = server.accept().unwrap();
-    host.set_read_timeout(timeout).unwrap();
+    let (player, game) = pair.udp(0);
+    let mut host = pair.until(|_| server.accept().ok().map(|v| v.0));
+    host.set_nonblocking(false).unwrap();
+    host.set_read_timeout(Some(TIMEOUT)).unwrap();
+    // The local server can accept before the connector reports success.
+    pair.until(|p| {
+        let stream = p.pc.relay.streams.first()?;
+        (matches!(stream.socket, Socket::Ready(_)) && stream.pending.is_empty()).then_some(())
+    });
     let mut b = [0; 15];
     host.read_exact(&mut b).unwrap();
     assert_eq!(&b, b"GET /serverinfo");
-    let (n, from) = game.recv_from(&mut b).unwrap();
-    assert_eq!(&b[..n], b"PING");
-    game.send_to(b"video", from).unwrap();
-    game.send_to(b"frame2", from).unwrap();
+    game.send(b"video").unwrap();
+    game.send(b"frame2").unwrap();
     host.write_all(&[9; 24000]).unwrap();
     for _ in 0..8 {
-        round(&mut sw, &mut pc, &mut down, &mut up);
+        pair.exchange();
     }
     let mut bytes = [0; 24000];
     client.read_exact(&mut bytes).unwrap();
     assert_eq!(bytes, [9; 24000]);
     for payload in [&b"video"[..], b"frame2"] {
         let (n, from) = player.recv_from(&mut b).unwrap();
-        assert_eq!(from.port(), 36216);
+        assert_eq!(from.port(), pair.pc.link.base + 9);
         assert_eq!(&b[..n], payload);
     }
-    assert!(pc.receive(&up).is_err());
-    sw.reset();
-    assert!(sw.exchange(&down, &mut up).is_err());
-    assert!(TcpListener::bind((local, 36207)).is_ok());
+    assert!(pair.pc.receive(&pair.up).is_err());
+    pair.sw.reset();
+    assert!(pair.sw.exchange(&pair.down, &mut pair.up).is_err());
+    assert!(TcpListener::bind((LOCAL, pair.pc.link.base)).is_ok());
+}
+
+#[test]
+fn stalled_open_cannot_hold_up_input_and_failure_stays_local() {
+    let mut pair = Pair::new();
+    let (control, pad) = pair.udp(1);
+    let (tx, jobs) = std::sync::mpsc::sync_channel(1);
+    pair.pc.relay.connector = Some(tx);
+    let mut client = pair.client(1);
+    client.write_all(b"pending").unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
+    pair.exchange();
+    let (port, reply) = jobs.try_recv().unwrap();
+    assert_eq!(port, pair.pc.link.base - 5);
+    for i in 0..4 {
+        control.send(&[i]).unwrap();
+        pair.exchange();
+        let mut b = [0];
+        assert_eq!(pad.recv(&mut b).unwrap(), 1);
+        assert_eq!(b[0], i);
+    }
+    assert_eq!(&pair.pc.relay.streams[0].pending, b"pending");
+    reply
+        .send(Err(io::ErrorKind::ConnectionRefused.into()))
+        .unwrap();
+    pair.until(|p| {
+        (p.pc.relay.streams.is_empty() && p.sw.session.as_ref().unwrap().relay.streams.is_empty())
+            .then_some(())
+    });
+    assert_eq!(pair.sw.link(), Some(pair.pc.link));
+}
+
+#[test]
+fn quiet_media_returns_to_heartbeat_then_accepts_a_different_player() {
+    let mut pair = Pair::new();
+    let (old, _game) = pair.udp(0);
+    assert!(pair.pc.streaming());
+    assert!(!pair.pc.idle());
+    let now = Instant::now();
+    let future = now + Duration::from_secs(5);
+    pair.pc.relay.expire(future);
+    pair.sw.session.as_mut().unwrap().relay.expire(future);
+    assert!(pair.pc.idle());
+    assert!(!pair.pc.streaming());
+    assert!(pair.pc.relay.lanes[0].is_none());
+    let old_lane = &pair.sw.session.as_ref().unwrap().relay.lanes[0];
+    assert!(old_lane.as_ref().unwrap().peer.is_none());
+    let (new, game) = pair.udp(0);
+    assert_ne!(old.local_addr().unwrap(), new.local_addr().unwrap());
+    assert!(pair.pc.streaming());
+    game.send(b"first").unwrap();
+    pair.exchange();
+    let mut b = [0; 5];
+    assert_eq!(new.recv(&mut b).unwrap(), b.len());
+    assert_eq!(&b, b"first");
+}
+
+#[test]
+fn new_hello_releases_old_session_and_stale_data_cannot_follow() {
+    let mut pair = Pair::new();
+    let old = pair.pc.link;
+    let server = pair.server(0);
+    let _first = pair.client(0);
+    let _remote = pair.until(|_| server.accept().ok());
+    let (old_player, _game) = pair.udp(0);
+    let n = Writer::new(&mut pair.down, old, 0).unwrap().finish();
+    assert!(pair.sw.exchange(&pair.down[..n], &mut pair.up).is_err());
+    assert_eq!(pair.sw.session.as_ref().unwrap().relay.streams.len(), 1);
+    old_player.send(b"stale").unwrap();
+    let _unaccepted = pair.client(1);
+    let next = Link {
+        nonce: old.nonce + 1,
+        ..old
+    };
+    pair.pc = Host::new(next).unwrap();
+    pair.exchange();
+    assert_eq!(pair.sw.link(), Some(next));
+    let device = &pair.sw.session.as_ref().unwrap().relay;
+    assert!(device.streams.is_empty());
+    assert!(device.lanes.iter().flatten().all(|l| l.peer.is_none()));
+    let mut stale = Writer::new(&mut pair.down, old, pair.pc.seq).unwrap();
+    stale.put(UDP, 0, b"old");
+    let n = stale.finish();
+    assert!(pair.sw.exchange(&pair.down[..n], &mut pair.up).is_err());
+    let (_player, _game) = pair.udp(0);
+    let server = pair.server(0);
+    let _client = pair.client(0);
+    let _remote = pair.until(|_| server.accept().ok());
+}
+
+#[test]
+fn concurrent_tls_records_half_close_and_control_during_video_bursts() {
+    let mut pair = Pair::new();
+    let (control, pad) = pair.udp(1);
+    let (video, encoder) = pair.udp(0);
+    let (audio, sound) = pair.udp(2);
+    let mut connections = vec![];
+    for i in [0, 1, 2] {
+        let server = pair.server(i);
+        let mut client = pair.client(i);
+        client.write_all(&[i as u8; 16000]).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        let mut host = pair.until(|_| server.accept().ok().map(|v| v.0));
+        host.set_nonblocking(false).unwrap();
+        host.set_read_timeout(Some(TIMEOUT)).unwrap();
+        host.write_all(&[i as u8 + 10; 24000]).unwrap();
+        host.shutdown(Shutdown::Write).unwrap();
+        connections.push((client, host));
+    }
+    for cycle in 0..8u8 {
+        for n in 0..4 {
+            encoder.send(&[cycle * 4 + n; 1400]).unwrap();
+        }
+        sound.send(&[cycle; 200]).unwrap();
+        control.send(&[cycle; 48]).unwrap();
+        pair.exchange();
+        let mut b = [0; 1600];
+        assert_eq!(pad.recv(&mut b).unwrap(), 48);
+        assert_eq!(b[0], cycle);
+        assert_eq!(audio.recv(&mut b).unwrap(), 200);
+        assert_eq!(b[0], cycle);
+        for n in 0..4 {
+            assert_eq!(video.recv(&mut b).unwrap(), 1400);
+            assert_eq!(b[0], cycle * 4 + n);
+        }
+    }
+    pair.until(|p| {
+        (p.pc.relay.streams.is_empty() && p.sw.session.as_ref().unwrap().relay.streams.is_empty())
+            .then_some(())
+    });
+    for (i, (mut client, mut host)) in connections.into_iter().enumerate() {
+        let mut b = vec![];
+        host.read_to_end(&mut b).unwrap();
+        assert_eq!(b, vec![i as u8; 16000]);
+        b.clear();
+        client.read_to_end(&mut b).unwrap();
+        assert_eq!(b, vec![i as u8 + 10; 24000]);
+    }
 }
