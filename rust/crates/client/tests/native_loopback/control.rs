@@ -68,6 +68,7 @@ pub struct Control {
     pub started: [bool; 2],
     pub keys: usize,
     pub mouse: Vec<Vec<u8>>,
+    pub gamepad: Vec<std::time::Instant>,
 }
 
 impl Control {
@@ -96,6 +97,7 @@ impl Control {
             started: [false; 2],
             keys: 0,
             mouse: Vec::new(),
+            gamepad: Vec::new(),
         }
     }
 
@@ -132,6 +134,10 @@ impl Control {
                             (Protocol::EncryptedControl, 1, 30, _) => self.started[0] = true,
                             (Protocol::EncryptedControl, 1, 29, _) => self.started[1] = true,
                             (Protocol::EncryptedControl, 1, 42, 2) => self.keys += 1,
+                            // Player one, 28 bytes of framing + NV_MULTI_CONTROLLER_PACKET.
+                            (Protocol::EncryptedControl, 1, 62, 0x10) => {
+                                self.gamepad.push(std::time::Instant::now());
+                            }
                             (Protocol::SeparateInput, 0x0206, 31 | 34, 3)
                             | (Protocol::EncryptedControl, 1, 37 | 40, 3) => {
                                 self.mouse.push(

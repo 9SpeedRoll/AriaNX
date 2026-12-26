@@ -6,6 +6,8 @@
 ))]
 
 mod control;
+#[cfg(not(any(feature = "switch-remote", feature = "switch-tailscale")))]
+mod controller;
 #[cfg(feature = "native-loopback-decode")]
 mod decode;
 mod host;
@@ -219,9 +221,12 @@ fn callbacks(host: &Host, protocol: Protocol) {
     );
 }
 
+// The native client can only run one session, including with --include-ignored.
+static SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn native_stream_delivers_media_input_and_reconnects() {
-    // Keep all sessions in one test. The C client is process-wide.
+    let _guard = SESSION.lock().unwrap();
     if let Some(request) = std::env::var_os("ARTEMIS_TEST_NETBIRD_UDP") {
         assert_eq!(request, "1", "set ARTEMIS_TEST_NETBIRD_UDP=1 or unset it");
         #[cfg(not(feature = "test-switch-rtsp"))]
