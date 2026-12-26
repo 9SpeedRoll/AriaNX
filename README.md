@@ -1,6 +1,6 @@
 # AriaNX for Nintendo Switch
 
-AriaNX is a **Moonlight-compatible client** for streaming games and desktop applications from your PC to your Nintendo Switch. It uses Moonlight’s [moonlight-common-c](extern/moonlight-common-c) library, an open-source implementation of NVIDIA’s GameStream protocol developed through reverse engineering.
+AriaNX is a **Moonlight-compatible client written in Rust**. It streams games and desktop applications from your PC to your Nintendo Switch. It uses Moonlight’s [moonlight-common-c](extern/moonlight-common-c) library, an open-source C implementation of NVIDIA’s GameStream protocol developed through reverse engineering.
 
 [Download a prerelease](https://github.com/9SpeedRoll/AriaNX/releases)
 
