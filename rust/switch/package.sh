@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 source ./options.sh
 switch_options 1 "$@"
+version=$(tr -d '\r\n' < ../VERSION)
 name=AriaNX
 title="AriaNX"
 icon=../../resources/img/moonlight_icon.jpg
@@ -42,7 +43,7 @@ main_flags=()
 if [[ $lib == artemis_client ]]; then
     main_flags+=(-DARTEMIS_CLIENT)
     if [[ ${ARTEMIS_SWITCH_USB_PROBE:-0} == 1 ]]; then
-        check_private_usb_version "$(<../VERSION)"
+        check_private_usb_version "$version"
         main_flags+=(-DARTEMIS_USB_PROBE)
         usb_parts=(link probe)
         usb_pid=1
@@ -65,7 +66,6 @@ fi
 if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
     source media.sh
 fi
-version=$(tr -d '\r\n' < ../VERSION)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || { echo "Invalid app version" >&2; exit 1; }
 export ARTEMIS_VERSION="$version"
 # The launcher has 15 printable bytes. Keep the sequence visible there and
