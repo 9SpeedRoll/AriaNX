@@ -8,8 +8,8 @@ AriaNX is a **Moonlight-compatible client written in Rust**. It streams games an
 
 Install one of the recommended hosts on your PC and run AriaNX on your Switch.
 
-- **Tested by our team** — [Apollo](https://github.com/ClassicOldSong/Apollo), [Foundation Sunshine](https://github.com/AlkaidLab/foundation-sunshine) and [Rubylight](https://github.com/RamazanKara/Rubylight).
-- **Also recommended** — [Vibepollo](https://github.com/Nonary/Vibepollo) for its HDR support. We haven’t tested it or standard [Sunshine](https://github.com/LizardByte/Sunshine) with this client.
+- **Tested by our team** — [Sunshine](https://github.com/LizardByte/Sunshine), [Apollo](https://github.com/ClassicOldSong/Apollo), [Rubylight](https://github.com/RamazanKara/Rubylight) and [Foundation-Sunshine](https://github.com/AlkaidLab/foundation-sunshine).
+- **Also recommended** — [Vibepollo](https://github.com/Nonary/Vibepollo) for its HDR support. We haven’t tested it with this client.
 
 ## About the project
 
