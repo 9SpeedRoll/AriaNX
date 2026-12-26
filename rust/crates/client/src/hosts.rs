@@ -32,6 +32,17 @@ pub struct Library {
     pub mesh: Mesh,
 }
 
+// Compare the literal SD path. Path equality also accepts aliases such as
+// repeated separators and "." components.
+#[cfg(any(test, target_os = "horizon"))]
+fn switch_home(home: &Path) -> bool {
+    #[cfg(feature = "switch-usb-probe")]
+    if home.as_os_str() == crate::usb::TEST_HOME {
+        return true;
+    }
+    home.to_str().and_then(|s| s.strip_prefix("sdmc:/switch/")) == Some(artemis_migration::CURRENT)
+}
+
 fn check_bindings(hosts: &HostLibrary, host: &Host) -> Result<()> {
     // HostLibrary merges endpoint extras by address. Prevent an unauthenticated
     // lookup from replacing a stored peer ID or converting a LAN target.
@@ -58,7 +69,7 @@ impl Library {
         // This loader can recover credentials or publish default profiles.
         // A legacy directory is only ever a source for the read-only importer.
         #[cfg(target_os = "horizon")]
-        if home != Path::new("sdmc:/switch").join(artemis_migration::CURRENT) {
+        if !switch_home(&home) {
             return Err("Invalid Rust configuration folder".into());
         }
         if home
@@ -1356,6 +1367,64 @@ mod tests {
         sync::{mpsc, Arc, Mutex},
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn switch_home_allows_only_fixed_enabled_folders() {
+        assert!(switch_home(Path::new("sdmc:/switch/AriaNX")));
+        assert_eq!(
+            switch_home(Path::new("sdmc:/switch/AriaNX-USB-Test")),
+            cfg!(feature = "switch-usb-probe")
+        );
+        for path in [
+            "sdmc:/switch/AriaNX-Other",
+            "sdmc:/switch/AriaNX/../AriaNX-USB-Test",
+            "sdmc:/switch/AriaNX-USB-Test/.",
+            "sdmc:/switch//AriaNX-USB-Test",
+            "sdmc:/switch/AriaNX-USB-Test/key",
+            "sdmc:/switch/arianx-usb-test",
+            "/switch/AriaNX-USB-Test",
+        ] {
+            assert!(!switch_home(Path::new(path)), "{path}");
+        }
+    }
+
+    #[cfg(feature = "switch-usb-probe")]
+    #[test]
+    fn usb_test_profile_starts_unpaired_and_preserves_the_normal_pin() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("aria-usb-profile-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let normal = root.join(artemis_migration::CURRENT);
+        let test = root.join(Path::new(crate::usb::TEST_HOME).file_name().unwrap());
+        let host = Host {
+            hostname: "Fixture".into(),
+            address: "192.0.2.1".into(),
+            ..Default::default()
+        };
+        let mut saved = Library::open(&normal).unwrap();
+        let index = saved.remember(host.clone()).unwrap();
+        let primary = saved.target(index).unwrap().dir;
+        fs::create_dir_all(&primary).unwrap();
+        credentials::save_pin(&primary, b"normal pin").unwrap();
+        let settings = fs::read(normal.join("settings.json")).unwrap();
+
+        let mut isolated = Library::open(&test).unwrap();
+        assert!(isolated.hosts.list().is_empty());
+        assert!(!test.join("key").exists());
+        for source in artemis_host_ui::IdentitySource::ALL {
+            assert!(isolated.import_paths(source).is_err());
+        }
+        let index = isolated.remember(host).unwrap();
+        let target = isolated.target(index).unwrap();
+        assert!(!target.has_pin().unwrap());
+        assert_eq!(target.dir.file_name(), primary.file_name());
+        assert!(target.dir.starts_with(&test));
+        fs::create_dir_all(&target.dir).unwrap();
+        credentials::save_pin(&target.dir, b"test pin").unwrap();
+        assert_eq!(credentials::load_pin(&primary).unwrap(), b"normal pin");
+        assert_eq!(fs::read(normal.join("settings.json")).unwrap(), settings);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     struct Fake {
         id: ProviderId,

@@ -5,6 +5,20 @@ use aria_usb_link::{Device, Link, MAX};
 use artemis_discovery::DiscoveryCandidate;
 use std::sync::Mutex;
 
+#[cfg(any(test, target_os = "horizon"))]
+pub(crate) const TEST_HOME: &str = "sdmc:/switch/AriaNX-USB-Test";
+
+/// Only a direct, single-argument launch of the separate test NRO opts in.
+/// libnx packs a trailing NUL for every argument. Never derive a directory
+/// from a supplied path or accept a profile selector from a shortcut.
+#[cfg(any(test, target_os = "horizon"))]
+pub(crate) fn test_profile(args: &[u8]) -> Option<&'static str> {
+    match args.strip_prefix(b"sdmc:").unwrap_or(args) {
+        b"/switch/AriaNX-USB-Test/AriaNX-USB-Test.nro\0" => Some(TEST_HOME),
+        _ => None,
+    }
+}
+
 // Keep the last socket failure visible until the next successful exchange or stop.
 static SESSION: Mutex<std::result::Result<Option<Link>, i32>> = Mutex::new(Ok(None));
 static DEVICE: Mutex<Option<Device>> = Mutex::new(None);
@@ -95,6 +109,34 @@ unsafe extern "C" fn artemis_link_exchange(bytes: *const u8, len: usize, reply: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_direct_usb_test_nro_selects_a_separate_profile() {
+        let path = "/switch/AriaNX-USB-Test/AriaNX-USB-Test.nro";
+        for prefix in ["sdmc:", ""] {
+            assert_eq!(
+                test_profile(format!("{prefix}{path}\0").as_bytes()),
+                Some("sdmc:/switch/AriaNX-USB-Test")
+            );
+        }
+        for args in [
+            "",
+            path,
+            "/switch/AriaNX/AriaNX.nro\0",
+            "/switch/AriaNX/AriaNX-USB-Test.nro\0",
+            "/switch/AriaNX-USB-Test/AriaNX.nro\0",
+            "/switch/AriaNX-USB-Test/AriaNX-USB-Test.nro.bak\0",
+            "/switch/AriaNX-USB-Test/arianx-usb-test.nro\0",
+            "/switch/AriaNX/../AriaNX-USB-Test/AriaNX-USB-Test.nro\0",
+            "/switch//AriaNX-USB-Test/AriaNX-USB-Test.nro\0",
+            "other:/switch/AriaNX-USB-Test/AriaNX-USB-Test.nro\0",
+            "/switch/AriaNX/AriaNX.nro\0/switch/AriaNX-USB-Test/AriaNX-USB-Test.nro\0",
+            "/switch/AriaNX-USB-Test/AriaNX-USB-Test.nro\0--profile=other\0",
+        ] {
+            assert_eq!(test_profile(args.as_bytes()), None, "{args:?}");
+        }
+    }
+
     #[test]
     fn route_is_scoped_to_a_live_cable_session() {
         let link = Link {
