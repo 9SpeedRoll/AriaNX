@@ -4,7 +4,13 @@ use super::*;
 use aria_usb_link::{Host, Link, MAX};
 use artemis_client::{credentials, hosts::Library};
 use rustls::pki_types::pem::PemObject;
-use std::{fs, net::Ipv4Addr, sync::mpsc, thread, time::Duration};
+use std::{
+    fs,
+    net::{Ipv4Addr, UdpSocket},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 unsafe extern "C" {
     fn artemis_link_exchange(bytes: *const u8, len: usize, reply: *mut u8) -> usize;
@@ -19,19 +25,148 @@ impl Drop for Reset {
     }
 }
 
-fn host_ports() -> (TcpListener, TcpListener, u16) {
+const APPS: &str = "<App><ID>17</ID><AppTitle>USB Desktop</AppTitle></App>";
+const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
+const TIMEOUT: Duration = Duration::from_secs(4);
+
+struct Mock {
+    http: TcpListener,
+    https: TcpListener,
+    rtsp: TcpListener,
+    video: UdpSocket,
+    control: UdpSocket,
+    base: u16,
+}
+
+fn host_ports() -> Mock {
     for _ in 0..64 {
         let http = listen();
-        let port = http.local_addr().unwrap().port();
-        if !(1029..=65514).contains(&port) {
+        let base = http.local_addr().unwrap().port();
+        if !(1029..=65514).contains(&base) {
             continue;
         }
-        if let Ok(https) = TcpListener::bind((Ipv4Addr::LOCALHOST, port - 5)) {
+        if let (Ok(https), Ok(rtsp), Ok(video), Ok(control)) = (
+            TcpListener::bind((LOCAL, base - 5)),
+            TcpListener::bind((LOCAL, base + 21)),
+            UdpSocket::bind((LOCAL, base + 9)),
+            UdpSocket::bind((LOCAL, base + 10)),
+        ) {
             https.set_nonblocking(true).unwrap();
-            return (http, https, port);
+            rtsp.set_nonblocking(true).unwrap();
+            for socket in [&video, &control] {
+                socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+            }
+            return Mock {
+                http,
+                https,
+                rtsp,
+                video,
+                control,
+                base,
+            };
         }
     }
     panic!("cannot bind mock host with GameStream port offsets")
+}
+
+// This is a transport check after negotiate(), not a decoder or native
+// media session. The mock host's advertised name must never reach DNS.
+fn rtsp_options(listener: &TcpListener, port: u16, url: &str) {
+    let mut client = TcpStream::connect((LOCAL, port)).unwrap();
+    client.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let mut server = accept(listener);
+    let request = format!("OPTIONS {url} RTSP/1.0\r\nCSeq: 1\r\n\r\n");
+    client.write_all(request.as_bytes()).unwrap();
+    let mut data = vec![0; request.len()];
+    server.read_exact(&mut data).unwrap();
+    assert_eq!(data, request.as_bytes());
+    let response = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n";
+    server.write_all(response).unwrap();
+    let mut buffer = [0; 128];
+    client.read_exact(&mut buffer[..response.len()]).unwrap();
+    assert_eq!(&buffer[..response.len()], response);
+}
+
+fn video_and_control(mock: &Mock, local: u16) {
+    let lane = |offset: u16| {
+        let socket = UdpSocket::bind((LOCAL, 0)).unwrap();
+        socket.connect((LOCAL, local + offset)).unwrap();
+        socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+        socket
+    };
+    let video = lane(9);
+    let control = lane(10);
+    video.send(b"PING").unwrap();
+    let mut data = [0; 1500];
+    let (n, peer) = mock.video.recv_from(&mut data).unwrap();
+    assert_eq!(&data[..n], b"PING");
+
+    let packet = |sequence: u16| {
+        let mut rtp = [sequence as u8; 1200];
+        rtp[..2].copy_from_slice(&[0x80, 96]);
+        rtp[2..4].copy_from_slice(&sequence.to_be_bytes());
+        rtp
+    };
+    for burst in 0..4u16 {
+        for i in 0..4 {
+            mock.video.send_to(&packet(burst * 4 + i), peer).unwrap();
+        }
+        let input = [0x55, burst as u8];
+        control.send(&input).unwrap();
+        let (len, addr) = mock.control.recv_from(&mut data).unwrap();
+        assert_eq!(&data[..len], input);
+        mock.control.send_to(b"ACK", addr).unwrap();
+        let n = control.recv(&mut data).unwrap();
+        assert_eq!(&data[..n], b"ACK");
+        for i in 0..4 {
+            let n = video.recv(&mut data).unwrap();
+            assert_eq!(&data[..n], packet(burst * 4 + i));
+        }
+    }
+}
+
+fn launch(
+    mock: &Mock,
+    local: u16,
+    config: &std::sync::Arc<rustls::ServerConfig>,
+    id: &str,
+    mut apps: artemis_client::hosts::Applications,
+) -> artemis_client::control::Connected<artemis_client::desktop::Desktop> {
+    let port = local + 21;
+    let negotiated = thread::scope(|s| {
+        let client = s.spawn(|| {
+            let launch = artemis_client::launch::Launch {
+                app: &apps.apps[0],
+                profile: &artemis_settings::Profile::default(),
+                screen: (1280, 720),
+                controllers: 1,
+                encrypted: true,
+            };
+            apps.host
+                .negotiate(&launch, "", &Cancellation::default())
+                .unwrap()
+        });
+        let mut list = tls(&mock.https, config);
+        request(&mut list, "applist", id);
+        reply(&mut list, APPS);
+        drop(list);
+        info(&mut tls(&mock.https, config), local - 5, true, id);
+        let mut launch = tls(&mock.https, config);
+        let fields = request(&mut launch, "launch", id);
+        assert!(fields.contains("&appid=17&mode=1280x720x60&"));
+        let url = format!("rtsp://fixture.invalid:{port}/stream");
+        let body = format!("<gamesession>1</gamesession><sessionUrl0>{url}</sessionUrl0>");
+        reply(&mut launch, &body);
+        client.join().unwrap()
+    });
+    assert_eq!(negotiated.session.remote_rtsp_port, port);
+    let endpoint = apps.host.stream_server(&negotiated.session);
+    assert_eq!(endpoint.address, "127.0.0.1");
+    let url = endpoint.session_url.unwrap();
+    assert_eq!(url, format!("rtsp://127.0.0.1:{port}/stream"));
+    rtsp_options(&mock.rtsp, port, url);
+    video_and_control(mock, local);
+    apps.host
 }
 
 fn transfer(pc: &mut Host, base: u16) -> bool {
@@ -93,7 +228,8 @@ fn discovers_pairs_and_reopens_apps_over_usb_without_lan() {
     let reset = Reset;
     let home = std::env::temp_dir().join(format!("aria-usb-pair-{}", std::process::id()));
     fs::create_dir(&home).unwrap();
-    let (http, https, base) = host_ports();
+    let mock = host_ports();
+    let base = mock.base;
     let link = Link {
         base,
         nonce: 1,
@@ -122,13 +258,13 @@ fn discovers_pairs_and_reopens_apps_over_usb_without_lan() {
         assert_eq!(page.rows[row].detail, "Direct cable");
         assert!(ui.library_mut().hosts.list().is_empty());
         ui.touch(artemis_display::Action::Activate(row)).unwrap();
-        info(&mut accept(&http), port, false, ANONYMOUS);
+        info(&mut accept(&mock.http), port, false, ANONYMOUS);
         wait_for(&mut ui, |u| u.pairing().is_some());
         let prompt = ui.graphical_page().pairing.unwrap();
         assert_eq!(prompt.host, alias);
         assert_eq!(prompt.pin.len(), 4);
-        let (client, id) = exchange(&http, &server, &prompt.pin);
-        let mut tls = tls(&https, &tls_config(&server, &client));
+        let (client, id) = exchange(&mock.http, &server, &prompt.pin);
+        let mut tls = tls(&mock.https, &tls_config(&server, &client));
         assert_eq!(request(&mut tls, "pair", &id), "phrase=pairchallenge");
         assert!(ui.library_mut().hosts.list().is_empty());
         reply(&mut tls, ACK);
@@ -155,23 +291,21 @@ fn discovers_pairs_and_reopens_apps_over_usb_without_lan() {
         thread::scope(|s| {
             let config = tls_config(&server, &client);
             let worker = s.spawn(|| target.applications().unwrap());
-            info(&mut accept(&http), port, false, ANONYMOUS);
-            info(&mut tls(&https, &config), port, true, &id);
-            let mut apps = tls(&https, &config);
+            info(&mut accept(&mock.http), port, false, ANONYMOUS);
+            info(&mut tls(&mock.https, &config), port, true, &id);
+            let mut apps = tls(&mock.https, &config);
             request(&mut apps, "applist", &id);
             assert_eq!(
                 apps.conn.peer_certificates().unwrap(),
                 std::slice::from_ref(&client)
             );
-            reply(
-                &mut apps,
-                "<App><ID>17</ID><AppTitle>USB Desktop</AppTitle></App>",
-            );
+            reply(&mut apps, APPS);
+            drop(apps);
             let result = worker.join().unwrap();
             assert_eq!(result.apps.len(), 1);
             assert_eq!(result.apps[0].name, "USB Desktop");
             assert_eq!(result.host.stream_address(), "127.0.0.1");
-            result.host
+            launch(&mock, local, &config, &id, result)
         })
     });
     // No existing connection may silently follow another cable session.

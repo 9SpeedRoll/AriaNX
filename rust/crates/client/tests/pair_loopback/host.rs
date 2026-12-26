@@ -45,7 +45,7 @@ fn wire_request(socket: &mut impl Read, path: &str) -> (String, String) {
     let id = query.get(..16).expect("missing client ID");
     assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
     let query = &query[16..];
-    let fields = if path == "appasset" {
+    let fields = if matches!(path, "appasset" | "launch") {
         query.into()
     } else if path == "pair" {
         query
