@@ -25,6 +25,7 @@ impl AssetSource for Icons {
             "confirm" => lucide!("check"),
             "connect" => lucide!("play"),
             "check" => lucide!("refresh-cw"),
+            "link" => lucide!("link"),
             "network" => lucide!("network"),
             "logo" => &br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M1 28 13 4q1-2 3-2h3L7 28ZM16.25 12.08 18.98 6.15 31 28h-6ZM12.244 20.75h6.838L22.38 26.75H9.475Z"/></svg>"#[..],
             _ => return Ok(None),

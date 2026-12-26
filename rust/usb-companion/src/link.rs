@@ -16,6 +16,10 @@ pub enum State {
     Checking,
     NoCable,
     AdapterError,
+    Driver,
+    WrongDevice,
+    HelperError,
+    InvalidPort,
     NoHost,
     Waiting,
     SocketError,
@@ -24,7 +28,59 @@ pub enum State {
 }
 
 impl State {
-    pub fn message(&self) -> (&'static str, &'static str) {
+    pub fn message(&self, legacy: bool) -> (&'static str, &'static str) {
+        if legacy {
+            return self.ethernet_message();
+        }
+        match self {
+            Self::Checking => (
+                "Checking this PC",
+                "Looking for a streaming host and a direct USB connection.",
+            ),
+            Self::NoCable => (
+                "Waiting for your Switch",
+                "Connect a USB data cable to this PC first. On your Switch, open Settings → Developer Options → Test USB display link.",
+            ),
+            Self::NoHost => (
+                "Start the streaming host",
+                "Start Apollo, Sunshine or a compatible host on this PC. Aria Link will check again automatically.",
+            ),
+            Self::Waiting => (
+                "Connecting over USB",
+                "Keep Test USB display link open on your Switch. Close any other USB test tools.",
+            ),
+            Self::Ready => (
+                "USB link ready",
+                "Select Connect to PC on your Switch. Pair with the host if prompted, then choose Connect to open your apps.",
+            ),
+            Self::Paused => (
+                "USB link paused",
+                "Select Resume to reconnect. You can leave the USB cable attached.",
+            ),
+            Self::Driver => (
+                "Check the USB driver",
+                "Follow the WinUSB instructions in the portable folder for AriaNX Bulk Probe (1209:0002).",
+            ),
+            Self::HelperError => (
+                "Extract the full ZIP",
+                "Keep aria-link-usb.exe next to aria-link.exe. Extract the portable ZIP again and select Check now.",
+            ),
+            Self::WrongDevice => (
+                "Check the USB device",
+                "Connect one Switch running AriaNX. Disconnect other devices using the same USB test ID.",
+            ),
+            Self::InvalidPort => (
+                "Check the host port",
+                "Launch Aria Link with a host port between 1029 and 65514. The default is 47989.",
+            ),
+            Self::SocketError | Self::AdapterError => (
+                "USB connection interrupted",
+                "Close other USB tools. With the cable connected, reopen Test USB display link on your Switch.",
+            ),
+        }
+    }
+
+    fn ethernet_message(&self) -> (&'static str, &'static str) {
         match self {
             Self::Checking => (
                 "Checking the connection",
@@ -34,6 +90,9 @@ impl State {
                 "Waiting for your Switch",
                 "Connect a USB-C data cable directly to this PC and run the USB display probe on your Switch.",
             ),
+            Self::Driver | Self::WrongDevice | Self::HelperError | Self::InvalidPort => {
+                self.message(false)
+            }
             Self::AdapterError => (
                 "Check the USB adapter",
                 "Make sure only one adapter has 192.168.247.2 with a /30 prefix. Reconnect the data cable.",
@@ -71,7 +130,7 @@ fn adapter(addresses: impl Iterator<Item = (Ipv4Addr, u8)>) -> Result<(), State>
     }
 }
 
-fn host_ready(addr: SocketAddrV4) -> bool {
+pub fn server_info(addr: SocketAddrV4) -> Option<artemis_host::ServerInfo> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
@@ -81,17 +140,17 @@ fn host_ready(addr: SocketAddrV4) -> bool {
         .into();
     let request = Request::server_info(false, Route::Direct);
     let Ok(mut response) = agent.get(format!("http://{addr}{}", request.path)).call() else {
-        return false;
+        return None;
     };
     if response.status().as_u16() != 200 {
-        return false;
+        return None;
     }
     let xml = response
         .body_mut()
         .with_config()
         .limit(65536)
         .read_to_string();
-    xml.is_ok_and(|body| parse_server_info(&body).is_ok())
+    parse_server_info(&xml.ok()?).ok()
 }
 
 fn messages(nonce: u64, port: u16) -> (String, String) {
@@ -150,7 +209,7 @@ pub fn discover(port: u16) -> State {
 }
 
 fn negotiate(host: SocketAddrV4, peer: SocketAddrV4) -> State {
-    if !host_ready(host) {
+    if server_info(host).is_none() {
         return State::NoHost;
     }
     match offer(*host.ip(), peer, host.port()) {

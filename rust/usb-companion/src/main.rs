@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod bulk;
 mod icons;
 mod link;
 #[allow(dead_code)]
@@ -17,26 +18,43 @@ use theme::*;
 struct LinkView {
     state: State,
     port: u16,
+    legacy: bool,
     focus: FocusHandle,
     selected: Option<usize>,
     commands: mpsc::Sender<bool>,
 }
 
-fn worker(port: u16, commands: mpsc::Receiver<bool>, updates: async_channel::Sender<State>) {
+fn worker(
+    port: u16,
+    legacy: bool,
+    commands: mpsc::Receiver<bool>,
+    updates: async_channel::Sender<State>,
+) {
     let mut last = State::Checking;
     let mut enabled = true;
+    let mut usb = bulk::Bulk::default();
+    let mut connecting = false;
     loop {
-        let state = if enabled {
+        let state = if !enabled {
+            usb = bulk::Bulk::default();
+            State::Paused
+        } else if legacy {
             link::discover(port)
         } else {
-            State::Paused
+            usb.poll(port)
         };
         let delay = match state {
-            State::Ready => 10,
-            State::NoHost => 5,
-            _ => 2,
+            _ if usb.running() => Duration::from_millis(250),
+            State::Ready => Duration::from_secs(10),
+            State::NoHost => Duration::from_secs(5),
+            _ => Duration::from_secs(2),
         };
-        if state != last {
+        // A missing device usually exits on the first poll. Keep the
+        // useful cable instructions visible between automatic retries.
+        let waiting = !legacy && state == State::Waiting;
+        let debounce = waiting && !connecting && last != State::Checking;
+        connecting = waiting;
+        if !debounce && state != last {
             if updates.send_blocking(state.clone()).is_err() {
                 break;
             }
@@ -46,7 +64,7 @@ fn worker(port: u16, commands: mpsc::Receiver<bool>, updates: async_channel::Sen
             let Ok(next) = commands.recv() else { break };
             enabled = next;
         } else {
-            match commands.recv_timeout(Duration::from_secs(delay)) {
+            match commands.recv_timeout(delay) {
                 Ok(next) => enabled = next,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => break,
@@ -56,6 +74,7 @@ fn worker(port: u16, commands: mpsc::Receiver<bool>, updates: async_channel::Sen
         for next in commands.try_iter() {
             enabled = next;
         }
+        usb.recheck();
         last = State::Checking;
     }
 }
@@ -141,18 +160,33 @@ impl Render for LinkView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let compact =
             window.viewport_size().height < px(660.) || window.viewport_size().width < px(980.);
-        let connected = matches!(
-            self.state,
-            State::Waiting | State::Ready | State::SocketError | State::NoHost
-        );
-        let host = connected && self.state != State::NoHost;
+        let connected = if self.legacy {
+            matches!(
+                self.state,
+                State::Waiting | State::Ready | State::SocketError | State::NoHost
+            )
+        } else {
+            self.state == State::Ready
+        };
+        let host = if self.legacy {
+            connected && self.state != State::NoHost
+        } else {
+            !matches!(
+                self.state,
+                State::Checking | State::NoHost | State::InvalidPort | State::Paused
+            )
+        };
         let ready = self.state == State::Ready;
         let paused = self.state == State::Paused;
-        let (title, help) = self.state.message();
+        let (title, help) = self.state.message(self.legacy);
         let badge = if paused {
             "Paused"
         } else if ready {
-            "Discovered"
+            if self.legacy {
+                "Discovered"
+            } else {
+                "Connected"
+            }
         } else {
             "Auto discovery"
         };
@@ -162,7 +196,7 @@ impl Render for LinkView {
             actions = actions.child(self.action(1, "disconnect", "Pause", cx));
         }
         actions = actions.child(if paused {
-            self.action(0, "connect", "Resume discovery", cx)
+            self.action(0, "connect", "Resume", cx)
         } else {
             self.action(0, "check", "Check now", cx)
         });
@@ -260,10 +294,20 @@ impl Render for LinkView {
                                         .py_1()
                                         .bg(rgb(PANEL))
                                         .child(row(
-                                            "network",
-                                            "USB network",
-                                            if connected {
+                                            if self.legacy { "network" } else { "link" },
+                                            if self.legacy {
+                                                "USB network"
+                                            } else {
+                                                "Direct USB"
+                                            },
+                                            if connected && self.legacy {
                                                 format!("{}/30", link::PC)
+                                            } else if connected {
+                                                "Connected".into()
+                                            } else if self.state == State::Driver {
+                                                "WinUSB required".into()
+                                            } else if self.state == State::Waiting {
+                                                "Connecting".into()
                                             } else if paused {
                                                 "Paused".into()
                                             } else {
@@ -277,10 +321,12 @@ impl Render for LinkView {
                                             "Streaming host",
                                             if host {
                                                 format!("Ready on port {}", self.port)
-                                            } else if connected {
+                                            } else if self.state == State::NoHost {
                                                 format!("No reply on port {}", self.port)
-                                            } else {
+                                            } else if self.legacy {
                                                 "Awaiting USB".into()
+                                            } else {
+                                                "Pending".into()
                                             },
                                             host,
                                         ))
@@ -288,8 +334,10 @@ impl Render for LinkView {
                                         .child(row(
                                             "pad",
                                             "Nintendo Switch",
-                                            if ready {
+                                            if ready && self.legacy {
                                                 link::SWITCH.to_string()
+                                            } else if ready {
+                                                "Ready".into()
                                             } else if host {
                                                 "Awaiting confirmation".into()
                                             } else {
@@ -304,12 +352,13 @@ impl Render for LinkView {
                                         .items_center()
                                         .justify_between()
                                         .gap_4()
-                                        .child(
-                                            div()
-                                                .aria_caption()
-                                                .flex_1()
-                                                .child("Discovery only. No pairing or sign-in."),
-                                        )
+                                        .child(div().aria_caption().flex_1().child(
+                                            if self.legacy {
+                                                "Discovery only. No pairing or sign-in."
+                                            } else {
+                                                "Keep Aria Link open while streaming."
+                                            },
+                                        ))
                                         .child(actions),
                                 ),
                         ),
@@ -320,6 +369,7 @@ impl Render for LinkView {
 
 fn main() {
     let smoke = std::env::args().any(|arg| arg == "--smoke");
+    let legacy = std::env::args().any(|arg| arg == "--ncm");
     let port = std::env::args()
         .find_map(|a| a.strip_prefix("--port=").map(str::to_owned))
         .map(|p| {
@@ -334,7 +384,7 @@ fn main() {
     if !smoke {
         thread::Builder::new()
             .name("USB discovery".into())
-            .spawn(move || worker(port, commands, updates))
+            .spawn(move || worker(port, legacy, commands, updates))
             .expect("Cannot start discovery");
     }
     gpui_platform::application()
@@ -367,6 +417,10 @@ fn main() {
                                         State::Checking,
                                         State::NoCable,
                                         State::AdapterError,
+                                        State::WrongDevice,
+                                        State::Driver,
+                                        State::HelperError,
+                                        State::InvalidPort,
                                         State::NoHost,
                                         State::Waiting,
                                         State::SocketError,
@@ -415,6 +469,7 @@ fn main() {
                         LinkView {
                             state: State::Checking,
                             port,
+                            legacy,
                             focus,
                             selected: None,
                             commands: send,
