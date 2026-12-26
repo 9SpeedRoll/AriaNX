@@ -375,6 +375,7 @@ impl Browser {
         screen.selected = self.cursor(&rows);
         screen.focus_tab_swipes = true;
         screen.tab_focus = self.sidebar_focus;
+        screen.tab_bottom = self.sidebar_bottom;
         screen.tabs = entries(self.page, self.switch_picker)
             .iter()
             .map(|entry| entry.0.into())
@@ -497,6 +498,11 @@ impl Browser {
             return self.root_back(current_tab);
         }
         if let Some(index) = self.sidebar_focus {
+            if keys & (A | RIGHT | UP | DOWN) != 0 && screen.reveal_tab(index) != screen.tab_bottom
+            {
+                self.sidebar_bottom = screen.reveal_tab(index);
+                return None;
+            }
             if keys == MINUS && matches!(self.page, Page::Applications | Page::HostSettings) {
                 return None;
             }
@@ -509,7 +515,9 @@ impl Browser {
             }
             if keys & (UP | DOWN | L | R) != 0 {
                 let step = if keys & (UP | L) != 0 { count - 1 } else { 1 };
-                self.sidebar_focus = Some((index + step) % count);
+                let next = (index + step) % count;
+                self.sidebar_focus = Some(next);
+                self.sidebar_bottom = screen.reveal_tab(next);
                 return None;
             }
             if keys & LEFT != 0 {
@@ -559,10 +567,12 @@ impl Browser {
         }
         let direction = keys & (UP | DOWN | LEFT | RIGHT);
         if keys & B != 0 {
+            self.sidebar_bottom = screen.reveal_tab(current_tab);
             self.sidebar_focus = Some(current_tab);
             return None;
         }
         if direction != 0 && screen.rows.iter().all(|row| row.disabled) {
+            self.sidebar_bottom = None;
             // In particular, a fresh installation has no focusable host row.
             self.sidebar_focus = Some(if direction & UP != 0 {
                 count - 1
@@ -580,6 +590,7 @@ impl Browser {
             // A left step saturated at this row's first tile.
         }
         if direction == LEFT {
+            self.sidebar_bottom = screen.reveal_tab(current_tab);
             self.sidebar_focus = Some(current_tab);
             return None;
         }
@@ -590,6 +601,7 @@ impl Browser {
         if self.sidebar_focus.is_some() {
             return Some(Effect::Exit);
         }
+        self.sidebar_bottom = None;
         self.sidebar_focus = Some(active);
         None
     }
@@ -605,7 +617,9 @@ impl Browser {
                 return self.root_back(tabs.active(self));
             }
         }
-        self.sidebar_focus = None;
+        if !matches!(action, Action::ScrollTabs(_)) {
+            self.sidebar_focus = None;
+        }
         match action {
             Action::Back => return self.input(B, model),
             Action::Buttons(keys) => return self.input(keys, model),
@@ -632,15 +646,18 @@ impl Browser {
                 None
             };
         }
-        if let Action::FocusTab(index) = action {
+        if let Action::ScrollTabs(index) = action {
             let count = self.main_tabs.map_or_else(
                 || entries(self.page, self.switch_picker).len(),
                 |tabs| tabs.items().count(),
             );
-            self.sidebar_focus = (index < count).then_some(index);
+            if index < count {
+                self.sidebar_bottom = Some(index);
+            }
             return None;
         }
         if let Action::Tab(i) = action {
+            self.sidebar_bottom = None;
             if let Some(tabs) = self.main_tabs {
                 return self.activate_main(tabs, i, model);
             }

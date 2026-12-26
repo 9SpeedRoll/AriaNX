@@ -151,7 +151,9 @@ pub struct Page {
     pub tab: usize,
     /// Controller focus is independent of the active category.
     pub tab_focus: Option<usize>,
-    /// Swipes focus sidebar items without invoking their actions.
+    /// Settled bottom edge of a swiped sidebar, independent of keyboard focus.
+    pub tab_bottom: Option<usize>,
+    /// Allow the sidebar to scroll independently of its active tab.
     pub focus_tab_swipes: bool,
     pub rows: Vec<Row>,
     pub selected: usize,
@@ -193,6 +195,7 @@ impl Page {
             tabs: vec![],
             tab: 0,
             tab_focus: None,
+            tab_bottom: None,
             focus_tab_swipes: false,
             rows: rows.into_iter().map(Into::into).collect(),
             selected: 0,

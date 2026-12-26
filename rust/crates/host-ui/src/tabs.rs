@@ -86,6 +86,7 @@ impl Browser {
         .then_some(tabs);
         if self.main_tabs != next {
             self.sidebar_focus = None;
+            self.sidebar_bottom = None;
         }
         self.main_tabs = next;
     }

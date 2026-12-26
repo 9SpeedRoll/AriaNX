@@ -247,11 +247,12 @@ fn switch_root_swipes_reveal_all_tabs_without_activating_them() {
         assert_eq!((ui.host_index(), ui.page()), (0, Page::HostOptions));
         *page = ui.display(m, "");
         assert_eq!(page.tab, 0);
+        assert_eq!(page.tab_focus, None);
     };
     for _ in 0..5 {
         swipe(&mut page, 590, 125);
     }
-    assert_eq!(page.tab_focus, Some(last));
+    assert_eq!(page.tab_bottom, Some(last));
     assert_eq!(page.hit_test(80, 590), Some(Action::Tab(last)));
     for _ in 0..5 {
         swipe(&mut page, 125, 590);
@@ -264,6 +265,17 @@ fn switch_root_swipes_reveal_all_tabs_without_activating_them() {
     assert_eq!(ui.tab_focus(), None);
     assert_eq!(ui.touch(Action::Back, m), None);
     assert_eq!(ui.tab_focus(), Some(1));
+    let mut page = ui.display(m, "");
+    let mut finger = Touch::default();
+    finger.sample(&mut page, Some((80, 590)));
+    finger.sample(&mut page, Some((80, 125)));
+    let action = finger.sample(&mut page, None).unwrap();
+    assert_eq!(ui.touch(action, m), None);
+    let page = ui.display(m, "");
+    assert_eq!(page.tab_focus, Some(1));
+    assert_ne!(page.hit_test(80, 195), Some(Action::Tab(1)));
+    assert_eq!(pad(&mut ui, A, m), None);
+    assert_eq!(ui.display(m, "").hit_test(80, 125), Some(Action::Tab(1)));
     assert_eq!(ui.touch(Action::Back, m), Some(Effect::Exit));
 }
 

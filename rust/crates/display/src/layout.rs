@@ -176,12 +176,25 @@ impl Page {
             .filter(|&i| self.tabs_visible() && i < self.tabs.len())
     }
     pub(crate) const TAB_SPACING: usize = 70;
+    pub(crate) fn resting_tab_bottom(&self) -> usize {
+        self.tab_bottom
+            .filter(|&i| i < self.tabs.len())
+            .or_else(|| self.focused_tab())
+            .unwrap_or_else(|| self.current_tab())
+            .max(6)
+    }
+
+    /// Move a swiped sidebar only as far as necessary for controller navigation.
+    pub fn reveal_tab(&self, index: usize) -> Option<usize> {
+        self.tab_bottom
+            .map(|_| self.resting_tab_bottom().clamp(index, index + 6))
+    }
+
     pub(crate) fn tab_boxes(&self) -> impl Iterator<Item = (usize, Rect)> {
         let first = self
             .tab_scroll()
             .map(|p| p.bottom)
-            .or_else(|| self.focused_tab())
-            .unwrap_or_else(|| self.current_tab())
+            .unwrap_or_else(|| self.resting_tab_bottom())
             .saturating_sub(6);
         let count = if self.tabs_visible() {
             self.tabs.len()

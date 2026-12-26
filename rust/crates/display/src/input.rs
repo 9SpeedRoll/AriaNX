@@ -12,8 +12,8 @@ pub enum Action {
     /// Absolute position in thousandths, so 500 kbps bitrate steps remain reachable.
     Slide(usize, u16),
     Tab(usize),
-    /// Reveal this sidebar destination without selecting it.
-    FocusTab(usize),
+    /// Last visible sidebar item after a swipe. Focus stays unchanged.
+    ScrollTabs(usize),
     Confirm,
     Back,
     /// Unconsumed libnx buttons, e.g. X, Y or Plus.

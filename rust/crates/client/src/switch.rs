@@ -622,7 +622,7 @@ fn run(args: &[u8]) -> i32 {
             };
             if !matches!(
                 action,
-                artemis_display::Action::Focus(_) | artemis_display::Action::FocusTab(_)
+                artemis_display::Action::Focus(_) | artemis_display::Action::ScrollTabs(_)
             ) {
                 update_network(&mut ui);
             }

@@ -93,10 +93,11 @@ fn sidebar_swipes_scroll_hosts_without_selecting_or_editing_settings() {
         assert_eq!(touch.sample(&mut page, Some((120, 140))), None);
         assert_eq!(touch.sample(&mut page, Some((120, 560))), None);
         let swipe = touch.sample(&mut page, None).unwrap();
-        assert!(matches!(swipe, Action::FocusTab(_)));
+        assert!(matches!(swipe, Action::ScrollTabs(_)));
         assert_eq!(sidebar.route(swipe, &page, ui.library_mut()), None);
         page = sidebar.display(&menu);
         assert_eq!(page.tab, initial);
+        assert_eq!(page.tab_focus, None);
         assert_eq!(sidebar.destination, None);
     }
     assert_eq!(touch.sample(&mut page, Some((120, 140))), None);
@@ -155,10 +156,14 @@ fn discard_popup_keeps_sidebar_geometry_and_hides_its_targets() {
     menu.touch(Action::Slide(bitrate, 100), ui.library_mut(), home)
         .unwrap();
     let page = sidebar.display(&menu);
-    assert_eq!(
-        sidebar.route(Action::FocusTab(1), &page, ui.library_mut()),
-        None
-    );
+    assert_eq!(sidebar.route(Action::Back, &page, ui.library_mut()), None);
+    for _ in 1..page.tab {
+        let page = sidebar.display(&menu);
+        assert_eq!(
+            sidebar.route(Action::Buttons(UP), &page, ui.library_mut()),
+            None
+        );
+    }
     let page = sidebar.display(&menu);
     assert!(page.save_touch && page.footer.ends_with("+ Save"));
     assert_eq!(page.hit_test(120, 210), Some(Action::Tab(1)));

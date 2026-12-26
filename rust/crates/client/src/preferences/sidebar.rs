@@ -15,6 +15,7 @@ pub(super) struct Sidebar {
     tabs: Vec<String>,
     settings: Range<usize>,
     focus: Option<usize>,
+    bottom: Option<usize>,
     active: bool,
     pub(super) destination: Option<Destination>,
 }
@@ -52,6 +53,7 @@ impl Sidebar {
         page.tab += self.settings.start;
         page.sidebar_separator = self.settings.start.checked_sub(1).filter(|&i| i > 0);
         page.tab_focus = self.focus;
+        page.tab_bottom = self.bottom;
         // Preserve the tab viewport, but leave input and help to the dialog.
         if !self.active {
             return page;
@@ -86,9 +88,9 @@ impl Sidebar {
             return Some(action);
         }
         let index = match action {
-            Action::FocusTab(i) => {
+            Action::ScrollTabs(i) => {
                 if i < self.tabs.len() {
-                    self.focus = Some(i);
+                    self.bottom = Some(i);
                 }
                 return None;
             }
@@ -111,19 +113,31 @@ impl Sidebar {
                 }
                 let Some(current) = self.focus else {
                     if matches!(command, Command::Back) {
+                        self.bottom = page.reveal_tab(page.tab);
                         self.focus = Some(page.tab);
                         return None;
                     }
                     return Some(action);
                 };
+                if matches!(
+                    command,
+                    Command::Accept | Command::Right | Command::Up | Command::Down
+                ) && page.reveal_tab(current) != self.bottom
+                {
+                    self.bottom = page.reveal_tab(current);
+                    return None;
+                }
                 match command {
                     Command::Back | Command::Save => return Some(action),
-                    Command::Up => {
-                        self.focus = Some((current + count - 1) % count);
-                        return None;
-                    }
-                    Command::Down => {
-                        self.focus = Some((current + 1) % count);
+                    Command::Up | Command::Down => {
+                        let step = if matches!(command, Command::Up) {
+                            count - 1
+                        } else {
+                            1
+                        };
+                        let next = (current + step) % count;
+                        self.focus = Some(next);
+                        self.bottom = page.reveal_tab(next);
                         return None;
                     }
                     Command::Accept | Command::Right => current,
@@ -140,6 +154,7 @@ impl Sidebar {
             return None;
         }
         if self.settings.contains(&index) {
+            self.bottom = None;
             self.focus = None;
             return Some(Action::Tab(index - self.settings.start));
         }

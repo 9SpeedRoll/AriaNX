@@ -71,7 +71,10 @@ fn sidebar_flick_only_reveals_tabs_and_modal_cancels_inertia() {
     p.focus_tab_swipes = true;
     let mut t = Touch::default();
     flick(&mut t, &mut p, 100);
-    assert_eq!(t.sample_at(&mut p, None, 1000), Some(Action::FocusTab(13)));
+    assert_eq!(
+        t.sample_at(&mut p, None, 1000),
+        Some(Action::ScrollTabs(13))
+    );
     assert_eq!((p.tab, p.selected), (0, 0));
     flick(&mut t, &mut p, 500);
     p.confirmation = Some(Confirmation {

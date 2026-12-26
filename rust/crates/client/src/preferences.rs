@@ -1085,7 +1085,7 @@ impl Preferences {
                 }
                 return Ok(Outcome::Stay);
             }
-            Action::Favorite(_) | Action::FocusTab(_) => return Ok(Outcome::Stay),
+            Action::Favorite(_) | Action::ScrollTabs(_) => return Ok(Outcome::Stay),
             Action::Focus(i) | Action::Activate(i) | Action::Adjust(i, _) => {
                 let enabled = match &mut self.dialog {
                     Some(Dialog::Files(p)) if i < p.entries.len() => {

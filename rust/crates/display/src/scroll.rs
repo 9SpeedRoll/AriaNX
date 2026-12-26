@@ -44,9 +44,7 @@ impl Position {
             if !page.focus_tab_swipes || page.tabs.len() <= 7 {
                 return None;
             }
-            page.focused_tab()
-                .unwrap_or_else(|| page.current_tab())
-                .max(6)
+            page.resting_tab_bottom()
         } else {
             if page.total_lines() <= page.min_bottom() + 1 {
                 return None;
@@ -121,7 +119,7 @@ impl Position {
             return None;
         }
         if self.tabs {
-            return Some(Action::FocusTab(line));
+            return Some(Action::ScrollTabs(line));
         }
         page.selected = page.vertical(page.selected()?, line);
         Some(Action::Focus(page.selected))
