@@ -171,8 +171,8 @@ fn collect(
 fn run() -> Outcome<()> {
     let mode = env::args().nth(1).unwrap_or_default();
     let version = match mode.as_str() {
-        "ncm" => "2.0.0-alpha.18.test.5",
-        "bulk" => "2.0.0-alpha.18.test.6",
+        "ncm" => "2.0.0-alpha.18.test.11",
+        "bulk" => "2.0.0-alpha.18.test.12",
         _ => return Err("Usage: aria-compare ncm | aria-compare bulk".into()),
     };
     let os = env::consts::OS;
