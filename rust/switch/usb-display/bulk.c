@@ -9,9 +9,9 @@
 static UsbDsEndpoint *input, *output;
 static u8 rx[4096] __attribute__((aligned(4096)));
 static u8 tx[4096] __attribute__((aligned(4096)));
-static Thread thread;
 static UEvent stop;
-static bool running;
+#include "worker.inc"
+static bool draining;
 static atomic_uint state, received, sent, invalid, error, failed, stopped;
 
 static Result configure(void) {
@@ -104,6 +104,8 @@ static void worker(void *arg) {
         rc = configure();
         if (R_SUCCEEDED(rc)) {
             rc = serve();
+            atomic_store(&error, rc);
+            atomic_store(&stopped, 1);
             usbDsEndpoint_Cancel(output);
             usbDsEndpoint_Cancel(input);
             usbDsDisable();
@@ -115,7 +117,8 @@ static void worker(void *arg) {
 }
 
 void artemis_usb_start(void) {
-    if (running) return;
+    draining = !reap_usb_worker(0);
+    if (draining) return;
     state = received = sent = invalid = error = failed = stopped = 0;
     ueventCreate(&stop, false);
     Result rc = threadCreate(&thread, worker, NULL, NULL, 0x8000, 0x2c, -2);
@@ -127,15 +130,13 @@ void artemis_usb_start(void) {
     else running = true;
 }
 
-void artemis_usb_stop(void) {
-    if (!running) return;
-    ueventSignal(&stop);
-    threadWaitForExit(&thread);
-    threadClose(&thread);
-    running = false;
-}
-
 void artemis_usb_status(u32 values[16]) {
+    if (draining) {
+        memset(values, 0, 16 * sizeof(*values));
+        values[14] = reap_usb_worker(0) ? 1 : 2;
+        values[15] = 1;
+        return;
+    }
     const u32 snapshot[16] = {state, 0, received, sent, invalid, 0, error, failed,
                               0, 0, 0, 0, 0, 0, stopped, 1};
     memcpy(values, snapshot, sizeof snapshot);

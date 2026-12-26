@@ -44,6 +44,7 @@ if [[ $lib == artemis_client ]]; then
     if [[ ${ARTEMIS_SWITCH_USB_PROBE:-0} == 1 ]]; then
         # Shared pid.codes test IDs, private builds only. Never distribute with these IDs.
         [[ $(cat ../VERSION) == *.test.* ]] || { echo "USB probe requires a local test version" >&2; exit 1; }
+        main_flags+=(-DARTEMIS_USB_PROBE)
         usb_parts=(link probe)
         usb_pid=1
         if [[ ${ARTEMIS_SWITCH_USB_BULK:-0} == 1 ]]; then

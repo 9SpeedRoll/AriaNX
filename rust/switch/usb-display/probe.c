@@ -188,6 +188,8 @@ static void worker(void *unused) {
         rc = configure();
         if (R_SUCCEEDED(rc)) {
             rc = serve();
+            atomic_store(&error, rc);
+            atomic_store(&stopped, 1);
             usbDsEndpoint_Cancel(out);
             usbDsEndpoint_Cancel(in);
             usbDsEndpoint_Cancel(notify);
@@ -202,12 +204,12 @@ static void worker(void *unused) {
 }
 
 // Only the settings page (or standalone main) owns the worker.
-static Thread thread;
-static bool running;
+#include "worker.inc"
+static bool draining;
 
 void artemis_usb_start(void) {
-    if (running)
-        return;
+    draining = !reap_usb_worker(0);
+    if (draining) return;
     state = setup = received = sent = bad = port = error = failed_line = leased = negotiated = 0;
     resets = stopped = setup_index = setup_value = status_failures = 0;
     ueventCreate(&stop, false);
@@ -223,16 +225,13 @@ void artemis_usb_start(void) {
         running = true;
 }
 
-void artemis_usb_stop(void) {
-    if (!running)
-        return;
-    ueventSignal(&stop);
-    threadWaitForExit(&thread);
-    threadClose(&thread);
-    running = false;
-}
-
 void artemis_usb_status(u32 values[16]) {
+    if (draining) {
+        memset(values, 0, 16 * sizeof(*values));
+        values[14] = reap_usb_worker(0) ? 1 : 2;
+        values[15] = 0;
+        return;
+    }
     const u32 snapshot[] = {state, setup, received, sent, bad, port, error, failed_line, leased,
                             negotiated, setup_index, setup_value, status_failures, resets, stopped, 0};
     memcpy(values, snapshot, sizeof snapshot);
@@ -265,7 +264,7 @@ int main(void) {
                    "Waiting for USB host offer...", atomic_load(&resets));
         consoleUpdate(NULL);
     }
-    artemis_usb_stop();
+    if (!artemis_usb_finish()) svcExitProcess();
     consoleExit(NULL);
     return 0;
 }

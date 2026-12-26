@@ -515,6 +515,11 @@ int main(int argc, char** argv) {
 #ifdef ARTEMIS_CLIENT
     // An NRO cannot return to hbmenu with a thread still executing its code.
     // Only a stuck service call at final app exit requires ending the process.
+#ifdef ARTEMIS_USB_PROBE
+    extern bool artemis_usb_finish(void);
+    if (!artemis_usb_finish())
+        svcExitProcess();
+#endif
     if (!artemis_finish_network())
         svcExitProcess();
 #endif

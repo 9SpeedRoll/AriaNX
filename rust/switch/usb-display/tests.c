@@ -206,7 +206,10 @@ static void test_bulk(void) {
     puts("USB bulk descriptors, packet length, magic and echo passed");
 }
 
+void test_worker(void);
+
 int main(void) {
+    test_worker();
     test_bulk();
     assert(resume_after_reset(1, false, false));
     assert(resume_after_reset(2, false, false));
