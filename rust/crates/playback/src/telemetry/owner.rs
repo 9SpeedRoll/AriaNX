@@ -191,6 +191,7 @@ impl Owner {
                     .with_adaptive_reserve(self.adaptive_reserve)
                     // Only the Switch schedule was measured without a spare.
                     .with_empty_reserve(Platform::current() == Platform::Switch)
+                    .with_steady_low_latency(Platform::current() == Platform::Switch)
                     .with_playout(self.uses_playout(Platform::current(), config.fps)),
             });
         }

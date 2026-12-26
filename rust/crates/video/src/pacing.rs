@@ -161,6 +161,7 @@ const SOURCE_PAUSE: Duration = Duration::from_millis(100);
 // late pictures of that size tend to repeat.
 const BADLY_LATE: Duration = Duration::from_millis(50);
 const LATE_HOLD: Duration = Duration::from_secs(1);
+const STALL_HISTORY: Duration = Duration::from_secs(5);
 
 mod recovery;
 pub use recovery::StallRecovery;
@@ -173,6 +174,7 @@ pub struct FrameQueue<T> {
     mode: Pacing,
     adaptive: Adaptive,
     reserve: Option<Reserve>,
+    steady: Option<SteadyDelivery>,
     playout: Option<playout::Playout>,
     filter: ArrivalFilter,
     stats: QueueStats,
@@ -191,6 +193,7 @@ impl<T> FrameQueue<T> {
             mode,
             adaptive: Adaptive::default(),
             reserve: None,
+            steady: None,
             playout: None,
             filter: ArrivalFilter::default(),
             stats: QueueStats::default(),
@@ -216,13 +219,25 @@ impl<T> FrameQueue<T> {
         self
     }
 
-    /// Let an adjusting 60 fps reserve fall to no spare picture on a steady
-    /// network. Call after enabling the reserve.
+    /// Switch Smooth at 60 Hz can spend the last spare on full-rate motion.
+    /// Call after enabling the adjusting reserve.
     pub fn with_empty_reserve(mut self, enabled: bool) -> Self {
         if let Some(reserve) = self.reserve.as_mut().filter(|_| enabled && self.fps == 60) {
             reserve.keeps_spare = false;
             self.target = 0;
         }
+        self
+    }
+
+    /// Switch 60 fps Low Latency can retire an older picture earlier when
+    /// the link is steady. This never changes a deadline or adds a wait.
+    pub fn with_steady_low_latency(mut self, enabled: bool) -> Self {
+        self.steady = (enabled
+            && self.mode == Pacing::LowLatency
+            && self.fps == 60
+            && self.target == 1
+            && self.playout.is_none())
+        .then(SteadyDelivery::default);
         self
     }
 
@@ -240,6 +255,15 @@ impl<T> FrameQueue<T> {
         if self.playout.is_some() {
             self.reserve = None;
         }
+        self
+    }
+
+    /// Reproduce alpha.16's retired 12 ms clock in the playback replay only.
+    #[cfg(feature = "pacing-replay")]
+    pub fn with_legacy_low_latency_clock(mut self) -> Self {
+        assert_eq!(self.mode, Pacing::LowLatency);
+        self.steady = None;
+        self.playout = Some(playout::Playout::new(12_000));
         self
     }
 
@@ -356,7 +380,7 @@ impl<T> FrameQueue<T> {
         self.push_stamped(frame, now, timing, arrival, None)
     }
 
-    /// Supply the 90 kHz RTP timestamp when known. Only a playout clock uses it.
+    /// Supply the 90 kHz RTP timestamp for playout and Switch cadence checks.
     pub fn push_stamped(
         &mut self,
         frame: T,
@@ -383,6 +407,9 @@ impl<T> FrameQueue<T> {
             }
             Selection::Credit => {
                 if let Some(reserve) = &mut self.reserve {
+                    if !reserve.keeps_spare {
+                        reserve.record_stream_time(rtp);
+                    }
                     if reserve.transport.is_none() {
                         reserve.record(now, &mut self.target);
                     }
@@ -391,6 +418,9 @@ impl<T> FrameQueue<T> {
                 Duration::ZERO
             }
             Selection::Fresh { .. } => {
+                if let Some(link) = &mut self.steady {
+                    link.record(rtp.filter(|_| measured), timing);
+                }
                 let deadline = self.filter.record(now, self.fps);
                 match (&mut self.playout, rtp) {
                     (Some(clock), Some(rtp)) => clock.due(rtp, now),
@@ -514,6 +544,11 @@ impl<T> FrameQueue<T> {
                 // The age limit applies at selection, before GPU submission.
                 let (keep, limit_ms) = self.mode.policy().retention(self.fps, self.target, depth);
                 if keep > 0 {
+                    let limit_ms = if self.steady.as_ref().is_some_and(SteadyDelivery::ready) {
+                        limit_ms.min(18)
+                    } else {
+                        limit_ms
+                    };
                     let first = depth.saturating_sub(keep + 1);
                     (first..depth - 1)
                         .find(|&i| {
@@ -573,7 +608,19 @@ impl<T> FrameQueue<T> {
                     } else {
                         self.target
                     };
-                    let due = self.adaptive.due(depth, target);
+                    let mut due = self.adaptive.due(depth, target);
+                    // A late delivery can depress the arrival estimate even
+                    // while the host is still sending a picture per refresh.
+                    // During rate estimation, keep the one-picture cushion
+                    // under mild jitter. Spending it adds a later repeat.
+                    if due == 0
+                        && depth > 0
+                        && (self.target > 1 || self.adaptive.arrivals.fps > 0.0)
+                        && self.reserve.as_ref().is_some_and(|r| r.full_rate_left > 0)
+                    {
+                        self.adaptive.credit = 0.0;
+                        due = 1;
+                    }
                     if due == 0
                         && idle_tail
                         && self
@@ -635,8 +682,25 @@ impl<T> FrameQueue<T> {
                         >= reserve.period * (self.target as u32 + 1)
                 });
             if reserve.since_late >= LATE_HOLD
+                // After recurring stalls leave one more picture from the
+                // recovery burst. Never wait for it or grow queue capacity.
+                && (!reserve.recurring || depth > self.target + 2)
                 && (std::mem::take(&mut reserve.trim) || behind)
                 && depth > self.target + due
+            {
+                due += 1;
+            }
+            // A large recovery burst can leave several frames of delay
+            // even after the next draw. Trim one stale picture only if
+            // the full reserve plus one extra picture will still remain.
+            if reserve.full_rate_left > 0
+                && !reserve.recurring
+                && self.target == 2
+                && depth > self.target + due + 1
+                && self.queue.get(due - 1).is_some_and(|frame| {
+                    let at = frame.timing.network_complete;
+                    frame.measured && !at.is_zero() && now.saturating_sub(at) >= reserve.period * 4
+                })
             {
                 due += 1;
             }
@@ -681,8 +745,59 @@ struct TransportTiming {
     jitter_us: f64,
 }
 
+/// Verify two seconds of full-rate, evenly delivered pictures before
+/// shortening the lifetime of a Low Latency pair. A single outlier cancels
+/// the shortcut before selection. No sample history or extra frame storage.
+#[derive(Default)]
+struct SteadyDelivery {
+    last: Option<(u32, u64)>,
+    intervals: u8,
+    offset: i32,
+    min: i32,
+    max: i32,
+}
+
+impl SteadyDelivery {
+    fn ready(&self) -> bool {
+        self.intervals >= 120
+    }
+
+    fn record(&mut self, rtp: Option<u32>, timing: FrameTiming) {
+        let sample = rtp
+            .filter(|_| {
+                !timing.network_complete.is_zero() && timing.network_complete <= timing.decode_done
+            })
+            .map(|stamp| (stamp, timing.network_complete.as_micros() as u64));
+        if let Some(((prev, start), (stamp, end))) = self.last.zip(sample) {
+            let step = stamp.wrapping_sub(prev);
+            let elapsed = end.wrapping_sub(start);
+            if (1470..=1530).contains(&step) && elapsed < 100_000 {
+                // Ninths of a microsecond keep the 90 kHz conversion exact.
+                self.offset += elapsed as i32 * 9 - step as i32 * 100;
+                self.min = self.min.min(self.offset);
+                self.max = self.max.max(self.offset);
+                if self.max - self.min <= 3000 * 9 {
+                    self.last = sample;
+                    self.intervals = self.intervals.saturating_add(1);
+                    return;
+                }
+            }
+        }
+        *self = Self {
+            last: sample,
+            ..Self::default()
+        };
+    }
+}
+
 struct Reserve {
     transport: Option<TransportTiming>,
+    // Five stamps give four intervals. One short step in a slower game
+    // must not establish full-rate motion.
+    rtp: [Option<u32>; 5],
+    full_rate_left: u32,
+    last_stall: Option<Duration>,
+    recurring: bool,
     ceiling: usize,
     period: Duration,
     last: Option<Duration>,
@@ -696,6 +811,10 @@ impl Reserve {
     fn new(ceiling: usize, fps: u32) -> Self {
         Self {
             transport: None,
+            rtp: [None; 5],
+            full_rate_left: 0,
+            last_stall: None,
+            recurring: false,
             ceiling,
             period: Duration::from_secs_f64(1.0 / f64::from(fps)),
             last: None,
@@ -706,11 +825,56 @@ impl Reserve {
         }
     }
 
+    // Only the Switch's 60 fps adjusting reserve uses these timestamps.
+    // A refresh is 1500 ticks at 90 kHz. Missing, repeated, or backwards
+    // stamps and gaps of three refreshes or more restart the window.
+    fn record_stream_time(&mut self, rtp: Option<u32>) {
+        let step = self.rtp[4].zip(rtp).map(|(a, b)| b.wrapping_sub(a));
+        if matches!(step, Some(1..4500)) {
+            self.rtp.rotate_left(1);
+        } else {
+            self.rtp.fill(None);
+        }
+        self.rtp[4] = rtp;
+        // A missing picture or an uneven host timestamp can perturb the
+        // filtered rate. Spend ready pictures for at most 200 ms of media
+        // time (12 draws at 60 fps). Never use this grace for stall history.
+        self.full_rate_left = match step {
+            _ if self.full_rate() => 18_000,
+            Some(ticks @ 1..4500) => self.full_rate_left.saturating_sub(ticks.max(1500)),
+            _ => 0,
+        };
+    }
+
+    fn full_rate(&self) -> bool {
+        // Same 2% tolerance as the credit lock. A 58 fps game needs holds.
+        self.rtp[0]
+            .zip(self.rtp[4])
+            .is_some_and(|(first, last)| (4 * 1470..=4 * 1530).contains(&last.wrapping_sub(first)))
+    }
+
     fn record(&mut self, now: Duration, target: &mut usize) {
         let Some(previous) = self.last.replace(now) else {
             return;
         };
         let gap = now.saturating_sub(previous);
+        // At 60 fps a five-refresh gap exhausts even a full normal
+        // reserve. Keep burst credit only after it happens twice while
+        // source time still advances normally. A real pause ends the run.
+        if self.ceiling == 2 && self.full_rate() && gap < SOURCE_PAUSE {
+            let recent = self
+                .last_stall
+                .is_some_and(|t| now.saturating_sub(t) < STALL_HISTORY);
+            if gap >= self.period * 5 {
+                self.last_stall = Some(now);
+                self.recurring = recent;
+            } else if !recent {
+                self.recurring = false;
+            }
+        } else {
+            self.last_stall = None;
+            self.recurring = false;
+        }
         if gap >= SOURCE_PAUSE {
             // Isolated desktop updates should not prime a jitter buffer.
             self.stable = Duration::ZERO;
@@ -750,7 +914,7 @@ impl Reserve {
             self.trim = true;
             return;
         }
-        if desired >= *target {
+        if desired >= *target || self.recurring {
             self.stable = Duration::ZERO;
             if desired > *target {
                 *target = desired;
@@ -764,6 +928,36 @@ impl Reserve {
                 self.trim = true;
             }
         }
+    }
+}
+
+#[test]
+fn full_rate_grace_expires_on_a_slower_source_or_broken_timeline() {
+    let primed = || {
+        let mut reserve = Reserve::new(2, 60);
+        for i in 0..=4u32 {
+            reserve.record_stream_time(Some(1500u32.wrapping_sub((4 - i) * 1500)));
+            assert_eq!(reserve.full_rate(), i == 4);
+        }
+        assert!(reserve.full_rate());
+        reserve
+    };
+    let mut reserve = primed();
+    for i in 1..=6 {
+        reserve.record_stream_time(Some(1500 + i * 3000));
+        assert!(!reserve.full_rate());
+        assert_eq!(reserve.full_rate_left > 0, i < 6);
+    }
+    // Tiny, invalid steps must not preserve a stale rate indefinitely.
+    let mut reserve = primed();
+    for i in 1..=12 {
+        reserve.record_stream_time(Some(1500 + i));
+        assert_eq!(reserve.full_rate_left > 0, i < 12);
+    }
+    for next in [None, Some(1500), Some(0), Some(6000), Some(11_000)] {
+        let mut reserve = primed();
+        reserve.record_stream_time(next);
+        assert_eq!(reserve.full_rate_left, 0);
     }
 }
 

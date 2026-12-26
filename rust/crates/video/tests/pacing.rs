@@ -36,6 +36,61 @@ fn low_latency_pair_keeps_one_successor_only_inside_the_assembly_budget() {
 }
 
 #[test]
+fn switch_low_latency_retires_an_older_pair_only_after_steady_delivery() {
+    for fps in [30, 60] {
+        assert!(!FrameQueue::<u32>::new(3, fps, Pacing::LowLatency)
+            .with_steady_low_latency(true)
+            .with_playout(true)
+            .has_playout());
+    }
+    // Retain the penultimate picture at 18 ms. At 19 ms the most recent
+    // decoder output is already ready. Exercise RTP wrap during warmup.
+    let pick = |switch, intervals: u32, age, jitter, last_stamp: Option<u32>| {
+        let mut q = FrameQueue::new(3, 60, Pacing::LowLatency).with_steady_low_latency(switch);
+        let mut draw = Duration::ZERO;
+        for i in 0..=intervals {
+            let mut received = ms(1000) + Duration::from_micros(u64::from(i) * 1_000_000 / 60);
+            if i == intervals - 3 {
+                received += ms(jitter);
+            }
+            let ready = received + ms(1);
+            let ticks = (u32::MAX - 6000).wrapping_add(i * 1500);
+            let stamp = if i == intervals {
+                last_stamp
+            } else {
+                Some(ticks)
+            };
+            q.push_stamped(
+                i,
+                ready,
+                Some(FrameTiming {
+                    network_complete: received,
+                    decode_done: ready,
+                }),
+                Arrival::Unknown,
+                stamp,
+            );
+            if i + 1 < intervals {
+                assert_eq!(q.draw(ready, None).unwrap().0, i);
+            } else if i + 1 == intervals {
+                draw = received + ms(age);
+            }
+        }
+        q.draw(draw, None).unwrap().0
+    };
+    let stamp = |i: u32| Some((u32::MAX - 6000).wrapping_add(i * 1500));
+    assert_eq!(pick(true, 119, 19, 0, stamp(119)), 118);
+    assert_eq!(pick(true, 120, 18, 0, stamp(120)), 119);
+    assert_eq!(pick(true, 120, 19, 0, stamp(120)), 120);
+    assert_eq!(pick(false, 120, 19, 0, stamp(120)), 119);
+    assert_eq!(pick(true, 500, 19, 0, stamp(500)), 500);
+    assert_eq!(pick(true, 500, 19, 4, stamp(500)), 499);
+    for stamp in [None, stamp(119), stamp(121), stamp(2)] {
+        assert_eq!(pick(true, 120, 19, 0, stamp), 119);
+    }
+}
+
+#[test]
 fn balanced_limits_age_and_retains_at_most_two_successors() {
     for (mode, draw, expected) in [
         (Pacing::Extreme, 60, 4),
@@ -566,6 +621,129 @@ fn empty_reserve_shows_steady_pictures_on_arrival() {
         let shown = q.draw(FRAME * i, None).map(|(id, _)| id);
         assert_eq!(shown, Some(i));
         assert_eq!(q.target_depth(), 0);
+    }
+}
+
+#[test]
+fn switch_smooth_uses_a_ready_picture_when_delivery_slows_but_the_stream_does_not() {
+    // The late arrival raises the reserve to two before the arrival rate
+    // estimate has settled. There is a real picture at the next refresh.
+    let first = u32::MAX - 1000;
+    let pick = |step: Option<u32>, switch| {
+        let mut q = smooth().with_empty_reserve(switch);
+        for i in 0..4u32 {
+            let stamp = step.map(|d| first.wrapping_add(i.wrapping_mul(d)));
+            q.push_stamped(i, ms(10) + FRAME * i, None, Arrival::Unknown, stamp);
+            let _ = q.draw(FRAME * (i + 1), None);
+        }
+        let _ = q.draw(FRAME * 5, None);
+        let stamp = step.map(|d| first.wrapping_add(4u32.wrapping_mul(d)));
+        q.push_stamped(4, ms(38) + FRAME * 3, None, Arrival::Unknown, stamp);
+        assert_eq!(q.target_depth(), 2);
+        q.draw(FRAME * 6, None).map(|(id, _)| id)
+    };
+    // Wrapping RTP is valid. Desktop holds through this startup burst
+    // regardless of whether the timestamps are present.
+    assert_eq!(pick(Some(1500), true), Some(4));
+    assert_eq!(pick(Some(1500), false), None);
+    assert_eq!(pick(None, false), None);
+    for delta in [0, 1, 1552, 2250, 3000, u32::MAX] {
+        assert_eq!(pick(Some(delta), true), None);
+    }
+    assert_eq!(pick(None, true), None);
+}
+
+#[test]
+fn switch_smooth_discards_a_stale_burst_picture_only_with_frames_to_spare() {
+    let pick = |count, draw, measured| {
+        let mut q = smooth().with_empty_reserve(true);
+        q.push_stamped(0, ms(10), None, Arrival::Unknown, Some(0));
+        assert_eq!(q.draw(FRAME, None).unwrap().0, 0);
+        for i in 1..=count {
+            let received = ms(50 + u64::from(i - 1) * 16);
+            let ready = received + ms(1);
+            let timing = FrameTiming {
+                network_complete: received,
+                decode_done: ready,
+            };
+            q.push_stamped(
+                i,
+                ready,
+                if measured { Some(timing) } else { None },
+                Arrival::Unknown,
+                Some(i * 1500),
+            );
+        }
+        assert_eq!(q.target_depth(), 2);
+        let id = q.draw(ms(draw), None).unwrap().0;
+        (id, q.depth())
+    };
+    assert_eq!(pick(5, 116, true), (1, 4));
+    assert_eq!(pick(5, 117, true), (2, 3));
+    assert_eq!(pick(4, 117, true), (1, 3));
+    assert_eq!(pick(5, 117, false), (1, 4));
+}
+
+#[test]
+fn switch_smooth_keeps_burst_pictures_only_while_stalls_recur() {
+    // Hold delivery for 80 ms every four seconds, then resume normally.
+    // Each draw can use only pictures that have finished serial decode.
+    for stalls in [1, 4] {
+        let mut q = smooth().with_empty_reserve(true);
+        let mut cursor = 0u32;
+        let mut done = Duration::ZERO;
+        let mut last = Duration::ZERO;
+        let mut gaps = Vec::new();
+        let mut age = Duration::ZERO;
+        for tick in 0..(stalls * 4 + 11) * 60u64 {
+            let now = ms(1000) + Duration::from_micros(tick * 1_000_000 / 60);
+            loop {
+                let t = u64::from(cursor) * 1_000_000 / 60;
+                let hold = if (1..=stalls).contains(&(t / 4_000_000)) {
+                    80_000u64.saturating_sub(t % 4_000_000)
+                } else {
+                    0
+                };
+                let received = ms(1000) + Duration::from_micros(t + hold);
+                let ready = done.max(received) + Duration::from_micros(2500);
+                if ready > now {
+                    break;
+                }
+                q.push_stamped(
+                    cursor,
+                    ready,
+                    Some(FrameTiming {
+                        network_complete: received,
+                        decode_done: ready,
+                    }),
+                    Arrival::Unknown,
+                    Some(cursor * 1500),
+                );
+                cursor += 1;
+                done = ready;
+            }
+            if let Some((_, timing)) = q.draw(now, None) {
+                if tick >= 120 && now - last > ms(25) {
+                    gaps.push((now - last).as_millis());
+                }
+                last = now;
+                age = now - timing.network_complete;
+            }
+            // One isolated stall should follow the ordinary release path.
+            if tick == 7 * 60 {
+                assert_eq!(q.target_depth(), 1);
+            }
+        }
+        assert_eq!(gaps.len(), stalls as usize);
+        assert_eq!(gaps[0], 83);
+        if stalls > 1 {
+            assert_eq!(&gaps[2..], &[33, 33]);
+        }
+        assert_eq!(q.target_depth(), 0);
+        assert!(
+            age <= ms(17),
+            "still holding a spare after recovery: {age:?}"
+        );
     }
 }
 
