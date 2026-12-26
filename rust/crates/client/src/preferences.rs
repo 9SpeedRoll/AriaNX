@@ -1793,6 +1793,9 @@ mod tests {
         let mut t = Test::new("touch");
         t.lib.settings.global.app_locale = "ja".into();
         t.lib.settings.stream.rumble_force = 0.5;
+        let initial = Preferences::settings(&t.lib).unwrap().display();
+        assert_eq!(initial.tabs.last().unwrap(), "一般");
+        t.lib.settings.global.show_developer_options = true;
         let mut p = Preferences::settings(&t.lib).unwrap();
         p.menu.select_tab(3);
         let mut page = p.display();
@@ -2169,6 +2172,7 @@ mod tests {
     fn raw_input_respects_swaps_and_propagates_effects() {
         let mut t = Test::new("swap");
         t.lib.settings.stream.swap_ui_ab = true;
+        t.lib.settings.global.show_developer_options = true;
         let mut p = Preferences::settings(&t.lib).unwrap();
         t.stay(&mut p, &[R, R, R, R]);
         t.focus(&mut p, Field::ClearLogs);

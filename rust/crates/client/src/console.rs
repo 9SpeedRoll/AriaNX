@@ -1458,13 +1458,14 @@ impl Console {
         if self.pending.is_none() && self.shortcut.is_none() && self.stream_error.is_none() {
             let mesh = artemis_ui::Page::available(self.library.mesh.capabilities())
                 .any(|p| p == artemis_ui::Page::Mesh);
-            self.browser.prepare_switch_with_usb(
+            self.browser.prepare_switch_with_options(
                 model(&self.library, self.apps.as_deref(), self.wol.as_ref()),
                 mesh,
                 cfg!(all(
                     feature = "switch-usb-probe",
                     any(test, target_os = "horizon")
                 )),
+                self.library.settings.global.show_developer_options,
             );
             let can_scan = self.network.is_some() || self.discovery.is_some();
             #[cfg(feature = "switch-usb-probe")]

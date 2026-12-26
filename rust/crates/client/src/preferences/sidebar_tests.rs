@@ -94,7 +94,7 @@ fn every_saved_host_and_root_tab_stays_reachable_from_video() {
 
 #[test]
 fn connection_tabs_match_the_real_settings_forms_with_or_without_mesh() {
-    let fixture = Test::new("sidebar-form-order");
+    let mut fixture = Test::new("sidebar-form-order");
     let model = artemis_host_ui::Model {
         hosts: &fixture.lib.hosts,
         profiles: &fixture.lib.profiles,
@@ -102,15 +102,27 @@ fn connection_tabs_match_the_real_settings_forms_with_or_without_mesh() {
         wol: None,
         show_web_config: false,
     };
-    for mesh in [false, true] {
+    for (mesh, developer) in [(false, false), (false, true), (true, false), (true, true)] {
+        fixture.lib.settings.global.show_developer_options = developer;
         let caps = Capabilities {
             netbird: mesh,
             ..Default::default()
         };
         let mut menu = Preferences::settings_with(&fixture.lib, caps, "en-US").unwrap();
         let mut browser = artemis_host_ui::Browser::default();
-        browser.prepare_switch_with_usb(model, mesh, cfg!(feature = "switch-usb-probe"));
+        browser.prepare_switch_with_options(
+            model,
+            mesh,
+            cfg!(feature = "switch-usb-probe"),
+            developer,
+        );
         let tabs = browser.display(model, "").tabs;
+        assert_eq!(tabs.iter().any(|s| s == "Developer Options"), developer);
+        assert_eq!(tabs.iter().any(|s| s == "Mesh Network"), mesh);
+        assert_eq!(
+            tabs.iter().any(|s| s == "Aria Link"),
+            cfg!(feature = "switch-usb-probe")
+        );
         let range = browser.switch_settings_tabs().unwrap();
         let order = browser.switch_settings_order();
         assert_eq!(range.len(), menu.display().tabs.len());
@@ -120,6 +132,71 @@ fn connection_tabs_match_the_real_settings_forms_with_or_without_mesh() {
             let form = menu.display();
             assert_eq!(tabs[index], form.tabs[form.tab]);
         }
+    }
+}
+
+#[test]
+fn developer_visibility_tracks_saved_settings_without_moving_the_open_draft() {
+    let fixture = Test::new("sidebar-developer");
+    let mut ui = shell(&fixture, 1);
+    let home = fixture.lib.home();
+    let visible = |tabs: &[String]| tabs.iter().any(|s| s == "Developer Options");
+    assert!(!visible(&ui.graphical_page().tabs));
+    let link = ui.browser().switch_aria_link_tab();
+    for (before, save) in [(false, false), (false, true), (true, false), (true, true)] {
+        let root = ui.graphical_page();
+        assert_eq!(visible(&root.tabs), before);
+        let mut menu = Preferences::settings(ui.library_mut()).unwrap();
+        menu.menu.select_tab(3);
+        let mut sidebar = Sidebar::new(&ui);
+        let page = sidebar.display(&menu);
+        assert_eq!(page.tabs, root.tabs);
+        assert_eq!(page.tabs[page.tab], "General");
+        for _ in 0..page.rows.len() {
+            if menu.menu.focused_field() == Some(Field::ShowDeveloperOptions) {
+                break;
+            }
+            menu.dispatch(Command::Down, ui.library_mut(), home, &mut Native)
+                .unwrap();
+        }
+        assert_eq!(menu.menu.focused_field(), Some(Field::ShowDeveloperOptions));
+        assert_eq!(
+            menu.touch(Action::Buttons(A), ui.library_mut(), home)
+                .unwrap(),
+            Outcome::Stay
+        );
+        assert_eq!(sidebar.display(&menu).tabs, root.tabs);
+        assert_eq!(
+            ui.library_mut().settings.global.show_developer_options,
+            before
+        );
+        if save {
+            assert_eq!(
+                menu.touch(Action::Buttons(PLUS), ui.library_mut(), home)
+                    .unwrap(),
+                Outcome::Saved(vec![])
+            );
+        } else {
+            assert_eq!(
+                menu.touch(Action::Back, ui.library_mut(), home).unwrap(),
+                Outcome::Stay
+            );
+            assert_eq!(
+                menu.touch(Action::Buttons(1 << 11), ui.library_mut(), home)
+                    .unwrap(),
+                Outcome::Close
+            );
+        }
+        let expected = if save { !before } else { before };
+        let updated = ui.graphical_page();
+        assert_eq!(visible(&updated.tabs), expected);
+        assert_eq!(
+            Settings::load(home).unwrap().global.show_developer_options,
+            expected
+        );
+        assert_eq!(ui.browser().switch_aria_link_tab(), link);
+        let reopened = Preferences::settings(ui.library_mut()).unwrap();
+        assert_eq!(Sidebar::new(&ui).display(&reopened).tabs, updated.tabs);
     }
 }
 

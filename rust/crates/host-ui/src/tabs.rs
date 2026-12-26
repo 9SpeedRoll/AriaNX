@@ -18,16 +18,18 @@ pub(crate) struct MainTabs {
     hosts: usize,
     mesh: bool,
     aria_link: bool,
+    developer: bool,
 }
 
 impl MainTabs {
-    fn new(model: Model<'_>, mesh: bool, aria_link: bool) -> Self {
+    fn new(model: Model<'_>, mesh: bool, aria_link: bool, developer: bool) -> Self {
         let hosts = model.hosts.list();
         Self {
             favorites: hosts.iter().any(|h| !h.favorites.is_empty()),
             hosts: hosts.len(),
             mesh,
             aria_link,
+            developer,
         }
     }
 
@@ -38,7 +40,7 @@ impl MainTabs {
             .chain((0..self.hosts).map(Tab::Host))
             .chain([Tab::Add])
             .chain(self.aria_link.then_some(Tab::AriaLink))
-            // Keep form indices in artemis_ui::Page::available order. Only
+            // Keep form indices in artemis_ui::Page::visible order. Only
             // the graphical sidebar groups Mesh with the other connections.
             .chain(self.mesh.then_some(Tab::Settings(4, "Mesh Network")))
             .chain([
@@ -46,8 +48,11 @@ impl MainTabs {
                 Tab::Settings(1, "Controls & Input"),
                 Tab::Settings(2, "Performance"),
                 Tab::Settings(3, "General"),
-                Tab::Settings(4 + usize::from(self.mesh), "Developer Options"),
             ])
+            .chain(self.developer.then_some(Tab::Settings(
+                4 + usize::from(self.mesh),
+                "Developer Options",
+            )))
             .chain([Tab::About])
     }
 
@@ -69,8 +74,19 @@ impl Browser {
     }
 
     pub fn prepare_switch_with_usb(&mut self, model: Model<'_>, mesh: bool, aria_link: bool) {
+        self.prepare_switch_with_options(model, mesh, aria_link, false);
+    }
+
+    /// Use the committed visibility setting for the browser and its settings sidebar.
+    pub fn prepare_switch_with_options(
+        &mut self,
+        model: Model<'_>,
+        mesh: bool,
+        aria_link: bool,
+        developer: bool,
+    ) {
         self.switch_picker = true;
-        let tabs = MainTabs::new(model, mesh, aria_link);
+        let tabs = MainTabs::new(model, mesh, aria_link, developer);
         let choose_host = self.page == Page::Hosts
             || (self.page == Page::HostOptions && self.host >= tabs.hosts)
             || (self.page == Page::Favorites && !tabs.favorites);
@@ -141,7 +157,7 @@ impl Browser {
         index: usize,
         model: Model<'_>,
     ) -> Option<Effect> {
-        if tabs != MainTabs::new(model, tabs.mesh, tabs.aria_link) {
+        if tabs != MainTabs::new(model, tabs.mesh, tabs.aria_link, tabs.developer) {
             self.notice = "Host, app or profile changed. Please choose again.";
             return None;
         }

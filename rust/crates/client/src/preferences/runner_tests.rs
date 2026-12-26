@@ -104,9 +104,12 @@ impl Surface for FakeWindow {
 
 fn developer_settings(lib: &Library) -> Preferences {
     let mut menu = Preferences::settings(lib).unwrap();
-    let tab = artemis_ui::Page::available(lib.mesh.capabilities())
-        .position(|p| p == artemis_ui::Page::Developer)
-        .unwrap();
+    let tab = artemis_ui::Page::visible(
+        lib.mesh.capabilities(),
+        lib.settings.global.show_developer_options,
+    )
+    .position(|p| p == artemis_ui::Page::Developer)
+    .unwrap();
     menu.menu_mut().select_tab(tab);
     menu
 }
@@ -141,7 +144,8 @@ fn aria_link_uses_the_unsaved_theme_and_returns_to_the_same_draft() {
 #[cfg(feature = "switch-usb-probe")]
 #[test]
 fn usb_link_returns_to_settings_except_on_applet_exit() {
-    let fixture = Test::new("usb-link");
+    let mut fixture = Test::new("usb-link");
+    fixture.lib.settings.global.show_developer_options = true;
     let menu = developer_settings(&fixture.lib);
     assert!(menu.render().contains("Test USB display link"));
     for (action, keep_running) in [
@@ -332,6 +336,7 @@ fn countdown_keeps_one_deadline_and_allows_app_exit() {
 #[test]
 fn recording_uses_commit_and_review_stays_local() {
     let mut fixture = Test::new("logging-ui");
+    fixture.lib.settings.global.show_developer_options = true;
     let mut logging = Logging::open(&fixture.lib).unwrap();
     for save in [false, true] {
         let mut menu = developer_settings(&fixture.lib);

@@ -72,13 +72,17 @@ fn switch_main_tabs_route_hosts_and_settings_by_index_not_text() {
     use artemis_display::Action;
     let mut f = Fixture::new();
     let mut browser = Browser::default();
-    for (mesh, usb) in [(false, false), (true, false), (false, true), (true, true)] {
+    for (mesh, usb, developer) in (0..8).map(|i| (i & 1 != 0, i & 2 != 0, i & 4 != 0)) {
         let m = Model {
             apps: None,
             ..f.model()
         };
         browser.saved(0);
-        browser.prepare_switch_with_usb(m, mesh, usb);
+        if developer {
+            browser.prepare_switch_with_options(m, mesh, usb, true);
+        } else {
+            browser.prepare_switch_with_usb(m, mesh, usb);
+        }
         let screen = browser.display(m, "");
         let mut labels = vec!["Home[H", "Studio", "Add host"];
         if usb {
@@ -87,14 +91,11 @@ fn switch_main_tabs_route_hosts_and_settings_by_index_not_text() {
         if mesh {
             labels.push("Mesh Network");
         }
-        labels.extend([
-            "Video",
-            "Controls & Input",
-            "Performance",
-            "General",
-            "Developer Options",
-            "About",
-        ]);
+        labels.extend(["Video", "Controls & Input", "Performance", "General"]);
+        if developer {
+            labels.push("Developer Options");
+        }
+        labels.push("About");
         assert_eq!(screen.tabs, labels);
         assert_eq!(screen.sidebar_separator, Some(2));
         assert_eq!(screen.tab, 0);
@@ -121,11 +122,14 @@ fn switch_main_tabs_route_hosts_and_settings_by_index_not_text() {
         }
         let settings = 3 + usize::from(usb)..screen.tabs.len() - 1;
         assert_eq!(browser.switch_settings_tabs(), Some(settings.clone()));
-        let expected = if mesh {
-            vec![4, 0, 1, 2, 3, 5]
+        let mut expected = if mesh {
+            vec![4, 0, 1, 2, 3]
         } else {
-            vec![0, 1, 2, 3, 4]
+            vec![0, 1, 2, 3]
         };
+        if developer {
+            expected.push(4 + usize::from(mesh));
+        }
         assert_eq!(browser.switch_settings_order(), expected);
         for (index, form) in settings.zip(expected) {
             assert_eq!(
