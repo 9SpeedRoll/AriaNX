@@ -19,6 +19,7 @@ unsigned ar_video_wait_stage(void) {
 #include <stdio.h>
 
 void art_buffer_unref(AVBufferRef **ref);
+void art_retire_buffer(AVBufferRef **ref);
 
 #define TRACE_PATH "sdmc:/Artemis-render-trace.log"
 static bool trace_enabled;
@@ -552,8 +553,8 @@ static bool retire_slot(Video *v, Submission *s) {
         s->layer = NULL;
         s->source = NULL;
         trace_line("retire_slot freeing held v=%p held=%p", v, s->held);
-        art_buffer_unref(&s->held);
-        trace_line("retire_slot held freed v=%p", v);
+        art_retire_buffer(&s->held);
+        trace_line("retire_slot held retired v=%p", v);
     }
     return true;
 }

@@ -51,15 +51,50 @@ static enum AVPixelFormat select_format(AVCodecContext *ctx, const enum AVPixelF
 // final releases with codec calls across generations, never with GPU waits.
 #ifdef ARTEMIS_NVTEGRA
 #include <switch/kernel/mutex.h>
+#include <stdbool.h>
+#include <stdatomic.h>
 static Mutex codec_mutex;
 static void codec_lock(void) { mutexLock(&codec_mutex); }
 static void codec_unlock(void) { mutexUnlock(&codec_mutex); }
+
+// A hardware send can hold codec_mutex through the NVDEC wait. Accept at
+// most one release of each kind during that call. NULL is closed, &open_slot
+// is available, any other value is an owned reference. Closing and taking
+// are one exchange, so even the last send cannot strand a late publication.
+typedef _Atomic(void *) ReleaseSlot;
+static char open_slot;
+static ReleaseSlot retired_buffer, retired_frame;
+
+static bool offer_release(ReleaseSlot *slot, void *ref) {
+    // Keep the idle path read-only. A send starting just after this check
+    // can still take the ordinary synchronous path.
+    if (atomic_load_explicit(slot, memory_order_relaxed) != &open_slot) return false;
+    void *expected = &open_slot;
+    return atomic_compare_exchange_strong_explicit(slot, &expected, ref,
+                                                    memory_order_release, memory_order_relaxed);
+}
+
+static void *close_release(ReleaseSlot *slot) {
+    void *ref = atomic_exchange_explicit(slot, NULL, memory_order_acquire);
+    return ref == &open_slot ? NULL : ref;
+}
 
 void art_buffer_unref(AVBufferRef **ref) {
     if (!*ref) return;
     codec_lock();
     av_buffer_unref(ref);
     codec_unlock();
+}
+
+// Only the renderer's completed GPU slot may transfer its surface reference.
+// Cache, pool, rollback and destruction calls keep art_buffer_unref.
+void art_retire_buffer(AVBufferRef **ref) {
+    if (!*ref) return;
+    if (offer_release(&retired_buffer, *ref)) {
+        *ref = NULL;
+        return;
+    }
+    art_buffer_unref(ref);
 }
 #else
 static void codec_lock(void) {}
@@ -68,6 +103,12 @@ static void codec_unlock(void) {}
 
 void art_frame_free(AVFrame **frame) {
     if (!*frame) return;
+#ifdef ARTEMIS_NVTEGRA
+    if ((*frame)->format == AV_PIX_FMT_NVTEGRA && offer_release(&retired_frame, *frame)) {
+        *frame = NULL;
+        return;
+    }
+#endif
     codec_lock();
     av_frame_free(frame);
     codec_unlock();
@@ -272,6 +313,12 @@ int art_send(Decoder *d, const uint8_t *data, int len, int64_t pts) {
         pkt->pts = pts;
     }
     codec_lock();
+#ifdef ARTEMIS_NVTEGRA
+    if (d->requested == AV_PIX_FMT_NVTEGRA) {
+        atomic_store(&retired_buffer, &open_slot);
+        atomic_store(&retired_frame, &open_slot);
+    }
+#endif
 #ifdef ARTEMIS_NVDEC_PROBE
     nv_current = &d->nv;
     nv_begin(nv_current);
@@ -280,6 +327,15 @@ int art_send(Decoder *d, const uint8_t *data, int len, int64_t pts) {
 #ifdef ARTEMIS_NVDEC_PROBE
     nv_send_done(nv_current, ret);
     nv_current = NULL;
+#endif
+#ifdef ARTEMIS_NVTEGRA
+    if (d->requested == AV_PIX_FMT_NVTEGRA) {
+        // Drain before unlocking on success, EAGAIN, error and end of stream.
+        AVBufferRef *buffer = close_release(&retired_buffer);
+        AVFrame *frame = close_release(&retired_frame);
+        if (buffer) av_buffer_unref(&buffer);
+        if (frame) av_frame_free(&frame);
+    }
 #endif
     codec_unlock();
     av_packet_unref(pkt);
