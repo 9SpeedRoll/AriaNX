@@ -495,6 +495,12 @@ pub fn play(
 ) -> Result<End> {
     let _lifecycle = crate::lifecycle::Playback::begin();
     let input_only = input_window.is_some();
+    // Label the actual stream endpoint. The cable alone says nothing about
+    // which saved PC or transport was selected.
+    #[cfg(feature = "switch-usb-probe")]
+    let usb_route = host.uses_usb();
+    #[cfg(not(feature = "switch-usb-probe"))]
+    let usb_route = false;
     let profile = preferences.profile.clone();
     let mut settings = if test.is_some() {
         None
@@ -547,7 +553,7 @@ pub fn play(
     let diagnostic_log = logging.filter(|l| !input_only && l.enabled());
     let measuring = diagnostic_log.is_some();
     #[cfg(feature = "switch-tailscale")]
-    let builtin = library.mesh.tailscale_monitor();
+    let builtin = library.mesh.tailscale_monitor().filter(|_| !usb_route);
     let cpu_label = diagnostic_log.map(|_| std::sync::Arc::new(std::sync::Mutex::new(None)));
     unsafe extern "C" {
         fn ariaEnableTiming(enabled: u32);
@@ -659,8 +665,13 @@ pub fn play(
         probe: Default::default(),
         layer: Layer::default(),
     };
+    video.hud.usb_route = usb_route;
+    if usb_route {
+        video.hud.route = Some("Aria Link | Direct USB".into());
+    }
     let address = host.address().host();
-    let sysmodule = library.mesh.status().active_provider.is_none()
+    let sysmodule = !usb_route
+        && library.mesh.status().active_provider.is_none()
         && (address
             .parse::<std::net::Ipv4Addr>()
             .is_ok_and(|ip| matches!(ip.octets(), [100, 64..=127, _, _]))

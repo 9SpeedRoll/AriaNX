@@ -123,10 +123,15 @@ enum TouchMode {
     Confirmation,
     Pin,
     Verifying,
+    Link(bool),
 }
 
 impl Page {
     fn touch_mode(&self) -> TouchMode {
+        if let Some(link) = &self.link {
+            // A touch started on a waiting screen cannot connect a new PC.
+            return TouchMode::Link(link.phase == crate::LinkPhase::Ready);
+        }
         match &self.pairing {
             Some(pairing) if pairing.pin.is_empty() => TouchMode::Verifying,
             Some(_) => TouchMode::Pin,

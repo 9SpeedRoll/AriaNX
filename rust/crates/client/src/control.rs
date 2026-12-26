@@ -466,6 +466,18 @@ impl<T: Transport> Connected<T> {
     pub fn address(&self) -> &Address {
         &self.endpoint.address
     }
+    #[cfg(all(
+        feature = "switch-usb-probe",
+        target_os = "horizon",
+        feature = "switch-media"
+    ))]
+    pub(crate) fn uses_usb(&self) -> bool {
+        self.endpoint
+            .direct_path
+            .as_ref()
+            .is_some_and(|p| p.is_usb())
+    }
+
     #[cfg(all(feature = "switch-usb-probe", feature = "native-stream"))]
     pub(crate) fn usb_detached(&self) -> bool {
         self.endpoint

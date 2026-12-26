@@ -5,6 +5,7 @@ use crate::{
     Art, Frame, Layout, Page, Pairing, Row,
 };
 use qrcodegen::QrCode;
+pub(crate) mod link;
 
 // Logical sizes at 1280 x 720. See rust/DESIGN.md for the pinned reference.
 const TITLE: usize = 28;
@@ -186,10 +187,29 @@ impl Renderer {
             }
             return;
         }
+        if let Some(link) = &page.link {
+            self.draw_link(f, page, link);
+            return;
+        }
         self.draw_background(f, page, reserve);
         if let Some(pairing) = &page.pairing {
             self.pairing(f, pairing);
         }
+    }
+
+    fn draw_header(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
+        f.fill(Rect(0, 0, 1280, 720), self.palette.surface);
+        f.image(HEADER_ICON, header_icon(f.mode));
+        self.text.draw(
+            f,
+            Rect(124, 8, 1106 - reserve.min(1105), 74),
+            &page.title,
+            TITLE,
+            self.palette.text,
+        );
+        f.fill(Rect(40, 88, 1200, 2), self.palette.text);
+        f.fill(Rect(40, 646, 1200, 2), self.palette.text);
+        crate::hints::draw(&mut self.text, f, page);
     }
 
     fn draw_background(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
@@ -237,18 +257,7 @@ impl Renderer {
             }
             crate::hints::draw(&mut self.text, f, page);
         } else {
-            f.fill(Rect(0, 0, 1280, 720), self.palette.surface);
-            f.image(HEADER_ICON, header_icon(f.mode));
-            self.text.draw(
-                f,
-                Rect(124, 8, 1106 - reserve.min(1105), 74),
-                &page.title,
-                TITLE,
-                self.palette.text,
-            );
-            f.fill(Rect(40, 88, 1200, 2), self.palette.text);
-            f.fill(Rect(40, 646, 1200, 2), self.palette.text);
-            crate::hints::draw(&mut self.text, f, page);
+            self.draw_header(f, page, reserve);
             if page.tabs_visible() {
                 f.fill(Rect(0, 90, SIDEBAR_WIDTH, 556), self.palette.sidebar);
                 if let Some(p) = page.tab_scroll() {

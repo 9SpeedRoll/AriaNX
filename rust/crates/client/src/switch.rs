@@ -78,7 +78,12 @@ impl Window {
         self.present(page, true, None)
     }
 
-    fn present(&mut self, page: &Page, cancel_touch: bool, debug: Option<&mut DebugView>) -> bool {
+    pub(crate) fn present(
+        &mut self,
+        page: &Page,
+        cancel_touch: bool,
+        debug: Option<&mut DebugView>,
+    ) -> bool {
         self.1.room = Room::new(page);
         if let Some(display) = &mut self.0 {
             if cancel_touch {

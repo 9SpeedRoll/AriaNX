@@ -136,7 +136,7 @@ fn usb_link_returns_to_settings_except_on_applet_exit() {
             usb_probe::drive(&fixture.lib, &mut bulk_screen, || values) != usb_probe::Next::Exit,
             keep_running
         );
-        assert_eq!(bulk_screen.frames, ["USB bulk probe"]);
+        assert_eq!(bulk_screen.frames, ["Aria Link"]);
     }
 }
 
@@ -693,6 +693,39 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
     assert_eq!(err.to_string(), "restart notice");
     assert!(fixture.lib.mesh.status().status.is_some());
     assert!(w.graphics);
+}
+
+#[cfg(feature = "switch-usb-probe")]
+#[test]
+fn link_details_and_console_respect_swapped_buttons() {
+    let mut fixture = Test::new("usb-details");
+    fixture.lib.settings.stream.swap_ui_ab = true;
+    fixture.lib.settings.stream.swap_ui_xy = true;
+    let mut ready = [0; 16];
+    ready[0] = 5;
+    ready[5] = 48589;
+    ready[15] = 1;
+    let mut screen = FakeWindow::new([Action::Buttons(8), Action::Buttons(2)]);
+    screen.graphics = false;
+    assert_eq!(
+        usb_probe::drive(&fixture.lib, &mut screen, || ready),
+        usb_probe::Next::Connect
+    );
+    assert_eq!(screen.writes.get(), 2);
+    let mut stop = FakeWindow::new([Action::Buttons(1)]);
+    assert_eq!(
+        usb_probe::drive(&fixture.lib, &mut stop, || ready),
+        usb_probe::Next::Stop
+    );
+    for (field, value) in [(6, 0x828c), (14, 1), (14, 2)] {
+        let mut failed = ready;
+        failed[field] = value;
+        let mut screen = FakeWindow::new([Action::Activate(0)]);
+        assert_eq!(
+            usb_probe::drive(&fixture.lib, &mut screen, || failed),
+            usb_probe::Next::Stop
+        );
+    }
 }
 
 #[cfg(feature = "switch-usb-probe")]

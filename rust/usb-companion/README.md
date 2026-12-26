@@ -9,6 +9,14 @@
 3. Wait for **USB link ready** in Aria Link. Select **Connect to PC** on the Switch. A saved PC can reuse its pairing after certificate verification. For a new PC, enter the PIN shown on the Switch in the host's pairing interface.
 4. Choose **Connect** in AriaNX, select an app or Desktop and start streaming. Keep Aria Link open. End the stream before choosing **Pause** or disconnecting the cable.
 
+### Check a live connection
+
+Starting with Alpha 19 test 4, the Switch shows the USB connection, companion status and host port together. Select **Details** for transfer counters and the USB state. **Stop USB** closes the link.
+
+Once video starts, the Windows app shows elapsed time, transfer rates and peaks for the last 30 samples. The rates include Aria Link framing and all traffic in each direction. They can differ from the video bitrate you selected. When video stops, the setup screen returns.
+
+The Switch performance overlay identifies an active USB stream. **RTT** measures the control round trip through the USB link and local forwarding. **Host proc avg** measures the average time the host reports spending on frames. They measure different work. **N/A** means that measurement is unavailable.
+
 Direct USB bulk uses WinUSB and the local streaming service. The PC still handles capture and encoding. Pairing and certificate verification stay in AriaNX. The connection does not require a USB network adapter, DHCP or a new IP address. The stock dock's USB accessory ports cannot provide this direct connection. Use the normal Ethernet or Wi-Fi path when docked.
 
 Aria Link checks Rubylight's `port` in `%PROGRAMDATA%\Butterpollo\config\sunshine.conf` and verifies the local host's `/serverinfo` response. If unavailable it tries the standard port `47989`. To use a specific port exclusively, run `.\aria-link.exe --port=48589` with your host's HTTP port. The app retries automatically when no host is available.
@@ -22,7 +30,7 @@ Aria Link checks Rubylight's `port` in `%PROGRAMDATA%\Butterpollo\config\sunshin
 
 ### Private first-time setup test
 
-Alpha 19 test 3 supports a second copy of the same NRO at exactly `sdmc:/switch/AriaNX-USB-Test/AriaNX-USB-Test.nro`. Launch the copy directly from Sphaira. Before pairing, verify the **Aria Link test profile** notice and the empty host list. This copy uses its own host list and pairing credentials. Leave the normal `AriaNX` folder in place. The separate profile persists between launches.
+Starting with Alpha 19 test 3, you can install a second copy of the same NRO at exactly `sdmc:/switch/AriaNX-USB-Test/AriaNX-USB-Test.nro`. Launch the copy directly from Sphaira. Before pairing, verify the **Aria Link test profile** notice and the empty host list. This copy uses its own host list and pairing credentials. Leave the normal `AriaNX` folder in place. The separate profile persists between launches.
 
 ### Legacy Ethernet experiment
 

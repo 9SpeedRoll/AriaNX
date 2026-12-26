@@ -63,105 +63,174 @@ fn ncm_status_distinguishes_interface_failure_from_dhcp() {
     assert!(ncm_status(5, 3, 0).contains("No DHCP lease"));
 }
 
-pub(super) fn drive(
-    lib: &Library,
-    screen: &mut impl Surface,
-    snapshot: impl Fn() -> [u32; 16],
-) -> Next {
+fn bulk_page(lib: &Library, values: [u32; 16], elapsed: u64, details: bool) -> Page {
+    use artemis_display::{LinkPhase::*, LinkView};
+    let [state, errno, rx, tx, invalid, port, error, line, _, _, _, _, _, _, stopped, _] = values;
+    let (phase, instruction) = if error != 0 {
+        (
+            Failed,
+            format!(
+                "USB error {error:08X} at line {line}.\nUnplug the cable, then stop USB and retry."
+            ),
+        )
+    } else if stopped == 2 {
+        (
+            Stopped,
+            "The last USB session is still closing.\nUnplug the cable and wait a moment.".into(),
+        )
+    } else if stopped != 0 {
+        (
+            Stopped,
+            "Check the cable and stop USB.\nReopen Aria Link on the Switch to try again.".into(),
+        )
+    } else if port != 0 {
+        (
+            Ready,
+            "Keep Aria Link open while you stream.\nPair only if your PC asks for a PIN.".into(),
+        )
+    } else if errno != 0 {
+        (
+            Failed,
+            format!("Local socket error {errno}.\nStop other USB relays and retry."),
+        )
+    } else if invalid != 0 {
+        (
+            Failed,
+            "Check that both apps are the same version.\nClose other USB tools and try again."
+                .into(),
+        )
+    } else if state == 5 || tx != 0 {
+        (
+            Waiting,
+            "Open Aria Link on Windows and check that\nyour streaming host is running.".into(),
+        )
+    } else {
+        (Cable, "Use a USB-C data cable to connect directly\nto your PC, then open Aria Link on Windows.".into())
+    };
+    let stream = &lib.settings.stream;
+    let mut page = LinkView {
+        phase,
+        instruction,
+        port: port as u16,
+        details: details.then(|| {
+            format!(
+                "AriaNX Bulk Probe    1209:0002    WinUSB    State {state}\n\
+             Received {rx}    Sent {tx}    Invalid {invalid}\n\
+             Host port {port}    Socket error {errno}    Active {elapsed}s"
+            )
+        }),
+        swap_ab: stream.swap_ui_ab,
+        swap_xy: stream.swap_ui_xy,
+    }
+    .page();
+    page.borealis_grey = lib.settings.global.theme == artemis_settings::Theme::BorealisGrey;
+    page.switch_dark = lib.settings.global.theme == artemis_settings::Theme::SwitchDark;
+    page.aria = !page.borealis_grey && !page.switch_dark;
+    page
+}
+
+fn ncm_page(lib: &Library, values: [u32; 16], elapsed: u64) -> Page {
+    let [state, request, rx, tx, invalid, port, error, line, leased, stage, index, value, failures, resets, stopped, _] =
+        values;
+    let message = if error != 0 {
+        format!("USB error {error:08X} at line {line}. Unplug the cable and stop the test.")
+    } else if failures != 0 {
+        ncm_status(state, stage, failures).into()
+    } else if stopped == 2 {
+        "Previous USB test is still stopping. Unplug the cable.".into()
+    } else if stopped != 0 {
+        "USB test stopped after reset or disconnect. Go back to retry.".into()
+    } else if port != 0 {
+        format!("Unpaired host found at 192.168.247.2:{port}")
+    } else if leased != 0 {
+        "PC connected. Run aria-compare ncm on the PC.".into()
+    } else {
+        ncm_status(state, stage, failures).into()
+    };
+    let rows = [
+        "Stop test".to_owned(),
+        message,
+        "This test checks discovery only. It does not pair or stream.".into(),
+        format!("USB state {state}    NCM stage {stage}    Request {request:04X}"),
+        format!("Interface {index}    Value {value}    Missed SET_INTERFACE ACKs {failures}"),
+        format!("Received {rx}    Sent {tx}    Invalid {invalid}    Resets {resets}"),
+    ];
+    let mut page = Page::rows("USB display link", rows.iter().map(String::as_str));
+    page.borealis_grey = lib.settings.global.theme == artemis_settings::Theme::BorealisGrey;
+    page.switch_dark = lib.settings.global.theme == artemis_settings::Theme::SwitchDark;
     let back = if lib.settings.stream.swap_ui_ab {
         "A"
     } else {
         "B"
     };
+    page.footer = format!("{back} Stop USB    Page active {elapsed}s");
+    page
+}
+
+fn fallback(page: &Page) -> String {
+    let Some(link) = &page.link else {
+        return console_page(page);
+    };
+    let port = if link.port == 0 {
+        String::new()
+    } else {
+        format!("\nStreaming host port {}", link.port)
+    };
+    format!(
+        "{}\n{}\n{}{}\n\n{}\n\n{}",
+        page.title,
+        link.heading(),
+        link.instruction,
+        port,
+        link.details.as_deref().unwrap_or_default(),
+        page.footer
+    )
+}
+
+pub(super) fn drive(
+    lib: &Library,
+    screen: &mut impl Surface,
+    snapshot: impl Fn() -> [u32; 16],
+) -> Next {
     let started = std::time::Instant::now();
     let mut previous = None;
+    let mut details = false;
     let mut page = Page::rows("USB display link", ["Stop test"]);
     loop {
         let values = snapshot();
         let elapsed = started.elapsed().as_secs();
-        let ready = values[15] == 1 && values[5] != 0 && values[14] == 0 && values[6] == 0;
-        // A busy relay can change counters thousands of times per second.
-        let stamp = (ready, values[0], values[6], values[14], elapsed);
+        let bulk = values[15] == 1;
+        // The helper can change counters thousands of times per second.
+        // Only refresh visible counters, and at most once a second.
+        let stamp = (
+            values[0],
+            values[1],
+            values[3] != 0,
+            values[4] != 0,
+            values[5],
+            values[6],
+            values[14],
+            bulk,
+            details,
+            if details || !bulk { elapsed } else { 0 },
+        );
         if previous != Some(stamp) || screen.needs_resize() {
-            let [state, request, rx, tx, invalid, port, error, line, leased, stage, index, value, failures, resets, stopped, bulk] =
-                values;
-            let message = if error != 0 {
-                format!("USB error {error:08X} at line {line}. Unplug the cable and stop the test.")
-            } else if bulk == 0 && failures != 0 {
-                ncm_status(state, stage, failures).into()
-            } else if stopped == 2 {
-                "Previous USB test is still stopping. Unplug the cable.".into()
-            } else if stopped != 0 {
-                "USB test stopped after reset or disconnect. Go back to retry.".into()
-            } else if ready {
-                "Aria Link is ready. Verify the PC and pair with your usual PIN.".into()
-            } else if bulk != 0 && request != 0 {
-                format!("USB relay socket error {request}. Stop other relays and retry.")
-            } else if bulk != 0 && invalid != 0 {
-                "Link failed. Check the app versions and close other port relays.".into()
-            } else if bulk != 0 {
-                match (state, tx) {
-                    (_, 1..) => {
-                        "Waiting for Aria Link. Close the test tool and open the portable app."
-                    }
-                    (5, _) => "USB connected. Open Aria Link on the PC.",
-                    _ => "Connect the Switch directly to the host with a USB data cable.",
-                }
-                .to_owned()
-            } else if port != 0 {
-                format!("Unpaired host found at 192.168.247.2:{port}")
-            } else if leased != 0 {
-                "PC connected. Run aria-compare ncm on the PC.".into()
+            page = if bulk {
+                bulk_page(lib, values, elapsed, details)
             } else {
-                ncm_status(state, stage, failures).into()
+                ncm_page(lib, values, elapsed)
             };
-            let rows = if bulk != 0 {
-                [
-                    if ready {
-                        "Connect to PC".to_owned()
-                    } else {
-                        "Stop USB".to_owned()
-                    },
-                    message,
-                    "Keep Aria Link running while you stream. Back stops USB.".into(),
-                    format!("USB state {state}    AriaNX Bulk Probe    1209:0002"),
-                    if ready {
-                        format!("Streaming host HTTP port {port}")
-                    } else {
-                        "Windows uses WinUSB. Linux uses usbfs.".into()
-                    },
-                    format!("Received {rx}    Sent {tx}    Invalid {invalid}"),
-                ]
-            } else {
-                [
-                    "Stop test".to_owned(),
-                    message,
-                    "This test checks discovery only. It does not pair or stream.".into(),
-                    format!("USB state {state}    NCM stage {stage}    Request {request:04X}"),
-                    format!(
-                        "Interface {index}    Value {value}    Missed SET_INTERFACE ACKs {failures}"
-                    ),
-                    format!("Received {rx}    Sent {tx}    Invalid {invalid}    Resets {resets}"),
-                ]
-            };
-            let title = if ready {
-                "USB display link"
-            } else if bulk != 0 {
-                "USB bulk probe"
-            } else {
-                "USB display link"
-            };
-            page = Page::rows(title, rows.iter().map(String::as_str));
-            page.borealis_grey = lib.settings.global.theme == artemis_settings::Theme::BorealisGrey;
-            page.switch_dark = lib.settings.global.theme == artemis_settings::Theme::SwitchDark;
-            page.footer = format!("{back} Stop USB    Page active {elapsed}s");
             if !screen.show_page(&page)
-                && !screen.print_console(&format!("\x1b[2J\x1b[H{}\n", console_page(&page)))
+                && !screen.print_console(&format!("\x1b[2J\x1b[H{}\n", fallback(&page)))
             {
                 return Next::Exit;
             }
             previous = Some(stamp);
         }
+        let ready = page
+            .link
+            .as_ref()
+            .is_some_and(|v| v.phase == artemis_display::LinkPhase::Ready);
         match screen.next(&mut page) {
             Some(Action::Buttons(u64::MAX)) => return Next::Exit,
             Some(Action::Back) => return Next::Stop,
@@ -169,6 +238,8 @@ pub(super) fn drive(
             Some(Action::Buttons(keys)) => match physical_command(keys, lib) {
                 Command::Accept if ready => return Next::Connect,
                 Command::Back | Command::Save | Command::Accept => return Next::Stop,
+                // The standard X shortcut maps to Delete on a settings list.
+                Command::Delete if bulk => details = !details,
                 _ => std::thread::sleep(Duration::from_millis(8)),
             },
             _ => std::thread::sleep(Duration::from_millis(8)),

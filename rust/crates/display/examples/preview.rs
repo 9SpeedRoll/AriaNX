@@ -1,5 +1,7 @@
 //! Run offline with cargo run -p artemis-display --features box-art --example preview -- <output-dir>
-use artemis_display::{Art, Confirmation, Frame, Layout, Mode, Page, Pairing, Renderer, Row};
+use artemis_display::{
+    Art, Confirmation, Frame, Layout, LinkPhase, LinkView, Mode, Page, Pairing, Renderer, Row,
+};
 use std::{fs, io::BufWriter, path::PathBuf};
 
 // Synthetic 3:4 box art makes host and slot mix-ups visible without a server.
@@ -96,6 +98,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         };
         let mut frame = Frame::new(mode);
+        for (name, phase, instruction) in [
+            ("aria-ready", LinkPhase::Ready, "Keep Aria Link open while you stream.\nPair only if your PC asks for a PIN."),
+            ("aria-cable", LinkPhase::Cable, "Use a USB-C data cable to connect directly\nto your PC, then open Aria Link on Windows."),
+            ("aria-wait", LinkPhase::Waiting, "Open Aria Link on Windows and check that\nyour streaming host is running."),
+            ("aria-error", LinkPhase::Failed, "USB error 0000828C at line 230.\nUnplug the cable, then stop USB and retry."),
+        ] {
+            let mut link = LinkView {
+                phase, instruction: instruction.into(), port: 48589,
+                details: (phase == LinkPhase::Failed).then(|| "AriaNX Bulk Probe    1209:0002    WinUSB    State 4\nReceived 0    Sent 0    Invalid 0\nHost port 0    Socket error 0    Active 10s".into()),
+                swap_ab: false, swap_xy: false,
+            }.page();
+            renderer.draw(&mut frame, &link);
+            save(name, &frame)?;
+            if phase == LinkPhase::Ready {
+                link.aria = false;
+                link.borealis_grey = true;
+                renderer.draw(&mut frame, &link);
+                save("aria-grey", &frame)?;
+            }
+        }
         renderer.draw(&mut frame, &page);
         save("apps", &frame)?;
         renderer.draw(&mut frame, &favorites);

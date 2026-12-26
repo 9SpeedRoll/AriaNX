@@ -13,7 +13,10 @@ mod switch;
 pub use canvas::{Art, Frame};
 pub use input::{Action, Touch};
 pub use layout::LIST_SLOTS;
-pub use render::Renderer;
+pub use render::{
+    link::{LinkPhase, LinkView},
+    Renderer,
+};
 pub use scroll::Position as ScrollPosition;
 #[cfg(switch)]
 pub use switch::{Display, Error};
@@ -172,6 +175,7 @@ pub struct Page {
     pub window: Option<usize>,
     pub confirmation: Option<Confirmation>,
     pub pairing: Option<Pairing>,
+    pub link: Option<LinkView>,
     /// Only editor pages may opt into dragging progress tracks.
     pub slider_touch: bool,
     /// Enable the rightmost + Save hint as a touch target.
@@ -208,6 +212,7 @@ impl Page {
             window: None,
             confirmation: None,
             pairing: None,
+            link: None,
             slider_touch: false,
             save_touch: false,
             end_session_touch: false,

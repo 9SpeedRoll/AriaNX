@@ -313,6 +313,9 @@ impl Page {
         if self.scroll.is_some() {
             return None;
         }
+        if let Some(link) = &self.link {
+            return link.hit(x, y);
+        }
         if let Some(pairing) = &self.pairing {
             let (_, cancel) = pairing.bounds();
             return cancel.contains(x, y).then_some(Action::Back);
