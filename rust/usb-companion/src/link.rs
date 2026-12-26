@@ -39,7 +39,7 @@ impl State {
             ),
             Self::NoCable => (
                 "Waiting for your Switch",
-                "Connect a USB data cable to this PC first. On your Switch, open Settings → Developer Options → Test USB display link.",
+                "Connect your Switch to this PC with a USB data cable, then select Aria Link below Add Host on the Switch.",
             ),
             Self::NoHost => (
                 "Start the streaming host",
@@ -47,7 +47,7 @@ impl State {
             ),
             Self::Waiting => (
                 "Connecting over USB",
-                "Keep Test USB display link open on your Switch. Close any other USB test tools.",
+                "Keep Aria Link open on your Switch. Close any other USB test tools.",
             ),
             Self::Ready => (
                 "USB link ready",
@@ -75,7 +75,7 @@ impl State {
             ),
             Self::SocketError | Self::AdapterError => (
                 "USB connection interrupted",
-                "Close other USB tools. With the cable connected, reopen Test USB display link on your Switch.",
+                "Close other USB tools. With the cable connected, reopen Aria Link on your Switch.",
             ),
         }
     }

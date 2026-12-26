@@ -418,7 +418,7 @@ mod tests {
                 std::io::stdout().flush().unwrap();
                 let _ = std::io::stdin().read(&mut [0]);
             }
-            "unplugged" => eprintln!("STOP | No probe detected. Open Test USB display link"),
+            "unplugged" => eprintln!("STOP | No probe detected. Open Aria Link on your Switch"),
             "driver" => eprintln!("STOP | Current driver: None. See README for WinUSB setup."),
             "error" => eprintln!("STOP | Cannot open probe."),
             _ => panic!("unknown scenario"),

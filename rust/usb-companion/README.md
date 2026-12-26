@@ -13,7 +13,7 @@
 
 Starting with Alpha 19 test 4, the Switch shows the USB connection, companion status and host port together. Select **Details** for transfer counters and the USB state. **Stop USB** closes the link.
 
-Once video starts, the Windows app shows elapsed time, transfer rates and peaks for the last 30 samples. The rates include Aria Link framing and all traffic in each direction. They can differ from the video bitrate you selected. When video stops, the setup screen returns.
+Once video starts, the Windows app shows elapsed time, transfer rates and peaks for the last 30 samples. When video stops, the setup screen returns.
 
 The Switch performance overlay identifies an active USB stream. **RTT** measures the control round trip through the USB link and local forwarding. **Host proc avg** measures the average time the host reports spending on frames. They measure different work. **N/A** means that measurement is unavailable.
 

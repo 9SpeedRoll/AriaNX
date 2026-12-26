@@ -397,8 +397,6 @@ impl Render for LinkView {
                                         .child(div().aria_caption().flex_1().child(
                                             if self.legacy {
                                                 "Discovery only. No pairing or sign-in."
-                                            } else if live {
-                                                "USB rates include link framing."
                                             } else {
                                                 "Keep Aria Link open while streaming."
                                             },
