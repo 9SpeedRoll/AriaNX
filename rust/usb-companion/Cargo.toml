@@ -17,3 +17,8 @@ getrandom = "0.3"
 
 [profile.dev]
 debug = 0
+
+# GPUI's debug renderer reads HLSL from the build machine's Cargo registry.
+# Embed compiled shaders even when sharing a development build with another PC.
+[profile.dev.package.gpui_ce_windows]
+debug-assertions = false

@@ -1,4 +1,5 @@
 #include "ncm.h"
+#include "bulk.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -181,7 +182,38 @@ static void test_ncm(void) {
     puts("USB descriptors and single/multiple datagram NTB16 passed");
 }
 
+void test_control(void);
+
+static void test_bulk(void) {
+    uint8_t d[35];
+    for (unsigned packet = 64; packet <= 1024; packet = packet == 64 ? 512 : packet * 2) {
+        size_t n = bulk_descriptors(d, packet);
+        assert(n == (packet == 1024 ? 35u : 23u));
+        assert(!memcmp(d, (uint8_t[]){9,4,0,0,2,255,65,1,0}, 9));
+        unsigned step = packet == 1024 ? 13 : 7;
+        for (unsigned i = 0; i < 2; ++i) {
+            uint8_t *ep = d + 9 + step * i;
+            assert(ep[0] == 7 && ep[1] == 5 && ep[2] == (i ? 0x81 : 1) && ep[3] == 2);
+            assert((unsigned)(ep[4] | ep[5] << 8) == packet);
+            if (packet == 1024) assert(ep[7] == 6 && ep[8] == 48);
+        }
+    }
+    uint8_t ping[33] = "ARIAUSB1PING0123456789abcdefghij", pong[32];
+    assert(!bulk_reply(ping, 31, pong) && !bulk_reply(ping, 33, pong));
+    assert(bulk_reply(ping, 32, pong));
+    assert(!memcmp(pong, "ARIAUSB1PONG0123456789abcdefghij", 32));
+    assert(!bulk_reply(pong, 32, ping));
+    puts("USB bulk descriptors, packet length, magic and echo passed");
+}
+
 int main(void) {
+    test_bulk();
+    assert(resume_after_reset(1, false, false));
+    assert(resume_after_reset(2, false, false));
+    assert(!resume_after_reset(3, false, false));
+    assert(!resume_after_reset(1, true, false));
+    assert(!resume_after_reset(1, false, true));
+    test_control();
     test_ncm();
     test_link();
     return 0;

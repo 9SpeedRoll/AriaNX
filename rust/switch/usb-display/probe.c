@@ -11,7 +11,7 @@
     do {                                                                                           \
         Result result_ = (call);                                                                   \
         if (R_FAILED(result_)) {                                                                   \
-            atomic_store(&failed_line, __LINE__);                                                  \
+            if (!atomic_load(&failed_line)) atomic_store(&failed_line, __LINE__);                  \
             return result_;                                                                        \
         }                                                                                          \
     } while (0)
@@ -22,6 +22,8 @@ static UsbDsInterface *comm, *data;
 static UsbDsEndpoint *in, *out, *notify;
 static UEvent stop;
 static atomic_uint state, setup, received, sent, bad, port, error, failed_line, leased, negotiated;
+static atomic_uint setup_index, setup_value, status_failures;
+static atomic_uint resets, stopped;
 static Link link_state;
 static u32 input_size;
 static u16 sequence;
@@ -63,88 +65,7 @@ static Result configure(void) {
     return usbDsEnable();
 }
 
-static Result stage(UsbDsInterface *iface, bool send, size_t n) {
-    Event *done = send ? &iface->CtrlInCompletionEvent : &iface->CtrlOutCompletionEvent;
-    u32 id, actual;
-    eventClear(done);
-    TRY(send ? usbDsInterface_CtrlInPostBufferAsync(iface, ctrl, n, &id)
-             : usbDsInterface_CtrlOutPostBufferAsync(iface, ctrl, n, &id));
-    TRY(eventWait(done, 250000000));
-    eventClear(done);
-    UsbDsReportData reports;
-    TRY(send ? usbDsInterface_GetCtrlInReportData(iface, &reports)
-             : usbDsInterface_GetCtrlOutReportData(iface, &reports));
-    TRY(usbDsParseReportData(&reports, id, NULL, &actual));
-    return actual == n ? 0 : BAD_TRANSFER;
-}
-
-static Result control(UsbDsInterface *iface) {
-    struct usb_control_setup s;
-    eventClear(&iface->SetupEvent);
-    TRY(usbDsInterface_GetSetupPacket(iface, &s, sizeof s));
-    unsigned request = s.bmRequestType * 256u + s.bRequest;
-    atomic_store(&setup, request);
-    if (s.wIndex != iface->interface_index)
-        return usbDsInterface_StallCtrl(iface);
-    size_t n = 0;
-    memset(ctrl, 0, 32);
-    if (request == 0x8100 && s.wLength == 2)
-        n = 2;
-    else if (request == 0x810a && s.wLength == 1) {
-        ctrl[0] = iface == data ? alt : 0;
-        n = 1;
-    } else if (request == 0x010b && !s.wLength && s.wValue <= (iface == data)) {
-        if (iface == data) {
-            alt = (u8)s.wValue;
-            announce = alt != 0;
-        }
-        return stage(iface, true, 0);
-    } else if (iface == comm) {
-        switch (request) {
-        case 0xa180: // GET_NTB_PARAMETERS
-            memcpy(ctrl, parameters, sizeof parameters);
-            n = sizeof parameters;
-            atomic_store(&negotiated, 1);
-            break;
-        case 0xa183:
-        case 0xa189:
-            n = 2;
-            break; // NTB16, no CRC
-        case 0xa185:
-            memcpy(ctrl, &input_size, 4);
-            n = 4;
-            break;
-        case 0x2186: { // SET_NTB_INPUT_SIZE
-            if (s.wLength != 4 || s.wValue)
-                break;
-            TRY(stage(iface, false, 4));
-            u32 requested;
-            memcpy(&requested, ctrl, 4);
-            if (requested < 2048 || requested > NTB_SIZE)
-                break;
-            input_size = requested;
-            atomic_store(&negotiated, 2);
-            announce = true;
-            return stage(iface, true, 0);
-        }
-        case 0x2184:
-        case 0x218a:
-            if (!s.wValue && !s.wLength)
-                return stage(iface, true, 0);
-            break;
-        case 0x2143: // SET_ETHERNET_PACKET_FILTER
-            if (s.wLength)
-                break;
-            announce = s.wValue != 0;
-            atomic_store(&negotiated, 3);
-            return stage(iface, true, 0);
-        }
-    }
-    if (!n || !s.wLength)
-        return usbDsInterface_StallCtrl(iface);
-    TRY(stage(iface, true, n < s.wLength ? n : s.wLength));
-    return stage(iface, false, 0);
-}
+#include "control.inc"
 
 static Result complete(UsbDsEndpoint *ep, u32 id, u32 *actual) {
     eventClear(&ep->CompletionEvent);
@@ -183,13 +104,12 @@ static Result serve(void) {
         atomic_store(&state, current);
         if (current == UsbState_Configured) {
             configured = true;
-            // Some controllers consume SET_INTERFACE internally. Wait for
-            // NTB input size or packet filter in that case.
-            if (!reading && (alt || atomic_load(&negotiated) >= 2)) {
+            // Windows may set the NTB size while the data interface is idle.
+            if (!reading && alt) {
                 TRY(usbDsEndpoint_PostBufferAsync(out, rx, sizeof rx, &read_id));
                 reading = true;
             }
-            if (!notifying && (announce || connection)) {
+            if (alt && !notifying && (announce || connection)) {
                 // Speed change followed by NETWORK_CONNECTION. Never wait for
                 // an interrupt read while the host still needs EP0 requests.
                 const u8 speed[] = {0xa1, 0x2a, 0, 0, 0, 0, 8, 0, 0, 225, 245, 5, 0, 225, 245, 5};
@@ -202,7 +122,17 @@ static Result serve(void) {
                 announce = false;
             }
         } else if (configured && current != UsbState_Suspended) {
-            return 0; // Reopen only after usbDsExit has released pending DMA.
+            // Default/Address are enumeration states. Disabling the device
+            // here creates a second disconnect during the host's bus reset.
+            if (current != UsbState_Default && current != UsbState_Address)
+                return 0;
+            if (!resume_after_reset(atomic_fetch_add(&resets, 1) + 1, reading, notifying))
+                return 0;
+            configured = connection = announce = false;
+            sequence = alt = 0;
+            input_size = NTB_SIZE;
+            link_state = (Link){0};
+            atomic_store(&negotiated, 0);
         }
         expire_link(&link_state, seconds());
         atomic_store(&leased, link_state.lease_until != 0);
@@ -247,39 +177,28 @@ static Result serve(void) {
 
 static void worker(void *unused) {
     (void)unused;
-    while (R_FAILED(waitSingle(waiterForUEvent(&stop), 0))) {
-        link_state = (Link){0};
-        tx_error = 0;
-        sequence = alt = 0;
-        announce = false;
-        Result rc = usbDsInitialize();
+    // One registration per explicit test. Leave the last request visible
+    // on detach or failure instead of triggering another Windows attach.
+    link_state = (Link){0};
+    tx_error = 0;
+    sequence = alt = 0;
+    announce = false;
+    Result rc = usbDsInitialize();
+    if (R_SUCCEEDED(rc)) {
+        rc = configure();
         if (R_SUCCEEDED(rc)) {
-            rc = configure();
-            if (R_SUCCEEDED(rc)) {
-                rc = serve();
-                // A cable pull can complete a pending URB with an error before
-                // its state-change event. Reopen only on confirmed detach.
-                UsbState final;
-                if (R_FAILED(rc) && R_SUCCEEDED(usbDsGetState(&final)) &&
-                    final == UsbState_Detached) {
-                    rc = 0;
-                    atomic_store(&failed_line, 0);
-                }
-                usbDsEndpoint_Cancel(out);
-                usbDsEndpoint_Cancel(in);
-                usbDsEndpoint_Cancel(notify);
-                usbDsDisable();
-            }
-            usbDsExit();
+            rc = serve();
+            usbDsEndpoint_Cancel(out);
+            usbDsEndpoint_Cancel(in);
+            usbDsEndpoint_Cancel(notify);
+            usbDsDisable();
         }
-        atomic_store(&port, 0);
-        atomic_store(&leased, 0);
-        if (R_SUCCEEDED(rc))
-            atomic_store(&negotiated, 0);
-        atomic_store(&error, rc);
-        if (R_FAILED(rc))
-            break;
+        usbDsExit();
     }
+    atomic_store(&port, 0);
+    atomic_store(&leased, 0);
+    atomic_store(&error, rc);
+    atomic_store(&stopped, 1);
 }
 
 // Only the settings page (or standalone main) owns the worker.
@@ -290,6 +209,7 @@ void artemis_usb_start(void) {
     if (running)
         return;
     state = setup = received = sent = bad = port = error = failed_line = leased = negotiated = 0;
+    resets = stopped = setup_index = setup_value = status_failures = 0;
     ueventCreate(&stop, false);
     Result rc = threadCreate(&thread, worker, NULL, NULL, 0x8000, 0x2c, -2);
     if (R_SUCCEEDED(rc)) {
@@ -312,8 +232,9 @@ void artemis_usb_stop(void) {
     running = false;
 }
 
-void artemis_usb_status(u32 values[10]) {
-    const u32 snapshot[] = {state, setup, received, sent, bad, port, error, failed_line, leased, negotiated};
+void artemis_usb_status(u32 values[16]) {
+    const u32 snapshot[] = {state, setup, received, sent, bad, port, error, failed_line, leased,
+                            negotiated, setup_index, setup_value, status_failures, resets, stopped, 0};
     memcpy(values, snapshot, sizeof snapshot);
 }
 
@@ -340,7 +261,8 @@ int main(void) {
         if (candidate)
             printf("Unpaired candidate 192.168.247.2:%u       \n", candidate);
         else
-            printf("Waiting for USB host offer...              \n");
+            printf("%s  Resets %u       \n", atomic_load(&stopped) ? "Stopped. Restart probe." :
+                   "Waiting for USB host offer...", atomic_load(&resets));
         consoleUpdate(NULL);
     }
     artemis_usb_stop();

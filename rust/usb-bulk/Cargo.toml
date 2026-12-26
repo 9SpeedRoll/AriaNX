@@ -1,0 +1,13 @@
+[package]
+name = "aria-usb-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nusb = "0.2"
+
+[profile.release]
+strip = true

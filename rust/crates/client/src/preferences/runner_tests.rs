@@ -124,10 +124,19 @@ fn usb_link_returns_to_settings_except_on_applet_exit() {
     ] {
         let mut screen = FakeWindow::new([action]);
         assert_eq!(
-            usb_probe::drive(&fixture.lib, &mut screen, || [0; 10]),
+            usb_probe::drive(&fixture.lib, &mut screen, || [0; 16]),
             keep_running
         );
         assert_eq!(screen.frames, ["USB display link"]);
+        let mut bulk_screen = FakeWindow::new([action]);
+        let mut values = [0; 16];
+        values[0] = 5;
+        values[15] = 1;
+        assert_eq!(
+            usb_probe::drive(&fixture.lib, &mut bulk_screen, || values),
+            keep_running
+        );
+        assert_eq!(bulk_screen.frames, ["USB bulk probe"]);
     }
 }
 

@@ -2,6 +2,12 @@
 #include "link.h"
 #include <string.h>
 
+// Only re-enumerate in place before bulk/interrupt DMA is active.
+// Keep the budget across configurations so repeated bus resets terminate.
+static inline bool resume_after_reset(unsigned resets, bool reading, bool notifying) {
+    return resets <= 2 && !reading && !notifying;
+}
+
 // CDC 1.20, Ethernet and NCM 1.0 functional descriptors. Packet filter only.
 // clang-format off
 static inline size_t control_descriptors(uint8_t *p, uint8_t mac, bool super) {
