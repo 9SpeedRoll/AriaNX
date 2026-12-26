@@ -212,6 +212,8 @@ impl Endpoint {
             _ => request,
         };
         #[cfg(feature = "switch-usb-probe")]
+        let usb = self.direct_path.as_ref().is_some_and(|path| path.is_usb());
+        #[cfg(feature = "switch-usb-probe")]
         if let Some(path) = &self.direct_path {
             use crate::usb::Service;
             path.check_usb(Some(if request.https {
@@ -235,11 +237,43 @@ impl Endpoint {
         {
             return Err("Exit requires an established host address".into());
         }
-        let bytes = if let Some(ip) = checked {
-            backend.send_resolved(&url, &request, ip, None)?
+        #[cfg(feature = "switch-usb-probe")]
+        let request = if usb
+            && !exiting
+            && request.path.starts_with("/serverinfo?")
+            && request.timeout_ms == 1000
+        {
+            // The first check includes two endpoints and a USB exchange.
+            // Preserve short exit deadlines and all normal network budgets.
+            Request {
+                timeout_ms: 4000,
+                ..request
+            }
         } else {
-            backend.send(&url, &request)?
+            request
         };
+        #[cfg(feature = "switch-usb-probe")]
+        let start = usb.then(std::time::Instant::now);
+        let result = if let Some(ip) = checked {
+            backend.send_resolved(&url, &request, ip, None)
+        } else {
+            backend.send(&url, &request)
+        };
+        #[cfg(feature = "switch-usb-probe")]
+        if let (Some(start), Err(err)) = (start, &result) {
+            if let Some(
+                cause @ (artemis_transport::Error::Connection | artemis_transport::Error::Timeout),
+            ) = err.downcast_ref::<artemis_transport::Error>()
+            {
+                return Err(format!(
+                    "USB {scheme} {local} {cause} {}ms. {}",
+                    start.elapsed().as_millis(),
+                    crate::usb::tcp_diagnostics()
+                )
+                .into());
+            }
+        }
+        let bytes = result?;
         if bytes.len() > request.max_response_bytes {
             return Err(host::Error::ResponseTooLarge.into());
         }

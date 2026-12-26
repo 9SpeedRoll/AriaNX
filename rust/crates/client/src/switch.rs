@@ -519,8 +519,23 @@ fn record_pairing(ui: &mut Console, logging: Option<&Logging>) {
 }
 
 fn run(args: &[u8]) -> i32 {
+    #[cfg(feature = "switch-usb-probe")]
+    let home = match crate::usb::test_profile(args) {
+        Some(profile) => profile,
+        None if args.split(|&b| b == 0).next().is_some_and(|path| {
+            path.windows(b"AriaNX-USB-Test".len())
+                .any(|w| w.eq_ignore_ascii_case(b"AriaNX-USB-Test"))
+        }) =>
+        {
+            // Never launch the paired profile from a malformed test shortcut.
+            return 1;
+        }
+        None => HOME,
+    };
+    #[cfg(not(feature = "switch-usb-probe"))]
+    let home = HOME;
     // First boot is independent of any other client. Migration is opt-in.
-    let Ok(library) = Library::open(HOME) else {
+    let Ok(library) = Library::open(home) else {
         println!("Could not load AriaNX settings or profiles.\nB / +  Exit");
         while poll() & (PLUS | B) == 0 {}
         return 1;
@@ -532,7 +547,9 @@ fn run(args: &[u8]) -> i32 {
     unsafe { ar_video_set_trace(library.settings.global.render_trace) };
     let mut ui = Console::new(library);
     debug.network(update_network(&mut ui));
-    if let Err(e) = ui.launch_args(args) {
+    if home != HOME {
+        ui.error("Aria Link test profile. Normal hosts and pairings are separate.");
+    } else if let Err(e) = ui.launch_args(args) {
         debug.push(Event::ActionFailed);
         ui.error(&e.to_string());
     }

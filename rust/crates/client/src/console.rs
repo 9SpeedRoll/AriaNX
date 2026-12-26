@@ -1612,6 +1612,18 @@ impl Console {
                     }
                 }
                 if let Some(input) = self.retry.take() {
+                    #[cfg(all(feature = "switch-usb-probe", target_os = "horizon"))]
+                    if keys != artemis_host_ui::keys::A
+                        && matches!(&input, Retry::Add(AddInput::Selected(c)) if c.is_direct() && artemis_discovery::usb_hint(&c.target_address))
+                    {
+                        // Leave Retry on the live link. Back abandons this
+                        // failed cable attempt and releases its local sockets.
+                        unsafe extern "C" {
+                            fn artemis_usb_stop();
+                        }
+                        // SAFETY: the console runs on the worker's owner thread.
+                        unsafe { artemis_usb_stop() };
+                    }
                     if keys == artemis_host_ui::keys::A {
                         match input {
                             Retry::Launch(_) => {}
