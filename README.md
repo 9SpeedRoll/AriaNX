@@ -16,16 +16,30 @@ Use the D-pad or stick to move, **A** to select and **B** to go back with defaul
 
 ## Choose a stream profile
 
-Start with **720p, 60 FPS, H.264 and 8 Mbps**. Try 15 Mbps during active gameplay if the first session is smooth. Change one setting at a time. A quiet desktop can use substantially less bandwidth than the configured limit.
+Start with **720p, 60 FPS, H.264 and 8 Mbps**. Test during active gameplay. A quiet desktop can use substantially less bandwidth than the configured limit.
+
+**On Switch Wi-Fi, aim for around 10 Mbps.** AriaNX supports higher bitrates, but the Switch's built-in Wi-Fi can struggle with bursts of video traffic. For higher bitrates, use a USB Ethernet adapter and raise the bitrate gradually.
 
 - Use **Balanced** for general play. Try **Low Latency** for faster input response or **Smooth** for steadier movement.
 - Use **Settings → Performance → Performance profile** for network presets. Some options depend on a matching external NX module. Use **Custom** to adjust individual controls.
 - On a paired host, **Combination Test** compares pacing and buffering choices across short sessions. It can leave the host application running. Press **B** to stop.
 - Host extensions depend on the PC software and permissions. HDR support is specific to Vibepollo. Start with SDR when troubleshooting.
 
+## Use a controller or a docked mouse
+
+In **Settings → Controls & Input → Controller type**, choose how the host sees your controller. **Xbox** is the default. Choose **PlayStation** and enable motion forwarding for gyro controls in compatible games. Named profiles have their own controller setting. Start a new stream after changing it.
+
+For a docked thin client, open the host's desktop and use a USB keyboard and mouse. To read movement and buttons directly from a USB mouse, enable **Raw USB mouse** under **Controls & Input**, save, then unplug and reconnect the mouse. The option starts off.
+
+## Choose frame pacing
+
+Start with **Balanced** for general play. For fast games, try **Low Latency**. **Extreme** shows the newest frames sooner but can make camera movement look uneven. **Smooth** holds more frames in reserve for steadier motion.
+
+In a 720p60 Switch test, Low Latency averaged **6.26 ms** of client delay with **10 hitches**. Balanced averaged **23.54 ms** with **7 hitches**. A separate simulated replay showed why the scene matters. The revised scheduler cut hitches in one scene and increased them in another.
+
 ## Connect away from home
 
-Alpha 13 includes experimental built-in Tailscale, WireGuard and NetBird support. For built-in Tailscale, select Tailscale in VPN settings, connect and choose the intended peer. A direct path is preferred. A relay may be used when direct UDP is unavailable.
+Open **Mesh Network → Set Up Connection** and choose **NetBird**, **Tailscale** or **WireGuard**. For built-in Tailscale, select **Connect to Tailscale**, sign in and choose the intended peer. Direct UDP is preferred. A relay may be used when a direct connection is unavailable.
 
 If an external Tailscale NX or NetBird NX sysmodule already routes your traffic, leave the in-app provider off and use the peer's VPN IPv4 address. Discovery alone does not establish which path carried the video.
 
@@ -40,6 +54,10 @@ Enable diagnostic recording and save a benchmark during active motion. Keep the 
 | Video looks uneven despite low loss | Check frame intervals, queue skips and decode time. Averages can hide occasional long gaps. |
 
 The client stores benchmarks under `sdmc:/switch/AriaNX/benchmarks/`. Diagnostic recordings use `stream_diag.log` and `stream_diag.log.1` in the application folder. Review exported files for device names, addresses and other private information before sharing them.
+
+## How the Switch client works
+
+The custom Rust menus share controls between Settings and stream profiles. Built-in Tailscale can pass media and input through memory, skipping local UDP loopback. During packet bursts, it checks for outgoing input between receive batches.
 
 ## Build the Rust client
 
