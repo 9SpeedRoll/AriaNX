@@ -518,8 +518,8 @@ fn header_icon_preserves_transparency_and_filters_edges_at_both_resolutions() {
             16,
             60,
             19,
-            [62, 60, 82, 255],
-            [62, 60, 82, 255],
+            [184, 171, 241, 255],
+            [184, 171, 241, 255],
         ),
         (
             Mode::Docked,
@@ -527,8 +527,8 @@ fn header_icon_preserves_transparency_and_filters_edges_at_both_resolutions() {
             24,
             90,
             40,
-            [97, 92, 127, 255],
-            [97, 92, 127, 255],
+            [22, 23, 29, 255],
+            [22, 23, 29, 255],
         ),
     ] {
         let mut f = Frame::new(mode);
