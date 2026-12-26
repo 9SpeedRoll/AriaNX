@@ -481,6 +481,7 @@ impl<B: Backend> PlayingInput<B> {
             .sample(&states[..count], &self.pads.mapping);
         self.diagnostics(slot)
     }
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn mouse_captured(&self) -> bool {
         self.pads.mouse_captured()
     }

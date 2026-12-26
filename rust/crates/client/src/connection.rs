@@ -310,6 +310,7 @@ pub struct Connection {
     /// The host has not been heard from for a while.
     #[cfg_attr(not(target_os = "horizon"), allow(dead_code))]
     silent: Arc<AtomicBool>,
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     pub(crate) failed_stage: Arc<OnceLock<(i32, i32)>>,
     owner: Option<JoinHandle<Result<()>>>,
 }
@@ -337,7 +338,9 @@ impl Connection {
         let connected = ready.clone();
         let lost = Arc::new(OnceLock::new());
         let terminated = lost.clone();
+        #[cfg(all(target_os = "horizon", feature = "switch-media"))]
         let failed_stage = Arc::new(OnceLock::new());
+        #[cfg(all(target_os = "horizon", feature = "switch-media"))]
         let failed = failed_stage.clone();
         let status = Arc::new(AtomicI32::new(-1));
         let silent = Arc::new(AtomicBool::new(false));
@@ -394,6 +397,7 @@ impl Connection {
                 video,
                 audio,
                 move |event| {
+                    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
                     if let Event::StageFailed { stage, code } = event {
                         let _ = failed.set((stage, code));
                     }
@@ -457,6 +461,7 @@ impl Connection {
             ready,
             lost,
             silent,
+            #[cfg(all(target_os = "horizon", feature = "switch-media"))]
             failed_stage,
             owner: Some(owner),
         })

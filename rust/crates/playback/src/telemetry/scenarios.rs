@@ -25,6 +25,7 @@ pub(super) enum Condition {
 }
 
 impl Condition {
+    #[cfg(all(feature = "ffmpeg", not(target_os = "horizon")))]
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Healthy => "GenHealthy",
@@ -156,6 +157,7 @@ pub(super) fn stream(condition: Condition, seed: u64, seconds: u64) -> String {
     out
 }
 
+#[cfg(all(feature = "ffmpeg", not(target_os = "horizon")))]
 /// Stalls in drawing, on top of any stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Render {
@@ -169,6 +171,7 @@ pub(super) enum Render {
     BusyGpu,
 }
 
+#[cfg(all(feature = "ffmpeg", not(target_os = "horizon")))]
 impl Render {
     pub(super) const ALL: [Self; 4] = [Self::Normal, Self::LateBuffer, Self::Hitch, Self::BusyGpu];
 

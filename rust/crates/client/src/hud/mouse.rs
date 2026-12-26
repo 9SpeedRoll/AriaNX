@@ -29,6 +29,7 @@ pub(super) struct Notice {
 }
 
 impl Notice {
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(super) fn observe(&mut self, state: Option<MouseCapture>) {
         if state != self.state {
             self.state = state;

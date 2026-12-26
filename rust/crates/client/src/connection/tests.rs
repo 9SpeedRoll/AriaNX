@@ -36,6 +36,7 @@ fn stop_pumps_on_caller_until_owner_returns_and_joins_once() {
         accepted: Arc::new(AtomicBool::new(false)),
         lost: Arc::new(OnceLock::new()),
         silent: Default::default(),
+        #[cfg(all(target_os = "horizon", feature = "switch-media"))]
         failed_stage: Arc::new(OnceLock::new()),
         owner: Some(owner),
     };
@@ -79,6 +80,7 @@ fn host_termination_during_join_vetoes_a_pending_decoder_restart() {
             accepted: Arc::new(AtomicBool::new(true)),
             lost,
             silent: Default::default(),
+            #[cfg(all(target_os = "horizon", feature = "switch-media"))]
             failed_stage: Arc::new(OnceLock::new()),
             owner: Some(owner),
         };
@@ -119,6 +121,7 @@ fn host_drop_prevents_drawing_even_before_the_ui_reads_the_event() {
             accepted: Arc::new(AtomicBool::new(true)),
             lost: Arc::new(OnceLock::new()),
             silent: Default::default(),
+            #[cfg(all(target_os = "horizon", feature = "switch-media"))]
             failed_stage: Arc::new(OnceLock::new()),
             owner: Some(owner),
         };

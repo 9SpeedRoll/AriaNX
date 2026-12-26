@@ -1,7 +1,9 @@
 //! Count finalized packets, not frames or averages of percentages. No traffic
 //! supplies no denominator. The session totals outlive an empty rolling window.
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 use std::collections::VecDeque;
 
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 const WINDOW_MS: u64 = 5000;
 
 #[derive(Default, Copy, Clone)]
@@ -14,6 +16,7 @@ struct Counts {
 }
 
 impl Counts {
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     fn add(&mut self, rhs: Self) {
         self.expected += rhs.expected;
         self.lost += rhs.lost;
@@ -45,6 +48,7 @@ fn percent((lost, total): (u64, u64)) -> String {
 
 #[derive(Default)]
 pub(crate) struct Loss {
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     buckets: VecDeque<(u64, Counts)>,
     recent: Counts,
     session: Counts,
@@ -55,6 +59,7 @@ pub(crate) struct Loss {
 impl Loss {
     // A video session uses a single transport. Only clear RTP exposes every
     // sequence number (including parity). Encrypted sessions have data blocks.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn observe(&mut self, now: u64, batch: [u32; 7]) {
         let [_, _, data, repaired, missing, expected, lost] = batch.map(u64::from);
         let c = Counts {
@@ -130,6 +135,7 @@ impl Loss {
         )
     }
 
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn log(&self) -> String {
         let rtp = self.rtp();
         let (lost, total) = self.recent.rate(rtp);
