@@ -4,6 +4,7 @@ use super::*;
 use crate::telemetry::scenarios::{stream, Condition};
 
 mod latency;
+mod pipeline;
 
 #[test]
 fn switch_smooth_preserves_slower_games_in_a_sixty_fps_stream() {
@@ -74,6 +75,47 @@ impl Sample {
             repeats as f64 * per_min,
             self.skipped as f64 * per_min
         );
+    }
+}
+
+#[test]
+fn low_latency_improves_age_without_reaching_extreme_gap_counts() {
+    // All four recorded sessions run through each policy. On these links
+    // the earlier steady-only gate never opened, so use unstamped as the
+    // baseline. Do not use that equivalence on a steady drift control.
+    for input in capture(include_str!("../clean12.capture")) {
+        let run = |mode: Pacing, stamped| {
+            let mut ages = Vec::new();
+            let mut long = 0;
+            for hz in RATES {
+                let period = 1e6 / hz;
+                for phase in 0..8 {
+                    let screen = Screen {
+                        period,
+                        phase: f64::from(phase) * period / 8.,
+                    };
+                    let limit = mode.policy().handoff_limit(crate::player::worker::SLOTS);
+                    let shown =
+                        combos::replay_with_limit(&input, &screen, mode, 60, 0, stamped, limit);
+                    for pair in shown.windows(2) {
+                        let (id, k) = pair[1];
+                        let t = screen.at(k);
+                        if (input[0].received + 2_000_000..=input.last().unwrap().received)
+                            .contains(&t)
+                        {
+                            ages.push((t - input[id].received) as f64);
+                            long += usize::from(k - pair[0].1 > 1);
+                        }
+                    }
+                }
+            }
+            (Distribution::summarize(ages), long)
+        };
+        let (before, _) = run(Pacing::LowLatency, false);
+        let (after, gaps) = run(Pacing::LowLatency, true);
+        let (_, extreme) = run(Pacing::Extreme, true);
+        assert!(after.mean < before.mean && after.p99 < before.p99);
+        assert!(gaps < extreme);
     }
 }
 
@@ -203,7 +245,11 @@ fn compare_at(name: &str, sources: &[Vec<Pic>], stalls: bool, rates: &[f64], fps
 fn switch_hitch_replay() {
     println!("PAIR,input,policy,window,delay_mean,delay_p99,gap_mean,gap_p99,gap_max,long_min,repeated_min,skipped_min");
     if let Some(path) = std::env::var_os("ARTEMIS_REPLAY_TRACE").filter(|p| !p.is_empty()) {
-        let runs = capture(&std::fs::read_to_string(path).expect("read 60 fps capture"));
+        let text = std::fs::read_to_string(path).expect("read 60 fps capture");
+        if let Some(rows) = text.strip_prefix("PIPELINE") {
+            return pipeline::compare(rows);
+        }
+        let runs = capture(&text);
         assert!(!runs.is_empty());
         compare("trace", &runs, false);
         return;
