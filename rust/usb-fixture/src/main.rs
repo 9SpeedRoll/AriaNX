@@ -33,7 +33,8 @@ use std::{
 type Outcome<T> = Result<T, Box<dyn Error>>;
 const HOST: Ipv4Addr = Ipv4Addr::new(192, 168, 247, 2);
 
-fn open_bulk() -> Outcome<impl FnMut(u128, u32) -> Outcome<Duration>> {
+mod stress;
+fn open_bulk() -> Outcome<impl FnMut(u128, u32, usize) -> Outcome<Duration>> {
     let mut devices = nusb::list_devices()
         .wait()?
         .filter(|d| d.vendor_id() == 0x1209 && d.product_id() == 2);
@@ -84,21 +85,31 @@ fn open_bulk() -> Outcome<impl FnMut(u128, u32) -> Outcome<Duration>> {
     let mut out = interface.endpoint::<Bulk, Out>(0x01)?;
     let mut input = interface.endpoint::<Bulk, In>(0x81)?;
     println!("Interface 0 open. Checking both directions...");
-    Ok(move |session, seq| {
-        let request = ping(session, seq);
-        let tx = request.to_vec().into();
+    Ok(move |session, seq, size: usize| {
+        let mut request = ping(session, seq);
+        if size == 0 {
+            request[8..12].copy_from_slice(b"CAPS");
+        }
+        let mut data = request.to_vec();
+        data.resize(size.max(32), 0xa5);
+        let tx = data.into();
         let rx = input.allocate(1024);
         let start = Instant::now();
         let sent = out.transfer_blocking(tx, TIMEOUT);
         sent.status.map_err(|e| format!("OUT failed: {e}"))?;
-        if sent.actual_len != 32 {
+        if sent.actual_len != size.max(32) {
             return Err("Short OUT".into());
         }
         let remaining = TIMEOUT.checked_sub(start.elapsed()).ok_or("OUT timeout")?;
         let reply = input.transfer_blocking(rx, remaining);
         let elapsed = start.elapsed();
         reply.status.map_err(|e| format!("IN failed: {e}"))?;
-        if !matches_reply(request, &reply.buffer) {
+        if size == 0 {
+            request[8..12].copy_from_slice(b"L16K");
+            if request != reply.buffer[..] {
+                return Err("Unsupported probe".into());
+            }
+        } else if !matches_reply(request, &reply.buffer) {
             return Err("Invalid or stale PONG".into());
         }
         Ok(elapsed)
@@ -170,6 +181,9 @@ fn collect(
 
 fn run() -> Outcome<()> {
     let mode = env::args().nth(1).unwrap_or_default();
+    if mode == "stress" {
+        return stress::run();
+    }
     let version = match mode.as_str() {
         "ncm" => "2.0.0-alpha.18.test.13",
         "bulk" => "2.0.0-alpha.18.test.14",
@@ -190,7 +204,7 @@ fn run() -> Outcome<()> {
     )?;
     let mut times = Vec::with_capacity(SAMPLES + 1);
     let result = if mode == "bulk" {
-        open_bulk().and_then(|link| collect(session, &mut times, link))
+        open_bulk().and_then(|mut link| collect(session, &mut times, |s, q| link(s, q, 32)))
     } else {
         open_ncm().and_then(|link| collect(session, &mut times, link))
     };

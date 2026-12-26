@@ -203,6 +203,14 @@ static void test_bulk(void) {
     assert(bulk_reply(ping, 32, pong));
     assert(!memcmp(pong, "ARIAUSB1PONG0123456789abcdefghij", 32));
     assert(!bulk_reply(pong, 32, ping));
+    static uint8_t load[LOAD_SIZE] = "ARIAUSB1PING0123456789abcdefghij";
+    assert(!bulk_reply(load, LOAD_SIZE - 1, pong));
+    assert(bulk_reply(load, LOAD_SIZE, pong));
+    assert(!memcmp(pong, "ARIAUSB1PONG0123456789abcdefghij", 32));
+    memcpy(load + 8, "CAPS", 4);
+    assert(!bulk_reply(load, LOAD_SIZE, pong));
+    assert(bulk_reply(load, 32, pong));
+    assert(!memcmp(pong, "ARIAUSB1L16K0123456789abcdefghij", 32));
     puts("USB bulk descriptors, packet length, magic and echo passed");
 }
 

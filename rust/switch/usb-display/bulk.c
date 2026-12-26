@@ -7,7 +7,7 @@
     atomic_store(&failed, __LINE__); return rc_; } } while (0)
 
 static UsbDsEndpoint *input, *output;
-static u8 rx[4096] __attribute__((aligned(4096)));
+static u8 rx[LOAD_SIZE] __attribute__((aligned(4096)));
 static u8 tx[4096] __attribute__((aligned(4096)));
 static UEvent stop;
 #include "worker.inc"
