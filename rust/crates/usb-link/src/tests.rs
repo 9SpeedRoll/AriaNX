@@ -117,6 +117,58 @@ impl Pair {
 }
 
 #[test]
+#[cfg(any(windows, target_os = "horizon"))]
+fn zero_timeout_snapshot_ignores_idle_sockets_and_new_accepts_until_repolled() {
+    let mut pair = Pair::new();
+    let relay = &pair.sw.session.as_ref().unwrap().relay;
+    let idle = Readiness::snapshot(relay).unwrap();
+    let mut client = pair.client(1);
+    client.write_all(b"GET /serverinfo").unwrap();
+    let udp = UdpSocket::bind((LOCAL, 0)).unwrap();
+    udp.send_to(b"input", (LOCAL, relay.udp_ports[1])).unwrap();
+    let ready = Readiness::snapshot(relay).unwrap();
+    for i in 0..3 {
+        assert!(!idle.listener(i).unwrap());
+        assert_eq!(ready.listener(i).unwrap(), i == 1);
+    }
+    for i in 0..6 {
+        assert!(!idle.lane(i).unwrap());
+        assert_eq!(ready.lane(i).unwrap(), i == 1);
+    }
+    // Newly accepted sockets did not participate in that poll. USB OPEN can
+    // go out immediately while the read waits for the next transaction.
+    assert!(!ready.stream(0).unwrap());
+    let relay = &mut pair.sw.session.as_mut().unwrap().relay;
+    let mut w = Writer::new(&mut pair.up, pair.pc.link, 1).unwrap();
+    relay.produce(&mut w).unwrap();
+    assert_eq!(w.b[HEAD], OPEN);
+    let next = Readiness::snapshot(relay).unwrap();
+    assert!(!next.listener(1).unwrap());
+    assert!(!next.lane(1).unwrap());
+    assert!(next.stream(0).unwrap());
+    let mut w = Writer::new(&mut pair.up, pair.pc.link, 2).unwrap();
+    relay.produce(&mut w).unwrap();
+    assert_eq!(w.b[HEAD], DATA);
+    assert!(!Readiness::snapshot(relay).unwrap().stream(0).unwrap());
+}
+
+#[test]
+fn failed_listener_is_reported_but_a_dropped_peer_is_retryable() {
+    for kind in [
+        WouldBlock,
+        io::ErrorKind::Interrupted,
+        io::ErrorKind::ConnectionAborted,
+    ] {
+        assert!(accept_result(Err(kind.into())).unwrap().is_none());
+    }
+    let failure = io::Error::from_raw_os_error(24);
+    assert_eq!(
+        accept_result(Err(failure)).unwrap_err().raw_os_error(),
+        Some(24)
+    );
+}
+
+#[test]
 fn loopback_http_and_stream_datagrams_both_directions() {
     let mut pair = Pair::new();
     let server = pair.server(0);
@@ -143,6 +195,12 @@ fn loopback_http_and_stream_datagrams_both_directions() {
     let mut bytes = [0; 24000];
     client.read_exact(&mut bytes).unwrap();
     assert_eq!(bytes, [9; 24000]);
+    let stats = pair.sw.tcp_stats();
+    assert_eq!(stats.accepted, 1);
+    assert_eq!(stats.read_bytes, 15);
+    assert_eq!(stats.written_bytes, 24000);
+    assert_eq!(stats.resets, 0);
+    assert_eq!(stats.last_error, None);
     for payload in [&b"video"[..], b"frame2"] {
         let (n, from) = player.recv_from(&mut b).unwrap();
         assert_eq!(from.port(), pair.pc.link.base + 9);
@@ -150,6 +208,7 @@ fn loopback_http_and_stream_datagrams_both_directions() {
     }
     assert!(pair.pc.receive(&pair.up).is_err());
     pair.sw.reset();
+    assert_eq!(pair.sw.tcp_stats().accepted, 0);
     assert!(pair.sw.exchange(&pair.down, &mut pair.up).is_err());
     assert!(TcpListener::bind((LOCAL, pair.pc.link.base)).is_ok());
 }
@@ -182,6 +241,10 @@ fn stalled_open_cannot_hold_up_input_and_failure_stays_local() {
             .then_some(())
     });
     assert_eq!(pair.sw.link(), Some(pair.pc.link));
+    let stats = pair.sw.tcp_stats();
+    assert_eq!(stats.resets, 1);
+    assert_eq!(stats.last_stage, "peer");
+    assert_eq!(stats.last_error, Some(io::ErrorKind::ConnectionReset));
 }
 
 #[test]
@@ -229,6 +292,7 @@ fn new_hello_releases_old_session_and_stale_data_cannot_follow() {
     pair.pc = Host::new(next).unwrap();
     pair.exchange();
     assert_eq!(pair.sw.link(), Some(next));
+    assert_eq!(pair.sw.tcp_stats().accepted, 0);
     let device = &pair.sw.session.as_ref().unwrap().relay;
     assert!(device.streams.is_empty());
     assert!(device.lanes.iter().flatten().all(|l| l.peer.is_none()));
