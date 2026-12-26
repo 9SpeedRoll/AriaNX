@@ -59,3 +59,17 @@ pwsh -File rust/usb-companion/package.ps1 -Version 2.0.0-alpha.19.test.1 -Offlin
 Keep the GPUI shader override in `Cargo.toml` so developer builds also run without a copy of the build PC's Cargo registry. The app uses Aria's theme, Figtree fonts and Lucide icons.
 
 Windows builds embed `aria-link.ico` in the executable. The icon uses Aria’s [desktop mark](src/icons.rs) and [theme](src/theme.rs) at ten sizes from 16 to 256 pixels. Keep resource ID 1 in `aria-link.rc` so GPUI loads it for the window and taskbar. The portable smoke test checks the hidden window’s class icon. The ZIP needs no separate icon file.
+
+## Optional Windows installer
+
+The portable ZIP remains the default. For a Start menu shortcut and removal through **Settings → Apps → Installed apps**, run **Aria-Link-<version>-Windows-x64-Setup.exe**. Setup installs for the current account under `%LOCALAPPDATA%\Programs\Aria Link` and launches the app. It leaves the USB driver, startup settings and any separate portable copy alone.
+
+Close Aria Link before installing a newer version. Run the new setup to upgrade in place. Add `/S` for silent installation without launching the app. There is no background updater.
+
+To build setup, first run the portable packaging command above. With [NSIS](https://nsis.sourceforge.io/Download/) 3.13 on PATH, run
+
+```powershell
+pwsh -File rust/usb-companion/installer.ps1
+```
+
+Use `-MakeNSIS C:\Tools\nsis-3.13\makensis.exe` for a portable compiler. Use `-Directory` to point to a different folder containing the ZIP and its checksum. The script verifies the archive, version and payload, tests an isolated installation and writes the optional unsigned setup EXE and SHA-256 file beside the ZIP. Building the installer does not publish it.
