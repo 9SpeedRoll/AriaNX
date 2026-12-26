@@ -110,7 +110,7 @@ On Windows with Visual Studio x64 C++ build tools, run `pwsh -File rust/switch/t
 
 [XITRIX/Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) is the original Switch client. Antoine Boucher built [Artemis-Switch](https://github.com/antoinebou12/Artemis-Switch) on that foundation, adding Artemis and Apollo features. AriaNX began as a fork of Artemis-Switch.
 
-**9SpeedRoll Team** maintain AriaNX. The NRO author is **9SpeedRoll**.
+**9SpeedRoll Team** maintain AriaNX.
 
 Thanks to **[RamazanKara](https://github.com/RamazanKara)** of Rubylight for [reviewing the original C++ client and suggesting streaming optimizations](https://github.com/RamazanKara/Rubylight/issues/32#issuecomment-6209330696). Some of his ideas overlapped with work already underway in our Rust client. We also tested and adopted his recommendation to request one slice per video frame when using hardware decoding.
 
