@@ -24,7 +24,7 @@ struct Run {
 #[derive(Default)]
 struct Trace {
     network: network::Capture,
-    decoded: Vec<[i64; 6]>,
+    decoded: Vec<bench::DecodeRow>,
     presented: Vec<[i64; 9]>,
 }
 
@@ -88,7 +88,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn comparison_decoded(&mut self) -> Option<&mut Vec<[i64; 6]>> {
+    pub(crate) fn comparison_decoded(&mut self) -> Option<&mut Vec<bench::DecodeRow>> {
         self.comparison
             .as_mut()
             .filter(|c| c.benchmark.running())
@@ -184,12 +184,13 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
         file,
         r#"{{"version":{},"route_sample":{},"warmup_ms":{WARMUP},"capture_ms":{CAPTURE},
 "network_columns":{},
-"decoded_columns":["frame","receive_us","enqueue_us","submitted_us","decoded_us","depth_before_push"],
+"decoded_columns":{},
 "presented_columns":["frame","assembled_us","decoded_us","selected_us","presented_us","acquire_us","fence_us","present_us","menu_open"],
 "runs":["#,
         serde_json::to_string(version)?,
         serde_json::to_string(&route)?,
-        serde_json::to_string(&network::COLUMNS)?
+        serde_json::to_string(&network::COLUMNS)?,
+        serde_json::to_string(&bench::DECODE_COLUMNS)?
     )?;
     for (i, mut run) in runs.into_iter().enumerate() {
         run.report.summary = run.samples.snapshot();

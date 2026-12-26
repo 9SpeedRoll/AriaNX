@@ -129,7 +129,8 @@ check_feature NetBird "$ARTEMIS_SWITCH_REMOTE" ' [Tt] netbird_set_direct_udp[[:s
 check_feature Tailscale "$ARTEMIS_SWITCH_TAILSCALE" ' [Tt] tsnx_ssl_handshake[[:space:]]*$'
 if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
     for entry in ArtemisInitializeInputStream LiSendExecServerCmd ar_audio_open opus_multistream_decoder_create \
-        ar_video_present_nvtegra dkQueuePresentImage ff_h264_nvtegra_hwaccel artemis_pad_open; do
+        ar_video_present_nvtegra dkQueuePresentImage ff_h264_nvtegra_hwaccel artemis_pad_open \
+        __wrap_av_nvtegra_syncpt_wait __wrap_av_nvtegra_dfs_update; do
         grep -Eq "[[:space:]]${entry}[[:space:]]*$" "$out.symbols" || {
             echo "Missing playback symbol $entry" >&2
             exit 1

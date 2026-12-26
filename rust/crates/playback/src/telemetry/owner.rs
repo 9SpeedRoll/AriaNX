@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{Player, Receiver};
 use alloc::vec::Vec;
-use artemis_benchmark::PerformanceLite;
+use artemis_benchmark::{DecodeRow, PerformanceLite};
 use artemis_decoder::{
     ffmpeg::{Error, Frame},
     Config, Platform,
@@ -56,6 +56,8 @@ impl Delay {
 pub struct Decoded {
     pub transport: Option<Transport>,
     pub timing: FrameTiming,
+    /// Start of the decode invocation that emitted this picture.
+    pub worker_start: Duration,
 }
 
 impl Decoded {
@@ -86,7 +88,7 @@ struct Queue {
 
 pub(crate) struct Owner {
     epoch: Instant,
-    trace: Option<Vec<[i64; 6]>>,
+    trace: Option<Vec<DecodeRow>>,
     pub(crate) batch: Vec<Decoded>,
     queue: Option<Queue>,
     retired: QueueStats,
@@ -186,7 +188,11 @@ impl Owner {
                     && matches!(config.fps, 30 | 60)
                     && config.width.saturating_mul(config.height) <= 1280 * 720,
                 source_fps: config.fps,
-                frames: self.frame_queue(Platform::current(), config.queue_depth.into(), config.fps),
+                frames: self.frame_queue(
+                    Platform::current(),
+                    config.queue_depth.into(),
+                    config.fps,
+                ),
             });
         }
         self.batch.clear();
@@ -271,7 +277,11 @@ impl Owner {
                 decode_done: now,
             };
             t.pipeline.decoded(timing);
-            let decoded = Decoded { transport, timing };
+            let decoded = Decoded {
+                transport,
+                timing,
+                worker_start: start,
+            };
             t.metrics.last_decoded = Some(decoded.stamp(now));
             self.batch.push(decoded);
         }
@@ -577,8 +587,8 @@ impl Player {
     }
 
     /// Capture every picture handed to the owner, including later pacing skips.
-    /// Drain on metrics ticks. No allocation or additional clocks during decode.
-    pub fn comparison_trace(&mut self, target: Option<&mut Vec<[i64; 6]>>) {
+    /// Drain on metrics ticks. Native Switch timings travel with the frame.
+    pub fn comparison_trace(&mut self, target: Option<&mut Vec<DecodeRow>>) {
         if let Some(target) = target {
             let trace = self
                 .owner
@@ -642,14 +652,18 @@ impl Player {
                 if let Some(trace) = &mut self.owner.trace {
                     if trace.len() < trace.capacity() {
                         let t = decoded.transport;
-                        trace.push([
+                        let mut row = [0; artemis_benchmark::DECODE_COLUMNS.len()];
+                        row[..7].copy_from_slice(&[
                             t.map_or(-1, |u| i64::from(u.number)),
                             t.map_or(-1, |u| u.receive_us as i64),
                             t.map_or(-1, |u| u.enqueue_us as i64),
                             t.map_or(-1, |u| u.submitted.as_micros() as i64),
                             decoded.timing.decode_done.as_micros() as i64,
                             queue.frames.stats().depth as i64,
+                            decoded.worker_start.as_micros() as i64,
                         ]);
+                        row[7..].copy_from_slice(&frame.nvdec_sample().map(i64::from));
+                        trace.push(row);
                     }
                 }
                 queue.frames.push_stamped(

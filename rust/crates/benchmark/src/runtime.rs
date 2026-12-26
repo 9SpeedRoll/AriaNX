@@ -7,6 +7,27 @@ use std::time::Duration;
 
 pub const SAMPLE_INTERVAL_MS: u64 = 250;
 
+/// Pacing export. Keep the original six fields first. NVDEC mode zero
+/// means no unambiguous sample was available for this picture.
+pub const DECODE_COLUMNS: [&str; 15] = [
+    "frame",
+    "receive_us",
+    "enqueue_us",
+    "submitted_us",
+    "decoded_us",
+    "depth_before_push",
+    "worker_start_us",
+    "nvdec_mode",
+    "nvdec_wait_us",
+    "nvdec_dfs_us",
+    "nvdec_cycles",
+    "nvdec_before_hz",
+    "nvdec_after_hz",
+    "codec_send_us",
+    "codec_output_us",
+];
+pub type DecodeRow = [i64; DECODE_COLUMNS.len()];
+
 /// Last decoded picture before scaling, paired with its negotiated codec.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DecodedVideo {

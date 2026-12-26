@@ -130,6 +130,8 @@ extern "C" {
     fn art_send(decoder: *mut c_void, data: *const u8, len: c_int, pts: i64) -> c_int;
     fn art_receive(decoder: *mut c_void, out: *mut *mut c_void) -> c_int;
     fn art_flush(decoder: *mut c_void);
+    #[cfg(target_os = "horizon")]
+    fn art_nvdec_sample(decoder: *const c_void, out: *mut u32, width: u32);
     fn art_info(frame: *const c_void, out: *mut Info);
     fn art_plane(
         frame: *mut c_void,
@@ -391,6 +393,26 @@ impl Decoder {
                 frames.push(frame);
             }
             if result == 0 {
+                // A successful EAGAIN retry has already emitted pictures.
+                // Exclude retries, flushes, reordered and multi-output batches.
+                #[cfg(target_os = "horizon")]
+                if self.backend == Backend::NvTegra
+                    && previous == 0
+                    && packet.is_some()
+                    && pts.is_some()
+                    && frames.len() == 1
+                    && frames[0].pts() == pts
+                {
+                    let sample = &mut frames[0].nvdec;
+                    // SAFETY: private live decoder and exactly width writable u32 slots.
+                    unsafe {
+                        art_nvdec_sample(
+                            self.raw.as_ptr(),
+                            sample.as_mut_ptr(),
+                            sample.len() as u32,
+                        )
+                    };
+                }
                 return Ok(frames);
             }
             // FFmpeg cannot signal EAGAIN on both sides without progress.
@@ -404,6 +426,8 @@ impl Decoder {
 pub struct Frame {
     raw: NonNull<c_void>,
     info: Info,
+    #[cfg(target_os = "horizon")]
+    nvdec: [u32; 8],
     ten_bit: bool,
     shared: bool,
 }
@@ -455,6 +479,8 @@ impl Frame {
         let f = Self {
             raw,
             info,
+            #[cfg(target_os = "horizon")]
+            nvdec: [0; 8],
             ten_bit,
             shared: false,
         };
@@ -462,6 +488,14 @@ impl Frame {
             return Err(FrameError::InvalidSize.into());
         }
         Ok(f)
+    }
+
+    /// Switch benchmark fields from nvdec.h. Zero mode denotes no sample.
+    pub fn nvdec_sample(&self) -> [u32; 8] {
+        #[cfg(target_os = "horizon")]
+        return self.nvdec;
+        #[cfg(not(target_os = "horizon"))]
+        [0; 8]
     }
 
     pub fn width(&self) -> usize {

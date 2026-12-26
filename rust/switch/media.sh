@@ -12,6 +12,14 @@ compile_media() {
     media_objects+=("$object")
 }
 
+# Wrap only the Switch media link, using the native ld or GCC driver syntax.
+for entry in av_nvtegra_syncpt_wait av_nvtegra_dfs_update; do
+    if [[ -n "${ARTEMIS_ARM_BIN:-}" ]]; then
+        media_objects+=("--wrap=$entry")
+    else
+        media_objects+=("-Wl,--wrap=$entry")
+    fi
+done
 compile_media decoder -DARTEMIS_NVTEGRA
 compile_media render
 "$arm-gcc" "${cflags[@]}" "${artemis_cflags[@]}" -std=gnu11 -ffunction-sections -fdata-sections \

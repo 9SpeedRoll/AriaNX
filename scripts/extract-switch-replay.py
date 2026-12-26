@@ -22,7 +22,7 @@ def extract(path):
             run["report"]["stats"]["cadence"]["scheduler_skips"], f["gaps_over_25ms"],
             *(round(f[k], 4) for k in ("fps", "pipeline_ms_mean", "pipeline_ms_p99",
                                         "gap_ms_mean", "gap_ms_p99"))]))
-        for _, _, _, submitted, decoded, _ in d:
+        for _, _, _, submitted, decoded, _, *_ in d:
             if not previous <= submitted <= decoded:
                 raise ValueError("Invalid decoder timestamps")
             yield f"{submitted - previous} {decoded - submitted}"

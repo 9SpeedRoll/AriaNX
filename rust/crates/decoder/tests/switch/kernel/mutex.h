@@ -2,6 +2,7 @@
 // tests/transfer.c includes this first (via -Itests) so it can observe the
 // lock state. The real Switch build uses devkitPro's switch/kernel/mutex.h.
 #pragma once
+#include <assert.h>
 #include <stdbool.h>
 
 typedef struct {
@@ -9,5 +10,13 @@ typedef struct {
 } Mutex;
 
 static bool codec_locked;
-#define mutexLock(m) ((m)->held = true, (codec_locked = true))
-#define mutexUnlock(m) ((m)->held = false, (codec_locked = false))
+static unsigned codec_locks;
+static inline void mutexLock(Mutex *m) {
+    assert(!m->held && !codec_locked);
+    m->held = codec_locked = true;
+    ++codec_locks;
+}
+static inline void mutexUnlock(Mutex *m) {
+    assert(m->held && codec_locked);
+    m->held = codec_locked = false;
+}

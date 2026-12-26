@@ -1793,7 +1793,7 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
         );
         s.queue.pacing = Some(mode);
         if let Some(trace) = r.menu.comparison_decoded() {
-            trace.push([step as i64; 6]);
+            trace.push([step as i64; bench::DECODE_COLUMNS.len()]);
             r.menu.comparison_present([step as i64; 9]);
         }
         r.menu.observe(step as u64 * 250, &s, &runtime);
@@ -1832,6 +1832,10 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
     let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let runs = data["runs"].as_array().unwrap();
     assert_eq!(runs.len(), 4);
+    assert_eq!(
+        data["decoded_columns"],
+        serde_json::json!(bench::DECODE_COLUMNS)
+    );
     assert_eq!(data["network_columns"], serde_json::json!(network::COLUMNS));
     for run in runs {
         assert_eq!(run["network_frames"], serde_json::json!([]));
@@ -1852,6 +1856,10 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
             Some(30.)
         );
         assert_eq!(run["decoded"].as_array().unwrap().len(), 120);
+        assert_eq!(
+            run["decoded"][0].as_array().unwrap().len(),
+            bench::DECODE_COLUMNS.len()
+        );
         assert_eq!(run["presented"].as_array().unwrap().len(), 120);
     }
     // An older export has no route or normalized hitch count.

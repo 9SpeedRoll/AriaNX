@@ -11,10 +11,21 @@
 #endif
 #include <libavutil/mem.h>
 #include <libavutil/pixdesc.h>
+#if defined(ARTEMIS_NVTEGRA) && defined(__SWITCH__)
+#include <sys/stat.h>
+#include "nvdec.h"
+#define ARTEMIS_NVDEC_PROBE
+#endif
 
 typedef struct {
     AVCodecContext *ctx;
     AVPacket *packet;
+#ifdef ARTEMIS_NVTEGRA
+    AVFrame *spare;
+#endif
+#ifdef ARTEMIS_NVDEC_PROBE
+    NvdecProbe nv;
+#endif
     enum AVPixelFormat requested;
 } Decoder;
 
@@ -64,6 +75,10 @@ void art_frame_free(AVFrame **frame) {
 
 static void decoder_destroy(Decoder *d) {
     if (!d) return;
+#ifdef ARTEMIS_NVTEGRA
+    // The caller already holds the codec mutex.
+    av_frame_free(&d->spare);
+#endif
     avcodec_free_context(&d->ctx);
     av_packet_free(&d->packet);
     av_free(d);
@@ -227,8 +242,21 @@ static int decoder_open(Decoder **out, const AVCodec *codec, const Options *o, c
 
 int art_decoder_open(Decoder **out, const AVCodec *codec, const Options *o, const char *device,
                      void *shared) {
+#ifdef ARTEMIS_NVDEC_PROBE
+    struct stat marker;
+    bool hold = device && codec->id == AV_CODEC_ID_HEVC && o->low_delay &&
+        stat("sdmc:/switch/AriaNX/nvdec-startup-clock", &marker) == 0 && S_ISREG(marker.st_mode);
+#endif
     codec_lock();
     int ret = decoder_open(out, codec, o, device, shared);
+#ifdef ARTEMIS_NVDEC_PROBE
+    if (!ret && (*out)->requested == AV_PIX_FMT_NVTEGRA && (*out)->ctx->hw_device_ctx) {
+        AVHWDeviceContext *hw = (AVHWDeviceContext *)(*out)->ctx->hw_device_ctx->data;
+        AVNVTegraDeviceContext *nv = hw->hwctx;
+        (*out)->nv.channel = &nv->nvdec_channel;
+        (*out)->nv.mode = hold ? NV_STARTUP : NV_AUTO;
+    }
+#endif
     codec_unlock();
     return ret;
 }
@@ -244,7 +272,15 @@ int art_send(Decoder *d, const uint8_t *data, int len, int64_t pts) {
         pkt->pts = pts;
     }
     codec_lock();
+#ifdef ARTEMIS_NVDEC_PROBE
+    nv_current = &d->nv;
+    nv_begin(nv_current);
+#endif
     int ret = avcodec_send_packet(d->ctx, data ? pkt : NULL);
+#ifdef ARTEMIS_NVDEC_PROBE
+    nv_send_done(nv_current, ret);
+    nv_current = NULL;
+#endif
     codec_unlock();
     av_packet_unref(pkt);
     return ret == AVERROR(EAGAIN) ? 1 : ret;
@@ -258,19 +294,44 @@ void art_flush(Decoder *d) {
 
 // A successful receive hands its reference to the Rust Frame owner.
 int art_receive(Decoder *d, AVFrame **out) {
+#ifdef ARTEMIS_NVTEGRA
+    AVFrame *f = d->spare ? d->spare : av_frame_alloc();
+#else
     AVFrame *f = av_frame_alloc();
+#endif
     if (!f) return AVERROR(ENOMEM);
     codec_lock();
+#ifdef ARTEMIS_NVDEC_PROBE
+    nv_current = &d->nv;
+#endif
     int ret = avcodec_receive_frame(d->ctx, f);
+#ifdef ARTEMIS_NVDEC_PROBE
+    nv_receive_done(nv_current, ret);
+    nv_current = NULL;
+#endif
+#ifdef ARTEMIS_NVTEGRA
+    // Reuse the empty frame from the trailing EAGAIN. Release even partial
+    // output under the mutex and never retain a picture handed to Rust.
+    if (ret < 0) av_frame_unref(f);
+    d->spare = ret < 0 ? f : NULL;
+#endif
     codec_unlock();
     if (ret < 0) {
+#ifndef ARTEMIS_NVTEGRA
         art_frame_free(&f);
+#endif
         if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) return 0;
         return ret;
     }
     *out = f;
     return 1;
 }
+
+#ifdef ARTEMIS_NVDEC_PROBE
+void art_nvdec_sample(const Decoder *d, uint32_t *out, unsigned width) {
+    nv_sample(&d->nv, out, width);
+}
+#endif
 
 void art_info(const AVFrame *f, Info *out) {
     out->width = f->width;
