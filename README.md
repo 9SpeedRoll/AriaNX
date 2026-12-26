@@ -1,6 +1,6 @@
 # AriaNX for Nintendo Switch
 
-Stream games and desktop applications from a PC to your Switch. AriaNX is the **client**. The PC runs a compatible **host** such as [Vibepollo](https://github.com/Nonary/Vibepollo), [Apollo](https://github.com/ClassicOldSong/Apollo) or [Sunshine](https://github.com/LizardByte/Sunshine).
+Stream games and desktop applications from a PC to your Switch. AriaNX is the **client**. For the **host** on your PC, we recommend [Rubylight](https://github.com/RamazanKara/Rubylight), [Vibepollo](https://github.com/Nonary/Vibepollo) or [Apollo](https://github.com/ClassicOldSong/Apollo). [Sunshine](https://github.com/LizardByte/Sunshine) is also supported.
 
 [Download a prerelease](https://github.com/9SpeedRoll/AriaNX/releases)
 
