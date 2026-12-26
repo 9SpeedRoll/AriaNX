@@ -4,6 +4,15 @@ AriaNX is a **Moonlight-compatible client written in Rust**. It streams games an
 
 [Download a prerelease](https://github.com/9SpeedRoll/AriaNX/releases)
 
+## What AriaNX adds to Artemis-Switch and Moonlight-Switch
+
+AriaNX builds on those clients with a focus on **speed and responsiveness**. The Switch handles controller input, video decoding and presentation on separate paths so a busy frame doesn’t have to hold up the next input report.
+
+- **Tune for low input lag and low latency.** Try Low Latency or Extreme for a faster response. Compare all four [frame pacing modes](#choose-frame-pacing) on the same scene to see the trade-off between delay and smooth motion.
+- **[Raw USB mouse input](rust/docs/raw-usb-mouse.md).** Read movement, buttons and scrolling directly from a compatible USB mouse. [Why a 1 kHz mouse can feel off in the original client](rust/docs/raw-usb-mouse.md#why-a-1-khz-mouse-can-feel-different).
+- **[Aria Link](rust/usb-companion/README.md).** Stream video, audio and controls over a direct USB-C data cable to a Windows PC. The first verified Switch stream used Rubylight and an existing pairing. Currently available in private USB builds with the matching portable Windows app.
+- **Optimized Tailscale networking.** The built-in tunnel passes video, audio and controls to Moonlight through memory queues, saving a local UDP send and receive per packet. On the network side, the Switch can read up to 16 datagrams in one call and send queued input between batches. [Set up remote play](#connect-away-from-home).
+
 ## Choose a host for your PC
 
 Install one of the recommended hosts on your PC and run AriaNX on your Switch.
@@ -27,6 +36,8 @@ We welcome [bug reports](https://github.com/9SpeedRoll/AriaNX/issues), compatibi
 
 Use the D-pad or stick to move, **A** to select and **B** to go back with default button assignments. Press Left from the list or leftmost app to reach the sidebar. The menu supports touch and uses 720p in handheld mode and 1080p when docked.
 
+**Aria Dark** is the new default. Open **Settings → General → Theme** to preview **Aria Light**, **Pink**, **Switch Light** or **Switch Dark**. Press **+** to save. Upgrading keeps your saved theme, including Borealis Grey under its new name, Switch Light.
+
 ## Choose a stream profile
 
 Start with **720p, 60 FPS, H.264 and 8 Mbps**. Test during active gameplay. A quiet desktop can use substantially less bandwidth than the configured limit.
@@ -42,7 +53,7 @@ Start with **720p, 60 FPS, H.264 and 8 Mbps**. Test during active gameplay. A qu
 
 In **Settings → Controls & Input → Controller type**, choose how the host sees your controller. **Xbox** is the default. Choose **PlayStation** and enable motion forwarding for gyro controls in compatible games. Named profiles have their own controller setting. Start a new stream after changing it.
 
-For a docked thin client, open the host's desktop and use a USB keyboard and mouse. To read movement and buttons directly from a USB mouse, enable **Raw USB mouse** under **Controls & Input**, save, then unplug and reconnect the mouse. The option starts off.
+For a docked thin client, open the host's desktop and use a USB keyboard and mouse. To read movement and buttons directly from a USB mouse, enable [**Raw USB mouse**](rust/docs/raw-usb-mouse.md) under **Controls & Input**, save, then unplug and reconnect the mouse. The option starts off.
 
 ## Choose frame pacing
 
