@@ -5,8 +5,8 @@
 ## Connect the Switch
 
 1. Start a GameStream host such as [Rubylight](https://github.com/RamazanKara/Rubylight) or [Apollo](https://github.com/ClassicOldSong/Apollo) on the same PC. Open Aria Link. Check the selected HTTP port under **Streaming host**.
-2. Connect a USB-C data cable directly between the PC and an undocked Switch. Attach the cable before opening **Settings → Developer Options → Test USB display link** in AriaNX.
-3. Wait for **USB link ready** in Aria Link. Select **Connect to PC** on the Switch. For a new PC, enter the PIN shown on the Switch in the host's pairing interface.
+2. Connect a USB-C data cable directly between the PC and an undocked Switch. Attach the cable before selecting **Aria Link** below **Add Host** in the Switch sidebar. In Alpha 19 tests 1 and 2, use **Developer Options → Test USB display link** instead.
+3. Wait for **USB link ready** in Aria Link. Select **Connect to PC** on the Switch. A saved PC can reuse its pairing after certificate verification. For a new PC, enter the PIN shown on the Switch in the host's pairing interface.
 4. Choose **Connect** in AriaNX, select an app or Desktop and start streaming. Keep Aria Link open. End the stream before choosing **Pause** or disconnecting the cable.
 
 Direct USB bulk uses WinUSB and the local streaming service. The PC still handles capture and encoding. Pairing and certificate verification stay in AriaNX. The connection does not require a USB network adapter, DHCP or a new IP address. The stock dock's USB accessory ports cannot provide this direct connection. Use the normal Ethernet or Wi-Fi path when docked.
@@ -19,6 +19,10 @@ Aria Link checks Rubylight's `port` in `%PROGRAMDATA%\Butterpollo\config\sunshin
 - **Start the streaming host** — Check that its HTTP service responds on this PC's loopback address. Confirm the configured port.
 - **Check the USB driver** — The ZIP leaves driver configuration to Windows. For private test builds only, verify **AriaNX Bulk Probe** with USB ID `1209:0002` in [Zadig](https://zadig.akeo.ie/). Stop the Switch USB test and confirm the entry disappears, then reopen the test and confirm it returns. Only install WinUSB for that exact device if needed. Leave all other devices alone. Zadig can close after installation.
 - **App won't start** — Re-extract the complete ZIP. Run `Diagnose.cmd` and inspect `%TEMP%\Aria-Link-startup.log`.
+
+### Private first-time setup test
+
+Alpha 19 test 3 supports a second copy of the same NRO at exactly `sdmc:/switch/AriaNX-USB-Test/AriaNX-USB-Test.nro`. Launch the copy directly from Sphaira. Before pairing, verify the **Aria Link test profile** notice and the empty host list. This copy uses its own host list and pairing credentials. Leave the normal `AriaNX` folder in place. The separate profile persists between launches.
 
 ### Legacy Ethernet experiment
 
