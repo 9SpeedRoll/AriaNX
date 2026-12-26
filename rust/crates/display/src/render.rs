@@ -649,8 +649,10 @@ impl Renderer {
 
     fn tile(&mut self, f: &mut Frame, r: Rect, row: &Row, focused: bool, section: bool) {
         let Rect(x, y, w, h) = r;
-        // resources/xml/cells/app_cell.xml uses a 12px face and 15px highlight.
-        if focused {
+        // Put the 4px focus ring outside the cover so its crop stays fixed.
+        if focused && row.art.is_some() {
+            highlight(self.palette, f, Rect(x - 4, y - 4, w + 8, h + 8), 16);
+        } else if focused {
             highlight(self.palette, f, r, 15);
         } else {
             rounded_panel(f, r, self.palette.sidebar, 12, 1);
@@ -661,8 +663,7 @@ impl Renderer {
             32
         };
         if let Some(art) = &row.art {
-            let (face, radius) = if focused { (r.inset(4), 11) } else { (r, 12) };
-            f.cover(face, art, radius, 54 + detail_h);
+            f.cover(r, art, 12, 54 + detail_h);
         } else {
             // Keep the entire square logo visible until the cover arrives.
             f.image(Rect(x, y, w, h - 54 - detail_h), &LOGO);

@@ -23,6 +23,35 @@ fn list_focus_tracks_visible_rows_and_disabled_items() {
 }
 
 #[test]
+fn grid_focus_frames_the_cover_without_resizing_it() {
+    let mut renderer = Renderer::default();
+    let mut page = Page::rows("Applications", ["Desktop", "Steam"]);
+    page.layout = Layout::Grid;
+    let stripes = (0..256 * 256)
+        .flat_map(|x| [x as u8, 50, 80, 255])
+        .collect();
+    page.rows[0].art = Art::rgba(256, 256, stripes);
+    for mode in [Mode::Handheld, Mode::Docked] {
+        let mut frame = Frame::new(mode);
+        let scale = |v: usize| v * mode.dimensions().0 / 1280;
+        let y = scale(200);
+        page.selected = 1;
+        renderer.draw(&mut frame, &page);
+        let edge = pixel(&frame, scale(46), y).to_vec();
+        let scanline = |f: &Frame| {
+            (scale(48)..scale(332))
+                .map(|x| pixel(f, x, y)[0])
+                .collect::<Vec<_>>()
+        };
+        let before = scanline(&frame);
+        page.selected = 0;
+        renderer.draw(&mut frame, &page);
+        assert_eq!(scanline(&frame), before);
+        assert_ne!(pixel(&frame, scale(46), y), edge);
+    }
+}
+
+#[test]
 fn grid_navigation_favorites_and_tabs_use_real_indices() {
     let mut p = Page::rows("Host", (0..11).map(|i| i.to_string()));
     p.layout = Layout::Grid;
