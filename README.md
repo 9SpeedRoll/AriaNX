@@ -45,6 +45,8 @@ If an external Tailscale NX or NetBird NX sysmodule already routes your traffic,
 
 ## Diagnose a hitch
 
+**Known issue with the Switch HUD.** With **Show FPS** and the comparison banner visible together, a HUD refresh can cause a slightly longer frame interval followed by a shorter one about every 250 ms. Turn off **Show FPS** before starting **Compare all 4 modes** to keep the banner on its own. For regular play, close the Performance page and hide the HUD to check whether the jitter persists.
+
 Enable diagnostic recording and save a benchmark during active motion. Keep the host, game scene, codec, frame rate, bitrate and network direction fixed when comparing builds.
 
 | Observation | What to check |

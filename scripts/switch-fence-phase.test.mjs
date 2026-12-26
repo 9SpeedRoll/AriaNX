@@ -2,6 +2,33 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { analyze, fit, phaseOf, replayExtreme } from './switch-fence-phase.mjs';
 
+test('overlay analysis pairs a late upload with its next gap and excludes menu boundaries', () => {
+  const run = {preset:'Smooth', presented:[], decoded:[], network_frames:[], graphics:[]};
+  for (let i=1; i<=7; ++i) {
+    const at=i*16667;
+    run.presented.push([i,at-5000,at-1000,at+(i===3?3000:0),0,0,200,0]);
+    run.decoded.push([i,at-5000,at-2000]);
+    run.network_frames.push([i,i*1500,at-5000]);
+    run.graphics.push([i===3?921600:-1]);
+  }
+  const data={
+    runs:[run], presented_columns:['frame','assembled_us','selected_us','presented_us',
+      'acquire_us','fence_us','present_us','menu_open'],
+    decoded_columns:['frame','submitted_us','decoded_us'],
+    network_columns:['frame','rtp_timestamp','assembled_us'],
+    graphics_columns:['overlay_upload_pixels'],
+  };
+  const {upload,clean} = analyze(data).modes[0].overlay;
+  assert.equal(upload.frames,1);
+  assert.equal(upload.gap,'19.667/19.667');
+  assert.equal(upload.next,'13.667/13.667');
+  assert.equal(clean.frames,2);
+  run.presented[3][7]=1;
+  assert.equal(analyze(data).modes[0].overlay.upload.frames,0);
+  run.graphics.pop();
+  assert.throws(()=>analyze(data));
+});
+
 test('advancing the next choice leaves a repeat and lengthens the following fresh gap', () => {
   const run = {
     preset:'Extreme', report:{profile:{fps:60}},
@@ -76,17 +103,24 @@ test('previous wait and immediate selection flag a skipped successor, with menu 
     network_columns:['frame','rtp_timestamp','assembled_us'],
   };
   const hit = analyze(data).modes[0];
+  assert.equal(hit.render.atLeast14.frames,1);
+  assert.equal(hit.render.atLeast14.lateAtLeast10,1);
+  assert.equal(hit.render.atLeast14.lateFloor,'15.799/15.799');
+  assert.equal(hit.render.atLeast14.over25,0);
+  assert.equal(hit.render.atMost1.frames,1);
   assert.equal(hit.steadyPrompt,1);
   assert.equal(hit.afterOver10,1);
   assert.equal(hit.newer,1);
   assert.equal(hit.skipped,1);
   run.presented[1][5]=0;
   const noWait = analyze(data).modes[0];
+  assert.equal(noWait.render.atLeast14.lateAtLeast10,0);
   assert.equal(noWait.prompt,1);
   assert.equal(noWait.afterOver5,0);
   assert.equal(noWait.newer,0);
   run.presented[1][7]=1;
   assert.equal(analyze(data).intervals,0);
+  assert.equal(analyze(data).modes[0].render.atLeast14.frames,0);
 });
 
 test('Low Latency tail looks back one selection and distinguishes the next repeat', () => {

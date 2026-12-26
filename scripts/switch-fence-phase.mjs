@@ -60,7 +60,7 @@ function pairs(data, run) {
   for (let i=1; i<shown.length; i++) {
     const a=shown[i-1], b=shown[i];
     if (a.menu_open || b.menu_open) continue;
-    const pair = {a,b, train:run.preset==='Extreme' && i<shown.length/2};
+    const pair = {a,b, index:i, train:run.preset==='Extreme' && i<shown.length/2};
     assert(early(pair)>=0 && b.presented_us>=b.selected_us);
     assert(b.fence_us+b.acquire_us+b.present_us<=gap(pair)+1);
     const n=packets?.get(a.frame), m=packets?.get(b.frame);
@@ -205,8 +205,62 @@ export function fit(rows, cutoff) {
   };
 }
 
+// Compare isolated updates with clean neighbors. Keep the following
+// interval, since a late draw can make the next one look unusually early.
+function overlayTiming(data, run, rows) {
+  if (!run.graphics) return;
+  const col = data.graphics_columns.indexOf('overlay_upload_pixels');
+  assert(col>=0 && run.graphics.length===run.presented.length);
+  const uploaded = p => run.graphics[p.index][col]>0;
+  const updates = rows.filter(uploaded);
+  const spacing = updates.slice(1).map((p,i)=>p.b.selected_us-updates[i].b.selected_us);
+  const middle = rows.filter((p,i)=>p.steady && rows[i-1]?.steady && rows[i+1]?.steady &&
+    rows[i-1].b===p.a && rows[i+1].a===p.b && !uploaded(rows[i-1]) && !uploaded(rows[i+1]));
+  const group = subset => ({
+    frames:subset.length, gap:stats(subset,gap), next:stats(subset,p=>p.followingGap),
+    draw:stats(subset,p=>p.b.presented_us-p.b.selected_us),
+  });
+  return {
+    uploads:count(run.graphics,r=>r[col]>0), pixels:[...new Set(run.graphics.map(r=>r[col]).filter(x=>x>0))],
+    medianPeriodMs:spacing.length ? quantile(spacing,0.5)/1000 : null,
+    near250:count(spacing,d=>Math.abs(d-250000)<=25000), periods:spacing.length,
+    upload:group(middle.filter(uploaded)), clean:group(middle.filter(p=>!uploaded(p))),
+    hitches:rows.filter(p=>gap(p)>25000).map(p=>({
+      frame:p.b.frame, gapUs:gap(p), handoffUs:p.b.assembled_us-p.a.assembled_us,
+      queueUs:p.b.selected_us-p.b.decoded_us, fenceUs:p.b.fence_us, upload:uploaded(p),
+    })),
+  };
+}
+
+// HUD windows average quantized draw times. Use raw owner timestamps to
+// distinguish a long draw from a missed fresh frame within the same preset.
+function renderWindows(run, rows) {
+  const draw = p => p.b.presented_us - p.b.selected_us;
+  const group = subset => ({
+    frames:subset.length, lateAtLeast10:count(subset,p=>after(p)>=10000),
+    over25:count(subset,p=>gap(p)>25000), gap:stats(subset,gap),
+    beforeSelection:stats(subset,early), draw:stats(subset,draw),
+    lateFloor:stats(subset,after), age:stats(subset,age),
+  });
+  const reported = run.report?.stats;
+  const range = d => d && [d.min,d.max];
+  return {
+    renderRange:range(reported?.render_ms), gpuRange:range(reported?.gpu_render_ms),
+    stages:{
+      queue:rows.every(p=>Number.isFinite(p.b.decoded_us))
+        ? stats(rows,p=>p.b.selected_us-p.b.decoded_us) : undefined,
+      draw:stats(rows,draw), fence:stats(rows,p=>p.b.fence_us),
+      age:stats(rows,age), gap:stats(rows,gap),
+    },
+    atLeast14:group(rows.filter(p=>draw(p)>=14000)),
+    atMost1:group(rows.filter(p=>draw(p)<=1000)),
+    steadyAtLeast14:group(rows.filter(p=>p.steady && draw(p)>=14000)),
+    steadyAtMost1:group(rows.filter(p=>p.steady && draw(p)<=1000)),
+  };
+}
+
 export function analyze(data) {
-  const modes = data.runs.map(run => ({mode:run.preset, rows:pairs(data,run)}));
+  const modes = data.runs.map(run => ({mode:run.preset, run, rows:pairs(data,run)}));
   const all = modes.flatMap(m=>m.rows);
   const profiled = ['buffer_lock_us','frame_lock_us'].every(k=>data.presented_columns.includes(k));
   const results = {version:data.version, intervals:all.length,
@@ -214,12 +268,14 @@ export function analyze(data) {
   if (profiled && all.length) {
     results.clock = [3000,5000,8000].map(c=>fit(all,c));
   }
-  results.modes = modes.map(({mode,rows})=>{
+  results.modes = modes.map(({mode,run,rows})=>{
     const hits = rows.filter(p=>p.prompt);
     const steady=rows.filter(p=>p.steady);
     const marked=steady.filter(p=>p.prompt);
     const tail=steady.filter(p=>age(p)>30000);
-    const result = {mode, prompt:hits.length, afterOver5:count(hits,p=>after(p)>5000),
+    const result = {mode, render:renderWindows(run,rows), overlay:overlayTiming(data,run,rows),
+      steadyAge:stats(steady,age), steadyGap:stats(steady,gap),
+      prompt:hits.length, afterOver5:count(hits,p=>after(p)>5000),
       afterOver10:count(hits,p=>after(p)>10000), gapsOver25:count(hits,p=>gap(p)>25000),
       age:stats(hits,age), gap:stats(hits,gap), after:stats(hits,after),
       newer:count(hits,p=>p.newer), skipped:count(hits,p=>p.skipped),
