@@ -13,6 +13,31 @@ use std::{
 pub const DEFAULT_PORT: u16 = 47989;
 const VALID_PORTS: std::ops::RangeInclusive<u16> = 1029..=65514;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Traffic {
+    pub elapsed_ms: u64,
+    pub to_switch_bps: u64,
+    pub to_pc_bps: u64,
+}
+impl Traffic {
+    fn parse(line: &str) -> Option<Self> {
+        let mut fields = line
+            .strip_prefix("ARIA_LINK_TRAFFIC ")?
+            .split_ascii_whitespace();
+        let data = Self {
+            elapsed_ms: fields.next()?.parse().ok()?,
+            to_switch_bps: fields.next()?.parse().ok()?,
+            to_pc_bps: fields.next()?.parse().ok()?,
+        };
+        fields.next().is_none().then_some(data)
+    }
+}
+
+enum Event {
+    Status(State),
+    Sample(Instant, Traffic),
+}
+
 fn parse_port(config: impl BufRead) -> Option<u16> {
     for line in config.lines() {
         let line = line.ok()?;
@@ -91,6 +116,10 @@ impl Bulk {
     pub fn running(&self) -> bool {
         self.helper.is_some()
     }
+    pub fn traffic(&self) -> Option<Traffic> {
+        let (at, traffic) = self.helper.as_ref()?.sample?;
+        (at.elapsed() < Duration::from_millis(2500)).then_some(traffic)
+    }
     pub fn recheck(&mut self) {
         self.checked = None;
     }
@@ -148,7 +177,8 @@ impl Bulk {
 
 struct Helper {
     child: Child,
-    events: mpsc::Receiver<State>,
+    events: mpsc::Receiver<Event>,
+    sample: Option<(Instant, Traffic)>,
     readers: Vec<thread::JoinHandle<()>>,
     ready: bool,
     started: Instant,
@@ -180,7 +210,7 @@ impl Helper {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let (tx, events) = mpsc::channel();
+        let (tx, events) = mpsc::sync_channel(4);
         let readers = vec![
             read_events(child.stdout.take().unwrap(), tx.clone(), true),
             read_events(child.stderr.take().unwrap(), tx, false),
@@ -189,6 +219,7 @@ impl Helper {
             child,
             events,
             readers,
+            sample: None,
             ready: false,
             started: Instant::now(),
         })
@@ -203,10 +234,13 @@ impl Helper {
             }
         }
         for event in self.events.try_iter() {
-            if event == State::Ready {
-                self.ready = true;
-            } else {
-                return event;
+            match event {
+                Event::Status(State::Ready) => self.ready = true,
+                Event::Status(state) => return state,
+                Event::Sample(at, data) if self.ready => {
+                    self.sample = (data.elapsed_ms > 0).then_some((at, data));
+                }
+                Event::Sample(..) => {}
             }
         }
         if !running || (!self.ready && self.started.elapsed() > Duration::from_secs(6)) {
@@ -238,7 +272,7 @@ impl Drop for Helper {
 
 fn read_events(
     pipe: impl Read + Send + 'static,
-    tx: mpsc::Sender<State>,
+    tx: mpsc::SyncSender<Event>,
     stdout: bool,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
@@ -246,6 +280,9 @@ fn read_events(
             let state = if stdout && line == "ARIA_LINK_READY" {
                 State::Ready
             } else if stdout {
+                if let Some(data) = Traffic::parse(&line) {
+                    let _ = tx.try_send(Event::Sample(Instant::now(), data));
+                }
                 continue;
             } else if line.contains("No probe detected") {
                 State::NoCable
@@ -260,7 +297,7 @@ fn read_events(
                 eprintln!("{line}");
                 continue;
             };
-            let _ = tx.send(state);
+            let _ = tx.try_send(Event::Status(state));
         }
     })
 }
@@ -372,9 +409,12 @@ mod tests {
             return;
         };
         match scenario.as_str() {
-            "ready" => {
+            "ready" | "live" => {
                 println!("Detected test device");
                 println!("ARIA_LINK_READY");
+                if scenario == "live" {
+                    println!("ARIA_LINK_TRAFFIC 12345 30800000 340100");
+                }
                 std::io::stdout().flush().unwrap();
                 let _ = std::io::stdin().read(&mut [0]);
             }
@@ -383,6 +423,38 @@ mod tests {
             "error" => eprintln!("STOP | Cannot open probe."),
             _ => panic!("unknown scenario"),
         }
+    }
+
+    #[test]
+    fn traffic_requires_valid_fresh_samples_from_the_live_helper() {
+        for line in [
+            "42 0 4",
+            "ARIA_LINK_TRAFFIC 1 2",
+            "ARIA_LINK_TRAFFIC -1 2 3",
+            "ARIA_LINK_TRAFFIC 1 2 3 4",
+        ] {
+            assert_eq!(Traffic::parse(line), None);
+        }
+        let mut bulk = Bulk {
+            helper: Some(fixture("live")),
+            ..Bulk::default()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while bulk.traffic().is_none() {
+            bulk.helper.as_mut().unwrap().poll();
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            bulk.traffic(),
+            Some(Traffic {
+                elapsed_ms: 12345,
+                to_switch_bps: 30_800_000,
+                to_pc_bps: 340_100
+            })
+        );
+        bulk.helper.as_mut().unwrap().sample.as_mut().unwrap().0 -= Duration::from_secs(3);
+        assert!(bulk.traffic().is_none());
     }
 
     fn fixture(scenario: &str) -> Helper {

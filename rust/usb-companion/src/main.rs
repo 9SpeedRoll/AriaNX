@@ -3,6 +3,7 @@
 mod bulk;
 mod icons;
 mod link;
+mod live;
 #[allow(dead_code)]
 mod theme;
 
@@ -12,7 +13,15 @@ use gpui::{
 };
 use icons::{Icons, icon};
 use link::State;
-use std::{sync::mpsc, thread, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
 use theme::*;
 
 struct LinkView {
@@ -21,17 +30,20 @@ struct LinkView {
     legacy: bool,
     focus: FocusHandle,
     selected: Option<usize>,
-    commands: mpsc::Sender<bool>,
+    history: live::History,
+    commands: mpsc::SyncSender<()>,
+    requested: Arc<AtomicBool>,
 }
 
 fn worker(
     port: Option<u16>,
     legacy: bool,
-    commands: mpsc::Receiver<bool>,
-    updates: async_channel::Sender<(State, u16)>,
+    commands: mpsc::Receiver<()>,
+    requested: Arc<AtomicBool>,
+    updates: async_channel::Sender<(State, u16, Option<bulk::Traffic>)>,
 ) {
     let default_port = port.unwrap_or(bulk::DEFAULT_PORT);
-    let mut last = (State::Checking, default_port);
+    let mut last = (State::Checking, default_port, None);
     let mut enabled = true;
     let mut usb = bulk::Bulk::default();
     let mut connecting = false;
@@ -57,27 +69,31 @@ fn worker(
         let waiting = !legacy && state == State::Waiting;
         let debounce = waiting && !connecting && last.0 != State::Checking;
         connecting = waiting;
-        let update = (state, usb.port().unwrap_or(default_port));
+        let sample = if state == State::Ready {
+            usb.traffic()
+        } else {
+            None
+        };
+        let update = (state, usb.port().unwrap_or(default_port), sample);
         if !debounce && update != last {
-            if updates.send_blocking(update.clone()).is_err() {
+            if updates.force_send(update.clone()).is_err() {
                 break;
             }
             last = update;
         }
         if !enabled {
-            let Ok(next) = commands.recv() else { break };
-            enabled = next;
+            if commands.recv().is_err() {
+                break;
+            }
         } else {
             match commands.recv_timeout(delay) {
-                Ok(next) => enabled = next,
+                Ok(()) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => break,
             }
         }
-        // Coalesce clicks, and always report the result of an explicit retry.
-        for next in commands.try_iter() {
-            enabled = next;
-        }
+        // A single queued wakeup always applies the latest requested mode.
+        enabled = requested.load(Ordering::Acquire);
         usb.recheck();
         last.0 = State::Checking;
     }
@@ -109,12 +125,18 @@ fn row(glyph: &'static str, label: &'static str, value: String, complete: bool) 
 impl LinkView {
     fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
         let enabled = index == 0 || self.state == State::Paused;
-        self.state = if enabled {
-            State::Checking
-        } else {
-            State::Paused
-        };
-        if self.commands.send(enabled).is_err() {
+        // Keep current readings visible throughout a manual host recheck.
+        if !enabled || !self.history.active() {
+            self.history.push(None);
+            self.state = if enabled {
+                State::Checking
+            } else {
+                State::Paused
+            };
+        }
+        self.requested.store(enabled, Ordering::Release);
+        if let Err(mpsc::TrySendError::Disconnected(_)) = self.commands.try_send(()) {
+            self.history.push(None);
             self.state = State::SocketError;
         }
         cx.notify();
@@ -181,9 +203,12 @@ impl Render for LinkView {
             )
         };
         let ready = self.state == State::Ready;
+        let live = ready && !self.legacy && self.history.active();
         let paused = self.state == State::Paused;
         let (title, help) = self.state.message(self.legacy);
-        let badge = if paused {
+        let badge = if live {
+            "Direct USB"
+        } else if paused {
             "Paused"
         } else if ready {
             if self.legacy {
@@ -256,7 +281,13 @@ impl Render for LinkView {
                             .text_color(rgb(if paused { MUTED } else { ACCENT }))
                             .aria_type(SUB)
                             .child(icon(
-                                if paused { "disconnect" } else { "scan" },
+                                if live {
+                                    "link"
+                                } else if paused {
+                                    "disconnect"
+                                } else {
+                                    "scan"
+                                },
                                 16.,
                                 if paused { MUTED } else { ACCENT },
                             ))
@@ -280,76 +311,83 @@ impl Render for LinkView {
                                 .flex()
                                 .flex_col()
                                 .gap(px(if compact { 16. } else { 24. }))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .aria_heading(if compact { TITLE } else { HERO })
-                                                .child(title),
-                                        )
-                                        .child(div().text_color(rgb(SECONDARY)).child(help)),
-                                )
-                                .child(
-                                    div()
-                                        .rounded(px(GROUP_RADIUS))
-                                        .py_1()
-                                        .bg(rgb(PANEL))
-                                        .child(row(
-                                            if self.legacy { "network" } else { "link" },
-                                            if self.legacy {
-                                                "USB network"
-                                            } else {
-                                                "Direct USB"
-                                            },
-                                            if connected && self.legacy {
-                                                format!("{}/30", link::PC)
-                                            } else if connected {
-                                                "Connected".into()
-                                            } else if self.state == State::Driver {
-                                                "WinUSB required".into()
-                                            } else if self.state == State::Waiting {
-                                                "Connecting".into()
-                                            } else if paused {
-                                                "Paused".into()
-                                            } else {
-                                                "No link".into()
-                                            },
-                                            connected,
-                                        ))
-                                        .child(div().mx_4().h(px(1.)).bg(rgb(LINE)))
-                                        .child(row(
-                                            "pc",
-                                            "Streaming host",
-                                            if host {
-                                                format!("Ready on port {}", self.port)
-                                            } else if self.state == State::NoHost {
-                                                format!("No reply on port {}", self.port)
-                                            } else if self.legacy {
-                                                "Awaiting USB".into()
-                                            } else {
-                                                "Pending".into()
-                                            },
-                                            host,
-                                        ))
-                                        .child(div().mx_4().h(px(1.)).bg(rgb(LINE)))
-                                        .child(row(
-                                            "pad",
-                                            "Nintendo Switch",
-                                            if ready && self.legacy {
-                                                link::SWITCH.to_string()
-                                            } else if ready {
-                                                "Ready".into()
-                                            } else if host {
-                                                "Awaiting confirmation".into()
-                                            } else {
-                                                "Pending".into()
-                                            },
-                                            ready,
-                                        )),
-                                )
+                                .when(live, |body| body.child(self.history.panel(compact)))
+                                .when(!live, |body| {
+                                    body.child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .aria_heading(if compact {
+                                                        TITLE
+                                                    } else {
+                                                        HERO
+                                                    })
+                                                    .child(title),
+                                            )
+                                            .child(div().text_color(rgb(SECONDARY)).child(help)),
+                                    )
+                                    .child(
+                                        div()
+                                            .rounded(px(GROUP_RADIUS))
+                                            .py_1()
+                                            .bg(rgb(PANEL))
+                                            .child(row(
+                                                if self.legacy { "network" } else { "link" },
+                                                if self.legacy {
+                                                    "USB network"
+                                                } else {
+                                                    "Direct USB"
+                                                },
+                                                if connected && self.legacy {
+                                                    format!("{}/30", link::PC)
+                                                } else if connected {
+                                                    "Connected".into()
+                                                } else if self.state == State::Driver {
+                                                    "WinUSB required".into()
+                                                } else if self.state == State::Waiting {
+                                                    "Connecting".into()
+                                                } else if paused {
+                                                    "Paused".into()
+                                                } else {
+                                                    "No link".into()
+                                                },
+                                                connected,
+                                            ))
+                                            .child(div().mx_4().h(px(1.)).bg(rgb(LINE)))
+                                            .child(row(
+                                                "pc",
+                                                "Streaming host",
+                                                if host {
+                                                    format!("Ready on port {}", self.port)
+                                                } else if self.state == State::NoHost {
+                                                    format!("No reply on port {}", self.port)
+                                                } else if self.legacy {
+                                                    "Awaiting USB".into()
+                                                } else {
+                                                    "Pending".into()
+                                                },
+                                                host,
+                                            ))
+                                            .child(div().mx_4().h(px(1.)).bg(rgb(LINE)))
+                                            .child(row(
+                                                "pad",
+                                                "Nintendo Switch",
+                                                if ready && self.legacy {
+                                                    link::SWITCH.to_string()
+                                                } else if ready {
+                                                    "Ready".into()
+                                                } else if host {
+                                                    "Awaiting confirmation".into()
+                                                } else {
+                                                    "Pending".into()
+                                                },
+                                                ready,
+                                            )),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex()
@@ -359,6 +397,8 @@ impl Render for LinkView {
                                         .child(div().aria_caption().flex_1().child(
                                             if self.legacy {
                                                 "Discovery only. No pairing or sign-in."
+                                            } else if live {
+                                                "USB rates include link framing."
                                             } else {
                                                 "Keep Aria Link open while streaming."
                                             },
@@ -377,12 +417,14 @@ fn main() {
     let port = std::env::args()
         .find_map(|a| a.strip_prefix("--port=").map(str::to_owned))
         .map(|p| p.parse::<u16>().unwrap_or(0));
-    let (send, commands) = mpsc::channel();
-    let (updates, receive) = async_channel::unbounded();
+    let (send, commands) = mpsc::sync_channel(1);
+    let requested = Arc::new(AtomicBool::new(true));
+    let (updates, receive) = async_channel::bounded(1);
     if !smoke {
+        let requested = requested.clone();
         thread::Builder::new()
             .name("USB discovery".into())
-            .spawn(move || worker(port, legacy, commands, updates))
+            .spawn(move || worker(port, legacy, commands, requested, updates))
             .expect("Cannot start discovery");
     }
     gpui_platform::application()
@@ -423,11 +465,18 @@ fn main() {
                                         State::Waiting,
                                         State::SocketError,
                                         State::Ready,
+                                        State::Ready,
                                         State::Paused,
                                     ] {
                                         cx.update(|window, cx| {
                                             window.resize(size(px(w), px(h)));
                                             this.update(cx, |v, cx| {
+                                                if state == State::Ready && v.state == State::Ready
+                                                {
+                                                    v.history = live::History::smoke();
+                                                } else {
+                                                    v.history.push(None);
+                                                }
                                                 v.state = state;
                                                 cx.notify();
                                             })
@@ -441,7 +490,7 @@ fn main() {
                                 let _ = cx.update(|_, cx| cx.quit());
                                 return;
                             }
-                            while let Ok((next, actual_port)) = receive.recv().await {
+                            while let Ok((next, actual_port, sample)) = receive.recv().await {
                                 if cx
                                     .update(|_, cx| {
                                         let _ = this.update(cx, |view, cx| {
@@ -455,6 +504,7 @@ fn main() {
                                             }
                                             view.state = next;
                                             view.port = actual_port;
+                                            view.history.push(sample);
                                             cx.notify();
                                         });
                                     })
@@ -471,7 +521,9 @@ fn main() {
                             legacy,
                             focus,
                             selected: None,
+                            history: live::History::default(),
                             commands: send,
+                            requested,
                         }
                     })
                 },
