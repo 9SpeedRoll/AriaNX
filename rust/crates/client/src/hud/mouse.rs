@@ -1,6 +1,10 @@
 //! Brief notes on whether the raw USB mouse has been captured.
 use super::*;
 
+pub(super) fn bounds(raised: bool) -> [usize; 4] {
+    [430, if raised { 574 } else { 646 }, 420, 62]
+}
+
 /// The mouse is usually claimed at once. Don't ask for a replug before then.
 const GRACE_MS: u64 = 1_000;
 const CAPTURED_MS: u64 = 4_000;
@@ -75,11 +79,7 @@ impl Notice {
                 PINK,
             ),
         };
-        let y = if raised { 574 } else { 646 };
-        frame.fill_rect([430, y, 420, 62], [22, 19, 33, 236]);
-        frame.fill_rect([430, y, 4, 62], accent);
-        labels.draw(frame, [448, y + 6, 392], title, 20, WHITE, false);
-        labels.draw(frame, [448, y + 32, 392], detail, 18, accent, false);
+        draw_notice(frame, labels, bounds(raised), title, detail, accent);
     }
 }
 

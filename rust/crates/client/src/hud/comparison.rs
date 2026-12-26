@@ -1,6 +1,10 @@
 //! Compact comparison status independent of the log and debug preferences.
 use super::*;
 
+pub(super) fn bounds(below_badge: bool) -> [usize; 4] {
+    [460, if below_badge { 86 } else { 12 }, 360, 62]
+}
+
 #[derive(Default)]
 pub(super) struct Banner {
     status: ComparisonStatus,
@@ -82,10 +86,6 @@ impl Banner {
                 PINK,
             ),
         };
-        let y = if below_badge { 86 } else { 12 };
-        frame.fill_rect([460, y, 360, 62], [22, 19, 33, 236]);
-        frame.fill_rect([460, y, 4, 62], color);
-        labels.draw(frame, [478, y + 6, 332], &title, 20, WHITE, false);
-        labels.draw(frame, [478, y + 32, 332], &detail, 18, color, false);
+        draw_notice(frame, labels, bounds(below_badge), &title, &detail, color);
     }
 }

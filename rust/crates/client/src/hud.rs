@@ -27,6 +27,21 @@ const RULE: Color = [69, 67, 86, 255];
 const PINK: Color = [255, 167, 204, 255];
 const BLUE: Color = [130, 200, 255, 255];
 
+fn draw_notice(
+    frame: &mut Frame,
+    labels: &mut Labels,
+    bounds: [usize; 4],
+    title: &str,
+    detail: &str,
+    accent: Color,
+) {
+    let [x, y, w, h] = bounds;
+    frame.fill_rect(bounds, [22, 19, 33, 236]);
+    frame.fill_rect([x, y, 4, h], accent);
+    labels.draw(frame, [x + 18, y + 6, w - 28], title, 20, WHITE, false);
+    labels.draw(frame, [x + 18, y + 32, w - 28], detail, 18, accent, false);
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum View {
     #[default]
@@ -436,20 +451,26 @@ impl Hud {
     }
 
     #[cfg(any(test, target_os = "horizon"))]
-    pub(crate) fn badge_region(&self) -> Option<[u32; 4]> {
-        let View::Debug(_) = self.view else {
-            return None;
-        };
-        self.fps_badge?;
-        if self.log.enabled()
-            || self.comparison.visible()
-            || self.warning.visible()
-            || self.mouse.visible()
-        {
+    pub(crate) fn standalone_region(&self) -> Option<[u32; 4]> {
+        // A cropped upload replaces the whole layer. It is safe only when
+        // every other pixel is transparent.
+        if !matches!(self.view, View::Debug(_)) || self.stats_visible || self.log.enabled() {
             return None;
         }
+        let bounds = match (
+            self.fps_badge.is_some(),
+            self.comparison.visible(),
+            self.warning.visible(),
+            self.mouse.visible(),
+        ) {
+            (true, false, false, false) => Badge::bounds(self.fps_position),
+            (false, true, false, false) => comparison::bounds(false),
+            (false, false, true, false) => warning::bounds(false),
+            (false, false, false, true) => mouse::bounds(false),
+            _ => return None,
+        };
         let width = self.mode.dimensions().0;
-        Some(Badge::bounds(self.fps_position).map(|v| (v * width / 1280) as u32))
+        Some(bounds.map(|v| (v * width / 1280) as u32))
     }
 
     fn stage_label(&self, stage: Stage) -> &'static str {
@@ -1113,6 +1134,76 @@ mod tests {
     }
 
     #[test]
+    fn standalone_notices_include_both_labels_and_every_visible_pixel() {
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let (width, _) = mode.dimensions();
+            let check = |hud: &mut Hud, expected: [usize; 4]| {
+                let crop = hud.standalone_region().unwrap().map(|p| p as usize);
+                assert_eq!(crop, expected.map(|p| p * width / 1280));
+                let [x, y, w, h] = crop;
+                let pixels = hud.draw(None).unwrap().rgba().as_chunks::<4>().0;
+                let mut labels = [false; 2];
+                for (row, line) in pixels.chunks_exact(width).enumerate() {
+                    if !(y..y + h).contains(&row) {
+                        assert!(line.iter().all(|p| p[3] == 0));
+                        continue;
+                    }
+                    assert!(line[..x].iter().chain(&line[x + w..]).all(|p| p[3] == 0));
+                    assert!(line[x..x + w].iter().all(|p| p[3] != 0));
+                    // Ignore the accent stripe. Look for text over the dark
+                    // background in the title and detail rows independently.
+                    let detail = usize::from(row >= y + h / 2);
+                    labels[detail] |= line[x + 8..x + w].iter().any(|p| p[0] > 90);
+                }
+                assert_eq!(labels, [true, true]);
+            };
+
+            let mut overlay = menu();
+            overlay.back();
+            let mut hud = Hud::default();
+            overlay.comparison_status = ComparisonStatus::Running {
+                index: 2,
+                preset: artemis_settings::PacingPreset::LowLatency,
+                warmup: false,
+                seconds: 30,
+                remaining: 100,
+            };
+            assert!(hud.update(mode, &overlay, 0));
+            check(&mut hud, [460, 12, 360, 62]);
+
+            overlay.comparison_status = ComparisonStatus::Idle;
+            hud.warning.observe(1, false);
+            assert!(hud.update(mode, &overlay, 0));
+            check(&mut hud, [430, 12, 420, 62]);
+
+            hud.raw_mouse(Some(MouseCapture::Unsupported));
+            assert!(hud.update(mode, &overlay, 0));
+            assert!(hud.standalone_region().is_none());
+            hud.draw(None).unwrap();
+            // The mouse notice lasts longer than the network warning.
+            hud.observe(8500, &Metrics::default());
+            assert!(hud.update(mode, &overlay, 0));
+            check(&mut hud, [430, 646, 420, 62]);
+        }
+    }
+
+    #[test]
+    fn notices_with_other_content_use_the_full_layer() {
+        for action in [Action::ShowFps, Action::Debug, Action::Logs] {
+            let mut overlay = menu();
+            let mut hud = Hud::default();
+            overlay.comparison_status = ComparisonStatus::Failed;
+            hud.update(Mode::Handheld, &overlay, 0);
+            assert!(hud.standalone_region().is_none());
+            overlay.activate(action);
+            overlay.back();
+            hud.update(Mode::Handheld, &overlay, 0);
+            assert!(hud.comparison.visible());
+            assert!(hud.standalone_region().is_none());
+        }
+    }
+
+    #[test]
     fn comparison_banner_uses_fresh_frames_and_expires_without_enabling_logs() {
         for mode in [Mode::Handheld, Mode::Docked] {
             let mut overlay = menu();
@@ -1253,7 +1344,7 @@ mod tests {
                 assert_eq!(overlay.live().fps_position, index);
                 overlay.back();
                 assert!(h.update(mode, &overlay, 0));
-                let [x, y, w, height] = h.badge_region().unwrap().map(|n| n as usize);
+                let [x, y, w, height] = h.standalone_region().unwrap().map(|n| n as usize);
                 let (width, rows) = mode.dimensions();
                 assert_eq!(x, [18, 518, 1018][index as usize % 3] * width / 1280);
                 assert_eq!(y, [18, 330, 642][index as usize / 3] * width / 1280);
@@ -1288,7 +1379,7 @@ mod tests {
         h.observe(250, &m);
         assert!(h.update(Mode::Handheld, &overlay, 0));
         assert_eq!(h.fps_badge.unwrap().fps, 60);
-        assert_eq!(h.badge_region(), Some([18, 18, 244, 60]));
+        assert_eq!(h.standalone_region(), Some([18, 18, 244, 60]));
         assert!(h.debug_lines.is_empty());
         let pixels = h.draw(None).unwrap().rgba();
         assert!(

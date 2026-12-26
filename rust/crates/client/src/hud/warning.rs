@@ -1,6 +1,10 @@
 //! Brief advice when the network drops video because it cannot keep up.
 use super::*;
 
+pub(super) fn bounds(below_badge: bool) -> [usize; 4] {
+    [430, if below_badge { 86 } else { 12 }, 420, 62]
+}
+
 const SHOWN_MS: u64 = 8_000;
 const QUIET_MS: u64 = 180_000;
 
@@ -44,19 +48,15 @@ impl Banner {
         if !self.visible() {
             return;
         }
-        let y = if below { 86 } else { 12 };
-        frame.fill_rect([430, y, 420, 62], [22, 19, 33, 236]);
-        frame.fill_rect([430, y, 4, 62], PINK);
-        labels.draw(
-            frame,
-            [448, y + 6, 392],
-            "Network can't keep up",
-            20,
-            WHITE,
-            false,
-        );
         let detail = format!("Try a bitrate below {} Mbps", f64::from(kbps) / 1000.);
-        labels.draw(frame, [448, y + 32, 392], &detail, 18, PINK, false);
+        draw_notice(
+            frame,
+            labels,
+            bounds(below),
+            "Network can't keep up",
+            &detail,
+            PINK,
+        );
     }
 }
 

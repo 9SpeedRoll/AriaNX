@@ -241,8 +241,8 @@ impl Video {
             let visible = self.layer.page().is_some();
             let hidden = !visible && !menu.visible() && !self.virtual_controls.has_pad();
             let keyboard = menu.keyboard_frame(output);
-            let badge = if hidden && keyboard.is_none() {
-                self.hud.badge_region()
+            let crop = if hidden && keyboard.is_none() {
+                self.hud.standalone_region()
             } else {
                 None
             };
@@ -256,7 +256,7 @@ impl Video {
             }) {
                 return Ok(Progress::Interrupted(reason));
             }
-            match (pixels, badge) {
+            match (pixels, crop) {
                 (Some(src), Some(bounds)) => display.set_badge(src, w as u32, h as u32, bounds),
                 _ => display.set_overlay(pixels, w as u32, h as u32),
             }
