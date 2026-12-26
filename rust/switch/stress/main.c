@@ -12,7 +12,7 @@
 #include <libavutil/hwcontext_nvtegra.h>
 #include <libavutil/pixfmt.h>
 
-#define LOG_PATH "sdmc:/switch/AriaNX-Rust-Stress/stress.log"
+#define LOG_PATH "sdmc:/switch/AriaNX-Stress/stress.log"
 #define CANARY 0xA5A5A5A5A5A5A5A5ULL
 #define CANARY_BYTES 64
 
@@ -310,7 +310,7 @@ int main(int argc, char **argv) {
     fsdevMountSdmc();
     log_file = fopen(LOG_PATH, "w");
     if (!log_file) log_file = fopen(LOG_PATH, "a");
-    log_line("AriaNX-Rust-Stress start");
+    log_line("AriaNX-Stress start");
     log_line("phase: deko3d-only");
     run_deko3d_stress(1);
     log_line("phase: alloc");
@@ -321,7 +321,7 @@ int main(int argc, char **argv) {
     run_ffmpeg_stress(8);
     log_line("phase: client-path");
     run_client_path_stress(8);
-    log_line("AriaNX-Rust-Stress done");
+    log_line("AriaNX-Stress done");
     if (log_file) fclose(log_file);
     consoleExit(NULL);
     appletExit();

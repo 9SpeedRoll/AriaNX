@@ -224,12 +224,12 @@ impl Browser {
             })
             .unwrap_or_default();
         let mut title = match self.page {
-            Page::Hosts => "AriaNX-Rust".to_owned(),
+            Page::Hosts => "AriaNX".to_owned(),
             Page::ImportSettings => "Import settings".to_owned(),
             Page::Favorites => "Favorites".to_owned(),
             Page::Discovery => "Find a host".to_owned(),
             Page::HostOptions | Page::Applications | Page::HostSettings => {
-                format!("AriaNX-Rust  /  {host_name}")
+                format!("AriaNX  /  {host_name}")
             }
         };
         if self.page == Page::Applications {
@@ -408,7 +408,7 @@ impl Browser {
                 .switch_settings_tabs()
                 .map(|r| r.start.saturating_sub(1))
                 .filter(|&n| n > 0);
-            screen.title = "AriaNX-Rust".into();
+            screen.title = "AriaNX".into();
         }
         if self.identities {
             screen.title = "Import identity".into();

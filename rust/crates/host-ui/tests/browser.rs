@@ -620,7 +620,7 @@ fn identity_import_requires_separate_consent_for_each_source_and_selected_host()
     for (index, source, folder) in [
         (0, IdentitySource::Artemis, "Artemis-Switch"),
         (1, IdentitySource::Moonlight, "Moonlight-Switch"),
-        (2, IdentitySource::AriaNx, "AriaNX"),
+        (2, IdentitySource::AriaNxRust, "AriaNX-Rust"),
         (3, IdentitySource::ArtemisNx, "Artemis-NX"),
     ] {
         let m = Model {

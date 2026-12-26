@@ -396,7 +396,7 @@ impl InputScreen<'_> {
         let (status, cancel) = status
             .strip_suffix("    B  Cancel")
             .map_or((status, ""), |task| (task, "B  Cancel"));
-        let mut page = Page::rows("AriaNX-Rust", [status, "L + R + Minus + Plus   Disconnect"]);
+        let mut page = Page::rows("AriaNX", [status, "L + R + Minus + Plus   Disconnect"]);
         page.footer = cancel.into();
         page.borealis_grey = self.grey;
         page.switch_dark = self.dark;
@@ -421,7 +421,7 @@ impl InputScreen<'_> {
             }
         }
         let mut fallback = Page::rows(
-            "AriaNX-Rust",
+            "AriaNX",
             [
                 "Remote input connected",
                 "L + R + Minus + Plus   Disconnect",

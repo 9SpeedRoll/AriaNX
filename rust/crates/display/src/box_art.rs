@@ -66,7 +66,7 @@ pub struct Cache {
 }
 
 impl Cache {
-    /// Pass the Artemis data root, e.g. sdmc:/switch/AriaNX-Rust.
+    /// Pass the Artemis data root, e.g. sdmc:/switch/AriaNX.
     pub fn new(home: impl AsRef<Path>) -> Self {
         Self {
             directory: home.as_ref().join("boxart").join("display-v1"),

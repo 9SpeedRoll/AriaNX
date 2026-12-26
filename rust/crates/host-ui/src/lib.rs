@@ -133,7 +133,7 @@ pub enum ProfileAction {
 pub enum IdentitySource {
     Artemis,
     Moonlight,
-    AriaNx,
+    AriaNxRust,
     ArtemisNx,
 }
 
@@ -141,7 +141,7 @@ impl IdentitySource {
     pub const ALL: [Self; 4] = [
         Self::Artemis,
         Self::Moonlight,
-        Self::AriaNx,
+        Self::AriaNxRust,
         Self::ArtemisNx,
     ];
 
@@ -149,7 +149,7 @@ impl IdentitySource {
         match self {
             Self::Artemis => "Artemis-Switch",
             Self::Moonlight => "Moonlight-Switch",
-            Self::AriaNx => "AriaNX",
+            Self::AriaNxRust => "AriaNX-Rust",
             Self::ArtemisNx => "Artemis-NX",
         }
     }

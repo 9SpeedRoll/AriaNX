@@ -20,7 +20,7 @@ impl VideoRenderer for Renderer {
         // has no environment to set, with an empty no-rfi file.
         let disabled = std::env::var_os("ARIA_RFI").is_some_and(|v| v == "0")
             || cfg!(target_os = "horizon")
-                && std::path::Path::new("sdmc:/switch/AriaNX-Rust/no-rfi").exists();
+                && std::path::Path::new("sdmc:/switch/AriaNX/no-rfi").exists();
         capabilities(Platform::current(), disabled)
     }
 

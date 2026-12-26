@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     fs::create_dir_all(&dir)?;
     let mut page = Page::rows(
-        "AriaNX-Rust  /  Living room",
+        "AriaNX  /  Living room",
         [
             "Desktop",
             "Steam",
@@ -110,7 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         save("overlay", &frame)?;
 
         let mut host = Page::text(
-            "AriaNX-Rust  /  Living room",
+            "AriaNX  /  Living room",
             "Stream profile\n> Web configuration\nホスト設定\nParamètres\nEinstellungen\nНастройки",
         );
         host.tabs = page.tabs.clone();
@@ -127,7 +127,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         renderer.draw(&mut frame, &host);
         save("dialog", &frame)?;
 
-        let mut hosts = Page::rows("AriaNX-Rust", ["Living room", "Studio", "Add host"]);
+        let mut hosts = Page::rows("AriaNX", ["Living room", "Studio", "Add host"]);
         hosts.tabs = vec!["Favorites".into(), "Saved hosts".into(), "Settings".into()];
         hosts.tab = 1;
         hosts.tab_focus = Some(2);

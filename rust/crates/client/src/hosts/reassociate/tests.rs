@@ -38,7 +38,7 @@ impl Fixture {
         )
         .unwrap();
         artemis_migration::migrate(&root).unwrap();
-        let mut lib = Library::open(root.join("AriaNX-Rust")).unwrap();
+        let mut lib = Library::open(root.join("AriaNX")).unwrap();
         let events = Arc::default();
         lib.mesh = mesh(Arc::clone(&events), None);
         wait(|| lib.mesh.status().online == 1);

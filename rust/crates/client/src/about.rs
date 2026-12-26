@@ -78,7 +78,7 @@ fn text(label: impl Into<String>) -> Row {
 
 impl About {
     pub fn new(catalog: &Catalog, version: &str) -> Self {
-        Self::branded(catalog, version, "AriaNX-Rust", summary_for(catalog.code()))
+        Self::branded(catalog, version, "AriaNX", summary_for(catalog.code()))
     }
 
     pub fn aria(catalog: &Catalog, version: &str) -> Self {
@@ -222,7 +222,7 @@ mod tests {
             let catalog = Catalog::new(locale, "en-US").unwrap();
             let mut ui = About::new(&catalog, "v1.2.3");
             let page = ui.display();
-            assert!(page.title.contains("AriaNX-Rust v1.2.3"));
+            assert!(page.title.contains("AriaNX v1.2.3"));
             assert!(page.title.contains("9SpeedRoll"));
             assert!(page.rows[0].label.starts_with("XITRIX"));
             assert!(page.rows.iter().all(|r| !r.label.starts_with("about/")));
@@ -238,7 +238,7 @@ mod tests {
             let credits = ui.display();
             assert_eq!(credits.rows[0].label, "XITRIX");
             assert_eq!(credits.rows[1].label, "9SpeedRoll Team");
-            assert_eq!(credits.rows[1].detail, "AriaNX-Rust");
+            assert_eq!(credits.rows[1].detail, "AriaNX");
             assert!(credits.rows.iter().any(|r| r.detail.contains("Vibepollo")));
             assert!(credits.rows.iter().any(|r| r.label.contains("#110")));
             assert_eq!(ui.input(Action::Back), Some(Effect::Back));

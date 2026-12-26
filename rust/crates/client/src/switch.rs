@@ -11,7 +11,7 @@ use artemis_display::{Display, Page};
 use artemis_ui::Effect;
 use std::ffi::{c_char, CStr, CString};
 
-const HOME: &str = "sdmc:/switch/AriaNX-Rust";
+const HOME: &str = "sdmc:/switch/AriaNX";
 
 extern "C" {
     fn artemis_user_exit();
@@ -266,7 +266,7 @@ fn effect(
             unsafe { ar_video_set_trace(enabled) };
             Ok(true)
         }
-        Effect::Restart => Err("Restart AriaNX-Rust to apply the change".into()),
+        Effect::Restart => Err("Restart AriaNX to apply the change".into()),
         Effect::Connect(_) | Effect::Disconnect | Effect::ReconnectNetBird => {
             library.mesh_effect(&effect)?;
             Ok(true)
@@ -519,7 +519,7 @@ fn record_pairing(ui: &mut Console, logging: Option<&Logging>) {
 fn run(args: &[u8]) -> i32 {
     // First boot is independent of any other client. Migration is opt-in.
     let Ok(library) = Library::open(HOME) else {
-        println!("Could not load AriaNX-Rust settings or profiles.\nB / +  Exit");
+        println!("Could not load AriaNX settings or profiles.\nB / +  Exit");
         while poll() & (PLUS | B) == 0 {}
         return 1;
     };

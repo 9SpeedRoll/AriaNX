@@ -94,7 +94,7 @@ impl Default for TouchProfile {
         Self {
             version: 1,
             id: "artemis-default".into(),
-            name: "AriaNX-Rust Default".into(),
+            name: "AriaNX Default".into(),
             landscape,
             portrait,
         }

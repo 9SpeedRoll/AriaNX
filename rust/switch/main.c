@@ -76,8 +76,8 @@ int main(int argc, char** argv) {
     if (argc == 1 && argv && aria_relay(argv[0]))
         return EXIT_SUCCESS;
     if (consoleInit(NULL)) {
-        puts("Could not open the AriaNX-Rust shortcut.\n"
-             "Check switch/AriaNX-Rust/AriaNX-Rust.nro and the hbmenu loader.");
+        puts("Could not open the AriaNX shortcut.\n"
+             "Check switch/AriaNX/AriaNX.nro and the hbmenu loader.");
         for (int i = 0; i < 180 && appletMainLoop(); ++i)
             consoleUpdate(NULL);
         consoleExit(NULL);
@@ -430,7 +430,7 @@ static int startup_error(void) {
 static int run_client(int argc, char** argv, AppletType type) {
     Result pad_result = browser_pad_open(&browser_pad);
     if (R_FAILED(pad_result)) {
-        printf("AriaNX-Rust could not start controllers (0x%08X).\n", (unsigned)pad_result);
+        printf("AriaNX could not start controllers (0x%08X).\n", (unsigned)pad_result);
         // No pad is available to dismiss this error.
         for (unsigned i = 0; i < 180 && !(pump_events() & EventExit); ++i)
             svcSleepThread(16 * 1000 * 1000);
@@ -439,12 +439,12 @@ static int run_client(int argc, char** argv, AppletType type) {
 
     if (type != AppletType_Application && type != AppletType_SystemApplication) {
         puts("Applet mode is unsupported.\n\n"
-             "Hold R while starting a game, then launch AriaNX-Rust from hbmenu.");
+             "Hold R while starting a game, then launch AriaNX from hbmenu.");
         return startup_error();
     }
     Result socket_result = open_stream_sockets();
     if (R_FAILED(socket_result)) {
-        printf("AriaNX-Rust could not start the socket service (0x%08X).\n", (unsigned)socket_result);
+        printf("AriaNX could not start the socket service (0x%08X).\n", (unsigned)socket_result);
         return startup_error();
     }
 

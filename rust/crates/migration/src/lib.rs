@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const CURRENT: &str = "AriaNX-Rust";
+pub const CURRENT: &str = "AriaNX";
 const SETTINGS: &str = "settings.json";
 const PROFILES: [&str; 2] = ["profile.json", "artemis_profiles.json"];
 // Only import the sidecars validated by Settings::load.
@@ -34,7 +34,7 @@ const MAX_PEM: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Artemis,
-    AriaNx,
+    AriaNxRust,
     ArtemisNx,
     Moonlight,
 }
@@ -43,7 +43,7 @@ impl Source {
     pub const fn directory(self) -> &'static str {
         match self {
             Self::Artemis => "Artemis-Switch",
-            Self::AriaNx => "AriaNX",
+            Self::AriaNxRust => "AriaNX-Rust",
             Self::ArtemisNx => "Artemis-NX",
             Self::Moonlight => "Moonlight-Switch",
         }

@@ -12,9 +12,9 @@ use std::{
 // libnx switch/nro.h and switch/nacp.h.
 const ASET: usize = 0x38;
 const NACP: usize = 0x4000;
-const MAIN_TITLE: &str = "AriaNX-Rust";
-const TITLE_PREFIX: &str = "AriaNX-Rust  /  ";
-const COPY_TITLE: &str = "AriaNX-Rust (copy)  /  ";
+const MAIN_TITLE: &str = "AriaNX";
+const TITLE_PREFIX: &str = "AriaNX  /  ";
+const COPY_TITLE: &str = "AriaNX (copy)  /  ";
 const CLIENT_ICON: &[u8] = include_bytes!("../../../../../resources/img/moonlight_icon.jpg");
 const V1: &[u8; 16] = b"ArtemisShortcut1";
 const MAGIC: &[u8; 16] = b"ArtemisShortcut2";
@@ -24,7 +24,7 @@ const MAX_FILE: u64 = 256 * 1024 * 1024;
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Invalid AriaNX-Rust shortcut or NRO",
+        "Invalid AriaNX shortcut or NRO",
     )
 }
 
@@ -374,7 +374,7 @@ fn write_forwarder(
     let directory = output_dir.join(&stem);
     fs::create_dir(&directory)?;
     let path = directory.join(format!("{stem}.nro"));
-    // The exclusive new directory serializes all AriaNX-Rust writers. Don't
+    // The exclusive new directory serializes all AriaNX writers. Don't
     // expose partial NROs to hbmenu if the SD card fills or power is lost.
     let partial = directory.join("shortcut.part");
     let mut output = File::create_new(&partial).inspect_err(|_| {
@@ -476,7 +476,7 @@ mod tests {
         nacp[0x3060..0x3065].copy_from_slice(b"1.0.0");
         bytes.extend_from_slice(&nacp);
         bytes.extend_from_slice(b"romfs!!");
-        let path = home.join("AriaNX-Rust.nro");
+        let path = home.join("AriaNX.nro");
         fs::write(&path, bytes).unwrap();
         path
     }
@@ -616,7 +616,7 @@ mod tests {
     fn version_one_launch_urls_still_open_and_reject_a_conflicting_running_uuid() {
         let scratch = Scratch::new("legacy");
         let (hosts, app) = sample();
-        let stem = format!("AriaNX-Rust-{}-42", &hosts.list()[0].credential_id()[..16]);
+        let stem = format!("AriaNX-{}-42", &hosts.list()[0].credential_id()[..16]);
         let dir = scratch.0.join(&stem);
         fs::create_dir(&dir).unwrap();
         let source = dir.join(format!("{stem}.nro"));
@@ -685,7 +685,7 @@ mod tests {
         assert_eq!((picture.width(), picture.height()), (256, 256));
         let nacp = &bytes[layout.nacp as usize..layout.romfs as usize];
         for slot in nacp[..0x3000].as_chunks::<0x300>().0 {
-            assert!(slot.starts_with("AriaNX-Rust  /  Café / 日本\0".as_bytes()));
+            assert!(slot.starts_with("AriaNX  /  Café / 日本\0".as_bytes()));
             assert!(slot[0x200..].starts_with(b"9SpeedRoll\0"));
         }
         assert_eq!(&nacp[0x3060..0x3065], b"1.0.0");
@@ -871,8 +871,8 @@ mod tests {
         fs::write(&old_nro, b"original").unwrap();
 
         let path = create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).unwrap();
-        let stem = format!("AriaNX-Rust-{host}-42");
-        let target = "sdmc:/switch/AriaNX-Rust/AriaNX-Rust.nro";
+        let stem = format!("AriaNX-{host}-42");
+        let target = "sdmc:/switch/AriaNX/AriaNX.nro";
         assert_eq!(path, scratch.0.join(&stem).join(format!("{stem}.nro")));
         assert_eq!(fs::read(&old_nro).unwrap(), b"original");
         assert_eq!(fs::read_dir(&old).unwrap().count(), 1);
@@ -886,7 +886,7 @@ mod tests {
             manifest,
             serde_json::json!({
                 "schema": "arianx-rust.launch.v1",
-                "title": "AriaNX-Rust  /  Café / 日本",
+                "title": "AriaNX  /  Café / 日本",
                 "author": "9SpeedRoll",
                 "path": target,
                 "argv": [target, format!("--aria-shortcut={stem}")],
@@ -927,7 +927,7 @@ mod tests {
         let source = fixture(&scratch.0);
         let record = create_forwarder(&source, &scratch.0, &hosts, 0, &app, None).unwrap();
         let stem = record.file_stem().unwrap().to_str().unwrap();
-        let exe = "/switch/AriaNX-Rust/AriaNX-Rust.nro";
+        let exe = "/switch/AriaNX/AriaNX.nro";
         let selector = format!("--aria-shortcut={stem}");
         let packed = format!("{exe}\0{selector}\0");
         let resolve = |packed: &str| Pending::primary(packed.as_bytes(), &hosts, &scratch.0);
@@ -968,7 +968,7 @@ mod tests {
         for title in [
             "Artemis-Switch",
             "Artemis  /  Game",
-            "AriaNX-Rusty",
+            "AriaNXy",
             "Aria-Rust",
             "Artemis Rust",
         ] {
@@ -1046,7 +1046,7 @@ mod tests {
         let scratch = Scratch::new("interrupted");
         let (hosts, app) = sample();
         let source = fixture(&scratch.0);
-        let stem = format!("AriaNX-Rust-{}-42", &hosts.list()[0].credential_id()[..16]);
+        let stem = format!("AriaNX-{}-42", &hosts.list()[0].credential_id()[..16]);
         let directory = scratch.0.join(&stem);
         fs::create_dir(&directory).unwrap();
         let partial = directory.join("shortcut.part");

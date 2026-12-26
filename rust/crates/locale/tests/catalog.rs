@@ -49,8 +49,8 @@ fn system_selection_and_startup_paths() {
     }
     let root = std::env::temp_dir().join(format!("artemis-locale-{}", std::process::id()));
     let paths = settings_path_candidates(&root);
-    assert_eq!(paths, [root.join("AriaNX-Rust/settings.json")]);
-    for name in ["Artemis-Switch", "AriaNX", "Artemis-NX", "Moonlight-Switch"] {
+    assert_eq!(paths, [root.join("AriaNX/settings.json")]);
+    for name in ["Artemis-Switch", "AriaNX-Rust", "Artemis-NX", "Moonlight-Switch"] {
         let legacy = root.join(name);
         fs::create_dir_all(&legacy).unwrap();
         fs::write(

@@ -1,13 +1,13 @@
-# AriaNX-Rust for Nintendo Switch
+# AriaNX for Nintendo Switch
 
-Stream games and desktop applications from a PC to your Switch. AriaNX-Rust is the **client**. The PC runs a compatible **host** such as [Vibepollo](https://github.com/Nonary/Vibepollo), [Apollo](https://github.com/ClassicOldSong/Apollo) or [Sunshine](https://github.com/LizardByte/Sunshine).
+Stream games and desktop applications from a PC to your Switch. AriaNX is the **client**. The PC runs a compatible **host** such as [Vibepollo](https://github.com/Nonary/Vibepollo), [Apollo](https://github.com/ClassicOldSong/Apollo) or [Sunshine](https://github.com/LizardByte/Sunshine).
 
 [Download a prerelease](https://github.com/9SpeedRoll/AriaNX/releases)
 
 ## Install and pair
 
-1. From the release page, download **AriaNX-Rust.nro**. For an upgrade, keep a backup of your previous NRO and leave your settings and profiles in place.
-2. Copy the file to `sdmc:/switch/AriaNX-Rust/AriaNX-Rust.nro`. Start it in application mode through your homebrew launcher.
+1. From the release page, download **AriaNX.nro**. For an upgrade, keep a backup of your previous NRO and leave your settings and profiles in place.
+2. Copy the file to `sdmc:/switch/AriaNX/AriaNX.nro`. Start it in application mode through your homebrew launcher.
 3. Start the host on the PC. For the first connection, put both devices on the same network and use **Add host** to enter the PC's local IPv4 address.
 4. Select the host and enter the PIN displayed on the Switch in your host's pairing interface.
 5. Open **Applications**, select a game or desktop, and start streaming. If the list is stale, press **Y** to refresh it.
@@ -39,7 +39,7 @@ Enable diagnostic recording and save a benchmark during active motion. Keep the 
 | Frame loss spikes | Compare RTP sequence gaps with frame drops and recovery counters. A missing packet and a missing frame are different events. |
 | Video looks uneven despite low loss | Check frame intervals, queue skips and decode time. Averages can hide occasional long gaps. |
 
-The client stores benchmarks under `sdmc:/switch/AriaNX-Rust/benchmarks/`. Diagnostic recordings use `stream_diag.log` and `stream_diag.log.1` in the application folder. Review exported files for device names, addresses and other private information before sharing them.
+The client stores benchmarks under `sdmc:/switch/AriaNX/benchmarks/`. Diagnostic recordings use `stream_diag.log` and `stream_diag.log.1` in the application folder. Review exported files for device names, addresses and other private information before sharing them.
 
 ## Build the Rust client
 
@@ -59,7 +59,7 @@ git submodule update --init --recursive extern/netbird-switch extern/wg-nx
 ARTEMIS_SWITCH_REMOTE=1 ARTEMIS_SWITCH_TAILSCALE=1 bash rust/switch/package.sh
 ```
 
-Both configurations write `rust/switch/build/AriaNX-Rust.nro`. The Rust client owns the menus and streaming lifecycle. The package also compiles native media, protocol and platform code. The older C++ client source is kept for reference and is no longer built by CI.
+Both configurations write `rust/switch/build/AriaNX.nro`. The Rust client owns the menus and streaming lifecycle. The package also compiles native media, protocol and platform code. The older C++ client source is kept for reference and is no longer built by CI.
 
 ## Run local checks
 

@@ -26,6 +26,14 @@ pub fn settings_document(path: &Path) -> bool {
 /// Import may read these locations, but no profile export or overwrite may
 /// write into another client. Check the raw path before filesystem access,
 /// including both separators and the case-insensitive SD card spelling.
+// AriaNX-<16 hex of the host credential>-<app id>, as launch shortcuts are named.
+fn is_shortcut(name: &str) -> bool {
+    name.strip_prefix("arianx-").is_some_and(|rest| {
+        let rest = rest.as_bytes();
+        rest.len() > 17 && rest[..16].iter().all(u8::is_ascii_hexdigit) && rest[16] == b'-'
+    })
+}
+
 pub fn profile_export_allowed(path: &Path) -> bool {
     let Some(raw) = path.to_str() else {
         return false;
@@ -38,13 +46,14 @@ pub fn profile_export_allowed(path: &Path) -> bool {
             part.trim_end_matches(' ') == ".."
                 || name.ends_with(".artemis-swap")
                 || name.starts_with("arianx-rust-")
+                || is_shortcut(&name)
                 || matches!(
                     name.as_str(),
                     "artemis-switch"
-                        | "arianx"
+                        | "arianx-rust"
                         | "artemis-nx"
                         | "moonlight-switch"
-                        | "arianx-rust.nro.update"
+                        | "arianx.nro.update"
                 )
         })
 }

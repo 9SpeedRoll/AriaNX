@@ -32,7 +32,7 @@ pub fn verify_rust_nro(file: &mut (impl Read + Seek)) -> io::Result<()> {
     let mismatch = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "Expected an AriaNX-Rust client NRO",
+            "Expected an AriaNX client NRO",
         )
     };
     let offset = layout(file)?.ok_or_else(mismatch)?;
@@ -47,7 +47,7 @@ pub fn verify_rust_nro(file: &mut (impl Read + Seek)) -> io::Result<()> {
             continue;
         }
         let publisher = nro_author(&slot[0x200..]).ok_or_else(mismatch)?;
-        if !slot[..0x200].starts_with(b"AriaNX-Rust\0")
+        if !slot[..0x200].starts_with(b"AriaNX\0")
             || *author.get_or_insert(publisher) != publisher
         {
             return Err(mismatch());

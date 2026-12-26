@@ -4,12 +4,12 @@ set -euo pipefail
 cd "$(dirname "$0")"
 source ./options.sh
 switch_options 1 "$@"
-name=AriaNX-Rust
-title="AriaNX-Rust"
+name=AriaNX
+title="AriaNX"
 icon=../../resources/img/moonlight_icon.jpg
 if [[ $lib == artemis_probe ]]; then
-    name=AriaNX-Rust-Probe
-    title="AriaNX-Rust Probe"
+    name=AriaNX-Probe
+    title="AriaNX Probe"
     icon=assets/arianx-rust-probe.jpg
 fi
 : "${DEVKITPRO:?Set DEVKITPRO to your devkitPro root}"

@@ -179,7 +179,7 @@ fn close_requested() -> bool {
 #[no_mangle]
 pub extern "C" fn artemis_main(_argc: i32, _argv: *const *const std::ffi::c_char) -> i32 {
     let mut out = io::stdout().lock();
-    let _ = writeln!(out, "AriaNX-Rust Probe\nB or + to close.\n");
+    let _ = writeln!(out, "AriaNX Probe\nB or + to close.\n");
     let mut failed = false;
     for &(label, check) in CHECKS {
         let _ = writeln!(out, "Checking {label}...");

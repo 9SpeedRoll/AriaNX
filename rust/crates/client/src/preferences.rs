@@ -980,7 +980,7 @@ impl Preferences {
         } else {
             self.menu.render_ascii(WIDTH, HEIGHT)
         };
-        format!("\x1b[2J\x1b[HAriaNX-Rust\n\n{text}\n")
+        format!("\x1b[2J\x1b[HAriaNX\n\n{text}\n")
     }
 
     /// Supply raw libnx button downs before handling global exit shortcuts.
@@ -1556,7 +1556,7 @@ mod tests {
                 format!("/SWITCH/{}/profiles/backups", folder.to_ascii_uppercase()),
                 format!(r"sdmc:\switch\{}\sub", folder.to_ascii_lowercase()),
                 format!("sdmc:/switch/{folder}. /child"),
-                format!("sdmc:/switch/AriaNX-Rust/../{folder}"),
+                format!("sdmc:/switch/AriaNX/../{folder}"),
             ] {
                 assert!(
                     export_path(Path::new(&path), "profile", "profile.json").is_err(),
@@ -1565,13 +1565,13 @@ mod tests {
             }
         }
         assert!(export_path(
-            Path::new("sdmc:/switch/AriaNX-Rust/../other"),
+            Path::new("sdmc:/switch/AriaNX/../other"),
             "sample",
             "sample"
         )
         .is_err());
         let t = Test::new("export-safe");
-        for folder in ["AriaNX-Rust", "AriaNX-copy", "Artemis-Switch-backups"] {
+        for folder in ["AriaNX", "AriaNX-copy", "Artemis-Switch-backups"] {
             let dir = t.home.join(folder);
             assert_eq!(
                 export_path(&dir, "profile", "sample").unwrap(),
