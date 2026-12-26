@@ -992,7 +992,7 @@ fn held_rumble_slider_accelerates_and_reverses_with_a_fresh_delay() {
     for _ in 0..66 {
         r.frame([Left]);
     }
-    assert!(r.menu.model.live().profile.rumble_force < 0.55);
+    assert!(r.menu.model.live().profile.rumble_force < 0.65);
     r.frame([Right]);
     let reversed = r.menu.model.live().profile.rumble_force;
     for _ in 0..20 {
@@ -2310,4 +2310,24 @@ fn a_held_stick_steps_a_choice_once_and_ignores_the_weaker_axis() {
     stick(&mut r, [0.7, 0.9], 1);
     assert_ne!(r.menu.model.focused(), Some(Action::FpsPosition));
     assert_eq!(r.menu.model.live().fps_position, stepped);
+}
+
+#[test]
+fn a_held_direction_stops_at_the_last_row_and_a_fresh_press_wraps() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    let first = r.menu.model.focused();
+    for _ in 0..500 {
+        r.frame([Down]);
+    }
+    let last = r.menu.model.focused();
+    assert_ne!(last, first);
+    let rows = r.menu.model.rows();
+    assert_eq!(
+        last,
+        rows.iter().rfind(|row| row.enabled).map(|row| row.action)
+    );
+    r.frame([]);
+    r.press(Down);
+    assert_eq!(r.menu.model.focused(), first);
 }

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Latency timer</title>
+<style>
+  body { margin: 0; background: #000; color: #fff; overflow: hidden; cursor: none;
+         display: flex; flex-direction: column; justify-content: center; align-items: center; height: 100vh; }
+  #ms { font: bold 22vw/1 Consolas, monospace; font-variant-numeric: tabular-nums; }
+  #grid { display: grid; grid-template-columns: repeat(10, 8vw); gap: .6vw; margin-top: 4vh; }
+  #grid div { height: 8vw; border: 2px solid #555; box-sizing: border-box;
+              font: 2vw Consolas, monospace; color: #888; padding: .2vw; }
+  #grid div.on { background: #fff; border-color: #fff; }
+  p { font: 1.3vw sans-serif; color: #888; }
+</style>
+<div id="ms">00000</div>
+<div id="grid"></div>
+<p>Click for full screen. Each square is 10 ms; the lit one goes round every 200 ms. <span id="hz"></span></p>
+<script>
+  const ms = document.getElementById('ms'), grid = document.getElementById('grid'), hz = document.getElementById('hz');
+  const cells = Array.from({length: 20}, (_, i) => {
+    const c = grid.appendChild(document.createElement('div'));
+    c.textContent = i * 10;
+    return c;
+  });
+  let lit = 0, frames = 0, since = performance.now();
+  function frame(now) {
+    const t = Math.floor(now);
+    ms.textContent = String(t % 100000).padStart(5, '0');
+    cells[lit].className = '';
+    lit = Math.floor(t / 10) % 20;
+    cells[lit].className = 'on';
+    frames++;
+    if (now - since >= 1000) {
+      hz.textContent = 'Updating at ' + Math.round(frames * 1000 / (now - since)) + ' Hz.';
+      frames = 0;
+      since = now;
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  document.body.onclick = () => document.documentElement.requestFullscreen();
+</script>

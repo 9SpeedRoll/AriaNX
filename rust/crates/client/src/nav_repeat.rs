@@ -1,5 +1,6 @@
 //! Repeat a held direction in menus. Fresh presses always pass through, so
 //! lists can still wrap or change a value on purpose.
+use crate::slider::{interval_ms, DELAY_MS};
 use artemis_display::{Layout, Page};
 
 const LEFT: u64 = 1;
@@ -8,7 +9,6 @@ const RIGHT: u64 = 4;
 const DOWN: u64 = 8;
 // The D-pad and both sticks report the same nibble.
 const SOURCES: [u32; 3] = [12, 16, 20];
-const DELAY: u64 = 350;
 
 /// Where focus may still move on the page currently shown.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -70,7 +70,7 @@ impl Repeat {
             let single = down.count_ones() == 1 && nibble(down) != 0;
             self.key = if single { down } else { 0 };
             self.start = now;
-            self.next = now + DELAY;
+            self.next = now + DELAY_MS;
             return down;
         }
         if self.key == 0 {
@@ -95,13 +95,6 @@ impl Repeat {
 
 fn is_grid(room: Room) -> bool {
     room.0 & LEFT != 0
-}
-
-fn interval_ms(held: u64) -> u64 {
-    match held {
-        0..1500 => 100,
-        _ => 60,
-    }
 }
 
 #[cfg(test)]

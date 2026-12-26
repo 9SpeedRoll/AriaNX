@@ -261,7 +261,7 @@ impl SliderHold {
                 _ => 0,
             };
             self.start = now;
-            self.next = now + 350;
+            self.next = now + crate::slider::DELAY_MS;
             return edge;
         }
         if self.key == 0 || held != self.key {

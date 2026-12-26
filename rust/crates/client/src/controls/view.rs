@@ -375,7 +375,7 @@ impl View {
         self.previous = held;
         if edge.is_some() {
             self.held_since = now;
-            self.repeat = now.saturating_add(350);
+            self.repeat = now.saturating_add(crate::slider::DELAY_MS);
             return edge;
         }
         if now >= self.repeat {
@@ -385,7 +385,9 @@ impl View {
                     return Some(key);
                 }
             }
-            self.repeat = now.saturating_add(85);
+            self.repeat = now.saturating_add(crate::slider::interval_ms(
+                now.saturating_sub(self.held_since),
+            ));
             return [Up, Down, Left, Right].into_iter().find(|&b| held.has(b));
         }
         None
@@ -475,15 +477,20 @@ impl View {
         if self.scroll.is_some() && (button == accept || matches!(button, Left | Right)) {
             return vec![];
         }
-        if matches!(button, Left | Right) && now.saturating_sub(self.held_since) >= 700 {
-            let focused = m.focused();
-            if m.rows()
-                .iter()
-                .any(|row| Some(row.action) == focused && row.progress.is_some())
-            {
-                self.repeat = now.saturating_add(crate::slider::interval_ms(
-                    now.saturating_sub(self.held_since),
-                ));
+        // A held direction stops at the first or last row. Another press wraps.
+        if matches!(button, Up | Down)
+            && self.held_since != now
+            && !matches!(page, Page::Mouse | Page::Keyboard)
+        {
+            let rows = m.rows();
+            let mut enabled = rows.iter().filter(|row| row.enabled);
+            let end = if button == Up {
+                enabled.next()
+            } else {
+                enabled.next_back()
+            };
+            if end.map(|row| row.action) == m.focused() {
+                return vec![];
             }
         }
         // Holding a direction steps a slider only. A switch or a list of
