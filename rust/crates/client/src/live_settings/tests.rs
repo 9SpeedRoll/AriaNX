@@ -115,15 +115,23 @@ fn live(l: &Library) -> Live {
 #[test]
 fn rcas_off_survives_global_reload_but_named_sessions_use_the_saved_profile() {
     let (home, mut library) = Home::open();
-    let mut current = live(&library);
-    current.profile.rcas = false;
-    let mut session = LiveSettings::new(&library, 0).unwrap();
-    session.record([Action::Rcas].into_iter(), &current);
-    session.save(&mut library).unwrap();
-    let mut library = home.reload();
     assert!(!live(&library).profile.rcas);
+    for enabled in [true, false] {
+        let mut current = live(&library);
+        current.profile.rcas = enabled;
+        let mut session = LiveSettings::new(&library, 0).unwrap();
+        session.record([Action::Rcas].into_iter(), &current);
+        session.save(&mut library).unwrap();
+        library = home.reload();
+        assert_eq!(live(&library).profile.rcas, enabled);
+    }
 
-    let id = bind(&mut library, false);
+    let sharp = Profile {
+        rcas: true,
+        ..Profile::default()
+    };
+    let id = library.profiles.create("Sharp", Some(&sharp));
+    library.select_profile(0, Some(&id)).unwrap();
     let mut current = live(&library);
     assert!(current.profile.rcas);
     current.profile.rcas = false;

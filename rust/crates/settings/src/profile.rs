@@ -213,7 +213,7 @@ impl Default for Profile {
             upscaling_mode: 0,
             dithering: false,
             dithering_strength: 3.0,
-            rcas: true,
+            rcas: false,
             rcas_strength: 0.2,
             fsr_preset: 0,
             playstation_controller: false,

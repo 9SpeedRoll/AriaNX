@@ -2,6 +2,33 @@ use artemis_settings::*;
 use serde_json::json;
 
 #[test]
+fn rcas_starts_off_for_global_and_named_launches_but_respects_saved_choices() {
+    let mut settings = Settings::default();
+    let mut store = ProfileStore::default();
+    assert!(store.add_missing_defaults() > 0);
+    assert!(store.list().iter().all(|p| !p.rcas));
+    assert!(!settings.effective_profile(&store, "pc").rcas);
+
+    let blank = store.create("Blank", None);
+    store.select_for_host("pc", &blank);
+    assert!(!settings.effective_profile(&store, "pc").rcas);
+    let legacy = Profile::from_json(json!({"rcas_strength": 0.6})).unwrap();
+    assert!(!legacy.rcas);
+
+    settings.stream.rcas = true;
+    let copy = store.create("Sharp", Some(&settings.snapshot()));
+    store.select_for_host("pc", &copy);
+    settings.stream.rcas = false;
+    assert!(settings.effective_profile(&store, "pc").rcas);
+    assert!(!settings.effective_profile(&store, "unbound").rcas);
+    assert!(
+        Profile::from_json(store.get(&copy).unwrap().to_json())
+            .unwrap()
+            .rcas
+    );
+}
+
+#[test]
 fn only_multithreaded_software_avc_and_hevc_request_slices() {
     let mut p = Profile::default();
     for codec in [VideoCodec::H264, VideoCodec::H265, VideoCodec::Av1] {
