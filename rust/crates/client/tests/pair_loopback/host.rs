@@ -882,3 +882,7 @@ fn lost_final_ack_requires_the_same_pinned_client_host_and_positive_status() {
         assert!(http.accept().is_err() && https.accept().is_err());
     }
 }
+
+#[cfg(feature = "switch-usb-probe")]
+#[path = "usb.rs"]
+mod usb;
