@@ -190,7 +190,7 @@ if (!paths.length || (replay && paths.length !== 1)) {
   process.exit(1);
 }
 if (!replay) {
-  console.log('Mean/p99 ms or counts. Each preset is a separate recording. Submission precedes panel scanout.');
+  console.log('Mean/p99 ms or counts. Each preset is a separate recording. Submission here means the timestamp after Present returns. Panel scanout is unmeasured.');
   console.log('Approximate first packet time assumes zero assembly-to-handoff delay. Absolute offset is unknown.');
   console.log('Decode includes queueing and worker scheduling. Acquire, fence and present can overlap the listed stages.');
   console.log('Gap deadline = previous submission +25 ms. The next submitted picture may skip other decoded pictures.');
