@@ -158,6 +158,32 @@ fn slow_games_in_a_sixty_fps_session_keep_their_holds() {
     }
 }
 
+#[test]
+fn low_latency_keeps_mixed_cadence_on_switch() {
+    // Slower games sampled on a 60 fps grid can have several consecutive
+    // 60 fps stamps. Also exercise a faster display with a full-rate stream.
+    for (rate, hz) in [(45, 60), (48, 60), (50, 60), (55, 60), (60, 144)] {
+        for net in ["mild", "heavy", "burst", "stalls"] {
+            let input = segment(rate, true, net, 74, 8);
+            for screen in screens(if hz == 60 { 59.94 } else { 144. }, 3) {
+                let run = |previous| {
+                    Schedule::Configured {
+                        platform: Platform::Switch,
+                        hz,
+                        previous,
+                    }
+                    .run(&input, &screen, Pacing::LowLatency, 60)
+                };
+                assert!(
+                    run(true) == run(false),
+                    "{rate} fps at {hz} Hz {net} phase {}",
+                    screen.phase
+                );
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Samples {
     delay: Vec<f64>,
@@ -296,6 +322,7 @@ fn switch_mixed_rate_report() {
     for (platform, fps, hz) in [
         (Platform::Switch, 45, 60),
         (Platform::Switch, 144, 60),
+        (Platform::Switch, 60, 144),
         (Platform::Windows, 60, 144),
     ] {
         for mode in MODES {

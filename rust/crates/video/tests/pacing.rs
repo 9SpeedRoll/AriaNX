@@ -132,8 +132,17 @@ fn switch_low_latency_skips_an_old_picture_when_its_successor_has_waited() {
     assert!(!pick(true, 12, 18, 10, 4, full));
     assert!(!pick(true, 12, 19, 3, 4, full));
     assert!(!pick(true, 12, 19, 10, 3, full));
+    // After a burst, an already decoded successor need not wait a
+    // second turn. Keep a spare on bunched delivery or a short streak.
+    assert!(pick(true, 4, 16, 4, 5, full));
+    assert!(pick(true, 4, 16, 4, 5, Some(1455)));
+    assert!(!pick(false, 4, 16, 4, 5, full));
+    assert!(!pick(true, 3, 16, 4, 5, full));
+    assert!(!pick(true, 4, 16, 3, 5, full));
+    assert!(!pick(true, 4, 16, 4, 4, full));
     for step in [None, Some(0), Some(1454), Some(1546), Some(3000)] {
         assert!(!pick(true, 12, 19, 10, 4, step));
+        assert!(!pick(true, 4, 16, 4, 5, step));
     }
 }
 

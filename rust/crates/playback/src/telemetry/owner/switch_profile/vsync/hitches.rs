@@ -47,6 +47,7 @@ fn irregular_slower_sources_keep_their_holds() {
 struct Sample {
     delay: Vec<f64>,
     gap: Vec<f64>,
+    visible_age: Vec<f64>,
     slots: usize,
     seconds: f64,
     skipped: usize,
@@ -64,6 +65,14 @@ impl Sample {
         let repeats = self.slots - self.delay.len();
         let d = Distribution::summarize(self.delay);
         let g = Distribution::summarize(self.gap);
+        if !self.visible_age.is_empty() {
+            let n = self.visible_age.len();
+            let age = Distribution::summarize(self.visible_age);
+            println!(
+                "VISIBLE,{name},{variant},{part},{n},{:.3},{:.3}",
+                age.mean, age.p99
+            );
+        }
         println!(
             "PAIR,{name},{variant},{part},{:.2},{:.2},{:.2},{:.2},{:.2},{:.1},{:.1},{:.1}",
             d.mean,
@@ -214,10 +223,22 @@ fn compare_at(name: &str, sources: &[Vec<Pic>], stalls: bool, rates: &[f64], fps
                     };
                     // Count all opportunities, including repeated pictures at
                     // window edges. Attribute an interval to the flip ending it.
+                    let mut visible = 0;
                     for t in screen.window(input) {
                         let s = &mut samples[part(t)];
                         s.slots += 1;
                         s.seconds += 1. / hz;
+                        // Faster first flips can cost more repeats. Also score
+                        // the age of the picture on screen at every refresh.
+                        if matches!(schedule, Worker(_, true)) {
+                            while visible < shown.len() && screen.at(shown[visible].1) <= t {
+                                visible += 1;
+                            }
+                            if visible > 0 {
+                                let id = shown[visible - 1].0;
+                                s.visible_age.push((t - input[id].received) as f64 / 1000.);
+                            }
+                        }
                     }
                     for pair in shown.windows(2) {
                         let (prev, at) = pair[0];

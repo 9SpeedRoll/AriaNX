@@ -573,14 +573,13 @@ impl<T> FrameQueue<T> {
                 // Only retain already decoded pictures. Never wait to fill a reserve.
                 // The age limit applies at selection, before GPU submission.
                 let (keep, limit_ms) = self.mode.policy().retention(self.fps, self.target, depth);
-                if keep > 0 {
-                    let limit_ms = if self.steady.as_ref().is_some_and(|link| {
-                        link.shorten_pair(self.queue[0].timing, self.queue[1].timing, now)
-                    }) {
-                        limit_ms.min(18)
-                    } else {
-                        limit_ms
-                    };
+                if keep == 0
+                    || self.steady.as_ref().is_some_and(|link| {
+                        link.skip_older(self.queue[0].timing, self.queue[1].timing, now)
+                    })
+                {
+                    depth
+                } else {
                     let first = depth.saturating_sub(keep + 1);
                     (first..depth - 1)
                         .find(|&i| {
@@ -592,8 +591,6 @@ impl<T> FrameQueue<T> {
                                 && now - t.network_complete <= Duration::from_millis(limit_ms)
                         })
                         .map_or(depth, |i| i + 1)
-                } else {
-                    depth
                 }
             }
             Selection::Credit if self.playout.is_some() => 0,
@@ -800,17 +797,27 @@ struct SteadyDelivery {
 }
 
 impl SteadyDelivery {
-    fn shorten_pair(&self, older: FrameTiming, newer: FrameTiming, now: Duration) -> bool {
-        // Keep the two-second steady-link shortcut. Otherwise require a
-        // fifth of a second at 60 fps and a successor that has already
-        // waited 4 ms. Keep closely bunched handoffs for the next draw.
-        self.intervals >= 120
-            || (self.full_rate >= 12
-                && newer
-                    .network_complete
-                    .saturating_sub(older.network_complete)
-                    >= Duration::from_millis(4)
-                && now.saturating_sub(newer.decode_done) >= Duration::from_millis(4))
+    fn skip_older(&self, older: FrameTiming, newer: FrameTiming, now: Duration) -> bool {
+        let old = now.saturating_sub(older.network_complete) > Duration::from_millis(18);
+        if old && self.intervals >= 120 {
+            return true;
+        }
+        // Keep a spare for coalesced deliveries. Four consecutive 60 fps
+        // steps exclude the three-in-four cadence of a 45 fps game.
+        if self.full_rate < 4
+            || newer
+                .network_complete
+                .saturating_sub(older.network_complete)
+                < Duration::from_millis(4)
+        {
+            return false;
+        }
+        // A decoded successor that already waited 5 ms would pay another
+        // refresh if retained. Preserve the earlier 4 ms rule for older
+        // pictures on a sustained full-rate stream.
+        let waited = now.saturating_sub(newer.decode_done);
+        waited >= Duration::from_millis(5)
+            || (old && self.full_rate >= 12 && waited >= Duration::from_millis(4))
     }
 
     fn record(&mut self, rtp: Option<u32>, timing: FrameTiming) {
