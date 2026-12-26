@@ -2,7 +2,7 @@
 //! these. Each benchmark owns a bounded vector, frozen by sharing it at export.
 use std::sync::Arc;
 
-pub(super) const COLUMNS: [&str; 9] = [
+pub(super) const COLUMNS: [&str; 16] = [
     "frame",
     "rtp_timestamp",
     "host_latency_us",
@@ -12,19 +12,26 @@ pub(super) const COLUMNS: [&str; 9] = [
     "data_packets",
     "repaired_packets",
     "fec_recovery_us",
+    "rx_call_us_at_first",
+    "rx_call_us_at_last",
+    "rx_calls",
+    "rx_timeouts",
+    "rx_peak_us",
+    "packet_size",
+    "rx_inbox",
 ];
 
 #[derive(Default)]
 pub(super) struct Capture {
     id: u32,
-    pub rows: Arc<Vec<[u64; 9]>>,
+    pub rows: Arc<Vec<[u64; COLUMNS.len()]>>,
     pub dropped: u32,
 }
 
 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
 mod receiver {
     unsafe extern "C" {
-        pub fn ariaNetworkStart() -> u32;
+        pub fn ariaNetworkStartV2(fields: u32) -> u32;
         pub fn ariaNetworkDrain(
             id: u32,
             out: *mut u64,
@@ -46,7 +53,7 @@ impl Capture {
                     return;
                 }
                 // SAFETY: single stream owner, no pointers retained by the producer.
-                self.id = unsafe { receiver::ariaNetworkStart() };
+                self.id = unsafe { receiver::ariaNetworkStartV2(COLUMNS.len() as u32) };
             }
             #[cfg(not(all(target_os = "horizon", feature = "switch-media")))]
             {
@@ -67,8 +74,8 @@ impl Capture {
             let rows = Arc::get_mut(&mut self.rows).unwrap();
             let len = rows.len();
             let spare = rows.spare_capacity_mut();
-            // SAFETY: each native row has nine u64s. The reader writes at most
-            // spare.len() complete rows synchronously and retains no pointers.
+            // SAFETY: the native start checked the u64 count per row. The reader
+            // writes at most spare.len() complete rows and retains no pointers.
             let n = unsafe {
                 receiver::ariaNetworkDrain(
                     self.id,

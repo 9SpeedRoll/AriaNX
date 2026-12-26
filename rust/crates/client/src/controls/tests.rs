@@ -1640,7 +1640,9 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     r.activate(Action::StartBenchmark);
     std::sync::Arc::get_mut(&mut r.menu.network.rows)
         .unwrap()
-        .push([42, 9000, 500, 101, 199, 209, 6, 1, 4]);
+        .push([
+            42, 9000, 500, 101, 199, 209, 6, 1, 4, 40, 115, 5, 0, 25, 1392, 0,
+        ]);
     r.menu.network.dropped = 2;
     r.press(B);
     let mut snapshot = StreamSnapshot::default();
@@ -1673,7 +1675,7 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     assert_eq!(data["network_columns"], serde_json::json!(network::COLUMNS));
     assert_eq!(
         data["network_frames"],
-        serde_json::json!([[42, 9000, 500, 101, 199, 209, 6, 1, 4]])
+        serde_json::json!([[42, 9000, 500, 101, 199, 209, 6, 1, 4, 40, 115, 5, 0, 25, 1392, 0]])
     );
     assert_eq!(data["network_dropped_rows"], 2);
     r.activate(Action::ResetBenchmark);
