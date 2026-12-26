@@ -159,7 +159,9 @@ fn global_tabs_match_switch_defaults() {
             PreventPacketLoss,
             PacketSize,
             AdaptiveSocketBuffer,
-            Encryption
+            Encryption,
+            RubylightPhaseHelp,
+            RubylightPhaseLock
         ]
     );
     assert_eq!(
@@ -306,6 +308,7 @@ fn profile_dialog_order_and_only_profile_controls() {
         Theme,
         HostOs,
         Encryption,
+        RubylightPhaseLock,
         JitterBuffer,
         SpikeBuffer,
         GradualRelease,
@@ -326,6 +329,35 @@ fn profile_dialog_order_and_only_profile_controls() {
             .unwrap()
             .screen(),
     );
+}
+
+#[test]
+fn phase_lock_is_a_switch_only_opt_in_independent_of_performance_profiles() {
+    let mut settings = Settings::default();
+    let mut page = SettingsPage::new(&mut settings, Page::Performance, Capabilities::default());
+    let screen = page.screen();
+    assert_eq!(
+        screen.row(RubylightPhaseLock).unwrap().control,
+        Control::Toggle(false)
+    );
+    assert!(!screen.row(RubylightPhaseHelp).unwrap().enabled);
+    page.apply(RubylightPhaseLock, Edit::Toggle(true)).unwrap();
+    page.apply(PerformanceProfile, Edit::Select(1)).unwrap();
+    assert!(page.settings().global.rubylight_phase_lock);
+    let mut desktop = SettingsPage::new(
+        &mut settings,
+        Page::Performance,
+        Capabilities {
+            desktop: true,
+            ..Default::default()
+        },
+    );
+    assert!(desktop.screen().row(RubylightPhaseHelp).is_none());
+    assert_eq!(
+        desktop.apply(RubylightPhaseLock, Edit::Toggle(false)),
+        Err(Error::Hidden)
+    );
+    assert!(desktop.settings().global.rubylight_phase_lock);
 }
 
 #[test]

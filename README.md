@@ -11,7 +11,16 @@ AriaNX builds on those clients with a focus on **speed and responsiveness**. The
 - **Tune for low input lag and low latency.** Try Low Latency or Extreme for a faster response. Compare all four [frame pacing modes](#choose-frame-pacing) on the same scene to see the trade-off between delay and smooth motion.
 - **[Raw USB mouse input](rust/docs/raw-usb-mouse.md).** Read movement, buttons and scrolling directly from a compatible USB mouse. [Why a 1 kHz mouse can feel off in the original client](rust/docs/raw-usb-mouse.md#why-a-1-khz-mouse-can-feel-different).
 - **[Aria Link](rust/usb-companion/README.md).** Stream video, audio and controls over a direct USB-C data cable to a Windows PC. The first verified Switch stream used Rubylight and an existing pairing. Currently available in private USB builds with the matching portable Windows app.
+- **[Host extensions](#host-extensions).** With a compatible Rubylight host, the Switch can report when frames are ready so the PC can adjust when it captures the next picture. This experimental feature is off by default.
 - **Optimized Tailscale networking.** The built-in tunnel passes video, audio and controls to Moonlight through memory queues, saving a local UDP send and receive per packet. On the network side, the Switch can read up to 16 datagrams in one call and send queued input between batches. [Set up remote play](#connect-away-from-home).
+
+### Host extensions
+
+**Rubylight phase lock** aims to reduce the time a decoded picture waits for the Switch display. In AriaNX, turn on **Settings → Performance → Host extensions → Rubylight phase lock**, save with **+** and reconnect. Use **Extreme** or **Low Latency** at **60 FPS**.
+
+[Rubylight enables Display phase lock by default](https://github.com/RamazanKara/Rubylight/blob/main/docs/picture-and-smoothness.md#smooth-motion). If you previously disabled it, check **Settings → Picture → Frame pacing → Display phase lock** on the PC and any overrides for the Switch or game. For the first test, try a game running at 144 FPS on a 144 Hz PC display.
+
+The Switch estimates refresh timing from display buffer availability. Feedback starts only if the host supports it and frames consistently wait at least 10 ms on average for about three seconds. The host decides whether to shift capture timing. Adjustments can cause a brief hitch. Other hosts, Balanced and Smooth keep their usual behavior.
 
 ## On the Switch
 
@@ -145,6 +154,8 @@ On Windows with Visual Studio x64 C++ build tools, run `pwsh -File rust/switch/t
 Thanks to **[RamazanKara](https://github.com/RamazanKara)** of Rubylight for [reviewing the original C++ client and suggesting streaming optimizations](https://github.com/RamazanKara/Rubylight/issues/32#issuecomment-6209330696). Some of his ideas overlapped with work already underway in our Rust client. We also tested and adopted his recommendation to request one slice per video frame when using hardware decoding.
 
 Thanks to [Moonlight](https://github.com/moonlight-stream) for the streaming ecosystem, [Artemis Classic](https://github.com/ClassicOldSong/moonlight-android) and [Artemide](https://github.com/derflacco/moonlight-android) for client design inspiration, and [Apollo](https://github.com/ClassicOldSong/Apollo), [Vibepollo](https://github.com/Nonary/Vibepollo) and [Sunshine](https://github.com/LizardByte/Sunshine) for compatible hosts.
+
+The host extension uses the phase-lock protocol and timing ideas from [Nightjar](https://github.com/RamazanKara/nightjar) by RamazanKara and the [Rubylight control message specification](https://github.com/RamazanKara/Rubylight/blob/main/docs/control-messages.md).
 
 AriaNX is distributed under the [GNU General Public License, version 3](LICENSE) (GPL-3.0-only), following Moonlight-Switch. This covers the Rust client too: it was written with reference to the earlier code and is not a clean-room rewrite. Bundled and third-party components keep their own notices and licences.
 

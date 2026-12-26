@@ -1814,6 +1814,16 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
         s.queue.pacing = Some(mode);
         if let Some(trace) = r.menu.comparison_decoded() {
             trace.push([step as i64; bench::DECODE_COLUMNS.len()]);
+            if mode == artemis_video::pacing::Pacing::Extreme {
+                r.menu.comparison_phase(
+                    true,
+                    Some(crate::phase::Message::Report {
+                        samples: 30,
+                        lead_ns: -500_000,
+                        spread_ns: 750_000,
+                    }),
+                );
+            }
             let sampled = step % 2 == 0;
             r.menu.comparison_present(
                 [step as i64; 9],
@@ -1906,6 +1916,13 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
             bench::DECODE_COLUMNS.len()
         );
         assert_eq!(run["presented"].as_array().unwrap().len(), 120);
+        if mode.label() == "Extreme" {
+            assert_eq!(run["phase_lock"]["reports_queued"], 120);
+            assert_eq!(run["phase_lock"]["last_lead_ns"], -500_000);
+            assert_eq!(run["phase_lock"]["negotiated"], true);
+        } else {
+            assert!(run.get("phase_lock").is_none());
+        }
         let rows = run["graphics"].as_array().unwrap();
         assert_eq!(rows.len(), 120);
         for (frame, row) in run["presented"].as_array().unwrap().iter().zip(rows) {

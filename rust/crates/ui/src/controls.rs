@@ -27,6 +27,8 @@ pub enum Field {
     SpikeBuffer,
     GradualRelease,
     PreallocateFrames,
+    RubylightPhaseLock,
+    RubylightPhaseHelp,
     Dithering,
     DitheringStrength,
     Upscaling,

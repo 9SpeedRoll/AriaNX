@@ -34,6 +34,8 @@ pub mod mesh;
 #[cfg(any(test, target_os = "horizon"))]
 mod nav_repeat;
 pub mod pair;
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+mod phase;
 pub mod playing_input;
 pub mod preferences;
 #[cfg(all(target_os = "horizon", feature = "switch-media"))]

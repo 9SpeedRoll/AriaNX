@@ -76,6 +76,10 @@ struct Video {
     corner: i32,
     virtual_controls: crate::virtual_controls::VirtualControls,
     pacing: Option<Pacing>,
+    // None unless the user opted in at session start. Only an explicitly
+    // negotiated control extension may steer the host.
+    phase: Option<crate::phase::Feedback>,
+    phase_offered: bool,
     measure: bool,
     waits: StreamWaits,
     probe: crate::stream_probe::Probe,
@@ -104,10 +108,20 @@ impl Video {
     ) -> Result<Progress> {
         let p = &menu.live().profile;
         let pacing = menu.effective_pacing();
-        if self.pacing != Some(pacing) {
+        let changed = self.pacing != Some(pacing);
+        if changed {
             self.player.set_pacing(pacing, 60);
             self.pacing = Some(pacing);
         }
+        let phase_eligible = self.phase_offered
+            && !menu.visible()
+            && crate::phase::Feedback::eligible(pacing, p.fps);
+        if changed || !phase_eligible {
+            if let Some(release) = self.phase.as_mut().and_then(crate::phase::Feedback::reset) {
+                crate::phase::publish(release);
+            }
+        }
+        let mut prepared = false;
         let mut defer = None;
         let mut interrupted = None;
         let mut failed = false;
@@ -152,6 +166,7 @@ impl Video {
                     }
                     draw_start = self.measure.then(Instant::now);
                     self.watch.mark(Step::Prepare);
+                    prepared = !fence_only;
                     failed = if fence_only {
                         display.retire_post()
                     } else {
@@ -198,6 +213,10 @@ impl Video {
                     return Ok(Progress::Interrupted(reason));
                 }
                 self.display = None;
+                prepared = false;
+                if let Some(release) = self.phase.as_mut().and_then(crate::phase::Feedback::reset) {
+                    crate::phase::publish(release);
+                }
                 self.last_view = None;
                 self.virtual_controls.reset(&mut self.layer);
                 self.hud.reset();
@@ -367,6 +386,29 @@ impl Video {
             return Ok(Progress::Waiting);
         }
         let (at, rtt) = self.player.last_display();
+        if let Some(phase) = &mut self.phase {
+            let message = match next.decoded.transport {
+                Some(unit)
+                    if phase_eligible
+                        && self
+                            .retained
+                            .as_ref()
+                            .is_some_and(|f| f.generation == next.generation) =>
+                {
+                    phase.observe(crate::phase::Sample {
+                        decoded_ns: next.decoded.timing.decode_done.as_nanos() as i64,
+                        selected_ns: next.selected.as_nanos() as i64,
+                        acquire_us: if prepared { t.acquire_us } else { 0 },
+                        rtp: unit.rtp_timestamp,
+                    })
+                }
+                _ => phase.reset(),
+            };
+            if let Some(message) = message {
+                crate::phase::publish(message);
+            }
+            menu.comparison_phase(self.phase_offered, message);
+        }
         menu.comparison_present(
             [
                 next.decoded.transport.map_or(-1, |u| i64::from(u.number)),
@@ -657,6 +699,9 @@ pub fn play(
         virtual_controls,
         player,
         pacing: None,
+        phase: (!input_only && profile.fps == 60 && library.settings.global.rubylight_phase_lock)
+            .then(crate::phase::Feedback::new),
+        phase_offered: false,
         measure: !input_only && logging.is_some_and(Logging::enabled),
         waits: StreamWaits::default(),
         probe: Default::default(),
@@ -843,6 +888,7 @@ pub fn play(
                         }
                     }
                     menu.install_negotiated_info(server);
+                    video.phase_offered = video.phase.is_some() && crate::phase::supported();
                     connected = true;
                     if let Some(log) = logging {
                         log.stream(Severity::Info, "Stream connected");
@@ -1154,6 +1200,9 @@ pub fn play(
         gameplay::run(&mut pads, epoch, hz, !input_only, live, send, play)
     };
     // Release the borrow before teardown, even if a service read is stalled.
+    if let Some(release) = video.phase.as_mut().and_then(crate::phase::Feedback::reset) {
+        crate::phase::publish(release);
+    }
     drop(std::mem::take(&mut video.watch));
     drop(network);
     menu.cancel_transfer();

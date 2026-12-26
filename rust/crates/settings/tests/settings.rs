@@ -3,6 +3,27 @@ use serde_json::{json, Value};
 use std::fs;
 
 #[test]
+fn switch_phase_lock_defaults_off_and_round_trips_outside_profiles() {
+    let dir = std::env::temp_dir().join(format!("artemis-phase-lock-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("settings.json"), r#"{"settings":{}}"#).unwrap();
+    let mut settings = Settings::load(&dir).unwrap();
+    assert!(!settings.global.rubylight_phase_lock);
+    for enabled in [true, false] {
+        settings.global.rubylight_phase_lock = enabled;
+        settings.save(&dir).unwrap();
+        settings = Settings::load(&dir).unwrap();
+        assert_eq!(settings.global.rubylight_phase_lock, enabled);
+        assert!(settings
+            .snapshot()
+            .to_json()
+            .get("rust_rubylight_phase_lock")
+            .is_none());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn render_trace_is_opt_in_and_preserves_troubleshooting_settings() {
     assert!(!GlobalSettings::default().render_trace);
     let existing: GlobalSettings = serde_json::from_value(json!({})).unwrap();

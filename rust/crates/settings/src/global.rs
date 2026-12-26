@@ -42,6 +42,9 @@ pub struct GlobalSettings {
     pub spike_buffer: bool,
     pub gradual_release: bool,
     pub preallocate_frames: bool,
+    /// Opt in to display timing feedback for compatible Rubylight hosts on Switch.
+    #[serde(rename = "rust_rubylight_phase_lock")]
+    pub rubylight_phase_lock: bool,
     pub stream_encryption: bool,
     pub click_by_tap: bool,
     pub wireguard_enabled: bool,
@@ -97,6 +100,7 @@ impl Default for GlobalSettings {
             spike_buffer: false,
             gradual_release: false,
             preallocate_frames: false,
+            rubylight_phase_lock: false,
             stream_encryption: false,
             click_by_tap: false,
             wireguard_enabled: false,

@@ -189,6 +189,20 @@ impl Catalog {
 #[rustfmt::skip]
 fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
     let labels:[&'static str;10] = match english {
+        "Host extensions" => ["Extensions de l’hôte","Host-Erweiterungen","Extensiones del host","Estensioni host","ホスト拡張機能","호스트 확장 기능","Extensões do host","Расширения хоста","主机扩展","主機擴充功能"],
+        "Rubylight phase lock" => ["Synchronisation de phase Rubylight","Rubylight-Phasensynchronisation","Sincronización de fase de Rubylight","Sincronizzazione di fase Rubylight","Rubylight 位相同期","Rubylight 위상 동기화","Sincronização de fase do Rubylight","Синхронизация фазы Rubylight","Rubylight 相位同步","Rubylight 相位同步"],
+        "60 FPS · Extreme or Low Latency · Reconnect to apply" => [
+            "60 FPS · Extreme ou Low Latency · Reconnectez-vous pour appliquer",
+            "60 FPS · Extreme oder Low Latency · Zum Anwenden neu verbinden",
+            "60 FPS · Extreme o Low Latency · Vuelve a conectar para aplicar",
+            "60 FPS · Extreme o Low Latency · Riconnettiti per applicare",
+            "60 FPS · Extreme または Low Latency · 再接続で適用",
+            "60 FPS · Extreme 또는 Low Latency · 다시 연결하면 적용됩니다",
+            "60 FPS · Extreme ou Low Latency · Reconecte para aplicar",
+            "60 FPS · Extreme или Low Latency · Переподключитесь для применения",
+            "60 FPS · Extreme 或 Low Latency · 重新连接后生效",
+            "60 FPS · Extreme 或 Low Latency · 重新連線後套用",
+        ],
         "Raw USB mouse (replug to capture)" => ["Souris USB directe (rebrancher)","Direkte USB-Maus (neu einstecken)","Ratón USB directo (reconectar)","Mouse USB diretto (ricollega)","USBマウス直接読み取り（再接続で取得）","USB 마우스 직접 읽기(다시 연결)","Mouse USB direto (reconectar)","Прямая USB-мышь (переподключите)","直接读取 USB 鼠标（重新插入以接管）","直接讀取 USB 滑鼠（重新插入以接管）"],
         "Touchpad" => ["Pavé tactile","Touchpad","Panel táctil","Touchpad","タッチパッド","터치패드","Touchpad","Тачпад","触控板","觸控板"],
         "Touchscreen" => ["Écran tactile","Touchscreen","Pantalla táctil","Schermo tattile","タッチスクリーン","터치스크린","Tela sensível ao toque","Сенсорный экран","触摸屏","觸控螢幕"],

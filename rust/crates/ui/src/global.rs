@@ -214,6 +214,21 @@ impl<'a> SettingsPage<'a> {
             L("Stream Encryption"),
             Control::Toggle(g.stream_encryption),
         ));
+        if !self.caps.desktop {
+            // Controller scrolling stops at the last selectable row.
+            screen.section(Some(Frontend("Host extensions"))).extend([
+                Row::new(
+                    RubylightPhaseHelp,
+                    Frontend("60 FPS · Extreme or Low Latency · Reconnect to apply"),
+                    Control::ReadOnly(None),
+                ),
+                Row::new(
+                    RubylightPhaseLock,
+                    Frontend("Rubylight phase lock"),
+                    Control::Toggle(g.rubylight_phase_lock),
+                ),
+            ]);
+        }
         screen
     }
 
@@ -515,6 +530,7 @@ impl<'a> SettingsPage<'a> {
             (JitterBuffer, Toggle(v)) => g.jitter_buffer = v,
             (SpikeBuffer, Toggle(v)) => g.spike_buffer = v,
             (GradualRelease, Toggle(v)) => g.gradual_release = v,
+            (RubylightPhaseLock, Toggle(v)) => g.rubylight_phase_lock = v,
             (PreallocateFrames, Toggle(v)) => g.preallocate_frames = v,
             (Encryption, Toggle(v)) => g.stream_encryption = v,
             (InputPolling, Select(i)) => g.input_poll_hz = settings::INPUT_RATES[i],

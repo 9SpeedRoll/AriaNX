@@ -133,6 +133,7 @@ impl About {
             ("ClassicOldSong", "Apollo / Artemis Classic"),
             ("derflacco", "Artemide / FSR"),
             ("Nonary", "Vibepollo"),
+            ("RamazanKara", "Nightjar / Rubylight · Phase lock"),
         ]
         .map(|(name, project)| Row {
             detail: project.into(),
@@ -240,6 +241,10 @@ mod tests {
             assert_eq!(credits.rows[1].label, "9SpeedRoll Team");
             assert_eq!(credits.rows[1].detail, "AriaNX");
             assert!(credits.rows.iter().any(|r| r.detail.contains("Vibepollo")));
+            assert!(credits
+                .rows
+                .iter()
+                .any(|r| r.label == "RamazanKara" && r.detail.contains("Nightjar")));
             assert!(credits.rows.iter().any(|r| r.label.contains("#110")));
             assert_eq!(ui.input(Action::Back), Some(Effect::Back));
         }

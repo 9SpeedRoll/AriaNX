@@ -47,6 +47,16 @@ struct Trace {
     decoded: Vec<bench::DecodeRow>,
     presented: Vec<[i64; 9]>,
     graphics: Vec<[i32; GRAPHICS_COLUMNS.len()]>,
+    phase_lock: Option<PhaseStats>,
+}
+
+#[derive(Default, serde::Serialize)]
+struct PhaseStats {
+    negotiated: bool,
+    reports_queued: u32,
+    releases_queued: u32,
+    last_lead_ns: Option<i32>,
+    last_spread_ns: Option<u32>,
 }
 
 impl Comparison {
@@ -70,6 +80,29 @@ impl Comparison {
 }
 
 impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn comparison_phase(
+        &mut self,
+        negotiated: bool,
+        message: Option<crate::phase::Message>,
+    ) {
+        let Some(c) = self.comparison.as_mut().filter(|c| c.benchmark.running()) else {
+            return;
+        };
+        let stats = c.trace.phase_lock.get_or_insert_with(Default::default);
+        stats.negotiated = negotiated;
+        match message {
+            Some(crate::phase::Message::Report {
+                lead_ns, spread_ns, ..
+            }) => {
+                stats.reports_queued += 1;
+                stats.last_lead_ns = Some(lead_ns);
+                stats.last_spread_ns = Some(spread_ns);
+            }
+            Some(crate::phase::Message::Release) => stats.releases_queued += 1,
+            None => {}
+        }
+    }
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     pub(crate) fn capture_route(&mut self, route: Option<&str>) {
         if let Some(c) = &mut self.comparison {
@@ -286,6 +319,10 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
         serde_json::to_writer(&mut file, frames)?;
         file.write_all(br#","graphics":"#)?;
         serde_json::to_writer(&mut file, &run.trace.graphics)?;
+        if let Some(phase) = &run.trace.phase_lock {
+            file.write_all(br#","phase_lock":"#)?;
+            serde_json::to_writer(&mut file, phase)?;
+        }
         write!(
             file,
             r#","network_dropped_rows":{},"network_frames":"#,
