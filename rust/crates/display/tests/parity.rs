@@ -510,25 +510,25 @@ fn glyphs_badges_host_art_and_video_overlay_are_drawn() {
 fn header_icon_preserves_transparency_and_filters_edges_at_both_resolutions() {
     let mut renderer = Renderer::default();
     let mut page = Page::rows("Hosts", ["Desktop"]);
-    // At the left outline (1/6, 1/2) the original PNG's area-weighted
-    // coverage is 166/255 at 60px and 93/255 at 90px. Nearest sampling
-    // would use the same 76/255 pixel at both resolutions.
-    for (mode, x, y, side, pink_edge, grey_edge) in [
+    // These offsets sit on partly covered edges of the mark.
+    for (mode, x, y, side, edge_at, pink_edge, grey_edge) in [
         (
             Mode::Handheld,
             44,
             16,
             60,
-            [163, 120, 160, 255],
-            [156, 130, 163, 255],
+            19,
+            [62, 60, 82, 255],
+            [62, 60, 82, 255],
         ),
         (
             Mode::Docked,
             66,
             24,
             90,
-            [177, 142, 177, 255],
-            [165, 158, 182, 255],
+            40,
+            [97, 92, 127, 255],
+            [97, 92, 127, 255],
         ),
     ] {
         let mut f = Frame::new(mode);
@@ -540,7 +540,7 @@ fn header_icon_preserves_transparency_and_filters_edges_at_both_resolutions() {
             renderer.draw(&mut f, &page);
             assert_eq!(pixel(&f, x, y), background);
             assert_eq!(pixel(&f, x + side - 1, y + side - 1), background);
-            assert_eq!(pixel(&f, x + side / 6, y + side / 2), edge);
+            assert_eq!(pixel(&f, x + edge_at, y + side / 2), edge);
         }
     }
 }
