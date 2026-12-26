@@ -33,6 +33,7 @@ use std::{
 type Outcome<T> = Result<T, Box<dyn Error>>;
 const HOST: Ipv4Addr = Ipv4Addr::new(192, 168, 247, 2);
 
+mod pump;
 mod stress;
 struct BulkTiming {
     submitted: Instant,
@@ -40,7 +41,8 @@ struct BulkTiming {
     rtt: Duration,
 }
 
-fn open_bulk() -> Outcome<impl FnMut(u128, u32, usize) -> Outcome<BulkTiming>> {
+type Pipes = (nusb::Endpoint<Bulk, Out>, nusb::Endpoint<Bulk, In>);
+fn open_pipes(strict: bool) -> Outcome<Pipes> {
     let mut devices = nusb::list_devices()
         .wait()?
         .filter(|d| d.vendor_id() == 0x1209 && d.product_id() == 2);
@@ -55,9 +57,10 @@ fn open_bulk() -> Outcome<impl FnMut(u128, u32, usize) -> Outcome<BulkTiming>> {
         info.product_string().unwrap_or("USB device"),
         info.speed()
     );
-    if info
-        .product_string()
-        .is_some_and(|name| name != "AriaNX Bulk Probe")
+    if (strict && info.product_string().is_none())
+        || info
+            .product_string()
+            .is_some_and(|name| name != "AriaNX Bulk Probe")
     {
         return Err("Product mismatch. Refusing to access a different device.".into());
     }
@@ -92,8 +95,13 @@ fn open_bulk() -> Outcome<impl FnMut(u128, u32, usize) -> Outcome<BulkTiming>> {
         return Err("Unexpected descriptor. Refusing to transfer.".into());
     }
     let interface = device.claim_interface(0).wait()?;
-    let mut out = interface.endpoint::<Bulk, Out>(0x01)?;
-    let mut input = interface.endpoint::<Bulk, In>(0x81)?;
+    Ok((
+        interface.endpoint::<Bulk, Out>(0x01)?,
+        interface.endpoint::<Bulk, In>(0x81)?,
+    ))
+}
+fn open_bulk() -> Outcome<impl FnMut(u128, u32, usize) -> Outcome<BulkTiming>> {
+    let (mut out, mut input) = open_pipes(false)?;
     println!("Interface 0 open. Checking both directions...");
     Ok(move |session, seq, size: usize| {
         let mut request = ping(session, seq);
@@ -196,6 +204,18 @@ fn collect(
 
 fn run() -> Outcome<()> {
     let mode = env::args().nth(1).unwrap_or_default();
+    if mode == "--smoke" {
+        let _ = aria_usb_link::Host::new(aria_usb_link::Link {
+            nonce: 1,
+            peer: 1,
+            base: 47989,
+        })?;
+        println!("Aria Link helper OK");
+        return Ok(());
+    }
+    if mode == "link" {
+        return pump::run();
+    }
     if mode == "stress" {
         return stress::run();
     }

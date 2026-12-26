@@ -6,9 +6,14 @@ version = 4
 name = "aria-compare"
 version = "0.1.0"
 dependencies = [
+ "aria-usb-link",
  "if-addrs",
  "nusb",
 ]
+
+[[package]]
+name = "aria-usb-link"
+version = "0.1.0"
 
 [[package]]
 name = "bitflags"
