@@ -2,6 +2,24 @@ use artemis_settings::*;
 use serde_json::json;
 
 #[test]
+fn only_multithreaded_software_avc_and_hevc_request_slices() {
+    let mut p = Profile::default();
+    for codec in [VideoCodec::H264, VideoCodec::H265, VideoCodec::Av1] {
+        p.video_codec = codec;
+        for threads in [0, 1, 2, 4] {
+            p.decoder_threads = threads;
+            p.use_hw_decoding = true;
+            assert!(!p.request_slice_threads());
+            p.use_hw_decoding = false;
+            assert_eq!(
+                p.request_slice_threads(),
+                threads > 1 && codec != VideoCodec::Av1
+            );
+        }
+    }
+}
+
+#[test]
 fn pacing_presets_preserve_legacy_profiles_and_round_trip() {
     let mut p = Profile::from_json(json!({"low_latency_pacing":true})).unwrap();
     assert_eq!(p.pacing_preset(), PacingPreset::LowLatency);

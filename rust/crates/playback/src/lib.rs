@@ -167,6 +167,8 @@ impl State {
 pub struct Renderer {
     state: Weak<Mutex<State>>,
     switch_depth: Option<u16>,
+    #[cfg(feature = "stream")]
+    slice_threads: bool,
 }
 
 /// Create and drive this half on the thread that owns the decoder.
@@ -221,6 +223,8 @@ pub fn channel(capacity: usize) -> Option<(Renderer, Receiver)> {
         Renderer {
             state: Arc::downgrade(&state),
             switch_depth: None,
+            #[cfg(feature = "stream")]
+            slice_threads: false,
         },
         Receiver {
             state,

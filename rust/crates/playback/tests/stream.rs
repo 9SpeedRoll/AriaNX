@@ -99,9 +99,18 @@ fn switch_4k_still_rejects_a_fragmented_unit_at_one_mebibyte() {
 }
 
 #[test]
+fn only_slice_workers_request_split_frames_and_other_capabilities_stay_intact() {
+    let (tx, _rx) = artemis_playback::switch_channel(2).unwrap();
+    let single = tx.capabilities();
+    let split = tx.with_slice_threads(true).capabilities();
+    assert_eq!(single >> 24, 1);
+    assert_eq!(split >> 24, 4);
+    assert_eq!(single & 0xffffff, split & 0xffffff);
+}
+
+#[test]
 fn callback_buffers_are_owned_and_cleanup_invalidates_pending_packets() {
     let (tx, mut rx) = channel(2).unwrap();
-    assert_eq!(tx.capabilities() >> 24, 4);
     assert_ne!(
         tx.setup(VideoFormat {
             format: 0x10001,

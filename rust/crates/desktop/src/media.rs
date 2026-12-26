@@ -297,6 +297,7 @@ pub fn play(
         let (renderer, receiver) =
             artemis_playback::channel(profile.frames_queue_size.clamp(1, 16) as usize)
                 .ok_or("Invalid video queue length")?;
+        let renderer = renderer.with_slice_threads(profile.request_slice_threads());
         let video = Video {
             player: crate::player(
                 window,

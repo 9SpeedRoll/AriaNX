@@ -9,9 +9,16 @@ const INVALIDATION_HEVC: u32 = 0x4;
 /// HEVC only: Rubylight records damaged pictures with H.264 on some decoders.
 fn capabilities(platform: Platform, disabled: bool) -> u32 {
     let invalidation = matches!(platform, Platform::Switch | Platform::Windows) && !disabled;
-    (u32::from(SLICES_PER_FRAME) << 24)
-        | u32::from(platform.direct_submit())
-        | if invalidation { INVALIDATION_HEVC } else { 0 }
+    u32::from(platform.direct_submit()) | if invalidation { INVALIDATION_HEVC } else { 0 }
+}
+
+impl Renderer {
+    /// Set the host slice request before the RTSP handshake. A later decoder
+    /// fallback cannot renegotiate an already running stream.
+    pub fn with_slice_threads(mut self, enabled: bool) -> Self {
+        self.slice_threads = enabled;
+        self
+    }
 }
 
 impl VideoRenderer for Renderer {
@@ -21,7 +28,12 @@ impl VideoRenderer for Renderer {
         let disabled = std::env::var_os("ARIA_RFI").is_some_and(|v| v == "0")
             || cfg!(target_os = "horizon")
                 && std::path::Path::new("sdmc:/switch/AriaNX/no-rfi").exists();
-        capabilities(Platform::current(), disabled)
+        let slices = if self.slice_threads {
+            SLICES_PER_FRAME
+        } else {
+            1
+        };
+        capabilities(Platform::current(), disabled) | (u32::from(slices) << 24)
     }
 
     fn setup(&self, format: VideoFormat) -> i32 {
@@ -76,7 +88,6 @@ mod tests {
         ] {
             assert_eq!(capabilities(platform, false) & 0x46, 0);
         }
-        assert_eq!(capabilities(Platform::Switch, false) >> 24, 4);
         assert_eq!(capabilities(Platform::Switch, false) & 1, 0);
     }
 }

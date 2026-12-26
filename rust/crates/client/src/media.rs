@@ -516,6 +516,7 @@ pub fn play(
     let (renderer, receiver) =
         artemis_playback::switch_channel(profile.frames_queue_size.clamp(1, 16) as usize)
             .ok_or("Invalid video queue length")?;
+    let renderer = renderer.with_slice_threads(profile.request_slice_threads());
     let diagnostic_log = logging.filter(|l| !input_only && l.enabled());
     let measuring = diagnostic_log.is_some();
     #[cfg(feature = "switch-tailscale")]

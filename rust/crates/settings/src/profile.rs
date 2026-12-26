@@ -297,6 +297,12 @@ pub(crate) enum Scope {
 }
 
 impl Profile {
+    /// SDP is sent before FFmpeg opens the decoder. AV1 uses its own thread
+    /// plan, and hardware decoding does not use FFmpeg slice workers.
+    pub fn request_slice_threads(&self) -> bool {
+        !self.use_hw_decoding && self.decoder_threads > 1 && self.video_codec != VideoCodec::Av1
+    }
+
     pub fn pacing_preset(&self) -> PacingPreset {
         if !self.low_latency_pacing {
             PacingPreset::Smooth
