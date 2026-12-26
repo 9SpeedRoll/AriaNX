@@ -1,0 +1,43 @@
+# Aria Link for Windows
+
+**The portable Windows x64 ZIP is the default Aria Link release.** Use the ZIP that matches your USB-enabled AriaNX build. Check the enclosed `VERSION` file. Extract the entire folder and start `aria-link.exe`. Keep `aria-link-usb.exe` and the runtime DLL beside it. The helper starts and stops with Aria Link.
+
+## Connect the Switch
+
+1. Start a GameStream host such as [Rubylight](https://github.com/RamazanKara/Rubylight) or [Apollo](https://github.com/ClassicOldSong/Apollo) on the same PC. Open Aria Link. To select a custom HTTP port, run `.\aria-link.exe --port=47989` with the host's configured port.
+2. Connect a USB-C data cable directly between the PC and an undocked Switch. Attach the cable before opening **Settings → Developer Options → Test USB display link** in AriaNX.
+3. Wait for **USB link ready** in Aria Link. Select **Connect to PC** on the Switch. For a new PC, enter the PIN shown on the Switch in the host's pairing interface.
+4. Choose **Connect** in AriaNX, select an app or Desktop and start streaming. Keep Aria Link open. End the stream before choosing **Pause** or disconnecting the cable.
+
+Direct USB bulk uses WinUSB and the local streaming service. The PC still handles capture and encoding. Pairing and certificate verification stay in AriaNX. The connection does not require a USB network adapter, DHCP or a new IP address. The stock dock's USB accessory ports cannot provide this direct connection. Use the normal Ethernet or Wi-Fi path when docked.
+
+### Troubleshooting
+
+- **Waiting for your Switch** — Check that the NRO supports direct USB streaming. Older throughput probes only answer diagnostic packets. Close other USB tools and use **Check now**.
+- **Start the streaming host** — Check that its HTTP service responds on this PC's loopback address. Confirm the configured port.
+- **Check the USB driver** — The ZIP leaves driver configuration to Windows. For private test builds only, verify **AriaNX Bulk Probe** with USB ID `1209:0002` in [Zadig](https://zadig.akeo.ie/). Stop the Switch USB test and confirm the entry disappears, then reopen the test and confirm it returns. Only install WinUSB for that exact device if needed. Leave all other devices alone. Zadig can close after installation.
+- **App won't start** — Re-extract the complete ZIP. Run `Diagnose.cmd` and inspect `%TEMP%\Aria-Link-startup.log`.
+
+### Legacy Ethernet experiment
+
+Only use `.\aria-link.exe --ncm` to reproduce CDC-NCM discovery with the old Ethernet probe. It expects the PC adapter at `192.168.247.2/30` and exchanges a UDP offer and acknowledgment with `192.168.247.1:49371`. This mode checks discovery only. Leave off `--ncm` for direct USB streaming.
+
+## Package the portable release
+
+For every USB streaming release, build both the Switch NRO and this portable ZIP from the same source revision. Use Windows x64 with PowerShell 7, stable Rust MSVC, Visual Studio C++ Build Tools with the x64 redistributable, and a graphical session for the hidden smoke test. From the repository root, run
+
+```powershell
+pwsh -File rust/usb-companion/package.ps1
+```
+
+The script defaults to `rust/VERSION`. It builds the GPUI app and USB helper in their own Cargo workspaces with `--release --locked`. It packages the helper as `aria-link-usb.exe` alongside the app, app-local Visual C++ runtime, diagnostic launcher, README, licenses, `VERSION` and `SHA256SUMS`. It extracts the finished archive, verifies every file and runs both executables with `--smoke` and a restricted DLL search path. These checks do not use a Switch or verify a live stream.
+
+Publish `dist/Aria-Link-<version>-Windows-x64-portable.zip` and its `.zip.sha256` sidecar alongside the matching NRO. The script only creates local artifacts. Keep private `.test.*` packages local and reserve the shared USB ID for private testing.
+
+For a private NRO built with a version override, pass that exact version. Add `-Offline` when both workspaces' dependencies are cached. Use a new `-OutputDirectory` to preserve an earlier package.
+
+```powershell
+pwsh -File rust/usb-companion/package.ps1 -Version 2.0.0-alpha.19.test.1 -Offline -OutputDirectory dist/private
+```
+
+Keep the GPUI shader override in `Cargo.toml` so developer builds also run without a copy of the build PC's Cargo registry. The app uses Aria's theme, Figtree fonts and Lucide icons.
