@@ -91,9 +91,10 @@ fn device_polling_rate_survives_reload_and_defaults_for_existing_users() {
 }
 
 #[test]
-fn device_theme_defaults_to_pink_and_preserves_foreign_settings() {
+fn device_theme_defaults_to_aria_dark_and_preserves_foreign_settings() {
     let dir = std::env::temp_dir().join(format!("artemis-device-theme-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
+    assert_eq!(Settings::load(&dir).unwrap().global.theme, Theme::AriaDark);
     let path = dir.join("settings.json");
     let mut old = json!({
         "settings": {"theme": {"variant": 3}, "app_locale":"de", "frames_queue_size":8},
@@ -109,7 +110,7 @@ fn device_theme_defaults_to_pink_and_preserves_foreign_settings() {
             old["settings"]["rust_theme"] = value;
         }
         fs::write(&path, old.to_string()).unwrap();
-        assert_eq!(Settings::load(&dir).unwrap().global.theme, Theme::Pink);
+        assert_eq!(Settings::load(&dir).unwrap().global.theme, Theme::AriaDark);
     }
     let mut settings = Settings::load(&dir).unwrap();
     let profile = settings.snapshot();
@@ -120,7 +121,7 @@ fn device_theme_defaults_to_pink_and_preserves_foreign_settings() {
     assert_eq!(saved["settings"]["rust_theme"], "borealis_grey");
     assert_eq!(saved["settings"]["theme"], old["settings"]["theme"]);
     assert_eq!(saved["hosts"], old["hosts"]);
-    let mut reopened = Settings::load(&dir).unwrap();
+    let reopened = Settings::load(&dir).unwrap();
     assert_eq!(reopened.global.theme, Theme::BorealisGrey);
     assert_eq!(reopened.global.app_locale, "de");
     assert_eq!(reopened.stream.frames_queue_size, 8);
@@ -129,9 +130,22 @@ fn device_theme_defaults_to_pink_and_preserves_foreign_settings() {
     let export = dir.join("profile.json");
     profiles.export_json(&export).unwrap();
     assert!(!fs::read_to_string(export).unwrap().contains("rust_theme"));
-    reopened.global.theme = Theme::Pink;
-    reopened.save(&dir).unwrap();
-    assert_eq!(Settings::load(&dir).unwrap().global.theme, Theme::Pink);
+    for (name, theme) in [
+        ("aria_dark", Theme::AriaDark),
+        ("aria_light", Theme::AriaLight),
+        ("pink", Theme::Pink),
+        ("borealis_grey", Theme::BorealisGrey),
+        ("switch_dark", Theme::SwitchDark),
+    ] {
+        old["settings"]["rust_theme"] = json!(name);
+        fs::write(&path, old.to_string()).unwrap();
+        let explicit = Settings::load(&dir).unwrap();
+        assert_eq!(explicit.global.theme, theme);
+        explicit.save(&dir).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["settings"]["rust_theme"], name);
+        assert_eq!(saved["settings"]["theme"], old["settings"]["theme"]);
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 

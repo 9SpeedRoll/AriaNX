@@ -114,12 +114,11 @@ impl<'a> SettingsPage<'a> {
             Theme,
             Frontend("Theme"),
             Control::Choice {
-                selected: g.theme as usize,
-                options: vec![
-                    Frontend("Pink"),
-                    Frontend("Borealis Grey"),
-                    Frontend("Switch Dark"),
-                ],
+                selected: THEMES
+                    .iter()
+                    .position(|&(theme, _)| theme == g.theme)
+                    .unwrap_or(0),
+                options: THEMES.iter().map(|&(_, label)| Frontend(label)).collect(),
             },
         ));
         s.add(
@@ -469,13 +468,7 @@ impl<'a> SettingsPage<'a> {
                 g.app_locale = APP_LOCALES[i].0.into();
                 return Ok(Effect::Restart);
             }
-            (Theme, Select(i)) => {
-                g.theme = [
-                    settings::Theme::Pink,
-                    settings::Theme::BorealisGrey,
-                    settings::Theme::SwitchDark,
-                ][i]
-            }
+            (Theme, Select(i)) => g.theme = THEMES[i].0,
             (PerformanceProfile, Select(i)) => {
                 crate::scenarios::apply(self.settings, self.caps.external_nx, i)?
             }
@@ -549,6 +542,13 @@ impl<'a> SettingsPage<'a> {
         Ok(Effect::None)
     }
 }
+const THEMES: [(settings::Theme, &str); 5] = [
+    (settings::Theme::AriaDark, "Aria Dark"),
+    (settings::Theme::AriaLight, "Aria Light"),
+    (settings::Theme::Pink, "Pink"),
+    (settings::Theme::BorealisGrey, "Switch Light"),
+    (settings::Theme::SwitchDark, "Switch Dark"),
+];
 const OS: [HostDeviceOs; 3] = [
     HostDeviceOs::Windows,
     HostDeviceOs::MacOs,

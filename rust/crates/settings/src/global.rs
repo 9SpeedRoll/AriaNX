@@ -20,7 +20,10 @@ pub enum HostDeviceOs {
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
     #[default]
+    AriaDark,
+    AriaLight,
     Pink,
+    /// Switch Light in the picker. Keep the original saved name.
     BorealisGrey,
     SwitchDark,
 }
