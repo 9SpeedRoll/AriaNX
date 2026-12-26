@@ -338,6 +338,8 @@ impl Connection {
         let connected = ready.clone();
         let lost = Arc::new(OnceLock::new());
         let terminated = lost.clone();
+        #[cfg(feature = "switch-usb-probe")]
+        let usb_closed = lost.clone();
         #[cfg(all(target_os = "horizon", feature = "switch-media"))]
         let failed_stage = Arc::new(OnceLock::new());
         #[cfg(all(target_os = "horizon", feature = "switch-media"))]
@@ -416,7 +418,15 @@ impl Connection {
             });
             #[cfg(all(target_os = "horizon", feature = "switch-media"))]
             crate::lifecycle::schedule_input();
-            let watch = || silence.store(stream.silence() >= SILENCE, Ordering::Relaxed);
+            let watch = || {
+                silence.store(stream.silence() >= SILENCE, Ordering::Relaxed);
+                // Report cable loss through the normal host-ended path. No USB
+                // I/O or additional polling on the display or input threads.
+                #[cfg(feature = "switch-usb-probe")]
+                if client.usb_detached() {
+                    let _ = usb_closed.set(0);
+                }
+            };
             commands.run(&token, watch, |command| match command {
                 Command::Input(input) => stream.send(*input),
                 #[cfg(all(target_os = "horizon", feature = "switch-media"))]

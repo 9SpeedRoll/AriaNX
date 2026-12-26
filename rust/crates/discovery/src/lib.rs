@@ -31,9 +31,21 @@ impl DiscoveryCandidate {
         self.provider_id.is_empty()
     }
 
+    /// A local routing hint only, never a peer identity or an authorization.
+    pub fn is_usb(&self) -> bool {
+        self.is_direct() && usb_hint(&self.target_address)
+    }
+
     fn route(&self) -> (&str, &str, &str) {
         (&self.provider_id, &self.peer_id, &self.target_address)
     }
+}
+
+pub fn usb_hint(target: &str) -> bool {
+    let host = target.split(':').next().unwrap_or_default();
+    host.strip_prefix("usb-")
+        .and_then(|s| s.strip_suffix(".invalid"))
+        .is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Lowest priority number wins. Equal priorities retain arrival order.

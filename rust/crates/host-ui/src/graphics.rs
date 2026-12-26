@@ -286,8 +286,14 @@ impl Browser {
                     Row::Import => "Import settings".into(),
                     Row::Candidate(i) => {
                         let c = &self.candidates[i];
-                        item.detail = label(&c.target_address, 260);
-                        let route = if c.is_direct() {
+                        item.detail = if c.is_usb() {
+                            "Direct cable".into()
+                        } else {
+                            label(&c.target_address, 260)
+                        };
+                        let route = if c.is_usb() {
+                            "USB"
+                        } else if c.is_direct() {
                             "LAN"
                         } else if c.provider_id.eq_ignore_ascii_case("tailscale") {
                             "Tailscale"

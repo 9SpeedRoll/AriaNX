@@ -102,12 +102,22 @@ impl Browser {
                 }
                 Row::Candidate(index) => {
                     let c = &self.candidates[*index];
-                    let route = if c.is_direct() { "LAN" } else { &c.provider_id };
+                    let route = if c.is_usb() {
+                        "USB"
+                    } else if c.is_direct() {
+                        "LAN"
+                    } else {
+                        &c.provider_id
+                    };
                     format!(
                         "[{}] {}  {}",
                         label(route, 12),
                         label(&c.display_name, 22),
-                        label(&c.target_address, 34)
+                        if c.is_usb() {
+                            "Direct cable".to_owned()
+                        } else {
+                            label(&c.target_address, 34)
+                        }
                     )
                 }
                 Row::Manual => "Add addresses".into(),

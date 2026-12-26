@@ -1,4 +1,5 @@
-// Private diagnostic only. No Ethernet, host commands or streaming.
+// Private direct bulk worker. Only this worker calls the Rust relay.
+// A diagnostic ping never grants the PC a streaming session.
 #include <switch.h>
 #include <stdatomic.h>
 #include "bulk.h"
@@ -8,7 +9,9 @@
 
 static UsbDsEndpoint *input, *output;
 static u8 rx[LOAD_SIZE] __attribute__((aligned(4096)));
-static u8 tx[4096] __attribute__((aligned(4096)));
+extern size_t artemis_link_exchange(const u8 *bytes, size_t length, u8 *reply);
+extern void artemis_link_reset(void);
+static u8 tx[LOAD_SIZE] __attribute__((aligned(4096)));
 static UEvent stop;
 #include "worker.inc"
 static bool draining;
@@ -46,7 +49,8 @@ static Result serve(void) {
     Event *change = usbDsGetStateChangeEvent();
     UsbDsEndpoint *pending = NULL;
     bool configured = false;
-    u32 id = 0;
+    u32 id = 0, reply_size = 0;
+    bool linked = false;
     for (;;) {
         UsbState current;
         CHECK(usbDsGetState(&current));
@@ -63,8 +67,17 @@ static Result serve(void) {
         }
         s32 which;
         if (pending) {
-            CHECK(waitMulti(&which, UINT64_MAX, waiterForUEvent(&stop), waiterForEvent(change),
-                            waiterForEvent(&pending->CompletionEvent)));
+            Result rc = waitMulti(&which, linked ? 2000000000ULL : UINT64_MAX,
+                waiterForUEvent(&stop), waiterForEvent(change), waiterForEvent(&pending->CompletionEvent));
+            if (R_VALUE(rc) == KERNELRESULT(TimedOut)) {
+                // Aria Link closed or paused with the cable still present.
+                // Keep an outstanding OUT read for a fresh handshake.
+                artemis_link_reset();
+                linked = false;
+                if (pending == input) return rc;
+                continue;
+            }
+            CHECK(rc);
         } else {
             CHECK(waitMulti(&which, UINT64_MAX, waiterForUEvent(&stop), waiterForEvent(change)));
         }
@@ -79,19 +92,26 @@ static Result serve(void) {
         CHECK(usbDsEndpoint_GetReportData(pending, &reports));
         CHECK(usbDsParseReportData(&reports, id, NULL, &actual));
         if (pending == input) {
-            if (actual != PING_SIZE)
+            if (actual != reply_size)
                 CHECK(MAKERESULT(Module_Libnx, LibnxError_BadInput));
             atomic_fetch_add(&sent, 1);
             pending = NULL;
         } else {
             atomic_fetch_add(&received, 1);
-            if (!bulk_reply(rx, actual, tx)) {
+            reply_size = 0;
+            if (actual <= sizeof rx && actual >= 8 && !memcmp(rx, "ARIALNK1", 8)) {
+                reply_size = artemis_link_exchange(rx, actual, tx);
+                linked = reply_size != 0;
+            } else if (!linked && bulk_reply(rx, actual, tx)) {
+                reply_size = PING_SIZE;
+            }
+            if (!reply_size || reply_size > sizeof tx) {
                 atomic_fetch_add(&invalid, 1);
                 pending = NULL;
                 continue;
             }
             eventClear(&input->CompletionEvent);
-            CHECK(usbDsEndpoint_PostBufferAsync(input, tx, PING_SIZE, &id));
+            CHECK(usbDsEndpoint_PostBufferAsync(input, tx, reply_size, &id));
             pending = input;
         }
     }
@@ -104,6 +124,7 @@ static void worker(void *arg) {
         rc = configure();
         if (R_SUCCEEDED(rc)) {
             rc = serve();
+            artemis_link_reset();
             atomic_store(&error, rc);
             atomic_store(&stopped, 1);
             usbDsEndpoint_Cancel(output);
@@ -117,11 +138,13 @@ static void worker(void *arg) {
 }
 
 void artemis_usb_start(void) {
+    // Reopening the page while connected controls the current session.
+    if (running && !atomic_load(&stopped) && !draining) return;
     draining = !reap_usb_worker(0);
     if (draining) return;
     state = received = sent = invalid = error = failed = stopped = 0;
     ueventCreate(&stop, false);
-    Result rc = threadCreate(&thread, worker, NULL, NULL, 0x8000, 0x2c, -2);
+    Result rc = threadCreate(&thread, worker, NULL, NULL, 0x20000, 0x2c, -2);
     if (R_SUCCEEDED(rc)) {
         rc = threadStart(&thread);
         if (R_FAILED(rc)) threadClose(&thread);

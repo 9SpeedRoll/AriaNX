@@ -7,6 +7,8 @@ use std::ops::Range;
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(super) enum Destination {
     Browser(usize),
+    #[cfg(all(feature = "switch-usb-probe", target_os = "horizon"))]
+    Usb(aria_usb_link::Link),
     About,
 }
 

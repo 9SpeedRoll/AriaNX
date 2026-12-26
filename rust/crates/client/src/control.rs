@@ -211,6 +211,10 @@ impl Endpoint {
             (true, Some(id)) => request.with_client_id(id),
             _ => request,
         };
+        #[cfg(feature = "switch-usb-probe")]
+        if let Some(path) = &self.direct_path {
+            path.check_usb(Some(local))?;
+        }
         let url = format!("{scheme}://{authority}{}", request.path);
         let checked = self
             .direct_path
@@ -415,6 +419,14 @@ impl<T: Transport> Connected<T> {
     pub fn address(&self) -> &Address {
         &self.endpoint.address
     }
+    #[cfg(all(feature = "switch-usb-probe", feature = "native-stream"))]
+    pub(crate) fn usb_detached(&self) -> bool {
+        self.endpoint
+            .direct_path
+            .as_ref()
+            .is_some_and(|p| p.is_usb() && p.check_usb(None).is_err())
+    }
+
     pub fn stream_address(&self) -> &str {
         if self.endpoint.relay.is_some() {
             "127.0.0.1"
@@ -626,7 +638,21 @@ impl<T: Transport> Connected<T> {
             request,
         )?;
         let ack = host::LaunchAck::parse(&xml, resuming)?;
-        let session = ack.session(route, self.endpoint.address.http_port());
+        // Keep the transport's direct socket binding but rewrite the RTSP
+        // authority to the same local relay used for HTTPS.
+        let session_route = route;
+        #[cfg(feature = "switch-usb-probe")]
+        let session_route = if self
+            .endpoint
+            .direct_path
+            .as_ref()
+            .is_some_and(|path| path.is_usb())
+        {
+            Route::Loopback
+        } else {
+            session_route
+        };
+        let session = ack.session(session_route, self.endpoint.address.http_port());
         // A new app was started even if the RTSP URL or local listener fails.
         // Do not claim an existing session on an unusable /resume response.
         if !resuming {
@@ -661,6 +687,8 @@ impl<T: Transport> Connected<T> {
         }
         if let Some(path) = &self.endpoint.direct_path {
             path.checked_ip()?;
+            #[cfg(feature = "switch-usb-probe")]
+            path.check_usb(Some(port))?;
         }
         if let Some(relay) = &self.endpoint.relay {
             let local = if route == Route::NetBird {

@@ -124,7 +124,7 @@ fn usb_link_returns_to_settings_except_on_applet_exit() {
     ] {
         let mut screen = FakeWindow::new([action]);
         assert_eq!(
-            usb_probe::drive(&fixture.lib, &mut screen, || [0; 16]),
+            usb_probe::drive(&fixture.lib, &mut screen, || [0; 16]) != usb_probe::Next::Exit,
             keep_running
         );
         assert_eq!(screen.frames, ["USB display link"]);
@@ -133,7 +133,7 @@ fn usb_link_returns_to_settings_except_on_applet_exit() {
         values[0] = 5;
         values[15] = 1;
         assert_eq!(
-            usb_probe::drive(&fixture.lib, &mut bulk_screen, || values),
+            usb_probe::drive(&fixture.lib, &mut bulk_screen, || values) != usb_probe::Next::Exit,
             keep_running
         );
         assert_eq!(bulk_screen.frames, ["USB bulk probe"]);
@@ -693,4 +693,22 @@ fn mesh_runs_only_after_commit_even_when_restart_notice_fails() {
     assert_eq!(err.to_string(), "restart notice");
     assert!(fixture.lib.mesh.status().status.is_some());
     assert!(w.graphics);
+}
+
+#[cfg(feature = "switch-usb-probe")]
+#[test]
+fn only_explicit_connect_keeps_the_ready_bulk_link() {
+    let fixture = Test::new("usb-ready");
+    for (action, next) in [
+        (Action::Activate(0), usb_probe::Next::Connect),
+        (Action::Back, usb_probe::Next::Stop),
+        (Action::Buttons(u64::MAX), usb_probe::Next::Exit),
+    ] {
+        let mut screen = FakeWindow::new([action]);
+        let mut ready = [0; 16];
+        ready[0] = 5;
+        ready[5] = 47989;
+        ready[15] = 1;
+        assert_eq!(usb_probe::drive(&fixture.lib, &mut screen, || ready), next);
+    }
 }

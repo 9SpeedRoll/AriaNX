@@ -603,6 +603,26 @@ impl Target {
         interactive: bool,
         mut attempt: impl FnMut(Endpoint, bool) -> Result<T>,
     ) -> Result<T> {
+        // Opening a USB session must not quietly stream over a saved LAN
+        // address. The explicit USB link takes priority only while attached
+        // and only for a saved, pinned host with that precise endpoint.
+        #[cfg(feature = "switch-usb-probe")]
+        if let Some(link) = crate::usb::active() {
+            for e in &self.host.endpoints {
+                if !artemis_discovery::usb_hint(&e.address) || binding(e)?.is_some() {
+                    continue;
+                }
+                let address: Address = e.address.parse()?;
+                if crate::usb::resolve(&address, Some(link)).is_ok_and(|v| v == Some(link)) {
+                    cancel.check()?;
+                    let mut endpoint = self
+                        .routes
+                        .lan(address, std::net::Ipv4Addr::LOCALHOST.into());
+                    endpoint.direct_path.as_mut().unwrap().usb = Some(link);
+                    return attempt(endpoint, false);
+                }
+            }
+        }
         if self.routes.starting() && self.has_lan() {
             if let Some(value) = self.lan_attempt(cancel, |e| attempt(e, false))? {
                 return Ok(value);
@@ -977,10 +997,32 @@ pub(crate) struct DirectPath {
     /// Opened on the LAN while the VPN was starting. It never crosses the VPN,
     /// so the VPN's later routes and state do not apply to it.
     lan: bool,
+    #[cfg(feature = "switch-usb-probe")]
+    usb: Option<aria_usb_link::Link>,
 }
 
 impl DirectPath {
+    #[cfg(feature = "switch-usb-probe")]
+    pub(crate) fn is_usb(&self) -> bool {
+        self.usb.is_some()
+    }
+    #[cfg(feature = "switch-usb-probe")]
+    pub(crate) fn check_usb(&self, port: Option<u16>) -> Result<()> {
+        if let Some(link) = self.usb {
+            if !crate::usb::current(link, crate::usb::active())
+                || port.is_some_and(|p| !crate::usb::port_allowed(link, p))
+            {
+                return Err(
+                    "USB session changed or unsupported host port. Reconnect with Aria Link."
+                        .into(),
+                );
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn checked_ip(&self) -> Result<Option<IpAddr>> {
+        #[cfg(feature = "switch-usb-probe")]
+        self.check_usb(None)?;
         if self.lan {
             return Ok(self.ip);
         }
@@ -995,6 +1037,8 @@ impl DirectPath {
     /// Exit cannot start a DNS worker. libnx shutdown must join even a
     /// timed-out resolver before it can close sockets.
     pub(crate) fn exit_ip(&self) -> Result<Option<IpAddr>> {
+        #[cfg(feature = "switch-usb-probe")]
+        self.check_usb(None)?;
         let ip = self
             .ip
             .or_else(|| self.stream_host.parse().ok())
@@ -1025,6 +1069,8 @@ impl Routes {
             ip: Some(ip),
             stream_host: ip.to_string(),
             lan: true,
+            #[cfg(feature = "switch-usb-probe")]
+            usb: None,
         });
         endpoint
     }
@@ -1048,6 +1094,14 @@ impl Routes {
         mut attempt: impl FnMut(Endpoint) -> Result<T>,
     ) -> Result<T> {
         cancel.check()?;
+        #[cfg(feature = "switch-usb-probe")]
+        if let Some(link) = crate::usb::resolve(&address, crate::usb::active())? {
+            // Only resolve this one live USB identity to the local listeners.
+            // Keep the alias on the Endpoint for pairing and persistence.
+            let mut endpoint = self.lan(address, std::net::Ipv4Addr::LOCALHOST.into());
+            endpoint.direct_path.as_mut().unwrap().usb = Some(link);
+            return attempt(endpoint);
+        }
         let vpn_active = self.manager()?.active_provider().is_some();
         // Switch exit must reuse the address selected by the successful
         // preflight, even for a LAN hostname with no active VPN.
@@ -1060,6 +1114,8 @@ impl Routes {
                 ip: None,
                 stream_host: endpoint.address.host().to_owned(),
                 lan: false,
+                #[cfg(feature = "switch-usb-probe")]
+                usb: None,
             });
             return attempt(endpoint);
         }
@@ -1100,6 +1156,8 @@ impl Routes {
                 ip: Some(ip),
                 stream_host: ip.to_string(),
                 lan: false,
+                #[cfg(feature = "switch-usb-probe")]
+                usb: None,
             });
             match attempt(endpoint) {
                 Ok(value) => return Ok(value),
@@ -1958,6 +2016,8 @@ mod tests {
             ip: None,
             stream_host: "pc.invalid".into(),
             lan: false,
+            #[cfg(feature = "switch-usb-probe")]
+            usb: None,
         };
         // An old or unresolved route must never ask the transport to dial
         // by name at exit.

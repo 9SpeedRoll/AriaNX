@@ -5,11 +5,11 @@ use crate::logging::Logging;
 use artemis_ui::Field;
 #[path = "maintenance.rs"]
 mod maintenance;
+#[path = "sidebar.rs"]
+mod sidebar;
 #[cfg(feature = "switch-usb-probe")]
 #[path = "usb_probe.rs"]
 mod usb_probe;
-#[path = "sidebar.rs"]
-mod sidebar;
 use sidebar::{Destination, Sidebar};
 #[cfg(feature = "switch-tailscale")]
 #[path = "tailscale.rs"]
@@ -81,6 +81,14 @@ pub(crate) fn run(
             ui.touch(Action::Tab(index))
         }
         Some(Destination::About) => crate::switch::about(ui, window),
+        #[cfg(feature = "switch-usb-probe")]
+        Some(Destination::Usb(link)) => {
+            if !crate::usb::current(link, crate::usb::active()) {
+                return Err("USB disconnected. Reopen the USB display link.".into());
+            }
+            ui.add_usb()?;
+            Ok(true)
+        }
         None => Ok(true),
     }
 }
@@ -368,8 +376,19 @@ fn drive_with_sidebar<S: Surface>(
             Outcome::Close => return Ok(true),
             #[cfg(all(feature = "switch-usb-probe", target_os = "horizon"))]
             Outcome::Effect(Effect::Action(Field::UsbProbe)) => {
-                if !usb_probe::run(library, screen) {
-                    return Ok(false);
+                match usb_probe::run(library, screen) {
+                    usb_probe::Next::Stop => (),
+                    usb_probe::Next::Exit => return Ok(false),
+                    usb_probe::Next::Connect => {
+                        let link = crate::usb::active().ok_or("USB disconnected")?;
+                        sidebar.destination = Some(Destination::Usb(link));
+                        // Leave through the usual unsaved-settings confirmation.
+                        match menu.touch_with(Action::Back, library, &home, screen)? {
+                            Outcome::Exit => return Ok(false),
+                            Outcome::Close => return Ok(true),
+                            _ => (),
+                        }
+                    }
                 }
             }
             Outcome::Effect(Effect::Action(field @ (Field::ClearLogs | Field::UploadLogs))) => {

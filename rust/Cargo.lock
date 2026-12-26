@@ -84,6 +84,7 @@ name = "artemis-client"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "aria-usb-link",
  "artemis-audio",
  "artemis-benchmark",
  "artemis-diagnostics",

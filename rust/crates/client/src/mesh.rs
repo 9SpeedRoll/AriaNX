@@ -593,6 +593,8 @@ impl Routes {
         for peer in &mut peers {
             peer.priority = if self.prefer_lan { 1 } else { -1 };
         }
+        #[cfg(feature = "switch-usb-probe")]
+        lan.extend(crate::usb::candidate());
         lan.extend(peers);
         self.manager()?;
         Ok(ordered_candidates(lan))

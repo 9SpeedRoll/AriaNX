@@ -288,11 +288,14 @@ impl Addition {
         }
         // In either order, prefer the active saved PC over an orphaned
         // client identity, but never override a conflicting server pin.
+        // A loopback host may omit its LAN MAC. A name only selects
+        // which saved pin must now authenticate the new endpoint.
         if incoming.is_none()
-            && !old
-                .endpoints
-                .iter()
-                .any(|e| matches!(binding(e), Ok(Some((ProviderId::Tailscale, _)))))
+            && !artemis_discovery::usb_hint(&endpoint.address)
+            && !old.endpoints.iter().any(|e| {
+                artemis_discovery::usb_hint(&e.address)
+                    || matches!(binding(e), Ok(Some((ProviderId::Tailscale, _))))
+            })
         {
             return Ok(None);
         }
@@ -395,6 +398,57 @@ mod alternate_tests {
             extra.insert("peer_id".into(), "stable".into());
         }
         host
+    }
+
+    #[test]
+    fn usb_and_lan_share_one_host_only_after_pin_verification() {
+        for usb_first in [false, true] {
+            let home = std::env::temp_dir()
+                .join(format!("aria-usb-alt-{}-{usb_first}", std::process::id()));
+            let mut lib = Library::open(&home).unwrap();
+            let mut usb = Host {
+                hostname: "Desk".into(),
+                ..Default::default()
+            };
+            usb.add_endpoint("", "usb-aaaaaaaaaaaaaaa1.invalid:48589");
+            let (old, host) = if usb_first {
+                (usb, pc(false))
+            } else {
+                (pc(false), usb)
+            };
+            lib.remember(old).unwrap();
+            let original = lib.target(0).unwrap().dir;
+            std::fs::create_dir_all(&original).unwrap();
+            credentials::save_pin(&original, b"paired").unwrap();
+            let add = Addition {
+                target: Target {
+                    dir: home.join("key").join(host.credential_id()),
+                    routes: lib.mesh.routes(),
+                    host: host.clone(),
+                },
+                forgotten_slot: true,
+                probed: Some((
+                    Endpoint::direct(host.preferred_address().parse().unwrap()),
+                    artemis_host::parse_server_info(include_str!("../../../host/tests/server.xml"))
+                        .unwrap(),
+                )),
+                host,
+            };
+            let reject =
+                add.verify_alternate_with(&lib.hosts, &home, |_, _, _| Err("pin mismatch".into()));
+            assert!(reject.is_err());
+            let merged = add
+                .verify_alternate_with(&lib.hosts, &home, |target, _, _| {
+                    assert_eq!(target.dir, original);
+                    Ok("Desk".into())
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(lib.remember(merged).unwrap(), 0);
+            assert_eq!(lib.hosts.list()[0].endpoints.len(), 2);
+            assert_eq!(lib.target(0).unwrap().dir, original);
+            std::fs::remove_dir_all(home).unwrap();
+        }
     }
 
     #[test]

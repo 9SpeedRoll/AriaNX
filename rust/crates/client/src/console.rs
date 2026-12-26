@@ -647,6 +647,13 @@ impl Console {
         Some((address, if pending.cancel.verifying() { "" } else { pin }))
     }
 
+    #[cfg(all(feature = "switch-usb-probe", target_os = "horizon"))]
+    pub(crate) fn add_usb(&mut self) -> Result<()> {
+        let candidate = crate::usb::candidate().ok_or("USB disconnected")?;
+        self.library.mesh.routes().validate_candidate(&candidate)?;
+        self.add(AddInput::Selected(candidate))
+    }
+
     fn add(&mut self, input: AddInput) -> Result<()> {
         let routes = self.library.mesh.routes();
         let saved = self.library.hosts.clone();
@@ -1456,10 +1463,13 @@ impl Console {
                 model(&self.library, self.apps.as_deref(), self.wol.as_ref()),
                 mesh,
             );
+            let can_scan = self.network.is_some() || self.discovery.is_some();
+            #[cfg(feature = "switch-usb-probe")]
+            let can_scan = can_scan || crate::usb::active().is_some();
             if self.auto_scan.is_none()
                 && self.action.is_none()
                 && self.text.is_none()
-                && (self.network.is_some() || self.discovery.is_some())
+                && can_scan
                 && !self.library.mesh.pending()
                 && self.browser.begin_auto_scan()
             {

@@ -48,6 +48,8 @@ mod stream_probe;
 mod switch;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 mod switch_system;
+#[cfg(feature = "switch-usb-probe")]
+mod usb;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 mod virtual_controls;
 

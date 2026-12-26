@@ -437,9 +437,14 @@ impl Browser {
     }
 
     fn status_address<'a>(&'a self, host: &'a Host) -> &'a str {
-        match &self.status {
-            Some(HostStatus::Ready(address)) => address,
+        let address = match &self.status {
+            Some(HostStatus::Ready(address)) => address.as_str(),
             _ => host.preferred_address(),
+        };
+        if artemis_discovery::usb_hint(address) {
+            "USB · Aria Link"
+        } else {
+            address
         }
     }
 

@@ -1,29 +1,44 @@
 //! Back requests cancellation. A slow worker retains its buffers until it exits.
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Next {
+    Exit,
+    Stop,
+    Connect,
+}
+
 #[cfg(target_os = "horizon")]
-pub(super) fn run(lib: &Library, screen: &mut impl Surface) -> bool {
+pub(super) fn run(lib: &Library, screen: &mut impl Surface) -> Next {
     unsafe extern "C" {
         fn artemis_usb_start();
         fn artemis_usb_status(values: *mut u32);
         fn artemis_usb_stop();
     }
-    struct Worker;
+    struct Worker(bool);
     impl Drop for Worker {
         fn drop(&mut self) {
             // SAFETY: the main thread owns stop and reaps the worker before reuse or NRO exit.
-            unsafe { artemis_usb_stop() };
+            if self.0 {
+                unsafe { artemis_usb_stop() };
+            }
         }
     }
-    // SAFETY: no other USB probe can run during this modal call.
+    // SAFETY: only the main thread starts or resumes the single USB worker.
     unsafe { artemis_usb_start() };
-    let _worker = Worker;
-    drive(lib, screen, || {
+    let mut worker = Worker(true);
+    let next = drive(lib, screen, || {
         let mut values = [0; 16];
         // SAFETY: both native probes write sixteen u32 values synchronously.
         unsafe { artemis_usb_status(values.as_mut_ptr()) };
+        if values[15] == 1 && values[14] == 0 {
+            values[5] = crate::usb::active().map_or(0, |l| l.base.into());
+        }
         values
-    })
+    });
+    // The final exit hook owns the worker once we leave to pair or stream.
+    worker.0 = next != Next::Connect;
+    next
 }
 
 fn ncm_status(state: u32, stage: u32, missed_acks: u32) -> &'static str {
@@ -50,7 +65,7 @@ pub(super) fn drive(
     lib: &Library,
     screen: &mut impl Surface,
     snapshot: impl Fn() -> [u32; 16],
-) -> bool {
+) -> Next {
     let back = if lib.settings.stream.swap_ui_ab {
         "A"
     } else {
@@ -62,25 +77,12 @@ pub(super) fn drive(
     loop {
         let values = snapshot();
         let elapsed = started.elapsed().as_secs();
-        if previous != Some((values, elapsed)) || screen.needs_resize() {
-            let [
-                state,
-                request,
-                rx,
-                tx,
-                invalid,
-                port,
-                error,
-                line,
-                leased,
-                stage,
-                index,
-                value,
-                failures,
-                resets,
-                stopped,
-                bulk,
-            ] = values;
+        let ready = values[15] == 1 && values[5] != 0 && values[14] == 0 && values[6] == 0;
+        // A busy relay can change counters thousands of times per second.
+        let stamp = (ready, values[0], values[6], values[14], elapsed);
+        if previous != Some(stamp) || screen.needs_resize() {
+            let [state, request, rx, tx, invalid, port, error, line, leased, stage, index, value, failures, resets, stopped, bulk] =
+                values;
             let message = if error != 0 {
                 format!("USB error {error:08X} at line {line}. Unplug the cable and stop the test.")
             } else if bulk == 0 && failures != 0 {
@@ -89,10 +91,16 @@ pub(super) fn drive(
                 "Previous USB test is still stopping. Unplug the cable.".into()
             } else if stopped != 0 {
                 "USB test stopped after reset or disconnect. Go back to retry.".into()
+            } else if ready {
+                "Aria Link is ready. Verify the PC and pair with your usual PIN.".into()
+            } else if bulk != 0 && invalid != 0 {
+                "Link failed. Check the app versions and close other port relays.".into()
             } else if bulk != 0 {
                 match (state, tx) {
-                    (_, 1..) => "USB reply sent. Check the host for round-trip results.",
-                    (5, _) => "USB configured. Run aria-compare bulk on the PC.",
+                    (_, 1..) => {
+                        "Waiting for Aria Link. Close the test tool and open the portable app."
+                    }
+                    (5, _) => "USB connected. Open Aria Link on the PC.",
                     _ => "Connect the Switch directly to the host with a USB data cable.",
                 }
                 .to_owned()
@@ -105,9 +113,13 @@ pub(super) fn drive(
             };
             let rows = if bulk != 0 {
                 [
-                    "Stop test".to_owned(),
+                    if ready {
+                        "Connect to PC".to_owned()
+                    } else {
+                        "Stop USB".to_owned()
+                    },
                     message,
-                    "Direct USB bulk test. No Ethernet or streaming host required.".into(),
+                    "Keep Aria Link running while you stream. Back stops USB.".into(),
                     format!("USB state {state}    AriaNX Bulk Probe    1209:0002"),
                     "Windows uses WinUSB. Linux uses usbfs.".into(),
                     format!("Received {rx}    Sent {tx}    Invalid {invalid}"),
@@ -124,7 +136,9 @@ pub(super) fn drive(
                     format!("Received {rx}    Sent {tx}    Invalid {invalid}    Resets {resets}"),
                 ]
             };
-            let title = if bulk != 0 {
+            let title = if ready {
+                "USB display link"
+            } else if bulk != 0 {
                 "USB bulk probe"
             } else {
                 "USB display link"
@@ -132,25 +146,23 @@ pub(super) fn drive(
             page = Page::rows(title, rows.iter().map(String::as_str));
             page.borealis_grey = lib.settings.global.theme == artemis_settings::Theme::BorealisGrey;
             page.switch_dark = lib.settings.global.theme == artemis_settings::Theme::SwitchDark;
-            page.footer = format!("{back} Stop test    Page active {elapsed}s");
+            page.footer = format!("{back} Stop USB    Page active {elapsed}s");
             if !screen.show_page(&page)
                 && !screen.print_console(&format!("\x1b[2J\x1b[H{}\n", console_page(&page)))
             {
-                return false;
+                return Next::Exit;
             }
-            previous = Some((values, elapsed));
+            previous = Some(stamp);
         }
         match screen.next(&mut page) {
-            Some(Action::Buttons(u64::MAX)) => return false,
-            Some(Action::Back | Action::Activate(0)) => return true,
-            Some(Action::Buttons(keys))
-                if matches!(
-                    physical_command(keys, lib),
-                    Command::Back | Command::Save | Command::Accept
-                ) =>
-            {
-                return true;
-            }
+            Some(Action::Buttons(u64::MAX)) => return Next::Exit,
+            Some(Action::Back) => return Next::Stop,
+            Some(Action::Activate(0)) => return if ready { Next::Connect } else { Next::Stop },
+            Some(Action::Buttons(keys)) => match physical_command(keys, lib) {
+                Command::Accept if ready => return Next::Connect,
+                Command::Back | Command::Save | Command::Accept => return Next::Stop,
+                _ => std::thread::sleep(Duration::from_millis(8)),
+            },
             _ => std::thread::sleep(Duration::from_millis(8)),
         }
     }

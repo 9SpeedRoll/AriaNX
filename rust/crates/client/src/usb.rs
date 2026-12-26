@@ -1,0 +1,99 @@
+//! Aria Link is a temporary route. Only the routing hint is saved.
+//! A new nonce requires fresh sockets, including for a previously paired PC.
+use crate::{address::Address, control::Result};
+use aria_usb_link::{Device, Link, MAX};
+use artemis_discovery::DiscoveryCandidate;
+use std::sync::Mutex;
+
+static SESSION: Mutex<Option<Link>> = Mutex::new(None);
+static DEVICE: Mutex<Option<Device>> = Mutex::new(None);
+
+pub(crate) fn active() -> Option<Link> {
+    *SESSION.lock().unwrap()
+}
+
+pub(crate) fn resolve(a: &Address, live: Option<Link>) -> Result<Option<Link>> {
+    let name = a.host().trim_end_matches('.').to_ascii_lowercase();
+    if !name.starts_with("usb-") || !name.ends_with(".invalid") {
+        return Ok(None);
+    }
+    match live {
+        Some(l) if l.name() == name && l.base == a.http_port() => Ok(Some(l)),
+        _ => {
+            Err("USB host offline. Open Aria Link on the PC and start the USB display link.".into())
+        }
+    }
+}
+pub(crate) fn current(link: Link, live: Option<Link>) -> bool {
+    live == Some(link)
+}
+pub(crate) fn port_allowed(link: Link, port: u16) -> bool {
+    artemis_remote::ports::tcp_ports(link.base).contains(&port)
+}
+
+pub(crate) fn candidate() -> Option<DiscoveryCandidate> {
+    let link = active()?;
+    let target = artemis_remote::ports::target_key(&link.name(), Some(link.base));
+    let mut c = DiscoveryCandidate::direct(target);
+    c.display_name = "Aria Link".into();
+    c.priority = -2;
+    Some(c)
+}
+
+// Called from the single libnx worker. Never lock the socket state from the UI.
+#[no_mangle]
+extern "C" fn artemis_link_reset() {
+    *SESSION.lock().unwrap() = None;
+    *DEVICE.lock().unwrap() = None;
+}
+
+#[no_mangle]
+unsafe extern "C" fn artemis_link_exchange(bytes: *const u8, len: usize, reply: *mut u8) -> usize {
+    if bytes.is_null() || reply.is_null() || len > MAX {
+        return 0;
+    }
+    // SAFETY: bulk.c supplies non-overlapping static buffers after OUT completion
+    // and before submitting IN. Neither reference escapes this call.
+    let data = unsafe { std::slice::from_raw_parts(bytes, len) };
+    let out = unsafe { std::slice::from_raw_parts_mut(reply, MAX) };
+    let mut device = DEVICE.lock().unwrap();
+    let d = device.get_or_insert_with(Device::default);
+    match d.exchange(data, out) {
+        Ok(n) => {
+            *SESSION.lock().unwrap() = d.link();
+            n
+        }
+        Err(_) => {
+            *SESSION.lock().unwrap() = None;
+            d.reset();
+            0
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn route_is_scoped_to_a_live_cable_session() {
+        let link = Link {
+            nonce: 2,
+            peer: 33,
+            base: 47989,
+        };
+        let a: Address = link.name().parse().unwrap();
+        assert!(resolve(&a, None).is_err());
+        assert_eq!(resolve(&a, Some(link)).unwrap(), Some(link));
+        let wrong: Address = format!("{}:47990", link.name()).parse().unwrap();
+        assert!(resolve(&wrong, Some(link)).is_err());
+        assert_eq!(
+            resolve(&"pc.local".parse().unwrap(), Some(link)).unwrap(),
+            None
+        );
+        assert!(!current(link, Some(Link { nonce: 3, ..link })));
+        assert!(!current(link, None));
+        assert!(current(link, Some(link)));
+        assert!(port_allowed(link, 47984));
+        assert!(!port_allowed(link, 47990));
+        assert!(!port_allowed(link, 22));
+    }
+}
