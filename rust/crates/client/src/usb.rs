@@ -1,7 +1,7 @@
 //! Aria Link is a temporary route. Only the routing hint is saved.
 //! A new nonce requires fresh sockets, including for a previously paired PC.
 use crate::{address::Address, control::Result};
-use aria_usb_link::{Device, Link, MAX};
+use aria_usb_link::{Device, Link, TcpStats, MAX};
 use artemis_discovery::DiscoveryCandidate;
 use std::sync::Mutex;
 
@@ -21,7 +21,35 @@ pub(crate) fn test_profile(args: &[u8]) -> Option<&'static str> {
 
 // Keep the last socket failure visible until the next successful exchange or stop.
 static SESSION: Mutex<std::result::Result<Option<Link>, i32>> = Mutex::new(Ok(None));
-static DEVICE: Mutex<Option<Device>> = Mutex::new(None);
+static DEVICE: Mutex<Option<Relay>> = Mutex::new(None);
+
+#[derive(Default)]
+struct Relay {
+    device: Device,
+    failure: Option<TcpStats>,
+}
+
+pub(crate) fn tcp_diagnostics() -> String {
+    // Never wait on a socket operation. Copy only counters before formatting.
+    let stats = match DEVICE.try_lock() {
+        Ok(state) => match state.as_ref() {
+            Some(relay) => relay.failure.unwrap_or_else(|| relay.device.tcp_stats()),
+            None => return "TCP off".into(),
+        },
+        Err(_) => return "TCP busy".into(),
+    };
+    // A = accepted sockets, R = bytes read from the client, W = bytes written
+    // back to it, X = resets. Leave room for the request in the 74-char notice.
+    let counts = format!(
+        "A{} R{} W{} X{}",
+        stats.accepted, stats.read_bytes, stats.written_bytes, stats.resets
+    );
+    if stats.last_stage.is_empty() {
+        counts
+    } else {
+        format!("{counts} {} {}", stats.last_stage, stats.last_errno)
+    }
+}
 
 pub(crate) fn active() -> Option<Link> {
     SESSION.lock().unwrap().as_ref().ok().copied().flatten()
@@ -76,7 +104,7 @@ pub(crate) fn candidate() -> Option<DiscoveryCandidate> {
     Some(c)
 }
 
-// Called from the single libnx worker. Never lock the socket state from the UI.
+// Called from the single libnx worker. Never wait on the socket state from the UI.
 #[no_mangle]
 extern "C" fn artemis_link_reset() {
     *SESSION.lock().unwrap() = Ok(None);
@@ -93,15 +121,27 @@ unsafe extern "C" fn artemis_link_exchange(bytes: *const u8, len: usize, reply: 
     let data = unsafe { std::slice::from_raw_parts(bytes, len) };
     let out = unsafe { std::slice::from_raw_parts_mut(reply, MAX) };
     let mut device = DEVICE.lock().unwrap();
-    let d = device.get_or_insert_with(Device::default);
-    match d.exchange(data, out) {
+    let relay = device.get_or_insert_with(Relay::default);
+    match relay.device.exchange(data, out) {
         Ok(n) => {
-            *SESSION.lock().unwrap() = Ok(d.link());
+            relay.failure = None;
+            *SESSION.lock().unwrap() = Ok(relay.device.link());
             n
         }
         Err(e) => {
-            *SESSION.lock().unwrap() = Err(e.raw_os_error().unwrap_or(0));
-            d.reset();
+            let errno = e.raw_os_error().unwrap_or(0);
+            // reset() closes all sockets and discards the listener failure.
+            // Ignore follow-up frames for a session that already failed.
+            relay.failure.get_or_insert_with(|| {
+                let mut stats = relay.device.tcp_stats();
+                if stats.last_stage.is_empty() {
+                    stats.last_stage = "link";
+                    stats.last_errno = errno;
+                }
+                stats
+            });
+            *SESSION.lock().unwrap() = Err(errno);
+            relay.device.reset();
             0
         }
     }
@@ -109,6 +149,33 @@ unsafe extern "C" fn artemis_link_exchange(bytes: *const u8, len: usize, reply: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostics_never_wait_and_preserve_counters_until_stop() {
+        {
+            let mut state = DEVICE.lock().unwrap();
+            *state = Some(Relay {
+                failure: Some(TcpStats {
+                    accepted: 1,
+                    read_bytes: 64,
+                    written_bytes: 23,
+                    resets: 1,
+                    last_stage: "read",
+                    last_errno: 35,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            assert_eq!(tcp_diagnostics(), "TCP busy");
+        }
+        let mut reply = vec![0; MAX];
+        // SAFETY: valid disjoint buffers. A truncated frame cannot open sockets.
+        let n = unsafe { artemis_link_exchange([0u8].as_ptr(), 1, reply.as_mut_ptr()) };
+        assert_eq!(n, 0);
+        assert_eq!(tcp_diagnostics(), "A1 R64 W23 X1 read 35");
+        artemis_link_reset();
+        assert_eq!(tcp_diagnostics(), "TCP off");
+    }
 
     #[test]
     fn only_the_direct_usb_test_nro_selects_a_separate_profile() {
