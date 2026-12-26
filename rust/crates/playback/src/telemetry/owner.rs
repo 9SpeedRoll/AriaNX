@@ -186,17 +186,25 @@ impl Owner {
                     && matches!(config.fps, 30 | 60)
                     && config.width.saturating_mul(config.height) <= 1280 * 720,
                 source_fps: config.fps,
-                frames: FrameQueue::new(config.queue_depth.into(), config.fps, self.pacing)
-                    .with_tuning(self.tuning)
-                    .with_adaptive_reserve(self.adaptive_reserve)
-                    // Only the Switch schedule was measured without a spare.
-                    .with_empty_reserve(Platform::current() == Platform::Switch)
-                    .with_steady_low_latency(Platform::current() == Platform::Switch)
-                    .with_playout(self.uses_playout(Platform::current(), config.fps)),
+                frames: self.frame_queue(Platform::current(), config.queue_depth.into(), config.fps),
             });
         }
         self.batch.clear();
         self.epoch.elapsed()
+    }
+
+    fn frame_queue<T>(&self, platform: Platform, depth: usize, fps: u32) -> FrameQueue<T> {
+        // These age and reserve rules were measured on the Switch 60/60
+        // timer. Keep other display rates on their own cadence and clock.
+        let switch_60 = platform == Platform::Switch
+            && fps == 60
+            && self.period == Duration::from_nanos(16_666_667);
+        FrameQueue::new(depth, fps, self.pacing)
+            .with_tuning(self.tuning)
+            .with_adaptive_reserve(self.adaptive_reserve)
+            .with_empty_reserve(switch_60)
+            .with_steady_low_latency(switch_60)
+            .with_playout(self.uses_playout(platform, fps))
     }
 
     /// Whether pictures follow their stream times. Pictures spaced wider than

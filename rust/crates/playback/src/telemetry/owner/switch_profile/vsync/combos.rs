@@ -40,24 +40,100 @@ pub(super) fn replay_with_limit(
     stamped: bool,
     limit: usize,
 ) -> Shown {
+    run_schedule(
+        input,
+        screen,
+        pacing,
+        fps,
+        bits,
+        limit,
+        &Schedule::Timer { stamped },
+    )
+}
+
+pub(super) enum Schedule {
+    // Historical tuning experiments deliberately bypass the playout clock.
+    Timer {
+        stamped: bool,
+    },
+    Configured {
+        platform: Platform,
+        hz: u32,
+        previous: bool,
+    },
+}
+
+impl Schedule {
+    pub(super) fn run(&self, input: &[Pic], screen: &Screen, pacing: Pacing, fps: u32) -> Shown {
+        let limit = pacing.policy().handoff_limit(crate::player::worker::SLOTS);
+        run_schedule(input, screen, pacing, fps, 0, limit, self)
+    }
+}
+
+fn run_schedule(
+    input: &[Pic],
+    screen: &Screen,
+    pacing: Pacing,
+    fps: u32,
+    bits: u8,
+    limit: usize,
+    schedule: &Schedule,
+) -> Shown {
     let (_tx, rx) = crate::switch_channel(3).unwrap();
     let mut owner = Owner::new(&rx);
     owner.pacing = pacing;
     let credit = pacing.policy().uses_credit();
     let t = tuning(bits);
-    // Same order as Owner::begin in a shipped Switch build.
-    let mut q = FrameQueue::new(3, fps, pacing)
-        .with_tuning(t)
-        .with_adaptive_reserve(true)
-        .with_steady_low_latency(true)
-        .with_empty_reserve(true);
+    owner.tuning = t;
+    owner.adaptive_reserve = true;
+    let (platform, mut q, stamped) = match *schedule {
+        Schedule::Timer { stamped } => (
+            Platform::Switch,
+            FrameQueue::new(3, fps, pacing)
+                .with_tuning(t)
+                .with_adaptive_reserve(true)
+                .with_steady_low_latency(true)
+                .with_empty_reserve(true),
+            stamped,
+        ),
+        Schedule::Configured {
+            platform,
+            hz,
+            previous,
+        } => {
+            owner.period = Duration::from_secs_f64(1. / f64::from(hz));
+            owner.interactive = platform != Platform::Switch;
+            // Populate desktop wake eligibility. The replay queue below
+            // holds picture indices in place of decoder surfaces.
+            let mut config = Config::new(artemis_decoder::Format::Hevc, 1280, 720);
+            config.fps = fps;
+            config.queue_depth = 3;
+            owner.begin(1, config);
+            let q = if previous {
+                // 42a1e980 used RTP only for stream-clock playout.
+                FrameQueue::new(3, fps, pacing)
+                    .with_tuning(t)
+                    .with_adaptive_reserve(true)
+                    .with_empty_reserve(platform == Platform::Switch)
+                    .with_playout(owner.uses_playout(platform, fps))
+            } else {
+                owner.frame_queue(platform, 3, fps)
+            };
+            let stamped = !previous || q.has_playout();
+            (platform, q, stamped)
+        }
+    };
     let (mut cursor, mut free) = (0, 0u64);
     let mut shown = Shown::new();
     let end = input.last().unwrap().decoded + 1_000_000;
     let mut now = Duration::ZERO;
     while cursor < input.len() || q.newest().is_some() {
         let next = input.get(cursor).map(|p| us(p.decoded));
-        let wake = timer_wake(&owner, &q, next);
+        let wake = if q.has_playout() {
+            q.playout_due().or(next).unwrap()
+        } else {
+            timer_wake(&owner, &q, next)
+        };
         now = wake.max(us(free)).max(now + us(u64::from(wake <= now)));
         if now > us(end) {
             break;
@@ -89,13 +165,22 @@ pub(super) fn replay_with_limit(
             cursor += 1;
         }
         let regular = !owner.empty_slot;
-        if !timer_due(&mut owner, &q, now) {
+        let due = if q.has_playout() {
+            q.playout_due().is_some_and(|deadline| deadline <= now)
+        } else if credit && matches!(schedule, Schedule::Configured { previous: true, .. }) {
+            owner.due(now)
+        } else if platform == Platform::Switch {
+            timer_due(&mut owner, &q, now)
+        } else {
+            owner.draw_due(now, platform, q.newest().is_some())
+        };
+        if !due {
             continue;
         }
         let Some((id, t)) = q.draw(now, None) else {
             continue;
         };
-        if !credit {
+        if !credit && !q.has_playout() {
             let age = (regular && fps == 60).then_some(now - t.decode_done);
             let bounded = pacing.policy().bounded(fps, owner.period, q.target_depth());
             owner.finish_selection(now, age, bounded);

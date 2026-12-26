@@ -3,8 +3,11 @@
 param(
     [Parameter(ParameterSetName='Replay')][ValidateRange(0,8000)][int]$LeadUs = 5000,
     [string]$FFmpegRoot,
+    [Parameter(ParameterSetName='Replay')]
+    [Parameter(ParameterSetName='Hitches')]
     [string]$Trace,
-    [Parameter(ParameterSetName='Hitches',Mandatory)][switch]$Hitches
+    [Parameter(ParameterSetName='Hitches',Mandatory)][switch]$Hitches,
+    [Parameter(ParameterSetName='Rates',Mandatory)][switch]$Rates
 )
 $ErrorActionPreference = 'Stop'
 $saved = @{}
@@ -30,7 +33,9 @@ try {
     $env:LINK = "$env:LINK ole32.lib user32.lib bcrypt.lib"
     $env:ARTEMIS_REPLAY_LEAD_US = "$LeadUs"
     $env:ARTEMIS_REPLAY_TRACE = if ($Trace) { $Trace } else { $null }
-    if ($Hitches) {
+    if ($Rates) {
+        cargo test --locked --release -p artemis-playback --features ffmpeg --lib vsync::rates:: -- --include-ignored --nocapture --test-threads=1
+    } elseif ($Hitches) {
         $filter = if ($Trace) { 'switch_hitch_replay' } else { 'switch_hitch' }
         cargo test --locked --release -p artemis-playback --features ffmpeg --lib $filter -- --ignored --nocapture --test-threads=1
     } else {

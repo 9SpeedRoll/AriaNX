@@ -11,6 +11,7 @@ use std::vec::Vec;
 mod combos;
 mod floor;
 mod hitches;
+mod rates;
 
 /// Submission to the latest point that still makes a flip.
 const LATCH: u64 = 1000;

@@ -408,7 +408,13 @@ impl<T> FrameQueue<T> {
             Selection::Credit => {
                 if let Some(reserve) = &mut self.reserve {
                     if !reserve.keeps_spare {
-                        reserve.record_stream_time(rtp);
+                        if let Some(fps) = reserve.record_stream_time(rtp) {
+                            // Preserve fractional draw credit across the switch.
+                            self.adaptive.arrivals = Arrivals {
+                                fps,
+                                ..Default::default()
+                            };
+                        }
                     }
                     if reserve.transport.is_none() {
                         reserve.record(now, &mut self.target);
@@ -620,14 +626,23 @@ impl<T> FrameQueue<T> {
                     // Trim to target + 1, then select the oldest retained frame.
                     depth.saturating_sub(self.target).max(1)
                 } else {
-                    // A full-rate source can briefly drain its spare pictures
-                    // during jitter. Don't repeat the last image merely to
-                    // refill the reserve while a fresh picture is ready.
-                    let target = if self.reserve.is_some()
+                    let target = if self.adaptive.arrivals.fps == 30.0
+                        && self
+                            .reserve
+                            .as_ref()
+                            .is_some_and(|r| r.expected_singles == Some(0))
+                    {
+                        // At half rate one picture covers two refreshes.
+                        // A two-picture target would take the credit loop
+                        // out of its 30/60 lock on each empty hold.
+                        self.target.min(1)
+                    } else if self.reserve.is_some()
                         && self.fps == 60
                         && depth > 0
                         && self.adaptive.arrivals.fps >= 54.0
                     {
+                        // At full rate, don't repeat an image just to
+                        // refill a reserve drained by jitter.
                         self.target.min(depth)
                     } else {
                         self.target
@@ -821,6 +836,10 @@ struct Reserve {
     // must not establish full-rate motion.
     rtp: [Option<u32>; 5],
     full_rate_left: u32,
+    singles: u8,
+    previous_singles: Option<u8>,
+    recent_burst: u8,
+    expected_singles: Option<u8>,
     last_stall: Option<Duration>,
     recurring: bool,
     ceiling: usize,
@@ -838,6 +857,10 @@ impl Reserve {
             transport: None,
             rtp: [None; 5],
             full_rate_left: 0,
+            singles: u8::MAX,
+            previous_singles: None,
+            recent_burst: 0,
+            expected_singles: None,
             last_stall: None,
             recurring: false,
             ceiling,
@@ -853,7 +876,7 @@ impl Reserve {
     // Only the Switch's 60 fps adjusting reserve uses these timestamps.
     // A refresh is 1500 ticks at 90 kHz. Missing, repeated, or backwards
     // stamps and gaps of three refreshes or more restart the window.
-    fn record_stream_time(&mut self, rtp: Option<u32>) {
+    fn record_stream_time(&mut self, rtp: Option<u32>) -> Option<f64> {
         let step = self.rtp[4].zip(rtp).map(|(a, b)| b.wrapping_sub(a));
         // Steps below a quarter refresh cannot establish a new cadence.
         // Otherwise tiny deltas could keep renewing the full-rate grace.
@@ -871,6 +894,77 @@ impl Reserve {
             Some(ticks @ 1..4500) => self.full_rate_left.saturating_sub(ticks.max(1500)),
             _ => 0,
         };
+        let was_slow = self.expected_singles.is_some();
+        let rate = self.slower_rate(step, was_slow);
+        if self.expected_singles.is_some() {
+            self.full_rate_left = 0;
+        }
+        // A discontinuity during a slow run invalidates its forced rate.
+        // Zero restores the ordinary startup estimator until new samples arrive.
+        rate.or_else(|| was_slow.then_some(0.))
+    }
+
+    // The stream may stay at 60 while the game slows down. Either the host
+    // sends evenly spaced pictures or it omits slots on a 60 Hz grid. Never
+    // infer a change from decode jitter or a single missing picture.
+    fn slower_rate(&mut self, step: Option<u32>, was_slow: bool) -> Option<f64> {
+        let tracking = self.full_rate_left > 0 || was_slow;
+        match step {
+            // A true capture grid is tighter than the full-rate test.
+            // Two ticks per slot allow 59.94–60.05 Hz and RTP rounding.
+            Some(1498..=1502) => {
+                self.singles = self.singles.saturating_add(1);
+                if self.singles > self.expected_singles? {
+                    // The next expected skip didn't happen. Resume now,
+                    // without waiting for the arrival filter to catch up.
+                    self.expected_singles = None;
+                    return Some(60.);
+                }
+            }
+            Some(2996..=3004) => {
+                // Two double steps separated by n single steps cover n+2
+                // refreshes and n+1 pictures. Stop at 58 fps (28 singles)
+                // so occasional unrelated losses don't establish a cadence.
+                let n = std::mem::replace(&mut self.singles, 0);
+                // Four regular steps between two skips also satisfy
+                // full_rate(). Require repeated spacing to override that
+                // evidence. Two isolated losses can look like a slowdown.
+                let repeats = self.previous_singles == Some(n);
+                self.previous_singles = ((tracking || repeats) && n <= 28).then_some(n);
+                let needs_reserve = self.recent_burst > 0 || self.expected_singles.is_some();
+                self.expected_singles = self
+                    .previous_singles
+                    .filter(|_| n < 4 || (repeats && needs_reserve));
+            }
+            _ => {
+                self.singles = u8::MAX;
+                self.previous_singles = None;
+                self.expected_singles = None;
+                let [_, _, Some(a), Some(b), Some(c)] = self.rtp else {
+                    return None;
+                };
+                // Both intervals survived the discontinuity check above.
+                let (x, y) = (b.wrapping_sub(a), c.wrapping_sub(b));
+                let shorter = x.min(y);
+                if !tracking || shorter <= 1530 {
+                    return None;
+                }
+                // Require 1% agreement. Once established, allow one lost
+                // picture in either interval. A bounded decoder handoff
+                // can otherwise erase the cadence just after a stall.
+                let fps = if x.abs_diff(y) * 100 <= shorter {
+                    180_000. / f64::from(x + y)
+                } else if was_slow && x.max(y).abs_diff(2 * shorter) * 100 <= 2 * shorter {
+                    90_000. / f64::from(shorter)
+                } else {
+                    return None;
+                };
+                self.expected_singles = Some(0);
+                return Some(fps);
+            }
+        }
+        let n = f64::from(self.expected_singles?);
+        Some(60. * (n + 1.) / (n + 2.))
     }
 
     fn full_rate(&self) -> bool {
@@ -886,10 +980,26 @@ impl Reserve {
             return;
         };
         let gap = now.saturating_sub(previous);
+        // 50–58 fps on a regular capture grid can still spend ready
+        // pictures safely on a quiet link. Only opt into the slower credit
+        // schedule after two pictures arrived within half a refresh.
+        if !self.keeps_spare {
+            self.recent_burst = if gap >= SOURCE_PAUSE {
+                0
+            } else if gap < self.period / 2 {
+                60
+            } else {
+                self.recent_burst.saturating_sub(1)
+            };
+        }
         // At 60 fps a five-refresh gap exhausts even a full normal
         // reserve. Keep burst credit only after it happens twice while
         // source time still advances normally. A real pause ends the run.
-        if self.ceiling == 2 && self.full_rate() && gap < SOURCE_PAUSE {
+        if self.ceiling == 2
+            && self.expected_singles.is_none()
+            && self.full_rate()
+            && gap < SOURCE_PAUSE
+        {
             let recent = self
                 .last_stall
                 .is_some_and(|t| now.saturating_sub(t) < STALL_HISTORY);
@@ -999,6 +1109,85 @@ fn smooth_vacancy_expires_and_does_not_override_an_estimation_hold() {
 }
 
 #[test]
+fn switch_smooth_distinguishes_slow_motion_from_a_single_lost_frame() {
+    let mut r = Reserve::new(2, 60);
+    let mut stamp = u32::MAX - 8500;
+    let mut step = |r: &mut Reserve, ticks| {
+        stamp = stamp.wrapping_add(ticks);
+        r.record_stream_time(Some(stamp))
+    };
+    for _ in 0..5 {
+        assert_eq!(step(&mut r, 1500), None);
+    }
+    assert_eq!(step(&mut r, 2000), None);
+    assert!(r.full_rate_left > 0);
+    assert_eq!(step(&mut r, 2000), Some(45.));
+    assert_eq!(step(&mut r, 4000), Some(45.));
+    assert_eq!(step(&mut r, 2000), Some(45.));
+    assert_eq!(r.full_rate_left, 0);
+    assert_eq!(step(&mut r, 1500), Some(60.));
+
+    for singles in [0, 2, 4, 10, 28] {
+        for _ in 0..32 {
+            step(&mut r, 1500);
+        }
+        assert_eq!(step(&mut r, 3000), None);
+        for _ in 0..singles {
+            assert_eq!(step(&mut r, 1500), None);
+        }
+        if singles >= 4 {
+            r.keeps_spare = false;
+            let mut target = 0;
+            let now = Duration::from_secs(singles as u64);
+            r.record(now, &mut target);
+            // Repeated widely spaced skips on a quiet link keep the
+            // low-delay schedule until a delivery burst calls for cover.
+            for _ in 0..2 {
+                assert_eq!(step(&mut r, 3000), None);
+                for _ in 0..singles {
+                    step(&mut r, 1500);
+                }
+            }
+            r.record(now + Duration::from_millis(4), &mut target);
+        }
+        let fps = 60. * f64::from(singles + 1) / f64::from(singles + 2);
+        assert_eq!(step(&mut r, 3000), Some(fps));
+        for _ in 0..singles {
+            assert_eq!(step(&mut r, 1500), Some(fps));
+            assert_eq!(r.full_rate_left, 0);
+        }
+        assert_eq!(step(&mut r, 1500), Some(60.));
+    }
+    step(&mut r, 3000);
+    assert_eq!(step(&mut r, 3000), Some(30.));
+    assert_eq!(r.record_stream_time(None), Some(0.));
+    assert_eq!(step(&mut r, 3000), None);
+    assert_eq!(step(&mut r, 3000), None);
+}
+
+#[test]
+fn switch_grid_requires_regular_slots_even_when_refresh_is_fractional() {
+    for (steps, expected) in [
+        // A 59.94 Hz grid with one missed slot in four.
+        ([3003, 1501, 1502, 3003], Some(45.)),
+        // Irregular host delays from the 15 Mbps recording.
+        ([3040, 1500, 1500, 3006], None),
+    ] {
+        let mut r = Reserve::new(2, 60);
+        for i in 0..=4 {
+            r.record_stream_time(Some(i * 1500));
+        }
+        let mut stamp = 6000;
+        let mut rate = None;
+        for delta in steps {
+            stamp += delta;
+            rate = r.record_stream_time(Some(stamp));
+        }
+        assert_eq!(rate, expected);
+    }
+}
+
+#[test]
 fn full_rate_grace_expires_on_a_slower_source_or_broken_timeline() {
     let primed = || {
         let mut reserve = Reserve::new(2, 60);
@@ -1013,7 +1202,7 @@ fn full_rate_grace_expires_on_a_slower_source_or_broken_timeline() {
     for i in 1..=6 {
         reserve.record_stream_time(Some(1500 + i * 3000));
         assert!(!reserve.full_rate());
-        assert_eq!(reserve.full_rate_left > 0, i < 6);
+        assert_eq!(reserve.full_rate_left > 0, i == 1);
     }
     // Tiny, invalid steps must not preserve a stale rate indefinitely.
     let mut reserve = primed();
