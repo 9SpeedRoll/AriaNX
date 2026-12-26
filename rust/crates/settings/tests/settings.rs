@@ -3,12 +3,12 @@ use serde_json::{json, Value};
 use std::fs;
 
 #[test]
-fn triple_buffer_defaults_off_and_round_trips() {
+fn triple_buffer_is_on_until_disabled_and_the_opt_out_round_trips() {
     let mut settings = Settings::default();
-    assert!(!settings.global.triple_buffer);
-    settings.global.triple_buffer = true;
+    assert!(!settings.global.disable_triple_buffer);
+    settings.global.disable_triple_buffer = true;
     let value = serde_json::to_value(&settings.global).unwrap();
-    assert_eq!(value["rust_triple_buffer"], true);
+    assert_eq!(value["rust_disable_triple_buffer"], true);
 }
 
 #[test]

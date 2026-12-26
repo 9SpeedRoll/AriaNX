@@ -45,9 +45,10 @@ pub struct GlobalSettings {
     /// Opt in to display timing feedback for compatible Rubylight hosts on Switch.
     #[serde(rename = "rust_rubylight_phase_lock")]
     pub rubylight_phase_lock: bool,
-    /// Experimental Switch display queue: three images and swap interval 0.
-    #[serde(rename = "rust_triple_buffer")]
-    pub triple_buffer: bool,
+    /// Switch draws into three images with swap interval 0 unless this is set.
+    /// It restores two images and interval 1.
+    #[serde(rename = "rust_disable_triple_buffer")]
+    pub disable_triple_buffer: bool,
     pub stream_encryption: bool,
     pub click_by_tap: bool,
     pub wireguard_enabled: bool,
@@ -104,7 +105,7 @@ impl Default for GlobalSettings {
             gradual_release: false,
             preallocate_frames: false,
             rubylight_phase_lock: false,
-            triple_buffer: false,
+            disable_triple_buffer: false,
             stream_encryption: false,
             click_by_tap: false,
             wireguard_enabled: false,

@@ -227,7 +227,7 @@ impl Renderer {
     }
 
     /// `triple` selects three swapchain images and swap interval 0, so a newer
-    /// picture can replace a queued one. Experimental and off by default.
+    /// picture can replace a queued one. The client uses it unless disabled.
     pub fn open_buffered(source: Size, docked: bool, triple: bool) -> Result<Self, Error> {
         let geometry = Geometry::new(source, docked)?;
         let display = Display::acquire()?;

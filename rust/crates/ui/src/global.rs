@@ -231,13 +231,13 @@ impl<'a> SettingsPage<'a> {
             screen.section(Some(Frontend("Display"))).extend([
                 Row::new(
                     TripleBufferHelp,
-                    Frontend("Experimental · May drop frames · Reconnect to apply"),
+                    Frontend("On by default · Disable if video judders · Reconnect to apply"),
                     Control::ReadOnly(None),
                 ),
                 Row::new(
-                    TripleBuffer,
-                    Frontend("Triple buffer, swap 0"),
-                    Control::Toggle(g.triple_buffer),
+                    DisableTripleBuffer,
+                    Frontend("Disable triple buffer"),
+                    Control::Toggle(g.disable_triple_buffer),
                 ),
             ]);
         }
@@ -543,7 +543,7 @@ impl<'a> SettingsPage<'a> {
             (SpikeBuffer, Toggle(v)) => g.spike_buffer = v,
             (GradualRelease, Toggle(v)) => g.gradual_release = v,
             (RubylightPhaseLock, Toggle(v)) => g.rubylight_phase_lock = v,
-            (TripleBuffer, Toggle(v)) => g.triple_buffer = v,
+            (DisableTripleBuffer, Toggle(v)) => g.disable_triple_buffer = v,
             (PreallocateFrames, Toggle(v)) => g.preallocate_frames = v,
             (Encryption, Toggle(v)) => g.stream_encryption = v,
             (InputPolling, Select(i)) => g.input_poll_hz = settings::INPUT_RATES[i],

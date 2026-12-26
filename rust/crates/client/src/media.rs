@@ -879,7 +879,7 @@ pub fn play(
         phase_offered: false,
         diagnostic_steering: false,
         recording_drain: false,
-        triple_buffer: library.settings.global.triple_buffer,
+        triple_buffer: !library.settings.global.disable_triple_buffer,
         measure: !input_only && logging.is_some_and(Logging::enabled),
         waits: StreamWaits::default(),
         probe: Default::default(),
