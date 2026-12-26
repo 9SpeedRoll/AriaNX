@@ -103,6 +103,35 @@ function audit(data, run, replay) {
     else if (next.first - prev.first > limit) first++;
     else train++;
   }
+  // Compare the two sides on the very same pictures. Only within-clock
+  // differences can be added. Handoff overhead and scanout remain unknown.
+  const common = matched.filter(p => packets.has(p.id) && !p.menu);
+  const post = p => p.end - p.start;
+  const decode = p => p.done - p.start;
+  const total = p => span(p) + post(p);
+  function parts(rows, label) {
+    const sum = fn => rows.reduce((n, p) => n + fn(p), 0);
+    const pct = (x, n) => n ? (100 * x / n).toFixed(1) + '%' : 'NA';
+    return {
+      [label + ' frames']: rows.length,
+      [label + ' first packet to assembly']: summary(rows.map(span)),
+      [label + ' handoff to decode']: summary(rows.map(decode)),
+      [label + ' decode to submission']: summary(rows.map(p => p.end - p.done)),
+      [label + ' handoff to submission']: summary(rows.map(post)),
+      [label + ' approx. first packet to submission']: summary(rows.map(total)),
+      [label + ' receive share of summed time']: pct(sum(span), sum(total)),
+      [label + ' frames with receive longer than post-handoff']: pct(count(rows, p => span(p) > post(p)), rows.length),
+    };
+  }
+  const steady = common.filter((p, i) => {
+    const prev = common[i - 1];
+    if (!prev || p.id !== prev.id + 1 || p.end - prev.end > limit) return false;
+    const a = packets.get(prev.id), b = packets.get(p.id);
+    const ticks = (b.rtp - a.rtp) >>> 0;
+    return ticks >= 1440 && ticks <= 1566 && b.assembled - a.assembled <= limit;
+  });
+  const gapEnds = new Set(gaps.filter(({ a }) => !a.menu).map(({ b }) => b.id));
+  const endings = common.filter(p => gapEnds.has(p.id));
   return {
     'Bitrate (kbps)': kbps,
     'Network / decoded / submitted frames': [network.length, decoded.length, shown.length].join(' / '),
@@ -123,6 +152,12 @@ function audit(data, run, replay) {
     'Handoff to submission': summary(shown.map(p => p.end - p.start)),
     'Approx. first packet to submission': summary(matched.map(p => span(p) + (p.end - p.start))),
     'Submitted pictures with receiver span': matched.length,
+    ...parts(common, 'Matched'),
+    ...parts(steady, 'Steady'),
+    ...parts(endings, 'After gap'),
+    'Matched <=2 ms, receive / decode / post-handoff / approx. total': [span, decode, post, total]
+      .map(fn => count(common, p => fn(p) <= 2000)).join(' / '),
+    'Matched approx. first packet to decode': summary(common.map(p => span(p) + decode(p))),
     'Acquire': summary(shown.map(p => p.acquire)),
     'Fence wait': summary(shown.map(p => p.fence)),
     'Present call': summary(shown.map(p => p.present)),
@@ -159,6 +194,8 @@ if (!replay) {
   console.log('Approximate first packet time assumes zero assembly-to-handoff delay. Absolute offset is unknown.');
   console.log('Decode includes queueing and worker scheduling. Acquire, fence and present can overlap the listed stages.');
   console.log('Gap deadline = previous submission +25 ms. The next submitted picture may skip other decoded pictures.');
+  console.log('Matched = menu closed and all three logs present. Steady = adjacent matched IDs, 16–17.4 ms RTP and both assembly and submission intervals <=25 ms.');
+  console.log('After gap = matched picture ending a >25 ms submission interval with menu closed at both ends.');
 }
 for (const [i, path] of paths.entries()) {
   try {

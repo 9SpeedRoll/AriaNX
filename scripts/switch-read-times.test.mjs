@@ -21,7 +21,7 @@ test('manual capture splits the 25 ms boundary, timeouts and a single-packet fra
   const data = benchmark();
   const text = report(data);
   const [normal, long] = text.split('| Assembly >25 ms |');
-  assert.match(normal, /1392 \/ socket/);
+  assert.match(normal, /1392 \/ common-c \(socket or NetBird ring\)/);
   assert.match(normal, /Before first, in reads \| 9.000\/9.000/);
   assert.match(normal, /Before first, outside reads \| 1.000\/1.000/);
   assert.match(normal, /Within span, in reads \| 12.000\/12.000/);
@@ -49,7 +49,7 @@ test('comparison never bridges runs or missing IDs, counts recorder losses separ
   for (const frame of b.network_frames) frame[15] = 1;
   const text = report({ network_columns, runs: [a, b] });
   assert.match(text, /Extreme \| Run 2 \| Pooled/);
-  assert.match(text, /1392 \/ socket \| 1392 \/ inbox \| Mixed/);
+  assert.match(text, /1392 \/ common-c \(socket or NetBird ring\) \| 1392 \/ Tailscale inbox \| Mixed/);
   assert.match(text, /Dropped rows reported by recorder \| 0 \| 2 \| 2/);
   assert.match(text, /Missing frame IDs within runs \| 0 \| 4 \| 4/);
   assert.match(text, /Nonadjacent pairs omitted \| 0 \| 1 \| 1/);

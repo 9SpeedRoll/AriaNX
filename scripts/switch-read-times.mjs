@@ -37,7 +37,7 @@ function sample(run, columns, measured) {
     let spanRead, beforeRead;
     if (measured) {
       assert(size > 0 && size <= 65535 && inbox <= 1, 'Invalid packet size or reader');
-      sources.add(`${size} / ${inbox ? 'inbox' : 'socket'}`);
+      sources.add(`${size} / ${inbox ? 'Tailscale inbox' : 'common-c (socket or NetBird ring)'}`);
       const delta = endRead - startRead;
       spanRead = readTime(delta, span);
       assert(timeouts <= calls && peak <= delta && delta <= calls * (peak + 1),

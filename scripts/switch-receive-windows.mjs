@@ -10,6 +10,26 @@ function median(rows, key) {
   return (sorted[Math.floor((rows.length - 1) / 2)] + sorted[Math.floor(rows.length / 2)]) / 2;
 }
 
+function p99(values) {
+  if (!values.length) return 'NA';
+  values.sort((a, b) => a - b);
+  const i = (values.length - 1) * 0.99, w = i % 1;
+  return (values[Math.floor(i)] * (1 - w) + values[Math.ceil(i)] * w).toFixed(2);
+}
+
+function receiveCost(name, rows) {
+  const cpu = sum(rows, 'cpu'), packets = sum(rows, 'datagrams');
+  const rates = rows.filter(w => w.datagrams > 0).map(w => w.cpu / w.datagrams);
+  const means = ['recv', 'work'].flatMap(key => [
+    (sum(rows, key) / rows.length).toFixed(2), p99(rows.map(w => w[key])),
+  ]);
+  const buffers = rows.map(w => w.rcvbuf).filter(uint);
+  const sizes = new Set(buffers);
+  console.log([name, cpu, packets ? (cpu / packets).toFixed(2) : 'NA', p99(rates),
+    rows.length - rates.length, ...means, buffers.length, buffers.filter(n => n > 0).length,
+    sizes.size > 1 ? 'mixed' : [...sizes][0] ?? 'NA'].join(','));
+}
+
 function audit(report, logs) {
   const { network_columns: columns, network_frames: frames } = report;
   assert(report.network_dropped_rows === 0 && frames?.length, 'Need a complete manual network recording');
@@ -75,20 +95,25 @@ function audit(report, logs) {
       frames: hi - lo, slow: spans.slice(lo - offset + 1, hi - offset + 1).filter(t => t > 25000).length,
     };
     assert(Object.values(row).every(uint) && row.wall > 0, 'Incomplete heartbeat counters');
+    row.rcvbuf = Number(b.rcvbufBytes); // Older logs may omit the socket sample.
     windows.push(row);
   }
   assert(windows.length, 'No complete windows between matching anchors');
   console.log(`Matched ${anchors.length} ticks. Maximum elapsed-time difference from the first anchor was ${Math.max(...elapsedError)} us.`);
   console.log('Intervals use cumulative received counts (previous, current].');
   console.log('group,windows,frames,spans_over_25ms,datagrams,recv_over_4096us,between_over_4096us,timeouts,median_recv_mean_us,median_between_mean_us,receive_cpu_pct');
-  for (const [name, rows] of [['all', windows], ['with_slow_span', windows.filter(w => w.slow)]]) {
-    if (!rows.length) continue;
+  const groups = [['all', windows], ['with_slow_span', windows.filter(w => w.slow)]].filter(([, rows]) => rows.length);
+  for (const [name, rows] of groups) {
     const totals = ['frames', 'slow', 'datagrams', 'recvLong', 'workLong', 'timeouts'].map(k => sum(rows, k));
     console.log([name, rows.length, ...totals, median(rows, 'recv'), median(rows, 'work'),
       (100 * sum(rows, 'cpu') / sum(rows, 'wall')).toFixed(2)].join(','));
   }
   console.log('Spans run from first to last packet. A span can cross windows. Histograms and counters are sampled separately.');
   console.log('Receive includes waiting for new frames. Both timings include descheduling. Neither identifies an individual slow packet.');
+  console.log('CPU us/datagram uses totals. Its window p99 excludes zero-datagram windows. Read and between-read mean/p99 give each complete window mean equal weight.');
+  console.log('group,receive_cpu_us,cpu_us_per_datagram,window_p99_cpu_us_per_datagram,zero_datagram_windows,mean_recv_us,p99_recv_us,mean_between_us,p99_between_us,rcvbuf_reported_windows,rcvbuf_positive_windows,rcvbuf_bytes');
+  for (const [name, rows] of groups) receiveCost(name, rows);
+  console.log('A positive SO_RCVBUF is a socket sample at stream start. Zero can mean unavailable. Neither establishes the route.');
 }
 
 const [capture, ...logs] = process.argv.slice(2);
