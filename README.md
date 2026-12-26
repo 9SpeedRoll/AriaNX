@@ -110,6 +110,8 @@ On Windows with Visual Studio x64 C++ build tools, run `pwsh -File rust/switch/t
 
 [XITRIX/Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) is the original Switch client and the foundation of this fork. **9SpeedRoll Team** maintain AriaNX. The NRO author is **9SpeedRoll**.
 
+Thanks to **[RamazanKara](https://github.com/RamazanKara)** of Rubylight for [reviewing the original C++ client and suggesting streaming optimizations](https://github.com/RamazanKara/Rubylight/issues/32#issuecomment-6209330696). Some of his ideas overlapped with work already underway in our Rust client. We also tested and adopted his recommendation to request one slice per video frame when using hardware decoding.
+
 Thanks to [Moonlight](https://github.com/moonlight-stream) for the streaming ecosystem, [Artemis Classic](https://github.com/ClassicOldSong/moonlight-android) and [Artemide](https://github.com/derflacco/moonlight-android) for client design inspiration, and [Apollo](https://github.com/ClassicOldSong/Apollo), [Vibepollo](https://github.com/Nonary/Vibepollo) and [Sunshine](https://github.com/LizardByte/Sunshine) for compatible hosts.
 
 AriaNX is distributed under the [GNU General Public License, version 3](LICENSE) (GPL-3.0-only), following Moonlight-Switch. This covers the Rust client too: it was written with reference to the earlier code and is not a clean-room rewrite. Bundled and third-party components keep their own notices and licences.
