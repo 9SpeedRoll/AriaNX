@@ -223,11 +223,14 @@ version = "0.1.0"
 dependencies = [
  "artemis-host",
  "async-channel",
+ "embed-resource",
  "getrandom 0.3.4",
  "gpui-ce",
  "gpui_ce_platform",
  "if-addrs",
+ "raw-window-handle",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

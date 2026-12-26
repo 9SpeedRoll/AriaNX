@@ -411,6 +411,24 @@ impl Render for LinkView {
     }
 }
 
+#[cfg(windows)]
+fn check_window_icon(window: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GCLP_HICON;
+    #[cfg(target_pointer_width = "64")]
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClassLongPtrW;
+    #[cfg(target_pointer_width = "32")]
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClassLongW as GetClassLongPtrW;
+
+    let handle = HasWindowHandle::window_handle(window).expect("GPUI window handle");
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        panic!("Expected a native Windows window");
+    };
+    // SAFETY: The live GPUI window owns this HWND. Only read its class icon.
+    let icon = unsafe { GetClassLongPtrW(win32.hwnd.get() as _, GCLP_HICON) };
+    assert_ne!(icon, 0, "GPUI could not load the embedded Aria Link icon");
+}
+
 fn main() {
     let smoke = std::env::args().any(|arg| arg == "--smoke");
     let legacy = std::env::args().any(|arg| arg == "--ncm");
@@ -445,6 +463,10 @@ fn main() {
                 },
                 move |window, cx| {
                     window.set_window_title("Aria Link");
+                    #[cfg(windows)]
+                    if smoke {
+                        check_window_icon(window);
+                    }
                     cx.new(|cx: &mut Context<LinkView>| {
                         let focus = cx.focus_handle();
                         focus.focus(window, cx);

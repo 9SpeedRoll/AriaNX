@@ -1,0 +1,2 @@
+// GPUI's Windows platform loads the app window icon from resource ID 1.
+1 ICON "aria-link.ico"
