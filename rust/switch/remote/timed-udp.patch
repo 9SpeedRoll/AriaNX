@@ -1,0 +1,35 @@
+--- a/socket_fixed.c
++++ b/socket_fixed.c
+@@ -621,7 +621,6 @@
+-ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags, struct sockaddr *src_addr, socklen_t *addrlen) {
++static inline ssize_t recvfromAttempts(int sockfd, void *buf, size_t len, int flags,
++                                struct sockaddr *src_addr, socklen_t *addrlen, int attempts) {
+     ssize_t ret;
+-    static int call_count = 0;
+-    int retries = 0;
+     sockfd = _socketGetFd(sockfd);
+     if(sockfd == -1)
+         return -1;
+@@ -632,12 +631,17 @@
+          * EAGAIN (would block), EINTR (interrupted). These are normal on Switch with proxy. */
+         /* After bsdExit(), all sockets are dead. Mask as EAGAIN so Moonlight times out. */
+         if (!bsdInit && ret < 0) { errno = EAGAIN; }
+-        retries++;
+-    } while (ret < 0 && retries < 3 && (errno == ECONNREFUSED || errno == EAGAIN || errno == EINTR));
+-    call_count++;
+-    if (call_count % 300 == 0 || ret <= 0)
+-        fprintf(stderr, "[NB-SOCK] recvfrom fd=%d ret=%d errno=%d (calls=%d retries=%d)\n", sockfd, (int)ret, errno, call_count, retries);
++    } while (ret < 0 && --attempts && (errno == ECONNREFUSED || errno == EAGAIN || errno == EINTR));
+     return ret;
+ }
++
++ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags, struct sockaddr *src_addr, socklen_t *addrlen) {
++    return recvfromAttempts(sockfd, buf, len, flags, src_addr, addrlen, 3);
++}
++
++// Moonlight handles timeout, interruption and port-unreachable errors itself.
++int ariaTimedUdpRecv(int fd, char *buffer, int size) {
++    return (int)recvfromAttempts(fd, buffer, size, 0, NULL, NULL, 1);
++}
+
+ ssize_t send(int sockfd, const void* buf, size_t len, int flags) {

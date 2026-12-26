@@ -30,6 +30,9 @@ perl "$remote_dir/abi.pl" "$repo/rust/crates/remote/src/adapters/native.rs" > ab
 # Require the reviewed number of substitutions per file on every SDK bump.
 (
     cd netbird-switch
+    # Keep the SDK's fd mapping and shutdown behavior. A timed media read
+    # must return to common-c after one BSD timeout.
+    sed 's/\r$//' "$remote_dir/timed-udp.patch" | git apply -
     perl -0777 -pi -e '
         my %expected = (
             "source/netbird_login.c" => 3, "source/netbird_api.c" => 2,

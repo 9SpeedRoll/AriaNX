@@ -8,7 +8,20 @@
  
  #if defined(__vita__)
  #define TCPv4_MSS 512
-@@ -373,6 +374,12 @@
+@@ -211,7 +212,11 @@
+             // The caller has already configured a timeout on this
+             // socket via SO_RCVTIMEO, so we can avoid a syscall
+             // for each packet.
+-            err = (int)recvfrom(s, buffer, size, 0, NULL, NULL);
++            // Only the NetBird SDK retries a timed-out recvfrom internally.
++            // Its one-shot entry uses the same BSD socket and errno mapping.
++            extern int ariaTimedUdpRecv(int, char*, int) __attribute__((weak));
++            err = ariaTimedUdpRecv ? ariaTimedUdpRecv(s, buffer, size)
++                                  : (int)recvfrom(s, buffer, size, 0, NULL, NULL);
+             if (err < 0 &&
+                     (LastSocketError() == EWOULDBLOCK ||
+                      LastSocketError() == EINTR ||
+@@ -373,6 +378,12 @@
          bufferSize = n3ds_max_buf_size;
  #endif
      if (bufferSize != 0) {

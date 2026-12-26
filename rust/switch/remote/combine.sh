@@ -83,7 +83,7 @@ verify_remote_symbols() {
     fi
     perl remote/storage.pl "${table%.symbols}.elf"
     for symbol in __alloc_handle wg_init lwip_init netbird_internal_wg_init netbird_internal_lwip_init \
-        netbird_set_direct_udp netbird_direct_path netbird_direct_rtt \
+        netbird_set_direct_udp netbird_direct_path netbird_direct_rtt ariaTimedUdpRecv \
         artemis_fast_udp_register artemis_fast_udp_unregister artemis_fast_udp_recv artemis_fast_udp_push \
         artemis_fast_udp_enet_send artemis_fast_udp_enet_recv artemis_fast_udp_enet_wait; do
         grep -Eq " [Tt] $symbol[[:space:]]*$" "$table" || {

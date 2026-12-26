@@ -48,7 +48,7 @@ git -C "$remote_lwip" cat-file -e "$remote_lwip_rev^{commit}"
 remote_key=$({
     echo "$remote_nb_rev $remote_wg_rev $remote_lwip_rev ${remote_flags[*]} ${remote_cxx[*]}"
     "$arm-gcc" --version
-    sha256sum remote/{native.sh,build.sh,abi.pl,bsd-tls.h,worker-output.h,guard.cpp} ../../cmake/NetBird*.cmake ../../patches/netbird-switch-*.patch \
+    sha256sum remote/{native.sh,build.sh,abi.pl,bsd-tls.h,worker-output.h,guard.cpp,timed-udp.patch} ../../cmake/NetBird*.cmake ../../patches/netbird-switch-*.patch \
         ../../lib/netbird/* ../../app/src/vpn/{wg_nx*,WireGuardConfig.*,SocketFdLock.hpp} \
         ../../app/src/remote_access/GameStreamPorts.hpp ../../app/src/utils/NetBirdFastUdp.cpp \
         ../crates/remote/src/adapters/native.rs "$nx/include/switch.h" "$remote_ports/include/mbedtls/version.h"
