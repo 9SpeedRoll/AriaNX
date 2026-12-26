@@ -252,6 +252,116 @@ fn read_local_host_through_usb_frames() {
 }
 
 #[test]
+fn saved_lan_tile_reuses_its_certificate_and_prefers_the_live_usb_route() {
+    let _cable = CABLE.lock().unwrap();
+    let _reset = Reset;
+    let home = std::env::temp_dir().join(format!("aria-usb-lan-{}", std::process::id()));
+    fs::create_dir(&home).unwrap();
+
+    // Keep a listener on the original address. Even a brief LAN fallback
+    // would enqueue a connection here and make the final assertion fail.
+    let lan = listen();
+    let address = lan.local_addr().unwrap().to_string();
+    let mac = "02:11:22:33:44:55";
+    let mut library = Library::open(&home).unwrap();
+    library
+        .remember(artemis_library::Host {
+            hostname: "Fixture".into(),
+            address: address.clone(),
+            mac: mac.into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let key = library.hosts.list()[0].credential_id();
+    let dir = home.join("key").join(&key);
+    let identity = credentials::load_or_create(&dir).unwrap();
+    let id = https::client_id(identity.cert_pem());
+    let client = CertificateDer::from_pem_slice(identity.cert_pem()).unwrap();
+    let server = Identity::generate().unwrap();
+    let pin = CertificateDer::from_pem_slice(server.cert_pem()).unwrap();
+    credentials::save_pin(&dir, &pin).unwrap();
+    let config = tls_config(&server, &client);
+    let mock = host_ports();
+    let link = Link {
+        base: mock.base,
+        nonce: 5,
+        peer: 42,
+    };
+    let (pc, local) = start(link);
+    let port = local - 5;
+    let alias = artemis_remote::ports::target_key(&link.name(), Some(local));
+    connected(pc, local, || {
+        let mut ui = Console::with_locale(library, "en-US".into());
+        ui.graphical_page();
+        ui.touch(artemis_display::Action::Tab(1)).unwrap();
+        wait_for(&mut ui, |u| {
+            u.graphical_page()
+                .rows
+                .iter()
+                .any(|r| r.label.contains("Aria Link"))
+        });
+        let row = ui
+            .graphical_page()
+            .rows
+            .iter()
+            .position(|r| r.label.contains("Aria Link"))
+            .unwrap();
+        ui.touch(artemis_display::Action::Activate(row)).unwrap();
+
+        // Both replies name Fixture but omit the LAN MAC. Name alone may
+        // select a saved pin for verification, never authorize a new route.
+        info(&mut accept(&mock.http), port, false, ANONYMOUS);
+        let mut verify = tls(&mock.https, &config);
+        assert_eq!(ui.library_mut().hosts.list()[0].endpoints.len(), 1);
+        info(&mut verify, port, true, &id);
+        assert_eq!(
+            verify.conn.peer_certificates().unwrap(),
+            std::slice::from_ref(&client)
+        );
+        drop(verify);
+        wait_for(&mut ui, |u| {
+            u.library_mut().hosts.list()[0].endpoints.len() == 2
+        });
+        assert!(ui.pairing().is_none());
+        let hosts = ui.library_mut().hosts.list();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(
+            hosts[0].connection_addresses(),
+            [address.as_str(), alias.as_str()]
+        );
+        assert_eq!(hosts[0].credential_id(), key);
+        assert_eq!(hosts[0].mac, mac);
+        assert_eq!(credentials::load_pin(&dir).unwrap(), pin.as_ref());
+        assert_eq!(fs::read_dir(home.join("key")).unwrap().count(), 1);
+
+        // Reopen the saved tile. LAN remains first in storage, so the
+        // active-session preference must win before the ordinary route loop.
+        drop(ui);
+        let mut ui = Console::with_locale(Library::open(&home).unwrap(), "en-US".into());
+        press(&mut ui, A);
+        info(&mut accept(&mock.http), port, false, ANONYMOUS);
+        info(&mut tls(&mock.https, &config), port, true, &id);
+        let mut apps = tls(&mock.https, &config);
+        request(&mut apps, "applist", &id);
+        assert_eq!(
+            apps.conn.peer_certificates().unwrap(),
+            std::slice::from_ref(&client)
+        );
+        reply(&mut apps, APPS);
+        drop(apps);
+        wait_for(&mut ui, |u| {
+            u.page().rows.iter().any(|r| r.label == "USB Desktop")
+        });
+        assert!(ui.pairing().is_none());
+    });
+    assert_eq!(
+        lan.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn discovers_pairs_and_reopens_apps_over_usb_without_lan() {
     let _cable = CABLE.lock().unwrap();
     let reset = Reset;
