@@ -115,6 +115,7 @@ fn compare_at(name: &str, sources: &[Vec<Pic>], stalls: bool, rates: &[f64], fps
                 || !matches!(
                     name,
                     "clean12"
+                        | "trace"
                         | "overrun30"
                         | "clean"
                         | "stalls"
@@ -199,6 +200,12 @@ fn compare_at(name: &str, sources: &[Vec<Pic>], stalls: bool, rates: &[f64], fps
 #[ignore = "paired full-length Switch replays"]
 fn switch_hitch_replay() {
     println!("PAIR,input,policy,window,delay_mean,delay_p99,gap_mean,gap_p99,gap_max,long_min,repeated_min,skipped_min");
+    if let Some(path) = std::env::var_os("ARTEMIS_REPLAY_TRACE").filter(|p| !p.is_empty()) {
+        let runs = capture(&std::fs::read_to_string(path).expect("read 60 fps capture"));
+        assert!(!runs.is_empty());
+        compare("trace", &runs, false);
+        return;
+    }
     for (label, text) in [
         ("clean12", include_str!("../clean12.capture")),
         ("overrun30", include_str!("../overrun30.capture")),

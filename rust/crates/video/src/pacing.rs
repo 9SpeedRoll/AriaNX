@@ -509,6 +509,30 @@ impl<T> FrameQueue<T> {
         self.queue.len()
     }
 
+    /// Permit the decoder to reuse an empty Switch Smooth tick during a
+    /// short interruption of full-rate motion. Recheck the incoming stamp
+    /// before consuming it. Recurring stalls keep the recovery reserve.
+    pub fn can_reuse_empty_tick(&self, now: Duration) -> bool {
+        self.reserve.as_ref().is_some_and(|r| {
+            if r.full_rate_left == 0 || r.recurring {
+                return false;
+            }
+            if self.queue.is_empty() {
+                // Two empty ticks plus half a tick of scheduler slack.
+                return self
+                    .adaptive
+                    .last_paced_pick
+                    .is_some_and(|pick| now.saturating_sub(pick) <= r.period * 5 / 2);
+            }
+            // During rate estimation draw_inner can intentionally hold a
+            // lone spare. Do not rebase the owner's clock on that hold.
+            self.target != 1
+                || self.depth() > 1
+                || self.adaptive.resync
+                || self.adaptive.arrivals.fps > 0.0
+        })
+    }
+
     fn draw_inner(
         &mut self,
         now: Duration,
@@ -690,16 +714,17 @@ impl<T> FrameQueue<T> {
             {
                 due += 1;
             }
-            // A large recovery burst can leave several frames of delay
-            // even after the next draw. Trim one stale picture only if
-            // the full reserve plus one extra picture will still remain.
+            // Retire at most one additional stale picture. Keep the full
+            // reserve and, after a five-refresh stall, one extra picture.
             if reserve.full_rate_left > 0
                 && !reserve.recurring
                 && self.target == 2
-                && depth > self.target + due + 1
+                && depth > self.target + due + usize::from(reserve.last_stall.is_some())
                 && self.queue.get(due - 1).is_some_and(|frame| {
                     let at = frame.timing.network_complete;
-                    frame.measured && !at.is_zero() && now.saturating_sub(at) >= reserve.period * 4
+                    frame.measured
+                        && !at.is_zero()
+                        && now.saturating_sub(at) >= Duration::from_millis(60)
                 })
             {
                 due += 1;
@@ -830,7 +855,9 @@ impl Reserve {
     // stamps and gaps of three refreshes or more restart the window.
     fn record_stream_time(&mut self, rtp: Option<u32>) {
         let step = self.rtp[4].zip(rtp).map(|(a, b)| b.wrapping_sub(a));
-        if matches!(step, Some(1..4500)) {
+        // Steps below a quarter refresh cannot establish a new cadence.
+        // Otherwise tiny deltas could keep renewing the full-rate grace.
+        if matches!(step, Some(375..4500)) {
             self.rtp.rotate_left(1);
         } else {
             self.rtp.fill(None);
@@ -847,10 +874,11 @@ impl Reserve {
     }
 
     fn full_rate(&self) -> bool {
-        // Same 2% tolerance as the credit lock. A 58 fps game needs holds.
+        // Host catch-up can briefly run at twice the stream rate. Keep the
+        // slow edge at 2% so a 58 fps game still gets its scheduled holds.
         self.rtp[0]
             .zip(self.rtp[4])
-            .is_some_and(|(first, last)| (4 * 1470..=4 * 1530).contains(&last.wrapping_sub(first)))
+            .is_some_and(|(first, last)| (4 * 750..=4 * 1530).contains(&last.wrapping_sub(first)))
     }
 
     fn record(&mut self, now: Duration, target: &mut usize) {
@@ -869,6 +897,7 @@ impl Reserve {
                 self.last_stall = Some(now);
                 self.recurring = recent;
             } else if !recent {
+                self.last_stall = None;
                 self.recurring = false;
             }
         } else {
@@ -929,6 +958,44 @@ impl Reserve {
             }
         }
     }
+}
+
+#[test]
+fn isolated_stall_expires_after_five_seconds_of_full_rate_delivery() {
+    let mut r = Reserve::new(2, 60);
+    let mut target = 2;
+    for i in 0..5 {
+        r.record_stream_time(Some(i * 1500));
+    }
+    r.record(Duration::ZERO, &mut target);
+    let stalled = r.period * 5;
+    r.record(stalled, &mut target);
+    assert_eq!(r.last_stall, Some(stalled));
+    for tick in 1..300 {
+        r.record(stalled + r.period * tick, &mut target);
+    }
+    assert_eq!(r.last_stall, Some(stalled));
+    r.record(stalled + STALL_HISTORY, &mut target);
+    assert!(r.last_stall.is_none() && !r.recurring);
+}
+
+#[test]
+fn smooth_vacancy_expires_and_does_not_override_an_estimation_hold() {
+    let mut q = FrameQueue::new(3, 60, Pacing::Adaptive)
+        .with_adaptive_reserve(true)
+        .with_empty_reserve(true);
+    let period = Duration::from_nanos(16_666_667);
+    for i in 1..=5 {
+        q.push_stamped(i, period * i, None, Arrival::Unknown, Some(i * 1500));
+        assert!(q.draw(period * i, None).is_some());
+    }
+    assert!(q.can_reuse_empty_tick(period * 7));
+    assert!(!q.can_reuse_empty_tick(period * 8));
+    let now = period * 6 + Duration::from_millis(5);
+    q.push_stamped(6, now, None, Arrival::Unknown, Some(9000));
+    assert_eq!(q.target_depth(), 1);
+    assert!(!q.can_reuse_empty_tick(now));
+    assert!(q.draw(now, None).is_none());
 }
 
 #[test]

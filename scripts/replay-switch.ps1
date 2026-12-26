@@ -3,7 +3,7 @@
 param(
     [Parameter(ParameterSetName='Replay')][ValidateRange(0,8000)][int]$LeadUs = 5000,
     [string]$FFmpegRoot,
-    [Parameter(ParameterSetName='Replay')][string]$Trace,
+    [string]$Trace,
     [Parameter(ParameterSetName='Hitches',Mandatory)][switch]$Hitches
 )
 $ErrorActionPreference = 'Stop'
@@ -31,7 +31,8 @@ try {
     $env:ARTEMIS_REPLAY_LEAD_US = "$LeadUs"
     $env:ARTEMIS_REPLAY_TRACE = if ($Trace) { $Trace } else { $null }
     if ($Hitches) {
-        cargo test --locked --release -p artemis-playback --features ffmpeg --lib switch_hitch -- --ignored --nocapture --test-threads=1
+        $filter = if ($Trace) { 'switch_hitch_replay' } else { 'switch_hitch' }
+        cargo test --locked --release -p artemis-playback --features ffmpeg --lib $filter -- --ignored --nocapture --test-threads=1
     } else {
         cargo test --locked -p artemis-playback --features ffmpeg --lib switch_profile_replay -- --nocapture --test-threads=1
     }

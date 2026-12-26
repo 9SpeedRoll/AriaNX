@@ -72,6 +72,27 @@ impl Screen {
 /// Picture index and the refresh that first shows it.
 type Shown = Vec<(usize, u64)>;
 
+// Credit queues may accept an existing decoder wake only after an empty
+// tick. Deliberate cadence holds still wait for the regular clock.
+fn timer_wake(owner: &Owner, q: &FrameQueue<usize>, next: Option<Duration>) -> Duration {
+    if owner.pacing.policy().uses_credit() && !owner.empty_slot {
+        owner.next
+    } else if q.newest().is_some() {
+        owner.picture_due()
+    } else {
+        next.map_or(owner.next, |n| n.min(owner.next))
+    }
+}
+
+fn timer_due(owner: &mut Owner, q: &FrameQueue<usize>, now: Duration) -> bool {
+    let queued = q.newest().is_some();
+    if owner.pacing.policy().uses_credit() {
+        owner.smooth_due(now, queued, q.can_reuse_empty_tick(now))
+    } else {
+        owner.draw_due(now, Platform::Switch, queued)
+    }
+}
+
 fn timer(
     input: &[Pic],
     screen: &Screen,
@@ -96,13 +117,7 @@ fn timer(
     let mut now = Duration::ZERO;
     while cursor < input.len() || q.newest().is_some() {
         let next = input.get(cursor).map(|p| us(p.decoded));
-        let wake = if credit {
-            owner.next
-        } else if q.newest().is_some() {
-            owner.picture_due()
-        } else {
-            next.map_or(owner.next, |n| n.min(owner.next))
-        };
+        let wake = timer_wake(&owner, &q, next);
         now = wake.max(us(free)).max(now + us(u64::from(wake <= now)));
         if now > us(end) {
             break;
@@ -130,7 +145,7 @@ fn timer(
                 owner.next = us(screen.at(screen.after(after)) - lead);
             }
         };
-        if !owner.draw_due(now, Platform::Switch, q.newest().is_some()) {
+        if !timer_due(&mut owner, &q, now) {
             continue;
         }
         anchor(&mut owner);

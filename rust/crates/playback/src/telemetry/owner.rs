@@ -278,7 +278,7 @@ impl Owner {
         self.queue.as_ref()?.frames.playout_due()
     }
 
-    /// Earliest time a queued Low Latency picture may be selected.
+    /// Earliest time a queued picture may be selected.
     fn picture_due(&self) -> Duration {
         if let Some(due) = self.playout_due() {
             due
@@ -363,6 +363,13 @@ impl Owner {
             }
             self.interactive && q.desktop_wake
         });
+        if platform == Platform::Switch && self.pacing.policy().uses_credit() {
+            let eligible = self
+                .queue
+                .as_ref()
+                .is_some_and(|q| q.frames.can_reuse_empty_tick(now));
+            return self.smooth_due(now, queued, eligible);
+        }
         if (!desktop && platform != Platform::Switch) || self.pacing.policy().uses_credit() {
             return self.due(now);
         }
@@ -382,6 +389,31 @@ impl Owner {
             return false;
         }
         self.empty_slot = !queued;
+        if queued {
+            self.reuse_after = now + self.period;
+        }
+        true
+    }
+
+    // The decoder already wakes an empty Switch queue. Spend a vacant
+    // Smooth tick once, without turning an intentional cadence hold into
+    // an early draw or leaving the following tick just a few ms away.
+    fn smooth_due(&mut self, now: Duration, queued: bool, eligible: bool) -> bool {
+        if self.period != Duration::from_nanos(16_666_667) {
+            return self.due(now);
+        }
+        if queued && !eligible {
+            self.empty_slot = false;
+        }
+        if self.empty_slot && queued && now < self.next {
+            if now < self.reuse_after {
+                return false;
+            }
+            self.next = now + self.period;
+        } else if !self.due(now) {
+            return false;
+        }
+        self.empty_slot = !queued && eligible;
         if queued {
             self.reuse_after = now + self.period;
         }
@@ -718,12 +750,11 @@ impl Player {
                 }
             }
         }
-        let queued = !self.owner.pacing.policy().uses_credit()
-            && self
-                .owner
-                .queue
-                .as_ref()
-                .is_some_and(|q| q.frames.stats().depth != 0);
+        let queued = self
+            .owner
+            .queue
+            .as_ref()
+            .is_some_and(|q| q.frames.newest().is_some());
         if !self.owner.draw_due(now, platform, queued) {
             return Ok(None);
         }
@@ -1393,6 +1424,45 @@ mod tests {
                 assert_eq!(owner.next, baseline.next);
             }
         }
+    }
+
+    #[test]
+    fn smooth_reuses_only_a_vacant_refresh_and_rebases_the_next_draw() {
+        let (_tx, rx) = crate::switch_channel(3).unwrap();
+        let mut owner = Owner::new(&rx);
+        owner.pacing = Pacing::Adaptive;
+        let tick = owner.period;
+        let late = tick + Duration::from_millis(3);
+        assert!(owner.smooth_due(Duration::ZERO, true, true));
+        assert!(owner.smooth_due(tick, false, true));
+        assert!(owner.smooth_due(late, true, true));
+        assert_eq!(owner.next, late + tick);
+        assert!(!owner.smooth_due(tick * 2, true, true));
+        // A nonempty tick can be an intentional credit hold.
+        assert!(owner.smooth_due(late + tick, true, true));
+        assert!(!owner.smooth_due(late + tick + Duration::from_millis(1), true, true));
+
+        // Broken timestamps on the returning picture cancel early reuse.
+        assert!(owner.smooth_due(late + tick * 2, false, true));
+        assert!(!owner.smooth_due(late + tick * 2 + Duration::from_millis(1), true, false));
+        assert_eq!(owner.picture_due(), late + tick * 3);
+        owner.clear();
+        assert!(!owner.empty_slot);
+        assert_eq!(owner.reuse_after, Duration::ZERO);
+    }
+
+    #[test]
+    fn smooth_never_reuses_a_tick_too_close_to_a_late_selection() {
+        let (_tx, rx) = crate::switch_channel(3).unwrap();
+        let mut owner = Owner::new(&rx);
+        owner.pacing = Pacing::Adaptive;
+        let tick = owner.period;
+        let late = tick * 2 - Duration::from_millis(1);
+        assert!(owner.smooth_due(Duration::ZERO, true, true));
+        assert!(owner.smooth_due(late, true, true));
+        assert!(owner.smooth_due(tick * 2, false, true));
+        assert!(!owner.smooth_due(tick * 2 + Duration::from_millis(1), true, true));
+        assert!(owner.smooth_due(late + tick, true, true));
     }
 
     #[test]

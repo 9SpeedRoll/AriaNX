@@ -57,13 +57,7 @@ pub(super) fn replay_with_limit(
     let mut now = Duration::ZERO;
     while cursor < input.len() || q.newest().is_some() {
         let next = input.get(cursor).map(|p| us(p.decoded));
-        let wake = if credit {
-            owner.next
-        } else if q.newest().is_some() {
-            owner.picture_due()
-        } else {
-            next.map_or(owner.next, |n| n.min(owner.next))
-        };
+        let wake = timer_wake(&owner, &q, next);
         now = wake.max(us(free)).max(now + us(u64::from(wake <= now)));
         if now > us(end) {
             break;
@@ -95,7 +89,7 @@ pub(super) fn replay_with_limit(
             cursor += 1;
         }
         let regular = !owner.empty_slot;
-        if !owner.draw_due(now, Platform::Switch, q.newest().is_some()) {
+        if !timer_due(&mut owner, &q, now) {
             continue;
         }
         let Some((id, t)) = q.draw(now, None) else {

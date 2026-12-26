@@ -645,6 +645,8 @@ fn switch_smooth_uses_a_ready_picture_when_delivery_slows_but_the_stream_does_no
     // Wrapping RTP is valid. Desktop holds through this startup burst
     // regardless of whether the timestamps are present.
     assert_eq!(pick(Some(1500), true), Some(4));
+    assert_eq!(pick(Some(750), true), Some(4));
+    assert_eq!(pick(Some(749), true), None);
     assert_eq!(pick(Some(1500), false), None);
     assert_eq!(pick(None, false), None);
     for delta in [0, 1, 1552, 2250, 3000, u32::MAX] {
@@ -678,9 +680,10 @@ fn switch_smooth_discards_a_stale_burst_picture_only_with_frames_to_spare() {
         let id = q.draw(ms(draw), None).unwrap().0;
         (id, q.depth())
     };
-    assert_eq!(pick(5, 116, true), (1, 4));
+    assert_eq!(pick(4, 109, true), (1, 3));
+    assert_eq!(pick(4, 110, true), (2, 2));
+    assert_eq!(pick(3, 117, true), (1, 2));
     assert_eq!(pick(5, 117, true), (2, 3));
-    assert_eq!(pick(4, 117, true), (1, 3));
     assert_eq!(pick(5, 117, false), (1, 4));
 }
 
