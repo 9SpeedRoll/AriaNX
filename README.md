@@ -68,6 +68,10 @@ In **Settings → Performance**, turn on **Show FPS and latency** to see the tra
 
 Start with **720p, 60 FPS, H.264 and 8 Mbps**. Test during active gameplay. A quiet desktop can use substantially less bandwidth than the configured limit.
 
+We’ve extensively tested **H.264 and H.265 (HEVC)** on the Rust port for Nintendo Switch.
+
+**AV1** will likely work because it follows a similar software decoding path to the original C++ version, but we haven’t tested playback on the Rust port yet.
+
 **RCAS sharpening** starts off for new installations and profiles. Existing settings and FSR presets keep their choices. Change sharpening under **Video**.
 
 **On Switch Wi-Fi, aim for around 10 Mbps.** AriaNX supports higher bitrates, but the Switch's built-in Wi-Fi can struggle with bursts of video traffic. For higher bitrates, use a USB Ethernet adapter and raise the bitrate gradually.
