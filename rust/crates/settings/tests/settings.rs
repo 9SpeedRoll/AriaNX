@@ -3,12 +3,33 @@ use serde_json::{json, Value};
 use std::fs;
 
 #[test]
-fn triple_buffer_is_on_until_disabled_and_the_opt_out_round_trips() {
-    let mut settings = Settings::default();
-    assert!(!settings.global.disable_triple_buffer);
-    settings.global.disable_triple_buffer = true;
-    let value = serde_json::to_value(&settings.global).unwrap();
-    assert_eq!(value["rust_disable_triple_buffer"], true);
+fn triple_buffer_defaults_on_for_older_installs_and_respects_explicit_opt_out() {
+    assert!(!Settings::default().global.disable_triple_buffer);
+    let dir = std::env::temp_dir().join(format!("artemis-triple-buffer-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("settings.json");
+    // Earlier builds stored a positive opt-in. Only the new opt-out disables it.
+    for legacy in [None, Some(false), Some(true)] {
+        for opt_out in [None, Some(false), Some(true)] {
+            let mut doc = json!({"settings": {}});
+            if let Some(value) = legacy {
+                doc["settings"]["rust_triple_buffer"] = json!(value);
+            }
+            if let Some(value) = opt_out {
+                doc["settings"]["rust_disable_triple_buffer"] = json!(value);
+            }
+            fs::write(&path, doc.to_string()).unwrap();
+            let expected = opt_out.unwrap_or(false);
+            let loaded = Settings::load(&dir).unwrap();
+            assert_eq!(loaded.global.disable_triple_buffer, expected, "{doc}");
+            loaded.save(&dir).unwrap();
+            let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["settings"]["rust_disable_triple_buffer"], expected);
+            let reloaded = Settings::load(&dir).unwrap();
+            assert_eq!(reloaded.global.disable_triple_buffer, expected, "{doc}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
