@@ -195,6 +195,9 @@ impl Library {
         }
         match action {
             Add | Edit => {
+                if action == Edit && artemis_discovery::usb_hint(&endpoints[i].address) {
+                    return Err("Aria Link sets this address. Reconnect it to update.".into());
+                }
                 let address: Address = value.parse()?;
                 for (j, e) in endpoints.iter().enumerate() {
                     if action == Edit && i == j {

@@ -1411,7 +1411,7 @@ impl Console {
             page.confirmation = None;
             page.footer.clear();
             page.pairing = Some(artemis_display::Pairing {
-                host: address.to_owned(),
+                host: artemis_host_ui::address_name(address).to_owned(),
                 instruction,
                 pin: pin.to_owned(),
                 cancel: catalog
@@ -2760,6 +2760,62 @@ mod tests {
             home.open().library.hosts.list()[0].connection_addresses(),
             ["other.local"]
         );
+    }
+
+    #[test]
+    fn aria_link_address_is_named_and_cannot_be_edited() {
+        use artemis_host_ui::EndpointAction::*;
+        const USB: &str = "usb-aaaaaaaaaaaaaaa1.invalid:48589";
+        let home = Home::new("usb-address");
+        let mut ui = home.open();
+        let mut host = Host {
+            hostname: "Room".into(),
+            ..Default::default()
+        };
+        host.add_endpoint("", USB);
+        host.add_endpoint("", "pc.local");
+        ui.apply(Reply::Found(host)).unwrap();
+        for k in [R, DOWN, A] {
+            ui.input(k).unwrap();
+        }
+        let rows = |ui: &Console| {
+            let page = ui.page();
+            page.rows
+                .iter()
+                .map(|r| r.label.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&ui)[0], "Preferred · Aria Link (USB)");
+        assert_eq!(rows(&ui)[1], "pc.local");
+        ui.input(A).unwrap();
+        assert!(!rows(&ui).contains(&"Edit address".to_owned()));
+        assert!(rows(&ui).contains(&"Remove address".to_owned()));
+        let lib = ui.library_mut();
+        assert!(lib.change_endpoint(0, 0, Edit, "other.local").is_err());
+        assert_eq!(
+            home.open().library.hosts.list()[0].connection_addresses(),
+            [USB, "pc.local"]
+        );
+        let lib = ui.library_mut();
+        // An outdated entry for the same PC must stay distinguishable.
+        lib.change_endpoint(0, 0, Add, "usb-aaaaaaaaaaaaaaa1.invalid:47989")
+            .unwrap();
+        ui.input(B).unwrap();
+        let names = rows(&ui);
+        assert!(
+            names[0].ends_with("Aria Link (USB) aaa1:48589"),
+            "{names:?}"
+        );
+        assert!(
+            names[2].ends_with("Aria Link (USB) aaa1:47989"),
+            "{names:?}"
+        );
+        let lib = ui.library_mut();
+        lib.change_endpoint(0, 2, Remove, "").unwrap();
+        lib.change_endpoint(0, 0, Label, "Cable").unwrap();
+        lib.change_endpoint(0, 0, Down, "").unwrap();
+        lib.change_endpoint(0, 1, Remove, "").unwrap();
+        assert_eq!(lib.hosts.list()[0].connection_addresses(), ["pc.local"]);
     }
 
     #[test]

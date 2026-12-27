@@ -400,7 +400,7 @@ fn discovers_pairs_and_reopens_apps_over_usb_without_lan() {
         info(&mut accept(&mock.http), port, false, ANONYMOUS);
         wait_for(&mut ui, |u| u.pairing().is_some());
         let prompt = ui.graphical_page().pairing.unwrap();
-        assert_eq!(prompt.host, alias);
+        assert_eq!(prompt.host, "Aria Link (USB)");
         assert_eq!(prompt.pin.len(), 4);
         let (client, id) = exchange(&mock.http, &server, &prompt.pin);
         let mut tls = tls(&mock.https, &tls_config(&server, &client));

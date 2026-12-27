@@ -247,6 +247,17 @@ pub enum Page {
     HostSettings,
 }
 
+/// Aria Link saves a `usb-<id>.invalid` name that only works while USB is
+/// connected. Show what it is instead.
+pub fn address_name(address: &str) -> &str {
+    if artemis_discovery::usb_hint(address) {
+        // Labels keep ASCII only.
+        "Aria Link (USB)"
+    } else {
+        address
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndpointAction {
     Add,
@@ -405,6 +416,16 @@ impl Browser {
         self.status = Some(status);
     }
 
+    fn usb_address(&self, model: Model<'_>, index: usize) -> bool {
+        model.hosts.list().get(self.host).is_some_and(|host| {
+            let mut ordered = host.endpoints.iter().collect::<Vec<_>>();
+            ordered.sort_by_key(|e| e.priority);
+            ordered
+                .get(index)
+                .is_some_and(|e| artemis_discovery::usb_hint(&e.address))
+        })
+    }
+
     fn address_label(&self, model: Model<'_>, index: usize) -> String {
         let Some(host) = model.hosts.list().get(self.host) else {
             return String::new();
@@ -415,6 +436,7 @@ impl Browser {
             return String::new();
         };
         let address = endpoint.address.as_str();
+        // Compare the real address, but never show the internal USB name.
         let marker = if matches!(&self.status, Some(HostStatus::Ready(a)) if a==address) {
             "Verified · "
         } else if index == 0 {
@@ -422,7 +444,16 @@ impl Browser {
         } else {
             ""
         };
-        let address = view::label(address, 256);
+        // One PC can hold an outdated USB entry after its port or ID changes.
+        // Tell them apart by the end of the ID and the port.
+        let usb = |e: &&artemis_library::HostEndpoint| artemis_discovery::usb_hint(&e.address);
+        let mut name = address_name(address).to_owned();
+        if usb(endpoint) && ordered.iter().filter(|e| usb(e)).count() > 1 {
+            if let Some((id, port)) = address.split_once(".invalid") {
+                name.push_str(&format!(" {}{port}", &id[id.len() - 4..]));
+            }
+        }
+        let address = view::label(&name, 256);
         if endpoint.label.trim().is_empty() {
             format!("{marker}{address}")
         } else {
@@ -442,11 +473,7 @@ impl Browser {
             Some(HostStatus::Ready(address)) => address.as_str(),
             _ => host.preferred_address(),
         };
-        if artemis_discovery::usb_hint(address) {
-            "USB · Aria Link"
-        } else {
-            address
-        }
+        address_name(address)
     }
 
     pub fn web_config(&self) -> Option<&WebConfig> {
@@ -455,10 +482,22 @@ impl Browser {
 
     fn web_url(&self, model: Model<'_>) -> Option<String> {
         let session = model.apps?;
+        let host = model.hosts.list().get(self.host);
         let address = if session.address.is_empty() {
-            model.hosts.list().get(self.host)?.preferred_address()
+            host?.preferred_address()
         } else {
             session.address
+        };
+        // A browser cannot open the internal USB name. Use a network address.
+        let address = if artemis_discovery::usb_hint(address) {
+            let mut ordered = host?.endpoints.iter().collect::<Vec<_>>();
+            ordered.sort_by_key(|e| e.priority);
+            let network = ordered
+                .into_iter()
+                .find(|e| !artemis_discovery::usb_hint(&e.address))?;
+            network.address.as_str()
+        } else {
+            address
         };
         let kind = session.identity.map_or(session.info.kind, |i| i.kind);
         console_url(address, kind)
@@ -618,11 +657,12 @@ impl Browser {
                         .get(self.host)
                         .map_or(0, |h| h.endpoints.len());
                     if let Some(i) = self.selected_address.filter(|i| *i < n) {
-                        let mut actions = vec![
-                            Row::Endpoint(Test, "Test address"),
-                            Row::Endpoint(Edit, "Edit address"),
-                            Row::Endpoint(Label, "Label (optional)"),
-                        ];
+                        let mut actions = vec![Row::Endpoint(Test, "Test address")];
+                        // Aria Link writes this address itself and finds the PC by it.
+                        if !self.usb_address(model, i) {
+                            actions.push(Row::Endpoint(Edit, "Edit address"));
+                        }
+                        actions.push(Row::Endpoint(Label, "Label (optional)"));
                         if i > 0 {
                             actions.push(Row::Endpoint(Up, "Move up"));
                         }
@@ -1366,7 +1406,17 @@ impl Browser {
             }
             Row::Web => {
                 let Some(url) = self.web_url(model) else {
-                    self.notice = "Invalid web configuration address.";
+                    let usb_only = model.hosts.list().get(self.host).is_some_and(|h| {
+                        !h.endpoints.is_empty()
+                            && h.endpoints
+                                .iter()
+                                .all(|e| artemis_discovery::usb_hint(&e.address))
+                    });
+                    self.notice = if usb_only {
+                        "Add the PC's network address to open its web page."
+                    } else {
+                        "Invalid web configuration address."
+                    };
                     return None;
                 };
                 // Set the dialog first. An unavailable browser must never hide the QR.

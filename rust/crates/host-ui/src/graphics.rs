@@ -79,7 +79,7 @@ fn entries(page: Page, switch_picker: bool) -> Vec<(&'static str, u64)> {
 
 fn favorite_host(host: &artemis_library::Host) -> String {
     let name = if host.hostname.trim().is_empty() {
-        host.preferred_address()
+        super::address_name(host.preferred_address())
     } else {
         &host.hostname
     };
@@ -115,12 +115,12 @@ fn confirmation(prompt: &super::Prompt, model: Model<'_>) -> Confirmation {
             format!("Delete this profile?\n{name}")
         }
         Effect::RetryForgotten(address) => format!(
-            "Replace the saved host certificate?\n{}\nVerify the PIN on the host.",label(address,64)
+            "Replace the saved host certificate?\n{}\nVerify the PIN on the host.",label(super::address_name(address),64)
         ),
         Effect::Pair(_) => "Pair again with this host?\nVerify the PIN on the host.".into(),
         Effect::VerifyRoute { address, provider, pair, .. } => format!(
             "VPN peer changed. Trust this route?\n{}  /  {}\n{}",
-            label(provider, 16), label(address, 24),
+            label(provider, 16), label(super::address_name(address), 24),
             if *pair { "Pair by PIN on this host." } else { "Verify the saved certificate." }
         ),
         Effect::ImportSettings(source) => format!(
@@ -215,7 +215,7 @@ impl Browser {
             .map(|h| {
                 label(
                     if h.hostname.is_empty() {
-                        h.preferred_address()
+                        super::address_name(h.preferred_address())
                     } else {
                         &h.hostname
                     },
@@ -254,7 +254,7 @@ impl Browser {
                             if self.host == i {
                                 self.status_address(h)
                             } else {
-                                h.preferred_address()
+                                super::address_name(h.preferred_address())
                             },
                             260,
                         );
@@ -289,7 +289,7 @@ impl Browser {
                         item.detail = if c.is_usb() {
                             "Direct cable".into()
                         } else {
-                            label(&c.target_address, 260)
+                            label(super::address_name(&c.target_address), 260)
                         };
                         let route = if c.is_usb() {
                             "USB"
@@ -351,8 +351,10 @@ impl Browser {
                     }
                     Row::Disconnect => {
                         if let Some(session) = model.apps {
-                            item.detail =
-                                format!("Active address · {}", label(session.address, 256));
+                            item.detail = format!(
+                                "Active address · {}",
+                                label(super::address_name(session.address), 256)
+                            );
                         }
                         "Disconnect".into()
                     }

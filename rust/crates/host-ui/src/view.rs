@@ -80,13 +80,13 @@ impl Browser {
                     format!(
                         "{}  {}",
                         label(&h.hostname, 32),
-                        label(h.preferred_address(), 40)
+                        label(super::address_name(h.preferred_address()), 40)
                     )
                 }
                 Row::Favorite(index, favorite) => {
                     let h = &model.hosts.list()[*index];
                     let name = if h.hostname.trim().is_empty() {
-                        h.preferred_address()
+                        super::address_name(h.preferred_address())
                     } else {
                         &h.hostname
                     };
@@ -116,7 +116,7 @@ impl Browser {
                         if c.is_usb() {
                             "Direct cable".to_owned()
                         } else {
-                            label(&c.target_address, 34)
+                            label(super::address_name(&c.target_address), 34)
                         }
                     )
                 }
@@ -159,7 +159,10 @@ impl Browser {
                 Row::Web => "Web configuration  /  Show QR code".into(),
                 Row::Disconnect => format!(
                     "Disconnect  /  Active address: {}",
-                    label(model.apps.map_or("", |s| s.address), 256)
+                    label(
+                        super::address_name(model.apps.map_or("", |s| s.address)),
+                        256
+                    )
                 ),
             };
             let marker = if i == current { ">" } else { " " };

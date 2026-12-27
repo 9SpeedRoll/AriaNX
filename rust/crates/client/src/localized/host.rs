@@ -186,6 +186,7 @@ pub fn status(c: &Catalog, message: &str) -> String {
         | "Invalid application ID."
         | "Wake-on-LAN needs a valid MAC or override."
         | "Invalid web configuration address."
+        | "Add the PC's network address to open its web page."
         | "Host no longer available."
         | "Sending wake packets..."
         | "Enter a host IP in the selected subnet"

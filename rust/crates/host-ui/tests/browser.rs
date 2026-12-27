@@ -982,6 +982,39 @@ fn paired_identity_hint_selects_the_web_console_only() {
 }
 
 #[test]
+fn usb_session_opens_the_web_console_at_a_network_address() {
+    const USB: &str = "usb-aaaaaaaaaaaaaaa1.invalid:48589";
+    for network in [true, false] {
+        let mut f = Fixture::new();
+        let mut host = Host {
+            hostname: "Home".into(),
+            ..Default::default()
+        };
+        host.add_endpoint("", USB);
+        if network {
+            host.add_endpoint("", "192.0.2.7");
+        }
+        f.hosts = HostLibrary::default();
+        f.hosts.upsert(host);
+        let mut m = f.model();
+        m.apps.as_mut().unwrap().address = USB;
+        let mut ui = Browser::default();
+        ui.connected(0);
+        ui.input(RIGHT, m);
+        let effect = ui.input(A, m);
+        if network {
+            assert!(
+                matches!(&effect, Some(Effect::ShowWebConfig(url)) if url.contains("192.0.2.7"))
+            );
+        } else {
+            assert_eq!(effect, None);
+            assert!(ui.render(m).contains("network address"));
+        }
+        assert!(!ui.render(m).contains(".invalid"));
+    }
+}
+
+#[test]
 fn web_config_stays_visible_without_an_external_browser() {
     let mut f = Fixture::new();
     f.info.kind = HostKind::Punktfunk;
