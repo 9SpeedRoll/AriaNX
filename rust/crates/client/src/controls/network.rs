@@ -1,6 +1,5 @@
 //! Per-frame transport clock samples. Only the Switch video receiver produces
-//! these. Each benchmark owns a bounded vector, frozen by sharing it at export.
-use std::sync::Arc;
+//! these. Each benchmark owns a bounded vector, frozen with the other traces.
 
 pub(super) const COLUMNS: [&str; 16] = [
     "frame",
@@ -24,7 +23,8 @@ pub(super) const COLUMNS: [&str; 16] = [
 #[derive(Default)]
 pub(super) struct Capture {
     id: u32,
-    pub rows: Arc<Vec<[u64; COLUMNS.len()]>>,
+    pub available: bool,
+    pub rows: Vec<[u64; COLUMNS.len()]>,
     pub dropped: u32,
 }
 
@@ -43,26 +43,22 @@ mod receiver {
 }
 
 impl Capture {
-    pub fn sync(&mut self, running: bool, capacity: usize) {
-        if running && self.id == 0 {
-            *self = Self::default();
-            #[cfg(all(target_os = "horizon", feature = "switch-media"))]
-            {
-                let rows = Arc::get_mut(&mut self.rows).unwrap();
-                if rows.try_reserve_exact(capacity).is_err() {
-                    return;
-                }
-                // SAFETY: single stream owner, no pointers retained by the producer.
-                self.id = unsafe { receiver::ariaNetworkStartV2(COLUMNS.len() as u32) };
-            }
-            #[cfg(not(all(target_os = "horizon", feature = "switch-media")))]
-            {
-                let _ = capacity;
-                self.id = 1;
-            }
-        } else if !running && self.id != 0 {
-            self.drain(true);
+    pub fn start(capacity: usize) -> Self {
+        let mut capture = Self::default();
+        if capture.rows.try_reserve_exact(capacity).is_err() {
+            return capture;
         }
+        #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+        {
+            // SAFETY: single stream owner, no pointers retained by the producer.
+            capture.id = unsafe { receiver::ariaNetworkStartV2(COLUMNS.len() as u32) };
+        }
+        #[cfg(all(test, not(target_os = "horizon")))]
+        {
+            capture.id = 1;
+        }
+        capture.available = capture.id != 0;
+        capture
     }
 
     pub fn drain(&mut self, stop: bool) {
@@ -71,7 +67,7 @@ impl Capture {
         }
         #[cfg(all(target_os = "horizon", feature = "switch-media"))]
         {
-            let rows = Arc::get_mut(&mut self.rows).unwrap();
+            let rows = &mut self.rows;
             let len = rows.len();
             let spare = rows.spare_capacity_mut();
             // SAFETY: the native start checked the u64 count per row. The reader

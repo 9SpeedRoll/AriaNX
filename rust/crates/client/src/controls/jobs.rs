@@ -50,21 +50,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         let Some(samples) = self.model.benchmark.frozen() else {
             return;
         };
-        let mut report = self.benchmark_report(Default::default(), self.runtime.clone());
-        let rows = self.network.rows.clone();
-        let dropped = self.network.dropped;
+        let Some((trace, mut report)) = self.capture.frozen.clone() else {
+            return;
+        };
         match spawn(move || {
-            report.summary = samples.summarize();
-            report.save_in_with_json(home, |path| {
-                use std::io::{BufWriter, Write};
-                let mut file = BufWriter::new(std::fs::File::create(path)?);
-                let json = report.to_json();
-                let prefix = json.trim_end().strip_suffix('}').ok_or(std::io::ErrorKind::InvalidData)?;
-                write!(file, r#"{prefix},"network_columns":{},"network_dropped_rows":{dropped},"network_frames":"#, serde_json::to_string(&network::COLUMNS)?)?;
-                serde_json::to_writer(&mut file, rows.as_ref())?;
-                file.write_all(b"}")?;
-                file.flush()
-            })?;
+            report.summary = trace.summarize(&samples);
+            trace.save(&report, &home)?;
             Ok(String::new())
         }) {
             Ok(handle) => {

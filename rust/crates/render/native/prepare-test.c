@@ -229,7 +229,30 @@ static void drain_trace(void) {
         gpu_trace_retired(&v.trace, &work, 5, 6);
     }
     assert(gpu_trace_pop(&v.trace, &row) && row.frame == 53 && row.dropped == 1);
-    puts("trace owner, held image, fresh/refill, timeout, reuse and overflow OK");
+    // Starting another capture drops the FIFO and disarms old submissions
+    // without touching their live fences or the next draw's reserved image.
+    for (unsigned i = 0; i < 2; ++i) {
+        submit(&v, i);
+        gpu_trace_submit(&v.trace, &v.slots[i].trace, (TraceTag){71 + i, 1}, i, i, 1, 2, 3, 4);
+    }
+    v.trace.last_calibration = ticks;
+    unsigned before = waits;
+    ar_video_begin_gpu_trace(&v);
+    assert(waits == before && *v.slots[0].fence && *v.slots[1].fence);
+    assert(!v.trace.last_calibration && !gpu_trace_pop(&v.trace, &row));
+    assert(retire(&v) && !gpu_trace_pop(&v.trace, &row));
+    assert(ar_video_prepare(&v, true, false) && ar_video_prepare(&v, true, false));
+    const uint64_t reserved = v.trace.acquired_at;
+    before = acquisitions;
+    ar_video_begin_gpu_trace(&v);
+    assert(ar_video_prepare(&v, true, false) && acquisitions == before);
+    submit(&v, 0);
+    gpu_trace_submit(&v.trace, &v.slots[0].trace, (TraceTag){73, 1}, 0, image, 1, 2, 3, 4);
+    assert(retire(&v) && gpu_trace_pop(&v.trace, &row));
+    assert(row.id == 1 && row.frame == 73 && !row.dropped && row.prepare_reuses == 2);
+    assert(row.acquire_start == (int64_t)reserved && row.acquire_end == row.acquire_start + 1);
+    assert(allocated == released && released == collected);
+    puts("trace owner, held image, fresh/refill, timeout, reuse, overflow and restart OK");
 }
 
 int main(void) {

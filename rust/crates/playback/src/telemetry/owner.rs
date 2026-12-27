@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{Player, Receiver};
 use alloc::vec::Vec;
-use artemis_benchmark::{DecodeRow, PerformanceLite};
+use artemis_benchmark::{DecodeTrace, PerformanceLite};
 use artemis_decoder::{
     ffmpeg::{Error, Frame},
     Config, Platform,
@@ -91,7 +91,7 @@ struct Queue {
 
 pub(crate) struct Owner {
     epoch: Instant,
-    trace: Option<Vec<DecodeRow>>,
+    trace: Option<DecodeTrace>,
     pub(crate) batch: Vec<Decoded>,
     queue: Option<Queue>,
     retired: QueueStats,
@@ -614,18 +614,22 @@ impl Player {
         )
     }
 
-    /// Capture every picture handed to the owner, including later pacing skips.
-    /// Drain on metrics ticks. Native Switch timings travel with the frame.
-    pub fn comparison_trace(&mut self, target: Option<&mut Vec<DecodeRow>>) {
-        if let Some(target) = target {
-            let trace = self
-                .owner
-                .trace
-                .get_or_insert_with(|| Vec::with_capacity(256));
-            target.append(trace);
-        } else {
-            self.owner.trace = None;
-        }
+    /// Include every accepted picture, including later pacing skips and
+    /// recovery batches. Return the allocation even when scheduling fails.
+    pub fn pump_traced(
+        &mut self,
+        previous: Option<&ScheduledFrame>,
+        pending_post: bool,
+        trace: Option<&mut DecodeTrace>,
+        prepare: impl FnMut(&Frame, bool) -> bool,
+    ) -> Result<Option<ScheduledFrame>, Error> {
+        let Some(trace) = trace else {
+            return self.pump_gameplay_with_post(previous, pending_post, prepare);
+        };
+        self.owner.trace = Some(core::mem::take(trace));
+        let result = self.pump_gameplay_with_post(previous, pending_post, prepare);
+        *trace = self.owner.trace.take().unwrap();
+        result
     }
 
     fn drain_ready(&mut self) -> Result<Option<u64>, Error> {
@@ -686,21 +690,19 @@ impl Player {
                     );
                 }
                 if let Some(trace) = &mut self.owner.trace {
-                    if trace.len() < trace.capacity() {
-                        let t = decoded.transport;
-                        let mut row = [0; artemis_benchmark::DECODE_COLUMNS.len()];
-                        row[..7].copy_from_slice(&[
-                            t.map_or(-1, |u| i64::from(u.number)),
-                            t.map_or(-1, |u| u.receive_us as i64),
-                            t.map_or(-1, |u| u.enqueue_us as i64),
-                            t.map_or(-1, |u| u.submitted.as_micros() as i64),
-                            decoded.timing.decode_done.as_micros() as i64,
-                            queue.frames.stats().depth as i64,
-                            decoded.worker_start.as_micros() as i64,
-                        ]);
-                        row[7..].copy_from_slice(&frame.nvdec_sample().map(i64::from));
-                        trace.push(row);
-                    }
+                    let t = decoded.transport;
+                    let mut row = [0; artemis_benchmark::DECODE_COLUMNS.len()];
+                    row[..7].copy_from_slice(&[
+                        t.map_or(-1, |u| i64::from(u.number)),
+                        t.map_or(-1, |u| u.receive_us as i64),
+                        t.map_or(-1, |u| u.enqueue_us as i64),
+                        t.map_or(-1, |u| u.submitted.as_micros() as i64),
+                        decoded.timing.decode_done.as_micros() as i64,
+                        queue.frames.stats().depth as i64,
+                        decoded.worker_start.as_micros() as i64,
+                    ]);
+                    row[7..].copy_from_slice(&frame.nvdec_sample().map(i64::from));
+                    trace.push(row);
                 }
                 queue.frames.push_stamped(
                     (frame, decoded),
@@ -1103,6 +1105,65 @@ mod switch_profile;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn traced_pump_returns_reordered_frame_ids_and_stops_at_the_pump_boundary() {
+        let bytes = include_bytes!("../../../decoder/tests/data/test.h264");
+        let (tx, rx) = crate::switch_channel(3).unwrap();
+        let mut player = Player::new(
+            rx,
+            crate::Options {
+                threads: 1,
+                low_delay: false,
+                ..Default::default()
+            },
+        );
+        player.set_pacing(Pacing::Extreme, 60);
+        assert!(tx.configure(artemis_stream::H264, 32, 24, 60));
+        tx.begin();
+        let send = |number, presentation_us, packet: &[u8]| {
+            let unit = Transport {
+                number,
+                presentation_us,
+                receive_us: 7000 + number as u64,
+                enqueue_us: 8000 + number as u64,
+                ..Default::default()
+            };
+            assert!(tx.enqueue_unit(
+                number,
+                number == 1,
+                presentation_us,
+                [packet].into_iter(),
+                Some(unit)
+            ));
+        };
+        let mut trace = DecodeTrace::new(1);
+        send(1, 100, &bytes[..486]);
+        send(2, 300, &bytes[486..575]);
+        let first = player
+            .pump_traced(None, false, Some(&mut trace), |_, _| true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&trace.rows()[0][..3], &[1, 7001, 8001]);
+        assert_eq!(
+            trace.rows()[0][3],
+            first.decoded.timing.network_complete.as_micros() as i64
+        );
+        assert_eq!(
+            trace.rows()[0][4],
+            first.decoded.timing.decode_done.as_micros() as i64
+        );
+        assert!(player.owner.trace.is_none());
+        let mut second = DecodeTrace::new(1);
+        send(3, 200, &bytes[575..]);
+        player
+            .pump_traced(None, false, Some(&mut second), |_, _| true)
+            .unwrap();
+        assert_eq!(&second.rows()[0][..3], &[3, 7003, 8003]);
+        assert_eq!(trace.dropped, 0);
+        assert!(player.owner.trace.is_none());
+    }
 
     #[test]
     fn only_extreme_releases_a_picture_one_ms_after_selection() {

@@ -1,8 +1,17 @@
-//! Read one saved comparison off the render thread. Serde skips both raw traces.
+//! Read saved summaries off the render thread. Skip the raw frame tables.
 use super::*;
 use artemis_overlay::{ResultKind, ResultPage};
 use serde::Deserialize;
 use std::io::BufReader;
+
+#[derive(Deserialize)]
+struct SingleReport {
+    profile: serde_json::Value,
+    summary: serde_json::Value,
+    stats: serde_json::Value,
+    #[serde(default)]
+    runtime: serde_json::Value,
+}
 
 #[derive(Deserialize)]
 struct Saved {
@@ -14,7 +23,7 @@ struct Saved {
 struct Run {
     preset: String,
     fresh: Fresh,
-    report: serde_json::Value,
+    report: SingleReport,
 }
 #[derive(Deserialize)]
 struct Fresh {
@@ -23,11 +32,6 @@ struct Fresh {
     gap_ms_p99: f64,
     gaps_over_25ms: u64,
     hitches: Option<u64>,
-}
-#[derive(Deserialize)]
-struct Report {
-    profile: Profile,
-    stats: Stats,
 }
 #[derive(Deserialize)]
 struct Profile {
@@ -44,9 +48,9 @@ struct Stats {
 
 impl Saved {
     fn page(self, stamp: u64) -> Option<ResultPage> {
-        let first = Report::deserialize(&self.runs[0].report).ok()?;
+        let first = &self.runs[0].report;
         let mut details = Vec::with_capacity(4);
-        let p = &first.profile;
+        let p = Profile::deserialize(&first.profile).ok()?;
         let fps = p.fps.clamp(1, 60);
         let cutoff = 1500. / fps as f64;
         let mut columns = std::array::from_fn(|_| Default::default());
@@ -57,12 +61,12 @@ impl Saved {
                 return None;
             }
             let f = &r.fresh;
-            let lost = r.report["summary"]["network_drop_percent"].as_f64()?;
+            let lost = r.report.summary["network_drop_percent"].as_f64()?;
             let mut detail = single(&r.report, stamp, ResultKind::Detail)?;
             detail.heading = format!(
                 "{}   ·   {}",
                 r.preset,
-                r.report["stats"]["captured_at"].as_str()?.replace('T', " ")
+                r.report.stats["captured_at"].as_str()?.replace('T', " ")
             );
             detail.notes[1] = format!(
                 "{}   ·   {:.1} fresh FPS   ·   {:.1} ms p99 gap",
@@ -92,7 +96,7 @@ impl Saved {
                 }
             }
         }
-        let stats = &first.stats;
+        let stats = Stats::deserialize(&first.stats).ok()?;
         let heading = format!(
             "{}   ·   {}",
             stats.captured_at.replace('T', " "),
@@ -153,11 +157,13 @@ impl Saved {
     }
 }
 
-fn single(report: &serde_json::Value, stamp: u64, kind: ResultKind) -> Option<ResultPage> {
-    let s = &report["stats"];
-    let summary = &report["summary"];
-    let profile = &report["profile"];
-    let runtime = &report["runtime"];
+fn single(report: &SingleReport, stamp: u64, kind: ResultKind) -> Option<ResultPage> {
+    let SingleReport {
+        stats: s,
+        summary,
+        profile,
+        runtime,
+    } = report;
     let fps = summary["rendered_fps_mean"].as_f64()?;
     let duration = summary["duration_seconds"].as_f64()?;
     let lost = summary["network_drop_percent"].as_f64()?;
@@ -288,7 +294,7 @@ fn read(
             continue;
         };
         if kind == ResultKind::Benchmark {
-            if let Ok(report) = serde_json::from_reader(BufReader::new(file)) {
+            if let Ok(report) = serde_json::from_reader(BufReader::with_capacity(65536, file)) {
                 if let Some(page) = single(&report, stamp, kind) {
                     return Ok(Some(page));
                 }
@@ -320,17 +326,17 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             let Some(samples) = self.model.benchmark.frozen() else {
                 return;
             };
-            Some((
-                samples,
-                self.benchmark_report(Default::default(), self.runtime.clone()),
-            ))
+            let Some((trace, report)) = self.capture.frozen.clone() else {
+                return;
+            };
+            Some((samples, trace, report))
         } else {
             None
         };
         let (tx, rx) = std::sync::mpsc::channel();
         match jobs::spawn(move || {
-            let page = if let Some((samples, mut report)) = run {
-                report.summary = samples.summarize();
+            let page = if let Some((samples, trace, mut report)) = run {
+                report.summary = trace.summarize(&samples);
                 single(&serde_json::from_str(&report.to_json())?, 0, kind)
             } else {
                 read(&home.join("benchmarks"), kind, current, direction)?

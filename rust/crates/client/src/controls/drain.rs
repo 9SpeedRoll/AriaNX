@@ -20,7 +20,7 @@ pub(super) struct Trial {
     restore: Option<Marker>,
     refill: Option<Marker>,
     status: &'static str,
-    #[cfg(feature = "switch-media")]
+    #[cfg(any(test, feature = "switch-media"))]
     gpu_columns: [&'static str; 20],
     pub(super) gpu: Vec<[i64; 20]>,
     pub(super) gpu_dropped: u32,
@@ -85,7 +85,7 @@ impl Trial {
             restore: None,
             refill: None,
             status: "insufficient_video",
-            #[cfg(feature = "switch-media")]
+            #[cfg(any(test, feature = "switch-media"))]
             gpu_columns: artemis_render::GPU_TRACE_COLUMNS,
             gpu: Vec::with_capacity(2304),
             gpu_dropped: 0,

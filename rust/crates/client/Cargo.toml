@@ -72,6 +72,7 @@ socket2 = { version = "0.6.7", features = ["all"] }
 
 [target.'cfg(not(target_os = "horizon"))'.dev-dependencies]
 artemis-playback = { path = "../playback" }
+artemis-render = { path = "../render" }
 aes = "0.9"
 x509-cert = "0.3"
 rsa = { version = "0.10", features = ["pkcs1v15"] }

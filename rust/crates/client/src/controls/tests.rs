@@ -1,5 +1,7 @@
 use super::*;
 #[cfg(not(target_os = "horizon"))]
+mod benchmark_fixture;
+#[cfg(not(target_os = "horizon"))]
 mod previews;
 use crate::control::Endpoint;
 use artemis_input::{self as input, Button::*};
@@ -1649,27 +1651,79 @@ fn confirmed_quit_is_only_an_intent_even_during_shutdown() {
 fn benchmark_samples_while_hidden_and_exports_both_files() {
     let mut s = Settings::default();
     s.global.show_performance_tab = true;
+    s.stream
+        .set_pacing_preset(artemis_settings::PacingPreset::Extreme);
     let mut r = Rig::new(s);
     let dir = std::env::temp_dir().join(format!("artemis-menu-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     r.menu.configure("App", &dir, (1280, 720));
+    let size = Size::new(1280, 720);
+    r.menu.renderer_opened(true, false, size, size);
+    r.menu.capture_queue(3, Default::default());
+    assert_eq!(r.menu.trace_pump(), None);
     r.open();
     r.menu.model.select_tab(Page::Performance);
     r.activate(Action::StartBenchmark);
-    std::sync::Arc::get_mut(&mut r.menu.network.rows)
-        .unwrap()
-        .push([
-            42, 9000, 500, 101, 199, 209, 6, 1, 4, 40, 115, 5, 0, 25, 1392, 0,
-        ]);
-    r.menu.network.dropped = 2;
+    assert_eq!(r.menu.trace_pump(), Some(true));
+    assert!(r.menu.passive_recording());
+    assert!(!r.menu.drain_active());
+    r.menu.capture_route(Some("Direct USB"));
+    r.menu.capture.active.as_mut().unwrap().network.rows.push([
+        42, 9000, 500, 101, 199, 209, 6, 1, 4, 40, 115, 5, 0, 25, 1392, 0,
+    ]);
+    r.menu.capture.active.as_mut().unwrap().network.dropped = 2;
     r.press(B);
     let mut snapshot = StreamSnapshot::default();
     snapshot.pipeline.first_present = Some(Duration::ZERO);
+    snapshot.queue.pacing = Some(r.menu.effective_pacing());
     for now in [0, 250] {
-        r.menu.observe(now, &snapshot, &RuntimeMetadata::default());
+        r.menu.observe(
+            now,
+            &snapshot,
+            &RuntimeMetadata::switch(bench::OperationMode::Handheld),
+        );
     }
+    // Decode two pictures after the last metrics tick. Only one is selected.
+    let mut decoded = [0; bench::DECODE_COLUMNS.len()];
+    decoded[..7].copy_from_slice(&[42, 101, 209, 10000, 13000, 0, 11000]);
+    r.menu.capture_decoded().unwrap().push(decoded);
+    r.menu
+        .capture_decoded()
+        .unwrap()
+        .push([43; bench::DECODE_COLUMNS.len()]);
+    r.menu.capture_present(
+        [42, 10000, 13000, 14000, 15000, 1500, 30, 100, 0],
+        true,
+        None,
+        Some(20),
+        &artemis_video::stats::PassTimes {
+            gpu_us: Some(4000),
+            ..Default::default()
+        },
+    );
+    let mut gpu = [0; 20];
+    gpu[..3].copy_from_slice(&[1, 42, 1]);
+    gpu[14..16].copy_from_slice(&[900, 1400]);
+    gpu[19] = 2;
+    assert!(r.menu.capture_gpu(gpu).is_none());
+    gpu[..3].copy_from_slice(&[2, 42, 2]);
+    r.menu.capture_gpu(gpu); // Retained redraw, never a fresh presentation.
+    r.menu
+        .capture_phase(true, Some(crate::phase::Message::Release));
+    r.now += 300;
     r.reopen(Page::Performance);
     r.activate(Action::StopBenchmark);
+    assert_eq!(r.menu.trace_pump(), None);
+    assert!(r.menu.capture_decoded().is_none());
+    // Post-stop edits and measurements must not relabel the saved run.
+    r.menu
+        .renderer_opened(false, true, size, Size::new(1920, 1080));
+    r.menu.observe(
+        500,
+        &snapshot,
+        &RuntimeMetadata::switch(bench::OperationMode::Docked),
+    );
+    r.menu.capture_gpu([99; 20]);
     r.activate(Action::ViewBenchmark);
     r.wait_job();
     let result = r.menu.model.results.as_ref().unwrap();
@@ -1696,7 +1750,43 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
         serde_json::json!([[42, 9000, 500, 101, 199, 209, 6, 1, 4, 40, 115, 5, 0, 25, 1392, 0]])
     );
     assert_eq!(data["network_dropped_rows"], 2);
+    assert!(data.get("runs").is_none() && data.get("drain").is_none());
+    assert_eq!(data["runtime"]["operation_mode"], "handheld");
+    assert_eq!(data["preset"], "Extreme");
+    assert_eq!(data["route_sample"], "Direct USB");
+    assert_eq!(data["triple_buffer"], true);
+    assert_eq!(data["buffer_count"], 3);
+    assert_eq!(data["swap_interval"], 0);
+    assert_eq!(data["queue_settings"]["frames_queue_size"], 3);
+    assert_eq!(data["presentation_modes"][0]["display"]["renderer_id"], 1);
+    assert_eq!(
+        data["decoded_columns"],
+        serde_json::json!(bench::DECODE_COLUMNS)
+    );
+    assert_eq!(
+        data["gpu_columns"],
+        serde_json::json!(artemis_render::GPU_TRACE_COLUMNS)
+    );
+    assert_eq!(data["decoded"].as_array().unwrap().len(), 2);
+    assert_eq!(data["decoded"][0], serde_json::json!(decoded));
+    assert_eq!(
+        data["presented"],
+        serde_json::json!([[42, 10000, 13000, 14000, 15000, 1500, 30, 100, 0]])
+    );
+    assert_eq!(data["graphics"].as_array().unwrap().len(), 1);
+    assert_eq!(data["graphics"][0][3], 4000);
+    assert_eq!(data["gpu"].as_array().unwrap().len(), 2);
+    assert_eq!(data["gpu"][0][1], 42);
+    assert_eq!(data["gpu"][0][14], 900);
+    assert_eq!(data["gpu"][1][2], 2);
+    assert_eq!(data["gpu_fifo_dropped_rows"], 2);
+    assert_eq!(data["fresh"]["gpu_retired"], 1);
+    assert_eq!(data["fresh"]["gpu_timed"], 1);
+    assert_eq!(data["phase_lock"]["releases_queued"], 1);
+    assert_eq!(data["fresh"]["pipeline_ms_median"], 5.0);
+    assert_eq!(data["presented_dropped_rows"], 0);
     r.activate(Action::ResetBenchmark);
+    assert!(r.menu.capture.frozen.is_none());
     r.activate(Action::BenchmarkHistory);
     r.wait_job();
     let saved = r.menu.model.results.as_ref().unwrap();
@@ -1709,6 +1799,109 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     }
     std::fs::remove_dir(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
+    use artemis_settings::PacingPreset;
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    settings.stream.set_pacing_preset(PacingPreset::Extreme);
+    let mut r = Rig::new(settings);
+    let size = Size::new(1280, 720);
+    r.menu.renderer_opened(true, false, size, size);
+    r.open();
+    r.menu.model.select_tab(Page::Performance);
+    r.activate(Action::StartBenchmark);
+    let start = r.now;
+    let mut snapshot = StreamSnapshot::default();
+    snapshot.pipeline.first_present = Some(Duration::ZERO);
+    snapshot.delivery = Some(Default::default());
+    snapshot.queue.pacing = Some(r.menu.effective_pacing());
+    r.menu.observe(start, &snapshot, &Default::default());
+    assert_eq!(r.menu.trace_pump(), Some(true));
+    r.menu.capture_present(
+        [1, 0, 0, 0, 1000, 0, 0, 0, 0],
+        true,
+        None,
+        None,
+        &Default::default(),
+    );
+    r.menu.model.select_tab(Page::Options);
+    r.activate(Action::LowLatency);
+    assert_eq!(r.menu.effective_preset(), PacingPreset::LowLatency);
+    assert_eq!(r.menu.trace_pump(), Some(false));
+    r.menu.capture_present(
+        [2, 0, 0, 0, 31000, 0, 0, 0, 1],
+        true,
+        None,
+        None,
+        &Default::default(),
+    );
+    r.menu
+        .renderer_opened(true, true, size, Size::new(1920, 1080));
+    for _ in 0..3 {
+        r.activate(Action::LowLatency);
+    }
+    assert_eq!(r.menu.effective_preset(), PacingPreset::Extreme);
+    assert_eq!(r.menu.trace_pump(), Some(false));
+    r.menu.model.select_tab(Page::Performance);
+    // Summary samples span an hour. The trace retains a 16,384-frame
+    // prefix, including an unknown ID and a deliberate stall above 25 ms.
+    for step in 1..=14_401 {
+        r.menu
+            .observe(start + step * 250, &snapshot, &Default::default());
+    }
+    for i in 0..16_386 {
+        let mut row = [0; bench::DECODE_COLUMNS.len()];
+        row[0] = if i == 0 { -1 } else { i + 2 };
+        r.menu.capture_decoded().unwrap().push(row);
+        let us = 32000 + i * 16667;
+        r.menu.capture_present(
+            [row[0], us - 1000, us - 500, us - 250, us, 0, 0, 0, 0],
+            false,
+            None,
+            None,
+            &Default::default(),
+        );
+        let mut gpu = [0; 20];
+        gpu[..3].copy_from_slice(&[i + 1, row[0], 1]);
+        r.menu.capture_gpu(gpu);
+    }
+    r.now = start + 14_402 * 250;
+    r.activate(Action::StopBenchmark);
+    let (trace, mut report) = r.menu.capture.frozen.clone().unwrap();
+    let samples = r.menu.model.benchmark.frozen().unwrap();
+    r.activate(Action::StartBenchmark);
+    assert_eq!(r.menu.trace_pump(), Some(true));
+    assert!(r.menu.capture_decoded().unwrap().rows().is_empty());
+    assert!(r.menu.capture.frozen.is_none());
+    report.summary = trace.summarize(&samples);
+    assert_eq!(report.summary.sample_count, 14_400);
+    assert_eq!(report.summary.cadence.unwrap().pacing, None);
+    let mut json = br#"{"test":true"#.to_vec();
+    trace.write_run(&mut json, &report).unwrap();
+    json.push(b'}');
+    let data: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(data["preset"], "Mixed or unknown");
+    let modes = &data["presentation_modes"];
+    assert_eq!(modes[1]["preset"], "Low Latency");
+    assert_eq!(modes[1]["first_presented"], 1);
+    assert_eq!(modes[2]["first_presented"], 2);
+    assert_eq!(modes[2]["display"]["operation_mode"], "docked");
+    assert_eq!(modes[2]["display"]["renderer_id"], 2);
+    assert_eq!(modes[3]["preset"], "Extreme");
+    assert_eq!(data["summary_dropped_samples"], 2);
+    assert_eq!(data["presented_dropped_rows"], 4);
+    assert_eq!(data["decoded_dropped_rows"], 2);
+    assert_eq!(data["gpu_dropped_rows"], 2);
+    for table in ["presented", "decoded", "graphics", "gpu"] {
+        assert_eq!(data[table].as_array().unwrap().len(), 16_384);
+    }
+    assert_eq!(data["presented"][2][0], -1);
+    assert_eq!(data["fresh"]["hitches"], 1);
+    assert_eq!(data["fresh"]["menu_frames"], 1);
+    assert_eq!(data["fresh"]["gap_ms_max"], 30.);
 }
 
 #[test]
@@ -1812,7 +2005,7 @@ fn recovery_test_preserves_the_profile_and_attempts_only_during_hold() {
                     rig.menu.recovery_result([id, t, 300, budget.into(), id, 3]);
                     assert_eq!(rig.menu.recovery_budget(), None);
                 }
-                rig.menu.comparison_present(
+                rig.menu.capture_present(
                     [id, t - 12_000, t - 8500, t, t + 300, 100, 200, 200, 0],
                     false,
                     None,
@@ -1830,7 +2023,7 @@ fn recovery_test_preserves_the_profile_and_attempts_only_during_hold() {
                     g[16] = g[8] - 30;
                     g[17] = g[8] * 32;
                     g[18] = g[8] + 30;
-                    rig.menu.drain_gpu(g);
+                    rig.menu.capture_gpu(g);
                 }
                 assert!(rig.menu.drain_repeat().is_none());
             }
@@ -1927,7 +2120,7 @@ fn drain_test_exports_paired_trials_and_restores_after_cancel_or_completion() {
                 }) {
                     continue;
                 }
-                rig.menu.comparison_present(
+                rig.menu.capture_present(
                     [id, t - 10000, t - 6500, t, t + 300, 150, 9000, 240, 0],
                     false,
                     None,
@@ -1938,7 +2131,7 @@ fn drain_test_exports_paired_trials_and_restores_after_cancel_or_completion() {
                     assert_eq!(repeat, drain::Repeat::Refill);
                     rig.menu.drain_repeated(repeat);
                 }
-                rig.menu.drain_gpu([id; 20]);
+                rig.menu.capture_gpu([id; 20]);
             }
         }
         s.queue.pacing = Some(rig.menu.effective_pacing());
@@ -1985,6 +2178,8 @@ fn drain_test_exports_paired_trials_and_restores_after_cancel_or_completion() {
         assert_eq!(rows.len(), 2100 - usize::from(skipped));
         let trial = &run["drain"];
         assert_eq!(trial["version"], 3);
+        assert_eq!(trial["gpu_columns"], data["gpu_columns"]);
+        assert!(run.get("gpu").is_none());
         assert_eq!(trial["gpu"].as_array().unwrap().len(), rows.len());
         assert!(trial["restore"].is_null());
         assert_eq!(trial["refill"]["submitted"], skipped);
@@ -2017,6 +2212,8 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
             .as_nanos()
     ));
     r.menu.configure("App", &dir, (1280, 720));
+    r.menu
+        .renderer_opened(false, true, Size::new(960, 540), Size::new(1920, 1080));
     let original = r.menu.effective_pacing();
     r.open();
     r.menu.model.select_tab(Page::Performance);
@@ -2039,10 +2236,16 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
             )
         );
         s.queue.pacing = Some(mode);
-        if let Some(trace) = r.menu.comparison_decoded() {
+        let tracing = r.menu.trace_pump();
+        assert_eq!(tracing.is_some(), r.menu.passive_recording());
+        if let Some(trace) = r.menu.capture_decoded() {
+            assert_eq!(tracing, Some(step % 140 == 21));
             trace.push([step as i64; bench::DECODE_COLUMNS.len()]);
+            let mut gpu = [0; 20];
+            gpu[..3].copy_from_slice(&[step as i64, step as i64, 1]);
+            r.menu.capture_gpu(gpu);
             if mode == artemis_video::pacing::Pacing::Extreme {
-                r.menu.comparison_phase(
+                r.menu.capture_phase(
                     true,
                     Some(crate::phase::Message::Report {
                         samples: 30,
@@ -2052,7 +2255,7 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
                 );
             }
             let sampled = step % 2 == 0;
-            r.menu.comparison_present(
+            r.menu.capture_present(
                 [step as i64; 9],
                 !sampled,
                 match step % 3 {
@@ -2105,6 +2308,10 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
     let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let runs = data["runs"].as_array().unwrap();
     assert_eq!(runs.len(), 4);
+    assert_eq!(data["triple_buffer"], false);
+    assert_eq!(data["buffer_count"], 2);
+    assert_eq!(data["swap_interval"], 1);
+    assert_eq!(data["swap_interval_source"], "default");
     assert_eq!(
         data["decoded_columns"],
         serde_json::json!(bench::DECODE_COLUMNS)
@@ -2143,6 +2350,10 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
             bench::DECODE_COLUMNS.len()
         );
         assert_eq!(run["presented"].as_array().unwrap().len(), 120);
+        assert_eq!(run["presentation_modes"][0]["preset"], mode.label());
+        assert_eq!(run["gpu"].as_array().unwrap().len(), 120);
+        assert_eq!(run["gpu"][0][1], run["presented"][0][0]);
+        assert!(run.get("drain").is_none());
         if mode.label() == "Extreme" {
             assert_eq!(run["phase_lock"]["reports_queued"], 120);
             assert_eq!(run["phase_lock"]["last_lead_ns"], -500_000);

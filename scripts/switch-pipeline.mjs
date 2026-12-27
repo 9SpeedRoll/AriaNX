@@ -1,7 +1,8 @@
-// node scripts/switch-pipeline.mjs pacing_1.json [pacing_2.json ...]
+// node scripts/switch-pipeline.mjs pacing_1.json [benchmark_2.json ...]
 // Compare durations within each clock domain. Transport and owner epochs differ.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const limit = 25_000;
 const pairs = (rows, fn) => rows.slice(1).map((b, i) => fn(rows[i], b));
@@ -18,7 +19,8 @@ function summary(us) {
 }
 
 function trace(columns, rows, fields) {
-  assert(Array.isArray(rows) && rows.length >= 2, 'Missing or short trace');
+  assert(Array.isArray(columns) && Array.isArray(rows) && rows.length >= 2,
+    'Incomplete pipeline trace. Record at least two frames with all three timing logs.');
   const indices = fields.split(' ').map(name => columns.indexOf(name));
   assert(indices.every(i => i >= 0) && new Set(columns).size === columns.length, 'Invalid columns');
   let last = -1;
@@ -33,10 +35,23 @@ function trace(columns, rows, fields) {
 }
 
 function audit(data, run, replay) {
-  const { fps, bitrate_kbps: kbps } = run.report.profile;
+  const manual = data.runs === undefined;
+  const { fps, bitrate_kbps: kbps } = (manual ? data : run.report).profile;
   assert(fps === 60 && Number.isSafeInteger(kbps) && kbps > 0, 'Expected a 60 fps profile');
-  assert(['Extreme', 'Low Latency', 'Balanced', 'Smooth'].includes(run.preset), 'Unknown preset');
-  assert(run.network_dropped_rows === 0, 'Need a complete network trace');
+  // Older comparisons have only the network recorder's loss count.
+  for (const stage of ['network', 'decoded', 'presented', 'mode']) {
+    const dropped = run[`${stage}_dropped_rows`];
+    if (stage !== 'network' && !manual && !data.trace_version && dropped === undefined) continue;
+    assert(dropped === 0, `Incomplete ${stage} trace. Record a shorter run without recorder drops.`);
+  }
+  const modes = run.presentation_modes;
+  if (manual || data.trace_version || modes !== undefined) {
+    assert(Array.isArray(modes) && modes.length, 'Missing presentation modes. Record a new benchmark.');
+    assert(modes.length === 1 && modes[0].preset === run.preset,
+      'Mixed presentation modes. Keep one preset and display mode throughout the run.');
+  }
+  assert(['Extreme', 'Low Latency', 'Balanced', 'Smooth'].includes(run.preset),
+    'Mixed or unknown preset. Record with one pacing preset.');
   const network = trace(data.network_columns, run.network_frames,
     'frame rtp_timestamp first_packet_us last_packet_us assembled_us repaired_packets')
     .map(([id, rtp, first, last, assembled, repairs]) => ({ id, rtp, first, last, assembled, repairs }));
@@ -182,39 +197,49 @@ function audit(data, run, replay) {
   };
 }
 
-const paths = process.argv.slice(2);
-const replay = paths[0] === '--replay';
-if (replay) paths.shift();
-if (!paths.length || (replay && paths.length !== 1)) {
-  console.error('Usage: node scripts/switch-pipeline.mjs [--replay] pacing_1.json [pacing_2.json ...]');
-  process.exit(1);
-}
-if (!replay) {
-  console.log('Mean/p99 ms or counts. Each preset is a separate recording. Submission here means the timestamp after Present returns. Panel scanout is unmeasured.');
-  console.log('Approximate first packet time assumes zero assembly-to-handoff delay. Absolute offset is unknown.');
-  console.log('Decode includes queueing and worker scheduling. Acquire, fence and present can overlap the listed stages.');
-  console.log('Gap deadline = previous submission +25 ms. The next submitted picture may skip other decoded pictures.');
-  console.log('Matched = menu closed and all three logs present. Steady = adjacent matched IDs, 16–17.4 ms RTP and both assembly and submission intervals <=25 ms.');
-  console.log('After gap = matched picture ending a >25 ms submission interval with menu closed at both ends.');
-}
-for (const [i, path] of paths.entries()) {
-  try {
-    const data = JSON.parse(readFileSync(path, 'utf8'));
-    assert(data.runs?.length, 'Expected a pacing comparison');
-    const rows = replay ? ['PIPELINE'] : null;
-    const columns = data.runs.map(run => audit(data, run, rows));
-    if (rows) {
-      console.log(rows.join('\n'));
-      continue;
-    }
-    console.log(`\n| Capture ${i + 1} | ${data.runs.map(r => r.preset).join(' | ')} |`);
-    console.log(`|---|${'---:|'.repeat(columns.length)}`);
-    for (const label of Object.keys(columns[0])) {
-      console.log(`| ${label} | ${columns.map(c => c[label]).join(' | ')} |`);
-    }
-  } catch (error) {
-    const reason = error instanceof assert.AssertionError ? error.message : 'Check the file and comparison format.';
-    console.error(`Capture ${i + 1} failed. ${reason}`);
-    process.exitCode = 1;
+export function report(data, replay = false, ordinal = 1) {
+  const runs = data.runs === undefined ? [data] : data.runs;
+  assert(Array.isArray(runs) && runs.length, 'Expected a pacing comparison or a single benchmark');
+  if (data.runs === undefined && !data.decoded && !data.presented) {
+    assert.fail('Network-only benchmark. Record a new benchmark with per-frame timing or use Compare all 4.');
   }
+  const rows = replay ? ['PIPELINE'] : null;
+  const columns = runs.map(run => audit(data, run, rows));
+  if (rows) return rows.join('\n');
+  return [
+    `| Capture ${ordinal} | ${runs.map(r => r.preset).join(' | ')} |`,
+    `|---|${'---:|'.repeat(columns.length)}`,
+    ...Object.keys(columns[0]).map(label => `| ${label} | ${columns.map(c => c[label]).join(' | ')} |`),
+  ].join('\n');
+}
+
+function main(paths) {
+  const replay = paths[0] === '--replay';
+  if (replay) paths.shift();
+  if (!paths.length || (replay && paths.length !== 1)) {
+    console.error('Usage: node scripts/switch-pipeline.mjs [--replay] pacing.json [benchmark.json ...]');
+    process.exit(1);
+  }
+  if (!replay) {
+    console.log('Mean/p99 ms or counts. Each preset is a separate recording. Submission here means the timestamp after Present returns. Panel scanout is unmeasured.');
+    console.log('Approximate first packet time assumes zero assembly-to-handoff delay. Absolute offset is unknown.');
+    console.log('Decode includes queueing and worker scheduling. Acquire, fence and present can overlap the listed stages.');
+    console.log('Gap deadline = previous submission +25 ms. The next submitted picture may skip other decoded pictures.');
+    console.log('Matched = menu closed and all three logs present. Steady = adjacent matched IDs, 16–17.4 ms RTP and both assembly and submission intervals <=25 ms.');
+    console.log('After gap = matched picture ending a >25 ms submission interval with menu closed at both ends.');
+  }
+  for (const [i, path] of paths.entries()) {
+    try {
+      const data = JSON.parse(readFileSync(path, 'utf8'));
+      console.log((replay ? '' : '\n') + report(data, replay, i + 1));
+    } catch (error) {
+      const reason = error instanceof assert.AssertionError ? error.message : 'Check the file and capture format.';
+      console.error(`Capture ${i + 1} failed. ${reason}`);
+      process.exitCode = 1;
+    }
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2));
 }

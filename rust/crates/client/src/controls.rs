@@ -42,13 +42,12 @@ use std::{
 };
 
 mod comparison;
-#[cfg(all(target_os = "horizon", feature = "switch-media"))]
-pub(crate) use comparison::note_triple_buffer;
 pub(crate) mod drain;
 mod history;
 mod jobs;
 mod keyboard;
 mod network;
+mod trace;
 mod view;
 use jobs::Job;
 #[cfg(test)]
@@ -108,7 +107,7 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     wait_neutral: bool,
     outcome: Outcome,
     view: view::View,
-    network: network::Capture,
+    capture: trace::Session,
     comparison: Option<comparison::Comparison>,
     worker: Option<(Job, JoinHandle<Result<String>>)>,
     home: Option<PathBuf>,
@@ -168,7 +167,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             outcome: Outcome::Continue,
             view: Default::default(),
             decoded_video: None,
-            network: Default::default(),
+            capture: Default::default(),
             comparison: None,
             worker: None,
             home: None,
@@ -334,8 +333,16 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         link: bench::Link,
     ) {
         self.decoded_video = snapshot.decoded_video;
-        self.network.drain(false);
-        self.model.benchmark.tick(now, Some(snapshot));
+        if let Some(trace) = &mut self.capture.active {
+            trace.network.drain(false);
+            // Four samples per second for up to an hour. Long recordings
+            // retain their prefix and report the omitted samples explicitly.
+            if self.model.benchmark.sample_count() < 14_400 {
+                self.model.benchmark.tick(now, Some(snapshot));
+            } else if snapshot.pipeline.first_present.is_some() {
+                trace.summary_dropped_samples += 1;
+            }
+        }
         if self.comparison.is_some() {
             self.advance_comparison(now, snapshot, runtime);
         }
@@ -652,7 +659,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         now: u64,
     ) {
         // Start/stop actions change the model even when no effects are emitted.
-        self.network.sync(self.model.benchmark.running(), 16384);
+        self.sync_benchmark(now);
         for effect in effects {
             match effect {
                 Effect::ReleaseInput => {

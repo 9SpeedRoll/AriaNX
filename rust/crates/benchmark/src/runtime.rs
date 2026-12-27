@@ -28,6 +28,34 @@ pub const DECODE_COLUMNS: [&str; 15] = [
 ];
 pub type DecodeRow = [i64; DECODE_COLUMNS.len()];
 
+/// Owned by a single capture. Lend the allocation to the playback owner for
+/// one pump so even a Stop between telemetry ticks includes the last batch.
+#[derive(Default)]
+pub struct DecodeTrace {
+    rows: Vec<DecodeRow>,
+    pub dropped: u64,
+}
+
+impl DecodeTrace {
+    pub fn new(limit: usize) -> Self {
+        let mut trace = Self::default();
+        let _ = trace.rows.try_reserve_exact(limit);
+        trace
+    }
+
+    pub fn push(&mut self, row: DecodeRow) {
+        if self.rows.len() < self.rows.capacity() {
+            self.rows.push(row);
+        } else {
+            self.dropped += 1;
+        }
+    }
+
+    pub fn rows(&self) -> &[DecodeRow] {
+        &self.rows
+    }
+}
+
 /// Last decoded picture before scaling, paired with its negotiated codec.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DecodedVideo {

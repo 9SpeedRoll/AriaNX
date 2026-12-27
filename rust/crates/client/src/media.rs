@@ -120,6 +120,14 @@ impl Video {
     ) -> Result<Progress> {
         let drain = menu.drain_active();
         let recording = drain && menu.drain_recording();
+        // Tag submissions in every measured window. Only the explicit drain
+        // and recovery diagnostics may change what is drawn or when.
+        let trace = menu.trace_pump();
+        if trace == Some(true) {
+            if let Some((display, _, _)) = &mut self.display {
+                display.begin_gpu_trace();
+            }
+        }
         let steering = recording && menu.steering_active() && !menu.visible();
         if !steering {
             self.release_steering();
@@ -131,12 +139,11 @@ impl Video {
             self.hud.diagnostic_boundary();
             self.recording_drain = recording;
         }
-        if drain {
-            // Pop only completed records. During warm-up discard the preceding
-            // trial's last retirements rather than attaching them to a new arm.
+        if recording {
+            // Steering needs the last completed submissions before selection.
             if let Some((display, _, _)) = &self.display {
                 while let Some(row) = display.take_gpu_trace() {
-                    let message = menu.drain_gpu(row);
+                    let message = menu.capture_gpu(row);
                     if steering {
                         // On an incompatible host the same timing evidence is
                         // recorded in shadow mode. Never send unnegotiated data.
@@ -147,7 +154,7 @@ impl Video {
                             self.diagnostic_steering =
                                 matches!(m, crate::phase::Message::Report { .. });
                         }
-                        menu.comparison_phase(supported, queued);
+                        menu.capture_phase(supported, queued);
                     }
                 }
             }
@@ -201,43 +208,45 @@ impl Video {
                 self.player.arm_recovery_until(old, us, minimum, limit);
             }
         }
-        let result =
-            self.player
-                .pump_gameplay_with_post(previous, early_post, |frame, fence_only| {
-                    // Don't start potentially blocking display work just before a
-                    // controller read. Leave the refresh slot open until that read.
-                    if let Some(deadline) = input_due.filter(|t| {
-                        t.saturating_duration_since(Instant::now()) <= Duration::from_micros(750)
-                    }) {
-                        defer = Some(deadline);
-                        return false;
-                    }
-                    let Some((display, size, current)) = self.display.as_mut() else {
-                        return true;
-                    };
-                    if *current != output
-                        || *size != Size::new(frame.width() as i32, frame.height() as i32)
-                    {
-                        return true;
-                    }
-                    interrupted = before_present(lane.applet(crate::lifecycle::poll), || {
-                        connection.can_present()
-                    });
-                    if interrupted.is_some() {
-                        return false;
-                    }
-                    draw_start = self.measure.then(Instant::now);
-                    self.watch.mark(Step::Prepare);
-                    prepared = !fence_only;
-                    failed = if fence_only {
-                        display.retire_post()
-                    } else {
-                        display
-                            .prepare_for_selection(cfg!(feature = "switch-gpu-overlap"), early_post)
-                    }
-                    .is_err();
-                    !failed
+        let result = self.player.pump_traced(
+            previous,
+            early_post,
+            menu.capture_decoded(),
+            |frame, fence_only| {
+                // Don't start potentially blocking display work just before a
+                // controller read. Leave the refresh slot open until that read.
+                if let Some(deadline) = input_due.filter(|t| {
+                    t.saturating_duration_since(Instant::now()) <= Duration::from_micros(750)
+                }) {
+                    defer = Some(deadline);
+                    return false;
+                }
+                let Some((display, size, current)) = self.display.as_mut() else {
+                    return true;
+                };
+                if *current != output
+                    || *size != Size::new(frame.width() as i32, frame.height() as i32)
+                {
+                    return true;
+                }
+                interrupted = before_present(lane.applet(crate::lifecycle::poll), || {
+                    connection.can_present()
                 });
+                if interrupted.is_some() {
+                    return false;
+                }
+                draw_start = self.measure.then(Instant::now);
+                self.watch.mark(Step::Prepare);
+                prepared = !fence_only;
+                failed = if fence_only {
+                    display.retire_post()
+                } else {
+                    display.prepare_for_selection(cfg!(feature = "switch-gpu-overlap"), early_post)
+                }
+                .is_err();
+                !failed
+            },
+        );
         if recovery.is_some() {
             if let Some(row) = self.player.take_recovery() {
                 menu.recovery_result(row);
@@ -321,10 +330,15 @@ impl Video {
                 self.last_view = None;
                 self.virtual_controls.reset(&mut self.layer);
                 self.hud.reset();
-                crate::controls::note_triple_buffer(self.triple_buffer);
                 let renderer =
                     Renderer::open_buffered(size, output == Mode::Docked, self.triple_buffer)
                         .map_err(|_| "Cannot open video display")?;
+                menu.renderer_opened(
+                    self.triple_buffer,
+                    output == Mode::Docked,
+                    size,
+                    screen(output),
+                );
                 self.display = Some((renderer, size, output));
             }
         } else if !matches!(&self.display, Some((_, _, current)) if *current == output) {
@@ -421,7 +435,7 @@ impl Video {
         let Some(picture) = picture else {
             // A local repaint never counts as fresh video or delays IDR recovery.
             self.watch.mark(Step::Present);
-            if recording {
+            if trace.is_some() {
                 display.trace_submission(-1, 4);
             }
             return match display.present_overlay(&|| !connection.can_present()) {
@@ -440,7 +454,7 @@ impl Video {
         let generation = picture.generation;
         display.set_filters(view.filters);
         self.watch.mark(Step::Present);
-        if recording {
+        if trace.is_some() {
             display.trace_submission(
                 picture
                     .decoded
@@ -466,7 +480,7 @@ impl Video {
             }
             if let Some(reason) = check() {
                 // No software submission will consume the pending fallback tag.
-                if recording {
+                if trace.is_some() {
                     display.trace_submission(0, 0);
                 }
                 return Ok(Progress::Interrupted(reason));
@@ -537,26 +551,28 @@ impl Video {
                 crate::phase::publish(message);
             }
             if !steering {
-                menu.comparison_phase(self.phase_offered, message);
+                menu.capture_phase(self.phase_offered, message);
             }
         }
-        menu.comparison_present(
-            [
-                next.decoded.transport.map_or(-1, |u| i64::from(u.number)),
-                next.decoded.timing.network_complete.as_micros() as i64,
-                next.decoded.timing.decode_done.as_micros() as i64,
-                next.selected.as_micros() as i64,
-                at.as_micros() as i64,
-                t.acquire_us as i64,
-                t.fence_us as i64,
-                t.present_us as i64,
-                i64::from(menu.visible()),
-            ],
-            t.direct,
-            upload_pixels,
-            t.gpu_submit_us,
-            &t.passes,
-        );
+        if trace.is_some() {
+            menu.capture_present(
+                [
+                    next.decoded.transport.map_or(-1, |u| i64::from(u.number)),
+                    next.decoded.timing.network_complete.as_micros() as i64,
+                    next.decoded.timing.decode_done.as_micros() as i64,
+                    next.selected.as_micros() as i64,
+                    at.as_micros() as i64,
+                    t.acquire_us as i64,
+                    t.fence_us as i64,
+                    t.present_us as i64,
+                    i64::from(menu.visible()),
+                ],
+                t.direct,
+                upload_pixels,
+                t.gpu_submit_us,
+                &t.passes,
+            );
+        }
         self.hud.fresh(
             at,
             next.decoded.transport,
@@ -760,9 +776,10 @@ pub fn play(
         screen: screen_size,
         controllers: pads.sample(0).controllers,
     };
-    let (renderer, receiver) =
-        artemis_playback::switch_channel(profile.frames_queue_size.clamp(1, 16) as usize)
-            .ok_or("Invalid video queue length")?;
+    let queue_size = profile.frames_queue_size.clamp(1, 16);
+    menu.capture_queue(queue_size, tuning);
+    let (renderer, receiver) = artemis_playback::switch_channel(queue_size as usize)
+        .ok_or("Invalid video queue length")?;
     let renderer = renderer.with_slice_threads(profile.request_slice_threads());
     let diagnostic_log = logging.filter(|l| !input_only && l.enabled());
     let measuring = diagnostic_log.is_some();
@@ -1218,7 +1235,6 @@ pub fn play(
                     Mode::Handheld => OperationMode::Handheld,
                     Mode::Docked => OperationMode::Docked,
                 };
-                video.player.comparison_trace(menu.comparison_decoded());
                 menu.capture_route(video.hud.route.as_deref());
                 menu.observe_with_link(
                     now,
@@ -1228,8 +1244,6 @@ pub fn play(
                         .device
                         .map_or(artemis_benchmark::Link::Unknown, |d| d.link),
                 );
-                // Arm the trace on the same tick as the first measured sample.
-                video.player.comparison_trace(menu.comparison_decoded());
                 if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
                     if let Some(mut slot) = cpu_label.as_ref().and_then(|v| v.try_lock().ok()) {
                         video.hud.cpu_line = slot.take();
@@ -1314,6 +1328,15 @@ pub fn play(
             let reclaimed = lane.claim();
             let sampled = reclaimed.report.count > 0;
             drop(reclaimed);
+            // Drain passive measurements before the next input can stop the
+            // recording. Never retire a slot just to obtain its timestamps.
+            if menu.passive_recording() {
+                if let Some((display, _, _)) = &video.display {
+                    while let Some(row) = display.take_gpu_trace() {
+                        menu.capture_gpu(row);
+                    }
+                }
+            }
             match progress {
                 Progress::Interrupted(FrameStop::Exit) => break Ok(End::Exit),
                 Progress::Interrupted(FrameStop::Disconnect) => {

@@ -1,0 +1,510 @@
+//! One capture per measured window. The owner appends to preallocated
+//! storage. Stop transfers ownership, leaving all sorting and I/O to a worker.
+use super::*;
+use artemis_settings::PacingPreset;
+use serde::Serialize;
+use std::{
+    io::{self, BufWriter, Write},
+    sync::Arc,
+};
+
+const MANUAL_ROWS: usize = 16_384;
+const PRESENTED_COLUMNS: [&str; 9] = [
+    "frame",
+    "assembled_us",
+    "decoded_us",
+    "selected_us",
+    "presented_us",
+    "acquire_us",
+    "fence_us",
+    "present_us",
+    "menu_open",
+];
+// One row per fresh presentation, in the same order as "presented".
+// Retired counters describe previous work, never the current picture.
+const GRAPHICS_COLUMNS: [&str; 14] = [
+    "direct",
+    "overlay_upload_pixels",
+    "cpu_submit_us",
+    "retired_gpu_us",
+    "retired_post_us",
+    "retired_upscale_us",
+    "retired_sharpen_us",
+    "retired_dither_us",
+    "show_fps",
+    "debug",
+    "logs",
+    "upscaling_mode",
+    "rcas",
+    "dithering",
+];
+
+#[derive(Default)]
+pub(super) struct Session {
+    pub active: Option<Trace>,
+    pub frozen: Option<(Arc<Trace>, bench::Report)>,
+    display: Option<Display>,
+    queue: Option<QueueSettings>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct QueueSettings {
+    frames_queue_size: i32,
+    jitter_buffer: bool,
+    spike_buffer: bool,
+    gradual_release: bool,
+    preallocate_frames: bool,
+}
+
+#[derive(Clone, Copy, Serialize, PartialEq)]
+struct Display {
+    renderer_id: u32,
+    operation_mode: &'static str,
+    source_size: [i32; 2],
+    output_size: [i32; 2],
+    triple_buffer: bool,
+    buffer_count: u8,
+    swap_interval: u8,
+    swap_interval_source: &'static str,
+}
+
+#[derive(Serialize)]
+struct Mode {
+    first_presented: usize,
+    first_decoded: usize,
+    first_gpu: usize,
+    preset: &'static str,
+    display: Option<Display>,
+}
+
+#[derive(Default)]
+pub(super) struct Trace {
+    pub drain: Option<drain::Trial>,
+    pub network: network::Capture,
+    pub decoded: bench::DecodeTrace,
+    pub presented: Vec<[i64; 9]>,
+    graphics: Vec<[i32; GRAPHICS_COLUMNS.len()]>,
+    gpu: Vec<[i64; 20]>,
+    gpu_dropped: u64,
+    gpu_fifo_dropped: u64,
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    last_fifo_count: u64,
+    presented_dropped: u64,
+    pub summary_dropped_samples: u64,
+    phase_lock: Option<PhaseStats>,
+    pub route: Option<String>,
+    start_ms: u64,
+    elapsed_ms: u64,
+    queue: Option<QueueSettings>,
+    modes: Vec<Mode>,
+    last_mode: Option<(PacingPreset, Option<Display>)>,
+    modes_dropped: u64,
+    mixed: bool,
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    gpu_started: bool,
+}
+
+#[derive(Default, Serialize)]
+struct PhaseStats {
+    negotiated: bool,
+    reports_queued: u32,
+    releases_queued: u32,
+    last_lead_ns: Option<i32>,
+    last_spread_ns: Option<u32>,
+}
+
+fn reserved<T>(limit: usize) -> Vec<T> {
+    let mut rows = Vec::new();
+    let _ = rows.try_reserve_exact(limit);
+    rows
+}
+
+impl Trace {
+    pub fn start(
+        session: &Session,
+        preset: PacingPreset,
+        now: u64,
+        frames: usize,
+        input_rows: usize,
+        drain: Option<drain::Trial>,
+    ) -> Self {
+        // Other clients have no native producers. Do not reserve Switch
+        // trace buffers for summary-only reporting.
+        let (frames, input_rows) = if cfg!(any(
+            test,
+            all(target_os = "horizon", feature = "switch-media")
+        )) {
+            (frames, input_rows)
+        } else {
+            (0, 0)
+        };
+        let mut trace = Self {
+            start_ms: now,
+            queue: session.queue,
+            decoded: bench::DecodeTrace::new(input_rows),
+            presented: reserved(frames),
+            graphics: reserved(frames),
+            gpu: if drain.is_some() {
+                Vec::new()
+            } else {
+                reserved(input_rows)
+            },
+            drain,
+            modes: reserved(256),
+            ..Self::default()
+        };
+        trace.mode(preset, session.display);
+        trace.network = network::Capture::start(input_rows);
+        trace
+    }
+
+    fn mode(&mut self, preset: PacingPreset, display: Option<Display>) {
+        let current = (preset, display);
+        if self.last_mode == Some(current) {
+            return;
+        }
+        self.mixed |= self.last_mode.is_some_and(|(p, _)| p != preset);
+        self.last_mode = Some(current);
+        if self.modes.len() == self.modes.capacity() {
+            self.modes_dropped += 1;
+            return;
+        }
+        self.modes.push(Mode {
+            first_presented: self.presented.len(),
+            first_decoded: self.decoded.rows().len(),
+            first_gpu: self.drain.as_ref().map_or(self.gpu.len(), |d| d.gpu.len()),
+            preset: preset.label(),
+            display,
+        });
+    }
+
+    pub fn stop(&mut self, now: u64) {
+        self.elapsed_ms = now.saturating_sub(self.start_ms);
+        self.network.drain(true);
+    }
+
+    pub fn summarize(&self, samples: &bench::Accumulator) -> bench::Summary {
+        let mut summary = samples.summarize();
+        // A short-lived change may fall between two 250 ms samples.
+        if self.mixed {
+            if let Some(cadence) = &mut summary.cadence {
+                cadence.pacing = None;
+            }
+        }
+        summary
+    }
+
+    pub fn save(&self, report: &bench::Report, home: &Path) -> io::Result<()> {
+        report.save_in_with_json(home, |path| {
+            let mut file = BufWriter::with_capacity(65536, std::fs::File::create(path)?);
+            let json = report.to_json();
+            let prefix = json
+                .trim_end()
+                .strip_suffix('}')
+                .ok_or(io::ErrorKind::InvalidData)?;
+            file.write_all(prefix.as_bytes())?;
+            self.write_header(&mut file, self.route.as_deref())?;
+            self.write_run(&mut file, report)?;
+            file.write_all(b"}")?;
+            file.flush()
+        })?;
+        Ok(())
+    }
+
+    // Shared metadata at the document root. The Switch interval for two
+    // images is the platform default, not read back from the compositor.
+    pub fn write_header(&self, file: &mut impl Write, route: Option<&str>) -> io::Result<()> {
+        let display = self.last_mode.and_then(|(_, d)| d);
+        let header = serde_json::json!({
+            "version": option_env!("ARTEMIS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+            "trace_version": 1,
+            "route_sample": route,
+            "triple_buffer": display.map(|d| d.triple_buffer),
+            "buffer_count": display.map(|d| d.buffer_count),
+            "swap_interval": display.map(|d| d.swap_interval),
+            "swap_interval_source": display.map(|d| d.swap_interval_source),
+            "queue_settings": self.queue,
+            "gpu_overlap": cfg!(feature = "switch-gpu-overlap"),
+            "early_post_fence": cfg!(all(feature = "switch-early-post-fence", feature = "switch-gpu-overlap")),
+            "queued_prep": cfg!(feature = "switch-queued-prep"),
+            "adaptive_reserve": cfg!(feature = "switch-adaptive-reserve"),
+            "network_columns": network::COLUMNS,
+            "decoded_columns": bench::DECODE_COLUMNS,
+            "presented_columns": PRESENTED_COLUMNS,
+            "graphics_columns": GRAPHICS_COLUMNS,
+            "timing": {
+                "presented_us": "playback clock after Present returns, scanout unobserved",
+                "assembled_us": "presented uses decoded.submitted_us on the playback clock for matched IDs",
+                "transport_clock": "network_frames and decoded.receive_us/enqueue_us",
+                "cpu_tick_hz": 19_200_000,
+                "gpu_tick_hz": 614_400_000,
+                "gpu": "retired submissions only, zero timestamps unavailable, kind 1 fresh, 2 retained, 3 refill, 4 overlay, 5 restore",
+                "retired_passes": "previous GPU work, use gpu frame and kind for attribution"
+            }
+        });
+        write_fields(file, header)?;
+        #[cfg(any(test, feature = "switch-media"))]
+        {
+            file.write_all(br#","gpu_columns":"#)?;
+            serde_json::to_writer(file, &artemis_render::GPU_TRACE_COLUMNS)?;
+        }
+        Ok(())
+    }
+
+    pub fn write_run(&self, file: &mut impl Write, report: &bench::Report) -> io::Result<()> {
+        let preset = self
+            .last_mode
+            .filter(|_| !self.mixed)
+            .map_or("Mixed or unknown", |(p, _)| p.label());
+        let frames = &self.presented;
+        let gap = bench::Distribution::summarize(
+            frames
+                .windows(2)
+                .map(|p| (p[1][4] - p[0][4]) as f64 / 1000.),
+        );
+        let pipeline = bench::Distribution::summarize(
+            frames
+                .iter()
+                .filter(|p| p[0] >= 0)
+                .map(|p| (p[4] - p[1]) as f64 / 1000.),
+        );
+        let hitch_us = 1_500_000 / report.profile.fps.clamp(1, 60) as i64;
+        let gpu = self.drain.as_ref().map_or(&self.gpu, |d| &d.gpu);
+        let total = frames.len() as u64 + self.presented_dropped;
+        let stats = serde_json::json!({
+            "count": total,
+            "fps": total as f64 * 1000. / self.elapsed_ms.max(1) as f64,
+            "hitches": frames.windows(2).filter(|p| p[1][4] - p[0][4] > hitch_us).count(),
+            "pipeline_ms_mean": pipeline.mean,
+            "pipeline_ms_median": pipeline.median,
+            "pipeline_ms_p99": pipeline.p99,
+            "gap_ms_mean": gap.mean,
+            "gap_ms_median": gap.median,
+            "gap_ms_p99": gap.p99,
+            "gap_ms_max": gap.max,
+            "gaps_over_25ms": frames.windows(2).filter(|p| p[1][4] - p[0][4] > 25_000).count(),
+            "menu_frames": frames.iter().filter(|p| p[8] != 0).count(),
+            "gpu_retired": gpu.iter().filter(|g| g[2] == 1).count(),
+            "gpu_timed": gpu.iter().filter(|g| g[2] == 1 && g[14] > 0 && g[15] > g[14]).count()
+        });
+        write_fields(
+            file,
+            serde_json::json!({
+                "preset": preset,
+                "fresh": stats,
+                "elapsed_ms": self.elapsed_ms,
+                "mode_dropped_rows": self.modes_dropped,
+                "decoded_dropped_rows": self.decoded.dropped,
+                "presented_dropped_rows": self.presented_dropped,
+                "gpu_dropped_rows": self.drain.as_ref().map_or(self.gpu_dropped, |d| u64::from(d.gpu_dropped)),
+                "gpu_fifo_dropped_rows": self.gpu_fifo_dropped,
+                "network_available": self.network.available,
+                "network_dropped_rows": self.network.dropped,
+                "summary_dropped_samples": self.summary_dropped_samples
+            }),
+        )?;
+        file.write_all(br#","presentation_modes":"#)?;
+        serde_json::to_writer(&mut *file, &self.modes)?;
+        file.write_all(br#","decoded":"#)?;
+        serde_json::to_writer(&mut *file, self.decoded.rows())?;
+        file.write_all(br#","presented":"#)?;
+        serde_json::to_writer(&mut *file, frames)?;
+        file.write_all(br#","graphics":"#)?;
+        serde_json::to_writer(&mut *file, &self.graphics)?;
+        if let Some(trial) = &self.drain {
+            file.write_all(br#","drain":"#)?;
+            serde_json::to_writer(&mut *file, trial)?;
+        } else {
+            file.write_all(br#","gpu":"#)?;
+            serde_json::to_writer(&mut *file, &self.gpu)?;
+        }
+        if let Some(phase) = &self.phase_lock {
+            file.write_all(br#","phase_lock":"#)?;
+            serde_json::to_writer(&mut *file, phase)?;
+        }
+        file.write_all(br#","network_frames":"#)?;
+        serde_json::to_writer(file, &self.network.rows)?;
+        Ok(())
+    }
+}
+
+// Append small metadata objects to the existing C++-compatible JSON object.
+// Keep all large arrays out of Value and stream them directly to the file.
+fn write_fields(file: &mut impl Write, fields: serde_json::Value) -> io::Result<()> {
+    for (key, value) in fields.as_object().unwrap() {
+        write!(file, r#","{key}":{value}"#)?;
+    }
+    Ok(())
+}
+
+impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
+    pub(super) fn sync_benchmark(&mut self, now: u64) {
+        if self.model.benchmark.running() {
+            if self.capture.active.is_none() {
+                self.capture.frozen = None;
+                self.capture.active = Some(Trace::start(
+                    &self.capture,
+                    self.live().profile.pacing_preset(),
+                    now,
+                    MANUAL_ROWS,
+                    MANUAL_ROWS,
+                    None,
+                ));
+            }
+        } else if let Some(mut trace) = self.capture.active.take() {
+            trace.stop(now);
+            let report = self.benchmark_report(Default::default(), self.runtime.clone());
+            self.capture.frozen = Some((Arc::new(trace), report));
+        } else if !self.model.benchmark.can_reset() {
+            self.capture.frozen = None;
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn capture_queue(
+        &mut self,
+        frames: i32,
+        tuning: artemis_video::pacing::FrameTuning,
+    ) {
+        self.capture.queue = Some(QueueSettings {
+            frames_queue_size: frames,
+            jitter_buffer: tuning.jitter_buffer,
+            spike_buffer: tuning.spike_buffer,
+            gradual_release: tuning.gradual_release,
+            preallocate_frames: tuning.preallocate_frames,
+        });
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn renderer_opened(
+        &mut self,
+        triple: bool,
+        docked: bool,
+        source: Size,
+        output: Size,
+    ) {
+        let display = Display {
+            renderer_id: self.capture.display.map_or(1, |d| d.renderer_id + 1),
+            operation_mode: if docked { "docked" } else { "handheld" },
+            source_size: [source.width, source.height],
+            output_size: [output.width, output.height],
+            triple_buffer: triple,
+            buffer_count: if triple { 3 } else { 2 },
+            swap_interval: u8::from(!triple),
+            swap_interval_source: if triple { "explicit" } else { "default" },
+        };
+        self.capture.display = Some(display);
+        let preset = self.effective_preset();
+        if let Some(trace) = self.active_trace() {
+            trace.last_fifo_count = 0;
+            trace.mode(preset, Some(display));
+        }
+    }
+
+    /// None outside a recording, otherwise true once at the start. Capture
+    /// mode boundaries before the first decode or draw under the new preset.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn trace_pump(&mut self) -> Option<bool> {
+        let preset = self.effective_preset();
+        let display = self.capture.display;
+        let trace = self.active_trace()?;
+        trace.mode(preset, display);
+        Some(!std::mem::replace(&mut trace.gpu_started, true))
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn capture_decoded(&mut self) -> Option<&mut bench::DecodeTrace> {
+        self.active_trace().map(|trace| &mut trace.decoded)
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn capture_phase(
+        &mut self,
+        negotiated: bool,
+        message: Option<crate::phase::Message>,
+    ) {
+        let Some(trace) = self.active_trace() else {
+            return;
+        };
+        let stats = trace.phase_lock.get_or_insert_with(Default::default);
+        stats.negotiated = negotiated;
+        match message {
+            Some(crate::phase::Message::Report {
+                lead_ns, spread_ns, ..
+            }) => {
+                stats.reports_queued += 1;
+                stats.last_lead_ns = Some(lead_ns);
+                stats.last_spread_ns = Some(spread_ns);
+            }
+            Some(crate::phase::Message::Release) => stats.releases_queued += 1,
+            None => {}
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn capture_gpu(&mut self, row: [i64; 20]) -> Option<crate::phase::Message> {
+        let trace = self.active_trace()?;
+        // The native FIFO exports the same cumulative count on each row.
+        let dropped = row[19].max(0) as u64;
+        trace.gpu_fifo_dropped += dropped.saturating_sub(trace.last_fifo_count);
+        trace.last_fifo_count = dropped;
+        if let Some(trial) = &mut trace.drain {
+            if trial.gpu.len() < trial.gpu.capacity() {
+                if let Some(r) = &mut trial.recovery {
+                    r.observe(&trace.presented, &row);
+                }
+                trial.gpu.push(row);
+                if let Some(s) = trial.steering.as_mut() {
+                    return s.observe(&trace.presented, &row);
+                }
+            } else {
+                trial.gpu_dropped = trial.gpu_dropped.saturating_add(1);
+                return trial.steering.as_mut()?.reset();
+            }
+        } else if trace.gpu.len() < trace.gpu.capacity() {
+            trace.gpu.push(row);
+        } else {
+            trace.gpu_dropped += 1;
+        }
+        None
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn capture_present(
+        &mut self,
+        frame: [i64; 9],
+        direct: bool,
+        upload_pixels: Option<u32>,
+        submit_us: Option<u64>,
+        passes: &artemis_video::stats::PassTimes,
+    ) {
+        let live = self.model.live();
+        // -1 means unavailable or no upload. Zero is a real measurement or clear.
+        let us = |v: Option<u64>| v.and_then(|u| i32::try_from(u).ok()).unwrap_or(-1);
+        let graphics = [
+            i32::from(direct),
+            upload_pixels.map_or(-1, |p| p as i32),
+            us(submit_us),
+            us(passes.gpu_us),
+            us(passes.post_process_us),
+            us(passes.upscale_us),
+            us(passes.sharpen_us),
+            us(passes.dither_us),
+            i32::from(live.show_fps),
+            i32::from(live.debug),
+            i32::from(live.logs),
+            live.profile.upscaling_mode,
+            i32::from(self.effective_rcas()),
+            i32::from(live.profile.dithering),
+        ];
+        let Some(trace) = self.active_trace() else {
+            return;
+        };
+        if trace.presented.len() >= trace.presented.capacity().min(trace.graphics.capacity()) {
+            trace.presented_dropped += 1;
+            return;
+        }
+        trace.presented.push(frame);
+        trace.graphics.push(graphics);
+    }
+}

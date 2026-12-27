@@ -134,6 +134,7 @@ mod ffi {
         ) -> i32;
         pub fn ar_video_close(handle: *mut c_void, timeout_ns: i64) -> bool;
         pub fn ar_video_timings(handle: *mut c_void, out: *mut RawTimings);
+        pub fn ar_video_begin_gpu_trace(handle: *mut c_void);
         pub fn ar_video_take_gpu_trace(handle: *mut c_void, out: *mut [i64; 20]) -> bool;
         pub fn ar_video_present(
             handle: *mut c_void,
@@ -333,6 +334,15 @@ impl Renderer {
         // synchronously copies only CPU-side data to the repr(C) output.
         unsafe { ffi::ar_video_timings(self.handle.as_ptr(), &mut raw) };
         raw.into()
+    }
+
+    /// Start a new capture with submission IDs beginning at one. Previous
+    /// draws can still retire normally, but cannot contribute trace rows.
+    pub fn begin_gpu_trace(&mut self) {
+        self.trace_tag = TraceTag::default();
+        // SAFETY: the live main-thread renderer owns all trace metadata.
+        // No GPU commands, waits or changes to reserved images are involved.
+        unsafe { ffi::ar_video_begin_gpu_trace(self.handle.as_ptr()) };
     }
 
     /// Attach one diagnostic marker to the next draw, including a software
@@ -713,6 +723,11 @@ mod ffi {
         }
     }
 
+    pub unsafe fn ar_video_begin_gpu_trace(_: *mut c_void) {
+        assert!(OPEN.load(SeqCst));
+        *TRACE.lock().unwrap() = None;
+    }
+
     pub unsafe fn ar_video_take_gpu_trace(_: *mut c_void, out: *mut [i64; 20]) -> bool {
         assert!(OPEN.load(SeqCst));
         let Some(row) = TRACE.lock().unwrap().take() else {
@@ -721,6 +736,25 @@ mod ffi {
         // SAFETY: synchronous write to the caller's full trace row.
         unsafe { *out = row };
         true
+    }
+
+    #[test]
+    fn trace_restart_discards_completed_rows_and_unsubmitted_tags() {
+        let _session = SESSION.lock().unwrap();
+        FAIL.store(false, SeqCst);
+        let mut renderer = Renderer::open(Size::new(2, 2), false).unwrap();
+        renderer.trace_submission(71, 1);
+        assert_eq!(renderer.present_overlay(&|| false), Ok(Submission::Drawn));
+        renderer.trace_submission(72, 2);
+        let calls = CALLS.load(SeqCst);
+        renderer.begin_gpu_trace();
+        assert_eq!(CALLS.load(SeqCst), calls);
+        assert!(renderer.take_gpu_trace().is_none());
+        assert_eq!(renderer.present_overlay(&|| false), Ok(Submission::Drawn));
+        assert!(renderer.take_gpu_trace().is_none());
+        renderer.trace_submission(73, 1);
+        assert_eq!(renderer.present_overlay(&|| false), Ok(Submission::Drawn));
+        assert_eq!(&renderer.take_gpu_trace().unwrap()[..3], &[1, 73, 1]);
     }
 
     #[test]

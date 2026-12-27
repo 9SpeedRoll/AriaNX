@@ -1,4 +1,13 @@
 // Shared by the Switch renderer and the Windows fence/ownership fixture.
+void ar_video_begin_gpu_trace(Video *v) {
+    // A capture can start with both slots still in flight, or with an image
+    // already reserved. Only forget the old trace, never retire work here.
+    for (unsigned i = 0; i < sizeof(v->slots) / sizeof(v->slots[0]); ++i)
+        v->slots[i].trace.id = 0;
+    v->trace.head = v->trace.count = 0;
+    v->trace.serial = v->trace.dropped = v->trace.last_calibration = 0;
+}
+
 static bool retire_slot(Video *v, Submission *s) {
     VERIFY_OWNER(s);
     if (dkQueueIsInErrorState(v->queue)) return false;
