@@ -627,11 +627,13 @@ impl Hud {
         let entries = Self::STAGES;
         let total = parts.iter().flatten().sum::<f64>();
         let (mut edge, mut sum) = (596, 0.);
-        if !complete || total == 0. {
+        // Normalize only the available stages. Missing timings have no width
+        // and stay unknown in the legend, phase totals and full estimate.
+        if total == 0. {
             f.fill_rect([596, 367, 620, 10], RULE);
         }
         for (i, ((name, color), cost)) in entries.into_iter().zip(parts).enumerate() {
-            if let Some(ms) = cost.filter(|_| complete && total > 0.) {
+            if let Some(ms) = cost.filter(|&ms| ms > 0.) {
                 sum += ms;
                 let end = 596 + (620. * sum / total).round() as usize;
                 if end > edge {
@@ -661,10 +663,11 @@ impl Hud {
             self.labels.draw(f, [596, y, 132], phase, 17, WHITE, false);
             text.clear();
             if row == 0 {
-                text.push_str(if parts[0].is_some() {
-                    "Host processing, including encode"
-                } else {
-                    "No host timing reported"
+                text.push_str(match (parts[0], !complete && total > 0.) {
+                    (None, true) => "No host timing · bar shows available stages",
+                    (None, false) => "No host timing reported",
+                    (Some(_), true) => "Includes encode · bar shows available stages",
+                    (Some(_), false) => "Host processing, including encode",
                 });
             } else {
                 for i in range.clone() {
@@ -975,6 +978,66 @@ mod tests {
     use artemis_settings::Settings;
 
     include!("hud/upload_profile.rs");
+
+    #[test]
+    fn latency_bar_keeps_available_stages_without_host_timing() {
+        use artemis_playback::telemetry::Transport;
+        use std::time::Duration;
+        let overlay = menu();
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut hud = Hud::default();
+            let mut frame = Frame::new(mode);
+            let t = Duration::from_micros;
+            let mut at = t(0);
+            // Reuse the dashboard across startup, a valid estimate, expiry of
+            // the last host sample and recovery, including a real zero RTT.
+            for (tick, (host, rtt)) in [(0, None), (32, Some(4)), (0, Some(0)), (32, Some(4))]
+                .into_iter()
+                .enumerate()
+            {
+                for _ in 0..fresh::WINDOW {
+                    at += t(16_667);
+                    let unit = Transport {
+                        submitted: at - t(7000),
+                        host_latency_tenths_ms: host,
+                        receive_us: 1000,
+                        enqueue_us: 1500,
+                        ..Default::default()
+                    };
+                    hud.fresh(
+                        at,
+                        Some(unit),
+                        rtt,
+                        [0, 0, 200],
+                        [at - t(6700), at - t(3100), at - t(500)],
+                    );
+                }
+                hud.observe(tick as u64 * 250, &Metrics::default());
+                assert!(hud.update(mode, &overlay, 0));
+                hud.draw(Some(&mut frame));
+                let w = mode.dimensions().0;
+                let row = w * (372 * w / 1280);
+                let bar =
+                    &frame.rgba().as_chunks::<4>().0[row + 596 * w / 1280..row + 1216 * w / 1280];
+                for (i, (_, color)) in Hud::STAGES.iter().enumerate() {
+                    assert_eq!(
+                        bar.contains(color),
+                        i >= 2 || host != 0,
+                        "tick {tick}, stage {i}"
+                    );
+                }
+                let (parts, complete) = hud.fresh.breakdown();
+                let decode = bar.iter().filter(|&&c| c == Hud::STAGES[4].1).count();
+                let expected = bar.len() as f64 * 3.6 / if host == 0 { 7.5 } else { 12.7 };
+                assert!((decode as f64 - expected).abs() <= 2.);
+                assert_eq!(complete, host != 0);
+                assert_eq!(parts[0].is_some(), host != 0);
+                assert_eq!(parts[1], rtt.map(|ms| f64::from(ms) / 2.));
+                assert_eq!(hud.fresh.latest_pipeline(), "7.0 ms");
+                assert!(!hud.update(mode, &overlay, 0));
+            }
+        }
+    }
 
     #[test]
     fn pipeline_graph_and_readout_follow_the_dashboard_tick() {
