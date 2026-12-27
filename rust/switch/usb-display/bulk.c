@@ -2,13 +2,17 @@
 // A diagnostic ping never grants the PC a streaming session.
 #include <switch.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include "bulk.h"
 
 #define CHECK(call) do { Result rc_ = (call); if (R_FAILED(rc_)) { \
     atomic_store(&failed, __LINE__); return rc_; } } while (0)
 
 static UsbDsEndpoint *input, *output;
-static u8 rx[LOAD_MAX] __attribute__((aligned(4096)));
+static u8 rx[LOAD_SIZE] __attribute__((aligned(4096)));
+// Only for diagnostic loads above 16 KiB. Freed after a completed receive,
+// never while one is posted. An interrupted test keeps it for the next session.
+static u8 *large;
 extern size_t artemis_link_exchange(const u8 *bytes, size_t length, u8 *reply);
 extern void artemis_link_reset(void);
 static u8 tx[LOAD_SIZE] __attribute__((aligned(4096)));
@@ -51,6 +55,7 @@ static Result serve(void) {
     bool configured = false;
     u32 id = 0, reply_size = 0, post = LOAD_SIZE;
     bool linked = false;
+    u8 *data = rx;
     for (;;) {
         UsbState current;
         CHECK(usbDsGetState(&current));
@@ -58,8 +63,9 @@ static Result serve(void) {
         if (current == UsbState_Configured) {
             configured = true;
             if (!pending) {
+                data = post > LOAD_SIZE ? large : rx;
                 eventClear(&output->CompletionEvent);
-                CHECK(usbDsEndpoint_PostBufferAsync(output, rx, post, &id));
+                CHECK(usbDsEndpoint_PostBufferAsync(output, data, post, &id));
                 pending = output;
             }
         } else if (configured && current != UsbState_Suspended) {
@@ -99,12 +105,20 @@ static Result serve(void) {
         } else {
             atomic_fetch_add(&received, 1);
             reply_size = 0;
-            if (actual <= LOAD_SIZE && actual >= 8 && !memcmp(rx, "ARIALNK1", 8)) {
+            if (actual <= LOAD_SIZE && actual >= 8 && !memcmp(data, "ARIALNK1", 8)) {
                 post = LOAD_SIZE;
-                reply_size = artemis_link_exchange(rx, actual, tx);
+                reply_size = artemis_link_exchange(data, actual, tx);
                 linked = reply_size != 0;
-            } else if (!linked && bulk_reply(rx, actual, tx, &post)) {
+            } else if (!linked && bulk_reply(data, actual, tx, &post)) {
                 reply_size = PING_SIZE;
+            }
+            // This receive has completed and its bytes are no longer needed.
+            if (post == LOAD_SIZE) {
+                free(large);
+                large = NULL;
+            } else if (!large && !(large = aligned_alloc(4096, LOAD_MAX))) {
+                post = LOAD_SIZE;
+                reply_size = 0;
             }
             if (!reply_size || reply_size > sizeof tx) {
                 atomic_fetch_add(&invalid, 1);
