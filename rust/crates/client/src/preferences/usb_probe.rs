@@ -69,8 +69,24 @@ fn ncm_status_distinguishes_interface_failure_from_dhcp() {
 
 fn bulk_page(lib: &Library, values: [u32; 16], elapsed: u64, details: bool) -> Page {
     use artemis_display::{LinkPhase::*, LinkView};
-    let [state, errno, rx, tx, invalid, port, error, line, setups, sent, setup, index, driver, _, stopped, _] =
-        values;
+    let [
+        state,
+        errno,
+        rx,
+        tx,
+        invalid,
+        port,
+        error,
+        line,
+        setups,
+        sent,
+        setup,
+        index,
+        driver,
+        _,
+        stopped,
+        _,
+    ] = values;
     let (phase, instruction) = if error != 0 {
         (
             Failed,
@@ -110,7 +126,11 @@ fn bulk_page(lib: &Library, values: [u32; 16], elapsed: u64, details: bool) -> P
             "Open Aria Link on Windows and check that\nyour streaming host is running.".into(),
         )
     } else {
-        (Cable, "Connect directly to your PC and open Aria Link.\nWe recommend a USB 3 data cable.".into())
+        (
+            Cable,
+            "Connect directly to your PC and open Aria Link.\nWe recommend a USB 3 data cable."
+                .into(),
+        )
     };
     let stream = &lib.settings.stream;
     LinkView {
@@ -131,8 +151,24 @@ fn bulk_page(lib: &Library, values: [u32; 16], elapsed: u64, details: bool) -> P
 }
 
 fn ncm_page(lib: &Library, values: [u32; 16], elapsed: u64) -> Page {
-    let [state, request, rx, tx, invalid, port, error, line, leased, stage, index, value, failures, resets, stopped, _] =
-        values;
+    let [
+        state,
+        request,
+        rx,
+        tx,
+        invalid,
+        port,
+        error,
+        line,
+        leased,
+        stage,
+        index,
+        value,
+        failures,
+        resets,
+        stopped,
+        _,
+    ] = values;
     let message = if error != 0 {
         format!("USB error {error:08X} at line {line}. Unplug the cable and stop the test.")
     } else if failures != 0 {
