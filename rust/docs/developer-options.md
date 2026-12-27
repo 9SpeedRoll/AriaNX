@@ -16,6 +16,20 @@ To show the page, turn on **Settings → General → Developer Options**, press 
 
 **Test USB display link**, **Review Diagnostic Logs** and **Clear Diagnostic Logs** are actions you run from Settings. Do not run them while judging a stream.
 
+## What each option is for
+
+| Option | Use it for | Still needed? |
+|---|---|---|
+| **Render trace** | Recording the exact order of renderer steps before a crash. Added on 2026-12-21 for the alpha.2 memory crashes. | **Not for normal use.** The cause is known and alpha.3 stopped those crashes. The FFmpeg bug behind them is still present but not triggered, so the trace is only useful if a similar crash returns. |
+| **Record Diagnostic Logs** | Dropped streams, network loss, slow decoding, and counts such as `imageRedraws=`. It covers the whole session, including the start of a stream, which a manual benchmark misses. | Yes, for a specific problem |
+| **Show debugging view** / **Show logs** | Reading recent status on the Switch without copying files | Occasionally |
+| **Debug info** | Checking codec, frame rate, bitrate and timing on screen | Yes, for quick checks |
+| **Show host web config** | Reaching the host's web settings page from the host page | Yes, if you use it |
+| **Test USB display link** | Checking the USB connection to the PC, apart from a stream | Yes, for Aria Link problems |
+| **Review / Clear Diagnostic Logs** | Checking saved logs before sharing them, or deleting them | Yes, with the logs |
+
+If the Switch crashes with Render trace on, copy `sdmc:/Artemis-render-trace.log` **before reopening AriaNX**. The next launch with the trace on overwrites it. Keep the matching Atmosphère crash report too.
+
 ## What we measured
 
 Only Record Diagnostic Logs has hardware evidence. In one Alpha 24 Wi-Fi run with it on, 12 of 14 gaps over 25 ms in Low Latency came 26–37 ms after the once-a-second log update. An earlier run without logging showed no such rhythm. This is a strong correlation, not proof. A matching run with logging off is still needed.
