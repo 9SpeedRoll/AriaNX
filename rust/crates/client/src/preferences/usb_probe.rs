@@ -109,7 +109,7 @@ fn bulk_page(lib: &Library, values: [u32; 16], elapsed: u64, details: bool) -> P
             "Open Aria Link on Windows and check that\nyour streaming host is running.".into(),
         )
     } else {
-        (Cable, "Use a USB-C data cable to connect directly\nto your PC, then open Aria Link on Windows.".into())
+        (Cable, "Connect directly to your PC and open Aria Link.\nWe recommend a USB 3 data cable.".into())
     };
     let stream = &lib.settings.stream;
     LinkView {

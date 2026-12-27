@@ -7,6 +7,7 @@ use crate::{
     controls::{Outcome, StreamMenu},
     desktop::Desktop,
     display_recovery::{Candidate, DisplayRecovery, Present},
+    image_rotation::ImageRotation,
     layer::Layer,
     lifecycle::{before_present, gameplay, FrameStop, InputState, VideoGate},
     logging::{Logging, Severity, StreamWaits},
@@ -31,6 +32,8 @@ use std::time::{Duration, Instant};
 extern "C" {
     fn artemis_docked() -> bool;
     fn artemis_stream_tick() -> bool;
+    fn ar_video_phase_once(offset_us: u32) -> u64;
+    fn aria_wifi_at_launch() -> bool;
 }
 
 fn mode() -> Mode {
@@ -68,6 +71,10 @@ struct Video {
     watch: Heartbeat,
     // Drop the renderer (including any fenced frame) before the decoder.
     display: Option<(Renderer, Size, Mode)>,
+    startup: Vec<[i64; 20]>,
+    startup_active: bool,
+    vsync_tick: u64,
+    first_offset: Option<u32>,
     retained: Option<ScheduledFrame>,
     // Renderer::present copies both planes synchronously. One lazy slot suffices.
     fallback: Option<artemis_playback::Nv12Frame>,
@@ -88,6 +95,8 @@ struct Video {
     // Read once per session. The image count is fixed with the swapchain.
     triple_buffer: bool,
     auto_queue: Option<DisplayRecovery>,
+    /// Only with triple buffering. See image_rotation.rs.
+    images: Option<ImageRotation>,
     awaiting_fresh: bool,
     measure: bool,
     waits: StreamWaits,
@@ -124,12 +133,40 @@ impl Video {
     ) -> Result<Progress> {
         let drain = menu.drain_active();
         let recording = drain && menu.drain_recording();
+        let probe = recording && menu.probe_active();
+        let rotation = probe && menu.rotation_active();
+        if probe && (menu.visible() || !self.triple_buffer) {
+            menu.stop_probe(if menu.visible() {
+                "Menu opened"
+            } else {
+                "Needs triple buffering"
+            });
+        }
         // Passive benchmarks follow gameplay. The explicit diagnostics
         // take sole control of omissions and repeats for their entire run.
         let trace = menu.trace_pump();
+        if self.startup_active {
+            if let Some((display, _, _)) = &self.display {
+                while let Some(row) = display.take_gpu_trace() {
+                    self.startup.push(row);
+                    if self.startup.len() == 8192 {
+                        self.startup_active = false;
+                        break;
+                    }
+                }
+            }
+        }
         if trace == Some(true) {
-            if let Some((display, _, _)) = &mut self.display {
-                display.begin_gpu_trace();
+            let continuous = rotation && self.startup_active;
+            self.startup_active = false;
+            if probe {
+                menu.capture_startup(self.vsync_tick, &self.startup);
+            }
+            // Preserve pending submission IDs across startup and recording.
+            if !continuous {
+                if let Some((display, _, _)) = &mut self.display {
+                    display.begin_gpu_trace();
+                }
             }
         }
         let steering = recording && menu.steering_active() && !menu.visible();
@@ -169,14 +206,26 @@ impl Video {
         // No waiting or redraw is needed to omit a selected picture. The
         // decision also works with uncapped input on the owner thread.
         let auto = self.auto_queue.is_some()
-            && !drain
+            && (!drain || menu.wifi_comparison())
             && !menu.visible()
             && DisplayRecovery::matched_rate(p.fps, p.refresh_rate_x100());
         if !auto || changed {
             if let Some(queue) = &mut self.auto_queue {
                 queue.interrupt();
             }
-            self.awaiting_fresh = false;
+            if !probe || menu.visible() || changed {
+                self.awaiting_fresh = false;
+            }
+        }
+        // Diagnostics keep their own controls. Everything else gets it.
+        let watch_images = self.images.is_some()
+            && !drain
+            && !menu.visible()
+            && DisplayRecovery::matched_rate(p.fps, p.refresh_rate_x100());
+        if !watch_images || changed {
+            if let Some(images) = &mut self.images {
+                images.interrupt();
+            }
         }
         if changed {
             self.player.set_pacing(pacing, 60);
@@ -327,7 +376,18 @@ impl Video {
         // Diagnostic only. Consume one *selected* picture, leaving input,
         // decoder, previous displayed frame and the scheduler clock running.
         // Returning here also prevents a local HUD redraw filling the gap.
-        if recording && prepared && !menu.visible() {
+        if probe
+            && next
+                .as_ref()
+                .zip(self.retained.as_ref())
+                .is_some_and(|(fresh, old)| fresh.generation != old.generation)
+        {
+            menu.stop_probe("Stream changed");
+        }
+        if probe && !rotation && next.is_some() && !input_lent {
+            menu.stop_probe("No input lane");
+        }
+        if recording && (prepared || probe) && !menu.visible() && (!rotation || input_lent) {
             if let (Some(fresh), Some(old), Some((display, _, _))) =
                 (next.as_ref(), previous, self.display.as_ref())
             {
@@ -347,7 +407,20 @@ impl Video {
                         let t = display.timings();
                         (t.acquire_us, t.fence_us)
                     }) {
+                        if probe {
+                            self.awaiting_fresh = true;
+                            return Ok(Progress::Omitted);
+                        }
                         return Ok(Progress::Waiting);
+                    }
+                    if probe {
+                        // One diagnostic pulse on the render owner only. The
+                        // retained frame above requires independent HID polling.
+                        menu.probe_delay(|us| {
+                            let start = Instant::now();
+                            std::thread::sleep(Duration::from_micros(us));
+                            start.elapsed().as_micros() as u64
+                        });
                     }
                 }
             }
@@ -388,9 +461,20 @@ impl Video {
                 self.last_view = None;
                 self.virtual_controls.reset(&mut self.layer);
                 self.hud.reset();
-                let renderer =
-                    Renderer::open_buffered(size, output == Mode::Docked, self.triple_buffer)
-                        .map_err(|_| "Cannot open video display")?;
+                let open =
+                    || Renderer::open_buffered(size, output == Mode::Docked, self.triple_buffer);
+                let renderer = match open() {
+                    Ok(renderer) => renderer,
+                    // Never retry a failed retirement. A transient allocation
+                    // failure can end just the sweep and restore normal video.
+                    Err(_) if menu.abort_reset() && Renderer::recover_display() => {
+                        if let Some(reason) = check() {
+                            return Ok(Progress::Interrupted(reason));
+                        }
+                        open().map_err(|_| "Cannot restore video display")?
+                    }
+                    Err(_) => return Err("Cannot open video display".into()),
+                };
                 menu.renderer_opened(
                     self.triple_buffer,
                     output == Mode::Docked,
@@ -398,6 +482,16 @@ impl Video {
                     screen(output),
                 );
                 self.display = Some((renderer, size, output));
+                if let Some(images) = &mut self.images {
+                    images.renderer_opened();
+                }
+                self.startup.clear();
+                self.startup_active = drain && trace.is_none() && self.triple_buffer;
+                if self.startup_active {
+                    self.startup.reserve(8192);
+                }
+                self.vsync_tick = 0;
+                self.first_offset = menu.search_offset();
             }
         } else if !matches!(&self.display, Some((_, _, current)) if *current == output) {
             // Startup or a mode change needs a real picture to establish geometry.
@@ -447,7 +541,9 @@ impl Video {
         if refresh == DashboardRefresh::WaitForVideo {
             return Ok(Progress::Waiting);
         }
-        let immediate = refresh == DashboardRefresh::Immediate;
+        // Bypass both layer and HUD updates. Even an invisible texture upload
+        // or an extra draw for a timer tick would contaminate this experiment.
+        let immediate = refresh == DashboardRefresh::Immediate && !menu.suppress_overlay();
         let dirty = immediate
             && self
                 .virtual_controls
@@ -542,13 +638,109 @@ impl Video {
         let generation = picture.generation;
         display.set_filters(view.filters);
         self.watch.mark(Step::Present);
-        if trace.is_some() {
+        if input_lent
+            && !menu.visible()
+            && self.first_offset.is_some()
+            && menu.search_offset() == self.first_offset
+        {
+            // One bounded diagnostic wait before first acquisition. The player
+            // and the input lane keep running. Check the generation again.
+            if let Some(offset) = self.first_offset.take() {
+                // SAFETY: VI is active on the application thread. No handles escape.
+                self.vsync_tick = unsafe { ar_video_phase_once(offset) };
+                if let Some(reason) = check() {
+                    return Ok(Progress::Interrupted(reason));
+                }
+            }
+        }
+        self.first_offset = None;
+        // Two images in steady use leave no spare one. Then a Wi-Fi hitch can
+        // add a refresh of delay that never clears. One redraw brings in the
+        // third. Wait for a picture without its own overlay upload.
+        let wake_image = watch_images
+            && input_lent
+            && !dirty
+            && !hud_dirty
+            && match (&self.images, next.as_ref()) {
+                (Some(images), Some(fresh)) => fresh
+                    .decoded
+                    .transport
+                    .is_some_and(|u| images.due(u.number, fresh.selected.as_micros() as u64)),
+                _ => false,
+            };
+        // Both redraw arms have a real fresh picture ready. Reuse the
+        // retained AVFrame only for this draw. Its GPU slot pins the surface
+        // independently, then the fresh draw prepares its own command slot.
+        if wake_image
+            || rotation
+                && input_lent
+                && !menu.visible()
+                && next.is_some()
+                && picture
+                    .decoded
+                    .transport
+                    .is_some_and(|u| menu.take_rotation_redraw(i64::from(u.number)))
+        {
+            if let Some(old) = self
+                .retained
+                .as_ref()
+                .filter(|f| f.generation == generation && self.player.can_redraw(f))
+            {
+                if trace.is_some() || self.startup_active {
+                    display.trace_submission(
+                        old.decoded.transport.map_or(-1, |u| i64::from(u.number)),
+                        8,
+                    );
+                }
+                let result =
+                    display.present_nvtegra(&old.frame, view.full_range, scale, transform, &|| {
+                        !connection.can_present() || !self.player.is_current_generation(generation)
+                    });
+                display.trace_submission(0, 0);
+                match result {
+                    Ok(Submission::Drawn) => {
+                        if wake_image {
+                            if let Some(images) = &mut self.images {
+                                images.redrawn(picture.selected.as_micros() as u64);
+                            }
+                        }
+                        let _ = display.timings();
+                        if let Some(reason) = check() {
+                            return Ok(Progress::Interrupted(reason));
+                        }
+                        self.watch.mark(Step::Prepare);
+                        display
+                            .prepare_for_selection(
+                                cfg!(feature = "switch-gpu-overlap"),
+                                cfg!(feature = "switch-early-post-fence") && display.pending_post(),
+                            )
+                            .map_err(|_| "Fresh display preparation failed")?;
+                        if let Some(reason) = check() {
+                            return Ok(Progress::Interrupted(reason));
+                        }
+                        self.watch.mark(Step::Present);
+                    }
+                    Ok(Submission::Stale) => return Ok(Progress::Interrupted(FrameStop::Stale)),
+                    Ok(Submission::Fallback) => menu.stop_probe("Redraw unavailable"),
+                    Err(_) => return Err("Repeat presentation failed".into()),
+                }
+            }
+        }
+        if trace.is_some() || self.startup_active {
             display.trace_submission(
                 picture
                     .decoded
                     .transport
                     .map_or(-1, |u| i64::from(u.number)),
-                if next.is_some() { 1 } else { 2 },
+                match (
+                    next.is_some(),
+                    (self.startup_active || rotation) && menu.visible(),
+                ) {
+                    (true, true) => 6,
+                    (false, true) => 7,
+                    (true, false) => 1,
+                    (false, false) => 2,
+                },
             );
         }
         let direct =
@@ -568,7 +760,7 @@ impl Video {
             }
             if let Some(reason) = check() {
                 // No software submission will consume the pending fallback tag.
-                if trace.is_some() {
+                if trace.is_some() || self.startup_active {
                     display.trace_submission(0, 0);
                 }
                 return Ok(Progress::Interrupted(reason));
@@ -621,6 +813,16 @@ impl Video {
                 queue.interrupt();
             }
             return Ok(Progress::Waiting);
+        }
+        if watch_images {
+            if let Some(images) = &mut self.images {
+                match (next.decoded.transport, display.last_image()) {
+                    (Some(unit), Some(image)) => {
+                        images.observe(unit.number, image, next.selected.as_micros() as u64)
+                    }
+                    _ => images.interrupt(),
+                }
+            }
         }
         let (at, rtt) = self.player.last_display();
         // Include the cached reply in on/off captures even with recovery off.
@@ -766,6 +968,30 @@ impl Video {
             }
             .map_err(|_| "Overlay upload failed")?;
         }
+        // Only retire a renderer immediately after a fresh, committed draw.
+        // HID is lent to the gameplay lane. Keep the decoder and the last
+        // picture alive. The regular mode-change path opens the next display.
+        if drain && !recording && input_lent && !menu.visible() {
+            if let Some(last) = self.retained.as_ref().filter(|f| self.player.can_redraw(f)) {
+                if let Some(unit) = last.decoded.transport {
+                    if connection.can_present()
+                        && menu.search_boundary(unit.number, at.as_micros() as u64)
+                    {
+                        if let Some(reason) =
+                            before_present(lane.applet(crate::lifecycle::poll), || {
+                                connection.can_present() && self.player.can_redraw(last)
+                            })
+                        {
+                            return Ok(Progress::Interrupted(reason));
+                        }
+                        drop(self.display.take());
+                        if !Renderer::recover_display() {
+                            return Err("Display did not retire during GPU search".into());
+                        }
+                    }
+                }
+            }
+        }
         Ok(Progress::Presented)
     }
 }
@@ -873,13 +1099,33 @@ pub fn play(
     let usb_route = host.uses_usb();
     #[cfg(not(feature = "switch-usb-probe"))]
     let usb_route = false;
-    let profile = preferences.profile.clone();
+    let mut preferences = preferences;
+    let mut profile = preferences.profile.clone();
     let mut settings = if test.is_some() {
         None
     } else {
         Some(ui.live_settings(host, &profile)?)
     };
     let library = ui.library_mut();
+    // Automated captures run only in builds packaged with
+    // ARTEMIS_ROTATION_TRIAL=1. Releases never start one.
+    // The temporary bitrate belongs to this stream only. Keep the saved
+    // profile and its identity intact. USB, input-only and scripted runs
+    // never participate in the wireless comparison.
+    let trial = option_env!("ARTEMIS_ROTATION_TRIAL") == Some("1")
+        && test.is_none()
+        && !input_only
+        && profile.fps == 60
+        && !library.settings.global.disable_triple_buffer;
+    let wifi_trial = trial
+        && !usb_route
+        && profile.dimensions(1280, 720) == (1280, 720)
+        // SAFETY: libnx services are active, no handles escape the call.
+        && unsafe { aria_wifi_at_launch() };
+    if wifi_trial {
+        profile.bitrate_kbps = 12_500;
+        preferences.profile.bitrate_kbps = profile.bitrate_kbps;
+    }
     let mut system = StreamSystem::new(library.settings.global.overlay_system_button);
     let mut gate = VideoGate::default();
     let hz = library.settings.global.input_poll_hz;
@@ -1027,6 +1273,10 @@ pub fn play(
     }
     player.set_adaptive_reserve(cfg!(feature = "switch-adaptive-reserve"));
     let mut video = Video {
+        startup: Vec::new(),
+        startup_active: false,
+        vsync_tick: 0,
+        first_offset: None,
         watch,
         display: None,
         retained: None,
@@ -1043,6 +1293,8 @@ pub fn play(
         diagnostic_steering: false,
         recording_drain: false,
         triple_buffer: !library.settings.global.disable_triple_buffer,
+        images: (!input_only && !library.settings.global.disable_triple_buffer)
+            .then(ImageRotation::default),
         auto_queue: (!input_only && library.settings.global.auto_display_queue_recovery)
             .then(DisplayRecovery::default),
         awaiting_fresh: false,
@@ -1052,6 +1304,13 @@ pub fn play(
         layer: Layer::default(),
     };
     video.hud.usb_route = usb_route;
+    if wifi_trial {
+        menu.start_silent_rotation(true);
+        video.hud.route = Some("Wi-Fi at launch | 12.5 Mbps comparison".into());
+    }
+    if trial && usb_route {
+        menu.start_silent_rotation(false);
+    }
     if usb_route {
         video.hud.route = Some("Aria Link | Direct USB".into());
     }
@@ -1435,6 +1694,12 @@ pub fn play(
                                 s.behind, s.observations, s.episodes, s.skipped
                             ));
                         }
+                        if let Some(images) = &video.images {
+                            video
+                                .hud
+                                .probe_lines
+                                .push(format!("imageRedraws={}", images.redraws()));
+                        }
                         log.telemetry_with_waits(&sample, input, waits);
                         log.stream(
                             Severity::Info,
@@ -1467,17 +1732,19 @@ pub fn play(
                     screen: screen(output),
                 });
             lane.lend(lease, window);
-            let progress = video.pump(
-                &connection,
-                &mut menu,
-                output,
-                scale,
-                transform,
-                input_due.filter(|_| skipped_input && window.is_none()),
-                window.is_some(),
-                last_frame,
-                lane,
-            )?;
+            let progress = video
+                .pump(
+                    &connection,
+                    &mut menu,
+                    output,
+                    scale,
+                    transform,
+                    input_due.filter(|_| skipped_input && window.is_none()),
+                    window.is_some(),
+                    last_frame,
+                    lane,
+                )
+                .inspect_err(|e| menu.search_failure(e.as_ref()))?;
             let reclaimed = lane.claim();
             let sampled = reclaimed.report.count > 0;
             drop(reclaimed);

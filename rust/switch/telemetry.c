@@ -3,6 +3,18 @@
 #include <Limelight.h>
 #include <stdint.h>
 
+// One pre-launch check for the Wi-Fi comparison. No service calls in the
+// presentation loop and no dependence on Internet reachability.
+bool aria_wifi_at_launch(void) {
+    if (R_FAILED(nifmInitialize(NifmServiceType_User))) return false;
+    NifmInternetConnectionType type;
+    NifmInternetConnectionStatus status;
+    u32 signal;
+    Result rc = nifmGetInternetConnectionStatus(&type, &signal, &status);
+    nifmExit();
+    return R_SUCCEEDED(rc) && type == NifmInternetConnectionType_WiFi;
+}
+
 // The diagnostic heartbeat is the only caller. Return raw ticks so the
 // reader uses the same timebase for CPU time and elapsed time. Missing or
 // retired handles and unsupported queries are unavailable, never 0% load.

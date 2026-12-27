@@ -136,6 +136,7 @@ mod ffi {
         pub fn ar_video_close(handle: *mut c_void, timeout_ns: i64) -> bool;
         pub fn ar_video_timings(handle: *mut c_void, out: *mut RawTimings);
         pub fn ar_video_consumer_running_behind(handle: *const c_void) -> i32;
+        pub fn ar_video_last_image(handle: *const c_void) -> i32;
         pub fn ar_video_begin_gpu_trace(handle: *mut c_void);
         pub fn ar_video_take_gpu_trace(handle: *mut c_void, out: *mut [i64; 20]) -> bool;
         pub fn ar_video_present(
@@ -352,6 +353,16 @@ impl Renderer {
             1 => Some(true),
             _ => None,
         }
+    }
+
+    /// Swapchain image used by the last submission. Reads CPU state only.
+    pub fn last_image(&self) -> Option<u8> {
+        if self.failed {
+            return None;
+        }
+        // SAFETY: this live handle belongs to the main-thread renderer. The
+        // shim returns one cached integer without querying the display.
+        u8::try_from(unsafe { ffi::ar_video_last_image(self.handle.as_ptr()) }).ok()
     }
 
     /// Start a new capture with submission IDs beginning at one. Previous
@@ -834,6 +845,10 @@ mod ffi {
         }
     }
 
+    pub unsafe fn ar_video_last_image(_: *const c_void) -> i32 {
+        0
+    }
+
     pub unsafe fn ar_video_consumer_running_behind(_: *const c_void) -> i32 {
         assert!(OPEN.load(SeqCst));
         i32::from(CONSUMER_BEHIND.load(SeqCst))
@@ -956,6 +971,31 @@ mod ffi {
         FAIL.store(false, SeqCst);
         drop(open().unwrap());
         assert!(CONSOLE.load(SeqCst));
+    }
+
+    #[test]
+    fn search_reopens_triple_buffered_display_without_overlapping_images() {
+        let _session = SESSION.lock().unwrap();
+        FAIL.store(false, SeqCst);
+        SIGNALED.store(true, SeqCst);
+        for _ in 0..14 {
+            let mut renderer = Renderer::open_buffered(Size::new(2, 2), false, true).unwrap();
+            renderer
+                .present(
+                    &[0; 4],
+                    &[0; 2],
+                    [[0.; 3]; 3],
+                    [0.; 3],
+                    ScaleMode::Fit,
+                    DisplayTransform::default(),
+                    &|| false,
+                )
+                .unwrap();
+            drop(renderer);
+            assert!(Renderer::recover_display());
+            assert!(!OPEN.load(SeqCst));
+            assert!(!FRAME_HELD.load(SeqCst));
+        }
     }
 
     #[test]

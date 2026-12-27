@@ -98,7 +98,7 @@ pub(super) struct Trace {
     phase_lock: Option<PhaseStats>,
     pub route: Option<String>,
     start_ms: u64,
-    elapsed_ms: u64,
+    pub(super) elapsed_ms: u64,
     queue: Option<QueueSettings>,
     modes: Vec<Mode>,
     last_mode: Option<(PacingPreset, Option<Display>)>,
@@ -406,6 +406,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.capture.display = Some(display);
         let preset = self.effective_preset();
         if let Some(trace) = self.active_trace() {
+            if let Some(p) = trace.drain.as_mut().and_then(|d| d.probe.as_mut()) {
+                p.stop("Renderer changed");
+            }
             trace.last_fifo_count = 0;
             trace.mode(preset, Some(display));
         }
@@ -459,6 +462,13 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         trace.gpu_fifo_dropped += dropped.saturating_sub(trace.last_fifo_count);
         trace.last_fifo_count = dropped;
         if let Some(trial) = &mut trace.drain {
+            if let Some(p) = &mut trial.probe {
+                if dropped != 0 || trial.gpu.len() >= trial.gpu.capacity() {
+                    p.stop("Trace incomplete");
+                } else {
+                    p.observe(&row);
+                }
+            }
             if trial.gpu.len() < trial.gpu.capacity() {
                 if let Some(r) = &mut trial.recovery {
                     r.observe(&trace.presented, &row);
@@ -525,6 +535,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         let Some(trace) = self.active_trace() else {
             return;
         };
+        if let Some(p) = trace.drain.as_mut().and_then(|d| d.probe.as_mut()) {
+            if !direct {
+                p.stop("Renderer fallback");
+            }
+        }
         if trace.presented.len() >= trace.presented.capacity().min(trace.graphics.capacity()) {
             trace.presented_dropped += 1;
             return;

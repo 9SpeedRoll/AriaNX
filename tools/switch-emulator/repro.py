@@ -40,6 +40,7 @@ class Policy:
     clone: bool = False  # hold a cloned AVFrame in each GPU slot, instead of its buffer
     reconnect: bool = False  # end the session at every interruption
     late: bool = False  # and close the old renderer after the next decoder opens
+    display_only: bool = False  # keep the decoder and last displayed picture
 
 
 CASES = {
@@ -48,6 +49,14 @@ CASES = {
     "alpha.2 with alpha.3 decoder reuse": Policy(clone=True),
     "alpha.3": Policy(),
     "alpha.3, reconnecting every time": Policy(reconnect=True),
+    "alpha.23 test 2, seven search sessions": Policy(reconnect=True),
+    "alpha.23 test 4, six display resets": Policy(display_only=True),
+    "alpha.23 test 5, thirteen display resets": Policy(display_only=True),
+    "alpha.23 test 6, rotation": Policy(),
+    "alpha.23 test 7, redraw pair": Policy(),
+    "alpha.23 test 8, redraw first": Policy(),
+    "alpha.23 test 9, redraws across four display resets": Policy(display_only=True),
+    "alpha.24, automatic redraws across resyncs": Policy(),
     "alpha.3, old renderer closing late": Policy(reconnect=True, late=True),
 }
 
@@ -143,6 +152,14 @@ class Client:
 
     def release(self, function: str, pointer: int) -> None:
         if pointer:
+            if self.policy.display_only or self.run.case in (
+                "alpha.23 test 2, seven search sessions", "alpha.23 test 6, rotation",
+                "alpha.23 test 7, redraw pair",
+                "alpha.23 test 8, redraw first", "alpha.24, automatic redraws across resyncs",
+            ):
+                wrapper = {"av_frame_free": "art_frame_free", "av_buffer_unref": "art_buffer_unref"}[function]
+                if wrapper in self.m.symbols:
+                    function = wrapper
             self.m.put(ARGUMENTS + 0x20, pointer)
             self.m.call(function, ARGUMENTS + 0x20)
 
@@ -191,8 +208,9 @@ class Client:
             self.imports[get(mapping + DATA)] = self.m.call("av_buffer_ref", mapping)
         hold = ("av_frame_clone", frame) if self.policy.clone else ("av_buffer_ref", surface)
         self.slots[self.slot] = self.m.call(*hold)
-        self.retained, previous = frame, self.retained
-        self.release("av_frame_free", previous)
+        if self.retained != frame:  # redraw pins a surface without consuming the retained AVFrame
+            self.retained, previous = frame, self.retained
+            self.release("av_frame_free", previous)
 
     def retire(self, slot: int) -> None:
         held, self.slots[slot] = self.slots[slot], 0
@@ -241,12 +259,22 @@ class Client:
                 self.present(frame)
 
     def interrupt(self) -> None:
-        if self.policy.late:
+        if self.policy.display_only:
+            driver = self.driver()
+            self.retire(0)
+            self.retire(1)
+            self.clear_imports()
+            self.slot = 0
+            if not driver or self.driver() != driver or not self.retained:
+                raise AssertionError("display reset lost decoder or retained frame")
+        elif self.policy.late:
             self.close_decoder()
             self.open_decoder()
             self.close_renderer()
         elif self.policy.reconnect:
             self.end_session()
+            if self.run.case == "alpha.23 test 2, seven search sessions" and self.driver():
+                raise AssertionError("previous NVTEGRA device survived a search reconnect")
             self.open_decoder()
         elif self.policy.replace:
             self.close_decoder()
@@ -266,9 +294,62 @@ class Client:
         self.fill_heap()
         self.open_decoder()
         self.show()
-        for _ in range(INTERRUPTIONS):
-            self.interrupt()
-            self.show()
+        if self.run.case in ("alpha.23 test 7, redraw pair", "alpha.23 test 8, redraw first"):
+            redraw_first = self.run.case == "alpha.23 test 8, redraw first"
+            driver, index = self.driver(), 0
+            for packet in self.pictures * 3:
+                self.churn()
+                for frame in self.decode(packet):
+                    assert self.driver() == driver and self.retained
+                    if index in (3 if redraw_first else 0, 5):
+                        self.release("av_frame_free", frame)
+                    else:
+                        if index in (0 if redraw_first else 3, 6):
+                            self.present(self.retained)
+                        self.present(frame)
+                    index += 1
+            assert index >= 7 and self.driver() == driver
+        elif self.run.case == "alpha.23 test 9, redraws across four display resets":
+            # One natural pass, then stock and redraw passes on new renderers.
+            driver = self.driver()
+            for index, redraw in enumerate((True, True, False, False, True)):
+                if redraw:
+                    self.present(self.retained)
+                self.show()
+                assert self.driver() == driver and self.retained
+                if index < 4:
+                    self.interrupt()
+            assert self.driver() == driver
+        elif self.run.case == "alpha.24, automatic redraws across resyncs":
+            # The watcher redraws the retained picture mid-stream. A resync
+            # flushes the same decoder while redrawn surfaces are still held.
+            driver = self.driver()
+            for _ in range(INTERRUPTIONS):
+                self.present(self.retained)
+                self.show()
+                self.interrupt()
+                self.show()
+                assert self.driver() == driver and self.retained
+        elif self.run.case == "alpha.23 test 6, rotation":
+            # Same device and renderer. Release three selected pictures without
+            # submitting them, leaving the last draw and both GPU slots alive.
+            driver, retained, slots = self.driver(), self.retained, self.slots.copy()
+            omitted = resumed = 0
+            for packet in self.pictures * 2:
+                self.churn()
+                for frame in self.decode(packet):
+                    if omitted < 3:
+                        self.release("av_frame_free", frame)
+                        omitted += 1
+                        assert self.driver() == driver and self.retained == retained and self.slots == slots
+                    else:
+                        self.present(frame)
+                        resumed += 1
+            assert omitted == 3 and resumed and self.retained and self.driver() == driver
+        else:
+            for _ in range(13 if self.run.case == "alpha.23 test 5, thirteen display resets" else INTERRUPTIONS):
+                self.interrupt()
+                self.show()
         self.end_session()
         self.step = "exit"
         if self.driver():

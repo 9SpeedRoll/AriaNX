@@ -42,6 +42,9 @@ use std::{
 };
 
 mod comparison;
+pub(crate) use comparison::Search;
+#[cfg(any(test, feature = "stream-hud"))]
+pub(crate) use comparison::SEARCH_RUNS;
 pub(crate) mod drain;
 mod history;
 mod jobs;
@@ -109,6 +112,8 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     view: view::View,
     capture: trace::Session,
     comparison: Option<comparison::Comparison>,
+    pending_search: Option<Search>,
+    silent_rotation: bool,
     worker: Option<(Job, JoinHandle<Result<String>>)>,
     home: Option<PathBuf>,
     app: String,
@@ -169,6 +174,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             decoded_video: None,
             capture: Default::default(),
             comparison: None,
+            pending_search: None,
+            silent_rotation: false,
             worker: None,
             home: None,
             app: String::new(),
@@ -330,6 +337,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         runtime: &RuntimeMetadata,
     ) -> bool {
         self.decoded_video = snapshot.decoded_video;
+        if self.pending_search.is_some() && self.visible() {
+            self.pending_search = None;
+        }
         if let Some(trace) = &mut self.capture.active {
             trace.network.drain(false);
             // Four samples per second for up to an hour. Long recordings
@@ -792,6 +802,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 Effect::ComparePacing => self.toggle_comparison(false),
                 Effect::DrainTest => self.toggle_comparison(true),
                 Effect::RecoveryTest => self.toggle_recovery(),
+                Effect::BacklogProbe => self.toggle_probe(),
+                Effect::BacklogSearch => self.start_rotation(),
                 Effect::LoadResults(direction) => {
                     let kind = self
                         .model

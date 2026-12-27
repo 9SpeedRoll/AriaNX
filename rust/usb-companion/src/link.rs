@@ -39,7 +39,7 @@ impl State {
             ),
             Self::NoCable => (
                 "Waiting for your Switch",
-                "Connect your Switch to this PC with a USB data cable, then select Aria Link below Add Host on the Switch.",
+                "Connect your Switch directly to this PC. We recommend a USB 3 data cable. Select Aria Link below Add Host on the Switch.",
             ),
             Self::NoHost => (
                 "Start the streaming host",

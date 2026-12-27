@@ -1,6 +1,8 @@
 //! One omission per confirmed transition, using only completed queue replies.
 //! The caller filters to matching 60 Hz playback and interrupts on menu,
-//! redraw, pause, disabled setting or missing telemetry. No clock reads here.
+//! local repaint, pause, disabled setting or missing telemetry. No clock reads here.
+//! An image_rotation.rs redraw does not interrupt. Hardware showed at most one
+//! positive reply after it, and a backlog that persists still needs recovery.
 
 #[derive(Clone, Copy, Debug)]
 pub struct Candidate {
@@ -382,6 +384,21 @@ mod tests {
             }
             assert_eq!(r.should_skip(frame(242, true).candidate), expected);
         }
+    }
+
+    #[test]
+    fn image_redraw_never_costs_a_picture_but_a_lasting_backlog_still_recovers() {
+        // Test 9 on Switch: one positive reply after each redraw, then none.
+        let mut r = DisplayRecovery::default();
+        clean(&mut r, 0);
+        for i in 120..600 {
+            assert!(!r.should_skip(frame(i, false).candidate));
+            r.observe(frame(i, i == 120));
+        }
+        assert_eq!(r.stats().episodes, 0);
+        let mut r = DisplayRecovery::default();
+        ready(&mut r, 0);
+        assert!(r.should_skip(blocked(240).candidate));
     }
 
     #[test]

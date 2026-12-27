@@ -10,6 +10,28 @@
 #include <stdarg.h>
 #include <stdatomic.h>
 
+// Only called for a requested sweep offset on a new renderer. Discard any
+// latched signal. A zero tick means the delay was unanchored. Never wait
+// indefinitely or refuse to draw if the display service cannot supply vsync.
+uint64_t ar_video_phase_once(uint32_t offset_us) {
+    if (offset_us >= 16667) return 0;
+    ViDisplay display = {0};
+    Event ev = {0};
+    uint64_t anchor = 0;
+    if (R_SUCCEEDED(viOpenDefaultDisplay(&display))) {
+        if (R_SUCCEEDED(viGetDisplayVsyncEvent(&display, &ev))) {
+            eventClear(&ev);
+            if (R_SUCCEEDED(eventWait(&ev, 25000000ULL))) anchor = armGetSystemTick();
+            eventClose(&ev);
+        }
+        viCloseDisplay(&display);
+    }
+    const uint64_t elapsed = anchor ? armTicksToNs(armGetSystemTick() - anchor) : 0;
+    const uint64_t target = (uint64_t)offset_us * 1000;
+    if (target > elapsed) svcSleepThread(target - elapsed);
+    return anchor;
+}
+
 // One presentation owner. The watchdog never queries a deko3d object.
 static _Atomic unsigned gpu_wait;
 unsigned ar_video_wait_stage(void) {
@@ -154,7 +176,7 @@ typedef struct {
     Submission slots[SLOTS], *work;
     bool overlap_unavailable;
     unsigned last;
-    int acquired;
+    int acquired, shown; // image index, -1 before the first
     unsigned images; // 2, or 3 with swap interval 0
     Import cache[CACHE_SIZE];
     unsigned evict;
@@ -361,7 +383,7 @@ Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_
     DkQueueMaker qm;
     dkQueueMakerDefaults(&qm, v->device);
     if (!(v->queue = dkQueueCreate(&qm))) goto fail;
-    v->acquired = -1;
+    v->acquired = v->shown = -1;
 
     const uint32_t shared = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
     const uint32_t cw = (w + 1) / 2, ch = (h + 1) / 2;
@@ -626,6 +648,11 @@ int ar_video_consumer_running_behind(const Video *v) {
     return nwindowIsConsumerRunningBehind(window);
 }
 
+// Swapchain image of the last successful submission. CPU state only.
+int ar_video_last_image(const Video *v) {
+    return v && v->swapchain ? v->shown : -1;
+}
+
 #include "prepare.h"
 
 // Command lists retain their own surface until retirement. Two distinct
@@ -729,6 +756,7 @@ static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *co
     dkQueuePresentImage(v->queue, v->swapchain, slot);
     atomic_store_explicit(&gpu_wait, 0, memory_order_relaxed);
     v->acquired = -1;
+    v->shown = slot;
     const uint64_t done = armGetSystemTick();
     v->timings.present_ns = armTicksToNs(done - present);
     gpu_trace_submit(&v->trace, &work->trace, tag, v->last, slot, start, end, present, done);

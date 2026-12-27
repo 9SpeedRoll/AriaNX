@@ -203,6 +203,19 @@ def main(nro: str, *libraries: str) -> None:
     if missing := NEEDED - found.keys():
         sys.exit(f"not found: {', '.join(sorted(missing))}")
     keep = {name for name in found if name in NEEDED | traced | SHIM.keys()}
+    # Local Switch packages include a companion nm listing. The guarded
+    # decoder reaps its last idle device reference in these release wrappers.
+    listing = Path(nro).with_suffix(".symbols")
+    if listing.exists():
+        names = {parts[2]: int(parts[0], 16) for line in listing.read_text().splitlines()
+                 if len(parts := line.split()) == 3 and re.fullmatch(r"[0-9a-fA-F]+", parts[0])}
+        for name in ("art_decoder_open", "art_decoder_free", "g_driver_state_ref"):
+            if names.get(name) != found[name][0]:
+                sys.exit(f"mismatched companion symbols for {name}")
+        for name in ("art_frame_free", "art_buffer_unref"):
+            if name in names:
+                found[name] = (names[name], 8)
+                keep.add(name)
     build = image[0x40:0x60].hex()
     rows = sorted((*found[name], name) for name in keep)
     SYMBOLS.mkdir(exist_ok=True)

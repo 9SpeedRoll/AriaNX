@@ -8,10 +8,128 @@ use trace::Trace;
 const WARMUP: u64 = 5_000;
 const CAPTURE: u64 = 30_000;
 const DRAIN_CAPTURE: u64 = 35_000;
+const PROBE_CAPTURE: u64 = 65_000;
+// A natural startup, an ungated reset, then a permutation of 12 bins at 60 Hz.
+pub(crate) const SEARCH_RUNS: u8 = 14;
+
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct Search {
+    pub(crate) id: u64,
+    pub(crate) attempt: u8,
+    pub(crate) rotation: bool,
+    pub(crate) silent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) wifi_redraw: Option<bool>,
+    pub(crate) offset_us: Option<u32>,
+    pub(crate) vsync_tick: u64,
+    pub(crate) startup_gpu: Vec<[i64; 20]>,
+    // Last fresh return before retirement and first five after reopening.
+    // These intentional gaps must stay outside the steady measurement.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    transition: Vec<(i32, u64)>,
+}
+
+impl Search {
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn record_failure(
+        &self,
+        home: &Path,
+        stage: &str,
+        error: &(dyn std::error::Error + 'static),
+    ) -> std::io::Result<()> {
+        // Host status messages can contain arbitrary text. Preserve codes
+        // and local errors only, never a host payload, query or session URL.
+        let reason = if let Some(host) = error.downcast_ref::<artemis_host::Error>() {
+            match host {
+                artemis_host::Error::Host { code, .. } => format!("GameStream status {code}"),
+                _ => "Invalid host response".into(),
+            }
+        } else if let Some(e) = error.downcast_ref::<artemis_stream::Error>() {
+            e.to_string()
+        } else if let Some(e) = error.downcast_ref::<artemis_transport::Error>() {
+            e.to_string()
+        } else if let Some(e) = error.downcast_ref::<std::io::Error>() {
+            format!("I/O {:?} {:?}", e.kind(), e.raw_os_error())
+        } else {
+            let text = error.to_string();
+            if text.len() <= 120
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " .(),-".contains(c))
+            {
+                text
+            } else {
+                "Other error (see Switch dialog)".into()
+            }
+        };
+        let file = home
+            .join("benchmarks")
+            .join(format!("search_error_{}_{}.json", self.id, self.attempt));
+        std::fs::write(
+            file,
+            serde_json::json!({"search":self,"stage":stage,"reason":reason}).to_string(),
+        )
+    }
+
+    pub(super) fn first() -> Self {
+        Self {
+            id: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
+            attempt: 1,
+            wifi_redraw: None,
+            rotation: false,
+            silent: false,
+            offset_us: None,
+            vsync_tick: 0,
+            startup_gpu: Vec::new(),
+            transition: Vec::new(),
+        }
+    }
+    fn next(&self) -> Option<Self> {
+        if self.wifi_redraw.is_some() {
+            if self.attempt >= 5 {
+                return None;
+            }
+            let attempt = self.attempt + 1;
+            // Pass 1 is a separate natural launch. Match four new renderers
+            // in ABBA or BAAB order, chosen once by launch timestamp parity.
+            let redraw = matches!(attempt, 2 | 5) ^ (self.id % 2 == 1);
+            return Some(Self {
+                id: self.id,
+                attempt,
+                rotation: true,
+                silent: true,
+                wifi_redraw: Some(redraw),
+                offset_us: None,
+                vsync_tick: 0,
+                startup_gpu: Vec::new(),
+                transition: Vec::with_capacity(6),
+            });
+        }
+        (!self.rotation && self.attempt < SEARCH_RUNS).then(|| Self {
+            wifi_redraw: None,
+            rotation: false,
+            silent: false,
+            offset_us: (self.attempt >= 2).then(|| {
+                let bin = (u32::from(self.attempt) - 2) * 5 % 12;
+                (bin * 1_000_000 + 360) / 720
+            }),
+            vsync_tick: 0,
+            startup_gpu: Vec::new(),
+            attempt: self.attempt + 1,
+            id: self.id,
+            transition: Vec::with_capacity(6),
+        })
+    }
+}
 
 pub(super) struct Comparison {
     drain: bool,
     recovery: bool,
+    probe: bool,
+    search: Option<Search>,
     runs: Vec<Run>,
     route: Option<String>,
     since: Option<u64>,
@@ -27,7 +145,34 @@ struct Run {
 
 impl Comparison {
     fn duration(&self) -> u64 {
-        if self.drain {
+        if let Some(s) = &self.search {
+            if s.wifi_redraw.is_some() {
+                return 25_000;
+            }
+            if s.rotation {
+                return PROBE_CAPTURE;
+            }
+            return if self
+                .trace
+                .drain
+                .as_ref()
+                .and_then(|d| d.probe.as_ref())
+                .is_some_and(|p| p.drained())
+            {
+                if s.attempt == 1 {
+                    42_000
+                } else {
+                    16_000
+                }
+            } else if s.attempt == 1 {
+                11_000
+            } else {
+                6_000
+            };
+        }
+        if self.probe {
+            PROBE_CAPTURE
+        } else if self.drain {
             DRAIN_CAPTURE
         } else {
             CAPTURE
@@ -39,6 +184,18 @@ impl Comparison {
         let capture = self.duration();
         let duration = if warmup { WARMUP } else { capture };
         let left = duration.saturating_sub(elapsed);
+        if self.probe {
+            return ComparisonStatus::ProbeRunning {
+                attempt: self.search.as_ref().map_or(0, |s| s.attempt),
+                phase: self
+                    .trace
+                    .drain
+                    .as_ref()
+                    .and_then(|d| d.probe.as_ref())
+                    .map_or("Warmup", |p| p.phase),
+                remaining: left.div_ceil(1000) + if warmup { capture / 1000 } else { 0 },
+            };
+        }
         let later = PacingPreset::ALL.len() - self.runs.len() - 1;
         let total = left + if warmup { capture } else { 0 } + later as u64 * (WARMUP + capture);
         if self.drain {
@@ -60,7 +217,7 @@ impl Comparison {
         }
     }
     fn preset(&self) -> PacingPreset {
-        if self.recovery {
+        if self.recovery || self.probe {
             return PacingPreset::LowLatency;
         }
         if self.drain {
@@ -98,14 +255,161 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     pub(super) fn toggle_comparison(&mut self, drain: bool) {
-        self.start_comparison(drain, false);
+        self.start_comparison(drain, false, false);
     }
 
     pub(super) fn toggle_recovery(&mut self) {
-        self.start_comparison(true, true);
+        self.start_comparison(true, true, false);
     }
 
-    fn start_comparison(&mut self, drain: bool, recovery: bool) {
+    pub(super) fn toggle_probe(&mut self) {
+        self.start_comparison(true, false, true);
+    }
+
+    pub(crate) fn start_search(&mut self, search: Search) {
+        self.start_comparison(true, false, true);
+        if let Some(c) = &mut self.comparison {
+            self.silent_rotation = search.silent;
+            c.search = Some(search);
+            self.model.comparison_status = c.status(0);
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn rotation_active(&self) -> bool {
+        self.comparison
+            .as_ref()
+            .and_then(|c| c.search.as_ref())
+            .is_some_and(|s| s.rotation)
+    }
+
+    pub(crate) fn start_rotation(&mut self) {
+        let mut search = Search::first();
+        search.rotation = true;
+        self.start_search(search);
+    }
+
+    // Only arm on a new renderer before any UI has been uploaded. Always
+    // allow manual cancellation. Save feedback comes after the file worker.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn start_silent_rotation(&mut self, wifi: bool) {
+        let mut search = Search::first();
+        search.rotation = true;
+        search.silent = true;
+        search.wifi_redraw = wifi.then_some(true);
+        self.start_search(search);
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn wifi_comparison(&self) -> bool {
+        self.comparison
+            .as_ref()
+            .and_then(|c| c.search.as_ref())
+            .and_then(|s| s.wifi_redraw)
+            .is_some()
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn suppress_overlay(&self) -> bool {
+        self.silent_rotation
+            && !self.visible()
+            && (self.rotation_active()
+                || self.pending_search.is_some()
+                || self.model.comparison_status == ComparisonStatus::DrainSaving)
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn take_rotation_redraw(&mut self, frame: i64) -> bool {
+        self.active_trace()
+            .and_then(|t| t.drain.as_mut())
+            .and_then(|d| d.probe.as_mut())
+            .is_some_and(|p| p.take_redraw(frame))
+    }
+
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    pub(crate) fn search_offset(&self) -> Option<u32> {
+        self.comparison.as_ref()?.search.as_ref()?.offset_us
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn capture_startup(&mut self, tick: u64, rows: &[[i64; 20]]) {
+        if let Some(s) = self
+            .active_trace()
+            .and_then(|t| t.drain.as_mut())
+            .and_then(|d| d.probe.as_mut())
+            .and_then(|p| p.search.as_mut())
+        {
+            s.vsync_tick = tick;
+            s.startup_gpu.extend_from_slice(rows);
+        }
+    }
+
+    // Only a successful file write can authorize the next attempt. Reopening
+    // the menu, a failed save or cancelling the run consumes the request.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn saved_search(&mut self) -> Option<Search> {
+        self.pending_search.as_ref()?;
+        if self.visible() || self.outcome != Outcome::Continue {
+            self.pending_search = None;
+            return None;
+        }
+        if self.worker.is_some() {
+            let _ = self.poll_worker();
+        }
+        if self.worker.is_some() {
+            return None;
+        }
+        self.pending_search
+            .take()
+            .filter(|_| self.model.comparison_status == ComparisonStatus::DrainSaved)
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn search_boundary(&mut self, frame: i32, at_us: u64) -> bool {
+        if let Some(s) = self.comparison.as_mut().and_then(|c| c.search.as_mut()) {
+            if s.attempt > 1 && s.transition.len() < 6 {
+                s.transition.push((frame, at_us));
+            }
+            return false;
+        }
+        let Some(mut next) = self.saved_search() else {
+            return false;
+        };
+        next.transition.push((frame, at_us));
+        self.start_search(next);
+        self.comparison.as_ref().is_some_and(|c| c.search.is_some())
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn search_failure(&self, error: &(dyn std::error::Error + 'static)) {
+        if let (Some(home), Some(s)) = (
+            &self.home,
+            self.comparison.as_ref().and_then(|c| c.search.as_ref()),
+        ) {
+            let _ = s.record_failure(home, "display reset or presentation", error);
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn abort_reset(&mut self) -> bool {
+        if !self
+            .comparison
+            .as_ref()
+            .and_then(|c| c.search.as_ref())
+            .is_some_and(|s| s.attempt > 1)
+        {
+            return false;
+        }
+        self.search_failure(&std::io::Error::other("Display reopen failed"));
+        self.comparison = None;
+        self.pending_search = None;
+        self.model.comparison_status = ComparisonStatus::Failed;
+        true
+    }
+
+    fn start_comparison(&mut self, drain: bool, recovery: bool, probe: bool) {
+        self.silent_rotation = false;
+        self.pending_search = None;
         if drain && (!self.model.caps.drain_test || self.live().profile.fps != 60) {
             return;
         }
@@ -121,6 +425,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         let comparison = Comparison {
             drain,
             recovery,
+            probe,
+            search: None,
             runs: Vec::with_capacity(4),
             route: None,
             since: None,
@@ -133,7 +439,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn drain_active(&self) -> bool {
-        self.comparison.as_ref().is_some_and(|c| c.drain)
+        self.pending_search.is_some() || self.comparison.as_ref().is_some_and(|c| c.drain)
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
@@ -229,9 +535,39 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             && !self.comparison.as_ref().is_some_and(|c| {
                 c.drain
                     && !c.recovery
+                    && !c.probe
                     && c.trace.drain.is_some()
                     && drain::Trial::rcas_off(&c.trace.presented)
             })
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn probe_active(&self) -> bool {
+        self.comparison.as_ref().is_some_and(|c| c.probe)
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn stop_probe(&mut self, reason: &'static str) {
+        if let Some(p) = self
+            .comparison
+            .as_mut()
+            .and_then(|c| c.trace.drain.as_mut())
+            .and_then(|d| d.probe.as_mut())
+        {
+            p.stop(reason);
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn probe_delay(&mut self, wait: impl FnOnce(u64) -> u64) {
+        if let Some(p) = self
+            .comparison
+            .as_mut()
+            .and_then(|c| c.trace.drain.as_mut())
+            .and_then(|d| d.probe.as_mut())
+        {
+            p.delay(wait);
+        }
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
@@ -252,6 +588,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         // A prepared image stays reserved. Consume only the skipped work's
         // counters so they cannot leak into the next successful submission.
         let (acquire, fence) = take_timings();
+        if let Some(p) = &mut trial.probe {
+            p.omitted(acquire, fence);
+        }
         if let Some(event) = &mut trial.event {
             event.acquire_us = Some(acquire);
             event.fence_us = Some(fence);
@@ -261,6 +600,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(super) fn effective_preset(&self) -> PacingPreset {
+        if self.pending_search.is_some() {
+            return PacingPreset::LowLatency;
+        }
         self.comparison
             .as_ref()
             .map_or_else(|| self.live().profile.pacing_preset(), Comparison::preset)
@@ -278,15 +620,29 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         runtime: &RuntimeMetadata,
     ) {
         let fps = self.live().profile.fps;
+        let visible = self.visible();
         let Some(c) = self.comparison.as_mut() else {
             return;
         };
+        if c.search.is_some() && visible {
+            self.comparison = None;
+            self.model.comparison_status = ComparisonStatus::Cancelled;
+            return;
+        }
         let elapsed = now.saturating_sub(*c.since.get_or_insert(now));
         let preset = c.preset();
         let capture = c.duration();
         let measuring = c.benchmark.running();
+        if let Some(p) = c.trace.drain.as_mut().and_then(|d| d.probe.as_mut()) {
+            p.rotation_clock(elapsed);
+        }
         self.model.comparison_status = c.status(elapsed);
         if !measuring {
+            if c.search.is_some() && elapsed > 30_000 {
+                self.comparison = None;
+                self.model.comparison_status = ComparisonStatus::Failed;
+                return;
+            }
             if elapsed < WARMUP
                 || snapshot.pipeline.first_present.is_none()
                 || snapshot.queue.pacing != Some(artemis_overlay::pacing_mode(preset))
@@ -296,14 +652,24 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             c.since = Some(now);
             // Establish a matched unperturbed control before each real intervention.
             let trial = c.drain.then(|| {
-                if c.recovery {
+                if c.probe {
+                    let mut trial = drain::Trial::probe();
+                    trial.probe.as_mut().unwrap().search.clone_from(&c.search);
+                    trial
+                } else if c.recovery {
                     drain::Trial::recovery(c.runs.len())
                 } else {
                     drain::Trial::new(c.runs.len() % 2 == 1)
                 }
             });
-            let frames = if c.drain { 2304 } else { 4096 };
-            c.trace = Trace::start(&self.capture, preset, now, frames, 4096, trial);
+            let frames = if c.probe {
+                4608
+            } else if c.drain {
+                2304
+            } else {
+                4096
+            };
+            c.trace = Trace::start(&self.capture, preset, now, frames, frames.max(4096), trial);
             c.benchmark.start(fps);
             self.model.comparison_status = c.status(0);
             c.benchmark.tick(now, Some(snapshot));
@@ -325,7 +691,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             report,
             trace: std::mem::take(&mut c.trace),
         });
-        if c.runs.len() < PacingPreset::ALL.len() {
+        if !c.probe && c.runs.len() < PacingPreset::ALL.len() {
             c.since = Some(now);
             self.model.comparison_status = c.status(0);
             self.comparison = Some(c);
@@ -333,11 +699,24 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         }
         let home = self.home.clone().unwrap();
         let drain = c.drain;
+        let retry = c
+            .search
+            .as_ref()
+            .filter(|_| {
+                c.runs[0]
+                    .trace
+                    .drain
+                    .as_ref()
+                    .and_then(|d| d.probe.as_ref())
+                    .is_some_and(|p| p.can_continue())
+            })
+            .and_then(Search::next);
         match jobs::spawn(move || {
             save(&home, c.runs, c.route)?;
             Ok(String::new())
         }) {
             Ok(handle) => {
+                self.pending_search = retry;
                 self.worker = Some((Job::Comparison { drain }, handle));
                 self.model.comparison_status = if drain {
                     ComparisonStatus::DrainSaving
@@ -355,7 +734,22 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     // Keep intentional gaps out of the normal four-preset comparison history.
-    let (prefix, capture) = if runs
+    let search = runs[0]
+        .trace
+        .drain
+        .as_ref()
+        .and_then(|d| d.probe.as_ref())
+        .and_then(|p| p.search.as_ref());
+    let (prefix, capture) = if search.is_some() {
+        ("search", runs[0].trace.elapsed_ms)
+    } else if runs[0]
+        .trace
+        .drain
+        .as_ref()
+        .is_some_and(|d| d.probe.is_some())
+    {
+        ("backlog", PROBE_CAPTURE)
+    } else if runs
         .iter()
         .any(|r| r.trace.drain.as_ref().is_some_and(|d| d.recovery.is_some()))
     {
@@ -365,7 +759,18 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
     } else {
         ("pacing", CAPTURE)
     };
-    let path = dir.join(format!("{prefix}_{stamp}.json"));
+    let path = if let Some(s) = search.filter(|s| s.wifi_redraw.is_some()) {
+        dir.join(format!("wifi_rotation_{}_{}_{stamp}.json", s.id, s.attempt))
+    } else if search.is_some_and(|s| s.rotation) {
+        dir.join(format!("rotation_{stamp}.json"))
+    } else if let Some(s) = search {
+        dir.join(format!(
+            "backlog_search_{}_{}_{}.json",
+            s.id, s.attempt, stamp
+        ))
+    } else {
+        dir.join(format!("{prefix}_{stamp}.json"))
+    };
     let tmp = path.with_extension("tmp");
     let mut file = BufWriter::with_capacity(
         65536,

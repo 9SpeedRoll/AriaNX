@@ -6,6 +6,8 @@
 
 ## Connect the Switch
 
+We recommend a **USB 3 data cable** rated for 5 Gbps or faster and a USB 3 port on your PC. Look for the speed rating on the cable or packaging. Some USB-C charging cables carry only USB 2 data. Early load tests confirmed a SuperSpeed connection on the Switch.
+
 1. Start a GameStream host such as [Rubylight](https://github.com/RamazanKara/Rubylight) or [Apollo](https://github.com/ClassicOldSong/Apollo) on the same PC. Open Aria Link. Check the selected HTTP port under **Streaming host**.
 2. Connect a USB-C data cable directly between the PC and an undocked Switch. Attach the cable before selecting **Aria Link** below **Add Host** in the Switch sidebar. In Alpha 19 tests 1 and 2, use **Developer Options → Test USB display link** instead.
 3. Wait for **USB link ready** in Aria Link. Select **Connect to PC** on the Switch. A saved PC can reuse its pairing after certificate verification. For a new PC, enter the PIN shown on the Switch in the host's pairing interface.
@@ -32,7 +34,7 @@ Aria Link checks Rubylight's `port` in `%PROGRAMDATA%\Butterpollo\config\sunshin
 
 ### Private first-time setup test
 
-Starting with Alpha 19 test 3, you can install a second copy of the same NRO at exactly `sdmc:/switch/AriaNX-USB-Test/AriaNX-USB-Test.nro`. Launch the copy directly from Sphaira. Before pairing, verify the **Aria Link test profile** notice and the empty host list. This copy uses its own host list and pairing credentials. Leave the normal `AriaNX` folder in place. The separate profile persists between launches.
+Starting with Alpha 19 test 3, you can install a second copy of the same NRO at exactly `sdmc:/switch/AriaNX-USB-Test/AriaNX-USB-Test.nro`. Launch the copy directly from Sphaira. Before pairing, verify the **Aria Link test profile** notice and the empty host list. This copy uses its own host list and pairing credentials. Leave the normal `AriaNX` folder in place. The separate profile persists between launches. Use the normal NRO for updates.
 
 ### Legacy Ethernet experiment
 

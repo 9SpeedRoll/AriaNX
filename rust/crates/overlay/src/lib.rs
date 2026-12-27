@@ -112,6 +112,8 @@ pub enum Action {
     ComparePacing,
     DrainTest,
     RecoveryTest,
+    BacklogProbe,
+    BacklogSearch,
     Results,
     ViewBenchmark,
     BenchmarkHistory,
@@ -158,6 +160,8 @@ pub enum Effect {
     ComparePacing,
     DrainTest,
     RecoveryTest,
+    BacklogProbe,
+    BacklogSearch,
     LoadResults(i8),
     LoadBenchmark {
         current: bool,
@@ -247,6 +251,11 @@ pub enum ComparisonStatus {
         seconds: u64,
         remaining: u64,
     },
+    ProbeRunning {
+        attempt: u8,
+        phase: &'static str,
+        remaining: u64,
+    },
     Saving,
     Saved,
     DrainSaving,
@@ -258,7 +267,10 @@ pub enum ComparisonStatus {
 
 impl ComparisonStatus {
     pub fn running(self) -> bool {
-        matches!(self, Self::Running { .. } | Self::DrainRunning { .. })
+        matches!(
+            self,
+            Self::Running { .. } | Self::DrainRunning { .. } | Self::ProbeRunning { .. }
+        )
     }
 
     /// All four recovery trials use Low Latency. Show the trial name instead.
@@ -279,6 +291,9 @@ impl ComparisonStatus {
     pub fn detail(self) -> String {
         match self {
             Self::Idle => "2m 20s",
+            Self::ProbeRunning {
+                phase, remaining, ..
+            } => return format!("{phase} {remaining}s"),
             Self::Running {
                 index,
                 preset,
@@ -340,8 +355,8 @@ pub struct Overlay {
     pub diagnostics: Option<pad::Diagnostics>,
     /// Feed Benchmark::tick even while the menu is closed.
     pub comparison_status: ComparisonStatus,
-    // Both diagnostics share progress and save status. Label the selected one only.
-    recovery_test: bool,
+    // Diagnostics share progress and save status. Label the selected one only.
+    diagnostic: usize,
     pub benchmark: Benchmark,
     pub metrics: Option<LiteStatus>,
     /// With a separate live dashboard, show only supplemental readings below the actions.
@@ -407,7 +422,7 @@ impl Overlay {
             slot: 0,
             diagnostics: None,
             comparison_status: ComparisonStatus::Idle,
-            recovery_test: false,
+            diagnostic: 0,
             detail: None,
             results: None,
             benchmark: Benchmark::default(),
@@ -762,13 +777,15 @@ impl Overlay {
             NewerRun => Effect::LoadResults(1),
             ComparePacing if self.comparison_status.running() => Effect::ComparePacing,
             ComparePacing => return self.close(Effect::ComparePacing),
-            DrainTest | RecoveryTest => {
-                self.recovery_test = a == RecoveryTest;
-                return self.close(if self.recovery_test {
-                    Effect::RecoveryTest
-                } else {
-                    Effect::DrainTest
-                });
+            DrainTest | RecoveryTest | BacklogProbe | BacklogSearch => {
+                let (index, effect) = match a {
+                    BacklogSearch => (3, Effect::BacklogSearch),
+                    BacklogProbe => (2, Effect::BacklogProbe),
+                    RecoveryTest => (1, Effect::RecoveryTest),
+                    _ => (0, Effect::DrainTest),
+                };
+                self.diagnostic = index;
+                return self.close(effect);
             }
             StartBenchmark => {
                 self.benchmark.start(self.live.profile.fps);

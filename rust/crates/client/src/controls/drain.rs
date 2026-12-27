@@ -1,5 +1,6 @@
 //! Paired drain/refill diagnostic. Use owner timestamps, never the wall clock.
 //! Repeats are real redraws and must not enter the fresh return history.
+mod probe;
 mod recovery;
 use recovery::Recovery;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
@@ -10,6 +11,8 @@ use steering::Steering;
 #[derive(serde::Serialize)]
 pub(super) struct Trial {
     version: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) probe: Option<probe::Probe>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) recovery: Option<Recovery>,
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
@@ -61,6 +64,15 @@ pub(super) struct Event {
 }
 
 impl Trial {
+    pub(super) fn probe() -> Self {
+        let mut t = Self::new(false);
+        t.version = 6;
+        t.arm = "gpu_backlog";
+        t.status = "see_probe";
+        t.probe = Some(probe::Probe::new());
+        t.gpu = Vec::with_capacity(4608);
+        t
+    }
     pub(super) fn recovery(index: usize) -> Self {
         let mut trial = Self::new(false);
         trial.version = 5;
@@ -77,6 +89,7 @@ impl Trial {
     pub(super) fn new(skip: bool) -> Self {
         Self {
             version: 3,
+            probe: None,
             recovery: None,
             #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
             steering: None,
@@ -105,6 +118,9 @@ impl Trial {
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(super) fn repeat(&mut self, shown: &[[i64; 9]]) -> Option<Repeat> {
         // Combined test follows one uninterrupted stream without setup redraws.
+        if let Some(p) = &mut self.probe {
+            return p.repeat(shown);
+        }
         if self.recovery.is_some() {
             return None;
         }
@@ -155,6 +171,10 @@ impl Trial {
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(super) fn repeated(&mut self, action: Repeat) {
+        if let Some(p) = &mut self.probe {
+            p.completed_repeat();
+            return;
+        }
         let marker = match action {
             Repeat::Restore => &mut self.restore,
             Repeat::Refill => &mut self.refill,
@@ -166,6 +186,9 @@ impl Trial {
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(super) fn choose(&mut self, shown: &[[i64; 9]], sample: Candidate) -> bool {
+        if let Some(p) = &mut self.probe {
+            return p.choose(shown, sample);
+        }
         if self.recovery.is_some() {
             return false;
         }

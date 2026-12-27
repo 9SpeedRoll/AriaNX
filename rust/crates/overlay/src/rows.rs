@@ -600,14 +600,34 @@ impl Overlay {
                 "Cancel recovery + phase",
                 "May skip frames",
             ),
+            (
+                BacklogProbe,
+                "GPU backlog probe",
+                "Cancel GPU probe",
+                "Skips + repeats",
+            ),
+            (
+                BacklogSearch,
+                "GPU rotation test",
+                "Cancel rotation test",
+                "Gap and redraw",
+            ),
         ];
-        let selected = diagnostics[usize::from(self.recovery_test)];
+        // A resumed stream has a new overlay and no prior row selection.
+        let selected = if matches!(
+            self.comparison_status,
+            ComparisonStatus::ProbeRunning { attempt: 1.., .. }
+        ) {
+            diagnostics[3]
+        } else {
+            diagnostics[self.diagnostic]
+        };
         if self.comparison_status.running() {
             rows.push(row(
                 ComparePacing,
                 if matches!(
                     self.comparison_status,
-                    ComparisonStatus::DrainRunning { .. }
+                    ComparisonStatus::DrainRunning { .. } | ComparisonStatus::ProbeRunning { .. }
                 ) {
                     selected.2
                 } else {
@@ -656,6 +676,10 @@ impl Overlay {
                     for (action, title, _, warning) in diagnostics {
                         let status = if drain_saved && action == selected.0 {
                             "Saved"
+                        } else if action == BacklogSearch {
+                            "1m 10s, no resets"
+                        } else if action == BacklogProbe {
+                            "1m 10s"
                         } else {
                             "2m 40s"
                         };

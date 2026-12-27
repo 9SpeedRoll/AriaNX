@@ -2131,6 +2131,485 @@ fn recovery_test_preserves_the_profile_and_attempts_only_during_hold() {
 }
 
 #[test]
+fn probe_search_failure_keeps_stage_and_omits_host_text() {
+    let s = Search::first();
+    let dir = std::env::temp_dir().join(format!("aria-failure-{}-{}", std::process::id(), s.id));
+    std::fs::create_dir_all(dir.join("benchmarks")).unwrap();
+    let err = artemis_host::Error::Host {
+        code: 503,
+        message: "untrusted host text".into(),
+    };
+    let mut settings = Settings::default();
+    settings.stream.fps = 60;
+    let mut rig = Rig::new(settings);
+    rig.menu.configure("App", &dir, (1280, 720));
+    rig.menu.model.caps.drain_test = true;
+    rig.menu.start_search(s.clone());
+    rig.menu.search_failure(&err);
+    let record =
+        std::fs::read_to_string(dir.join(format!("benchmarks/search_error_{}_1.json", s.id)))
+            .unwrap();
+    assert!(
+        record.contains("display reset or presentation")
+            && record.contains("503")
+            && !record.contains("untrusted")
+    );
+    assert!(!rig.menu.abort_reset());
+    let mut retry = s.clone();
+    retry.attempt = 2;
+    rig.menu.comparison = None;
+    rig.menu.start_search(retry);
+    assert!(rig.menu.abort_reset());
+    assert!(!rig.menu.drain_active());
+    assert!(rig.menu.outcome == Outcome::Continue);
+    assert!(rig.menu.saved_search().is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn probe_search_cancels_and_does_not_resume_on_failed_write() {
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    settings.stream.fps = 60;
+    let mut rig = Rig::new(settings);
+    rig.menu
+        .configure("App", &std::env::temp_dir(), (1280, 720));
+    rig.menu.model.caps.drain_test = true;
+    rig.menu.start_search(Search::first());
+    rig.open();
+    rig.menu
+        .observe(0, &StreamSnapshot::default(), &RuntimeMetadata::default());
+    assert_eq!(
+        rig.menu.model.comparison_status,
+        ComparisonStatus::Cancelled
+    );
+    rig.menu.pending_search = Some(Search::first());
+    rig.menu.model.comparison_status = ComparisonStatus::DrainSaved;
+    assert!(rig.menu.saved_search().is_none());
+    assert!(rig.menu.pending_search.is_none());
+    rig.menu.model.back();
+    rig.menu.model.comparison_status = ComparisonStatus::Failed;
+    rig.menu.pending_search = Some(Search::first());
+    assert!(rig.menu.saved_search().is_none());
+    assert!(rig.menu.pending_search.is_none());
+}
+
+#[test]
+fn probe_search_reuses_stream_and_resets_display_only_after_save() {
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    settings.stream.fps = 60;
+    let dir = std::env::temp_dir().join(format!(
+        "aria-search-{}-{}",
+        std::process::id(),
+        Search::first().id
+    ));
+    let mut rig = Rig::new(settings);
+    rig.menu.configure("App", &dir, (1280, 720));
+    rig.menu.model.caps.drain_test = true;
+    rig.open();
+    rig.menu.model.select_tab(Page::Performance);
+    rig.menu.model.back();
+    rig.menu.start_search(Search::first());
+    let mut bins = Vec::new();
+    for attempt in 1..=14 {
+        rig.menu
+            .renderer_opened(true, false, Size::new(1280, 720), Size::new(1280, 720));
+        assert!(rig.menu.probe_active());
+        let mut s = StreamSnapshot::default();
+        s.pipeline.first_present = Some(Duration::ZERO);
+        s.queue.pacing = Some(rig.menu.effective_pacing());
+        let mut omissions = 0;
+        for step in 0..=match attempt {
+            1 => 64,
+            2 => 84,
+            _ => 44,
+        } {
+            if step == 21 {
+                rig.menu.capture_startup(123, &[[attempt; 20]]);
+            }
+            if step > 20 {
+                for j in 0..15 {
+                    let i = (attempt - 1) * 1000 + (step - 21) * 15 + j + 1;
+                    let t = i * 1_000_000 / 60;
+                    let cpu = i * 320_000;
+                    let mut r = [0; 20];
+                    r[1] = i - 3;
+                    r[2] = 1;
+                    r[4] = i % 3;
+                    r[8] = cpu;
+                    let wait = match (attempt, omissions) {
+                        (2, 0) => 32_000,
+                        (2, 1) => 22_000,
+                        (2, _) | (3, _) => 6_000,
+                        _ => 340,
+                    };
+                    r[14] = cpu * 32 + wait * 6144 / 10;
+                    r[15] = r[14] + 614400;
+                    r[16] = cpu;
+                    r[17] = cpu * 32;
+                    r[18] = cpu + 2;
+                    rig.menu.capture_gpu(r);
+                    let c = drain::Candidate {
+                        frame: i,
+                        submitted_us: t - 8000,
+                        decoded_us: t - 5000,
+                        selected_us: t,
+                        prepared: true,
+                    };
+                    if rig.menu.drain_selection(c, || (0, 0)) {
+                        omissions += 1;
+                        continue;
+                    }
+                    rig.menu.capture_present(
+                        [i, t - 8000, t - 5000, t, t + 300, 0, 0, 0, 0],
+                        None,
+                        true,
+                        None,
+                        Some(3),
+                        &Default::default(),
+                    );
+                    assert!(rig.menu.drain_repeat().is_none());
+                }
+            }
+            rig.menu.observe(
+                ((attempt - 1) * 22000 + step * 250) as u64,
+                &s,
+                &RuntimeMetadata::default(),
+            );
+        }
+        assert_eq!(omissions, if attempt == 2 { 2 } else { 0 });
+        assert!(!rig.menu.probe_active());
+        rig.wait_job();
+        let f = attempt as i32 * 1000 - 300;
+        let t = attempt as u64 * 17_000_000;
+        assert_eq!(rig.menu.search_boundary(f, t), attempt < 14);
+        for j in 1..=5 {
+            assert!(!rig
+                .menu
+                .search_boundary(f + j + 1, t + 33_334 + (j as u64 - 1) * 16_667));
+        }
+        assert!(rig.menu.saved_search().is_none());
+        assert_eq!(
+            std::fs::read_dir(dir.join("benchmarks")).unwrap().count(),
+            attempt as usize
+        );
+    }
+    for entry in std::fs::read_dir(dir.join("benchmarks")).unwrap() {
+        let d: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap();
+        let r = &d["runs"][0];
+        let s = &r["drain"]["probe"]["search"];
+        assert_eq!(s["startup_gpu"][0][0], s["attempt"]);
+        assert_eq!(s["vsync_tick"], 123);
+        if s["attempt"].as_u64().unwrap() > 2 {
+            bins.push(s["offset_us"].as_u64().unwrap());
+        } else {
+            assert!(s["offset_us"].is_null());
+        }
+        assert_eq!(
+            r["presentation_modes"][0]["display"]["renderer_id"],
+            s["attempt"]
+        );
+        if s["attempt"] != 1 {
+            let rows = s["transition"].as_array().unwrap();
+            assert_eq!(rows.len(), 6);
+            assert_eq!(
+                rows[1][1].as_u64().unwrap() - rows[0][1].as_u64().unwrap(),
+                33_334
+            );
+        }
+    }
+    bins.sort();
+    assert_eq!(
+        bins,
+        [0, 1389, 2778, 4167, 5556, 6944, 8333, 9722, 11111, 12500, 13889, 15278]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn probe_rotation_keeps_one_renderer_and_runs_without_a_menu() {
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    settings.stream.fps = 60;
+    let mut rig = Rig::new(settings);
+    let dir = std::env::temp_dir().join(format!(
+        "aria-rotation-{}-{}",
+        std::process::id(),
+        Search::first().id
+    ));
+    rig.menu.configure("App", &dir, (1280, 720));
+    rig.menu.model.caps.drain_test = true;
+    rig.menu
+        .renderer_opened(true, false, Size::new(1280, 720), Size::new(1280, 720));
+    rig.menu.start_silent_rotation(false);
+    assert!(rig.menu.rotation_active());
+    let mut snapshot = StreamSnapshot::default();
+    snapshot.pipeline.first_present = Some(Duration::ZERO);
+    snapshot.queue.pacing = Some(rig.menu.effective_pacing());
+    let mut skipped = Vec::new();
+    let mut redraws = Vec::new();
+    for step in 0..=280 {
+        let ms = step * 250;
+        rig.now = ms + 100;
+        rig.menu.observe(rig.now, &snapshot, &Default::default());
+        rig.frame([]);
+        assert!(!rig.menu.visible());
+        if step < 280 {
+            assert!(rig.menu.suppress_overlay());
+        }
+        if step == 20 {
+            rig.menu.capture_startup(0, &vec![[0; 20]; 2500]);
+        }
+        if !(20..280).contains(&step) {
+            continue;
+        }
+        for j in 0..15 {
+            let i = (step as i64 - 20) * 15 + j + 1;
+            let t = i * 1_000_000 / 60;
+            let c = drain::Candidate {
+                frame: i,
+                submitted_us: t - 8000,
+                decoded_us: t - 5000,
+                selected_us: t,
+                prepared: true,
+            };
+            let mut retired = [0; 20];
+            retired[1] = i - 3;
+            retired[2] = 1;
+            retired[4] = i % 2;
+            if i == 484 {
+                let mut redraw = retired;
+                redraw[1] = 480;
+                redraw[2] = 8;
+                rig.menu.capture_gpu(redraw);
+            }
+            rig.menu.capture_gpu(retired);
+            if rig.menu.drain_selection(c, || (2, 3)) {
+                skipped.push(i);
+                continue;
+            }
+            if rig.menu.take_rotation_redraw(i) {
+                redraws.push(i);
+            }
+            assert!(!rig.menu.take_rotation_redraw(i));
+            rig.menu.probe_delay(|_| unreachable!());
+            rig.menu.capture_present(
+                [i, t - 8000, t - 5000, t, t + 300, 0, 0, 0, 0],
+                None,
+                true,
+                None,
+                Some(3),
+                &Default::default(),
+            );
+            assert!(rig.menu.drain_repeat().is_none());
+        }
+    }
+    assert_eq!(skipped, [1321, 2161]);
+    assert_eq!(redraws, [481, 2162]);
+    assert!(rig.menu.suppress_overlay());
+    assert!(rig.menu.outcome == Outcome::Continue);
+    assert!(!rig.menu.drain_active());
+    rig.wait_job();
+    assert!(rig.menu.saved_search().is_none());
+    assert!(!rig.menu.suppress_overlay());
+    assert_eq!(
+        rig.menu.overlay().comparison_status,
+        ComparisonStatus::DrainSaved
+    );
+    let mut hud = crate::hud::Hud::default();
+    assert!(hud.update(artemis_display::Mode::Handheld, rig.menu.overlay(), 0));
+    assert!(hud.draw(None).is_some());
+    let file = std::fs::read_dir(dir.join("benchmarks"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(file
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("rotation_"));
+    let d: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let r = &d["runs"][0];
+    assert_eq!(r["presented"].as_array().unwrap().len(), 3898);
+    assert_eq!(r["drain"]["probe"]["search"]["silent"], true);
+    assert_eq!(r["drain"]["probe"]["stimuli"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        r["drain"]["probe"]["search"]["startup_gpu"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2500
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn probe_wifi_compares_five_silent_passes_without_skipping_frames() {
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    settings.stream.fps = 60;
+    let mut arms = Vec::new();
+    for parity in 0..2 {
+        let mut rig = Rig::new(settings.clone());
+        let mut search = Search::first();
+        search.id = search.id / 2 * 2 + parity;
+        search.rotation = true;
+        search.silent = true;
+        search.wifi_redraw = Some(true);
+        let dir =
+            std::env::temp_dir().join(format!("aria-wifi-{}-{}", std::process::id(), search.id));
+        rig.menu.configure("App", &dir, (1280, 720));
+        rig.menu.model.caps.drain_test = true;
+        rig.menu.start_silent_rotation(true);
+        assert!(rig.menu.wifi_comparison());
+        // Same path, fixed launch parity.
+        rig.menu.comparison = None;
+        rig.menu.start_search(search);
+        let mut order = Vec::new();
+        for pass in 0..5i64 {
+            rig.menu
+                .renderer_opened(true, false, Size::new(1280, 720), Size::new(1280, 720));
+            assert!(rig.menu.wifi_comparison());
+            let mut s = StreamSnapshot::default();
+            s.pipeline.first_present = Some(Duration::ZERO);
+            s.queue.pacing = Some(rig.menu.effective_pacing());
+            let mut redraws = 0;
+            for step in 0..=120i64 {
+                assert!(rig.menu.suppress_overlay() && !rig.menu.visible());
+                rig.now = (pass * 40_000 + step * 250) as u64;
+                rig.menu.observe(rig.now, &s, &Default::default());
+                if !(20..120).contains(&step) {
+                    continue;
+                }
+                for j in 0..15 {
+                    let i = pass * 10_000 + (step - 20) * 15 + j + 1;
+                    let t = i * 1_000_000 / 60;
+                    let mut row = [0; 20];
+                    row[1] = i - 3;
+                    row[2] = 1;
+                    row[4] = i % 2;
+                    rig.menu.capture_gpu(row);
+                    let c = drain::Candidate {
+                        frame: i,
+                        submitted_us: t - 8000,
+                        decoded_us: t - 5000,
+                        selected_us: t,
+                        prepared: true,
+                    };
+                    assert!(!rig.menu.drain_selection(c, || unreachable!()));
+                    redraws += usize::from(rig.menu.take_rotation_redraw(i));
+                    rig.menu.capture_present(
+                        [i, t - 8000, t - 5000, t, t + 300, 0, 0, 0, 0],
+                        None,
+                        true,
+                        None,
+                        Some(3),
+                        &Default::default(),
+                    );
+                    assert!(rig.menu.drain_repeat().is_none());
+                }
+            }
+            order.push(redraws);
+            rig.wait_job();
+            assert_eq!(
+                rig.menu
+                    .search_boundary(pass as i32 * 10_000 + 1600, rig.now * 1000),
+                pass < 4
+            );
+        }
+        assert!(!rig.menu.drain_active() && !rig.menu.suppress_overlay());
+        assert_eq!(
+            rig.menu.overlay().comparison_status,
+            ComparisonStatus::DrainSaved
+        );
+        let mut saved = Vec::new();
+        for entry in std::fs::read_dir(dir.join("benchmarks")).unwrap() {
+            let path = entry.unwrap().path();
+            assert!(path
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("wifi_rotation_"));
+            let d: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let p = &d["runs"][0]["drain"]["probe"];
+            assert_eq!(d["runs"][0]["presented"].as_array().unwrap().len(), 1500);
+            assert_eq!(p["stimuli"].as_array().unwrap().len(), 1);
+            saved.push((
+                p["search"]["attempt"].as_u64().unwrap(),
+                usize::from(p["search"]["wifi_redraw"].as_bool().unwrap()),
+            ));
+        }
+        saved.sort_unstable();
+        assert_eq!(saved.iter().map(|v| v.1).collect::<Vec<_>>(), order);
+        arms.push(order);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    assert_eq!(arms, [[1, 1, 0, 0, 1], [1, 0, 1, 1, 0]]);
+}
+
+#[test]
+fn probe_exports_one_run_and_restores_profile() {
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    settings.stream.fps = 60;
+    let mut rig = Rig::new(settings);
+    let dir = std::env::temp_dir().join(format!(
+        "aria-probe-{}-{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    rig.menu.configure("App", &dir, (1280, 720));
+    rig.menu.model.caps.drain_test = true;
+    let original = rig.menu.effective_pacing();
+    rig.open();
+    rig.menu.model.select_tab(Page::Performance);
+    rig.activate(Action::BacklogProbe);
+    assert!(rig.menu.probe_active());
+    let mut s = StreamSnapshot::default();
+    s.pipeline.first_present = Some(Duration::ZERO);
+    let runtime = RuntimeMetadata::default();
+    for step in 0..=280 {
+        s.queue.pacing = Some(rig.menu.effective_pacing());
+        rig.menu.observe(step * 250, &s, &runtime);
+        if step == 21 {
+            rig.menu.probe_delay(|_| unreachable!());
+            rig.menu
+                .capture_present([1; 9], None, true, None, Some(3), &Default::default());
+            rig.menu.stop_probe("Menu opened");
+        }
+    }
+    assert!(!rig.menu.probe_active());
+    assert_eq!(rig.menu.effective_pacing(), original);
+    rig.wait_job();
+    let file = std::fs::read_dir(dir.join("benchmarks"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(file
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("backlog_"));
+    let d: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(d["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(d["runs"][0]["drain"]["probe"]["phase"], "Menu opened");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn drain_test_exports_paired_trials_and_restores_after_cancel_or_completion() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;

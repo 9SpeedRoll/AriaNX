@@ -15,6 +15,8 @@ pub mod debug_view;
 pub mod desktop;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 mod display_recovery;
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+mod image_rotation;
 #[cfg(all(target_os = "horizon", target_arch = "aarch64"))]
 #[path = "../../../switch/entropy.rs"]
 mod entropy;

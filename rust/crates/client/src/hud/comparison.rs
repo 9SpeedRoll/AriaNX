@@ -25,6 +25,7 @@ impl Banner {
                 ComparisonStatus::Idle
                 | ComparisonStatus::Running { .. }
                 | ComparisonStatus::DrainRunning { .. }
+                | ComparisonStatus::ProbeRunning { .. }
                 | ComparisonStatus::Saving
                 | ComparisonStatus::DrainSaving => None,
                 _ => Some(now.saturating_add(8000)),
@@ -46,6 +47,21 @@ impl Banner {
         use ComparisonStatus::*;
         let (title, detail, color) = match self.status {
             Idle => return,
+            ProbeRunning {
+                phase,
+                remaining,
+                attempt,
+            } => (
+                if attempt == 0 {
+                    "GPU backlog probe".into()
+                } else if attempt == 1 {
+                    "GPU rotation test".into()
+                } else {
+                    format!("GPU sweep {attempt}/{}", crate::controls::SEARCH_RUNS)
+                },
+                format!("{phase}     {}:{:02} left", remaining / 60, remaining % 60),
+                BLUE,
+            ),
             Running {
                 index,
                 preset,
@@ -89,10 +105,10 @@ impl Banner {
             Saved => ("Benchmark done".into(), "All 4 modes saved".into(), GREEN),
             DrainSaving => (
                 "Saving diagnostic...".into(),
-                "Writing all four trials".into(),
+                "Writing diagnostic data".into(),
                 BLUE,
             ),
-            DrainSaved => (self.status.detail(), "All 4 trials complete".into(), GREEN),
+            DrainSaved => (self.status.detail(), "Capture complete".into(), GREEN),
             Failed => (
                 "Benchmark save failed".into(),
                 "Check SD card space".into(),
