@@ -574,13 +574,95 @@ impl Hud {
         }
     }
 
+    const STAGES: [(&'static str, Color); 8] = [
+        ("Host", [186, 156, 255, 255]),
+        ("RTT / 2", BLUE),
+        ("Packets", [78, 218, 225, 255]),
+        ("Queue", [255, 181, 102, 255]),
+        ("Decode", GREEN),
+        ("Wait", [255, 220, 105, 255]),
+        ("Render", [255, 131, 126, 255]),
+        ("Present", PINK),
+    ];
+
     fn panel_height(&self) -> usize {
-        if self.results.is_some() {
+        if self.results.is_some() || self.cpu_line.is_some() {
             652
-        } else if self.cpu_line.is_some() {
-            587
         } else {
-            555
+            628
+        }
+    }
+
+    // Reuse the dashboard surface and its 250 ms refresh. No new timer,
+    // redraw, upload, fence query or work on the input / decode threads.
+    fn latency_bar(&mut self, f: &mut Frame) {
+        use std::fmt::Write;
+        let (parts, complete) = self.fresh.breakdown();
+        let entries = Self::STAGES;
+        let total = parts.iter().flatten().sum::<f64>();
+        let (mut edge, mut sum) = (596, 0.);
+        if !complete || total == 0. {
+            f.fill_rect([596, 367, 620, 10], RULE);
+        }
+        for (i, ((name, color), cost)) in entries.into_iter().zip(parts).enumerate() {
+            if let Some(ms) = cost.filter(|_| complete && total > 0.) {
+                sum += ms;
+                let end = 596 + (620. * sum / total).round() as usize;
+                if end > edge {
+                    f.fill_rect([edge, 367, end - edge, 10], color);
+                    edge = end;
+                }
+            }
+            let x = 596 + i * 78;
+            let ink = if cost.is_some() { color } else { MUTED };
+            f.fill_rect([x, 388, 8, 8], ink);
+            self.labels.draw(f, [x + 12, 384, 64], name, 15, ink, false);
+        }
+
+        // Each row sums a disjoint part of the same timeline. Unknown stage
+        // durations stay unknown, even if a neighbouring stage was measured.
+        let mut text = String::with_capacity(72);
+        for (row, (phase, range)) in [
+            ("Host", 0..1),
+            ("Delivery", 1..3),
+            ("Decode", 3..5),
+            ("Presentation", 5..8),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 409 + row * 26;
+            self.labels.draw(f, [596, y, 132], phase, 17, WHITE, false);
+            text.clear();
+            if row == 0 {
+                text.push_str(if parts[0].is_some() {
+                    "Host processing, including encode"
+                } else {
+                    "No host timing reported"
+                });
+            } else {
+                for i in range.clone() {
+                    if i > range.start {
+                        text.push_str("  +  ");
+                    }
+                    let _ = write!(text, "{} ", entries[i].0);
+                    match parts[i] {
+                        Some(v) => {
+                            let _ = write!(text, "{v:.2}");
+                        }
+                        None => text.push('–'),
+                    }
+                }
+            }
+            self.labels
+                .draw(f, [732, y + 1, 380], &text, 15, MUTED, false);
+            text.clear();
+            if let Some(ms) = parts[range].iter().copied().sum::<Option<f64>>() {
+                let _ = write!(text, "{ms:.2} ms");
+            } else {
+                text.push('–');
+            }
+            self.labels.draw(f, [1114, y, 102], &text, 17, WHITE, true);
         }
     }
 
@@ -635,7 +717,7 @@ impl Hud {
             let headers = if single {
                 ["Stage (ms)", "Avg", "Median", "p95", "p99", "Max"]
             } else {
-                ["Preset", "FPS", "Delay", "Gap p99", "Hitches", "Lost"]
+                ["Preset", "FPS", "Delay", "Time p99", "Hitches", "Lost"]
             };
             for (i, label) in headers.iter().enumerate() {
                 let (x, w) = columns[i];
@@ -681,7 +763,7 @@ impl Hud {
                 if single {
                     "Pipeline includes decode, queue wait and rendering."
                 } else {
-                    "99% of frame gaps were at or below Gap p99 (ms)."
+                    "Time p99 covers 99% of intervals between new frames (ms)."
                 },
             );
             text(
@@ -693,9 +775,9 @@ impl Hud {
                 false,
                 if single {
                     if page.kind == artemis_overlay::ResultKind::Detail {
-                        "The comparison table uses individual frames for FPS and gaps."
+                        "The comparison uses individual frames for FPS and frame time."
                     } else {
-                        "Use Compare all 4 modes for individual frame gaps."
+                        "Compare all 4 modes shows time between new frames."
                     }
                 } else {
                     "Lost = network frame drops. Conditions can vary by mode."
@@ -725,7 +807,7 @@ impl Hud {
                 if self.loss.available() {
                     self.loss.title()
                 } else {
-                    "Frame gaps"
+                    "Frame loss"
                 },
                 if self.loss.available() {
                     self.loss.value()
@@ -746,7 +828,7 @@ impl Hud {
             text(x, 129, 154, 27, color, false, &number);
         }
         // Received and decoded share one tall graph, so a gap between them shows.
-        graph::panel(f, 179, 102);
+        graph::panel(f, 164, 70);
         for (i, (title, number, color, rate)) in [
             ("Received", d.received_fps, BLUE, 0),
             ("Decoded", d.decoded_fps, GREEN, 1),
@@ -754,7 +836,7 @@ impl Hud {
         .into_iter()
         .enumerate()
         {
-            let y = 179 + i * 58;
+            let y = 159 + i * 36;
             self.labels
                 .draw(f, [596, y + 13, 126], title, 19, color, false);
             let number = format!("{} FPS", value(number));
@@ -764,15 +846,15 @@ impl Hud {
                 .history
                 .iter()
                 .map(|point| normalize_fps(point[rate], self.target_fps));
-            graph::line(f, 179, 102, POINTS, color, levels);
+            graph::line(f, 164, 70, POINTS, color, levels);
         }
         if self.usb_route {
             // The console may have Wi-Fi enabled while all stream traffic uses USB.
             self.labels
-                .draw(f, [596, 308, 126], "Connection", 19, WHITE, false);
+                .draw(f, [596, 248, 126], "Connection", 19, WHITE, false);
             self.labels.draw(
                 f,
-                [726, 308, 490],
+                [726, 248, 490],
                 self.route.as_deref().unwrap_or("Aria Link · Direct USB"),
                 20,
                 GREEN,
@@ -787,117 +869,73 @@ impl Hud {
                 "Wi-Fi signal"
             };
             self.labels
-                .draw(f, [596, 308, 126], title, 19, WHITE, false);
+                .draw(f, [596, 248, 126], title, 19, WHITE, false);
             self.labels
-                .draw(f, [1082, 308, 134], &signal, 20, PINK, true);
-            graph::panel(f, 295, 44);
+                .draw(f, [1082, 248, 134], &signal, 20, PINK, true);
+            graph::panel(f, 239, 34);
             let levels = self.history.iter().map(|point| point[2]);
-            graph::line(f, 295, 44, POINTS, PINK, levels);
+            graph::line(f, 239, 34, POINTS, PINK, levels);
         }
         if self.loss.available() {
             self.labels
-                .draw(f, [596, 341, 620], &self.loss.summary(), 16, WHITE, false);
-        }
-        let mut row = |x, y, caption: &str, detail: String| {
-            self.labels.draw(f, [x, y, 156], caption, 18, MUTED, false);
-            self.labels
-                .draw(f, [x + 131, y, 165], &detail, 18, WHITE, true);
-        };
-        row(
-            596,
-            363,
-            "Queue",
-            format!(
-                "{} / {} · {:.1} ms",
-                q.depth, s.queue_target, s.pipeline.queue_wait.mean
-            ),
-        );
-        row(
-            596,
-            391,
-            "Decode",
-            format!("{:.2} ms", d.current.decoding_ms),
-        );
-        row(
-            596,
-            419,
-            "Pipeline",
-            format!("{:.2} ms", s.pipeline.client_pipeline.mean),
-        );
-        if self.flow.stage != Stage::Live {
-            row(
-                596,
-                447,
-                "Last frame",
-                format!(
-                    "{:.1}s ago / {} IDR",
-                    self.flow.age.as_secs_f64(),
-                    self.flow.requests
-                ),
-            );
-        } else {
-            row(
-                596,
-                447,
-                "Host processing",
-                m.host_latency_ms
-                    .map_or_else(|| "Unavailable".into(), |v| format!("{v:.2} ms avg")),
-            );
+                .draw(f, [596, 276, 620], &self.loss.summary(), 16, WHITE, false);
         }
         let device = m.device.unwrap_or_default();
-        row(
-            920,
-            363,
-            "Mode",
-            match self.mode {
-                Mode::Handheld => "Handheld",
-                Mode::Docked => "Docked",
-            }
-            .into(),
-        );
-        row(920, 391, "Battery", device.battery_label());
-        row(
-            920,
-            419,
-            "CPU / GPU",
-            format!(
-                "{} / {}",
-                RuntimeMetadata::clock_label(device.cpu_clock_hz).trim_end_matches(" MHz"),
-                RuntimeMetadata::clock_label(device.gpu_clock_hz)
-            ),
-        );
-        row(
-            920,
-            447,
-            "Memory",
+        let system = format!(
+            "{}  ·  {}   CPU {}   GPU {}   RAM {}",
+            if self.mode == Mode::Handheld {
+                "Handheld"
+            } else {
+                "Docked"
+            },
+            device.battery_label(),
+            RuntimeMetadata::clock_label(device.cpu_clock_hz),
+            RuntimeMetadata::clock_label(device.gpu_clock_hz),
             RuntimeMetadata::clock_label(device.memory_clock_hz),
         );
-        for (i, line) in self.fresh.lines().iter().enumerate() {
-            self.labels
-                .draw(f, [596, 475 + 21 * i, 620], line, 17, WHITE, false);
-        }
         self.labels
-            .draw(f, [596, 550, 128], "Fresh gaps", 18, MUTED, false);
+            .draw(f, [596, 297, 620], &system, 15, MUTED, false);
+        let [pipe, estimate] = self.fresh.lines();
+        let size = if pipe.len() > 59 || estimate.len() > 80 {
+            14
+        } else {
+            15
+        };
         self.labels
-            .draw(f, [596, 570, 128], "last 240", 14, MUTED, false);
-        let top = format!("{:.0}", fresh::ceiling_ms(self.target_fps));
-        self.labels.draw(f, [1086, 543, 36], &top, 14, MUTED, false);
-        self.labels.draw(f, [1086, 573, 36], "0", 14, MUTED, false);
-        let gap = self.fresh.latest_gap();
-        let size = if gap.len() > 8 { 16 } else { 20 };
+            .draw(f, [596, 320, 469], &pipe, size, WHITE, false);
+        let queue = if self.flow.stage == Stage::Live {
+            format!("Queue {} / {}", q.depth, s.queue_target)
+        } else {
+            format!(
+                "{:.1}s ago / {} IDR",
+                self.flow.age.as_secs_f64(),
+                self.flow.requests
+            )
+        };
         self.labels
-            .draw(f, [1117, 552, 99], &gap, size, GREEN, true);
-        graph::panel(f, 540, 44);
-        graph::line(
+            .draw(f, [1068, 320, 148], &queue, size, MUTED, true);
+        self.labels
+            .draw(f, [596, 342, 620], &estimate, size, WHITE, false);
+        self.latency_bar(f);
+        let ceiling = self.fresh.pipeline_ceiling();
+        self.labels
+            .draw(f, [596, 519, 196], "Pipeline latency", 18, WHITE, false);
+        self.labels
+            .draw(f, [759, 521, 315], "Last 240 frames", 15, MUTED, false);
+        self.labels
+            .draw(f, [596, 544, 40], &ceiling.to_string(), 14, MUTED, true);
+        self.labels.draw(f, [596, 639, 40], "0", 14, MUTED, true);
+        self.labels.draw(
             f,
-            540,
-            44,
-            fresh::WINDOW,
-            GREEN,
-            self.fresh.levels(self.target_fps),
+            [1050, 516, 166],
+            &self.fresh.latest_pipeline(),
+            20,
+            WHITE,
+            true,
         );
+        graph::pipeline(f, &self.fresh, ceiling, &Self::STAGES);
         if let Some(line) = &self.cpu_line {
-            self.labels.draw(f, [596, 590, 620], line, 17, WHITE, false);
+            self.labels.draw(f, [596, 658, 620], line, 17, WHITE, false);
         }
     }
 }
@@ -911,7 +949,7 @@ mod tests {
     include!("hud/upload_profile.rs");
 
     #[test]
-    fn fresh_graph_and_readout_follow_the_dashboard_tick() {
+    fn pipeline_graph_and_readout_follow_the_dashboard_tick() {
         use std::time::Duration;
         let overlay = menu();
         for mode in [Mode::Handheld, Mode::Docked] {
@@ -919,10 +957,20 @@ mod tests {
             let mut frame = Frame::new(mode);
             hud.observe(0, &Metrics::default());
             assert!(hud.update(mode, &overlay, 0));
-            hud.fresh(Duration::ZERO, None, None, [0; 3]);
+            hud.fresh(Duration::ZERO, None, None, [0; 3], [Duration::ZERO; 3]);
             hud.draw(Some(&mut frame));
             for i in 1..=240 {
-                hud.fresh(Duration::from_micros(i * 16_667), None, None, [0; 3]);
+                let at = Duration::from_micros(i * 16_667);
+                hud.fresh(
+                    at,
+                    Some(artemis_playback::telemetry::Transport {
+                        submitted: at - Duration::from_micros(3500),
+                        ..Default::default()
+                    }),
+                    None,
+                    [0; 3],
+                    [at; 3],
+                );
             }
             hud.observe(249, &Metrics::default());
             assert!(!hud.update(mode, &overlay, 0));
@@ -939,9 +987,10 @@ mod tests {
                         .any(|p| p[1] > 100)
                 })
             };
-            assert!(has_ink(1086, 543, 36, 14));
-            assert!(has_ink(1086, 573, 36, 14));
-            assert!(has_ink(1117, 552, 99, 20));
+            assert!(has_ink(596, 544, 40, 14));
+            assert!(has_ink(596, 639, 40, 14));
+            assert!(has_ink(1050, 516, 166, 20));
+            assert!(has_ink(640, 572, 576, 20));
             assert!(!hud.update(mode, &overlay, 0));
         }
     }
@@ -990,7 +1039,13 @@ mod tests {
                     elapsed,
                 });
                 let start = Instant::now();
-                hud.fresh(elapsed, Some(Default::default()), Some(8), [1000, 200, 50]);
+                hud.fresh(
+                    elapsed,
+                    Some(Default::default()),
+                    Some(8),
+                    [1000, 200, 50],
+                    [elapsed; 3],
+                );
                 if i % 15 == 0 {
                     hud.observe(elapsed.as_millis() as u64, &m);
                 }
@@ -1055,7 +1110,17 @@ mod tests {
                         enqueue_us: 600,
                         ..Default::default()
                     };
-                    hud.fresh(at, Some(unit), Some(4), [i, 2 * i, 3 * i]);
+                    hud.fresh(
+                        at,
+                        Some(unit),
+                        Some(4),
+                        [i, 2 * i, 3 * i],
+                        [
+                            unit.submitted,
+                            unit.submitted + Duration::from_millis(1),
+                            at.saturating_sub(Duration::from_millis(2)),
+                        ],
+                    );
                 }
                 costs.push(t.elapsed().as_micros());
                 gaps.push((now - previous).as_micros());

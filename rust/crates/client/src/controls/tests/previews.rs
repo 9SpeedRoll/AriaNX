@@ -95,6 +95,7 @@ fn switch_overlay_previews() {
     settings.stream.fps = 60;
     settings.stream.bitrate_kbps = 12500;
     let mut r = Rig::new(settings);
+    r.menu.model.caps.benchmark_export = true;
     let mut hud = Hud::default();
     hud.usb_route = true;
     let mut m = Metrics {
@@ -126,20 +127,39 @@ fn switch_overlay_previews() {
     m.snapshot.pipeline.queue_wait.mean = 1.3;
     m.snapshot.pipeline.render.mean = 0.5;
     m.snapshot.pipeline.client_pipeline.mean = 4.2;
+    m.snapshot.render.gpu.frames = 40;
+    m.snapshot.render.gpu.mean_ms = 1.01;
     m.snapshot.decode.current.decoding_ms = 2.4;
+    m.snapshot.decode.host_fps = 60.;
     m.snapshot.decode.video_mbps = 11.8;
     m.snapshot.queue_target = 2;
     hud.observe(0, &m);
     for n in 1..=480 {
         let elapsed = Duration::from_micros(n * 1_000_000 / 60 + n * 89 % 821);
+        // Synthetic examples of decode, selection and pre-decode queue spikes.
+        let pulse = |center, peak| peak * 6u64.saturating_sub(n.abs_diff(center)) / 6;
+        let queue = 130 + n * 173 % 200 + pulse(431, 4900);
+        let decode = 2220 + n * 317 % 390 + pulse(294, 4300);
+        let wait = 750 + n * 61 % 920 + pulse(365, 8900);
+        let render = 350 + n * 29 % 125;
         let unit = Transport {
-            submitted: elapsed - Duration::from_micros(3800 + n * 29 % 800),
+            submitted: elapsed - Duration::from_micros(queue + decode + wait + render + 50),
             receive_us: 1000,
             enqueue_us: 1400,
             host_latency_tenths_ms: 32,
             ..Default::default()
         };
-        hud.fresh(elapsed, Some(unit), Some(2), [300, 150, 50]);
+        hud.fresh(
+            elapsed,
+            Some(unit),
+            Some(2),
+            [300, 150, 50],
+            [
+                unit.submitted + Duration::from_micros(queue),
+                unit.submitted + Duration::from_micros(queue + decode),
+                elapsed - Duration::from_micros(render + 50),
+            ],
+        );
         if n % 15 == 0 {
             m.sampled_at = elapsed;
             m.last_presented = Some(FrameStamp {
@@ -160,7 +180,7 @@ fn switch_overlay_previews() {
             r.menu.model.select_tab(Page::Performance);
             r.menu.set_video_codec(Some("H.264"));
             r.menu
-                .observe(8000, &m.snapshot, &m.device.unwrap().runtime());
+                .observe_dashboard(8000, &m.snapshot, &m.device.unwrap().runtime());
         }
         layer.update(Mode::Handheld, r.menu.page());
         assert!(hud.update(Mode::Handheld, r.menu.overlay(), 0));

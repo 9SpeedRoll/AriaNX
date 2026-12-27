@@ -204,7 +204,7 @@ impl Steering {
             return self.stop(self.decision("reserve"));
         }
         self.good += 1;
-        if self.rows % WINDOW != 0 {
+        if !self.rows.is_multiple_of(WINDOW) {
             return None;
         }
         if self.requested_error_ns >= LIMIT_NS {
@@ -224,7 +224,7 @@ impl Steering {
         if self.requested_error_ns != 0 {
             return self.stop(record);
         }
-        if self.rows % WINDOW == 0 {
+        if self.rows.is_multiple_of(WINDOW) {
             self.decisions.push(record);
         }
         None

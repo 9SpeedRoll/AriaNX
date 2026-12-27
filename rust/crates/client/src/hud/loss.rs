@@ -100,7 +100,7 @@ impl Loss {
         if self.rtp() {
             "RTP loss 5s"
         } else if self.session.data > 0 {
-            "Data gaps 5s"
+            "Data loss 5s"
         } else {
             "Packets 5s"
         }
@@ -119,7 +119,7 @@ impl Loss {
     pub(super) fn summary(&self) -> String {
         let rtp = self.rtp();
         let (lost, total) = self.session.rate(rtp);
-        let label = if rtp { "RTP loss" } else { "Data gaps" };
+        let label = if rtp { "RTP loss" } else { "Data loss" };
         let age = self.last.map_or(0, |at| self.now.saturating_sub(at));
         let status = if age >= 500 {
             format!("Last sample {:.1}s ago", age as f64 / 1000.)
@@ -139,7 +139,7 @@ impl Loss {
     pub(crate) fn log(&self) -> String {
         let rtp = self.rtp();
         let (lost, total) = self.recent.rate(rtp);
-        let name = if rtp { "RTP loss" } else { "Data gaps" };
+        let name = if rtp { "RTP loss" } else { "Data loss" };
         format!("{name} 5s {} ({lost}/{total}) | {} | FEC 5s repaired {} missing {} expected {} | FEC session repaired {} missing {} expected {}",
             self.value(),self.summary(),self.recent.repaired,self.recent.missing,self.recent.data,
             self.session.repaired,self.session.missing,self.session.data)
@@ -175,7 +175,7 @@ mod tests {
     fn block_fallback_separates_repaired_and_missing() {
         let mut l = Loss::default();
         l.observe(500, [100, 90, 100, 8, 2, 0, 0]);
-        assert_eq!(l.title(), "Data gaps 5s");
+        assert_eq!(l.title(), "Data loss 5s");
         assert_eq!(l.value(), "10.00%");
         assert!(l.summary().contains("After FEC 5s 2.00%"));
         assert_eq!(percent((1, 100000)), "<0.01%");

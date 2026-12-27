@@ -1905,6 +1905,59 @@ fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
 }
 
 #[test]
+fn dashboard_keeps_benchmark_actions_first_and_only_supplemental_readings() {
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    let mut r = Rig::new(settings);
+    r.menu.model.caps.benchmark_export = true;
+    r.open();
+    r.menu.model.select_tab(Page::Performance);
+    let mut stream = StreamSnapshot::default();
+    stream.pipeline.first_present = Some(Duration::ZERO);
+    stream.queue.jitter_ms = 1.2;
+    stream.delivery = Some(Default::default());
+    let runtime = RuntimeMetadata::switch(bench::OperationMode::Handheld);
+    r.menu.observe_dashboard(0, &stream, &runtime);
+    assert!(r.menu.model.platform.is_empty());
+    assert!(r.menu.model.metrics.is_none());
+    let rows = r.menu.model.rows();
+    assert_eq!(rows[0].action, Action::StartBenchmark);
+    let compare = rows
+        .iter()
+        .position(|row| row.action == Action::ComparePacing)
+        .unwrap();
+    let readings: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.action == Action::Info)
+        .map(|(i, row)| {
+            assert!(i > compare);
+            row.title.as_str()
+        })
+        .collect();
+    assert_eq!(
+        readings,
+        [
+            "Host FPS",
+            "Source FPS (RTP)",
+            "Queue jitter",
+            "Post-processing",
+            "Scale / range"
+        ]
+    );
+    r.activate(Action::StartBenchmark);
+    r.menu.observe_dashboard(250, &stream, &runtime);
+    assert_eq!(r.menu.model.rows()[0].action, Action::StopBenchmark);
+    assert_eq!(r.menu.model.benchmark.sample_count(), 1);
+    r.activate(Action::StopBenchmark);
+    r.menu
+        .observe_with_link(500, &stream, &runtime, bench::Link::Ethernet);
+    assert!(r.menu.model.dashboard_details.is_none());
+    assert!(r.menu.model.metrics.is_some());
+    assert!(r.menu.model.rows().iter().any(|row| row.title == "Network"));
+}
+
+#[test]
 fn performance_indicators_track_link_power_and_mode_changes() {
     let mut r = Rig::new(Settings::default());
     let stream = StreamSnapshot::default();

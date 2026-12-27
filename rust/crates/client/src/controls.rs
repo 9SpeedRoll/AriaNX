@@ -323,15 +323,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.observe_with_link(now, snapshot, runtime, bench::Link::Unknown);
     }
 
-    /// Sample the active link together with the rest of the device snapshot.
-    /// An unknown link and Wi-Fi with zero signal are distinct readings.
-    pub fn observe_with_link(
+    fn observe_sample(
         &mut self,
         now: u64,
         snapshot: &StreamSnapshot,
         runtime: &RuntimeMetadata,
-        link: bench::Link,
-    ) {
+    ) -> bool {
         self.decoded_video = snapshot.decoded_video;
         if let Some(trace) = &mut self.capture.active {
             trace.network.drain(false);
@@ -350,10 +347,80 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             .last_refresh
             .is_some_and(|t| now.saturating_sub(t) < bench::SAMPLE_INTERVAL_MS)
         {
-            return;
+            return false;
         }
         self.last_refresh = Some(now);
         self.runtime = runtime.clone();
+        true
+    }
+
+    /// The Switch dashboard already draws the device, stream and latency readings.
+    /// Keep its menu focused on actions and details that have no dashboard equivalent.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn observe_dashboard(
+        &mut self,
+        now: u64,
+        snapshot: &StreamSnapshot,
+        runtime: &RuntimeMetadata,
+    ) {
+        if !self.observe_sample(now, snapshot, runtime) {
+            return;
+        }
+        self.model.metrics = None;
+        self.model.platform.clear();
+        let scale = match self.scale() {
+            ScaleMode::Fit => "Fit",
+            ScaleMode::Fill => "Fill",
+            ScaleMode::Stretch => "Stretch",
+        };
+        let range = if self.live().profile.force_full_range_video {
+            "Full"
+        } else {
+            "Limited"
+        };
+        let details = self.model.dashboard_details.get_or_insert_with(Vec::new);
+        details.clear();
+        let fps = snapshot.decode.host_fps.max(0.0);
+        details.push(("Host FPS", format!("~{fps:.2} FPS")));
+        if let Some(source) = snapshot.delivery {
+            details.push((
+                "Source FPS (RTP)",
+                source
+                    .steady_fps
+                    .map_or_else(|| "—".into(), |v| format!("{v:.2} FPS")),
+            ));
+        }
+        details.push((
+            "Queue jitter",
+            format!("{:.1} ms", snapshot.queue.jitter_ms),
+        ));
+        let r = snapshot.render;
+        details.push((
+            "Post-processing",
+            format!(
+                "{:.2} ms (FSR {:.2} / RCAS {:.2} / D {:.2})",
+                r.post_process.mean_ms.max(0.0),
+                r.upscale.mean_ms.max(0.0),
+                r.sharpen.mean_ms.max(0.0),
+                r.dither.mean_ms.max(0.0)
+            ),
+        ));
+        details.push(("Scale / range", format!("{scale} · {range}")));
+    }
+
+    /// Sample the active link together with the rest of the device snapshot.
+    /// An unknown link and Wi-Fi with zero signal are distinct readings.
+    pub fn observe_with_link(
+        &mut self,
+        now: u64,
+        snapshot: &StreamSnapshot,
+        runtime: &RuntimeMetadata,
+        link: bench::Link,
+    ) {
+        if !self.observe_sample(now, snapshot, runtime) {
+            return;
+        }
+        self.model.dashboard_details = None;
         let p = &self.live().profile;
         let display = bench::DisplaySettings {
             bitrate_kbps: p.bitrate_kbps,

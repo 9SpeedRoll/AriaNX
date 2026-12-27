@@ -578,6 +578,11 @@ impl Video {
             next.decoded.transport,
             rtt,
             [t.acquire_us, t.fence_us, t.present_us],
+            [
+                next.decoded.worker_start,
+                next.decoded.timing.decode_done,
+                next.selected,
+            ],
         );
         // The intervention uses one extra native draw of the just-committed
         // picture. Keep the decoder surface alive and leave input on its lane.
@@ -1236,14 +1241,7 @@ pub fn play(
                     Mode::Docked => OperationMode::Docked,
                 };
                 menu.capture_route(video.hud.route.as_deref());
-                menu.observe_with_link(
-                    now,
-                    &metrics.snapshot,
-                    &runtime,
-                    metrics
-                        .device
-                        .map_or(artemis_benchmark::Link::Unknown, |d| d.link),
-                );
+                menu.observe_dashboard(now, &metrics.snapshot, &runtime);
                 if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
                     if let Some(mut slot) = cpu_label.as_ref().and_then(|v| v.try_lock().ok()) {
                         video.hud.cpu_line = slot.take();

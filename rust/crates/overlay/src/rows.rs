@@ -514,33 +514,8 @@ impl Overlay {
         }
     }
 
-    fn performance_rows(&self) -> Vec<Row> {
-        use Action::*;
-        if let Some(page) = &self.results {
-            let mut rows = Vec::new();
-            for (i, mode) in page.columns.iter().take(page.details.len()).enumerate() {
-                rows.push(row(
-                    ModeDetails(i),
-                    &mode[0],
-                    if self.detail == Some(i) {
-                        "Viewing"
-                    } else {
-                        "Details"
-                    },
-                ));
-            }
-            if self.detail.is_some() {
-                rows.push(row(Results, "Back to comparison", ""));
-                return rows;
-            }
-            if page.kind != crate::ResultKind::Current {
-                rows.push(row(OlderRun, "Older run", ""));
-                rows.push(row(NewerRun, "Newer run", ""));
-            }
-            rows.push(row(Results, "Back to live stats", ""));
-            return rows;
-        }
-        let mut rows = Vec::new();
+    fn live_readings(&self, rows: &mut Vec<Row>) {
+        use Action::Info;
         if let Some(m) = &self.metrics {
             for (title, value) in [
                 ("Bitrate", &m.network),
@@ -574,12 +549,44 @@ impl Overlay {
                 .iter()
                 .map(|(title, value)| row(Info, title, value)),
         );
-        let b = &self.benchmark;
         rows.push(row(
             Info,
             "Video codec",
             self.video_codec.unwrap_or("Waiting for video"),
         ));
+    }
+
+    fn performance_rows(&self) -> Vec<Row> {
+        use Action::*;
+        if let Some(page) = &self.results {
+            let mut rows = Vec::new();
+            for (i, mode) in page.columns.iter().take(page.details.len()).enumerate() {
+                rows.push(row(
+                    ModeDetails(i),
+                    &mode[0],
+                    if self.detail == Some(i) {
+                        "Viewing"
+                    } else {
+                        "Details"
+                    },
+                ));
+            }
+            if self.detail.is_some() {
+                rows.push(row(Results, "Back to comparison", ""));
+                return rows;
+            }
+            if page.kind != crate::ResultKind::Current {
+                rows.push(row(OlderRun, "Older run", ""));
+                rows.push(row(NewerRun, "Newer run", ""));
+            }
+            rows.push(row(Results, "Back to live stats", ""));
+            return rows;
+        }
+        let mut rows = Vec::new();
+        if self.dashboard_details.is_none() {
+            self.live_readings(&mut rows);
+        }
+        let b = &self.benchmark;
         let diagnostics = [
             (
                 DrainTest,
@@ -657,6 +664,13 @@ impl Overlay {
                 }
                 rows.push(row(Results, "Comparison history", ""));
             }
+        }
+        if let Some(details) = &self.dashboard_details {
+            rows.extend(
+                details
+                    .iter()
+                    .map(|(title, value)| row(Info, *title, value)),
+            );
         }
         rows.push(toggle(ShowFps, "Show FPS and latency", self.live.show_fps));
         if self.live.show_fps {

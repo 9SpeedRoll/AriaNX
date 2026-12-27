@@ -166,7 +166,7 @@ impl Hud {
                 c.decoded_by_first, c.unknown_arrival
             ),
             format!(
-                "GPU peak {:.1} / {:.1} ms   {} {}",
+                "Peak acq/fence {:.1}/{:.1} ms  {} {}",
                 acquire as f64 / 1000.,
                 fence as f64 / 1000.,
                 self.loss.title(),

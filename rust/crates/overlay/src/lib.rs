@@ -344,6 +344,8 @@ pub struct Overlay {
     recovery_test: bool,
     pub benchmark: Benchmark,
     pub metrics: Option<LiteStatus>,
+    /// With a separate live dashboard, show only supplemental readings below the actions.
+    pub dashboard_details: Option<Vec<(&'static str, String)>>,
     pub video_codec: Option<&'static str>,
     /// Optional platform rows such as Wi-Fi, operation mode, clocks and battery.
     pub platform: Vec<(String, String)>,
@@ -410,6 +412,7 @@ impl Overlay {
             results: None,
             benchmark: Benchmark::default(),
             metrics: None,
+            dashboard_details: None,
             video_codec: None,
             platform: Vec::new(),
             page: Page::Quick,

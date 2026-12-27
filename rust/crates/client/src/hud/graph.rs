@@ -43,6 +43,58 @@ pub(super) fn line(
     }
 }
 
+/// Each column is one newly presented picture. Preserve the total when
+/// stage marks are missing and break the line if the total is also missing.
+pub(super) fn pipeline(
+    frame: &mut Frame,
+    history: &super::fresh::History,
+    ceiling: u64,
+    colors: &[(&str, Color)],
+) {
+    use super::fresh::WINDOW;
+    const LEFT: usize = 640;
+    const WIDTH: usize = 576;
+    const BASE: usize = 649;
+    const HEIGHT: usize = 100;
+    let scale = frame.mode().dimensions().0 as f32 / 1280.;
+    frame.fill_rect([LEFT, BASE - HEIGHT, WIDTH, HEIGHT], [20, 19, 32, 255]);
+    for y in [BASE - HEIGHT, BASE - HEIGHT / 2, BASE] {
+        frame.fill_rect([LEFT, y, WIDTH, 1], RULE);
+    }
+    let frames = history.pipeline_samples();
+    let start = WINDOW - frames.len();
+    let mut previous = None;
+    let top = ceiling as f32 * 1000.;
+    for (index, sample) in frames.enumerate() {
+        let Some((total, parts)) = sample else {
+            previous = None;
+            continue;
+        };
+        let x = LEFT + (start + index) * WIDTH / WINDOW;
+        let end = LEFT + (start + index + 1) * WIDTH / WINDOW;
+        let y = |us: u64| BASE as f32 - HEIGHT as f32 * (us as f32 / top).min(1.);
+        let mut sum = 0;
+        let mut bottom = BASE;
+        for (&us, &(_, color)) in parts.iter().zip(&colors[3..]) {
+            sum += u64::from(us);
+            let edge = y(sum).round() as usize;
+            if edge < bottom {
+                frame.fill_rect([x, edge, end - x, bottom - edge], color);
+                bottom = edge;
+            }
+        }
+        let point = [(x + end) as f32 * 0.5 * scale, y(total) * scale];
+        stroke(
+            frame,
+            previous.unwrap_or(point),
+            point,
+            0.65 * scale,
+            super::WHITE,
+        );
+        previous = Some(point);
+    }
+}
+
 // Distance to a finite segment gives round joins and caps. A zero-length
 // segment draws the latest-sample dot. Only visit pixels inside its bounds.
 fn stroke(frame: &mut Frame, [ax, ay]: [f32; 2], [bx, by]: [f32; 2], radius: f32, color: Color) {

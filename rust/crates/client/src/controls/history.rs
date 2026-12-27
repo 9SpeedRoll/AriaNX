@@ -69,7 +69,7 @@ impl Saved {
                 r.report.stats["captured_at"].as_str()?.replace('T', " ")
             );
             detail.notes[1] = format!(
-                "{}   ·   {:.1} fresh FPS   ·   {:.1} ms p99 gap",
+                "{}   ·   {:.1} fresh FPS   ·   {:.1} ms p99 frame time",
                 r.preset, f.fps, f.gap_ms_p99
             );
             details.push(detail.into());
@@ -134,7 +134,7 @@ impl Saved {
                 format!("Lowest delay   {name}  ({ms:.1} ms)")
             }),
             smooth.map_or("Hitch count unavailable".into(), |((n, _), name)| {
-                format!("Fewest hitches   {name}  ({n} gaps over {cutoff:.1} ms)")
+                format!("Fewest hitches   {name}  ({n} intervals over {cutoff:.1} ms)")
             }),
             if self.version.ends_with(".test.13") {
                 "Test 13 varied GPU prep during the comparison.".into()

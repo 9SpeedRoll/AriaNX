@@ -4,9 +4,25 @@ use std::{collections::VecDeque, time::Duration};
 
 pub(super) const WINDOW: usize = 240;
 
-// Three nominal frame periods fill the chart at every source rate.
-pub(super) fn ceiling_ms(fps: i32) -> f32 {
-    3000.0 / fps.max(1) as f32
+// Durations in path order. None means unavailable, including zero host reports.
+// A reported RTT of zero, by contrast, is a valid sample.
+const PARTS: usize = 8;
+// Eight packed microsecond counters add 7.5 KiB to the fixed 240-frame window.
+const MISSING: u32 = u32::MAX;
+type Path = [u32; PARTS];
+
+// Round up in stable steps. A spike stays in scale until it leaves the chart.
+fn ceiling_ms(peak_us: u64) -> u64 {
+    let need = peak_us.div_ceil(1000).max(1);
+    let mut step = 5;
+    while need > step * 10 {
+        if need <= step * 20 {
+            step *= 2;
+            break;
+        }
+        step *= 10;
+    }
+    need.div_ceil(step) * step
 }
 
 struct Sample {
@@ -14,6 +30,7 @@ struct Sample {
     estimate: Option<u64>,
     gap: Option<u64>,
     waits: [u64; 3],
+    path: Path,
 }
 
 pub(super) struct History {
@@ -51,6 +68,8 @@ impl Hud {
         unit: Option<Transport>,
         rtt_ms: Option<u32>,
         waits: [u64; 3],
+        // Start of the decode invocation, decode completion and selection.
+        marks: [Duration; 3],
     ) {
         let h = &mut self.fresh;
         let gap = h.last.replace(at).and_then(|p| at.checked_sub(p)).map(us);
@@ -58,16 +77,43 @@ impl Hud {
         // Estimate host processing + symmetric transit + reassembly + client.
         // Transport timestamps share a clock only with each other. Input,
         // panel scanout and any delay after present returns are unmeasured.
+        let host = unit
+            .filter(|u| u.host_latency_tenths_ms != 0)
+            .map(|u| u64::from(u.host_latency_tenths_ms) * 100);
+        let network = rtt_ms.map(|v| u64::from(v) * 500);
+        let receive = unit
+            .filter(|u| u.receive_us != 0)
+            .and_then(|u| u.enqueue_us.checked_sub(u.receive_us));
         let estimate = (|| {
-            let u = unit?;
-            if u.host_latency_tenths_ms == 0 || u.receive_us == 0 {
-                return None;
-            }
-            let receive = u.enqueue_us.checked_sub(u.receive_us)?;
-            let network = u64::from(rtt_ms?) * 500;
-            let host = u64::from(u.host_latency_tenths_ms) * 100;
-            receive.checked_add(network + host)?.checked_add(pipeline?)
+            receive?
+                .checked_add(network? + host?)?
+                .checked_add(pipeline?)
         })();
+        // Subtract from the same end to conserve every microsecond, even
+        // across sub-microsecond boundaries. Acquisition and prior fences
+        // overlap these stages and must never be added to this total.
+        let [start, done, selected] = if unit.is_some_and(|u| {
+            u.submitted <= marks[0]
+                && marks[0] <= marks[1]
+                && marks[1] <= marks[2]
+                && marks[2] <= at
+        }) {
+            marks.map(|t| Some(us(at - t)))
+        } else {
+            [None; 3]
+        };
+        let span = |a: Option<u64>, b: Option<u64>| a?.checked_sub(b?);
+        let present = selected.filter(|&v| v >= waits[2]).map(|_| waits[2]);
+        let path = [
+            host,
+            network,
+            receive,
+            span(pipeline, start),
+            span(start, done),
+            span(done, selected),
+            span(selected, present),
+            present,
+        ];
         if let Some(estimate) = estimate {
             if h.estimates.len() == WINDOW {
                 h.estimates.pop_front();
@@ -82,6 +128,7 @@ impl Hud {
             estimate,
             gap,
             waits,
+            path: path.map(|v| v.and_then(|us| u32::try_from(us).ok()).unwrap_or(MISSING)),
         });
     }
 }
@@ -115,24 +162,60 @@ impl History {
             .fold([0, 0], |[a, f], s| [a.max(s.waits[0]), f.max(s.waits[1])])
     }
 
-    pub(super) fn levels(&self, fps: i32) -> impl ExactSizeIterator<Item = f32> + '_ {
-        let top = ceiling_ms(fps) * 1000.;
-        self.frames
-            .iter()
-            .map(move |f| (f.gap.unwrap_or(0) as f32 / top).min(1.))
+    pub(super) fn pipeline_ceiling(&self) -> u64 {
+        ceiling_ms(
+            self.frames
+                .iter()
+                .filter_map(|f| f.pipeline)
+                .max()
+                .unwrap_or(0),
+        )
     }
 
-    // Display the last point at dashboard refresh time. The graph clips
-    // stalls to its ceiling, but the number must keep the actual interval.
-    pub(super) fn latest_gap(&self) -> String {
+    // Preserve missing slots instead of drawing a spurious fall to zero.
+    pub(super) fn pipeline_samples(&self) -> impl ExactSizeIterator<Item = Option<(u64, &[u32])>> {
+        self.frames.iter().map(|f| {
+            let parts = &f.path[3..];
+            Some((
+                f.pipeline?,
+                if parts.contains(&MISSING) { &[] } else { parts },
+            ))
+        })
+    }
+
+    pub(super) fn latest_pipeline(&self) -> String {
         self.frames
             .back()
-            .and_then(|s| s.gap)
+            .and_then(|s| s.pipeline)
             .map_or_else(|| "–".into(), |us| format!("{:.1} ms", us as f64 / 1000.))
     }
 
+    // Use the same complete frames for the host-to-present line and the stacked bar.
+    // If host timing disappears, show available stages on the current
+    // window. Never substitute a stale host duration or an invented zero.
+    pub(super) fn breakdown(&self) -> ([Option<f64>; PARTS], bool) {
+        let paired = self.frames.iter().any(|s| s.estimate.is_some());
+        let mut total = [0.0; PARTS];
+        let mut count = [0u32; PARTS];
+        for sample in &self.frames {
+            if paired && sample.estimate.is_none() {
+                continue;
+            }
+            for (i, &part) in sample.path.iter().enumerate() {
+                if part != MISSING {
+                    total[i] += f64::from(part);
+                    count[i] += 1;
+                }
+            }
+        }
+        (
+            std::array::from_fn(|i| (count[i] > 0).then(|| total[i] / f64::from(count[i]) / 1000.)),
+            paired && count.iter().all(|n| *n == count[0]),
+        )
+    }
+
     // Only called for visible HUD refreshes, outside the decoder lock.
-    pub(super) fn lines(&self) -> [String; 3] {
+    pub(super) fn lines(&self) -> [String; 2] {
         let mut buf = [0u64; WINDOW];
         let mut collect = |field: fn(&Sample) -> Option<u64>, max| {
             let mut n = 0;
@@ -143,20 +226,18 @@ impl History {
             (stats(&mut buf[..n], max), n)
         };
         let (pipe, p) = collect(|s| s.pipeline, true);
-        let e = collect(|s| s.estimate, false).1;
-        let mut held = 0;
-        for &value in &self.estimates {
-            buf[held] = value;
-            held += 1;
+        let (mut end, e) = collect(|s| s.estimate, false);
+        let held = e == 0 && !self.estimates.is_empty();
+        if held {
+            for (i, &value) in self.estimates.iter().enumerate() {
+                buf[i] = value;
+            }
+            end = stats(&mut buf[..self.estimates.len()], false);
         }
-        let end = stats(&mut buf[..held], false);
+        let prefix = if held { "Last est." } else { "Est." };
         let n = self.frames.len();
-        let mut peaks = [0; 3];
         let mut count = 0;
         for f in &self.frames {
-            for (peak, value) in peaks.iter_mut().zip(f.waits) {
-                *peak = (*peak).max(value);
-            }
             if let Some(gap) = f.gap {
                 buf[count] = gap;
                 count += 1;
@@ -171,16 +252,11 @@ impl History {
                 low = format!("{:.1}", 1e6 * k as f64 / total as f64);
             }
         }
-        let [a, f, r] = peaks.map(|v| v as f64 / 1000.);
-        let gpu = if n == 0 {
-            "–".into()
-        } else {
-            format!("{a:.1} / {f:.1} / {r:.1}")
-        };
         [
-            format!("Pipeline avg / p99 / max  {pipe} ms  ({p}/{n})"),
-            format!("Est. E2E avg / p99  {end} ms  ({e}/{n})     1% low  {low} FPS"),
-            format!("GPU peak acquire / fence / present  {gpu} ms"),
+            format!("Pipeline avg/p99/max  {pipe} ms  ({p}/{n})"),
+            format!(
+                "{prefix} host to present avg / p99  {end} ms  ({e}/{n})     1% low  {low} FPS"
+            ),
         ]
     }
 }
@@ -189,19 +265,96 @@ impl History {
 mod tests {
     use super::*;
     #[test]
-    fn live_gap_is_the_latest_unclipped_interval() {
+    fn pipeline_graph_tracks_latency_independently_of_cadence() {
         let mut hud = Hud::default();
-        assert_eq!(ceiling_ms(60), 50.);
-        assert_eq!(ceiling_ms(30), 100.);
-        assert_eq!(hud.fresh.latest_gap(), "–");
-        hud.fresh(Duration::ZERO, None, None, [0; 3]);
-        assert_eq!(hud.fresh.latest_gap(), "–");
-        hud.fresh(Duration::from_micros(16_667), None, None, [0; 3]);
-        assert_eq!(hud.fresh.latest_gap(), "16.7 ms");
-        hud.fresh(Duration::from_micros(91_667), None, None, [0; 3]);
-        assert_eq!(hud.fresh.latest_gap(), "75.0 ms");
-        assert_eq!(hud.fresh.levels(60).last(), Some(1.0));
-        assert_eq!(hud.fresh.levels(30).last(), Some(0.75));
+        let t = Duration::from_micros;
+        let mut at = t(100_000);
+        let mut push = |hud: &mut Hud, elapsed, cost: Option<u64>| {
+            at += t(elapsed);
+            let unit = cost.map(|us| Transport {
+                submitted: at - t(us),
+                ..Default::default()
+            });
+            hud.fresh(at, unit, None, [0; 3], [at; 3]);
+        };
+        assert_eq!(hud.fresh.latest_pipeline(), "–");
+        push(&mut hud, 16_667, Some(3_800));
+        push(&mut hud, 75_000, Some(3_800));
+        assert_eq!(hud.fresh.latest_pipeline(), "3.8 ms");
+        assert_eq!(hud.fresh.pipeline_ceiling(), 5);
+        push(&mut hud, 16_667, Some(75_000));
+        assert_eq!(hud.fresh.latest_pipeline(), "75.0 ms");
+        assert_eq!(hud.fresh.pipeline_ceiling(), 80);
+        assert_eq!(
+            hud.fresh.pipeline_samples().last().flatten().unwrap().0,
+            75_000
+        );
+        push(&mut hud, 16_667, None);
+        assert_eq!(hud.fresh.latest_pipeline(), "–");
+        assert_eq!(hud.fresh.pipeline_samples().last(), Some(None));
+        for _ in 1..WINDOW {
+            push(&mut hud, 16_667, Some(7_000));
+        }
+        assert_eq!(hud.fresh.pipeline_ceiling(), 10);
+        assert!(ceiling_ms(510_001) > 510);
+    }
+
+    #[test]
+    fn graph_shows_only_client_stages_and_preserves_totals_without_marks() {
+        let mut hud = Hud::default();
+        let t = Duration::from_micros;
+        let unit = Transport {
+            submitted: t(2000),
+            receive_us: 1000,
+            enqueue_us: 1700,
+            host_latency_tenths_ms: 32,
+            ..Default::default()
+        };
+        let waits = [7900, 2, 50];
+        hud.fresh(
+            t(8000),
+            Some(unit),
+            Some(4),
+            waits,
+            [t(2100), t(5100), t(7500)],
+        );
+        hud.fresh(t(9000), Some(unit), Some(4), waits, [t(0); 3]);
+        let mut samples = hud.fresh.pipeline_samples();
+        assert_eq!(
+            samples.next(),
+            Some(Some((6000, &[100, 3000, 2400, 450, 50][..])))
+        );
+        assert_eq!(samples.next(), Some(Some((7000, &[][..]))));
+    }
+
+    #[test]
+    fn stage_bar_is_exclusive_and_preserves_unknowns() {
+        let mut hud = Hud::default();
+        let t = Duration::from_micros;
+        let unit = Transport {
+            submitted: t(10_000),
+            receive_us: 50_000,
+            enqueue_us: 51_100,
+            host_latency_tenths_ms: 32,
+            ..Default::default()
+        };
+        let marks = [t(10_100), t(13_500), t(18_100)];
+        hud.fresh(t(18_400), Some(unit), Some(2), [7930, 0, 230], marks);
+        let (parts, paired) = hud.fresh.breakdown();
+        assert!(paired);
+        assert_eq!(parts, [3.2, 1., 1.1, 0.1, 3.4, 4.6, 0.07, 0.23].map(Some));
+        assert_eq!(hud.fresh.frames[0].estimate, Some(13_700));
+        hud.diagnostic_boundary();
+        let unknown = Transport {
+            host_latency_tenths_ms: 0,
+            ..unit
+        };
+        hud.fresh(t(18_400), Some(unknown), Some(0), [7930, 0, 230], marks);
+        let (parts, paired) = hud.fresh.breakdown();
+        assert!(!paired);
+        assert_eq!(parts[0], None);
+        assert_eq!(parts[1], Some(0.));
+        assert_eq!(parts[5], Some(4.6));
     }
     #[test]
     fn samples_pair_costs_before_percentiles_and_keep_missing_coverage() {
@@ -216,24 +369,39 @@ mod tests {
                 enqueue_us: 1100,
                 ..Default::default()
             };
-            hud.fresh(at, Some(unit), (i > 0).then_some(4), [1200, 2500, 3000]);
+            hud.fresh(
+                at,
+                Some(unit),
+                (i > 0).then_some(4),
+                [1200, 2500, 3000],
+                [unit.submitted; 3],
+            );
         }
-        let [a, b, c] = hud.fresh.lines();
+        let [a, b] = hud.fresh.lines();
         assert!(a.contains("6.5 / 10.0 / 10.0"));
         assert!(b.contains("16.0 / 16.0 ms  (239/240)"));
         assert!(b.contains("25.0 FPS"));
-        assert!(c.contains("1.2 / 2.5 / 3.0"));
-        assert_eq!(hud.fresh.levels(60).len(), WINDOW);
+        assert_eq!(hud.fresh.gpu_peaks(WINDOW), [1200, 2500]);
+        let (parts, paired) = hud.fresh.breakdown();
+        assert!(paired);
+        assert!((parts.into_iter().flatten().sum::<f64>() - 16.).abs() < 1e-9);
+        assert_eq!(hud.fresh.pipeline_samples().len(), WINDOW);
         for _ in 0..WINDOW {
             at += Duration::from_millis(16);
-            hud.fresh(at, None, None, [0; 3]);
+            hud.fresh(at, None, None, [0; 3], [Duration::ZERO; 3]);
         }
         // Coverage falls to zero but the last readings stay on screen.
         assert!(hud.fresh.lines()[1].contains("16.0 / 16.0 ms  (0/240)"));
         // A diagnostic boundary must drop both held estimates and the gap anchor.
         hud.diagnostic_boundary();
-        hud.fresh(at + Duration::from_secs(1), None, None, [0; 3]);
-        assert_eq!(hud.fresh.latest_gap(), "–");
+        hud.fresh(
+            at + Duration::from_secs(1),
+            None,
+            None,
+            [0; 3],
+            [Duration::ZERO; 3],
+        );
+        assert_eq!(hud.fresh.latest_pipeline(), "–");
         assert!(!hud.fresh.lines()[1].contains("16.0 / 16.0 ms"));
         assert_eq!(hud.fresh.frames.len(), 1);
     }
