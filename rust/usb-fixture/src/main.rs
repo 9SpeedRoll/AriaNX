@@ -94,7 +94,7 @@ fn open_pipes(strict: bool) -> Outcome<Pipes> {
         || !matches!(i.subclass(), 65 | 66)
         || i.endpoints().count() != 2
     {
-        return Err("Unexpected descriptor. Refusing to transfer.".into());
+        return Err("Unexpected descriptor. Update this tool and AriaNX to the same version. Nothing was sent.".into());
     }
     let interface = device.claim_interface(0).wait()?;
     Ok((

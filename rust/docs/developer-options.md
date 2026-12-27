@@ -8,7 +8,7 @@ To show the page, turn on **Settings → General → Developer Options**, press 
 
 | Option | Where | Risk | What it does during a stream |
 |---|---|---|---|
-| **Record Diagnostic Logs** | Developer Options → Logs | **High** | In Alpha 24 and earlier, writes a status line to the SD card twice a second, plus a larger group once a second. Later builds write [in batches](#log-batching). Also turns on extra packet timing. |
+| **Record Diagnostic Logs** | Developer Options → Logs | **High** | Up to Alpha 24, writes a status line to the SD card twice a second, plus a larger group once a second. From Alpha 25, writes [in batches](#log-batching). Also turns on extra packet timing. |
 | **Show debugging view** | Developer Options | Some | Draws a log panel over the stream and redraws it when its numbers change. **Show logs** in the stream menu is the same setting. |
 | **Debug info** | Stream menu | Some | Draws a statistics panel and redraws it when its numbers change. |
 | **Show host web config** | Developer Options | None expected | Only adds a row to the host page. |
@@ -28,7 +28,7 @@ To show the page, turn on **Settings → General → Developer Options**, press 
 
 ## Render trace
 
-**In Alpha 24 and earlier, leave Render trace off.** It has the highest hitch risk of any option here: it writes to the SD card several times per picture, on the thread that draws. Later builds remove it from the menu, ignore the old saved choice and contain no trace code.
+**In Alpha 24 and earlier, leave Render trace off.** It has the highest hitch risk of any option here: it writes to the SD card several times per picture, on the thread that draws. Alpha 25 removes it from the menu, ignores the old saved choice and contains no trace code.
 
 It records the order of the steps that own GPU and decoder memory, with a timestamp for each:
 
@@ -52,7 +52,7 @@ The other ratings come from reading the code. Nobody has measured their cost on 
 
 Log writes have always run on a background thread, so the stream never waits for one. That thread still shares the CPU and the SD card service with the stream. Alpha 24 and earlier also open and close the file for every line.
 
-Builds after Alpha 24 keep routine lines in memory and write them together:
+Alpha 25 and later keep routine lines in memory and write them together:
 
 - Every 10 seconds, when the stream ends, or when half of the 256 slots are full
 - At once for warnings and errors, or when the display loop has been stuck for a second

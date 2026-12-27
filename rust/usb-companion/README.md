@@ -1,10 +1,14 @@
 # Aria Link for Windows
 
-**Alpha 20 is for in-house testing only.** The Switch uses [1209:0002](https://pid.codes/1209/0002/), a shared USB test ID. Keep the NRO and Windows ZIP inside the test team.
+**These are private test releases.** The Switch uses [1209:0002](https://pid.codes/1209/0002/), a shared USB test ID. Keep the NRO and Windows ZIP inside the test team.
 
 **The portable Windows x64 ZIP is the default Aria Link release.** Use the ZIP that matches your USB-enabled AriaNX build. Check the enclosed `VERSION` file. Extract the entire folder and start `aria-link.exe`. Keep `aria-link-usb.exe` and the runtime DLL beside it. The helper starts and stops with Aria Link.
 
+**Linux is untested.** We have not tried Aria Link or a USB stream on Linux, and there is no Linux package.
+
 ## Connect the Switch
+
+**Windows sets up the USB driver by itself from Alpha 25.** The first connection on a new PC can take a little longer. Use the same version of Aria Link and AriaNX, because Aria Link from Alpha 24 and earlier rejects newer Switch builds with **Check the USB device**. PCs set up earlier with Zadig need no changes.
 
 We recommend a **USB 3 data cable** rated for 5 Gbps or faster and a USB 3 port on your PC. Look for the speed rating on the cable or packaging. Some USB-C charging cables carry only USB 2 data. Early load tests confirmed a SuperSpeed connection on the Switch.
 
@@ -29,7 +33,8 @@ Aria Link checks Rubylight's `port` in `%PROGRAMDATA%\Butterpollo\config\sunshin
 
 - **Waiting for your Switch** — Check that the NRO supports direct USB streaming. Older throughput probes only answer diagnostic packets. Close other USB tools and use **Check now**.
 - **Start the streaming host** — Check that its HTTP service responds on this PC's loopback address. Confirm the configured port.
-- **Windows is setting up USB** — Windows installs its own WinUSB driver for **AriaNX Bulk Probe** (`1209:0002`) the first time you connect. This automatic setup is new in Alpha 25 and still being tested. If the message stays for over a minute, unplug the cable, reopen Aria Link on the Switch and reconnect. Close Android Studio, scrcpy or any other ADB tool, because Windows treats the Switch as an ADB device. PCs already set up with an earlier version keep working.
+- **Windows is setting up USB** — Windows installs its own WinUSB driver for **AriaNX Bulk Probe** (`1209:0002`) the first time you connect. Device Manager lists it under **Universal Serial Bus devices**, possibly as **ADB Device**. If the message stays for over a minute, unplug the cable, reopen Aria Link on the Switch and reconnect. Close Android Studio, scrcpy or any other ADB tool, because they may open the Switch first. Windows uses the same driver rule for Android debugging. PCs already set up with an earlier version keep working.
+- **Check the USB device** — Update Aria Link and AriaNX to the same version, connect only one Switch and select **Check now**.
 - **Manual driver setup** — Use this only if automatic setup fails. In [Zadig](https://zadig.akeo.ie/), choose **Options → List All Devices** and find **AriaNX Bulk Probe** with USB ID `1209:0002`. Stop Aria Link on the Switch and confirm the entry disappears, then reopen it and confirm it returns. Install WinUSB for that exact device only. Leave all other devices alone. Zadig can close after installation.
 - **App won't start** — Re-extract the complete ZIP. Run `Diagnose.cmd` and inspect `%TEMP%\Aria-Link-startup.log`.
 
@@ -67,7 +72,7 @@ Windows builds embed `aria-link.ico` in the executable. The icon uses Aria’s [
 
 ## Using Windows Setup
 
-The portable ZIP remains the default. For a Start menu shortcut and removal through **Settings → Apps → Installed apps**, run `Aria-Link-<version>-Windows-x64-Setup.exe`. Setup installs for the current account under `%LOCALAPPDATA%\Programs\Aria Link` and launches the app. It leaves the USB driver, startup settings and any separate portable copy alone.
+The portable ZIP remains the default. For a Start menu shortcut and removal through **Settings → Apps → Installed apps**, run `Aria-Link-<version>-Windows-x64-Setup.exe`. Setup installs for the current account under `%LOCALAPPDATA%\Programs\Aria Link` and launches the app. It does not install a driver. It leaves startup settings and any separate portable copy alone.
 
 Close Aria Link before installing a newer version. Run the new setup to upgrade in place. Add `/S` for silent installation without launching the app. There is no background updater.
 

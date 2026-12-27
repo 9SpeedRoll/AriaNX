@@ -67,7 +67,7 @@ impl State {
             ),
             Self::WrongDevice => (
                 "Check the USB device",
-                "Connect one Switch running AriaNX. Disconnect other devices using the same USB test ID.",
+                "Use the same version of Aria Link and AriaNX, and connect only one Switch. Then select Check now.",
             ),
             Self::InvalidPort => (
                 "Check the host port",
