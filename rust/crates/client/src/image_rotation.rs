@@ -1,7 +1,8 @@
 //! Notice when only two of the three swapchain images are in use and ask for
 //! one retained redraw, which brings in the third. Integer comparisons on
 //! successful fresh submissions only. No clock reads, GPU queries or IPC.
-//! See docs/reports/switch-gpu-backlog-search-23.md, Tests 8 and 9.
+//! Only for streams that match the refresh rate. Slower ones have spare
+//! refreshes to catch up.
 
 /// One second of strict two-image alternation at 60 fps.
 const STREAK: u8 = 60;
