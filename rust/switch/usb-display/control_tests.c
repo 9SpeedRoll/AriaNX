@@ -1,7 +1,6 @@
 // Replay Windows EP0 requests against the same handler as the Switch.
 // Substitute only the service calls, events and single-threaded counters.
 #include "ncm.h"
-#include "bulk.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -68,27 +67,6 @@ static Result dispatch(unsigned cmd, u32 size, u32 padding, u64 address, u32 *id
 }
 
 #include "control.inc"
-static u32 setups, winusb_sent;
-#include "winusb.inc"
-
-static void test_winusb(void) {
-    modern = true;
-    // Windows reads the whole set at once, or a shorter prefix.
-    const uint16_t lengths[] = {WINUSB_SIZE, 10, 4096};
-    for (unsigned i = 0; i < 3; ++i) {
-        unsigned before = posts;
-        packet = (struct usb_control_setup){0xc0, WINUSB_REQUEST, 0, WINUSB_INDEX, lengths[i]};
-        assert(!winusb_control(comm) && posts == before + 2 && command_seen == 4);
-        assert(winusb_sent == i + 1 && setups == i + 1 && ctrl[8] == WINUSB_SIZE);
-    }
-    packet = (struct usb_control_setup){1, 11, 0, 0, 0};
-    assert(!winusb_control(comm) && command_seen == 3);
-    packet = (struct usb_control_setup){0xc0, WINUSB_REQUEST, 0, 8, WINUSB_SIZE};
-    assert(winusb_control(comm) == 12 && winusb_sent == 3 && setup_index == 8);
-    packet = (struct usb_control_setup){1, 11, 1, 0, 0};
-    assert(winusb_control(comm) == 12);
-    puts("WinUSB descriptor request, short read and stall passed");
-}
 
 void test_control(void) {
     input_size = NTB_SIZE;
@@ -117,6 +95,5 @@ void test_control(void) {
     assert(control(data) == 0 && command_seen == 5 && !alt);
     packet = (struct usb_control_setup){0x81, 10, 0, 1, 1};
     assert(control(data) == 0 && command_seen == 6 && !ctrl[0]);
-    test_winusb();
     puts("USB control replay passed: SET_INTERFACE, failure, NTB setup and activation");
 }

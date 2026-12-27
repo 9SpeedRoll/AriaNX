@@ -105,7 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ] {
             let mut link = LinkView {
                 phase, instruction: instruction.into(), port: 48589,
-                details: (phase == LinkPhase::Failed).then(|| "USB 1209:0002    State 4    WinUSB sent 1 of 1    Last C041:7    Error 0\nReceived 0    Sent 0    Invalid 0\nHost port 0    Socket error 0    Active 10s".into()),
+                details: (phase == LinkPhase::Failed).then(|| "AriaNX Bulk Probe    1209:0002    WinUSB    State 4\nReceived 0    Sent 0    Invalid 0\nHost port 0    Socket error 0    Active 10s".into()),
                 swap_ab: false, swap_xy: false,
             }.page();
             renderer.draw(&mut frame, &link);

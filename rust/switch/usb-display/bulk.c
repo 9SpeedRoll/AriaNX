@@ -8,7 +8,6 @@
 #define CHECK(call) do { Result rc_ = (call); if (R_FAILED(rc_)) { \
     atomic_store(&failed, __LINE__); return rc_; } } while (0)
 
-static UsbDsInterface *iface;
 static UsbDsEndpoint *input, *output;
 static u8 rx[LOAD_SIZE] __attribute__((aligned(4096)));
 // Only for diagnostic loads above 16 KiB. Freed after a completed receive,
@@ -17,18 +16,10 @@ static u8 *large;
 extern size_t artemis_link_exchange(const u8 *bytes, size_t length, u8 *reply);
 extern void artemis_link_reset(void);
 static u8 tx[LOAD_SIZE] __attribute__((aligned(4096)));
-static u8 ctrl[4096] __attribute__((aligned(4096)));
 static UEvent stop;
 #include "worker.inc"
 static bool draining;
 static atomic_uint state, received, sent, invalid, error, failed, stopped;
-static atomic_uint setup, setup_index, setups, winusb_sent, winusb_error;
-
-// Driver setup failures are reported but never end the USB session.
-#define TRY(call) do { Result rc_ = (call); if (R_FAILED(rc_)) return rc_; } while (0)
-#define BAD_TRANSFER MAKERESULT(Module_Libnx, LibnxError_BadInput)
-#include "stage.inc"
-#include "winusb.inc"
 
 static Result configure(void) {
     CHECK(usbDsClearDeviceData());
@@ -37,24 +28,20 @@ static Result configure(void) {
     CHECK(usbDsAddUsbLanguageStringDescriptor(&lang, &english, 1));
     CHECK(usbDsAddUsbStringDescriptor(&maker, "9SpeedRoll"));
     CHECK(usbDsAddUsbStringDescriptor(&product, "AriaNX Bulk Probe"));
+    UsbDsInterface *iface;
     CHECK(usbDsRegisterInterfaceEx(&iface, 0));
     for (UsbDeviceSpeed speed = UsbDeviceSpeed_Full; speed <= UsbDeviceSpeed_Super; ++speed) {
         bool ss = speed == UsbDeviceSpeed_Super;
         struct usb_device_descriptor dev = {
             18, 1, ss ? 0x300 : 0x210, 0, 0, 0, ss ? 9 : 64,
-            PROBE_VID, PROBE_PID, 0x101, maker, product, 0, 1};
+            PROBE_VID, PROBE_PID, 0x102, maker, product, 0, 1};
         CHECK(usbDsSetUsbDeviceDescriptor(speed, &dev));
         u8 descriptors[35];
         size_t len = bulk_descriptors(descriptors, ss ? 1024 : speed == UsbDeviceSpeed_High ? 512 : 64);
         CHECK(usbDsInterface_AppendConfigurationData(iface, speed, descriptors, len));
     }
-    u8 bos[BOS_SIZE];
-    Result rc = usbDsSetBinaryObjectStore(bos, bulk_bos(bos, true));
-    if (R_FAILED(rc)) {
-        // Keep Aria Link working on PCs that already have the driver.
-        atomic_store(&winusb_error, rc);
-        CHECK(usbDsSetBinaryObjectStore(bos, bulk_bos(bos, false)));
-    }
+    const u8 bos[] = {5, 15, 22, 0, 2, 7, 16, 2, 2, 0, 0, 0, 10, 16, 3, 0, 14, 0, 1, 10, 0, 0};
+    CHECK(usbDsSetBinaryObjectStore(bos, sizeof bos));
     CHECK(usbDsInterface_RegisterEndpoint(iface, &output, BULK_OUT));
     CHECK(usbDsInterface_RegisterEndpoint(iface, &input, BULK_IN));
     CHECK(usbDsInterface_EnableInterface(iface));
@@ -87,8 +74,7 @@ static Result serve(void) {
         s32 which;
         if (pending) {
             Result rc = waitMulti(&which, linked ? 2000000000ULL : UINT64_MAX,
-                waiterForUEvent(&stop), waiterForEvent(change),
-                waiterForEvent(&iface->SetupEvent), waiterForEvent(&pending->CompletionEvent));
+                waiterForUEvent(&stop), waiterForEvent(change), waiterForEvent(&pending->CompletionEvent));
             if (R_VALUE(rc) == KERNELRESULT(TimedOut)) {
                 // Aria Link closed or paused with the cable still present.
                 // Keep an outstanding OUT read for a fresh handshake.
@@ -99,17 +85,11 @@ static Result serve(void) {
             }
             CHECK(rc);
         } else {
-            CHECK(waitMulti(&which, UINT64_MAX, waiterForUEvent(&stop), waiterForEvent(change),
-                waiterForEvent(&iface->SetupEvent)));
+            CHECK(waitMulti(&which, UINT64_MAX, waiterForUEvent(&stop), waiterForEvent(change)));
         }
         if (!which) return 0;
         if (which == 1) {
             eventClear(change);
-            continue;
-        }
-        if (which == 2) {
-            Result rc = winusb_control(iface);
-            if (R_FAILED(rc)) atomic_store(&winusb_error, rc);
             continue;
         }
         UsbDsReportData reports;
@@ -178,7 +158,6 @@ void artemis_usb_start(void) {
     draining = !reap_usb_worker(0);
     if (draining) return;
     state = received = sent = invalid = error = failed = stopped = 0;
-    setup = setup_index = setups = winusb_sent = winusb_error = 0;
     ueventCreate(&stop, false);
     Result rc = threadCreate(&thread, worker, NULL, NULL, 0x20000, 0x2c, -2);
     if (R_SUCCEEDED(rc)) {
@@ -197,6 +176,6 @@ void artemis_usb_status(u32 values[16]) {
         return;
     }
     const u32 snapshot[16] = {state, 0, received, sent, invalid, 0, error, failed,
-                              setups, winusb_sent, setup, setup_index, winusb_error, 0, stopped, 1};
+                              0, 0, 0, 0, 0, 0, stopped, 1};
     memcpy(values, snapshot, sizeof snapshot);
 }

@@ -64,9 +64,10 @@ fn run() -> Result<(), Box<dyn Error>> {
             i.interface_number(),
             i.alternate_setting(),
             i.class(),
-            i.subclass(),
             i.protocol(),
-        ) != (0, 0, 255, 65, 1)
+        ) != (0, 0, 255, 1)
+        // Switch builds before Alpha 25 test 3 use subclass 65.
+        || !matches!(i.subclass(), 65 | 66)
         || i.endpoints().count() != 2
     {
         return Err("Unexpected descriptor. Refusing to transfer.".into());

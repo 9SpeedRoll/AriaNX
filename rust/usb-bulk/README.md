@@ -17,14 +17,14 @@ The host asks for a size with `L32K`, `L64K` or `L128` in place of `PING`. Any o
 
 ## Automatic WinUSB driver
 
-The Switch advertises [Microsoft OS 2.0 descriptors](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/microsoft-os-2-0-descriptors-specification) with the `WINUSB` compatible ID and a fixed device interface GUID. Windows 8.1 and later should then bind the driver they already include. The descriptors are in `rust/switch/usb-display/bulk.h` and the reply is in `winusb.inc`.
+The Switch presents interface class `FF/42/01`, the class Android uses for ADB. The `winusb.inf` that ships with Windows matches this class and loads WinUSB, so no driver file, signature or tool is involved. [Forum reports](https://msfn.org/board/topic/180839-looking-for-universal-signed-android-adb-interface-driver/) date the rule to Windows 10 1511. We confirmed the rule itself only on one Windows 11 PC. AriaNX does not speak ADB.
 
-**Not yet confirmed on hardware.** Windows reads the descriptors with a request to the whole device, and usb:ds only hands requests to interfaces. [nxdumptool's guide](https://github.com/DarkMatterCore/nxdumptool/blob/rewrite/host/README.md) says homebrew cannot provide them. Test on a PC that has never had this device set up with Zadig, because an existing binding hides a failure. Open **Details** on the Switch:
+**Not yet confirmed on hardware.** Test on a PC that never had this device set up with Zadig, because an existing binding hides a failure.
 
-| Details line | Meaning |
-|---|---|
-| `WinUSB sent 1 of 1`, `Last C041:7` | Windows asked and received the descriptors |
-| `WinUSB sent 0 of 1`, `Last C041:7` | The request arrived but the reply failed. Note the error |
-| `WinUSB sent 0 of 0` | The request never reached AriaNX, or Windows did not ask. Note the error |
+- Windows may name the driver **ADB Device**. The product name stays **AriaNX Bulk Probe**.
+- A running ADB server, such as one started by Android Studio or scrcpy, may open the device first. Run `adb kill-server` before using Aria Link.
+- Aria Link from Alpha 25 test 3 accepts the old and new class. Older versions reject the new one.
 
-The last request can change after setup. If this route fails, the next option is a [signed INF package](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/winusb-installation) that references the Windows driver. Do not bundle a copied WinUSB binary.
+### What did not work
+
+Alpha 25 test 2 advertised [Microsoft OS 2.0 descriptors](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/microsoft-os-2-0-descriptors-specification). On a laptop without an existing driver, Windows reported Code 28 and the Switch recorded no setup request at all. This does not show whether Windows never asked or usb:ds dropped the request. [nxdumptool's guide](https://github.com/DarkMatterCore/nxdumptool/blob/rewrite/host/README.md) also says homebrew cannot provide these descriptors.
