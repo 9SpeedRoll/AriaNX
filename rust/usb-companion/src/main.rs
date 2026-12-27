@@ -346,7 +346,7 @@ impl Render for LinkView {
                                                 } else if connected {
                                                     "Connected".into()
                                                 } else if self.state == State::Driver {
-                                                    "WinUSB required".into()
+                                                    "Waiting for driver".into()
                                                 } else if self.state == State::Waiting {
                                                     "Connecting".into()
                                                 } else if paused {

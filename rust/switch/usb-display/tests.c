@@ -198,6 +198,26 @@ static void test_bulk(void) {
             if (packet == 1024) assert(ep[7] == 6 && ep[8] == 48);
         }
     }
+    uint8_t bos[BOS_SIZE], os[WINUSB_SIZE + 1];
+    for (int winusb = 0; winusb < 2; ++winusb) {
+        size_t n = bulk_bos(bos, winusb), at = 5;
+        unsigned caps = 0;
+        assert(n == (winusb ? 50u : 22u) && bos[2] == n && !bos[3]);
+        for (; at < n; at += bos[at], ++caps) assert(bos[at] && bos[at + 1] == 16);
+        assert(at == n && caps == bos[4]);
+    }
+    // Walk the set as Windows does. Every length has to add up.
+    memset(os, 0xcc, sizeof os);
+    assert(winusb_descriptors(os) == WINUSB_SIZE && os[WINUSB_SIZE] == 0xcc);
+    assert(bos[46] == WINUSB_SIZE && bos[48] == WINUSB_REQUEST && os[8] == WINUSB_SIZE);
+    assert(!memcmp(bos + 42, os + 4, 4));
+    unsigned types = 0;
+    size_t at = 0;
+    for (; at < WINUSB_SIZE; at += os[at]) types = types * 10 + os[at + 2];
+    assert(at == WINUSB_SIZE && types == 34 && !memcmp(os + 14, "WINUSB\0", 8));
+    const uint8_t *name = os + 38, *value = name + 44;
+    assert(os[36] == 42 && value[-2] == 80 && name[0] == 'D' && name[38] == 's' && !name[40]);
+    assert(value[0] == '{' && value[74] == '}' && !value[76] && !value[78] && value + 80 == os + WINUSB_SIZE);
     uint32_t post = LOAD_SIZE;
     uint8_t ping[33] = "ARIAUSB1PING0123456789abcdefghij", pong[32];
     assert(!bulk_reply(ping, 31, pong, &post) && !bulk_reply(ping, 33, pong, &post));

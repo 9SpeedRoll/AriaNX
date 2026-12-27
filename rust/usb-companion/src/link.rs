@@ -58,8 +58,8 @@ impl State {
                 "Select Resume to reconnect. You can leave the USB cable attached.",
             ),
             Self::Driver => (
-                "Check the USB driver",
-                "Follow the WinUSB instructions in the portable folder for AriaNX Bulk Probe (1209:0002).",
+                "Windows is setting up USB",
+                "Windows installs the driver automatically. If this takes over a minute, unplug the cable, reopen Aria Link on your Switch and reconnect. The README has manual steps.",
             ),
             Self::HelperError => (
                 "Extract the full ZIP",

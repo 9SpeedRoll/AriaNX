@@ -1,6 +1,6 @@
 # Aria Link for Windows
 
-**Alpha 20 is for in-house testing only.** The Switch uses [1209:0002](https://pid.codes/1209/0002/), a shared USB test ID. Keep the NRO and Windows ZIP inside the test team. Confirm the device name and the cable connection before changing any driver.
+**Alpha 20 is for in-house testing only.** The Switch uses [1209:0002](https://pid.codes/1209/0002/), a shared USB test ID. Keep the NRO and Windows ZIP inside the test team.
 
 **The portable Windows x64 ZIP is the default Aria Link release.** Use the ZIP that matches your USB-enabled AriaNX build. Check the enclosed `VERSION` file. Extract the entire folder and start `aria-link.exe`. Keep `aria-link-usb.exe` and the runtime DLL beside it. The helper starts and stops with Aria Link.
 
@@ -29,7 +29,8 @@ Aria Link checks Rubylight's `port` in `%PROGRAMDATA%\Butterpollo\config\sunshin
 
 - **Waiting for your Switch** — Check that the NRO supports direct USB streaming. Older throughput probes only answer diagnostic packets. Close other USB tools and use **Check now**.
 - **Start the streaming host** — Check that its HTTP service responds on this PC's loopback address. Confirm the configured port.
-- **Check the USB driver** — The ZIP leaves driver configuration to Windows. For private test builds only, verify **AriaNX Bulk Probe** with USB ID `1209:0002` in [Zadig](https://zadig.akeo.ie/). Stop the Switch USB test and confirm the entry disappears, then reopen the test and confirm it returns. Only install WinUSB for that exact device if needed. Leave all other devices alone. Zadig can close after installation.
+- **Windows is setting up USB** — Windows installs its own WinUSB driver for **AriaNX Bulk Probe** (`1209:0002`) the first time you connect. This automatic setup is new in Alpha 25 and still being tested. If the message stays for over a minute, unplug the cable, reopen Aria Link on the Switch and reconnect. Then select **Details** on the Switch and note the **WinUSB sent** line. PCs already set up with an earlier version keep working.
+- **Manual driver setup** — Use this only if automatic setup fails. In [Zadig](https://zadig.akeo.ie/), choose **Options → List All Devices** and find **AriaNX Bulk Probe** with USB ID `1209:0002`. Stop Aria Link on the Switch and confirm the entry disappears, then reopen it and confirm it returns. Install WinUSB for that exact device only. Leave all other devices alone. Zadig can close after installation.
 - **App won't start** — Re-extract the complete ZIP. Run `Diagnose.cmd` and inspect `%TEMP%\Aria-Link-startup.log`.
 
 ### Private first-time setup test

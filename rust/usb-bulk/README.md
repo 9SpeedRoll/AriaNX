@@ -15,6 +15,16 @@ These need a Switch build whose probe supports larger receives, first built priv
 
 The host asks for a size with `L32K`, `L64K` or `L128` in place of `PING`. Any other message returns the Switch to 16 KiB, which Aria Link always uses.
 
-## Windows release plan
+## Automatic WinUSB driver
 
-Windows includes WinUSB. Prefer [automatic binding through Microsoft OS descriptors](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/automatic-installation-of-winusb) with the WINUSB compatible ID and a stable device interface GUID. Test 15 lacks these descriptors. Verify that Horizon usb:ds can serve the required control requests, then test on a clean PC with no existing Zadig binding and a production device identity. Confirm discovery, unplug and replug. A previously configured PC cannot prove first-use setup. If descriptor support fails, evaluate a [signed device INF package](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/winusb-installation) referencing the Windows driver. Do not bundle a copied WinUSB binary.
+The Switch advertises [Microsoft OS 2.0 descriptors](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/microsoft-os-2-0-descriptors-specification) with the `WINUSB` compatible ID and a fixed device interface GUID. Windows 8.1 and later should then bind the driver they already include. The descriptors are in `rust/switch/usb-display/bulk.h` and the reply is in `winusb.inc`.
+
+**Not yet confirmed on hardware.** Windows reads the descriptors with a request to the whole device, and usb:ds only hands requests to interfaces. [nxdumptool's guide](https://github.com/DarkMatterCore/nxdumptool/blob/rewrite/host/README.md) says homebrew cannot provide them. Test on a PC that has never had this device set up with Zadig, because an existing binding hides a failure. Open **Details** on the Switch:
+
+| Details line | Meaning |
+|---|---|
+| `WinUSB sent 1 of 1`, `Last C041:7` | Windows asked and received the descriptors |
+| `WinUSB sent 0 of 1`, `Last C041:7` | The request arrived but the reply failed. Note the error |
+| `WinUSB sent 0 of 0` | The request never reached AriaNX, or Windows did not ask. Note the error |
+
+The last request can change after setup. If this route fails, the next option is a [signed INF package](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/winusb-installation) that references the Windows driver. Do not bundle a copied WinUSB binary.

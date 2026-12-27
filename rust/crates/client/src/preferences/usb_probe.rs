@@ -69,7 +69,8 @@ fn ncm_status_distinguishes_interface_failure_from_dhcp() {
 
 fn bulk_page(lib: &Library, values: [u32; 16], elapsed: u64, details: bool) -> Page {
     use artemis_display::{LinkPhase::*, LinkView};
-    let [state, errno, rx, tx, invalid, port, error, line, _, _, _, _, _, _, stopped, _] = values;
+    let [state, errno, rx, tx, invalid, port, error, line, setups, sent, setup, index, driver, _, stopped, _] =
+        values;
     let (phase, instruction) = if error != 0 {
         (
             Failed,
@@ -118,7 +119,7 @@ fn bulk_page(lib: &Library, values: [u32; 16], elapsed: u64, details: bool) -> P
         port: port as u16,
         details: details.then(|| {
             format!(
-                "AriaNX Bulk Probe    1209:0002    WinUSB    State {state}\n\
+                "USB 1209:0002    State {state}    WinUSB sent {sent} of {setups}    Last {setup:04X}:{index}    Error {driver:X}\n\
              Received {rx}    Sent {tx}    Invalid {invalid}\n\
              Host port {port}    Socket error {errno}    Active {elapsed}s"
             )
