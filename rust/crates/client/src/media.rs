@@ -370,24 +370,34 @@ impl Video {
             ),
             full_range: p.force_full_range_video,
         };
-        let page = menu.page();
-        // Decide before either cache consumes the change. A telemetry-only
-        // draw of the retained picture can steal the next video submission.
-        if next.is_none()
-            && picture.is_some()
-            && menu.visible()
-            && self.last_view == Some(view)
-            && self
-                .hud
-                .passive_performance(menu.overlay(), last_frame.elapsed())
-            && self.layer.readings_only(page.as_ref())
-        {
+        use crate::hud::DashboardRefresh;
+        let mut page = menu.page();
+        // Decide before either cache consumes the change. The old overlay is
+        // still valid for this picture if only telemetry changed.
+        let refresh = if picture.is_some() && menu.visible() && self.last_view == Some(view) {
+            self.hud.dashboard_refresh(
+                menu.overlay(),
+                &self.layer,
+                page.as_ref(),
+                last_frame.elapsed(),
+                next.is_some(),
+                trace.is_some(),
+            )
+        } else {
+            DashboardRefresh::Immediate
+        };
+        if refresh == DashboardRefresh::WaitForVideo {
             return Ok(Progress::Waiting);
         }
-        let dirty = self.virtual_controls.refresh(&mut self.layer, output, page);
-        let hud_dirty = self
-            .hud
-            .update_video(output, menu.overlay(), self.corner, next.is_some());
+        let immediate = refresh == DashboardRefresh::Immediate;
+        let dirty = immediate
+            && self
+                .virtual_controls
+                .refresh(&mut self.layer, output, page.take());
+        let hud_dirty = immediate
+            && self
+                .hud
+                .update_video(output, menu.overlay(), self.corner, next.is_some());
         if picture.is_none() && !dirty && !hud_dirty {
             return Ok(Progress::Waiting);
         }
@@ -408,7 +418,10 @@ impl Video {
             } else {
                 None
             };
-            let overlay = keyboard.or_else(|| self.hud.draw_layer(&mut self.layer));
+            let (overlay, revision) = match keyboard {
+                Some(k) => (Some(k), 0),
+                None => self.hud.draw_upload(&mut self.layer),
+            };
             let pixels = self.virtual_controls.compose(output, visible, overlay);
             // This upload belongs to the display, not the decoder generation.
             // A generation reset must not consume a dirty overlay without
@@ -420,6 +433,9 @@ impl Video {
             }
             match (pixels, crop) {
                 (Some(src), Some(bounds)) => display.set_badge(src, w as u32, h as u32, bounds),
+                (Some(src), None) if visible && revision != 0 && trace.is_none() => {
+                    display.set_dashboard(src, w as u32, h as u32, revision)
+                }
                 _ => display.set_overlay(pixels, w as u32, h as u32),
             }
             .map_err(|_| "Overlay upload failed")?;
@@ -629,6 +645,30 @@ impl Video {
             }
         }
         self.retained = Some(next);
+        if refresh == DashboardRefresh::AfterPresent {
+            // The submission keeps its own surface. Prepare the next overlay
+            // through the normal slot ownership checks, without a second draw.
+            self.watch.mark(Step::Overlay);
+            self.virtual_controls.refresh(&mut self.layer, output, page);
+            self.hud
+                .update_video(output, menu.overlay(), self.corner, true);
+            let (overlay, revision) = self.hud.draw_upload(&mut self.layer);
+            let pixels = self.virtual_controls.compose(output, true, overlay);
+            if let Some(reason) = before_present(lane.applet(crate::lifecycle::poll), || {
+                connection.can_present()
+            }) {
+                self.hud.reset();
+                return Ok(Progress::Interrupted(reason));
+            }
+            let (w, h) = output.dimensions();
+            match pixels {
+                Some(src) if revision != 0 => {
+                    display.set_dashboard(src, w as u32, h as u32, revision)
+                }
+                _ => display.set_overlay(pixels, w as u32, h as u32),
+            }
+            .map_err(|_| "Overlay upload failed")?;
+        }
         Ok(Progress::Presented)
     }
 }

@@ -647,7 +647,11 @@ fn diagnostics_require_video_export_a_capable_frontend_and_60_fps() {
 #[test]
 fn diagnostics_are_one_shot_and_share_the_comparison_cancel_action() {
     check_diagnostic(DrainTest, Effect::DrainTest, "Cancel drain / refill");
-    check_diagnostic(RecoveryTest, Effect::RecoveryTest, "Cancel recovery + phase");
+    check_diagnostic(
+        RecoveryTest,
+        Effect::RecoveryTest,
+        "Cancel recovery + phase",
+    );
 }
 
 fn check_diagnostic(action: Action, effect: Effect, cancel_title: &str) {
@@ -736,6 +740,33 @@ fn check_diagnostic(action: Action, effect: Effect, cancel_title: &str) {
             assert_eq!(row.detail, format!("{status} · Skips + repeats"));
         }
     }
+}
+
+#[test]
+fn displayed_rows_keep_focus_when_actions_change() {
+    let mut m = menu();
+    m.caps.benchmark_export = true;
+    m.select_tab(Page::Performance);
+    let check = |m: &Overlay, action| {
+        let rows = m.rows();
+        assert_eq!(m.focused_in(&rows), Some(action));
+        assert_eq!(m.focused_in(&rows), m.focused());
+    };
+    check(&m, StartBenchmark);
+    m.press(Down);
+    check(&m, BenchmarkHistory);
+    let mut rows = m.rows();
+    for row in &mut rows {
+        if row.action == BenchmarkHistory {
+            row.enabled = false;
+        }
+    }
+    assert_eq!(m.focused_in(&rows), Some(StartBenchmark));
+    assert_eq!(m.focused_in(&[]), None);
+    m.caps.benchmark_export = false;
+    check(&m, StartBenchmark);
+    m.press(A);
+    check(&m, StopBenchmark);
 }
 
 #[test]

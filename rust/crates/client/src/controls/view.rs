@@ -277,7 +277,7 @@ impl View {
             return Some((keyboard.page(&live.profile, self.message), None));
         } else {
             let rows = m.rows();
-            let focus = m.focused();
+            let focus = m.focused_in(&rows);
             let selected = rows
                 .iter()
                 .position(|r| Some(r.action) == focus)

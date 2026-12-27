@@ -18,19 +18,43 @@ struct Counts {
 impl Counts {
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     fn add(&mut self, rhs: Self) {
-        self.expected += rhs.expected;
-        self.lost += rhs.lost;
-        self.data += rhs.data;
-        self.repaired += rhs.repaired;
-        self.missing += rhs.missing;
+        self.expected = self.expected.saturating_add(rhs.expected);
+        self.lost = self.lost.saturating_add(rhs.lost);
+        self.data = self.data.saturating_add(rhs.data);
+        self.repaired = self.repaired.saturating_add(rhs.repaired);
+        self.missing = self.missing.saturating_add(rhs.missing);
     }
 
     fn rate(self, rtp: bool) -> (u64, u64) {
         if rtp {
             (self.lost, self.expected)
         } else {
-            (self.missing + self.repaired, self.data)
+            (self.missing.saturating_add(self.repaired), self.data)
         }
+    }
+}
+
+// Format directly into the summary. The HUD uses decimal units, logs keep integers.
+struct PacketCount {
+    value: u64,
+    compact: bool,
+}
+
+impl std::fmt::Display for PacketCount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut n = self.value;
+        if !self.compact || n < 1000 {
+            return write!(f, "{n}");
+        }
+        for suffix in ['k', 'M', 'G', 'T', 'P', 'E'] {
+            // Promote before rounding would give 1000.0 of the smaller unit.
+            if n < 999_950 {
+                let tenths = (n + 50) / 100;
+                return write!(f, "{}.{}{suffix}", tenths / 10, tenths % 10);
+            }
+            n /= 1000;
+        }
+        unreachable!("a u64 fits in exa units")
     }
 }
 
@@ -113,10 +137,14 @@ impl Loss {
     }
     pub(super) fn high(&self) -> bool {
         let (lost, total) = self.recent.rate(self.rtp());
-        total != 0 && lost * 100 >= total
+        total != 0 && lost >= total.div_ceil(100)
     }
 
     pub(super) fn summary(&self) -> String {
+        self.session_summary(true)
+    }
+
+    fn session_summary(&self, compact: bool) -> String {
         let rtp = self.rtp();
         let (lost, total) = self.session.rate(rtp);
         let label = if rtp { "RTP loss" } else { "Data loss" };
@@ -129,9 +157,12 @@ impl Loss {
                 percent((self.recent.missing, self.recent.data))
             )
         };
+        let count = |value| PacketCount { value, compact };
         format!(
-            "{label} session {} ({lost}/{total})  |  {status}",
-            percent((lost, total))
+            "{label} session {} ({}/{})  |  {status}",
+            percent((lost, total)),
+            count(lost),
+            count(total),
         )
     }
 
@@ -141,7 +172,7 @@ impl Loss {
         let (lost, total) = self.recent.rate(rtp);
         let name = if rtp { "RTP loss" } else { "Data loss" };
         format!("{name} 5s {} ({lost}/{total}) | {} | FEC 5s repaired {} missing {} expected {} | FEC session repaired {} missing {} expected {}",
-            self.value(),self.summary(),self.recent.repaired,self.recent.missing,self.recent.data,
+            self.value(),self.session_summary(false),self.recent.repaired,self.recent.missing,self.recent.data,
             self.session.repaired,self.session.missing,self.session.data)
     }
 }
@@ -165,7 +196,8 @@ mod tests {
         assert_eq!(l.value(), "0.00%");
         l.observe(5500, [0; 7]);
         assert_eq!(l.value(), "n/a");
-        assert!(l.summary().contains("1.00% (10/1000)"));
+        assert!(l.summary().contains("1.00% (10/1.0k)"));
+        assert!(l.log().contains("1.00% (10/1000)"));
         assert!(l.summary().contains("5.0s ago"));
         l.observe(5750, [100, 90, 90, 0, 0, 100, 0]);
         assert_eq!(l.value(), "0.00%");
@@ -179,5 +211,46 @@ mod tests {
         assert_eq!(l.value(), "10.00%");
         assert!(l.summary().contains("After FEC 5s 2.00%"));
         assert_eq!(percent((1, 100000)), "<0.01%");
+    }
+
+    #[test]
+    fn session_counts_round_only_for_display() {
+        for (value, expected) in [
+            (0, "0"),
+            (999, "999"),
+            (1_000, "1.0k"),
+            (1_249, "1.2k"),
+            (1_250, "1.3k"),
+            (999_949, "999.9k"),
+            (999_950, "1.0M"),
+            (3_400_000, "3.4M"),
+            (999_950_000, "1.0G"),
+            (u64::MAX, "18.4E"),
+        ] {
+            let count = PacketCount {
+                value,
+                compact: true,
+            };
+            assert_eq!(count.to_string(), expected);
+        }
+        let mut l = Loss::default();
+        l.observe(250, [0, 0, 0, 0, 0, 10_000, 1_249]);
+        assert!(l.summary().contains("12.49% (1.2k/10.0k)"));
+        assert!(l.log().contains("12.49% (1249/10000)"));
+    }
+
+    #[test]
+    fn high_counts_do_not_wrap_or_change_the_warning_threshold() {
+        let mut l = Loss::default();
+        l.recent.data = u64::MAX;
+        l.recent.missing = u64::MAX / 100;
+        assert!(!l.high());
+        l.recent.repaired = 1;
+        assert!(l.high());
+        l.recent.missing = u64::MAX;
+        let mut counts = l.recent;
+        counts.add(l.recent);
+        assert_eq!(counts.rate(false), (u64::MAX, u64::MAX));
+        assert!(l.high());
     }
 }

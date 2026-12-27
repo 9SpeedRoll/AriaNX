@@ -50,6 +50,14 @@ enum View {
     Performance,
 }
 
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DashboardRefresh {
+    Immediate,
+    WaitForVideo,
+    AfterPresent,
+}
+
 // ENet's control-peer RTT covers the full transport path. Host processing is
 // a separate running average of nonzero frameHostProcessingLatency reports.
 // An RTT of 0 ms is valid, even when the host supplies no frame timing.
@@ -284,21 +292,37 @@ impl Hud {
         self.update_video(mode, overlay, corner, true)
     }
 
-    /// Keep the latest sample pending until a fresh picture can carry both
-    /// the left menu readings and the dashboard. A stopped stream must still
-    /// show its diagnostics. Check elapsed time on the existing pump only.
+    /// Passive readings can trail video by one picture. Keep them dirty until
+    /// a successful presentation. Do not delay navigation or stall diagnostics.
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn passive_performance(
+    pub(crate) fn dashboard_refresh(
         &self,
         overlay: &Overlay,
+        layer: &crate::layer::Layer,
+        page: Option<&artemis_display::Page>,
         since_frame: std::time::Duration,
-    ) -> bool {
-        self.dirty
+        fresh: bool,
+        tracing: bool,
+    ) -> DashboardRefresh {
+        use DashboardRefresh::*;
+        if self.dirty
             && self.view == View::Performance
             && overlay.page() == Page::Performance
             && self.results.is_none()
             && overlay.results.is_none()
             && since_frame < std::time::Duration::from_millis(100)
+            && layer.readings_only(page)
+        {
+            if !fresh {
+                return WaitForVideo;
+            }
+            // Recorded upload pixels refer to the current submission. Keep
+            // their timing and ownership intact during explicit benchmarks.
+            if !tracing {
+                return AfterPresent;
+            }
+        }
+        Immediate
     }
 
     pub(crate) fn update_video(
@@ -432,18 +456,28 @@ impl Hud {
         changed || refresh
     }
 
-    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    #[cfg(test)]
     pub(crate) fn draw_layer<'a>(
         &'a mut self,
         layer: &'a mut crate::layer::Layer,
     ) -> Option<&'a Frame> {
-        // Only the live dashboard replaces the same panel on every sample.
-        let menu = if self.view == View::Performance && self.results.is_none() {
-            layer.dashboard(self.panel_height())
-        } else {
-            layer.draw()
-        };
-        self.draw(menu)
+        self.draw_upload(layer).0
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn draw_upload<'a>(
+        &'a mut self,
+        layer: &'a mut crate::layer::Layer,
+    ) -> (Option<&'a Frame>, u64) {
+        // Only the live dashboard has two fixed opaque panels. Other overlays
+        // retain the regular full alpha compositing path, including dialogs.
+        if self.view == View::Performance && self.results.is_none() {
+            let Some((frame, revision)) = layer.dashboard() else {
+                return (None, 0);
+            };
+            return (self.draw(Some(frame)), revision);
+        }
+        (self.draw(layer.draw()), 0)
     }
 
     /// Pass a freshly drawn mutable menu only on a dirty tick. The only
@@ -585,14 +619,6 @@ impl Hud {
         ("Present", PINK),
     ];
 
-    fn panel_height(&self) -> usize {
-        if self.results.is_some() || self.cpu_line.is_some() {
-            652
-        } else {
-            628
-        }
-    }
-
     // Reuse the dashboard surface and its 250 ms refresh. No new timer,
     // redraw, upload, fence query or work on the input / decode threads.
     fn latency_bar(&mut self, f: &mut Frame) {
@@ -668,13 +694,15 @@ impl Hud {
 
     fn performance(&mut self, f: &mut Frame) {
         // Replace every panel pixel once. The middle is always overwritten.
-        let height = self.panel_height();
-        let border = [12, 12, 20, 245];
+        // Fixed opaque geometry matches the native dashboard scissors and
+        // permits the GPU to skip shading video hidden under either panel.
+        let height = 652;
+        let border = [12, 12, 20, 255];
         f.fill_rect([570, 34, 674, 2], border);
         f.fill_rect([570, 36, 2, height - 4], border);
         f.fill_rect([1242, 36, 2, height - 4], border);
         f.fill_rect([570, 32 + height, 674, 2], border);
-        f.fill_rect([572, 36, 670, height - 4], [30, 29, 43, 248]);
+        f.fill_rect([572, 36, 670, height - 4], [30, 29, 43, 255]);
         let m = self.sample;
         let s = m.snapshot;
         let d = s.decode;
@@ -1286,16 +1314,30 @@ mod tests {
                 );
                 let mut page = build();
                 page.rows[0].detail = tick.to_string();
-                assert!(layer.readings_only(Some(&page)));
-                assert!(hud.passive_performance(&overlay, Duration::from_millis(9)));
-                assert!(!hud.passive_performance(&overlay, Duration::from_millis(100)));
+                use DashboardRefresh::*;
+                let plan = |page, ms, fresh, trace| {
+                    hud.dashboard_refresh(
+                        &overlay,
+                        &layer,
+                        page,
+                        Duration::from_millis(ms),
+                        fresh,
+                        trace,
+                    )
+                };
+                assert_eq!(plan(Some(&page), 9, false, false), WaitForVideo);
+                assert_eq!(plan(Some(&page), 9, true, false), AfterPresent);
+                // A cancelled submission never consumed the dirty bit.
+                assert_eq!(plan(Some(&page), 12, true, false), AfterPresent);
+                assert_eq!(plan(Some(&page), 9, true, true), Immediate);
+                assert_eq!(plan(Some(&page), 100, false, false), Immediate);
                 let mut moved = build();
                 moved.selected = 2;
-                assert!(!layer.readings_only(Some(&moved)));
+                assert_eq!(plan(Some(&moved), 9, true, false), Immediate);
                 let mut toggled = build();
                 toggled.rows[2].detail = "On".into();
-                assert!(!layer.readings_only(Some(&toggled)));
-                assert!(!layer.readings_only(None));
+                assert_eq!(plan(Some(&toggled), 9, true, false), Immediate);
+                assert_eq!(plan(None, 9, true, false), Immediate);
                 assert!(layer.update(mode, Some(page)));
                 assert!(hud.update_video(mode, &overlay, 0, true));
                 assert!(!hud.update_video(mode, &overlay, 0, false));

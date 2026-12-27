@@ -641,8 +641,12 @@ impl Overlay {
     }
 
     pub fn focused(&self) -> Option<Action> {
-        // Only rows on screen: hidden Back rows must never take focus.
-        let rows = self.rows();
+        self.focused_in(&self.rows())
+    }
+
+    /// Reuse the current rows when building a page. Only visible, enabled
+    /// actions can receive focus, even if a previous action is still stored.
+    pub fn focused_in(&self, rows: &[Row]) -> Option<Action> {
         self.focus
             .filter(|a| rows.iter().any(|r| r.enabled && r.action == *a))
             .or_else(|| rows.iter().find(|r| r.enabled).map(|r| r.action))

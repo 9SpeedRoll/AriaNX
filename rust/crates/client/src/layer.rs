@@ -29,12 +29,17 @@ pub(crate) struct Layer {
     frame: Option<Frame>,
     current: Option<Page>,
     mode: Mode,
-    dashboard_height: Option<usize>,
+    dashboard_cached: bool,
+    // Never reset the revision when the menu closes. An older GPU surface
+    // may still have a valid, but different, left panel at the same size.
+    dashboard_revision: u64,
 }
 
 fn same(a: &Page, b: &Page, ignore_readings: bool) -> bool {
     a.layout == Layout::Overlay
         && b.layout == Layout::Overlay
+        && a.theme == b.theme
+        && a.note == b.note
         && a.confirmation.is_none()
         && b.confirmation.is_none()
         && a.mouse_hints == b.mouse_hints
@@ -67,7 +72,7 @@ impl Layer {
 
     pub fn reset(&mut self) {
         self.current = None;
-        self.dashboard_height = None;
+        self.dashboard_cached = false;
     }
 
     /// Returns true if a previous overlay must be cleared or a new one drawn.
@@ -83,7 +88,7 @@ impl Layer {
         }
         // The live readings may change above the scrolled controls. Keep
         // the menu pixels only when every visible detail is unchanged.
-        if self.dashboard_height.is_some() {
+        if self.dashboard_cached {
             let same_menu = self.mode == mode
                 && self.readings_only(next.as_ref())
                 && self
@@ -96,7 +101,7 @@ impl Layer {
                                 .all(|i| a.rows[i].detail == b.rows[i].detail)
                     });
             if !same_menu {
-                self.dashboard_height = None;
+                self.dashboard_cached = false;
             }
         }
         self.mode = mode;
@@ -110,29 +115,34 @@ impl Layer {
 
     /// The live dashboard replaces its whole rectangle with straight RGBA.
     /// Reuse the surrounding menu until the viewport or panel shape changes.
-    pub fn dashboard(&mut self, height: usize) -> Option<&mut Frame> {
-        if self.dashboard_height != Some(height) {
+    pub fn dashboard(&mut self) -> Option<(&mut Frame, u64)> {
+        if !self.dashboard_cached {
             self.draw()?;
-            self.dashboard_height = Some(height);
+            self.dashboard_cached = true;
+            self.dashboard_revision = self.dashboard_revision.wrapping_add(1).max(1);
         }
-        self.frame.as_mut()
+        let page = self.current.as_ref()?;
+        let standard = page.layout == Layout::Overlay
+            && !page.mouse_hints
+            && page.confirmation.is_none()
+            && page.pairing.is_none()
+            && page.link.is_none();
+        Some((
+            self.frame.as_mut()?,
+            if standard { self.dashboard_revision } else { 0 },
+        ))
     }
 
     pub fn draw(&mut self) -> Option<&mut Frame> {
-        self.dashboard_height = None;
+        self.dashboard_cached = false;
         let page = self.current.as_ref()?;
         if self.frame.as_ref().is_none_or(|f| f.mode() != self.mode) {
             self.frame = Some(Frame::new(self.mode));
         }
         let frame = self.frame.as_mut()?;
-        if !page.mouse_hints {
-            for px in frame.rgba_mut().as_chunks_mut::<4>().0 {
-                px.copy_from_slice(&[0, 0, 0, 160]);
-            }
-        }
         self.renderer
             .get_or_insert_with(Renderer::default)
-            .draw(frame, page);
+            .draw_video_layer(frame, page);
         Some(frame)
     }
 }

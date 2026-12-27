@@ -178,8 +178,21 @@ impl Renderer {
         self.draw_with_header(f, page, 0);
     }
 
+    /// A separate video layer starts black. Dimming black a second time
+    /// leaves every pixel unchanged, so skip the full-canvas RGB pass.
+    pub fn draw_video_layer(&mut self, f: &mut Frame, page: &Page) {
+        if !page.mouse_hints {
+            f.fill(Rect(0, 0, 1280, 720), [0, 0, 0, 160]);
+        }
+        self.draw_page(f, page, 0, true);
+    }
+
     /// Reserve the right side of the title bar without moving any hitboxes.
     pub(crate) fn draw_with_header(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
+        self.draw_page(f, page, reserve, false);
+    }
+
+    fn draw_page(&mut self, f: &mut Frame, page: &Page, reserve: usize, black_layer: bool) {
         self.palette = Palette::for_theme(page.theme);
         if page.mouse_hints {
             // Keyboard is already in the localized footer.
@@ -213,7 +226,7 @@ impl Renderer {
             self.draw_link(f, page, link);
             return;
         }
-        self.draw_background(f, page, reserve);
+        self.draw_background(f, page, reserve, black_layer);
         if let Some(pairing) = &page.pairing {
             self.pairing(f, pairing, page.theme);
         }
@@ -238,10 +251,12 @@ impl Renderer {
         crate::hints::draw(&mut self.text, f, page);
     }
 
-    fn draw_background(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
+    fn draw_background(&mut self, f: &mut Frame, page: &Page, reserve: usize, black_layer: bool) {
         let overlay = page.layout == Layout::Overlay;
         if overlay {
-            f.dim();
+            if !black_layer {
+                f.dim();
+            }
             panel(f, PANEL, self.palette.surface, 3);
             if page.tabs.is_empty() {
                 let title_size = self

@@ -1,4 +1,170 @@
 // Exercise the real HUD invalidation and crop decisions without a GPU.
+fn copy_dashboard(src: &[u8], dst: &mut [u8], w: usize) {
+    let scale = |v: usize| v * w / 1280;
+    for y in scale(34)..scale(686) {
+        let row = (y * w + scale(570)) * 4..(y * w + scale(1244)) * 4;
+        dst[row.clone()].copy_from_slice(&src[row]);
+    }
+}
+
+// Mirrors dashboard.h. A stray translucent pixel or decoration in a gutter
+// would make skipping the covered video or dimming the gutters incorrect.
+pub(crate) fn check_dashboard_canvas(frame: &Frame) {
+    let (w, _) = frame.mode().dimensions();
+    let scale = |v: usize| v * w / 1280;
+    for (y, row) in frame.rgba().chunks_exact(w * 4).enumerate() {
+        for (x, p) in row.as_chunks::<4>().0.iter().enumerate() {
+            if (scale(34)..scale(686)).contains(&y)
+                && ((scale(36)..scale(546)).contains(&x) || (scale(570)..scale(1244)).contains(&x))
+            {
+                assert_eq!(p[3], 255, "translucent panel at {x}, {y}");
+            } else {
+                assert_eq!(*p, [0, 0, 0, 160], "unexpected extra content at {x}, {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn opaque_dashboard_preserves_gutters_and_invalidates_each_cached_surface() {
+    use artemis_display::Theme::*;
+    let overlay = menu();
+    let mut hud = Hud::default();
+    let mut layer = crate::layer::Layer::default();
+    let mut revision = 0;
+    let mut tick = 0;
+    for mode in [Mode::Handheld, Mode::Docked] {
+        let (w, h) = mode.dimensions();
+        let mut textures = [vec![0; w * h * 4], vec![0; w * h * 4]];
+        let mut keys = [0; 2];
+        for theme in [AriaDark, AriaLight, SwitchDark, BorealisGrey, Pink] {
+            for (i, selected) in [23, 23, 23, 23, 1, 1].into_iter().enumerate() {
+                tick += 250;
+                hud.observe(tick, &Metrics::default());
+                assert!(hud.update(mode, &overlay, 0));
+                let mut page = dashboard_page(i, selected);
+                page.theme = theme;
+                page.tabs = vec![
+                    "Quick".into(),
+                    "Options".into(),
+                    "Display".into(),
+                    "Performance".into(),
+                ];
+                page.tab = 3;
+                layer.update(mode, Some(page));
+                let (frame, key) = hud.draw_upload(&mut layer);
+                let frame = frame.unwrap();
+                assert_ne!(key, 0);
+                if i == 0 || selected == 1 {
+                    assert_ne!(key, revision);
+                } else {
+                    assert_eq!(key, revision);
+                }
+                revision = key;
+                if i == 0 {
+                    check_dashboard_canvas(frame);
+                }
+                let slot = i % 2;
+                if keys[slot] == key {
+                    copy_dashboard(frame.rgba(), &mut textures[slot], w);
+                    assert!(textures[slot] == frame.rgba());
+                } else {
+                    textures[slot].copy_from_slice(frame.rgba());
+                    keys[slot] = key;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "populated dashboard CPU paint and memory copy, run alone in release mode"]
+fn dashboard_transfer_cost() {
+    use artemis_playback::telemetry::Transport;
+    use std::{
+        hint::black_box,
+        time::{Duration, Instant},
+    };
+    for mode in [Mode::Handheld, Mode::Docked] {
+        let overlay = menu();
+        let full = std::env::var_os("ARTEMIS_HUD_FULL_COPY").is_some();
+        let mut keys = [0; 2];
+        let mut hud = Hud::default();
+        let mut layer = crate::layer::Layer::default();
+        let mut metrics = Metrics::default();
+        metrics.snapshot.pipeline.first_present = Some(Duration::ZERO);
+        let (w, h) = mode.dimensions();
+        // Two reusable host buffers model the bytes moved. Neither models
+        // graphics memory, a surface retirement, nor the native GPU blit.
+        let mut surfaces = [vec![0u8; w * h * 4], vec![0u8; w * h * 4]];
+        let mut readings = Vec::with_capacity(240);
+        for i in 1..=272_u64 {
+            let first = (i - 1) * 15;
+            let t = Duration::from_micros;
+            for n in first + 1..=first + 15 {
+                let at = t(n * 1_000_000 / 60);
+                let submitted = at - t(4000 + n * 73 % 3800);
+                hud.fresh(
+                    at,
+                    Some(Transport {
+                        submitted,
+                        receive_us: 5000,
+                        enqueue_us: 5600,
+                        host_latency_tenths_ms: 32,
+                        ..Default::default()
+                    }),
+                    Some(4),
+                    [1200, 10, 50],
+                    [submitted + t(150), submitted + t(3400), at - t(360)],
+                );
+            }
+            metrics.sampled_at = Duration::from_millis(i * 250);
+            metrics.presented = first + 15;
+            metrics.received = first + 15;
+            metrics.decoded = first + 15;
+            hud.observe(i * 250, &metrics);
+            hud.loss.observe(i * 250, [450, 380, 385, 4, 1, 460, 10]);
+            let page = dashboard_page(i as usize, 23);
+            if i > 1 {
+                assert_eq!(
+                    hud.dashboard_refresh(
+                        &overlay,
+                        &layer,
+                        Some(&page),
+                        Duration::from_millis(16),
+                        true,
+                        false
+                    ),
+                    DashboardRefresh::AfterPresent
+                );
+            }
+            let start = Instant::now();
+            layer.update(mode, Some(page));
+            assert!(hud.update_video(mode, &overlay, 0, true));
+            let (frame, key) = hud.draw_upload(&mut layer);
+            let src = frame.unwrap().rgba();
+            let drawn = Instant::now();
+            let slot = i as usize % 2;
+            let out = &mut surfaces[slot];
+            if !full && key != 0 && keys[slot] == key {
+                copy_dashboard(black_box(src), out, w);
+            } else {
+                out.copy_from_slice(black_box(src));
+                keys[slot] = key;
+                assert!(i <= 2 || full);
+            }
+            black_box(out);
+            let done = Instant::now();
+            if i > 32 {
+                readings.push(((drawn - start).as_nanos(), (done - drawn).as_nanos()));
+            }
+        }
+        for (paint, copy) in readings {
+            println!("dashboard_ns {w} {paint} {copy}");
+        }
+    }
+}
+
 fn dashboard_page(reading: usize, selection: usize) -> artemis_display::Page {
     let mut page =
         artemis_display::Page::rows("Performance", (0..24).map(|n| format!("Reading {n}")));

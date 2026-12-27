@@ -269,13 +269,22 @@ impl crate::Row {
 
 impl Glyph {
     fn paint(&self, frame: &mut Frame, x: usize, y: usize, color: Color, Rect(l, t, w, h): Rect) {
-        for (n, &a) in self.alpha.iter().enumerate() {
-            if a == 0 {
+        if self.width == 0 {
+            return;
+        }
+        // Text dominates repeated dashboard paints. Compute the row once,
+        // avoiding a variable division for each covered glyph pixel.
+        let left = x as i32 + self.x;
+        for (row, coverage) in self.alpha.chunks_exact(self.width).enumerate() {
+            let dy = ((y + row) as i32 + self.y) as usize;
+            if dy < t || dy >= t + h {
                 continue;
             }
-            let dx = ((x + n % self.width) as i32 + self.x) as usize;
-            let dy = ((y + n / self.width) as i32 + self.y) as usize;
-            if dx >= l && dx < l + w && dy >= t && dy < t + h {
+            for (col, &a) in coverage.iter().enumerate() {
+                let dx = (left + col as i32) as usize;
+                if a == 0 || dx < l || dx >= l + w {
+                    continue;
+                }
                 let mut pixel = color;
                 pixel[3] = ((u16::from(color[3]) * u16::from(a) + 127) / 255) as u8;
                 frame.blend(dx, dy, pixel);

@@ -118,6 +118,7 @@ mod ffi {
             dst: *const u32,
             w: u32,
             h: u32,
+            dashboard: u64,
         ) -> i32;
         pub fn ar_video_mapping(frame: *const c_void, mapping: *mut Mapping) -> bool;
         pub fn ar_video_prepare(handle: *mut c_void, overlap: bool, early_post: bool) -> bool;
@@ -377,7 +378,20 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<(), Error> {
-        self.upload_layer(rgba, width, height, [0, 0, width, height])
+        self.upload_layer(rgba, width, height, [0, 0, width, height], 0)
+    }
+
+    /// Upload a full, native-resolution dashboard canvas. Reuse a nonzero
+    /// revision only while all pixels outside the live panel are unchanged.
+    /// Zero requests an ordinary full upload.
+    pub fn set_dashboard(
+        &mut self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        revision: u64,
+    ) -> Result<(), Error> {
+        self.upload_layer(Some(pixels), width, height, [0, 0, width, height], revision)
     }
 
     /// Replace the layer with one badge from a full RGBA8 canvas.
@@ -389,7 +403,7 @@ impl Renderer {
         h: u32,
         bounds: [u32; 4],
     ) -> Result<(), Error> {
-        self.upload_layer(Some(pixels), w, h, bounds)
+        self.upload_layer(Some(pixels), w, h, bounds, 0)
     }
 
     fn upload_layer(
@@ -398,9 +412,18 @@ impl Renderer {
         width: u32,
         height: u32,
         [x, y, w, h]: [u32; 4],
+        dashboard: u64,
     ) -> Result<(), Error> {
         if self.failed {
             return Err(Error::Device);
+        }
+        let screen = self.geometry.screen();
+        let sw = screen.width as u32;
+        let sh = screen.height as u32;
+        if dashboard != 0
+            && (rgba.is_none() || (width, height) != (sw, sh) || [x, y, w, h] != [0, 0, sw, sh])
+        {
+            return Err(Error::InvalidOverlay);
         }
         let mut dst = [0; 4];
         let mut stride = 0;
@@ -415,9 +438,6 @@ impl Renderer {
             {
                 return Err(Error::InvalidOverlay);
             }
-            let screen = self.geometry.screen();
-            let sw = screen.width as u32;
-            let sh = screen.height as u32;
             let left = x * sw / width;
             let top = y * sh / height;
             dst = [
@@ -434,7 +454,15 @@ impl Renderer {
         // SAFETY: checked canvas and crop bound every strided read. Native
         // copies both the destination rectangle and pixels before returning.
         match unsafe {
-            ffi::ar_video_overlay(self.handle.as_ptr(), ptr, stride, dst.as_ptr(), w, h)
+            ffi::ar_video_overlay(
+                self.handle.as_ptr(),
+                ptr,
+                stride,
+                dst.as_ptr(),
+                w,
+                h,
+                dashboard,
+            )
         } {
             1 => Ok(()),
             0 => Err(Error::OverlayUnavailable),
@@ -583,6 +611,7 @@ mod ffi {
     use std::sync::Mutex;
     static SESSION: Mutex<()> = Mutex::new(());
     static OVERLAY: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    static DASHBOARD: AtomicU64 = AtomicU64::new(0);
     static CONSOLE: AtomicBool = AtomicBool::new(true);
     static RESUME_FAIL: AtomicBool = AtomicBool::new(false);
     static OPEN: AtomicBool = AtomicBool::new(false);
@@ -653,8 +682,10 @@ mod ffi {
         dst: *const u32,
         w: u32,
         h: u32,
+        dashboard: u64,
     ) -> i32 {
         assert!(OPEN.load(SeqCst));
+        DASHBOARD.store(dashboard, SeqCst);
         let mut image = OVERLAY.lock().unwrap();
         image.clear();
         if !ptr.is_null() {
@@ -985,6 +1016,42 @@ mod ffi {
             RESUME_FAIL.store(false, SeqCst);
             assert!(unsafe { artemis_resume_console() });
         }
+    }
+
+    #[test]
+    fn dashboard_revision_requires_a_complete_native_canvas() {
+        let _session = SESSION.lock().unwrap();
+        FAIL.store(false, SeqCst);
+        let mut r = Renderer::open(Size::new(2, 2), false).unwrap();
+        let pixels = vec![42; 1280 * 720 * 4];
+        let revision = u64::from(u32::MAX) + 19;
+        r.set_dashboard(&pixels, 1280, 720, revision).unwrap();
+        assert_eq!(DASHBOARD.load(SeqCst), revision);
+        assert_eq!(*OVERLAY.lock().unwrap(), pixels);
+
+        let full = [0, 0, 1280, 720];
+        let crop = [0, 0, 640, 720];
+        for result in [
+            r.upload_layer(None, 1280, 720, full, 1),
+            r.upload_layer(Some(&pixels), 1280, 720, crop, 1),
+            r.set_dashboard(&pixels[..4], 1, 1, 1),
+            r.set_dashboard(&pixels[..4], 1280, 720, 1),
+            r.set_dashboard(&pixels, u32::MAX, u32::MAX, 1),
+        ] {
+            assert_eq!(result, Err(Error::InvalidOverlay));
+        }
+        assert_eq!(DASHBOARD.load(SeqCst), revision);
+        assert_eq!(*OVERLAY.lock().unwrap(), pixels);
+
+        r.set_badge(&pixels, 1280, 720, crop).unwrap();
+        assert_eq!(DASHBOARD.load(SeqCst), 0);
+        r.set_dashboard(&pixels, 1280, 720, revision + 1).unwrap();
+        assert_eq!(DASHBOARD.load(SeqCst), revision + 1);
+        r.set_overlay(None, 0, 0).unwrap();
+        assert_eq!(DASHBOARD.load(SeqCst), 0);
+        assert!(OVERLAY.lock().unwrap().is_empty());
+        r.set_overlay(Some(&pixels), 1280, 720).unwrap();
+        assert_eq!(DASHBOARD.load(SeqCst), 0);
     }
 
     #[test]

@@ -19,6 +19,7 @@ unsigned ar_video_wait_stage(void) {
 #include <stdio.h>
 #include "ownership.h"
 #include "gpu_trace.h"
+#include "dashboard.h"
 
 void art_buffer_unref(AVBufferRef **ref);
 void art_retire_buffer(AVBufferRef **ref);
@@ -109,6 +110,7 @@ typedef struct {
     DkImageView view;
     VideoBlock memory;
     DkImageRect rect;
+    uint64_t dashboard;
 } Surface;
 
 // One entry per decoder surface in rotation: up to 16 references plus queued
@@ -145,6 +147,7 @@ typedef struct {
     DkSwapchain swapchain;
     Surface target[3], plane[2], post[POST_COUNT], layers[SLOTS], *overlay;
     DkImageRect destination;
+    Dashboard dashboard;
     VideoBlock code, upload;
     DkShader shaders[SHADER_COUNT];
     Submission slots[SLOTS], *work;
@@ -459,6 +462,34 @@ static void bind_target(DkCmdBuf cmd, Surface *target, const Draw *screen_rect) 
     }
 }
 
+// The panels will overwrite their pixels. Only shade visible video in the
+// gutters, dimming RGB by the same constant as a black 160/255 alpha layer.
+// The target was cleared to black, including any letterboxing outside clip.
+static void draw_gutters(DkCmdBuf cmd, const Dashboard *d, const uint32_t clip[4]) {
+    DkColorState color;
+    dkColorStateDefaults(&color);
+    dkColorStateSetBlendEnable(&color, 0, true);
+    dkCmdBufBindColorState(cmd, &color);
+    DkBlendState blend;
+    dkBlendStateDefaults(&blend);
+    dkBlendStateSetFactors(&blend, DkBlendFactor_ConstColor, DkBlendFactor_Zero,
+                           DkBlendFactor_One, DkBlendFactor_Zero);
+    dkCmdBufBindBlendState(cmd, 0, &blend);
+    const float dim = 95.0f / 255.0f;
+    dkCmdBufSetBlendConst(cmd, dim, dim, dim, 1.0f);
+    for (unsigned i = 0; i < DASH_GUTTERS; ++i) {
+        DashboardRect r = d->gutter[i];
+        if (!dashboard_clip(&r, clip)) continue;
+        DkScissor scissor = {r.x, r.y, r.w, r.h};
+        dkCmdBufSetScissors(cmd, 0, &scissor, 1);
+        dkCmdBufDraw(cmd, DkPrimitive_Quads, 4, 1, 0, 0);
+    }
+    DkScissor original = {clip[0], clip[1], clip[2], clip[3]};
+    dkCmdBufSetScissors(cmd, 0, &original, 1);
+    dkColorStateSetBlendEnable(&color, 0, false);
+    dkCmdBufBindColorState(cmd, &color);
+}
+
 static void draw(Video *v, const FramePlan *frame, int slot) {
     Submission *work = v->work;
     DkCmdBuf cmd = work->cmd;
@@ -524,7 +555,11 @@ static void draw(Video *v, const FramePlan *frame, int slot) {
         uint32_t bytes = filtered ? pass->bytes : sizeof(frame->direct.uniform);
         dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, uniform, DK_UNIFORM_BUF_ALIGNMENT);
         dkCmdBufPushConstants(cmd, uniform, DK_UNIFORM_BUF_ALIGNMENT, 0, bytes, data);
-        dkCmdBufDraw(cmd, DkPrimitive_Quads, 4, 1, 0, 0);
+        // Intermediate passes need the full image for downstream filter taps.
+        if (screen && v->overlay && v->overlay->dashboard)
+            draw_gutters(cmd, &v->dashboard, frame->direct.scissor);
+        else
+            dkCmdBufDraw(cmd, DkPrimitive_Quads, 4, 1, 0, 0);
         if (sample) {
             work->stages[i] = shader == PRESENT && pass->constants[0][0] ? DITHER : shader;
             work->count = i + 1;
@@ -588,8 +623,14 @@ static bool reading(Video *v, Surface *s) {
 }
 
 int ar_video_overlay(Video *v, const uint8_t *rgba, uint32_t stride, const uint32_t *dst,
-                     uint32_t w, uint32_t h) {
+                     uint32_t w, uint32_t h, uint64_t dashboard) {
     v->overlay = NULL;
+    if (dashboard && (!rgba || !dashboard_layout(&v->dashboard, w, h, stride, dst,
+            v->target[0].rect.width, v->target[0].rect.height))) dashboard = 0;
+    // Discard stale CPU metadata even for in-flight surfaces. Their backing
+    // pixels and descriptors remain untouched until retirement.
+    if (!dashboard)
+        for (unsigned i = 0; i < SLOTS; ++i) v->layers[i].dashboard = 0;
     if (!rgba) {
         for (unsigned i = 0; i < SLOTS; ++i)
             if (!reading(v, &v->layers[i])) release_surface(&v->layers[i]);
@@ -599,8 +640,13 @@ int ar_video_overlay(Video *v, const uint8_t *rgba, uint32_t stride, const uint3
     for (unsigned i = 0; i < SLOTS; ++i) {
         Surface *candidate = &v->layers[i];
         if (reading(v, candidate)) continue;
+        if (dashboard && candidate->dashboard == dashboard) {
+            s = candidate;
+            break;
+        }
+        if (s && s->rect.width == w && s->rect.height == h) continue;
         s = candidate;
-        if (s->rect.width == w && s->rect.height == h) break;
+        if (!dashboard && s->rect.width == w && s->rect.height == h) break;
     }
     if (!s) {
         Submission *oldest = &v->slots[1 - v->last];
@@ -616,9 +662,7 @@ int ar_video_overlay(Video *v, const uint8_t *rgba, uint32_t stride, const uint3
     }
     uint8_t *out = dkMemBlockGetCpuAddr(s->memory.handle);
     uint32_t pitch = overlay_pitch(w);
-    if (pitch == stride && stride == w * 4) memcpy(out, rgba, stride * h);
-    else for (uint32_t y = 0; y < h; ++y)
-        memcpy(out + y * pitch, rgba + y * stride, w * 4);
+    dashboard_upload(&v->dashboard, dashboard, &s->dashboard, out, pitch, rgba, stride, w, h);
     v->destination = (DkImageRect){dst[0], dst[1], 0, dst[2], dst[3], 1};
     v->overlay = s;
     return 1;
@@ -632,8 +676,17 @@ static void composite(Video *v, Surface *target) {
     // screen coordinates, including the bars left by Fit. Use nearest filtering
     // to avoid mixing RGB from fully transparent straight-alpha pixels.
     dkCmdBufBarrier(v->work->cmd, DkBarrier_Full, 0);
-    dkCmdBufBlitImage(v->work->cmd, &s->view, &s->rect, &target->view, &v->destination,
-                      DkBlitFlag_ModeAlphaBlend | DkBlitFlag_FilterNearest, 0);
+    if (s->dashboard) {
+        for (unsigned i = 0; i < DASH_PANELS; ++i) {
+            DashboardRect r = v->dashboard.panel[i];
+            DkImageRect rect = {r.x, r.y, 0, r.w, r.h, 1};
+            dkCmdBufBlitImage(v->work->cmd, &s->view, &rect, &target->view, &rect,
+                              DkBlitFlag_ModeBlit | DkBlitFlag_FilterNearest, 0);
+        }
+    } else {
+        dkCmdBufBlitImage(v->work->cmd, &s->view, &s->rect, &target->view, &v->destination,
+                          DkBlitFlag_ModeAlphaBlend | DkBlitFlag_FilterNearest, 0);
+    }
     // The frame fence covers both reads of the overlay and writes to the target.
     dkCmdBufBarrier(v->work->cmd, DkBarrier_Full, 0);
 }
