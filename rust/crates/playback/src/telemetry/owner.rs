@@ -597,7 +597,7 @@ impl Player {
         self.schedule_gameplay(Platform::current(), Some(&mut prepare), previous)
     }
 
-    /// A pending shared target can also be retired on a path that normally
+    /// The next slot with pending post-processing can also be retired on a path that normally
     /// acquires after selection. A true second callback argument permits only
     /// that retirement, never an early image reservation.
     pub fn pump_gameplay_with_post(

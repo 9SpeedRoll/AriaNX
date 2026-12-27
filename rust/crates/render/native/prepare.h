@@ -40,13 +40,14 @@ static bool retire(Video *v) {
 }
 
 bool ar_video_pending_post(const Video *v) {
-    return v->post[0].memory.handle && v->slots[v->last].pending;
+    const Submission *next = &v->slots[1 - v->last];
+    return next->pending && next->post[0].memory.handle;
 }
 
-// Smooth can hold a queued frame. Finish only the previous shared work,
+// Smooth can hold a queued frame. Finish only the next slot for reuse,
 // without acquiring a swapchain image or changing the next command slot.
 bool ar_video_retire_post(Video *v) {
-    return !ar_video_pending_post(v) || retire(v);
+    return !ar_video_pending_post(v) || retire_slot(v, &v->slots[1 - v->last]);
 }
 
 static bool acquire(Video *v) {
@@ -78,13 +79,7 @@ bool ar_video_prepare(Video *v, bool overlap, bool early_post) {
     if (overlap ? !retire_slot(v, v->work) : !retire(v)) return false;
     // The final idempotent acquire in submit() is not an extra preparation.
     if (v->acquired >= 0) v->trace.reuses++;
-    if (!acquire(v)) return false;
-
-    // A live shared target already forces retirement in present_nvtegra,
-    // even on the transition back to direct video. Finish that wait here
-    // so the owner can drain decodes again before choosing a picture.
-    // Keep the submit-time checks for changed plans, pools and stale draws.
-    if (early_post && overlap && ar_video_pending_post(v))
-        return retire_slot(v, &v->slots[v->last]);
-    return true;
+    // Only the selected slot needs to finish, including filtered draws.
+    (void)early_post;
+    return acquire(v);
 }

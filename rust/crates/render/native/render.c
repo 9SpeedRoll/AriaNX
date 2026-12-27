@@ -129,6 +129,7 @@ typedef struct {
     AVBufferRef *held;
     Import *source;
     Surface *layer;
+    Surface post[POST_COUNT];
     DkFence fence;
     bool pending;
     uint32_t reports_offset, stages[MAX_PASSES], count;
@@ -145,7 +146,7 @@ typedef struct {
     DkDevice device;
     DkQueue queue;
     DkSwapchain swapchain;
-    Surface target[3], plane[2], post[POST_COUNT], layers[SLOTS], *overlay;
+    Surface target[3], plane[2], layers[SLOTS], *overlay;
     DkImageRect destination;
     Dashboard dashboard;
     VideoBlock code, upload;
@@ -250,9 +251,12 @@ static void clear_cache(Video *v) {
     v->evict = 0;
 }
 
+static void release_surface(Surface *s);
+
 static void destroy_slot(Submission *s) {
     trace_line("destroy_slot begin s=%p cmd=%p held=%p", s, s->cmd, s->held);
     if (s->cmd) dkCmdBufDestroy(s->cmd);
+    for (unsigned i = 0; i < POST_COUNT; ++i) release_surface(&s->post[i]);
     video_block_destroy(&s->commands);
     video_block_destroy(&s->bindings);
     trace_line("destroy_slot blocks destroyed s=%p", s);
@@ -299,7 +303,6 @@ bool ar_video_close(Video *v, int64_t timeout_ns) {
     clear_cache(v);
     for (int i = 0; i < 3; ++i) release_surface(&v->target[i]);
     for (int i = 0; i < 2; ++i) release_surface(&v->plane[i]);
-    for (unsigned i = 0; i < POST_COUNT; ++i) release_surface(&v->post[i]);
     for (unsigned i = 0; i < SLOTS; ++i) release_surface(&v->layers[i]);
     trace_line("close surfaces released v=%p", v);
     video_block_destroy(&v->code);
@@ -412,10 +415,9 @@ fail:
 // Called only after retiring the preceding frame. Reuse matching targets, and
 // release obsolete sizes before allocating replacements for e.g. rotation.
 static bool prepare_post(Video *v, const FramePlan *frame, unsigned *skip) {
-    REQUIRE_OWNER((!frame->passes[0].shader && !v->post[0].memory.handle) ||
-                  (!v->slots[0].pending && !v->slots[1].pending), 9, v);
+    REQUIRE_OWNER(!v->work->pending, 9, v->work);
     for (unsigned i = 0; i < POST_COUNT; ++i) {
-        Surface *s = &v->post[i];
+        Surface *s = &v->work->post[i];
         const Pass *pass = &frame->passes[i];
         if (pass->width != s->rect.width || pass->height != s->rect.height)
             release_surface(s);
@@ -427,7 +429,7 @@ static bool prepare_post(Video *v, const FramePlan *frame, unsigned *skip) {
     for (unsigned i = 0; i < POST_COUNT; ++i) {
         const Pass *p = &frame->passes[i];
         if (!p->width) break;
-        Surface *s = &v->post[i];
+        Surface *s = &v->work->post[i];
         if (!s->memory.handle && !surface(v, s, p->width, p->height, DkImageFormat_RGBA8_Unorm,
                      DkImageFlags_UsageRender)) {
             // RCAS is optional. Its successor is always the presentation pass,
@@ -437,7 +439,7 @@ static bool prepare_post(Video *v, const FramePlan *frame, unsigned *skip) {
                 *skip = i;
                 return true;
             }
-            for (unsigned j = 0; j < POST_COUNT; ++j) release_surface(&v->post[j]);
+            for (unsigned j = 0; j < POST_COUNT; ++j) release_surface(&v->work->post[j]);
             return false;
         }
         dkImageDescriptorInitialize(&images[POST_IMAGE + i], &s->view, false, false);
@@ -538,7 +540,7 @@ static void draw(Video *v, const FramePlan *frame, int slot) {
     for (unsigned i = 0; i <= POST_COUNT; ++i) {
         const Pass *pass = &frame->passes[i == skip ? i + 1 : i];
         bool screen = !filtered || !pass->width || i == POST_COUNT;
-        Surface *target = screen ? &v->target[slot] : &v->post[i];
+        Surface *target = screen ? &v->target[slot] : &v->work->post[i];
         bind_target(cmd, target, screen ? &frame->direct : NULL);
         unsigned shader = filtered ? pass->shader : DECODE;
         const DkShader *shaders[] = {&v->shaders[0], &v->shaders[shader]};
@@ -836,8 +838,8 @@ int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, co
     bool changed = !v->pool || v->pool->data != frame->hw_frames_ctx->data;
     if (changed)
         trace_line("present_nvtegra changed v=%p pool=%p ctx=%p", v, v->pool, frame->hw_frames_ctx->data);
-    // Only direct draws may overlap. Software planes and post targets remain shared and require both fences before mutation.
-    if (changed || v->acquired < 0 || p->passes[0].shader || v->post[0].memory.handle) {
+    // Pool changes invalidate shared imports. Unprepared draws still need a full drain.
+    if (changed || v->acquired < 0) {
         if (!retire(v)) {
             trace_line("present_nvtegra retire failed v=%p", v);
             return -1;

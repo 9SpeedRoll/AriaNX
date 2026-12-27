@@ -287,8 +287,8 @@ impl Renderer {
         Ok(())
     }
 
-    /// Optionally finish the existing shared post-process fence before
-    /// playback polls the decoder a second time. Direct slots still overlap.
+    /// Wait for the selected command slot before the second decoder poll.
+    /// With overlap enabled the other slot can keep rendering filtered video.
     pub fn prepare_for_selection(&mut self, overlap: bool, early_post: bool) -> Result<(), Error> {
         // SAFETY: this is the unique, main-thread handle. No decoder memory
         // crosses this call. A failed wait retains the renderer for quarantine.

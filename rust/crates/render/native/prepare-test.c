@@ -22,6 +22,7 @@ static void ar_video_ownership_fault(unsigned reason, const void *object) {
 enum { DkResult_Success = 0, REPORTS = 5 };
 typedef uint64_t Counter;
 typedef struct {
+    struct { struct { void *handle; } memory; } post[1];
     bool pending, cmd;
     void *layer, *source;
     AVBufferRef *held;
@@ -36,7 +37,6 @@ typedef struct {
     unsigned last;
     bool overlap_unavailable;
     Submission slots[2], *work;
-    struct { struct { void *handle; } memory; } post[1];
     struct { uint64_t acquire_ns, fence_ns; } timings;
     GpuTrace trace;
 } Video;
@@ -142,7 +142,7 @@ static void incorrect_ownership(void) {
 static void failures(void) {
     Video v = {.images = 2};
     submit(&v, 0);
-    v.post[0].memory.handle = &v;
+    v.slots[0].post[0].memory.handle = &v;
     Submission *s = &v.slots[0];
     AVBufferRef *pin = s->held;
     for (int fault = 0; fault < 4; ++fault) {
@@ -150,26 +150,26 @@ static void failures(void) {
         error = fault == 1;
         timeout = fault == 2;
         fail_after = fault == 3;
-        assert(!ar_video_prepare(&v, true, true));
+        assert(!ar_video_prepare(&v, fault < 2, true));
         assert(!atomic_load(&gpu_wait) && !codec_locked && !released && !collected);
         assert(s->pending && s->held == pin && s->layer == pin->data && s->source == pin->data);
     }
-    assert(acquisitions == 2 && waits == 2 && v.acquired == 1);
+    assert(acquisitions == 1 && waits == 2 && v.acquired == -1);
     // Simulated recovery. The production client exits on a failed prepare.
     error = fail_after = false;
-    assert(ar_video_prepare(&v, true, true) && !s->pending);
+    assert(ar_video_prepare(&v, false, true) && !s->pending);
     assert(!s->layer && !s->source && !s->held && collected == 1 && released == 1);
     assert(acquisitions == 2 && waits == 3);
 }
 
 static void delayed_release(void) {
     Video v = {.images = 2};
-    v.post[0].memory.handle = &v;
+    v.slots[0].post[0].memory.handle = &v;
     submit(&v, 0);
     AVBufferRef *retained = av_buffer_ref(v.slots[0].held);
     assert(retained);
     submit(&v, 1);
-    // Both slots retire. Only the older slot can enter the worker mailbox.
+    // Only the older slot retires into the worker mailbox.
     atomic_store(&retired_buffer, &open_slot);
     assert(ar_video_prepare(&v, true, true));
     assert(v.work == &v.slots[0] && av_buffer_get_ref_count(retained) == 2);
@@ -179,7 +179,7 @@ static void delayed_release(void) {
     art_buffer_unref(&worker);
     assert(*v.slots[0].fence && !*retained->data);
     art_buffer_unref(&retained);
-    assert(allocated == released + 1 && retire(&v) && allocated == released);
+    assert(allocated == released + 2 && retire(&v) && allocated == released);
 }
 
 static void drain_trace(void) {
@@ -267,22 +267,24 @@ int main(void) {
     unsigned before = acquisitions;
     assert(!ar_video_pending_post(&paced) && ar_video_retire_post(&paced));
     assert(paced.slots[0].pending);
-    paced.post[0].memory.handle = &paced;
+    paced.slots[0].post[0].memory.handle = &paced;
+    assert(!ar_video_pending_post(&paced));
+    submit(&paced, 1);
     assert(ar_video_pending_post(&paced));
     timeout = true;
     assert(!ar_video_retire_post(&paced) && paced.slots[0].held);
     timeout = false;
     assert(ar_video_retire_post(&paced) && !ar_video_pending_post(&paced));
     assert(ar_video_retire_post(&paced) && !paced.work && paced.acquired == -1);
-    assert(before == acquisitions && allocated == released);
+    assert(before == acquisitions && paced.slots[1].pending && retire(&paced) && allocated == released);
     for (unsigned mode = 0; mode < 5; ++mode) {
         Video v = {.images = 2};
         bool overlap = mode != 3, early = mode != 0;
         fail_slot = mode == 4;
-        if (mode != 2) v.post[0].memory.handle = &v;
+        if (mode != 2) v.slots[0].post[0].memory.handle = &v;
         submit(&v, 0);
         assert(ar_video_prepare(&v, overlap, early));
-        assert(v.slots[0].pending == (mode == 0 || mode == 2));
+        assert(v.slots[0].pending == (overlap && !fail_slot));
         assert(v.overlap_unavailable == fail_slot);
         assert(v.work == &v.slots[overlap && !fail_slot]);
         assert(retire(&v) && allocated == released);
@@ -290,26 +292,27 @@ int main(void) {
     Video v = {.images = 2};
     submit(&v, 0);
     submit(&v, 1);
-    v.post[0].memory.handle = &v;
+    v.slots[0].post[0].memory.handle = &v;
+    v.slots[1].post[0].memory.handle = &v.slots[1];
     for (unsigned i = 0; i < 10000; ++i) {
         Submission *last = &v.slots[v.last];
-        AVBufferRef *retained = av_buffer_ref(last->held);
+        AVBufferRef *retained = av_buffer_ref(v.slots[1 - v.last].held);
         assert(retained && av_buffer_get_ref_count(retained) == 2);
         if (i % 2) atomic_store(&retired_buffer, &open_slot);
         unsigned before = acquisitions;
         assert(ar_video_prepare(&v, true, true));
-        assert(!last->held && !last->pending && !v.work->pending && v.work != last);
+        assert(last->held && last->pending && *last->fence && !v.work->pending && v.work != last);
         unsigned completed = waits;
         // A stale draw or interrupted selection can prepare the same image
         // again. The final submit-time check must also be idempotent.
-        assert(ar_video_prepare(&v, true, true) && retire(&v));
+        assert(ar_video_prepare(&v, true, true) && last->pending);
         assert(acquisitions == before + 1 && waits == completed);
         AVBufferRef *worker = close_release(&retired_buffer);
         assert((worker != NULL) == (i % 2 != 0));
         if (worker) art_buffer_unref(&worker);
-        assert(av_buffer_get_ref_count(retained) == 1 && allocated == released + 1);
+        assert(av_buffer_get_ref_count(retained) == 1 && allocated == released + 2);
         art_buffer_unref(&retained);
-        assert(allocated == released && released == collected);
+        assert(allocated == released + 1 && released == collected);
         submit(&v, 1 - v.last);
     }
     assert(retire(&v) && allocated == released && released == collected);
