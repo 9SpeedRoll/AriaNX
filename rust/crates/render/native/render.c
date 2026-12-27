@@ -614,6 +614,16 @@ void ar_video_timings(Video *v, Timings *out) {
     v->timings = (Timings){0};
 }
 
+// Owner thread only, immediately after a successful present. libnx caches
+// numPendingBuffers > 1 on queue success. An acquired image (including a
+// skipped selection) has no new queue response. Never query the compositor.
+int ar_video_consumer_running_behind(const Video *v) {
+    if (!v || !v->swapchain || v->acquired >= 0 || !v->slots[v->last].pending) return -1;
+    NWindow *window = nwindowGetDefault();
+    if (!window || !nwindowIsValid(window) || !window->is_connected || window->cur_slot >= 0) return -1;
+    return nwindowIsConsumerRunningBehind(window);
+}
+
 #include "prepare.h"
 
 // Command lists retain their own surface until retirement. Two distinct

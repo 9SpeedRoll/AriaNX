@@ -30,6 +30,8 @@ pub enum Field {
     RubylightPhaseLock,
     TripleBufferHelp,
     DisableTripleBuffer,
+    DisplayQueueRecoveryHelp,
+    AutoDisplayQueueRecovery,
     RubylightPhaseHelp,
     Dithering,
     DitheringStrength,

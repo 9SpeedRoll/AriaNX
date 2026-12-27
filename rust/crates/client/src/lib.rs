@@ -13,6 +13,8 @@ pub mod credentials;
 #[cfg(any(test, target_os = "horizon", feature = "stream-hud"))]
 pub mod debug_view;
 pub mod desktop;
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+mod display_recovery;
 #[cfg(all(target_os = "horizon", target_arch = "aarch64"))]
 #[path = "../../../switch/entropy.rs"]
 mod entropy;

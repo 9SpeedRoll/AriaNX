@@ -33,6 +33,34 @@ fn triple_buffer_defaults_on_for_older_installs_and_respects_explicit_opt_out() 
 }
 
 #[test]
+fn display_queue_recovery_defaults_on_and_retains_saved_choice_outside_profiles() {
+    const KEY: &str = "rust_auto_display_queue_recovery";
+    assert!(Settings::default().global.auto_display_queue_recovery);
+    let dir = std::env::temp_dir().join(format!("artemis-display-recovery-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("settings.json");
+    let older = json!({"settings": {
+        "rust_disable_triple_buffer": true,
+        "rust_rubylight_phase_lock": true
+    }});
+    fs::write(&path, older.to_string()).unwrap();
+    let mut settings = Settings::load(&dir).unwrap();
+    assert!(settings.global.auto_display_queue_recovery);
+    for enabled in [false, true] {
+        settings.global.auto_display_queue_recovery = enabled;
+        settings.save(&dir).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["settings"][KEY], enabled);
+        settings = Settings::load(&dir).unwrap();
+        assert_eq!(settings.global.auto_display_queue_recovery, enabled);
+        assert!(settings.global.disable_triple_buffer);
+        assert!(settings.global.rubylight_phase_lock);
+        assert!(settings.snapshot().to_json().get(KEY).is_none());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn switch_phase_lock_defaults_off_and_round_trips_outside_profiles() {
     let dir = std::env::temp_dir().join(format!("artemis-phase-lock-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();

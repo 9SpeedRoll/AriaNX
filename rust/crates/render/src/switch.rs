@@ -135,6 +135,7 @@ mod ffi {
         ) -> i32;
         pub fn ar_video_close(handle: *mut c_void, timeout_ns: i64) -> bool;
         pub fn ar_video_timings(handle: *mut c_void, out: *mut RawTimings);
+        pub fn ar_video_consumer_running_behind(handle: *const c_void) -> i32;
         pub fn ar_video_begin_gpu_trace(handle: *mut c_void);
         pub fn ar_video_take_gpu_trace(handle: *mut c_void, out: *mut [i64; 20]) -> bool;
         pub fn ar_video_present(
@@ -335,6 +336,22 @@ impl Renderer {
         // synchronously copies only CPU-side data to the repr(C) output.
         unsafe { ffi::ar_video_timings(self.handle.as_ptr(), &mut raw) };
         raw.into()
+    }
+
+    /// Read immediately after Submission::Drawn. The last queue response
+    /// reported more than one pending buffer. This is a cached hint, not a
+    /// live queue depth or evidence of scanout. Unavailable breaks the sample.
+    pub fn consumer_running_behind(&self) -> Option<bool> {
+        if self.failed {
+            return None;
+        }
+        // SAFETY: this renderer exclusively owns the main-thread window.
+        // The shim reads CPU fields only, without any IPC or fence polling.
+        match unsafe { ffi::ar_video_consumer_running_behind(self.handle.as_ptr()) } {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
     }
 
     /// Start a new capture with submission IDs beginning at one. Previous
@@ -620,6 +637,7 @@ mod ffi {
     static FRAME_HELD: AtomicBool = AtomicBool::new(false);
     static FAIL: AtomicBool = AtomicBool::new(true);
     static CALLS: AtomicUsize = AtomicUsize::new(0);
+    static CONSUMER_BEHIND: AtomicBool = AtomicBool::new(false);
     // Simulated retire fence delay for the next present. One-shot so a stale
     // test never leaks its wait into the following assertions.
     static PRESENT_DELAY_MS: AtomicU64 = AtomicU64::new(0);
@@ -814,6 +832,30 @@ mod ffi {
             (*out).direct = 1;
             (*out).submit_ns = 31_000;
         }
+    }
+
+    pub unsafe fn ar_video_consumer_running_behind(_: *const c_void) -> i32 {
+        assert!(OPEN.load(SeqCst));
+        i32::from(CONSUMER_BEHIND.load(SeqCst))
+    }
+
+    #[test]
+    fn consumer_hint_reads_cached_response_and_ignores_failed_renderer() {
+        let _session = SESSION.lock().unwrap();
+        FAIL.store(false, SeqCst);
+        let mut renderer = Renderer::open(Size::new(2, 2), false).unwrap();
+        let calls = CALLS.load(SeqCst);
+        assert_eq!(renderer.present_overlay(&|| false), Ok(Submission::Drawn));
+        assert_eq!(renderer.consumer_running_behind(), Some(false));
+        CONSUMER_BEHIND.store(true, SeqCst);
+        assert_eq!(renderer.present_overlay(&|| false), Ok(Submission::Drawn));
+        assert_eq!(renderer.consumer_running_behind(), Some(true));
+        assert_eq!(CALLS.load(SeqCst), calls + 2);
+        FAIL.store(true, SeqCst);
+        assert_eq!(renderer.prepare_frame(true), Err(Error::Device));
+        assert_eq!(renderer.consumer_running_behind(), None);
+        CONSUMER_BEHIND.store(false, SeqCst);
+        FAIL.store(false, SeqCst);
     }
 
     #[test]

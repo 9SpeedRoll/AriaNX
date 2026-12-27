@@ -23,7 +23,7 @@ fn synthetic_manual_export_for_reader_validation() {
         );
     r.menu.configure("Synthetic 102 s", &path, (1280, 720));
     r.menu.renderer_opened(true, false, size, size);
-    r.menu.capture_queue(3, Default::default());
+    r.menu.capture_queue(3, Default::default(), false);
     r.open();
     r.menu.model.select_tab(Page::Performance);
     r.activate(Action::StartBenchmark);
@@ -58,6 +58,7 @@ fn synthetic_manual_export_for_reader_validation() {
         r.menu.capture_decoded().unwrap().push(decoded);
         r.menu.capture_present(
             [id, t, t + 3000, t + 4500, t + 5000, 200, 10, 50, 0],
+            Some(false),
             true,
             None,
             Some(40),

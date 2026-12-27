@@ -163,7 +163,9 @@ fn global_tabs_match_switch_defaults() {
             RubylightPhaseHelp,
             RubylightPhaseLock,
             TripleBufferHelp,
-            DisableTripleBuffer
+            DisableTripleBuffer,
+            DisplayQueueRecoveryHelp,
+            AutoDisplayQueueRecovery
         ]
     );
     assert_eq!(
@@ -312,6 +314,7 @@ fn profile_dialog_order_and_only_profile_controls() {
         Encryption,
         RubylightPhaseLock,
         DisableTripleBuffer,
+        AutoDisplayQueueRecovery,
         JitterBuffer,
         SpikeBuffer,
         GradualRelease,
@@ -332,6 +335,43 @@ fn profile_dialog_order_and_only_profile_controls() {
             .unwrap()
             .screen(),
     );
+}
+
+#[test]
+fn auto_display_queue_recovery_is_an_independent_switch_opt_out() {
+    let mut settings = Settings::default();
+    let mut page = SettingsPage::new(&mut settings, Page::Performance, Capabilities::default());
+    let screen = page.screen();
+    assert_eq!(
+        screen.row(AutoDisplayQueueRecovery).unwrap().control,
+        Control::Toggle(true)
+    );
+    assert!(!screen.row(DisplayQueueRecoveryHelp).unwrap().enabled);
+    page.apply(AutoDisplayQueueRecovery, Edit::Toggle(false))
+        .unwrap();
+    assert!(!page.settings().global.disable_triple_buffer);
+    assert!(!page.settings().global.rubylight_phase_lock);
+    page.apply(DisableTripleBuffer, Edit::Toggle(true)).unwrap();
+    page.apply(RubylightPhaseLock, Edit::Toggle(true)).unwrap();
+    page.apply(PerformanceProfile, Edit::Select(1)).unwrap();
+    assert_eq!(
+        page.screen().row(AutoDisplayQueueRecovery).unwrap().control,
+        Control::Toggle(false)
+    );
+    let mut desktop = SettingsPage::new(
+        &mut settings,
+        Page::Performance,
+        Capabilities {
+            desktop: true,
+            ..Default::default()
+        },
+    );
+    assert!(desktop.screen().row(DisplayQueueRecoveryHelp).is_none());
+    assert_eq!(
+        desktop.apply(AutoDisplayQueueRecovery, Edit::Toggle(true)),
+        Err(Error::Hidden)
+    );
+    assert!(!desktop.settings().global.auto_display_queue_recovery);
 }
 
 #[test]

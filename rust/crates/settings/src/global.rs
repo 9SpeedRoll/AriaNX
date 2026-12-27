@@ -49,6 +49,9 @@ pub struct GlobalSettings {
     /// It restores two images and interval 1.
     #[serde(rename = "rust_disable_triple_buffer")]
     pub disable_triple_buffer: bool,
+    /// Allow Switch to skip a decoded frame to catch up after sustained display backlog.
+    #[serde(rename = "rust_auto_display_queue_recovery")]
+    pub auto_display_queue_recovery: bool,
     pub stream_encryption: bool,
     pub click_by_tap: bool,
     pub wireguard_enabled: bool,
@@ -106,6 +109,7 @@ impl Default for GlobalSettings {
             preallocate_frames: false,
             rubylight_phase_lock: false,
             disable_triple_buffer: false,
+            auto_display_queue_recovery: true,
             stream_encryption: false,
             click_by_tap: false,
             wireguard_enabled: false,

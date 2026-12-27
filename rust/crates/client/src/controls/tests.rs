@@ -1659,7 +1659,7 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     r.menu.configure("App", &dir, (1280, 720));
     let size = Size::new(1280, 720);
     r.menu.renderer_opened(true, false, size, size);
-    r.menu.capture_queue(3, Default::default());
+    r.menu.capture_queue(3, Default::default(), true);
     assert_eq!(r.menu.trace_pump(), None);
     r.open();
     r.menu.model.select_tab(Page::Performance);
@@ -1693,6 +1693,7 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
         .push([43; bench::DECODE_COLUMNS.len()]);
     r.menu.capture_present(
         [42, 10000, 13000, 14000, 15000, 1500, 30, 100, 0],
+        Some(true),
         true,
         None,
         Some(20),
@@ -1701,6 +1702,7 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
             ..Default::default()
         },
     );
+    r.menu.capture_auto_omission(43, 31_000);
     let mut gpu = [0; 20];
     gpu[..3].copy_from_slice(&[1, 42, 1]);
     gpu[14..16].copy_from_slice(&[900, 1400]);
@@ -1775,6 +1777,10 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     );
     assert_eq!(data["graphics"].as_array().unwrap().len(), 1);
     assert_eq!(data["graphics"][0][3], 4000);
+    assert_eq!(data["queue_settings"]["auto_display_queue_recovery"], true);
+    assert_eq!(data["graphics"][0][14], 1);
+    assert_eq!(data["auto_omissions"], serde_json::json!([[43, 31_000]]));
+    assert_eq!(data["auto_omissions_dropped_rows"], 0);
     assert_eq!(data["gpu"].as_array().unwrap().len(), 2);
     assert_eq!(data["gpu"][0][1], 42);
     assert_eq!(data["gpu"][0][14], 900);
@@ -1822,6 +1828,7 @@ fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
     assert_eq!(r.menu.trace_pump(), Some(true));
     r.menu.capture_present(
         [1, 0, 0, 0, 1000, 0, 0, 0, 0],
+        None,
         true,
         None,
         None,
@@ -1833,6 +1840,7 @@ fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
     assert_eq!(r.menu.trace_pump(), Some(false));
     r.menu.capture_present(
         [2, 0, 0, 0, 31000, 0, 0, 0, 1],
+        None,
         true,
         None,
         None,
@@ -1859,6 +1867,7 @@ fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
         let us = 32000 + i * 16667;
         r.menu.capture_present(
             [row[0], us - 1000, us - 500, us - 250, us, 0, 0, 0, 0],
+            None,
             false,
             None,
             None,
@@ -2060,6 +2069,7 @@ fn recovery_test_preserves_the_profile_and_attempts_only_during_hold() {
                 }
                 rig.menu.capture_present(
                     [id, t - 12_000, t - 8500, t, t + 300, 100, 200, 200, 0],
+                    None,
                     false,
                     None,
                     Some(2),
@@ -2175,6 +2185,7 @@ fn drain_test_exports_paired_trials_and_restores_after_cancel_or_completion() {
                 }
                 rig.menu.capture_present(
                     [id, t - 10000, t - 6500, t, t + 300, 150, 9000, 240, 0],
+                    None,
                     false,
                     None,
                     Some(2),
@@ -2310,6 +2321,7 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
             let sampled = step % 2 == 0;
             r.menu.capture_present(
                 [step as i64; 9],
+                Some(false),
                 !sampled,
                 match step % 3 {
                     0 => None,
@@ -2420,6 +2432,7 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
             let step = frame[0].as_u64().unwrap();
             assert_eq!(row.as_array().unwrap().len(), graphics.len());
             assert_eq!(row[column("direct")], step % 2);
+            assert_eq!(row[column("consumer_running_behind")], 0);
             assert_eq!(row[column("cpu_submit_us")], 0);
             assert_eq!(row[column("retired_dither_us")], -1);
             assert_eq!(

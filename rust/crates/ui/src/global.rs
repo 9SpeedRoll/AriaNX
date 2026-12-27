@@ -239,6 +239,16 @@ impl<'a> SettingsPage<'a> {
                     Frontend("Disable triple buffer"),
                     Control::Toggle(g.disable_triple_buffer),
                 ),
+                Row::new(
+                    DisplayQueueRecoveryHelp,
+                    Frontend("May skip one decoded frame if the queue stays backed up"),
+                    Control::ReadOnly(None),
+                ),
+                Row::new(
+                    AutoDisplayQueueRecovery,
+                    Frontend("Auto display queue recovery"),
+                    Control::Toggle(g.auto_display_queue_recovery),
+                ),
             ]);
         }
         screen
@@ -544,6 +554,7 @@ impl<'a> SettingsPage<'a> {
             (GradualRelease, Toggle(v)) => g.gradual_release = v,
             (RubylightPhaseLock, Toggle(v)) => g.rubylight_phase_lock = v,
             (DisableTripleBuffer, Toggle(v)) => g.disable_triple_buffer = v,
+            (AutoDisplayQueueRecovery, Toggle(v)) => g.auto_display_queue_recovery = v,
             (PreallocateFrames, Toggle(v)) => g.preallocate_frames = v,
             (Encryption, Toggle(v)) => g.stream_encryption = v,
             (InputPolling, Select(i)) => g.input_poll_hz = settings::INPUT_RATES[i],

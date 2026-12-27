@@ -146,7 +146,8 @@ impl Hud {
         let decoding = c.received_by_first.saturating_sub(c.decoded_by_first);
         let a = c.skip_timing;
         let [acquire, fence] = self.fresh.gpu_peaks(self.target_fps as usize);
-        vec![
+        let mut lines = Vec::with_capacity(9 + usize::from(self.display_queue.is_some()));
+        lines.extend([
             headline,
             rates,
             format!(
@@ -178,8 +179,14 @@ impl Hud {
                 rtt_label(transport_rtt(&self.sample)),
                 host_avg_label(host_avg_tenths(&self.sample)),
             ),
-            self.stream_label.clone(),
-        ]
+        ]);
+        if let Some([behind, total, omitted]) = self.display_queue {
+            lines.push(format!(
+                "Display behind {behind}/{total}   Omitted {omitted}"
+            ));
+        }
+        lines.push(self.stream_label.clone());
+        lines
     }
 }
 
@@ -218,6 +225,19 @@ pub(super) fn debug(
 mod tests {
     use super::*;
     use artemis_video::pacing::Pacing;
+
+    #[test]
+    fn display_queue_counts_are_optional_and_separate_from_pacing_skips() {
+        let mut hud = Hud::default();
+        let ordinary = hud.compact_lines();
+        hud.display_queue = Some([121, 342, 1]);
+        let mut enabled = hud.compact_lines();
+        assert_eq!(
+            enabled.remove(enabled.len() - 2),
+            "Display behind 121/342   Omitted 1"
+        );
+        assert_eq!(enabled, ordinary);
+    }
 
     #[test]
     fn expected_skips_stay_visible_in_debug_without_a_warning() {

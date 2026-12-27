@@ -180,6 +180,7 @@ pub struct Hud {
     labels: Labels,
     transparent: Option<Frame>,
     debug_lines: Vec<String>,
+    pub(crate) display_queue: Option<[u64; 3]>,
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     pub(crate) probe_lines: Vec<String>,
     pub(crate) cpu_line: Option<String>,
@@ -323,6 +324,15 @@ impl Hud {
             }
         }
         Immediate
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn debug_refresh_pending(&self, overlay: &Overlay) -> bool {
+        self.dirty
+            && matches!(self.view, View::Debug(_))
+            && self.stats_visible
+            && overlay.page() == Page::Closed
+            && overlay.live().debug
     }
 
     pub(crate) fn update_video(
@@ -1101,6 +1111,21 @@ mod tests {
         menu.show(Page::Quick);
         menu.select_tab(Page::Performance);
         menu
+    }
+
+    #[test]
+    fn debug_readings_can_wait_for_fresh_video_after_opening() {
+        let mut overlay = menu();
+        overlay.activate(Action::Debug);
+        overlay.back();
+        let mut hud = Hud::default();
+        hud.observe(0, &Metrics::default());
+        assert!(!hud.debug_refresh_pending(&overlay));
+        assert!(hud.update(Mode::Handheld, &overlay, 0));
+        hud.observe(250, &Metrics::default());
+        assert!(hud.debug_refresh_pending(&overlay));
+        assert!(hud.update(Mode::Handheld, &overlay, 0));
+        assert!(!hud.debug_refresh_pending(&overlay));
     }
 
     #[test]

@@ -22,7 +22,7 @@ const PRESENTED_COLUMNS: [&str; 9] = [
 ];
 // One row per fresh presentation, in the same order as "presented".
 // Retired counters describe previous work, never the current picture.
-const GRAPHICS_COLUMNS: [&str; 14] = [
+const GRAPHICS_COLUMNS: [&str; 15] = [
     "direct",
     "overlay_upload_pixels",
     "cpu_submit_us",
@@ -37,6 +37,7 @@ const GRAPHICS_COLUMNS: [&str; 14] = [
     "upscaling_mode",
     "rcas",
     "dithering",
+    "consumer_running_behind",
 ];
 
 #[derive(Default)]
@@ -49,6 +50,7 @@ pub(super) struct Session {
 
 #[derive(Clone, Copy, Serialize)]
 struct QueueSettings {
+    auto_display_queue_recovery: bool,
     frames_queue_size: i32,
     jitter_buffer: bool,
     spike_buffer: bool,
@@ -84,6 +86,8 @@ pub(super) struct Trace {
     pub decoded: bench::DecodeTrace,
     pub presented: Vec<[i64; 9]>,
     graphics: Vec<[i32; GRAPHICS_COLUMNS.len()]>,
+    auto_omissions: Vec<[i64; 2]>,
+    omissions_dropped: u64,
     gpu: Vec<[i64; 20]>,
     gpu_dropped: u64,
     gpu_fifo_dropped: u64,
@@ -144,6 +148,7 @@ impl Trace {
             decoded: bench::DecodeTrace::new(input_rows),
             presented: reserved(frames),
             graphics: reserved(frames),
+            auto_omissions: reserved(if frames > 0 { 32 } else { 0 }),
             gpu: if drain.is_some() {
                 Vec::new()
             } else {
@@ -232,6 +237,7 @@ impl Trace {
             "decoded_columns": bench::DECODE_COLUMNS,
             "presented_columns": PRESENTED_COLUMNS,
             "graphics_columns": GRAPHICS_COLUMNS,
+            "auto_omission_columns": ["frame", "selected_us"],
             "timing": {
                 "presented_us": "playback clock after Present returns, scanout unobserved",
                 "assembled_us": "presented uses decoded.submitted_us on the playback clock for matched IDs",
@@ -296,6 +302,8 @@ impl Trace {
                 "mode_dropped_rows": self.modes_dropped,
                 "decoded_dropped_rows": self.decoded.dropped,
                 "presented_dropped_rows": self.presented_dropped,
+                "auto_omissions": self.auto_omissions,
+                "auto_omissions_dropped_rows": self.omissions_dropped,
                 "gpu_dropped_rows": self.drain.as_ref().map_or(self.gpu_dropped, |d| u64::from(d.gpu_dropped)),
                 "gpu_fifo_dropped_rows": self.gpu_fifo_dropped,
                 "network_available": self.network.available,
@@ -365,8 +373,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         &mut self,
         frames: i32,
         tuning: artemis_video::pacing::FrameTuning,
+        auto_display_queue_recovery: bool,
     ) {
         self.capture.queue = Some(QueueSettings {
+            auto_display_queue_recovery,
             frames_queue_size: frames,
             jitter_buffer: tuning.jitter_buffer,
             spike_buffer: tuning.spike_buffer,
@@ -470,9 +480,23 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn capture_auto_omission(&mut self, frame: i32, selected_us: u64) {
+        if let Some(trace) = self.active_trace() {
+            if trace.auto_omissions.len() < trace.auto_omissions.capacity() {
+                trace
+                    .auto_omissions
+                    .push([i64::from(frame), selected_us as i64]);
+            } else {
+                trace.omissions_dropped += 1;
+            }
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn capture_present(
         &mut self,
         frame: [i64; 9],
+        consumer_running_behind: Option<bool>,
         direct: bool,
         upload_pixels: Option<u32>,
         submit_us: Option<u64>,
@@ -496,6 +520,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             live.profile.upscaling_mode,
             i32::from(self.effective_rcas()),
             i32::from(live.profile.dithering),
+            consumer_running_behind.map_or(-1, i32::from),
         ];
         let Some(trace) = self.active_trace() else {
             return;

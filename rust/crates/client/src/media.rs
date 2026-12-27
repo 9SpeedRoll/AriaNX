@@ -6,6 +6,7 @@ use crate::{
     control::{Connected, Result},
     controls::{Outcome, StreamMenu},
     desktop::Desktop,
+    display_recovery::{Candidate, DisplayRecovery, Present},
     layer::Layer,
     lifecycle::{before_present, gameplay, FrameStop, InputState, VideoGate},
     logging::{Logging, Severity, StreamWaits},
@@ -86,6 +87,8 @@ struct Video {
     recording_drain: bool,
     // Read once per session. The image count is fixed with the swapchain.
     triple_buffer: bool,
+    auto_queue: Option<DisplayRecovery>,
+    awaiting_fresh: bool,
     measure: bool,
     waits: StreamWaits,
     probe: crate::stream_probe::Probe,
@@ -94,6 +97,7 @@ struct Video {
 
 enum Progress {
     Waiting,
+    Omitted,
     InputDue(Instant),
     Presented,
     Interrupted(FrameStop),
@@ -120,8 +124,8 @@ impl Video {
     ) -> Result<Progress> {
         let drain = menu.drain_active();
         let recording = drain && menu.drain_recording();
-        // Tag submissions in every measured window. Only the explicit drain
-        // and recovery diagnostics may change what is drawn or when.
+        // Passive benchmarks follow gameplay. The explicit diagnostics
+        // take sole control of omissions and repeats for their entire run.
         let trace = menu.trace_pump();
         if trace == Some(true) {
             if let Some((display, _, _)) = &mut self.display {
@@ -162,6 +166,18 @@ impl Video {
         let p = &menu.live().profile;
         let pacing = menu.effective_pacing();
         let changed = self.pacing != Some(pacing);
+        // No waiting or redraw is needed to omit a selected picture. The
+        // decision also works with uncapped input on the owner thread.
+        let auto = self.auto_queue.is_some()
+            && !drain
+            && !menu.visible()
+            && DisplayRecovery::matched_rate(p.fps, p.refresh_rate_x100());
+        if !auto || changed {
+            if let Some(queue) = &mut self.auto_queue {
+                queue.interrupt();
+            }
+            self.awaiting_fresh = false;
+        }
         if changed {
             self.player.set_pacing(pacing, 60);
             self.pacing = Some(pacing);
@@ -266,6 +282,48 @@ impl Video {
             return Ok(Progress::Waiting);
         }
         let next = result.map_err(|_| "Video decoder failed. Start a new session.")?;
+        // Never fill the omitted slot with a retained HUD repaint. Resume
+        // immediate UI work on menu entry, a real stall or the next picture.
+        if self.awaiting_fresh {
+            if next.is_none() && last_frame.elapsed() < Duration::from_millis(50) {
+                return Ok(Progress::Waiting);
+            }
+            self.awaiting_fresh = false;
+        }
+        let mut queue_sample = None;
+        if let (Some(queue), Some(fresh)) = (&mut self.auto_queue, next.as_ref()) {
+            let same_display = auto
+                && self
+                    .retained
+                    .as_ref()
+                    .is_some_and(|old| old.generation == fresh.generation)
+                && matches!(&self.display, Some((_, size, current)) if *current == output
+                    && *size == Size::new(fresh.frame.width() as i32, fresh.frame.height() as i32));
+            if let Some(unit) = fresh.decoded.transport.filter(|_| same_display) {
+                let candidate = Candidate {
+                    generation: fresh.generation,
+                    frame: unit.number,
+                    rtp: unit.rtp_timestamp,
+                    selected_us: fresh.selected.as_micros() as u64,
+                    decoded_us: fresh.decoded.timing.decode_done.as_micros() as u64,
+                };
+                // The decision uses only earlier successful queue replies.
+                // Keep the acquired slot for the next picture, like Test 3.
+                if queue.armed() && self.player.can_redraw(fresh) && queue.should_skip(candidate) {
+                    if trace.is_some() {
+                        menu.capture_auto_omission(candidate.frame, candidate.selected_us);
+                    }
+                    if let Some((display, _, _)) = &self.display {
+                        let _ = display.timings();
+                    }
+                    self.awaiting_fresh = true;
+                    return Ok(Progress::Omitted);
+                }
+                queue_sample = Some(candidate);
+            } else {
+                queue.interrupt();
+            }
+        }
         // Diagnostic only. Consume one *selected* picture, leaving input,
         // decoder, previous displayed frame and the scheduler clock running.
         // Returning here also prevents a local HUD redraw filling the gap.
@@ -394,6 +452,17 @@ impl Video {
             && self
                 .virtual_controls
                 .refresh(&mut self.layer, output, page.take());
+        // A debug-only tick on the retained picture would itself disturb
+        // the display queue being observed. Do not defer UI or stall updates.
+        if auto
+            && !dirty
+            && next.is_none()
+            && self.last_view == Some(view)
+            && self.hud.debug_refresh_pending(menu.overlay())
+            && last_frame.elapsed() < Duration::from_millis(100)
+        {
+            return Ok(Progress::Waiting);
+        }
         let hud_dirty = immediate
             && self
                 .hud
@@ -450,6 +519,9 @@ impl Video {
         }
         let Some(picture) = picture else {
             // A local repaint never counts as fresh video or delays IDR recovery.
+            if let Some(queue) = &mut self.auto_queue {
+                queue.interrupt();
+            }
             self.watch.mark(Step::Present);
             if trace.is_some() {
                 display.trace_submission(-1, 4);
@@ -533,6 +605,9 @@ impl Video {
         self.probe.fence.push(t.fence_us);
         self.probe.present.push(t.present_us);
         let Some(next) = next else {
+            if let Some(queue) = &mut self.auto_queue {
+                queue.interrupt();
+            }
             return Ok(Progress::Waiting);
         };
         // The network callback can replace the generation during a GPU wait.
@@ -542,9 +617,30 @@ impl Video {
                 .player
                 .record_presentation(&next, t.direct, t.passes, t.gpu_submit_us)
         {
+            if let Some(queue) = &mut self.auto_queue {
+                queue.interrupt();
+            }
             return Ok(Progress::Waiting);
         }
         let (at, rtt) = self.player.last_display();
+        // Include the cached reply in on/off captures even with recovery off.
+        let reply = if queue_sample.is_some() || trace.is_some() {
+            display.consumer_running_behind()
+        } else {
+            None
+        };
+        if let (Some(queue), Some(candidate)) = (&mut self.auto_queue, queue_sample) {
+            if let Some(behind) = reply {
+                queue.observe(Present {
+                    candidate,
+                    presented_us: at.as_micros() as u64,
+                    acquire_us: t.acquire_us,
+                    behind,
+                });
+            } else {
+                queue.interrupt();
+            }
+        }
         if let Some(phase) = &mut self.phase {
             let message = match next.decoded.transport {
                 Some(unit)
@@ -583,6 +679,7 @@ impl Video {
                     t.present_us as i64,
                     i64::from(menu.visible()),
                 ],
+                reply,
                 t.direct,
                 upload_pixels,
                 t.gpu_submit_us,
@@ -822,7 +919,11 @@ pub fn play(
         controllers: pads.sample(0).controllers,
     };
     let queue_size = profile.frames_queue_size.clamp(1, 16);
-    menu.capture_queue(queue_size, tuning);
+    menu.capture_queue(
+        queue_size,
+        tuning,
+        library.settings.global.auto_display_queue_recovery,
+    );
     let (renderer, receiver) = artemis_playback::switch_channel(queue_size as usize)
         .ok_or("Invalid video queue length")?;
     let renderer = renderer.with_slice_threads(profile.request_slice_threads());
@@ -942,6 +1043,9 @@ pub fn play(
         diagnostic_steering: false,
         recording_drain: false,
         triple_buffer: !library.settings.global.disable_triple_buffer,
+        auto_queue: (!input_only && library.settings.global.auto_display_queue_recovery)
+            .then(DisplayRecovery::default),
+        awaiting_fresh: false,
         measure: !input_only && logging.is_some_and(Logging::enabled),
         waits: StreamWaits::default(),
         probe: Default::default(),
@@ -1281,6 +1385,10 @@ pub fn play(
                     Mode::Docked => OperationMode::Docked,
                 };
                 menu.capture_route(video.hud.route.as_deref());
+                video.hud.display_queue = video.auto_queue.as_ref().map(|queue| {
+                    let s = queue.stats();
+                    [s.behind, s.observations, s.skipped]
+                });
                 menu.observe_dashboard(now, &metrics.snapshot, &runtime);
                 if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
                     if let Some(mut slot) = cpu_label.as_ref().and_then(|v| v.try_lock().ok()) {
@@ -1320,6 +1428,13 @@ pub fn play(
                         }
                     }
                     if let Some(log) = logging.filter(|log| log.enabled()) {
+                        if let Some(queue) = &video.auto_queue {
+                            let s = queue.stats();
+                            video.hud.probe_lines.push(format!(
+                                "displayQueue behind={}/{} episodes={} omitted={}",
+                                s.behind, s.observations, s.episodes, s.skipped
+                            ));
+                        }
                         log.telemetry_with_waits(&sample, input, waits);
                         log.stream(
                             Severity::Info,
@@ -1366,6 +1481,11 @@ pub fn play(
             let reclaimed = lane.claim();
             let sampled = reclaimed.report.count > 0;
             drop(reclaimed);
+            if matches!(progress, Progress::Interrupted(_)) {
+                if let Some(queue) = &mut video.auto_queue {
+                    queue.interrupt();
+                }
+            }
             // Drain passive measurements before the next input can stop the
             // recording. Never retire a slot just to obtain its timestamps.
             if menu.passive_recording() {
@@ -1382,6 +1502,7 @@ pub fn play(
                     break Ok(End::Refresh);
                 }
                 _ if !connection.can_present() => continue,
+                Progress::Omitted => continue,
                 Progress::Presented => {
                     last_frame = Instant::now();
                     if let (Some(run), Some(frame)) = (test.as_deref_mut(), video.retained.as_ref())
