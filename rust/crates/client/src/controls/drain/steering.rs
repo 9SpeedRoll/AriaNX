@@ -356,7 +356,13 @@ mod tests {
 
     #[test]
     fn early_or_unsafe_windows_stay_silent() {
-        for reason in ["early", "tail", "spread", "uncalibrated", "natural_recovery"] {
+        for reason in [
+            "early",
+            "tail",
+            "spread",
+            "uncalibrated",
+            "natural_recovery",
+        ] {
             let mut o = Steering::new();
             let mut shown = Vec::new();
             for i in 0..540 {

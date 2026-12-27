@@ -98,10 +98,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let mut frame = Frame::new(mode);
         for (name, phase, instruction) in [
-            ("aria-ready", LinkPhase::Ready, "Keep Aria Link open while you stream.\nPair only if your PC asks for a PIN."),
-            ("aria-cable", LinkPhase::Cable, "Connect directly to your PC and open Aria Link.\nWe recommend a USB 3 data cable."),
-            ("aria-wait", LinkPhase::Waiting, "Open Aria Link on Windows and check that\nyour streaming host is running."),
-            ("aria-error", LinkPhase::Failed, "USB error 0000828C at line 230.\nUnplug the cable, then stop USB and retry."),
+            (
+                "aria-ready",
+                LinkPhase::Ready,
+                "Keep Aria Link open while you stream.\nPair only if your PC asks for a PIN.",
+            ),
+            (
+                "aria-cable",
+                LinkPhase::Cable,
+                "Connect directly to your PC and open Aria Link.\nWe recommend a USB 3 data cable.",
+            ),
+            (
+                "aria-wait",
+                LinkPhase::Waiting,
+                "Open Aria Link on Windows and check that\nyour streaming host is running.",
+            ),
+            (
+                "aria-error",
+                LinkPhase::Failed,
+                "USB error 0000828C at line 230.\nUnplug the cable, then stop USB and retry.",
+            ),
         ] {
             let mut link = LinkView {
                 phase, instruction: instruction.into(), port: 48589,
