@@ -8,7 +8,7 @@
     atomic_store(&failed, __LINE__); return rc_; } } while (0)
 
 static UsbDsEndpoint *input, *output;
-static u8 rx[LOAD_SIZE] __attribute__((aligned(4096)));
+static u8 rx[LOAD_MAX] __attribute__((aligned(4096)));
 extern size_t artemis_link_exchange(const u8 *bytes, size_t length, u8 *reply);
 extern void artemis_link_reset(void);
 static u8 tx[LOAD_SIZE] __attribute__((aligned(4096)));
@@ -49,7 +49,7 @@ static Result serve(void) {
     Event *change = usbDsGetStateChangeEvent();
     UsbDsEndpoint *pending = NULL;
     bool configured = false;
-    u32 id = 0, reply_size = 0;
+    u32 id = 0, reply_size = 0, post = LOAD_SIZE;
     bool linked = false;
     for (;;) {
         UsbState current;
@@ -59,7 +59,7 @@ static Result serve(void) {
             configured = true;
             if (!pending) {
                 eventClear(&output->CompletionEvent);
-                CHECK(usbDsEndpoint_PostBufferAsync(output, rx, sizeof rx, &id));
+                CHECK(usbDsEndpoint_PostBufferAsync(output, rx, post, &id));
                 pending = output;
             }
         } else if (configured && current != UsbState_Suspended) {
@@ -99,10 +99,11 @@ static Result serve(void) {
         } else {
             atomic_fetch_add(&received, 1);
             reply_size = 0;
-            if (actual <= sizeof rx && actual >= 8 && !memcmp(rx, "ARIALNK1", 8)) {
+            if (actual <= LOAD_SIZE && actual >= 8 && !memcmp(rx, "ARIALNK1", 8)) {
+                post = LOAD_SIZE;
                 reply_size = artemis_link_exchange(rx, actual, tx);
                 linked = reply_size != 0;
-            } else if (!linked && bulk_reply(rx, actual, tx)) {
+            } else if (!linked && bulk_reply(rx, actual, tx, &post)) {
                 reply_size = PING_SIZE;
             }
             if (!reply_size || reply_size > sizeof tx) {

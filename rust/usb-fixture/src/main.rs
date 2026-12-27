@@ -34,6 +34,7 @@ type Outcome<T> = Result<T, Box<dyn Error>>;
 const HOST: Ipv4Addr = Ipv4Addr::new(192, 168, 247, 2);
 
 mod pump;
+mod queue;
 mod stress;
 struct BulkTiming {
     submitted: Instant,
@@ -105,8 +106,16 @@ fn open_bulk() -> Outcome<impl FnMut(u128, u32, usize) -> Outcome<BulkTiming>> {
     println!("Interface 0 open. Checking both directions...");
     Ok(move |session, seq, size: usize| {
         let mut request = ping(session, seq);
+        // Size zero negotiates a load of `seq` bytes. CAPS means 16 KiB and
+        // also works on builds without larger receives.
+        let (ask, answer) = match seq {
+            32768 => (b"L32K", b"L32K"),
+            65536 => (b"L64K", b"L64K"),
+            131072 => (b"L128", b"L128"),
+            _ => (b"CAPS", b"L16K"),
+        };
         if size == 0 {
-            request[8..12].copy_from_slice(b"CAPS");
+            request[8..12].copy_from_slice(ask);
         }
         let mut data = request.to_vec();
         data.resize(size.max(32), 0xa5);
@@ -124,7 +133,7 @@ fn open_bulk() -> Outcome<impl FnMut(u128, u32, usize) -> Outcome<BulkTiming>> {
         let elapsed = start.elapsed();
         reply.status.map_err(|e| format!("IN failed: {e}"))?;
         if size == 0 {
-            request[8..12].copy_from_slice(b"L16K");
+            request[8..12].copy_from_slice(answer);
             if request != reply.buffer[..] {
                 return Err("Unsupported probe".into());
             }
@@ -216,6 +225,9 @@ fn run() -> Outcome<()> {
     if mode == "link" {
         return pump::run();
     }
+    if mode == "queue" {
+        return queue::run();
+    }
     if mode == "stress" {
         return stress::run();
     }
@@ -224,7 +236,7 @@ fn run() -> Outcome<()> {
         "bulk" => "2.0.0-alpha.18.test.14",
         _ => {
             return Err(
-                "Usage: aria-compare ncm | bulk | stress <32|16384> <seconds> <Mbps...>".into(),
+                "Usage: aria-compare ncm | bulk | stress <32|16384|32768|65536|131072> <seconds> <Mbps...> | queue <seconds> <depth...>".into(),
             );
         }
     };

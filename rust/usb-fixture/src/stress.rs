@@ -3,11 +3,18 @@ use std::io::BufWriter;
 
 pub(super) fn run() -> Outcome<()> {
     let args: Vec<_> = env::args().skip(2).collect();
-    let size = match args.first().map(String::as_str) {
-        Some("32") => 32,
-        Some("16384") => 16384,
-        _ => return Err("stress <32|16384> <seconds per step> <Mbps...> (0 = unlimited)".into()),
-    };
+    let size =
+        match args.first().map(String::as_str) {
+            Some("32") => 32,
+            Some("16384") => 16384,
+            Some("32768") => 32768,
+            Some("65536") => 65536,
+            Some("131072") => 131072,
+            _ => return Err(
+                "stress <32|16384|32768|65536|131072> <seconds per step> <Mbps...> (0 = unlimited)"
+                    .into(),
+            ),
+        };
     let seconds: u32 = args.get(1).ok_or("missing seconds")?.parse()?;
     if !(1..=600).contains(&seconds) || args.len() < 3 {
         return Err("Expected 1..600 seconds and rates".into());
@@ -25,7 +32,8 @@ pub(super) fn run() -> Outcome<()> {
     let mut exchange = open_bulk()?;
     let session = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     if size > 32 {
-        exchange(session, 0, 0).map_err(|e| format!("16 KiB negotiation failed: {e}"))?;
+        exchange(session, size as u32, 0)
+            .map_err(|e| format!("{size}-byte negotiation failed: {e}"))?;
     }
     fs::create_dir_all("results")?;
     let path = format!("results/stress-{size}-{session}");
@@ -115,6 +123,10 @@ pub(super) fn run() -> Outcome<()> {
         );
         println!("{row}");
         writeln!(log, "{row}")?;
+    }
+    if size > 16384 {
+        // Leave the Switch on the receive size Aria Link expects.
+        exchange(session, 16384, 0)?;
     }
     Ok(())
 }

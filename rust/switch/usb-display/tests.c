@@ -198,19 +198,43 @@ static void test_bulk(void) {
             if (packet == 1024) assert(ep[7] == 6 && ep[8] == 48);
         }
     }
+    uint32_t post = LOAD_SIZE;
     uint8_t ping[33] = "ARIAUSB1PING0123456789abcdefghij", pong[32];
-    assert(!bulk_reply(ping, 31, pong) && !bulk_reply(ping, 33, pong));
-    assert(bulk_reply(ping, 32, pong));
+    assert(!bulk_reply(ping, 31, pong, &post) && !bulk_reply(ping, 33, pong, &post));
+    assert(bulk_reply(ping, 32, pong, &post));
     assert(!memcmp(pong, "ARIAUSB1PONG0123456789abcdefghij", 32));
-    assert(!bulk_reply(pong, 32, ping));
+    assert(!bulk_reply(pong, 32, ping, &post));
     static uint8_t load[LOAD_SIZE] = "ARIAUSB1PING0123456789abcdefghij";
-    assert(!bulk_reply(load, LOAD_SIZE - 1, pong));
-    assert(bulk_reply(load, LOAD_SIZE, pong));
+    assert(!bulk_reply(load, LOAD_SIZE - 1, pong, &post));
+    assert(bulk_reply(load, LOAD_SIZE, pong, &post));
     assert(!memcmp(pong, "ARIAUSB1PONG0123456789abcdefghij", 32));
     memcpy(load + 8, "CAPS", 4);
-    assert(!bulk_reply(load, LOAD_SIZE, pong));
-    assert(bulk_reply(load, 32, pong));
+    assert(!bulk_reply(load, LOAD_SIZE, pong, &post));
+    assert(bulk_reply(load, 32, pong, &post));
     assert(!memcmp(pong, "ARIAUSB1L16K0123456789abcdefghij", 32));
+    // Each larger size applies to the next receive, and only to matching loads.
+    static uint8_t big[LOAD_MAX + 1];
+    const struct { const char *tag; uint32_t size; } sizes[] = {
+        {"L32K", 32768}, {"L64K", 65536}, {"L128", LOAD_MAX}};
+    for (unsigned i = 0; i < 3; ++i) {
+        memcpy(big, "ARIAUSB1PING0123456789abcdefghij", 32);
+        memcpy(big + 8, sizes[i].tag, 4);
+        assert(bulk_reply(big, 32, pong, &post) && post == sizes[i].size);
+        assert(!memcmp(pong, big, 32));
+        memcpy(big + 8, "PING", 4);
+        assert(bulk_reply(big, post, pong, &post) && post == sizes[i].size);
+        assert(!memcmp(pong, "ARIAUSB1PONG0123456789abcdefghij", 32));
+        assert(!bulk_reply(big, post - 1, pong, &post) && post == LOAD_SIZE);
+        assert(!bulk_reply(big, sizes[i].size, pong, &post) && post == LOAD_SIZE);
+        memcpy(big + 8, sizes[i].tag, 4);
+        assert(bulk_reply(big, 32, pong, &post) && post == sizes[i].size);
+        memcpy(big + 8, "CAPS", 4);
+        assert(bulk_reply(big, 32, pong, &post) && post == LOAD_SIZE);
+        memcpy(big + 8, sizes[i].tag, 4);
+        assert(bulk_reply(big, 32, pong, &post));
+        memcpy(big + 8, "PING", 4);
+        assert(bulk_reply(big, 32, pong, &post) && post == LOAD_SIZE);
+    }
     puts("USB bulk descriptors, packet length, magic and echo passed");
 }
 
