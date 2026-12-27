@@ -19,7 +19,7 @@ The host asks for a size with `L32K`, `L64K` or `L128` in place of `PING`. Any o
 
 The Switch presents interface class `FF/42/01`, the class Android uses for ADB. The `winusb.inf` that ships with Windows matches this class and loads WinUSB, so no driver file, signature or tool is involved. [Forum reports](https://msfn.org/board/topic/180839-looking-for-universal-signed-android-adb-interface-driver/) date the rule to Windows 10 1511. We confirmed the rule itself only on one Windows 11 PC. AriaNX does not speak ADB.
 
-**Not yet confirmed on hardware.** Test on a PC that never had this device set up with Zadig, because an existing binding hides a failure.
+**Driver loading confirmed on 27 December 2026.** With Alpha 25 test 3, a laptop that showed Code 28 on test 2 loaded the Windows driver without Zadig. Streaming through it on that laptop is not yet recorded. When testing another PC, use one that never had this device set up with Zadig, because an existing binding hides a failure.
 
 - Windows may name the driver **ADB Device**. The product name stays **AriaNX Bulk Probe**.
 - A running ADB server, such as one started by Android Studio or scrcpy, may open the device first. Run `adb kill-server` before using Aria Link.
