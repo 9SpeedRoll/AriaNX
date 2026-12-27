@@ -73,9 +73,14 @@ impl Heartbeat {
                         now - unchanged,
                         sample()
                     );
-                    if logs.submit(Provider::Stream, Severity::Info, &line)
-                        && jobs.send(Job::Drain).is_err()
-                    {
+                    // A stuck display loop may end in a crash. Do not hold
+                    // its last records in memory.
+                    let severity = if now - unchanged >= 1000 {
+                        Severity::Warning
+                    } else {
+                        Severity::Info
+                    };
+                    if post(&logs, &jobs, Provider::Stream, severity, &line).is_err() {
                         failed.store(true, Ordering::Release);
                         break;
                     }

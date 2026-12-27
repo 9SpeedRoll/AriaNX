@@ -45,15 +45,16 @@ fn opt_in_queue_preserves_fifo_and_counts_dropped_records() {
     f.log.drain().unwrap();
     assert_eq!(fs::read_dir(&f.root).unwrap().count(), 0);
     f.log.set_recording(true);
-    for i in 0..100 {
+    for i in 0..300 {
         assert_eq!(f.log.submit(Stream, Info, &format!("record {i}")), i == 0);
+        assert_eq!(f.log.crowded(), i >= 127);
     }
-    assert_eq!(f.log.take_skipped(), 68);
+    assert_eq!(f.log.take_skipped(), 44);
     assert_eq!(f.log.take_skipped(), 0);
     assert_eq!(fs::read_dir(&f.root).unwrap().count(), 0);
     f.log.drain().unwrap();
     let log = f.read("stream_diag.log");
-    assert_eq!(log.lines().count(), 32);
+    assert_eq!(log.lines().count(), 256);
     for (i, line) in log.lines().enumerate() {
         assert_eq!(&line[22..], format!("[INFO] [Stream] record {i}"));
     }

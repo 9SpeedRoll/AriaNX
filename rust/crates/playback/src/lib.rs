@@ -73,8 +73,13 @@ fn diag(args: core::fmt::Arguments<'_>) {
 #[cfg(not(target_os = "horizon"))]
 fn diag(_args: core::fmt::Arguments<'_>) {}
 
+// Only render-trace builds format or send these. See rust/switch/README.md.
 macro_rules! diag {
-    ($($arg:tt)*) => { crate::diag(format_args!($($arg)*)) };
+    ($($arg:tt)*) => {
+        if option_env!("ARTEMIS_RENDER_TRACE") == Some("1") {
+            crate::diag(format_args!($($arg)*))
+        }
+    };
 }
 
 #[cfg(feature = "ffmpeg")]

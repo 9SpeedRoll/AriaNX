@@ -1894,6 +1894,7 @@ pub fn play(
         } else {
             log.stream(Severity::Info, "Stream disconnected");
         }
+        log.flush();
     }
     // The renderer retains the complete mapping while the GPU still owns
     // a frame. Do not resume the text console or open another swapchain.

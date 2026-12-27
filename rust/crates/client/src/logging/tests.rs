@@ -497,3 +497,33 @@ fn watch_timing_replay() {
         }
     }
 }
+
+#[test]
+fn routine_records_wait_for_a_batch_and_problems_do_not() {
+    let f = Fixture::new();
+    let mut library = f.open();
+    let mut logs = Logging::open(&library).unwrap();
+    logs.set_recording(&mut library, true).unwrap();
+    let path = f.0.join("stream_diag.log");
+    let wait = |text: &str| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !fs::read_to_string(&path).is_ok_and(|log| log.contains(text)) {
+            assert!(Instant::now() < end, "{text} was not written");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    logs.stream(Severity::Info, "routine");
+    thread::sleep(Duration::from_millis(300));
+    assert!(!path.exists());
+    logs.stream(Severity::Warning, "problem");
+    wait("problem");
+    let log = fs::read_to_string(&path).unwrap();
+    assert!(log.find("routine").unwrap() < log.find("problem").unwrap());
+    logs.stream(Severity::Info, "last routine");
+    logs.flush();
+    wait("last routine");
+    for i in 0..128 {
+        logs.stream(Severity::Info, &format!("burst {i} end"));
+    }
+    wait("burst 127 end");
+}

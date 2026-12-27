@@ -23,8 +23,11 @@ done
 if [[ $ARTEMIS_FENCE_CHECKS == 1 ]]; then
     echo "Switch GPU ownership checks enabled"
 fi
+if [[ $ARTEMIS_RENDER_TRACE == 1 ]]; then
+    echo "Render trace enabled. Diagnostic build only, expect hitches"
+fi
 compile_media decoder -DARTEMIS_NVTEGRA "-DARTEMIS_FENCE_CHECKS=$ARTEMIS_FENCE_CHECKS"
-compile_media render "-DARTEMIS_FENCE_CHECKS=$ARTEMIS_FENCE_CHECKS"
+compile_media render "-DARTEMIS_FENCE_CHECKS=$ARTEMIS_FENCE_CHECKS" "-DARTEMIS_RENDER_TRACE=$ARTEMIS_RENDER_TRACE"
 "$arm-gcc" "${cflags[@]}" "${artemis_cflags[@]}" -std=gnu11 -ffunction-sections -fdata-sections \
     "-DARTEMIS_SWITCH_RUNTIME_CLOCKS=$ARTEMIS_SWITCH_RUNTIME_CLOCKS" \
     -c telemetry.c -o "$out-telemetry.o"

@@ -266,11 +266,6 @@ fn effect(
             debug.set_enabled(enabled);
             Ok(true)
         }
-        Effect::RenderTrace(enabled) => {
-            // SAFETY: libnx exposes the native renderer trace setter globally.
-            unsafe { ar_video_set_trace(enabled) };
-            Ok(true)
-        }
         Effect::Restart => Err("Restart AriaNX to apply the change".into()),
         Effect::Connect(_) | Effect::Disconnect | Effect::ReconnectNetBird => {
             library.mesh_effect(&effect)?;
@@ -545,8 +540,9 @@ fn run(args: &[u8]) -> i32 {
     let mut logging = Logging::open(&library).ok();
     let mut debug = DebugView::default();
     debug.set_enabled(library.settings.global.write_log);
-    // SAFETY: libnx exposes the native renderer trace setter globally.
-    unsafe { ar_video_set_trace(library.settings.global.render_trace) };
+    // Does nothing unless the build sets ARTEMIS_RENDER_TRACE=1.
+    // SAFETY: the native renderer exports this setter in every build.
+    unsafe { ar_video_set_trace(true) };
     let mut ui = Console::new(library);
     debug.network(update_network(&mut ui));
     if home != HOME {

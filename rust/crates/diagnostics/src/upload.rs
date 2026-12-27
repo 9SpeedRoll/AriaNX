@@ -57,7 +57,10 @@ impl Diagnostics {
         Ok(Preview {
             #[cfg(feature = "upload")]
             credential_root,
-            title: format!("Switch logs v{app_version} ({})", timestamp()),
+            title: format!(
+                "Switch logs v{app_version} ({})",
+                timestamp(std::time::SystemTime::now())
+            ),
             body,
             valid: Arc::downgrade(&token),
         })

@@ -23,7 +23,8 @@ use std::{
     time::SystemTime,
 };
 
-const CAPACITY: usize = 32;
+// Holds more than one batch interval of stream records, at most 256 KiB.
+const CAPACITY: usize = 256;
 const MESSAGE_BYTES: usize = 1024;
 
 #[derive(Clone, Copy)]
@@ -66,13 +67,14 @@ impl Severity {
     }
 }
 
-fn timestamp() -> String {
-    DateTime::<Utc>::from(SystemTime::now())
+fn timestamp(at: SystemTime) -> String {
+    DateTime::<Utc>::from(at)
         .format("%Y-%m-%d %H:%M:%S")
         .to_string()
 }
 
 struct Record {
+    at: SystemTime,
     provider: Provider,
     severity: Severity,
     message: String,
@@ -129,38 +131,47 @@ impl Diagnostics {
             self.skipped.fetch_add(1, Ordering::Relaxed);
             return false;
         }
-        let message = redact::sanitize(redact::limit(message, MESSAGE_BYTES), MESSAGE_BYTES);
+        // Redact on the worker, before anything reaches a file.
         queue.records.push_back(Record {
+            at: SystemTime::now(),
             provider,
             severity,
-            message,
+            message: redact::limit(message, MESSAGE_BYTES).to_owned(),
         });
         !std::mem::replace(&mut queue.active, true)
+    }
+
+    /// A delayed worker should drain now to avoid losing records.
+    pub fn crowded(&self) -> bool {
+        self.queue
+            .try_lock()
+            .is_ok_and(|queue| queue.records.len() >= CAPACITY / 2)
     }
 
     pub fn take_skipped(&self) -> u32 {
         self.skipped.swap(0, Ordering::Relaxed)
     }
 
-    /// Run on a worker. Keep draining after a failed append so the worker
-    /// always relinquishes ownership and the other log can still progress.
+    /// Run on a worker. Writes everything pending with one append per log.
+    /// Keep draining after a failed append so the worker always relinquishes
+    /// ownership and the other log can still progress.
     pub fn drain(&self) -> io::Result<()> {
         let mut result = Ok(());
         loop {
-            // Let clear and preview run between records even on a busy stream.
+            // Let clear and preview run between batches even on a busy stream.
             let _files = self
                 .files
                 .lock()
                 .map_err(|_| io::Error::other("log lock poisoned"))?;
-            let record = {
+            let records = {
                 let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(record) = queue.records.pop_front() else {
+                if queue.records.is_empty() {
                     queue.active = false;
                     return result;
-                };
-                record
+                }
+                std::mem::take(&mut queue.records)
             };
-            result = result.and(files::append(&self.root, record));
+            result = result.and(files::append(&self.root, &records));
         }
     }
 

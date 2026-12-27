@@ -480,11 +480,6 @@ impl<'a> SettingsPage<'a> {
                 g.show_host_web_config,
             ),
             Row::toggle(DebugView, "settings/debugging_view", g.write_log),
-            Row::new(
-                RenderTrace,
-                L("Render trace"),
-                Control::Toggle(g.render_trace),
-            ),
         ]);
         #[cfg(feature = "switch-usb-probe")]
         screen.section(Some(L("USB"))).push(
@@ -589,10 +584,6 @@ impl<'a> SettingsPage<'a> {
             (DebugView, Toggle(v)) => {
                 g.write_log = v;
                 return Ok(Effect::DebugView(v));
-            }
-            (RenderTrace, Toggle(v)) => {
-                g.render_trace = v;
-                return Ok(Effect::RenderTrace(v));
             }
             #[cfg(feature = "switch-usb-probe")]
             (UsbProbe, Activate) => return Ok(Effect::Action(field)),

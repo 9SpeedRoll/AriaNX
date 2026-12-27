@@ -82,12 +82,14 @@ fn switch_phase_lock_defaults_off_and_round_trips_outside_profiles() {
 }
 
 #[test]
-fn render_trace_is_opt_in_and_preserves_troubleshooting_settings() {
-    assert!(!GlobalSettings::default().render_trace);
-    let existing: GlobalSettings = serde_json::from_value(json!({})).unwrap();
-    assert!(!existing.render_trace);
-    let enabled: GlobalSettings = serde_json::from_value(json!({"render_trace": true})).unwrap();
-    assert!(enabled.render_trace);
+fn saved_render_trace_choice_from_older_builds_is_ignored() {
+    let saved: GlobalSettings =
+        serde_json::from_value(json!({"render_trace": true, "record_diag_logs": true})).unwrap();
+    assert!(saved.record_diag_logs);
+    assert!(serde_json::to_value(saved)
+        .unwrap()
+        .get("render_trace")
+        .is_none());
 }
 
 #[test]

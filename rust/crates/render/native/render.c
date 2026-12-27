@@ -46,6 +46,12 @@ unsigned ar_video_wait_stage(void) {
 void art_buffer_unref(AVBufferRef **ref);
 void art_retire_buffer(AVBufferRef **ref);
 
+// Crash diagnosis only. Ordinary builds contain none of it, because it writes
+// to the SD card several times per picture on the drawing thread.
+#ifndef ARTEMIS_RENDER_TRACE
+#define ARTEMIS_RENDER_TRACE 0
+#endif
+#if ARTEMIS_RENDER_TRACE
 #define TRACE_PATH "sdmc:/Artemis-render-trace.log"
 // The display owner publishes a process-lifetime sink. Worker diagnostics
 // can run during startup, including a retry after a failed file open.
@@ -86,6 +92,11 @@ void art_diag(const char *msg, size_t len) {
     if (!atomic_load_explicit(&trace_enabled, memory_order_relaxed) || !msg) return;
     trace_line_impl("diag %.*s", (int)(len > 255 ? 255 : len), msg);
 }
+#else
+#define trace_line(...) ((void)0)
+void ar_video_set_trace(bool enabled) { (void)enabled; }
+void art_diag(const char *msg, size_t len) { (void)msg; (void)len; }
+#endif
 
 typedef struct {
     float uniform[6][4];
@@ -375,7 +386,6 @@ Video *ar_video_open(uint32_t w, uint32_t h, uint32_t screen_w, uint32_t screen_
     }
     Video *v = calloc(1, sizeof(*v));
     if (!v) return NULL;
-    if (trace_enabled) trace_init();
     trace_line("open begin v=%p w=%u h=%u screen=%ux%u count=%u", v, w, h, screen_w, screen_h, count);
     DkDeviceMaker dm;
     dkDeviceMakerDefaults(&dm);

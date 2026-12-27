@@ -8,8 +8,7 @@ To show the page, turn on **Settings → General → Developer Options**, press 
 
 | Option | Where | Risk | What it does during a stream |
 |---|---|---|---|
-| **Render trace** | Developer Options | **Highest** | Writes to the SD card several times per frame, on the thread that draws the picture. Use it only to investigate a crash or a rendering fault. |
-| **Record Diagnostic Logs** | Developer Options → Logs | **High** | Writes a status line to the SD card twice a second, plus a larger group once a second. Also turns on extra packet timing. |
+| **Record Diagnostic Logs** | Developer Options → Logs | **High** | In Alpha 24 and earlier, writes a status line to the SD card twice a second, plus a larger group once a second. Later builds write [in batches](#log-batching). Also turns on extra packet timing. |
 | **Show debugging view** | Developer Options | Some | Draws a log panel over the stream and redraws it when its numbers change. **Show logs** in the stream menu is the same setting. |
 | **Debug info** | Stream menu | Some | Draws a statistics panel and redraws it when its numbers change. |
 | **Show host web config** | Developer Options | None expected | Only adds a row to the host page. |
@@ -20,7 +19,6 @@ To show the page, turn on **Settings → General → Developer Options**, press 
 
 | Option | Use it for | Still needed? |
 |---|---|---|
-| **Render trace** | Recording the exact order of renderer steps before a crash. Added on 2026-12-21 for the alpha.2 memory crashes. | **Not for normal use.** The cause is known and alpha.3 stopped those crashes. The FFmpeg bug behind them is still present but not triggered, so the trace is only useful if a similar crash returns. |
 | **Record Diagnostic Logs** | Dropped streams, network loss, slow decoding, and counts such as `imageRedraws=`. It covers the whole session, including the start of a stream, which a manual benchmark misses. | Yes, for a specific problem |
 | **Show debugging view** / **Show logs** | Reading recent status on the Switch without copying files | Occasionally |
 | **Debug info** | Checking codec, frame rate, bitrate and timing on screen | Yes, for quick checks |
@@ -28,7 +26,21 @@ To show the page, turn on **Settings → General → Developer Options**, press 
 | **Test USB display link** | Checking the USB connection to the PC, apart from a stream | Yes, for Aria Link problems |
 | **Review / Clear Diagnostic Logs** | Checking saved logs before sharing them, or deleting them | Yes, with the logs |
 
-If the Switch crashes with Render trace on, copy `sdmc:/Artemis-render-trace.log` **before reopening AriaNX**. The next launch with the trace on overwrites it. Keep the matching Atmosphère crash report too.
+## Render trace
+
+**In Alpha 24 and earlier, leave Render trace off.** It has the highest hitch risk of any option here: it writes to the SD card several times per picture, on the thread that draws. Later builds remove it from the menu, ignore the old saved choice and contain no trace code.
+
+It records the order of the steps that own GPU and decoder memory, with a timestamp for each:
+
+- Opening and closing the renderer, including each block it frees
+- Importing each decoded picture, and whether an existing import was reused
+- Releasing old imports and picture pools
+- Opening, flushing and closing the decoder, and stream resets
+- Failures along the way
+
+It does not measure latency or record picture content. It was added on 2026-12-21 for the alpha.2 memory crashes. The cause is known and alpha.3 stopped them. The FFmpeg bug behind them is still present but not triggered, so the trace is only useful if a similar crash returns.
+
+For that, make a test build with `ARTEMIS_RENDER_TRACE=1`. It traces from launch. After a crash, copy `sdmc:/Artemis-render-trace.log` **before reopening AriaNX**, because the next launch overwrites it. Keep the matching Atmosphère crash report too.
 
 ## What we measured
 
@@ -36,10 +48,22 @@ Only Record Diagnostic Logs has hardware evidence. In one Alpha 24 Wi-Fi run wit
 
 The other ratings come from reading the code. Nobody has measured their cost on a Switch yet.
 
+## Log batching
+
+Log writes have always run on a background thread, so the stream never waits for one. That thread still shares the CPU and the SD card service with the stream. Alpha 24 and earlier also open and close the file for every line.
+
+Builds after Alpha 24 keep routine lines in memory and write them together:
+
+- Every 10 seconds, when the stream ends, or when half of the 256 slots are full
+- At once for warnings and errors, or when the display loop has been stuck for a second
+- Before you review logs, and when you exit the app
+
+A crash can lose up to the last 10 seconds of routine lines. Redaction also moved to the background thread. Building each line and the extra packet timing still run during the stream. **Whether this removes the hitches has not been tested on a Switch.**
+
 ## When you need a log
 
 1. Turn on **Record Diagnostic Logs** before starting the stream. Leave the other options off.
 2. Reproduce the problem, then exit the stream.
 3. Turn it off again.
 
-Do not compare hitch counts from a logged run with an unlogged one. Benchmarks save their own timing data and do not need the log. Logs are saved as `stream_diag.log` and `stream_diag.log.1` in `sdmc:/switch/AriaNX/`. Render trace writes `sdmc:/Artemis-render-trace.log`.
+Do not compare hitch counts from a logged run with an unlogged one. Benchmarks save their own timing data and do not need the log. Logs are saved as `stream_diag.log` and `stream_diag.log.1` in `sdmc:/switch/AriaNX/`.

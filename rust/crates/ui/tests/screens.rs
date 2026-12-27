@@ -221,13 +221,8 @@ fn global_tabs_match_switch_defaults() {
         ]
     );
     let developer = page(Page::Developer);
-    // RenderTrace is Switch-only renderer instrumentation. It is not part of
-    // the desktop baseline, so allow its presence without requiring it here.
     assert_eq!(
-        fields(&developer)
-            .into_iter()
-            .filter(|field| *field != Field::RenderTrace)
-            .collect::<Vec<_>>(),
+        fields(&developer),
         [
             ShowWebConfig,
             DebugView,
@@ -414,7 +409,7 @@ fn developer_switches_are_opt_in() {
     let mut settings = Settings::default();
     let page = SettingsPage::new(&mut settings, Page::Developer, Capabilities::default());
     let screen = page.screen();
-    for field in [ShowWebConfig, DebugView, RenderTrace, RecordLogs] {
+    for field in [ShowWebConfig, DebugView, RecordLogs] {
         assert!(matches!(
             screen.row(field).unwrap().control,
             Control::Toggle(false)

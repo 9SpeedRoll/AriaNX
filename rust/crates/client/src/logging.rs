@@ -11,10 +11,11 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
         Arc,
     },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
@@ -24,8 +25,15 @@ pub use review::{LogFile, Review};
 #[cfg(test)]
 mod tests;
 
+/// SD card writes can disturb a stream on Switch. Write routine records in
+/// batches. A crash can lose up to this much of the log.
+const BATCH: Duration = Duration::from_secs(10);
+
 enum Job {
+    /// Records are waiting. Write them within BATCH.
     Drain,
+    /// Write everything now.
+    Flush,
     Review(String, Sender<io::Result<Review>>),
     Clear(Sender<io::Result<()>>),
     #[cfg(all(feature = "switch-tls", any(test, target_os = "horizon")))]
@@ -154,16 +162,48 @@ pub struct Logging {
     worker: Option<JoinHandle<()>>,
 }
 
+/// Queue a record without file I/O. Problems are written at once, because the
+/// app may not survive them.
+fn post(
+    logs: &Diagnostics,
+    jobs: &Sender<Job>,
+    provider: Provider,
+    severity: Severity,
+    message: &str,
+) -> Result<(), mpsc::SendError<Job>> {
+    if logs.submit(provider, severity, message) {
+        jobs.send(Job::Drain)?;
+    }
+    if !matches!(severity, Severity::Info) || logs.crowded() {
+        jobs.send(Job::Flush)?;
+    }
+    Ok(())
+}
+
 fn worker(logs: Arc<Diagnostics>, jobs: Receiver<Job>, failed: Arc<AtomicBool>) {
     #[cfg(all(feature = "switch-tls", any(test, target_os = "horizon")))]
     let mut publisher = artemis_diagnostics::Publisher::default();
-    while let Ok(job) = jobs.recv() {
+    let mut due: Option<Instant> = None;
+    loop {
+        let job = match due {
+            None => jobs.recv().unwrap_or(Job::Stop),
+            Some(at) => match jobs.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(job) => job,
+                Err(RecvTimeoutError::Timeout) => Job::Flush,
+                Err(RecvTimeoutError::Disconnected) => Job::Stop,
+            },
+        };
+        if matches!(job, Job::Drain) {
+            due.get_or_insert_with(|| Instant::now() + BATCH);
+            continue;
+        }
+        // Reviews, clears and shutdown must observe all preceding records.
+        due = None;
+        if logs.drain().is_err() {
+            failed.store(true, Ordering::Release);
+        }
         match job {
-            Job::Drain => {
-                if logs.drain().is_err() {
-                    failed.store(true, Ordering::Release);
-                }
-            }
+            Job::Drain | Job::Flush => {}
             Job::Review(version, reply) => {
                 let _ = reply.send(logs.preview(&version).map(Review::new));
             }
@@ -233,10 +273,15 @@ impl Logging {
 
     /// Use fixed messages or counters, never user input, raw errors or URLs.
     pub fn record(&self, provider: Provider, severity: Severity, message: &str) {
-        if self.enabled
-            && self.logs.submit(provider, severity, message)
-            && self.jobs.send(Job::Drain).is_err()
-        {
+        if self.enabled && post(&self.logs, &self.jobs, provider, severity, message).is_err() {
+            self.failed.store(true, Ordering::Release);
+        }
+    }
+
+    /// Write pending records on the worker. Call when a stream ends.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn flush(&self) {
+        if self.jobs.send(Job::Flush).is_err() {
             self.failed.store(true, Ordering::Release);
         }
     }

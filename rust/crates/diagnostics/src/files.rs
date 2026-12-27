@@ -1,4 +1,4 @@
-use super::{timestamp, Provider, Record};
+use super::{redact, timestamp, Provider, Record, MESSAGE_BYTES};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
@@ -72,31 +72,49 @@ fn remove(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn append(root: &Path, record: Record) -> io::Result<()> {
-    let name = match record.provider {
-        Provider::Stream => STREAM,
-        _ => VPN,
-    };
-    let line = format!(
-        "[{}] [{}] [{}] {}\n",
-        timestamp(),
-        record.severity.label(),
-        record.provider.label(),
-        record.message
-    );
+pub(super) fn append<'a>(
+    root: &Path,
+    records: impl IntoIterator<Item = &'a Record>,
+) -> io::Result<()> {
+    let (mut stream, mut vpn) = (String::new(), String::new());
+    for record in records {
+        let text = match record.provider {
+            Provider::Stream => &mut stream,
+            _ => &mut vpn,
+        };
+        *text += &format!(
+            "[{}] [{}] [{}] {}\n",
+            timestamp(record.at),
+            record.severity.label(),
+            record.provider.label(),
+            redact::sanitize(&record.message, MESSAGE_BYTES)
+        );
+    }
+    let mut result = Ok(());
+    for (name, text) in [(STREAM, stream), (VPN, vpn)] {
+        if !text.is_empty() {
+            result = result.and(append_text(root, name, &text));
+        }
+    }
+    result
+}
+
+fn append_text(root: &Path, name: &str, text: &str) -> io::Result<()> {
     check_directory(root)?;
     fs::create_dir_all(root)?;
     let path = root.join(name);
-    if file_size(&path)?.unwrap_or_default() > MAX_LOG_BYTES - line.len() as u64 {
+    if file_size(&path)?.unwrap_or_default() + text.len() as u64 > MAX_LOG_BYTES {
         let backup = root.join(format!("{name}.1"));
-        remove(&backup)?;
-        fs::rename(&path, backup)?;
+        if file_size(&path)?.is_some() {
+            remove(&backup)?;
+            fs::rename(&path, backup)?;
+        }
     }
     OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)?
-        .write_all(line.as_bytes())
+        .write_all(text.as_bytes())
 }
 
 pub(super) fn clear(root: &Path) -> io::Result<()> {
@@ -131,8 +149,5 @@ pub(super) fn tail(root: &Path, name: &str, limit: usize) -> io::Result<String> 
     } else {
         return Ok("(truncated)".into());
     };
-    Ok(super::redact::sanitize(
-        &String::from_utf8_lossy(slice),
-        limit,
-    ))
+    Ok(redact::sanitize(&String::from_utf8_lossy(slice), limit))
 }

@@ -100,7 +100,6 @@ pub enum Field {
     ShowWebConfig,
     ShowPerformance,
     DebugView,
-    RenderTrace,
     RecordLogs,
     #[cfg(feature = "switch-usb-probe")]
     UsbProbe,
@@ -373,7 +372,6 @@ pub enum Effect {
     SwapAb(bool),
     SwapXy(bool),
     DebugView(bool),
-    RenderTrace(bool),
     PacketPrompt {
         current: i32,
     },
