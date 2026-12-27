@@ -70,6 +70,8 @@ pub struct Player {
     pub(crate) owner: crate::telemetry::owner::Owner,
     options: Options,
     active: Option<ActiveDecoder>,
+    #[cfg(test)]
+    decoder_open_attempts: usize,
     failed: bool,
 }
 
@@ -85,6 +87,8 @@ impl Player {
             receiver,
             options,
             active: None,
+            #[cfg(test)]
+            decoder_open_attempts: 0,
             failed: false,
         }
     }
@@ -267,6 +271,10 @@ impl Player {
                 self.options.threads,
                 self.options.low_delay
             );
+            #[cfg(test)]
+            {
+                self.decoder_open_attempts += 1;
+            }
             self.active = Some(ActiveDecoder {
                 decoder: Decoder::open_shared(open_config, self.options.device)?,
                 config,
@@ -355,4 +363,73 @@ fn same_stream(a: &Config, b: &Config) -> bool {
         && a.height == b.height
         && a.fps == b.fps
         && a.queue_depth == b.queue_depth
+}
+
+#[cfg(all(test, not(target_os = "horizon")))]
+mod tests {
+    use super::*;
+    use artemis_decoder::{Format, Platform};
+
+    const H264: u32 = Format::H264 as u32;
+    const VIDEO: &[u8] = include_bytes!("../../decoder/tests/data/test.h264");
+
+    #[test]
+    fn compatible_resyncs_reuse_one_decoder_and_changed_setup_is_terminal() {
+        for (codec, width, height, fps) in [
+            (Format::Hevc as u32, 32, 24, 60),
+            (H264, 64, 24, 60),
+            (H264, 32, 48, 60),
+            (H264, 32, 24, 30),
+        ] {
+            let (tx, rx) = crate::channel(2).unwrap();
+            let mut player = Player::new(
+                rx,
+                Options {
+                    threads: 1,
+                    low_delay: false,
+                    ..Default::default()
+                },
+            );
+            let setup = |codec, width, height, fps| {
+                assert!(tx.configure_for(Platform::Switch, codec, width, height, fps));
+                tx.begin();
+            };
+            // A missing Switch frame rate normalizes to 60 fps. Exercise both
+            // IDR recovery and a compatible setup with an explicit frame rate.
+            setup(H264, 32, 24, 0);
+            for n in 0..5 {
+                if n == 3 {
+                    tx.halt();
+                    setup(H264, 32, 24, 60);
+                } else if n != 0 {
+                    player.request_idr();
+                }
+                assert!(!player.is_live());
+                let pts = n as u64 * 100;
+                assert!(tx.enqueue(2 * n, true, pts, [&VIDEO[..486]].into_iter()));
+                assert!(tx.enqueue(2 * n + 1, false, pts + 2, [&VIDEO[486..575]].into_iter()));
+                // The second picture remains buffered until the next reset.
+                let mut frames = player.pump_frames().unwrap().unwrap();
+                frames.extend(player.pump_frames().unwrap().unwrap());
+                assert_eq!(frames.len(), 1);
+                assert_eq!(frames[0].pts(), Some(pts as i64));
+                assert!(player.is_live());
+                assert_eq!(player.decoder_open_attempts, 1);
+            }
+
+            // The setup must be rejected before decoding any packet bytes.
+            setup(codec, width, height, fps);
+            assert!(tx.enqueue(10, true, 500, [&VIDEO[..486]].into_iter()));
+            assert!(matches!(player.pump_frames(), Err(Error::InvalidConfig)));
+            assert!(!player.is_live());
+            setup(H264, 32, 24, 60);
+            assert!(tx.enqueue(11, true, 600, [&VIDEO[..486]].into_iter()));
+            assert!(matches!(
+                player.pump_frames(),
+                Err(Error::DecoderUnavailable)
+            ));
+            assert!(player.backend().is_some());
+            assert_eq!(player.decoder_open_attempts, 1);
+        }
+    }
 }

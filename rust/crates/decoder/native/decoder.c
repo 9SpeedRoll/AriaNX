@@ -57,6 +57,30 @@ static Mutex codec_mutex;
 static void codec_lock(void) { mutexLock(&codec_mutex); }
 static void codec_unlock(void) { mutexUnlock(&codec_mutex); }
 
+// Only one NVTEGRA device may be live in the streaming client. A retained
+// frame or renderer pool can still own the device after the codec closes.
+// Keep our own reference until all those users have finished. Access only
+// under codec_mutex, including the final unref and the next device create.
+static Decoder *nvtegra_owner;
+static AVBufferRef *nvtegra_device;
+
+static void release_idle_device(void) {
+    if (!nvtegra_owner && nvtegra_device && av_buffer_get_ref_count(nvtegra_device) == 1)
+        av_buffer_unref(&nvtegra_device);
+}
+
+static int open_nvtegra_device(Decoder *d) {
+    release_idle_device();
+    if (nvtegra_device) return AVERROR(EBUSY);
+    int ret = av_hwdevice_ctx_create(&d->ctx->hw_device_ctx, AV_HWDEVICE_TYPE_NVTEGRA,
+                                     NULL, NULL, 0);
+    if (ret < 0) return ret;
+    nvtegra_device = av_buffer_ref(d->ctx->hw_device_ctx);
+    if (!nvtegra_device) return AVERROR(ENOMEM); // decoder_destroy releases the original
+    nvtegra_owner = d;
+    return 0;
+}
+
 // A hardware send can hold codec_mutex through the NVDEC wait. Accept at
 // most one release of each kind during that call. NULL is closed, &open_slot
 // is available, any other value is an owned reference. Closing and taking
@@ -87,6 +111,7 @@ void art_buffer_unref(AVBufferRef **ref) {
     if (!*ref) return;
     codec_lock();
     av_buffer_unref(ref);
+    release_idle_device();
     codec_unlock();
 }
 
@@ -115,6 +140,9 @@ void art_frame_free(AVFrame **frame) {
 #endif
     codec_lock();
     av_frame_free(frame);
+#ifdef ARTEMIS_NVTEGRA
+    release_idle_device();
+#endif
     codec_unlock();
 }
 
@@ -125,6 +153,12 @@ static void decoder_destroy(Decoder *d) {
     av_frame_free(&d->spare);
 #endif
     avcodec_free_context(&d->ctx);
+#ifdef ARTEMIS_NVTEGRA
+    if (nvtegra_owner == d) {
+        nvtegra_owner = NULL;
+        release_idle_device();
+    }
+#endif
     av_packet_free(&d->packet);
     av_free(d);
 }
@@ -228,6 +262,9 @@ static int setup_device(Decoder *d, const AVCodec *codec, const char *name, void
     }
     d->ctx->opaque = d;
     d->ctx->get_format = select_format;
+#ifdef ARTEMIS_NVTEGRA
+    if (type == AV_HWDEVICE_TYPE_NVTEGRA) return open_nvtegra_device(d);
+#endif
 #ifdef _WIN32
     if (shared) return share_device(&d->ctx->hw_device_ctx, shared);
 #else
