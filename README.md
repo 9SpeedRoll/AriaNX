@@ -62,7 +62,7 @@ Use the D-pad or stick to move, **A** to select and **B** to go back with defaul
 
 In **Settings → Performance**, turn on **Show FPS and latency** to see the transport round trip and host processing time separately. Choose **FPS position** to move the badge. Enable **Show Performance tab** for live graphs and benchmarks in the stream menu.
 
-**Developer Options** starts hidden. Enable it under **Settings → General**, press **+** to save and reopen Settings. Aria Link and Mesh Network remain available in the sidebar.
+**Developer Options** starts hidden. Enable it under **Settings → General**, press **+** to save and reopen Settings. Some of these options can cause hitches. See [which ones to leave off](rust/docs/developer-options.md). Aria Link and Mesh Network remain available in the sidebar.
 
 ## Choose a stream profile
 
