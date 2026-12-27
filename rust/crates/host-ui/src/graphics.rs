@@ -656,6 +656,13 @@ impl Browser {
                 |tabs| tabs.items().count(),
             );
             if index < count {
+                if self.sidebar_focus.is_none() {
+                    let active = self.main_tabs.map_or_else(
+                        || usize::from(self.page == Page::HostSettings),
+                        |tabs| tabs.active(self),
+                    );
+                    self.sidebar_focus = Some(active.clamp(index.saturating_sub(6), index));
+                }
                 self.sidebar_bottom = Some(index);
             }
             return None;

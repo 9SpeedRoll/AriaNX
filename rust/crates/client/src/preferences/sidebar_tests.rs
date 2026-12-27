@@ -221,7 +221,7 @@ fn sidebar_swipes_scroll_hosts_without_selecting_or_editing_settings() {
         assert_eq!(sidebar.route(swipe, &page, ui.library_mut()), None);
         page = sidebar.display(&menu);
         assert_eq!(page.tab, initial);
-        assert_eq!(page.tab_focus, None);
+        assert!(page.tab_focus.is_some());
         assert_eq!(sidebar.destination, None);
     }
     assert_eq!(touch.sample(&mut page, Some((120, 140))), None);

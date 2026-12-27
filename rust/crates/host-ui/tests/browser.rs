@@ -266,7 +266,7 @@ fn switch_root_swipes_reveal_all_tabs_without_activating_them() {
         assert_eq!((ui.host_index(), ui.page()), (0, Page::HostOptions));
         *page = ui.display(m, "");
         assert_eq!(page.tab, 0);
-        assert_eq!(page.tab_focus, None);
+        assert!(page.tab_focus.is_some());
     };
     for _ in 0..5 {
         swipe(&mut page, 590, 125);

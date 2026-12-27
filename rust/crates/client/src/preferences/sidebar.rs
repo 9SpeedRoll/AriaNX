@@ -106,6 +106,8 @@ impl Sidebar {
         let index = match action {
             Action::ScrollTabs(i) => {
                 if i < self.tabs.len() {
+                    self.focus
+                        .get_or_insert(page.tab.clamp(i.saturating_sub(6), i));
                     self.bottom = Some(i);
                 }
                 return None;
