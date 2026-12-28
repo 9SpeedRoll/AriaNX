@@ -141,7 +141,7 @@ impl<'a> SettingsPage<'a> {
             Control::Text {
                 current: g.pairing_name.clone(),
                 limit: 32,
-                hint: Some(Frontend("Shown on the host when you pair")),
+                hint: Some(Frontend("Automatic if unset. Shown when you pair.")),
             },
         ));
         screen.section(None).push(Row::new(

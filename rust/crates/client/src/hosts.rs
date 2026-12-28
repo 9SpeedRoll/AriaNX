@@ -65,7 +65,14 @@ fn check_bindings(hosts: &HostLibrary, host: &Host) -> Result<()> {
 
 impl Library {
     pub fn open(home: impl AsRef<Path>) -> Result<Self> {
-        let home = home.as_ref().to_owned();
+        Self::open_with_name(home.as_ref(), crate::pair::default_pairing_name)
+    }
+
+    fn open_with_name(
+        home: &Path,
+        default_name: impl FnOnce(&Path) -> Result<String>,
+    ) -> Result<Self> {
+        let home = home.to_owned();
         // This loader can recover credentials or publish default profiles.
         // A legacy directory is only ever a source for the read-only importer.
         #[cfg(target_os = "horizon")]
@@ -85,7 +92,9 @@ impl Library {
         }
         let mut settings = Settings::load(&home)?;
         if settings.global.pairing_name.is_empty() {
-            settings.global.pairing_name = crate::pair::default_pairing_name(&home)?;
+            // A missing display name must never lock users out of saved hosts.
+            // Pairing can use its identity fallback and startup retries next time.
+            settings.global.pairing_name = default_name(&home).unwrap_or_default();
         }
         // The legacy flag describes a running session, never consent to start.
         settings.global.wireguard_enabled = false;
@@ -1395,6 +1404,34 @@ mod tests {
         ] {
             assert!(!switch_home(Path::new(path)), "{path}");
         }
+    }
+
+    #[test]
+    fn pairing_name_failure_keeps_existing_hosts_accessible() {
+        let home = std::env::temp_dir().join(format!("aria-name-failure-{}", std::process::id()));
+        let fail = |_: &Path| -> Result<String> { Err("Random source unavailable".into()) };
+        let mut library = Library::open_with_name(&home, fail).unwrap();
+        let index = library
+            .remember(Host {
+                hostname: "Studio".into(),
+                address: "pc.local".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let reopened = Library::open_with_name(&home, fail).unwrap();
+        assert_eq!(reopened.target(index).unwrap().host.hostname, "Studio");
+        assert!(reopened.settings.global.pairing_name.is_empty());
+        let recovered = Library::open(&home).unwrap();
+        assert!(recovered
+            .settings
+            .global
+            .pairing_name
+            .starts_with("AriaNX-"));
+        assert_eq!(
+            recovered.target(index).unwrap().dir,
+            reopened.target(index).unwrap().dir
+        );
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[cfg(feature = "switch-usb-probe")]
