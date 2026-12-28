@@ -3380,3 +3380,54 @@ fn full_layout_shortcuts_release_all_tapped_modifiers() {
         }
     }
 }
+
+#[test]
+fn desktop_brush_waits_for_distance_not_time_and_chords_cancel_clicks() {
+    for count in [3, 4] {
+        let mut r = gesture_keyboard(count);
+        let mut sample = key_touch(0, 0);
+        sample.touches[0].y = 30;
+        r.pad.1.set(sample);
+        r.frame([]);
+        sample.touches[0].y += 12;
+        r.pad.1.set(sample);
+        r.frame([]);
+        assert!(!r
+            .sink
+            .packets
+            .borrow()
+            .iter()
+            .any(|p| matches!(p, Input::MouseButton { .. })));
+        for n in 2..=count {
+            sample.touch_count = n as _;
+            sample.touches[n as usize - 1] = artemis_pad::Finger {
+                id: n as u32 + 5,
+                x: n as u32 * 100,
+                y: 30,
+            };
+            r.pad.1.set(sample);
+            r.frame([]);
+        }
+        r.pad.1.set(Peripherals::default());
+        r.frame([]);
+        assert!(!r.menu.visible());
+        assert!(!r
+            .sink
+            .packets
+            .borrow()
+            .iter()
+            .any(|p| matches!(p, Input::MouseButton { .. })));
+    }
+    let mut r = touch_keyboard();
+    let mut sample = key_touch(0, 0);
+    sample.touches[0].y = 30;
+    r.pad.1.set(sample);
+    r.frame([]);
+    sample.touches[0].x += 13;
+    r.pad.1.set(sample);
+    r.frame([]);
+    assert!(r.sink.packets.borrow().contains(&Input::MouseButton {
+        button: 1,
+        pressed: true
+    }));
+}

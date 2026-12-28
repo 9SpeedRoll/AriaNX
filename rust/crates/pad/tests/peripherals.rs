@@ -455,7 +455,7 @@ fn natural_pan_obeys_overlay_and_physical_mouse_boundaries() {
 }
 
 #[test]
-fn gaming_trackpad_keeps_each_pan_and_native_touch_keeps_each_contact() {
+fn gaming_trackpad_keeps_each_pan_and_native_touch_sends_crossing_sample() {
     let x = |v| finger(1, v, 360);
     for mode in [PointerMode::TrackpadGaming, PointerMode::MultiTouch] {
         let mut opts = FrameOptions::default();
@@ -478,17 +478,14 @@ fn gaming_trackpad_keeps_each_pan_and_native_touch_keeps_each_contact() {
                     },
                     Input::Touch {
                         phase: TouchPhase::Move,
-                        ..
-                    },
-                    Input::Touch {
-                        phase: TouchPhase::Move,
+                        contact,
                         ..
                     },
                     Input::Touch {
                         phase: TouchPhase::Up,
                         ..
                     },
-                ]
+                ] if contact.x == 340. / 1280.
             ));
         }
     }
@@ -1331,4 +1328,53 @@ fn captured_stick_overrides_then_restores_physical_and_uncaptured_finger_is_forw
     assert!(
         matches!(submit(&mut p,&opts).0.as_slice(),[Input::Controller(c)] if c.left[0]==-32767)
     );
+}
+
+#[test]
+fn touchscreen_brush_preserves_down_and_up_at_the_origin() {
+    for native_touch in [true, false] {
+        for size in [[1280, 720], [1920, 1080]] {
+            let mut opts = native();
+            opts.touch.native_touch = native_touch;
+            opts.touch.size = size;
+            let mut p = Pads::new(Fake::default());
+            touch(&mut p, &[finger(7, 640, 360)]);
+            let down = submit_at(&mut p, &opts, 0).0;
+            for dx in [1, 4, 8, 9, 12] {
+                touch(&mut p, &[finger(7, 640 + dx, 360)]);
+                assert!(submit_at(&mut p, &opts, dx as u64).0.is_empty());
+            }
+            touch(&mut p, &[]);
+            let up = submit_at(&mut p, &opts, 13).0;
+            if native_touch {
+                assert!(
+                    matches!(down.as_slice(), [Input::Touch{phase:TouchPhase::Down,contact,..}] if contact.x==0.5)
+                );
+                assert!(
+                    matches!(up.as_slice(), [Input::Touch{phase:TouchPhase::Up,contact,..}] if contact.x==0.5)
+                );
+            } else {
+                assert_eq!(down[1], mouse(1, true));
+                assert_eq!(up[0], down[0]);
+                assert_eq!(up[1], mouse(1, false));
+            }
+            // No timer. The very next sample can start a drag. Once moving,
+            // a return inside the initial tolerance is still a real move.
+            touch(&mut p, &[finger(7, 640, 360)]);
+            assert_eq!(submit_at(&mut p, &opts, 14).0, down);
+            for dy in [13, 1] {
+                touch(&mut p, &[finger(7, 640, 360 + dy)]);
+                let moved = submit_at(&mut p, &opts, 14).0;
+                if native_touch {
+                    assert!(
+                        matches!(moved.as_slice(),[Input::Touch{phase:TouchPhase::Move,contact,..}] if contact.y==(360+dy) as f32/720.)
+                    );
+                } else {
+                    assert!(
+                        matches!(moved.as_slice(),[Input::MousePosition{y,..}] if *y>size[1]/2)
+                    );
+                }
+            }
+        }
+    }
 }

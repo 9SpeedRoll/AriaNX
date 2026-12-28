@@ -304,7 +304,10 @@ impl KeyboardView {
         if let Some(d) = &mut self.desktop {
             if let Some(f) = fingers.iter().find(|f| f.id == d.id) {
                 let xy = [f.x, f.y];
-                if !d.dragging && (f.x.abs_diff(d.origin[0]) > 8 || f.y.abs_diff(d.origin[1]) > 8) {
+                if !d.dragging
+                    && f.x.abs_diff(d.origin[0]).max(f.y.abs_diff(d.origin[1]))
+                        > artemis_input::TOUCH_SLOP_PX
+                {
                     self.pointer = Some(Pointer::Start(d.origin, xy));
                     d.dragging = true;
                 } else if d.dragging {

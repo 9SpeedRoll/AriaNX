@@ -141,7 +141,12 @@ impl Default for TouchContext {
     }
 }
 
+/// Initial tolerance per axis in 1280x720 touch-panel pixels. Once crossed,
+/// every move is forwarded, including a return to the original position.
+pub const TOUCH_SLOP_PX: u32 = 12;
+
 struct Finger {
+    tap_origin: Option<[f32; 2]>,
     start: [f32; 2],
     current: [f32; 2],
 }
@@ -199,10 +204,32 @@ impl Touch {
         send: &mut impl FnMut(Event) -> bool,
     ) -> bool {
         let id = c.id;
-        let mapped = c
+        let mut mapped = c
             .mapped
             .filter(|p| p.iter().all(|v| (0.0..=1.0).contains(v)));
         let multi = ctx.pointer.mode == PointerMode::MultiTouch;
+        // Keep down immediate and anchor a brushed tap's up to the same
+        // mapped point. Never filter cancellation or a move into a black bar.
+        if multi && mapped.is_some() && matches!(c.phase, TouchPhase::Move | TouchPhase::Up) {
+            if let Some(f) = self.fingers.get_mut(&id) {
+                if let Some(origin) = f.tap_origin {
+                    // Convert screen displacement back to panel coordinates,
+                    // independent of output resolution, zoom and rotation.
+                    let delta = |axis: usize, extent: f32| {
+                        ((c.position[axis] - f.start[axis]).abs() * extent
+                            / f32::from(ctx.size[axis].max(1)))
+                        .round() as u32
+                    };
+                    if delta(0, 1280.) > TOUCH_SLOP_PX || delta(1, 720.) > TOUCH_SLOP_PX {
+                        f.tap_origin = None;
+                    } else if c.phase == TouchPhase::Move {
+                        return true;
+                    } else {
+                        mapped = Some(origin);
+                    }
+                }
+            }
+        }
         if multi && ctx.native_touch {
             let active = self.sent.contains(&id);
             if !active && c.phase != TouchPhase::Down {
@@ -361,6 +388,7 @@ impl Input {
             t.fingers.insert(
                 id,
                 Finger {
+                    tap_origin: c.mapped,
                     start: c.position,
                     current: c.position,
                 },
