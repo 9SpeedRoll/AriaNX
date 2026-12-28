@@ -60,7 +60,9 @@ Use the D-pad or stick to move, **A** to select and **B** to go back with defaul
 
 **Aria Dark** is the new default. Open **Settings → General → Theme** to preview **Aria Light**, **Pink**, **Switch Light** or **Switch Dark**. Press **+** to save. Upgrading keeps your saved theme, including Borealis Grey under its new name, Switch Light.
 
-In **Settings → Performance**, turn on **Show FPS and latency** to see the transport round trip and host processing time separately. Choose **FPS position** to move the badge. Enable **Show Performance tab** for live graphs and benchmarks in the stream menu.
+For live graphs and benchmarks, enable **Settings → Performance → Performance overlay → Show Performance tab** and press **+** to save. During a stream, open the stream menu and select **Performance**. The tab is off by default and works with Developer Options off.
+
+In the same settings section, turn on **Show FPS and latency** to see the transport round trip and host processing time separately. Choose **FPS position** to move the badge.
 
 **Developer Options** starts hidden. Enable it under **Settings → General**, press **+** to save and reopen Settings. Some of these options can cause hitches. See [which ones to leave off](rust/docs/developer-options.md). Aria Link and Mesh Network remain available in the sidebar.
 
