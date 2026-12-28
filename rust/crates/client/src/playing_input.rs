@@ -27,6 +27,8 @@ pub const BUTTONS: [Button; 17] = {
     ]
 };
 
+const QUIT_CHORD: [Button; 4] = [Button::Lb, Button::Rb, Button::Start, Button::Back];
+
 fn button(id: i32) -> Option<Button> {
     BUTTONS.get(usize::try_from(id).ok()?).copied()
 }
@@ -259,6 +261,7 @@ impl<B: Backend> PlayingInput<B> {
     pub fn set_chords(&mut self, guide: &[i32], mouse: &[i32], hold_seconds: i32) {
         let guide = binding(guide);
         let mouse = chord(mouse, hold_seconds);
+        self.pads.local_chords = [self.overlay.buttons, mouse.buttons, QUIT_CHORD.into()];
         if guide == self.pads.mapping.guide
             && mouse.buttons == self.mouse.buttons
             && mouse.hold_seconds == self.mouse.hold_seconds
@@ -319,7 +322,7 @@ impl<B: Backend> PlayingInput<B> {
                 };
             }
             let b = sample.pad.buttons;
-            result.quit |= b.matches([Button::Lb, Button::Rb, Button::Start, Button::Back].into());
+            result.quit |= b.matches(QUIT_CHORD.into());
             let opened = player
                 .menu
                 .update(b, self.overlay, self.mouse, false, now_ms);

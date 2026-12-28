@@ -3165,7 +3165,7 @@ fn tap_desktop_then_dismiss_above_keys() {
     for i in 0..3 {
         sample.touch_count = i + 1;
         sample.touches[i as usize] = key_touch(0, i as usize).touches[0];
-        sample.touches[i as usize].id = i as u32;
+        sample.touches[i as usize].id = i;
         sample.touches[i as usize].y = 30;
         r.pad.1.set(sample);
         r.frame([]);
@@ -3250,8 +3250,12 @@ fn key_down_is_immediate_and_only_desktop_chords_dismiss() {
         r.frame([]);
         assert_eq!(key_packets(&r), [(81, true)]);
         sample.touch_count = count as _;
-        for i in 1..count as usize {
-            sample.touches[i] = artemis_pad::Finger {
+        for (i, finger) in sample.touches[..count as usize]
+            .iter_mut()
+            .enumerate()
+            .skip(1)
+        {
+            *finger = artemis_pad::Finger {
                 id: i as u32 + 10,
                 x: 100 * i as u32,
                 y: 30,

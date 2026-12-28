@@ -25,12 +25,11 @@ enum {
     HidNpadStyleTag_NpadFullKey = 1, HidNpadStyleTag_NpadHandheld = 2,
     HidNpadStyleTag_NpadJoyDual = 4, HidNpadStyleTag_NpadJoyLeft = 8,
     HidNpadStyleTag_NpadJoyRight = 16, HidNpadStyleSet_NpadStandard = 31,
-    HidNpadAttribute_IsLeftConnected = 4, HidNpadAttribute_IsRightConnected = 16,
+    HidNpadAttribute_IsConnected = 1, HidNpadAttribute_IsLeftConnected = 4, HidNpadAttribute_IsRightConnected = 16,
     HidSixAxisSensorAttribute_IsConnected = 1, HidMouseAttribute_IsConnected = 2,
     HidTouchAttribute_End = 2, AppletOperationMode_Handheld = 0
 };
 
-typedef u32 PadState;
 typedef struct { u32 style, attrs; u64 buttons; } Physical;
 typedef struct { s32 x, y; } HidAnalogStickState;
 typedef struct { u8 battery_level; bool is_powered, is_charging; } HidPowerInfo;
@@ -45,13 +44,30 @@ static Result hidSetSupportedNpadIdType(const HidNpadIdType *ids, s32 count) {
     supported = count;
     return 0;
 }
-#define padInitialize(pad, id) (*(pad) = (id))
-#define padUpdate(pad) ((void)(pad))
-#define padGetStyleSet(pad) physical[*(pad)].style
-#define padIsConnected(pad) (physical[*(pad)].style != 0)
-#define padGetAttributes(pad) physical[*(pad)].attrs
-#define padGetButtons(pad) physical[*(pad)].buttons
-#define padGetStickPos(pad, side) ((HidAnalogStickState){0})
+typedef struct {
+    u64 sampling_number, buttons;
+    HidAnalogStickState analog_stick_l, analog_stick_r;
+    u32 attributes, reserved;
+} HidNpadCommonState;
+static HidNpadCommonState pad_ring[17];
+static size_t pad_samples;
+#define hidGetNpadStyleSet(id) physical[id].style
+static size_t read_pad(u32 id, HidNpadCommonState *out, size_t n) {
+    if (!physical[id].style) return 0;
+    if (pad_samples && id == HidNpadIdType_No1) {
+        if (n > pad_samples) n = pad_samples;
+        memcpy(out, pad_ring, n * sizeof(*out));
+        return n;
+    }
+    *out = (HidNpadCommonState){ .attributes = physical[id].attrs | HidNpadAttribute_IsConnected,
+                                 .buttons = physical[id].buttons };
+    return 1;
+}
+#define hidGetNpadStatesFullKey read_pad
+#define hidGetNpadStatesHandheld read_pad
+#define hidGetNpadStatesJoyDual read_pad
+#define hidGetNpadStatesJoyLeft read_pad
+#define hidGetNpadStatesJoyRight read_pad
 #define hidGetNpadPowerInfoSplit(id, a, b) ((void)(id))
 #define hidGetNpadPowerInfoSingle(id, a) ((void)(id))
 

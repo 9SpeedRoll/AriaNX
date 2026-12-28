@@ -103,9 +103,32 @@ int main(void) {
     CHECK(unicodeDrain(SETTLING, 0, 5) == 0);
     CHECK(unicodeDrain(BETWEEN_POINTS, 1, 50) == 0);
     CHECK(unicodeDrain(AFTER_TEXT, 2, 50) == 0);
+    // Switch ZL/ZR travel as trigger values, even for digital presses.
+    // Leave the sender asleep across a complete tap on each side.
+    for (int side = 0; side < 2; side++) {
+        begin();
+        CHECK(LiSendMultiControllerEvent(0, 1, 0, side ? 0 : 255, side ? 255 : 0,
+                                         0, 0, 0, 0) == LBQ_SUCCESS);
+        first = currentQueuedControllerPacket[0];
+        CHECK(state(1, 0, 0) == LBQ_SUCCESS);
+        CHECK(packetQueue.currentSize == 2);
+        CHECK(first->packet.multiController.leftTrigger == (side ? 0 : 255));
+        CHECK(first->packet.multiController.rightTrigger == (side ? 255 : 0));
+        CHECK(currentQueuedControllerPacket[0]->packet.multiController.leftTrigger == 0);
+        CHECK(currentQueuedControllerPacket[0]->packet.multiController.rightTrigger == 0);
+        end();
+    }
+    begin();
+    packetQueue.sizeBound = 4;
+    CHECK(state(1, 0, 0) == LBQ_SUCCESS);
+    CHECK(state(1, 0, 16000) == LBQ_SUCCESS);
+    CHECK(state(1, 0, -16000) == LBQ_SUCCESS);
+    CHECK(state(1, 0, 0) == LBQ_SUCCESS);
+    CHECK(packetQueue.currentSize == 4);
+    end();
     begin();
     CHECK(LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_MOUSE_LEFT) == LBQ_SUCCESS);
-    CHECK(state(1, A_FLAG, 0) == LBQ_SUCCESS);
+    CHECK(state(1, A_FLAG, 1) == LBQ_SUCCESS);
     first = currentQueuedControllerPacket[0];
     CHECK(first && packetQueue.currentSize == 2);
     CHECK(state(1, A_FLAG, 2) == LBQ_SUCCESS); // axes can still batch

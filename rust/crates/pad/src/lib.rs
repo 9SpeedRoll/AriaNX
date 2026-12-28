@@ -1,6 +1,6 @@
 //! Single-owner adapter between artemis-input and the stream owner's input queue.
 //! The Switch build links native/pad.c at final link. No C build on desktop.
-use artemis_input::{self as input, Event, Motors, Pad, Sensor, MAX_CONTROLLERS};
+use artemis_input::{self as input, Buttons, Event, Motors, Pad, Sensor, MAX_CONTROLLERS};
 use artemis_stream::{self as stream, Input};
 
 #[cfg(all(target_os = "horizon", target_arch = "aarch64"))]
@@ -125,6 +125,10 @@ pub fn stream_input(event: Event) -> Option<Input> {
 /// distinguish physical IDs and controller styles across hot-plug changes.
 pub trait Backend {
     fn sample(&mut self, out: &mut [Sample; MAX_CONTROLLERS]) -> usize;
+    /// Fresh pad changes before this sample, oldest first. None ends the list.
+    fn previous_pad(&self, _device: u32, _index: u32) -> Option<Pad> {
+        None
+    }
     /// Optional handheld fallback. Only called after sustained missing native
     /// samples, with a subscribed host and both motion options enabled.
     fn start_console_motion(&mut self) -> bool {
@@ -162,6 +166,9 @@ pub struct Pads<B: Backend> {
     pub single_joycon_dpad: bool,
     pub peripherals: Peripherals,
     touch_history_pending: bool,
+    pad_history_pending: bool,
+    /// Overlay, mouse and quit combinations are reserved for the client.
+    pub local_chords: [Buttons; 3],
     state: peripherals::State,
     samples: [Sample; MAX_CONTROLLERS],
     count: usize,
@@ -169,6 +176,16 @@ pub struct Pads<B: Backend> {
     console_open: bool,
     paused: bool,
     release_pending: bool,
+}
+
+fn pad_history(
+    backend: &impl Backend,
+    device: u32,
+    chords: [Buttons; 3],
+) -> impl Iterator<Item = Pad> + '_ {
+    (0..16)
+        .map_while(move |i| backend.previous_pad(device, i))
+        .take_while(move |pad| !chords.iter().any(|&chord| pad.buttons.matches(chord)))
 }
 
 fn route<B: Backend>(
@@ -196,6 +213,8 @@ impl<B: Backend> Pads<B> {
             input,
             peripherals: Peripherals::default(),
             touch_history_pending: false,
+            pad_history_pending: false,
+            local_chords: Default::default(),
             single_joycon_dpad: false,
             state: peripherals::State::default(),
             mapping: input::Mapping {
@@ -222,6 +241,8 @@ impl<B: Backend> Pads<B> {
             self.state.observe_lifts(&self.peripherals);
         }
         self.count = self.backend.sample(&mut self.samples).min(MAX_CONTROLLERS);
+        self.pad_history_pending = !self.paused
+            && self.devices == std::array::from_fn(|i| self.samples().get(i).map(|s| s.device));
         self.samples()
     }
 
@@ -302,6 +323,24 @@ impl<B: Backend> Pads<B> {
         let pads: [Pad; MAX_CONTROLLERS] = std::array::from_fn(|i| {
             self.samples[i].gameplay(self.single_joycon_dpad && !(assist && i == 0))
         });
+        // Consume the interval once, only across consecutive gameplay reads
+        // with the same player order. Always attempt the newest state, even
+        // when the sink rejects an intermediate packet.
+        let mut ok = true;
+        if std::mem::take(&mut self.pad_history_pending) && !self.paused {
+            for (slot, sample) in samples.iter().enumerate() {
+                for pad in pad_history(backend, sample.device, self.local_chords) {
+                    let earlier = Sample { pad, ..*sample };
+                    let pad = earlier.gameplay(self.single_joycon_dpad && !(assist && slot == 0));
+                    if !controllers.submit_previous(slot, pad, &self.mapping, assist, |event| {
+                        stream_input(event).is_some_and(&mut send)
+                    }) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
         // If compacting the list would replace a player in place, release
         // the old suffix before binding any feedback to its replacements.
         if let Some(first) = samples
@@ -318,7 +357,7 @@ impl<B: Backend> Pads<B> {
         }
         self.paused = false;
         controllers.handheld = samples.first().is_some_and(|s| s.handheld);
-        let mut ok = controllers.update(&pads[..self.count], &self.mapping, assist, |e| {
+        ok &= controllers.update(&pads[..self.count], &self.mapping, assist, |e| {
             route(backend, devices, e, &mut send)
         });
         for (i, s) in samples.iter().enumerate() {
@@ -442,6 +481,7 @@ impl<B: Backend> Pads<B> {
     /// Keep the host's subscriptions. Resume by polling another frame.
     pub fn pause(&mut self, mut send: impl FnMut(Input) -> bool) -> bool {
         self.stop_console();
+        self.pad_history_pending = false;
         self.paused = true;
         let count = self.state.count(self.count);
         let ok = self.input.release_all(count, |e| {
