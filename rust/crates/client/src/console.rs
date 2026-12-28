@@ -660,6 +660,7 @@ impl Console {
         let routes = self.library.mesh.routes();
         let saved = self.library.hosts.clone();
         let home = self.library.home().to_owned();
+        let pairing_name = self.library.settings.global.pairing_name.clone();
         let retry = input.clone();
         self.start_host_check(move |cancel| {
             let manual;
@@ -676,7 +677,7 @@ impl Console {
                     return Ok(Reply::RouteVerified(Box::new(review.verify(None, cancel)?)));
                 }
             }
-            let addition = routes.check_add(input, &saved, &home, &cancel)?;
+            let addition = routes.check_add(input, &saved, &home, &cancel, pairing_name)?;
             if let Some(verified) = addition.verified_alternate(&saved, &home, &cancel)? {
                 return Ok(Reply::Found(verified));
             }

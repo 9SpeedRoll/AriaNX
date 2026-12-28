@@ -136,6 +136,15 @@ impl<'a> SettingsPage<'a> {
             &[Sops, TerminateApp],
         );
         screen.section(None).push(Row::new(
+            PairingName,
+            Frontend("Pairing name"),
+            Control::Text {
+                current: g.pairing_name.clone(),
+                limit: 32,
+                hint: Some(Frontend("Shown on the host when you pair")),
+            },
+        ));
+        screen.section(None).push(Row::new(
             ShowDeveloperOptions,
             Frontend("Developer Options"),
             Control::Toggle(g.show_developer_options),
@@ -536,6 +545,13 @@ impl<'a> SettingsPage<'a> {
             (Language, Select(i)) => {
                 g.app_locale = APP_LOCALES[i].0.into();
                 return Ok(Effect::Restart);
+            }
+            (PairingName, Text(name)) => {
+                let name = name.trim();
+                if name.is_empty() || name.contains(char::is_control) {
+                    return Err(Error::Invalid);
+                }
+                g.pairing_name = name.to_owned();
             }
             (Theme, Select(i)) => g.theme = THEMES[i].0,
             (ShowDeveloperOptions, Toggle(v)) => g.show_developer_options = v,

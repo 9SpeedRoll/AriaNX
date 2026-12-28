@@ -84,6 +84,9 @@ impl Library {
             return Err("Open AriaNX and import legacy settings explicitly".into());
         }
         let mut settings = Settings::load(&home)?;
+        if settings.global.pairing_name.is_empty() {
+            settings.global.pairing_name = crate::pair::default_pairing_name(&home)?;
+        }
         // The legacy flag describes a running session, never consent to start.
         settings.global.wireguard_enabled = false;
         let hosts = HostLibrary::from_settings(&settings)?;
@@ -430,6 +433,7 @@ impl Library {
         let dir = self.home.join("key").join(host.credential_id());
         Ok(Target {
             host: host.clone(),
+            pairing_name: self.settings.global.pairing_name.clone(),
             dir,
             routes: self.mesh.routes(),
         })
@@ -438,6 +442,7 @@ impl Library {
 
 #[derive(Clone)]
 pub struct Target {
+    pairing_name: String,
     host: Host,
     dir: PathBuf,
     routes: Routes,
@@ -843,6 +848,7 @@ impl Target {
             pinned,
             tls,
             info,
+            &self.pairing_name,
         )?;
         Ok(PendingPin {
             dir: self.dir.clone(),
@@ -1561,6 +1567,7 @@ mod tests {
         let mesh = Mesh::fake(Manager::new(vec![]).unwrap());
         mesh.set_pending_for_test(true);
         let target = |addresses: &[&str]| Target {
+            pairing_name: String::new(),
             host: Host {
                 endpoints: addresses
                     .iter()
@@ -1931,6 +1938,7 @@ mod tests {
         extra.insert("provider_id".into(), "tailscale".into());
         extra.insert("peer_id".into(), "stable".into());
         let mut target = Target {
+            pairing_name: String::new(),
             host,
             dir: PathBuf::new(),
             routes: off.routes(),
@@ -1980,6 +1988,7 @@ mod tests {
         host.add_endpoint("Remote", "192.0.2.80");
         host.add_endpoint("Other", "10.0.0.1");
         let target = Target {
+            pairing_name: String::new(),
             host,
             dir: PathBuf::new(),
             routes: mesh.routes(),
@@ -2026,6 +2035,7 @@ mod tests {
         host.add_endpoint("Local", "first");
         host.add_endpoint("Local", "second");
         let target = Target {
+            pairing_name: String::new(),
             host,
             dir: PathBuf::new(),
             routes: mesh.routes(),
@@ -2060,6 +2070,7 @@ mod tests {
         host.add_endpoint("Local", "10.0.0.9");
         host.endpoints[1].priority = -1;
         let mut target = Target {
+            pairing_name: String::new(),
             host,
             dir: PathBuf::new(),
             routes: mesh.routes(),
@@ -2134,6 +2145,7 @@ mod tests {
         host.add_endpoint("Remote", "192.0.2.80:50000");
         host.add_endpoint("Local", "10.0.0.1");
         let target = Target {
+            pairing_name: String::new(),
             host,
             dir: PathBuf::new(),
             routes: routes.clone(),
@@ -2285,6 +2297,7 @@ mod tests {
         let mut host = Host::default();
         host.add_endpoint("Remote", address);
         let target = Target {
+            pairing_name: String::new(),
             host,
             dir: PathBuf::new(),
             routes: routes.clone(),

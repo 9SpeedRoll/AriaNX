@@ -73,6 +73,8 @@ pub struct GlobalSettings {
     /// Visibility only. Hiding the page leaves diagnostic choices intact.
     #[serde(rename = "rust_show_developer_options")]
     pub show_developer_options: bool,
+    #[serde(rename = "rust_pairing_name")]
+    pub pairing_name: String,
     pub host_device_os: HostDeviceOs,
     pub write_log: bool,
     pub record_diag_logs: bool,
@@ -129,6 +131,7 @@ impl Default for GlobalSettings {
             show_host_web_config: false,
             show_performance_tab: false,
             show_developer_options: false,
+            pairing_name: String::new(),
             host_device_os: HostDeviceOs::Windows,
             write_log: false,
             record_diag_logs: false,
@@ -152,6 +155,10 @@ impl Default for GlobalSettings {
 
 impl GlobalSettings {
     pub fn normalize(&mut self) {
+        self.pairing_name = self.pairing_name.trim().to_owned();
+        if self.pairing_name.chars().count() > 32 || self.pairing_name.contains(char::is_control) {
+            self.pairing_name.clear();
+        }
         if !INPUT_RATES.contains(&self.input_poll_hz) {
             self.input_poll_hz = 250;
         }

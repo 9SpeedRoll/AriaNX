@@ -179,6 +179,7 @@ fn global_tabs_match_switch_defaults() {
             Amplification,
             Sops,
             TerminateApp,
+            PairingName,
             ShowDeveloperOptions
         ]
     );

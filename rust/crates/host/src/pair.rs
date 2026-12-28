@@ -19,9 +19,18 @@ pub enum PairStep<'a> {
 }
 
 impl Request {
-    pub fn pair(step: PairStep<'_>) -> Self {
+    pub fn pair(step: PairStep<'_>, name: &str) -> Self {
         let mut req = Self::new("pair", matches!(step, PairStep::PairChallenge), 120000);
-        req.path.push_str("&devicename=roth&updateState=1&");
+        req.path.push_str("&devicename=");
+        for b in name.bytes() {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                req.path.push(char::from(b));
+            } else {
+                req.path.push('%');
+                append_hex(&mut req.path, &[b]);
+            }
+        }
+        req.path.push_str("&updateState=1&");
         let (field, payload) = match step {
             PairStep::ServerCert { salt, client_cert } => {
                 req.path.push_str("phrase=getservercert&salt=");

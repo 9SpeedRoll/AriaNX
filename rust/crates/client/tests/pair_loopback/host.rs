@@ -35,6 +35,14 @@ const ACK: &str = "<paired>1</paired>";
 const ANONYMOUS: &str = "0123456789ABCDEF";
 
 fn wire_request(socket: &mut impl Read, path: &str) -> (String, String) {
+    wire_request_named(socket, path, None)
+}
+
+fn wire_request_named(
+    socket: &mut impl Read,
+    path: &str,
+    expected_name: Option<&str>,
+) -> (String, String) {
     let mut lines = BufReader::new(socket).lines();
     let line = lines.next().unwrap().unwrap();
     let query = line
@@ -48,10 +56,21 @@ fn wire_request(socket: &mut impl Read, path: &str) -> (String, String) {
     let fields = if matches!(path, "appasset" | "launch") {
         query.into()
     } else if path == "pair" {
-        query
-            .strip_prefix("&devicename=roth&updateState=1&")
+        let (name, fields) = query
+            .strip_prefix("&devicename=")
             .unwrap()
-            .into()
+            .split_once("&updateState=1&")
+            .unwrap();
+        if let Some(expected) = expected_name {
+            assert_eq!(name, expected);
+        } else {
+            let suffix = name.strip_prefix("AriaNX-").unwrap();
+            assert_eq!(suffix.len(), 7);
+            assert!(suffix
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()));
+        }
+        fields.into()
     } else {
         assert!(query.is_empty());
         String::new()
@@ -457,13 +476,14 @@ fn graphical_cancel_while_waiting_for_host_does_not_save_or_prompt_again() {
     let http = listen();
     let https = listen();
     let mut ui = Console::with_locale(Library::open(&home).unwrap(), "en-US".into());
+    ui.library_mut().settings.global.pairing_name = "Living Room & TV".into();
     let profile = &mut ui.library_mut().settings.stream;
     profile.swap_ui_ab = true;
     profile.swap_ui_xy = true;
     let pin = show_pin(&mut ui, &http, https.local_addr().unwrap().port(), Y);
 
     let mut waiting = accept(&http);
-    let (id, fields) = wire_request(&mut waiting, "pair");
+    let (id, fields) = wire_request_named(&mut waiting, "pair", Some("Living%20Room%20%26%20TV"));
     assert!(fields.starts_with("phrase=getservercert&salt="));
     press(&mut ui, B); // logical Confirm must do nothing, even with swaps
     assert!(ui

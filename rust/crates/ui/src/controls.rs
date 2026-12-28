@@ -7,6 +7,7 @@ pub enum Field {
     Confirm,
     Cancel,
     Language,
+    PairingName,
     Theme,
     Fps,
     Resolution,
