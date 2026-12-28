@@ -2,13 +2,13 @@
 
 **These are private test releases.** The Switch uses [1209:0002](https://pid.codes/1209/0002/), a shared USB test ID. Keep the NRO and Windows ZIP inside the test team.
 
-**The portable Windows x64 ZIP is the default Aria Link release.** For AriaNX Alpha 27, use the matching package or keep an existing Alpha 25 or 26 installation. Check the enclosed `VERSION` file. Extract the entire folder and start `aria-link.exe`. Keep `aria-link-usb.exe` and the runtime DLL beside it. The helper starts and stops with Aria Link.
+**Use Aria Link 0.0.1 for Windows x64 with AriaNX 0.0.1.** Check the enclosed `VERSION` file. Extract the entire portable ZIP and start `aria-link.exe`. Keep `aria-link-usb.exe` and the runtime DLL beside it. The helper starts and stops with Aria Link.
 
 **Linux is untested.** We have not tried Aria Link or a USB stream on Linux, and there is no Linux package.
 
 ## Connect the Switch
 
-**Windows sets up the USB driver by itself from Alpha 25.** The first connection on a new PC can take a little longer. Aria Link from Alpha 24 and earlier rejects newer Switch builds with **Check the USB device**. PCs set up earlier with Zadig need no changes.
+**Windows can set up the USB driver automatically.** The first connection on a new PC can take a little longer. If you used a test build, the Alpha 25–27 companions support the same interface. Replace older companions. PCs set up earlier with Zadig need no driver changes.
 
 We recommend a **USB 3 data cable** rated for 5 Gbps or faster and a USB 3 port on your PC. Look for the speed rating on the cable or packaging. Some USB-C charging cables carry only USB 2 data. Early load tests confirmed a SuperSpeed connection on the Switch.
 
@@ -65,7 +65,7 @@ Setup compilation uses `makensis.exe` from PATH, the standard NSIS installation 
 For a private NRO built with a version override, pass that exact version. Add `-Offline` when both workspaces' dependencies are cached. Use a new `-OutputDirectory` to preserve an earlier package.
 
 ```powershell
-pwsh -File rust/usb-companion/package.ps1 -Version 2.0.0-alpha.19.test.1 -Offline -OutputDirectory dist/private
+pwsh -File rust/usb-companion/package.ps1 -Version 0.0.1 -Offline -OutputDirectory dist/private
 ```
 
 Keep the GPUI shader override in `Cargo.toml` so developer builds also run without a copy of the build PC's Cargo registry. The app uses Aria's theme, Figtree fonts and Lucide icons.
@@ -81,7 +81,7 @@ Close Aria Link before installing a newer version. Run the new setup to upgrade 
 To add setup to an earlier release without rebuilding its ZIP, place the original ZIP and checksum in the same directory and run
 
 ```powershell
-pwsh -File rust/usb-companion/installer.ps1 -Directory dist -Version 2.0.0-alpha.20
+pwsh -File rust/usb-companion/installer.ps1 -Directory dist -Version 0.0.1
 ```
 
 For this standalone command, put NSIS on PATH or pass `-MakeNSIS`. Building the installer does not publish it.

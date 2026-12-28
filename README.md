@@ -2,7 +2,7 @@
 
 AriaNX is a **Moonlight-compatible client written in Rust**. It streams games and desktop applications from your PC to your Nintendo Switch. It uses Moonlight’s [moonlight-common-c](extern/moonlight-common-c) library, an open-source C implementation of NVIDIA’s GameStream protocol developed through reverse engineering.
 
-[Install and pair](#install-and-pair) · [Troubleshooting](rust/docs/developer-options.md)
+[Install and pair](#install-and-pair) · [Version 0.0.1](rust/docs/releases/0.0.1.md) · [Troubleshooting](rust/docs/developer-options.md)
 
 ## What AriaNX adds to Artemis-Switch and Moonlight-Switch
 
@@ -10,7 +10,7 @@ AriaNX builds on those clients with a focus on **speed and responsiveness**. The
 
 - **Tune for low input lag and low latency.** Try Low Latency or Extreme for a faster response. Compare all four [frame pacing modes](#choose-frame-pacing) on the same scene to see the trade-off between delay and smooth motion.
 - **[Raw USB mouse input](rust/docs/raw-usb-mouse.md).** Read movement, buttons and scrolling directly from a compatible USB mouse. [Why a 1 kHz mouse can feel off in the original client](rust/docs/raw-usb-mouse.md#why-a-1-khz-mouse-can-feel-different).
-- **[Aria Link](rust/usb-companion/README.md).** Stream video, audio and controls directly from a Windows PC. Linux has not been tested. We recommend a **USB 3 data cable** rated for 5 Gbps or faster, with USB-C at the Switch end. From Alpha 25, Aria Link requests automatic WinUSB setup on Windows 10 and 11. The data test passed on a Windows 11 PC without a previous driver binding. The first verified Switch stream used Rubylight and an existing pairing. USB streaming is limited to private test builds. For Alpha 27, use Aria Link for Windows x64 from Alpha 25 or later.
+- **[Aria Link](rust/usb-companion/README.md).** Stream video, audio and controls directly from a Windows PC with a USB-enabled build. Use Aria Link 0.0.1 for Windows x64 and a **USB 3 data cable** rated for 5 Gbps or faster, with USB-C at the Switch end. Windows 10 and 11 can set up WinUSB automatically. Linux is untested.
 - **[Host extensions](#host-extensions).** With a compatible Rubylight host, the Switch can report when frames are ready so the PC can adjust when it captures the next picture. This experimental feature is off by default.
 - **Optimized Tailscale networking.** The built-in tunnel passes video, audio and controls to Moonlight through memory queues, saving a local UDP send and receive per packet. On the network side, the Switch can read up to 16 datagrams in one call and send queued input between batches. [Set up remote play](#connect-away-from-home).
 
@@ -139,7 +139,15 @@ ARTEMIS_SWITCH_REMOTE=1 ARTEMIS_SWITCH_TAILSCALE=1 bash rust/switch/package.sh
 
 Neither command enables USB streaming. The shared USB test ID is reserved for private testing.
 
-Both configurations write `rust/switch/build/AriaNX.nro`. The Rust client owns the menus and streaming lifecycle. The package also compiles native media, protocol and platform code. The older C++ client source is kept for reference and is no longer built by CI.
+For a private Aria Link build of 0.0.1, use the full provider dependencies above and explicitly match the version in `rust/VERSION`. The [Windows companion packaging guide](rust/usb-companion/README.md) uses the same version file.
+
+```bash
+ARTEMIS_SWITCH_REMOTE=1 ARTEMIS_SWITCH_TAILSCALE=1 \
+ARTEMIS_SWITCH_USB_PROBE=1 ARTEMIS_SWITCH_USB_BULK=1 \
+ARTEMIS_SWITCH_USB_PRIVATE_VERSION=0.0.1 bash rust/switch/package.sh
+```
+
+All three configurations write `rust/switch/build/AriaNX.nro`. The Rust client owns the menus and streaming lifecycle. The package also compiles native media, protocol and platform code. The older C++ client source is kept for reference and is no longer built by CI.
 
 ## Run local checks
 
