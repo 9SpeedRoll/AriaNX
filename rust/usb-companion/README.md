@@ -70,7 +70,7 @@ pwsh -File rust/usb-companion/package.ps1 -Version 0.0.1 -Offline -OutputDirecto
 
 Keep the GPUI shader override in `Cargo.toml` so developer builds also run without a copy of the build PC's Cargo registry. The app uses Aria's theme, Figtree fonts and Lucide icons.
 
-Windows builds embed `aria-link.ico` in the executable. The icon uses Aria’s [desktop mark](src/icons.rs) and [theme](src/theme.rs) at ten sizes from 16 to 256 pixels. Keep resource ID 1 in `aria-link.rc` so GPUI loads it for the window and taskbar. The portable smoke test checks the hidden window’s class icon. The ZIP needs no separate icon file.
+Windows builds embed `aria-link.ico` in the executable at ten sizes from 16 to 256 pixels. In the source tree, `src/icons.rs` defines the desktop mark and `src/theme.rs` defines the theme. Keep resource ID 1 in `aria-link.rc` so GPUI loads it for the window and taskbar. The portable smoke test checks the hidden window’s class icon. The ZIP needs no separate icon file.
 
 ## Using Windows Setup
 
