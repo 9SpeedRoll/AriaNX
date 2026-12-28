@@ -113,17 +113,17 @@ impl Keyboard {
     /// Pass the current set of on-screen virtual keys, or an empty slice on close.
     pub fn screen(&mut self, down: &[u16], mut send: impl FnMut(Event) -> bool) -> bool {
         let mut ok = self.flush(None, &mut send);
-        // Modifier presses precede regular keys and releases follow them.
-        for phase in 0..3 {
+        // Finish the previous chord before starting another in the same sample.
+        // Release the letter before its modifier and press modifiers first.
+        for phase in 0..4 {
             for &code in SCREEN_KEYS {
                 let pressed = down.contains(&code);
                 let modifier = matches!(code, 0xa0..=0xa5 | 0x5b);
-                let order = if !modifier {
-                    1
-                } else if pressed {
-                    0
-                } else {
-                    2
+                let order = match (pressed, modifier) {
+                    (false, false) => 0,
+                    (false, true) => 1,
+                    (true, true) => 2,
+                    (true, false) => 3,
                 };
                 if order != phase || (pressed && !ok) {
                     continue;

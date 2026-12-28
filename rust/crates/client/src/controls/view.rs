@@ -171,7 +171,22 @@ impl View {
             // canceled key from the old contact during that retry.
             k.released_by_gameplay(*code);
         }
-        q.input(packet)
+        let action = match &packet {
+            Input::Key {
+                code,
+                pressed: true,
+                ..
+            } => !matches!(*code, 0x10..=0x12 | 0x5b..=0x5c | 0xa0..=0xa5),
+            Input::MouseButton { pressed: true, .. } => true,
+            _ => false,
+        };
+        let sent = q.input(packet);
+        if sent && action {
+            if let Some(k) = &mut self.keyboard {
+                k.consume_once();
+            }
+        }
+        sent
     }
     pub fn notice(&mut self, message: &'static str) {
         self.message = Some(message);

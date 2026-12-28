@@ -350,10 +350,19 @@ fn live_touch_gesture_and_pinch_use_playing_input_view() {
     assert_eq!(r.menu.model.page(), Page::Keyboard);
     r.pad.1.set(Peripherals::default());
     r.frame([]);
-    // The non-focusable keyboard leaves B with the game. Repeat the gesture to close.
+    // The non-focusable keyboard leaves B with the game.
     r.press(B);
     assert_eq!(r.menu.model.page(), Page::Keyboard);
-    let dismiss = sample;
+    // A custom two-finger opener is not a three/four-finger dismissal.
+    r.pad.1.set(sample);
+    r.frame([]);
+    assert!(r.menu.visible());
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    let mut dismiss = key_touch(0, 0);
+    dismiss.touches[0].x = 1200;
+    dismiss.touches[0].y =
+        artemis_overlay::keyboard::Grid::new(0, 0).rows[0][0].rect[1] as u32 - 24;
     r.pad.1.set(dismiss);
     r.frame([]);
     r.pad.1.set(Peripherals::default());
@@ -425,14 +434,17 @@ fn every_screen_key_reaches_the_host_queue_and_releases() {
 }
 
 fn touch_keyboard() -> Rig {
+    gesture_keyboard(3)
+}
+fn gesture_keyboard(count: i32) -> Rig {
     let mut s = Settings::default();
-    s.stream.keyboard_fingers = 3;
+    s.stream.keyboard_fingers = count;
     let mut r = Rig::new(s);
     let mut sample = Peripherals {
-        touch_count: 3,
+        touch_count: count as _,
         ..Default::default()
     };
-    for (i, finger) in sample.touches.iter_mut().take(3).enumerate() {
+    for (i, finger) in sample.touches.iter_mut().take(count as usize).enumerate() {
         *finger = artemis_pad::Finger {
             id: i as u32,
             x: 200 + i as u32 * 100,
@@ -478,9 +490,6 @@ fn gesture_keyboard_shares_usb_keys_and_forwards_gamepad_mouse() {
     r.pad.1.set(sample);
     r.frame([X]);
     sample.movement = [0; 2];
-    r.pad.1.set(sample);
-    r.now += 60;
-    r.frame([]);
     sample.key_count = 0;
     sample.buttons = 0;
     r.pad.1.set(sample);
@@ -548,8 +557,6 @@ fn gesture_keyboard_releases_inputs_on_external_interrupt_and_mouse_chord() {
         r.frame([]);
         r.pad.1.set(key_touch(0, 0));
         r.frame([]);
-        r.now += 60;
-        r.frame([]);
         if mouse {
             r.frame([Lsb, Rsb]);
             r.frame([Lsb, Rsb]);
@@ -570,8 +577,6 @@ fn gesture_keyboard_retries_rejected_release_during_escape_hold() {
     sample.key_count = 1;
     sample.keys[0].bits[0] = 1 << 41;
     r.pad.1.set(sample);
-    r.frame([]);
-    r.now += 60;
     r.frame([]);
     r.sink.block.set(true);
     r.now += 2000;
@@ -644,8 +649,6 @@ fn gesture_keyboard_keeps_held_keys_across_caption_timeout() {
     let mut r = touch_keyboard();
     assert!(r.menu.page().unwrap().footer.contains("Tap above"));
     r.pad.1.set(key_touch(0, 0));
-    r.frame([]);
-    r.now += 60;
     r.frame([]);
     let down = key_packets(&r);
     assert_eq!(down.len(), 1);
@@ -740,8 +743,6 @@ fn sticky_modifier_and_touch_handoff_retry_before_gameplay() {
     };
     r.pad.1.set(sample);
     r.frame([]);
-    r.frame([]);
-    r.now += 60;
     r.frame([]);
     assert_eq!(key_packets(&r), [(0xa1, true), (0x51, true)]);
     r.sink.block.set(true);
@@ -3143,7 +3144,7 @@ fn double_tap_locks_shift_until_tapped_again() {
     );
 }
 #[test]
-fn tap_desktop_then_dismiss_over_keys() {
+fn tap_desktop_then_dismiss_above_keys() {
     let mut r = touch_keyboard();
     let mut sample = key_touch(0, 0);
     sample.touches[0].y = 30;
@@ -3165,6 +3166,7 @@ fn tap_desktop_then_dismiss_over_keys() {
         sample.touch_count = i + 1;
         sample.touches[i as usize] = key_touch(0, i as usize).touches[0];
         sample.touches[i as usize].id = i as u32;
+        sample.touches[i as usize].y = 30;
         r.pad.1.set(sample);
         r.frame([]);
     }
@@ -3186,7 +3188,6 @@ fn drag_from_desktop_stays_a_drag_over_the_keyboard() {
     sample.touches[0].y = 30;
     r.pad.1.set(sample);
     r.frame([]);
-    r.now += 80;
     r.pad.1.set(key_touch(0, 0));
     r.frame([]);
     r.pad.1.set(Peripherals::default());
@@ -3238,4 +3239,144 @@ fn hold_shift_for_two_keys_then_lift() {
             (161, false)
         ]
     );
+}
+
+#[test]
+fn key_down_is_immediate_and_only_desktop_chords_dismiss() {
+    for count in [3, 4] {
+        let mut r = gesture_keyboard(count);
+        let mut sample = key_touch(0, 0);
+        r.pad.1.set(sample);
+        r.frame([]);
+        assert_eq!(key_packets(&r), [(81, true)]);
+        sample.touch_count = count as _;
+        for i in 1..count as usize {
+            sample.touches[i] = artemis_pad::Finger {
+                id: i as u32 + 10,
+                x: 100 * i as u32,
+                y: 30,
+            };
+        }
+        r.pad.1.set(sample);
+        r.frame([]);
+        assert!(r.menu.visible());
+        sample.touches[0].y = 30;
+        r.pad.1.set(sample);
+        r.frame([]);
+        assert!(r.menu.visible());
+        r.pad.1.set(Peripherals::default());
+        r.frame([]);
+        assert_eq!(key_packets(&r), [(81, true), (81, false)]);
+        sample.touch_count = (count - 1) as _;
+        r.pad.1.set(sample);
+        r.frame([]);
+        assert!(r.menu.visible());
+        sample.touch_count = count as _;
+        r.pad.1.set(sample);
+        r.frame([]);
+        assert!(!r.menu.visible());
+        r.frame([]);
+        assert!(!r.menu.visible());
+    }
+}
+
+#[test]
+fn rollover_releases_ctrl_before_next_letter_in_same_frame() {
+    let mut r = touch_keyboard();
+    tap_key(&mut r, 3, 4);
+    r.pad.1.set(key_touch(1, 8));
+    r.frame([]);
+    let mut q = key_touch(0, 0);
+    q.touches[0].id = 9;
+    r.pad.1.set(q);
+    r.frame([]);
+    assert_eq!(
+        key_packets(&r),
+        [
+            (163, true),
+            (76, true),
+            (76, false),
+            (163, false),
+            (81, true)
+        ]
+    );
+}
+
+#[test]
+fn controller_shortcuts_consume_tapped_ctrl() {
+    for button in [X, Y, Lb, Rb] {
+        let mut r = Rig::new(Settings::default());
+        r.open();
+        r.focus_keyboard();
+        r.press(A);
+        tap_key(&mut r, 3, 4);
+        r.press(button);
+        let events = key_packets(&r);
+        assert_eq!(events[0], (163, true));
+        assert_ne!(events[1].0, 163);
+        assert_eq!(events[2], (163, false));
+    }
+}
+
+#[test]
+fn physical_key_and_desktop_click_consume_virtual_ctrl() {
+    for keyboard in [true, false] {
+        let mut r = touch_keyboard();
+        tap_key(&mut r, 3, 4);
+        let mut sample = Peripherals::default();
+        if keyboard {
+            sample.key_count = 1;
+            sample.keys[0].bits[0] = 1 << 20;
+        } else {
+            sample.touch_count = 1;
+            sample.touches[0].y = 30;
+        }
+        r.pad.1.set(sample);
+        r.frame([]);
+        r.pad.1.set(Peripherals::default());
+        r.frame([]);
+        assert!(key_packets(&r).contains(&(163, false)));
+    }
+}
+
+#[test]
+fn full_layout_shortcuts_release_all_tapped_modifiers() {
+    let grid = artemis_overlay::keyboard::Grid::new(1, 0);
+    for codes in [
+        &[162, 67][..],
+        &[162, 86],
+        &[162, 160, 84],
+        &[164, 9],
+        &[91, 82],
+        &[165, 81],
+    ] {
+        let mut s = Settings::default();
+        s.stream.keyboard_type = 1;
+        let mut r = Rig::new(s);
+        r.open();
+        r.focus_keyboard();
+        r.press(A);
+        for &code in codes {
+            let cap = grid.rows.iter().flatten().find(|c| {
+                matches!(c.button.action, artemis_locale::Action::Key(k) if k.code() as u16 == code)
+            }).unwrap();
+            let mut sample = key_touch(0, 0);
+            sample.touches[0].x = cap.rect[0] as u32 + 10;
+            sample.touches[0].y = cap.rect[1] as u32 + 10;
+            r.pad.1.set(sample);
+            r.frame([]);
+            r.pad.1.set(Peripherals::default());
+            r.frame([]);
+        }
+        let events = key_packets(&r);
+        assert_eq!(events.len(), codes.len() * 2, "{events:?}");
+        assert_eq!(
+            events[..codes.len()],
+            codes.iter().map(|&code| (code, true)).collect::<Vec<_>>()
+        );
+        assert_eq!(events[codes.len()], (*codes.last().unwrap(), false));
+        for &code in codes {
+            assert!(events.contains(&(code, true)) && events.contains(&(code, false)));
+        }
+    }
 }
