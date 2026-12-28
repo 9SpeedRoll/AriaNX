@@ -2,7 +2,7 @@
 
 AriaNX is a **Moonlight-compatible client written in Rust**. It streams games and desktop applications from your PC to your Nintendo Switch. It uses Moonlight’s [moonlight-common-c](extern/moonlight-common-c) library, an open-source C implementation of NVIDIA’s GameStream protocol developed through reverse engineering.
 
-[Download a prerelease](https://github.com/9SpeedRoll/AriaNX/releases)
+[Install and pair](#install-and-pair) · [Troubleshooting](rust/docs/developer-options.md)
 
 ## What AriaNX adds to Artemis-Switch and Moonlight-Switch
 
@@ -10,7 +10,7 @@ AriaNX builds on those clients with a focus on **speed and responsiveness**. The
 
 - **Tune for low input lag and low latency.** Try Low Latency or Extreme for a faster response. Compare all four [frame pacing modes](#choose-frame-pacing) on the same scene to see the trade-off between delay and smooth motion.
 - **[Raw USB mouse input](rust/docs/raw-usb-mouse.md).** Read movement, buttons and scrolling directly from a compatible USB mouse. [Why a 1 kHz mouse can feel off in the original client](rust/docs/raw-usb-mouse.md#why-a-1-khz-mouse-can-feel-different).
-- **[Aria Link](rust/usb-companion/README.md).** Stream video, audio and controls directly from a Windows PC. Linux has not been tested. We recommend a **USB 3 data cable** rated for 5 Gbps or faster, with USB-C at the Switch end. Windows 10 and 11 set up the driver by themselves from Alpha 25. The first verified Switch stream used Rubylight and an existing pairing. Currently available in private USB builds with the matching portable Windows app.
+- **[Aria Link](rust/usb-companion/README.md).** Stream video, audio and controls directly from a Windows PC. Linux has not been tested. We recommend a **USB 3 data cable** rated for 5 Gbps or faster, with USB-C at the Switch end. From Alpha 25, Aria Link requests automatic WinUSB setup on Windows 10 and 11. The data test passed on a Windows 11 PC without a previous driver binding. The first verified Switch stream used Rubylight and an existing pairing. USB streaming is limited to private test builds. For Alpha 27, use Aria Link for Windows x64 from Alpha 25 or later.
 - **[Host extensions](#host-extensions).** With a compatible Rubylight host, the Switch can report when frames are ready so the PC can adjust when it captures the next picture. This experimental feature is off by default.
 - **Optimized Tailscale networking.** The built-in tunnel passes video, audio and controls to Moonlight through memory queues, saving a local UDP send and receive per packet. On the network side, the Switch can read up to 16 datagrams in one call and send queued input between batches. [Set up remote play](#connect-away-from-home).
 
@@ -50,7 +50,7 @@ We welcome [bug reports](https://github.com/9SpeedRoll/AriaNX/issues), compatibi
 
 ## Install and pair
 
-1. From the release page, download **AriaNX.nro**. For an upgrade, keep a backup of your previous NRO and leave your settings and profiles in place.
+1. Use **AriaNX.nro** from your test package or [build it from source](#build-the-rust-client). If the package includes `SHA256SUMS`, compare the NRO hash with the listed value. Back up the previous NRO and settings before upgrading.
 2. Copy the file to `sdmc:/switch/AriaNX/AriaNX.nro`. Start it in application mode through your homebrew launcher.
 3. Start the host on the PC. For the first connection, put both devices on the same network and use **Add host** to enter the PC's local IPv4 address.
 4. Select the host and enter the PIN displayed on the Switch in your host's pairing interface.
@@ -105,7 +105,7 @@ If an external Tailscale NX or NetBird NX sysmodule already routes your traffic,
 
 **Known issue with the Switch HUD.** With **Show FPS** and the comparison banner visible together, a HUD refresh can cause a slightly longer frame interval followed by a shorter one about every 250 ms. Turn off **Show FPS** before starting **Compare all 4 modes** to keep the banner on its own. For regular play, close the Performance page and hide the HUD to check whether the jitter persists.
 
-Enable diagnostic recording and save a benchmark during active motion. Keep the host, game scene, codec, frame rate, bitrate and network direction fixed when comparing builds.
+Save a benchmark during active motion with diagnostic recording off. For troubleshooting, record a separate run using the [logging guide](rust/docs/developer-options.md#when-you-need-a-log). Keep the host, game scene, codec, frame rate, bitrate and network direction fixed when comparing builds.
 
 | Observation | What to check |
 | --- | --- |
@@ -117,7 +117,7 @@ The client stores benchmarks under `sdmc:/switch/AriaNX/benchmarks/`. Diagnostic
 
 ## How the Switch client works
 
-The custom Rust menus share controls between Settings and stream profiles. Built-in Tailscale can pass media and input through memory, skipping local UDP loopback. During packet bursts, it checks for outgoing input between receive batches. The renderer uses three display images by default, or two with **Disable triple buffer**.
+The custom Rust menus share controls between Settings and stream profiles. Built-in Tailscale can pass media and input through memory, skipping local UDP loopback. During packet bursts, it checks for outgoing input between receive batches. The renderer uses three display images by default, or two with **Disable triple buffer**. At 60 fps, automatic redraw can bring the third image back into rotation without skipping a picture.
 
 ## Build the Rust client
 
@@ -136,6 +136,8 @@ For the full provider build:
 git submodule update --init --recursive extern/netbird-switch extern/wg-nx
 ARTEMIS_SWITCH_REMOTE=1 ARTEMIS_SWITCH_TAILSCALE=1 bash rust/switch/package.sh
 ```
+
+Neither command enables USB streaming. The shared USB test ID is reserved for private testing.
 
 Both configurations write `rust/switch/build/AriaNX.nro`. The Rust client owns the menus and streaming lifecycle. The package also compiles native media, protocol and platform code. The older C++ client source is kept for reference and is no longer built by CI.
 

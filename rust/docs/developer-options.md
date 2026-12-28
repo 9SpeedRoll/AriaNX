@@ -28,7 +28,7 @@ To show the page, turn on **Settings → General → Developer Options**, press 
 
 ## Render trace
 
-**In Alpha 24 and earlier, leave Render trace off.** It has the highest hitch risk of any option here: it writes to the SD card several times per picture, on the thread that draws. Alpha 25 removes it from the menu, ignores the old saved choice and contains no trace code.
+**In Alpha 24 and earlier, leave Render trace off.** It has the highest hitch risk of any option here: it writes to the SD card several times per picture, on the thread that draws. From Alpha 25 the menu option is gone, the old saved choice is ignored and standard builds omit the trace code.
 
 It records the order of the steps that own GPU and decoder memory, with a timestamp for each:
 
@@ -38,7 +38,7 @@ It records the order of the steps that own GPU and decoder memory, with a timest
 - Opening, flushing and closing the decoder, and stream resets
 - Failures along the way
 
-It does not measure latency or record picture content. It was added on 2026-12-21 for the alpha.2 memory crashes. The cause is known and alpha.3 stopped them. The FFmpeg bug behind them is still present but not triggered, so the trace is only useful if a similar crash returns.
+It does not measure latency or record picture content. It was added on 2026-12-21 for the alpha.2 memory crashes. The bundled FFmpeg can corrupt memory when two hardware decoder devices overlap. AriaNX reuses the decoder on compatible resyncs and prevents a second device from opening while the first is in use. Only enable this trace if a similar crash returns.
 
 For that, make a test build with `ARTEMIS_RENDER_TRACE=1`. It traces from launch. After a crash, copy `sdmc:/Artemis-render-trace.log` **before reopening AriaNX**, because the next launch overwrites it. Keep the matching Atmosphère crash report too.
 

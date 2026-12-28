@@ -6,7 +6,11 @@ For streaming, follow the [Windows setup guide](../usb-companion/README.md). The
 
 These need a Switch build whose probe supports larger receives, first built privately as 2.0.0-alpha.25.test.1. Older builds time out on the larger sizes. Close Aria Link on the PC and leave its page open on Switch.
 
+From the repository root, build and run the Windows test helper. The packaged helper has a different name.
+
 ```powershell
+Set-Location rust/usb-fixture
+cargo build --release --locked
 # 32, 64 or 128 KiB transfers, 10 seconds each, uncapped
 ./target/release/aria-compare.exe stress 65536 10 0
 # 16 KiB with 1, 2 and 4 transfers queued on the PC, 7 seconds each
