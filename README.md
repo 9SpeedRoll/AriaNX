@@ -91,6 +91,8 @@ For a docked thin client, open the host's desktop and use a USB keyboard and mou
 
 Start with **Balanced** for general play. For fast games, try **Low Latency**. **Extreme** shows the newest frames sooner but can make camera movement look uneven. **Smooth** holds more frames in reserve for steadier motion.
 
+See [how the four modes compared on 4G](rust/docs/notes/pacing-on-4g.md) and how to replay your own timing data.
+
 In a 720p60 Switch test, Low Latency averaged **6.26 ms** of client delay with **10 hitches**. Balanced averaged **23.54 ms** with **7 hitches**. A separate simulated replay showed why the scene matters. The revised scheduler cut hitches in one scene and increased them in another.
 
 ## Connect away from home
