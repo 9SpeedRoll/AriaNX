@@ -4,6 +4,32 @@ set -euo pipefail
 cd "$(dirname "$0")"
 source ./options.sh
 
+(
+    unset ARTEMIS_SWITCH_USB_PRIVATE_VERSION ARTEMIS_SWITCH_USB_PRIVATE_ALPHA
+    check_usb() {
+        local expected=$1 version=$2 actual=deny
+        if check_private_usb_version "$version" 2>/dev/null; then actual=allow; fi
+        if [[ $actual != "$expected" ]]; then
+            echo "Expected USB $expected for $version, got $actual" >&2
+            exit 1
+        fi
+    }
+    ARTEMIS_SWITCH_USB_BULK=1
+    check_usb deny 0.0.1
+    check_usb deny 2.0.0-alpha.27
+    ARTEMIS_SWITCH_USB_PRIVATE_VERSION=0.0.1
+    check_usb allow 0.0.1
+    check_usb deny 0.0.2
+    ARTEMIS_SWITCH_USB_PRIVATE_VERSION=invalid check_usb deny invalid
+    ARTEMIS_SWITCH_USB_PRIVATE_ALPHA=2.0.0-alpha.27
+    check_usb allow 2.0.0-alpha.27
+    check_usb deny 2.0.0-alpha.28
+    ARTEMIS_SWITCH_USB_BULK=0
+    check_usb deny 0.0.1
+    check_usb deny 2.0.0-alpha.27
+    check_usb allow 2.0.0-alpha.27.test.1
+)
+
 check() (
     local expect=$1 status=0
     shift
