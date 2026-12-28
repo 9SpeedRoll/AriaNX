@@ -14,7 +14,7 @@ pub(super) struct View {
     capture: Option<BindingCapture>,
     players: Option<usize>,
     text: bool,
-    keyboard: Option<keyboard::KeyboardView>,
+    pub(super) keyboard: Option<keyboard::KeyboardView>,
     scroll: Option<usize>,
     /// The page last drawn and its bottom row.
     window: std::cell::Cell<Option<(Page, usize)>>,

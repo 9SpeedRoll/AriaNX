@@ -350,14 +350,10 @@ fn live_touch_gesture_and_pinch_use_playing_input_view() {
     assert_eq!(r.menu.model.page(), Page::Keyboard);
     r.pad.1.set(Peripherals::default());
     r.frame([]);
-    // The non-focusable keyboard leaves B with the game. Touch above it to close.
+    // The non-focusable keyboard leaves B with the game. Repeat the gesture to close.
     r.press(B);
     assert_eq!(r.menu.model.page(), Page::Keyboard);
-    let mut dismiss = Peripherals {
-        touch_count: 1,
-        ..Default::default()
-    };
-    dismiss.touches[0].id = 3;
+    let dismiss = sample;
     r.pad.1.set(dismiss);
     r.frame([]);
     r.pad.1.set(Peripherals::default());
@@ -482,6 +478,9 @@ fn gesture_keyboard_shares_usb_keys_and_forwards_gamepad_mouse() {
     r.pad.1.set(sample);
     r.frame([X]);
     sample.movement = [0; 2];
+    r.pad.1.set(sample);
+    r.now += 60;
+    r.frame([]);
     sample.key_count = 0;
     sample.buttons = 0;
     r.pad.1.set(sample);
@@ -549,6 +548,8 @@ fn gesture_keyboard_releases_inputs_on_external_interrupt_and_mouse_chord() {
         r.frame([]);
         r.pad.1.set(key_touch(0, 0));
         r.frame([]);
+        r.now += 60;
+        r.frame([]);
         if mouse {
             r.frame([Lsb, Rsb]);
             r.frame([Lsb, Rsb]);
@@ -569,6 +570,8 @@ fn gesture_keyboard_retries_rejected_release_during_escape_hold() {
     sample.key_count = 1;
     sample.keys[0].bits[0] = 1 << 41;
     r.pad.1.set(sample);
+    r.frame([]);
+    r.now += 60;
     r.frame([]);
     r.sink.block.set(true);
     r.now += 2000;
@@ -613,7 +616,9 @@ fn idle_keyboard_drops_only_the_caption_strip_after_four_seconds() {
         let offset = (grid.rows[0][0].rect[1] - 4) * h / 720 * w * 4;
         let after = r.menu.keyboard_frame(mode).unwrap().rgba();
         assert!(before[..offset].iter().any(|b| *b != 0));
-        assert!(after[..offset].iter().all(|b| *b == 0));
+        assert!(after[..offset]
+            .chunks_exact(w * 4)
+            .all(|row| row[..1160 * w / 1280 * 4].iter().all(|b| *b == 0)));
         assert!(after[offset..] == before[offset..]);
         r.frame([]);
         assert!(!layer.update(mode, r.menu.page()));
@@ -639,6 +644,8 @@ fn gesture_keyboard_keeps_held_keys_across_caption_timeout() {
     let mut r = touch_keyboard();
     assert!(r.menu.page().unwrap().footer.contains("Tap above"));
     r.pad.1.set(key_touch(0, 0));
+    r.frame([]);
+    r.now += 60;
     r.frame([]);
     let down = key_packets(&r);
     assert_eq!(down.len(), 1);
@@ -733,6 +740,8 @@ fn sticky_modifier_and_touch_handoff_retry_before_gameplay() {
     };
     r.pad.1.set(sample);
     r.frame([]);
+    r.frame([]);
+    r.now += 60;
     r.frame([]);
     assert_eq!(key_packets(&r), [(0xa1, true), (0x51, true)]);
     r.sink.block.set(true);
@@ -3086,4 +3095,147 @@ fn a_held_direction_stops_at_the_last_row_and_a_fresh_press_wraps() {
     r.frame([]);
     r.press(Down);
     assert_eq!(r.menu.model.focused(), first);
+}
+
+fn tap_key(r: &mut Rig, row: usize, col: usize) {
+    r.pad.1.set(key_touch(row, col));
+    r.frame([]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    r.frame([]);
+}
+#[test]
+fn address_shortcut_releases_ctrl_before_typing() {
+    let mut r = touch_keyboard();
+    tap_key(&mut r, 3, 4);
+    tap_key(&mut r, 1, 8);
+    tap_key(&mut r, 0, 0);
+    assert_eq!(
+        key_packets(&r),
+        [
+            (163, true),
+            (76, true),
+            (76, false),
+            (163, false),
+            (81, true),
+            (81, false)
+        ]
+    );
+}
+#[test]
+fn double_tap_locks_shift_until_tapped_again() {
+    let mut r = touch_keyboard();
+    tap_key(&mut r, 2, 0);
+    tap_key(&mut r, 2, 0);
+    tap_key(&mut r, 0, 0);
+    tap_key(&mut r, 0, 0);
+    tap_key(&mut r, 2, 0);
+    assert_eq!(
+        key_packets(&r),
+        [
+            (161, true),
+            (81, true),
+            (81, false),
+            (81, true),
+            (81, false),
+            (161, false)
+        ]
+    );
+}
+#[test]
+fn tap_desktop_then_dismiss_over_keys() {
+    let mut r = touch_keyboard();
+    let mut sample = key_touch(0, 0);
+    sample.touches[0].y = 30;
+    r.pad.1.set(sample);
+    r.frame([]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    assert!(r.menu.visible());
+    for pressed in [true, false] {
+        assert!(r
+            .sink
+            .packets
+            .borrow()
+            .contains(&Input::MouseButton { button: 1, pressed }));
+    }
+    r.sink.packets.borrow_mut().clear();
+    let mut sample = key_touch(0, 0);
+    for i in 0..3 {
+        sample.touch_count = i + 1;
+        sample.touches[i as usize] = key_touch(0, i as usize).touches[0];
+        sample.touches[i as usize].id = i as u32;
+        r.pad.1.set(sample);
+        r.frame([]);
+    }
+    r.frame([]);
+    assert!(!r.menu.visible());
+    assert!(key_packets(&r).is_empty());
+    assert!(!r
+        .sink
+        .packets
+        .borrow()
+        .iter()
+        .any(|p| matches!(p, Input::MouseButton { .. })));
+}
+
+#[test]
+fn drag_from_desktop_stays_a_drag_over_the_keyboard() {
+    let mut r = touch_keyboard();
+    let mut sample = key_touch(0, 0);
+    sample.touches[0].y = 30;
+    r.pad.1.set(sample);
+    r.frame([]);
+    r.now += 80;
+    r.pad.1.set(key_touch(0, 0));
+    r.frame([]);
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    let packets = r.sink.packets.borrow();
+    assert_eq!(
+        packets
+            .iter()
+            .filter(|p| matches!(p, Input::MousePosition { .. }))
+            .count(),
+        2
+    );
+    for pressed in [true, false] {
+        assert!(packets.contains(&Input::MouseButton { button: 1, pressed }));
+    }
+    assert!(key_packets(&r).is_empty());
+    assert!(r.menu.visible());
+}
+
+#[test]
+fn hold_shift_for_two_keys_then_lift() {
+    let mut r = touch_keyboard();
+    let mut sample = key_touch(2, 0);
+    r.pad.1.set(sample);
+    r.frame([]);
+    r.now += 80;
+    r.frame([]);
+    for col in 0..2 {
+        sample.touch_count = 2;
+        sample.touches[1] = key_touch(0, col).touches[0];
+        sample.touches[1].id = 5;
+        r.pad.1.set(sample);
+        r.frame([]);
+        sample.touch_count = 1;
+        r.pad.1.set(sample);
+        r.frame([]);
+        r.frame([]);
+    }
+    r.pad.1.set(Peripherals::default());
+    r.frame([]);
+    assert_eq!(
+        key_packets(&r),
+        [
+            (161, true),
+            (81, true),
+            (81, false),
+            (87, true),
+            (87, false),
+            (161, false)
+        ]
+    );
 }

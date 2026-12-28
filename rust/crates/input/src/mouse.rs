@@ -119,7 +119,7 @@ impl Mouse {
         ok
     }
 
-    pub(crate) fn touch_button(
+    pub fn touch_button(
         &mut self,
         button: Option<MouseButton>,
         send: impl FnMut(Event) -> bool,

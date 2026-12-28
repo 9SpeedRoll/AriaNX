@@ -16,6 +16,7 @@ pub struct Grid {
     pub keyboard: Keyboard,
     pub rows: Vec<Vec<Cap>>,
     pub focus: Position,
+    pub locked: Vec<Key>,
 }
 
 impl Grid {
@@ -24,6 +25,7 @@ impl Grid {
             keyboard: Keyboard::new(layout, locale),
             rows: vec![],
             focus: (0, 0),
+            locked: vec![],
         };
         grid.rebuild();
         grid
@@ -147,7 +149,14 @@ impl Grid {
                         line.push('[');
                     }
                     if matches!(c.button.action, Action::Key(k) if self.keyboard.is_down(k)) {
-                        line.push('*');
+                        line.push(
+                            if matches!(c.button.action,Action::Key(k) if self.locked.contains(&k))
+                            {
+                                '#'
+                            } else {
+                                '*'
+                            },
+                        );
                     }
                     line.push_str(self.label(c.button));
                     if focused {
@@ -198,6 +207,8 @@ impl Grid {
         let top = self.rows[0][0].rect[1];
         let y = top - if header { 54 } else { 4 };
         canvas.fill([0, y, 1280, 720 - y], [42, 29, 39, 236]);
+        canvas.fill([1160, top - 54, 120, 50], [42, 29, 39, 245]);
+        canvas.text([1160, top - 54, 120, 50], "Hide", 24, [255; 4]);
         if let Some(footer) = footer {
             canvas.text(
                 [12, top - 53, 388, 48],
@@ -226,6 +237,11 @@ impl Grid {
                 if focused {
                     canvas.fill([x + 2, y + 2, w - 4, h - 4], [27, 17, 26, 255]);
                     canvas.fill([x + 5, y + 5, w - 10, h - 10], bg);
+                }
+                if matches!(cap.button.action,Action::Key(k) if self.locked.contains(&k)) {
+                    let ink = [32, 19, 29, 255];
+                    canvas.fill([x + w - 21, y + 11, 10, 10], ink);
+                    canvas.fill([x + w - 19, y + 8, 6, 3], ink);
                 }
                 canvas.text(
                     cap.rect,

@@ -9,6 +9,22 @@ use artemis_pad::Peripherals;
 struct Contact {
     id: u32,
     position: Option<Position>,
+    start: u64,
+    active: bool,
+    used: bool,
+}
+#[derive(Default)]
+pub(super) struct DesktopTouch {
+    id: u32,
+    origin: [u32; 2],
+    dragging: bool,
+    start: u64,
+}
+pub(super) enum Pointer {
+    Click([u32; 2]),
+    Start([u32; 2], [u32; 2]),
+    Move([u32; 2]),
+    Up,
 }
 
 pub(super) struct KeyboardView {
@@ -21,6 +37,11 @@ pub(super) struct KeyboardView {
     touch_only: bool,
     controller: Option<Key>,
     contacts: Vec<Contact>,
+    desktop: Option<DesktopTouch>,
+    pub(super) pointer: Option<Pointer>,
+    once: Vec<(Key, u64)>,
+    consumed: bool,
+    pulse: Vec<Key>,
     choosing: Option<usize>,
     touch: display::Touch,
     blocked: bool,
@@ -39,6 +60,11 @@ impl KeyboardView {
             touch_only,
             controller: None,
             contacts: vec![],
+            desktop: None,
+            pointer: None,
+            once: vec![],
+            consumed: false,
+            pulse: vec![],
             choosing: None,
             touch: Default::default(),
             // The fingers which opened this keyboard must never type.
@@ -89,7 +115,7 @@ impl KeyboardView {
             p.footer = if self.hints_until.is_none() {
                 String::new()
             } else if self.touch_only {
-                "Tap above to close    Controller and USB input stay in game".into()
+                "Tap above to click    Repeat gesture to hide".into()
             } else {
                 format!("{back} Back    {accept} Key    {delete} Delete    {space} Space    L/R Cursor    + Language    ZL Type")
             };
@@ -137,7 +163,7 @@ impl KeyboardView {
             [255, 220, 233, 255],
         );
         self.labels
-            .centered(frame, [414, y, 848, 48], &footer, 23, [255; 4]);
+            .centered(frame, [408, y, 746, 48], &footer, 23, [255; 4]);
         Some(frame)
     }
 
@@ -157,12 +183,17 @@ impl KeyboardView {
     fn clear(&mut self) {
         self.controller = None;
         self.contacts.clear();
+        self.desktop = None;
+        self.once.clear();
+        self.grid.locked.clear();
+        self.pulse.clear();
+        self.consumed = false;
         self.grid.keyboard.release_all();
         self.blocked = true;
         self.touch = Default::default();
     }
 
-    fn select(&mut self, pos: Position) {
+    fn select(&mut self, pos: Position, now: u64) {
         let b = self.grid.button(pos);
         match b.action {
             KeyAction::SelectLocale => {
@@ -173,9 +204,29 @@ impl KeyboardView {
                 self.controller = None;
                 self.contacts.clear();
                 self.grid.switch_page();
+                self.once.retain(|&(k, _)| self.grid.keyboard.is_down(k));
+                self.grid.locked.retain(|&k| self.grid.keyboard.is_down(k));
                 self.blocked = true;
             }
-            KeyAction::Key(key) if b.toggle => self.grid.keyboard.toggle(key),
+            KeyAction::Key(key) if b.toggle || key == Key::Win => {
+                if self
+                    .once
+                    .iter()
+                    .any(|&(k, t)| k == key && now.saturating_sub(t) <= 320)
+                {
+                    self.grid.locked.push(key);
+                } else if self.grid.locked.contains(&key)
+                    || self.once.iter().any(|&(k, _)| k == key)
+                {
+                    self.grid.locked.retain(|&k| k != key);
+                    self.grid.keyboard.release(key);
+                } else {
+                    self.once.push((key, now));
+                    self.grid.keyboard.press(key);
+                    return;
+                }
+                self.once.retain(|&(k, _)| k != key);
+            }
             KeyAction::Key(key) => self.controller = Some(key),
         }
     }
@@ -226,28 +277,69 @@ impl KeyboardView {
         vec![]
     }
 
-    fn touches(&mut self, raw: &Peripherals) -> bool {
+    fn touches(&mut self, raw: &Peripherals, now: u64, count: i32) -> bool {
         let fingers = &raw.touches[..(raw.touch_count as usize).min(raw.touches.len())];
+        if count > 1 && fingers.len() >= count as usize {
+            return true;
+        }
+        let top = self.grid.rows[0][0].rect[1];
+        self.pulse.clear();
+        if let Some(d) = &mut self.desktop {
+            if let Some(f) = fingers.iter().find(|f| f.id == d.id) {
+                let xy = [f.x, f.y];
+                if !d.dragging
+                    && (count <= 1 || now.saturating_sub(d.start) >= 60)
+                    && (f.x.abs_diff(d.origin[0]) > 8 || f.y.abs_diff(d.origin[1]) > 8)
+                {
+                    self.pointer = Some(Pointer::Start(d.origin, xy));
+                    d.dragging = true;
+                } else if d.dragging {
+                    self.pointer = Some(Pointer::Move(xy));
+                }
+            } else {
+                self.pointer = Some(if d.dragging {
+                    Pointer::Up
+                } else {
+                    Pointer::Click(d.origin)
+                });
+                self.desktop = None;
+            }
+        }
         let mut released = Vec::new();
         self.contacts.retain_mut(|c| {
             if let Some(f) = fingers.iter().find(|f| f.id == c.id) {
                 if c.position != self.grid.hit(f.x as usize, f.y as usize) {
                     c.position = None;
                 }
+                // Let the other fingers of a dismissal chord land first.
+                c.active |= now.saturating_sub(c.start) >= 60;
                 true
             } else {
                 if let Some(pos) = c.position {
-                    let b = self.grid.button(pos);
-                    if b.toggle || !matches!(b.action, KeyAction::Key(_)) {
-                        released.push(pos);
-                    }
+                    released.push((pos, c.active, c.used, now.saturating_sub(c.start)));
                 }
                 false
             }
         });
-        for pos in released {
-            self.select(pos);
-            // A page or language change invalidates the old hit targets.
+        for (pos, active, used, age) in released {
+            let b = self.grid.button(pos);
+            match b.action {
+                KeyAction::Key(k) if b.toggle || k == Key::Win => {
+                    if !used && age < 400 {
+                        self.select(pos, now);
+                    } else if !self.once.iter().any(|&(key, _)| key == k)
+                        && !self.grid.locked.contains(&k)
+                    {
+                        self.grid.keyboard.release(k);
+                    }
+                }
+                KeyAction::Key(k) => {
+                    if !active {
+                        self.pulse.push(k)
+                    }
+                }
+                _ => self.select(pos, now),
+            }
             if self.blocked {
                 return false;
             }
@@ -259,33 +351,76 @@ impl KeyboardView {
             let pos = self.grid.hit(f.x as usize, f.y as usize);
             if let Some(pos) = pos {
                 self.grid.focus = pos;
-            } else if (f.y as usize) + 54 < self.grid.rows[0][0].rect[1] {
-                return true;
+            } else if (f.y as usize) < top - 4 {
+                if f.x >= 1160 && f.y as usize >= top - 54 {
+                    return true;
+                }
+                if self.desktop.is_none()
+                    && fingers.len() == 1
+                    && (self.hints_until.is_none() || (f.y as usize) < top - 54)
+                {
+                    self.desktop = Some(DesktopTouch {
+                        id: f.id,
+                        origin: [f.x, f.y],
+                        dragging: false,
+                        start: now,
+                    });
+                }
             }
             self.contacts.push(Contact {
                 id: f.id,
                 position: pos,
+                start: now,
+                active: count <= 1,
+                used: false,
             });
         }
         false
     }
 
     fn merge_holds(&mut self) {
+        let mut regular = self.controller.is_some() || !self.pulse.is_empty();
         for cap in self.grid.rows.iter().flatten() {
-            if let KeyAction::Key(key) = cap.button.action {
-                if !cap.button.toggle {
-                    self.grid.keyboard.release(key);
+            if let KeyAction::Key(k) = cap.button.action {
+                if !self.once.iter().any(|&(key, _)| key == k) && !self.grid.locked.contains(&k) {
+                    self.grid.keyboard.release(k);
                 }
             }
         }
-        if let Some(key) = self.controller {
-            self.grid.keyboard.press(key);
+        for k in self
+            .controller
+            .into_iter()
+            .chain(self.pulse.iter().copied())
+        {
+            self.grid.keyboard.press(k);
         }
-        for pos in self.contacts.iter().filter_map(|c| c.position) {
-            let b = self.grid.button(pos);
-            if let KeyAction::Key(k) = b.action {
-                if !b.toggle {
-                    self.grid.keyboard.press(k);
+        for c in &self.contacts {
+            if let Some(pos) = c.position {
+                let b = self.grid.button(pos);
+                if let KeyAction::Key(k) = b.action {
+                    if c.active && !b.toggle && k != Key::Win {
+                        regular = true;
+                        self.grid.keyboard.press(k);
+                    }
+                }
+            }
+        }
+        if regular {
+            self.consumed = true;
+        } else if self.consumed {
+            for (key, _) in self.once.drain(..) {
+                self.grid.keyboard.release(key);
+            }
+            self.consumed = false;
+        }
+        for c in &mut self.contacts {
+            if let Some(pos) = c.position {
+                let b = self.grid.button(pos);
+                if let KeyAction::Key(k) = b.action {
+                    if (b.toggle || k == Key::Win) && (c.active || regular) {
+                        c.used |= regular;
+                        self.grid.keyboard.press(k);
+                    }
                 }
             }
         }
@@ -319,7 +454,7 @@ impl KeyboardView {
                 .then(|| (raw.touches[0].x as usize, raw.touches[0].y as usize));
             return self.locale(m, edge, point, now);
         }
-        if edge == Some(cancel) || self.touches(raw) {
+        if edge == Some(cancel) || self.touches(raw, now, p.keyboard_fingers) {
             return m.back();
         }
         if self.blocked {
@@ -348,7 +483,7 @@ impl KeyboardView {
                 *text = true;
                 return vec![Effect::ReleaseInput];
             }
-            Some(b) if b == accept => self.select(self.grid.focus),
+            Some(b) if b == accept => self.select(self.grid.focus, now),
             Some(b) => {
                 self.merge_holds();
                 return m.press(b);

@@ -645,6 +645,52 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 input.peripherals(),
                 now,
             );
+            if let Some(action) = self.view.keyboard.as_mut().and_then(|k| k.pointer.take()) {
+                use keyboard::Pointer::*;
+                let plan = artemis_video::presentation::PresentationPlan::new(
+                    if frame.valid() { frame } else { screen },
+                    screen,
+                    self.scale(),
+                    input.transform,
+                    false,
+                );
+                let position = |[x, y]: [u32; 2]| {
+                    screen.valid()
+                        && plan
+                            .local_to_stream([x as f32 / 1280., y as f32 / 720.])
+                            .is_some_and(|[u, v]| {
+                                q.input(Input::MousePosition {
+                                    x: (u * 32766.).round() as i16,
+                                    y: (v * 32766.).round() as i16,
+                                    width: 32767,
+                                    height: 32767,
+                                })
+                            })
+                };
+                let mut button = |down: bool| {
+                    input
+                        .mouse()
+                        .touch_button(down.then_some(artemis_input::MouseButton::Left), |e| {
+                            artemis_pad::stream_input(e).is_some_and(|p| q.input(p))
+                        })
+                };
+                match action {
+                    Click(xy) if position(xy) => {
+                        button(true);
+                        button(false);
+                    }
+                    Start(origin, xy) if position(origin) && button(true) => {
+                        position(xy);
+                    }
+                    Move(xy) => {
+                        position(xy);
+                    }
+                    Up => {
+                        button(false);
+                    }
+                    _ => {}
+                }
+            }
             if self.model.page() == Page::Keyboard {
                 if let Some(keys) = self.view.held_keys() {
                     if !input.screen_keys(&keys, |packet| q.input(packet)) {
