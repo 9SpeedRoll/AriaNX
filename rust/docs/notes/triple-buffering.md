@@ -1,20 +1,20 @@
 # Why we sometimes draw the same picture twice
 
-Drawing a 720p picture on the handheld Switch took about 1 ms of GPU time. In one of our recordings the GPU was waiting about 20 ms before it could even start.
+In one handheld recording, the GPU spent about 1 ms drawing each 720p picture, but it sometimes had to wait about 20 ms before it could start.
 
-I’d assumed that once we’d asked for three display images we’d be using all three. When we logged the image number for each picture we kept seeing `0, 1, 0, 1`.
+Even with triple buffering enabled, the display kept alternating between two images. We’d asked for three, yet the image numbers in the log kept repeating the same sequence, `0, 1, 0, 1`.
 
 ## What happened after a Wi-Fi hitch
 
-With two images in use, the wait was initially about 4 ms. One picture arrived after a 34 ms gap. The next four presents were roughly 12.7 ms apart while the client caught up. After that the wait settled at about 20 ms and stayed there for the remaining 12.6 seconds.
+The GPU was initially waiting about 4 ms when a picture arrived after a 34 ms gap. As the client caught up, it submitted the next four pictures roughly 12.7 ms apart, then the GPU wait settled at about 20 ms for the remaining 12.6 seconds.
 
-The interesting bit was that we were back to presenting a picture every 16.7 ms. The stream looked like 60 fps in the counters, but we’d picked up a refresh’s worth of delay. The display queue’s `consumer_running_behind` flag stayed clear throughout.
+By then a new picture was going out every 16.7 ms again, so the counters showed 60 fps even though the stream was running a full refresh behind. The display queue’s `consumer_running_behind` flag stayed clear throughout.
 
 ## The workaround
 
-We kept a reference to the last picture and drew it once more just before submitting the next one. That got the third image into rotation without dropping a decoded picture.
+To [bring the third image back into rotation](../../crates/client/src/image_rotation.rs), we held on to the last picture and drew it once more just before submitting the next one. That let the client keep every decoded picture.
 
-We tried this over Wi-Fi at 720p60 HEVC, 12.5 Mbps, using Low Latency. We kept the host session and decoder running and reopened the renderer between passes. The first pass used the original renderer, so I’ve left it out of the comparison.
+We tested over Wi-Fi at 720p60 HEVC and 12.5 Mbps, using Low Latency. Between passes we reopened the renderer, keeping the host session and decoder running. The comparison starts at pass 2 because the first pass used the original renderer.
 
 | Pass | Extra draw | Median GPU wait before | Median GPU wait after | 99th percentile after |
 | --- | --- | ---: | ---: | ---: |
@@ -23,14 +23,12 @@ We tried this over Wi-Fi at 720p60 HEVC, 12.5 Mbps, using Low Latency. We kept t
 | 4 | No | 3.67 ms | 18.78 ms | 22.01 ms |
 | 5 | Yes | 4.47 ms | 0.34 ms | 0.48 ms |
 
-We measured five seconds before the trigger and nine seconds after it. On passes 3 and 4 we recorded the same trigger and left the renderer alone. Pass 3 was already a refresh behind when we started measuring.
+Each pass covers five seconds before the trigger and nine seconds after it. On passes 3 and 4 the client logged the trigger without drawing an extra picture, and pass 3 was already a refresh behind when measurement started.
 
-The extra draw didn’t fix late packets. One of the redraw passes had a 214 ms gap. What changed was that the GPU wait went back to about 0.3 ms afterwards.
+One of the redraw passes still had a 214 ms gap when packets arrived late, but the GPU wait dropped back to about 0.3 ms afterwards.
 
 ## When it runs
 
-At 60 fps on a 60 Hz screen, AriaNX watches for about a second of two images alternating. It can then submit one extra draw. There’s a ten-second cooldown and it gives up after three unsuccessful attempts. At 30 fps there’s already a spare refresh between pictures, so we leave it alone.
+At 60 fps on a 60 Hz screen, AriaNX can submit an extra draw after about a second of seeing the same two images alternate. It waits ten seconds before trying again and stops after three unsuccessful attempts. At 30 fps, there’s already a spare refresh between pictures, so the client skips the extra draw.
 
-You can try **Settings → Performance → Display → Disable triple buffer** and reconnect. That changes the image count as well as disabling the redraw, so it won’t isolate the effect of the extra draw.
-
-[Image rotation code](../../crates/client/src/image_rotation.rs) · [What we saw on camera](measuring-latency.md)
+To try two images, turn on **Settings → Performance → Display → Disable triple buffer** and reconnect. This also turns off the redraw, so you’ll be comparing both changes at once.

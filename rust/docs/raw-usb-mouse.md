@@ -1,6 +1,6 @@
 # Raw USB mouse input on Switch
 
-Use this option when a USB mouse is plugged into the Switch, for example through the dock while streaming your PC desktop. It starts off. AriaNX reads compatible USB HID reports while a session is active.
+If you’ve plugged a USB mouse into the Switch or its dock, you can have AriaNX read compatible USB HID reports directly during a stream. This option is off by default.
 
 1. Open **Controls & Input**, enable **Raw USB mouse** and save with **+**.
 2. Start a desktop stream. Unplug and reconnect the mouse to the Switch so AriaNX can claim it.
@@ -12,12 +12,10 @@ If the mouse stays in the waiting state, reconnect it after the stream starts. I
 
 ## Why a 1 kHz mouse can feel different
 
-If the client reads only the last of four USB mouse reports, **three out of four get dropped**. Each report contains just the movement since the previous one. At a steady speed, the PC gets a quarter of the movement instead of the sum of all four reports.
+A relative mouse reports movement since its last report, so if the client reads only the last of four reports, **three out of four get dropped**. At a steady speed, the PC receives only a quarter of the movement.
 
-On a docked Switch, even slow mouse movements can feel inconsistent. A mouse set to 1600 DPI can feel like 400 DPI, with a noticeable loss of resolution. Turning up the sensitivity can’t recover the missing movement.
+On a docked Switch, a mouse set to 1600 DPI can feel like 400 DPI, with a noticeable loss of resolution even during slow movements. Turning up the sensitivity makes each step bigger, but the missing steps are still gone.
 
 AriaNX reads the Switch’s mouse history in order and adds up movement between button changes. If you move 18 counts with the button down and another 9 after releasing it, the PC gets an [18-count drag followed by 9 counts of movement](../crates/pad/tests/hid/feedback.c).
 
-With **Raw USB mouse** enabled, a separate worker reads reports directly from the mouse. The gameplay thread checks for input roughly every millisecond while the mouse is captured. It can take longer under load.
-
-See the [Switch capture worker](../switch/rawmouse.c) and [Rust input handling](../crates/client/src/raw_mouse.rs).
+With **Raw USB mouse** enabled, a [separate worker](../switch/rawmouse.c) reads reports directly from the mouse, while the gameplay thread aims to check for input every millisecond during capture. Under load, those checks can take longer.

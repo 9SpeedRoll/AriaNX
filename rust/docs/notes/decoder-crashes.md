@@ -1,25 +1,21 @@
 # Why AriaNX sometimes crashed on reconnect
 
-One crash showed up while we were initialising the renderer. Another showed up while freeing an audio packet. Both went away after we changed how we handled the video decoder.
+AriaNX would sometimes crash on reconnect, either while setting up the renderer or while freeing an audio packet. In both cases, the fix was to change how long the video decoder stayed open.
 
-The part I’d missed was that closing a decoder doesn’t necessarily close the hardware device. The last picture may still be on screen. The renderer can also hold on to the pool of surfaces the decoder was using. Either reference is enough to keep the old device alive.
+[Closing the decoder](../../crates/decoder/native/decoder.c) can leave the hardware device alive, even if the last picture has already made it to the screen. The renderer can still be holding that picture or the pool of surfaces it came from, and either one keeps a reference to the device.
 
 ## What we changed
 
-Originally we’d reopen the decoder after an interruption. In most cases we were opening it again with exactly the same settings.
+After a stream interruption, AriaNX used to reopen the decoder, usually with exactly the same settings. Now it [flushes the existing decoder](../../crates/playback/src/player.rs) and carries on using it, ending the session if the codec, resolution or frame rate changes.
 
-We now flush the decoder and reuse it. If the codec, resolution or frame rate changes, we end the session. Before opening another NVTEGRA device we check that the previous one has been released. If a GPU timeout prevents cleanup, we exit the app.
+Before opening another NVTEGRA device, AriaNX releases the decoder, its pictures and the renderer’s surface pool, then checks that the previous device is gone. If a GPU timeout prevents cleanup, the app exits.
 
-We still wait for the GPU to finish with a picture before releasing it. That wait was already present in the build that crashed. A GPU fence tells us when it’s safe to release a surface. It can’t tell us whether anything else still owns the device.
+The old code already waited for a GPU fence before releasing a picture. That tells us when the GPU has finished using the surface, but another part of the client can still hold a reference to it.
 
 ## How we checked
 
-Several changes went in together, so a few successful streams didn’t tell us which one had fixed it. We replayed the old and new decoder lifetimes on a PC using the same FFmpeg code. Changing how the renderer held a picture still left us with failures. Keeping one decoder for the stream stopped them in the replay.
+The Switch crash reports showed where the client detected heap damage, which could be several seconds after it happened. To narrow down the cause, we replayed the old and new decoder lifetimes on a PC, using the same FFmpeg code and simulating successful hardware calls.
 
-The evidence points to a reference lifetime bug in the Switch NVTEGRA backend bundled with FFmpeg. We worked around it in the client. The FFmpeg library itself hasn’t changed.
+Changing how the renderer held a picture still produced failures in the replay, while keeping one decoder open for the whole stream stopped them. That points to a reference lifetime problem in the bundled FFmpeg NVTEGRA backend, so the workaround lives in the client and leaves FFmpeg unchanged.
 
-The replay simulated successful hardware calls. It couldn’t tell us what the GPU was doing on the Switch, and the console crash reports only showed where the heap damage was detected.
-
-If you see a similar crash, please mention whether the stream had just stalled, reconnected or changed resolution. That’s useful even if the crash happened a few seconds later.
-
-[Decoder device management](../../crates/decoder/native/decoder.c) · [Playback and resync tests](../../crates/playback/src/player.rs)
+If you see a similar crash, please mention any stall, reconnect or resolution change in the few seconds leading up to it.

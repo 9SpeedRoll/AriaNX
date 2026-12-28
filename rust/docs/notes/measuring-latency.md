@@ -1,14 +1,16 @@
 # How far behind the PC monitor is the Switch?
 
-**Button-to-screen latency is untested.** We measured how much later the same picture appeared on the handheld Switch than on the PC monitor.
+In one handheld test, the Switch showed the same picture about one 60 Hz refresh after the PC monitor. That’s the difference between the two displays, measured from a single camera recording. **Button-to-screen latency is untested.**
 
-We opened a [timer page](../../../scripts/latency-timer.html) on the PC, streamed the desktop to the Switch and filmed both screens together in slow motion. This gave us a way to check whether a shorter wait in the [renderer](triple-buffering.md) actually showed up on screen.
+To see how much of the wait in the [renderer](triple-buffering.md) showed up on screen, we streamed a timer from the PC to the Switch and filmed both screens together in slow motion.
+
+To repeat the test, download the [HTML latency timer (`latency-timer.html`)](../../../scripts/latency-timer.html), open it in a browser on the host PC and click the page to go full screen. Stream the desktop to the Switch, then record both screens in the same shot.
 
 ## Reading the timer
 
-The easiest way to do this is to pause the video and subtract the number on the Switch from the number on the monitor. The last digit was often blurred, so we also put 20 squares below the timer. A different square lights up every 10 ms, repeating every 200 ms.
+Pause the recording and subtract the time on the Switch from the time on the monitor. The last digit can be hard to read in motion, so the timer also has a row of 20 squares, with a different square lighting up every 10 ms and the pattern repeating every 200 ms.
 
-The [analysis script](../../../scripts/switch-camera-lag.py) tracks each screen separately to allow for camera movement. It measures the brightness of each square, then shifts the two sets of readings against each other to find the best match. We repeated the calculation in 0.2 second windows to check whether the delay drifted during a clip.
+The [analysis script](../../../scripts/switch-camera-lag.py) tracks each screen separately as the camera moves, measures the brightness of the squares and shifts one set of readings against the other until they line up. Repeating that calculation over 0.2-second windows shows how much the delay varied during each clip.
 
 | Handheld test | Read by eye | Best fit over the clip | Range across windows |
 | --- | ---: | ---: | ---: |
@@ -16,12 +18,12 @@ The [analysis script](../../../scripts/switch-camera-lag.py) tracks each screen 
 | Three images, swap interval 0 | 33–34 ms | 36 ms | 35.5–37 ms |
 | Later build with automatic redraw enabled | 16–17 ms | 17.5 ms | 16–18.5 ms |
 
-I’d read those as roughly three, two and one refreshes at 60 Hz. The script tries offsets half a millisecond apart, but the video we analysed only had a frame every 8.3 ms or so. The decimal places make the results look more precise than they are.
+At 60 Hz, those results work out to roughly three, two and one refreshes respectively. The script tries offsets in 0.5 ms steps, but the camera captured a frame only every 8.3 ms, so the extra decimal places are useful for comparing fits rather than judging sub-millisecond differences.
 
 ## What we’d repeat
 
-The first two clips were filmed minutes apart. We changed both the image count and swap interval. The last clip was filmed about 17 hours later on a newer build and had 4.9 seconds of usable footage. We didn’t record the pacing mode or network settings for that clip. We can’t say how much of the improvement came from the redraw alone.
+The first two clips were filmed minutes apart, with both the image count and swap interval changing between runs. The third came about 17 hours later, on a newer build, with 4.9 seconds of usable footage and no record of the pacing mode or network settings. That makes it hard to tell how much of the improvement came from the redraw alone.
 
-For a better comparison I’d keep three images and swap interval 0 throughout, alternate redraw on and off in the same session, and repeat it with a moving game scene. A timer on an otherwise black screen is fairly easy to encode.
+To isolate the effect of the redraw, I’d keep three images and swap interval 0 throughout, then alternate between redraw on and off in the same session. I’d also repeat the test with a moving game scene, since a timer on a black background is easy to encode.
 
-If you try this yourself, keep both screens in the same shot. Check a few frames by eye before trusting the script. Starting the grid one square over shifts the answer by 10 ms.
+If you try this yourself, keep both screens in the same shot and check a few frames by eye, as starting the grid one square over shifts the result by 10 ms.
