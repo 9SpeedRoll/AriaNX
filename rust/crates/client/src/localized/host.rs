@@ -71,6 +71,8 @@ pub fn host(c: &Catalog, b: &Browser, m: Model<'_>, page: &mut Page) {
     }
     page.footer = if let Some(message) = page.footer.strip_prefix("B  Back       ") {
         format!("B  {}       {}", c.frontend("Back"), status(c, message))
+    } else if let Some(task) = page.footer.strip_prefix("B  Cancel       ") {
+        format!("B  {}       {}", c.frontend("Cancel"), cancel_task(c, task))
     } else {
         hints(c, &page.footer)
     };
@@ -147,6 +149,36 @@ pub fn host(c: &Catalog, b: &Browser, m: Model<'_>, page: &mut Page) {
     }
 }
 
+fn cancel_task(c: &Catalog, task: &str) -> String {
+    if let Some(progress) = task.strip_prefix("Checking connection... ").filter(|rest| {
+        rest.split_once(" / ").is_some_and(|(a, b)| {
+            !a.is_empty()
+                && !b.is_empty()
+                && a.len() <= 2
+                && b.len() <= 2
+                && a.bytes().all(|ch| ch.is_ascii_digit())
+                && b.bytes().all(|ch| ch.is_ascii_digit())
+        })
+    }) {
+        return format!("{} {progress}", c.frontend("Checking connection..."));
+    }
+    if matches!(
+        task,
+        "Checking host..."
+            | "Checking connection..."
+            | "Testing download speed..."
+            | "Verifying host certificate..."
+            | "Discovering hosts..."
+            | "Sending wake packets..."
+            | "Loading applications..."
+            | "Testing address..."
+            | "Waiting for remote access..."
+    ) {
+        return c.frontend(task).to_owned();
+    }
+    task.to_owned()
+}
+
 /// Format only known app-owned status templates. Unknown errors may include host text.
 pub fn status(c: &Catalog, message: &str) -> String {
     if c.code() == "en-US" {
@@ -164,19 +196,24 @@ pub fn status(c: &Catalog, message: &str) -> String {
                 c.get("add_host/pair_postfix")
             );
             text.split_whitespace().collect::<Vec<_>>().join(" ")
-        } else if matches!(
-            prefix,
-            "Checking host..."
-                | "Verifying host certificate..."
-                | "Discovering hosts..."
-                | "Sending wake packets..."
-                | "Loading applications..."
-        ) {
-            c.frontend(prefix).to_owned()
         } else {
-            return message.into();
+            let translated = cancel_task(c, prefix);
+            if translated == prefix && c.frontend(prefix) == prefix {
+                return message.into();
+            }
+            translated
         };
         return format!("{translated}    B  {}", c.frontend("Cancel"));
+    }
+    if let Some(mbps) = message
+        .strip_prefix("Next stream: ")
+        .and_then(|s| s.strip_suffix(" Mbps (saved settings unchanged)"))
+    {
+        return format!(
+            "{}: {mbps} Mbps ({})",
+            c.frontend("Next stream"),
+            c.frontend("Saved settings stay unchanged")
+        );
     }
     match message {
         "Favorite unavailable or host busy. Check Applications."

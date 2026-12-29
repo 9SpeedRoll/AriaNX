@@ -68,9 +68,66 @@ impl Transport for Desktop {
     ) -> Result<Vec<u8>> {
         self.exchange(url, request, cancel, Some(ip))
     }
+
+    fn measure_download(
+        &self,
+        url: &str,
+        request: &Request,
+        required_content_type: Option<&str>,
+        cancel: &crate::pair::Cancellation,
+    ) -> Result<artemis_transport::DownloadMeasurement> {
+        self.exchange_download(url, request, required_content_type, cancel, None)
+    }
+
+    fn measure_download_resolved(
+        &self,
+        url: &str,
+        request: &Request,
+        required_content_type: Option<&str>,
+        ip: std::net::IpAddr,
+        cancel: &crate::pair::Cancellation,
+    ) -> Result<artemis_transport::DownloadMeasurement> {
+        self.exchange_download(url, request, required_content_type, cancel, Some(ip))
+    }
 }
 
 impl Desktop {
+    fn exchange_download(
+        &self,
+        url: &str,
+        request: &Request,
+        required_content_type: Option<&str>,
+        cancel: &crate::pair::Cancellation,
+        ip: Option<std::net::IpAddr>,
+    ) -> Result<artemis_transport::DownloadMeasurement> {
+        if !request.https {
+            return Err(http::Error::InvalidRequest.into());
+        }
+        let backend = self.tls.as_ref().ok_or("No paired certificate")?;
+        let request = http::Request {
+            url,
+            body: request.body.as_deref(),
+            timeout_ms: request.timeout_ms,
+            connect_timeout_ms: request.connect_timeout_ms,
+            max_response_bytes: request.max_response_bytes,
+        };
+        let interruptible = backend.interruptible(cancel.interrupt.clone());
+        let cancelled = || cancel.cancelled();
+        Ok(match ip {
+            Some(ip) => interruptible.measure_download_resolved(
+                request,
+                required_content_type,
+                ip,
+                Some(&cancelled),
+            )?,
+            None => interruptible.measure_download_cancellable(
+                request,
+                required_content_type,
+                &cancelled,
+            )?,
+        })
+    }
+
     fn exchange(
         &self,
         url: &str,

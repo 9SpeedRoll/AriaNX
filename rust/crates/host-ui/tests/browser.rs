@@ -959,6 +959,8 @@ fn profile_picker_and_management_remain_host_scoped() {
     ui.input(X, m);
     assert_eq!(ui.input(A, m), action(ProfileAction::Delete));
     ui.input(DOWN, m);
+    assert_eq!(ui.input(A, m), Some(Effect::ConnectionTest(0)));
+    ui.input(DOWN, m);
     assert_eq!(ui.input(A, m), Some(Effect::Disconnect));
 }
 
@@ -1449,7 +1451,8 @@ mod graphics {
                 }
             }
             tap(&mut ui, m, 72, 670);
-            assert_eq!(tap(&mut ui, m, 450, 290), Some(Effect::Disconnect));
+            assert_eq!(tap(&mut ui, m, 450, 290), Some(Effect::ConnectionTest(0)));
+            assert_eq!(tap(&mut ui, m, 450, 360), Some(Effect::Disconnect));
         }
     }
 }

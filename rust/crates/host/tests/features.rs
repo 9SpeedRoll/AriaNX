@@ -110,3 +110,38 @@ fn localized_integration_summary_and_app_list_detail() {
         "Sunshine · Stream"
     );
 }
+
+#[test]
+fn bandwidth_probe_requires_one_positive_version_on_the_root() {
+    assert!(!HostCapabilities::detect("Apollo", "", "", "bandwidth-probe").bandwidth_probe);
+    let version = |text: &str| format!("<BandwidthProbeVersion>{text}</BandwidthProbeVersion>");
+    for (field, expected) in [
+        (String::new(), None),
+        (version(""), None),
+        (version("  "), None),
+        (version("0"), None),
+        (version("+1"), None),
+        (version("١"), None),
+        (version("1.0"), None),
+        (version("4294967296"), None),
+        (version("1") + &version("1"), None),
+        (version("1<nested/>"), None),
+        (format!("<other>{}</other>", version("1")), None),
+        (version("1"), Some(1)),
+        (version(" 002\n"), Some(2)),
+        (version("4294967295"), Some(u32::MAX)),
+    ] {
+        let xml = include_str!("server.xml").replace("</root>", &format!("{field}</root>"));
+        for paired in [true, false] {
+            let xml = xml.replace(
+                "<PairStatus>1",
+                &format!("<PairStatus>{}", u8::from(paired)),
+            );
+            let info = parse_server_info(&xml).unwrap();
+            assert_eq!(info.paired, paired);
+            assert_eq!(info.bandwidth_probe_version, expected, "{field}");
+            assert_eq!(info.supports_bandwidth_probe(), expected.is_some());
+            assert_eq!(info.capabilities().bandwidth_probe, expected.is_some());
+        }
+    }
+}

@@ -176,12 +176,25 @@ impl Browser {
                     *s,
                     "Discovering hosts..."
                         | "Checking host..."
+                        | "Checking connection..."
+                        | "Testing download speed..."
                         | "Verifying host certificate..."
                         | "Sending wake packets..."
                         | "Loading applications..."
                         | "Testing address..."
                         | "Waiting for remote access..."
-                )
+                ) || s
+                    .strip_prefix("Checking connection... ")
+                    .is_some_and(|rest| {
+                        rest.split_once(" / ").is_some_and(|(a, b)| {
+                            !a.is_empty()
+                                && !b.is_empty()
+                                && a.len() <= 2
+                                && b.len() <= 2
+                                && a.bytes().all(|c| c.is_ascii_digit())
+                                && b.bytes().all(|c| c.is_ascii_digit())
+                        })
+                    })
             }) {
                 // Back cancels the active job. Put its logical key in the
                 // physical Back target for the swap-aware glyph renderer.
@@ -338,6 +351,10 @@ impl Browser {
                             item.detail = profile;
                             "Stream profile".into()
                         }
+                    }
+                    Row::ConnectionTest => {
+                        item.detail = "Ping, jitter and download speed".into();
+                        "Test connection".into()
                     }
                     Row::App(app) => {
                         item.favorite = host.is_some_and(|h| h.is_favorite(app.id));

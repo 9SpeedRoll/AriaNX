@@ -1,6 +1,11 @@
-use crate::{Error, ServerInfo, DEFAULT_HTTPS_PORT, MAX_RESPONSE_BYTES};
+use crate::{
+    connection_test::PROBE_TIMEOUT_MS, Error, ServerInfo, DEFAULT_HTTPS_PORT, MAX_RESPONSE_BYTES,
+};
 use alloc::{format, string::String};
 use core::fmt::{self, Write};
+
+pub const BANDWIDTH_PROBE_MIN_BYTES: u32 = 64 * 1024;
+pub const BANDWIDTH_PROBE_MAX_BYTES: u32 = 4 * 1024 * 1024;
 
 const UNIQUE_ID: &str = "0123456789ABCDEF";
 const CLIPBOARD_LIMIT: usize = 64 * 1024;
@@ -80,6 +85,32 @@ impl Request {
 
     pub fn server_info(https: bool, route: Route) -> Self {
         Self::new("serverinfo", https, route.timeout(1000, 20000))
+    }
+
+    /// Each latency sample uses the same deadline, including through a relay.
+    pub fn latency_probe(route: Route) -> Self {
+        Self {
+            timeout_ms: PROBE_TIMEOUT_MS,
+            connect_timeout_ms: Some(PROBE_TIMEOUT_MS),
+            ..Self::server_info(false, route)
+        }
+    }
+
+    pub fn bandwidth_probe(server: &ServerInfo, bytes: u32, route: Route) -> Result<Self, Error> {
+        if !server.paired || !server.supports_bandwidth_probe() {
+            return Err(Error::Rejected("Bandwidth test is unsupported"));
+        }
+        if !(BANDWIDTH_PROBE_MIN_BYTES..=BANDWIDTH_PROBE_MAX_BYTES).contains(&bytes) {
+            return Err(Error::InvalidField("bytes"));
+        }
+        Ok(Self {
+            https: true,
+            path: format!("/bandwidth-probe?bytes={bytes}"),
+            timeout_ms: route.timeout(10_000, 15_000),
+            connect_timeout_ms: Some(route.timeout(5_000, 10_000)),
+            max_response_bytes: bytes as usize,
+            body: None,
+        })
     }
 
     pub fn app_list(route: Route) -> Self {

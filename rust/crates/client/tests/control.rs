@@ -744,3 +744,182 @@ fn cancellation_after_final_pinned_read_suppresses_the_mutating_command() {
     assert!(token.cancelled());
     assert_eq!(host.info().current_game, 0);
 }
+
+#[test]
+fn connection_test_runs_latency_and_paired_bandwidth_probe_only_when_advertised() {
+    use artemis_client::control::ConnectionTestProgress;
+    use artemis_client::pair::Cancellation;
+    use artemis_host::connection_test::{BandwidthOutcome, LATENCY_PROBES};
+    use artemis_transport::DownloadMeasurement;
+    use std::cell::Cell;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    struct ProbeBackend {
+        https_info: String,
+        http_info: String,
+        http_calls: Cell<u32>,
+        fail_probe: Option<u32>,
+        download: Result<DownloadMeasurement>,
+        download_calls: Cell<u32>,
+    }
+
+    impl Transport for ProbeBackend {
+        fn send(&self, url: &str, request: &Request) -> Result<Vec<u8>> {
+            assert!(request.path.starts_with("/serverinfo?"));
+            if request.https {
+                assert!(url.starts_with("https://pc:47984/serverinfo?"));
+                Ok(self.https_info.as_bytes().to_vec())
+            } else {
+                let n = self.http_calls.get() + 1;
+                self.http_calls.set(n);
+                if self.fail_probe == Some(n) {
+                    return Err(artemis_transport::Error::Timeout.into());
+                }
+                Ok(self.http_info.as_bytes().to_vec())
+            }
+        }
+
+        fn measure_download(
+            &self,
+            url: &str,
+            request: &Request,
+            required_content_type: Option<&str>,
+            cancel: &Cancellation,
+        ) -> Result<DownloadMeasurement> {
+            if cancel.cancelled() {
+                return Err(artemis_transport::Error::Cancelled.into());
+            }
+            self.download_calls.set(self.download_calls.get() + 1);
+            assert!(request.https);
+            assert_eq!(url, "https://pc:47984/bandwidth-probe?bytes=4194304");
+            assert_eq!(required_content_type, Some("application/octet-stream"));
+            match &self.download {
+                Ok(m) => Ok(*m),
+                Err(_) => Err(artemis_transport::Error::Status(429).into()),
+            }
+        }
+    }
+
+    // 1. Supported Rubylight host: 10 latency probes (1 failure) + 25 Mbps download -> 20 Mbps recommendation for 40 Mbps profile.
+    let rubylight_info = INFO.replace(
+        "</root>",
+        "<BandwidthProbeVersion>1</BandwidthProbeVersion></root>",
+    );
+    let backend = ProbeBackend {
+        https_info: rubylight_info.clone(),
+        http_info: INFO.to_owned(),
+        http_calls: Cell::new(0),
+        fail_probe: Some(4), // 1st call is connect's HTTP probe, 4th is latency probe #3.
+        download: Ok(DownloadMeasurement {
+            bytes: 4 * 1024 * 1024,
+            // 4 MiB in ~1.342 s ≈ 25.0 Mbps -> 80% = 20.0 Mbps
+            elapsed: Duration::from_micros(1_342_177),
+        }),
+        download_calls: Cell::new(0),
+    };
+    let host = Endpoint::direct("pc".parse().unwrap())
+        .connect(backend)
+        .unwrap();
+    let progress = Arc::new(ConnectionTestProgress::new());
+    let result = host
+        .run_connection_test(40_000, &Cancellation::default(), Some(&progress))
+        .unwrap();
+    assert_eq!(result.latency.sent, LATENCY_PROBES);
+    assert_eq!(result.latency.failed, 1);
+    assert_eq!(result.latency.succeeded, LATENCY_PROBES - 1);
+    assert!(result.latency.avg_ms.is_some());
+    assert!(result.latency.jitter_ms.is_some());
+    match result.bandwidth {
+        BandwidthOutcome::Measured {
+            mbps, short_sample, ..
+        } => {
+            assert!((mbps - 25.0).abs() < 0.2, "mbps={mbps}");
+            assert!(!short_sample);
+        }
+        other => panic!("unexpected bandwidth outcome: {other:?}"),
+    }
+    let rec = result.recommendation.expect("recommendation expected");
+    assert_eq!(rec.configured_kbps, 40_000);
+    assert!((rec.suggested_kbps as i32 - 20_000).abs() <= 100);
+    assert!(rec.is_lower());
+
+    // 2. Spoofed plaintext BandwidthProbeVersion without authenticated capability must NOT call /bandwidth-probe.
+    let backend = ProbeBackend {
+        https_info: INFO.to_owned(),
+        http_info: rubylight_info,
+        http_calls: Cell::new(0),
+        fail_probe: None,
+        download: Ok(DownloadMeasurement {
+            bytes: 4 * 1024 * 1024,
+            elapsed: Duration::from_secs(1),
+        }),
+        download_calls: Cell::new(0),
+    };
+    let host = Endpoint::direct("pc".parse().unwrap())
+        .connect(backend)
+        .unwrap();
+    let result = host
+        .run_connection_test(40_000, &Cancellation::default(), None)
+        .unwrap();
+    assert_eq!(result.bandwidth, BandwidthOutcome::Unsupported);
+    assert!(result.recommendation.is_none());
+
+    // 3. Rate-limited host (HTTP 429) surfaces RateLimited with no recommendation.
+    let rubylight_info = INFO.replace(
+        "</root>",
+        "<BandwidthProbeVersion>1</BandwidthProbeVersion></root>",
+    );
+    let backend = ProbeBackend {
+        https_info: rubylight_info,
+        http_info: INFO.to_owned(),
+        http_calls: Cell::new(0),
+        fail_probe: None,
+        download: Err("rate limited".into()),
+        download_calls: Cell::new(0),
+    };
+    let host = Endpoint::direct("pc".parse().unwrap())
+        .connect(backend)
+        .unwrap();
+    let result = host
+        .run_connection_test(40_000, &Cancellation::default(), None)
+        .unwrap();
+    assert_eq!(result.bandwidth, BandwidthOutcome::RateLimited);
+    assert!(result.recommendation.is_none());
+
+    // 4. Short sample withholds recommendation conservatively.
+    let rubylight_info = INFO.replace(
+        "</root>",
+        "<BandwidthProbeVersion>1</BandwidthProbeVersion></root>",
+    );
+    let backend = ProbeBackend {
+        https_info: rubylight_info,
+        http_info: INFO.to_owned(),
+        http_calls: Cell::new(0),
+        fail_probe: None,
+        download: Ok(DownloadMeasurement {
+            bytes: 16 * 1024,
+            elapsed: Duration::from_millis(50),
+        }),
+        download_calls: Cell::new(0),
+    };
+    let host = Endpoint::direct("pc".parse().unwrap())
+        .connect(backend)
+        .unwrap();
+    let result = host
+        .run_connection_test(40_000, &Cancellation::default(), None)
+        .unwrap();
+    assert!(matches!(
+        result.bandwidth,
+        BandwidthOutcome::Measured {
+            short_sample: true,
+            ..
+        }
+    ));
+    assert!(result.recommendation.is_none());
+
+    // 5. Pre-cancelled token aborts before issuing probes.
+    let token = Cancellation::default();
+    token.cancel();
+    assert!(host.run_connection_test(40_000, &token, None).is_err());
+}

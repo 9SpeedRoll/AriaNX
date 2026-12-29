@@ -208,6 +208,7 @@ pub enum Effect {
     Wake(usize),
     WakeMac(usize),
     CombinationTest(usize),
+    ConnectionTest(usize),
     CheckHost(usize),
     RenameHost(usize),
     DeleteHost(usize),
@@ -294,6 +295,7 @@ enum Row<'a> {
     Rename,
     Delete,
     Profile,
+    ConnectionTest,
     App(&'a App),
     More(usize),
     Web,
@@ -614,7 +616,7 @@ impl Browser {
                     EndpointAction::Down => "down",
                     EndpointAction::Remove => "delete",
                 },
-                Row::CombinationTest | Row::CheckHost => "check",
+                Row::CombinationTest | Row::CheckHost | Row::ConnectionTest => "check",
                 Row::Pair => "pair",
                 Row::ImportIdentity(_) | Row::Identities => "identity",
                 Row::Wake | Row::WakeMac => "wake",
@@ -716,7 +718,7 @@ impl Browser {
                 rows
             }
             Page::HostSettings => {
-                let mut rows = vec![Row::Profile, Row::Disconnect];
+                let mut rows = vec![Row::Profile, Row::ConnectionTest, Row::Disconnect];
                 if model.show_web_config {
                     rows.insert(0, Row::Web);
                 }
@@ -1400,6 +1402,7 @@ impl Browser {
                 Effect::DeleteHost(self.host),
             ),
             Row::Profile => self.profile(model, ProfileAction::Pick),
+            Row::ConnectionTest => Some(Effect::ConnectionTest(self.host)),
             Row::Disconnect => {
                 self.saved(self.host);
                 Some(Effect::Disconnect)

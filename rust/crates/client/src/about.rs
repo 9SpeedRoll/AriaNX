@@ -12,7 +12,7 @@ pub enum Effect {
 }
 
 // Keep XITRIX first. These are attribution links, never update sources.
-const LINKS: [(&str, &str); 9] = [
+const LINKS: [(&str, &str); 10] = [
     (
         "XITRIX / Moonlight-Switch",
         "https://github.com/XITRIX/Moonlight-Switch",
@@ -31,6 +31,10 @@ const LINKS: [(&str, &str); 9] = [
         "https://github.com/derflacco/moonlight-android",
     ),
     ("Nonary / Vibepollo", "https://github.com/Nonary/Vibepollo"),
+    (
+        "RamazanKara / Nightjar & Rubylight",
+        "https://github.com/RamazanKara/Rubylight/tree/09df3ada24c59e27f9145ff9bde4abdbea6f6c7d/client",
+    ),
     (
         "9SpeedRoll / AriaNX",
         "https://github.com/9SpeedRoll/AriaNX",
@@ -133,7 +137,10 @@ impl About {
             ("ClassicOldSong", "Apollo / Artemis Classic"),
             ("derflacco", "Artemide / FSR"),
             ("Nonary", "Vibepollo"),
-            ("RamazanKara", "Nightjar / Rubylight · Phase lock"),
+            (
+                "RamazanKara",
+                "Nightjar / Rubylight (contributors, GPL-3.0-only) · Phase lock & connection test",
+            ),
         ]
         .map(|(name, project)| Row {
             detail: project.into(),

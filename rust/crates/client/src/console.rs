@@ -58,9 +58,13 @@ impl Action {
     }
 }
 
+mod connection_test;
 mod integration;
 mod reload;
 mod stream_error;
+use connection_test::{
+    BitrateOverride, ConnectionTestOutcome, ConnectionTestScreen, LaunchBinding, ScreenEffect,
+};
 use reload::Reload;
 
 enum Text {
@@ -92,6 +96,7 @@ enum Reply {
         artemis_host_ui::EndpointAction,
     ),
     Apps(usize, Box<Applications>),
+    ConnectionTest(Box<ConnectionTestOutcome>),
     Quit(Result<()>),
 }
 
@@ -122,6 +127,7 @@ struct Pending {
     task: JoinHandle<Result<Reply>>,
     started: std::time::Instant,
     host_check: Option<std::time::Instant>,
+    connection_progress: Option<std::sync::Arc<crate::control::ConnectionTestProgress>>,
     cancel: Cancellation,
     pairing: Option<(String, String)>,
     retry: Option<Retry>,
@@ -142,6 +148,7 @@ impl Pending {
             task,
             started: std::time::Instant::now(),
             host_check: None,
+            connection_progress: None,
             cancel,
             pairing: None,
             retry: None,
@@ -191,6 +198,8 @@ pub struct Console {
     launched: Option<Relaunch>,
     /// Waiting for a fresh app list before launching again.
     relaunch: Option<Relaunch>,
+    connection_test: Option<ConnectionTestScreen>,
+    next_stream_bitrate: Option<BitrateOverride>,
 }
 
 fn model<'a>(
@@ -256,6 +265,8 @@ impl Console {
             launched: None,
             relaunch: None,
             retry: None,
+            connection_test: None,
+            next_stream_bitrate: None,
         }
     }
 
@@ -317,6 +328,7 @@ impl Console {
     }
 
     fn open_link(&mut self, link: crate::launch_links::Pending) -> Result<()> {
+        self.clear_connection_test();
         let index = link.host();
         if !self.library.target(index)?.has_pin()? {
             if link.is_favorite() {
@@ -380,6 +392,7 @@ impl Console {
         if changed {
             self.link.retire();
             self.browser.clear_status();
+            self.clear_connection_test();
             if self.watched.is_some()
                 || self.pending.as_ref().is_some_and(|p| p.cancel.stale_link())
                 || self.shortcut.is_some()
@@ -922,6 +935,7 @@ impl Console {
         if self.stream_error.is_none() && !self.stale() && self.apps.is_some() {
             let index = self.browser.host_index();
             self.browser.saved(index);
+            self.clear_connection_test();
             self.apps = None;
             self.load_apps(index)?;
         }
@@ -980,6 +994,11 @@ impl Console {
             .collect();
     }
 
+    fn clear_connection_test(&mut self) {
+        self.connection_test = None;
+        self.next_stream_bitrate = None;
+    }
+
     fn expire_connection(&mut self) {
         if let Some(pending) = &self.pending {
             pending.cancel.cancel();
@@ -987,6 +1006,7 @@ impl Console {
         self.watched = None;
         self.shortcut = None;
         self.relaunch = None;
+        self.clear_connection_test();
         self.art.clear();
         self.apps = None;
         self.action = None;
@@ -1067,6 +1087,15 @@ impl Console {
                     }
                 }
             }
+            if let Some(progress) = &worker.connection_progress {
+                if !worker.cancel.cancelled() {
+                    let next = connection_test::progress_message(progress);
+                    if self.message != next {
+                        self.message = next;
+                        return true;
+                    }
+                }
+            }
             return false;
         }
         // A fast operation can finish between the platform's periodic polls.
@@ -1128,6 +1157,7 @@ impl Console {
             if !matches!(pending.reload, Reload::Other) {
                 // Do not accept launch/quit from an obsolete list after a failed refresh.
                 self.browser.saved(self.browser.host_index());
+                self.clear_connection_test();
                 self.art.clear();
                 self.apps = None;
             }
@@ -1279,7 +1309,14 @@ impl Console {
                     return Ok(());
                 }
                 if self.apps.is_none() {
+                    self.clear_connection_test();
                     self.browser.connected(index);
+                } else if self.apps.as_ref().is_some_and(|prev| {
+                    prev.host.address() != apps.host.address()
+                        || prev.host.stream_address() != apps.host.stream_address()
+                        || prev.host.route() != apps.host.route()
+                }) {
+                    self.clear_connection_test();
                 }
                 self.apps = Some(apps);
                 if let Some(action) = launch {
@@ -1288,12 +1325,45 @@ impl Console {
                     self.launch_again(index, last)?;
                 }
             }
+            Reply::ConnectionTest(outcome) => {
+                let still_matches = self.apps.as_ref().is_some_and(|apps| {
+                    outcome.host_index == self.host_index()
+                        && apps.host.address().to_string() == outcome.address
+                        && apps.host.stream_address() == outcome.stream_address
+                        && apps.host.route() == outcome.route
+                        && self
+                            .library
+                            .hosts
+                            .list()
+                            .get(outcome.host_index)
+                            .is_some_and(|h| h.credential_id() == outcome.credential_id)
+                });
+                if !still_matches {
+                    return Ok(());
+                }
+                let host_name = self
+                    .library
+                    .hosts
+                    .list()
+                    .get(outcome.host_index)
+                    .map(|h| {
+                        if h.hostname.trim().is_empty() {
+                            artemis_host_ui::address_name(h.preferred_address()).to_owned()
+                        } else {
+                            h.hostname.clone()
+                        }
+                    })
+                    .unwrap_or_default();
+                self.art.clear();
+                self.connection_test = Some(ConnectionTestScreen::new(*outcome, host_name));
+            }
             Reply::Quit(result) => {
                 // A failed /cancel may mean the host already deleted the app.
                 // Retain search and focus only when a new list arrives.
                 let index = self.browser.host_index();
                 if let Err(e) = self.request_apps(index, Reload::Required) {
                     self.browser.saved(index);
+                    self.clear_connection_test();
                     self.apps = None;
                     return Err(e);
                 }
@@ -1351,6 +1421,71 @@ impl Console {
         crate::live_settings::LiveSettings::for_launch(&self.library, key, profile)
     }
 
+    fn start_connection_test(&mut self, index: usize) -> Result<()> {
+        self.clear_connection_test();
+        self.art.clear();
+        let apps = self.apps.as_ref().ok_or("Not connected")?;
+        let host = self.library.hosts.list().get(index).ok_or("Unknown host")?;
+        let credential_id = host.credential_id();
+        let profile_key = self.profile_key(index)?.to_owned();
+        let profile = self
+            .library
+            .settings
+            .effective_profile(&self.library.profiles, &profile_key);
+        let configured_kbps = u32::try_from(profile.bitrate_kbps).unwrap_or(0);
+        let profile_id = profile.id;
+        let connected = apps.host.clone();
+        let address = connected.address().to_string();
+        let stream_address = connected.stream_address().to_owned();
+        let route = connected.route();
+        let progress = std::sync::Arc::new(crate::control::ConnectionTestProgress::new());
+        let worker_progress = progress.clone();
+        let message = connection_test::progress_message(&progress);
+        self.start(message, move |cancel| {
+            let result =
+                connected.run_connection_test(configured_kbps, &cancel, Some(&worker_progress))?;
+            Ok(Reply::ConnectionTest(Box::new(ConnectionTestOutcome {
+                host_index: index,
+                credential_id,
+                address,
+                stream_address,
+                route,
+                profile_key,
+                profile_id,
+                result,
+            })))
+        })?;
+        if let Some(pending) = self.pending.as_mut() {
+            pending.connection_progress = Some(progress);
+        }
+        Ok(())
+    }
+
+    fn handle_connection_test_effect(&mut self, effect: Option<ScreenEffect>) -> Result<bool> {
+        match effect {
+            None => {}
+            Some(ScreenEffect::Back) => {
+                self.connection_test = None;
+            }
+            Some(ScreenEffect::Retest) => {
+                let host = self
+                    .connection_test
+                    .as_ref()
+                    .map_or(self.host_index(), ConnectionTestScreen::host_index);
+                self.start_connection_test(host)?;
+            }
+            Some(ScreenEffect::Apply(bitrate_override)) => {
+                let mbps = artemis_host::connection_test::format_kbps_as_mbps(
+                    bitrate_override.suggested_kbps,
+                );
+                self.next_stream_bitrate = Some(bitrate_override);
+                self.connection_test = None;
+                self.message = format!("Next stream: {mbps} Mbps (saved settings unchanged)");
+            }
+        }
+        Ok(true)
+    }
+
     fn profile(&mut self, index: usize, action: ProfileAction) -> Result<()> {
         let key = self.profile_key(index)?;
         match action {
@@ -1376,18 +1511,28 @@ impl Console {
     }
 
     pub fn page(&self) -> artemis_display::Page {
-        let snapshot = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
-        let mut page = self.browser.display(snapshot, &self.message);
-        page.theme = self.library.settings.global.theme;
-        page.tab_focus = self.browser.tab_focus();
         let profile = &self.library.settings.stream;
-        page.footer_swaps = [profile.swap_ui_ab, profile.swap_ui_xy];
-        if let Some(catalog) = self.catalog() {
-            crate::localized::host(&catalog, &self.browser, snapshot, &mut page);
-            if let Some(details) = integration::details(&self.browser, snapshot, &catalog, false) {
-                details.append_to(&mut page);
+        let mut page = if let Some(screen) = &self.connection_test {
+            let mut page = screen.page(self.catalog().as_deref());
+            page.theme = self.library.settings.global.theme;
+            page.footer_swaps = [profile.swap_ui_ab, profile.swap_ui_xy];
+            page
+        } else {
+            let snapshot = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
+            let mut page = self.browser.display(snapshot, &self.message);
+            page.theme = self.library.settings.global.theme;
+            page.tab_focus = self.browser.tab_focus();
+            page.footer_swaps = [profile.swap_ui_ab, profile.swap_ui_xy];
+            if let Some(catalog) = self.catalog() {
+                crate::localized::host(&catalog, &self.browser, snapshot, &mut page);
+                if let Some(details) =
+                    integration::details(&self.browser, snapshot, &catalog, false)
+                {
+                    details.append_to(&mut page);
+                }
             }
-        }
+            page
+        };
         if let Some(dialog) = self.stream_dialog(false) {
             page.tab_focus = None;
             page.confirmation = Some(dialog);
@@ -1497,7 +1642,14 @@ impl Console {
             }
         }
         let mut page = self.page();
-        if self.stream_error.is_some() {
+        if self.stream_error.is_some()
+            || self.connection_test.is_some()
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.connection_progress.is_some())
+        {
+            self.art.clear();
             return page;
         }
         if let (Some(apps), Some(host)) = (
@@ -1557,6 +1709,14 @@ impl Console {
             }
             return Ok(true);
         }
+        if self.connection_test.is_some() {
+            let catalog = self.catalog();
+            let effect = self
+                .connection_test
+                .as_mut()
+                .and_then(|screen| screen.touch(action, catalog.as_deref()));
+            return self.handle_connection_test_effect(effect);
+        }
         self.message.clear();
         let model = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
         let previous = self.browser.page();
@@ -1588,6 +1748,7 @@ impl Console {
             if keys == PLUS
                 && self.pending.is_none()
                 && self.stream_error.is_none()
+                && self.connection_test.is_none()
                 && self.text.is_none()
                 && self.action.is_none()
                 && self.page().confirmation.is_none()
@@ -1692,6 +1853,10 @@ impl Console {
         if self.action.is_some() || self.text.is_some() || keys == 0 {
             return Ok(true);
         }
+        if let Some(screen) = &mut self.connection_test {
+            let effect = screen.input(keys);
+            return self.handle_connection_test_effect(effect);
+        }
         self.message.clear();
         let model = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
         let previous = self.browser.page();
@@ -1753,6 +1918,7 @@ impl Console {
             Effect::Exit => return Ok(false),
             Effect::InspectHost(index) => self.check_host(index, true)?,
             Effect::Settings | Effect::SettingsTab(_) => {
+                self.clear_connection_test();
                 self.settings_tab = if let Effect::SettingsTab(index) = effect {
                     Some(index)
                 } else {
@@ -1778,7 +1944,10 @@ impl Console {
                 self.library.mesh.routes().validate_candidate(&candidate)?;
                 self.add(AddInput::Selected(candidate))?;
             }
-            Effect::Connect(i) => self.connect(i, false)?,
+            Effect::Connect(i) => {
+                self.clear_connection_test();
+                self.connect(i, false)?;
+            }
             Effect::Pair(i) => self.connect(i, true)?,
             Effect::RetryForgotten(address) => {
                 let review = self.forgotten.take().ok_or("Please add the host again.")?;
@@ -1824,11 +1993,15 @@ impl Console {
                 self.verify_connect_route(*review)?;
             }
             #[cfg(target_os = "horizon")]
-            Effect::CombinationTest(i) => self.action = Some(Action::CombinationTest(i)),
+            Effect::CombinationTest(i) => {
+                self.clear_connection_test();
+                self.action = Some(Action::CombinationTest(i));
+            }
             #[cfg(not(target_os = "horizon"))]
             Effect::CombinationTest(_) => {
                 return Err("Combination Test requires Switch playback".into())
             }
+            Effect::ConnectionTest(i) => self.start_connection_test(i)?,
             Effect::CheckHost(i) => self.check_host(i, false)?,
             Effect::Wake(i) => self.wake(i)?,
             Effect::WakeMac(i) => {
@@ -1892,6 +2065,7 @@ impl Console {
                 self.keyboard(Text::Host(i), "Rename host", name);
             }
             Effect::DeleteHost(i) => {
+                self.clear_connection_test();
                 self.library.forget(i)?;
                 self.browser
                     .saved(i.min(self.library.hosts.list().len().saturating_sub(1)));
@@ -1899,6 +2073,7 @@ impl Console {
             Effect::Disconnect => {
                 self.relaunch = None;
                 self.watched = None;
+                self.clear_connection_test();
                 self.art.clear();
                 self.apps = None;
             }
@@ -1933,25 +2108,47 @@ impl Console {
                     .ok_or("Host, app or profile changed. Please choose again.")?;
                 self.open_link(link)?;
             }
-            Effect::Profile { host, action } => self.profile(host, action)?,
+            Effect::Profile { host, action } => {
+                self.clear_connection_test();
+                self.profile(host, action)?;
+            }
             Effect::Launch(request) => {
                 self.art.clear();
+                self.connection_test = None;
                 let apps = self.apps.as_ref().ok_or("Not connected")?;
-                let key = self.profile_key(request.host)?;
-                let profile = self
+                let key = self.profile_key(request.host)?.to_owned();
+                let mut profile = self
                     .library
                     .settings
-                    .effective_profile(&self.library.profiles, key);
+                    .effective_profile(&self.library.profiles, &key);
+                let host_identity = self
+                    .library
+                    .hosts
+                    .list()
+                    .get(request.host)
+                    .map(|h| h.credential_id())
+                    .unwrap_or_default();
+                if !request.input_only {
+                    if let Some(bitrate_override) = self.next_stream_bitrate.take() {
+                        if let Ok(configured_kbps) = u32::try_from(profile.bitrate_kbps) {
+                            if bitrate_override.matches(&LaunchBinding {
+                                credential_id: &host_identity,
+                                address: &apps.host.address().to_string(),
+                                stream_address: apps.host.stream_address(),
+                                route: apps.host.route(),
+                                profile_key: &key,
+                                profile_id: &profile.id,
+                                configured_kbps,
+                            }) {
+                                profile.bitrate_kbps = bitrate_override.suggested_kbps as i32;
+                            }
+                        }
+                    }
+                }
                 self.relaunch = None;
                 self.launched = Some(Relaunch {
                     host: request.host,
-                    identity: self
-                        .library
-                        .hosts
-                        .list()
-                        .get(request.host)
-                        .map(|h| h.credential_id())
-                        .unwrap_or_default(),
+                    identity: host_identity,
                     app: request.app.clone(),
                     input_only: request.input_only,
                 });
@@ -2019,6 +2216,18 @@ impl Console {
                 "{clear}{}\n\n{}    {}\n",
                 dialog.message, dialog.accept, dialog.cancel
             );
+        }
+        if self.exit_prompt {
+            let clear = if ansi { "\x1b[2J\x1b[H" } else { "" };
+            let message = if self.apps.is_some() {
+                "Exit AriaNX?\nKeep the PC session running."
+            } else {
+                "Exit AriaNX?"
+            };
+            return format!("{clear}{message}\n\nA Exit AriaNX    B Cancel\n");
+        }
+        if let Some(screen) = &self.connection_test {
+            return screen.render_text(self.catalog().as_deref(), ansi);
         }
         let snapshot = model(&self.library, self.apps.as_deref(), self.wol.as_ref());
         let catalog = self.catalog();
@@ -3624,6 +3833,7 @@ mod tests {
         // first user's apps, web config or launch request.
         let live = ui.apps.as_ref().unwrap();
         exercise_authenticated_profile(live);
+        exercise_connection_test_override(live);
         // Simulate a cached grid while a refresh result is waiting in the
         // worker. Confirmation must never retarget a new or disappeared app.
         for variant in [
@@ -3740,5 +3950,318 @@ mod tests {
         ui.input(Y).unwrap();
         wait(&mut ui);
         assert!(ui.apps.is_none() && ui.take_action().is_none());
+    }
+
+    fn exercise_connection_test_override(live: &Applications) {
+        use crate::control::ConnectionTestResult;
+        use artemis_host::connection_test::{recommend_bitrate, BandwidthOutcome, LatencySummary};
+
+        let home = Home::new("connection-test-override");
+        let mut ui = home.open();
+        let saved = Host {
+            hostname: "DeskPC".into(),
+            address: live.host.address().to_string(),
+            ..Default::default()
+        };
+        ui.library.remember(saved).unwrap();
+        ui.library.settings.stream.bitrate_kbps = 40_000;
+        ui.library.settings.save(ui.library.home()).unwrap();
+        let settings_before = artemis_settings::Settings::load(ui.library.home()).unwrap();
+
+        let connect = |ui: &mut Console| {
+            ui.watched = Some((0, ui.library.target(0).unwrap()));
+            ui.apply(Reply::Apps(
+                0,
+                Box::new(Applications {
+                    host: live.host.clone(),
+                    apps: live.apps.clone(),
+                    identity: live.identity.clone(),
+                }),
+            ))
+            .unwrap();
+        };
+        connect(&mut ui);
+
+        let credential_id = ui.library.hosts.list()[0].credential_id();
+        let profile_key = ui.profile_key(0).unwrap().to_owned();
+        let address = live.host.address().to_string();
+        let stream_address = live.host.stream_address().to_owned();
+        let route = live.host.route();
+        let make_outcome = |bandwidth, rec| {
+            Box::new(ConnectionTestOutcome {
+                host_index: 0,
+                credential_id: credential_id.clone(),
+                address: address.clone(),
+                stream_address: stream_address.clone(),
+                route,
+                profile_key: profile_key.clone(),
+                profile_id: String::new(),
+                result: ConnectionTestResult {
+                    latency: LatencySummary {
+                        sent: 10,
+                        succeeded: 9,
+                        failed: 1,
+                        avg_ms: Some(4.2),
+                        jitter_ms: Some(1.3),
+                        loss_percent: Some(10.0),
+                    },
+                    bandwidth,
+                    configured_kbps: 40_000,
+                    recommendation: rec,
+                },
+            })
+        };
+
+        // 0. Progress messages use cancel-first footer with no duplicate B hint.
+        ui.message = "Checking connection... 6 / 10    B  Cancel".into();
+        assert_eq!(
+            ui.page().footer,
+            "B  Cancel       Checking connection... 6 / 10"
+        );
+        ui.library.settings.global.app_locale = "de".into();
+        assert!(ui.page().footer.starts_with("B  "));
+        assert!(ui.page().footer.contains("6 / 10"));
+        assert!(!ui.page().footer.contains("B  Cancel"));
+        ui.library.settings.global.app_locale = "en-US".into();
+        ui.message.clear();
+
+        // 1. Unsupported host: all rows fit in one viewport (<= LIST_SLOTS), never offers "Use for next stream".
+        ui.apply(Reply::ConnectionTest(make_outcome(
+            BandwidthOutcome::Unsupported,
+            None,
+        )))
+        .unwrap();
+        let page = ui.graphical_page();
+        assert!(page.title.contains("Connection test"));
+        assert!(page.rows.len() <= artemis_display::LIST_SLOTS);
+        assert!(page.footer.starts_with("B  Back"));
+        assert_eq!(page.visible_rows(), 0..page.rows.len());
+        let visible = &page.rows[page.visible_rows()];
+        assert!(visible.iter().any(|r| r.label == "Host response"
+            && r.detail.contains("4.2 ms")
+            && r.detail.contains("1.3 ms")));
+        assert!(!visible.iter().any(|r| r.label == "Use for next stream"));
+        assert!(ui
+            .render_text(false)
+            .contains("does not offer a bandwidth test"));
+        // PLUS does not open an invisible exit prompt while viewing results.
+        ui.input(PLUS).unwrap();
+        assert!(!ui.exit_prompt);
+        ui.input(B).unwrap();
+        assert!(ui.connection_test.is_none());
+
+        // 2. Below-floor host (< 2.0 Mbps): all rows including warning and actions fit in visible_rows().
+        ui.apply(Reply::ConnectionTest(make_outcome(
+            BandwidthOutcome::Measured {
+                mbps: 1.5,
+                bytes: 512 * 1024,
+                elapsed_ms: 2730,
+                short_sample: false,
+            },
+            recommend_bitrate(40_000, 1.5),
+        )))
+        .unwrap();
+        let page = ui.graphical_page();
+        assert!(page.rows.len() <= artemis_display::LIST_SLOTS);
+        assert_eq!(page.visible_rows(), 0..page.rows.len());
+        let visible = &page.rows[page.visible_rows()];
+        assert!(visible.iter().any(|r| r.label == "Host response"));
+        assert!(visible.iter().any(|r| r.label.contains("below 2.0 Mbps")));
+        assert!(visible.iter().any(|r| r.label == "Use for next stream"));
+        // Below-floor at 2.0 Mbps configured must NOT display contradictory "Current bitrate fits".
+        let mut at_floor = make_outcome(
+            BandwidthOutcome::Measured {
+                mbps: 1.5,
+                bytes: 512 * 1024,
+                elapsed_ms: 2730,
+                short_sample: false,
+            },
+            recommend_bitrate(2_000, 1.5),
+        );
+        at_floor.result.configured_kbps = 2_000;
+        ui.apply(Reply::ConnectionTest(at_floor)).unwrap();
+        let floor_page = ui.graphical_page();
+        assert!(!floor_page
+            .rows
+            .iter()
+            .any(|r| r.detail.contains("Current bitrate fits")));
+        assert!(floor_page
+            .rows
+            .iter()
+            .any(|r| r.label.contains("below 2.0 Mbps")));
+        // Non-ASCII locales (ja/ko/ru/zh) fall back to readable ASCII English in libnx console mode.
+        ui.library.settings.global.app_locale = "ja".into();
+        let console_ja = ui.render_text(true);
+        assert!(console_ja.contains("Connection test"));
+        assert!(console_ja.contains("Test again"));
+        assert!(!console_ja.contains("????"));
+        ui.library.settings.global.app_locale = "en-US".into();
+        ui.input(B).unwrap();
+
+        // 3. Supported Rubylight result: both analog sticks navigate, and "Use for next stream" applies once.
+        ui.apply(Reply::ConnectionTest(make_outcome(
+            BandwidthOutcome::Measured {
+                mbps: 25.0,
+                bytes: 4 * 1024 * 1024,
+                elapsed_ms: 1342,
+                short_sample: false,
+            },
+            recommend_bitrate(40_000, 25.0),
+        )))
+        .unwrap();
+        let page = ui.graphical_page();
+        assert!(page.rows.len() <= artemis_display::LIST_SLOTS);
+        assert_eq!(page.visible_rows(), 0..page.rows.len());
+        let visible = &page.rows[page.visible_rows()];
+        assert!(visible.iter().any(|r| r.label == "Use for next stream"));
+        // Left stick down (DOWN << 4) moves to "Test again"; right stick up (UP << 8) moves back to "Use for next stream".
+        let initial_selected = page.selected;
+        ui.input(DOWN << 4).unwrap();
+        assert_eq!(ui.page().selected, initial_selected + 1);
+        ui.input(UP << 8).unwrap();
+        assert_eq!(ui.page().selected, initial_selected);
+
+        // Verify non-English localization renders without leaving English UI literals.
+        ui.library.settings.global.app_locale = "de".into();
+        let de_page = ui.page();
+        assert!(de_page.title.starts_with("Verbindungstest"));
+        assert!(de_page
+            .rows
+            .iter()
+            .any(|r| r.label == "Für nächsten Stream verwenden"));
+        ui.library.settings.global.app_locale = "en-US".into();
+
+        // Accept "Use for next stream" via A.
+        ui.input(A).unwrap();
+        assert!(ui.connection_test.is_none());
+        assert!(ui.next_stream_bitrate.is_some());
+        assert!(ui.message.contains("20.0 Mbps"));
+        // Saved settings on disk remain untouched.
+        let settings_after = artemis_settings::Settings::load(ui.library.home()).unwrap();
+        assert_eq!(
+            settings_before.stream.bitrate_kbps,
+            settings_after.stream.bitrate_kbps
+        );
+
+        // Input-only launch must NOT consume or apply the override.
+        let app = live.apps[0].clone();
+        ui.dispatch(Effect::Launch(artemis_host_ui::LaunchAction {
+            host: 0,
+            app: app.clone(),
+            resume: false,
+            input_only: true,
+        }))
+        .unwrap();
+        match ui.take_action() {
+            Some(Action::Launch {
+                profile,
+                input_only,
+                ..
+            }) => {
+                assert!(input_only);
+                assert_eq!(profile.bitrate_kbps, 40_000);
+            }
+            _ => panic!("expected input-only launch"),
+        }
+        assert!(ui.next_stream_bitrate.is_some());
+
+        // First regular launch consumes and applies the 20 Mbps override.
+        ui.dispatch(Effect::Launch(artemis_host_ui::LaunchAction {
+            host: 0,
+            app: app.clone(),
+            resume: false,
+            input_only: false,
+        }))
+        .unwrap();
+        match ui.take_action() {
+            Some(Action::Launch {
+                profile,
+                input_only,
+                ..
+            }) => {
+                assert!(!input_only);
+                assert_eq!(profile.bitrate_kbps, 20_000);
+            }
+            _ => panic!("expected regular launch"),
+        }
+        assert!(ui.next_stream_bitrate.is_none());
+
+        // Second regular launch reverts to the saved 40 Mbps bitrate.
+        ui.dispatch(Effect::Launch(artemis_host_ui::LaunchAction {
+            host: 0,
+            app: app.clone(),
+            resume: false,
+            input_only: false,
+        }))
+        .unwrap();
+        match ui.take_action() {
+            Some(Action::Launch { profile, .. }) => assert_eq!(profile.bitrate_kbps, 40_000),
+            _ => panic!("expected second launch"),
+        }
+
+        // 4. Failed refresh drops the session AND clears any staged override so a later favorite launch cannot inherit it.
+        ui.apply(Reply::ConnectionTest(make_outcome(
+            BandwidthOutcome::Measured {
+                mbps: 25.0,
+                bytes: 4 * 1024 * 1024,
+                elapsed_ms: 1342,
+                short_sample: false,
+            },
+            recommend_bitrate(40_000, 25.0),
+        )))
+        .unwrap();
+        ui.input(A).unwrap();
+        assert!(ui.next_stream_bitrate.is_some());
+        ui.start("Loading applications...", |_| Err("Refresh failed".into()))
+            .unwrap();
+        ui.pending.as_mut().unwrap().reload = Reload::Manual;
+        wait(&mut ui);
+        assert!(ui.apps.is_none());
+        assert!(ui.next_stream_bitrate.is_none());
+        // Reconnecting via a later launch uses the original 40 Mbps profile.
+        connect(&mut ui);
+        ui.dispatch(Effect::Launch(artemis_host_ui::LaunchAction {
+            host: 0,
+            app: app.clone(),
+            resume: false,
+            input_only: false,
+        }))
+        .unwrap();
+        match ui.take_action() {
+            Some(Action::Launch { profile, .. }) => assert_eq!(profile.bitrate_kbps, 40_000),
+            _ => panic!("expected launch after reconnect"),
+        }
+
+        // 5. Disconnect and network change clear any staged override.
+        ui.apply(Reply::ConnectionTest(make_outcome(
+            BandwidthOutcome::Measured {
+                mbps: 25.0,
+                bytes: 4 * 1024 * 1024,
+                elapsed_ms: 1342,
+                short_sample: false,
+            },
+            recommend_bitrate(40_000, 25.0),
+        )))
+        .unwrap();
+        ui.input(A).unwrap();
+        assert!(ui.next_stream_bitrate.is_some());
+        ui.dispatch(Effect::Disconnect).unwrap();
+        assert!(ui.next_stream_bitrate.is_none());
+
+        connect(&mut ui);
+        ui.apply(Reply::ConnectionTest(make_outcome(
+            BandwidthOutcome::Measured {
+                mbps: 25.0,
+                bytes: 4 * 1024 * 1024,
+                elapsed_ms: 1342,
+                short_sample: false,
+            },
+            recommend_bitrate(40_000, 25.0),
+        )))
+        .unwrap();
+        ui.input(A).unwrap();
+        assert!(ui.next_stream_bitrate.is_some());
+        ui.network([10, 0, 0, 9], [255, 255, 255, 0]);
+        assert!(ui.next_stream_bitrate.is_none());
     }
 }
