@@ -624,6 +624,10 @@ impl Video {
                     screen(output),
                 );
                 self.display = Some((renderer, size, output));
+                #[cfg(feature = "switch-display-sweep")]
+                {
+                    self.hud.triple_buffer = Some(self.triple_buffer);
+                }
                 if let Some(images) = &mut self.images {
                     images.renderer_opened();
                 }

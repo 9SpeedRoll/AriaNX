@@ -7,8 +7,8 @@ use display::{Frame, Mode};
 
 // A synthetic video frame in the palette of the preview library's sunset covers.
 // No captured gameplay, saved hosts or actual benchmark samples go into the gallery.
-fn twilight() -> Frame {
-    let mut frame = Frame::new(Mode::Handheld);
+fn twilight(mode: Mode) -> Frame {
+    let mut frame = Frame::new(mode);
     let mix = |a: [u8; 3], b: [u8; 3], t: f32| {
         std::array::from_fn::<_, 3, _>(|i| {
             (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t.clamp(0., 1.)) as u8
@@ -184,7 +184,7 @@ fn switch_overlay_previews() {
         }
         layer.update(Mode::Handheld, r.menu.page());
         assert!(hud.update(Mode::Handheld, r.menu.overlay(), 0));
-        let mut video = twilight();
+        let mut video = twilight(Mode::Handheld);
         video.blend_layer(hud.draw_layer(&mut layer).unwrap());
         let path = std::path::Path::new(&dir).join(format!("{name}-720.png"));
         video
@@ -192,5 +192,199 @@ fn switch_overlay_previews() {
                 std::fs::File::create(path).unwrap(),
             ))
             .unwrap();
+    }
+}
+
+// Deterministic 60 Hz returns and telemetry through the real Performance tab.
+#[test]
+fn performance_dashboard_previews() {
+    let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
+        return;
+    };
+    for mode in [Mode::Handheld, Mode::Docked] {
+        let mut settings = Settings::default();
+        settings.global.show_performance_tab = true;
+        settings.global.theme = artemis_settings::Theme::BorealisGrey;
+        settings.stream.fps = 60;
+        settings.stream.bitrate_kbps = 12500;
+        let mut r = Rig::new(settings);
+        r.menu.model.caps.benchmark_export = true;
+        let mut hud = Hud::default();
+        let docked = mode == Mode::Docked;
+        let mut m = Metrics {
+            network: Some(NetworkReadings {
+                round_trip: Some(RoundTrip {
+                    ms: 4,
+                    variance_ms: 1,
+                }),
+                ..Default::default()
+            }),
+            device: Some(DeviceReadings {
+                operation_mode: if docked {
+                    bench::OperationMode::Docked
+                } else {
+                    bench::OperationMode::Handheld
+                },
+                battery_percent: Some(84),
+                cpu_clock_hz: 1_020_000_000,
+                gpu_clock_hz: if docked { 768_000_000 } else { 460_800_000 },
+                memory_clock_hz: if docked { 1_600_000_000 } else { 1_331_200_000 },
+                link: bench::Link::Wifi(3),
+                ..Default::default()
+            }),
+            host_latency_ms: Some(3.2),
+            ..Default::default()
+        };
+        m.snapshot.decoded_video = Some(bench::DecodedVideo {
+            width: 1280,
+            height: 720,
+            codec: "HEVC (H.265)",
+        });
+        m.snapshot.pipeline.first_present = Some(Duration::ZERO);
+        m.snapshot.queue_target = 1;
+        hud.observe(0, &m);
+
+        // Work in 60 Hz refresh slots. A hitch spends extra slots without a
+        // fresh picture. (frame, extra slots, extra decode, extra wait us)
+        const LAST: u64 = 900;
+        let events = [
+            (396, 1, 0, 15_900),     // one late selection
+            (671, 10, 0, 0),         // Wi-Fi delivery stall
+            (688, 1, 0, 0),          // one missing picture right after it
+            (818, 2, 21_400, 9_700), // slow decode, then a missed refresh
+        ];
+        // Aperiodic jitter, repeatable on every run.
+        let mix =
+            |n: u64| (n.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (n * 0x5bd1_e995)) >> 23 & 0xffff;
+        let mut slot = 0;
+        let (mut previous, mut gaps) = (Duration::ZERO, vec![]);
+        let (mut lost, mut tick) = (0, 0);
+        for n in 1..=LAST {
+            let event = events.iter().find(|e| e.0 == n);
+            let extra = event.map_or(0, |e| e.1);
+            for _ in 0..=extra {
+                slot += 1;
+                // Sample before the next picture, including inside the stall.
+                if slot % 15 == 0 {
+                    tick += 1;
+                    let now = slot * 1000 / 60;
+                    m.sampled_at = Duration::from_millis(now);
+                    m.received = n - 1;
+                    m.decoded = n - 1 - if (795..840).contains(&slot) { 3 } else { 0 };
+                    m.device.as_mut().unwrap().link =
+                        bench::Link::Wifi(if (660..720).contains(&slot) { 2 } else { 3 });
+                    m.presented = m.decoded;
+                    m.missing_frames = lost;
+                    m.bytes = (n - 1) * 24_700;
+                    hud.observe(now, &m);
+                    // Clear RTP: data, parity repairs, unrepaired, total, lost.
+                    let bad = (675..720).contains(&slot);
+                    hud.loss.observe(now, {
+                        let stray = u32::from(tick % 6 == 0);
+                        let b = u32::from(bad);
+                        [0, 0, 265, stray + 4 * b, 2 * b, 318, stray + 8 * b]
+                    });
+                }
+            }
+            if n == 688 {
+                lost += 1;
+            }
+            let at = Duration::from_micros(slot * 1_000_000 / 60 + mix(n) % 1450);
+            gaps.push((at - previous).as_micros() as u64);
+            previous = at;
+            let us = Duration::from_micros;
+            let queue = 110 + n * 173 % 120;
+            let decode = 3080 + mix(n + 7000) % 760 + event.map_or(0, |e| e.2);
+            let wait = 1500 + mix(n + 9000) % 1700 + event.map_or(0, |e| e.3);
+            let render = 380 + n * 29 % 140;
+            let submitted = at - us(queue + decode + wait + render + 70);
+            hud.fresh(
+                at,
+                Some(Transport {
+                    submitted,
+                    receive_us: 1000,
+                    enqueue_us: 1580 + (n * 41 % 170) as u32 as u64,
+                    host_latency_tenths_ms: (30 + n % 5) as u16,
+                    ..Default::default()
+                }),
+                Some(4),
+                [300, 150, 70],
+                [
+                    submitted + us(queue),
+                    submitted + us(queue + decode),
+                    submitted + us(queue + decode + wait),
+                ],
+            );
+            m.last_presented = Some(FrameStamp {
+                number: None,
+                elapsed: at,
+            });
+        }
+        // Independent of the HUD's own arithmetic, to compare with the image.
+        let last = &gaps[gaps.len() - 600..];
+        let mut sorted = last.to_vec();
+        sorted.sort_unstable();
+        println!(
+            "fixture: latest {} p99 {} max {} over25 {} mean {} low1 {:.1}",
+            last[599],
+            bench::Distribution::summarize(last.iter().map(|&v| v as f64)).p99,
+            sorted[599],
+            last.iter().filter(|&&g| g > 25_000).count(),
+            last.iter().sum::<u64>() / 600,
+            6e6 / sorted[594..].iter().sum::<u64>() as f64,
+        );
+        let mut layer = Layer::default();
+        r.open();
+        r.menu.model.select_tab(Page::Performance);
+        r.menu.set_video_codec(Some("HEVC"));
+        r.menu
+            .observe_dashboard(slot * 1000 / 60, &m.snapshot, &m.device.unwrap().runtime());
+        for (i, name) in ["performance", "usb", "tunnel", "ethernet"]
+            .into_iter()
+            .enumerate()
+        {
+            hud.usb_route = name == "usb";
+            hud.route = match name {
+                "usb" => Some("Aria Link | Direct USB".into()),
+                "tunnel" => {
+                    Some("Built-in TS | Peer relay | RTT 123 ms | UDP buffer 512 KiB".into())
+                }
+                _ => None,
+            };
+            hud.cpu_line = (name == "tunnel")
+                .then(|| "CPU   Main 100%   Receive 100%   Decode 100%   Tunnel 100%".into());
+            #[cfg(feature = "switch-display-sweep")]
+            {
+                hud.triple_buffer = Some(docked);
+            }
+            hud.gpu_wait_us = Some(7_940);
+            if i != 0 {
+                m.sampled_at += Duration::from_millis(250);
+                m.device.as_mut().unwrap().link = if name == "ethernet" {
+                    bench::Link::Ethernet
+                } else {
+                    bench::Link::Wifi(3)
+                };
+                m.received += 15;
+                m.decoded += 15;
+                m.presented += 15;
+                m.bytes += 15 * 24700;
+                m.last_presented = Some(FrameStamp {
+                    number: None,
+                    elapsed: m.sampled_at,
+                });
+                hud.observe(m.sampled_at.as_millis() as u64, &m);
+            }
+            layer.update(mode, r.menu.page());
+            assert!(hud.update(mode, r.menu.overlay(), 0));
+            let mut video = twilight(mode);
+            video.blend_layer(hud.draw_layer(&mut layer).unwrap());
+            let name = format!("hud-{name}-{}.png", mode.dimensions().1);
+            video
+                .write_png(std::io::BufWriter::new(
+                    std::fs::File::create(std::path::Path::new(&dir).join(name)).unwrap(),
+                ))
+                .unwrap();
+        }
     }
 }

@@ -1,13 +1,14 @@
 //! In-stream HUD. Call observe at telemetry cadence, update on every
 //! presentation, and draw only if the menu layer or HUD changed.
-use artemis_benchmark::{normalize_fps, SAMPLE_INTERVAL_MS};
+use artemis_benchmark::SAMPLE_INTERVAL_MS;
 use artemis_display::{Frame, Labels, Mode};
 use artemis_overlay::{ComparisonStatus, Overlay, Page};
-use artemis_playback::telemetry::{Link, Metrics, RuntimeMetadata};
+use artemis_playback::telemetry::{Link, Metrics};
 use std::collections::VecDeque;
 
 mod compact;
 mod comparison;
+mod dashboard;
 mod flow;
 pub use flow::Stage;
 mod fresh;
@@ -183,7 +184,7 @@ pub struct Hud {
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     gpu_clock: Option<crate::presentation_delay::Calibration>,
     pub(crate) gpu_wait_us: Option<u32>,
-    gpu_caption: (Option<u32>, String),
+    gpu_caption: String,
     pub(crate) display_queue: Option<[u64; 3]>,
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     pub(crate) probe_lines: Vec<String>,
@@ -196,7 +197,10 @@ pub struct Hud {
     sample: Metrics,
     time: Option<u64>,
     dirty: bool,
-    history: VecDeque<[f32; 3]>,
+    history: VecDeque<dashboard::Reading>,
+    // Temporary timing diagnostic. Only a successfully opened renderer sets this.
+    #[cfg(feature = "switch-display-sweep")]
+    pub(crate) triple_buffer: Option<bool>,
     target_fps: i32,
     bitrate_kbps: i32,
     stream_label: String,
@@ -250,15 +254,8 @@ impl Hud {
             next.snapshot.render.rendered_fps = shown;
         }
         self.sample = next;
-        let decode = next.snapshot.decode;
-        if self.history.len() == POINTS {
-            self.history.pop_front();
-        }
-        self.history.push_back([
-            decode.received_fps as f32,
-            decode.decoded_fps as f32,
-            metrics.device.map_or(0.0, |d| d.link.signal()),
-        ]);
+        self.record_reading(elapsed);
+        self.gpu_caption.clear();
         self.dirty = true;
     }
 
@@ -633,86 +630,11 @@ impl Hud {
         ("Present", PINK),
     ];
 
-    // Reuse the dashboard surface and its 250 ms refresh. No new timer,
-    // redraw, upload, fence query or work on the input / decode threads.
-    fn latency_bar(&mut self, f: &mut Frame) {
-        use std::fmt::Write;
-        let (parts, complete) = self.fresh.breakdown();
-        let entries = Self::STAGES;
-        let total = parts.iter().flatten().sum::<f64>();
-        let (mut edge, mut sum) = (596, 0.);
-        // Normalize only the available stages. Missing timings have no width
-        // and stay unknown in the legend, phase totals and full estimate.
-        if total == 0. {
-            f.fill_rect([596, 367, 620, 10], RULE);
-        }
-        for (i, ((name, color), cost)) in entries.into_iter().zip(parts).enumerate() {
-            if let Some(ms) = cost.filter(|&ms| ms > 0.) {
-                sum += ms;
-                let end = 596 + (620. * sum / total).round() as usize;
-                if end > edge {
-                    f.fill_rect([edge, 367, end - edge, 10], color);
-                    edge = end;
-                }
-            }
-            let x = 596 + i * 78;
-            let ink = if cost.is_some() { color } else { MUTED };
-            f.fill_rect([x, 388, 8, 8], ink);
-            self.labels.draw(f, [x + 12, 384, 64], name, 15, ink, false);
-        }
-
-        // Each row sums a disjoint part of the same timeline. Unknown stage
-        // durations stay unknown, even if a neighbouring stage was measured.
-        let mut text = String::with_capacity(72);
-        for (row, (phase, range)) in [
-            ("Host", 0..1),
-            ("Delivery", 1..3),
-            ("Decode", 3..5),
-            ("Presentation", 5..8),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let y = 409 + row * 26;
-            self.labels.draw(f, [596, y, 132], phase, 17, WHITE, false);
-            text.clear();
-            if row == 0 {
-                text.push_str(match (parts[0], !complete && total > 0.) {
-                    (None, true) => "No host timing · bar shows available stages",
-                    (None, false) => "No host timing reported",
-                    (Some(_), true) => "Includes encode · bar shows available stages",
-                    (Some(_), false) => "Host processing, including encode",
-                });
-            } else {
-                for i in range.clone() {
-                    if i > range.start {
-                        text.push_str("  +  ");
-                    }
-                    let _ = write!(text, "{} ", entries[i].0);
-                    match parts[i] {
-                        Some(v) => {
-                            let _ = write!(text, "{v:.2}");
-                        }
-                        None => text.push('–'),
-                    }
-                }
-            }
-            self.labels
-                .draw(f, [732, y + 1, 380], &text, 15, MUTED, false);
-            text.clear();
-            if let Some(ms) = parts[range].iter().copied().sum::<Option<f64>>() {
-                let _ = write!(text, "{ms:.2} ms");
-            } else {
-                text.push('–');
-            }
-            self.labels.draw(f, [1114, y, 102], &text, 17, WHITE, true);
-        }
-    }
-
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn reset_gpu_reading(&mut self) {
         self.gpu_clock = None;
         self.gpu_wait_us = None;
+        self.gpu_caption.clear();
     }
 
     // A retired slot can belong to a repeat or overlay. Its calibration
@@ -734,16 +656,14 @@ impl Hud {
     // interval shows a dash instead of recycling a reading indefinitely.
     fn refresh_gpu_caption(&mut self) {
         use std::fmt::Write;
-        let next = self.gpu_wait_us.take();
-        let (last, text) = &mut self.gpu_caption;
-        if *last == next && !text.is_empty() {
+        // Scrolling can repaint between ticks. Reuse this tick's caption
+        // without consuming a mark that belongs to the next one.
+        let text = &mut self.gpu_caption;
+        if !text.is_empty() {
             return;
         }
-        *last = next;
-        text.clear();
-        text.push_str("240 frames  ·  GPU queue wait ");
-        if let Some(us) = *last {
-            let hundredths = (us + 5) / 10;
+        if let Some(us) = self.gpu_wait_us.take() {
+            let hundredths = (u64::from(us) + 5) / 10;
             let _ = write!(text, "{}.{:02} ms", hundredths / 100, hundredths % 100);
         } else {
             text.push('–');
@@ -761,16 +681,6 @@ impl Hud {
         f.fill_rect([1242, 36, 2, height - 4], border);
         f.fill_rect([570, 32 + height, 674, 2], border);
         f.fill_rect([572, 36, 670, height - 4], [30, 29, 43, 255]);
-        let m = self.sample;
-        let s = m.snapshot;
-        let d = s.decode;
-        let q = s.queue;
-        let ready = s.pipeline.first_present.is_some();
-        let (status, accent) = if !ready && self.flow.stage == Stage::Live {
-            ("Waiting for video", MUTED)
-        } else {
-            self.status()
-        };
         let mut text = |x, y, width, size, color, right, label: &str| {
             self.labels
                 .draw(f, [x, y, width], label, size, color, right);
@@ -871,189 +781,7 @@ impl Hud {
             );
             return;
         }
-        if let Some(path) = self.route.as_deref().filter(|_| !self.usb_route) {
-            text(596, 53, 388, 17, WHITE, false, &self.stream_label);
-            text(596, 81, 620, 17, WHITE, false, path);
-        } else {
-            text(596, 48, 390, 29, WHITE, false, "Stream Performance");
-            text(596, 81, 620, 17, WHITE, false, &self.stream_label);
-        }
-        text(988, 61, 228, 21, accent, true, status);
-        let value = |v: f64| {
-            if ready {
-                format!("{v:.1}")
-            } else {
-                "–".into()
-            }
-        };
-        for (i, (title, number, color)) in [
-            ("Rendered FPS", value(s.render.rendered_fps), WHITE),
-            ("Bitrate (Mbps)", value(d.video_mbps), WHITE),
-            (
-                if self.loss.available() {
-                    self.loss.title()
-                } else {
-                    "Frame loss"
-                },
-                if self.loss.available() {
-                    self.loss.value()
-                } else {
-                    self.flow
-                        .loss
-                        .map_or_else(|| "–".into(), |loss| format!("{loss:.2}%"))
-                },
-                accent,
-            ),
-            ("Transport RTT", rtt_label(transport_rtt(&m)), WHITE),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = 596 + i * 159;
-            text(x, 106, 154, 18, MUTED, false, title);
-            text(x, 129, 154, 27, color, false, &number);
-        }
-        // Received and decoded share one tall graph, so a gap between them shows.
-        graph::panel(f, 164, 70);
-        for (i, (title, number, color, rate)) in [
-            ("Received", d.received_fps, BLUE, 0),
-            ("Decoded", d.decoded_fps, GREEN, 1),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let y = 159 + i * 36;
-            self.labels
-                .draw(f, [596, y + 13, 126], title, 19, color, false);
-            let number = format!("{} FPS", value(number));
-            self.labels
-                .draw(f, [1082, y + 13, 134], &number, 20, color, true);
-            let levels = self
-                .history
-                .iter()
-                .map(|point| normalize_fps(point[rate], self.target_fps));
-            graph::line(f, 164, 70, POINTS, color, levels);
-        }
-        if self.usb_route {
-            // The console may have Wi-Fi enabled while all stream traffic uses USB.
-            self.labels
-                .draw(f, [596, 248, 126], "Connection", 19, WHITE, false);
-            self.labels.draw(
-                f,
-                [726, 248, 490],
-                self.route.as_deref().unwrap_or("Aria Link · Direct USB"),
-                20,
-                GREEN,
-                false,
-            );
-        } else {
-            let link = m.device.map_or(Link::Unknown, |dev| dev.link);
-            let signal = link.label();
-            let title = if link == Link::Ethernet {
-                "Connection"
-            } else {
-                "Wi-Fi signal"
-            };
-            self.labels
-                .draw(f, [596, 248, 126], title, 19, WHITE, false);
-            self.labels
-                .draw(f, [1082, 248, 134], &signal, 20, PINK, true);
-            graph::panel(f, 239, 34);
-            let levels = self.history.iter().map(|point| point[2]);
-            graph::line(f, 239, 34, POINTS, PINK, levels);
-        }
-        if self.loss.available() {
-            self.labels
-                .draw(f, [596, 276, 620], &self.loss.summary(), 16, WHITE, false);
-        }
-        let device = m.device.unwrap_or_default();
-        let system = format!(
-            "{}  ·  {}   CPU {}   GPU {}   RAM {}",
-            if self.mode == Mode::Handheld {
-                "Handheld"
-            } else {
-                "Docked"
-            },
-            device.battery_label(),
-            RuntimeMetadata::clock_label(device.cpu_clock_hz),
-            RuntimeMetadata::clock_label(device.gpu_clock_hz),
-            RuntimeMetadata::clock_label(device.memory_clock_hz),
-        );
-        self.labels
-            .draw(f, [596, 297, 620], &system, 15, MUTED, false);
-        let [pipe, estimate] = self.fresh.lines();
-        let size = if pipe.len() > 59 || estimate.len() > 80 {
-            14
-        } else {
-            15
-        };
-        self.labels
-            .draw(f, [596, 320, 469], &pipe, size, WHITE, false);
-        let queue = if self.flow.stage == Stage::Live {
-            format!("Queue {} / {}", q.depth, s.queue_target)
-        } else {
-            format!(
-                "{:.1}s ago / {} IDR",
-                self.flow.age.as_secs_f64(),
-                self.flow.requests
-            )
-        };
-        self.labels
-            .draw(f, [1068, 320, 148], &queue, size, MUTED, true);
-        self.labels
-            .draw(f, [596, 342, 620], &estimate, size, WHITE, false);
-        self.latency_bar(f);
-        let ceiling = self.fresh.pipeline_ceiling();
-        self.labels
-            .draw(f, [596, 519, 196], "Pipeline latency", 18, WHITE, false);
-        self.refresh_gpu_caption();
-        self.labels
-            .draw(f, [759, 521, 308], &self.gpu_caption.1, 14, MUTED, false);
-        self.labels
-            .draw(f, [596, 544, 40], &ceiling.to_string(), 14, MUTED, true);
-        let base = if self.cpu_line.is_some() { 626 } else { 649 };
-        self.labels
-            .draw(f, [596, base - 10, 40], "0", 14, MUTED, true);
-        self.labels.draw(
-            f,
-            [1050, 516, 166],
-            &self.fresh.latest_pipeline(),
-            20,
-            WHITE,
-            true,
-        );
-        graph::pipeline(f, &self.fresh, ceiling, &Self::STAGES, base);
-        let y = base + 6;
-        if let Some(s) = self.fresh.gap_stats(self.target_fps) {
-            let threshold = s.threshold as f64 / 1000.;
-            let ms = |us: f64| {
-                if us < 1_000_000. {
-                    format!("{:.2} ms", us / 1000.)
-                } else {
-                    format!("{:.2} s", us / 1_000_000.)
-                }
-            };
-            for (x, width, label, color) in [
-                (596, 150, format!("Frame gaps · {}", s.count), MUTED),
-                (751, 139, format!("p99 {}", ms(s.p99)), WHITE),
-                (896, 142, format!("Max {}", ms(s.max as f64)), WHITE),
-                (
-                    1042,
-                    174,
-                    format!("Hitches >{threshold} ms · {}", s.hitches),
-                    if s.hitches == 0 { GREEN } else { PINK },
-                ),
-            ] {
-                self.labels
-                    .draw(f, [x, y, width], &label, 16, color, x == 1042);
-            }
-        } else {
-            self.labels
-                .draw(f, [596, y, 620], "Frame gaps · –", 16, MUTED, false);
-        }
-        if let Some(line) = &self.cpu_line {
-            self.labels.draw(f, [596, 658, 620], line, 17, WHITE, false);
-        }
+        self.live_panel(f);
     }
 }
 
@@ -1102,7 +830,7 @@ mod tests {
                 assert!(hud.update(mode, &overlay, 0));
                 hud.draw(Some(&mut frame));
                 let w = mode.dimensions().0;
-                let row = w * (372 * w / 1280);
+                let row = w * (461 * w / 1280);
                 let bar =
                     &frame.rgba().as_chunks::<4>().0[row + 596 * w / 1280..row + 1216 * w / 1280];
                 for (i, (_, color)) in Hud::STAGES.iter().enumerate() {
@@ -1149,16 +877,15 @@ mod tests {
             row[17] = row[16] * 32;
             row[18] = row[16];
             hud.gpu_row(&row);
+            hud.draw(Some(&mut frame)); // a navigation repaint between telemetry ticks
+            assert_eq!(hud.gpu_caption, "–");
+            assert_eq!(hud.gpu_wait_us, Some(31_900));
         }
-        for (ms, caption) in [(250, "wait 31.90 ms"), (500, "wait –")] {
+        for (ms, caption) in [(250, "31.90 ms"), (500, "–")] {
             hud.observe(ms, &Metrics::default());
             assert!(hud.update(mode, &overlay, 0));
             hud.draw(Some(&mut frame));
-            assert!(
-                hud.gpu_caption.1.ends_with(caption),
-                "{}",
-                hud.gpu_caption.1
-            );
+            assert_eq!(hud.gpu_caption, caption);
             assert_eq!(hud.gpu_wait_us, None);
         }
     }
@@ -1187,23 +914,27 @@ mod tests {
                     [at; 3],
                 );
             }
-            assert!(hud.gpu_caption.1.ends_with("wait –"));
+            assert_eq!(hud.gpu_caption, "–");
             hud.gpu_wait_us = Some(31_895);
             hud.observe(249, &Metrics::default());
             assert!(!hud.update(mode, &overlay, 0));
             hud.observe(250, &Metrics::default());
             assert!(hud.update(mode, &overlay, 0));
             hud.draw(Some(&mut frame));
-            assert!(hud.gpu_caption.1.ends_with("wait 31.90 ms"));
+            assert_eq!(hud.gpu_caption, "31.90 ms");
             hud.gpu_wait_us = Some(340);
             hud.observe(499, &Metrics::default());
             assert!(!hud.update(mode, &overlay, 0));
             hud.observe(500, &Metrics::default());
             assert!(hud.update(mode, &overlay, 0));
             hud.draw(Some(&mut frame));
-            assert!(hud.gpu_caption.1.ends_with("wait 0.34 ms"));
-            hud.refresh_gpu_caption();
-            assert!(hud.gpu_caption.1.ends_with("wait –"));
+            assert_eq!(hud.gpu_caption, "0.34 ms");
+            hud.draw(Some(&mut frame));
+            assert_eq!(hud.gpu_caption, "0.34 ms");
+            hud.observe(750, &Metrics::default());
+            assert!(hud.update(mode, &overlay, 0));
+            hud.draw(Some(&mut frame));
+            assert_eq!(hud.gpu_caption, "–");
             let width = mode.dimensions().0;
             let scale = |v| v * width / 1280;
             let has_ink = |x, y, w, h| {
@@ -1214,10 +945,12 @@ mod tests {
                         .any(|p| p[1] > 100)
                 })
             };
-            assert!(has_ink(596, 544, 40, 14));
-            assert!(has_ink(596, 639, 40, 14));
-            assert!(has_ink(1050, 516, 166, 20));
-            assert!(has_ink(640, 572, 576, 20));
+            assert!(has_ink(580, 363, 30, 14));
+            assert!(has_ink(580, 418, 30, 14));
+            assert!(has_ink(596, 307, 180, 25));
+            assert!(has_ink(990, 307, 180, 25));
+            assert!(!has_ink(616, 367, 300, 58));
+            assert!(has_ink(976, 380, 240, 20));
             assert!(!hud.update(mode, &overlay, 0));
         }
     }
@@ -1909,6 +1642,100 @@ mod tests {
     }
 
     #[test]
+    fn live_graphs_clear_on_link_changes_and_keep_missing_samples_distinct_from_zero() {
+        use artemis_playback::telemetry::DeviceReadings;
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut hud = Hud::default();
+            let overlay = menu();
+            let mut frame = Frame::new(mode);
+            let mut m = Metrics::default();
+            let width = mode.dimensions().0;
+            let scale = |x| x * width / 1280;
+            let contains = |frame: &Frame, x, y, w, h, color| {
+                (scale(y)..scale(y + h)).any(|r| {
+                    frame.rgba().as_chunks::<4>().0[r * width + scale(x)..r * width + scale(x + w)]
+                        .contains(&color)
+                })
+            };
+            for (tick, (link, usb)) in [
+                (Link::Unknown, false),
+                (Link::Wifi(0), false),
+                (Link::Wifi(3), true),
+                (Link::Ethernet, false),
+                (Link::Wifi(3), false),
+                (Link::Unknown, false),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                m.device = Some(DeviceReadings {
+                    link,
+                    ..Default::default()
+                });
+                hud.usb_route = usb;
+                if tick > 0 {
+                    m.snapshot.pipeline.first_present = Some(std::time::Duration::ZERO);
+                    m.received += 15;
+                    m.decoded += 15;
+                    m.presented += 15;
+                }
+                hud.observe(tick as u64 * 250, &m);
+                assert!(hud.update(mode, &overlay, 0));
+                hud.draw(Some(&mut frame)).unwrap();
+                let wifi = !usb && matches!(link, Link::Wifi(_));
+                assert_eq!(contains(&frame, 1070, 599, 146, 56, graph::WELL), wifi);
+                assert_eq!(contains(&frame, 616, 599, 434, 56, BLUE), tick > 0);
+                if tick >= 2 {
+                    assert!(contains(&frame, 616, 599, 434, 56, GREEN));
+                }
+                if tick == 4 {
+                    // A real zero stays on the baseline. Do not connect
+                    // across the two ticks spent on USB and Ethernet.
+                    assert!(contains(&frame, 1190, 647, 10, 7, Hud::STAGES[2].1));
+                    assert!(!contains(&frame, 1199, 615, 8, 29, Hud::STAGES[2].1));
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "switch-display-sweep")]
+    #[test]
+    fn diagnostic_buffer_caption_tracks_opened_mode_even_with_a_long_tunnel_route() {
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut hud = Hud::default();
+            let mut frame = Frame::new(mode);
+            let overlay = menu();
+            hud.route = Some("Built-in TS | Peer relay | RTT 123 ms | UDP buffer 512 KiB".into());
+            let w = mode.dimensions().0;
+            let mut crop = |buffer| {
+                hud.triple_buffer = buffer;
+                hud.reset();
+                assert!(hud.update(mode, &overlay, 0));
+                hud.draw(Some(&mut frame)).unwrap();
+                frame
+                    .rgba()
+                    .chunks_exact(w * 4)
+                    .take(96 * w / 1280)
+                    .skip(78 * w / 1280)
+                    .flat_map(|row| {
+                        row[1096 * w / 1280 * 4..1216 * w / 1280 * 4]
+                            .iter()
+                            .copied()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let blank = crop(None);
+            let double = crop(Some(false));
+            let triple = crop(Some(true));
+            assert_ne!(blank, double);
+            assert_ne!(blank, triple);
+            assert_ne!(double, triple);
+            assert_eq!(crop(Some(false)), double);
+            assert_eq!(crop(None), blank);
+        }
+    }
+
+    #[test]
     fn usb_route_keeps_transport_latency_and_hides_the_wireless_plot() {
         use artemis_playback::telemetry::{NetworkReadings, RoundTrip};
         let mut m = Metrics {
@@ -1943,7 +1770,7 @@ mod tests {
             let width = mode.dimensions().0;
             assert!(hud.update(mode, &overlay, 0));
             hud.draw(Some(&mut frame));
-            let plot = (300 * width / 1280 * width + 740 * width / 1280) * 4;
+            let plot = (640 * width / 1280 * width + 1100 * width / 1280) * 4;
             assert_ne!(frame.rgba()[plot..plot + 4], [20, 19, 32, 255]);
             let save = |which: &str, frame: &Frame| {
                 if let Some(path) = std::env::var_os("ARIANX_UI_REVIEW") {

@@ -2,23 +2,29 @@ use super::Hud;
 use artemis_playback::telemetry::Transport;
 use std::{collections::VecDeque, time::Duration};
 
-pub(super) const WINDOW: usize = 240;
-// Inspired by Nightjar's DisplayedIntervals. We measure fresh owner returns,
-// not panel scanout. Keep the longer interval history separate from the plot.
-const GAPS: usize = 600;
+// One column per fresh owner return, with its preceding interval. The
+// first return anchors the clock but has no interval. This is not scanout.
+pub(super) const WINDOW: usize = 600;
+
+pub(super) fn hitch_limit(fps: i32) -> u64 {
+    // Same strict threshold as the Switch benchmark, including 90/120 Hz input.
+    1_500_000 / fps.clamp(1, 60) as u64
+}
 
 pub(super) struct GapStats {
     pub count: usize,
     pub p99: f64,
     pub max: u64,
     pub hitches: usize,
-    pub threshold: u64,
+    pub worst_index: usize,
+    pub span: u64,
+    pub low_fps: Option<f64>,
 }
 
 // Durations in path order. None means unavailable, including zero host reports.
 // A reported RTT of zero, by contrast, is a valid sample.
 const PARTS: usize = 8;
-// Eight packed microsecond counters add 7.5 KiB to the fixed 240-frame window.
+// Pack the stage breakdown only. Keep full-width gaps and pipeline totals.
 const MISSING: u32 = u32::MAX;
 type Path = [u32; PARTS];
 
@@ -40,7 +46,7 @@ struct Sample {
     pipeline: Option<u64>,
     estimate: Option<u64>,
     gap: Option<u64>,
-    waits: [u64; 3],
+    waits: [u64; 2],
     path: Path,
 }
 
@@ -49,7 +55,6 @@ pub(super) struct History {
     /// The last estimates that existed. A still screen sends frames without host
     /// timing, and the reading should not vanish with them.
     estimates: VecDeque<u64>,
-    gaps: VecDeque<u64>,
     scratch: Vec<u64>,
     last: Option<Duration>,
 }
@@ -59,8 +64,7 @@ impl Default for History {
         Self {
             frames: VecDeque::with_capacity(WINDOW),
             estimates: VecDeque::with_capacity(WINDOW),
-            gaps: VecDeque::with_capacity(GAPS),
-            scratch: Vec::with_capacity(GAPS),
+            scratch: Vec::with_capacity(WINDOW),
             last: None,
         }
     }
@@ -73,7 +77,8 @@ impl Hud {
     pub(crate) fn diagnostic_boundary(&mut self) {
         self.fresh.frames.clear();
         self.fresh.estimates.clear();
-        self.fresh.gaps.clear();
+        self.gpu_wait_us = None;
+        self.gpu_caption.clear();
         self.fresh.last = None;
     }
 
@@ -90,12 +95,6 @@ impl Hud {
         let h = &mut self.fresh;
         // Match the exported integer timestamps even at a hitch boundary.
         let gap = h.last.replace(at).and_then(|p| us(at).checked_sub(us(p)));
-        if let Some(gap) = gap {
-            if h.gaps.len() == GAPS {
-                h.gaps.pop_front();
-            }
-            h.gaps.push_back(gap);
-        }
         let pipeline = unit.and_then(|u| at.checked_sub(u.submitted)).map(us);
         // Estimate host processing + symmetric transit + reassembly + client.
         // Transport timestamps share a clock only with each other. Input,
@@ -150,7 +149,7 @@ impl Hud {
             pipeline,
             estimate,
             gap,
-            waits,
+            waits: [waits[0], waits[1]],
             path: path.map(|v| v.and_then(|us| u32::try_from(us).ok()).unwrap_or(MISSING)),
         });
     }
@@ -160,40 +159,77 @@ fn us(d: Duration) -> u64 {
     d.as_micros() as u64
 }
 
+// Interpolate the same two ranks as benchmark::Distribution. Selection
+// also puts the slowest ceil(n/100) values at the end for the 1% low.
+fn p99(values: &mut [u64]) -> f64 {
+    let rank = 99 * (values.len() - 1);
+    let (_, lo, above) = values.select_nth_unstable(rank / 100);
+    let hi = above.iter().min().copied().unwrap_or(*lo);
+    *lo as f64 + (hi - *lo) as f64 * (rank % 100) as f64 / 100.
+}
+
 fn stats(values: &mut [u64], max: bool) -> String {
-    if values.is_empty() {
+    let Some(&peak) = values.iter().max() else {
         return "–".into();
-    }
-    values.sort_unstable();
-    let n = values.len();
-    let mean = values.iter().map(|&x| x as f64).sum::<f64>() / n as f64;
-    let p99 = values[(99 * n).div_ceil(100) - 1];
-    let mut text = format!("{:.1} / {:.1}", mean / 1000., p99 as f64 / 1000.);
+    };
+    let mean = values.iter().map(|&x| x as f64).sum::<f64>() / values.len() as f64;
+    let mut text = format!("{:.1} / {:.1}", mean / 1000., p99(values) / 1000.);
     if max {
-        text.push_str(&format!(" / {:.1}", values[n - 1] as f64 / 1000.));
+        text.push_str(&format!(" / {:.1}", peak as f64 / 1000.));
     }
     text
 }
 
 impl History {
-    // Only on a visible dashboard refresh. Interpolate the same two ranks
-    // as benchmark::Distribution, with fixed storage and no per-frame sort.
+    pub(super) fn gaps(&self) -> impl ExactSizeIterator<Item = Option<u64>> + Clone + '_ {
+        self.frames.iter().map(|f| f.gap)
+    }
+
+    // Only a visible dashboard refresh touches scratch. No per-frame sort,
+    // allocation, or independent timer for percentiles.
     pub(super) fn gap_stats(&mut self, fps: i32) -> Option<GapStats> {
-        let count = self.gaps.len();
-        let rank = 99 * count.checked_sub(1)?;
-        let threshold = 1_500_000 / fps.clamp(1, 60) as u64;
+        let threshold = hitch_limit(fps);
         self.scratch.clear();
-        self.scratch.extend(self.gaps.iter().copied());
-        let (_, lo, above) = self.scratch.select_nth_unstable(rank / 100);
-        let hi = above.iter().min().copied().unwrap_or(*lo);
-        let p99 = *lo as f64 + (hi - *lo) as f64 * (rank % 100) as f64 / 100.;
+        let (mut max, mut worst_index, mut span, mut hitches) = (0, 0, 0u64, 0);
+        for (i, frame) in self.frames.iter().enumerate() {
+            if let Some(gap) = frame.gap {
+                self.scratch.push(gap);
+                span = span.saturating_add(gap);
+                hitches += usize::from(gap > threshold);
+                if gap >= max {
+                    (max, worst_index) = (gap, i);
+                }
+            }
+        }
+        let count = self.scratch.len();
+        if count == 0 {
+            return None;
+        }
+        let p99 = p99(&mut self.scratch);
+        let low_fps = if count >= 100 {
+            let k = count.div_ceil(100);
+            let slow = self.scratch[count - k..]
+                .iter()
+                .map(|&v| v as f64)
+                .sum::<f64>();
+            (slow > 0.).then(|| 1e6 * k as f64 / slow)
+        } else {
+            None
+        };
         Some(GapStats {
             count,
             p99,
-            max: *self.gaps.iter().max()?,
-            hitches: self.gaps.iter().filter(|&&g| g > threshold).count(),
-            threshold,
+            max,
+            worst_index,
+            hitches,
+            span,
+            low_fps,
         })
+    }
+
+    pub(super) fn latest_wait(&self) -> Option<u64> {
+        let wait = self.frames.back()?.path[5];
+        (wait != MISSING).then_some(u64::from(wait))
     }
 
     // Reuse commit samples. The compact view needs no copies or sorting.
@@ -216,7 +252,9 @@ impl History {
     }
 
     // Preserve missing slots instead of drawing a spurious fall to zero.
-    pub(super) fn pipeline_samples(&self) -> impl ExactSizeIterator<Item = Option<(u64, &[u32])>> {
+    pub(super) fn pipeline_samples(
+        &self,
+    ) -> impl ExactSizeIterator<Item = Option<(u64, &[u32])>> + Clone {
         self.frames.iter().map(|f| {
             let parts = &f.path[3..];
             Some((
@@ -258,47 +296,37 @@ impl History {
     }
 
     // Only called for visible HUD refreshes, outside the decoder lock.
-    pub(super) fn lines(&self) -> [String; 2] {
-        let mut buf = [0u64; WINDOW];
-        let mut collect = |field: fn(&Sample) -> Option<u64>, max| {
-            let mut n = 0;
-            for x in self.frames.iter().filter_map(field) {
-                buf[n] = x;
-                n += 1;
+    pub(super) fn lines(&mut self) -> [String; 2] {
+        let n = self.frames.len();
+        let buf = &mut self.scratch;
+        buf.clear();
+        buf.extend(self.frames.iter().filter_map(|s| s.pipeline));
+        let coverage = |k| {
+            if k == n {
+                String::new()
+            } else {
+                format!("  ({k}/{n})")
             }
-            (stats(&mut buf[..n], max), n)
         };
-        let (pipe, p) = collect(|s| s.pipeline, true);
-        let (mut end, e) = collect(|s| s.estimate, false);
+        let pipe = format!(
+            "Age avg / p99 / max  {} ms{}",
+            stats(buf, true),
+            coverage(buf.len())
+        );
+        buf.clear();
+        buf.extend(self.frames.iter().filter_map(|s| s.estimate));
+        let e = buf.len();
         let held = e == 0 && !self.estimates.is_empty();
         if held {
-            for (i, &value) in self.estimates.iter().enumerate() {
-                buf[i] = value;
-            }
-            end = stats(&mut buf[..self.estimates.len()], false);
+            buf.extend(self.estimates.iter().copied());
         }
         let prefix = if held { "Last est." } else { "Est." };
-        let n = self.frames.len();
-        let mut count = 0;
-        for f in &self.frames {
-            if let Some(gap) = f.gap {
-                buf[count] = gap;
-                count += 1;
-            }
-        }
-        let mut low = "–".to_owned();
-        if count >= 100 {
-            let k = count.div_ceil(100);
-            buf[..count].sort_unstable();
-            let total = buf[count - k..count].iter().sum::<u64>();
-            if total > 0 {
-                low = format!("{:.1}", 1e6 * k as f64 / total as f64);
-            }
-        }
+        let end = stats(buf, false);
         [
-            format!("Pipeline avg/p99/max  {pipe} ms  ({p}/{n})"),
+            pipe,
             format!(
-                "{prefix} host to present avg / p99  {end} ms  ({e}/{n})     1% low  {low} FPS"
+                "{prefix} host to present avg / p99  {end} ms{}",
+                coverage(e)
             ),
         ]
     }
@@ -343,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_gaps_keep_freezes_beyond_the_graph_and_match_benchmark_percentiles() {
+    fn raw_gaps_keep_freezes_and_match_benchmark_percentiles() {
         let mut hud = Hud::default();
         let mut at = Duration::from_nanos(999);
         let push = |h: &mut Hud, t| h.fresh(t, None, None, [0; 3], [t; 3]);
@@ -362,7 +390,12 @@ mod tests {
         assert_eq!((s.count, s.max, s.hitches), (600, 501_123, 7));
         assert!((s.p99 - reference.p99).abs() < 0.000001);
         assert_eq!(hud.fresh.gap_stats(30).unwrap().hitches, 2);
-        assert_eq!(hud.fresh.frames.len(), 240);
+        assert_eq!(hud.fresh.gap_stats(40).unwrap().hitches, 4);
+        assert_eq!(hud.fresh.gap_stats(120).unwrap().hitches, 7);
+        assert_eq!(s.span, gaps.iter().sum::<u64>());
+        assert_eq!(s.worst_index, 0);
+        assert_eq!(s.low_fps, Some(6e6 / gaps[..6].iter().sum::<u64>() as f64));
+        assert_eq!(hud.fresh.frames.len(), WINDOW);
         at += Duration::from_micros(16_667);
         push(&mut hud, at);
         let s = hud.fresh.gap_stats(60).unwrap();
@@ -372,6 +405,44 @@ mod tests {
         assert!(hud.fresh.gap_stats(60).is_none());
         push(&mut hud, at + Duration::from_nanos(25_000_001));
         assert_eq!(hud.fresh.gap_stats(60).unwrap().max, 25_001);
+    }
+
+    #[test]
+    fn interval_tail_matches_sorted_reference_during_warmup_and_wrap() {
+        let mut hud = Hud::default();
+        let mut at = Duration::ZERO;
+        let mut gaps = Vec::new();
+        for n in 0..=805u64 {
+            if n != 0 {
+                let gap = if n == 1 {
+                    4_000_001
+                } else {
+                    8000 + (n * 11371 % 21000)
+                };
+                at += Duration::from_micros(gap);
+                gaps.push(gap);
+            }
+            hud.fresh(at, None, None, [0; 3], [at; 3]);
+            let stats = hud.fresh.gap_stats(40);
+            if n == 0 {
+                assert!(stats.is_none());
+                continue;
+            }
+            let stats = stats.unwrap();
+            let mut raw = gaps[gaps.len().saturating_sub(WINDOW)..].to_vec();
+            let count = raw.len();
+            raw.sort_unstable();
+            assert_eq!((stats.count, stats.max), (count, raw[count - 1]));
+            assert_eq!(
+                hud.fresh.gaps().nth(stats.worst_index),
+                Some(Some(stats.max))
+            );
+            let k = count.div_ceil(100);
+            let low = (count >= 100)
+                .then(|| 1e6 * k as f64 / raw[count - k..].iter().sum::<u64>() as f64);
+            assert_eq!(stats.low_fps, low);
+            assert_eq!(stats.hitches, usize::from(n <= WINDOW as u64));
+        }
     }
 
     #[test]
@@ -435,8 +506,8 @@ mod tests {
     fn samples_pair_costs_before_percentiles_and_keep_missing_coverage() {
         let mut hud = Hud::default();
         let mut at = Duration::from_secs(1);
-        for i in 0..240 {
-            at += Duration::from_millis(if i >= 237 { 40 } else { 16 });
+        for i in 0..WINDOW {
+            at += Duration::from_millis(if i >= WINDOW - 6 { 40 } else { 16 });
             let unit = Transport {
                 submitted: at - Duration::from_millis(if i % 2 == 0 { 3 } else { 10 }),
                 host_latency_tenths_ms: if i % 2 == 0 { 100 } else { 30 },
@@ -454,8 +525,8 @@ mod tests {
         }
         let [a, b] = hud.fresh.lines();
         assert!(a.contains("6.5 / 10.0 / 10.0"));
-        assert!(b.contains("16.0 / 16.0 ms  (239/240)"));
-        assert!(b.contains("25.0 FPS"));
+        assert!(b.contains("16.0 / 16.0 ms  (599/600)"));
+        assert_eq!(hud.fresh.gap_stats(60).unwrap().low_fps, Some(25.));
         assert_eq!(hud.fresh.gpu_peaks(WINDOW), [1200, 2500]);
         let (parts, paired) = hud.fresh.breakdown();
         assert!(paired);
@@ -466,7 +537,7 @@ mod tests {
             hud.fresh(at, None, None, [0; 3], [Duration::ZERO; 3]);
         }
         // Coverage falls to zero but the last readings stay on screen.
-        assert!(hud.fresh.lines()[1].contains("16.0 / 16.0 ms  (0/240)"));
+        assert!(hud.fresh.lines()[1].contains("16.0 / 16.0 ms  (0/600)"));
         // A diagnostic boundary must drop both held estimates and the gap anchor.
         hud.diagnostic_boundary();
         hud.fresh(
