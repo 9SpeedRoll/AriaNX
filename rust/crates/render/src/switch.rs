@@ -99,9 +99,9 @@ mod ffi {
     unsafe extern "C" {
         pub fn threadGetCurHandle() -> u32;
         pub fn envGetMainThreadHandle() -> u32;
-        pub fn artemis_suspend_console() -> bool;
+        pub fn artemis_claim_window() -> bool;
         pub fn artemis_window_available() -> bool;
-        pub fn artemis_resume_console() -> bool;
+        pub fn artemis_release_window() -> bool;
         pub fn ar_video_open(
             w: u32,
             h: u32,
@@ -163,18 +163,17 @@ unsafe extern "C" fn stale_trampoline(context: *const c_void) -> bool {
     stale()
 }
 
-/// Exclusive access to the application's default window. A suspended console
-/// cannot be suspended again, including during a partially failed open.
+/// Holds the default window across partial opens and renderer teardown.
 struct Display {
-    resume: bool,
+    release: bool,
 }
 
 impl Display {
     fn acquire() -> Result<Self, Error> {
         // SAFETY: libnx initializes thread handles before app entry. Only the main
-        // thread may read or change the process-wide console in main.c.
-        if Renderer::recover_display() && unsafe { ffi::artemis_suspend_console() } {
-            Ok(Self { resume: true })
+        // thread may read or change the default window owner.
+        if Renderer::recover_display() && unsafe { ffi::artemis_claim_window() } {
+            Ok(Self { release: true })
         } else {
             Err(Error::DisplayBusy)
         }
@@ -184,8 +183,8 @@ impl Display {
 impl Drop for Display {
     fn drop(&mut self) {
         // SAFETY: Only the main thread can acquire this guard. Renderer is !Send.
-        if self.resume {
-            unsafe { ffi::artemis_resume_console() };
+        if self.release {
+            unsafe { ffi::artemis_release_window() };
         }
     }
 }
@@ -203,7 +202,7 @@ pub struct Renderer {
 
 impl Renderer {
     /// Call on the main thread after dropping a failed renderer. Returns false
-    /// while a GPU timeout still prevents returning the window to the console.
+    /// while a GPU timeout still prevents reusing the window.
     /// In that state keep console output suspended and poll again from the
     /// applet loop. Opening another renderer also checks for a late fence.
     pub fn recover_display() -> bool {
@@ -223,8 +222,8 @@ impl Renderer {
         }
         QUARANTINE.store(std::ptr::null_mut(), Ordering::Relaxed);
         // SAFETY: the swapchain has released its window and no other renderer
-        // can open until the console has resumed.
-        unsafe { ffi::artemis_resume_console() }
+        // can open until this guard releases it.
+        unsafe { ffi::artemis_release_window() }
     }
 
     pub fn open(source: Size, docked: bool) -> Result<Self, Error> {
@@ -641,7 +640,7 @@ impl Drop for Renderer {
         let timeout = if self.failed { 0 } else { 1_000_000_000 };
         let handle = self.handle.as_ptr();
         if !unsafe { ffi::ar_video_close(handle, timeout) } {
-            self.display.resume = false;
+            self.display.release = false;
             QUARANTINE.store(handle, Ordering::Relaxed);
         }
     }
@@ -657,8 +656,8 @@ mod ffi {
     static SESSION: Mutex<()> = Mutex::new(());
     static OVERLAY: Mutex<Vec<u8>> = Mutex::new(Vec::new());
     static DASHBOARD: AtomicU64 = AtomicU64::new(0);
-    static CONSOLE: AtomicBool = AtomicBool::new(true);
-    static RESUME_FAIL: AtomicBool = AtomicBool::new(false);
+    static WINDOW_FREE: AtomicBool = AtomicBool::new(true);
+    static RELEASE_FAIL: AtomicBool = AtomicBool::new(false);
     static OPEN: AtomicBool = AtomicBool::new(false);
     static SIGNALED: AtomicBool = AtomicBool::new(true);
     static EXPECTED_WAIT: AtomicI64 = AtomicI64::new(0);
@@ -677,18 +676,18 @@ mod ffi {
     pub unsafe fn envGetMainThreadHandle() -> u32 {
         1
     }
-    pub unsafe fn artemis_suspend_console() -> bool {
-        CONSOLE.swap(false, SeqCst)
+    pub unsafe fn artemis_claim_window() -> bool {
+        WINDOW_FREE.swap(false, SeqCst)
     }
     pub unsafe fn artemis_window_available() -> bool {
-        CONSOLE.load(SeqCst)
+        WINDOW_FREE.load(SeqCst)
     }
-    pub unsafe fn artemis_resume_console() -> bool {
+    pub unsafe fn artemis_release_window() -> bool {
         assert!(!OPEN.load(SeqCst));
-        if RESUME_FAIL.load(SeqCst) {
+        if RELEASE_FAIL.load(SeqCst) {
             return false;
         }
-        assert!(!CONSOLE.swap(true, SeqCst));
+        assert!(!WINDOW_FREE.swap(true, SeqCst));
         true
     }
     pub unsafe fn ar_video_open(
@@ -701,7 +700,7 @@ mod ffi {
         _: bool,
     ) -> *mut c_void {
         assert_eq!(count, 7);
-        assert!(!CONSOLE.load(SeqCst));
+        assert!(!WINDOW_FREE.load(SeqCst));
         assert_eq!((w, h, sw, sh), (2, 2, 1280, 720));
         if FAIL.load(SeqCst) {
             return std::ptr::null_mut();
@@ -711,7 +710,7 @@ mod ffi {
     }
     pub unsafe fn ar_video_close(_: *mut c_void, timeout_ns: i64) -> bool {
         assert!(OPEN.load(SeqCst));
-        assert!(!CONSOLE.load(SeqCst));
+        assert!(!WINDOW_FREE.load(SeqCst));
         if !SIGNALED.load(SeqCst) {
             assert_eq!(timeout_ns, EXPECTED_WAIT.swap(0, SeqCst));
             return false;
@@ -978,7 +977,7 @@ mod ffi {
         FAIL.store(true, SeqCst);
         let open = || Renderer::open(Size::new(2, 2), false);
         assert!(matches!(open(), Err(Error::Device)));
-        assert!(CONSOLE.load(SeqCst));
+        assert!(WINDOW_FREE.load(SeqCst));
         FAIL.store(false, SeqCst);
         let mut renderer = open().unwrap();
         assert!(matches!(open(), Err(Error::DisplayBusy)));
@@ -1006,17 +1005,17 @@ mod ffi {
         assert!(matches!(open(), Err(Error::DisplayBusy)));
         assert!(OPEN.load(SeqCst));
         assert!(FRAME_HELD.load(SeqCst));
-        assert!(!CONSOLE.load(SeqCst));
+        assert!(!WINDOW_FREE.load(SeqCst));
 
         SIGNALED.store(true, SeqCst);
         assert!(Renderer::recover_display());
         assert!(Renderer::recover_display());
         assert!(!OPEN.load(SeqCst));
         assert!(!FRAME_HELD.load(SeqCst));
-        assert!(CONSOLE.load(SeqCst));
+        assert!(WINDOW_FREE.load(SeqCst));
         FAIL.store(false, SeqCst);
         drop(open().unwrap());
-        assert!(CONSOLE.load(SeqCst));
+        assert!(WINDOW_FREE.load(SeqCst));
     }
 
     #[test]
@@ -1067,14 +1066,14 @@ mod ffi {
         drop(renderer);
         assert!(matches!(open(), Err(Error::DisplayBusy)));
         assert!(FRAME_HELD.load(SeqCst));
-        assert!(!CONSOLE.load(SeqCst));
+        assert!(!WINDOW_FREE.load(SeqCst));
 
         SIGNALED.store(true, SeqCst);
         let next = open().unwrap();
         assert!(!FRAME_HELD.load(SeqCst));
-        assert!(!CONSOLE.load(SeqCst));
+        assert!(!WINDOW_FREE.load(SeqCst));
         drop(next);
-        assert!(CONSOLE.load(SeqCst));
+        assert!(WINDOW_FREE.load(SeqCst));
     }
 
     #[test]
@@ -1128,21 +1127,21 @@ mod ffi {
     }
 
     #[test]
-    fn failed_console_allocation_prevents_reopening_the_display() {
+    fn failed_window_release_prevents_reopening_the_display() {
         let _session = SESSION.lock().unwrap();
         FAIL.store(false, SeqCst);
         for delayed in [false, true] {
             let mut renderer = Renderer::open(Size::new(2, 2), false).unwrap();
             renderer.failed = delayed;
-            RESUME_FAIL.store(true, SeqCst);
+            RELEASE_FAIL.store(true, SeqCst);
             SIGNALED.store(!delayed, SeqCst);
             drop(renderer);
             SIGNALED.store(true, SeqCst);
             assert!(!Renderer::recover_display());
             assert!(!Renderer::recover_display());
             assert!(!OPEN.load(SeqCst));
-            RESUME_FAIL.store(false, SeqCst);
-            assert!(unsafe { artemis_resume_console() });
+            RELEASE_FAIL.store(false, SeqCst);
+            assert!(unsafe { artemis_release_window() });
         }
     }
 

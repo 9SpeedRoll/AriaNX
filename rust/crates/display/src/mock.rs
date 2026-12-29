@@ -14,6 +14,7 @@ struct State {
     open: bool,
     wrong_thread: bool,
     fail: bool,
+    dequeue_error: u32,
     closes: u32,
     presents: u32,
     font_users: usize,
@@ -91,8 +92,12 @@ unsafe extern "C" fn ad_font(kind: u32, size: *mut u32) -> *const u8 {
     font.as_ptr()
 }
 #[no_mangle]
-extern "C" fn ad_present(_: *const u8, _: u32, _: u32) {
+extern "C" fn ad_present(_: *const u8, _: u32, _: u32) -> u32 {
+    if NX.get().dequeue_error != 0 {
+        return NX.get().dequeue_error;
+    }
     change(|s| s.presents += 1);
+    0
 }
 #[no_mangle]
 unsafe extern "C" fn ad_touch(x: *mut u32, y: *mut u32, finger: *mut u32) -> i32 {
@@ -317,6 +322,28 @@ fn window_lifecycle_keyboard_and_touch() {
     assert!(!NX.get().open);
     drop(keyboard);
     assert_eq!(NX.get().font_users, 0);
-    drop(Display::new().unwrap());
+    // Reopening the browser after video can succeed but its first acquisition
+    // can still fail. Propagate the error and let the owner release the window.
+    let before = NX.get().presents;
+    let mut browser = Display::new().unwrap();
+    change(|s| s.dequeue_error = 9);
+    assert_eq!(browser.present(&page), Err(Error::Libnx(9)));
+    drop(browser);
     assert_eq!(NX.get().closes - initial_closes, 4);
+    assert!(!NX.get().open);
+    #[cfg(feature = "stream-startup")]
+    {
+        let mut ui = Display::new().unwrap();
+        let mut start = crate::StreamStart::new(crate::Theme::AriaDark, "Desktop", "Studio", None);
+        assert_eq!(
+            ui.present_startup(&mut start, 0, false),
+            Err(Error::Libnx(9))
+        );
+        drop(ui);
+        assert!(!NX.get().open);
+    }
+    assert_eq!(NX.get().presents, before);
+    change(|s| s.dequeue_error = 0);
+    Display::new().unwrap().present(&page).unwrap();
+    assert_eq!(NX.get().presents, before + 1);
 }

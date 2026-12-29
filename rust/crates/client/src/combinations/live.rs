@@ -9,7 +9,7 @@ use crate::{
     logging::Logging,
     media::{self, End},
     pair::Cancellation,
-    switch::{artemis_console_ready, Window},
+    switch::Window,
 };
 use artemis_display::{Action, Page};
 use artemis_host_ui::keys::{A, B, DOWN, UP};
@@ -351,10 +351,10 @@ pub(crate) fn run(
         }
         run.phase = "setup";
         profile.adaptive_socket_buffer = case.socket();
-        w.close();
-        if !unsafe { artemis_console_ready() } {
+        if !w.begin_video() {
             return Ok(false);
         }
+        let startup = w.0.is_some().then(|| std::mem::take(w));
         let result = media::play(
             ui,
             logging,
@@ -363,9 +363,9 @@ pub(crate) fn run(
             StreamPreferences::new(profile.clone()),
             encrypted,
             None,
-            #[cfg(feature = "switch-stream-startup")]
-            None,
+            startup,
             Some(&mut run),
+            #[cfg(feature = "switch-display-sweep")]
             crate::controls::sweep::Launch::Normal,
         );
         if let Err(error) = &result {
@@ -383,10 +383,13 @@ pub(crate) fn run(
             Err(_) => "stream_failed",
         };
         let saved = append(&mut run, i + 1, status);
-        if matches!(result, Ok(End::Exit)) || !unsafe { artemis_console_ready() } {
+        if matches!(result, Ok(End::Exit)) {
             return Ok(false);
         }
-        *w = Window::open();
+        let Some(browser) = Window::after_video() else {
+            return Ok(false);
+        };
+        *w = browser;
         saved?;
         if matches!(result, Ok(End::Refresh | End::Quit)) {
             break;

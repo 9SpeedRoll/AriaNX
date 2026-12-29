@@ -6,6 +6,7 @@
 #include <string.h>
 #include <unistd.h>
 #ifndef ARTEMIS_RELAY
+#include <sys/iosupport.h>
 #include "browser-pad.h"
 #include "stream-sockets.h"
 #endif
@@ -86,10 +87,6 @@ int main(int argc, char** argv) {
 }
 #else
 static BrowserPad browser_pad;
-static PrintConsole* console;
-// Only the main thread changes the owner. During a diagnostic handoff
-// the window can be free without a libnx text framebuffer attached.
-static bool direct_handoff, window_free;
 
 bool artemis_docked(void) {
     return appletGetOperationMode() == AppletOperationMode_Console;
@@ -122,6 +119,8 @@ enum {
 };
 static u32 events;
 static bool playing, background_pending;
+
+#include "window-owner.h"
 
 // Application-scoped short presses only. Long HOME and long Capture remain
 // available to the OS. These calls run on the applet thread, never in a hook.
@@ -283,8 +282,8 @@ static u32 pump_events(void) {
     // a real HOME/sleep event across that nested poll until the stream sees it.
     if (playing && (batch & EventBackground))
         background_pending = true;
-    if (!(batch & EventExit) && !direct_handoff && console)
-        consoleUpdate(console);
+    if (!(batch & EventExit))
+        update_console();
     return batch;
 }
 
@@ -357,53 +356,6 @@ bool artemis_open_web(const char* url) {
     Result rc = webConfigShow(&config, NULL);
     browser_pad_interrupt(&browser_pad);
     return R_SUCCEEDED(rc);
-}
-
-bool artemis_suspend_console(void) {
-    if (direct_handoff && window_free) {
-        window_free = false;
-        return true;
-    }
-    if (!console)
-        return false;
-    consoleExit(console);
-    console = NULL;
-    return true;
-}
-
-bool artemis_console_ready(void) {
-    return console && console->consoleInitialised;
-}
-
-bool artemis_window_available(void) {
-    return direct_handoff ? window_free : artemis_console_ready();
-}
-
-// Called with the picker window still held, or a fallback console.
-// A quarantined renderer never returns its slot, even during shutdown.
-void artemis_begin_handoff(void) {
-    window_free = console && artemis_suspend_console();
-    direct_handoff = true;
-}
-
-void artemis_end_handoff(void) {
-    direct_handoff = false;
-    window_free = false;
-}
-
-bool artemis_resume_console(void) {
-    if (direct_handoff) {
-        window_free = true;
-        return !(events & EventExit);
-    }
-    if (events & EventExit)
-        return false;
-    if (!console) {
-        console = consoleInit(NULL);
-        if (console && !console->consoleInitialised)
-            console = NULL;
-    }
-    return artemis_console_ready();
 }
 
 bool artemis_host_keyboard(const char* title, const char* initial, char* out, size_t capacity) {
@@ -533,7 +485,7 @@ static int run_client(int argc, char** argv, AppletType type) {
 }
 
 int main(int argc, char** argv) {
-    if (!artemis_resume_console())
+    if (!open_console())
         return EXIT_FAILURE;
     AppletType type = appletGetAppletType();
     AppletHookCookie hook = {0};
@@ -545,7 +497,8 @@ int main(int argc, char** argv) {
     browser_pad_close(&browser_pad);
     artemis_release_shortcuts();
     appletUnhook(&hook);
-    artemis_suspend_console();
+    if (console)
+        consoleExit(console);
 #ifdef ARTEMIS_CLIENT
     // An NRO cannot return to hbmenu with a thread still executing its code.
     // Only a stuck service call at final app exit requires ending the process.

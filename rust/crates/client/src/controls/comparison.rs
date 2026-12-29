@@ -394,6 +394,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn monitoring_display(&self) -> bool {
+        if !cfg!(any(test, feature = "switch-display-sweep")) {
+            return false;
+        }
         self.comparison
             .as_ref()
             .and_then(|c| c.search.as_ref())
@@ -405,6 +408,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     // snapshot when recording starts and owns all subsequent measurements.
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn display_sweep(&mut self) -> Option<&mut sweep::Sweep> {
+        if !cfg!(any(test, feature = "switch-display-sweep")) {
+            return None;
+        }
         let c = self.comparison.as_mut()?;
         if c.benchmark.running() {
             c.trace

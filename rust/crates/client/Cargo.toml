@@ -49,6 +49,7 @@ artemis-transport = { path = "../transport" }
 switch-usb-probe = ["artemis-ui/switch-usb-probe", "dep:aria-usb-link"]
 switch-gpu-overlap = []
 switch-stream-startup = ["artemis-display/stream-startup"]
+switch-display-sweep = []
 switch-early-post-fence = []
 switch-queued-prep = ["artemis-playback/switch-queued-prep"]
 switch-adaptive-reserve = []

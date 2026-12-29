@@ -1,8 +1,11 @@
 //! The private test build chooses a launch before giving up the UI window.
 //! Overrides are applied to the launch copy, never to the saved profile.
+#[cfg(any(test, feature = "switch-display-sweep"))]
 use artemis_display::{Page, Row};
+#[cfg(any(test, feature = "switch-display-sweep"))]
 use artemis_settings::{AspectRatio, PacingPreset, Profile, VideoCodec};
 
+#[cfg_attr(not(any(test, feature = "switch-display-sweep")), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Launch {
     Check,
@@ -19,6 +22,7 @@ pub(crate) enum Launch {
 }
 
 impl Launch {
+    #[cfg(any(test, feature = "switch-display-sweep"))]
     pub(crate) const ITEMS: [Self; 9] = [
         Self::Check,
         Self::Requested,
@@ -31,6 +35,7 @@ impl Launch {
         Self::Normal,
     ];
 
+    #[cfg(any(test, feature = "switch-display-sweep"))]
     pub(crate) fn page() -> Page {
         let mut page = Page::rows(
             "Display diagnostics  ·  Test 9",
@@ -68,10 +73,22 @@ impl Launch {
         page
     }
 
-    pub(crate) fn resuming(self) -> bool {
-        matches!(self, Self::CheckResume | Self::RequestedResume(_))
+    #[cfg(any(test, feature = "switch-stream-startup"))]
+    pub(crate) fn startup_label(self) -> Option<&'static str> {
+        match self {
+            Self::Check | Self::CheckResume => Some("Reconnect check"),
+            Self::Requested | Self::RequestedResume(_) | Self::Starts40 | Self::StartsReference => {
+                Some("20 renderer starts")
+            }
+            Self::Extended => Some("Full sweep"),
+            Self::Reproduce => Some("40 Mbps capture"),
+            Self::Reference => Some("12.5 Mbps reference"),
+            Self::Adaptive => Some("Adaptive recovery"),
+            Self::Normal => None,
+        }
     }
 
+    #[cfg(any(test, feature = "switch-display-sweep"))]
     pub(crate) fn countdown(elapsed: std::time::Duration) -> Option<Page> {
         let left = 15u64.checked_sub(elapsed.as_secs())?;
         if left == 0 {
@@ -117,6 +134,7 @@ impl Launch {
 
     // The save worker must have confirmed the entire first bank. Cancellation,
     // partial results and unrelated benchmark statuses can never request a resume.
+    #[cfg(any(test, feature = "switch-display-sweep"))]
     pub(crate) fn resume(self, status: artemis_overlay::ComparisonStatus) -> Option<Self> {
         use artemis_overlay::ComparisonStatus::StartsSaved;
         match (self, status) {
@@ -132,6 +150,7 @@ impl Launch {
         }
     }
 
+    #[cfg(any(test, feature = "switch-display-sweep"))]
     pub(crate) fn apply(self, p: &mut Profile) {
         if self == Self::Normal {
             return;
@@ -167,9 +186,15 @@ mod tests {
     #[test]
     fn sweep_reconnect_countdown_and_startup_output() {
         use std::time::Duration;
-        assert!(Launch::CheckResume.resuming());
-        assert!(Launch::RequestedResume(7).resuming());
-        assert!(Launch::ITEMS.iter().all(|item| !item.resuming()));
+        assert_eq!(Launch::Normal.startup_label(), None);
+        assert_eq!(
+            Launch::CheckResume.startup_label(),
+            Launch::Check.startup_label()
+        );
+        assert_eq!(
+            Launch::RequestedResume(7).startup_label(),
+            Launch::Requested.startup_label()
+        );
         for (ms, text) in [(0, "15s"), (999, "15s"), (1000, "14s"), (14_999, "1s")] {
             let page = Launch::countdown(Duration::from_millis(ms)).unwrap();
             assert!(page.rows[0].label.ends_with(text));

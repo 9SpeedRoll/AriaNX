@@ -73,6 +73,8 @@ struct Video {
     display: Option<(Renderer, Size, Mode)>,
     #[cfg(feature = "switch-stream-startup")]
     launch_screen: Option<(Window, artemis_display::StreamStart)>,
+    #[cfg(not(feature = "switch-stream-startup"))]
+    launch_screen: Option<(Window, artemis_settings::Theme, bool)>,
     startup: Vec<[i64; 20]>,
     startup_active: bool,
     vsync_tick: u64,
@@ -120,18 +122,25 @@ impl Video {
         let Some((window, page)) = &mut self.launch_screen else {
             return Ok(());
         };
-        if let Some(display) = &mut window.0 {
-            if display.present_startup(page, ms, connected).is_ok() {
-                return Ok(());
-            }
+        let display = window.0.as_mut().ok_or("Startup display unavailable")?;
+        display
+            .present_startup(page, ms, connected)
+            .map_err(|_| "Cannot draw the startup screen".into())
+    }
+
+    #[cfg(not(feature = "switch-stream-startup"))]
+    fn update_launch(&mut self, _ms: u64, _connected: bool) -> Result<()> {
+        let Some((window, theme, first)) = &mut self.launch_screen else {
+            return Ok(());
+        };
+        let mut screen = InputScreen {
+            window,
+            theme: *theme,
+            first: std::mem::take(first),
+        };
+        if !screen.starting(STARTING) {
+            return Err("Cannot draw the startup screen".into());
         }
-        // A failed dock resize has released the framebuffer. Fall back
-        // once, without attempting another allocation on every input poll.
-        drop(self.launch_screen.take());
-        if !unsafe { crate::switch::artemis_console_ready() } {
-            return Err("Cannot restore the display during startup".into());
-        }
-        println!("\x1b[2J\x1b[HStarting stream...    B  Cancel\nL + R + Minus + Plus  Disconnect");
         Ok(())
     }
 
@@ -500,7 +509,6 @@ impl Video {
                 self.hud.reset();
                 // Release the menu only when a usable picture establishes
                 // geometry. Don't pump the console between owners.
-                #[cfg(feature = "switch-stream-startup")]
                 drop(self.launch_screen.take());
                 let open =
                     || Renderer::open_buffered(size, output == Mode::Docked, self.triple_buffer);
@@ -1088,12 +1096,15 @@ impl Video {
 
 #[derive(PartialEq)]
 pub enum End {
+    #[cfg(feature = "switch-display-sweep")]
     NextBank(Launch),
     Measured,
     Exit,
     Refresh,
     Quit,
 }
+
+const STARTING: &str = "Starting stream...    B  Cancel";
 
 /// Input-only sessions still use the stream menu. Never allocate an audio
 /// device, decoder or deko3d renderer for them.
@@ -1180,10 +1191,16 @@ pub fn play(
     preferences: StreamPreferences,
     encrypted: bool,
     input_window: Option<&mut Window>,
-    #[cfg(feature = "switch-stream-startup")] startup: Option<Window>,
+    startup: Option<Window>,
     mut test: Option<&mut crate::combinations::Run>,
-    choice: Launch,
+    #[cfg(feature = "switch-display-sweep")] choice: Launch,
 ) -> Result<End> {
+    #[cfg(not(feature = "switch-display-sweep"))]
+    let choice = Launch::Normal;
+    // Keep measured starts free of UI submissions when animation is off.
+    // Normal play keeps the browser for a static cancel hint until video.
+    #[cfg(not(feature = "switch-stream-startup"))]
+    let startup = startup.filter(|_| choice == Launch::Normal && test.is_none());
     let _lifecycle = crate::lifecycle::Playback::begin();
     let input_only = input_window.is_some();
     // Label the actual stream endpoint. The cable alone says nothing about
@@ -1193,6 +1210,7 @@ pub fn play(
     #[cfg(not(feature = "switch-usb-probe"))]
     let usb_route = false;
     let mut preferences = preferences;
+    #[cfg(feature = "switch-display-sweep")]
     choice.apply(&mut preferences.profile);
     let mut profile = preferences.profile.clone();
     let mut settings = if test.is_some() {
@@ -1206,7 +1224,7 @@ pub fn play(
     // The temporary bitrate belongs to this stream only. Keep the saved
     // profile and its identity intact. USB, input-only and scripted runs
     // never participate in the wireless comparison.
-    let sweep = option_env!("ARTEMIS_DISPLAY_SWEEP") == Some("1")
+    let sweep = cfg!(feature = "switch-display-sweep")
         && choice != Launch::Normal
         && profile.dimensions(1280, 720) == (1280, 720)
         && DisplayRecovery::matched_rate(profile.fps, profile.refresh_rate_x100());
@@ -1414,26 +1432,16 @@ pub fn play(
     let mut video = Video {
         #[cfg(feature = "switch-stream-startup")]
         launch_screen: startup.map(|window| {
-            let test = match choice {
-                Launch::Check | Launch::CheckResume => Some("Reconnect check"),
-                Launch::Requested
-                | Launch::RequestedResume(_)
-                | Launch::Starts40
-                | Launch::StartsReference => Some("20 renderer starts"),
-                Launch::Extended => Some("Full sweep"),
-                Launch::Reproduce => Some("40 Mbps capture"),
-                Launch::Reference => Some("12.5 Mbps reference"),
-                Launch::Adaptive => Some("Adaptive recovery"),
-                Launch::Normal => None,
-            };
             let page = artemis_display::StreamStart::new(
                 library.settings.global.theme,
                 &app.name,
                 &host.info().hostname,
-                test,
+                choice.startup_label(),
             );
             (window, page)
         }),
+        #[cfg(not(feature = "switch-stream-startup"))]
+        launch_screen: startup.map(|window| (window, library.settings.global.theme, true)),
         startup: Vec::new(),
         startup_active: false,
         vsync_tick: 0,
@@ -1494,11 +1502,6 @@ pub fn play(
     crate::stream_probe::QUERY.store(sysmodule, std::sync::atomic::Ordering::Relaxed);
     let mut network = crate::switch::STREAM_NETWORK
         .session(|| (crate::switch::read_network(), crate::stream_probe::peers()))?;
-    #[cfg(feature = "switch-stream-startup")]
-    let graphical = video.launch_screen.is_some();
-    #[cfg(not(feature = "switch-stream-startup"))]
-    let graphical = false;
-    #[cfg(feature = "switch-stream-startup")]
     video.update_launch(0, false)?;
     let (mut connection, control) = if input_only {
         (
@@ -1531,29 +1534,8 @@ pub fn play(
     });
     let mut next_sample = 0;
     let mut network_tick = epoch.checked_sub(Duration::from_secs(2)).unwrap_or(epoch);
-    let status = "Starting stream...    B  Cancel";
-    // Both automatic resumes follow a video-to-menu handoff. Avoid writing
-    // to the libnx text framebuffer here as well as during the countdown.
-    if !input_only && !graphical && !choice.repeat() && !choice.resuming() {
-        println!("\x1b[2J\x1b[H{status}\nL + R + Minus + Plus  Disconnect");
-        if run_sweep {
-            println!(
-                "Display test  |  {}",
-                if choice.plan().check() {
-                    "Reconnect check  |  15s video per connection"
-                } else if choice.repeat() {
-                    "20 renderer starts  |  15s each, 60s if delayed"
-                } else if extended {
-                    "Adaptive + extended"
-                } else if choice.passive() {
-                    "HEVC timing capture"
-                } else {
-                    "Adaptive"
-                }
-            );
-        }
-    }
     let mut background = false;
+    #[cfg(feature = "switch-display-sweep")]
     let mut can_resume = run_sweep && matches!(choice, Launch::Check | Launch::Requested);
     let play = |lane: &gameplay::Lane<'_, artemis_pad::Libnx>, active: bool| -> Result<End> {
         if run_sweep && !active {
@@ -1672,11 +1654,10 @@ pub fn play(
                         break Ok(End::Refresh);
                     }
                     if let Some(screen) = &mut input_screen {
-                        if !screen.starting(status) {
+                        if !screen.starting(STARTING) {
                             break Ok(End::Exit);
                         }
                     }
-                    #[cfg(feature = "switch-stream-startup")]
                     video.update_launch(now, false)?;
                     std::thread::sleep(Duration::from_millis(8));
                     continue;
@@ -1751,6 +1732,7 @@ pub fn play(
                         Outcome::Exit => break Ok(End::Exit),
                         Outcome::Continue => (),
                     }
+                    #[cfg(feature = "switch-display-sweep")]
                     if menu.visible() {
                         can_resume = false;
                     }
@@ -1851,6 +1833,7 @@ pub fn play(
                     [s.behind, s.observations, s.skipped]
                 });
                 menu.observe_dashboard(now, &metrics.snapshot, &runtime);
+                #[cfg(feature = "switch-display-sweep")]
                 if can_resume && connected && !menu.visible() && connection.can_present() {
                     if let Some(next) = choice.resume(menu.overlay().comparison_status) {
                         // Normal shutdown below joins the worker, releases pictures
@@ -2001,7 +1984,6 @@ pub fn play(
                     }
                 }
                 Progress::Waiting | Progress::Interrupted(FrameStop::Stale) => {
-                    #[cfg(feature = "switch-stream-startup")]
                     video.update_launch(now, true)?;
                     if last_frame.elapsed() > Duration::from_secs(15) {
                         match crate::lifecycle::poll() {
@@ -2112,7 +2094,6 @@ pub fn play(
     let deadline = Instant::now() + Duration::from_secs(1);
     // A borrowed menu framebuffer has no GPU swapchain to retire and
     // intentionally keeps the console suspended.
-    #[cfg(feature = "switch-stream-startup")]
     drop(video.launch_screen.take());
     while !input_only && !Renderer::recover_display() {
         if exiting || Instant::now() >= deadline || !tick() {
@@ -2156,6 +2137,7 @@ pub fn play(
         return Ok(End::Quit);
     }
     saved?;
+    #[cfg(feature = "switch-display-sweep")]
     if matches!(outcome, Ok(End::NextBank(_))) && (!confirmed || background) {
         return Ok(End::Refresh);
     }

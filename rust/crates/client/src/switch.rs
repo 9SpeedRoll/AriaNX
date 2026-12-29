@@ -15,13 +15,10 @@ const HOME: &str = "sdmc:/switch/AriaNX";
 
 extern "C" {
     fn artemis_user_exit();
-    fn artemis_suspend_console() -> bool;
+    fn artemis_claim_window() -> bool;
     fn artemis_window_available() -> bool;
-    #[cfg(feature = "switch-media")]
-    fn artemis_begin_handoff();
-    #[cfg(feature = "switch-media")]
-    fn artemis_end_handoff();
-    fn artemis_resume_console() -> bool;
+    fn artemis_use_graphics();
+    fn artemis_release_window() -> bool;
     pub(crate) fn artemis_console_ready() -> bool;
     fn artemis_poll_input() -> u64;
     fn artemis_poll_browser(cancel_touch: *mut bool) -> u64;
@@ -39,7 +36,7 @@ extern "C" {
 }
 
 /// Exclusive use of the default window. Release before opening the video renderer.
-/// If graphics initialization fails the text browser remains usable.
+/// A text fallback is available only before the first video launch.
 #[derive(Default)]
 pub(crate) struct Window(pub(crate) Option<Display>, Hold);
 
@@ -62,21 +59,39 @@ impl Default for Hold {
 
 impl Window {
     pub(crate) fn open() -> Self {
-        // SAFETY: only called on libnx's main thread with the console active.
-        if unsafe { artemis_suspend_console() } {
+        // SAFETY: only the libnx main thread can change the window owner.
+        if unsafe { artemis_claim_window() } {
             if let Ok(display) = Display::new() {
                 return Self(Some(display), Hold::default());
             }
-            unsafe { artemis_resume_console() };
+            unsafe { artemis_release_window() };
         }
         Self(None, Hold::default())
+    }
+
+    /// From the first video launch onward, never put the text console
+    /// between a graphical browser and a swapchain, even on a failed launch.
+    pub(crate) fn begin_video(&mut self) -> bool {
+        // SAFETY: the applet thread still owns the browser or text fallback.
+        unsafe { artemis_use_graphics() };
+        self.0.is_some() || unsafe { artemis_window_available() }
+    }
+
+    pub(crate) fn after_video() -> Option<Self> {
+        // Never take a window still owned by a timed-out renderer. A
+        // failed graphical reopen after playback is terminal as well.
+        if !unsafe { artemis_window_available() } {
+            return None;
+        }
+        let window = Self::open();
+        window.0.is_some().then_some(window)
     }
 
     pub(crate) fn close(&mut self) {
         if let Some(display) = self.0.take() {
             drop(display);
             // SAFETY: framebufferClose has released the default window.
-            unsafe { artemis_resume_console() };
+            unsafe { artemis_release_window() };
         }
     }
 
@@ -361,103 +376,11 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
     }
 }
 
-#[cfg(feature = "switch-media")]
+#[cfg(all(feature = "switch-media", feature = "switch-display-sweep"))]
 use crate::controls::sweep::Launch;
 
-// Called only after media::play has returned and dropped the previous
-// session. Keep polling the applet and allow B to cancel the second launch.
-#[cfg(feature = "switch-media")]
-fn resume_wait(ui: &mut Console) -> std::result::Result<(), bool> {
-    use std::time::Instant;
-    if !unsafe { artemis_window_available() } {
-        return Err(false);
-    }
-    // Test 7 aborted in libnx's console drawChar on the first countdown
-    // write. Use the same exclusive window as the browser between streams.
-    let mut window = Window::open();
-    if window.0.is_none() {
-        return Err(false);
-    }
-    let theme = ui.library_mut().settings.global.theme;
-    let start = Instant::now();
-    let mut previous = None;
-    loop {
-        let elapsed = start.elapsed();
-        if previous != Some(elapsed.as_secs())
-            || window.0.as_ref().is_some_and(Display::needs_resize)
-        {
-            let Some(mut page) = Launch::countdown(elapsed) else {
-                window.close();
-                return if unsafe { artemis_window_available() } {
-                    Ok(())
-                } else {
-                    Err(false)
-                };
-            };
-            page.theme = theme;
-            if !window.show(&page) {
-                return Err(false);
-            }
-            previous = Some(elapsed.as_secs());
-        }
-        let keys = window.poll();
-        if keys == u64::MAX {
-            return Err(false);
-        }
-        if ui.buttons(keys) & B != 0 {
-            return Err(true);
-        }
-    }
-}
-
-#[cfg(feature = "switch-media")]
-fn display_choice(ui: &mut Console, window: &mut Window) -> std::result::Result<Launch, bool> {
-    use artemis_display::Action as Input;
-    let mut page = Launch::page();
-    let settings = &ui.library_mut().settings;
-    page.theme = settings.global.theme;
-    page.footer_swaps = [settings.stream.swap_ui_ab, settings.stream.swap_ui_xy];
-    let mut redraw = true;
-    loop {
-        if redraw || window.0.as_ref().is_some_and(Display::needs_resize) {
-            if !window.show(&page) {
-                // SAFETY: the window released the console on this thread.
-                if !unsafe { artemis_console_ready() } {
-                    return Err(false);
-                }
-                println!("\x1b[2J\x1b[H{}\n", page.title);
-                for (i, row) in page.rows.iter().enumerate() {
-                    println!(
-                        "{} {}   {}",
-                        if i == page.selected { ">" } else { " " },
-                        row.label,
-                        row.detail
-                    );
-                }
-                println!("\n{}", page.footer);
-            }
-            redraw = false;
-        }
-        let keys = window.poll();
-        if keys == u64::MAX {
-            return Err(false);
-        }
-        let action = if keys == 0 {
-            window.touch(&mut page, None)
-        } else {
-            page.buttons(ui.buttons(keys))
-        };
-        match action {
-            Some(Input::Back) => return Err(true),
-            Some(Input::Activate(i)) if i < Launch::ITEMS.len() => return Ok(Launch::ITEMS[i]),
-            Some(Input::Focus(i)) => {
-                page.selected = i;
-                redraw = true;
-            }
-            _ => (),
-        }
-    }
-}
+#[cfg(all(feature = "switch-media", feature = "switch-display-sweep"))]
+mod diagnostics;
 
 fn perform(
     ui: &mut Console,
@@ -465,7 +388,7 @@ fn perform(
     window: &mut Window,
     logging: Option<&mut Logging>,
     debug: &mut DebugView,
-    #[cfg(feature = "switch-media")] choice: Launch,
+    #[cfg(all(feature = "switch-media", feature = "switch-display-sweep"))] choice: Launch,
 ) -> Result<bool> {
     match action {
         Action::Keyboard { title, initial } => {
@@ -518,47 +441,37 @@ fn perform(
             } else {
                 app.uuid.clone()
             };
-            #[cfg(feature = "switch-stream-startup")]
             let startup = (!input_only && window.0.is_some()).then(|| std::mem::take(window));
+            #[cfg(feature = "switch-display-sweep")]
+            let resume_profile = profile.clone();
             let result = crate::media::play(
                 ui,
                 logging.as_deref(),
                 &host,
                 &app,
-                artemis_overlay::StreamPreferences::new(profile.clone()),
+                artemis_overlay::StreamPreferences::new(profile),
                 encrypted,
                 input_only.then_some(&mut *window),
-                #[cfg(feature = "switch-stream-startup")]
                 startup,
                 None,
+                #[cfg(feature = "switch-display-sweep")]
                 choice,
             );
-            // Never quit or relaunch the host application. Revalidate the pinned
-            // host and running app on /resume, including its original identity.
-            let result = if let Ok(End::NextBank(next)) = result {
-                match resume_wait(ui) {
-                    Ok(()) => host.after_stream_started(&app).and_then(|running| {
-                        crate::media::play(
-                            ui,
-                            logging.as_deref(),
-                            &running,
-                            &app,
-                            artemis_overlay::StreamPreferences::new(profile),
-                            encrypted,
-                            None,
-                            #[cfg(feature = "switch-stream-startup")]
-                            None,
-                            None,
-                            next,
-                        )
-                    }),
-                    Err(true) => Ok(End::Refresh),
-                    Err(false) => Ok(End::Exit),
-                }
-            } else {
-                result
+            #[cfg(feature = "switch-display-sweep")]
+            let result = match result {
+                Ok(End::NextBank(next)) => diagnostics::resume(
+                    ui,
+                    logging.as_deref(),
+                    &host,
+                    &app,
+                    resume_profile,
+                    encrypted,
+                    next,
+                ),
+                other => other,
             };
             let result = match result {
+                #[cfg(feature = "switch-display-sweep")]
                 Ok(End::NextBank(_)) => Err("Unexpected extra test bank".into()),
                 Ok(End::Exit) => Ok(false),
                 Ok(End::Quit) => ui.quit_after_stream(id, uuid).map(|_| true),
@@ -591,36 +504,17 @@ fn dispatch(
     };
     // Input-only sessions use the same framebuffer as the browser.
     let transfer = action.needs_video_window(cfg!(feature = "switch-media"));
-    #[cfg(feature = "switch-media")]
-    let choice = if transfer && option_env!("ARTEMIS_DISPLAY_SWEEP") == Some("1") {
-        match display_choice(ui, window) {
+    #[cfg(all(feature = "switch-media", feature = "switch-display-sweep"))]
+    let choice = if transfer {
+        match diagnostics::choose(ui, window) {
             Ok(choice) => choice,
             Err(keep_running) => return Ok(keep_running),
         }
     } else {
         Launch::Normal
     };
-    // Keep the console detached across both plays, including all reset
-    // boundaries and the intervening countdown. Drop only after the browser
-    // has reclaimed the window. Never reopen a quarantined display on exit.
-    #[cfg(feature = "switch-media")]
-    struct Handoff;
-    #[cfg(feature = "switch-media")]
-    impl Drop for Handoff {
-        fn drop(&mut self) {
-            unsafe { artemis_end_handoff() }
-        }
-    }
-    #[cfg(feature = "switch-media")]
-    let _handoff = choice.repeat().then(|| {
-        unsafe { artemis_begin_handoff() };
-        Handoff
-    });
-    if transfer && (!cfg!(feature = "switch-stream-startup") || window.0.is_none()) {
-        window.close();
-        if !unsafe { artemis_window_available() } {
-            return Ok(false);
-        }
+    if transfer && !window.begin_video() {
+        return Ok(false);
     }
     // Classify platform transitions without copying any user-provided field.
     let event = match &action {
@@ -635,7 +529,7 @@ fn dispatch(
         window,
         logging,
         debug,
-        #[cfg(feature = "switch-media")]
+        #[cfg(all(feature = "switch-media", feature = "switch-display-sweep"))]
         choice,
     );
     // Playback may have committed a live Show logs edit before returning.
@@ -644,14 +538,10 @@ fn dispatch(
         debug.push(event);
     }
     if transfer && !matches!(result, Ok(false)) {
-        if !unsafe { artemis_window_available() } {
+        let Some(browser) = Window::after_video() else {
             return Ok(false);
-        }
-        *window = Window::open();
-        #[cfg(feature = "switch-media")]
-        if choice.repeat() && window.0.is_none() {
-            return Ok(false);
-        }
+        };
+        *window = browser;
     }
     result
 }
