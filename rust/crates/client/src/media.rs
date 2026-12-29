@@ -1088,6 +1088,7 @@ impl Video {
 
 #[derive(PartialEq)]
 pub enum End {
+    NextBank(Launch),
     Measured,
     Exit,
     Refresh,
@@ -1241,7 +1242,17 @@ pub fn play(
     if library.settings.global.raw_usb_mouse && test.is_none() {
         pads.use_raw_mouse(library.home());
     }
-    let mut menu = StreamMenu::from_preferences(&library.settings, preferences, host);
+    // The requested HUD belongs to this launch only. Keep the FPS badge
+    // adjacent to progress so the cropped upload stays small at both sizes.
+    let mut menu = if run_sweep && choice.repeat() {
+        let mut temporary = library.settings.clone();
+        temporary.show_fps = true;
+        temporary.fps_position = Some(1);
+        temporary.global.write_log = false;
+        StreamMenu::from_preferences(&temporary, preferences, host)
+    } else {
+        StreamMenu::from_preferences(&library.settings, preferences, host)
+    };
     menu.set_initial_rotation(pads.transform.rotation);
     let mut virtual_controls =
         crate::virtual_controls::VirtualControls::load(library.home(), input_only);
@@ -1404,7 +1415,11 @@ pub fn play(
         #[cfg(feature = "switch-stream-startup")]
         launch_screen: startup.map(|window| {
             let test = match choice {
-                Launch::Starts40 | Launch::StartsReference => Some("20 renderer starts"),
+                Launch::Check | Launch::CheckResume => Some("Reconnect check"),
+                Launch::Requested
+                | Launch::RequestedResume(_)
+                | Launch::Starts40
+                | Launch::StartsReference => Some("20 renderer starts"),
                 Launch::Extended => Some("Full sweep"),
                 Launch::Reproduce => Some("40 Mbps capture"),
                 Launch::Reference => Some("12.5 Mbps reference"),
@@ -1522,7 +1537,9 @@ pub fn play(
         if run_sweep {
             println!(
                 "Display test  |  {}",
-                if choice.repeat() {
+                if choice.plan().check() {
+                    "Reconnect check  |  15s video per connection"
+                } else if choice.repeat() {
                     "20 renderer starts  |  15s each, 60s if delayed"
                 } else if extended {
                     "Adaptive + extended"
@@ -1535,6 +1552,7 @@ pub fn play(
         }
     }
     let mut background = false;
+    let mut can_resume = run_sweep && matches!(choice, Launch::Check | Launch::Requested);
     let play = |lane: &gameplay::Lane<'_, artemis_pad::Libnx>, active: bool| -> Result<End> {
         if run_sweep && !active {
             return Err("Display test unavailable without a gameplay input thread".into());
@@ -1543,7 +1561,7 @@ pub fn play(
             if let Some(history) = sweep_history {
                 menu.start_display_sweep(history, extended);
             } else if run_sweep && choice.passive() {
-                menu.start_display_monitor(choice.repeat());
+                menu.start_display_monitor(choice);
             }
         }
         loop {
@@ -1731,6 +1749,9 @@ pub fn play(
                         Outcome::Exit => break Ok(End::Exit),
                         Outcome::Continue => (),
                     }
+                    if menu.visible() {
+                        can_resume = false;
+                    }
                     if !menu.gameplay_focus() {
                         video.waits.hid(None);
                         system.pause();
@@ -1828,6 +1849,13 @@ pub fn play(
                     [s.behind, s.observations, s.skipped]
                 });
                 menu.observe_dashboard(now, &metrics.snapshot, &runtime);
+                if can_resume && connected && !menu.visible() && connection.can_present() {
+                    if let Some(next) = choice.resume(menu.overlay().comparison_status) {
+                        // Normal shutdown below joins the worker, releases pictures
+                        // and retires the renderer before returning to the caller.
+                        break Ok(End::NextBank(next));
+                    }
+                }
                 if let Some(sample) = video.player.take_log(Duration::from_secs(1)) {
                     if let Some(mut slot) = cpu_label.as_ref().and_then(|v| v.try_lock().ok()) {
                         video.hud.cpu_line = slot.take();
@@ -2126,5 +2154,8 @@ pub fn play(
         return Ok(End::Quit);
     }
     saved?;
+    if matches!(outcome, Ok(End::NextBank(_))) && (!confirmed || background) {
+        return Ok(End::Refresh);
+    }
     outcome
 }

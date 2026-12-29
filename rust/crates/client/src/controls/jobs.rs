@@ -6,7 +6,7 @@ pub(super) enum Job {
     Export,
     Comparison {
         drain: bool,
-        starts: Option<(u8, u8)>,
+        starts: Option<ComparisonStatus>,
     },
     History(i8, std::sync::mpsc::Receiver<artemis_overlay::ResultPage>),
 }
@@ -143,8 +143,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             Job::Comparison { drain, starts } => {
                 self.model.comparison_status = if result.is_err() {
                     ComparisonStatus::Failed
-                } else if let Some((saved, delayed)) = starts {
-                    ComparisonStatus::StartsSaved { saved, delayed }
+                } else if let Some(status) = starts {
+                    status
                 } else if drain {
                     ComparisonStatus::DrainSaved
                 } else {

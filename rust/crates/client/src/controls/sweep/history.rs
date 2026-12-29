@@ -69,8 +69,11 @@ impl Sweep {
 
     pub(crate) fn next(&self, attempt: u8) -> Option<(u8, Self)> {
         if let Some(watch) = &self.starts {
-            return (attempt < super::STARTS)
-                .then(|| (attempt + 1, Self::starts(self.series, watch.hits())));
+            return (!watch.bank.check() && attempt < super::STARTS).then(|| {
+                let mut next = Self::starts(self.series, watch.hits());
+                next.starts.as_mut().unwrap().bank = watch.bank;
+                (attempt + 1, next)
+            });
         }
         if !self.continue_extended {
             return None;

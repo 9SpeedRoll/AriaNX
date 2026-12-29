@@ -33,6 +33,8 @@ FRAME_BUFFER, FRAME_POOL, DATA, COUNT = 200, 352, 8, 16
 DISPLAY_SWEEP = "display sweep, seventeen renderer resets"
 DISPLAY_ADAPTIVE = "adaptive display, single natural start"
 DISPLAY_STARTS = "twenty passive starts, nineteen renderer resets"
+DISPLAY_CHECK = "two sessions, reconnect check"
+DISPLAY_BANKS = "two sessions, twenty starts each"
 DISPLAY_CANCEL = "display sweep, cancelled burst"
 DISPLAY_TIMEOUT = "display sweep, interrupted reservation and timeout"
 EXTENDED_ARMS = (
@@ -72,6 +74,8 @@ CASES = {
     DISPLAY_SWEEP: Policy(display_only=True),
     DISPLAY_ADAPTIVE: Policy(display_only=True),
     DISPLAY_STARTS: Policy(display_only=True),
+    DISPLAY_CHECK: Policy(display_only=True),
+    DISPLAY_BANKS: Policy(display_only=True),
     DISPLAY_CANCEL: Policy(display_only=True),
     DISPLAY_TIMEOUT: Policy(display_only=True),
     "alpha.3, old renderer closing late": Policy(reconnect=True, late=True),
@@ -401,14 +405,22 @@ class Client:
             if self.run.case == DISPLAY_TIMEOUT:
                 self.sweep_timeout()
                 return
-        elif self.run.case == DISPLAY_STARTS:
-            # One natural draw above, then nineteen fresh renderer lifetimes.
-            driver, decoder = self.driver(), self.decoder
-            for _ in range(19):
-                self.interrupt()
-                assert not self.pool and not self.imports and not any(self.slots)
-                self.show()
-                assert self.driver() == driver and self.decoder == decoder and self.retained
+        elif self.run.case in (DISPLAY_STARTS, DISPLAY_CHECK, DISPLAY_BANKS):
+            for bank in range(1 if self.run.case == DISPLAY_STARTS else 2):
+                if bank:
+                    # media::play must return with every previous owner gone.
+                    self.close_renderer()
+                    self.close_decoder()
+                    assert not self.driver() and not self.retained and not self.pool
+                    assert not self.imports and not any(self.slots)
+                    self.open_decoder()
+                    self.show()
+                driver, decoder = self.driver(), self.decoder
+                for _ in range(0 if self.run.case == DISPLAY_CHECK else 19):
+                    self.interrupt()
+                    assert not self.pool and not self.imports and not any(self.slots)
+                    self.show()
+                    assert self.driver() == driver and self.decoder == decoder and self.retained
         elif self.run.case in (DISPLAY_SWEEP, DISPLAY_ADAPTIVE):
             self.display_sweep()
         elif self.run.case in ("alpha.23 test 7, redraw pair", "alpha.23 test 8, redraw first"):

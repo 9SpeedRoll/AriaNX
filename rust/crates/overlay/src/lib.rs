@@ -260,6 +260,20 @@ pub enum ComparisonStatus {
     Saved,
     DrainSaving,
     DrainSaved,
+    StartsRunning {
+        attempt: u8,
+        delayed: u8,
+        extended: bool,
+        bank: u8,
+        check: bool,
+        remaining: u64,
+    },
+    Reconnected,
+    CheckFailed,
+    BothSaved {
+        reference: u8,
+        stress: u8,
+    },
     StartsSaved {
         saved: u8,
         delayed: u8,
@@ -273,7 +287,10 @@ impl ComparisonStatus {
     pub fn running(self) -> bool {
         matches!(
             self,
-            Self::Running { .. } | Self::DrainRunning { .. } | Self::ProbeRunning { .. }
+            Self::Running { .. }
+                | Self::DrainRunning { .. }
+                | Self::ProbeRunning { .. }
+                | Self::StartsRunning { .. }
         )
     }
 
@@ -316,6 +333,12 @@ impl ComparisonStatus {
             Self::Saving | Self::DrainSaving => "Saving...",
             Self::Saved => "4 saved",
             Self::DrainSaved => "Diagnostic saved",
+            Self::StartsRunning {
+                attempt, remaining, ..
+            } => return format!("Start {attempt} · {remaining}s"),
+            Self::Reconnected => "Reconnect passed",
+            Self::CheckFailed => "Insufficient video",
+            Self::BothSaved { .. } => "40 starts saved",
             Self::StartsSaved { saved, delayed } => {
                 return format!("{saved} saved, {delayed} delayed")
             }

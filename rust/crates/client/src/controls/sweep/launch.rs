@@ -5,6 +5,10 @@ use artemis_settings::{AspectRatio, PacingPreset, Profile, VideoCodec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Launch {
+    Check,
+    CheckResume,
+    Requested,
+    RequestedResume(u8),
     Starts40,
     StartsReference,
     Extended,
@@ -15,7 +19,9 @@ pub(crate) enum Launch {
 }
 
 impl Launch {
-    pub(crate) const ITEMS: [Self; 7] = [
+    pub(crate) const ITEMS: [Self; 9] = [
+        Self::Check,
+        Self::Requested,
         Self::Starts40,
         Self::StartsReference,
         Self::Extended,
@@ -27,9 +33,17 @@ impl Launch {
 
     pub(crate) fn page() -> Page {
         let mut page = Page::rows(
-            "Display diagnostics  ·  Test 6",
+            "Display diagnostics  ·  Test 7",
             Self::ITEMS.map(|mode| {
                 let (label, detail) = match mode {
+                    Self::Check | Self::CheckResume => (
+                        "Check disconnect and reconnect",
+                        "15s at 12.5 Mbps  ·  Wait 30s  ·  Resume at 40 Mbps for 15s",
+                    ),
+                    Self::Requested | Self::RequestedResume(_) => (
+                        "[20261229.1443] Run requested tests",
+                        "20 starts at 12.5 Mbps, then 20 at 40 Mbps  ·  FPS on",
+                    ),
                     Self::Starts40 => (
                         "20 starts  ·  40 Mbps",
                         "HEVC stress test  ·  15s each, 60s if delayed",
@@ -59,7 +73,43 @@ impl Launch {
     }
 
     pub(crate) fn repeat(self) -> bool {
-        matches!(self, Self::Starts40 | Self::StartsReference)
+        matches!(
+            self,
+            Self::Starts40
+                | Self::StartsReference
+                | Self::Check
+                | Self::CheckResume
+                | Self::Requested
+                | Self::RequestedResume(_)
+        )
+    }
+
+    pub(crate) fn plan(self) -> super::Bank {
+        use super::Bank::*;
+        match self {
+            Self::Check => Check,
+            Self::CheckResume => CheckResume,
+            Self::Requested => Reference,
+            Self::RequestedResume(hits) => Stress(hits),
+            _ => Single,
+        }
+    }
+
+    // The save worker must have confirmed the entire first bank. Cancellation,
+    // partial results and unrelated benchmark statuses can never request a resume.
+    pub(crate) fn resume(self, status: artemis_overlay::ComparisonStatus) -> Option<Self> {
+        use artemis_overlay::ComparisonStatus::StartsSaved;
+        match (self, status) {
+            (Self::Check, StartsSaved { saved: 1, .. }) => Some(Self::CheckResume),
+            (
+                Self::Requested,
+                StartsSaved {
+                    saved: super::STARTS,
+                    delayed,
+                },
+            ) => Some(Self::RequestedResume(delayed)),
+            _ => None,
+        }
     }
 
     pub(crate) fn apply(self, p: &mut Profile) {
@@ -76,7 +126,10 @@ impl Launch {
             p.request_hdr = false;
             p.use_hw_decoding = true;
             p.video_codec = VideoCodec::H265;
-            p.bitrate_kbps = if matches!(self, Self::Reproduce | Self::Starts40) {
+            p.bitrate_kbps = if matches!(
+                self,
+                Self::Reproduce | Self::Starts40 | Self::CheckResume | Self::RequestedResume(_)
+            ) {
                 40_000
             } else {
                 12_500
@@ -96,8 +149,8 @@ mod tests {
         let mut page = Launch::page();
         assert_eq!(page.buttons(DOWN), Some(Action::Focus(1)));
         assert_eq!(page.buttons(A), Some(Action::Activate(1)));
-        assert_eq!(Launch::ITEMS[0], Launch::Starts40);
-        assert_eq!(Launch::ITEMS[1], Launch::StartsReference);
+        assert_eq!(Launch::ITEMS[0], Launch::Check);
+        assert_eq!(Launch::ITEMS[1], Launch::Requested);
         assert_eq!(page.buttons(B), Some(Action::Back));
         let p = Profile {
             custom_resolution_enabled: true,

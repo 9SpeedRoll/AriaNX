@@ -2,8 +2,39 @@ use super::*;
 
 #[test]
 fn display_sweep_twenty_starts_measure_video_and_persist_before_reset() {
+    use sweep::Launch::*;
+    for (choice, expected) in [
+        (
+            Starts40,
+            ComparisonStatus::StartsSaved {
+                saved: 20,
+                delayed: 2,
+            },
+        ),
+        (
+            Requested,
+            ComparisonStatus::StartsSaved {
+                saved: 20,
+                delayed: 2,
+            },
+        ),
+        (
+            RequestedResume(2),
+            ComparisonStatus::BothSaved {
+                reference: 2,
+                stress: 2,
+            },
+        ),
+    ] {
+        run_bank(choice, expected);
+    }
+}
+
+fn run_bank(choice: sweep::Launch, expected: ComparisonStatus) {
     let mut settings = Settings::default();
-    sweep::Launch::Starts40.apply(&mut settings.stream);
+    choice.apply(&mut settings.stream);
+    settings.show_fps = true;
+    settings.fps_position = Some(1);
     let mut rig = Rig::new(settings);
     let dir = std::env::temp_dir().join(format!(
         "aria-repeat-{}-{}",
@@ -12,7 +43,7 @@ fn display_sweep_twenty_starts_measure_video_and_persist_before_reset() {
     ));
     rig.menu.configure("App", &dir, (1280, 720));
     rig.menu.model.caps.drain_test = true;
-    rig.menu.start_display_monitor(true);
+    rig.menu.start_display_monitor(choice);
     let mut snapshot = StreamSnapshot::default();
     snapshot.pipeline.first_present = Some(Duration::ZERO);
     snapshot.queue.pacing = Some(rig.menu.effective_pacing());
@@ -33,7 +64,20 @@ fn display_sweep_twenty_starts_measure_video_and_persist_before_reset() {
         rig.menu.observe(start, &snapshot, &Default::default());
         assert!(rig.menu.monitoring_display());
         assert!(rig.menu.drain_recording());
-        assert!(rig.menu.suppress_overlay());
+        assert!(!rig.menu.suppress_overlay());
+        assert!(matches!(rig.menu.overlay().comparison_status,
+        ComparisonStatus::StartsRunning { attempt, bank, remaining: 15, .. } if attempt as u64 == pass && bank == match choice {
+            sweep::Launch::Requested => 1,
+            sweep::Launch::RequestedResume(_) => 2,
+            _ => 0,
+        }));
+        let mut hud = crate::hud::Hud::default();
+        let mode = artemis_display::Mode::Handheld;
+        assert!(hud.update_video(mode, rig.menu.overlay(), 0, true));
+        assert!(hud.draw(None).is_some());
+        let [_, _, width, height] = hud.standalone_region().unwrap();
+        assert!(width <= 360 && height <= 148);
+        assert!(!hud.update_video(mode, rig.menu.overlay(), 0, true));
         assert_eq!(rig.menu.trace_pump(), Some(true));
         let rows = |delayed: bool, offset: i64| {
             (0..180i64)
@@ -75,7 +119,7 @@ fn display_sweep_twenty_starts_measure_video_and_persist_before_reset() {
         } else {
             15000
         };
-        assert!(rig.menu.suppress_overlay());
+        assert!(!rig.menu.suppress_overlay());
         rig.now = start + elapsed;
         rig.wait_job();
         let saved = std::fs::read_dir(dir.join("benchmarks"))
@@ -106,13 +150,7 @@ fn display_sweep_twenty_starts_measure_video_and_persist_before_reset() {
         );
     }
     assert!(!rig.menu.suppress_overlay());
-    assert_eq!(
-        rig.menu.overlay().comparison_status,
-        ComparisonStatus::StartsSaved {
-            saved: 20,
-            delayed: 2
-        }
-    );
+    assert_eq!(rig.menu.overlay().comparison_status, expected);
     let mut hud = crate::hud::Hud::default();
     for t in [0, 30_000] {
         hud.observe(t, &Default::default());
@@ -125,6 +163,88 @@ fn display_sweep_twenty_starts_measure_video_and_persist_before_reset() {
 }
 
 #[test]
+fn display_sweep_reconnect_requires_fresh_video_and_saved_results() {
+    use sweep::Launch::*;
+    for (choice, valid, expected) in [
+        (Check, false, ComparisonStatus::CheckFailed),
+        (
+            Check,
+            true,
+            ComparisonStatus::StartsSaved {
+                saved: 1,
+                delayed: 0,
+            },
+        ),
+        (CheckResume, true, ComparisonStatus::Reconnected),
+    ] {
+        let mut settings = Settings::default();
+        choice.apply(&mut settings.stream);
+        assert_eq!(
+            settings.stream.bitrate_kbps,
+            if choice == Check { 12_500 } else { 40_000 }
+        );
+        let mut rig = Rig::new(settings);
+        let dir = std::env::temp_dir().join(format!(
+            "aria-check-{}-{}",
+            std::process::id(),
+            Search::first().id
+        ));
+        rig.menu.configure("App", &dir, (1280, 720));
+        rig.menu.model.caps.drain_test = true;
+        rig.menu.start_display_monitor(choice);
+        let mut snapshot = StreamSnapshot::default();
+        snapshot.pipeline.first_present = Some(Duration::ZERO);
+        snapshot.queue.pacing = Some(rig.menu.effective_pacing());
+        rig.menu
+            .renderer_opened(true, false, Size::new(1280, 720), Size::new(1280, 720));
+        assert!(!rig.menu.search_boundary(1, 0));
+        rig.menu.observe(100, &snapshot, &Default::default());
+        if valid {
+            for i in 1..=900 {
+                let mut row = [0; 9];
+                row[0] = i;
+                row[4] = i * 16_666;
+                rig.menu
+                    .capture_present(row, Some(false), true, None, None, &Default::default());
+            }
+        }
+        rig.menu.observe(15100, &snapshot, &Default::default());
+        rig.now = 15100;
+        rig.wait_job();
+        assert_eq!(rig.menu.overlay().comparison_status, expected);
+        assert!(!rig.menu.search_boundary(901, 15_100_000));
+        assert_eq!(
+            choice.resume(expected),
+            (choice == Check && valid).then_some(CheckResume)
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.join("benchmarks")).unwrap().count(),
+            1
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    for status in [
+        ComparisonStatus::Failed,
+        ComparisonStatus::Cancelled,
+        ComparisonStatus::DrainSaving,
+        ComparisonStatus::StartsSaved {
+            saved: 19,
+            delayed: 1,
+        },
+    ] {
+        assert_eq!(Requested.resume(status), None);
+        assert_eq!(Check.resume(status), None);
+    }
+    assert_eq!(
+        Requested.resume(ComparisonStatus::StartsSaved {
+            saved: 20,
+            delayed: 7
+        }),
+        Some(RequestedResume(7))
+    );
+}
+
+#[test]
 fn display_sweep_passive_pair_has_no_resets_or_experimental_actions() {
     for choice in [sweep::Launch::Reproduce, sweep::Launch::Reference] {
         let mut settings = Settings::default();
@@ -134,7 +254,7 @@ fn display_sweep_passive_pair_has_no_resets_or_experimental_actions() {
         rig.menu
             .configure("App", &std::env::temp_dir(), (1280, 720));
         rig.menu.model.caps.drain_test = true;
-        rig.menu.start_display_monitor(false);
+        rig.menu.start_display_monitor(choice);
         let s = rig.menu.display_sweep().unwrap();
         assert_eq!(s.mode, "baseline");
         assert_eq!(s.duration_ms(), 54_000);

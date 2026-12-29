@@ -322,6 +322,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         if matches!(
             self.model.comparison_status,
             ComparisonStatus::StartsSaved { .. }
+                | ComparisonStatus::Reconnected
+                | ComparisonStatus::BothSaved { .. }
+                | ComparisonStatus::CheckFailed
         ) {
             self.model.comparison_status = ComparisonStatus::Idle;
         }

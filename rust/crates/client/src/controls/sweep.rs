@@ -7,7 +7,7 @@ use super::drain::Candidate;
 use serde::Serialize;
 mod history;
 mod starts;
-pub(crate) use starts::STARTS;
+pub(crate) use starts::{Bank, STARTS};
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 mod launch;
 pub(crate) use history::History;
@@ -239,7 +239,11 @@ impl Sweep {
 
     pub(crate) fn duration_ms(&self) -> u64 {
         if let Some(watch) = &self.starts {
-            return if watch.delayed { 60_000 } else { 15_000 };
+            return if watch.delayed && !watch.bank.check() {
+                60_000
+            } else {
+                15_000
+            };
         }
         if matches!(self.mode, "adaptive" | "baseline") {
             return if self.continue_extended {

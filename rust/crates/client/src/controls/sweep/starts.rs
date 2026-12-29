@@ -5,10 +5,28 @@ use serde::Serialize;
 
 pub(crate) const STARTS: u8 = 20;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Bank {
+    #[default]
+    Single,
+    Check,
+    CheckResume,
+    Reference,
+    Stress(u8),
+}
+
+impl Bank {
+    pub(crate) fn check(self) -> bool {
+        matches!(self, Self::Check | Self::CheckResume)
+    }
+}
+
 #[derive(Clone, Default, Serialize)]
 pub(crate) struct Watch {
+    pub(crate) bank: Bank,
     previous_hits: u8,
-    pub(super) delayed: bool,
+    pub(crate) delayed: bool,
     first_delayed_frame: Option<i64>,
     samples: u32,
     longest_pair: u32,

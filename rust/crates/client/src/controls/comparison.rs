@@ -106,7 +106,7 @@ impl Search {
                 id: self.id,
                 attempt,
                 rotation: true,
-                silent: true,
+                silent: self.silent,
                 offset_us: sweep.first_offset(),
                 sweep: Some(sweep),
                 transition: Vec::with_capacity(6),
@@ -230,6 +230,28 @@ impl Comparison {
             capture
         };
         let left = duration.saturating_sub(elapsed);
+        if let Some((attempt, watch)) = self
+            .trace
+            .drain
+            .as_ref()
+            .and_then(|d| d.probe.as_ref()?.search.as_ref())
+            .or(self.search.as_ref())
+            .and_then(|s| Some((s.attempt, s.sweep.as_ref()?.starts.as_ref()?)))
+        {
+            use sweep::Bank::*;
+            return ComparisonStatus::StartsRunning {
+                attempt,
+                delayed: watch.hits(),
+                extended: watch.delayed && !watch.bank.check(),
+                bank: match watch.bank {
+                    Check | Reference => 1,
+                    CheckResume | Stress(_) => 2,
+                    Single => 0,
+                },
+                check: watch.bank.check(),
+                remaining: left.div_ceil(1000),
+            };
+        }
         if self.probe {
             return ComparisonStatus::ProbeRunning {
                 attempt: self.search.as_ref().map_or(0, |s| s.attempt),
@@ -356,12 +378,14 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn start_display_monitor(&mut self, repeat: bool) {
+    pub(crate) fn start_display_monitor(&mut self, choice: sweep::Launch) {
         let mut search = Search::first();
         search.rotation = true;
-        search.silent = true;
-        search.sweep = Some(if repeat {
-            sweep::Sweep::starts(search.id, 0)
+        search.silent = !choice.repeat();
+        search.sweep = Some(if choice.repeat() {
+            let mut trial = sweep::Sweep::starts(search.id, 0);
+            trial.starts.as_mut().unwrap().bank = choice.plan();
+            trial
         } else {
             sweep::Sweep::monitor(search.id)
         });
@@ -840,8 +864,30 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             .as_ref()
             .and_then(|d| d.probe.as_ref())
             .and_then(|p| p.search.as_ref())
-            .and_then(|s| Some((s.attempt, s.sweep.as_ref()?.starts.as_ref()?.hits())))
-            .filter(|_| retry.is_none());
+            .filter(|_| retry.is_none())
+            .and_then(|s| {
+                let watch = s.sweep.as_ref()?.starts.as_ref()?;
+                let saved = s.attempt;
+                let delayed = watch.hits();
+                let frames = &c.runs[0].trace.presented;
+                // A save alone cannot certify a reconnect. Require actual video
+                // throughout most of each 15 s check, even with the menu closed.
+                let video =
+                    frames.len() >= 60 && frames.last()?[4] - frames.first()?[4] >= 12_000_000;
+                Some(match watch.bank {
+                    sweep::Bank::Check | sweep::Bank::CheckResume if !video => {
+                        ComparisonStatus::CheckFailed
+                    }
+                    sweep::Bank::CheckResume => ComparisonStatus::Reconnected,
+                    sweep::Bank::Stress(reference) if saved == sweep::STARTS => {
+                        ComparisonStatus::BothSaved {
+                            reference,
+                            stress: delayed,
+                        }
+                    }
+                    _ => ComparisonStatus::StartsSaved { saved, delayed },
+                })
+            });
         match jobs::spawn(move || {
             save(&home, c.runs, c.route)?;
             Ok(String::new())

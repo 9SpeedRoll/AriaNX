@@ -359,6 +359,36 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
 #[cfg(feature = "switch-media")]
 use crate::controls::sweep::Launch;
 
+// Called only after media::play has returned and dropped the previous
+// session. Keep polling the applet and allow B to cancel the second launch.
+#[cfg(feature = "switch-media")]
+fn resume_wait(ui: &mut Console) -> std::result::Result<(), bool> {
+    use std::time::{Duration, Instant};
+    if !unsafe { artemis_console_ready() } {
+        return Err(false);
+    }
+    let start = Instant::now();
+    let mut previous = 0;
+    loop {
+        let keys = poll();
+        if keys == u64::MAX {
+            return Err(false);
+        }
+        if ui.buttons(keys) & B != 0 {
+            return Err(true);
+        }
+        let left = 30u64.saturating_sub(start.elapsed().as_secs());
+        if left == 0 {
+            return Ok(());
+        }
+        if previous != left {
+            println!("\x1b[2J\x1b[HFirst capture set saved.\nResuming at 40 Mbps in {left}s  |  B  Cancel");
+            previous = left;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+}
+
 #[cfg(feature = "switch-media")]
 fn display_choice(ui: &mut Console, window: &mut Window) -> std::result::Result<Launch, bool> {
     use artemis_display::Action as Input;
@@ -469,19 +499,46 @@ fn perform(
             };
             #[cfg(feature = "switch-stream-startup")]
             let startup = (!input_only && window.0.is_some()).then(|| std::mem::take(window));
-            let result = match crate::media::play(
+            let result = crate::media::play(
                 ui,
                 logging.as_deref(),
                 &host,
                 &app,
-                artemis_overlay::StreamPreferences::new(profile),
+                artemis_overlay::StreamPreferences::new(profile.clone()),
                 encrypted,
                 input_only.then_some(&mut *window),
                 #[cfg(feature = "switch-stream-startup")]
                 startup,
                 None,
                 choice,
-            ) {
+            );
+            // Never quit or relaunch the host application. Revalidate the pinned
+            // host and running app on /resume, including its original identity.
+            let result = if let Ok(End::NextBank(next)) = result {
+                match resume_wait(ui) {
+                    Ok(()) => host.after_stream_started(&app).and_then(|running| {
+                        crate::media::play(
+                            ui,
+                            logging.as_deref(),
+                            &running,
+                            &app,
+                            artemis_overlay::StreamPreferences::new(profile),
+                            encrypted,
+                            None,
+                            #[cfg(feature = "switch-stream-startup")]
+                            None,
+                            None,
+                            next,
+                        )
+                    }),
+                    Err(true) => Ok(End::Refresh),
+                    Err(false) => Ok(End::Exit),
+                }
+            } else {
+                result
+            };
+            let result = match result {
+                Ok(End::NextBank(_)) => Err("Unexpected extra test bank".into()),
                 Ok(End::Exit) => Ok(false),
                 Ok(End::Quit) => ui.quit_after_stream(id, uuid).map(|_| true),
                 Ok(End::Refresh | End::Measured) => ui.refresh().map(|_| true),
