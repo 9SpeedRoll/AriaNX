@@ -250,6 +250,9 @@ impl Probe {
         }
         let i = s.samples % s.lag.len();
         s.lag[i] = ticks * 10 / 6144;
+        if let Some(sweep) = self.search.as_mut().and_then(|s| s.sweep.as_mut()) {
+            sweep.sample_start(r, s.lag[i]);
+        }
         if self.search.as_ref().is_some_and(|s| s.sweep.is_some()) {
             // Align the native Present return with the owner's return, as in
             // switch-display-sweep.mjs. GPU end may precede either return.

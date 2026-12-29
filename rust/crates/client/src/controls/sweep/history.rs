@@ -68,6 +68,10 @@ impl Sweep {
     }
 
     pub(crate) fn next(&self, attempt: u8) -> Option<(u8, Self)> {
+        if let Some(watch) = &self.starts {
+            return (attempt < super::STARTS)
+                .then(|| (attempt + 1, Self::starts(self.series, watch.hits())));
+        }
         if !self.continue_extended {
             return None;
         }

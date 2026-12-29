@@ -19,6 +19,64 @@ fn sweep(p: &Probe) -> &Sweep {
 }
 
 #[test]
+#[ignore = "Requires the two Alpha 23 severe USB and two Alpha 28 Wi-Fi captures"]
+fn display_sweep_repeat_starts_hardware_replay() {
+    let dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../dist");
+    for (file, expected) in [
+        (
+            "a23test4/backlog_search_1798365349497_1_1798365396827.json",
+            true,
+        ),
+        (
+            "a23test4/backlog_search_1798365426809_1_1798365474009.json",
+            true,
+        ),
+        // Stock redraw at 70. The 32 ms wait is in the startup prefix.
+        (
+            "a28t4/ftp122/display_sweep_1798527019360_1_1798527081013.json",
+            true,
+        ),
+        (
+            "a28t4/ftp122/display_sweep_1798527410011_1_1798527469870.json",
+            false,
+        ),
+    ] {
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dist.join(file)).unwrap()).unwrap();
+        let d = &data["runs"][0]["drain"];
+        let mut p = probe(0);
+        p.search.as_mut().unwrap().sweep = Some(Sweep::starts(1, 0));
+        let mut origin = None;
+        let intervention = d["probe"]["events"][0]["frame"]
+            .as_i64()
+            .unwrap_or(i64::MAX);
+        for row in [&d["probe"]["search"]["startup_gpu"], &d["gpu"]]
+            .into_iter()
+            .filter_map(|v| v.as_array())
+            .flatten()
+        {
+            let g: [i64; 20] = serde_json::from_value(row.clone()).unwrap();
+            if g[1] >= intervention || g[13] - *origin.get_or_insert(g[8]) > 15 * 19_200_000 {
+                break;
+            }
+            p.observe(&g);
+        }
+        let s = sweep(&p);
+        println!(
+            "{} {:?} {} {}",
+            file,
+            s.baseline,
+            s.status,
+            serde_json::to_string(&s.starts).unwrap()
+        );
+        assert_eq!(s.duration_ms(), if expected { 60_000 } else { 15_000 });
+        if expected {
+            assert_eq!(s.baseline, Baseline::Severe);
+        }
+    }
+}
+
+#[test]
 fn sweep_end_requires_twelve_recent_matched_returns_and_valid_retirement() {
     let mut p = probe(0);
     let mut shown = Vec::new();

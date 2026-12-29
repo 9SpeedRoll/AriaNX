@@ -5,6 +5,8 @@ use artemis_settings::{AspectRatio, PacingPreset, Profile, VideoCodec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Launch {
+    Starts40,
+    StartsReference,
     Extended,
     Reproduce,
     Reference,
@@ -13,7 +15,9 @@ pub(crate) enum Launch {
 }
 
 impl Launch {
-    pub(crate) const ITEMS: [Self; 5] = [
+    pub(crate) const ITEMS: [Self; 7] = [
+        Self::Starts40,
+        Self::StartsReference,
         Self::Extended,
         Self::Reproduce,
         Self::Reference,
@@ -23,9 +27,17 @@ impl Launch {
 
     pub(crate) fn page() -> Page {
         let mut page = Page::rows(
-            "Display diagnostics  ·  Test 4",
+            "Display diagnostics  ·  Test 6",
             Self::ITEMS.map(|mode| {
                 let (label, detail) = match mode {
+                    Self::Starts40 => (
+                        "20 starts  ·  40 Mbps",
+                        "HEVC stress test  ·  15s each, 60s if delayed",
+                    ),
+                    Self::StartsReference => (
+                        "20 starts  ·  12.5 Mbps",
+                        "HEVC reference  ·  Same test, one connection",
+                    ),
                     Self::Extended => ("Full sweep", "Current bitrate  ·  17 resets  ·  ~10 min"),
                     Self::Reproduce => ("Reproduce 40 Mbps", "HEVC  ·  Observe for 1 min"),
                     Self::Reference => ("Reference 12.5 Mbps", "HEVC  ·  Observe for 1 min"),
@@ -43,7 +55,11 @@ impl Launch {
     }
 
     pub(crate) fn passive(self) -> bool {
-        matches!(self, Self::Reproduce | Self::Reference)
+        self.repeat() || matches!(self, Self::Reproduce | Self::Reference)
+    }
+
+    pub(crate) fn repeat(self) -> bool {
+        matches!(self, Self::Starts40 | Self::StartsReference)
     }
 
     pub(crate) fn apply(self, p: &mut Profile) {
@@ -60,7 +76,7 @@ impl Launch {
             p.request_hdr = false;
             p.use_hw_decoding = true;
             p.video_codec = VideoCodec::H265;
-            p.bitrate_kbps = if self == Self::Reproduce {
+            p.bitrate_kbps = if matches!(self, Self::Reproduce | Self::Starts40) {
                 40_000
             } else {
                 12_500
@@ -80,7 +96,8 @@ mod tests {
         let mut page = Launch::page();
         assert_eq!(page.buttons(DOWN), Some(Action::Focus(1)));
         assert_eq!(page.buttons(A), Some(Action::Activate(1)));
-        assert_eq!(Launch::ITEMS[1], Launch::Reproduce);
+        assert_eq!(Launch::ITEMS[0], Launch::Starts40);
+        assert_eq!(Launch::ITEMS[1], Launch::StartsReference);
         assert_eq!(page.buttons(B), Some(Action::Back));
         let p = Profile {
             custom_resolution_enabled: true,
@@ -107,5 +124,12 @@ mod tests {
         assert_eq!(reference.bitrate_kbps, 12_500);
         copy.bitrate_kbps = 12_500;
         assert_eq!(reference, copy);
+        let mut starts = p.clone();
+        Launch::StartsReference.apply(&mut starts);
+        assert_eq!(starts, reference);
+        Launch::Starts40.apply(&mut starts);
+        assert_eq!(starts.bitrate_kbps, 40_000);
+        starts.bitrate_kbps = 12_500;
+        assert_eq!(starts, reference);
     }
 }

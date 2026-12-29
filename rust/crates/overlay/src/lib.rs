@@ -260,6 +260,10 @@ pub enum ComparisonStatus {
     Saved,
     DrainSaving,
     DrainSaved,
+    StartsSaved {
+        saved: u8,
+        delayed: u8,
+    },
     Failed,
     Cancelled,
     Busy,
@@ -312,6 +316,9 @@ impl ComparisonStatus {
             Self::Saving | Self::DrainSaving => "Saving...",
             Self::Saved => "4 saved",
             Self::DrainSaved => "Diagnostic saved",
+            Self::StartsSaved { saved, delayed } => {
+                return format!("{saved} saved, {delayed} delayed")
+            }
             Self::Failed => "Save failed",
             Self::Cancelled => "Cancelled",
             Self::Busy => "Busy",

@@ -65,6 +65,26 @@ function capture(arm, pass = 1, rescue = []) {
   return { runs: [run] };
 }
 
+test('repeat startup summary separates natural launch from resets and reports missing passes', () => {
+  const passes = [1,3].map(i => {
+    const data = capture('observe', i);
+    Object.assign(data.runs[0].drain.probe.search.sweep, {
+      mode:'starts', status:i === 3 ? 'two_image_delay' : 'no_sustained_delay',
+      starts:{delayed:i === 3, longest_pair:99, first_delayed_frame:i === 3 ? 75 : null},
+    });
+    return analyze(data);
+  });
+  const text = report(passes, {summaryOnly:true});
+  assert.match(text,/2\/20 saved · 1 delay triggers/);
+  assert.match(text,/Natural launch/);
+  assert.match(text,/Reset 2/);
+  assert.match(text,/Missing passes 2, 4/);
+  assert.match(text,/first trigger frame 75/);
+  assert.match(text,/First 5s GPU wait/);
+  assert.match(text,/first high frame 1 · last high frame 99/);
+  assert.ok(passes[1].timing);
+});
+
 test('reserve matches the following image and measures actual dequeue timing', () => {
   const p = analyze(capture('reserve'));
   assert.deepEqual(p.issues, []);

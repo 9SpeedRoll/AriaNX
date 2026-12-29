@@ -319,6 +319,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         if self.visible() || self.outcome != Outcome::Continue {
             return;
         }
+        if matches!(
+            self.model.comparison_status,
+            ComparisonStatus::StartsSaved { .. }
+        ) {
+            self.model.comparison_status = ComparisonStatus::Idle;
+        }
         self.model.show(page);
         self.owner = None;
         self.opening = true;

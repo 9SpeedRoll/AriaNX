@@ -6,6 +6,8 @@
 use super::drain::Candidate;
 use serde::Serialize;
 mod history;
+mod starts;
+pub(crate) use starts::STARTS;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 mod launch;
 pub(crate) use history::History;
@@ -115,6 +117,8 @@ struct Event {
 
 #[derive(Clone, Serialize)]
 pub(crate) struct Sweep {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) starts: Option<starts::Watch>,
     pub(crate) mode: &'static str,
     pub(crate) baseline: Baseline,
     series: u64,
@@ -213,6 +217,7 @@ impl Sweep {
             *arms.get(attempt.checked_sub(2)? as usize)?
         };
         Some(Self {
+            starts: None,
             mode: "extended",
             baseline: Baseline::Unknown,
             series: id,
@@ -233,6 +238,9 @@ impl Sweep {
     }
 
     pub(crate) fn duration_ms(&self) -> u64 {
+        if let Some(watch) = &self.starts {
+            return if watch.delayed { 60_000 } else { 15_000 };
+        }
         if matches!(self.mode, "adaptive" | "baseline") {
             return if self.continue_extended {
                 65_000
@@ -338,6 +346,10 @@ impl Sweep {
     }
 
     pub(crate) fn observe(&mut self, row: &[i64; 20]) {
+        if let Some(watch) = &mut self.starts {
+            watch.image(row);
+            return;
+        }
         // Only fresh, consecutive, two-image rotation qualifies. Once the
         // third image appears, avoid perturbing an already rotating stream.
         if row[4] == 2 && self.measuring() {

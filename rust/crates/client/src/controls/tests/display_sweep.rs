@@ -1,6 +1,130 @@
 use super::*;
 
 #[test]
+fn display_sweep_twenty_starts_measure_video_and_persist_before_reset() {
+    let mut settings = Settings::default();
+    sweep::Launch::Starts40.apply(&mut settings.stream);
+    let mut rig = Rig::new(settings);
+    let dir = std::env::temp_dir().join(format!(
+        "aria-repeat-{}-{}",
+        std::process::id(),
+        Search::first().id
+    ));
+    rig.menu.configure("App", &dir, (1280, 720));
+    rig.menu.model.caps.drain_test = true;
+    rig.menu.start_display_monitor(true);
+    let mut snapshot = StreamSnapshot::default();
+    snapshot.pipeline.first_present = Some(Duration::ZERO);
+    snapshot.queue.pacing = Some(rig.menu.effective_pacing());
+    for pass in 1..=20 {
+        let base = pass * 90_000;
+        let frame = pass as i32 * 10000;
+        let late = pass == 3;
+        let early = pass == 2;
+        // The previous session-wide first_present must not start this clock.
+        rig.menu.observe(base, &snapshot, &Default::default());
+        rig.menu
+            .observe(base + 6000, &snapshot, &Default::default());
+        assert!(!rig.menu.drain_recording());
+        rig.menu
+            .renderer_opened(true, false, Size::new(1280, 720), Size::new(1280, 720));
+        assert!(!rig.menu.search_boundary(frame, (base + 6250) * 1000));
+        let start = base + 6500;
+        rig.menu.observe(start, &snapshot, &Default::default());
+        assert!(rig.menu.monitoring_display());
+        assert!(rig.menu.drain_recording());
+        assert!(rig.menu.suppress_overlay());
+        assert_eq!(rig.menu.trace_pump(), Some(true));
+        let rows = |delayed: bool, offset: i64| {
+            (0..180i64)
+                .map(move |n| {
+                    let mut r = [0i64; 20];
+                    r[0] = n + 1 + offset;
+                    r[1] = i64::from(frame) + n + offset;
+                    r[2] = 1;
+                    // Pair 1/2 must qualify even though image 2 appeared.
+                    r[4] = if delayed { 1 + n % 2 } else { n % 3 };
+                    r[8] = 1_000_000 + (n + offset) * 320_000;
+                    if n % 60 == 0 {
+                        r[16] = r[8];
+                        r[17] = r[8] * 32;
+                        r[18] = r[8];
+                    }
+                    if n % 6 == 1 {
+                        r[14] = r[8] * 32 + if delayed { 19_660_800 } else { 245_760 };
+                        r[15] = r[14] + 614400;
+                    }
+                    r
+                })
+                .collect::<Vec<_>>()
+        };
+        rig.menu.capture_startup(0, &rows(early, 0));
+        for row in rows(late, 180) {
+            rig.menu.capture_gpu(row);
+        }
+        rig.menu
+            .observe(start + 14750, &snapshot, &Default::default());
+        assert!(rig.menu.drain_recording());
+        rig.menu
+            .observe(start + 15000, &snapshot, &Default::default());
+        assert_eq!(rig.menu.drain_recording(), early || late);
+        let elapsed = if early || late {
+            rig.menu
+                .observe(start + 60000, &snapshot, &Default::default());
+            60000
+        } else {
+            15000
+        };
+        assert!(rig.menu.suppress_overlay());
+        rig.now = start + elapsed;
+        rig.wait_job();
+        let saved = std::fs::read_dir(dir.join("benchmarks"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(saved.len(), pass as usize);
+        let path = saved
+            .iter()
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains(&format!("_{pass}_"))
+            })
+            .unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(json["capture_ms"], elapsed);
+        assert_eq!(json["warmup_ms"], 0);
+        let search = &json["runs"][0]["drain"]["probe"]["search"];
+        assert_eq!(search["attempt"], pass);
+        assert_eq!(search["sweep"]["starts"]["delayed"], early || late);
+        assert_eq!(search["sweep"]["events"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            rig.menu.search_boundary(frame + 4700, rig.now * 1000),
+            pass < 20
+        );
+    }
+    assert!(!rig.menu.suppress_overlay());
+    assert_eq!(
+        rig.menu.overlay().comparison_status,
+        ComparisonStatus::StartsSaved {
+            saved: 20,
+            delayed: 2
+        }
+    );
+    let mut hud = crate::hud::Hud::default();
+    for t in [0, 30_000] {
+        hud.observe(t, &Default::default());
+        hud.update_video(artemis_display::Mode::Handheld, rig.menu.overlay(), 0, true);
+        assert!(hud.draw(None).is_some());
+    }
+    rig.menu.show(Page::Quick);
+    assert_eq!(rig.menu.overlay().comparison_status, ComparisonStatus::Idle);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn display_sweep_passive_pair_has_no_resets_or_experimental_actions() {
     for choice in [sweep::Launch::Reproduce, sweep::Launch::Reference] {
         let mut settings = Settings::default();
@@ -10,7 +134,7 @@ fn display_sweep_passive_pair_has_no_resets_or_experimental_actions() {
         rig.menu
             .configure("App", &std::env::temp_dir(), (1280, 720));
         rig.menu.model.caps.drain_test = true;
-        rig.menu.start_display_monitor();
+        rig.menu.start_display_monitor(false);
         let s = rig.menu.display_sweep().unwrap();
         assert_eq!(s.mode, "baseline");
         assert_eq!(s.duration_ms(), 54_000);

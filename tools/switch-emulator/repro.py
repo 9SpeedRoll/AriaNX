@@ -32,6 +32,7 @@ INTERRUPTIONS = 6
 FRAME_BUFFER, FRAME_POOL, DATA, COUNT = 200, 352, 8, 16
 DISPLAY_SWEEP = "display sweep, seventeen renderer resets"
 DISPLAY_ADAPTIVE = "adaptive display, single natural start"
+DISPLAY_STARTS = "twenty passive starts, nineteen renderer resets"
 DISPLAY_CANCEL = "display sweep, cancelled burst"
 DISPLAY_TIMEOUT = "display sweep, interrupted reservation and timeout"
 EXTENDED_ARMS = (
@@ -70,6 +71,7 @@ CASES = {
     "alpha.24, automatic redraws across resyncs": Policy(),
     DISPLAY_SWEEP: Policy(display_only=True),
     DISPLAY_ADAPTIVE: Policy(display_only=True),
+    DISPLAY_STARTS: Policy(display_only=True),
     DISPLAY_CANCEL: Policy(display_only=True),
     DISPLAY_TIMEOUT: Policy(display_only=True),
     "alpha.3, old renderer closing late": Policy(reconnect=True, late=True),
@@ -399,6 +401,14 @@ class Client:
             if self.run.case == DISPLAY_TIMEOUT:
                 self.sweep_timeout()
                 return
+        elif self.run.case == DISPLAY_STARTS:
+            # One natural draw above, then nineteen fresh renderer lifetimes.
+            driver, decoder = self.driver(), self.decoder
+            for _ in range(19):
+                self.interrupt()
+                assert not self.pool and not self.imports and not any(self.slots)
+                self.show()
+                assert self.driver() == driver and self.decoder == decoder and self.retained
         elif self.run.case in (DISPLAY_SWEEP, DISPLAY_ADAPTIVE):
             self.display_sweep()
         elif self.run.case in ("alpha.23 test 7, redraw pair", "alpha.23 test 8, redraw first"):

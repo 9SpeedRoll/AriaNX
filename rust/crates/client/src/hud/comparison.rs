@@ -23,6 +23,7 @@ impl Banner {
             self.visible = status != ComparisonStatus::Idle;
             self.expires = match status {
                 ComparisonStatus::Idle
+                | ComparisonStatus::StartsSaved { .. }
                 | ComparisonStatus::Running { .. }
                 | ComparisonStatus::DrainRunning { .. }
                 | ComparisonStatus::ProbeRunning { .. }
@@ -109,6 +110,15 @@ impl Banner {
                 BLUE,
             ),
             DrainSaved => (self.status.detail(), "Capture complete".into(), GREEN),
+            StartsSaved { saved, delayed } => (
+                format!("{saved}/{} starts saved", crate::controls::sweep::STARTS),
+                format!("{delayed} delayed  ·  Open menu to hide"),
+                if saved == crate::controls::sweep::STARTS {
+                    GREEN
+                } else {
+                    PINK
+                },
+            ),
             Failed => (
                 "Benchmark save failed".into(),
                 "Check SD card space".into(),

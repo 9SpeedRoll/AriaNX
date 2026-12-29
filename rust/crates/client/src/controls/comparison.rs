@@ -32,6 +32,15 @@ pub(crate) struct Search {
 }
 
 impl Search {
+    fn warmup(&self) -> u64 {
+        // A stock redraw can enter the high-wait state within a second.
+        // Collect paired packet and GPU data at the first live sample.
+        if self.sweep.as_ref().is_some_and(|s| s.starts.is_some()) {
+            0
+        } else {
+            WARMUP
+        }
+    }
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn record_failure(
         &self,
@@ -165,6 +174,18 @@ impl Comparison {
     fn duration(&self) -> u64 {
         if let Some(s) = &self.search {
             if let Some(sweep) = &s.sweep {
+                if sweep.starts.is_some() {
+                    if let Some(live) = self
+                        .trace
+                        .drain
+                        .as_ref()
+                        .and_then(|d| d.probe.as_ref())
+                        .and_then(|p| p.search.as_ref())
+                        .and_then(|s| s.sweep.as_ref())
+                    {
+                        return live.duration_ms();
+                    }
+                }
                 return sweep.duration_ms();
             }
             if s.wifi_redraw.is_some() {
@@ -203,7 +224,11 @@ impl Comparison {
     fn status(&self, elapsed: u64) -> ComparisonStatus {
         let warmup = !self.benchmark.running();
         let capture = self.duration();
-        let duration = if warmup { WARMUP } else { capture };
+        let duration = if warmup {
+            self.search.as_ref().map_or(WARMUP, Search::warmup)
+        } else {
+            capture
+        };
         let left = duration.saturating_sub(elapsed);
         if self.probe {
             return ComparisonStatus::ProbeRunning {
@@ -331,21 +356,25 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn start_display_monitor(&mut self) {
+    pub(crate) fn start_display_monitor(&mut self, repeat: bool) {
         let mut search = Search::first();
         search.rotation = true;
         search.silent = true;
-        search.sweep = Some(sweep::Sweep::monitor(search.id));
+        search.sweep = Some(if repeat {
+            sweep::Sweep::starts(search.id, 0)
+        } else {
+            sweep::Sweep::monitor(search.id)
+        });
         self.start_search(search);
     }
 
-    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn monitoring_display(&self) -> bool {
         self.comparison
             .as_ref()
             .and_then(|c| c.search.as_ref())
             .and_then(|s| s.sweep.as_ref())
-            .is_some_and(|s| s.mode == "baseline")
+            .is_some_and(|s| s.mode == "baseline" || s.starts.is_some())
     }
 
     // During warmup we own startup interventions here. The probe receives a
@@ -401,12 +430,26 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn capture_startup(&mut self, tick: u64, rows: &[[i64; 20]]) {
-        if let Some(s) = self
+        if let Some(probe) = self
             .active_trace()
             .and_then(|t| t.drain.as_mut())
             .and_then(|d| d.probe.as_mut())
-            .and_then(|p| p.search.as_mut())
         {
+            // Include the initial GPU-only prefix in the decision without
+            // duplicating any of these GPU submissions in the recording.
+            if probe
+                .search
+                .as_ref()
+                .and_then(|s| s.sweep.as_ref())
+                .is_some_and(|s| s.starts.is_some())
+            {
+                for row in rows {
+                    probe.observe(row);
+                }
+            }
+            let Some(s) = probe.search.as_mut() else {
+                return;
+            };
             s.vsync_tick = tick;
             s.startup_gpu.extend_from_slice(rows);
         }
@@ -435,6 +478,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn search_boundary(&mut self, frame: i32, at_us: u64) -> bool {
         if let Some(s) = self.comparison.as_mut().and_then(|c| c.search.as_mut()) {
+            if let Some(w) = s.sweep.as_mut().and_then(|s| s.starts.as_mut()) {
+                w.presented = true;
+            }
             if s.attempt > 1 && s.transition.len() < 6 {
                 s.transition.push((frame, at_us));
             }
@@ -697,6 +743,17 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             self.model.comparison_status = ComparisonStatus::Cancelled;
             return;
         }
+        // For repeat starts the previous renderer has already set the
+        // session's first_present. Wait for this renderer's first fresh draw.
+        if c.since.is_none()
+            && c.search
+                .as_ref()
+                .and_then(|s| s.sweep.as_ref())
+                .and_then(|s| s.starts.as_ref())
+                .is_some_and(|w| !w.presented)
+        {
+            return;
+        }
         let elapsed = now.saturating_sub(*c.since.get_or_insert(now));
         let preset = c.preset();
         let capture = c.duration();
@@ -711,7 +768,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 self.model.comparison_status = ComparisonStatus::Failed;
                 return;
             }
-            if elapsed < WARMUP
+            if elapsed < c.search.as_ref().map_or(WARMUP, Search::warmup)
                 || snapshot.pipeline.first_present.is_none()
                 || snapshot.queue.pacing != Some(artemis_overlay::pacing_mode(preset))
             {
@@ -777,13 +834,21 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             .filter(|p| p.can_continue())
             .and_then(|p| p.search.as_ref())
             .and_then(Search::next);
+        let starts = c.runs[0]
+            .trace
+            .drain
+            .as_ref()
+            .and_then(|d| d.probe.as_ref())
+            .and_then(|p| p.search.as_ref())
+            .and_then(|s| Some((s.attempt, s.sweep.as_ref()?.starts.as_ref()?.hits())))
+            .filter(|_| retry.is_none());
         match jobs::spawn(move || {
             save(&home, c.runs, c.route)?;
             Ok(String::new())
         }) {
             Ok(handle) => {
                 self.pending_search = retry;
-                self.worker = Some((Job::Comparison { drain }, handle));
+                self.worker = Some((Job::Comparison { drain, starts }, handle));
                 self.model.comparison_status = if drain {
                     ComparisonStatus::DrainSaving
                 } else {
@@ -809,7 +874,7 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
     let progress = search.and_then(|s| {
         s.sweep
             .as_ref()
-            .filter(|trial| trial.mode != "baseline")
+            .filter(|trial| trial.mode != "baseline" && trial.starts.is_none())
             .map(|trial| trial.progress(s.attempt))
     });
     let (prefix, capture) = if search.is_some() {
@@ -853,7 +918,8 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
             .write(true)
             .open(&tmp)?,
     );
-    write!(file, r#"{{"warmup_ms":{WARMUP},"capture_ms":{capture}"#)?;
+    let warmup = search.map_or(WARMUP, Search::warmup);
+    write!(file, r#"{{"warmup_ms":{warmup},"capture_ms":{capture}"#)?;
     runs[0].trace.write_header(&mut file, route.as_deref())?;
     file.write_all(br#","runs":["#)?;
     for (i, mut run) in runs.into_iter().enumerate() {

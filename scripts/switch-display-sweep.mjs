@@ -185,7 +185,7 @@ function measurement({ gpu, startup, graphics, observed, windows, affected, issu
   const last = observed.at(-1);
   const post = !last || early ? gpu : gpu.filter(x => x.frame >= last.frame + (last.action === 'reserve' ? 1 : 0));
   return {
-    startup, observed, windows, affected, issues: [...issues], final, cycle: rotation(post),
+    startup, entry: entryLine(startup, gpu), observed, windows, affected, issues: [...issues], final, cycle: rotation(post),
     images: [0, 1, 2].map(n => gpu.filter(x => x.image === n).length),
     behind: graphics.filter(v => v[14] === 1).length,
   };
@@ -287,7 +287,8 @@ export function analyze(data) {
   } : null;
   const profile = run.report?.profile;
   const pass = {
-    timing: !split && search.attempt === 1 && mode ? transportTiming(data, run, gpu, startup) : null,
+    timing: !split && (search.attempt === 1 || mode === 'starts') && mode ? transportTiming(data, run, gpu, startup) : null,
+    watch: search.sweep?.starts,
     id: search.id, pass: search.attempt, mode, series: series ?? search.id, baseline, arm,
     extended: mode === 'extended' || !!search.sweep?.continue_extended,
     phase: status ?? probe.phase, route: data.route_sample, reset, sweep: !!search.sweep,
@@ -297,7 +298,7 @@ export function analyze(data) {
       data.gpu_overlap, data.early_post_fence, data.queued_prep, data.adaptive_reserve]),
   };
   if (!split) return { ...pass, ...measurement({
-    monitor: mode === 'baseline',
+    monitor: mode === 'baseline' || mode === 'starts',
     gpu, startup, graphics: run.graphics, observed, windows, affected, issues, early,
   }) };
 
@@ -425,6 +426,23 @@ function passReport(p, previous) {
   return lines;
 }
 
+// Older recordings kept GPU-only startup rows separately from packet
+// timing. Report this interval even if the paired window is completely clean.
+function entryLine(startup, gpu) {
+  const first = startup[0] ?? gpu[0];
+  if (!first) return 'Startup unavailable';
+  const rows = [...startup, ...gpu].filter(r => cpuMs(r.tick - first.tick) < 5000);
+  const fresh = rows.filter(r => r.kind === 1 && r.wait != null);
+  const high = fresh.filter(r => r.wait >= 25);
+  const frame = r => r?.frame ?? 'none';
+  return ['First 5s GPU wait ' + metric(fresh, 'wait'),
+    '≥25 ms ' + high.length + '/' + fresh.length,
+    'first high frame ' + frame(high[0]),
+    'last high frame ' + frame(high.at(-1)),
+    'first image 2 frame ' + frame(rows.find(r => r.image === 2)),
+    'redraw frames ' + (rows.filter(r => r.kind === 8).map(r => r.frame).join(',') || 'none')].join(' · ');
+}
+
 function groupBy(passes, key) {
   const groups = new Map();
   for (const p of passes) {
@@ -450,14 +468,31 @@ function outcome(p) {
 }
 
 function history(passes) {
-  const starts = passes.filter(p => p.mode && p.pass === 1).sort((a, b) => a.id - b.id);
+  const loops = groupBy(passes.filter(p => p.mode === 'starts'), p => p.id);
+  const starts = passes.filter(p => p.mode && p.mode !== 'starts' && p.pass === 1).sort((a, b) => a.id - b.id);
   const series = groupBy(passes.filter(p => p.extended), p => p.series);
-  if (!starts.length && !series.size) return [];
-  const lines = ['', 'Display diagnostics · independent stream starts',
+  if (!starts.length && !series.size && !loops.size) return [];
+  const lines = ['', 'Display diagnostics · stream starts and renderer resets',
     'Transport timings in ms show median/mean/p99. First-packet and assembly gaps compare the same successive displayed IDs.',
     'Medians show before intervention → final steady window. Positive gain means lower assembly→GPU end. Scanout is unobserved.',
     'Low and relapse use one-second bins with ≥5 samples and ≥80% GPU waits ≤9 ms or ≥11 ms respectively.',
     'Relapse is the first high bin after a low bin. Times start at the final steady window.'];
+  for (const [id, trials] of loops) {
+    trials.sort((a, b) => a.pass - b.pass);
+    const seen = new Set(trials.map(p => p.pass));
+    const missing = Array.from({length:20}, (_,i) => i+1).filter(n => !seen.has(n));
+    const delayed = trials.filter(p => p.watch?.delayed);
+    lines.push('', 'Renderer starts ' + id + ' · ' + trials.length + '/20 saved · ' + delayed.length + ' delay triggers',
+      'Pass 1 is the natural launch. Later passes reopen only the renderer. A delay trigger can include moderate waits.');
+    if (missing.length) lines.push('Missing passes ' + missing.join(', '));
+    for (const p of trials) {
+      lines.push([p.pass === 1 ? 'Natural launch' : 'Reset ' + (p.pass - 1), p.route, p.config].filter(Boolean).join(' · '),
+        outcomeColumns, outcome(p), p.entry +
+        ' · longest alternating pair ' + (p.watch?.longest_pair ?? 'unknown') +
+        ' · first trigger frame ' + (p.watch?.first_delayed_frame ?? 'none'));
+      if (p.timing) lines.push(timingLine(p.timing));
+    }
+  }
   if (starts.some(p => p.rescue))
     lines.push('Rescue rows share the preceding launch. Their gain is relative to the primary window before the first omission. Coverage counts only the primary arm.');
   const routes = new Map(starts.map(p => [p.id, p.route]));
@@ -468,7 +503,7 @@ function history(passes) {
     const first = group[0];
     lines.push('', [route(first), first.config].join(' · '), outcomeColumns);
     for (const p of group) {
-      lines.push(outcome(p));
+      lines.push(outcome(p), p.entry);
       if (p.timing) lines.push(timingLine(p.timing));
       if (p.rescue) lines.push(outcome(p.rescue));
     }

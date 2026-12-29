@@ -1404,6 +1404,7 @@ pub fn play(
         #[cfg(feature = "switch-stream-startup")]
         launch_screen: startup.map(|window| {
             let test = match choice {
+                Launch::Starts40 | Launch::StartsReference => Some("20 renderer starts"),
                 Launch::Extended => Some("Full sweep"),
                 Launch::Reproduce => Some("40 Mbps capture"),
                 Launch::Reference => Some("12.5 Mbps reference"),
@@ -1521,7 +1522,9 @@ pub fn play(
         if run_sweep {
             println!(
                 "Display test  |  {}",
-                if extended {
+                if choice.repeat() {
+                    "20 renderer starts  |  15s each, 60s if delayed"
+                } else if extended {
                     "Adaptive + extended"
                 } else if choice.passive() {
                     "HEVC timing capture"
@@ -1540,7 +1543,7 @@ pub fn play(
             if let Some(history) = sweep_history {
                 menu.start_display_sweep(history, extended);
             } else if run_sweep && choice.passive() {
-                menu.start_display_monitor();
+                menu.start_display_monitor(choice.repeat());
             }
         }
         loop {
