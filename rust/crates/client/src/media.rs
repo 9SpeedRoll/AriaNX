@@ -445,7 +445,9 @@ impl Video {
                             .as_ref()
                             .is_some_and(|q| q.cooling_down(candidate.selected_us));
                     severe = delay.suppress_redraw();
-                    if severe && !cooling && self.player.can_redraw(fresh) {
+                    if severe && (cooling || !self.player.can_redraw(fresh)) {
+                        delay.blocked(cooling);
+                    } else if severe {
                         omit = delay.should_skip(candidate.frame, candidate.selected_us);
                         if omit {
                             if let Some(queue) = &mut self.auto_queue {
@@ -2095,6 +2097,11 @@ pub fn play(
                             menu.capture_gpu(row);
                         }
                     }
+                }
+            }
+            if passive {
+                if let Some(delay) = &video.delay {
+                    menu.capture_delay_evidence(delay);
                 }
             }
             match progress {

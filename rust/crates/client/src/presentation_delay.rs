@@ -159,7 +159,23 @@ enum Phase {
     Done,
 }
 
+// Fixed-size renderer history. Only the benchmark writer serializes it.
+#[derive(Clone, Copy, Default, serde::Serialize)]
+pub(crate) struct Evidence {
+    opened_at_frame: Option<i32>,
+    detected_frame: Option<i32>,
+    first_skip: Option<(i32, u64)>,
+    first_early_candidate: Option<(i32, u64, u64, u32)>,
+    last_early_candidate: Option<(i32, u64, u64, u32)>,
+    first_full_streak: Option<(i32, u64, u64, u32)>,
+    verification: Option<(i32, u64, u64, u32)>,
+    cooldown_blocks: u32,
+    redraw_blocks: u32,
+    interrupted_after_frame: Option<i32>,
+}
+
 pub(crate) struct PresentationDelay {
+    pub(crate) evidence: Evidence,
     period: u64,
     frames: u32,
     phase: Phase,
@@ -188,6 +204,7 @@ impl PresentationDelay {
             frames: fps.max(1) as u32,
             phase: Phase::Observing,
             stats: Stats::initial(period),
+            evidence: Evidence::default(),
             rotation: Rotation::default(),
             calibration: None,
             returns: [None; 16],
@@ -225,6 +242,7 @@ impl PresentationDelay {
         self.calibration = None;
         self.phase = Phase::Observing;
         self.stats = Stats::initial(self.period);
+        self.evidence = Evidence::default();
     }
 
     fn clear_window(&mut self) {
@@ -241,6 +259,7 @@ impl PresentationDelay {
 
     pub(crate) fn interrupt(&mut self) {
         if matches!(self.phase, Phase::Verify(_)) {
+            self.evidence.interrupted_after_frame = self.last.map(|x| x.0);
             self.finish("interrupted");
         }
         if self.last.is_some() {
@@ -268,6 +287,7 @@ impl PresentationDelay {
             self.interrupt();
             return;
         }
+        self.evidence.opened_at_frame.get_or_insert(frame);
         let follows = self.last.is_some_and(|(id, _, at)| {
             id.checked_add(1) == Some(frame) && selected_us >= at && self.timely(presented_us - at)
         });
@@ -316,8 +336,48 @@ impl PresentationDelay {
             && self.rotation.recent(self.frames, shown.at)
             && self.rotation.elevated(self.period * 3 / 2)
         {
+            self.evidence.detected_frame = Some(frame);
             self.stats.detected = true;
             self.stats.reason = "two_image_delay";
+        }
+    }
+
+    pub(crate) fn blocked(&mut self, cooling: bool) {
+        let count = if cooling {
+            &mut self.evidence.cooldown_blocks
+        } else {
+            &mut self.evidence.redraw_blocks
+        };
+        *count = count.saturating_add(1);
+    }
+
+    // Observe a half-second cadence gate during verification. Never act on it.
+    fn shadow(&mut self, frame: i32, selected_us: u64) {
+        if self.steady < self.frames.div_ceil(2)
+            || !self.rotation.recent(self.frames, selected_us)
+            || !self.last.is_some_and(|(id, selected, at)| {
+                id.checked_add(1) == Some(frame)
+                    && self.timely(selected_us.wrapping_sub(selected))
+                    && self.timely(selected_us.wrapping_sub(at))
+            })
+        {
+            return;
+        }
+        let age = self.rotation.median_age();
+        let row = (frame, selected_us, age, self.steady);
+        if self.steady >= self.frames {
+            self.evidence.first_full_streak.get_or_insert(row);
+        }
+        if self
+            .stats
+            .baseline_us
+            .unwrap_or_default()
+            .saturating_sub(age)
+            >= self.period / 2
+            && self.rotation.elevated(self.period * 2 / 3)
+        {
+            self.evidence.first_early_candidate.get_or_insert(row);
+            self.evidence.last_early_candidate = Some(row);
         }
     }
 
@@ -336,6 +396,7 @@ impl PresentationDelay {
                     return false;
                 }
                 if since < RECHECK_US {
+                    self.shadow(frame, selected_us);
                     return false;
                 }
             }
@@ -355,6 +416,7 @@ impl PresentationDelay {
             // A shorter GPU wait can just have moved time to a CPU fence.
             // Require a real age improvement and independent residual lag.
             let after = self.rotation.median_age();
+            self.evidence.verification = Some((frame, selected_us, after, self.steady));
             self.stats.recent_us = Some(after);
             if before.saturating_sub(after) < self.period / 2 {
                 self.finish("insufficient_gain");
@@ -370,6 +432,7 @@ impl PresentationDelay {
                 return false;
             }
             self.stats.baseline_us = Some(self.rotation.median_age());
+            self.evidence.first_skip = Some((frame, selected_us));
             self.phase = Phase::Verify(selected_us);
             self.stats.reason = "first_drain";
         }
@@ -421,6 +484,24 @@ mod tests {
 
     fn skip(d: &mut PresentationDelay, frame: i32) -> bool {
         d.should_skip(frame, 1_000_000 + frame as u64 * d.period)
+    }
+
+    #[test]
+    fn early_gain_then_relapse_is_observed_without_an_extra_skip() {
+        let mut d = severe();
+        assert!(skip(&mut d, 79));
+        for i in 80..679 {
+            assert!(!skip(&mut d, i));
+            send(&mut d, i, if i < 300 { 17_000 } else { 32_000 }, 15_000);
+        }
+        assert!(!skip(&mut d, 679));
+        assert_eq!(d.stats().reason, "insufficient_gain");
+        assert_eq!(d.stats().skipped, 1);
+        assert_eq!(d.evidence.first_early_candidate.unwrap().2, 32_000);
+        assert!(d.evidence.last_early_candidate.unwrap().0 < 400);
+        assert_eq!(d.evidence.verification.unwrap().0, 679);
+        d.renderer_opened();
+        assert!(d.evidence.first_skip.is_none() && d.evidence.verification.is_none());
     }
 
     #[test]
