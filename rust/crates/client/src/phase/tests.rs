@@ -32,6 +32,30 @@ fn restrict_to_latency_profiles_at_sixty() {
 }
 
 #[test]
+fn sixty_fps_feedback_requalifies_after_a_stall_and_sparse_updates() {
+    // A 60 fps stream on a 60 Hz display can report even if the host
+    // has no faster source pictures to choose from.
+    assert!(Feedback::eligible(Pacing::Extreme, 60));
+    let qualify = |f: &mut Feedback, start| {
+        for i in start..start + 180 {
+            assert_eq!(f.observe(sample(i, 11_500_000)), None);
+        }
+        assert!(matches!(
+            f.observe(sample(start + 180, 11_500_000)),
+            Some(Message::Report { samples: 30, .. })
+        ));
+    };
+    let mut f = Feedback::new();
+    qualify(&mut f, 0);
+    // Five skipped pictures, then one update per second. The return
+    // to smooth motion must earn all six windows again.
+    assert_eq!(f.observe(sample(186, 11_500_000)), Some(Message::Release));
+    assert_eq!(f.observe(sample(246, 11_500_000)), None);
+    assert_eq!(f.observe(sample(306, 11_500_000)), None);
+    qualify(&mut f, 307);
+}
+
+#[test]
 fn report_twice_per_second_across_rtp_wrap_and_release_once() {
     let mut f = Feedback::new();
     for lead in [10_000_000, PERIOD - 3_000_000] {
