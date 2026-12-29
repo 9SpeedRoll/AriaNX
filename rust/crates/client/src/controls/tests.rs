@@ -1856,13 +1856,13 @@ fn extreme_reservation_is_scoped_to_the_automatic_recording() {
             if assigned {
                 let trial = r.menu.extreme_trial().unwrap();
                 let meta = serde_json::to_value(trial.report()).unwrap();
-                assert_eq!(meta["status"], "waiting_for_failed_verification");
+                assert_eq!(meta["status"], "recording");
                 assert_eq!(
                     meta["mode"],
                     if arm.unwrap() {
-                        "phase_control"
+                        "normal_acquire"
                     } else {
-                        "phase_reserve"
+                        "always_reserve"
                     }
                 );
                 if arm == Some(true) {
@@ -1873,7 +1873,11 @@ fn extreme_reservation_is_scoped_to_the_automatic_recording() {
                     r.menu
                         .renderer_opened(true, true, size, Size::new(1920, 1080));
                 }
-                let _ = r.menu.extreme_trial();
+                r.menu
+                    .extreme_trial()
+                    .unwrap()
+                    .after_present::<()>(true, || panic!())
+                    .unwrap();
             }
             let delay = crate::presentation_delay::PresentationDelay::new(60, 6000);
             r.menu.capture_delay_evidence(&delay);
@@ -1903,7 +1907,7 @@ fn extreme_reservation_is_scoped_to_the_automatic_recording() {
                         "capture_changed"
                     }
                 );
-                assert_eq!(trial["window_us"], 165_000_000);
+                assert_eq!(trial["window_us"], 240_000_000);
             } else {
                 assert!(trial.is_null());
             }

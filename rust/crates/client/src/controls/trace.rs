@@ -548,7 +548,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 let trace = self.capture.active.as_mut().unwrap();
                 trace.extreme = Some((
                     run,
-                    Box::new(crate::presentation_delay::ReserveTrial::manual(control)),
+                    Box::new(crate::presentation_delay::ReserveTrial::continuous(control)),
                 ));
                 self.model.comparison_status = ExtremeRunning {
                     run,
@@ -705,10 +705,6 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn capture_gpu(&mut self, row: [i64; 20]) -> Option<crate::phase::Message> {
         let trace = self.active_trace()?;
-        #[cfg(any(test, feature = "switch-display-sweep"))]
-        if let Some((_, trial)) = &mut trace.extreme {
-            trial.row(&row);
-        }
         // The native FIFO exports the same cumulative count on each row.
         let dropped = row[19].max(0) as u64;
         trace.gpu_fifo_dropped += dropped.saturating_sub(trace.last_fifo_count);

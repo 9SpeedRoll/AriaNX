@@ -1,4 +1,4 @@
-//! One early image request in the recovery sweep or Extreme benchmark.
+//! One-shot recovery sweep and sustained Extreme acquisition comparison.
 //! A separate meter keeps sampling after the regular decision becomes terminal.
 //! It owns no decoder pictures, native objects or synchronization primitives.
 use super::PresentationDelay;
@@ -8,6 +8,8 @@ pub(crate) struct ReserveReport {
     mode: &'static str,
     status: &'static str,
     window_us: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    continuous: Option<Continuous>,
     invalid_frames: u32,
     short_history: u32,
     not_severe: u32,
@@ -25,6 +27,12 @@ pub(crate) struct ReserveReport {
     control: Option<(i32, u64, u64, u64)>,
     treatment: Option<(i32, u64, u64, u64)>,
     image: Option<u8>,
+}
+#[derive(Clone, Copy, Default, serde::Serialize)]
+struct Continuous {
+    eligible: u32,
+    reserved: u32,
+    images: [u32; 3],
 }
 pub(crate) struct ReserveTrial {
     meter: PresentationDelay,
@@ -75,6 +83,46 @@ impl ReserveTrial {
             write: 0,
         }
     }
+    pub(crate) fn continuous(control: bool) -> Self {
+        let mut trial = Self::new(control);
+        trial.report.mode = if control {
+            "normal_acquire"
+        } else {
+            "always_reserve"
+        };
+        trial.report.status = "recording";
+        trial.report.window_us = 240_000_000;
+        trial.report.continuous = Some(Continuous::default());
+        trial
+    }
+
+    // Only called for committed fresh video. Acquire the image alone and
+    // leave release-fence handling and command retirement to the next draw.
+    pub(crate) fn after_present<E>(
+        &mut self,
+        valid: bool,
+        reserve: impl FnOnce() -> Result<u8, E>,
+    ) -> Result<(), E> {
+        if self.finished {
+            return Ok(());
+        }
+        let Some(counts) = self.report.continuous.as_mut() else {
+            return Ok(());
+        };
+        if !valid {
+            self.report.invalid_frames += 1;
+            return Ok(());
+        }
+        counts.eligible += 1;
+        if !self.control {
+            let image = reserve()?;
+            counts.reserved += 1;
+            counts.images[image as usize] += 1;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(crate) fn manual(control: bool) -> Self {
         let mut trial = Self::new(control);
         trial.report.window_us = 165_000_000;

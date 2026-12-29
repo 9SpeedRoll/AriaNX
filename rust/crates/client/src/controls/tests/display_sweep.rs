@@ -47,6 +47,14 @@ fn extreme_pair_records_for_four_minutes_per_stream_and_saves_while_hidden() {
             r.menu.capture_delay_evidence(&delay);
             for i in 0..15 {
                 let id = tick as i64 * 15 + i;
+                r.menu
+                    .extreme_trial()
+                    .unwrap()
+                    .after_present::<()>(true, || {
+                        assert!(!plan.control);
+                        Ok((id % 3) as u8)
+                    })
+                    .unwrap();
                 let us = 3_500_000 + id * 1_000_000 / 60;
                 r.menu.capture_present(
                     [id, us, us + 1000, us + 2000, us + 3000, 100, 0, 100, 0],
@@ -94,8 +102,12 @@ fn extreme_pair_records_for_four_minutes_per_stream_and_saves_while_hidden() {
         assert_eq!(data["presented_dropped_rows"], 0);
         assert_eq!(data["route_sample"], "Wi-Fi at launch | 11000 kbps");
         let trial = &data["gpu_recovery"]["renderer_history"]["reservation_trial"];
-        assert_eq!(trial["window_us"], 165_000_000);
-        assert_eq!(trial["status"], "waiting_for_failed_verification");
+        assert_eq!(trial["window_us"], 240_000_000);
+        assert_eq!(trial["status"], "recording");
+        assert_eq!(trial["continuous"]["eligible"], 14_400);
+        let n = if plan.control { 0 } else { 4800 };
+        assert_eq!(trial["continuous"]["reserved"], n * 3);
+        assert_eq!(trial["continuous"]["images"], serde_json::json!([n, n, n]));
         arms.push(trial["mode"].as_str().unwrap().to_owned());
         if run == 1 {
             choice = plan.resume(status).unwrap();
@@ -111,7 +123,7 @@ fn extreme_pair_records_for_four_minutes_per_stream_and_saves_while_hidden() {
         std::fs::remove_dir(dir).unwrap();
     }
     arms.sort();
-    assert_eq!(arms, ["phase_control", "phase_reserve"]);
+    assert_eq!(arms, ["always_reserve", "normal_acquire"]);
 }
 
 #[test]

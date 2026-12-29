@@ -86,8 +86,8 @@ impl Launch {
                         "Old redraw off  ·  20 starts  ·  15s each, 60s if delayed",
                     ),
                     Self::ExtremeRecovery | Self::ExtremeResume(_) => (
-                        "Extreme recovery  ·  11 Mbps",
-                        "2 × 4 min  ·  Auto-save and reconnect  ·  Open menu to cancel",
+                        "Extreme A/B  ·  11 Mbps",
+                        "Normal vs early acquire  ·  2 × 4 min  ·  Menu cancels",
                     ),
                     Self::Recovery40 => (
                         "Test recovery  ·  40 Mbps",
@@ -125,8 +125,8 @@ impl Launch {
                 Some("20 renderer starts")
             }
             Self::RecoveryReference => Some("Recovery at 12.5 Mbps"),
-            Self::ExtremeRecovery => Some("Extreme recovery 1/2  ·  11 Mbps"),
-            Self::ExtremeResume(_) => Some("Extreme recovery 2/2  ·  11 Mbps"),
+            Self::ExtremeRecovery => Some("Extreme A/B 1/2  ·  11 Mbps"),
+            Self::ExtremeResume(_) => Some("Extreme A/B 2/2  ·  11 Mbps"),
             Self::Recovery40 => Some("Recovery at 40 Mbps"),
             Self::Extended => Some("Full sweep"),
             Self::Reproduce => Some("40 Mbps capture"),
@@ -308,7 +308,7 @@ mod tests {
         assert!(page.rows[0].detail.contains("Old redraw off"));
         assert_eq!(page.buttons(A), Some(Action::Activate(0)));
         assert_eq!(page.buttons(DOWN), Some(Action::Focus(1)));
-        assert_eq!(page.rows[1].label, "Extreme recovery  ·  11 Mbps");
+        assert_eq!(page.rows[1].label, "Extreme A/B  ·  11 Mbps");
         assert!(page.rows[1].detail.contains("2 × 4 min"));
         assert_eq!(page.buttons(A), Some(Action::Activate(1)));
         assert_eq!(page.buttons(DOWN), Some(Action::Focus(2)));

@@ -1036,11 +1036,27 @@ impl Video {
             None
         };
         #[cfg(feature = "switch-display-sweep")]
-        if trace.is_some()
-            && ((recording && self.reservation.is_some()) || (self.extreme_recovery && !drain))
-        {
-            let extreme = self.extreme_recovery;
-            let clean_capture = extreme || menu.recovery_trace_clean();
+        if trace.is_some() && self.extreme_recovery && !drain {
+            let profile = &menu.live().profile;
+            // Include startup, busy queues, badge updates and healthy rotation.
+            // The automatic pair starts after first video and stops on menu open.
+            let valid = direct
+                && t.direct
+                && self.triple_buffer
+                && pacing == Pacing::Extreme
+                && profile.bitrate_kbps == 11_000
+                && profile.fps == 60
+                && DisplayRecovery::matched_rate(profile.fps, profile.refresh_rate_x100())
+                && !menu.visible()
+                && connection.can_present()
+                && self.player.is_current_generation(generation);
+            if let Some(trial) = menu.extreme_trial() {
+                trial
+                    .after_present(valid, || display.reserve_next_image())
+                    .map_err(|_| "Continuous image reservation failed")?;
+            }
+        } else if trace.is_some() && recording && self.reservation.is_some() {
+            let clean_capture = menu.recovery_trace_clean();
             let profile = &menu.live().profile;
             let failed_verification = self
                 .delay
@@ -1052,11 +1068,8 @@ impl Video {
                 && self.triple_buffer
                 && profile.fps == 60
                 && DisplayRecovery::matched_rate(profile.fps, profile.refresh_rate_x100())
-                && if extreme {
-                    pacing == Pacing::Extreme && profile.bitrate_kbps == 11_000
-                } else {
-                    pacing == Pacing::LowLatency && profile.bitrate_kbps == 12_500
-                }
+                && pacing == Pacing::LowLatency
+                && profile.bitrate_kbps == 12_500
                 && !menu.visible()
                 && self
                     .retained
@@ -1066,11 +1079,7 @@ impl Video {
             let overlay = dirty || hud_dirty || upload_pixels.is_some() || menu.visible();
             let preparation = !prepared || wake_image || legacy_redraw;
             let queue = reply != Some(false) || !self.player.can_redraw(&next);
-            let trial = if extreme {
-                menu.extreme_trial()
-            } else {
-                self.reservation.as_deref_mut()
-            };
+            let trial = self.reservation.as_deref_mut();
             if let Some(trial) = trial {
                 let point = crate::presentation_delay::ReturnTrial {
                     id: next.decoded.transport.map_or(-1, |unit| unit.number),
@@ -1094,11 +1103,9 @@ impl Video {
                         .map_err(|_| "Display trial reservation failed")?;
                     trial.reserved(image);
                 }
-                if !extreme {
-                    self.reservation_control = trial.next_control();
-                    if let Some(delay) = &mut self.delay {
-                        delay.evidence.reservation_trial = Some(trial.report());
-                    }
+                self.reservation_control = trial.next_control();
+                if let Some(delay) = &mut self.delay {
+                    delay.evidence.reservation_trial = Some(trial.report());
                 }
             }
         }

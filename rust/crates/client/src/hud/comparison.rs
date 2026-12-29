@@ -63,7 +63,7 @@ impl Banner {
             | ExtremeSaved { run }
             | ExtremeFailed { run }
             | ExtremeCancelled { run } => (
-                format!("Extreme recovery  {run}/2"),
+                format!("Extreme A/B  {run}/2"),
                 self.status.detail(),
                 match self.status {
                     ExtremeRunning { .. } | ExtremeSaved { .. } => GREEN,
