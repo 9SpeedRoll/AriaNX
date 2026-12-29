@@ -364,6 +364,7 @@ pub(crate) fn run(
             encrypted,
             None,
             Some(&mut run),
+            crate::controls::sweep::Launch::Normal,
         );
         if let Err(error) = &result {
             run.record_error(error.as_ref());

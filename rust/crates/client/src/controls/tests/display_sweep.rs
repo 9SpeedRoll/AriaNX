@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn display_sweep_passive_pair_has_no_resets_or_experimental_actions() {
+    for choice in [sweep::Launch::Reproduce, sweep::Launch::Reference] {
+        let mut settings = Settings::default();
+        settings.global.show_performance_tab = true;
+        choice.apply(&mut settings.stream);
+        let mut rig = Rig::new(settings);
+        rig.menu
+            .configure("App", &std::env::temp_dir(), (1280, 720));
+        rig.menu.model.caps.drain_test = true;
+        rig.menu.start_display_monitor();
+        let s = rig.menu.display_sweep().unwrap();
+        assert_eq!(s.mode, "baseline");
+        assert_eq!(s.duration_ms(), 54_000);
+        assert!(s.next(1).is_none());
+        assert!(choice.passive());
+        assert_eq!(s.arm, sweep::Arm::Observe);
+    }
+}
+
+#[test]
 fn display_sweep_serializes_adaptive_start_and_seventeen_resets() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;

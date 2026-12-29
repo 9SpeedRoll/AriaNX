@@ -238,6 +238,21 @@ fn measure(s: &mut Sweep, next: i64, lag: i64) -> bool {
 }
 
 #[test]
+fn monitor_never_intervenes_even_at_severe_wait() {
+    for lag in [400, 21_000, 32_000] {
+        let mut s = Sweep::monitor(123);
+        assert!(!measure(&mut s, FIRST, lag));
+        assert!(!measure(&mut s, RECHECK, lag));
+        assert_eq!(s.status, "observed");
+        assert_eq!(s.arm, Observe);
+        assert!(s.events.is_empty());
+        assert!(!s.reserve_due(FIRST, false));
+        assert_eq!(s.redraw_count(FIRST), 0);
+        assert!(s.next(1).is_none());
+    }
+}
+
+#[test]
 fn recheck_requires_a_new_window_and_gain_before_any_followup() {
     for (lag, status) in [(24_001, "insufficient_gain"), (9_000, "low_wait")] {
         let mut s = sweep(Drain);

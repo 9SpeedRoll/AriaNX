@@ -355,12 +355,65 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
     }
 }
 
+#[cfg(feature = "switch-media")]
+use crate::controls::sweep::Launch;
+
+#[cfg(feature = "switch-media")]
+fn display_choice(ui: &mut Console, window: &mut Window) -> std::result::Result<Launch, bool> {
+    use artemis_display::Action as Input;
+    let mut page = Launch::page();
+    let settings = &ui.library_mut().settings;
+    page.theme = settings.global.theme;
+    page.footer_swaps = [settings.stream.swap_ui_ab, settings.stream.swap_ui_xy];
+    let mut redraw = true;
+    loop {
+        if redraw || window.0.as_ref().is_some_and(Display::needs_resize) {
+            if !window.show(&page) {
+                // SAFETY: the window released the console on this thread.
+                if !unsafe { artemis_console_ready() } {
+                    return Err(false);
+                }
+                println!("\x1b[2J\x1b[H{}\n", page.title);
+                for (i, row) in page.rows.iter().enumerate() {
+                    println!(
+                        "{} {}   {}",
+                        if i == page.selected { ">" } else { " " },
+                        row.label,
+                        row.detail
+                    );
+                }
+                println!("\n{}", page.footer);
+            }
+            redraw = false;
+        }
+        let keys = window.poll();
+        if keys == u64::MAX {
+            return Err(false);
+        }
+        let action = if keys == 0 {
+            window.touch(&mut page, None)
+        } else {
+            page.buttons(ui.buttons(keys))
+        };
+        match action {
+            Some(Input::Back) => return Err(true),
+            Some(Input::Activate(i)) if i < Launch::ITEMS.len() => return Ok(Launch::ITEMS[i]),
+            Some(Input::Focus(i)) => {
+                page.selected = i;
+                redraw = true;
+            }
+            _ => (),
+        }
+    }
+}
+
 fn perform(
     ui: &mut Console,
     action: Action,
     window: &mut Window,
     logging: Option<&mut Logging>,
     debug: &mut DebugView,
+    #[cfg(feature = "switch-media")] choice: Launch,
 ) -> Result<bool> {
     match action {
         Action::Keyboard { title, initial } => {
@@ -422,6 +475,7 @@ fn perform(
                 encrypted,
                 input_only.then_some(&mut *window),
                 None,
+                choice,
             ) {
                 Ok(End::Exit) => Ok(false),
                 Ok(End::Quit) => ui.quit_after_stream(id, uuid).map(|_| true),
@@ -454,6 +508,15 @@ fn dispatch(
     };
     // Input-only sessions use the same framebuffer as the browser.
     let transfer = action.needs_video_window(cfg!(feature = "switch-media"));
+    #[cfg(feature = "switch-media")]
+    let choice = if transfer && option_env!("ARTEMIS_DISPLAY_SWEEP") == Some("1") {
+        match display_choice(ui, window) {
+            Ok(choice) => choice,
+            Err(keep_running) => return Ok(keep_running),
+        }
+    } else {
+        Launch::Normal
+    };
     if transfer {
         window.close();
         if !unsafe { artemis_console_ready() } {
@@ -467,7 +530,15 @@ fn dispatch(
         Action::Launch { .. } => Some(Event::StreamClosed),
         _ => None,
     };
-    let result = perform(ui, action, window, logging, debug);
+    let result = perform(
+        ui,
+        action,
+        window,
+        logging,
+        debug,
+        #[cfg(feature = "switch-media")]
+        choice,
+    );
     // Playback may have committed a live Show logs edit before returning.
     debug.set_enabled(ui.library_mut().settings.global.write_log);
     if let Some(event) = event {

@@ -177,8 +177,8 @@ function analyzeFrames(shown, gpu, events, issues) {
   return { windows, affected };
 }
 
-function measurement({ gpu, startup, graphics, observed, windows, affected, issues, early }) {
-  if (startup.filter(x => x.kind === 8).length + gpu.filter(x => x.kind === 8).length !==
+function measurement({ gpu, startup, graphics, observed, windows, affected, issues, early, monitor }) {
+  if (!monitor && startup.filter(x => x.kind === 8).length + gpu.filter(x => x.kind === 8).length !==
       observed.reduce((n, e) => n + e.draws, 0)) issues.add('retained draw count mismatch');
   const final = windows.at(-1)?.rows ?? [];
   if (!final.some(x => x.wait != null)) issues.add('no final GPU samples');
@@ -189,6 +189,64 @@ function measurement({ gpu, startup, graphics, observed, windows, affected, issu
     images: [0, 1, 2].map(n => gpu.filter(x => x.image === n).length),
     behind: graphics.filter(v => v[14] === 1).length,
   };
+}
+
+// Each clock has its own origin. Join on frame number only, and compute
+// differences on the same clock. A late first packet and a long assembly
+// span are different observations, even when both delay the next Present.
+function transportTiming(data, run, gpu, startup) {
+  const columns = data.network_columns;
+  const valid = run.network_available && columns?.[0] === 'frame' &&
+    columns[3] === 'first_packet_us' && columns[4] === 'last_packet_us' && columns[5] === 'assembled_us';
+  const network = new Map(), draws = new Map();
+  for (const r of valid ? run.network_frames ?? [] : []) {
+    if (!Number.isSafeInteger(r[0])) continue;
+    const ok = r.slice(3,6).every(Number.isSafeInteger) && r[3] > 0 && r[4] >= r[3] && r[5] >= r[4];
+    network.set(r[0], network.has(r[0]) || !ok ? null : r);
+  }
+  for (const g of gpu) if (g.kind === 1)
+    draws.set(g.frame, draws.has(g.frame) ? null : g);
+  const timing = {
+    frames: run.presented.length, late: 0, lateMatched: 0, lateFirst: 0, lateAssembly: 0,
+    dropped: run.network_dropped_rows, assembly: [], lastToReady: [], matched: [],
+    redraws: [...startup, ...gpu].filter(g => g.kind === 8).map(g => g.frame),
+    mbps: run.report?.stats?.actual_video_mbps?.mean,
+  };
+  let prev;
+  for (const [i, v] of run.presented.entries()) {
+    const net = network.get(v[0]), g = draws.get(v[0]);
+    if (i && v[4] - run.presented[i-1][4] > 25000) {
+      timing.late++;
+      if (net && prev) {
+        timing.lateMatched++;
+        if (net[3] - prev[3] > 25000) timing.lateFirst++;
+        if (net[5] - prev[5] > 25000) timing.lateAssembly++;
+      }
+    }
+    prev = net;
+    if (!net) continue;
+    const assembly = (net[5] - net[3]) / 1000;
+    timing.assembly.push(assembly);
+    timing.lastToReady.push((net[5] - net[4]) / 1000);
+    if (g?.wait != null) timing.matched.push({ frame:v[0], assembly, wait:g.wait, draw:g.draw });
+  }
+  return timing;
+}
+
+function timingLine(t) {
+  const slow = t.matched.filter(x => x.wait >= 25);
+  const late = t.matched.filter(x => x.assembly >= 25);
+  return [
+    'Measured video ' + fmt(t.mbps) + ' Mbps',
+    'stock redraw IDs ' + (t.redraws.join(',') || 'none'),
+    'packet matches ' + t.assembly.length + '/' + t.frames + ' (trace loss ' + (t.dropped ?? 'unknown') + ')',
+    'first packet→assembly ' + stats(t.assembly),
+    'last packet→assembly ' + stats(t.lastToReady),
+    'gaps >25 ms at Present ' + t.late + ', matched ' + t.lateMatched + ', first packet ' + t.lateFirst + ', assembled ' + t.lateAssembly,
+    'paired GPU wait ' + metric(t.matched,'wait') + ', draw ' + metric(t.matched,'draw'),
+    'GPU waits ≥25 ms ' + slow.length + '/' + t.matched.length + ', same-frame assembly ' + metric(slow,'assembly'),
+    'assembly ≥25 ms on GPU samples ' + late.length + '/' + t.matched.length + ', same-frame GPU wait ' + metric(late,'wait'),
+  ].join(' · ');
 }
 
 export function analyze(data) {
@@ -229,6 +287,7 @@ export function analyze(data) {
   } : null;
   const profile = run.report?.profile;
   const pass = {
+    timing: !split && search.attempt === 1 && mode ? transportTiming(data, run, gpu, startup) : null,
     id: search.id, pass: search.attempt, mode, series: series ?? search.id, baseline, arm,
     extended: mode === 'extended' || !!search.sweep?.continue_extended,
     phase: status ?? probe.phase, route: data.route_sample, reset, sweep: !!search.sweep,
@@ -238,6 +297,7 @@ export function analyze(data) {
       data.gpu_overlap, data.early_post_fence, data.queued_prep, data.adaptive_reserve]),
   };
   if (!split) return { ...pass, ...measurement({
+    monitor: mode === 'baseline',
     gpu, startup, graphics: run.graphics, observed, windows, affected, issues, early,
   }) };
 
@@ -393,7 +453,8 @@ function history(passes) {
   const starts = passes.filter(p => p.mode && p.pass === 1).sort((a, b) => a.id - b.id);
   const series = groupBy(passes.filter(p => p.extended), p => p.series);
   if (!starts.length && !series.size) return [];
-  const lines = ['', 'Test 3 · independent stream starts',
+  const lines = ['', 'Display diagnostics · independent stream starts',
+    'Transport timings in ms show median/mean/p99. First-packet and assembly gaps compare the same successive displayed IDs.',
     'Medians show before intervention → final steady window. Positive gain means lower assembly→GPU end. Scanout is unobserved.',
     'Low and relapse use one-second bins with ≥5 samples and ≥80% GPU waits ≤9 ms or ≥11 ms respectively.',
     'Relapse is the first high bin after a low bin. Times start at the final steady window.'];
@@ -408,6 +469,7 @@ function history(passes) {
     lines.push('', [route(first), first.config].join(' · '), outcomeColumns);
     for (const p of group) {
       lines.push(outcome(p));
+      if (p.timing) lines.push(timingLine(p.timing));
       if (p.rescue) lines.push(outcome(p.rescue));
     }
     const adaptive = group.filter(p => p.mode === 'adaptive');

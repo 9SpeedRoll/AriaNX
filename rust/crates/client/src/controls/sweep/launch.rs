@@ -1,0 +1,111 @@
+//! The private test build chooses a launch before giving up the UI window.
+//! Overrides are applied to the launch copy, never to the saved profile.
+use artemis_display::{Page, Row};
+use artemis_settings::{AspectRatio, PacingPreset, Profile, VideoCodec};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Launch {
+    Extended,
+    Reproduce,
+    Reference,
+    Adaptive,
+    Normal,
+}
+
+impl Launch {
+    pub(crate) const ITEMS: [Self; 5] = [
+        Self::Extended,
+        Self::Reproduce,
+        Self::Reference,
+        Self::Adaptive,
+        Self::Normal,
+    ];
+
+    pub(crate) fn page() -> Page {
+        let mut page = Page::rows(
+            "Display diagnostics  ·  Test 4",
+            Self::ITEMS.map(|mode| {
+                let (label, detail) = match mode {
+                    Self::Extended => ("Full sweep", "Current bitrate  ·  17 resets  ·  ~10 min"),
+                    Self::Reproduce => ("Reproduce 40 Mbps", "HEVC  ·  Observe for 1 min"),
+                    Self::Reference => ("Reference 12.5 Mbps", "HEVC  ·  Observe for 1 min"),
+                    Self::Adaptive => ("Adaptive recovery", "Current bitrate  ·  1 min"),
+                    Self::Normal => ("Play normally", "Saved profile  ·  No capture"),
+                };
+                Row {
+                    detail: detail.into(),
+                    ..Row::new(label)
+                }
+            }),
+        );
+        page.footer = "B  Back       A  Start       Tests use 720p60 and triple buffering".into();
+        page
+    }
+
+    pub(crate) fn passive(self) -> bool {
+        matches!(self, Self::Reproduce | Self::Reference)
+    }
+
+    pub(crate) fn apply(self, p: &mut Profile) {
+        if self == Self::Normal {
+            return;
+        }
+        p.resolution_height = 720;
+        p.aspect_ratio = AspectRatio::Wide;
+        p.custom_resolution_enabled = false;
+        p.fps = 60;
+        p.client_refresh_rate_x100 = 6000;
+        p.set_pacing_preset(PacingPreset::LowLatency);
+        if self.passive() {
+            p.request_hdr = false;
+            p.use_hw_decoding = true;
+            p.video_codec = VideoCodec::H265;
+            p.bitrate_kbps = if self == Self::Reproduce {
+                40_000
+            } else {
+                12_500
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use artemis_display::Action;
+    use artemis_host_ui::keys::{A, B, DOWN};
+
+    #[test]
+    fn sweep_picker_and_matched_rates() {
+        let mut page = Launch::page();
+        assert_eq!(page.buttons(DOWN), Some(Action::Focus(1)));
+        assert_eq!(page.buttons(A), Some(Action::Activate(1)));
+        assert_eq!(Launch::ITEMS[1], Launch::Reproduce);
+        assert_eq!(page.buttons(B), Some(Action::Back));
+        let p = Profile {
+            custom_resolution_enabled: true,
+            fps: 30,
+            video_codec: VideoCodec::H264,
+            bitrate_kbps: 8_000,
+            ..Default::default()
+        };
+        let mut copy = p.clone();
+        Launch::Normal.apply(&mut copy);
+        assert_eq!(copy, p);
+        Launch::Extended.apply(&mut copy);
+        assert_eq!(copy.bitrate_kbps, 8_000);
+        assert_eq!(copy.video_codec, VideoCodec::H264);
+        Launch::Reproduce.apply(&mut copy);
+        assert_eq!(copy.dimensions(1920, 1080), (1280, 720));
+        assert_eq!(
+            (copy.fps, copy.refresh_rate_x100(), copy.bitrate_kbps),
+            (60, 6000, 40_000)
+        );
+        assert_eq!(copy.video_codec, VideoCodec::H265);
+        let mut reference = p.clone();
+        Launch::Reference.apply(&mut reference);
+        assert_eq!(reference.bitrate_kbps, 12_500);
+        copy.bitrate_kbps = 12_500;
+        assert_eq!(reference, copy);
+    }
+}

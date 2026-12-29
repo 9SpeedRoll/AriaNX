@@ -330,6 +330,24 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.start_search(search);
     }
 
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn start_display_monitor(&mut self) {
+        let mut search = Search::first();
+        search.rotation = true;
+        search.silent = true;
+        search.sweep = Some(sweep::Sweep::monitor(search.id));
+        self.start_search(search);
+    }
+
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    pub(crate) fn monitoring_display(&self) -> bool {
+        self.comparison
+            .as_ref()
+            .and_then(|c| c.search.as_ref())
+            .and_then(|s| s.sweep.as_ref())
+            .is_some_and(|s| s.mode == "baseline")
+    }
+
     // During warmup we own startup interventions here. The probe receives a
     // snapshot when recording starts and owns all subsequent measurements.
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
@@ -788,7 +806,12 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
         .as_ref()
         .and_then(|d| d.probe.as_ref())
         .and_then(|p| p.search.as_ref());
-    let progress = search.and_then(|s| s.sweep.as_ref().map(|trial| trial.progress(s.attempt)));
+    let progress = search.and_then(|s| {
+        s.sweep
+            .as_ref()
+            .filter(|trial| trial.mode != "baseline")
+            .map(|trial| trial.progress(s.attempt))
+    });
     let (prefix, capture) = if search.is_some() {
         ("search", runs[0].trace.elapsed_ms)
     } else if runs[0]

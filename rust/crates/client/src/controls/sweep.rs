@@ -6,7 +6,11 @@
 use super::drain::Candidate;
 use serde::Serialize;
 mod history;
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+mod launch;
 pub(crate) use history::History;
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+pub(crate) use launch::Launch;
 #[cfg(test)]
 mod tests;
 
@@ -138,6 +142,11 @@ pub(crate) struct Sweep {
 }
 
 impl Sweep {
+    pub(crate) fn monitor(id: u64) -> Self {
+        let mut s = Self::start(id, History::default(), false);
+        s.mode = "baseline";
+        s
+    }
     pub(crate) fn start(id: u64, history: History, extended: bool) -> Self {
         let mut s = Self::adaptive(history.counts);
         s.series = if extended {
@@ -224,7 +233,7 @@ impl Sweep {
     }
 
     pub(crate) fn duration_ms(&self) -> u64 {
-        if self.mode == "adaptive" {
+        if matches!(self.mode, "adaptive" | "baseline") {
             return if self.continue_extended {
                 65_000
             } else {
@@ -436,6 +445,12 @@ impl Sweep {
         let median = lag.map(|a| (a[5] + a[6]) / 2);
         if self.events.is_empty() {
             self.baseline = lag.as_ref().map_or(Baseline::Unknown, Baseline::classify);
+            if self.mode == "baseline" {
+                if self.baseline != Baseline::Unknown {
+                    self.status = "observed";
+                }
+                return false;
+            }
             if self.mode == "adaptive" {
                 let Some(i) = self.baseline.index() else {
                     return false;

@@ -4,7 +4,7 @@ use crate::logging::heartbeat::{Heartbeat, Step};
 use crate::{
     connection::{Command, Connection, Discard, Request},
     control::{Connected, Result},
-    controls::{Outcome, StreamMenu},
+    controls::{sweep::Launch, Outcome, StreamMenu},
     desktop::Desktop,
     display_recovery::{Candidate, DisplayRecovery, Present},
     image_rotation::ImageRotation,
@@ -219,7 +219,7 @@ impl Video {
         }
         // Diagnostics keep their own controls. Everything else gets it.
         let watch_images = self.images.is_some()
-            && !drain
+            && (!drain || menu.monitoring_display())
             && !menu.visible()
             && DisplayRecovery::matched_rate(p.fps, p.refresh_rate_x100());
         if !watch_images || changed {
@@ -1154,6 +1154,7 @@ pub fn play(
     encrypted: bool,
     input_window: Option<&mut Window>,
     mut test: Option<&mut crate::combinations::Run>,
+    choice: Launch,
 ) -> Result<End> {
     let _lifecycle = crate::lifecycle::Playback::begin();
     let input_only = input_window.is_some();
@@ -1164,6 +1165,7 @@ pub fn play(
     #[cfg(not(feature = "switch-usb-probe"))]
     let usb_route = false;
     let mut preferences = preferences;
+    choice.apply(&mut preferences.profile);
     let mut profile = preferences.profile.clone();
     let mut settings = if test.is_some() {
         None
@@ -1177,13 +1179,14 @@ pub fn play(
     // profile and its identity intact. USB, input-only and scripted runs
     // never participate in the wireless comparison.
     let sweep = option_env!("ARTEMIS_DISPLAY_SWEEP") == Some("1")
+        && choice != Launch::Normal
         && profile.dimensions(1280, 720) == (1280, 720)
         && DisplayRecovery::matched_rate(profile.fps, profile.refresh_rate_x100());
     let trial = (sweep || option_env!("ARTEMIS_ROTATION_TRIAL") == Some("1"))
         && test.is_none()
         && !input_only
         && profile.fps == 60
-        && !library.settings.global.disable_triple_buffer;
+        && (sweep || !library.settings.global.disable_triple_buffer);
     let wifi_trial = trial
         && !usb_route
         && profile.dimensions(1280, 720) == (1280, 720)
@@ -1199,6 +1202,10 @@ pub fn play(
     // a saved sweep would wait forever for a safe renderer reset. Match the
     // original trials' 250 Hz only for that case, without saving a setting.
     let run_sweep = sweep && (wifi_trial || (trial && usb_route));
+    if sweep && !run_sweep {
+        return Err("Display tests require Wi-Fi or direct Aria Link USB".into());
+    }
+    let triple_buffer = run_sweep || !library.settings.global.disable_triple_buffer;
     let hz = match library.settings.global.input_poll_hz {
         0 if run_sweep => 250,
         hz => hz,
@@ -1232,10 +1239,10 @@ pub fn play(
         |run| run.case.tuning(),
     );
     let initial = pads.sample(0);
-    let extended = initial.buttons.has(artemis_input::Button::Rt);
+    let extended = choice == Launch::Extended;
     // Read the small progress checkpoint before the connection starts.
     // Never read SD while a frame is waiting for selection.
-    let sweep_history = run_sweep.then(|| {
+    let sweep_history = (run_sweep && !choice.passive()).then(|| {
         let key = format!(
             "{}-{}-{:?}-{}-{}-{:?}",
             if usb_route { "usb" } else { "wifi" },
@@ -1386,9 +1393,8 @@ pub fn play(
         phase_offered: false,
         diagnostic_steering: false,
         recording_drain: false,
-        triple_buffer: !library.settings.global.disable_triple_buffer,
-        images: (!input_only && !library.settings.global.disable_triple_buffer)
-            .then(ImageRotation::default),
+        triple_buffer,
+        images: (!input_only && triple_buffer).then(ImageRotation::default),
         auto_queue: (!input_only && library.settings.global.auto_display_queue_recovery)
             .then(DisplayRecovery::default),
         awaiting_fresh: false,
@@ -1468,6 +1474,8 @@ pub fn play(
                 "Display test  |  {}",
                 if extended {
                     "Adaptive + extended"
+                } else if choice.passive() {
+                    "HEVC timing capture"
                 } else {
                     "Adaptive"
                 }
@@ -1476,9 +1484,14 @@ pub fn play(
     }
     let mut background = false;
     let play = |lane: &gameplay::Lane<'_, artemis_pad::Libnx>, active: bool| -> Result<End> {
+        if run_sweep && !active {
+            return Err("Display test unavailable without a gameplay input thread".into());
+        }
         if active {
             if let Some(history) = sweep_history {
                 menu.start_display_sweep(history, extended);
+            } else if run_sweep && choice.passive() {
+                menu.start_display_monitor();
             }
         }
         loop {

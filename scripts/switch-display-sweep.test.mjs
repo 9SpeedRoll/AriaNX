@@ -319,3 +319,29 @@ test('an incomplete rescue remains separate from a completed control window', ()
   assert(p.rescue.issues.includes('incomplete drain'));
   assert.match(report([p]), /severe · control 1\/1 · reserve 0\/0 · drain 0\/0/);
 });
+
+test('transport and post-submit delays stay separate even when both equal 32 ms', () => {
+  const data = capture('observe');
+  const r = data.runs[0];
+  Object.assign(r.drain.probe.search.sweep, { mode:'baseline', status:'observed' });
+  data.network_columns = ['frame','rtp_timestamp','host_latency_us','first_packet_us','last_packet_us','assembled_us'];
+  r.network_available = true;
+  r.network_frames = r.presented.map(([id]) => {
+    const t = 500000000 + id * 16667;
+    return [id,0,0,t,t + 500,t + (id === 150 ? 32000 : 1000)];
+  }).reverse();
+  r.report = {stats:{actual_video_mbps:{mean:37.3}}};
+  // The production watcher may submit a retained picture during warmup.
+  r.drain.probe.search.startup_gpu[3][2] = 8;
+  const p = analyze(data);
+  assert.deepEqual(p.issues,[]);
+  assert.equal(p.timing.matched.find(x => x.frame === 150).wait,1);
+  const text = report([p],{summaryOnly:true});
+  assert.match(text,/Measured video 37.300 Mbps/);
+  assert.match(text,/GPU waits ≥25 ms 40\/240, same-frame assembly 1.000/);
+  assert.match(text,/assembly ≥25 ms on GPU samples 1\/240, same-frame GPU wait 1.000/);
+  r.network_frames.push(r.network_frames[0]);
+  assert.equal(analyze(data).timing.matched.length,239);
+  r.network_available = false;
+  assert.equal(analyze(data).timing.matched.length,0);
+});
