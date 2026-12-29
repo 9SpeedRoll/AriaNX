@@ -1439,6 +1439,98 @@ mod tests {
     }
 
     #[test]
+    fn extreme_recovery_banner_previews_with_and_without_fps() {
+        use artemis_playback::telemetry::{NetworkReadings, RoundTrip};
+        use ComparisonStatus::*;
+        let mut sample = Metrics {
+            network: Some(NetworkReadings {
+                round_trip: Some(RoundTrip {
+                    ms: 6,
+                    variance_ms: 1,
+                }),
+                ..Default::default()
+            }),
+            host_latency_ms: Some(3.2),
+            ..Default::default()
+        };
+        sample.snapshot.pipeline.decode.mean = 2.1;
+        sample.snapshot.pipeline.queue_wait.mean = 1.8;
+        sample.snapshot.pipeline.render.mean = 0.4;
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let (width, height) = mode.dimensions();
+            for fps in [false, true] {
+                let mut overlay = menu();
+                if fps {
+                    overlay.activate(Action::ShowFps);
+                    overlay.activate(Action::FpsPosition);
+                }
+                overlay.back();
+                let mut hud = Hud::default();
+                sample.presented = 0;
+                hud.observe(0, &sample);
+                sample.presented = 15;
+                hud.observe(250, &sample);
+                overlay.comparison_status = ExtremeWaiting { run: 1 };
+                assert!(hud.update(mode, &overlay, 0));
+                assert!(hud.draw(None).is_some());
+                assert_eq!(hud.fps_badge.is_some(), fps);
+                let crop = if fps {
+                    [460, 18, 360, 130]
+                } else {
+                    [460, 12, 360, 62]
+                };
+                assert_eq!(
+                    hud.standalone_region(),
+                    Some(crop.map(|v| (v * width / 1280) as u32))
+                );
+                let save = |state: &str, frame: &Frame| {
+                    if let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") {
+                        let badge = if fps { "-fps" } else { "" };
+                        let name = format!("extreme-{state}{badge}-{height}.png");
+                        let file =
+                            std::fs::File::create(std::path::Path::new(&dir).join(name)).unwrap();
+                        frame.write_png(std::io::BufWriter::new(file)).unwrap();
+                    }
+                };
+                overlay.comparison_status = ExtremeRunning {
+                    run: 1,
+                    remaining: 240,
+                };
+                assert_eq!(
+                    overlay.comparison_status.detail(),
+                    "Recording  ·  04:00 left"
+                );
+                assert!(!hud.update_video(mode, &overlay, 0, false));
+                assert!(hud.update(mode, &overlay, 0));
+                save("recording", hud.draw(None).unwrap());
+                sample.presented = 30;
+                hud.observe(500, &sample);
+                assert!(!hud.update(mode, &overlay, 0));
+                overlay.comparison_status = ExtremeRunning {
+                    run: 1,
+                    remaining: 239,
+                };
+                assert!(!hud.update_video(mode, &overlay, 0, false));
+                assert!(hud.update(mode, &overlay, 0));
+                for (name, status) in [
+                    ("saving", ExtremeSaving { run: 1 }),
+                    ("saved", ExtremeSaved { run: 2 }),
+                ] {
+                    overlay.comparison_status = status;
+                    assert!(hud.update(mode, &overlay, 0));
+                    save(name, hud.draw(None).unwrap());
+                }
+                hud.observe(10_000, &sample);
+                hud.update(mode, &overlay, 0);
+                assert!(hud.comparison.visible());
+                overlay.comparison_status = Idle;
+                assert!(hud.update(mode, &overlay, 0));
+                assert_eq!(hud.draw(None).is_some(), fps);
+            }
+        }
+    }
+
+    #[test]
     fn comparison_banner_uses_fresh_frames_and_expires_without_enabling_logs() {
         for mode in [Mode::Handheld, Mode::Docked] {
             let mut overlay = menu();

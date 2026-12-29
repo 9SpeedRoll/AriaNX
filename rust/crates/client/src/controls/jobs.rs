@@ -3,7 +3,9 @@ use std::{thread, time::Duration};
 
 pub(super) enum Job {
     Clipboard(u64, crate::pair::Cancellation),
-    Export,
+    Export {
+        extreme_run: Option<u8>,
+    },
     Comparison {
         drain: bool,
         starts: Option<ComparisonStatus>,
@@ -43,18 +45,29 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     pub(super) fn export(&mut self) {
-        let Some(home) = self.home.clone() else {
-            return;
-        };
         if self.worker.is_some() {
             self.view.notice("Another operation is in progress");
             return;
         }
+        if self.start_export(None) {
+            self.view.notice("Saving benchmark...");
+        } else {
+            self.view.notice("Could not start benchmark export");
+        }
+    }
+
+    pub(super) fn start_export(&mut self, extreme_run: Option<u8>) -> bool {
+        let Some(home) = self.home.clone() else {
+            return false;
+        };
+        if self.worker.is_some() {
+            return false;
+        }
         let Some(samples) = self.model.benchmark.frozen() else {
-            return;
+            return false;
         };
         let Some((trace, mut report)) = self.capture.frozen.clone() else {
-            return;
+            return false;
         };
         match spawn(move || {
             report.summary = trace.summarize(&samples);
@@ -62,10 +75,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             Ok(String::new())
         }) {
             Ok(handle) => {
-                self.worker = Some((Job::Export, handle));
-                self.view.notice("Saving benchmark...");
+                self.worker = Some((Job::Export { extreme_run }, handle));
+                true
             }
-            Err(_) => self.view.notice("Could not start benchmark export"),
+            Err(_) => false,
         }
     }
 
@@ -152,7 +165,17 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 };
                 vec![]
             }
-            Job::Export => {
+            Job::Export {
+                extreme_run: Some(run),
+            } => {
+                self.model.comparison_status = if result.is_ok() {
+                    ComparisonStatus::ExtremeSaved { run }
+                } else {
+                    ComparisonStatus::ExtremeFailed { run }
+                };
+                vec![]
+            }
+            Job::Export { extreme_run: None } => {
                 self.model.report(Effect::SaveBenchmark, result.is_ok());
                 self.view.notice(if result.is_ok() {
                     "Benchmark saved"

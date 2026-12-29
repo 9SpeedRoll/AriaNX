@@ -323,9 +323,20 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         if self.visible() || self.outcome != Outcome::Continue {
             return;
         }
+        #[cfg(any(
+            test,
+            all(
+                target_os = "horizon",
+                feature = "switch-media",
+                feature = "switch-display-sweep"
+            )
+        ))]
+        self.cancel_extreme();
         if matches!(
             self.model.comparison_status,
             ComparisonStatus::StartsSaved { .. }
+                | ComparisonStatus::ExtremeSaved { .. }
+                | ComparisonStatus::ExtremeFailed { .. }
                 | ComparisonStatus::Reconnected
                 | ComparisonStatus::BothSaved { .. }
                 | ComparisonStatus::CheckFailed
@@ -387,6 +398,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         snapshot: &StreamSnapshot,
         runtime: &RuntimeMetadata,
     ) {
+        #[cfg(any(test, feature = "switch-display-sweep"))]
+        self.advance_extreme(now, snapshot);
         if !self.observe_sample(now, snapshot, runtime) {
             return;
         }

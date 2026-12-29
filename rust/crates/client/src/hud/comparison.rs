@@ -27,6 +27,11 @@ impl Banner {
                 | ComparisonStatus::Reconnected
                 | ComparisonStatus::CheckFailed
                 | ComparisonStatus::BothSaved { .. }
+                | ComparisonStatus::ExtremeWaiting { .. }
+                | ComparisonStatus::ExtremeRunning { .. }
+                | ComparisonStatus::ExtremeSaving { .. }
+                | ComparisonStatus::ExtremeSaved { .. }
+                | ComparisonStatus::ExtremeFailed { .. }
                 | ComparisonStatus::StartsRunning { .. }
                 | ComparisonStatus::Running { .. }
                 | ComparisonStatus::DrainRunning { .. }
@@ -52,6 +57,21 @@ impl Banner {
         use ComparisonStatus::*;
         let (title, detail, color) = match self.status {
             Idle => return,
+            ExtremeWaiting { run }
+            | ExtremeRunning { run, .. }
+            | ExtremeSaving { run }
+            | ExtremeSaved { run }
+            | ExtremeFailed { run }
+            | ExtremeCancelled { run } => (
+                format!("Extreme recovery  {run}/2"),
+                self.status.detail(),
+                match self.status {
+                    ExtremeRunning { .. } | ExtremeSaved { .. } => GREEN,
+                    ExtremeFailed { .. } => PINK,
+                    ExtremeCancelled { .. } => MUTED,
+                    _ => BLUE,
+                },
+            ),
             ProbeRunning {
                 phase,
                 remaining,

@@ -1827,7 +1827,7 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
 }
 
 #[test]
-fn extreme_reservation_is_scoped_to_the_first_opted_in_benchmark() {
+fn extreme_reservation_is_scoped_to_the_automatic_recording() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
     sweep::Launch::ExtremeRecovery.apply(&mut settings.stream);
@@ -1835,16 +1835,23 @@ fn extreme_reservation_is_scoped_to_the_first_opted_in_benchmark() {
         let mut r = Rig::new(settings.clone());
         let size = Size::new(1280, 720);
         r.menu.renderer_opened(true, false, size, size);
-        if let Some(control) = arm {
-            r.menu.arm_extreme(control);
-        }
+        r.menu.configure("App", &std::env::temp_dir(), (1280, 720));
         assert!(r.menu.extreme_trial().is_none());
-        r.open();
-        r.menu.model.select_tab(Page::Performance);
         for round in 0..2 {
-            r.activate(Action::StartBenchmark);
-            assert_eq!(r.menu.trace_pump(), Some(true));
             let assigned = arm.is_some() && round == 0;
+            if assigned {
+                r.menu.arm_extreme(1, arm.unwrap());
+                let mut snapshot = StreamSnapshot::default();
+                snapshot.pipeline.first_present = Some(Duration::ZERO);
+                r.menu.observe_dashboard(0, &snapshot, &Default::default());
+            } else {
+                if !r.menu.visible() {
+                    r.open();
+                    r.menu.model.select_tab(Page::Performance);
+                }
+                r.activate(Action::StartBenchmark);
+            }
+            assert_eq!(r.menu.trace_pump(), Some(true));
             assert_eq!(r.menu.extreme_trial().is_some(), assigned);
             if assigned {
                 let trial = r.menu.extreme_trial().unwrap();
@@ -1870,7 +1877,17 @@ fn extreme_reservation_is_scoped_to_the_first_opted_in_benchmark() {
             }
             let delay = crate::presentation_delay::PresentationDelay::new(60, 6000);
             r.menu.capture_delay_evidence(&delay);
-            r.activate(Action::StopBenchmark);
+            if assigned {
+                r.menu
+                    .observe_dashboard(240_000, &Default::default(), &Default::default());
+                // No presented frames. Preserve diagnostics but don't auto-resume.
+                assert_eq!(
+                    r.menu.model.comparison_status,
+                    ComparisonStatus::ExtremeFailed { run: 1 }
+                );
+            } else {
+                r.activate(Action::StopBenchmark);
+            }
             let (trace, report) = r.menu.capture.frozen.as_ref().unwrap();
             let mut json = br#"{"test":true"#.to_vec();
             trace.write_run(&mut json, report).unwrap();
@@ -1890,7 +1907,9 @@ fn extreme_reservation_is_scoped_to_the_first_opted_in_benchmark() {
             } else {
                 assert!(trial.is_null());
             }
-            r.activate(Action::ResetBenchmark);
+            if !assigned {
+                r.activate(Action::ResetBenchmark);
+            }
         }
     }
 }

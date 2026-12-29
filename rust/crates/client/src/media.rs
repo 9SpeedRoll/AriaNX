@@ -1039,8 +1039,8 @@ impl Video {
         if trace.is_some()
             && ((recording && self.reservation.is_some()) || (self.extreme_recovery && !drain))
         {
-            let manual = self.extreme_recovery;
-            let clean_capture = manual || menu.recovery_trace_clean();
+            let extreme = self.extreme_recovery;
+            let clean_capture = extreme || menu.recovery_trace_clean();
             let profile = &menu.live().profile;
             let failed_verification = self
                 .delay
@@ -1052,7 +1052,7 @@ impl Video {
                 && self.triple_buffer
                 && profile.fps == 60
                 && DisplayRecovery::matched_rate(profile.fps, profile.refresh_rate_x100())
-                && if manual {
+                && if extreme {
                     pacing == Pacing::Extreme && profile.bitrate_kbps == 11_000
                 } else {
                     pacing == Pacing::LowLatency && profile.bitrate_kbps == 12_500
@@ -1066,7 +1066,7 @@ impl Video {
             let overlay = dirty || hud_dirty || upload_pixels.is_some() || menu.visible();
             let preparation = !prepared || wake_image || legacy_redraw;
             let queue = reply != Some(false) || !self.player.can_redraw(&next);
-            let trial = if manual {
+            let trial = if extreme {
                 menu.extreme_trial()
             } else {
                 self.reservation.as_deref_mut()
@@ -1094,7 +1094,7 @@ impl Video {
                         .map_err(|_| "Display trial reservation failed")?;
                     trial.reserved(image);
                 }
-                if !manual {
+                if !extreme {
                     self.reservation_control = trial.next_control();
                     if let Some(delay) = &mut self.delay {
                         delay.evidence.reservation_trial = Some(trial.report());
@@ -1420,7 +1420,12 @@ pub fn play(
     // The temporary bitrate belongs to this stream only. Keep the saved
     // profile and its identity intact. USB, input-only and scripted runs
     // never participate in the wireless comparison.
-    let extreme = cfg!(feature = "switch-display-sweep") && choice == Launch::ExtremeRecovery;
+    #[cfg(feature = "switch-display-sweep")]
+    let extreme_run = choice.extreme_run()?;
+    #[cfg(feature = "switch-display-sweep")]
+    let extreme = extreme_run.is_some();
+    #[cfg(not(feature = "switch-display-sweep"))]
+    let extreme = false;
     if extreme {
         if testing || input_only || usb_route || mode() != Mode::Handheld
             || !cfg!(feature = "switch-gpu-overlap")
@@ -1471,15 +1476,13 @@ pub fn play(
     if library.settings.global.raw_usb_mouse && !testing {
         pads.use_raw_mouse(library.home());
     }
-    // The requested HUD belongs to this launch only. Keep the FPS badge
-    // adjacent to progress so the cropped upload stays small at both sizes.
-    let mut menu = if extreme {
+    // Only the repeated-start sweep forces FPS on. Place any badge by the
+    // timer so progress ticks upload a compact rectangle at both sizes.
+    let mut menu = if extreme || (run_sweep && choice.repeat()) {
         let mut temporary = library.settings.clone();
-        temporary.global.show_performance_tab = true;
-        StreamMenu::from_preferences(&temporary, preferences, host)
-    } else if run_sweep && choice.repeat() {
-        let mut temporary = library.settings.clone();
-        temporary.show_fps = true;
+        if !extreme {
+            temporary.show_fps = true;
+        }
         temporary.fps_position = Some(1);
         temporary.global.write_log = false;
         StreamMenu::from_preferences(&temporary, preferences, host)
@@ -1487,8 +1490,8 @@ pub fn play(
         StreamMenu::from_preferences(&library.settings, preferences, host)
     };
     #[cfg(feature = "switch-display-sweep")]
-    if extreme {
-        menu.arm_extreme(Launch::extreme_control()?);
+    if let Some(run) = extreme_run {
+        menu.arm_extreme(run.number, run.control);
     }
     menu.set_initial_rotation(pads.transform.rotation);
     let mut virtual_controls =
@@ -1693,7 +1696,10 @@ pub fn play(
         virtual_controls,
         player,
         pacing: None,
-        phase: (!input_only && profile.fps == 60 && library.settings.global.rubylight_phase_lock)
+        phase: (!input_only
+            && !extreme
+            && profile.fps == 60
+            && library.settings.global.rubylight_phase_lock)
             .then(crate::phase::Feedback::new),
         phase_offered: false,
         diagnostic_steering: false,
@@ -1709,8 +1715,8 @@ pub fn play(
         layer: Layer::default(),
     };
     video.hud.usb_route = usb_route;
-    if wifi_trial {
-        video.hud.route = Some(if sweep {
+    if wifi_trial || extreme {
+        video.hud.route = Some(if sweep || extreme {
             format!("Wi-Fi at launch | {} kbps", profile.bitrate_kbps)
         } else {
             "Wi-Fi at launch | 12.5 Mbps comparison".into()
@@ -1774,9 +1780,10 @@ pub fn play(
     let mut network_tick = epoch.checked_sub(Duration::from_secs(2)).unwrap_or(epoch);
     let mut background = false;
     #[cfg(feature = "switch-display-sweep")]
-    let mut can_resume = run_sweep && matches!(choice, Launch::Check | Launch::Requested);
+    let mut can_resume = (run_sweep && matches!(choice, Launch::Check | Launch::Requested))
+        || choice == Launch::ExtremeRecovery;
     let play = |lane: &gameplay::Lane<'_, artemis_pad::Libnx>, active: bool| -> Result<End> {
-        if run_sweep && !active {
+        if (run_sweep || extreme) && !active {
             return Err("Display test unavailable without a gameplay input thread".into());
         }
         if active {
@@ -2086,7 +2093,11 @@ pub fn play(
                 menu.observe_dashboard(now, &metrics.snapshot, &runtime);
                 #[cfg(feature = "switch-display-sweep")]
                 if can_resume && connected && !menu.visible() && connection.can_present() {
-                    if let Some(next) = choice.resume(menu.overlay().comparison_status) {
+                    let status = menu.overlay().comparison_status;
+                    if let Some(next) = choice
+                        .resume(status)
+                        .or_else(|| extreme_run.and_then(|run| run.resume(status)))
+                    {
                         // Normal shutdown below joins the worker, releases pictures
                         // and retires the renderer before returning to the caller.
                         break Ok(End::NextBank(next));

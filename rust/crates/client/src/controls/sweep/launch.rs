@@ -15,6 +15,7 @@ pub(crate) enum Launch {
     RequestedResume(u8),
     RecoveryReference,
     ExtremeRecovery,
+    ExtremeResume(bool),
     Recovery40,
     Starts40,
     StartsReference,
@@ -25,21 +26,41 @@ pub(crate) enum Launch {
     Normal,
 }
 
-impl Launch {
-    // Randomize the first stream of each pair, then use the opposite arm on
-    // the next Extreme launch in this app. No lock or RNG in the frame loop.
-    #[cfg(any(test, feature = "switch-display-sweep"))]
-    pub(crate) fn extreme_control() -> Result<bool, &'static str> {
-        static NEXT: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
-        let mut next = NEXT.lock().map_err(|_| "Cannot select recovery arm")?;
-        if let Some(control) = next.take() {
-            return Ok(control);
+// Keep the assignment local to this pair. Cancelling a run must not influence
+// the next selection from the picker or reveal the arm on the HUD.
+#[cfg(any(test, feature = "switch-display-sweep"))]
+#[derive(Clone, Copy)]
+pub(crate) struct ExtremeRun {
+    pub number: u8,
+    pub control: bool,
+}
+
+#[cfg(any(test, feature = "switch-display-sweep"))]
+impl ExtremeRun {
+    pub fn resume(self, status: artemis_overlay::ComparisonStatus) -> Option<Launch> {
+        use artemis_overlay::ComparisonStatus::ExtremeSaved;
+        match (self.number, status) {
+            (1, ExtremeSaved { run: 1 }) => Some(Launch::ExtremeResume(!self.control)),
+            _ => None,
         }
-        let mut byte = [0];
-        getrandom::fill(&mut byte).map_err(|_| "Cannot randomize recovery arm")?;
-        let control = byte[0] & 1 == 1;
-        *next = Some(!control);
-        Ok(control)
+    }
+}
+
+impl Launch {
+    #[cfg(any(test, feature = "switch-display-sweep"))]
+    pub(crate) fn extreme_run(self) -> Result<Option<ExtremeRun>, &'static str> {
+        Ok(match self {
+            Self::ExtremeRecovery => {
+                let mut byte = [0];
+                getrandom::fill(&mut byte).map_err(|_| "Cannot randomize recovery arm")?;
+                Some(ExtremeRun {
+                    number: 1,
+                    control: byte[0] & 1 == 1,
+                })
+            }
+            Self::ExtremeResume(control) => Some(ExtremeRun { number: 2, control }),
+            _ => None,
+        })
     }
 
     #[cfg(any(test, feature = "switch-display-sweep"))]
@@ -64,9 +85,9 @@ impl Launch {
                         "Test recovery  ·  12.5 Mbps",
                         "Old redraw off  ·  20 starts  ·  15s each, 60s if delayed",
                     ),
-                    Self::ExtremeRecovery => (
+                    Self::ExtremeRecovery | Self::ExtremeResume(_) => (
                         "Extreme recovery  ·  11 Mbps",
-                        "Random A/B  ·  Start a 4 min benchmark in Performance",
+                        "2 × 4 min  ·  Auto-save and reconnect  ·  Open menu to cancel",
                     ),
                     Self::Recovery40 => (
                         "Test recovery  ·  40 Mbps",
@@ -104,7 +125,8 @@ impl Launch {
                 Some("20 renderer starts")
             }
             Self::RecoveryReference => Some("Recovery at 12.5 Mbps"),
-            Self::ExtremeRecovery => Some("Extreme recovery at 11 Mbps"),
+            Self::ExtremeRecovery => Some("Extreme recovery 1/2  ·  11 Mbps"),
+            Self::ExtremeResume(_) => Some("Extreme recovery 2/2  ·  11 Mbps"),
             Self::Recovery40 => Some("Recovery at 40 Mbps"),
             Self::Extended => Some("Full sweep"),
             Self::Reproduce => Some("40 Mbps capture"),
@@ -115,16 +137,21 @@ impl Launch {
     }
 
     #[cfg(any(test, feature = "switch-display-sweep"))]
-    pub(crate) fn countdown(elapsed: std::time::Duration) -> Option<Page> {
+    pub(crate) fn countdown(self, elapsed: std::time::Duration) -> Option<Page> {
         let left = 15u64.checked_sub(elapsed.as_secs())?;
         if left == 0 {
             return None;
         }
+        let (saved, next) = if matches!(self, Self::ExtremeResume(_)) {
+            ("Extreme run 1/2 saved", "Extreme run 2/2 at 11 Mbps")
+        } else {
+            ("12.5 Mbps capture saved", "Resuming at 40 Mbps")
+        };
         let mut page = Page::rows(
             "Display diagnostics  ·  Reconnecting",
             [Row {
-                detail: "12.5 Mbps capture saved  ·  The host app stays open".into(),
-                ..Row::new(format!("Resuming at 40 Mbps in {left}s"))
+                detail: format!("{saved}  ·  The host app stays open"),
+                ..Row::new(format!("{next} in {left}s"))
             }],
         );
         page.footer = "B  Cancel reconnect".into();
@@ -194,7 +221,7 @@ impl Launch {
         p.custom_resolution_enabled = false;
         p.fps = 60;
         p.client_refresh_rate_x100 = 6000;
-        let extreme = self == Self::ExtremeRecovery;
+        let extreme = matches!(self, Self::ExtremeRecovery | Self::ExtremeResume(_));
         p.set_pacing_preset(if extreme {
             PacingPreset::Extreme
         } else {
@@ -229,13 +256,39 @@ mod tests {
     use artemis_host_ui::keys::{A, B, DOWN};
 
     #[test]
-    fn consecutive_extreme_launches_get_opposite_arms() {
-        for _ in 0..8 {
-            assert_ne!(
-                Launch::extreme_control().unwrap(),
-                Launch::extreme_control().unwrap()
-            );
+    fn only_a_confirmed_first_extreme_save_can_launch_the_opposite_arm() {
+        use artemis_overlay::ComparisonStatus::*;
+        let first = Launch::ExtremeRecovery.extreme_run().unwrap().unwrap();
+        assert_eq!(first.number, 1);
+        for status in [
+            ExtremeSaving { run: 1 },
+            ExtremeFailed { run: 1 },
+            ExtremeCancelled { run: 1 },
+            ExtremeSaved { run: 2 },
+            Saved,
+            Failed,
+        ] {
+            assert_eq!(first.resume(status), None);
         }
+        for control in [false, true] {
+            let first = ExtremeRun { number: 1, control };
+            let next = first.resume(ExtremeSaved { run: 1 }).unwrap();
+            let second = next.extreme_run().unwrap().unwrap();
+            assert_eq!(second.number, 2);
+            assert_ne!(first.control, second.control);
+            assert_eq!(second.resume(ExtremeSaved { run: 1 }), None);
+            assert_eq!(second.resume(ExtremeSaved { run: 2 }), None);
+            let mut a = Profile::default();
+            let mut b = a.clone();
+            Launch::ExtremeRecovery.apply(&mut a);
+            next.apply(&mut b);
+            assert_eq!(a, b);
+            let page = next.countdown(std::time::Duration::ZERO).unwrap();
+            assert!(page.rows[0].label.contains("2/2 at 11 Mbps in 15s"));
+            assert!(page.rows[0].detail.contains("1/2 saved"));
+        }
+        assert!(Launch::Normal.extreme_run().unwrap().is_none());
+        assert!(Launch::RecoveryReference.extreme_run().unwrap().is_none());
     }
 
     #[test]
@@ -256,6 +309,7 @@ mod tests {
         assert_eq!(page.buttons(A), Some(Action::Activate(0)));
         assert_eq!(page.buttons(DOWN), Some(Action::Focus(1)));
         assert_eq!(page.rows[1].label, "Extreme recovery  ·  11 Mbps");
+        assert!(page.rows[1].detail.contains("2 × 4 min"));
         assert_eq!(page.buttons(A), Some(Action::Activate(1)));
         assert_eq!(page.buttons(DOWN), Some(Action::Focus(2)));
         assert_eq!(page.rows[2].label, "Play normally");
@@ -313,12 +367,18 @@ mod tests {
             Launch::Requested.startup_label()
         );
         for (ms, text) in [(0, "15s"), (999, "15s"), (1000, "14s"), (14_999, "1s")] {
-            let page = Launch::countdown(Duration::from_millis(ms)).unwrap();
+            let page = Launch::CheckResume
+                .countdown(Duration::from_millis(ms))
+                .unwrap();
             assert!(page.rows[0].label.ends_with(text));
             assert!(page.footer.contains("Cancel"));
         }
-        assert!(Launch::countdown(Duration::from_secs(15)).is_none());
-        assert!(Launch::countdown(Duration::from_secs(42)).is_none());
+        assert!(Launch::CheckResume
+            .countdown(Duration::from_secs(15))
+            .is_none());
+        assert!(Launch::ExtremeResume(true)
+            .countdown(Duration::from_secs(42))
+            .is_none());
     }
 
     #[test]

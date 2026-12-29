@@ -98,7 +98,7 @@ pub(super) struct Trace {
             feature = "switch-display-sweep"
         )
     ))]
-    extreme: Option<Box<crate::presentation_delay::ReserveTrial>>,
+    extreme: Option<(u8, Box<crate::presentation_delay::ReserveTrial>)>,
     pub drain: Option<drain::Trial>,
     pub network: network::Capture,
     pub decoded: bench::DecodeTrace,
@@ -336,10 +336,11 @@ impl Trace {
         )?;
         #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
         if let Some((stats, history)) = &self.delay_evidence {
-            // Manual trials belong to this recording. Never leave their
+            // Extreme trials belong to this recording. Never leave their
             // assignment in the renderer history for a later benchmark.
             #[cfg(any(test, feature = "switch-display-sweep"))]
-            let history = if let Some(trial) = &self.extreme {
+            let history = if let Some((run, trial)) = &self.extreme {
+                write_fields(file, serde_json::json!({ "extreme_run": run }))?;
                 let mut snapshot = *history;
                 snapshot.reservation_trial = Some(trial.report());
                 snapshot
@@ -406,24 +407,6 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                     None,
                 );
                 self.capture.active = Some(trace);
-                #[cfg(any(
-                    test,
-                    all(
-                        target_os = "horizon",
-                        feature = "switch-media",
-                        feature = "switch-display-sweep"
-                    )
-                ))]
-                if let (Some(trace), Some(control)) = (
-                    &mut self.capture.active,
-                    self.capture.extreme_control.take(),
-                ) {
-                    // A second recording on this stream is passive. A comparison
-                    // uses its own Trace and never takes this assignment.
-                    trace.extreme = Some(Box::new(
-                        crate::presentation_delay::ReserveTrial::manual(control),
-                    ));
-                }
             }
         } else if let Some(mut trace) = self.capture.active.take() {
             trace.stop(now);
@@ -482,8 +465,112 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     #[cfg(any(test, feature = "switch-display-sweep"))]
-    pub(crate) fn arm_extreme(&mut self, control: bool) {
+    pub(crate) fn arm_extreme(&mut self, run: u8, control: bool) {
         self.capture.extreme_control = Some(control);
+        self.model.comparison_status = ComparisonStatus::ExtremeWaiting { run };
+    }
+
+    #[cfg(any(
+        test,
+        all(
+            target_os = "horizon",
+            feature = "switch-media",
+            feature = "switch-display-sweep"
+        )
+    ))]
+    pub(super) fn cancel_extreme(&mut self) {
+        use ComparisonStatus::*;
+        match self.model.comparison_status {
+            ExtremeWaiting { run } | ExtremeRunning { run, .. } => {
+                self.capture.extreme_control = None;
+                self.capture.active = None;
+                self.model.benchmark.reset();
+                self.model.comparison_status = ExtremeCancelled { run };
+            }
+            _ => (),
+        }
+    }
+
+    // Use the same bounded capture and export as Performance, without opening
+    // the menu. Drive the clock from the existing 250 ms metrics tick. Counting
+    // frames would stretch the run during a stall or on sparse host updates.
+    #[cfg(any(
+        test,
+        all(
+            target_os = "horizon",
+            feature = "switch-media",
+            feature = "switch-display-sweep"
+        )
+    ))]
+    pub(super) fn advance_extreme(&mut self, now: u64, snapshot: &StreamSnapshot) {
+        use ComparisonStatus::*;
+        const SECONDS: u64 = 240;
+        match self.model.comparison_status {
+            ExtremeWaiting { run } => {
+                // Starting before renderer_opened would record a spurious
+                // display change and permanently disarm the reservation trial.
+                if self.capture.display.is_none() || snapshot.pipeline.first_present.is_none() {
+                    return;
+                }
+                let Some(control) = self.capture.extreme_control.take() else {
+                    self.model.comparison_status = ExtremeFailed { run };
+                    return;
+                };
+                if self.home.is_none()
+                    || self.worker.is_some()
+                    || self.comparison.is_some()
+                    || !self.model.benchmark.start(self.live().profile.fps)
+                {
+                    self.model.comparison_status = ExtremeFailed { run };
+                    return;
+                }
+                self.sync_benchmark(now);
+                let trace = self.capture.active.as_mut().unwrap();
+                trace.extreme = Some((
+                    run,
+                    Box::new(crate::presentation_delay::ReserveTrial::manual(control)),
+                ));
+                self.model.comparison_status = ExtremeRunning {
+                    run,
+                    remaining: SECONDS,
+                };
+            }
+            ExtremeRunning { run, .. } => {
+                let Some(trace) = self.capture.active.as_ref() else {
+                    self.model.comparison_status = ExtremeFailed { run };
+                    return;
+                };
+                let remaining = SECONDS.saturating_sub(now.saturating_sub(trace.start_ms) / 1000);
+                if remaining > 0 {
+                    self.model.comparison_status = ExtremeRunning { run, remaining };
+                    return;
+                }
+                let recorded = !trace.presented.is_empty() && trace.delay_evidence.is_some();
+                self.model.benchmark.freeze();
+                self.sync_benchmark(now);
+                self.model.comparison_status = if recorded
+                    && self.model.benchmark.can_save()
+                    && self.start_export(Some(run))
+                {
+                    ExtremeSaving { run }
+                } else {
+                    ExtremeFailed { run }
+                };
+            }
+            ExtremeSaving { .. } => {
+                // The input lane may be handling every gameplay sample.
+                if let Some((
+                    Job::Export {
+                        extreme_run: Some(_),
+                    },
+                    _,
+                )) = &self.worker
+                {
+                    let _ = self.poll_worker();
+                }
+            }
+            _ => (),
+        }
     }
 
     #[cfg(any(
@@ -496,7 +583,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     ))]
     pub(crate) fn extreme_trial(&mut self) -> Option<&mut crate::presentation_delay::ReserveTrial> {
         let t = self.active_trace()?;
-        let trial = t.extreme.as_deref_mut()?;
+        let (_, trial) = t.extreme.as_mut()?;
         if t.mixed
             || t.modes.len() != 1
             || !matches!(
@@ -599,7 +686,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub(crate) fn capture_gpu(&mut self, row: [i64; 20]) -> Option<crate::phase::Message> {
         let trace = self.active_trace()?;
         #[cfg(any(test, feature = "switch-display-sweep"))]
-        if let Some(trial) = &mut trace.extreme {
+        if let Some((_, trial)) = &mut trace.extreme {
             trial.row(&row);
         }
         // The native FIFO exports the same cumulative count on each row.

@@ -278,6 +278,26 @@ pub enum ComparisonStatus {
         saved: u8,
         delayed: u8,
     },
+    // Only expose the run number. The randomized assignment stays in the trace.
+    ExtremeWaiting {
+        run: u8,
+    },
+    ExtremeRunning {
+        run: u8,
+        remaining: u64,
+    },
+    ExtremeSaving {
+        run: u8,
+    },
+    ExtremeSaved {
+        run: u8,
+    },
+    ExtremeFailed {
+        run: u8,
+    },
+    ExtremeCancelled {
+        run: u8,
+    },
     Failed,
     Cancelled,
     Busy,
@@ -291,6 +311,8 @@ impl ComparisonStatus {
                 | Self::DrainRunning { .. }
                 | Self::ProbeRunning { .. }
                 | Self::StartsRunning { .. }
+                | Self::ExtremeWaiting { .. }
+                | Self::ExtremeRunning { .. }
         )
     }
 
@@ -342,6 +364,21 @@ impl ComparisonStatus {
             Self::StartsSaved { saved, delayed } => {
                 return format!("{saved} saved, {delayed} delayed")
             }
+            Self::ExtremeWaiting { .. } => "Waiting for video",
+            Self::ExtremeRunning { remaining, .. } => {
+                return format!(
+                    "Recording  ·  {:02}:{:02} left",
+                    remaining / 60,
+                    remaining % 60
+                )
+            }
+            Self::ExtremeSaving { .. } => "Saving benchmark...",
+            Self::ExtremeSaved { run: 1 } => "Run 1 saved",
+            Self::ExtremeSaved { .. } => "Both runs saved  ·  Open menu",
+            Self::ExtremeFailed { run: 1 } => "Run 1 failed  ·  Test stopped",
+            Self::ExtremeFailed { .. } => "Run 2 failed  ·  Run 1 saved",
+            Self::ExtremeCancelled { run: 1 } => "Run 1 cancelled",
+            Self::ExtremeCancelled { .. } => "Run 2 cancelled  ·  Run 1 saved",
             Self::Failed => "Save failed",
             Self::Cancelled => "Cancelled",
             Self::Busy => "Busy",

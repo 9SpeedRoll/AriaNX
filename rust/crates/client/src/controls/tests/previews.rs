@@ -5,6 +5,32 @@ use artemis_playback::telemetry::{
 };
 use display::{Frame, Mode};
 
+#[test]
+fn extreme_picker_and_reconnect_previews() {
+    let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
+        return;
+    };
+    let mut renderer = display::Renderer::default();
+    let mut picker = sweep::Launch::page();
+    picker.selected = 1;
+    let reconnect = sweep::Launch::ExtremeResume(true)
+        .countdown(Duration::ZERO)
+        .unwrap();
+    for mode in [Mode::Handheld, Mode::Docked] {
+        let mut frame = Frame::new(mode);
+        for (name, page) in [("picker", &picker), ("reconnect", &reconnect)] {
+            renderer.draw(&mut frame, page);
+            let path = std::path::Path::new(&dir)
+                .join(format!("extreme-{name}-{}.png", mode.dimensions().1));
+            frame
+                .write_png(std::io::BufWriter::new(
+                    std::fs::File::create(path).unwrap(),
+                ))
+                .unwrap();
+        }
+    }
+}
+
 // A synthetic video frame in the palette of the preview library's sunset covers.
 // No captured gameplay, saved hosts or actual benchmark samples go into the gallery.
 fn twilight(mode: Mode) -> Frame {
