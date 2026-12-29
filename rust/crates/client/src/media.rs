@@ -183,8 +183,7 @@ impl Video {
             && menu.overlay().results.is_none()
             && !drain;
         let track_delay = self.delay.as_ref().is_some_and(PresentationDelay::tracking)
-            && !menu.visible()
-            && (!drain || (recording && menu.testing_recovery()));
+            && (!drain || (recording && !menu.visible() && menu.testing_recovery()));
         if !track_delay {
             if let Some(delay) = self.delay.as_mut().filter(|d| d.tracking()) {
                 delay.interrupt();
@@ -257,8 +256,7 @@ impl Video {
         // No waiting or redraw is needed to omit a selected picture. The
         // decision also works with uncapped input on the owner thread.
         let auto = self.auto_queue.is_some()
-            && (!drain || menu.wifi_comparison())
-            && !menu.visible()
+            && (!drain || (menu.wifi_comparison() && !menu.visible()))
             && DisplayRecovery::matched_rate(p.fps, p.refresh_rate_x100());
         if !auto || changed {
             if let Some(queue) = &mut self.auto_queue {
@@ -401,7 +399,7 @@ impl Video {
         }
         let next = result.map_err(|_| "Video decoder failed. Start a new session.")?;
         // Never fill the omitted slot with a retained HUD repaint. Resume
-        // immediate UI work on menu entry, a real stall or the next picture.
+        // UI work on the next picture or after a real stall.
         if self.awaiting_fresh {
             if next.is_none() && last_frame.elapsed() < Duration::from_millis(50) {
                 return Ok(Progress::Waiting);
@@ -432,6 +430,9 @@ impl Video {
                         // Preparation has already retired any available command slots.
                         if let Some((display, _, _)) = &self.display {
                             while let Some(row) = display.take_gpu_trace() {
+                                if dashboard {
+                                    self.hud.gpu_row(&row);
+                                }
                                 delay.retired(&row);
                             }
                         }
@@ -2086,10 +2087,11 @@ pub fn play(
                         if dashboard {
                             video.hud.gpu_row(&row);
                         }
+                        // Read each retired row once even when both consumers are active.
+                        if let Some(delay) = &mut video.delay {
+                            delay.retired(&row);
+                        }
                         if passive {
-                            if let Some(delay) = &mut video.delay {
-                                delay.retired(&row);
-                            }
                             menu.capture_gpu(row);
                         }
                     }

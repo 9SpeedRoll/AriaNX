@@ -1,7 +1,7 @@
 //! Recover sustained display latency without sleeping, dropping compressed
 //! video or forcing a GPU wait. Only retired timestamp pairs inform a skip.
 //! The caller supplies fresh presentations and interrupts on a mode change,
-//! generation change, menu, fallback, or another controller's intervention.
+//! generation change, fallback, or another controller's intervention.
 
 const SAMPLES: usize = 12;
 const MAX_AGE_US: u64 = 2_000_000;
@@ -322,7 +322,7 @@ impl PresentationDelay {
     }
 
     /// Consume at most one selected picture now. Never defer a scheduled
-    /// skip across a hitch, renderer reset, stale calibration or menu.
+    /// skip across a hitch, renderer reset, stale calibration or fallback.
     pub(crate) fn should_skip(&mut self, frame: i32, selected_us: u64) -> bool {
         if self.period == 0 || !self.stats.detected {
             return false;
