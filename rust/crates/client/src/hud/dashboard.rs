@@ -125,29 +125,26 @@ impl Hud {
         l.draw_line(
             f,
             [596, 108, 300, 23],
-            "Fresh frame intervals",
+            "Time between new frames",
             18,
             WHITE,
             false,
         );
-        let window = match s.map(|s| s.count) {
-            None => "Collecting frames".into(),
-            Some(n) if n < fresh::WINDOW => format!("{n} / {} intervals", fresh::WINDOW),
-            Some(n) => format!("Last {n} intervals"),
-        };
-        l.draw_line(f, [900, 109, 316, 21], &window, 17, WHITE, true);
+        if s.is_none() {
+            l.draw_line(f, [900, 109, 316, 21], "Collecting frames", 17, WHITE, true);
+        }
         let threshold = format!("{}", limit as f64 / 1000.);
         let over = format!("Over {threshold} ms");
         let dash = || "–".to_owned();
         for (i, (title, value, alert)) in [
             (
-                "Maximum",
-                s.map_or_else(dash, |s| time(s.max as f64)),
-                max > limit,
+                "Latest",
+                latest.map_or_else(dash, |v| time(v as f64)),
+                latest > Some(limit),
             ),
             (
-                over.as_str(),
-                s.map_or_else(dash, |s| s.hitches.to_string()),
+                "Maximum",
+                s.map_or_else(dash, |s| time(s.max as f64)),
                 max > limit,
             ),
             (
@@ -156,9 +153,9 @@ impl Hud {
                 s.is_some_and(|s| s.p99 > limit as f64),
             ),
             (
-                "Latest",
-                latest.map_or_else(dash, |v| time(v as f64)),
-                latest > Some(limit),
+                over.as_str(),
+                s.map_or_else(dash, |s| format!("{}/{}", s.hitches, s.count)),
+                max > limit,
             ),
         ]
         .into_iter()
