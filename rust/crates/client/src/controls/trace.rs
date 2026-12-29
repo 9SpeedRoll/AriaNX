@@ -236,7 +236,7 @@ impl Trace {
     }
 
     pub fn save(&self, report: &bench::Report, home: &Path) -> io::Result<()> {
-        report.save_in_with_json(home, |path| {
+        let paths = report.save_in_with_json(home, |path| {
             let mut file = BufWriter::with_capacity(65536, std::fs::File::create(path)?);
             let json = report.to_json();
             let prefix = json
@@ -249,6 +249,16 @@ impl Trace {
             file.write_all(b"}")?;
             file.flush()
         })?;
+        // The export worker confirms both final files before any automatic
+        // reconnect. Endurance uses the same barrier for each segment.
+        if self.extreme_segment != 0 {
+            for path in [paths.json, paths.csv] {
+                std::fs::File::options()
+                    .write(true)
+                    .open(path)?
+                    .sync_all()?;
+            }
+        }
         Ok(())
     }
 
