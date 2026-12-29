@@ -50,6 +50,7 @@ mod history;
 mod jobs;
 mod keyboard;
 mod network;
+pub(crate) mod sweep;
 mod trace;
 mod view;
 use jobs::Job;

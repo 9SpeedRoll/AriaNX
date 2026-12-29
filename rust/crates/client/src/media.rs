@@ -273,6 +273,21 @@ impl Video {
                 self.player.arm_recovery_until(old, us, minimum, limit);
             }
         }
+        if drain && !recording && input_lent && !menu.visible() {
+            if let Some(sweep) = menu.display_sweep() {
+                sweep.pace_start(|| {
+                    // Only during the first eight fresh pictures of this arm.
+                    // Pace before selecting, while input and decode run independently.
+                    let start = Instant::now();
+                    if let Some(left) =
+                        Duration::from_micros(16_667).checked_sub(last_frame.elapsed())
+                    {
+                        std::thread::sleep(left);
+                    }
+                    start.elapsed().as_micros() as u64
+                });
+            }
+        }
         let result = self.player.pump_traced(
             previous,
             early_post,
@@ -668,19 +683,27 @@ impl Video {
                     .is_some_and(|u| images.due(u.number, fresh.selected.as_micros() as u64)),
                 _ => false,
             };
-        // Both redraw arms have a real fresh picture ready. Reuse the
+        // All redraw arms have a real fresh picture ready. Reuse the
         // retained AVFrame only for this draw. Its GPU slot pins the surface
         // independently, then the fresh draw prepares its own command slot.
-        if wake_image
-            || rotation
-                && input_lent
-                && !menu.visible()
-                && next.is_some()
-                && picture
-                    .decoded
-                    .transport
-                    .is_some_and(|u| menu.take_rotation_redraw(i64::from(u.number)))
-        {
+        let fresh_id = next
+            .as_ref()
+            .and_then(|f| f.decoded.transport)
+            .map(|u| i64::from(u.number));
+        let legacy_redraw = rotation
+            && input_lent
+            && !menu.visible()
+            && fresh_id.is_some_and(|id| menu.take_rotation_redraw(id));
+        let mut redraws = u8::from(wake_image || legacy_redraw);
+        if drain && input_lent && !menu.visible() {
+            if let (Some(id), Some(sweep)) = (fresh_id, menu.display_sweep()) {
+                if !recording && prepared {
+                    sweep.startup_draw(id, picture.selected.as_micros() as i64);
+                }
+                redraws = redraws.max(sweep.redraw_count(id));
+            }
+        }
+        for _ in 0..redraws {
             if let Some(old) = self
                 .retained
                 .as_ref()
@@ -705,6 +728,17 @@ impl Video {
                             }
                         }
                         let _ = display.timings();
+                        if drain {
+                            if let (Some(id), Some(sweep)) = (fresh_id, menu.display_sweep()) {
+                                sweep.redrawn(id);
+                                if sweep.reserve_due(id, true) {
+                                    let image = display
+                                        .reserve_next_image()
+                                        .map_err(|_| "Cannot reserve image after redraw")?;
+                                    sweep.reserved(image);
+                                }
+                            }
+                        }
                         if let Some(reason) = check() {
                             return Ok(Progress::Interrupted(reason));
                         }
@@ -721,7 +755,10 @@ impl Video {
                         self.watch.mark(Step::Present);
                     }
                     Ok(Submission::Stale) => return Ok(Progress::Interrupted(FrameStop::Stale)),
-                    Ok(Submission::Fallback) => menu.stop_probe("Redraw unavailable"),
+                    Ok(Submission::Fallback) => {
+                        menu.stop_probe("Redraw unavailable");
+                        break;
+                    }
                     Err(_) => return Err("Repeat presentation failed".into()),
                 }
             }
@@ -831,6 +868,20 @@ impl Video {
         } else {
             None
         };
+        // Read the cached reply before reserving. Reserve only an image:
+        // the next command slot and its pinned frame still retire as usual.
+        if drain && direct && !menu.visible() {
+            if let (Some(id), Some(sweep)) = (fresh_id, menu.display_sweep()) {
+                if !recording {
+                    sweep.startup_presented(id, next.selected.as_micros() as i64);
+                } else if input_lent && sweep.reserve_due(id, false) {
+                    let image = display
+                        .reserve_next_image()
+                        .map_err(|_| "Cannot reserve next display image")?;
+                    sweep.reserved(image);
+                }
+            }
+        }
         if let (Some(queue), Some(candidate)) = (&mut self.auto_queue, queue_sample) {
             if let Some(behind) = reply {
                 queue.observe(Present {
@@ -1107,12 +1158,15 @@ pub fn play(
         Some(ui.live_settings(host, &profile)?)
     };
     let library = ui.library_mut();
-    // Automated captures run only in builds packaged with
-    // ARTEMIS_ROTATION_TRIAL=1. Releases never start one.
+    // Automated captures require an explicit build-time opt-in. Releases
+    // leave both ARTEMIS_DISPLAY_SWEEP and ARTEMIS_ROTATION_TRIAL unset.
     // The temporary bitrate belongs to this stream only. Keep the saved
     // profile and its identity intact. USB, input-only and scripted runs
     // never participate in the wireless comparison.
-    let trial = option_env!("ARTEMIS_ROTATION_TRIAL") == Some("1")
+    let sweep = option_env!("ARTEMIS_DISPLAY_SWEEP") == Some("1")
+        && profile.dimensions(1280, 720) == (1280, 720)
+        && DisplayRecovery::matched_rate(profile.fps, profile.refresh_rate_x100());
+    let trial = (sweep || option_env!("ARTEMIS_ROTATION_TRIAL") == Some("1"))
         && test.is_none()
         && !input_only
         && profile.fps == 60
@@ -1128,7 +1182,14 @@ pub fn play(
     }
     let mut system = StreamSystem::new(library.settings.global.overlay_system_button);
     let mut gate = VideoGate::default();
-    let hz = library.settings.global.input_poll_hz;
+    // Uncapped input has no deadline, so the owner cannot lend input and
+    // a saved sweep would wait forever for a safe renderer reset. Match the
+    // original trials' 250 Hz only for that case, without saving a setting.
+    let run_sweep = sweep && (wifi_trial || (trial && usb_route));
+    let hz = match library.settings.global.input_poll_hz {
+        0 if run_sweep => 250,
+        hz => hz,
+    };
     let mut pads = PlayingInput::open(&library.settings, &profile)?;
     if library.settings.global.raw_usb_mouse && test.is_none() {
         pads.use_raw_mouse(library.home());
@@ -1305,11 +1366,10 @@ pub fn play(
     };
     video.hud.usb_route = usb_route;
     if wifi_trial {
-        menu.start_silent_rotation(true);
         video.hud.route = Some("Wi-Fi at launch | 12.5 Mbps comparison".into());
     }
-    if trial && usb_route {
-        menu.start_silent_rotation(false);
+    if !sweep && (wifi_trial || (trial && usb_route)) {
+        menu.start_silent_rotation(wifi_trial);
     }
     if usb_route {
         video.hud.route = Some("Aria Link | Direct USB".into());
@@ -1369,6 +1429,9 @@ pub fn play(
     }
     let mut background = false;
     let play = |lane: &gameplay::Lane<'_, artemis_pad::Libnx>, active: bool| -> Result<End> {
+        if active && run_sweep {
+            menu.start_display_sweep();
+        }
         loop {
             video.watch.mark(Step::Input);
             let mut lease = lane.claim();

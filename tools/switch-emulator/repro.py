@@ -30,6 +30,8 @@ HEVC = 0x100
 INTERRUPTIONS = 6
 # Offsets in FFmpeg 7.1: AVFrame.buf[0], AVFrame.hw_frames_ctx, AVBufferRef.data, AVBuffer.refcount
 FRAME_BUFFER, FRAME_POOL, DATA, COUNT = 200, 352, 8, 16
+DISPLAY_SWEEP = "display sweep, ten renderer resets"
+DISPLAY_TIMEOUT = "display sweep, interrupted reservation and timeout"
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,8 @@ CASES = {
     "alpha.23 test 8, redraw first": Policy(),
     "alpha.23 test 9, redraws across four display resets": Policy(display_only=True),
     "alpha.24, automatic redraws across resyncs": Policy(),
+    DISPLAY_SWEEP: Policy(display_only=True),
+    DISPLAY_TIMEOUT: Policy(display_only=True),
     "alpha.3, old renderer closing late": Policy(reconnect=True, late=True),
 }
 
@@ -101,6 +105,7 @@ class Client:
         self.pictures = pictures()
         self.decoder = self.pool = self.retained = self.slot = 0
         self.slots, self.imports, self.packets, self.objects = [0, 0], {}, [], []
+        self.reserved = None
         self.step, self.driver_freed = "start", False
         machine.uc.mem_map(ARGUMENTS, 0x1000)
         machine.uc.mem_write(ARGUMENTS + 0x100, b"nvtegra\0")
@@ -190,8 +195,16 @@ class Client:
         self.m.call("free", data)
         return frames
 
+    def reserve_image(self) -> None:
+        # Dequeuing an image alone must not retire a command slot or a picture.
+        assert self.reserved is None and self.pool and self.slots[self.slot]
+        self.reserved = (self.retained, self.pool, self.slots.copy())
+
     def present(self, frame: int) -> None:
         """Follow ar_video_present_nvtegra, without the GPU."""
+        if self.reserved is not None:
+            assert self.reserved == (self.retained, self.pool, self.slots)
+            self.reserved = None
         self.step = f"show a picture from decoder {self.run.decoders}"
         get = self.m.get
         pool = get(frame + FRAME_POOL)
@@ -290,11 +303,72 @@ class Client:
         for step in steps:
             step()
 
+    def display_sweep(self) -> None:
+        # Natural start, then one representative shuffle. Compress observation
+        # windows to fresh pictures between interventions. No GPU timing model.
+        arms = (
+            "reserve", "triple", "control", "drain", "redraw", "paced_start",
+            "double_reserve", "drain_redraw", "reserve", "startup_redraw", "double",
+        )
+        repeats = {"redraw": 1, "double": 2, "triple": 3, "double_reserve": 2}
+        driver, decoder = self.driver(), self.decoder
+        for index, arm in enumerate(arms):
+            if index:
+                self.interrupt()
+                assert not self.pool and not self.imports and not any(self.slots)
+            self.say(f"pass {index + 1}: {arm}")
+            fresh = 0
+            for packet in self.pictures * 2:
+                self.churn()
+                for frame in self.decode(packet):
+                    fresh += 1
+                    assert self.driver() == driver and self.decoder == decoder
+                    if arm in ("drain", "drain_redraw") and fresh in (3, 5):
+                        # Prepared the next slot, then omitted this selection.
+                        # The last submission stays pinned until its fence.
+                        self.retire(1 - self.slot)
+                        self.reserve_image()
+                        self.release("av_frame_free", frame)
+                        continue
+                    if fresh == 3:
+                        for draw in range(repeats.get(arm, 0)):
+                            self.present(self.retained)
+                            if arm == "double_reserve" and draw == 0:
+                                self.reserve_image()
+                    if (arm == "startup_redraw" and fresh == 2) or (arm == "drain_redraw" and fresh == 7):
+                        self.present(self.retained)
+                    self.present(frame)
+                    if arm == "reserve" and fresh == 3:
+                        self.reserve_image()
+            assert fresh >= 7 and self.reserved is None and self.retained
+        assert self.run.decoders == 1 and self.driver() == driver
+
+    def sweep_timeout(self) -> None:
+        # Script a disconnect after dequeue, then a fence that never retires.
+        # Only the app's own references may go away. Quarantine the renderer
+        # until process exit, with no new renderer or decoder.
+        self.reserve_image()
+        driver, pool, slots = self.driver(), self.pool, self.slots.copy()
+        self.close_decoder()
+        self.release("av_frame_free", self.retained)
+        self.retained = 0
+        self.step = "exit with quarantined renderer"
+        assert driver and self.driver() == driver and self.run.decoders == 1
+        assert self.pool == pool and self.slots == slots and self.imports
+        for ref in [pool, *slots, *self.imports.values()]:
+            if ref:
+                assert self.m.owner(self.m.get(ref) + COUNT) == "used"
+
     def play(self) -> None:
         self.fill_heap()
         self.open_decoder()
         self.show()
-        if self.run.case in ("alpha.23 test 7, redraw pair", "alpha.23 test 8, redraw first"):
+        if self.run.case == DISPLAY_TIMEOUT:
+            self.sweep_timeout()
+            return
+        if self.run.case == DISPLAY_SWEEP:
+            self.display_sweep()
+        elif self.run.case in ("alpha.23 test 7, redraw pair", "alpha.23 test 8, redraw first"):
             redraw_first = self.run.case == "alpha.23 test 8, redraw first"
             driver, index = self.driver(), 0
             for packet in self.pictures * 3:

@@ -122,6 +122,7 @@ mod ffi {
         ) -> i32;
         pub fn ar_video_mapping(frame: *const c_void, mapping: *mut Mapping) -> bool;
         pub fn ar_video_prepare(handle: *mut c_void, overlap: bool, early_post: bool) -> bool;
+        pub fn ar_video_reserve_next_image(handle: *mut c_void) -> i32;
         pub fn ar_video_pending_post(handle: *const c_void) -> bool;
         pub fn ar_video_retire_post(handle: *mut c_void) -> bool;
         pub fn ar_video_present_nvtegra(
@@ -271,6 +272,22 @@ impl Renderer {
     /// An interrupted draw can reuse the reservation until submit or close.
     pub fn prepare_frame(&mut self, overlap: bool) -> Result<(), Error> {
         self.prepare_for_selection(overlap, false)
+    }
+
+    /// Diagnostic only. On a triple-buffered display, dequeue one image
+    /// immediately after reading the last successful Present's queue reply.
+    /// The next draw still needs its ordinary preparation and stale checks.
+    pub fn reserve_next_image(&mut self) -> Result<u8, Error> {
+        if self.failed {
+            return Err(Error::Device);
+        }
+        // SAFETY: the live main-thread renderer owns the reservation and
+        // its fence until submission or close. Neither command slot changes.
+        let image = unsafe { ffi::ar_video_reserve_next_image(self.handle.as_ptr()) };
+        u8::try_from(image).map_err(|_| {
+            self.failed = true;
+            Error::Device
+        })
     }
 
     pub fn pending_post(&self) -> bool {
@@ -739,6 +756,15 @@ mod ffi {
         !FAIL.load(SeqCst)
     }
 
+    pub unsafe fn ar_video_reserve_next_image(_: *mut c_void) -> i32 {
+        assert!(OPEN.load(SeqCst));
+        if FAIL.load(SeqCst) {
+            -1
+        } else {
+            2
+        }
+    }
+
     pub unsafe fn ar_video_pending_post(_: *const c_void) -> bool {
         OPEN.load(SeqCst)
     }
@@ -871,6 +897,26 @@ mod ffi {
         assert_eq!(renderer.consumer_running_behind(), None);
         CONSUMER_BEHIND.store(false, SeqCst);
         FAIL.store(false, SeqCst);
+    }
+
+    #[test]
+    fn early_reservation_does_not_submit_and_failure_stops_the_renderer() {
+        let _session = SESSION.lock().unwrap();
+        FAIL.store(false, SeqCst);
+        let mut renderer = Renderer::open_buffered(Size::new(2, 2), false, true).unwrap();
+        assert_eq!(renderer.present_overlay(&|| false), Ok(Submission::Drawn));
+        let calls = CALLS.load(SeqCst);
+        assert_eq!(renderer.reserve_next_image(), Ok(2));
+        assert_eq!(renderer.last_image(), Some(0));
+        renderer.prepare_frame(true).unwrap();
+        assert_eq!(CALLS.load(SeqCst), calls);
+        assert_eq!(renderer.present_overlay(&|| false), Ok(Submission::Drawn));
+        FAIL.store(true, SeqCst);
+        assert_eq!(renderer.reserve_next_image(), Err(Error::Device));
+        FAIL.store(false, SeqCst);
+        assert_eq!(renderer.reserve_next_image(), Err(Error::Device));
+        assert_eq!(renderer.prepare_frame(true), Err(Error::Device));
+        assert_eq!(CALLS.load(SeqCst), calls + 1);
     }
 
     #[test]

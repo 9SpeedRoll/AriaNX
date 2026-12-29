@@ -186,6 +186,8 @@ typedef struct {
     DkShader shaders[SHADER_COUNT];
     Submission slots[SLOTS], *work;
     bool overlap_unavailable;
+    bool deferred_wait;
+    DkFence image_fence;
     unsigned last;
     int acquired, shown; // image index, -1 before the first
     unsigned images; // 2, or 3 with swap interval 0
@@ -744,7 +746,7 @@ static void composite(Video *v, Surface *target) {
 // blocking wait and immediately before the first GPU command, so an
 // interrupted draw keeps its reserved image until the next submission.
 static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *context, TraceTag tag) {
-    if (!acquire(v)) return 0;
+    if (!acquire(v, false)) return 0;
     // Acquire waits for the display pipeline when every image is in use.
     if (stale && stale(context)) return 2;
     int slot = v->acquired;
@@ -753,6 +755,7 @@ static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *co
     else bind_target(work->cmd, &v->target[slot], NULL);
     composite(v, &v->target[slot]);
     CAPTURE_OWNER(work);
+    wait_reserved_image(v);
     const uint64_t start = armGetSystemTick();
     dkQueueSubmitCommands(v->queue, dkCmdBufFinishList(work->cmd));
     dkQueueSignalFence(v->queue, &work->fence, true);
@@ -877,7 +880,7 @@ int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, co
     if (changed)
         trace_line("present_nvtegra changed v=%p pool=%p ctx=%p", v, v->pool, frame->hw_frames_ctx->data);
     // Pool changes invalidate shared imports. Unprepared draws still need a full drain.
-    if (changed || v->acquired < 0) {
+    if (changed || !prepared_for_submission(v)) {
         if (!retire(v)) {
             trace_line("present_nvtegra retire failed v=%p", v);
             return -1;

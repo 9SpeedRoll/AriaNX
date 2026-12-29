@@ -20,6 +20,8 @@ pub(crate) struct Search {
     pub(crate) silent: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) wifi_redraw: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sweep: Option<sweep::Sweep>,
     pub(crate) offset_us: Option<u32>,
     pub(crate) vsync_tick: u64,
     pub(crate) startup_gpu: Vec<[i64; 20]>,
@@ -78,6 +80,7 @@ impl Search {
                 .unwrap_or_default()
                 .as_millis() as u64,
             attempt: 1,
+            sweep: None,
             wifi_redraw: None,
             rotation: false,
             silent: false,
@@ -88,6 +91,18 @@ impl Search {
         }
     }
     fn next(&self) -> Option<Self> {
+        if self.sweep.is_some() {
+            let attempt = self.attempt + 1;
+            return Some(Self {
+                id: self.id,
+                attempt,
+                rotation: true,
+                silent: true,
+                sweep: Some(sweep::Sweep::pass(self.id, attempt)?),
+                transition: Vec::with_capacity(6),
+                ..Self::first()
+            });
+        }
         if self.wifi_redraw.is_some() {
             if self.attempt >= 5 {
                 return None;
@@ -102,6 +117,7 @@ impl Search {
                 rotation: true,
                 silent: true,
                 wifi_redraw: Some(redraw),
+                sweep: None,
                 offset_us: None,
                 vsync_tick: 0,
                 startup_gpu: Vec::new(),
@@ -109,6 +125,7 @@ impl Search {
             });
         }
         (!self.rotation && self.attempt < SEARCH_RUNS).then(|| Self {
+            sweep: None,
             wifi_redraw: None,
             rotation: false,
             silent: false,
@@ -146,6 +163,9 @@ struct Run {
 impl Comparison {
     fn duration(&self) -> u64 {
         if let Some(s) = &self.search {
+            if let Some(sweep) = &s.sweep {
+                return sweep.duration_ms();
+            }
             if s.wifi_redraw.is_some() {
                 return 25_000;
             }
@@ -298,6 +318,35 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         search.silent = true;
         search.wifi_redraw = wifi.then_some(true);
         self.start_search(search);
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn start_display_sweep(&mut self) {
+        let mut search = Search::first();
+        search.rotation = true;
+        search.silent = true;
+        search.sweep = sweep::Sweep::pass(search.id, 1);
+        self.start_search(search);
+    }
+
+    // During warmup we own startup interventions here. The probe receives a
+    // snapshot when recording starts and owns all subsequent measurements.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn display_sweep(&mut self) -> Option<&mut sweep::Sweep> {
+        let c = self.comparison.as_mut()?;
+        if c.benchmark.running() {
+            c.trace
+                .drain
+                .as_mut()?
+                .probe
+                .as_mut()?
+                .search
+                .as_mut()?
+                .sweep
+                .as_mut()
+        } else {
+            c.search.as_mut()?.sweep.as_mut()
+        }
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
@@ -759,7 +808,9 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
     } else {
         ("pacing", CAPTURE)
     };
-    let path = if let Some(s) = search.filter(|s| s.wifi_redraw.is_some()) {
+    let path = if let Some(s) = search.filter(|s| s.sweep.is_some()) {
+        dir.join(format!("display_sweep_{}_{}_{stamp}.json", s.id, s.attempt))
+    } else if let Some(s) = search.filter(|s| s.wifi_redraw.is_some()) {
         dir.join(format!("wifi_rotation_{}_{}_{stamp}.json", s.id, s.attempt))
     } else if search.is_some_and(|s| s.rotation) {
         dir.join(format!("rotation_{stamp}.json"))

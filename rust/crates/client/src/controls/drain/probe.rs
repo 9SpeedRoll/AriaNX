@@ -87,6 +87,12 @@ impl Probe {
             .any(|e| e.action == "drain" && e.completed)
     }
     pub(crate) fn rotation_clock(&mut self, ms: u64) {
+        if self.search.as_ref().is_some_and(|s| s.sweep.is_some()) {
+            if !matches!(self.state.stage, Stage::Done) {
+                self.phase = "Display sweep";
+            }
+            return;
+        }
         if self.search.as_ref().is_some_and(|s| s.rotation)
             && !matches!(self.state.stage, Stage::Done)
         {
@@ -112,6 +118,9 @@ impl Probe {
             && self.phase == "Fast start"
     }
     pub(crate) fn can_continue(&self) -> bool {
+        if self.search.as_ref().is_some_and(|s| s.sweep.is_some()) {
+            return matches!(self.phase, "Display sweep" | "Stream changed");
+        }
         if self
             .search
             .as_ref()
@@ -150,7 +159,9 @@ impl Probe {
         if matches!(s.stage, Stage::Done) {
             return;
         }
-        if self.search.as_ref().is_some_and(|s| s.rotation) {
+        if let Some(sweep) = self.search.as_mut().and_then(|s| s.sweep.as_mut()) {
+            sweep.observe(r);
+        } else if self.search.as_ref().is_some_and(|s| s.rotation) {
             if r[2] == 8
                 && self
                     .stimuli
@@ -255,6 +266,17 @@ impl Probe {
     pub(crate) fn choose(&mut self, shown: &[[i64; 9]], c: super::Candidate) -> bool {
         use Stage::*;
         if matches!(self.state.stage, Done) {
+            return false;
+        }
+        if let Some(sweep) = self.search.as_mut().and_then(|s| s.sweep.as_mut()) {
+            let s = &mut self.state;
+            let lag =
+                (s.samples >= 12 && (1..=24).contains(&(c.frame - s.latest))).then_some(s.lag);
+            if sweep.choose(shown, c, lag) {
+                s.after = c.frame;
+                s.samples = 0;
+                return true;
+            }
             return false;
         }
         if self.search.as_ref().is_some_and(|s| s.rotation) {
@@ -365,6 +387,10 @@ impl Probe {
     }
 
     pub(crate) fn omitted(&mut self, acquire: u64, fence: u64) {
+        if let Some(sweep) = self.search.as_mut().and_then(|s| s.sweep.as_mut()) {
+            sweep.omitted(acquire, fence);
+            return;
+        }
         if let Some(e) = self.stimuli.last_mut() {
             e.preparation_us = Some([acquire, fence]);
             return;
