@@ -50,15 +50,15 @@ pub(super) fn pipeline(
     history: &super::fresh::History,
     ceiling: u64,
     colors: &[(&str, Color)],
+    base: usize,
 ) {
     use super::fresh::WINDOW;
     const LEFT: usize = 640;
     const WIDTH: usize = 576;
-    const BASE: usize = 649;
-    const HEIGHT: usize = 100;
+    let height = base - 549;
     let scale = frame.mode().dimensions().0 as f32 / 1280.;
-    frame.fill_rect([LEFT, BASE - HEIGHT, WIDTH, HEIGHT], [20, 19, 32, 255]);
-    for y in [BASE - HEIGHT, BASE - HEIGHT / 2, BASE] {
+    frame.fill_rect([LEFT, base - height, WIDTH, height], [20, 19, 32, 255]);
+    for y in [base - height, base - height / 2, base] {
         frame.fill_rect([LEFT, y, WIDTH, 1], RULE);
     }
     let frames = history.pipeline_samples();
@@ -72,9 +72,9 @@ pub(super) fn pipeline(
         };
         let x = LEFT + (start + index) * WIDTH / WINDOW;
         let end = LEFT + (start + index + 1) * WIDTH / WINDOW;
-        let y = |us: u64| BASE as f32 - HEIGHT as f32 * (us as f32 / top).min(1.);
+        let y = |us: u64| base as f32 - height as f32 * (us as f32 / top).min(1.);
         let mut sum = 0;
-        let mut bottom = BASE;
+        let mut bottom = base;
         for (&us, &(_, color)) in parts.iter().zip(&colors[3..]) {
             sum += u64::from(us);
             let edge = y(sum).round() as usize;

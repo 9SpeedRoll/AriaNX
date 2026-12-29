@@ -3,6 +3,17 @@ use artemis_playback::telemetry::Transport;
 use std::{collections::VecDeque, time::Duration};
 
 pub(super) const WINDOW: usize = 240;
+// Inspired by Nightjar's DisplayedIntervals. We measure fresh owner returns,
+// not panel scanout. Keep the longer interval history separate from the plot.
+const GAPS: usize = 600;
+
+pub(super) struct GapStats {
+    pub count: usize,
+    pub p99: f64,
+    pub max: u64,
+    pub hitches: usize,
+    pub threshold: u64,
+}
 
 // Durations in path order. None means unavailable, including zero host reports.
 // A reported RTT of zero, by contrast, is a valid sample.
@@ -38,6 +49,8 @@ pub(super) struct History {
     /// The last estimates that existed. A still screen sends frames without host
     /// timing, and the reading should not vanish with them.
     estimates: VecDeque<u64>,
+    gaps: VecDeque<u64>,
+    scratch: Vec<u64>,
     last: Option<Duration>,
 }
 
@@ -46,6 +59,8 @@ impl Default for History {
         Self {
             frames: VecDeque::with_capacity(WINDOW),
             estimates: VecDeque::with_capacity(WINDOW),
+            gaps: VecDeque::with_capacity(GAPS),
+            scratch: Vec::with_capacity(GAPS),
             last: None,
         }
     }
@@ -58,6 +73,7 @@ impl Hud {
     pub(crate) fn diagnostic_boundary(&mut self) {
         self.fresh.frames.clear();
         self.fresh.estimates.clear();
+        self.fresh.gaps.clear();
         self.fresh.last = None;
     }
 
@@ -72,7 +88,14 @@ impl Hud {
         marks: [Duration; 3],
     ) {
         let h = &mut self.fresh;
-        let gap = h.last.replace(at).and_then(|p| at.checked_sub(p)).map(us);
+        // Match the exported integer timestamps even at a hitch boundary.
+        let gap = h.last.replace(at).and_then(|p| us(at).checked_sub(us(p)));
+        if let Some(gap) = gap {
+            if h.gaps.len() == GAPS {
+                h.gaps.pop_front();
+            }
+            h.gaps.push_back(gap);
+        }
         let pipeline = unit.and_then(|u| at.checked_sub(u.submitted)).map(us);
         // Estimate host processing + symmetric transit + reassembly + client.
         // Transport timestamps share a clock only with each other. Input,
@@ -153,6 +176,26 @@ fn stats(values: &mut [u64], max: bool) -> String {
 }
 
 impl History {
+    // Only on a visible dashboard refresh. Interpolate the same two ranks
+    // as benchmark::Distribution, with fixed storage and no per-frame sort.
+    pub(super) fn gap_stats(&mut self, fps: i32) -> Option<GapStats> {
+        let count = self.gaps.len();
+        let rank = 99 * count.checked_sub(1)?;
+        let threshold = 1_500_000 / fps.clamp(1, 60) as u64;
+        self.scratch.clear();
+        self.scratch.extend(self.gaps.iter().copied());
+        let (_, lo, above) = self.scratch.select_nth_unstable(rank / 100);
+        let hi = above.iter().min().copied().unwrap_or(*lo);
+        let p99 = *lo as f64 + (hi - *lo) as f64 * (rank % 100) as f64 / 100.;
+        Some(GapStats {
+            count,
+            p99,
+            max: *self.gaps.iter().max()?,
+            hitches: self.gaps.iter().filter(|&&g| g > threshold).count(),
+            threshold,
+        })
+    }
+
     // Reuse commit samples. The compact view needs no copies or sorting.
     pub(super) fn gpu_peaks(&self, count: usize) -> [u64; 2] {
         self.frames
@@ -297,6 +340,38 @@ mod tests {
         }
         assert_eq!(hud.fresh.pipeline_ceiling(), 10);
         assert!(ceiling_ms(510_001) > 510);
+    }
+
+    #[test]
+    fn raw_gaps_keep_freezes_beyond_the_graph_and_match_benchmark_percentiles() {
+        let mut hud = Hud::default();
+        let mut at = Duration::from_nanos(999);
+        let push = |h: &mut Hud, t| h.fresh(t, None, None, [0; 3], [t; 3]);
+        push(&mut hud, at);
+        assert!(hud.fresh.gap_stats(60).is_none());
+        let mut gaps = vec![16_667_u64; 600];
+        gaps[..8].copy_from_slice(&[
+            501_123, 60_000, 50_000, 40_000, 33_333, 30_000, 25_001, 25_000,
+        ]);
+        for &gap in &gaps {
+            at += Duration::from_micros(gap);
+            push(&mut hud, at);
+        }
+        let reference = artemis_benchmark::Distribution::summarize(gaps.iter().map(|&v| v as f64));
+        let s = hud.fresh.gap_stats(60).unwrap();
+        assert_eq!((s.count, s.max, s.hitches), (600, 501_123, 7));
+        assert!((s.p99 - reference.p99).abs() < 0.000001);
+        assert_eq!(hud.fresh.gap_stats(30).unwrap().hitches, 2);
+        assert_eq!(hud.fresh.frames.len(), 240);
+        at += Duration::from_micros(16_667);
+        push(&mut hud, at);
+        let s = hud.fresh.gap_stats(60).unwrap();
+        assert_eq!((s.count, s.max, s.hitches), (600, 60_000, 6));
+        hud.diagnostic_boundary();
+        push(&mut hud, at);
+        assert!(hud.fresh.gap_stats(60).is_none());
+        push(&mut hud, at + Duration::from_nanos(25_000_001));
+        assert_eq!(hud.fresh.gap_stats(60).unwrap().max, 25_001);
     }
 
     #[test]

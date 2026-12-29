@@ -1008,7 +1008,9 @@ impl Hud {
             .draw(f, [759, 521, 308], &self.gpu_caption.1, 14, MUTED, false);
         self.labels
             .draw(f, [596, 544, 40], &ceiling.to_string(), 14, MUTED, true);
-        self.labels.draw(f, [596, 639, 40], "0", 14, MUTED, true);
+        let base = if self.cpu_line.is_some() { 626 } else { 649 };
+        self.labels
+            .draw(f, [596, base - 10, 40], "0", 14, MUTED, true);
         self.labels.draw(
             f,
             [1050, 516, 166],
@@ -1017,7 +1019,35 @@ impl Hud {
             WHITE,
             true,
         );
-        graph::pipeline(f, &self.fresh, ceiling, &Self::STAGES);
+        graph::pipeline(f, &self.fresh, ceiling, &Self::STAGES, base);
+        let y = base + 6;
+        if let Some(s) = self.fresh.gap_stats(self.target_fps) {
+            let threshold = s.threshold as f64 / 1000.;
+            let ms = |us: f64| {
+                if us < 1_000_000. {
+                    format!("{:.2} ms", us / 1000.)
+                } else {
+                    format!("{:.2} s", us / 1_000_000.)
+                }
+            };
+            for (x, width, label, color) in [
+                (596, 150, format!("Frame gaps · {}", s.count), MUTED),
+                (751, 139, format!("p99 {}", ms(s.p99)), WHITE),
+                (896, 142, format!("Max {}", ms(s.max as f64)), WHITE),
+                (
+                    1042,
+                    174,
+                    format!("Hitches >{threshold} ms · {}", s.hitches),
+                    if s.hitches == 0 { GREEN } else { PINK },
+                ),
+            ] {
+                self.labels
+                    .draw(f, [x, y, width], &label, 16, color, x == 1042);
+            }
+        } else {
+            self.labels
+                .draw(f, [596, y, 620], "Frame gaps · –", 16, MUTED, false);
+        }
         if let Some(line) = &self.cpu_line {
             self.labels.draw(f, [596, 658, 620], line, 17, WHITE, false);
         }
