@@ -42,6 +42,15 @@ const GRAPHICS_COLUMNS: [&str; 15] = [
 
 #[derive(Default)]
 pub(super) struct Session {
+    #[cfg(any(
+        test,
+        all(
+            target_os = "horizon",
+            feature = "switch-media",
+            feature = "switch-display-sweep"
+        )
+    ))]
+    extreme_control: Option<bool>,
     pub active: Option<Trace>,
     pub frozen: Option<(Arc<Trace>, bench::Report)>,
     display: Option<Display>,
@@ -81,6 +90,15 @@ struct Mode {
 
 #[derive(Default)]
 pub(super) struct Trace {
+    #[cfg(any(
+        test,
+        all(
+            target_os = "horizon",
+            feature = "switch-media",
+            feature = "switch-display-sweep"
+        )
+    ))]
+    extreme: Option<Box<crate::presentation_delay::ReserveTrial>>,
     pub drain: Option<drain::Trial>,
     pub network: network::Capture,
     pub decoded: bench::DecodeTrace,
@@ -318,6 +336,16 @@ impl Trace {
         )?;
         #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
         if let Some((stats, history)) = &self.delay_evidence {
+            // Manual trials belong to this recording. Never leave their
+            // assignment in the renderer history for a later benchmark.
+            #[cfg(any(test, feature = "switch-display-sweep"))]
+            let history = if let Some(trial) = &self.extreme {
+                let mut snapshot = *history;
+                snapshot.reservation_trial = Some(trial.report());
+                snapshot
+            } else {
+                *history
+            };
             write_fields(
                 file,
                 serde_json::json!({
@@ -369,14 +397,33 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         if self.model.benchmark.running() {
             if self.capture.active.is_none() {
                 self.capture.frozen = None;
-                self.capture.active = Some(Trace::start(
+                let trace = Trace::start(
                     &self.capture,
                     self.live().profile.pacing_preset(),
                     now,
                     MANUAL_ROWS,
                     MANUAL_ROWS,
                     None,
-                ));
+                );
+                self.capture.active = Some(trace);
+                #[cfg(any(
+                    test,
+                    all(
+                        target_os = "horizon",
+                        feature = "switch-media",
+                        feature = "switch-display-sweep"
+                    )
+                ))]
+                if let (Some(trace), Some(control)) = (
+                    &mut self.capture.active,
+                    self.capture.extreme_control.take(),
+                ) {
+                    // A second recording on this stream is passive. A comparison
+                    // uses its own Trace and never takes this assignment.
+                    trace.extreme = Some(Box::new(
+                        crate::presentation_delay::ReserveTrial::manual(control),
+                    ));
+                }
             }
         } else if let Some(mut trace) = self.capture.active.take() {
             trace.stop(now);
@@ -431,6 +478,55 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             trace.last_fifo_count = 0;
             trace.mode(preset, Some(display));
         }
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    #[cfg(any(test, feature = "switch-display-sweep"))]
+    pub(crate) fn arm_extreme(&mut self, control: bool) {
+        self.capture.extreme_control = Some(control);
+    }
+
+    #[cfg(any(
+        test,
+        all(
+            target_os = "horizon",
+            feature = "switch-media",
+            feature = "switch-display-sweep"
+        )
+    ))]
+    pub(crate) fn extreme_trial(&mut self) -> Option<&mut crate::presentation_delay::ReserveTrial> {
+        let t = self.active_trace()?;
+        let trial = t.extreme.as_deref_mut()?;
+        if t.mixed
+            || t.modes.len() != 1
+            || !matches!(
+                t.last_mode,
+                Some((
+                    PacingPreset::Extreme,
+                    Some(Display {
+                        operation_mode: "handheld",
+                        source_size: [1280, 720],
+                        output_size: [1280, 720],
+                        triple_buffer: true,
+                        swap_interval: 0,
+                        ..
+                    })
+                ))
+            )
+        {
+            trial.stop("capture_changed");
+        } else if !t.network.available
+            || t.network.dropped != 0
+            || t.modes_dropped != 0
+            || t.gpu_fifo_dropped != 0
+            || t.gpu_dropped != 0
+            || t.presented_dropped != 0
+            || t.decoded.dropped != 0
+            || t.omissions_dropped != 0
+        {
+            trial.stop("trace_loss");
+        }
+        Some(trial)
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
@@ -502,6 +598,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn capture_gpu(&mut self, row: [i64; 20]) -> Option<crate::phase::Message> {
         let trace = self.active_trace()?;
+        #[cfg(any(test, feature = "switch-display-sweep"))]
+        if let Some(trial) = &mut trace.extreme {
+            trial.row(&row);
+        }
         // The native FIFO exports the same cumulative count on each row.
         let dropped = row[19].max(0) as u64;
         trace.gpu_fifo_dropped += dropped.saturating_sub(trace.last_fifo_count);

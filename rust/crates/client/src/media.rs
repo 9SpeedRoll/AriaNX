@@ -108,6 +108,8 @@ struct Video {
     reservation: Option<Box<crate::presentation_delay::ReserveTrial>>,
     #[cfg(feature = "switch-display-sweep")]
     reservation_control: bool,
+    #[cfg(feature = "switch-display-sweep")]
+    extreme_recovery: bool,
     /// Only with triple buffering. See image_rotation.rs.
     images: Option<ImageRotation>,
     awaiting_fresh: bool,
@@ -1030,12 +1032,11 @@ impl Video {
             None
         };
         #[cfg(feature = "switch-display-sweep")]
-        if let Some(trial) = self
-            .reservation
-            .as_mut()
-            .filter(|_| trace.is_some() && recording)
+        if trace.is_some()
+            && ((recording && self.reservation.is_some()) || (self.extreme_recovery && !drain))
         {
-            let clean_capture = menu.recovery_trace_clean();
+            let manual = self.extreme_recovery;
+            let clean_capture = manual || menu.recovery_trace_clean();
             let profile = &menu.live().profile;
             let failed_verification = self
                 .delay
@@ -1047,47 +1048,54 @@ impl Video {
                 && self.triple_buffer
                 && profile.fps == 60
                 && DisplayRecovery::matched_rate(profile.fps, profile.refresh_rate_x100())
-                && pacing == Pacing::LowLatency
-                && profile.bitrate_kbps == 12_500
+                && if manual {
+                    pacing == Pacing::Extreme && profile.bitrate_kbps == 11_000
+                } else {
+                    pacing == Pacing::LowLatency && profile.bitrate_kbps == 12_500
+                }
                 && !menu.visible()
                 && self
                     .retained
                     .as_ref()
                     .is_some_and(|old| old.generation == generation);
-            let clean = valid
-                && input_lent
-                && input_due.is_none()
-                && !dirty
-                && !hud_dirty
-                && upload_pixels.is_none()
-                && !wake_image
-                && !legacy_redraw
-                && prepared
-                && reply == Some(false)
-                && self.player.can_redraw(&next);
-            let point = crate::presentation_delay::ReturnTrial {
-                id: next.decoded.transport.map_or(-1, |unit| unit.number),
-                selected: next.selected.as_micros() as u64,
-                shown: at.as_micros() as u64,
-                assembly: next.decoded.timing.network_complete.as_micros() as u64,
-                image: display.last_image().unwrap_or(255),
-                generation,
-                valid,
-                clean,
-                failed_verification,
+            let input = !input_lent || input_due.is_some();
+            let overlay = dirty || hud_dirty || upload_pixels.is_some() || menu.visible();
+            let preparation = !prepared || wake_image || legacy_redraw;
+            let queue = reply != Some(false) || !self.player.can_redraw(&next);
+            let trial = if manual {
+                menu.extreme_trial()
+            } else {
+                self.reservation.as_deref_mut()
             };
-            let act = trial
-                .fresh(point, || display.trial_ready())
-                .map_err(|_| "Display trial readiness failed")?;
-            if act && connection.can_present() && self.player.is_current_generation(generation) {
-                let image = display
-                    .reserve_next_image()
-                    .map_err(|_| "Display trial reservation failed")?;
-                trial.reserved(image);
-            }
-            self.reservation_control = trial.next_control();
-            if let Some(delay) = &mut self.delay {
-                delay.evidence.reservation_trial = Some(trial.report());
+            if let Some(trial) = trial {
+                let point = crate::presentation_delay::ReturnTrial {
+                    id: next.decoded.transport.map_or(-1, |unit| unit.number),
+                    selected: next.selected.as_micros() as u64,
+                    shown: at.as_micros() as u64,
+                    assembly: next.decoded.timing.network_complete.as_micros() as u64,
+                    image: display.last_image().unwrap_or(255),
+                    generation,
+                    valid,
+                    clean: valid && !input && !overlay && !preparation && !queue,
+                    failed_verification,
+                };
+                trial.blocked(point.shown, input, overlay, preparation, queue);
+                let act = trial
+                    .fresh(point, || display.trial_ready())
+                    .map_err(|_| "Display trial readiness failed")?;
+                if act && connection.can_present() && self.player.is_current_generation(generation)
+                {
+                    let image = display
+                        .reserve_next_image()
+                        .map_err(|_| "Display trial reservation failed")?;
+                    trial.reserved(image);
+                }
+                if !manual {
+                    self.reservation_control = trial.next_control();
+                    if let Some(delay) = &mut self.delay {
+                        delay.evidence.reservation_trial = Some(trial.report());
+                    }
+                }
             }
         }
         // Read the cached reply before reserving. Reserve only an image:
@@ -1408,11 +1416,26 @@ pub fn play(
     // The temporary bitrate belongs to this stream only. Keep the saved
     // profile and its identity intact. USB, input-only and scripted runs
     // never participate in the wireless comparison.
+    let extreme = cfg!(feature = "switch-display-sweep") && choice == Launch::ExtremeRecovery;
+    if extreme {
+        if testing || input_only || usb_route || mode() != Mode::Handheld
+            || !cfg!(feature = "switch-gpu-overlap")
+            // SAFETY: libnx services are active. No handles escape the call.
+            || !unsafe { aria_wifi_at_launch() }
+        {
+            return Err("Extreme recovery requires handheld Wi-Fi and GPU overlap".into());
+        }
+        if !library.settings.global.auto_display_queue_recovery {
+            return Err("Enable automatic display queue recovery for this test".into());
+        }
+    }
     let sweep = cfg!(feature = "switch-display-sweep")
+        && !extreme
         && choice != Launch::Normal
         && profile.dimensions(1280, 720) == (1280, 720)
         && DisplayRecovery::matched_rate(profile.fps, profile.refresh_rate_x100());
     let trial = (sweep || option_env!("ARTEMIS_ROTATION_TRIAL") == Some("1"))
+        && !extreme
         && !testing
         && !input_only
         && profile.fps == 60
@@ -1435,9 +1458,9 @@ pub fn play(
     if sweep && !run_sweep {
         return Err("Display tests require Wi-Fi or direct Aria Link USB".into());
     }
-    let triple_buffer = run_sweep || !library.settings.global.disable_triple_buffer;
+    let triple_buffer = run_sweep || extreme || !library.settings.global.disable_triple_buffer;
     let hz = match library.settings.global.input_poll_hz {
-        0 if run_sweep => 250,
+        0 if run_sweep || extreme => 250,
         hz => hz,
     };
     let mut pads = PlayingInput::open(&library.settings, &profile)?;
@@ -1446,7 +1469,11 @@ pub fn play(
     }
     // The requested HUD belongs to this launch only. Keep the FPS badge
     // adjacent to progress so the cropped upload stays small at both sizes.
-    let mut menu = if run_sweep && choice.repeat() {
+    let mut menu = if extreme {
+        let mut temporary = library.settings.clone();
+        temporary.global.show_performance_tab = true;
+        StreamMenu::from_preferences(&temporary, preferences, host)
+    } else if run_sweep && choice.repeat() {
         let mut temporary = library.settings.clone();
         temporary.show_fps = true;
         temporary.fps_position = Some(1);
@@ -1455,6 +1482,10 @@ pub fn play(
     } else {
         StreamMenu::from_preferences(&library.settings, preferences, host)
     };
+    #[cfg(feature = "switch-display-sweep")]
+    if extreme {
+        menu.arm_extreme(Launch::extreme_control()?);
+    }
     menu.set_initial_rotation(pads.transform.rotation);
     let mut virtual_controls =
         crate::virtual_controls::VirtualControls::load(library.home(), input_only);
@@ -1615,6 +1646,7 @@ pub fn play(
     let detect_delay = !input_only
         && triple_buffer
         && (recovery_test
+            || extreme
             || (choice == Launch::Normal
                 && !testing
                 && !trial
@@ -1639,6 +1671,8 @@ pub fn play(
         reservation: None,
         #[cfg(feature = "switch-display-sweep")]
         reservation_control: false,
+        #[cfg(feature = "switch-display-sweep")]
+        extreme_recovery: extreme,
         delay: detect_delay
             .then(|| PresentationDelay::new(profile.fps, profile.refresh_rate_x100())),
         startup: Vec::new(),

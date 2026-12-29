@@ -1827,6 +1827,75 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
 }
 
 #[test]
+fn extreme_reservation_is_scoped_to_the_first_opted_in_benchmark() {
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    sweep::Launch::ExtremeRecovery.apply(&mut settings.stream);
+    for arm in [None, Some(true), Some(false)] {
+        let mut r = Rig::new(settings.clone());
+        let size = Size::new(1280, 720);
+        r.menu.renderer_opened(true, false, size, size);
+        if let Some(control) = arm {
+            r.menu.arm_extreme(control);
+        }
+        assert!(r.menu.extreme_trial().is_none());
+        r.open();
+        r.menu.model.select_tab(Page::Performance);
+        for round in 0..2 {
+            r.activate(Action::StartBenchmark);
+            assert_eq!(r.menu.trace_pump(), Some(true));
+            let assigned = arm.is_some() && round == 0;
+            assert_eq!(r.menu.extreme_trial().is_some(), assigned);
+            if assigned {
+                let trial = r.menu.extreme_trial().unwrap();
+                let meta = serde_json::to_value(trial.report()).unwrap();
+                assert_eq!(meta["status"], "waiting_for_failed_verification");
+                assert_eq!(
+                    meta["mode"],
+                    if arm.unwrap() {
+                        "phase_control"
+                    } else {
+                        "phase_reserve"
+                    }
+                );
+                if arm == Some(true) {
+                    let mut row = [0; 20];
+                    row[19] = 1;
+                    r.menu.capture_gpu(row);
+                } else {
+                    r.menu
+                        .renderer_opened(true, true, size, Size::new(1920, 1080));
+                }
+                let _ = r.menu.extreme_trial();
+            }
+            let delay = crate::presentation_delay::PresentationDelay::new(60, 6000);
+            r.menu.capture_delay_evidence(&delay);
+            r.activate(Action::StopBenchmark);
+            let (trace, report) = r.menu.capture.frozen.as_ref().unwrap();
+            let mut json = br#"{"test":true"#.to_vec();
+            trace.write_run(&mut json, report).unwrap();
+            json.push(b'}');
+            let data: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            let trial = &data["gpu_recovery"]["renderer_history"]["reservation_trial"];
+            if assigned {
+                assert_eq!(
+                    trial["status"],
+                    if arm == Some(true) {
+                        "trace_loss"
+                    } else {
+                        "capture_changed"
+                    }
+                );
+                assert_eq!(trial["window_us"], 165_000_000);
+            } else {
+                assert!(trial.is_null());
+            }
+            r.activate(Action::ResetBenchmark);
+        }
+    }
+}
+
+#[test]
 fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
     use artemis_settings::PacingPreset;
     let mut settings = Settings::default();

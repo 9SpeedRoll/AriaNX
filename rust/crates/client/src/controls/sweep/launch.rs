@@ -5,7 +5,7 @@ use artemis_display::{Page, Row};
 #[cfg(any(test, feature = "switch-display-sweep"))]
 use artemis_settings::{AspectRatio, PacingPreset, Profile, VideoCodec};
 
-// Retain earlier diagnostic banks for replay and tests while the picker exposes only Test 17.
+// Keep previous banks available to replay tests.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Launch {
@@ -14,6 +14,7 @@ pub(crate) enum Launch {
     Requested,
     RequestedResume(u8),
     RecoveryReference,
+    ExtremeRecovery,
     Recovery40,
     Starts40,
     StartsReference,
@@ -25,13 +26,30 @@ pub(crate) enum Launch {
 }
 
 impl Launch {
+    // Randomize the first stream of each pair, then use the opposite arm on
+    // the next Extreme launch in this app. No lock or RNG in the frame loop.
     #[cfg(any(test, feature = "switch-display-sweep"))]
-    pub(crate) const ITEMS: [Self; 2] = [Self::RecoveryReference, Self::Normal];
+    pub(crate) fn extreme_control() -> Result<bool, &'static str> {
+        static NEXT: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+        let mut next = NEXT.lock().map_err(|_| "Cannot select recovery arm")?;
+        if let Some(control) = next.take() {
+            return Ok(control);
+        }
+        let mut byte = [0];
+        getrandom::fill(&mut byte).map_err(|_| "Cannot randomize recovery arm")?;
+        let control = byte[0] & 1 == 1;
+        *next = Some(!control);
+        Ok(control)
+    }
+
+    #[cfg(any(test, feature = "switch-display-sweep"))]
+    pub(crate) const ITEMS: [Self; 3] =
+        [Self::RecoveryReference, Self::ExtremeRecovery, Self::Normal];
 
     #[cfg(any(test, feature = "switch-display-sweep"))]
     pub(crate) fn page() -> Page {
         let mut page = Page::rows(
-            "Display diagnostics  ·  Test 17",
+            "Display diagnostics",
             Self::ITEMS.map(|mode| {
                 let (label, detail) = match mode {
                     Self::Check | Self::CheckResume => (
@@ -45,6 +63,10 @@ impl Launch {
                     Self::RecoveryReference => (
                         "Test recovery  ·  12.5 Mbps",
                         "Old redraw off  ·  20 starts  ·  15s each, 60s if delayed",
+                    ),
+                    Self::ExtremeRecovery => (
+                        "Extreme recovery  ·  11 Mbps",
+                        "Random A/B  ·  Start a 4 min benchmark in Performance",
                     ),
                     Self::Recovery40 => (
                         "Test recovery  ·  40 Mbps",
@@ -82,6 +104,7 @@ impl Launch {
                 Some("20 renderer starts")
             }
             Self::RecoveryReference => Some("Recovery at 12.5 Mbps"),
+            Self::ExtremeRecovery => Some("Extreme recovery at 11 Mbps"),
             Self::Recovery40 => Some("Recovery at 40 Mbps"),
             Self::Extended => Some("Full sweep"),
             Self::Reproduce => Some("40 Mbps capture"),
@@ -171,12 +194,19 @@ impl Launch {
         p.custom_resolution_enabled = false;
         p.fps = 60;
         p.client_refresh_rate_x100 = 6000;
-        p.set_pacing_preset(PacingPreset::LowLatency);
-        if self.passive() {
+        let extreme = self == Self::ExtremeRecovery;
+        p.set_pacing_preset(if extreme {
+            PacingPreset::Extreme
+        } else {
+            PacingPreset::LowLatency
+        });
+        if self.passive() || extreme {
             p.request_hdr = false;
             p.use_hw_decoding = true;
             p.video_codec = VideoCodec::H265;
-            p.bitrate_kbps = if matches!(
+            p.bitrate_kbps = if extreme {
+                11_000
+            } else if matches!(
                 self,
                 Self::Reproduce
                     | Self::Starts40
@@ -199,18 +229,48 @@ mod tests {
     use artemis_host_ui::keys::{A, B, DOWN};
 
     #[test]
-    fn test_17_picker_offers_only_reference_recovery_and_normal_play() {
+    fn consecutive_extreme_launches_get_opposite_arms() {
+        for _ in 0..8 {
+            assert_ne!(
+                Launch::extreme_control().unwrap(),
+                Launch::extreme_control().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn sweep_keeps_normal_play_separate_from_both_experiments() {
         let mut page = Launch::page();
-        assert_eq!(page.title, "Display diagnostics  ·  Test 17");
-        assert_eq!(Launch::ITEMS, [Launch::RecoveryReference, Launch::Normal]);
-        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.title, "Display diagnostics");
+        assert_eq!(
+            Launch::ITEMS,
+            [
+                Launch::RecoveryReference,
+                Launch::ExtremeRecovery,
+                Launch::Normal
+            ]
+        );
+        assert_eq!(page.rows.len(), 3);
         assert_eq!(page.rows[0].label, "Test recovery  ·  12.5 Mbps");
         assert!(page.rows[0].detail.contains("Old redraw off"));
         assert_eq!(page.buttons(A), Some(Action::Activate(0)));
         assert_eq!(page.buttons(DOWN), Some(Action::Focus(1)));
-        assert_eq!(page.rows[1].label, "Play normally");
+        assert_eq!(page.rows[1].label, "Extreme recovery  ·  11 Mbps");
         assert_eq!(page.buttons(A), Some(Action::Activate(1)));
+        assert_eq!(page.buttons(DOWN), Some(Action::Focus(2)));
+        assert_eq!(page.rows[2].label, "Play normally");
+        assert_eq!(page.buttons(A), Some(Action::Activate(2)));
         assert_eq!(page.buttons(B), Some(Action::Back));
+        let choice = Launch::ExtremeRecovery;
+        assert!(!choice.passive() && !choice.repeat() && !choice.recovery_test());
+        let mut profile = Profile::default();
+        choice.apply(&mut profile);
+        assert_eq!(profile.pacing_preset(), PacingPreset::Extreme);
+        assert_eq!(profile.bitrate_kbps, 11_000);
+        assert_eq!(profile.dimensions(1920, 1080), (1280, 720));
+        assert_eq!((profile.fps, profile.refresh_rate_x100()), (60, 6000));
+        assert!(profile.use_hw_decoding && !profile.request_hdr);
+        assert_eq!(profile.video_codec, VideoCodec::H265);
     }
 
     #[test]
