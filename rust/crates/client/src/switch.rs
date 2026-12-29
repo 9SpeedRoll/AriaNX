@@ -363,29 +363,45 @@ use crate::controls::sweep::Launch;
 // session. Keep polling the applet and allow B to cancel the second launch.
 #[cfg(feature = "switch-media")]
 fn resume_wait(ui: &mut Console) -> std::result::Result<(), bool> {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     if !unsafe { artemis_console_ready() } {
         return Err(false);
     }
+    // Test 7 aborted in libnx's console drawChar on the first countdown
+    // write. Use the same exclusive window as the browser between streams.
+    let mut window = Window::open();
+    if window.0.is_none() {
+        return Err(false);
+    }
+    let theme = ui.library_mut().settings.global.theme;
     let start = Instant::now();
-    let mut previous = 0;
+    let mut previous = None;
     loop {
-        let keys = poll();
+        let elapsed = start.elapsed();
+        if previous != Some(elapsed.as_secs())
+            || window.0.as_ref().is_some_and(Display::needs_resize)
+        {
+            let Some(mut page) = Launch::countdown(elapsed) else {
+                window.close();
+                return if unsafe { artemis_console_ready() } {
+                    Ok(())
+                } else {
+                    Err(false)
+                };
+            };
+            page.theme = theme;
+            if !window.show(&page) {
+                return Err(false);
+            }
+            previous = Some(elapsed.as_secs());
+        }
+        let keys = window.poll();
         if keys == u64::MAX {
             return Err(false);
         }
         if ui.buttons(keys) & B != 0 {
             return Err(true);
         }
-        let left = 30u64.saturating_sub(start.elapsed().as_secs());
-        if left == 0 {
-            return Ok(());
-        }
-        if previous != left {
-            println!("\x1b[2J\x1b[HFirst capture set saved.\nResuming at 40 Mbps in {left}s  |  B  Cancel");
-            previous = left;
-        }
-        std::thread::sleep(Duration::from_millis(16));
     }
 }
 

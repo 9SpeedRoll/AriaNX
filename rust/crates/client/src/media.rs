@@ -1532,7 +1532,9 @@ pub fn play(
     let mut next_sample = 0;
     let mut network_tick = epoch.checked_sub(Duration::from_secs(2)).unwrap_or(epoch);
     let status = "Starting stream...    B  Cancel";
-    if !input_only && !graphical {
+    // Both automatic resumes follow a video-to-menu handoff. Avoid writing
+    // to the libnx text framebuffer here as well as during the countdown.
+    if !input_only && !graphical && !choice.resuming() {
         println!("\x1b[2J\x1b[H{status}\nL + R + Minus + Plus  Disconnect");
         if run_sweep {
             println!(

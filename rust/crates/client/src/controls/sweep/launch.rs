@@ -33,7 +33,7 @@ impl Launch {
 
     pub(crate) fn page() -> Page {
         let mut page = Page::rows(
-            "Display diagnostics  ·  Test 7",
+            "Display diagnostics  ·  Test 8",
             Self::ITEMS.map(|mode| {
                 let (label, detail) = match mode {
                     Self::Check | Self::CheckResume => (
@@ -66,6 +66,26 @@ impl Launch {
         );
         page.footer = "B  Back       A  Start       Tests use 720p60 and triple buffering".into();
         page
+    }
+
+    pub(crate) fn resuming(self) -> bool {
+        matches!(self, Self::CheckResume | Self::RequestedResume(_))
+    }
+
+    pub(crate) fn countdown(elapsed: std::time::Duration) -> Option<Page> {
+        let left = 30u64.checked_sub(elapsed.as_secs())?;
+        if left == 0 {
+            return None;
+        }
+        let mut page = Page::rows(
+            "Display diagnostics  ·  Reconnecting",
+            [Row {
+                detail: "12.5 Mbps capture saved  ·  The host app stays open".into(),
+                ..Row::new(format!("Resuming at 40 Mbps in {left}s"))
+            }],
+        );
+        page.footer = "B  Cancel reconnect".into();
+        Some(page)
     }
 
     pub(crate) fn passive(self) -> bool {
@@ -143,6 +163,21 @@ mod tests {
     use super::*;
     use artemis_display::Action;
     use artemis_host_ui::keys::{A, B, DOWN};
+
+    #[test]
+    fn sweep_reconnect_countdown_and_startup_output() {
+        use std::time::Duration;
+        assert!(Launch::CheckResume.resuming());
+        assert!(Launch::RequestedResume(7).resuming());
+        assert!(Launch::ITEMS.iter().all(|item| !item.resuming()));
+        for (ms, text) in [(0, "30s"), (999, "30s"), (1000, "29s"), (29_999, "1s")] {
+            let page = Launch::countdown(Duration::from_millis(ms)).unwrap();
+            assert!(page.rows[0].label.ends_with(text));
+            assert!(page.footer.contains("Cancel"));
+        }
+        assert!(Launch::countdown(Duration::from_secs(30)).is_none());
+        assert!(Launch::countdown(Duration::from_secs(42)).is_none());
+    }
 
     #[test]
     fn sweep_picker_and_matched_rates() {
