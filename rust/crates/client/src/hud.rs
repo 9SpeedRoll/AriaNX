@@ -723,7 +723,10 @@ impl Hud {
             self.gpu_clock = crate::presentation_delay::Calibration::read(row);
         }
         if row[2] == 1 && row[1] >= 0 && row[14] > 0 {
-            self.gpu_wait_us = self.gpu_clock.and_then(|clock| clock.wait_us(row));
+            // A rejected mark must not erase a valid one from this refresh.
+            if let Some(wait) = self.gpu_clock.and_then(|clock| clock.wait_us(row)) {
+                self.gpu_wait_us = Some(wait);
+            }
         }
     }
 
@@ -1119,6 +1122,40 @@ mod tests {
                 assert_eq!(hud.fresh.latest_pipeline(), "7.0 ms");
                 assert!(!hud.update(mode, &overlay, 0));
             }
+        }
+    }
+
+    #[test]
+    fn rejected_gpu_mark_preserves_only_the_current_dashboard_reading() {
+        let mut hud = Hud::default();
+        let overlay = menu();
+        let mode = Mode::Handheld;
+        let mut frame = Frame::new(mode);
+        hud.observe(0, &Metrics::default());
+        assert!(hud.update(mode, &overlay, 0));
+        hud.draw(Some(&mut frame));
+        // Calibrated fresh submissions at 0 and 100 ms into the tick.
+        for i in 0..2 {
+            let submit = 19_200_000 + i * 1_920_000;
+            let mut row = [0; 20];
+            row[1] = i;
+            row[2] = 1;
+            row[8] = submit;
+            row[11] = submit + 19_200;
+            row[13] = submit + 1_920_000;
+            row[14] = submit * 32 + 31_900 * 6144 / 10;
+            row[15] = row[14] + if i == 0 { 614_400 } else { 0 };
+            row[16] = row[13];
+            row[17] = row[16] * 32;
+            row[18] = row[16];
+            hud.gpu_row(&row);
+        }
+        for (ms, caption) in [(250, "wait 31.90 ms"), (500, "wait –")] {
+            hud.observe(ms, &Metrics::default());
+            assert!(hud.update(mode, &overlay, 0));
+            hud.draw(Some(&mut frame));
+            assert!(hud.gpu_caption.1.ends_with(caption), "{}", hud.gpu_caption.1);
+            assert_eq!(hud.gpu_wait_us, None);
         }
     }
 
