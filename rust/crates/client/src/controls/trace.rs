@@ -61,6 +61,9 @@ pub(super) struct Session {
 #[derive(Clone, Copy, Serialize)]
 struct QueueSettings {
     auto_display_queue_recovery: bool,
+    early_image_acquisition: bool,
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    startup_images: Option<crate::image_rotation::Startup>,
     frames_queue_size: i32,
     jitter_buffer: bool,
     spike_buffer: bool,
@@ -460,15 +463,28 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         frames: i32,
         tuning: artemis_video::pacing::FrameTuning,
         auto_display_queue_recovery: bool,
+        early_image_acquisition: bool,
     ) {
         self.capture.queue = Some(QueueSettings {
             auto_display_queue_recovery,
+            early_image_acquisition,
+            startup_images: None,
             frames_queue_size: frames,
             jitter_buffer: tuning.jitter_buffer,
             spike_buffer: tuning.spike_buffer,
             gradual_release: tuning.gradual_release,
             preallocate_frames: tuning.preallocate_frames,
         });
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn capture_startup_images(&mut self, startup: crate::image_rotation::Startup) {
+        if let Some(q) = &mut self.capture.queue {
+            q.startup_images = Some(startup);
+        }
+        if let Some(q) = self.active_trace().and_then(|t| t.queue.as_mut()) {
+            q.startup_images = Some(startup);
+        }
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]

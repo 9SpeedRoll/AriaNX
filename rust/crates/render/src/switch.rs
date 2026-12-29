@@ -124,6 +124,7 @@ mod ffi {
         pub fn ar_video_prepare(handle: *mut c_void, overlap: bool, early_post: bool) -> bool;
         pub fn ar_video_trial_ready(handle: *mut c_void) -> i32;
         pub fn ar_video_reserve_next_image(handle: *mut c_void) -> i32;
+        pub fn ar_video_reservation_delay_ns(handle: *const c_void) -> u64;
         pub fn ar_video_pending_post(handle: *const c_void) -> bool;
         pub fn ar_video_retire_post(handle: *mut c_void) -> bool;
         pub fn ar_video_present_nvtegra(
@@ -290,20 +291,33 @@ impl Renderer {
         }
     }
 
-    /// Diagnostic only. On a triple-buffered display, dequeue one image
-    /// immediately after reading the last successful Present's queue reply.
-    /// The next draw still needs its ordinary preparation and stale checks.
+    /// A diagnostic requires the reservation to actually take place.
     pub fn reserve_next_image(&mut self) -> Result<u8, Error> {
+        self.try_reserve_next_image()?
+            .map(|(slot, _)| slot)
+            .ok_or(Error::Device)
+    }
+
+    /// Dequeue after Present without retiring either command slot. None means
+    /// the preconditions did not hold. The next draw still prepares normally.
+    pub fn try_reserve_next_image(&mut self) -> Result<Option<(u8, u64)>, Error> {
         if self.failed {
             return Err(Error::Device);
         }
         // SAFETY: the live main-thread renderer owns the reservation and
         // its fence until submission or close. Neither command slot changes.
-        let image = unsafe { ffi::ar_video_reserve_next_image(self.handle.as_ptr()) };
-        u8::try_from(image).map_err(|_| {
-            self.failed = true;
-            Error::Device
-        })
+        match unsafe { ffi::ar_video_reserve_next_image(self.handle.as_ptr()) } {
+            -2 => Ok(None),
+            image @ 0..=2 => {
+                // SAFETY: read the two saved timestamps only after a successful dequeue.
+                let ns = unsafe { ffi::ar_video_reservation_delay_ns(self.handle.as_ptr()) };
+                Ok(Some((image as u8, ns)))
+            }
+            _ => {
+                self.failed = true;
+                Err(Error::Device)
+            }
+        }
     }
 
     pub fn pending_post(&self) -> bool {
@@ -787,6 +801,10 @@ mod ffi {
         } else {
             2
         }
+    }
+
+    pub unsafe fn ar_video_reservation_delay_ns(_: *const c_void) -> u64 {
+        8_000
     }
 
     pub unsafe fn ar_video_pending_post(_: *const c_void) -> bool {

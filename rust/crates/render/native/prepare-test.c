@@ -196,11 +196,11 @@ static void delayed_release(void) {
 static void immediate_reservation(void) {
     Video v = {.acquired = -1, .images = 3};
     const unsigned before = acquisitions, completed = waits;
-    assert(ar_video_reserve_next_image(&v) == -1); // no successful Present
+    assert(ar_video_reserve_next_image(&v) == -2); // no successful Present
     submit(&v, 0);
     submit(&v, 1);
     v.work = &v.slots[1];
-    assert(ar_video_reserve_next_image(&v) == -1); // double buffered
+    assert(ar_video_reserve_next_image(&v) == -2); // double buffered
     v.images = 3;
     error = true;
     assert(ar_video_reserve_next_image(&v) == -1 && acquisitions == before);
@@ -208,10 +208,12 @@ static void immediate_reservation(void) {
     image = -1;
     assert(ar_video_reserve_next_image(&v) == -1 && !v.deferred_wait);
     image = 2;
+    gpu_trace_submit(&v.trace, &v.work->trace, (TraceTag){0}, 1, 0, 0, 0, 0, ticks);
     assert(ar_video_reserve_next_image(&v) == 2 && v.deferred_wait);
+    assert(ar_video_reservation_delay_ns(&v) == 1);
     assert(!prepared_for_submission(&v) && waits == completed && !image_waits);
     assert(v.slots[0].held && v.slots[1].held && !atomic_load(&gpu_wait));
-    assert(ar_video_reserve_next_image(&v) == -1 && acquisitions == before + 2);
+    assert(ar_video_reserve_next_image(&v) == -2 && acquisitions == before + 2);
     const uint64_t acquired = v.trace.acquired_at;
     timeout = true;
     assert(!ar_video_prepare(&v, true, false) && !prepared_for_submission(&v));

@@ -254,8 +254,13 @@ impl<'a> SettingsPage<'a> {
                     Control::Toggle(g.disable_triple_buffer),
                 ),
                 Row::new(
+                    EarlyImageAcquisition,
+                    Frontend("Acquire images early at startup"),
+                    Control::Toggle(g.early_image_acquisition),
+                ),
+                Row::new(
                     DisplayQueueRecoveryHelp,
-                    Frontend("May skip one decoded frame if the queue stays backed up"),
+                    Frontend("May skip a frame, then check whether the delay dropped"),
                     Control::ReadOnly(None),
                 ),
                 Row::new(
@@ -574,6 +579,7 @@ impl<'a> SettingsPage<'a> {
             (GradualRelease, Toggle(v)) => g.gradual_release = v,
             (RubylightPhaseLock, Toggle(v)) => g.rubylight_phase_lock = v,
             (DisableTripleBuffer, Toggle(v)) => g.disable_triple_buffer = v,
+            (EarlyImageAcquisition, Toggle(v)) => g.early_image_acquisition = v,
             (AutoDisplayQueueRecovery, Toggle(v)) => g.auto_display_queue_recovery = v,
             (PreallocateFrames, Toggle(v)) => g.preallocate_frames = v,
             (Encryption, Toggle(v)) => g.stream_encryption = v,

@@ -7,6 +7,8 @@ const SAMPLES: usize = 12;
 const MAX_AGE_US: u64 = 2_000_000;
 const RECHECK_US: u64 = 10_000_000;
 const EXPIRE_US: u64 = 16_000_000;
+mod watch;
+use watch::Watch;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Stats {
@@ -151,11 +153,18 @@ impl Rotation {
         ages.sort_unstable();
         ages[5].midpoint(ages[6])
     }
+
+    fn median_wait(&self) -> u64 {
+        let mut waits = self.marks.map(|s| s.wait);
+        waits.sort_unstable();
+        waits[5].midpoint(waits[6])
+    }
 }
 
 enum Phase {
     Observing,
     Verify(u64),
+    Passive(u64),
     Done,
 }
 
@@ -172,6 +181,7 @@ pub(crate) struct Evidence {
     cooldown_blocks: u32,
     redraw_blocks: u32,
     interrupted_after_frame: Option<i32>,
+    cooldown: [Option<Watch>; 2],
     #[cfg(any(test, feature = "switch-display-sweep"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reservation_trial: Option<ReserveReport>,
@@ -220,6 +230,21 @@ impl PresentationDelay {
         self.stats
     }
 
+    pub(crate) fn outcomes(&self) -> [Option<&'static str>; 2] {
+        self.evidence
+            .cooldown
+            .each_ref()
+            .map(|w| w.as_ref().map(|w| w.result))
+    }
+
+    fn active_watch(&mut self) -> Option<&mut Watch> {
+        match self.phase {
+            Phase::Verify(_) => self.evidence.cooldown[0].as_mut(),
+            Phase::Passive(_) => self.evidence.cooldown[1].as_mut(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn tracking(&self) -> bool {
         self.period != 0 && !matches!(self.phase, Phase::Done)
     }
@@ -236,7 +261,7 @@ impl PresentationDelay {
                     })
             }
             Phase::Verify(_) => true,
-            Phase::Done => false,
+            Phase::Done | Phase::Passive(_) => false,
         }
     }
 
@@ -261,6 +286,12 @@ impl PresentationDelay {
     }
 
     pub(crate) fn interrupt(&mut self) {
+        if let Some(w) = self.active_watch() {
+            w.result = "interrupted";
+        }
+        if matches!(self.phase, Phase::Passive(_)) {
+            self.phase = Phase::Done;
+        }
         if matches!(self.phase, Phase::Verify(_)) {
             self.evidence.interrupted_after_frame = self.last.map(|x| x.0);
             self.finish("interrupted");
@@ -291,6 +322,27 @@ impl PresentationDelay {
             return;
         }
         self.evidence.opened_at_frame.get_or_insert(frame);
+        // A healthy three-image rotation can remove every opportunity to
+        // skip again. Still finish the measurement on the owner's clock.
+        match self.phase {
+            Phase::Passive(start) if presented_us.wrapping_sub(start) >= RECHECK_US => {
+                self.evidence.cooldown[1]
+                    .as_mut()
+                    .unwrap()
+                    .finish(presented_us, self.period / 2);
+                self.phase = Phase::Done;
+                return;
+            }
+            Phase::Verify(start) if presented_us.wrapping_sub(start) > EXPIRE_US => {
+                self.evidence.cooldown[0]
+                    .as_mut()
+                    .unwrap()
+                    .finish(presented_us, self.period / 2);
+                self.finish("expired");
+                return;
+            }
+            _ => {}
+        }
         let follows = self.last.is_some_and(|(id, _, at)| {
             id.checked_add(1) == Some(frame) && selected_us >= at && self.timely(presented_us - at)
         });
@@ -334,6 +386,10 @@ impl PresentationDelay {
             self.rotation.len = 0;
             return;
         };
+        let half = self.period / 2;
+        if let Some(w) = self.active_watch() {
+            w.observe(sample, half);
+        }
         self.rotation.push(sample);
         if !self.stats.detected
             && self.rotation.recent(self.frames, shown.at)
@@ -391,10 +447,14 @@ impl PresentationDelay {
             return false;
         }
         match self.phase {
-            Phase::Done => return false,
+            Phase::Done | Phase::Passive(_) => return false,
             Phase::Verify(first) => {
                 let since = selected_us.wrapping_sub(first);
                 if since > EXPIRE_US {
+                    self.evidence.cooldown[0]
+                        .as_mut()
+                        .unwrap()
+                        .finish(selected_us, self.period / 2);
                     self.finish("expired");
                     return false;
                 }
@@ -421,6 +481,10 @@ impl PresentationDelay {
             let after = self.rotation.median_age();
             self.evidence.verification = Some((frame, selected_us, after, self.steady));
             self.stats.recent_us = Some(after);
+            let result = self.evidence.cooldown[0]
+                .as_mut()
+                .unwrap()
+                .finish(selected_us, self.period / 2);
             if before.saturating_sub(after) < self.period / 2 {
                 self.finish("insufficient_gain");
                 return false;
@@ -429,7 +493,12 @@ impl PresentationDelay {
                 self.finish("no_sustained_delay");
                 return false;
             }
-            self.finish("second_drain");
+            if result != "improved" {
+                self.finish(result);
+                return false;
+            }
+            self.stats.reason = "second_drain";
+            self.phase = Phase::Passive(selected_us);
         } else {
             if !self.rotation.elevated(self.period * 3 / 2) {
                 return false;
@@ -439,6 +508,11 @@ impl PresentationDelay {
             self.phase = Phase::Verify(selected_us);
             self.stats.reason = "first_drain";
         }
+        self.evidence.cooldown[self.stats.skipped as usize] = Some(Watch::new(
+            selected_us,
+            self.rotation.median_wait(),
+            self.rotation.median_age(),
+        ));
         self.stats.skipped += 1;
         self.clear_window();
         true
@@ -506,6 +580,7 @@ mod tests {
         }
         assert!(!skip(&mut d, 679));
         assert_eq!(d.stats().reason, "insufficient_gain");
+        assert_eq!(d.outcomes(), [Some("rebounded"), None]);
         assert_eq!(d.stats().skipped, 1);
         assert_eq!(d.evidence.first_early_candidate.unwrap().2, 32_000);
         assert!(d.evidence.last_early_candidate.unwrap().0 < 400);
@@ -531,13 +606,61 @@ mod tests {
             }
             assert_eq!(skip(&mut d, 679), expected == "second_drain");
             assert_eq!(d.stats().reason, expected);
-            assert!(!d.tracking() && !d.suppress_redraw());
+            assert_eq!(d.tracking(), expected == "second_drain");
+            assert!(!d.suppress_redraw());
             assert_eq!(d.stats().recent_us, Some(residual + age));
             for i in 680..2000 {
                 send(&mut d, i, 32_000, 15_000);
                 assert!(!skip(&mut d, i));
             }
+            assert!(!d.tracking());
+            if expected == "second_drain" {
+                assert_eq!(d.outcomes(), [Some("improved"), Some("worse")]);
+            }
         }
+    }
+
+    #[test]
+    fn cooldown_remembers_a_rebound_even_if_the_last_window_looks_good() {
+        for (during, expected) in [(32_000, "rebounded"), (45_000, "worse")] {
+            let mut d = severe();
+            assert!(skip(&mut d, 79));
+            for i in 80..679 {
+                send(
+                    &mut d,
+                    i,
+                    if (200..320).contains(&i) {
+                        during
+                    } else {
+                        16_000
+                    },
+                    15_000,
+                );
+            }
+            assert!(!skip(&mut d, 679));
+            assert_eq!(d.stats().reason, expected);
+            assert_eq!(d.stats().skipped, 1);
+            assert_eq!(d.outcomes(), [Some(expected), None]);
+            d.renderer_opened();
+            assert_eq!(d.outcomes(), [None; 2]);
+        }
+    }
+
+    #[test]
+    fn one_spike_does_not_poison_the_cooldown_and_passive_watch_cannot_skip() {
+        let mut d = severe();
+        assert!(skip(&mut d, 79));
+        for i in 80..679 {
+            send(&mut d, i, if i == 300 { 60_000 } else { 16_000 }, 15_000);
+        }
+        assert!(skip(&mut d, 679));
+        for i in 680..1281 {
+            send(&mut d, i, if i < 900 { 300 } else { 16_000 }, 15_000);
+            assert!(!skip(&mut d, i));
+        }
+        assert_eq!(d.outcomes(), [Some("improved"), Some("rebounded")]);
+        assert_eq!(d.stats().skipped, 2);
+        assert!(!d.tracking());
     }
 
     #[test]
@@ -587,6 +710,7 @@ mod tests {
         assert!(skip(&mut d, 79));
         d.interrupt();
         assert_eq!(d.stats().reason, "interrupted");
+        assert_eq!(d.outcomes(), [Some("interrupted"), None]);
         assert!(!d.tracking() && !d.suppress_redraw());
         assert_eq!(d.stats().skipped, 1);
         d.renderer_opened();

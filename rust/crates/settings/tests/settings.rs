@@ -46,13 +46,21 @@ fn display_queue_recovery_defaults_on_and_retains_saved_choice_outside_profiles(
     fs::write(&path, older.to_string()).unwrap();
     let mut settings = Settings::load(&dir).unwrap();
     assert!(settings.global.auto_display_queue_recovery);
+    assert!(settings.global.early_image_acquisition);
     for enabled in [false, true] {
         settings.global.auto_display_queue_recovery = enabled;
+        settings.global.early_image_acquisition = !enabled;
         settings.save(&dir).unwrap();
         let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["settings"][KEY], enabled);
         settings = Settings::load(&dir).unwrap();
         assert_eq!(settings.global.auto_display_queue_recovery, enabled);
+        assert_eq!(settings.global.early_image_acquisition, !enabled);
+        assert!(settings
+            .snapshot()
+            .to_json()
+            .get("rust_early_image_acquisition")
+            .is_none());
         assert!(settings.global.disable_triple_buffer);
         assert!(settings.global.rubylight_phase_lock);
         assert!(settings.snapshot().to_json().get(KEY).is_none());

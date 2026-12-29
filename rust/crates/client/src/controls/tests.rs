@@ -1670,7 +1670,12 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     r.menu.configure("App", &dir, (1280, 720));
     let size = Size::new(1280, 720);
     r.menu.renderer_opened(true, false, size, size);
-    r.menu.capture_queue(3, Default::default(), true);
+    r.menu.capture_queue(3, Default::default(), true, true);
+    let mut early = crate::image_rotation::Startup::default();
+    early
+        .after_present(Some(0), || Ok::<_, ()>(Some((2, 9_000))))
+        .unwrap();
+    r.menu.capture_startup_images(early);
     assert_eq!(r.menu.trace_pump(), None);
     r.open();
     r.menu.model.select_tab(Page::Performance);
@@ -1793,6 +1798,11 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     assert_eq!(data["graphics"].as_array().unwrap().len(), 1);
     assert_eq!(data["graphics"][0][3], 4000);
     assert_eq!(data["queue_settings"]["auto_display_queue_recovery"], true);
+    assert_eq!(data["queue_settings"]["early_image_acquisition"], true);
+    assert_eq!(
+        data["queue_settings"]["startup_images"]["attempts"][0],
+        serde_json::json!([0, 2, 9000])
+    );
     assert_eq!(data["graphics"][0][14], 1);
     let recovery = &data["gpu_recovery"];
     assert_eq!(recovery["stats"]["reason"], "observing");

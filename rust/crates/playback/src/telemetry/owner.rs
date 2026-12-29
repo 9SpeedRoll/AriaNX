@@ -988,7 +988,20 @@ impl Player {
         passes: PassTimes,
         gpu_submit_us: Option<u64>,
     ) -> bool {
-        let now = self.owner.epoch.elapsed();
+        self.record_presentation_at(frame, direct, passes, gpu_submit_us, Instant::now())
+    }
+
+    /// Record the instant Present returned, even when the next image was
+    /// acquired before this commit. Recheck currency after any such wait.
+    pub fn record_presentation_at(
+        &mut self,
+        frame: &ScheduledFrame,
+        direct: bool,
+        passes: PassTimes,
+        gpu_submit_us: Option<u64>,
+        returned: Instant,
+    ) -> bool {
+        let now = returned.saturating_duration_since(self.owner.epoch);
         let mut state = self.receiver.state.lock();
         if state.generation != frame.generation {
             return false;

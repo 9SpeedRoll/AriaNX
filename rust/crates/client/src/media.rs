@@ -7,7 +7,7 @@ use crate::{
     controls::{sweep::Launch, Outcome, StreamMenu},
     desktop::Desktop,
     display_recovery::{Candidate, DisplayRecovery, Present},
-    image_rotation::ImageRotation,
+    image_rotation::{ImageRotation, Startup},
     layer::Layer,
     lifecycle::{before_present, gameplay, FrameStop, InputState, VideoGate},
     logging::{Logging, Severity, StreamWaits},
@@ -102,6 +102,7 @@ struct Video {
     recording_drain: bool,
     // Read once per session. The image count is fixed with the swapchain.
     triple_buffer: bool,
+    early_images: Option<Startup>,
     auto_queue: Option<DisplayRecovery>,
     delay: Option<PresentationDelay>,
     #[cfg(feature = "switch-display-sweep")]
@@ -624,6 +625,9 @@ impl Video {
                     screen(output),
                 );
                 self.display = Some((renderer, size, output));
+                if let Some(early) = &mut self.early_images {
+                    *early = Startup::default();
+                }
                 #[cfg(feature = "switch-display-sweep")]
                 {
                     self.hud.triple_buffer = Some(self.triple_buffer);
@@ -878,6 +882,11 @@ impl Video {
                 match result {
                     Ok(Submission::Drawn) => {
                         if wake_image {
+                            // A separate controller has changed the queue.
+                            // Do not credit its redraw to a previous skip.
+                            if let Some(delay) = &mut self.delay {
+                                delay.interrupt();
+                            }
                             if let Some(images) = &mut self.images {
                                 images.redrawn(picture.selected.as_micros() as u64);
                             }
@@ -944,6 +953,29 @@ impl Video {
                 Ok(Submission::Stale) => return Ok(Progress::Interrupted(FrameStop::Stale)),
                 Err(_) => return Err("Hardware presentation failed".into()),
             };
+        // A reservation moves the next dequeue forward. Ordinary preparation
+        // still retires the command slot and consumes the image fence once.
+        let mut saved = None;
+        if let Some(early) = self.early_images.as_mut().filter(|s| !s.stopped) {
+            if !direct
+                || !connection.can_present()
+                || !self.player.is_current_generation(generation)
+            {
+                early.stopped = true;
+            } else if next.is_some() && !drain && !menu.visible() {
+                // Snapshot the completed frame before dequeue resets the
+                // cached reply and starts the next frame's acquisition time.
+                saved = Some((
+                    Instant::now(),
+                    display.timings(),
+                    display.consumer_running_behind(),
+                ));
+                early
+                    .after_present(display.last_image(), || display.try_reserve_next_image())
+                    .map_err(|_| "Display image acquisition failed")?;
+            }
+            menu.capture_startup_images(*early);
+        }
         if !direct {
             let conversion = self.measure.then(Instant::now);
             let image = frame.to_nv12_reusing(view.full_range, self.fallback.take());
@@ -979,12 +1011,16 @@ impl Video {
             }
         }
         if let Some(start) = draw_start {
-            self.waits.draw(direct, start.elapsed());
+            let end = saved.as_ref().map_or_else(Instant::now, |(at, _, _)| *at);
+            self.waits
+                .draw(direct, end.saturating_duration_since(start));
         }
         self.last_view = Some(view);
         // A local redraw also occupies the HID thread, but must not advance
         // the stream's video counters or stall timers.
-        let t = display.timings();
+        let t = saved
+            .as_ref()
+            .map_or_else(|| display.timings(), |(_, timings, _)| *timings);
         self.waits.observe(t.fence_us, t.acquire_us, t.present_us);
         self.probe.fence.push(t.fence_us);
         self.probe.present.push(t.present_us);
@@ -997,9 +1033,13 @@ impl Video {
         // The network callback can replace the generation during a GPU wait.
         // Commit the timer only for a current picture.
         if !connection.can_present()
-            || !self
-                .player
-                .record_presentation(&next, t.direct, t.passes, t.gpu_submit_us)
+            || !self.player.record_presentation_at(
+                &next,
+                t.direct,
+                t.passes,
+                t.gpu_submit_us,
+                saved.as_ref().map_or_else(Instant::now, |(at, _, _)| *at),
+            )
         {
             if let Some(queue) = &mut self.auto_queue {
                 queue.interrupt();
@@ -1031,7 +1071,7 @@ impl Video {
         }
         // Include the cached reply in on/off captures even with recovery off.
         let reply = if queue_sample.is_some() || trace.is_some() {
-            display.consumer_running_behind()
+            saved.map_or_else(|| display.consumer_running_behind(), |(_, _, reply)| reply)
         } else {
             None
         };
@@ -1560,10 +1600,17 @@ pub fn play(
         controllers: initial.controllers,
     };
     let queue_size = profile.frames_queue_size.clamp(1, 16);
+    let early_images = !input_only
+        && triple_buffer
+        && choice == Launch::Normal
+        && !testing
+        && !trial
+        && library.settings.global.early_image_acquisition;
     menu.capture_queue(
         queue_size,
         tuning,
         library.settings.global.auto_display_queue_recovery,
+        early_images,
     );
     let (renderer, receiver) = artemis_playback::switch_channel(queue_size as usize)
         .ok_or("Invalid video queue length")?;
@@ -1723,6 +1770,7 @@ pub fn play(
         diagnostic_steering: false,
         recording_drain: false,
         triple_buffer,
+        early_images: early_images.then(Startup::default),
         images: (!input_only && triple_buffer).then(ImageRotation::default),
         auto_queue: (!input_only && library.settings.global.auto_display_queue_recovery)
             .then(DisplayRecovery::default),
@@ -2171,6 +2219,19 @@ pub fn play(
                                 .hud
                                 .probe_lines
                                 .push(format!("imageRedraws={}", images.redraws()));
+                        }
+                        if let Some(early) = &video.early_images {
+                            video
+                                .hud
+                                .probe_lines
+                                .push(format!("startupImages={early:?}"));
+                        }
+                        if let Some(delay) = &video.delay {
+                            video.hud.probe_lines.push(format!(
+                                "gpuRecovery={} cooldown={:?}",
+                                delay.stats().reason,
+                                delay.outcomes()
+                            ));
                         }
                         log.telemetry_with_waits(&sample, input, waits);
                         log.stream(

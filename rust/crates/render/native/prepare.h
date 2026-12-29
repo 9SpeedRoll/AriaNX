@@ -69,13 +69,20 @@ static bool acquire(Video *v, bool defer_wait) {
     return true;
 }
 
-// Diagnostic only. Dequeue immediately after Present with both command slots
+// Dequeue immediately after Present with both command slots
 // still in flight. Keep the release fence off the queue until an actual draw
 // so stopping the stream here leaves no additional GPU wait at teardown.
 int ar_video_reserve_next_image(Video *v) {
-    if (v->images != 3 || v->acquired >= 0 || !v->slots[v->last].pending ||
-        dkQueueIsInErrorState(v->queue)) return -1;
+    // -2 means no dequeue was attempted. Only an actual device or dequeue
+    // error (-1) must quarantine the renderer.
+    if (dkQueueIsInErrorState(v->queue)) return -1;
+    if (v->images != 3 || v->acquired >= 0 || !v->slots[v->last].pending) return -2;
     return acquire(v, true) ? v->acquired : -1;
+}
+
+// Already recorded by Present and acquire, even without the trace picker.
+uint64_t ar_video_reservation_delay_ns(const Video *v) {
+    return armTicksToNs(v->trace.acquired_at - v->trace.last_present);
 }
 
 // An early reservation leaves work pointing at the last submitted command

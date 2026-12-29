@@ -32,6 +32,7 @@ pub enum Field {
     TripleBufferHelp,
     DisableTripleBuffer,
     DisplayQueueRecoveryHelp,
+    EarlyImageAcquisition,
     AutoDisplayQueueRecovery,
     RubylightPhaseHelp,
     Dithering,

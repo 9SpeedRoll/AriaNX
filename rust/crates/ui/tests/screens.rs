@@ -164,6 +164,7 @@ fn global_tabs_match_switch_defaults() {
             RubylightPhaseLock,
             TripleBufferHelp,
             DisableTripleBuffer,
+            EarlyImageAcquisition,
             DisplayQueueRecoveryHelp,
             AutoDisplayQueueRecovery
         ]
@@ -312,6 +313,7 @@ fn profile_dialog_order_and_only_profile_controls() {
         Encryption,
         RubylightPhaseLock,
         DisableTripleBuffer,
+        EarlyImageAcquisition,
         AutoDisplayQueueRecovery,
         JitterBuffer,
         SpikeBuffer,
@@ -379,6 +381,13 @@ fn auto_display_queue_recovery_is_an_independent_switch_opt_out() {
         Control::Toggle(true)
     );
     assert!(!screen.row(DisplayQueueRecoveryHelp).unwrap().enabled);
+    assert_eq!(
+        screen.row(EarlyImageAcquisition).unwrap().control,
+        Control::Toggle(true)
+    );
+    page.apply(EarlyImageAcquisition, Edit::Toggle(false))
+        .unwrap();
+    assert!(page.settings().global.auto_display_queue_recovery);
     page.apply(AutoDisplayQueueRecovery, Edit::Toggle(false))
         .unwrap();
     assert!(!page.settings().global.disable_triple_buffer);
@@ -399,6 +408,11 @@ fn auto_display_queue_recovery_is_an_independent_switch_opt_out() {
         },
     );
     assert!(desktop.screen().row(DisplayQueueRecoveryHelp).is_none());
+    assert!(!desktop.settings().global.early_image_acquisition);
+    assert_eq!(
+        desktop.apply(EarlyImageAcquisition, Edit::Toggle(true)),
+        Err(Error::Hidden)
+    );
     assert_eq!(
         desktop.apply(AutoDisplayQueueRecovery, Edit::Toggle(true)),
         Err(Error::Hidden)
