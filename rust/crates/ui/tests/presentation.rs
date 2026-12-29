@@ -559,6 +559,31 @@ fn explicit_disconnect_survives_netbird_direct_udp_edits() {
 }
 
 #[test]
+fn export_reserves_both_shortcut_formats_but_allows_ordinary_folders() {
+    use artemis_ui::presentation::profile_export_allowed;
+    use std::path::Path;
+
+    for folder in [
+        "ARIANX-rust-0123456789abcdef-42",
+        "AriaNX-0123456789abcdef-42",
+        "ARIANX-0123456789ABCDEF-7. ",
+    ] {
+        assert!(!profile_export_allowed(Path::new(&format!(
+            r"sdmc:/switch/{folder}\nested/profile.json"
+        ))));
+    }
+    for folder in [
+        "AriaNX-backups",
+        "AriaNX-0123456789abcdeg-42",
+        "AriaNX-0123456789abcdef-",
+    ] {
+        assert!(profile_export_allowed(Path::new(&format!(
+            "sdmc:/switch/{folder}/profile.json"
+        ))));
+    }
+}
+
+#[test]
 fn export_protects_shortcuts_and_confirms_a_recoverable_document() {
     let mut h = Harness::new("export-recovery");
     let mut m = h.profiles();
