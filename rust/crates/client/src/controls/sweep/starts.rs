@@ -24,6 +24,12 @@ impl Bank {
         matches!(self, Self::Check | Self::CheckResume)
     }
 
+    // Test 17 leaves the two-image state alone until the delay controller
+    // can measure it. Keep the previous behavior for every other bank.
+    pub(crate) fn image_wakeup_enabled(self) -> bool {
+        self != Self::RecoveryReference
+    }
+
     pub(crate) fn recovery(self) -> bool {
         matches!(self, Self::RecoveryReference | Self::Recovery40)
     }
@@ -33,6 +39,7 @@ impl Bank {
 #[derive(Clone, Serialize)]
 struct Recovery {
     startup_animation_enabled: bool,
+    image_wakeup_enabled: bool,
     #[serde(flatten)]
     stats: crate::presentation_delay::Stats,
 }
@@ -70,6 +77,7 @@ impl Watch {
         if self.bank.recovery() {
             self.recovery = Some(Recovery {
                 startup_animation_enabled: animated,
+                image_wakeup_enabled: self.bank.image_wakeup_enabled(),
                 stats,
             });
         }

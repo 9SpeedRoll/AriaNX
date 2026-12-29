@@ -5,7 +5,7 @@ use artemis_display::{Page, Row};
 #[cfg(any(test, feature = "switch-display-sweep"))]
 use artemis_settings::{AspectRatio, PacingPreset, Profile, VideoCodec};
 
-// Retain earlier diagnostic banks for replay and tests while the picker exposes only Test 16.
+// Retain earlier diagnostic banks for replay and tests while the picker exposes only Test 17.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Launch {
@@ -31,7 +31,7 @@ impl Launch {
     #[cfg(any(test, feature = "switch-display-sweep"))]
     pub(crate) fn page() -> Page {
         let mut page = Page::rows(
-            "Display diagnostics  ·  Test 16",
+            "Display diagnostics  ·  Test 17",
             Self::ITEMS.map(|mode| {
                 let (label, detail) = match mode {
                     Self::Check | Self::CheckResume => (
@@ -44,7 +44,7 @@ impl Launch {
                     ),
                     Self::RecoveryReference => (
                         "Test recovery  ·  12.5 Mbps",
-                        "20 starts on one connection  ·  15s each, up to 60s if delayed",
+                        "Old redraw off  ·  20 starts  ·  15s each, 60s if delayed",
                     ),
                     Self::Recovery40 => (
                         "Test recovery  ·  40 Mbps",
@@ -199,12 +199,13 @@ mod tests {
     use artemis_host_ui::keys::{A, B, DOWN};
 
     #[test]
-    fn test_16_picker_offers_only_reference_recovery_and_normal_play() {
+    fn test_17_picker_offers_only_reference_recovery_and_normal_play() {
         let mut page = Launch::page();
-        assert_eq!(page.title, "Display diagnostics  ·  Test 16");
+        assert_eq!(page.title, "Display diagnostics  ·  Test 17");
         assert_eq!(Launch::ITEMS, [Launch::RecoveryReference, Launch::Normal]);
         assert_eq!(page.rows.len(), 2);
         assert_eq!(page.rows[0].label, "Test recovery  ·  12.5 Mbps");
+        assert!(page.rows[0].detail.contains("Old redraw off"));
         assert_eq!(page.buttons(A), Some(Action::Activate(0)));
         assert_eq!(page.buttons(DOWN), Some(Action::Focus(1)));
         assert_eq!(page.rows[1].label, "Play normally");

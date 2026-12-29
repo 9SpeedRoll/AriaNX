@@ -58,7 +58,10 @@ fn run_bank(choice: sweep::Launch, expected: ComparisonStatus) {
     rig.menu.configure("App", &dir, (1280, 720));
     // The picker must work even when private Performance rows are absent.
     rig.menu.model.caps.drain_test = !cfg!(feature = "switch-display-sweep");
+    assert!(rig.menu.image_wakeup_allowed());
+    let wakeup = choice != sweep::Launch::RecoveryReference;
     rig.menu.start_display_monitor(choice);
+    assert_eq!(rig.menu.image_wakeup_allowed(), wakeup);
     let mut snapshot = StreamSnapshot::default();
     snapshot.pipeline.first_present = Some(Duration::ZERO);
     snapshot.queue.pacing = Some(rig.menu.effective_pacing());
@@ -70,6 +73,7 @@ fn run_bank(choice: sweep::Launch, expected: ComparisonStatus) {
         let controller_only = choice.recovery_test() && pass == 4;
         let extended = early || late || controller_only;
         // The previous session-wide first_present must not start this clock.
+        assert_eq!(rig.menu.image_wakeup_allowed(), wakeup);
         rig.menu.observe(base, &snapshot, &Default::default());
         rig.menu
             .observe(base + 6000, &snapshot, &Default::default());
@@ -79,7 +83,7 @@ fn run_bank(choice: sweep::Launch, expected: ComparisonStatus) {
         assert!(!rig.menu.search_boundary(frame, (base + 6250) * 1000));
         let start = base + 6500;
         rig.menu.observe(start, &snapshot, &Default::default());
-        assert!(rig.menu.monitoring_display());
+        assert_eq!(rig.menu.image_wakeup_allowed(), wakeup);
         assert_eq!(rig.menu.testing_recovery(), choice.recovery_test());
         assert_eq!(rig.menu.recovery_trace_clean(), choice.recovery_test());
         if choice == sweep::Launch::RecoveryReference {
@@ -210,6 +214,7 @@ fn run_bank(choice: sweep::Launch, expected: ComparisonStatus) {
             );
             let recovery = &watch["recovery"];
             assert_eq!(recovery["startup_animation_enabled"], true);
+            assert_eq!(recovery["image_wakeup_enabled"], wakeup);
             assert_eq!(recovery["skipped"], u8::from(controller_only));
             assert_eq!(recovery["detected"], controller_only);
             if controller_only {
@@ -231,6 +236,7 @@ fn run_bank(choice: sweep::Launch, expected: ComparisonStatus) {
     }
     assert!(!rig.menu.suppress_overlay());
     assert_eq!(rig.menu.overlay().comparison_status, expected);
+    assert!(rig.menu.image_wakeup_allowed());
     let mut hud = crate::hud::Hud::default();
     for t in [0, 30_000] {
         hud.observe(t, &Default::default());

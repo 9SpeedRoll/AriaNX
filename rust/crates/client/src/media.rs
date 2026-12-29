@@ -284,9 +284,9 @@ impl Video {
                 self.awaiting_fresh = false;
             }
         }
-        // Diagnostics keep their own controls. Everything else gets it.
+        // The recovery sweep measures the delay before any image wakeup.
         let watch_images = self.images.is_some()
-            && (!drain || menu.monitoring_display())
+            && menu.image_wakeup_allowed()
             && !menu.visible()
             && DisplayRecovery::matched_rate(p.fps, p.refresh_rate_x100());
         if !watch_images || changed {

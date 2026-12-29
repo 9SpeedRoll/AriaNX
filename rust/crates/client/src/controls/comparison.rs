@@ -414,7 +414,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn monitoring_display(&self) -> bool {
+    pub(crate) fn image_wakeup_allowed(&self) -> bool {
+        if !self.drain_active() {
+            return true;
+        }
         if !cfg!(any(test, feature = "switch-display-sweep")) {
             return false;
         }
@@ -422,7 +425,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             .as_ref()
             .and_then(|c| c.search.as_ref())
             .and_then(|s| s.sweep.as_ref())
-            .is_some_and(|s| s.mode == "baseline" || s.starts.is_some())
+            .is_some_and(|s| {
+                s.mode == "baseline"
+                    || s.starts
+                        .as_ref()
+                        .is_some_and(|w| w.bank.image_wakeup_enabled())
+            })
     }
 
     // During warmup we own startup interventions here. The probe receives a
