@@ -178,6 +178,10 @@ impl Video {
         // Passive benchmarks follow gameplay. The explicit diagnostics
         // take sole control of omissions and repeats for their entire run.
         let trace = menu.trace_pump();
+        let dashboard = menu.visible()
+            && menu.overlay().page() == artemis_overlay::Page::Performance
+            && menu.overlay().results.is_none()
+            && !drain;
         let track_delay = self.delay.as_ref().is_some_and(PresentationDelay::tracking)
             && !menu.visible()
             && (!drain || (recording && menu.testing_recovery()));
@@ -603,6 +607,7 @@ impl Video {
                 if let Some(delay) = &mut self.delay {
                     delay.renderer_opened();
                 }
+                self.hud.reset_gpu_reading();
                 self.startup.clear();
                 self.startup_active = drain && trace.is_none() && self.triple_buffer;
                 if self.startup_active {
@@ -882,7 +887,7 @@ impl Video {
                 }
             }
         }
-        if trace.is_some() || self.startup_active || track_delay {
+        if trace.is_some() || self.startup_active || track_delay || (dashboard && next.is_some()) {
             display.trace_submission(
                 picture
                     .decoded
@@ -916,7 +921,7 @@ impl Video {
             }
             if let Some(reason) = check() {
                 // No software submission will consume the pending fallback tag.
-                if trace.is_some() || self.startup_active || track_delay {
+                if trace.is_some() || self.startup_active || track_delay || dashboard {
                     display.trace_submission(0, 0);
                 }
                 return Ok(Progress::Interrupted(reason));
@@ -1936,7 +1941,6 @@ pub fn play(
                     Mode::Docked => OperationMode::Docked,
                 };
                 menu.capture_route(video.hud.route.as_deref());
-                video.hud.last_gpu_wait_us = video.delay.as_ref().and_then(|d| d.last_gpu_wait_us);
                 video.hud.display_queue = video.auto_queue.as_ref().map(|queue| {
                     let s = queue.stats();
                     let skipped = video
@@ -2068,13 +2072,26 @@ pub fn play(
             }
             // Drain passive measurements before the next input can stop the
             // recording. Never retire a slot just to obtain its timestamps.
-            if menu.passive_recording() {
+            let passive = menu.passive_recording();
+            let dashboard = menu.visible()
+                && menu.overlay().page() == artemis_overlay::Page::Performance
+                && menu.overlay().results.is_none()
+                && !menu.drain_active();
+            if !dashboard && video.hud.gpu_wait_us.is_some() {
+                video.hud.reset_gpu_reading();
+            }
+            if passive || (dashboard && matches!(progress, Progress::Presented)) {
                 if let Some((display, _, _)) = &video.display {
                     while let Some(row) = display.take_gpu_trace() {
-                        if let Some(delay) = &mut video.delay {
-                            delay.retired(&row);
+                        if dashboard {
+                            video.hud.gpu_row(&row);
                         }
-                        menu.capture_gpu(row);
+                        if passive {
+                            if let Some(delay) = &mut video.delay {
+                                delay.retired(&row);
+                            }
+                            menu.capture_gpu(row);
+                        }
                     }
                 }
             }

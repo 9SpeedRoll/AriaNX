@@ -180,7 +180,9 @@ pub struct Hud {
     labels: Labels,
     transparent: Option<Frame>,
     debug_lines: Vec<String>,
-    pub(crate) last_gpu_wait_us: Option<u32>,
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    gpu_clock: Option<crate::presentation_delay::Calibration>,
+    pub(crate) gpu_wait_us: Option<u32>,
     gpu_caption: (Option<u32>, String),
     pub(crate) display_queue: Option<[u64; 3]>,
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
@@ -707,17 +709,36 @@ impl Hud {
         }
     }
 
-    // Recovery pauses with the menu open. Reuse its last validated mark
-    // in the existing caption. No extra refresh, upload or live GPU query.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn reset_gpu_reading(&mut self) {
+        self.gpu_clock = None;
+        self.gpu_wait_us = None;
+    }
+
+    // A retired slot can belong to a repeat or overlay. Its calibration
+    // is still useful, but only show a marked fresh video submission.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn gpu_row(&mut self, row: &[i64; 20]) {
+        if row[16] != 0 {
+            self.gpu_clock = crate::presentation_delay::Calibration::read(row);
+        }
+        if row[2] == 1 && row[1] >= 0 && row[14] > 0 {
+            self.gpu_wait_us = self.gpu_clock.and_then(|clock| clock.wait_us(row));
+        }
+    }
+
+    // Consume the latest mark once per normal dashboard refresh. A missed
+    // interval shows a dash instead of recycling a reading indefinitely.
     fn refresh_gpu_caption(&mut self) {
         use std::fmt::Write;
+        let next = self.gpu_wait_us.take();
         let (last, text) = &mut self.gpu_caption;
-        if *last == self.last_gpu_wait_us && !text.is_empty() {
+        if *last == next && !text.is_empty() {
             return;
         }
-        *last = self.last_gpu_wait_us;
+        *last = next;
         text.clear();
-        text.push_str("240 frames  ·  Last GPU wait ");
+        text.push_str("240 frames  ·  GPU queue wait ");
         if let Some(us) = *last {
             let hundredths = (us + 5) / 10;
             let _ = write!(text, "{}.{:02} ms", hundredths / 100, hundredths % 100);
@@ -984,7 +1005,7 @@ impl Hud {
             .draw(f, [596, 519, 196], "Pipeline latency", 18, WHITE, false);
         self.refresh_gpu_caption();
         self.labels
-            .draw(f, [759, 521, 308], &self.gpu_caption.1, 15, MUTED, false);
+            .draw(f, [759, 521, 308], &self.gpu_caption.1, 14, MUTED, false);
         self.labels
             .draw(f, [596, 544, 40], &ceiling.to_string(), 14, MUTED, true);
         self.labels.draw(f, [596, 639, 40], "0", 14, MUTED, true);
@@ -1096,13 +1117,22 @@ mod tests {
                 );
             }
             assert!(hud.gpu_caption.1.ends_with("wait –"));
-            hud.last_gpu_wait_us = Some(31_895);
+            hud.gpu_wait_us = Some(31_895);
             hud.observe(249, &Metrics::default());
             assert!(!hud.update(mode, &overlay, 0));
             hud.observe(250, &Metrics::default());
             assert!(hud.update(mode, &overlay, 0));
             hud.draw(Some(&mut frame));
             assert!(hud.gpu_caption.1.ends_with("wait 31.90 ms"));
+            hud.gpu_wait_us = Some(340);
+            hud.observe(499, &Metrics::default());
+            assert!(!hud.update(mode, &overlay, 0));
+            hud.observe(500, &Metrics::default());
+            assert!(hud.update(mode, &overlay, 0));
+            hud.draw(Some(&mut frame));
+            assert!(hud.gpu_caption.1.ends_with("wait 0.34 ms"));
+            hud.refresh_gpu_caption();
+            assert!(hud.gpu_caption.1.ends_with("wait –"));
             let width = mode.dimensions().0;
             let scale = |v| v * width / 1280;
             let has_ink = |x, y, w, h| {

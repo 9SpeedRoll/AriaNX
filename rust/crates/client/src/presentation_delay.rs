@@ -47,13 +47,13 @@ struct Sample {
 // CPU ticks run at 19.2 MHz and deko3d timestamps at 614.4 MHz. Match
 // controls/drain/probe.rs, including the 200 us calibration bracket limit.
 #[derive(Clone, Copy)]
-struct Calibration {
+pub(crate) struct Calibration {
     cpu: i64,
     offset: i128,
 }
 
 impl Calibration {
-    fn read(r: &[i64; 20]) -> Option<Self> {
+    pub(crate) fn read(r: &[i64; 20]) -> Option<Self> {
         if r[16] <= 0 || r[17] <= 0 || r[18] < r[16] || r[18] - r[16] > 3840 {
             return None;
         }
@@ -63,7 +63,7 @@ impl Calibration {
         })
     }
 
-    fn sample(self, r: &[i64; 20], shown: Return) -> Option<Sample> {
+    pub(crate) fn wait_us(self, r: &[i64; 20]) -> Option<u32> {
         if r[8] <= 0
             || self.cpu.abs_diff(r[8]) > 38_400_000
             || r[11] < r[8]
@@ -78,13 +78,19 @@ impl Calibration {
         if !(0..=61_440_000).contains(&wait) || (end - i128::from(r[13]) * 32) * 10 > 101 * 6144 {
             return None;
         }
+        Some((wait * 10 / 6144) as u32)
+    }
+
+    fn sample(self, r: &[i64; 20], shown: Return) -> Option<Sample> {
+        let wait = u64::from(self.wait_us(r)?);
+        let end = i128::from(r[15]) + self.offset;
         // Align native Present return to the matching owner's return. GPU
         // completion can be earlier, so keep this delta signed.
         let delta = (end - i128::from(r[11]) * 32) * 10 / 6144;
         let age = i128::from(shown.at - shown.assembly) + delta;
         Some(Sample {
             at: shown.at,
-            wait: (wait * 10 / 6144) as u64,
+            wait,
             age: age.try_into().ok()?,
         })
     }
@@ -159,8 +165,6 @@ pub(crate) struct PresentationDelay {
     phase: Phase,
     stats: Stats,
     rotation: Rotation,
-    // Historical HUD metadata only. Never feed it back into a decision.
-    pub(crate) last_gpu_wait_us: Option<u32>,
     calibration: Option<Calibration>,
     // Two command slots may still own pictures when the owner records a
     // return. Never join by position alone. The native trace FIFO holds 8.
@@ -185,7 +189,6 @@ impl PresentationDelay {
             phase: Phase::Observing,
             stats: Stats::initial(period),
             rotation: Rotation::default(),
-            last_gpu_wait_us: None,
             calibration: None,
             returns: [None; 16],
             last: None,
@@ -222,7 +225,6 @@ impl PresentationDelay {
         self.calibration = None;
         self.phase = Phase::Observing;
         self.stats = Stats::initial(self.period);
-        self.last_gpu_wait_us = None;
     }
 
     fn clear_window(&mut self) {
@@ -309,8 +311,6 @@ impl PresentationDelay {
             self.rotation.len = 0;
             return;
         };
-        // Calibration::sample already bounds valid waits to 100 ms.
-        self.last_gpu_wait_us = Some(sample.wait as u32);
         self.rotation.push(sample);
         if !self.stats.detected
             && self.rotation.recent(self.frames, shown.at)
@@ -450,18 +450,28 @@ mod tests {
     }
 
     #[test]
-    fn hud_holds_only_valid_sampled_wait_until_renderer_reset() {
-        let mut d = PresentationDelay::new(60, 6000);
-        assert_eq!(d.last_gpu_wait_us, None);
-        send(&mut d, 0, 31_900, 8_000);
-        send(&mut d, 1, 0, 8_000); // no GPU mark
-        d.interrupt(); // opening the menu clears recovery evidence
-        assert_eq!(d.last_gpu_wait_us, Some(31_900));
-        assert!(!d.stats().detected);
-        send(&mut d, 6, 340, 8_000);
-        assert_eq!(d.last_gpu_wait_us, Some(340));
-        d.renderer_opened();
-        assert_eq!(d.last_gpu_wait_us, None);
+    fn dashboard_uses_only_fresh_marks_and_expires_them() {
+        let mut hud = crate::hud::Hud::default();
+        let mut r = row(4, 1_000_000, 1, 31_900);
+        hud.gpu_row(&r);
+        assert_eq!(hud.gpu_wait_us, Some(31_900));
+        r[2] = 2;
+        r[14] += 6144;
+        hud.gpu_row(&r);
+        assert_eq!(hud.gpu_wait_us, Some(31_900));
+        hud.gpu_wait_us = None;
+        let mut later = row(5, 1_250_000, 0, 340);
+        later[16..19].fill(0);
+        hud.gpu_row(&later);
+        assert_eq!(hud.gpu_wait_us, Some(340));
+        hud.gpu_wait_us = None;
+        let mut stale = row(6, 4_000_000, 1, 12_000);
+        stale[16..19].fill(0);
+        hud.gpu_row(&stale);
+        assert_eq!(hud.gpu_wait_us, None);
+        hud.reset_gpu_reading();
+        hud.gpu_row(&later);
+        assert_eq!(hud.gpu_wait_us, None);
     }
 
     #[test]
