@@ -332,6 +332,11 @@ bool ar_video_close(Video *v, int64_t timeout_ns) {
     // The window outlives this swapchain. Hand it back with the default pacing.
     if (v->swapchain && v->images > 2) dkSwapchainSetSwapInterval(v->swapchain, 1);
     if (v->swapchain) dkSwapchainDestroy(v->swapchain);
+    // Disconnecting can leave slot 2 marked as preallocated, without its buffer.
+    // A later two-image swapchain is then handed that slot when both of its own
+    // are busy, and deko3d aborts. Unmark it for the menu and the next stream.
+    if (v->swapchain && v->images > 2)
+        bqSetPreallocatedBuffer(&nwindowGetDefault()->bq, 2, NULL);
     trace_line("close swapchain destroyed v=%p", v);
     for (unsigned i = 0; i < SLOTS; ++i) destroy_slot(&v->slots[i]);
     trace_line("close slots destroyed v=%p", v);
