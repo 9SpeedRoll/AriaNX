@@ -125,7 +125,7 @@ impl Hud {
         l.draw_line(
             f,
             [596, 108, 300, 23],
-            "Time between new frames",
+            "Frametimes (ms)",
             18,
             WHITE,
             false,
