@@ -33,8 +33,9 @@ extern "C" {
     fn ar_video_set_trace(enabled: bool);
 }
 
-/// Exclusive use of the default window. Release before entering playback.
+/// Exclusive use of the default window. Release before opening the video renderer.
 /// If graphics initialization fails the text browser remains usable.
+#[derive(Default)]
 pub(crate) struct Window(pub(crate) Option<Display>, Hold);
 
 /// Held directions, limited by the page last shown.
@@ -466,6 +467,8 @@ fn perform(
             } else {
                 app.uuid.clone()
             };
+            #[cfg(feature = "switch-stream-startup")]
+            let startup = (!input_only && window.0.is_some()).then(|| std::mem::take(window));
             let result = match crate::media::play(
                 ui,
                 logging.as_deref(),
@@ -474,6 +477,8 @@ fn perform(
                 artemis_overlay::StreamPreferences::new(profile),
                 encrypted,
                 input_only.then_some(&mut *window),
+                #[cfg(feature = "switch-stream-startup")]
+                startup,
                 None,
                 choice,
             ) {
@@ -517,7 +522,7 @@ fn dispatch(
     } else {
         Launch::Normal
     };
-    if transfer {
+    if transfer && (!cfg!(feature = "switch-stream-startup") || window.0.is_none()) {
         window.close();
         if !unsafe { artemis_console_ready() } {
             return Ok(false);

@@ -75,6 +75,10 @@ if [[ $ARTEMIS_SWITCH_TLS == 1 ]]; then
 fi
 if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
     args+=(--features switch-media)
+    if [[ $ARTEMIS_STREAM_STARTUP == 1 ]]; then
+        args+=(--features switch-stream-startup)
+        echo "Animated stream startup enabled"
+    fi
     if [[ $ARTEMIS_GPU_OVERLAP == 1 ]]; then
         args+=(--features switch-gpu-overlap)
         if [[ $ARTEMIS_EARLY_POST_FENCE == 1 ]]; then

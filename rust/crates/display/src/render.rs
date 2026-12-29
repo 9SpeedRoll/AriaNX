@@ -6,6 +6,8 @@ use crate::{
 };
 use qrcodegen::QrCode;
 pub(crate) mod link;
+#[cfg(feature = "stream-startup")]
+pub(crate) mod startup;
 
 // Logical sizes at 1280 x 720. See rust/DESIGN.md for the pinned reference.
 const TITLE: usize = 28;

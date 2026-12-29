@@ -15,6 +15,7 @@ struct State {
     wrong_thread: bool,
     fail: bool,
     closes: u32,
+    presents: u32,
     font_users: usize,
     fonts_unavailable: bool,
     font_queries: usize,
@@ -90,7 +91,9 @@ unsafe extern "C" fn ad_font(kind: u32, size: *mut u32) -> *const u8 {
     font.as_ptr()
 }
 #[no_mangle]
-extern "C" fn ad_present(_: *const u8, _: u32, _: u32) {}
+extern "C" fn ad_present(_: *const u8, _: u32, _: u32) {
+    change(|s| s.presents += 1);
+}
 #[no_mangle]
 unsafe extern "C" fn ad_touch(x: *mut u32, y: *mut u32, finger: *mut u32) -> i32 {
     if NX.get().touch_unavailable {
@@ -171,6 +174,26 @@ fn window_lifecycle_keyboard_and_touch() {
     let mut ui = Display::new().unwrap();
     assert_eq!(Display::new().err(), Some(Error::InUse));
     assert_eq!(ui.mode(), Mode::Handheld);
+    #[cfg(feature = "stream-startup")]
+    {
+        let mut start = crate::StreamStart::new(crate::Theme::AriaDark, "Desktop", "Studio", None);
+        let before = NX.get().presents;
+        for ms in [0, 8, 99, 100, 121, 881] {
+            ui.present_startup(&mut start, ms, false).unwrap();
+        }
+        assert_eq!(NX.get().presents - before, 3);
+        ui.present_startup(&mut start, 882, true).unwrap();
+        assert_eq!(NX.get().presents - before, 4);
+        change(|s| s.docked = true);
+        ui.present_startup(&mut start, 883, true).unwrap();
+        assert_eq!(ui.mode(), Mode::Docked);
+        assert_eq!(NX.get().presents - before, 5);
+        change(|s| s.docked = false);
+        ui.present_startup(&mut start, 884, true).unwrap();
+        assert_eq!(ui.mode(), Mode::Handheld);
+        assert_eq!(NX.get().closes, 2);
+    }
+    let initial_closes = NX.get().closes;
     let mut page = Page::text("Artemis", "One\nTwo");
     page.theme = crate::Theme::Pink;
     let mut drew = false;
@@ -269,7 +292,7 @@ fn window_lifecycle_keyboard_and_touch() {
     assert_eq!(ui.present_frame(&crate::Frame::new(Mode::Docked)), Ok(true));
     ui.present(&page).unwrap();
     assert_eq!(ui.mode(), Mode::Docked);
-    assert_eq!(NX.get().closes, 1);
+    assert_eq!(NX.get().closes - initial_closes, 1);
     change(|s| {
         s.docked = false;
         s.fail = true
@@ -281,7 +304,7 @@ fn window_lifecycle_keyboard_and_touch() {
     ui.present(&page).unwrap();
     drop(ui);
     assert!(!NX.get().open);
-    assert_eq!(NX.get().closes, 3);
+    assert_eq!(NX.get().closes - initial_closes, 3);
     assert_eq!(NX.get().font_users, 0);
     // Stream menu and keyboard must be able to reopen fonts without
     // acquiring a window. Dropping either cannot invalidate the other.
@@ -295,5 +318,5 @@ fn window_lifecycle_keyboard_and_touch() {
     drop(keyboard);
     assert_eq!(NX.get().font_users, 0);
     drop(Display::new().unwrap());
-    assert_eq!(NX.get().closes, 4);
+    assert_eq!(NX.get().closes - initial_closes, 4);
 }

@@ -28,6 +28,8 @@ fn legend(key: &str, [ab, xy]: [bool; 2]) -> Option<&'static str> {
         "L3" => "\u{e104}",
         "R3" => "\u{e105}",
         "L/R" => "\u{e0e4}\u{e0e5}",
+        #[cfg(feature = "stream-startup")]
+        "L+R+Minus+Plus" => "\u{e0e4} + \u{e0e5} + \u{e0f0} + \u{e0ef}",
         "ZL/ZR" | "ZL / ZR" => "\u{e0e6}\u{e0e7}",
         "< >" | "Left/Right" => "\u{e0ed}\u{e0ee}",
         _ => return None,

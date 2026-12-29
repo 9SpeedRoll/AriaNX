@@ -363,6 +363,8 @@ pub(crate) fn run(
             StreamPreferences::new(profile.clone()),
             encrypted,
             None,
+            #[cfg(feature = "switch-stream-startup")]
+            None,
             Some(&mut run),
             crate::controls::sweep::Launch::Normal,
         );

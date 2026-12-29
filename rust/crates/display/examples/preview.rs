@@ -97,6 +97,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         };
         let mut frame = Frame::new(mode);
+        #[cfg(feature = "stream-startup")]
+        for (name, theme, connected) in [
+            ("connecting", Theme::AriaDark, false),
+            ("waiting", Theme::BorealisGrey, true),
+        ] {
+            let mut start = artemis_display::StreamStart::new(theme, "Desktop", "Studio", None);
+            start.draw(&mut renderer, &mut frame, 200, connected, false);
+            save(name, &frame)?;
+        }
         for (name, phase, instruction) in [
             (
                 "aria-ready",

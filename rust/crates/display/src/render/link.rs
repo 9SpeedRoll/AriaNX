@@ -90,7 +90,7 @@ impl LinkView {
 
 // The three strokes of the desktop Aria mark (usb-companion/src/icons.rs) in its
 // 32-unit view box. Compute edge coverage at the actual framebuffer size.
-fn mark(f: &mut Frame, bounds: Rect, mut ink: Color) {
+pub(super) fn mark(f: &mut Frame, bounds: Rect, mut ink: Color) {
     let Rect(x, y, w, h) = f.physical(bounds);
     for j in 0..h {
         let v = (j as f32 + 0.5) * 32. / h as f32;

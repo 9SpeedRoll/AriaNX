@@ -71,6 +71,8 @@ struct Video {
     watch: Heartbeat,
     // Drop the renderer (including any fenced frame) before the decoder.
     display: Option<(Renderer, Size, Mode)>,
+    #[cfg(feature = "switch-stream-startup")]
+    launch_screen: Option<(Window, artemis_display::StreamStart)>,
     startup: Vec<[i64; 20]>,
     startup_active: bool,
     vsync_tick: u64,
@@ -113,6 +115,26 @@ enum Progress {
 }
 
 impl Video {
+    #[cfg(feature = "switch-stream-startup")]
+    fn update_launch(&mut self, ms: u64, connected: bool) -> Result<()> {
+        let Some((window, page)) = &mut self.launch_screen else {
+            return Ok(());
+        };
+        if let Some(display) = &mut window.0 {
+            if display.present_startup(page, ms, connected).is_ok() {
+                return Ok(());
+            }
+        }
+        // A failed dock resize has released the framebuffer. Fall back
+        // once, without attempting another allocation on every input poll.
+        drop(self.launch_screen.take());
+        if !unsafe { crate::switch::artemis_console_ready() } {
+            return Err("Cannot restore the display during startup".into());
+        }
+        println!("\x1b[2J\x1b[HStarting stream...    B  Cancel\nL + R + Minus + Plus  Disconnect");
+        Ok(())
+    }
+
     fn release_steering(&mut self) {
         if std::mem::take(&mut self.diagnostic_steering) {
             crate::phase::publish(crate::phase::Message::Release);
@@ -476,6 +498,10 @@ impl Video {
                 self.last_view = None;
                 self.virtual_controls.reset(&mut self.layer);
                 self.hud.reset();
+                // Release the menu only when a usable picture establishes
+                // geometry. Don't pump the console between owners.
+                #[cfg(feature = "switch-stream-startup")]
+                drop(self.launch_screen.take());
                 let open =
                     || Renderer::open_buffered(size, output == Mode::Docked, self.triple_buffer);
                 let renderer = match open() {
@@ -1153,6 +1179,7 @@ pub fn play(
     preferences: StreamPreferences,
     encrypted: bool,
     input_window: Option<&mut Window>,
+    #[cfg(feature = "switch-stream-startup")] startup: Option<Window>,
     mut test: Option<&mut crate::combinations::Run>,
     choice: Launch,
 ) -> Result<End> {
@@ -1374,6 +1401,23 @@ pub fn play(
     }
     player.set_adaptive_reserve(cfg!(feature = "switch-adaptive-reserve"));
     let mut video = Video {
+        #[cfg(feature = "switch-stream-startup")]
+        launch_screen: startup.map(|window| {
+            let test = match choice {
+                Launch::Extended => Some("Full sweep"),
+                Launch::Reproduce => Some("40 Mbps capture"),
+                Launch::Reference => Some("12.5 Mbps reference"),
+                Launch::Adaptive => Some("Adaptive recovery"),
+                Launch::Normal => None,
+            };
+            let page = artemis_display::StreamStart::new(
+                library.settings.global.theme,
+                &app.name,
+                &host.info().hostname,
+                test,
+            );
+            (window, page)
+        }),
         startup: Vec::new(),
         startup_active: false,
         vsync_tick: 0,
@@ -1434,6 +1478,12 @@ pub fn play(
     crate::stream_probe::QUERY.store(sysmodule, std::sync::atomic::Ordering::Relaxed);
     let mut network = crate::switch::STREAM_NETWORK
         .session(|| (crate::switch::read_network(), crate::stream_probe::peers()))?;
+    #[cfg(feature = "switch-stream-startup")]
+    let graphical = video.launch_screen.is_some();
+    #[cfg(not(feature = "switch-stream-startup"))]
+    let graphical = false;
+    #[cfg(feature = "switch-stream-startup")]
+    video.update_launch(0, false)?;
     let (mut connection, control) = if input_only {
         (
             Connection::start(host.clone(), request, Discard, Discard)?,
@@ -1466,8 +1516,7 @@ pub fn play(
     let mut next_sample = 0;
     let mut network_tick = epoch.checked_sub(Duration::from_secs(2)).unwrap_or(epoch);
     let status = "Starting stream...    B  Cancel";
-    // Only a video launch has returned ownership to the text console.
-    if !input_only {
+    if !input_only && !graphical {
         println!("\x1b[2J\x1b[H{status}\nL + R + Minus + Plus  Disconnect");
         if run_sweep {
             println!(
@@ -1604,6 +1653,8 @@ pub fn play(
                             break Ok(End::Exit);
                         }
                     }
+                    #[cfg(feature = "switch-stream-startup")]
+                    video.update_launch(now, false)?;
                     std::thread::sleep(Duration::from_millis(8));
                     continue;
                 };
@@ -1917,6 +1968,8 @@ pub fn play(
                     }
                 }
                 Progress::Waiting | Progress::Interrupted(FrameStop::Stale) => {
+                    #[cfg(feature = "switch-stream-startup")]
+                    video.update_launch(now, true)?;
                     if last_frame.elapsed() > Duration::from_secs(15) {
                         match crate::lifecycle::poll() {
                             crate::lifecycle::Action::Exit => break Ok(End::Exit),
@@ -2026,6 +2079,8 @@ pub fn play(
     let deadline = Instant::now() + Duration::from_secs(1);
     // A borrowed menu framebuffer has no GPU swapchain to retire and
     // intentionally keeps the console suspended.
+    #[cfg(feature = "switch-stream-startup")]
+    drop(video.launch_screen.take());
     while !input_only && !Renderer::recover_display() {
         if exiting || Instant::now() >= deadline || !tick() {
             // A display that cannot retire forces process exit. Keep its

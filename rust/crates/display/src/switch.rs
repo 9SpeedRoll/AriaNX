@@ -166,6 +166,23 @@ impl Display {
         self.present_with(page, 0, |_| {})
     }
 
+    #[cfg(feature = "stream-startup")]
+    pub fn present_startup(
+        &mut self,
+        start: &mut crate::StreamStart,
+        ms: u64,
+        connected: bool,
+    ) -> Result<(), Error> {
+        let resized = self.needs_resize();
+        if resized {
+            self.resize()?;
+        }
+        if start.draw(&mut self.renderer, &mut self.frame, ms, connected, resized) {
+            Self::upload(&self.frame);
+        }
+        Ok(())
+    }
+
     /// Paint a bounded header over the page before the same framebuffer copy.
     /// Reserve logical pixels on the right. The callback must preserve the mode.
     pub fn present_with(
