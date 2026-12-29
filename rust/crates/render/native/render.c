@@ -667,6 +667,25 @@ int ar_video_last_image(const Video *v) {
 
 #include "prepare.h"
 
+// Trial only. Owner calls once after a successful fresh Present, before any
+// further preparation. The *previous* command slot is needed by the next draw.
+// 1 permits one reservation, 0 leaves normal scheduling intact, -1 is fatal.
+// This never retires work, touches the image-release fence or acquires an image.
+int ar_video_trial_ready(Video *v) {
+    if (!v || !v->queue || !v->swapchain || v->last > 1 ||
+        dkQueueIsInErrorState(v->queue)) return -1;
+    if (v->images != 3 || v->acquired >= 0 || v->deferred_wait ||
+        v->overlap_unavailable || !v->slots[0].cmd || !v->slots[1].cmd ||
+        !v->slots[v->last].pending) return 0;
+    Submission *s = &v->slots[1 - v->last];
+    if (!s->pending) return 0;
+    VERIFY_OWNER(s);
+    DkResult result = dkFenceWait(&s->fence, 0);
+    if (dkQueueIsInErrorState(v->queue)) return -1;
+    if (result == DkResult_Timeout) return 0;
+    return result == DkResult_Success ? 1 : -1;
+}
+
 // Command lists retain their own surface until retirement. Two distinct
 // readers imply two pending submissions, so only the oldest must retire.
 static bool reading(Video *v, Surface *s) {

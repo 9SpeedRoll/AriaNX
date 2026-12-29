@@ -434,6 +434,22 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    #[cfg(any(test, feature = "switch-display-sweep"))]
+    pub(crate) fn recovery_trace_clean(&mut self) -> bool {
+        self.testing_recovery()
+            && self.active_trace().is_some_and(|t| {
+                !t.mixed
+                    && t.drain.as_ref().is_some_and(|d| d.gpu_dropped == 0)
+                    && t.modes_dropped == 0
+                    && t.gpu_fifo_dropped == 0
+                    && t.gpu_dropped == 0
+                    && t.presented_dropped == 0
+                    && t.decoded.dropped == 0
+                    && t.omissions_dropped == 0
+            })
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn capture_delay_evidence(
         &mut self,
         delay: &crate::presentation_delay::PresentationDelay,

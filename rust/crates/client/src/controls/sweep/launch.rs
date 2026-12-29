@@ -5,7 +5,8 @@ use artemis_display::{Page, Row};
 #[cfg(any(test, feature = "switch-display-sweep"))]
 use artemis_settings::{AspectRatio, PacingPreset, Profile, VideoCodec};
 
-#[cfg_attr(not(any(test, feature = "switch-display-sweep")), allow(dead_code))]
+// Retain earlier diagnostic banks for replay and tests while the picker exposes only Test 16.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Launch {
     Check,
@@ -25,24 +26,12 @@ pub(crate) enum Launch {
 
 impl Launch {
     #[cfg(any(test, feature = "switch-display-sweep"))]
-    pub(crate) const ITEMS: [Self; 11] = [
-        Self::Check,
-        Self::Requested,
-        Self::RecoveryReference,
-        Self::Recovery40,
-        Self::Starts40,
-        Self::StartsReference,
-        Self::Extended,
-        Self::Reproduce,
-        Self::Reference,
-        Self::Adaptive,
-        Self::Normal,
-    ];
+    pub(crate) const ITEMS: [Self; 2] = [Self::RecoveryReference, Self::Normal];
 
     #[cfg(any(test, feature = "switch-display-sweep"))]
     pub(crate) fn page() -> Page {
         let mut page = Page::rows(
-            "Display diagnostics  ·  Test 10",
+            "Display diagnostics  ·  Test 16",
             Self::ITEMS.map(|mode| {
                 let (label, detail) = match mode {
                     Self::Check | Self::CheckResume => (
@@ -55,7 +44,7 @@ impl Launch {
                     ),
                     Self::RecoveryReference => (
                         "Test recovery  ·  12.5 Mbps",
-                        "20 starts on one connection  ·  15s each, 60s if delayed",
+                        "20 starts on one connection  ·  15s each, up to 60s if delayed",
                     ),
                     Self::Recovery40 => (
                         "Test recovery  ·  40 Mbps",
@@ -210,22 +199,26 @@ mod tests {
     use artemis_host_ui::keys::{A, B, DOWN};
 
     #[test]
-    fn recovery_picker_uses_standalone_matched_profiles() {
-        use artemis_overlay::ComparisonStatus;
+    fn test_16_picker_offers_only_reference_recovery_and_normal_play() {
         let mut page = Launch::page();
+        assert_eq!(page.title, "Display diagnostics  ·  Test 16");
+        assert_eq!(Launch::ITEMS, [Launch::RecoveryReference, Launch::Normal]);
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.rows[0].label, "Test recovery  ·  12.5 Mbps");
+        assert_eq!(page.buttons(A), Some(Action::Activate(0)));
         assert_eq!(page.buttons(DOWN), Some(Action::Focus(1)));
-        for (index, choice, control, rate) in [
-            (
-                2,
-                Launch::RecoveryReference,
-                Launch::StartsReference,
-                12_500,
-            ),
-            (3, Launch::Recovery40, Launch::Starts40, 40_000),
+        assert_eq!(page.rows[1].label, "Play normally");
+        assert_eq!(page.buttons(A), Some(Action::Activate(1)));
+        assert_eq!(page.buttons(B), Some(Action::Back));
+    }
+
+    #[test]
+    fn recovery_banks_use_standalone_matched_profiles() {
+        use artemis_overlay::ComparisonStatus;
+        for (choice, control, rate) in [
+            (Launch::RecoveryReference, Launch::StartsReference, 12_500),
+            (Launch::Recovery40, Launch::Starts40, 40_000),
         ] {
-            assert_eq!(page.buttons(DOWN), Some(Action::Focus(index)));
-            assert_eq!(page.buttons(A), Some(Action::Activate(index)));
-            assert_eq!(Launch::ITEMS[index], choice);
             assert!(choice.recovery_test() && choice.repeat() && choice.passive());
             assert!(!control.recovery_test());
             assert!(choice.startup_label().unwrap().contains("Recovery"));
@@ -235,6 +228,7 @@ mod tests {
             control.apply(&mut expected);
             assert_eq!(profile, expected);
             assert_eq!(profile.bitrate_kbps, rate);
+            assert_eq!(profile.pacing_preset(), PacingPreset::LowLatency);
             assert_eq!(
                 choice.resume(ComparisonStatus::StartsSaved {
                     saved: 20,
@@ -267,13 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn sweep_picker_and_matched_rates() {
-        let mut page = Launch::page();
-        assert_eq!(page.buttons(DOWN), Some(Action::Focus(1)));
-        assert_eq!(page.buttons(A), Some(Action::Activate(1)));
-        assert_eq!(Launch::ITEMS[0], Launch::Check);
-        assert_eq!(Launch::ITEMS[1], Launch::Requested);
-        assert_eq!(page.buttons(B), Some(Action::Back));
+    fn normal_keeps_saved_profile_and_sweep_rates_match() {
         let p = Profile {
             custom_resolution_enabled: true,
             fps: 30,

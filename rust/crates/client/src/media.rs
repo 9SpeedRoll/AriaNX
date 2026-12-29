@@ -104,6 +104,10 @@ struct Video {
     triple_buffer: bool,
     auto_queue: Option<DisplayRecovery>,
     delay: Option<PresentationDelay>,
+    #[cfg(feature = "switch-display-sweep")]
+    reservation: Option<Box<crate::presentation_delay::ReserveTrial>>,
+    #[cfg(feature = "switch-display-sweep")]
+    reservation_control: bool,
     /// Only with triple buffering. See image_rotation.rs.
     images: Option<ImageRotation>,
     awaiting_fresh: bool,
@@ -201,6 +205,16 @@ impl Video {
             }
         }
         if trace == Some(true) {
+            #[cfg(feature = "switch-display-sweep")]
+            if recording
+                && menu.testing_recovery()
+                && cfg!(feature = "switch-gpu-overlap")
+                && menu.live().profile.bitrate_kbps == 12_500
+            {
+                self.reservation = Some(Box::new(crate::presentation_delay::ReserveTrial::new(
+                    self.reservation_control,
+                )));
+            }
             let continuous = rotation && self.startup_active;
             self.startup_active = false;
             if probe {
@@ -233,6 +247,10 @@ impl Video {
                         if let Some(delay) = &mut self.delay {
                             delay.retired(&row);
                         }
+                    }
+                    #[cfg(feature = "switch-display-sweep")]
+                    if let Some(t) = &mut self.reservation {
+                        t.row(&row);
                     }
                     let message = menu.capture_gpu(row);
                     if steering {
@@ -609,6 +627,10 @@ impl Video {
                 }
                 if let Some(delay) = &mut self.delay {
                     delay.renderer_opened();
+                }
+                #[cfg(feature = "switch-display-sweep")]
+                {
+                    self.reservation = None;
                 }
                 self.hud.reset_gpu_reading();
                 self.startup.clear();
@@ -1007,6 +1029,67 @@ impl Video {
         } else {
             None
         };
+        #[cfg(feature = "switch-display-sweep")]
+        if let Some(trial) = self
+            .reservation
+            .as_mut()
+            .filter(|_| trace.is_some() && recording)
+        {
+            let clean_capture = menu.recovery_trace_clean();
+            let profile = &menu.live().profile;
+            let failed_verification = self
+                .delay
+                .as_ref()
+                .is_some_and(|d| d.stats().reason == "insufficient_gain" && d.stats().skipped == 1);
+            let valid = clean_capture
+                && direct
+                && t.direct
+                && self.triple_buffer
+                && profile.fps == 60
+                && DisplayRecovery::matched_rate(profile.fps, profile.refresh_rate_x100())
+                && pacing == Pacing::LowLatency
+                && profile.bitrate_kbps == 12_500
+                && !menu.visible()
+                && self
+                    .retained
+                    .as_ref()
+                    .is_some_and(|old| old.generation == generation);
+            let clean = valid
+                && input_lent
+                && input_due.is_none()
+                && !dirty
+                && !hud_dirty
+                && upload_pixels.is_none()
+                && !wake_image
+                && !legacy_redraw
+                && prepared
+                && reply == Some(false)
+                && self.player.can_redraw(&next);
+            let point = crate::presentation_delay::ReturnTrial {
+                id: next.decoded.transport.map_or(-1, |unit| unit.number),
+                selected: next.selected.as_micros() as u64,
+                shown: at.as_micros() as u64,
+                assembly: next.decoded.timing.network_complete.as_micros() as u64,
+                image: display.last_image().unwrap_or(255),
+                generation,
+                valid,
+                clean,
+                failed_verification,
+            };
+            let act = trial
+                .fresh(point, || display.trial_ready())
+                .map_err(|_| "Display trial readiness failed")?;
+            if act && connection.can_present() && self.player.is_current_generation(generation) {
+                let image = display
+                    .reserve_next_image()
+                    .map_err(|_| "Display trial reservation failed")?;
+                trial.reserved(image);
+            }
+            self.reservation_control = trial.next_control();
+            if let Some(delay) = &mut self.delay {
+                delay.evidence.reservation_trial = Some(trial.report());
+            }
+        }
         // Read the cached reply before reserving. Reserve only an image:
         // the next command slot and its pinned frame still retire as usual.
         if drain && direct && !menu.visible() {
@@ -1552,6 +1635,10 @@ pub fn play(
             }
             LaunchScreen::Static(window, theme, true)
         }),
+        #[cfg(feature = "switch-display-sweep")]
+        reservation: None,
+        #[cfg(feature = "switch-display-sweep")]
+        reservation_control: false,
         delay: detect_delay
             .then(|| PresentationDelay::new(profile.fps, profile.refresh_rate_x100())),
         startup: Vec::new(),
@@ -1955,6 +2042,7 @@ pub fn play(
                 if recovery_test {
                     if let Some(delay) = &video.delay {
                         menu.capture_recovery_stats(delay.stats(), animated);
+                        menu.capture_delay_evidence(delay);
                     }
                 }
                 menu.observe_dashboard(now, &metrics.snapshot, &runtime);

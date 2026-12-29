@@ -81,6 +81,13 @@ fn run_bank(choice: sweep::Launch, expected: ComparisonStatus) {
         rig.menu.observe(start, &snapshot, &Default::default());
         assert!(rig.menu.monitoring_display());
         assert_eq!(rig.menu.testing_recovery(), choice.recovery_test());
+        assert_eq!(rig.menu.recovery_trace_clean(), choice.recovery_test());
+        if choice == sweep::Launch::RecoveryReference {
+            use crate::presentation_delay::{PresentationDelay, ReserveTrial};
+            let mut detector = PresentationDelay::new(60, 6000);
+            detector.evidence.reservation_trial = Some(ReserveTrial::new(false).report());
+            rig.menu.capture_delay_evidence(&detector);
+        }
         assert!(rig.menu.drain_recording());
         assert!(!rig.menu.suppress_overlay());
         assert!(matches!(rig.menu.overlay().comparison_status,
@@ -183,6 +190,14 @@ fn run_bank(choice: sweep::Launch, expected: ComparisonStatus) {
         assert_eq!(search["attempt"], pass);
         assert_eq!(search["sweep"]["starts"]["delayed"], early || late);
         assert_eq!(search["sweep"]["events"].as_array().unwrap().len(), 0);
+        let trial = &json["runs"][0]["gpu_recovery"]["renderer_history"]["reservation_trial"];
+        if choice == sweep::Launch::RecoveryReference {
+            assert_eq!(trial["mode"], "phase_reserve");
+            assert_eq!(trial["status"], "waiting_for_failed_verification");
+            assert!(trial["image"].is_null());
+        } else {
+            assert!(trial.is_null());
+        }
         let watch = &search["sweep"]["starts"];
         if choice.recovery_test() {
             assert_eq!(

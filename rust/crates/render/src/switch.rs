@@ -122,6 +122,7 @@ mod ffi {
         ) -> i32;
         pub fn ar_video_mapping(frame: *const c_void, mapping: *mut Mapping) -> bool;
         pub fn ar_video_prepare(handle: *mut c_void, overlap: bool, early_post: bool) -> bool;
+        pub fn ar_video_trial_ready(handle: *mut c_void) -> i32;
         pub fn ar_video_reserve_next_image(handle: *mut c_void) -> i32;
         pub fn ar_video_pending_post(handle: *const c_void) -> bool;
         pub fn ar_video_retire_post(handle: *mut c_void) -> bool;
@@ -271,6 +272,22 @@ impl Renderer {
     /// An interrupted draw can reuse the reservation until submit or close.
     pub fn prepare_frame(&mut self, overlap: bool) -> Result<(), Error> {
         self.prepare_for_selection(overlap, false)
+    }
+
+    /// Presentation owner only. The ordinary retirement still owns the pin.
+    pub fn trial_ready(&mut self) -> Result<bool, Error> {
+        if self.failed {
+            return Err(Error::Device);
+        }
+        // SAFETY: live renderer with exclusive access, no borrowed objects escape.
+        match unsafe { ffi::ar_video_trial_ready(self.handle.as_ptr()) } {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => {
+                self.failed = true;
+                Err(Error::Device)
+            }
+        }
     }
 
     /// Diagnostic only. On a triple-buffered display, dequeue one image
@@ -755,6 +772,14 @@ mod ffi {
         !FAIL.load(SeqCst)
     }
 
+    pub unsafe fn ar_video_trial_ready(_: *mut c_void) -> i32 {
+        if FAIL.load(SeqCst) {
+            -1
+        } else {
+            1
+        }
+    }
+
     pub unsafe fn ar_video_reserve_next_image(_: *mut c_void) -> i32 {
         assert!(OPEN.load(SeqCst));
         if FAIL.load(SeqCst) {
@@ -905,6 +930,7 @@ mod ffi {
         let mut renderer = Renderer::open_buffered(Size::new(2, 2), false, true).unwrap();
         assert_eq!(renderer.present_overlay(&|| false), Ok(Submission::Drawn));
         let calls = CALLS.load(SeqCst);
+        assert_eq!(renderer.trial_ready(), Ok(true));
         assert_eq!(renderer.reserve_next_image(), Ok(2));
         assert_eq!(renderer.last_image(), Some(0));
         renderer.prepare_frame(true).unwrap();

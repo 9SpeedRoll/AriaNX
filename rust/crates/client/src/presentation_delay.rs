@@ -172,6 +172,9 @@ pub(crate) struct Evidence {
     cooldown_blocks: u32,
     redraw_blocks: u32,
     interrupted_after_frame: Option<i32>,
+    #[cfg(any(test, feature = "switch-display-sweep"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reservation_trial: Option<ReserveReport>,
 }
 
 pub(crate) struct PresentationDelay {
@@ -441,6 +444,13 @@ impl PresentationDelay {
         true
     }
 }
+
+#[cfg(any(test, feature = "switch-display-sweep"))]
+mod reservation;
+#[cfg(all(target_os = "horizon", feature = "switch-display-sweep"))]
+pub(crate) use reservation::ReturnTrial;
+#[cfg(any(test, feature = "switch-display-sweep"))]
+pub(crate) use reservation::{ReserveReport, ReserveTrial};
 
 #[cfg(test)]
 mod tests {
