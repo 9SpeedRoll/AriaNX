@@ -56,7 +56,8 @@ fn run_bank(choice: sweep::Launch, expected: ComparisonStatus) {
         Search::first().id
     ));
     rig.menu.configure("App", &dir, (1280, 720));
-    rig.menu.model.caps.drain_test = true;
+    // The picker must work even when private Performance rows are absent.
+    rig.menu.model.caps.drain_test = !cfg!(feature = "switch-display-sweep");
     rig.menu.start_display_monitor(choice);
     let mut snapshot = StreamSnapshot::default();
     snapshot.pipeline.first_present = Some(Duration::ZERO);

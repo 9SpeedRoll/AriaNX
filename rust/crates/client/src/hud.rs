@@ -1099,6 +1099,7 @@ mod tests {
     fn menu() -> Overlay {
         let mut settings = Settings::default();
         settings.global.show_performance_tab = true;
+        settings.global.show_developer_options = true;
         let host = artemis_host::parse_server_info(
             r#"<root status_code="200"><appversion>7.1.0</appversion><PairStatus>1</PairStatus><currentgame>1</currentgame><state>BUSY</state><ServerCodecModeSupport>1</ServerCodecModeSupport></root>"#,
         ).unwrap();

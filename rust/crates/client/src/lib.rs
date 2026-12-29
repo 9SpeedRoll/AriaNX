@@ -2,7 +2,14 @@
 pub mod about;
 pub mod address;
 pub mod art;
-#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+#[cfg(any(
+    test,
+    all(
+        target_os = "horizon",
+        feature = "switch-media",
+        feature = "switch-private-tests"
+    )
+))]
 mod combinations;
 #[cfg(feature = "native-stream")]
 pub mod connection;

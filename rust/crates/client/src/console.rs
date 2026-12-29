@@ -1307,6 +1307,7 @@ impl Console {
     }
 
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    #[cfg(feature = "switch-private-tests")]
     pub(crate) fn test_profile(&self, index: usize, apps: &Applications) -> Result<Profile> {
         let host = self.library.hosts.list().get(index).ok_or("Unknown host")?;
         let key = model(&self.library, Some(apps), None).profile_key(host);

@@ -80,7 +80,7 @@ We’ve extensively tested **H.264 and H.265 (HEVC)** on the Rust port for Ninte
 
 - Use **Balanced** for general play. Try **Low Latency** for faster input response or **Smooth** for steadier movement.
 - Use **Settings → Performance → Performance profile** for network presets. Some options depend on a matching external NX module. Use **Custom** to adjust individual controls.
-- On a paired host, **Combination Test** compares pacing and buffering choices across short sessions. It can leave the host application running. Press **B** to stop.
+- **Compare all 4 modes** in the Performance tab benchmarks the pacing presets. Private builds with `ARTEMIS_PRIVATE_TESTS=1` also offer **Combination Test** on a paired host. Press **B** to stop it. The host application can stay open.
 - Host extensions depend on the PC software and permissions. HDR support is specific to Vibepollo. Start with SDR when troubleshooting.
 
 ## Use a controller or a docked mouse

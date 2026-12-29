@@ -412,12 +412,12 @@ fn perform(
             );
         }
         Action::About => return about(ui, window),
-        #[cfg(feature = "switch-media")]
+        #[cfg(all(feature = "switch-media", feature = "switch-private-tests"))]
         Action::CombinationTest(index) => {
             return crate::combinations::live::run(ui, index, window, logging.as_deref())
         }
-        #[cfg(not(feature = "switch-media"))]
-        Action::CombinationTest(_) => return Err("This build omits streaming".into()),
+        #[cfg(not(all(feature = "switch-media", feature = "switch-private-tests")))]
+        Action::CombinationTest(_) => return Err("Combination Test is unavailable".into()),
         Action::Web(url) => {
             if let Err(message) = artemis_host_ui::WebConfig::open(&url, |address| {
                 // SAFETY: the applet borrows this C string synchronously.
@@ -453,6 +453,7 @@ fn perform(
                 encrypted,
                 input_only.then_some(&mut *window),
                 startup,
+                #[cfg(feature = "switch-private-tests")]
                 None,
                 #[cfg(feature = "switch-display-sweep")]
                 choice,
@@ -475,7 +476,9 @@ fn perform(
                 Ok(End::NextBank(_)) => Err("Unexpected extra test bank".into()),
                 Ok(End::Exit) => Ok(false),
                 Ok(End::Quit) => ui.quit_after_stream(id, uuid).map(|_| true),
-                Ok(End::Refresh | End::Measured) => ui.refresh().map(|_| true),
+                #[cfg(feature = "switch-private-tests")]
+                Ok(End::Measured) => ui.refresh().map(|_| true),
+                Ok(End::Refresh) => ui.refresh().map(|_| true),
                 Err(error) => {
                     debug.push(Event::ActionFailed);
                     ui.stream_failed(&error.to_string());
@@ -533,7 +536,8 @@ fn dispatch(
         choice,
     );
     // Playback may have committed a live Show logs edit before returning.
-    debug.set_enabled(ui.library_mut().settings.global.write_log);
+    let g = &ui.library_mut().settings.global;
+    debug.set_enabled(g.show_developer_options && g.write_log);
     if let Some(event) = event {
         debug.push(event);
     }
@@ -603,7 +607,8 @@ fn run(args: &[u8]) -> i32 {
     };
     let mut logging = Logging::open(&library).ok();
     let mut debug = DebugView::default();
-    debug.set_enabled(library.settings.global.write_log);
+    let g = &library.settings.global;
+    debug.set_enabled(g.show_developer_options && g.write_log);
     // Does nothing unless the build sets ARTEMIS_RENDER_TRACE=1.
     // SAFETY: the native renderer exports this setter in every build.
     unsafe { ar_video_set_trace(true) };

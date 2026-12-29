@@ -715,10 +715,12 @@ impl Overlay {
                 positions[self.live.fps_position as usize],
             ));
         }
-        rows.extend([
-            toggle(Logs, "Show logs", self.live.logs),
-            toggle(Debug, "Debug info", self.live.debug),
-        ]);
+        if self.developer {
+            rows.extend([
+                toggle(Logs, "Show logs", self.live.logs),
+                toggle(Debug, "Debug info", self.live.debug),
+            ]);
+        }
         rows
     }
 }

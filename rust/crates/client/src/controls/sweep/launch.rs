@@ -50,7 +50,7 @@ impl Launch {
                         "15s at 12.5 Mbps  ·  Wait 15s  ·  Resume at 40 Mbps for 15s",
                     ),
                     Self::Requested | Self::RequestedResume(_) => (
-                        "[20261229.1443] Run requested tests",
+                        "Two-rate startup sweep",
                         "20 starts at 12.5 Mbps, then 20 at 40 Mbps  ·  FPS on",
                     ),
                     Self::RecoveryReference => (

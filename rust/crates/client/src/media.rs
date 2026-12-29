@@ -1185,6 +1185,7 @@ impl Video {
 pub enum End {
     #[cfg(feature = "switch-display-sweep")]
     NextBank(Launch),
+    #[cfg(feature = "switch-private-tests")]
     Measured,
     Exit,
     Refresh,
@@ -1279,16 +1280,20 @@ pub fn play(
     encrypted: bool,
     input_window: Option<&mut Window>,
     startup: Option<Window>,
-    mut test: Option<&mut crate::combinations::Run>,
+    #[cfg(feature = "switch-private-tests")] mut test: Option<&mut crate::combinations::Run>,
     #[cfg(feature = "switch-display-sweep")] choice: Launch,
 ) -> Result<End> {
     #[cfg(not(feature = "switch-display-sweep"))]
     let choice = Launch::Normal;
+    #[cfg(feature = "switch-private-tests")]
+    let testing = test.is_some();
+    #[cfg(not(feature = "switch-private-tests"))]
+    let testing = false;
     // Keep measured starts free of UI submissions when animation is off.
     // Normal play keeps the browser for a static cancel hint until video.
     let animated = cfg!(feature = "switch-stream-startup")
         && ui.library_mut().settings.global.animate_stream_startup;
-    let startup = startup.filter(|_| animated || (choice == Launch::Normal && test.is_none()));
+    let startup = startup.filter(|_| animated || (choice == Launch::Normal && !testing));
     let _lifecycle = crate::lifecycle::Playback::begin();
     let input_only = input_window.is_some();
     // Label the actual stream endpoint. The cable alone says nothing about
@@ -1301,7 +1306,7 @@ pub fn play(
     #[cfg(feature = "switch-display-sweep")]
     choice.apply(&mut preferences.profile);
     let mut profile = preferences.profile.clone();
-    let mut settings = if test.is_some() {
+    let mut settings = if testing {
         None
     } else {
         Some(ui.live_settings(host, &profile)?)
@@ -1317,7 +1322,7 @@ pub fn play(
         && profile.dimensions(1280, 720) == (1280, 720)
         && DisplayRecovery::matched_rate(profile.fps, profile.refresh_rate_x100());
     let trial = (sweep || option_env!("ARTEMIS_ROTATION_TRIAL") == Some("1"))
-        && test.is_none()
+        && !testing
         && !input_only
         && profile.fps == 60
         && (sweep || !library.settings.global.disable_triple_buffer);
@@ -1345,7 +1350,7 @@ pub fn play(
         hz => hz,
     };
     let mut pads = PlayingInput::open(&library.settings, &profile)?;
-    if library.settings.global.raw_usb_mouse && test.is_none() {
+    if library.settings.global.raw_usb_mouse && !testing {
         pads.use_raw_mouse(library.home());
     }
     // The requested HUD belongs to this launch only. Keep the FPS badge
@@ -1371,17 +1376,15 @@ pub fn play(
     if input_only {
         menu.set_input_only();
     }
-    let testing = test.is_some();
     let g = &library.settings.global;
-    let tuning = test.as_ref().map_or(
-        FrameTuning {
-            jitter_buffer: g.jitter_buffer,
-            spike_buffer: g.spike_buffer,
-            gradual_release: g.gradual_release,
-            preallocate_frames: g.preallocate_frames,
-        },
-        |run| run.case.tuning(),
-    );
+    let tuning = FrameTuning {
+        jitter_buffer: g.jitter_buffer,
+        spike_buffer: g.spike_buffer,
+        gradual_release: g.gradual_release,
+        preallocate_frames: g.preallocate_frames,
+    };
+    #[cfg(feature = "switch-private-tests")]
+    let tuning = test.as_ref().map_or(tuning, |run| run.case.tuning());
     let initial = pads.sample(0);
     let extended = choice == Launch::Extended;
     // Read the small progress checkpoint before the connection starts.
@@ -1522,7 +1525,7 @@ pub fn play(
         && triple_buffer
         && (recovery_test
             || (choice == Launch::Normal
-                && test.is_none()
+                && !testing
                 && !trial
                 && library.settings.global.auto_display_queue_recovery
                 && DisplayRecovery::matched_rate(profile.fps, profile.refresh_rate_x100())));
@@ -1616,6 +1619,7 @@ pub fn play(
             Some(control),
         )
     };
+    #[cfg(feature = "switch-private-tests")]
     if let Some(run) = test.as_deref_mut() {
         run.phase = if host.running_matches(app) {
             "resume"
@@ -1672,6 +1676,7 @@ pub fn play(
                 }
                 crate::lifecycle::Action::Exit => break Ok(End::Exit),
             }
+            #[cfg(feature = "switch-private-tests")]
             if let Some(run) = test.as_deref() {
                 if run.finished(run.elapsed()) {
                     if run.has_samples() {
@@ -1747,7 +1752,7 @@ pub fn play(
             } else {
                 let sampled_at = measure.then(|| epoch.elapsed());
                 let mut capture = returned.unwrap_or_else(|| pads.sample(now));
-                if test.is_some() && (capture.cancel || capture.quit || capture.overlay) {
+                if testing && (capture.cancel || capture.quit || capture.overlay) {
                     break Ok(End::Refresh);
                 }
                 let Some(server) = connection.server_info() else {
@@ -1764,6 +1769,7 @@ pub fn play(
                     continue;
                 };
                 if !connected {
+                    #[cfg(feature = "switch-private-tests")]
                     if let Some(run) = test.as_deref_mut() {
                         run.phase = "first_frame";
                         run.matched = Some(crate::nbx::matched());
@@ -1873,6 +1879,7 @@ pub fn play(
                 }
                 menu.set_video_codec(video.player.negotiated_codec());
                 let metrics = video.player.metrics();
+                #[cfg(feature = "switch-private-tests")]
                 if let Some(run) = test.as_deref_mut() {
                     run.observe_loss(run.elapsed(), metrics.missing_frames);
                 }
@@ -2080,6 +2087,7 @@ pub fn play(
                 Progress::Omitted => continue,
                 Progress::Presented => {
                     last_frame = Instant::now();
+                    #[cfg(feature = "switch-private-tests")]
                     if let (Some(run), Some(frame)) = (test.as_deref_mut(), video.retained.as_ref())
                     {
                         run.phase = "playback";
@@ -2158,6 +2166,7 @@ pub fn play(
             exiting = !tick();
         }
     });
+    #[cfg(feature = "switch-private-tests")]
     if let Some(run) = test
         .as_deref_mut()
         .filter(|_| outcome.is_err() || stopped.is_err())
@@ -2220,7 +2229,7 @@ pub fn play(
         }
         std::thread::sleep(Duration::from_millis(8));
     }
-    let confirmed = test.is_none() && !input_only && connection.host_accepted();
+    let confirmed = !testing && !input_only && connection.host_accepted();
     if exiting {
         if confirmed {
             let quit = host

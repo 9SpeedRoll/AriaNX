@@ -19,7 +19,9 @@ impl Fixture {
     }
 
     fn open(&self) -> Library {
-        Library::open(&self.0).unwrap()
+        let mut library = Library::open(&self.0).unwrap();
+        library.settings.global.show_developer_options = true;
+        library
     }
 }
 
@@ -27,6 +29,24 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+#[test]
+fn hidden_developer_options_suspend_recording_without_forgetting_the_choice() {
+    let f = Fixture::new();
+    let mut library = f.open();
+    library.settings.global.record_diag_logs = true;
+    library.settings.global.show_developer_options = false;
+    let mut logs = Logging::open(&library).unwrap();
+    assert!(!logs.enabled());
+    library.settings.global.show_developer_options = true;
+    logs.sync(&library);
+    assert!(logs.enabled());
+    library.settings.global.show_developer_options = false;
+    logs.sync(&library);
+    assert!(!logs.enabled());
+    assert!(library.settings.global.record_diag_logs);
+    logs.shutdown(|| {});
 }
 
 #[test]

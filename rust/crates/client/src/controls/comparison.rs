@@ -575,7 +575,13 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     fn start_comparison(&mut self, drain: bool, recovery: bool, probe: bool) {
         self.silent_rotation = false;
         self.pending_search = None;
-        if drain && (!self.model.caps.drain_test || self.live().profile.fps != 60) {
+        // Private launch captures can run without exposing the in-stream test menu.
+        let launch_capture = cfg!(feature = "switch-display-sweep")
+            || option_env!("ARTEMIS_ROTATION_TRIAL") == Some("1");
+        let manual =
+            cfg!(any(test, feature = "switch-private-tests")) && self.model.caps.drain_test;
+        let supported = manual || launch_capture;
+        if drain && (!supported || self.live().profile.fps != 60) {
             return;
         }
         if self.comparison.take().is_some() {

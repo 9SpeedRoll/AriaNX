@@ -3005,6 +3005,7 @@ fn pacing_comparison_cancel_restores_immediately() {
 fn tapping_a_row_leaves_the_scrolled_list_where_it_is() {
     let mut s = Settings::default();
     s.global.show_performance_tab = true;
+    s.global.show_developer_options = true;
     let mut r = Rig::new(s);
     r.open();
     r.menu.model.select_tab(Page::Performance);
@@ -3040,6 +3041,7 @@ fn tapping_a_row_leaves_the_scrolled_list_where_it_is() {
 fn a_held_stick_steps_a_choice_once_and_ignores_the_weaker_axis() {
     let mut s = Settings::default();
     s.global.show_performance_tab = true;
+    s.global.show_developer_options = true;
     let mut r = Rig::new(s);
     r.open();
     r.menu.model.select_tab(Page::Performance);

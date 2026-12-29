@@ -144,6 +144,11 @@ impl<'a> SettingsPage<'a> {
                 hint: Some(Frontend("Automatic if unset. Shown when you pair.")),
             },
         ));
+        screen.section(None).push(Row::toggle(
+            ShowWebConfig,
+            "settings/show_host_web_config",
+            g.show_host_web_config,
+        ));
         screen.section(None).push(Row::new(
             ShowDeveloperOptions,
             Frontend("Developer Options"),
@@ -442,17 +447,6 @@ impl<'a> SettingsPage<'a> {
                 g.overlay_buttons.clone(),
             ),
             system(OverlaySystem, g.overlay_system_button),
-            Row::choice(
-                DebugCorner,
-                "settings/debug_stats_corner",
-                g.debug_stats_corner as usize,
-                [
-                    K("settings/corner_top_left"),
-                    K("settings/corner_top_right"),
-                    K("settings/corner_bottom_left"),
-                    K("settings/corner_bottom_right"),
-                ],
-            ),
             Row::toggle(
                 DisableSwipe,
                 "settings/disable_overlay_swipe",
@@ -484,12 +478,18 @@ impl<'a> SettingsPage<'a> {
         let g = &self.settings.global;
         let options = screen.section(Some(L("Developer Options")));
         options.extend([
-            Row::toggle(
-                ShowWebConfig,
-                "settings/show_host_web_config",
-                g.show_host_web_config,
-            ),
             Row::toggle(DebugView, "settings/debugging_view", g.write_log),
+            Row::choice(
+                DebugCorner,
+                "settings/debug_stats_corner",
+                g.debug_stats_corner as usize,
+                [
+                    K("settings/corner_top_left"),
+                    K("settings/corner_top_right"),
+                    K("settings/corner_bottom_left"),
+                    K("settings/corner_bottom_right"),
+                ],
+            ),
         ]);
         #[cfg(feature = "switch-stream-startup")]
         if !self.caps.desktop {

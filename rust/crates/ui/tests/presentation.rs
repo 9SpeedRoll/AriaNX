@@ -867,13 +867,13 @@ fn developer_visibility_is_saved_and_skipped_by_both_tab_navigation_paths() {
         m.select_tab(4);
         assert_eq!(
             m.focused_field(),
-            Some(if enabled { ShowWebConfig } else { Fps })
+            Some(if enabled { DebugView } else { Fps })
         );
         m.select_tab(0);
         h.stay(&mut m, [Previous]);
         assert_eq!(
             m.focused_field(),
-            Some(if enabled { ShowWebConfig } else { Language })
+            Some(if enabled { DebugView } else { Language })
         );
         m.select_tab(3);
         h.focus(&mut m, ShowDeveloperOptions);

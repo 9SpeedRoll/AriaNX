@@ -111,6 +111,7 @@ pub(super) fn resume(
         encrypted,
         None,
         Some(window),
+        #[cfg(feature = "switch-private-tests")]
         None,
         next,
     )

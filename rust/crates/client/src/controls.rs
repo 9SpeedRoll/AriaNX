@@ -151,7 +151,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             Capabilities {
                 can_quit: host.info().paired,
                 switch_system_buttons: cfg!(target_os = "horizon"),
-                drain_test: cfg!(all(target_os = "horizon", feature = "switch-media")),
+                drain_test: cfg!(all(
+                    target_os = "horizon",
+                    feature = "switch-media",
+                    feature = "switch-private-tests"
+                )),
                 ..Default::default()
             },
         );
@@ -856,6 +860,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 Effect::Clipboard { action, request } => self.clipboard(action, request),
                 Effect::SaveBenchmark => self.export(),
                 Effect::ComparePacing => self.toggle_comparison(false),
+                Effect::DrainTest
+                | Effect::RecoveryTest
+                | Effect::BacklogProbe
+                | Effect::BacklogSearch
+                    if !cfg!(any(test, feature = "switch-private-tests")) => {}
                 Effect::DrainTest => self.toggle_comparison(true),
                 Effect::RecoveryTest => self.toggle_recovery(),
                 Effect::BacklogProbe => self.toggle_probe(),

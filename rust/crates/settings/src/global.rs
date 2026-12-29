@@ -70,7 +70,7 @@ pub struct GlobalSettings {
     pub remote_access_auto_connect: bool,
     pub show_host_web_config: bool,
     pub show_performance_tab: bool,
-    /// Visibility only. Hiding the page leaves diagnostic choices intact.
+    /// Hiding the page suspends diagnostics without erasing saved choices.
     #[serde(rename = "rust_show_developer_options")]
     pub show_developer_options: bool,
     /// Animate the connection screen until the first video frame on Switch.

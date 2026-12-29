@@ -180,6 +180,7 @@ fn global_tabs_match_switch_defaults() {
             Sops,
             TerminateApp,
             PairingName,
+            ShowWebConfig,
             ShowDeveloperOptions
         ]
     );
@@ -202,7 +203,6 @@ fn global_tabs_match_switch_defaults() {
             OverlayHold,
             OverlayButtons,
             OverlaySystem,
-            DebugCorner,
             DisableSwipe,
             MouseHold,
             MouseButtons,
@@ -225,8 +225,8 @@ fn global_tabs_match_switch_defaults() {
     assert_eq!(
         fields(&developer),
         [
-            ShowWebConfig,
             DebugView,
+            DebugCorner,
             #[cfg(feature = "switch-stream-startup")]
             AnimateStreamStartup,
             #[cfg(feature = "switch-usb-probe")]
@@ -446,7 +446,8 @@ fn developer_switches_are_opt_in() {
     let mut settings = Settings::default();
     let page = SettingsPage::new(&mut settings, Page::Developer, Capabilities::default());
     let screen = page.screen();
-    for field in [ShowWebConfig, DebugView, RecordLogs] {
+    assert!(screen.row(ShowWebConfig).is_none());
+    for field in [DebugView, RecordLogs] {
         assert!(matches!(
             screen.row(field).unwrap().control,
             Control::Toggle(false)
