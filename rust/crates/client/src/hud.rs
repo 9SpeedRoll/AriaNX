@@ -308,7 +308,7 @@ impl Hud {
         page: Option<&artemis_display::Page>,
         since_frame: std::time::Duration,
         fresh: bool,
-        tracing: bool,
+        drain_trace: bool,
     ) -> DashboardRefresh {
         use DashboardRefresh::*;
         if self.dirty
@@ -322,9 +322,9 @@ impl Hud {
             if !fresh {
                 return WaitForVideo;
             }
-            // Recorded upload pixels refer to the current submission. Keep
-            // their timing and ownership intact during explicit benchmarks.
-            if !tracing {
+            // Passive traces record the refresh separately after the return.
+            // Drain experiments control their own submissions and repeats.
+            if !drain_trace {
                 return AfterPresent;
             }
         }
@@ -1267,14 +1267,14 @@ mod tests {
                 let mut page = build();
                 page.rows[0].detail = tick.to_string();
                 use DashboardRefresh::*;
-                let plan = |page, ms, fresh, trace| {
+                let plan = |page, ms, fresh, drain_trace| {
                     hud.dashboard_refresh(
                         &overlay,
                         &layer,
                         page,
                         Duration::from_millis(ms),
                         fresh,
-                        trace,
+                        drain_trace,
                     )
                 };
                 assert_eq!(plan(Some(&page), 9, false, false), WaitForVideo);

@@ -6,6 +6,96 @@ use artemis_playback::telemetry::{
 use display::{Frame, Mode};
 
 #[test]
+fn recording_dashboard_defers_only_passive_ticks_and_keeps_uploads_separate() {
+    use crate::hud::DashboardRefresh::*;
+    for mode in [Mode::Handheld, Mode::Docked] {
+        let mut settings = Settings::default();
+        settings.global.show_performance_tab = true;
+        let mut r = Rig::new(settings);
+        r.menu.model.caps.benchmark_export = true;
+        r.open();
+        r.menu.model.select_tab(Page::Performance);
+        let mut hud = Hud::default();
+        let mut layer = Layer::default();
+        let mut sample = Metrics::default();
+        sample.snapshot.pipeline.first_present = Some(Duration::ZERO);
+        r.activate(Action::StartBenchmark);
+        for tick in 0..=4 {
+            let now = 250 * tick;
+            sample.presented = 15 * tick;
+            sample.snapshot.decode.host_fps = 60.0 - tick as f64 / 10.0;
+            r.menu
+                .observe_dashboard(now, &sample.snapshot, &Default::default());
+            hud.observe(now, &sample);
+            let page = r.menu.page().unwrap();
+            let trace = r.menu.trace_pump();
+            assert!(trace.is_some() && r.menu.passive_recording());
+            let plan = |fresh, ms| {
+                hud.dashboard_refresh(
+                    r.menu.overlay(),
+                    &layer,
+                    Some(&page),
+                    Duration::from_millis(ms),
+                    fresh,
+                    trace.is_some() && r.menu.drain_active(),
+                )
+            };
+            if tick == 0 {
+                assert_eq!(plan(true, 16), Immediate);
+            } else {
+                assert_eq!(plan(false, 16), WaitForVideo);
+                assert_eq!(plan(true, 100), Immediate);
+                assert_eq!(plan(true, 16), AfterPresent);
+                let returned = (now * 1000) as i64;
+                r.menu.capture_present(
+                    [tick as i64, 0, 0, 0, returned, 0, 0, 0, 1],
+                    None,
+                    true,
+                    None,
+                    None,
+                    &Default::default(),
+                );
+                r.menu.capture_dashboard_refresh(
+                    returned,
+                    Duration::from_micros(3300),
+                    Duration::from_micros(700),
+                );
+            }
+            layer.update(mode, Some(page));
+            assert!(hud.update_video(mode, r.menu.overlay(), 0, true));
+            // Visible telemetry can invalidate the left panel even though
+            // timing allows deferral. Compare every pixel to a cold repaint.
+            let mut cold = Layer::default();
+            cold.update(mode, r.menu.page());
+            let reference = hud.draw(cold.draw()).unwrap().rgba().to_vec();
+            let (canvas, key) = hud.draw_upload(&mut layer);
+            assert_ne!(key, 0);
+            assert!(canvas.unwrap().rgba() == reference);
+        }
+        // A stale return must never charge the most recently stored row.
+        r.menu
+            .capture_dashboard_refresh(750_000, Duration::ZERO, Duration::ZERO);
+        r.now = 1100;
+        r.activate(Action::StopBenchmark);
+        let (trace, report) = r.menu.capture.frozen.as_ref().unwrap();
+        let mut bytes = br#"{"test":true"#.to_vec();
+        trace.write_run(&mut bytes, report).unwrap();
+        bytes.push(b'}');
+        let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(data["dashboard_after_present_dropped_rows"], 1);
+        assert_eq!(data["dashboard_after_present"].as_array().unwrap().len(), 4);
+        for i in 0..4 {
+            assert_eq!(
+                data["dashboard_after_present"][i],
+                serde_json::json!([i, 3300, 700])
+            );
+            assert_eq!(data["graphics"][i][1], -1);
+            assert_eq!(data["presented"][i][4], (i + 1) * 250_000);
+        }
+    }
+}
+
+#[test]
 fn extreme_picker_and_reconnect_previews() {
     let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
         return;

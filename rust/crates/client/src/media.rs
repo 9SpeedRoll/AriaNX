@@ -687,7 +687,7 @@ impl Video {
                 page.as_ref(),
                 last_frame.elapsed(),
                 next.is_some(),
-                trace.is_some(),
+                trace.is_some() && drain,
             )
         } else {
             DashboardRefresh::Immediate
@@ -1235,6 +1235,7 @@ impl Video {
         if refresh == DashboardRefresh::AfterPresent {
             // The submission keeps its own surface. Prepare the next overlay
             // through the normal slot ownership checks, without a second draw.
+            let refresh_start = trace.is_some().then(Instant::now);
             self.watch.mark(Step::Overlay);
             self.virtual_controls.refresh(&mut self.layer, output, page);
             self.hud
@@ -1248,6 +1249,7 @@ impl Video {
                 return Ok(Progress::Interrupted(reason));
             }
             let (w, h) = output.dimensions();
+            let upload_start = refresh_start.map(|_| Instant::now());
             match pixels {
                 Some(src) if revision != 0 => {
                     display.set_dashboard(src, w as u32, h as u32, revision)
@@ -1255,6 +1257,15 @@ impl Video {
                 _ => display.set_overlay(pixels, w as u32, h as u32),
             }
             .map_err(|_| "Overlay upload failed")?;
+            if let (Some(start), Some(upload)) = (refresh_start, upload_start) {
+                // This CPU work can delay the following selection. Keep it out
+                // of the just-presented picture's pre-submit upload count.
+                menu.capture_dashboard_refresh(
+                    at.as_micros() as i64,
+                    upload.duration_since(start),
+                    upload.elapsed(),
+                );
+            }
         }
         // Only retire a renderer immediately after a fresh, committed draw.
         // HID is lent to the gameplay lane. Keep the decoder and the last

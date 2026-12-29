@@ -104,6 +104,9 @@ pub(super) struct Trace {
     pub decoded: bench::DecodeTrace,
     pub presented: Vec<[i64; 9]>,
     graphics: Vec<[i32; GRAPHICS_COLUMNS.len()]>,
+    // Sparse, successful dashboard updates after a committed fresh return.
+    dashboard_refreshes: Vec<[u32; 3]>,
+    dashboard_dropped: u64,
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     delay_evidence: Option<(
         crate::presentation_delay::Stats,
@@ -171,6 +174,12 @@ impl Trace {
             decoded: bench::DecodeTrace::new(input_rows),
             presented: reserved(frames),
             graphics: reserved(frames),
+            // Four updates/s fit down to 16 fps. Drop excess without growing.
+            dashboard_refreshes: reserved(if drain.is_none() {
+                frames.div_ceil(4)
+            } else {
+                0
+            }),
             auto_omissions: reserved(if frames > 0 { 32 } else { 0 }),
             gpu: if drain.is_some() {
                 Vec::new()
@@ -367,6 +376,17 @@ impl Trace {
         serde_json::to_writer(&mut *file, frames)?;
         file.write_all(br#","graphics":"#)?;
         serde_json::to_writer(&mut *file, &self.graphics)?;
+        if !self.dashboard_refreshes.is_empty() || self.dashboard_dropped != 0 {
+            write_fields(
+                file,
+                serde_json::json!({
+                    "dashboard_after_present_columns": ["presented_index", "prepare_us", "upload_us"],
+                    "dashboard_after_present_dropped_rows": self.dashboard_dropped
+                }),
+            )?;
+            file.write_all(br#","dashboard_after_present":"#)?;
+            serde_json::to_writer(&mut *file, &self.dashboard_refreshes)?;
+        }
         if let Some(trial) = &self.drain {
             file.write_all(br#","drain":"#)?;
             serde_json::to_writer(&mut *file, trial)?;
@@ -732,6 +752,31 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 trace.omissions_dropped += 1;
             }
         }
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn capture_dashboard_refresh(
+        &mut self,
+        returned_us: i64,
+        prepare: std::time::Duration,
+        upload: std::time::Duration,
+    ) {
+        let Some(trace) = self.active_trace() else {
+            return;
+        };
+        // Never attach work beyond the bounded prefix to its final row.
+        if trace.presented_dropped != 0
+            || trace.presented.last().is_none_or(|p| p[4] != returned_us)
+            || trace.dashboard_refreshes.len() >= trace.dashboard_refreshes.capacity()
+        {
+            trace.dashboard_dropped += 1;
+            return;
+        }
+        trace.dashboard_refreshes.push([
+            (trace.presented.len() - 1) as u32,
+            u32::try_from(prepare.as_micros()).unwrap_or(u32::MAX),
+            u32::try_from(upload.as_micros()).unwrap_or(u32::MAX),
+        ]);
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
