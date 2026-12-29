@@ -365,6 +365,7 @@ fn cancellable_browser_status_uses_one_localized_back_action() {
         for task in [
             "Discovering hosts...",
             "Checking host...",
+            "Checking the running app...",
             "Verifying host certificate...",
             "Sending wake packets...",
             "Loading applications...",

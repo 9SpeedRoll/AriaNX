@@ -4020,6 +4020,8 @@ mod tests {
                 .unwrap();
             let _socket = accept(&silent_host);
             assert!(cached.message.contains("B  Cancel"));
+            let page = cached.graphical_page();
+            assert_eq!(page.footer, "B  Cancel       Checking the running app...");
             if back {
                 cached.input(B).unwrap();
             } else {

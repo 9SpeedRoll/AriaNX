@@ -176,6 +176,7 @@ impl Browser {
                     *s,
                     "Discovering hosts..."
                         | "Checking host..."
+                        | "Checking the running app..."
                         | "Verifying host certificate..."
                         | "Sending wake packets..."
                         | "Loading applications..."
