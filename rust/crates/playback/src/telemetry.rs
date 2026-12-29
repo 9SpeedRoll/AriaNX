@@ -102,6 +102,7 @@ pub(super) struct Telemetry {
     congestion: congestion::Congestion,
     delivery: artemis_video::delivery::Delivery,
     timings: Timings,
+    catch_up: distribution::CatchUp,
     decoder: DecoderStats,
     pipeline: Pipeline,
     metrics: Metrics,
@@ -127,6 +128,7 @@ impl Telemetry {
             congestion: Default::default(),
             delivery: Default::default(),
             timings: Timings::default(),
+            catch_up: Default::default(),
             decoder: DecoderStats::default(),
             pipeline: Pipeline::default(),
             metrics: Metrics::default(),
@@ -144,6 +146,7 @@ impl Telemetry {
     }
 
     pub(super) fn configure(&mut self, fps: u32) {
+        self.catch_up = Default::default();
         // One channel is one session. Keep startup offsets relative to channel
         // creation, including time spent negotiating the initial connection.
         self.delivery.reset_window();
@@ -166,6 +169,7 @@ impl Telemetry {
     }
 
     pub(super) fn discard(&mut self, queued: usize) {
+        self.catch_up = Default::default();
         #[cfg(feature = "ffmpeg")]
         {
             self.decoding = None;
@@ -175,6 +179,7 @@ impl Telemetry {
     }
 
     pub(super) fn stop(&mut self) {
+        self.catch_up = Default::default();
         // An IDR request changes decoder generation but the viewer still
         // sees one continuous stall. Break the interval chain only on stop
         // or reconfiguration. Completed gaps stay until the log is taken.
@@ -208,7 +213,9 @@ impl Telemetry {
             .received(unit.submitted, unit.number as u32, unit.bytes, assembly);
         self.metrics.received += 1;
         self.metrics.bytes = self.metrics.bytes.saturating_add(unit.bytes);
-        unit.arrival = self.timings.arrival(self.metrics.last_received, unit);
+        unit.arrival = self
+            .timings
+            .arrival(&mut self.catch_up, self.metrics.last_received, unit);
         self.metrics.last_received = Some(*unit);
         if unit.host_latency_tenths_ms != 0 {
             self.host_samples += 1;

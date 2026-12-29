@@ -48,6 +48,7 @@ fn pictures(mut seed: u32, scene: Scene) -> Vec<Picture> {
     };
     let mut previous = None;
     let mut timings = Timings::default();
+    let mut catch_up = Default::default();
     let mut decoded = Duration::ZERO;
     let mut complete = 0;
     (0..COUNT)
@@ -90,7 +91,7 @@ fn pictures(mut seed: u32, scene: Scene) -> Vec<Picture> {
                 enqueue_us: complete,
                 ..Transport::default()
             };
-            let arrival = timings.arrival(previous, &unit);
+            let arrival = timings.arrival(&mut catch_up, previous, &unit);
             previous = Some(unit);
             let network_complete = us(complete);
             // Serialized 2.546 ms mean decode. Acquisition peaks at the
