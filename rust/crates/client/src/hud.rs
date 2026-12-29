@@ -296,6 +296,10 @@ impl Hud {
 
     /// Passive readings can trail video by one picture. Keep them dirty until
     /// a successful presentation. Do not delay navigation or stall diagnostics.
+    ///
+    /// If hitches recur at 4 Hz, check the frame after each passive redraw.
+    /// The simulation assumes ~0.1 ms of extra work per refresh after
+    /// the review fixes.
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn dashboard_refresh(
         &self,
