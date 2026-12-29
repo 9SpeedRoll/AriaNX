@@ -542,14 +542,19 @@ impl Console {
         Ok(())
     }
 
-    fn start_host_check(
-        &mut self,
-        work: impl FnOnce(Cancellation) -> Result<Reply> + Send + 'static,
-    ) -> Result<()> {
+    fn check_worker_available(&mut self) -> Result<()> {
         self.reap_check();
         if self.retiring_check.is_some() {
             return Err("Previous check is still closing. Retry in a moment.".into());
         }
+        Ok(())
+    }
+
+    fn start_host_check(
+        &mut self,
+        work: impl FnOnce(Cancellation) -> Result<Reply> + Send + 'static,
+    ) -> Result<()> {
+        self.check_worker_available()?;
         self.start("Checking host...    B  Cancel", work)?;
         self.pending.as_mut().unwrap().host_check = Some(std::time::Instant::now());
         self.pair_event("PC check started".into());
@@ -574,10 +579,12 @@ impl Console {
         let Some(pending) = self.pending.as_ref() else {
             return false;
         };
-        let Some(start) = pending.host_check else {
-            return false;
+        let refreshing = matches!(pending.reload, Reload::Required);
+        let elapsed = match pending.host_check {
+            Some(start) => start.elapsed(),
+            None if refreshing => pending.started.elapsed(),
+            None => return false,
         };
-        let elapsed = start.elapsed();
         let cancelled = pending.cancel.cancelled();
         if !cancelled && elapsed < std::time::Duration::from_secs(20) {
             return false;
@@ -591,13 +598,19 @@ impl Console {
             pending.cancel.progress.host_stage(),
             elapsed.as_millis()
         ));
-        if self.apps.is_none() {
+        if refreshing {
+            self.discard_apps();
+        } else if self.apps.is_none() {
             self.watched = None;
         }
         if !pending.cancel.stale_link() {
             self.message.clear();
             if !cancelled {
-                self.error("Host check timed out after 20s. Check the PC and VPN.");
+                self.error(if refreshing {
+                    "App list refresh timed out after 20s. Choose Connect to retry."
+                } else {
+                    "Host check timed out after 20s. Check the PC and VPN."
+                });
                 if let Some(retry) = pending.retry {
                     self.retry = Some(retry);
                     self.stream_error = Some(std::mem::take(&mut self.message));
@@ -953,16 +966,28 @@ impl Console {
         Ok(())
     }
 
-    /// After launching or quitting, stale session metadata is no longer safe
-    /// for a new command. Failed refresh leaves the saved host selected.
+    /// Keep the grid visible after playback. A required refresh blocks app
+    /// commands until the host supplies a fresh list, unlike a manual refresh.
     pub fn refresh(&mut self) -> Result<()> {
         if self.stream_error.is_none() && !self.stale() && self.apps.is_some() {
             let index = self.browser.host_index();
-            self.browser.saved(index);
-            self.apps = None;
-            self.load_apps(index)?;
+            if let Err(error) = self
+                .check_worker_available()
+                .and_then(|()| self.request_apps(index, Reload::Required))
+            {
+                self.discard_apps();
+                return Err(error);
+            }
         }
         Ok(())
+    }
+
+    fn discard_apps(&mut self) {
+        self.browser.saved(self.browser.host_index());
+        self.art.clear();
+        self.apps = None;
+        self.watched = None;
+        self.relaunch = None;
     }
 
     fn quit(&mut self, index: usize, app_id: i32) -> Result<()> {
@@ -1164,9 +1189,7 @@ impl Console {
             self.shortcut = None;
             if !matches!(pending.reload, Reload::Other) {
                 // Do not accept launch/quit from an obsolete list after a failed refresh.
-                self.browser.saved(self.browser.host_index());
-                self.art.clear();
-                self.apps = None;
+                self.discard_apps();
             }
         }
         // A quit that reached the server cannot be undone by pressing B.
@@ -1328,12 +1351,7 @@ impl Console {
             Reply::Quit(result) => {
                 // A failed /cancel may mean the host already deleted the app.
                 // Retain search and focus only when a new list arrives.
-                let index = self.browser.host_index();
-                if let Err(e) = self.request_apps(index, Reload::Required) {
-                    self.browser.saved(index);
-                    self.apps = None;
-                    return Err(e);
-                }
+                self.refresh()?;
                 if let Some(pending) = &mut self.pending {
                     pending.notice = result.err().map(|e| e.to_string());
                 }
@@ -1535,7 +1553,13 @@ impl Console {
             }
         }
         let mut page = self.page();
-        if self.stream_error.is_some() {
+        // Do not start artwork requests through the pre-stream connection.
+        if self.stream_error.is_some()
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|p| matches!(p.reload, Reload::Required))
+        {
             return page;
         }
         if let (Some(apps), Some(host)) = (
@@ -3037,6 +3061,36 @@ mod tests {
     }
 
     #[test]
+    fn stalled_app_refresh_releases_the_browser_before_the_worker_returns() {
+        let home = Home::new("app-refresh-deadline");
+        for back in [false, true] {
+            let mut ui = home.open();
+            ui.browser.connected(0);
+            let (tx, rx) = std::sync::mpsc::channel();
+            ui.start("Loading applications...", move |_| {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+                Err("Late reply".into())
+            })
+            .unwrap();
+            let pending = ui.pending.as_mut().unwrap();
+            pending.reload = Reload::Required;
+            if back {
+                ui.touch(artemis_display::Action::Back).unwrap();
+            } else {
+                pending.started -= Duration::from_secs(21);
+            }
+            assert!(ui.poll());
+            assert!(ui.pending.is_none());
+            assert_eq!(ui.browser.page(), artemis_host_ui::Page::Hosts);
+            assert_eq!(ui.message.contains("timed out"), !back);
+            tx.send(()).unwrap();
+            ui.stop_worker();
+            assert!(!ui.poll());
+            assert!(!ui.message.contains("Late reply"));
+        }
+    }
+
+    #[test]
     fn cancellation_discards_results_and_drop_joins_worker() {
         let home = Home::new("cancel");
         let mut ui = home.open();
@@ -3298,6 +3352,39 @@ mod tests {
         assert!(ui.pending.is_none());
     }
 
+    fn exercise_stream_return(ui: &mut Console) {
+        use artemis_display::Action as Tap;
+        let before = ui.page();
+        assert_eq!(ui.browser.query(), "Desk");
+        assert_eq!(before.rows[before.selected].label, "Desktop");
+        ui.input(A).unwrap();
+        ui.input(A).unwrap();
+        assert!(matches!(ui.take_action(), Some(Action::Launch { .. })));
+
+        // The first browser draw after playback can precede the host's reply.
+        ui.refresh().unwrap();
+        let loading = ui.graphical_page();
+        assert_eq!(loading.tabs, before.tabs);
+        assert!(loading.layout == artemis_display::Layout::Grid);
+        assert_eq!(loading.selected, before.selected);
+        assert_eq!(loading.rows[loading.selected].label, "Desktop");
+        assert!(!loading.rows[loading.selected].running);
+        assert!(loading.footer.contains("Loading applications"));
+        assert!(!ui.art.pending());
+        ui.touch(Tap::Activate(loading.selected)).unwrap();
+        ui.input(A).unwrap();
+        ui.input(MINUS).unwrap();
+        assert!(ui.page().confirmation.is_none() && ui.take_action().is_none());
+
+        wait(ui);
+        assert_eq!(ui.browser.query(), "Desk");
+        let fresh = ui.page();
+        assert_eq!(fresh.tabs, before.tabs);
+        assert_eq!(fresh.selected, before.selected);
+        assert!(fresh.rows[fresh.selected].running);
+        assert!(ui.take_action().is_none());
+    }
+
     // The loopback server expects one new pinned snapshot per dismissal,
     // irrespective of the arrival order of any pre-failure app reply.
     fn exercise_stream_error(ui: &mut Console) {
@@ -3502,7 +3589,7 @@ mod tests {
             respond(accept(&http), "serverinfo", &info);
             respond(tls(), "serverinfo", &info);
             let apps = r#"<root status_code="200"><App><ID>7</ID><AppTitle>Desktop</AppTitle></App></root>"#;
-            for (round, game) in [7, 7, 7, 7, 7, 7, 7, 8, 8, 7, 7, 7, 7, 0, 0, 0, 0]
+            for (round, game) in [7, 7, 7, 7, 7, 7, 7, 8, 8, 7, 7, 7, 7, 0, 7, 0, 0, 0]
                 .into_iter()
                 .enumerate()
             {
@@ -3549,6 +3636,7 @@ mod tests {
                     _ => respond(tls(), "applist", apps),
                 }
             }
+            http
         });
         let initial = ui.library.hosts.list()[0].clone();
         ui.network([127, 0, 0, 1], [255, 0, 0, 0]);
@@ -3740,13 +3828,39 @@ mod tests {
         ui.input(MINUS).unwrap();
         ui.input(A).unwrap();
         wait(&mut ui);
+        exercise_stream_return(&mut ui);
         exercise_stream_error(&mut ui);
-        server.join().unwrap();
+        let silent_host = server.join().unwrap();
         assert!(ui.render().contains("Desktop"));
         assert!(!ui.render().contains("Resume"));
-        // Reusing the same list index for another user cannot publish the
-        // first user's apps, web config or launch request.
         let live = ui.apps.as_ref().unwrap();
+        let copy = || {
+            Box::new(Applications {
+                host: live.host.clone(),
+                apps: live.apps.clone(),
+                identity: live.identity.clone(),
+            })
+        };
+        // Accept the connection but never answer the post-stream request.
+        for back in [false, true] {
+            let mut cached = home.open();
+            cached.apply(Reply::Apps(0, copy())).unwrap();
+            cached.refresh().unwrap();
+            let _socket = accept(&silent_host);
+            assert_eq!(cached.graphical_page().tabs[0], "Applications");
+            if back {
+                cached.input(B).unwrap();
+            } else {
+                cached.pending.as_mut().unwrap().started -= Duration::from_secs(21);
+            }
+            assert!(cached.poll());
+            assert_eq!(cached.message.contains("timed out"), !back);
+            assert!(cached.apps.is_none() && cached.watched.is_none() && cached.pending.is_none());
+            let page = cached.graphical_page();
+            assert_eq!(cached.browser.page(), artemis_host_ui::Page::HostOptions);
+            assert_eq!(page.rows[0].label, "Connect");
+        }
+        drop(silent_host);
         exercise_authenticated_profile(live);
         // Simulate a cached grid while a refresh result is waiting in the
         // worker. Confirmation must never retarget a new or disappeared app.
@@ -3759,13 +3873,6 @@ mod tests {
             "network",
         ] {
             let mut cached = home.open();
-            let copy = || {
-                Box::new(Applications {
-                    host: live.host.clone(),
-                    apps: live.apps.clone(),
-                    identity: live.identity.clone(),
-                })
-            };
             cached.watched = Some((0, cached.library.target(0).unwrap()));
             cached.apply(Reply::Apps(0, copy())).unwrap();
             let mut fresh = copy();
@@ -3826,19 +3933,12 @@ mod tests {
                 assert!(!cached.render().contains("Desktop"));
             }
         }
+        // Reusing the same list index for another user cannot publish the
+        // first user's apps, web config or launch request.
         for link_change in [true, false] {
             let mut stale = home.open();
             stale.watched = Some((0, stale.library.target(0).unwrap()));
-            stale
-                .apply(Reply::Apps(
-                    0,
-                    Box::new(Applications {
-                        host: live.host.clone(),
-                        apps: live.apps.clone(),
-                        identity: live.identity.clone(),
-                    }),
-                ))
-                .unwrap();
+            stale.apply(Reply::Apps(0, copy())).unwrap();
             if link_change {
                 stale.network([10, 0, 0, 5], [255, 255, 255, 0]);
                 stale.touch(artemis_display::Action::Activate(0)).unwrap();
