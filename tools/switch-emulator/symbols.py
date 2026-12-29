@@ -28,10 +28,10 @@ NEEDED = {
     fake_heap_start fake_heap_end
     """.split(),  # noqa: SIM905
 }
-# Objects on the decoder and allocator paths, so that crashes can be named.
+# Objects on the decoder, allocator and display-queue paths, so that crashes can be named.
 TRACED = re.compile(
     r"(buffer|frame|mem|refstruct|hwcontext|hwcontext_nvtegra|nvtegra\w*|decode|avcodec"
-    r"|packet|h2645_parse|hevcdec|hevc_refs|refs|ps|hevc_ps|libc_a-\w*mallocr?|libc_a-freer?)\.o"
+    r"|event|native_window|buffer_producer|binder|parcel|dk_swapchain|packet|h2645_parse|hevcdec|hevc_refs|refs|ps|hevc_ps|libc_a-\w*mallocr?|libc_a-freer?)\.o"
 )
 SHIM = {
     "art_decoder_open": "av_hwdevice_ctx_create",
