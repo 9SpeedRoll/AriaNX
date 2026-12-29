@@ -171,6 +171,7 @@ pub struct Console {
     apps: Option<Box<Applications>>,
     wol: Option<WakeOnLanOverridesStore>,
     network: Option<(Ipv4Addr, Ipv4Addr)>,
+    network_sampled: bool,
     gateway: [u8; 4],
     network_profile: Option<[u8; 16]>,
     pending: Option<Pending>,
@@ -236,6 +237,7 @@ impl Console {
             apps: None,
             wol,
             network: None,
+            network_sampled: false,
             gateway: [0; 4],
             network_profile: None,
             discovery: None,
@@ -352,6 +354,7 @@ impl Console {
         let mask = Ipv4Addr::from(netmask);
         let bits = u32::from(mask);
         let old = self.network;
+        self.network_sampled = true;
         self.network = (!ip.is_unspecified()
             && !ip.is_multicast()
             && !ip.is_broadcast()
@@ -773,6 +776,33 @@ impl Console {
         true
     }
 
+    fn require_host_network(&self, index: usize) -> Result<()> {
+        // Some frontends don't report link state. Let them try the host.
+        if !self.network_sampled || self.network.is_some() {
+            return Ok(());
+        }
+        // Keep USB-only diagnostics. A saved cable address on a mixed
+        // host should bypass the network check only while that link is live.
+        let endpoints = &self.library.hosts.list()[index].endpoints;
+        if endpoints
+            .iter()
+            .all(|e| artemis_discovery::usb_hint(&e.address))
+        {
+            return Ok(());
+        }
+        #[cfg(feature = "switch-usb-probe")]
+        if let Some(link) = crate::usb::active() {
+            if endpoints.iter().any(|e| {
+                e.address.parse().is_ok_and(|address| {
+                    crate::usb::resolve(&address, Some(link)).is_ok_and(|v| v.is_some())
+                })
+            }) {
+                return Ok(());
+            }
+        }
+        Err("No network connection. Connect to Wi-Fi or Ethernet and try again.".into())
+    }
+
     fn check_host(&mut self, index: usize, passive: bool) -> Result<()> {
         let target = self.library.target(index)?;
         let vpn_wait = self.library.mesh.pending() && !target.has_lan();
@@ -783,6 +813,7 @@ impl Console {
         if passive && (self.network.is_none() || vpn_wait || !target.passive()) {
             return Ok(());
         }
+        self.require_host_network(index)?;
         self.browser.clear_status();
         let check = target.clone();
         self.start_host_check(move |cancel| {
@@ -846,6 +877,7 @@ impl Console {
             return Err("This build needs switch-tls for pairing and apps".into());
         }
         let target = self.library.target(index)?;
+        self.require_host_network(index)?;
         if !renew && target.has_pin()? {
             self.open_apps(index, Reload::Other, true)?;
             let identity = self.library.hosts.list()[index].credential_id();
@@ -2106,6 +2138,27 @@ mod tests {
             assert!(Instant::now() < end, "{}", ui.render());
             thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn offline_host_actions_explain_how_to_reconnect_before_trying_routes() {
+        let home = Home::new("offline-host");
+        let mut ui = home.open();
+        ui.apply(Reply::Found(Host {
+            address: "192.168.1.10".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+        ui.network([0; 4], [0; 4]);
+        ui.check_host(0, true).unwrap();
+        for error in [ui.connect(0, false), ui.check_host(0, false)] {
+            let message = error.unwrap_err().to_string();
+            assert!(message.contains("Wi-Fi or Ethernet"));
+            assert!(!message.contains("VPN"));
+        }
+        assert!(ui.pending.is_none());
+        ui.network([192, 168, 1, 20], [255, 255, 255, 0]);
+        ui.require_host_network(0).unwrap();
     }
 
     #[test]
