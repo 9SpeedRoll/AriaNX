@@ -139,6 +139,8 @@ impl Browser {
 
                 Row::Wake => "Wake on LAN".into(),
                 Row::WakeMac => format!("Wake-on-LAN MAC  {}", self.wake_mac(model)),
+                Row::MoveHostUp(_) => "Move host up".into(),
+                Row::MoveHostDown(_) => "Move host down".into(),
                 Row::Rename => "Rename host".into(),
                 Row::Delete => "Delete host".into(),
                 Row::Profile => {

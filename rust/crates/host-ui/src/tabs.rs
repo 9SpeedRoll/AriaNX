@@ -143,6 +143,19 @@ impl Browser {
         })
     }
 
+    /// Follow the same host after a successful save. Keep its status and focused action.
+    pub fn host_moved(&mut self, index: usize) {
+        let Some(tabs) = self.main_tabs else {
+            return;
+        };
+        let bottom = self.sidebar_bottom.unwrap_or_else(|| tabs.active(self));
+        self.host = index;
+        self.sidebar_bottom = Some(artemis_display::Page::tab_bottom_for(
+            bottom,
+            tabs.active(self),
+        ));
+    }
+
     /// Number of manual controls preceding the untrusted discovery results.
     pub fn add_controls(&self) -> usize {
         match (self.page, self.main_tabs) {
@@ -155,14 +168,17 @@ impl Browser {
         &mut self,
         tabs: MainTabs,
         index: usize,
+        bottom: usize,
         model: Model<'_>,
     ) -> Option<Effect> {
         if tabs != MainTabs::new(model, tabs.mesh, tabs.aria_link, tabs.developer) {
             self.notice = "Host, app or profile changed. Please choose again.";
             return None;
         }
+        let item = tabs.items().nth(index)?;
         self.notice = "";
-        match tabs.items().nth(index)? {
+        self.sidebar_bottom = Some(artemis_display::Page::tab_bottom_for(bottom, index));
+        match item {
             Tab::Favorites => {
                 self.clear_status();
                 self.go(Page::Favorites);

@@ -428,9 +428,13 @@ impl Console {
     }
 
     #[cfg(any(test, target_os = "horizon"))]
-    pub(crate) fn settings_sidebar(&self) -> Option<(Vec<String>, std::ops::Range<usize>)> {
-        let range = self.browser.switch_settings_tabs()?;
-        Some((self.page().tabs, range))
+    pub(crate) fn return_to_browser_tab(
+        &mut self,
+        index: usize,
+        bottom: Option<usize>,
+    ) -> Result<bool> {
+        self.browser.restore_tab_bottom(bottom);
+        self.touch(artemis_display::Action::Tab(index))
     }
 
     pub fn take_settings_tab(&mut self) -> Option<usize> {
@@ -1914,6 +1918,10 @@ impl Console {
                     }
                 }
             }
+            Effect::MoveHost { from, to } => {
+                self.library.move_host(from, to)?;
+                self.browser.host_moved(to);
+            }
             Effect::RenameHost(i) => {
                 let name = self
                     .library
@@ -2675,6 +2683,67 @@ mod tests {
             http.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+    }
+
+    #[test]
+    fn moving_a_host_keeps_it_selected_and_saves_the_whole_row() {
+        use artemis_display::Action as Gesture;
+        let home = Home::new("move-host");
+        let mut ui = home.open();
+        for i in 0..9 {
+            ui.library
+                .remember(Host {
+                    hostname: "Studio".into(),
+                    address: format!("pc-{i}.local"),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        ui.library
+            .favorite(
+                0,
+                &artemis_host::App {
+                    id: 7,
+                    name: "Arcade".into(),
+                    uuid: "game".into(),
+                    server_order: 0,
+                },
+                true,
+            )
+            .unwrap();
+        let mut expected = ui.library.hosts.list().to_vec();
+        let page = ui.graphical_page();
+        assert_eq!(page.tabs[0], "Favorites");
+        let find = |label| page.rows.iter().position(|r| r.label == label).unwrap();
+        let up = find("Move host up");
+        let down = find("Move host down");
+        assert!(page.rows[up].disabled && !page.rows[down].disabled);
+        let tap = page.hit_test(500, 140 + down * 75).unwrap();
+        assert_eq!(tap, Gesture::Activate(down));
+        for i in 1..expected.len() {
+            ui.touch(tap).unwrap();
+            expected.swap(i - 1, i);
+            let page = ui.graphical_page();
+            assert_eq!((ui.host_index(), page.tab, page.selected), (i, i + 1, down));
+            assert_eq!(ui.library.hosts.list(), expected);
+            assert_eq!(page.tabs[0], "Favorites");
+            assert_eq!(page.tabs[10], "Add host");
+        }
+        let mut page = ui.graphical_page();
+        assert!(page.rows[down].disabled && !page.rows[up].disabled);
+        assert_eq!(page.hit_test(120, 560), Some(Gesture::Tab(9)));
+        assert_eq!(page.hit_test(500, 140 + down * 75), None);
+        ui.graphical_input(A, &mut page).unwrap();
+        assert_eq!(ui.host_index(), 8);
+        ui.touch(Gesture::Focus(up)).unwrap();
+        ui.graphical_input(A, &mut ui.page()).unwrap();
+        expected.swap(8, 7);
+        assert_eq!(ui.host_index(), 7);
+        assert_eq!(
+            ui.graphical_page().hit_test(120, 490),
+            Some(Gesture::Tab(8))
+        );
+        assert_eq!(home.open().library.hosts.list(), expected);
     }
 
     #[test]

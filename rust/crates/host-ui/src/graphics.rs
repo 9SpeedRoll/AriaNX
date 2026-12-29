@@ -326,6 +326,14 @@ impl Browser {
                         item.detail = "Before first pairing".into();
                         format!("Import identity from {}", source.directory())
                     }
+                    Row::MoveHostUp(to) => {
+                        item.disabled = to.is_none();
+                        "Move host up".into()
+                    }
+                    Row::MoveHostDown(to) => {
+                        item.disabled = to.is_none();
+                        "Move host down".into()
+                    }
                     Row::Rename => "Rename host".into(),
                     Row::Delete => "Delete saved host".into(),
                     Row::Profile => {
@@ -468,6 +476,11 @@ impl Browser {
         self.sidebar_focus
     }
 
+    /// Settings shares the root sidebar and can scroll it while the browser is paused.
+    pub fn restore_tab_bottom(&mut self, bottom: Option<usize>) {
+        self.sidebar_bottom = bottom;
+    }
+
     /// Graphical pad navigation. Touch and text-mode shortcuts bypass sidebar
     /// focus. Pass the currently rendered page so grid columns match its layout.
     pub fn controller(
@@ -608,7 +621,9 @@ impl Browser {
         if self.sidebar_focus.is_some() {
             return Some(Effect::Exit);
         }
-        self.sidebar_bottom = None;
+        self.sidebar_bottom = self
+            .sidebar_bottom
+            .map(|bottom| Screen::tab_bottom_for(bottom, active));
         self.sidebar_focus = Some(active);
         None
     }
@@ -624,6 +639,7 @@ impl Browser {
                 return self.root_back(tabs.active(self));
             }
         }
+        let previous_focus = self.sidebar_focus;
         if !matches!(action, Action::ScrollTabs(_)) {
             self.sidebar_focus = None;
         }
@@ -671,10 +687,14 @@ impl Browser {
             return None;
         }
         if let Action::Tab(i) = action {
-            self.sidebar_bottom = None;
             if let Some(tabs) = self.main_tabs {
-                return self.activate_main(tabs, i, model);
+                let bottom = self
+                    .sidebar_bottom
+                    .or(previous_focus)
+                    .unwrap_or_else(|| tabs.active(self));
+                return self.activate_main(tabs, i, bottom, model);
             }
+            self.sidebar_bottom = None;
             let key = entries(self.page, self.switch_picker).get(i)?.1;
             // Refresh, Search and Manage profiles belong to the app list.
             if self.switch_picker && self.page == Page::HostSettings && i > 1 {

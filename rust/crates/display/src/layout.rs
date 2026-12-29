@@ -187,10 +187,15 @@ impl Page {
             .max(6)
     }
 
+    /// Keep a visible tab in place. Move the seven-row window only at its edges.
+    pub fn tab_bottom_for(bottom: usize, index: usize) -> usize {
+        bottom.max(6).clamp(index, index.saturating_add(6))
+    }
+
     /// Move a swiped sidebar only as far as necessary for controller navigation.
     pub fn reveal_tab(&self, index: usize) -> Option<usize> {
         self.tab_bottom
-            .map(|_| self.resting_tab_bottom().clamp(index, index + 6))
+            .map(|_| Self::tab_bottom_for(self.resting_tab_bottom(), index))
     }
 
     pub(crate) fn tab_boxes(&self) -> impl Iterator<Item = (usize, Rect)> {

@@ -235,6 +235,62 @@ fn sidebar_swipes_scroll_hosts_without_selecting_or_editing_settings() {
 }
 
 #[test]
+fn opening_settings_keeps_the_tapped_tab_in_place() {
+    let fixture = Test::new("sidebar-open-position");
+    let mut ui = shell(&fixture, 8);
+    let root = ui.graphical_page();
+    let last = root.tabs.len() - 1;
+    ui.touch(Action::ScrollTabs(last)).unwrap();
+    let root = ui.graphical_page();
+    let video = root.tabs.iter().rposition(|s| s == "Video").unwrap();
+    ui.touch(Action::Tab(video)).unwrap();
+    ui.take_action();
+    assert_eq!(ui.take_settings_tab(), Some(0));
+    let menu = Preferences::settings(ui.library_mut()).unwrap();
+    let page = Sidebar::new(&ui).display(&menu);
+    assert_eq!(page.tab, video);
+    assert_eq!(page.hit_test(120, 560), Some(Action::Tab(last)));
+}
+
+#[test]
+fn selecting_a_settings_section_keeps_the_swiped_sidebar_in_place() {
+    let fixture = Test::new("sidebar-section-position");
+    let mut ui = shell(&fixture, 8);
+    let mut menu = Preferences::settings(ui.library_mut()).unwrap();
+    let mut sidebar = Sidebar::new(&ui);
+    let page = sidebar.display(&menu);
+    let last = page.tabs.len() - 1;
+    sidebar.route(Action::ScrollTabs(last), &page, ui.library_mut());
+    let page = sidebar.display(&menu);
+    let tap = page.hit_test(120, 420).unwrap();
+    assert_eq!(tap, Action::Tab(last - 2));
+    let action = sidebar.route(tap, &page, ui.library_mut()).unwrap();
+    menu.touch(action, ui.library_mut(), fixture.lib.home())
+        .unwrap();
+    let page = sidebar.display(&menu);
+    assert_eq!((page.tab, page.tab_focus), (last - 2, None));
+    assert_eq!(page.hit_test(120, 420), Some(tap));
+
+    // The browser was paused at the top of the list while Settings scrolled.
+    let host = 5;
+    sidebar.route(Action::ScrollTabs(host + 4), &page, ui.library_mut());
+    let page = sidebar.display(&menu);
+    let tap = page.hit_test(120, 280).unwrap();
+    assert_eq!(tap, Action::Tab(host));
+    let leave = sidebar.route(tap, &page, ui.library_mut()).unwrap();
+    assert_eq!(
+        menu.touch(leave, ui.library_mut(), fixture.lib.home())
+            .unwrap(),
+        Outcome::Close
+    );
+    assert_eq!(sidebar.destination, Some(Destination::Browser(host)));
+    ui.return_to_browser_tab(host, sidebar.bottom).unwrap();
+    let root = ui.graphical_page();
+    assert_eq!(root.tab, host);
+    assert_eq!(root.hit_test(120, 280), Some(tap));
+}
+
+#[test]
 fn settings_back_focus_and_swapped_buttons_route_without_touching_form() {
     let fixture = Test::new("sidebar-buttons");
     let mut ui = shell(&fixture, 1);

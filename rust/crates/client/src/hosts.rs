@@ -291,6 +291,14 @@ impl Library {
         self.commit_hosts(HostLibrary::from_settings(&next)?)
     }
 
+    pub fn move_host(&mut self, from: usize, to: usize) -> Result<()> {
+        let mut next = self.hosts.clone();
+        if !next.move_host(from, to) {
+            return Err("Invalid host position".into());
+        }
+        self.commit_hosts(next)
+    }
+
     /// Forget the saved row and favorites. Keep pins and profile data intact.
     pub fn forget(&mut self, index: usize) -> Result<()> {
         let host = self.hosts.list().get(index).ok_or("Unknown host")?;

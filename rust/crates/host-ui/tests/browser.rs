@@ -299,6 +299,48 @@ fn switch_root_swipes_reveal_all_tabs_without_activating_them() {
 }
 
 #[test]
+fn selecting_a_visible_host_keeps_the_same_sidebar_rows_under_the_finger() {
+    use artemis_display::{Action, Touch};
+    let mut f = Fixture::new();
+    for i in 0..12 {
+        f.hosts.upsert(Host {
+            address: format!("pc{i}.local"),
+            ..Default::default()
+        });
+    }
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    let mut ui = Browser::default();
+    ui.prepare_switch(m, false);
+    let mut page = ui.display(m, "");
+    let mut finger = Touch::default();
+    finger.sample(&mut page, Some((120, 490)));
+    finger.sample(&mut page, Some((120, 140)));
+    let swipe = finger.sample(&mut page, None).unwrap();
+    assert_eq!(swipe, Action::ScrollTabs(11));
+    ui.touch(swipe, m);
+    for (y, host) in [(210, 6), (140, 5), (560, 11)] {
+        let mut page = ui.display(m, "");
+        finger.sample(&mut page, Some((120, y)));
+        let tap = finger.sample(&mut page, None).unwrap();
+        assert_eq!(ui.touch(tap, m), Some(Effect::InspectHost(host)));
+        let page = ui.display(m, "");
+        assert_eq!((page.tab, page.tab_focus), (host, None));
+        assert_eq!(page.hit_test(120, 140), Some(Action::Tab(5)));
+        assert_eq!(page.hit_test(120, 560), Some(Action::Tab(11)));
+    }
+    assert_eq!(pad(&mut ui, R, m), Some(Effect::InspectHost(12)));
+    assert_eq!(ui.display(m, "").hit_test(120, 560), Some(Action::Tab(12)));
+    for key in [B, UP] {
+        assert_eq!(pad(&mut ui, key, m), None);
+    }
+    assert_eq!(pad(&mut ui, A, m), Some(Effect::InspectHost(11)));
+    assert_eq!(ui.display(m, "").hit_test(120, 560), Some(Action::Tab(12)));
+}
+
+#[test]
 fn sidebar_accepts_sticks_and_shoulders_and_never_runs_actions_on_focus() {
     use artemis_display::Action;
     let mut f = Fixture::new();

@@ -281,6 +281,8 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "New profile" => ["Nouveau profil","Neues Profil","Nuevo perfil","Nuovo profilo","新しいプロファイル","새 프로필","Novo perfil","Новый профиль","新建配置文件","新增設定檔"],
         "Edit profile" => ["Modifier le profil","Profil bearbeiten","Editar perfil","Modifica profilo","プロファイルを編集","프로필 편집","Editar perfil","Изменить профиль","编辑配置文件","編輯設定檔"],
         "Delete profile" => ["Supprimer le profil","Profil löschen","Eliminar perfil","Elimina profilo","プロファイルを削除","프로필 삭제","Excluir perfil","Удалить профиль","删除配置文件","刪除設定檔"],
+        "Move host up" => ["Monter l’hôte","Host nach oben","Subir equipo","Sposta host in alto","ホストを上に移動","호스트 위로 이동","Mover host para cima","Переместить хост выше","上移主机","上移主機"],
+        "Move host down" => ["Descendre l’hôte","Host nach unten","Bajar equipo","Sposta host in basso","ホストを下に移動","호스트 아래로 이동","Mover host para baixo","Переместить хост ниже","下移主机","下移主機"],
         "Delete saved host" => ["Supprimer l’hôte","Host löschen","Eliminar equipo","Elimina host","ホストを削除","호스트 삭제","Excluir host","Удалить хост","删除主机","刪除主機"],
         "Pair again" => ["Associer à nouveau","Erneut koppeln","Volver a vincular","Riassocia","再ペアリング","다시 페어링","Parear novamente","Повторить сопряжение","重新配对","重新配對"],
         "Open in browser" => ["Ouvrir dans le navigateur","Im Browser öffnen","Abrir en navegador","Apri nel browser","ブラウザーで開く","브라우저에서 열기","Abrir no navegador","Открыть в браузере","在浏览器中打开","在瀏覽器中開啟"],

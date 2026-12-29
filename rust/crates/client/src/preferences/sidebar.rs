@@ -21,18 +21,20 @@ pub(super) struct Sidebar {
     #[cfg(feature = "switch-usb-probe")]
     pub(super) open_aria_link: bool,
     focus: Option<usize>,
-    bottom: Option<usize>,
+    pub(super) bottom: Option<usize>,
     active: bool,
     pub(super) destination: Option<Destination>,
 }
 
 impl Sidebar {
     pub(super) fn new(ui: &crate::console::Console) -> Self {
-        let Some((tabs, settings)) = ui.settings_sidebar() else {
+        let Some(settings) = ui.browser().switch_settings_tabs() else {
             return Self::default();
         };
+        let page = ui.page();
         Self {
-            tabs,
+            tabs: page.tabs,
+            bottom: page.tab_bottom,
             settings,
             order: ui.browser().switch_settings_order(),
             aria_link: ui.browser().switch_aria_link_tab(),
@@ -177,7 +179,8 @@ impl Sidebar {
             return None;
         }
         if self.settings.contains(&index) {
-            self.bottom = None;
+            let bottom = self.bottom.or(self.focus).unwrap_or(page.tab);
+            self.bottom = Some(Page::tab_bottom_for(bottom, index));
             self.focus = None;
             return Some(Action::Tab(self.order[index - self.settings.start]));
         }

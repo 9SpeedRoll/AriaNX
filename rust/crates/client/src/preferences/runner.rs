@@ -92,7 +92,7 @@ pub(crate) fn run(
     match sidebar.destination {
         Some(Destination::Browser(index)) => {
             crate::switch::update_network(ui);
-            ui.touch(Action::Tab(index))
+            ui.return_to_browser_tab(index, sidebar.bottom)
         }
         Some(Destination::About) => crate::switch::about(ui, window),
         #[cfg(feature = "switch-usb-probe")]

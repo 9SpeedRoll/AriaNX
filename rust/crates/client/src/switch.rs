@@ -346,7 +346,7 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
             let keys = ui.buttons(keys);
             use artemis_host_ui::keys::{L, R};
             if matches!(keys, L | R) {
-                if let Some((_, range)) = ui.settings_sidebar() {
+                if let Some(range) = ui.browser().switch_settings_tabs() {
                     return ui.touch(artemis_display::Action::Tab(if keys == L {
                         range.end - 1
                     } else {
