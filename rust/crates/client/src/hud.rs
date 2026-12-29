@@ -180,6 +180,8 @@ pub struct Hud {
     labels: Labels,
     transparent: Option<Frame>,
     debug_lines: Vec<String>,
+    pub(crate) last_gpu_wait_us: Option<u32>,
+    gpu_caption: (Option<u32>, String),
     pub(crate) display_queue: Option<[u64; 3]>,
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     pub(crate) probe_lines: Vec<String>,
@@ -705,6 +707,25 @@ impl Hud {
         }
     }
 
+    // Recovery pauses with the menu open. Reuse its last validated mark
+    // in the existing caption. No extra refresh, upload or live GPU query.
+    fn refresh_gpu_caption(&mut self) {
+        use std::fmt::Write;
+        let (last, text) = &mut self.gpu_caption;
+        if *last == self.last_gpu_wait_us && !text.is_empty() {
+            return;
+        }
+        *last = self.last_gpu_wait_us;
+        text.clear();
+        text.push_str("240 frames  ·  Last GPU wait ");
+        if let Some(us) = *last {
+            let hundredths = (us + 5) / 10;
+            let _ = write!(text, "{}.{:02} ms", hundredths / 100, hundredths % 100);
+        } else {
+            text.push('–');
+        }
+    }
+
     fn performance(&mut self, f: &mut Frame) {
         // Replace every panel pixel once. The middle is always overwritten.
         // Fixed opaque geometry matches the native dashboard scissors and
@@ -961,8 +982,9 @@ impl Hud {
         let ceiling = self.fresh.pipeline_ceiling();
         self.labels
             .draw(f, [596, 519, 196], "Pipeline latency", 18, WHITE, false);
+        self.refresh_gpu_caption();
         self.labels
-            .draw(f, [759, 521, 315], "Last 240 frames", 15, MUTED, false);
+            .draw(f, [759, 521, 308], &self.gpu_caption.1, 15, MUTED, false);
         self.labels
             .draw(f, [596, 544, 40], &ceiling.to_string(), 14, MUTED, true);
         self.labels.draw(f, [596, 639, 40], "0", 14, MUTED, true);
@@ -1073,11 +1095,14 @@ mod tests {
                     [at; 3],
                 );
             }
+            assert!(hud.gpu_caption.1.ends_with("wait –"));
+            hud.last_gpu_wait_us = Some(31_895);
             hud.observe(249, &Metrics::default());
             assert!(!hud.update(mode, &overlay, 0));
             hud.observe(250, &Metrics::default());
             assert!(hud.update(mode, &overlay, 0));
             hud.draw(Some(&mut frame));
+            assert!(hud.gpu_caption.1.ends_with("wait 31.90 ms"));
             let width = mode.dimensions().0;
             let scale = |v| v * width / 1280;
             let has_ink = |x, y, w, h| {

@@ -159,6 +159,8 @@ pub(crate) struct PresentationDelay {
     phase: Phase,
     stats: Stats,
     rotation: Rotation,
+    // Historical HUD metadata only. Never feed it back into a decision.
+    pub(crate) last_gpu_wait_us: Option<u32>,
     calibration: Option<Calibration>,
     // Two command slots may still own pictures when the owner records a
     // return. Never join by position alone. The native trace FIFO holds 8.
@@ -183,6 +185,7 @@ impl PresentationDelay {
             phase: Phase::Observing,
             stats: Stats::initial(period),
             rotation: Rotation::default(),
+            last_gpu_wait_us: None,
             calibration: None,
             returns: [None; 16],
             last: None,
@@ -219,6 +222,7 @@ impl PresentationDelay {
         self.calibration = None;
         self.phase = Phase::Observing;
         self.stats = Stats::initial(self.period);
+        self.last_gpu_wait_us = None;
     }
 
     fn clear_window(&mut self) {
@@ -305,6 +309,8 @@ impl PresentationDelay {
             self.rotation.len = 0;
             return;
         };
+        // Calibration::sample already bounds valid waits to 100 ms.
+        self.last_gpu_wait_us = Some(sample.wait as u32);
         self.rotation.push(sample);
         if !self.stats.detected
             && self.rotation.recent(self.frames, shown.at)
@@ -441,6 +447,21 @@ mod tests {
                 assert!(!skip(&mut d, i));
             }
         }
+    }
+
+    #[test]
+    fn hud_holds_only_valid_sampled_wait_until_renderer_reset() {
+        let mut d = PresentationDelay::new(60, 6000);
+        assert_eq!(d.last_gpu_wait_us, None);
+        send(&mut d, 0, 31_900, 8_000);
+        send(&mut d, 1, 0, 8_000); // no GPU mark
+        d.interrupt(); // opening the menu clears recovery evidence
+        assert_eq!(d.last_gpu_wait_us, Some(31_900));
+        assert!(!d.stats().detected);
+        send(&mut d, 6, 340, 8_000);
+        assert_eq!(d.last_gpu_wait_us, Some(340));
+        d.renderer_opened();
+        assert_eq!(d.last_gpu_wait_us, None);
     }
 
     #[test]

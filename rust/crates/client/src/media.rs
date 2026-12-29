@@ -1936,6 +1936,7 @@ pub fn play(
                     Mode::Docked => OperationMode::Docked,
                 };
                 menu.capture_route(video.hud.route.as_deref());
+                video.hud.last_gpu_wait_us = video.delay.as_ref().and_then(|d| d.last_gpu_wait_us);
                 video.hud.display_queue = video.auto_queue.as_ref().map(|queue| {
                     let s = queue.stats();
                     let skipped = video
