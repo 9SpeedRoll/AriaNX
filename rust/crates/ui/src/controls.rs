@@ -101,6 +101,8 @@ pub enum Field {
     ShowWebConfig,
     ShowPerformance,
     DebugView,
+    #[cfg(feature = "switch-stream-startup")]
+    AnimateStreamStartup,
     RecordLogs,
     #[cfg(feature = "switch-usb-probe")]
     UsbProbe,

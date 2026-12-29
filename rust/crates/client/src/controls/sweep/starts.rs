@@ -1,4 +1,4 @@
-//! Passive renderer starts. Measure any alternating pair, even after an
+//! Repeated renderer starts. Measure any alternating pair, even after an
 //! early third image. Network timestamps never enter the delay decision.
 use super::{Baseline, Sweep};
 use serde::Serialize;
@@ -14,17 +14,35 @@ pub(crate) enum Bank {
     CheckResume,
     Reference,
     Stress(u8),
+    RecoveryReference,
+    #[serde(rename = "recovery_40")]
+    Recovery40,
 }
 
 impl Bank {
     pub(crate) fn check(self) -> bool {
         matches!(self, Self::Check | Self::CheckResume)
     }
+
+    pub(crate) fn recovery(self) -> bool {
+        matches!(self, Self::RecoveryReference | Self::Recovery40)
+    }
+}
+
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+#[derive(Clone, Serialize)]
+struct Recovery {
+    startup_animation_enabled: bool,
+    #[serde(flatten)]
+    stats: crate::presentation_delay::Stats,
 }
 
 #[derive(Clone, Default, Serialize)]
 pub(crate) struct Watch {
     pub(crate) bank: Bank,
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<Recovery>,
     previous_hits: u8,
     pub(crate) delayed: bool,
     first_delayed_frame: Option<i64>,
@@ -43,8 +61,37 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn capture_recovery(
+        &mut self,
+        stats: crate::presentation_delay::Stats,
+        animated: bool,
+    ) {
+        if self.bank.recovery() {
+            self.recovery = Some(Recovery {
+                startup_animation_enabled: animated,
+                stats,
+            });
+        }
+    }
+
+    // Keep the original detector in the trace for side-by-side replay.
+    // An intervention may interrupt its sample window, so give the new
+    // controller the same observation time even if only it qualified.
+    fn triggered(&self) -> bool {
+        #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+        if self.recovery.as_ref().is_some_and(|r| r.stats.detected) {
+            return true;
+        }
+        self.delayed
+    }
+
+    pub(crate) fn extended(&self) -> bool {
+        !self.bank.check() && self.triggered()
+    }
+
     pub(crate) fn hits(&self) -> u8 {
-        self.previous_hits + u8::from(self.delayed)
+        self.previous_hits + u8::from(self.triggered())
     }
 
     pub(super) fn image(&mut self, r: &[i64; 20]) {

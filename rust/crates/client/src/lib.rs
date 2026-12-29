@@ -42,6 +42,8 @@ pub mod pair;
 mod phase;
 pub mod playing_input;
 pub mod preferences;
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+mod presentation_delay;
 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
 mod raw_mouse;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]

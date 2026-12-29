@@ -239,11 +239,7 @@ impl Sweep {
 
     pub(crate) fn duration_ms(&self) -> u64 {
         if let Some(watch) = &self.starts {
-            return if watch.delayed && !watch.bank.check() {
-                60_000
-            } else {
-                15_000
-            };
+            return if watch.extended() { 60_000 } else { 15_000 };
         }
         if matches!(self.mode, "adaptive" | "baseline") {
             return if self.continue_extended {

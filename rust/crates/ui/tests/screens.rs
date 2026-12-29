@@ -227,6 +227,8 @@ fn global_tabs_match_switch_defaults() {
         [
             ShowWebConfig,
             DebugView,
+            #[cfg(feature = "switch-stream-startup")]
+            AnimateStreamStartup,
             #[cfg(feature = "switch-usb-probe")]
             UsbProbe,
             RecordLogs,
@@ -317,6 +319,8 @@ fn profile_dialog_order_and_only_profile_controls() {
         PreallocateFrames,
         Zoom,
         DebugView,
+        #[cfg(feature = "switch-stream-startup")]
+        AnimateStreamStartup,
         Provider,
         OverlayButtons,
     ] {
@@ -331,6 +335,38 @@ fn profile_dialog_order_and_only_profile_controls() {
             .unwrap()
             .screen(),
     );
+}
+
+#[cfg(feature = "switch-stream-startup")]
+#[test]
+fn startup_animation_is_a_switch_developer_option() {
+    let mut settings = Settings::default();
+    let mut developer = SettingsPage::new(&mut settings, Page::Developer, Capabilities::default());
+    assert_eq!(
+        developer
+            .screen()
+            .row(AnimateStreamStartup)
+            .unwrap()
+            .control,
+        Control::Toggle(true)
+    );
+    developer
+        .apply(AnimateStreamStartup, Edit::Toggle(false))
+        .unwrap();
+    assert!(!developer.settings().global.animate_stream_startup);
+    let mut desktop = SettingsPage::new(
+        &mut settings,
+        Page::Developer,
+        Capabilities {
+            desktop: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        desktop.apply(AnimateStreamStartup, Edit::Toggle(true)),
+        Err(Error::Hidden)
+    );
+    assert!(!desktop.settings().global.animate_stream_startup);
 }
 
 #[test]

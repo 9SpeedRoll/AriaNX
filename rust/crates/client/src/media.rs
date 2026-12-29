@@ -12,6 +12,7 @@ use crate::{
     lifecycle::{before_present, gameplay, FrameStop, InputState, VideoGate},
     logging::{Logging, Severity, StreamWaits},
     playing_input::PlayingInput,
+    presentation_delay::PresentationDelay,
     switch::Window,
     switch_system::{Shortcut, StreamSystem},
 };
@@ -67,14 +68,17 @@ fn volume(p: &Profile) -> u16 {
         .clamp(0, if p.volume_amplification { 500 } else { 100 }) as u16
 }
 
+enum LaunchScreen {
+    #[cfg(feature = "switch-stream-startup")]
+    Animated(Window, artemis_display::StreamStart),
+    Static(Window, artemis_settings::Theme, bool),
+}
+
 struct Video {
     watch: Heartbeat,
     // Drop the renderer (including any fenced frame) before the decoder.
     display: Option<(Renderer, Size, Mode)>,
-    #[cfg(feature = "switch-stream-startup")]
-    launch_screen: Option<(Window, artemis_display::StreamStart)>,
-    #[cfg(not(feature = "switch-stream-startup"))]
-    launch_screen: Option<(Window, artemis_settings::Theme, bool)>,
+    launch_screen: Option<LaunchScreen>,
     startup: Vec<[i64; 20]>,
     startup_active: bool,
     vsync_tick: u64,
@@ -99,6 +103,7 @@ struct Video {
     // Read once per session. The image count is fixed with the swapchain.
     triple_buffer: bool,
     auto_queue: Option<DisplayRecovery>,
+    delay: Option<PresentationDelay>,
     /// Only with triple buffering. See image_rotation.rs.
     images: Option<ImageRotation>,
     awaiting_fresh: bool,
@@ -117,31 +122,28 @@ enum Progress {
 }
 
 impl Video {
-    #[cfg(feature = "switch-stream-startup")]
-    fn update_launch(&mut self, ms: u64, connected: bool) -> Result<()> {
-        let Some((window, page)) = &mut self.launch_screen else {
-            return Ok(());
-        };
-        let display = window.0.as_mut().ok_or("Startup display unavailable")?;
-        display
-            .present_startup(page, ms, connected)
-            .map_err(|_| "Cannot draw the startup screen".into())
-    }
-
-    #[cfg(not(feature = "switch-stream-startup"))]
     fn update_launch(&mut self, _ms: u64, _connected: bool) -> Result<()> {
-        let Some((window, theme, first)) = &mut self.launch_screen else {
-            return Ok(());
-        };
-        let mut screen = InputScreen {
-            window,
-            theme: *theme,
-            first: std::mem::take(first),
-        };
-        if !screen.starting(STARTING) {
-            return Err("Cannot draw the startup screen".into());
+        match &mut self.launch_screen {
+            None => Ok(()),
+            #[cfg(feature = "switch-stream-startup")]
+            Some(LaunchScreen::Animated(window, page)) => {
+                let display = window.0.as_mut().ok_or("Startup display unavailable")?;
+                display
+                    .present_startup(page, _ms, _connected)
+                    .map_err(|_| "Cannot draw the startup screen".into())
+            }
+            Some(LaunchScreen::Static(window, theme, first)) => {
+                let mut screen = InputScreen {
+                    window,
+                    theme: *theme,
+                    first: std::mem::take(first),
+                };
+                if !screen.starting(STARTING) {
+                    return Err("Cannot draw the startup screen".into());
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
 
     fn release_steering(&mut self) {
@@ -176,6 +178,14 @@ impl Video {
         // Passive benchmarks follow gameplay. The explicit diagnostics
         // take sole control of omissions and repeats for their entire run.
         let trace = menu.trace_pump();
+        let track_delay = self.delay.as_ref().is_some_and(PresentationDelay::tracking)
+            && !menu.visible()
+            && (!drain || (recording && menu.testing_recovery()));
+        if !track_delay {
+            if let Some(delay) = self.delay.as_mut().filter(|d| d.tracking()) {
+                delay.interrupt();
+            }
+        }
         if self.startup_active {
             if let Some((display, _, _)) = &self.display {
                 while let Some(row) = display.take_gpu_trace() {
@@ -215,6 +225,12 @@ impl Video {
             // Steering needs the last completed submissions before selection.
             if let Some((display, _, _)) = &self.display {
                 while let Some(row) = display.take_gpu_trace() {
+                    // The capture and detector consume the same retired row.
+                    if track_delay {
+                        if let Some(delay) = &mut self.delay {
+                            delay.retired(&row);
+                        }
+                    }
                     let message = menu.capture_gpu(row);
                     if steering {
                         // On an incompatible host the same timing evidence is
@@ -259,6 +275,9 @@ impl Video {
             }
         }
         if changed {
+            if let Some(delay) = &mut self.delay {
+                delay.interrupt();
+            }
             self.player.set_pacing(pacing, 60);
             self.pacing = Some(pacing);
         }
@@ -386,12 +405,11 @@ impl Video {
             self.awaiting_fresh = false;
         }
         let mut queue_sample = None;
-        if let (Some(queue), Some(fresh)) = (&mut self.auto_queue, next.as_ref()) {
-            let same_display = auto
-                && self
-                    .retained
-                    .as_ref()
-                    .is_some_and(|old| old.generation == fresh.generation)
+        if let Some(fresh) = next.as_ref().filter(|_| auto || track_delay) {
+            let same_display = self
+                .retained
+                .as_ref()
+                .is_some_and(|old| old.generation == fresh.generation)
                 && matches!(&self.display, Some((_, size, current)) if *current == output
                     && *size == Size::new(fresh.frame.width() as i32, fresh.frame.height() as i32));
             if let Some(unit) = fresh.decoded.transport.filter(|_| same_display) {
@@ -402,21 +420,69 @@ impl Video {
                     selected_us: fresh.selected.as_micros() as u64,
                     decoded_us: fresh.decoded.timing.decode_done.as_micros() as u64,
                 };
-                // The decision uses only earlier successful queue replies.
-                // Keep the acquired slot for the next picture, like Test 3.
-                if queue.armed() && self.player.can_redraw(fresh) && queue.should_skip(candidate) {
+                let mut omit = false;
+                let mut severe = false;
+                if let Some(delay) = self.delay.as_mut().filter(|_| track_delay) {
+                    if trace.is_none() && !self.startup_active {
+                        // Normal play never allocates a trace or polls for it while idle.
+                        // Preparation has already retired any available command slots.
+                        if let Some((display, _, _)) = &self.display {
+                            while let Some(row) = display.take_gpu_trace() {
+                                delay.retired(&row);
+                            }
+                        }
+                    }
+                    // The second decision verifies the first. Only a new
+                    // episode has to wait for the other controller's cooldown.
+                    let cooling = delay.stats().skipped == 0
+                        && self
+                            .auto_queue
+                            .as_ref()
+                            .is_some_and(|q| q.cooling_down(candidate.selected_us));
+                    severe = delay.suppress_redraw();
+                    if severe && !cooling && self.player.can_redraw(fresh) {
+                        omit = delay.should_skip(candidate.frame, candidate.selected_us);
+                        if omit {
+                            if let Some(queue) = &mut self.auto_queue {
+                                queue.external_skip(candidate.selected_us);
+                            }
+                        }
+                    }
+                }
+                // A queue transition and a two-image episode cannot both
+                // spend an omission. Give the measured GPU state priority.
+                if let Some(queue) = self.auto_queue.as_mut().filter(|_| auto) {
+                    if severe {
+                        queue.interrupt();
+                    } else if queue.armed()
+                        && self.player.can_redraw(fresh)
+                        && queue.should_skip(candidate)
+                    {
+                        omit = true;
+                        if let Some(delay) = &mut self.delay {
+                            delay.interrupt();
+                        }
+                    }
+                    queue_sample = Some(candidate);
+                }
+                if omit {
                     if trace.is_some() {
                         menu.capture_auto_omission(candidate.frame, candidate.selected_us);
                     }
                     if let Some((display, _, _)) = &self.display {
+                        // Keep the acquired slot for the next fresh picture.
                         let _ = display.timings();
                     }
                     self.awaiting_fresh = true;
                     return Ok(Progress::Omitted);
                 }
-                queue_sample = Some(candidate);
             } else {
-                queue.interrupt();
+                if let Some(queue) = &mut self.auto_queue {
+                    queue.interrupt();
+                }
+                if let Some(delay) = &mut self.delay {
+                    delay.interrupt();
+                }
             }
         }
         // Diagnostic only. Consume one *selected* picture, leaving input,
@@ -533,6 +599,9 @@ impl Video {
                 self.display = Some((renderer, size, output));
                 if let Some(images) = &mut self.images {
                     images.renderer_opened();
+                }
+                if let Some(delay) = &mut self.delay {
+                    delay.renderer_opened();
                 }
                 self.startup.clear();
                 self.startup_active = drain && trace.is_none() && self.triple_buffer;
@@ -717,6 +786,12 @@ impl Video {
         // add a refresh of delay that never clears. One redraw can bring in
         // the third. Wait for a picture without its own overlay upload.
         let wake_image = watch_images
+            // Isolate the treatment for the rest of a measured pass.
+            // In normal play, resume image wakeups once verification ends.
+            && !self.delay.as_ref().is_some_and(|d| {
+                (track_delay && d.suppress_redraw())
+                    || (recording && menu.testing_recovery() && d.stats().detected)
+            })
             && input_lent
             && !dirty
             && !hud_dirty
@@ -753,7 +828,7 @@ impl Video {
                 .as_ref()
                 .filter(|f| f.generation == generation && self.player.can_redraw(f))
             {
-                if trace.is_some() || self.startup_active {
+                if trace.is_some() || self.startup_active || track_delay {
                     display.trace_submission(
                         old.decoded.transport.map_or(-1, |u| i64::from(u.number)),
                         8,
@@ -807,7 +882,7 @@ impl Video {
                 }
             }
         }
-        if trace.is_some() || self.startup_active {
+        if trace.is_some() || self.startup_active || track_delay {
             display.trace_submission(
                 picture
                     .decoded
@@ -841,7 +916,7 @@ impl Video {
             }
             if let Some(reason) = check() {
                 // No software submission will consume the pending fallback tag.
-                if trace.is_some() || self.startup_active {
+                if trace.is_some() || self.startup_active || track_delay {
                     display.trace_submission(0, 0);
                 }
                 return Ok(Progress::Interrupted(reason));
@@ -906,6 +981,18 @@ impl Video {
             }
         }
         let (at, rtt) = self.player.last_display();
+        if let Some(delay) = self.delay.as_mut().filter(|_| track_delay) {
+            if let Some(unit) = next.decoded.transport.filter(|_| direct) {
+                delay.submitted(
+                    unit.number,
+                    next.selected.as_micros() as u64,
+                    at.as_micros() as u64,
+                    next.decoded.timing.network_complete.as_micros() as u64,
+                );
+            } else {
+                delay.interrupt();
+            }
+        }
         // Include the cached reply in on/off captures even with recovery off.
         let reply = if queue_sample.is_some() || trace.is_some() {
             display.consumer_running_behind()
@@ -1199,8 +1286,9 @@ pub fn play(
     let choice = Launch::Normal;
     // Keep measured starts free of UI submissions when animation is off.
     // Normal play keeps the browser for a static cancel hint until video.
-    #[cfg(not(feature = "switch-stream-startup"))]
-    let startup = startup.filter(|_| choice == Launch::Normal && test.is_none());
+    let animated = cfg!(feature = "switch-stream-startup")
+        && ui.library_mut().settings.global.animate_stream_startup;
+    let startup = startup.filter(|_| animated || (choice == Launch::Normal && test.is_none()));
     let _lifecycle = crate::lifecycle::Playback::begin();
     let input_only = input_window.is_some();
     // Label the actual stream endpoint. The cable alone says nothing about
@@ -1429,19 +1517,32 @@ pub fn play(
         player.set_frame_tuning(tuning);
     }
     player.set_adaptive_reserve(cfg!(feature = "switch-adaptive-reserve"));
+    let recovery_test = run_sweep && choice.recovery_test();
+    let detect_delay = !input_only
+        && triple_buffer
+        && (recovery_test
+            || (choice == Launch::Normal
+                && test.is_none()
+                && !trial
+                && library.settings.global.auto_display_queue_recovery
+                && DisplayRecovery::matched_rate(profile.fps, profile.refresh_rate_x100())));
     let mut video = Video {
-        #[cfg(feature = "switch-stream-startup")]
         launch_screen: startup.map(|window| {
-            let page = artemis_display::StreamStart::new(
-                library.settings.global.theme,
-                &app.name,
-                &host.info().hostname,
-                choice.startup_label(),
-            );
-            (window, page)
+            let theme = library.settings.global.theme;
+            #[cfg(feature = "switch-stream-startup")]
+            if animated {
+                let page = artemis_display::StreamStart::new(
+                    theme,
+                    &app.name,
+                    &host.info().hostname,
+                    choice.startup_label(),
+                );
+                return LaunchScreen::Animated(window, page);
+            }
+            LaunchScreen::Static(window, theme, true)
         }),
-        #[cfg(not(feature = "switch-stream-startup"))]
-        launch_screen: startup.map(|window| (window, library.settings.global.theme, true)),
+        delay: detect_delay
+            .then(|| PresentationDelay::new(profile.fps, profile.refresh_rate_x100())),
         startup: Vec::new(),
         startup_active: false,
         vsync_tick: 0,
@@ -1830,8 +1931,17 @@ pub fn play(
                 menu.capture_route(video.hud.route.as_deref());
                 video.hud.display_queue = video.auto_queue.as_ref().map(|queue| {
                     let s = queue.stats();
-                    [s.behind, s.observations, s.skipped]
+                    let skipped = video
+                        .delay
+                        .as_ref()
+                        .map_or(0, |d| u64::from(d.stats().skipped));
+                    [s.behind, s.observations, s.skipped + skipped]
                 });
+                if recovery_test {
+                    if let Some(delay) = &video.delay {
+                        menu.capture_recovery_stats(delay.stats(), animated);
+                    }
+                }
                 menu.observe_dashboard(now, &metrics.snapshot, &runtime);
                 #[cfg(feature = "switch-display-sweep")]
                 if can_resume && connected && !menu.visible() && connection.can_present() {
@@ -1941,6 +2051,9 @@ pub fn play(
             let sampled = reclaimed.report.count > 0;
             drop(reclaimed);
             if matches!(progress, Progress::Interrupted(_)) {
+                if let Some(delay) = &mut video.delay {
+                    delay.interrupt();
+                }
                 if let Some(queue) = &mut video.auto_queue {
                     queue.interrupt();
                 }
@@ -1950,6 +2063,9 @@ pub fn play(
             if menu.passive_recording() {
                 if let Some((display, _, _)) = &video.display {
                     while let Some(row) = display.take_gpu_trace() {
+                        if let Some(delay) = &mut video.delay {
+                            delay.retired(&row);
+                        }
                         menu.capture_gpu(row);
                     }
                 }

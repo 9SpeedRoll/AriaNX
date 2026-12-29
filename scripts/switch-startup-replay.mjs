@@ -1,8 +1,9 @@
-// Replay a single Test 6 renderer-start group. See rust/docs/reports/switch-startup-test6.md.
+// Replay a renderer-start group, including Test 10 recovery banks.
+// See rust/docs/reports/switch-startup-test6.md.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { analyze } from './switch-display-sweep.mjs';
+import { analyze, recoveryLine } from './switch-display-sweep.mjs';
 
 const [dir, group] = process.argv.slice(2);
 assert(dir && /^\d+$/.test(group), 'Expected <directory> <group-id>');
@@ -68,12 +69,14 @@ for (const file of files) {
   const data = JSON.parse(readFileSync(join(dir, file), 'utf8'));
   const p = analyze(data);
   assert(p.mode === 'starts' && String(p.id) === group && !passes.has(p.pass), file);
-  assert.deepEqual(p.issues, [], file);
+  assert.deepEqual(p.issues, [], file + ' ' + p.issues.join(', '));
   passes.add(p.pass);
   const d = data.runs[0].drain;
   const rows = [...d.probe.search.startup_gpu, ...d.gpu].sort((a, b) => a[8] - b[8]);
   const seconds = r => (r[8] - rows[0][8]) / 19200000;
   const start = trigger(rows, 11000), severe = trigger(rows, 25000);
+  // This replay checks the passive watcher. Test 10's independent controller
+  // can omit a picture before the watcher has accumulated its samples.
   assert.equal(start?.[1] ?? null, p.watch.first_delayed_frame, file);
   assert.equal(Boolean(start), p.watch.delayed, file);
   const times = new Map(rows.filter(r => r[2] === 1).map(r => [r[1], seconds(r)]));
@@ -85,11 +88,13 @@ for (const file of files) {
   const last = samples.filter(s => times.get(s.frame) > seconds(rows.at(-1)) - 5);
   const count = a => a.filter(s => s.wait >= 25).length + '/' + a.length;
   const time = r => r ? seconds(r).toFixed(3) : '—';
+  const steady = p.windows.flatMap(w => w.rows);
   console.log('Pass', p.pass, '11/25ms trigger (s)', time(start), time(severe),
     'first image 2 (s)', time(rows.find(r => r[4] === 2)), 'behind', p.behind,
-    'fresh intervals', stats(p.final.map(r => r.gap).filter(Number.isFinite)),
+    p.affected.length ? 'steady fresh intervals' : 'fresh intervals', stats(steady.map(r => r.gap).filter(Number.isFinite)),
     'high waits', count(samples), 'first 40s', count(samples.filter(s => times.get(s.frame) < 40)),
     'last 5s', count(last), stats(last.map(s => s.wait)));
+  if (p.watch.recovery) console.log(recoveryLine(p));
 }
 const high = matched.filter(s => s.wait >= 25);
 console.log('Samples', matched.length, 'high wait', high.length,

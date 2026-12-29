@@ -482,7 +482,8 @@ impl<'a> SettingsPage<'a> {
     fn developer(&self) -> Screen {
         let mut screen = Screen::new(L(self.page.title()));
         let g = &self.settings.global;
-        screen.section(Some(L("Developer Options"))).extend([
+        let options = screen.section(Some(L("Developer Options")));
+        options.extend([
             Row::toggle(
                 ShowWebConfig,
                 "settings/show_host_web_config",
@@ -490,6 +491,14 @@ impl<'a> SettingsPage<'a> {
             ),
             Row::toggle(DebugView, "settings/debugging_view", g.write_log),
         ]);
+        #[cfg(feature = "switch-stream-startup")]
+        if !self.caps.desktop {
+            options.push(Row::new(
+                AnimateStreamStartup,
+                L("Animate stream startup"),
+                Control::Toggle(g.animate_stream_startup),
+            ));
+        }
         #[cfg(feature = "switch-usb-probe")]
         screen.section(Some(L("USB"))).push(
             Row::action(UsbProbe, L("Test USB display link"))
@@ -596,6 +605,8 @@ impl<'a> SettingsPage<'a> {
             (DisableSwipe, Toggle(v)) => g.disable_overlay_swipe = v,
             (ShowWebConfig, Toggle(v)) => g.show_host_web_config = v,
             (ShowPerformance, Toggle(v)) => g.show_performance_tab = v,
+            #[cfg(feature = "switch-stream-startup")]
+            (AnimateStreamStartup, Toggle(v)) => g.animate_stream_startup = v,
             (RecordLogs, Toggle(v)) => g.record_diag_logs = v,
             (DebugView, Toggle(v)) => {
                 g.write_log = v;

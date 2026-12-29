@@ -12,6 +12,8 @@ pub(crate) enum Launch {
     CheckResume,
     Requested,
     RequestedResume(u8),
+    RecoveryReference,
+    Recovery40,
     Starts40,
     StartsReference,
     Extended,
@@ -23,9 +25,11 @@ pub(crate) enum Launch {
 
 impl Launch {
     #[cfg(any(test, feature = "switch-display-sweep"))]
-    pub(crate) const ITEMS: [Self; 9] = [
+    pub(crate) const ITEMS: [Self; 11] = [
         Self::Check,
         Self::Requested,
+        Self::RecoveryReference,
+        Self::Recovery40,
         Self::Starts40,
         Self::StartsReference,
         Self::Extended,
@@ -38,7 +42,7 @@ impl Launch {
     #[cfg(any(test, feature = "switch-display-sweep"))]
     pub(crate) fn page() -> Page {
         let mut page = Page::rows(
-            "Display diagnostics  ·  Test 9",
+            "Display diagnostics  ·  Test 10",
             Self::ITEMS.map(|mode| {
                 let (label, detail) = match mode {
                     Self::Check | Self::CheckResume => (
@@ -48,6 +52,14 @@ impl Launch {
                     Self::Requested | Self::RequestedResume(_) => (
                         "[20261229.1443] Run requested tests",
                         "20 starts at 12.5 Mbps, then 20 at 40 Mbps  ·  FPS on",
+                    ),
+                    Self::RecoveryReference => (
+                        "Test recovery  ·  12.5 Mbps",
+                        "20 starts on one connection  ·  15s each, 60s if delayed",
+                    ),
+                    Self::Recovery40 => (
+                        "Test recovery  ·  40 Mbps",
+                        "20 starts on one connection  ·  15s each, 60s if delayed",
                     ),
                     Self::Starts40 => (
                         "20 starts  ·  40 Mbps",
@@ -80,6 +92,8 @@ impl Launch {
             Self::Requested | Self::RequestedResume(_) | Self::Starts40 | Self::StartsReference => {
                 Some("20 renderer starts")
             }
+            Self::RecoveryReference => Some("Recovery at 12.5 Mbps"),
+            Self::Recovery40 => Some("Recovery at 40 Mbps"),
             Self::Extended => Some("Full sweep"),
             Self::Reproduce => Some("40 Mbps capture"),
             Self::Reference => Some("12.5 Mbps reference"),
@@ -109,11 +123,17 @@ impl Launch {
         self.repeat() || matches!(self, Self::Reproduce | Self::Reference)
     }
 
+    pub(crate) fn recovery_test(self) -> bool {
+        self.plan().recovery()
+    }
+
     pub(crate) fn repeat(self) -> bool {
         matches!(
             self,
             Self::Starts40
                 | Self::StartsReference
+                | Self::RecoveryReference
+                | Self::Recovery40
                 | Self::Check
                 | Self::CheckResume
                 | Self::Requested
@@ -128,6 +148,8 @@ impl Launch {
             Self::CheckResume => CheckResume,
             Self::Requested => Reference,
             Self::RequestedResume(hits) => Stress(hits),
+            Self::RecoveryReference => RecoveryReference,
+            Self::Recovery40 => Recovery40,
             _ => Single,
         }
     }
@@ -167,7 +189,11 @@ impl Launch {
             p.video_codec = VideoCodec::H265;
             p.bitrate_kbps = if matches!(
                 self,
-                Self::Reproduce | Self::Starts40 | Self::CheckResume | Self::RequestedResume(_)
+                Self::Reproduce
+                    | Self::Starts40
+                    | Self::Recovery40
+                    | Self::CheckResume
+                    | Self::RequestedResume(_)
             ) {
                 40_000
             } else {
@@ -182,6 +208,42 @@ mod tests {
     use super::*;
     use artemis_display::Action;
     use artemis_host_ui::keys::{A, B, DOWN};
+
+    #[test]
+    fn recovery_picker_uses_standalone_matched_profiles() {
+        use artemis_overlay::ComparisonStatus;
+        let mut page = Launch::page();
+        assert_eq!(page.buttons(DOWN), Some(Action::Focus(1)));
+        for (index, choice, control, rate) in [
+            (
+                2,
+                Launch::RecoveryReference,
+                Launch::StartsReference,
+                12_500,
+            ),
+            (3, Launch::Recovery40, Launch::Starts40, 40_000),
+        ] {
+            assert_eq!(page.buttons(DOWN), Some(Action::Focus(index)));
+            assert_eq!(page.buttons(A), Some(Action::Activate(index)));
+            assert_eq!(Launch::ITEMS[index], choice);
+            assert!(choice.recovery_test() && choice.repeat() && choice.passive());
+            assert!(!control.recovery_test());
+            assert!(choice.startup_label().unwrap().contains("Recovery"));
+            let mut profile = Profile::default();
+            let mut expected = profile.clone();
+            choice.apply(&mut profile);
+            control.apply(&mut expected);
+            assert_eq!(profile, expected);
+            assert_eq!(profile.bitrate_kbps, rate);
+            assert_eq!(
+                choice.resume(ComparisonStatus::StartsSaved {
+                    saved: 20,
+                    delayed: 5
+                }),
+                None
+            );
+        }
+    }
 
     #[test]
     fn sweep_reconnect_countdown_and_startup_output() {

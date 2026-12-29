@@ -73,6 +73,9 @@ pub struct GlobalSettings {
     /// Visibility only. Hiding the page leaves diagnostic choices intact.
     #[serde(rename = "rust_show_developer_options")]
     pub show_developer_options: bool,
+    /// Animate the connection screen until the first video frame on Switch.
+    #[serde(rename = "rust_animate_stream_startup")]
+    pub animate_stream_startup: bool,
     #[serde(rename = "rust_pairing_name")]
     pub pairing_name: String,
     pub host_device_os: HostDeviceOs,
@@ -131,6 +134,7 @@ impl Default for GlobalSettings {
             show_host_web_config: false,
             show_performance_tab: false,
             show_developer_options: false,
+            animate_stream_startup: true,
             pairing_name: String::new(),
             host_device_os: HostDeviceOs::Windows,
             write_log: false,

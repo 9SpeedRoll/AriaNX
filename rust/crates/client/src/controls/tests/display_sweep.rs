@@ -12,6 +12,20 @@ fn display_sweep_twenty_starts_measure_video_and_persist_before_reset() {
             },
         ),
         (
+            RecoveryReference,
+            ComparisonStatus::StartsSaved {
+                saved: 20,
+                delayed: 3,
+            },
+        ),
+        (
+            Recovery40,
+            ComparisonStatus::StartsSaved {
+                saved: 20,
+                delayed: 3,
+            },
+        ),
+        (
             Requested,
             ComparisonStatus::StartsSaved {
                 saved: 20,
@@ -52,6 +66,8 @@ fn run_bank(choice: sweep::Launch, expected: ComparisonStatus) {
         let frame = pass as i32 * 10000;
         let late = pass == 3;
         let early = pass == 2;
+        let controller_only = choice.recovery_test() && pass == 4;
+        let extended = early || late || controller_only;
         // The previous session-wide first_present must not start this clock.
         rig.menu.observe(base, &snapshot, &Default::default());
         rig.menu
@@ -63,6 +79,7 @@ fn run_bank(choice: sweep::Launch, expected: ComparisonStatus) {
         let start = base + 6500;
         rig.menu.observe(start, &snapshot, &Default::default());
         assert!(rig.menu.monitoring_display());
+        assert_eq!(rig.menu.testing_recovery(), choice.recovery_test());
         assert!(rig.menu.drain_recording());
         assert!(!rig.menu.suppress_overlay());
         assert!(matches!(rig.menu.overlay().comparison_status,
@@ -106,13 +123,34 @@ fn run_bank(choice: sweep::Launch, expected: ComparisonStatus) {
         for row in rows(late, 180) {
             rig.menu.capture_gpu(row);
         }
+        let omission_id = frame + 360;
+        let omission_us = (start + 6000) * 1000;
+        if controller_only {
+            rig.menu.capture_auto_omission(omission_id, omission_us);
+        }
+        // Only the two new modes keep recovery data. A controller-only
+        // trigger still extends the pass without editing the passive marks.
+        rig.menu.capture_recovery_stats(
+            crate::presentation_delay::Stats {
+                detected: controller_only,
+                skipped: u8::from(controller_only),
+                baseline_us: controller_only.then_some(46_000),
+                recent_us: controller_only.then_some(29_000),
+                reason: if controller_only {
+                    "first_skip"
+                } else {
+                    "watching"
+                },
+            },
+            true,
+        );
         rig.menu
             .observe(start + 14750, &snapshot, &Default::default());
         assert!(rig.menu.drain_recording());
         rig.menu
             .observe(start + 15000, &snapshot, &Default::default());
-        assert_eq!(rig.menu.drain_recording(), early || late);
-        let elapsed = if early || late {
+        assert_eq!(rig.menu.drain_recording(), extended);
+        let elapsed = if extended {
             rig.menu
                 .observe(start + 60000, &snapshot, &Default::default());
             60000
@@ -144,6 +182,32 @@ fn run_bank(choice: sweep::Launch, expected: ComparisonStatus) {
         assert_eq!(search["attempt"], pass);
         assert_eq!(search["sweep"]["starts"]["delayed"], early || late);
         assert_eq!(search["sweep"]["events"].as_array().unwrap().len(), 0);
+        let watch = &search["sweep"]["starts"];
+        if choice.recovery_test() {
+            assert_eq!(
+                watch["bank"],
+                if choice == sweep::Launch::RecoveryReference {
+                    "recovery_reference"
+                } else {
+                    "recovery_40"
+                }
+            );
+            let recovery = &watch["recovery"];
+            assert_eq!(recovery["startup_animation_enabled"], true);
+            assert_eq!(recovery["skipped"], u8::from(controller_only));
+            assert_eq!(recovery["detected"], controller_only);
+            if controller_only {
+                assert_eq!(recovery["baseline_us"], 46_000);
+                assert_eq!(recovery["recent_us"], 29_000);
+                assert_eq!(recovery["reason"], "first_skip");
+                assert_eq!(
+                    json["runs"][0]["auto_omissions"],
+                    serde_json::json!([[omission_id, omission_us]])
+                );
+            }
+        } else {
+            assert!(watch.get("recovery").is_none());
+        }
         assert_eq!(
             rig.menu.search_boundary(frame + 4700, rig.now * 1000),
             pass < 20

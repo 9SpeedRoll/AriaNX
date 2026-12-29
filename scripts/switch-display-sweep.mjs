@@ -133,6 +133,39 @@ function experiment(probe) {
   };
 }
 
+// Test 10 runs the gameplay controller alongside the original passive
+// watcher. The controller logs its omissions on the owner trace, never as
+// manual drain actions. Only accept them in the two explicit treatment banks.
+function recoveryEvents(run, sweep, issues) {
+  const watch = sweep?.starts, stats = watch?.recovery, rows = run.auto_omissions;
+  const treatment = ['recovery_reference', 'recovery_40'].includes(watch?.bank);
+  if (!treatment || sweep.mode !== 'starts' || sweep.arm !== 'observe' || sweep.events.length) {
+    if (rows?.length || run.auto_omissions_dropped_rows) issues.add('automatic omission');
+    if (treatment || stats) issues.add('invalid recovery assignment');
+    return [];
+  }
+  if (!Array.isArray(rows) || run.auto_omissions_dropped_rows !== 0 ||
+      stats?.skipped !== rows.length || rows.length > 2 || (rows.length && !stats.detected)) {
+    issues.add('invalid recovery omission count or trace loss');
+    return [];
+  }
+  const events = [];
+  for (const row of rows) {
+    const [frame, selected] = Array.isArray(row) ? row : [];
+    const i = run.presented.findIndex(v => v[0] >= frame);
+    if (row?.length !== 2 || !Number.isSafeInteger(frame) || !Number.isSafeInteger(selected) ||
+        i < 1 || run.presented[i - 1][0] !== frame - 1 || run.presented[i][0] === frame ||
+        selected < run.presented[i - 1][4] || selected > run.presented[i][3] ||
+        (events.length && frame <= events.at(-1).frame)) {
+      issues.add('recovery omission does not match displayed IDs and timing');
+      return [];
+    }
+    events.push({ action: events.length ? 'second_drain' : 'drain', frame, selected_us: selected,
+      completed: true, draws: 0 });
+  }
+  return events;
+}
+
 function analyzeFrames(shown, gpu, events, issues) {
   const fresh = new Map();
   for (const row of gpu) if (row.kind === 1) {
@@ -194,7 +227,7 @@ function measurement({ gpu, startup, graphics, observed, windows, affected, issu
 // Each clock has its own origin. Join on frame number only, and compute
 // differences on the same clock. A late first packet and a long assembly
 // span are different observations, even when both delay the next Present.
-function transportTiming(data, run, gpu, startup) {
+function transportTiming(data, run, gpu, startup, induced) {
   const columns = data.network_columns;
   const valid = run.network_available && columns?.[0] === 'frame' &&
     columns[3] === 'first_packet_us' && columns[4] === 'last_packet_us' && columns[5] === 'assembled_us';
@@ -215,7 +248,7 @@ function transportTiming(data, run, gpu, startup) {
   let prev;
   for (const [i, v] of run.presented.entries()) {
     const net = network.get(v[0]), g = draws.get(v[0]);
-    if (i && v[4] - run.presented[i-1][4] > 25000) {
+    if (i && !induced.has(v[0]) && v[4] - run.presented[i-1][4] > 25000) {
       timing.late++;
       if (net && prev) {
         timing.lateMatched++;
@@ -260,7 +293,7 @@ export function analyze(data) {
     issues.add('display changed or not triple buffered');
   if (drain.gpu_dropped || run.gpu_fifo_dropped_rows || run.presented_dropped_rows ||
       run.gpu_dropped_rows || run.mode_dropped_rows) issues.add('trace loss');
-  if (run.auto_omissions?.length || run.auto_omissions_dropped_rows) issues.add('automatic omission');
+  const automatic = recoveryEvents(run, search.sweep, issues);
   if (run.presented.some(v => v[8])) issues.add('menu opened');
   if (search.silent && run.graphics.some(v => v[1] >= 0)) issues.add('unexpected overlay');
   if (/changed|interrupted|failed|unavailable|incomplete|no input|menu opened/i.test(probe.phase)) issues.add(probe.phase);
@@ -270,7 +303,8 @@ export function analyze(data) {
   if (rescue && (!split || !['reserve', 'control'].includes(arm) || events[0]?.action !== arm ||
       search.attempt !== 1 || baseline !== 'severe')) issues.add('invalid rescue assignment');
   const tailIssues = split ? new Set(issues) : issues;
-  const observed = events.map((e, i) => describeEvent(e, early ? startup : gpu, i ? tailIssues : issues));
+  const observed = (automatic.length ? automatic : events)
+    .map((e, i) => describeEvent(e, early ? startup : gpu, i ? tailIssues : issues));
   if (!events.length && !['legacy_sweep', 'observe'].includes(arm)) issues.add('no trigger');
   if (burstSize[arm] && (observed.length !== burstSize[arm] ||
       observed.some((e, i) => e.action !== 'reserve' || (i && observed[i - 1].reserved !== e.fresh))))
@@ -280,6 +314,7 @@ export function analyze(data) {
   if (arm === 'drain_reserve' && !events.some(e => e.action === 'reserve')) issues.add('no follow-up reserve');
   if (['scheduled', 'waiting', 'burst', 'recheck'].includes(status)) tailIssues.add('unfinished pass');
   const { windows, affected } = analyzeFrames(run.presented, gpu, early ? [] : observed, issues);
+  const induced = new Set(automatic.length ? affected.map(row => row.frame) : []);
   const tr = search.transition;
   const reset = tr?.length >= 2 ? {
     gap: (tr[1][1] - tr[0][1]) / 1000,
@@ -287,9 +322,10 @@ export function analyze(data) {
   } : null;
   const profile = run.report?.profile;
   const pass = {
-    timing: !split && (search.attempt === 1 || mode === 'starts') && mode ? transportTiming(data, run, gpu, startup) : null,
+    timing: !split && (search.attempt === 1 || mode === 'starts') && mode ? transportTiming(data, run, gpu, startup, induced) : null,
     watch: search.sweep?.starts,
-    id: search.id, pass: search.attempt, mode, series: series ?? search.id, baseline, arm,
+    id: search.id, pass: search.attempt, mode, series: series ?? search.id, baseline,
+    arm: search.sweep?.starts?.recovery ? search.sweep.starts.bank : arm,
     extended: mode === 'extended' || !!search.sweep?.continue_extended,
     phase: status ?? probe.phase, route: data.route_sample, reset, sweep: !!search.sweep,
     config: [data.version, run.preset, profile?.codec, profile?.width, profile?.height, profile?.fps,
@@ -454,6 +490,16 @@ function groupBy(passes, key) {
 }
 
 const outcomeColumns = 'Launch/pass | Mode | Baseline | Arm | Status | Gain ms | Longest low (bins) | Relapse s | Rotation at end (s) | GPU wait ms | Assembly→GPU end ms | >25 ms event/steady | Missing IDs event/steady';
+export function recoveryLine(p) {
+  const r = p.watch.recovery;
+  const ms = us => us == null ? '—' : fmt(us / 1000);
+  return [p.watch.bank, 'controller detected ' + r.detected, r.reason, 'skips ' + r.skipped,
+    'startup animation ' + r.startup_animation_enabled,
+    'baseline→recheck age ' + ms(r.baseline_us) + '→' + ms(r.recent_us) + ' ms',
+    'omitted IDs ' + (p.observed.map(e => e.frame).join(',') || 'none'),
+    'event gaps ms ' + (p.affected.map(x => x.frame + '=' + fmt(x.gap)).join(' ') || 'none')].join(' · ');
+}
+
 function outcome(p) {
   const { longest, relapse } = recovery(p);
   const before = p.before ?? (p.windows.length > 1 ? p.windows[0].rows : []);
@@ -481,15 +527,20 @@ function history(passes) {
     trials.sort((a, b) => a.pass - b.pass);
     const seen = new Set(trials.map(p => p.pass));
     const missing = Array.from({length:20}, (_,i) => i+1).filter(n => !seen.has(n));
-    const delayed = trials.filter(p => p.watch?.delayed);
+    const delayed = trials.filter(p => p.watch?.delayed || p.watch?.recovery?.detected);
     lines.push('', 'Renderer starts ' + id + ' · ' + trials.length + '/20 saved · ' + delayed.length + ' delay triggers',
       'Pass 1 is the natural launch. Later passes reopen only the renderer. A delay trigger can include moderate waits.');
+    if (trials.some(p => p.watch?.recovery)) {
+      lines.push('Triggers count either the passive watcher or the recovery controller once per pass. First trigger frame refers to the passive watcher.',
+        'Event gaps include each omission and the next four intervals. Late transport comparisons exclude those intervals.');
+    }
     if (missing.length) lines.push('Missing passes ' + missing.join(', '));
     for (const p of trials) {
       lines.push([p.pass === 1 ? 'Natural launch' : 'Reset ' + (p.pass - 1), p.route, p.config].filter(Boolean).join(' · '),
         outcomeColumns, outcome(p), p.entry +
         ' · longest alternating pair ' + (p.watch?.longest_pair ?? 'unknown') +
         ' · first trigger frame ' + (p.watch?.first_delayed_frame ?? 'none'));
+      if (p.watch?.recovery) lines.push(recoveryLine(p));
       if (p.timing) lines.push(timingLine(p.timing));
     }
   }

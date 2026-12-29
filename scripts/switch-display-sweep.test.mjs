@@ -85,6 +85,63 @@ test('repeat startup summary separates natural launch from resets and reports mi
   assert.ok(passes[1].timing);
 });
 
+function treatment(bank, count) {
+  const data = capture(['observe', 'drain', 'drain_redraw'][count]);
+  const run = data.runs[0], sweep = run.drain.probe.search.sweep;
+  run.auto_omissions = [100, 140].slice(0, count).map(id => [id, Math.round(id * 1e6 / 60) + 6000]);
+  run.auto_omissions_dropped_rows = 0;
+  Object.assign(sweep, {
+    arm: 'observe', mode: 'starts', status: 'no_sustained_delay', events: [],
+    starts: { bank, delayed: false, first_delayed_frame: null, recovery: {
+      startup_animation_enabled: true, detected: !!count, skipped: count,
+      reason: ['observing', 'first_drain', 'second_drain'][count],
+      baseline_us: count ? 46000 : null, recent_us: count === 2 ? 29000 : null,
+    } },
+  });
+  return data;
+}
+
+test('Test 10 separates the controller from the passive trigger and keeps induced gaps out of transport stalls', () => {
+  for (const bank of ['recovery_reference', 'recovery_40']) for (const count of [0, 1, 2]) {
+    const data = treatment(bank, count), run = data.runs[0];
+    for (const row of run.presented) if (row[0] >= 230) row[4] += 12000;
+    const p = analyze(data);
+    assert.deepEqual(p.issues, []);
+    assert.equal(p.arm, bank);
+    assert.equal(p.watch.delayed, false);
+    assert.equal(p.affected.length, count * 5);
+    assert.equal(p.timing.late, 1);
+    assert.deepEqual(p.affected.filter(r => r.missing).map(r => r.frame), [101, 141].slice(0, count));
+    const text = report([p], { summaryOnly: true });
+    assert(text.includes((count ? 1 : 0) + ' delay triggers'));
+    assert(text.includes('skips ' + count));
+    if (count) assert.match(text, /event gaps ms 101=33\.33/);
+    if (count === 2) assert.match(text, /baseline→recheck age 46\.000→29\.000 ms/);
+  }
+});
+
+test('monitor omissions require a recovery bank and matching, complete owner events', () => {
+  for (const mutate of [
+    (run, w) => { w.bank = 'reference'; delete w.recovery; },
+    (run, w) => { w.bank = { stress: 1 }; },
+    (run, w) => { delete w.recovery; },
+    (run, w) => { w.recovery.skipped = 1; },
+    (run, w) => { w.recovery.detected = false; },
+    (run, w) => { run.auto_omissions.push([200, 3333333]); w.recovery.skipped = 3; },
+    run => { run.auto_omissions_dropped_rows = 1; },
+    run => { run.auto_omissions[0][0]++; },
+    run => { run.auto_omissions[0][1] = 0; },
+    run => { run.auto_omissions.reverse(); },
+    run => { run.drain.probe.search.sweep.mode = 'baseline'; },
+  ]) {
+    const data = treatment('recovery_40', 2), run = data.runs[0];
+    mutate(run, run.drain.probe.search.sweep.starts);
+    const p = analyze(data);
+    assert.match(p.issues.join(), /automatic omission|recovery/);
+    assert.equal(p.affected.length, 0);
+  }
+});
+
 test('reserve matches the following image and measures actual dequeue timing', () => {
   const p = analyze(capture('reserve'));
   assert.deepEqual(p.issues, []);

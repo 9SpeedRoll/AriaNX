@@ -242,11 +242,11 @@ impl Comparison {
             return ComparisonStatus::StartsRunning {
                 attempt,
                 delayed: watch.hits(),
-                extended: watch.delayed && !watch.bank.check(),
+                extended: watch.extended(),
                 bank: match watch.bank {
                     Check | Reference => 1,
                     CheckResume | Stress(_) => 2,
-                    Single => 0,
+                    Single | RecoveryReference | Recovery40 => 0,
                 },
                 check: watch.bank.check(),
                 remaining: left.div_ceil(1000),
@@ -390,6 +390,27 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             sweep::Sweep::monitor(search.id)
         });
         self.start_search(search);
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn testing_recovery(&self) -> bool {
+        cfg!(any(test, feature = "switch-display-sweep"))
+            && self
+                .comparison
+                .as_ref()
+                .and_then(|c| c.search.as_ref()?.sweep.as_ref()?.starts.as_ref())
+                .is_some_and(|w| w.bank.recovery())
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn capture_recovery_stats(
+        &mut self,
+        stats: crate::presentation_delay::Stats,
+        animated: bool,
+    ) {
+        if let Some(watch) = self.display_sweep().and_then(|s| s.starts.as_mut()) {
+            watch.capture_recovery(stats, animated);
+        }
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
