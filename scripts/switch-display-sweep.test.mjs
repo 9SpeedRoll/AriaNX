@@ -2,19 +2,23 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { analyze, report } from './switch-display-sweep.mjs';
 
-function capture(arm, pass = 1) {
+function capture(arm, pass = 1, rescue = []) {
   const search = { id: 123, attempt: pass, sweep: { arm, events: [] }, startup_gpu: [] };
   const run = {
     presented: [], graphics: [], preset: 'Low Latency',
     presentation_modes: [{ display: { triple_buffer: true, buffer_count: 3, swap_interval: 0 } }],
     drain: { probe: { search, phase: 'Finished' }, gpu: [] },
   };
-  const startup = ['paced_start', 'startup_redraw'].includes(arm);
-  const target = startup ? 3 : 100;
-  const draws = { triple: 3, double: 2, double_reserve: 2, redraw: 1, startup_redraw: 1 }[arm] ?? 0;
-  const action = { drain_redraw: 'drain' }[arm] ?? arm;
+  const startup = ['paced_start', 'startup_redraw', 'startup_reserve', 'delayed_start'].includes(arm);
+  const target = startup ? arm === 'startup_redraw' ? 3 : 1 : 100;
+  const draws = { triple: 3, double: 2, double_reserve: 2, redraw: 1, redraw_reserve: 1, startup_redraw: 1 }[arm] ?? 0;
+  const action = arm.startsWith('drain_') ? 'drain' : arm;
   const event = { frame: target, action, completed: true, draws, image: null, wait_us: null };
-  search.sweep.events.push(event);
+  if (arm !== 'observe') search.sweep.events.push(event);
+  const burst = { reserve3: 3, reserve10: 10, reserve60: 60, startup_reserve: 8 }[arm];
+  if (burst) search.sweep.events = Array.from({ length: burst }, (_, i) => ({
+    ...event, frame: target + i, action: 'reserve',
+  }));
   if (arm === 'paced_start') {
     search.sweep.events = Array.from({ length: 7 }, (_, i) => ({ ...event, frame: i + 2, wait_us: 1200 }));
   }
@@ -22,17 +26,22 @@ function capture(arm, pass = 1) {
     { ...event, action: 'second_drain', frame: 140 },
     { ...event, action: 'redraw', frame: 180, draws: 1 },
   );
+  if (arm === 'drain_reserve') search.sweep.events.push({ ...event, action: 'reserve', frame: 180 });
+  rescue.forEach((action, i) => search.sweep.events.push({
+    ...event, action, frame: target + 610 * (i + 1), draws: +(action === 'redraw'),
+  }));
+  const recovery = search.sweep.events.at(-1)?.frame;
   const sequence = (gpu, from, to) => {
     let nextImage = 0;
     const draw = (frame, kind, tick) => {
       const prev = gpu.at(-1);
-      const reserve = arm === 'reserve' && prev?.[1] === target ||
-        arm === 'double_reserve' && prev?.[2] === 8 && kind === 8;
+      const reserve = search.sweep.events.find(e => e.action === 'reserve' && prev?.[1] === e.frame) ??
+        (prev?.[2] === 8 && (arm === 'double_reserve' && kind === 8 || arm === 'redraw_reserve' && kind === 1) ? event : null);
       const start = reserve ? prev[11] + 120 : tick - 4000;
-      const image = reserve ? 2 : nextImage;
-      if (reserve) event.image = image;
-      nextImage = (image + 1) % (frame < target ? 2 : 3);
-      const lag = frame < target ? 32 : 1;
+      const image = reserve && !burst && !rescue.length ? 2 : nextImage;
+      if (reserve) reserve.image = image;
+      nextImage = (image + 1) % (frame < (rescue.length ? recovery : target) ? 2 : 3);
+      const lag = frame < target ? 32 : rescue.length && frame < recovery ? 31 : 1;
       const gpuStart = (tick + lag * 19200) * 32 + 12345;
       const cal = (frame - from) % 60 === 0 ? [tick - 12, tick * 32 + 12345, tick + 12] : [0, 0, 0];
       gpu.push([gpu.length + 1, frame, kind, gpu.length % 2, image, 0, start, start + 2500,
@@ -52,7 +61,7 @@ function capture(arm, pass = 1) {
     }
   };
   sequence(search.startup_gpu, 1, 60);
-  sequence(run.drain.gpu, 60, 300);
+  sequence(run.drain.gpu, 60, rescue.length ? recovery + 180 : 300);
   return { runs: [run] };
 }
 
@@ -161,4 +170,152 @@ test('group a launch-only route with its resets but do not pool different config
   b.route_sample = null;
   b.runs[0].report = { profile: { bitrate_kbps: 30000 } };
   assert.match(compare(), /Mixed configurations/);
+});
+
+function test3(arm, pass = 1, baseline = 'severe', id = 123, rescue = []) {
+  const data = capture(arm, pass, rescue);
+  const s = data.runs[0].drain.probe.search;
+  s.id = id;
+  Object.assign(s.sweep, {
+    mode: pass === 1 ? 'adaptive' : 'extended', baseline, series: 123, status: 'completed',
+    rescue: !!rescue.length, continue_extended: !!rescue.length,
+  });
+  data.route_sample = 'USB';
+  return data;
+}
+
+test('each reserved image in a burst must match the next submission, with one disturbance window', () => {
+  for (const n of [3, 10, 60]) {
+    const data = test3('reserve' + n, 2);
+    const p = analyze(data);
+    assert.deepEqual(p.issues, []);
+    assert.equal(p.observed.length, n);
+    assert(p.observed.every(e => e.reserved.request === 120 / 19200 && e.reserved.beforeRetire));
+    assert.equal(p.windows.length, 2);
+    assert.equal(p.affected.length, n + 4);
+    assert.equal(p.final[0].frame, n + 105);
+    assert.match(report([p]), new RegExp('before CPU slot retirement ' + n + '/' + n));
+    const events = data.runs[0].drain.probe.search.sweep.events;
+    events[1].image = (events[1].image + 1) % 3;
+    assert(analyze(data).issues.includes('reservation not confirmed'));
+    events.splice(1, 1);
+    assert(analyze(data).issues.includes('incomplete reservation burst'));
+  }
+});
+
+test('new warmup arms use startup rows only, including unknown previous slot retirement', () => {
+  for (const arm of ['delayed_start', 'startup_reserve']) {
+    const p = analyze(test3(arm, 3));
+    assert.deepEqual(p.issues, []);
+    assert.equal(p.affected.length, 0);
+    assert.equal(p.observed[0].fresh.frame, 1);
+    if (arm === 'startup_reserve') {
+      assert.equal(p.observed.length, 8);
+      assert.equal(p.observed[0].reserved.beforeRetire, null);
+    }
+  }
+});
+
+test('reserve after retained Present targets fresh, reserve after drain targets the subsequent frame', () => {
+  const redraw = test3('redraw_reserve', 2), drain = test3('drain_reserve');
+  const r = analyze(redraw), d = analyze(drain);
+  assert.deepEqual(r.issues, []);
+  assert.deepEqual(d.issues, []);
+  assert.equal(r.observed[0].reserved, r.observed[0].fresh);
+  assert.equal(r.affected[0].frame, 100);
+  assert.equal(d.observed[1].reserved.frame, 181);
+  assert.equal(d.affected[5].frame, 181);
+  drain.runs[0].drain.probe.search.sweep.events.pop();
+  assert(analyze(drain).issues.includes('no follow-up reserve'));
+});
+
+test('natural coverage is stratified by baseline, route and bitrate, with observer and missed arms visible', () => {
+  const control = test3('control'), reserve = test3('reserve', 1, 'severe', 124);
+  const observed = test3('observe', 1, 'rotating', 125);
+  const reset = test3('drain', 2), missed = test3('drain_reserve', 1, 'moderate', 126);
+  missed.runs[0].drain.probe.search.sweep.events.pop();
+  const history = () => report([control, reserve, reset, observed, missed].map(analyze));
+  assert.deepEqual(analyze(observed).issues, []);
+  assert.match(history(), /severe · control 1\/1 · reserve 1\/1 · drain 0\/0 .*missing drain, drain_redraw, drain_reserve/);
+  assert.match(history(), /moderate .*drain_reserve 0\/1/);
+  assert.match(history(), /125 \| adaptive \| rotating \| observe/);
+  assert.doesNotMatch(history(), /Incomplete sweep/);
+  reserve.route_sample = 'Wi-Fi';
+  assert.doesNotMatch(history(), /severe · control 1\/1 · reserve 1\/1/);
+  reserve.route_sample = 'USB';
+  reserve.runs[0].report = { profile: { bitrate_kbps: 40000 } };
+  assert.doesNotMatch(history(), /severe · control 1\/1 · reserve 1\/1/);
+});
+
+test('rolling extended progress survives another adaptive launch without joining its timing windows', () => {
+  const first = test3('reserve'), next = test3('redraw', 1, 'low', 124);
+  for (const data of [first, next]) data.runs[0].drain.probe.search.sweep.continue_extended = true;
+  assert.match(report([analyze(first)]), /Extended series 123 · missing resets 2, 3/);
+  const text = report([first, test3('reserve', 2), next, test3('triple', 3, 'low', 124)].map(analyze));
+  assert.match(text, /Extended series 123 · missing resets 4, 5/);
+  assert.equal(text.match(/Extended series/g).length, 1);
+  assert.match(text, /low · control 0\/0 · reserve 0\/0 · redraw 1\/1/);
+});
+
+test('compact report distinguishes missing passes, ineligible arms and mixed settings across resumes', () => {
+  const first = test3('observe', 1, 'unknown'), reset = test3('reserve3', 2);
+  const resume = test3('reserve', 1, 'low', 124), incomplete = test3('reserve10', 3, 'low', 124);
+  for (const data of [first, resume]) data.runs[0].drain.probe.search.sweep.continue_extended = true;
+  incomplete.runs[0].drain.probe.search.sweep.events.pop();
+  reset.route_sample = incomplete.route_sample = null;
+  const compact = () => report([first, reset, resume, incomplete].map(analyze), { summaryOnly: true });
+  assert.doesNotMatch(compact(), /Final steady windows|before CPU slot|^Pass /m);
+  assert.match(compact(), /124\/3 \| extended \| low \| reserve10 .*inconclusive/);
+  assert.match(compact(), /missing resets 4, 5, .*inconclusive resets 3/);
+  assert.match(compact(), /No valid reset yet .*reserve10/);
+  assert.doesNotMatch(compact(), /No valid reset yet .*reserve3/);
+  resume.queue_settings = incomplete.queue_settings = { jitter_buffer: true };
+  assert.equal(compact().match(/No valid reset yet/g).length, 2);
+  assert.match(compact(), /No valid reset yet .*reserve3/);
+});
+
+test('quantify median assembly gain and flag a later high-wait second despite sustained rotation', () => {
+  const data = test3('reserve');
+  for (const row of data.runs[0].drain.gpu) if (row[1] >= 230) {
+    row[14] += 19 * 614400;
+    row[15] += 19 * 614400;
+  }
+  assert.match(report([analyze(data)]), /severe \| reserve \| completed \| 31\.000 \| 2 \| 2 \|/);
+});
+
+test('severe rescue cannot credit its rotation, latency gain or omissions to the original natural arm', () => {
+  for (const arm of ['reserve', 'control']) {
+    const data = test3(arm, 1, 'severe', 123, ['drain', 'second_drain', 'redraw']);
+    data.runs[0].graphics[800][14] = 1;
+    const p = analyze(data), r = p.rescue;
+    assert.deepEqual(p.issues, []);
+    assert.deepEqual(r.issues, []);
+    assert.equal(p.final.at(-1).frame, 709);
+    assert.equal(p.images[2], 0);
+    assert.equal(p.behind, 0);
+    assert(!p.cycle.sustained);
+    assert.equal(p.affected.length, 5);
+    assert.equal(r.affected.length, 15);
+    assert.equal(r.affected[0].frame, 711);
+    assert.equal(r.behind, 1);
+    assert(r.cycle.atEnd);
+    const text = report([p]);
+    assert.match(text, /Same launch · rescue · severe · drain → second_drain → redraw/);
+    assert.match(text, /natural (control|reserve) · 1\/1 · 0\/1 .*31\.000\/31\.000\/31\.000/);
+    const compact = report([p], { summaryOnly: true });
+    assert.match(compact, /123 \| adaptive .*before rescue \| 1\.000 .*32\.000→31\.000 .*0\/0 \| 0\/0/);
+    assert.match(compact, /123 \| rescue .*completed \| 30\.000 .*31\.000→1\.000 .*2\/0 \| 2\/0/);
+    assert.match(compact, /severe · .*drain 0\/0 · drain_redraw 0\/0/);
+  }
+});
+
+test('an incomplete rescue remains separate from a completed control window', () => {
+  const data = test3('control', 1, 'severe', 123, ['drain']);
+  const s = data.runs[0].drain.probe.search.sweep;
+  s.events[1].completed = false;
+  s.status = 'scheduled';
+  const p = analyze(data);
+  assert.deepEqual(p.issues, []);
+  assert(p.rescue.issues.includes('incomplete drain'));
+  assert.match(report([p]), /severe · control 1\/1 · reserve 0\/0 · drain 0\/0/);
 });

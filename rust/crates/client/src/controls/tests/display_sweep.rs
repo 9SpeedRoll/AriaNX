@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn display_sweep_serializes_all_arms_across_ten_resets() {
+fn display_sweep_serializes_adaptive_start_and_seventeen_resets() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
     settings.stream.fps = 60;
@@ -13,12 +13,12 @@ fn display_sweep_serializes_all_arms_across_ten_resets() {
     ));
     rig.menu.configure("App", &dir, (1280, 720));
     rig.menu.model.caps.drain_test = true;
-    rig.menu.start_display_sweep();
+    rig.menu.start_display_sweep(Default::default(), true);
     let mut counts = Vec::new();
-    for pass in 0..11i64 {
-        let arm = rig.menu.display_sweep().unwrap().arm;
+    for pass in 0..18i64 {
+        let mut arm = rig.menu.display_sweep().unwrap().arm;
         if pass == 0 {
-            assert_eq!(arm, sweep::Arm::Reserve);
+            assert_eq!(arm, sweep::Arm::Observe);
         }
         let duration = rig.menu.display_sweep().unwrap().duration_ms();
         rig.menu
@@ -34,7 +34,7 @@ fn display_sweep_serializes_all_arms_across_ten_resets() {
         let mut last_skip = 0;
         for step in 0..=(duration + 5000) / 250 {
             assert!(rig.menu.suppress_overlay() && !rig.menu.visible());
-            rig.now = pass as u64 * 60_000 + step * 250;
+            rig.now = pass as u64 * 80_000 + step * 250;
             rig.menu.observe(rig.now, &s, &Default::default());
             if step == (duration + 5000) / 250 {
                 break;
@@ -44,6 +44,9 @@ fn display_sweep_serializes_all_arms_across_ten_resets() {
                 let t = frame * 1_000_000 / 60;
                 if step < 20 {
                     let sweep = rig.menu.display_sweep().unwrap();
+                    if frame % 10000 == 1 && sweep.first_offset().is_some() {
+                        sweep.delayed(frame, t, 8333, true);
+                    }
                     sweep.pace_start(|| {
                         paced += 1;
                         8000
@@ -54,6 +57,10 @@ fn display_sweep_serializes_all_arms_across_ten_resets() {
                         draws += 1;
                     }
                     sweep.startup_presented(frame, t);
+                    if sweep.reserve_due(frame, false) {
+                        sweep.reserved(2);
+                        reservations += 1;
+                    }
                     rig.menu.search_boundary(frame as i32, (t + 300) as u64);
                     continue;
                 }
@@ -63,6 +70,8 @@ fn display_sweep_serializes_all_arms_across_ten_resets() {
                 r[2] = 1;
                 r[4] = frame % 2;
                 r[8] = 1_000_000 + frame * 320_000;
+                r[11] = r[8] + 3840;
+                r[13] = r[8] + 768000;
                 if frame % 60 == 0 {
                     r[16] = r[8];
                     r[17] = r[8] * 32;
@@ -96,10 +105,12 @@ fn display_sweep_serializes_all_arms_across_ten_resets() {
                         reservations += 1;
                     }
                 }
+                sweep.burst(frame, t);
                 if sweep.reserve_due(frame, false) {
                     sweep.reserved(2);
                     reservations += 1;
                 }
+                arm = sweep.arm;
                 rig.menu.capture_present(
                     [frame, t - 8000, t - 5000, t, t + 300, 0, 0, 0, 0],
                     Some(false),
@@ -114,17 +125,28 @@ fn display_sweep_serializes_all_arms_across_ten_resets() {
         }
         let result = (skips, draws, reservations, paced);
         use sweep::Arm::*;
+        if pass == 0 {
+            assert_eq!(arm, Reserve);
+        }
         assert_eq!(
             result,
             match arm {
+                Reserve if pass == 0 => (2, 1, 1, 0),
                 Reserve => (0, 0, 1, 0),
-                Control => (0, 0, 0, 0),
+                Reserve3 => (0, 0, 3, 0),
+                Reserve10 => (0, 0, 10, 0),
+                Reserve60 => (0, 0, 60, 0),
+                StartupReserve => (0, 0, 8, 0),
+                Control | DelayedStart => (0, 0, 0, 0),
+                Observe => panic!("missed baseline"),
                 Redraw | StartupRedraw => (0, 1, 0, 0),
                 Double => (0, 2, 0, 0),
                 Triple => (0, 3, 0, 0),
                 DoubleReserve => (0, 2, 1, 0),
+                RedrawReserve => (0, 1, 1, 0),
                 Drain => (2, 0, 0, 0),
                 DrainRedraw => (2, 1, 0, 0),
+                DrainReserve => (2, 0, 1, 0),
                 PacedStart => (0, 0, 0, 7),
             },
             "{arm:?}"
@@ -133,15 +155,16 @@ fn display_sweep_serializes_all_arms_across_ten_resets() {
         rig.wait_job();
         assert_eq!(
             rig.menu
-                .search_boundary((pass * 10000 + 4000) as i32, rig.now * 1000),
-            pass < 10
+                .search_boundary((pass * 10000 + 5000) as i32, rig.now * 1000),
+            pass < 17
         );
     }
     assert!(!rig.menu.drain_active() && !rig.menu.suppress_overlay());
     let files = std::fs::read_dir(dir.join("benchmarks"))
         .unwrap()
+        .filter(|f| f.as_ref().unwrap().path().extension().unwrap() == "json")
         .collect::<Vec<_>>();
-    assert_eq!(files.len(), 11);
+    assert_eq!(files.len(), 18);
     for file in files {
         let path = file.unwrap().path();
         assert!(path

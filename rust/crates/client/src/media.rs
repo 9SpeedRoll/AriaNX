@@ -661,8 +661,18 @@ impl Video {
             // One bounded diagnostic wait before first acquisition. The player
             // and the input lane keep running. Check the generation again.
             if let Some(offset) = self.first_offset.take() {
+                let start = Instant::now();
                 // SAFETY: VI is active on the application thread. No handles escape.
                 self.vsync_tick = unsafe { ar_video_phase_once(offset) };
+                if let (Some(unit), Some(sweep)) = (picture.decoded.transport, menu.display_sweep())
+                {
+                    sweep.delayed(
+                        i64::from(unit.number),
+                        picture.selected.as_micros() as i64,
+                        start.elapsed().as_micros() as u64,
+                        self.vsync_tick != 0,
+                    );
+                }
                 if let Some(reason) = check() {
                     return Ok(Progress::Interrupted(reason));
                 }
@@ -670,8 +680,8 @@ impl Video {
         }
         self.first_offset = None;
         // Two images in steady use leave no spare one. Then a Wi-Fi hitch can
-        // add a refresh of delay that never clears. One redraw brings in the
-        // third. Wait for a picture without its own overlay upload.
+        // add a refresh of delay that never clears. One redraw can bring in
+        // the third. Wait for a picture without its own overlay upload.
         let wake_image = watch_images
             && input_lent
             && !dirty
@@ -874,7 +884,10 @@ impl Video {
             if let (Some(id), Some(sweep)) = (fresh_id, menu.display_sweep()) {
                 if !recording {
                     sweep.startup_presented(id, next.selected.as_micros() as i64);
-                } else if input_lent && sweep.reserve_due(id, false) {
+                } else {
+                    sweep.burst(id, next.selected.as_micros() as i64);
+                }
+                if input_lent && sweep.reserve_due(id, false) {
                     let image = display
                         .reserve_next_image()
                         .map_err(|_| "Cannot reserve next display image")?;
@@ -1176,7 +1189,7 @@ pub fn play(
         && profile.dimensions(1280, 720) == (1280, 720)
         // SAFETY: libnx services are active, no handles escape the call.
         && unsafe { aria_wifi_at_launch() };
-    if wifi_trial {
+    if wifi_trial && !sweep {
         profile.bitrate_kbps = 12_500;
         preferences.profile.bitrate_kbps = profile.bitrate_kbps;
     }
@@ -1218,12 +1231,32 @@ pub fn play(
         },
         |run| run.case.tuning(),
     );
+    let initial = pads.sample(0);
+    let extended = initial.buttons.has(artemis_input::Button::Rt);
+    // Read the small progress checkpoint before the connection starts.
+    // Never read SD while a frame is waiting for selection.
+    let sweep_history = run_sweep.then(|| {
+        let key = format!(
+            "{}-{}-{:?}-{}-{}-{:?}",
+            if usb_route { "usb" } else { "wifi" },
+            profile.bitrate_kbps,
+            profile.video_codec,
+            profile.refresh_rate_x100(),
+            hz,
+            initial_mode
+        );
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        crate::controls::sweep::History::load(library.home(), key, seed)
+    });
     let request = Request {
         app: app.clone(),
         profile: profile.clone(),
         encrypted,
         screen: screen_size,
-        controllers: pads.sample(0).controllers,
+        controllers: initial.controllers,
     };
     let queue_size = profile.frames_queue_size.clamp(1, 16);
     menu.capture_queue(
@@ -1366,7 +1399,11 @@ pub fn play(
     };
     video.hud.usb_route = usb_route;
     if wifi_trial {
-        video.hud.route = Some("Wi-Fi at launch | 12.5 Mbps comparison".into());
+        video.hud.route = Some(if sweep {
+            format!("Wi-Fi at launch | {} kbps", profile.bitrate_kbps)
+        } else {
+            "Wi-Fi at launch | 12.5 Mbps comparison".into()
+        });
     }
     if !sweep && (wifi_trial || (trial && usb_route)) {
         menu.start_silent_rotation(wifi_trial);
@@ -1426,11 +1463,23 @@ pub fn play(
     // Only a video launch has returned ownership to the text console.
     if !input_only {
         println!("\x1b[2J\x1b[H{status}\nL + R + Minus + Plus  Disconnect");
+        if run_sweep {
+            println!(
+                "Display test  |  {}",
+                if extended {
+                    "Adaptive + extended"
+                } else {
+                    "Adaptive"
+                }
+            );
+        }
     }
     let mut background = false;
     let play = |lane: &gameplay::Lane<'_, artemis_pad::Libnx>, active: bool| -> Result<End> {
-        if active && run_sweep {
-            menu.start_display_sweep();
+        if active {
+            if let Some(history) = sweep_history {
+                menu.start_display_sweep(history, extended);
+            }
         }
         loop {
             video.watch.mark(Step::Input);

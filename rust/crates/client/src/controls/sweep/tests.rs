@@ -50,7 +50,7 @@ fn qualify(s: &mut Sweep, next: i64) {
 #[test]
 fn natural_reserve_then_one_reproducible_shuffle_of_all_reset_arms() {
     let order = |id| {
-        (2..=11)
+        (2..=18)
             .map(|i| Sweep::pass(id, i).unwrap().arm)
             .collect::<Vec<_>>()
     };
@@ -60,7 +60,7 @@ fn natural_reserve_then_one_reproducible_shuffle_of_all_reset_arms() {
         let reset = order(id);
         assert_eq!(reset, order(id));
         assert!(ARMS.iter().all(|arm| reset.contains(arm)));
-        assert!(Sweep::pass(id, 12).is_none());
+        assert!(Sweep::pass(id, 19).is_none());
     }
     assert_ne!(order(0), order(1));
 }
@@ -167,6 +167,7 @@ fn reserve_and_bursts_are_bound_to_one_frame_and_the_right_draw() {
 #[test]
 fn drain_needs_ten_slow_marks_and_a_full_second_of_steady_returns() {
     let mut s = sweep(Drain);
+    s.set_end_us(Some([25000; 12]));
     qualify(&mut s, FIRST);
     let c = candidate(FIRST);
     let rows = shown(FIRST);
@@ -206,6 +207,8 @@ fn probe_rejects_missing_stale_and_uncalibrated_samples() {
             let mut r = gpu(f);
             let cpu = f * 320_000;
             r[8] = cpu;
+            r[11] = cpu + 3840;
+            r[13] = cpu + 768000;
             if calibrated && f % 60 == 0 {
                 r[16] = cpu;
                 r[17] = cpu * 32;
@@ -223,6 +226,7 @@ fn probe_rejects_missing_stale_and_uncalibrated_samples() {
 }
 
 fn measure(s: &mut Sweep, next: i64, lag: i64) -> bool {
+    s.set_end_us(Some([lag + 10_000; 12]));
     qualify(s, next);
     let mut history = shown(next);
     history.retain(|row| {
@@ -235,7 +239,7 @@ fn measure(s: &mut Sweep, next: i64, lag: i64) -> bool {
 
 #[test]
 fn recheck_requires_a_new_window_and_gain_before_any_followup() {
-    for (lag, status) in [(24_001, "insufficient_gain"), (9_000, "cleared")] {
+    for (lag, status) in [(24_001, "insufficient_gain"), (9_000, "low_wait")] {
         let mut s = sweep(Drain);
         assert!(measure(&mut s, FIRST, 32_000));
         s.omitted(150, 700);
@@ -306,4 +310,160 @@ fn startup_paces_seven_frames_or_redraws_once() {
             assert!(e.completed);
         }
     }
+}
+
+#[test]
+fn adaptive_assigns_once_per_band_and_block_and_never_spends_an_unknown_start() {
+    for (lag, group, arms) in [
+        (5_000, 0, &[Reserve, Control, Redraw][..]),
+        (
+            18_000,
+            1,
+            &[Reserve, Control, Drain, DrainReserve, DrainRedraw][..],
+        ),
+        (
+            32_000,
+            2,
+            &[Reserve, Control, Drain, DrainReserve, DrainRedraw][..],
+        ),
+    ] {
+        let mut history = History::default();
+        history.seed = 12345;
+        for block in 0..3 {
+            let mut assigned = Vec::new();
+            for _ in arms {
+                let mut s = Sweep::start(1000, history, false);
+                measure(&mut s, FIRST, lag);
+                assert_eq!(s.baseline.index(), Some(group));
+                assert!(s.next(1).is_none());
+                assigned.push(s.arm);
+                history = s.progress(1);
+            }
+            if block == 0 {
+                assert_eq!(assigned[0], Reserve);
+            }
+            assert!(arms.iter().all(|arm| assigned.contains(arm)));
+            for (i, n) in history.counts.iter().enumerate() {
+                assert_eq!(
+                    *n as usize,
+                    if i == group {
+                        (block + 1) * arms.len()
+                    } else {
+                        0
+                    }
+                );
+            }
+        }
+    }
+    let mut s = Sweep::adaptive([2; 3]);
+    s.set_end_us(Some([30_000; 12]));
+    qualify(&mut s, FIRST);
+    let mut split = [18_000; 12];
+    split[..2].fill(5_000);
+    split[10..].fill(32_000);
+    for lag in [
+        None,
+        Some(split),
+        Some([10_000; 12]),
+        Some([27_000; 12]),
+        Some([60_000; 12]),
+    ] {
+        assert!(!s.choose(&shown(FIRST), candidate(FIRST), lag));
+        assert_eq!(s.baseline, Baseline::Unknown);
+        assert_eq!(s.arm, Observe);
+        assert_eq!(s.progress(1).counts, [2; 3]);
+    }
+}
+
+#[test]
+fn only_a_persistent_severe_extended_launch_gets_a_separate_rescue() {
+    for (count, extended, later, rescue) in [
+        (0, true, 32_000, true),
+        (1, true, 32_000, true),
+        (0, false, 32_000, false),
+        (1, true, 21_000, false),
+        (0, true, 5_000, false),
+    ] {
+        let mut s = Sweep::adaptive([count; 3]);
+        s.continue_extended = extended;
+        assert!(!measure(&mut s, FIRST, 32_000));
+        if count == 0 {
+            s.reserved(0);
+        }
+        assert!(!measure(&mut s, RECHECK - 1, later));
+        assert_eq!(measure(&mut s, RECHECK, later), rescue);
+        assert_eq!(s.rescue, rescue);
+        if rescue {
+            s.omitted(0, 0);
+            assert!(measure(&mut s, RECHECK + 600, 21_000));
+            s.omitted(0, 0);
+            assert!(!measure(&mut s, RECHECK + 1200, 5_000));
+            assert_eq!(s.redraw_count(RECHECK + 1200), 1);
+        }
+    }
+}
+
+#[test]
+fn use_total_age_when_wait_migrates_between_fences() {
+    for (wait, end, second) in [(25_000, 29_000, true), (16_000, 42_000, false)] {
+        let mut s = sweep(Drain);
+        qualify(&mut s, FIRST);
+        s.set_end_us(Some([46_000; 12]));
+        assert!(s.choose(&shown(FIRST), candidate(FIRST), Some([32_000; 12])));
+        s.omitted(100, 500);
+        qualify(&mut s, RECHECK);
+        s.set_end_us(Some([end; 12]));
+        assert_eq!(
+            s.choose(&shown(RECHECK), candidate(RECHECK), Some([wait; 12])),
+            second
+        );
+    }
+    let mut s = sweep(Drain);
+    assert!(measure(&mut s, FIRST, 24_000));
+    s.omitted(0, 0);
+    assert!(!measure(&mut s, RECHECK, 13_000));
+    assert_eq!(s.status, "residual_delay");
+}
+
+#[test]
+fn interrupted_bursts_never_restart() {
+    let mut s = sweep(Reserve60);
+    assert!(!measure(&mut s, FIRST, 5_000));
+    s.reserved(0);
+    for f in FIRST + 2..FIRST + 65 {
+        s.burst(f, candidate(f).selected_us);
+        assert!(!s.reserve_due(f, false));
+    }
+    assert_eq!(s.status, "burst_interrupted");
+    assert_eq!(s.events.len(), 1);
+}
+
+#[test]
+fn saved_checkpoint_resumes_reset_order_and_survives_a_torn_write() {
+    let home = std::env::temp_dir().join(format!(
+        "aria-sweep-state-{}-{}",
+        std::process::id(),
+        Search::first().id
+    ));
+    let dir = home.join("benchmarks");
+    std::fs::create_dir_all(&dir).unwrap();
+    let load = || History::load(&home, "usb".into(), 123);
+    let mut s = Sweep::start(100, load(), true);
+    measure(&mut s, FIRST, 32_000);
+    s.reserved(1);
+    s.progress(1).save(&dir).unwrap();
+    let (pass, first) = s.next(1).unwrap();
+    assert_eq!(pass, 2);
+    assert_eq!(load().counts, [0, 0, 1]);
+    assert_eq!(History::load(&home, "wifi".into(), 123).counts, [0; 3]);
+    first.progress(2).save(&dir).unwrap();
+    let (_, expected) = first.next(2).unwrap();
+    let resumed = Sweep::start(200, load(), true);
+    let (pass, next) = resumed.next(1).unwrap();
+    assert_eq!((pass, next.arm, next.series), (3, expected.arm, 100));
+    std::fs::write(dir.join("display_t3_usb_1.state"), "{").unwrap();
+    assert_eq!(Sweep::start(300, load(), true).next(1).unwrap().0, 3);
+    let h = next.progress(18);
+    assert_eq!(Sweep::start(400, h, true).next(1).unwrap().0, 2);
+    std::fs::remove_dir_all(home).unwrap();
 }

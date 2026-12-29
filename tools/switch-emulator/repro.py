@@ -30,8 +30,17 @@ HEVC = 0x100
 INTERRUPTIONS = 6
 # Offsets in FFmpeg 7.1: AVFrame.buf[0], AVFrame.hw_frames_ctx, AVBufferRef.data, AVBuffer.refcount
 FRAME_BUFFER, FRAME_POOL, DATA, COUNT = 200, 352, 8, 16
-DISPLAY_SWEEP = "display sweep, ten renderer resets"
+DISPLAY_SWEEP = "display sweep, seventeen renderer resets"
+DISPLAY_ADAPTIVE = "adaptive display, single natural start"
+DISPLAY_CANCEL = "display sweep, cancelled burst"
 DISPLAY_TIMEOUT = "display sweep, interrupted reservation and timeout"
+EXTENDED_ARMS = (
+    "control", "reserve", "reserve3", "reserve10", "reserve60",
+    "redraw", "double", "triple", "double_reserve", "redraw_reserve",
+    "drain", "drain_redraw", "drain_reserve",
+    "paced_start", "startup_redraw", "startup_reserve", "delayed_start",
+)
+ADAPTIVE_ARMS = ("reserve", "control", "drain", "drain_redraw", "drain_reserve", "redraw")
 
 
 @dataclass(frozen=True)
@@ -60,6 +69,8 @@ CASES = {
     "alpha.23 test 9, redraws across four display resets": Policy(display_only=True),
     "alpha.24, automatic redraws across resyncs": Policy(),
     DISPLAY_SWEEP: Policy(display_only=True),
+    DISPLAY_ADAPTIVE: Policy(display_only=True),
+    DISPLAY_CANCEL: Policy(display_only=True),
     DISPLAY_TIMEOUT: Policy(display_only=True),
     "alpha.3, old renderer closing late": Policy(reconnect=True, late=True),
 }
@@ -238,6 +249,8 @@ class Client:
 
     def close_renderer(self) -> None:
         self.step = "close the renderer"
+        # A swapchain can close after an early dequeue without another draw.
+        self.reserved = None
         self.retire(0)
         self.retire(1)
         self.clear_imports()
@@ -304,26 +317,36 @@ class Client:
             step()
 
     def display_sweep(self) -> None:
-        # Natural start, then one representative shuffle. Compress observation
-        # windows to fresh pictures between interventions. No GPU timing model.
-        arms = (
-            "reserve", "triple", "control", "drain", "redraw", "paced_start",
-            "double_reserve", "drain_redraw", "reserve", "startup_redraw", "double",
-        )
-        repeats = {"redraw": 1, "double": 2, "triple": 3, "double_reserve": 2}
+        # Model lifetime only. The adaptive case runs one arm per process.
+        # Rotate through the interventions across seeds in lieu of GPU timing.
+        arms = [ADAPTIVE_ARMS[(self.run.seed - 1) % len(ADAPTIVE_ARMS)]]
+        if self.run.case == DISPLAY_SWEEP:
+            arms.extend(self.random.sample(EXTENDED_ARMS, k=len(EXTENDED_ARMS)))
+        repeats = {"redraw": 1, "double": 2, "triple": 3, "double_reserve": 2, "redraw_reserve": 1}
+        # First fresh Present and number of consecutive early dequeues.
+        bursts = {
+            "reserve": (3, 1), "reserve3": (3, 3), "reserve10": (3, 10),
+            "reserve60": (3, 60), "startup_reserve": (1, 8), "drain_reserve": (7, 1),
+        }
         driver, decoder = self.driver(), self.decoder
         for index, arm in enumerate(arms):
             if index:
                 self.interrupt()
                 assert not self.pool and not self.imports and not any(self.slots)
             self.say(f"pass {index + 1}: {arm}")
-            fresh = 0
-            for packet in self.pictures * 2:
+            # Shorten observation windows, but submit a distinct fresh frame
+            # after every reservation, including the last one in a burst.
+            start, count = bursts.get(arm, (0, 0))
+            rescue = self.run.case == DISPLAY_SWEEP and not index and arm in ("reserve", "control")
+            target = max(8, start + count)
+            fresh = reserved = 0
+            for packet in self.pictures * ((target + len(self.pictures) - 1) // len(self.pictures)):
                 self.churn()
                 for frame in self.decode(packet):
                     fresh += 1
                     assert self.driver() == driver and self.decoder == decoder
-                    if arm in ("drain", "drain_redraw") and fresh in (3, 5):
+                    if ((arm in ("drain", "drain_redraw", "drain_reserve") and fresh in (3, 5))
+                            or (rescue and fresh in (5, 7))):
                         # Prepared the next slot, then omitted this selection.
                         # The last submission stays pinned until its fence.
                         self.retire(1 - self.slot)
@@ -333,21 +356,23 @@ class Client:
                     if fresh == 3:
                         for draw in range(repeats.get(arm, 0)):
                             self.present(self.retained)
-                            if arm == "double_reserve" and draw == 0:
+                            if arm in ("double_reserve", "redraw_reserve") and draw == 0:
                                 self.reserve_image()
-                    if (arm == "startup_redraw" and fresh == 2) or (arm == "drain_redraw" and fresh == 7):
+                    if ((arm == "startup_redraw" and fresh == 2) or (arm == "drain_redraw" and fresh == 7)
+                            or (rescue and fresh == 8)):
                         self.present(self.retained)
                     self.present(frame)
-                    if arm == "reserve" and fresh == 3:
+                    if start <= fresh < start + count:
                         self.reserve_image()
-            assert fresh >= 7 and self.reserved is None and self.retained
+                        reserved += 1
+            assert reserved == count and fresh >= target and self.reserved is None and self.retained
         assert self.run.decoders == 1 and self.driver() == driver
 
     def sweep_timeout(self) -> None:
         # Script a disconnect after dequeue, then a fence that never retires.
         # Only the app's own references may go away. Quarantine the renderer
         # until process exit, with no new renderer or decoder.
-        self.reserve_image()
+        assert self.reserved is not None
         driver, pool, slots = self.driver(), self.pool, self.slots.copy()
         self.close_decoder()
         self.release("av_frame_free", self.retained)
@@ -363,10 +388,18 @@ class Client:
         self.fill_heap()
         self.open_decoder()
         self.show()
-        if self.run.case == DISPLAY_TIMEOUT:
-            self.sweep_timeout()
-            return
-        if self.run.case == DISPLAY_SWEEP:
+        if self.run.case in (DISPLAY_CANCEL, DISPLAY_TIMEOUT):
+            # Stop partway through consecutive reservations. A normal exit
+            # retires the slots, a timeout leaves both held for process exit.
+            for packet in self.pictures:
+                for frame in self.decode(packet):
+                    self.present(frame)
+                    self.reserve_image()
+            assert self.reserved and self.run.decoders == 1
+            if self.run.case == DISPLAY_TIMEOUT:
+                self.sweep_timeout()
+                return
+        elif self.run.case in (DISPLAY_SWEEP, DISPLAY_ADAPTIVE):
             self.display_sweep()
         elif self.run.case in ("alpha.23 test 7, redraw pair", "alpha.23 test 8, redraw first"):
             redraw_first = self.run.case == "alpha.23 test 8, redraw first"

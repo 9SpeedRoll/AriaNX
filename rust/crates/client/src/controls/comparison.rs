@@ -91,14 +91,15 @@ impl Search {
         }
     }
     fn next(&self) -> Option<Self> {
-        if self.sweep.is_some() {
-            let attempt = self.attempt + 1;
+        if let Some(current) = &self.sweep {
+            let (attempt, sweep) = current.next(self.attempt)?;
             return Some(Self {
                 id: self.id,
                 attempt,
                 rotation: true,
                 silent: true,
-                sweep: Some(sweep::Sweep::pass(self.id, attempt)?),
+                offset_us: sweep.first_offset(),
+                sweep: Some(sweep),
                 transition: Vec::with_capacity(6),
                 ..Self::first()
             });
@@ -321,11 +322,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn start_display_sweep(&mut self) {
+    pub(crate) fn start_display_sweep(&mut self, history: sweep::History, extended: bool) {
         let mut search = Search::first();
         search.rotation = true;
         search.silent = true;
-        search.sweep = sweep::Sweep::pass(search.id, 1);
+        search.sweep = Some(sweep::Sweep::start(search.id, history, extended));
         self.start_search(search);
     }
 
@@ -748,17 +749,15 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         }
         let home = self.home.clone().unwrap();
         let drain = c.drain;
-        let retry = c
-            .search
+        // The probe owns the classified baseline and assignment. The warmup
+        // copy in c.search predates both.
+        let retry = c.runs[0]
+            .trace
+            .drain
             .as_ref()
-            .filter(|_| {
-                c.runs[0]
-                    .trace
-                    .drain
-                    .as_ref()
-                    .and_then(|d| d.probe.as_ref())
-                    .is_some_and(|p| p.can_continue())
-            })
+            .and_then(|d| d.probe.as_ref())
+            .filter(|p| p.can_continue())
+            .and_then(|p| p.search.as_ref())
             .and_then(Search::next);
         match jobs::spawn(move || {
             save(&home, c.runs, c.route)?;
@@ -789,6 +788,7 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
         .as_ref()
         .and_then(|d| d.probe.as_ref())
         .and_then(|p| p.search.as_ref());
+    let progress = search.and_then(|s| s.sweep.as_ref().map(|trial| trial.progress(s.attempt)));
     let (prefix, capture) = if search.is_some() {
         ("search", runs[0].trace.elapsed_ms)
     } else if runs[0]
@@ -846,5 +846,8 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
     file.flush()?;
     drop(file);
     std::fs::rename(tmp, path)?;
+    if let Some(progress) = progress {
+        progress.save(&dir)?;
+    }
     Ok(())
 }
