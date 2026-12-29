@@ -18,7 +18,6 @@ pub(super) struct GapStats {
     pub hitches: usize,
     pub worst_index: usize,
     pub span: u64,
-    pub low_fps: Option<f64>,
 }
 
 // Durations in path order. None means unavailable, including zero host reports.
@@ -159,8 +158,7 @@ fn us(d: Duration) -> u64 {
     d.as_micros() as u64
 }
 
-// Interpolate the same two ranks as benchmark::Distribution. Selection
-// also puts the slowest ceil(n/100) values at the end for the 1% low.
+// Interpolate the same two ranks as benchmark::Distribution.
 fn p99(values: &mut [u64]) -> f64 {
     let rank = 99 * (values.len() - 1);
     let (_, lo, above) = values.select_nth_unstable(rank / 100);
@@ -206,16 +204,6 @@ impl History {
             return None;
         }
         let p99 = p99(&mut self.scratch);
-        let low_fps = if count >= 100 {
-            let k = count.div_ceil(100);
-            let slow = self.scratch[count - k..]
-                .iter()
-                .map(|&v| v as f64)
-                .sum::<f64>();
-            (slow > 0.).then(|| 1e6 * k as f64 / slow)
-        } else {
-            None
-        };
         Some(GapStats {
             count,
             p99,
@@ -223,7 +211,6 @@ impl History {
             worst_index,
             hitches,
             span,
-            low_fps,
         })
     }
 
@@ -394,7 +381,6 @@ mod tests {
         assert_eq!(hud.fresh.gap_stats(120).unwrap().hitches, 7);
         assert_eq!(s.span, gaps.iter().sum::<u64>());
         assert_eq!(s.worst_index, 0);
-        assert_eq!(s.low_fps, Some(6e6 / gaps[..6].iter().sum::<u64>() as f64));
         assert_eq!(hud.fresh.frames.len(), WINDOW);
         at += Duration::from_micros(16_667);
         push(&mut hud, at);
@@ -437,10 +423,9 @@ mod tests {
                 hud.fresh.gaps().nth(stats.worst_index),
                 Some(Some(stats.max))
             );
-            let k = count.div_ceil(100);
-            let low = (count >= 100)
-                .then(|| 1e6 * k as f64 / raw[count - k..].iter().sum::<u64>() as f64);
-            assert_eq!(stats.low_fps, low);
+            let reference =
+                artemis_benchmark::Distribution::summarize(raw.iter().map(|&v| v as f64));
+            assert!((stats.p99 - reference.p99).abs() < 0.000001);
             assert_eq!(stats.hitches, usize::from(n <= WINDOW as u64));
         }
     }
@@ -526,7 +511,7 @@ mod tests {
         let [a, b] = hud.fresh.lines();
         assert!(a.contains("6.5 / 10.0 / 10.0"));
         assert!(b.contains("16.0 / 16.0 ms  (599/600)"));
-        assert_eq!(hud.fresh.gap_stats(60).unwrap().low_fps, Some(25.));
+        assert_eq!(hud.fresh.gap_stats(60).unwrap().hitches, 6);
         assert_eq!(hud.fresh.gpu_peaks(WINDOW), [1200, 2500]);
         let (parts, paired) = hud.fresh.breakdown();
         assert!(paired);

@@ -212,10 +212,6 @@ impl Hud {
             l.draw_line(f, [LEFT, 257, 150, 18], &span, 14, MUTED, false);
             l.draw_line(f, [1066, 257, 150, 18], "Latest", 14, MUTED, true);
         }
-        let low = s
-            .and_then(|s| s.low_fps)
-            .map_or_else(|| "1% low  –".into(), |v| format!("1% low  {v:.1} FPS"));
-        l.centered(f, [816, 255, 200, 20], &low, 15, WHITE);
     }
 
     fn pipeline_section(&mut self, f: &mut Frame) {
