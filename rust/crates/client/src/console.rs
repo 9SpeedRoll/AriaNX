@@ -122,6 +122,7 @@ struct Pending {
     task: JoinHandle<Result<Reply>>,
     started: std::time::Instant,
     host_check: Option<std::time::Instant>,
+    quit_check: bool,
     cancel: Cancellation,
     pairing: Option<(String, String)>,
     retry: Option<Retry>,
@@ -142,6 +143,7 @@ impl Pending {
             task,
             started: std::time::Instant::now(),
             host_check: None,
+            quit_check: false,
             cancel,
             pairing: None,
             retry: None,
@@ -175,7 +177,7 @@ pub struct Console {
     gateway: [u8; 4],
     network_profile: Option<[u8; 16]>,
     pending: Option<Pending>,
-    retiring_check: Option<JoinHandle<Result<Reply>>>,
+    retiring_check: Option<(&'static str, JoinHandle<Result<Reply>>)>,
     pairing_count: u32,
     pairing_events: std::collections::VecDeque<String>,
     // A saved row number alone can refer to a different host after deletion.
@@ -565,10 +567,11 @@ impl Console {
         if self
             .retiring_check
             .as_ref()
-            .is_some_and(JoinHandle::is_finished)
+            .is_some_and(|(_, task)| task.is_finished())
         {
-            let _ = self.retiring_check.take().unwrap().join();
-            self.pair_event("PC check worker stopped".into());
+            let (label, task) = self.retiring_check.take().unwrap();
+            let _ = task.join();
+            self.pair_event(format!("{label} worker stopped"));
         }
     }
 
@@ -580,25 +583,37 @@ impl Console {
             return false;
         };
         let refreshing = matches!(pending.reload, Reload::Required);
-        let elapsed = match pending.host_check {
-            Some(start) => start.elapsed(),
-            None if refreshing => pending.started.elapsed(),
+        let (label, start) = match pending.host_check {
+            Some(start) => ("PC check", start),
+            None if refreshing => ("App refresh", pending.started),
+            None if pending.quit_check => ("Quit check", pending.started),
             None => return false,
         };
+        let elapsed = start.elapsed();
         let cancelled = pending.cancel.cancelled();
-        if !cancelled && elapsed < std::time::Duration::from_secs(20) {
+        if !cancelled
+            && (elapsed < std::time::Duration::from_secs(20)
+                || (pending.host_check.is_none()
+                    && pending
+                        .cancel
+                        .progress
+                        .read_in_budget(std::time::Instant::now())))
+        {
+            return false;
+        }
+        pending.cancel.cancel();
+        if pending.quit_check && pending.cancel.committed() {
             return false;
         }
         let pending = self.pending.take().unwrap();
-        pending.cancel.cancel();
-        self.retiring_check = Some(pending.task);
+        self.retiring_check = Some((label, pending.task));
         let result = if cancelled { "cancelled" } else { "timed out" };
         self.pair_event(format!(
-            "PC check {result} last_stage={} elapsed_ms={}",
+            "{label} {result} last_stage={} elapsed_ms={}",
             pending.cancel.progress.host_stage(),
             elapsed.as_millis()
         ));
-        if refreshing {
+        if refreshing || pending.quit_check {
             self.discard_apps();
         } else if self.apps.is_none() {
             self.watched = None;
@@ -607,7 +622,9 @@ impl Console {
             self.message.clear();
             if !cancelled {
                 self.error(if refreshing {
-                    "App list refresh timed out after 20s. Choose Connect to retry."
+                    "App list refresh timed out. Choose Connect to retry."
+                } else if pending.quit_check {
+                    "Quit check timed out. No quit sent. Choose Connect to retry."
                 } else {
                     "Host check timed out after 20s. Check the PC and VPN."
                 });
@@ -945,7 +962,11 @@ impl Console {
             // Back still belongs to the current tab or confirmation.
             "Loading applications..."
         } else {
-            self.art.clear();
+            if matches!(reload, Reload::Required) {
+                self.art.pause();
+            } else {
+                self.art.clear();
+            }
             "Loading applications...    B  Cancel"
         };
         let target = self.library.target(index)?;
@@ -1005,7 +1026,12 @@ impl Console {
         if self.stale() || self.apps.is_none() || app_id <= 0 {
             return Err("No stream to quit".into());
         }
-        self.checked_quit(self.browser.host_index(), app_id, uuid)
+        let result = self.checked_quit(self.browser.host_index(), app_id, uuid);
+        // A changed app may already have started a required refresh.
+        if result.is_err() && self.pending.is_none() {
+            self.discard_apps();
+        }
+        result
     }
 
     fn checked_quit(&mut self, index: usize, app_id: i32, uuid: String) -> Result<()> {
@@ -1015,7 +1041,8 @@ impl Console {
             return Err("Running app changed. Check Applications.".into());
         };
         let target = self.library.target(index)?;
-        self.start("Checking the running app and quitting...", move |cancel| {
+        self.check_worker_available()?;
+        self.start("Checking the running app...    B  Cancel", move |cancel| {
             // Cancel requests have no app ID. Recheck over the pinned channel
             // immediately before sending, not just against the cached model.
             let result = target.connect_cancellable(&cancel).and_then(|mut host| {
@@ -1026,11 +1053,14 @@ impl Console {
                 // Confirm the unique title and app UUID, then read the running
                 // session once more before issuing the unqualified /cancel.
                 host.revalidate_launch(app_id, Some(&app), None, &cancel)?;
-                cancel.check()?;
+                cancel.commit_quit()?;
                 host.cancel()
             });
             Ok(Reply::Quit(result))
-        })
+        })?;
+        self.pending.as_mut().unwrap().quit_check = true;
+        self.art.pause();
+        Ok(())
     }
 
     pub fn error(&mut self, err: &str) {
@@ -1106,6 +1136,11 @@ impl Console {
             return false;
         };
         if !worker.task.is_finished() {
+            if worker.quit_check && worker.cancel.committed() && self.message.contains("B  Cancel")
+            {
+                self.message = "Quitting application...".into();
+                return true;
+            }
             if worker.pairing.is_some()
                 && worker.started.elapsed() >= std::time::Duration::from_secs(120)
                 && worker.cancel.cancel()
@@ -1554,12 +1589,7 @@ impl Console {
         }
         let mut page = self.page();
         // Do not start artwork requests through the pre-stream connection.
-        if self.stream_error.is_some()
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|p| matches!(p.reload, Reload::Required))
-        {
+        if self.stream_error.is_some() {
             return page;
         }
         if let (Some(apps), Some(host)) = (
@@ -1569,8 +1599,16 @@ impl Console {
             let rows = self
                 .browser
                 .grid_apps(model(&self.library, Some(apps), self.wol.as_ref()));
-            self.art
-                .populate(&mut page, &host.credential_id(), &apps.host, rows);
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|p| matches!(p.reload, Reload::Required) || p.quit_check)
+            {
+                self.art.show_cached(&mut page, &host.credential_id(), rows);
+            } else {
+                self.art
+                    .populate(&mut page, &host.credential_id(), &apps.host, rows);
+            }
         } else if self.browser.page() == artemis_host_ui::Page::Favorites {
             self.art.favorites(&mut page, &self.library.hosts);
         } else {
@@ -2001,7 +2039,7 @@ impl Console {
             }
             Effect::Profile { host, action } => self.profile(host, action)?,
             Effect::Launch(request) => {
-                self.art.clear();
+                self.art.pause();
                 let apps = self.apps.as_ref().ok_or("Not connected")?;
                 let key = self.profile_key(request.host)?;
                 let profile = self
@@ -2115,7 +2153,7 @@ impl Console {
     /// Stop the network worker before libnx closes sockets. Never publish
     /// results at exit, even if the worker won the cancellation race.
     pub fn stop_worker(&mut self) {
-        if let Some(task) = self.retiring_check.take() {
+        if let Some((_, task)) = self.retiring_check.take() {
             let _ = task.join();
         }
         if let Some(scan) = self.auto_scan.take() {
@@ -3087,6 +3125,96 @@ mod tests {
             ui.stop_worker();
             assert!(!ui.poll());
             assert!(!ui.message.contains("Late reply"));
+            assert!(ui
+                .pairing_events()
+                .any(|event| event.contains("App refresh")));
+        }
+    }
+
+    #[test]
+    fn slow_vpn_reads_have_time_to_fall_back_but_back_still_works() {
+        use crate::control::{Interruptible, Transport};
+        struct Timeout;
+        impl Transport for Timeout {
+            fn send(&self, _: &str, _: &artemis_host::Request) -> Result<Vec<u8>> {
+                Err("timeout".into())
+            }
+        }
+        for https in [false, true] {
+            let request = artemis_host::Request::server_info(https, artemis_host::Route::Direct);
+            for resolved in [false, true] {
+                let token = Cancellation::default();
+                let transport = Interruptible(&Timeout, &token);
+                if resolved {
+                    let _ = transport.send_resolved(
+                        "https://pc:47984/serverinfo",
+                        &request,
+                        "100.64.1.2".parse().unwrap(),
+                        None,
+                    );
+                } else {
+                    let _ = transport.send("http://100.64.1.2:47989/serverinfo", &request);
+                }
+                assert!(token
+                    .progress
+                    .read_in_budget(Instant::now() + Duration::from_secs(21)));
+            }
+        }
+        let home = Home::new("vpn-budget");
+        let mut ui = home.open();
+        let (tx, rx) = std::sync::mpsc::channel();
+        ui.start("", move |_| {
+            let _ = rx.recv_timeout(Duration::from_secs(3));
+            Err("late".into())
+        })
+        .unwrap();
+        let pending = ui.pending.as_mut().unwrap();
+        pending.reload = Reload::Required;
+        pending.started -= Duration::from_secs(21);
+        let cancel = pending.cancel.clone();
+        let request = artemis_host::Request::app_list(artemis_host::Route::NetBird);
+        let _ = Interruptible(&Timeout, &cancel).send("", &request);
+        assert!(cancel
+            .progress
+            .read_in_budget(Instant::now() + Duration::from_secs(21)));
+        assert!(!cancel
+            .progress
+            .read_in_budget(Instant::now() + Duration::from_secs(26)));
+        assert!(!ui.poll());
+        ui.input(B).unwrap();
+        assert!(ui.poll() && ui.pending.is_none());
+        tx.send(()).unwrap();
+    }
+
+    #[test]
+    fn quit_deadline_can_only_retire_before_the_command_is_committed() {
+        let home = Home::new("quit-deadline");
+        for committed in [false, true] {
+            let mut ui = home.open();
+            let (tx, rx) = std::sync::mpsc::channel();
+            ui.start("", move |_| {
+                let _ = rx.recv_timeout(Duration::from_secs(3));
+                Ok(Reply::Quit(Ok(())))
+            })
+            .unwrap();
+            let pending = ui.pending.as_mut().unwrap();
+            pending.quit_check = true;
+            pending.started -= Duration::from_secs(21);
+            let cancel = pending.cancel.clone();
+            if committed {
+                cancel.commit_quit().unwrap();
+                ui.input(B).unwrap();
+            }
+            assert_eq!(ui.retire_check(), !committed);
+            assert_eq!(ui.pending.is_some(), committed);
+            if !committed {
+                assert!(cancel.commit_quit().is_err());
+                assert!(ui.message.contains("No quit sent"));
+            }
+            tx.send(()).unwrap();
+            if committed {
+                wait(&mut ui);
+            }
         }
     }
 
@@ -3354,7 +3482,22 @@ mod tests {
 
     fn exercise_stream_return(ui: &mut Console) {
         use artemis_display::Action as Tap;
-        let before = ui.page();
+        let key = ui.library.hosts.list()[0].credential_id();
+        let app = &ui.apps.as_ref().unwrap().apps[0];
+        let mut cache = artemis_display::box_art::Cache::new(ui.library.home());
+        let png = include_bytes!("../../../../resources/img/moonlight_96.png");
+        assert!(cache
+            .load(&key, app, |_| Ok::<_, ()>(png.to_vec()))
+            .art
+            .is_some());
+        ui.graphical_page();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !ui.poll_art() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        }
+        let before = ui.graphical_page();
+        let pixels = before.rows[before.selected].art.as_ref().unwrap().pixels();
         assert_eq!(ui.browser.query(), "Desk");
         assert_eq!(before.rows[before.selected].label, "Desktop");
         ui.input(A).unwrap();
@@ -3369,6 +3512,15 @@ mod tests {
         assert_eq!(loading.selected, before.selected);
         assert_eq!(loading.rows[loading.selected].label, "Desktop");
         assert!(!loading.rows[loading.selected].running);
+        assert!(std::ptr::eq(
+            pixels,
+            loading.rows[loading.selected]
+                .art
+                .as_ref()
+                .unwrap()
+                .pixels()
+        ));
+        assert!(!ui.poll_art());
         assert!(loading.footer.contains("Loading applications"));
         assert!(!ui.art.pending());
         ui.touch(Tap::Activate(loading.selected)).unwrap();
@@ -3841,6 +3993,42 @@ mod tests {
                 identity: live.identity.clone(),
             })
         };
+        // A previous cancelled check may still be unwinding after playback.
+        {
+            let mut cached = home.open();
+            cached.apply(Reply::Apps(0, copy())).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            cached.retiring_check = Some((
+                "PC check",
+                thread::spawn(move || {
+                    let _ = rx.recv_timeout(Duration::from_secs(3));
+                    Err("late".into())
+                }),
+            ));
+            assert!(cached
+                .quit_after_stream(live.apps[0].id, String::new())
+                .is_err());
+            tx.send(()).unwrap();
+            assert!(cached.apps.is_none() && cached.watched.is_none());
+        }
+        // A stalled quit preflight must be cancellable before /cancel.
+        for back in [false, true] {
+            let mut cached = home.open();
+            cached.apply(Reply::Apps(0, copy())).unwrap();
+            cached
+                .quit_after_stream(live.apps[0].id, String::new())
+                .unwrap();
+            let _socket = accept(&silent_host);
+            assert!(cached.message.contains("B  Cancel"));
+            if back {
+                cached.input(B).unwrap();
+            } else {
+                cached.pending.as_mut().unwrap().started -= Duration::from_secs(21);
+            }
+            assert!(cached.poll());
+            assert!(cached.apps.is_none() && cached.pending.is_none());
+            assert_eq!(cached.message.contains("No quit sent"), !back);
+        }
         // Accept the connection but never answer the post-stream request.
         for back in [false, true] {
             let mut cached = home.open();

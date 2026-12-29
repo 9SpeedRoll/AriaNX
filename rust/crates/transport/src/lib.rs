@@ -4,7 +4,7 @@
 //! other portlibs are required for HTTP discovery.
 #![forbid(unsafe_code)]
 
-use std::{fmt, sync::Arc};
+use std::{fmt, net::IpAddr, sync::Arc};
 mod resolve;
 pub use resolve::resolve_for_route;
 
@@ -37,6 +37,20 @@ use std::convert::Infallible as ClientConfig;
 const MAX_POST_BYTES: usize = 64 * 1024;
 const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(30);
 type Cancellation<'a> = Option<&'a (dyn Fn() -> bool + Sync)>;
+
+/// The sysmodule handles 100.64.0.0/10 through ordinary sockets. Match the
+/// built-in VPN serverinfo deadline without extending LAN or custom budgets.
+pub fn switch_probe_timeout_ms(path: &str, ip: Option<IpAddr>, host: &str, ms: u32) -> u32 {
+    if ms == 1000 && path == "/serverinfo" {
+        if let Some(IpAddr::V4(addr)) = ip.or_else(|| host.parse().ok()).map(|ip| ip.to_canonical())
+        {
+            if matches!(addr.octets(), [100, 64..=127, _, _]) {
+                return 20_000;
+            }
+        }
+    }
+    ms
+}
 
 pub struct Request<'a> {
     pub url: &'a str,
