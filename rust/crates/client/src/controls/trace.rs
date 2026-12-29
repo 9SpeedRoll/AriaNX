@@ -50,7 +50,8 @@ pub(super) struct Session {
             feature = "switch-display-sweep"
         )
     ))]
-    extreme_control: Option<bool>,
+    extreme_plan: Option<sweep::ExtremeRun>,
+    extreme_started_ms: u64,
     pub active: Option<Trace>,
     pub frozen: Option<(Arc<Trace>, bench::Report)>,
     display: Option<Display>,
@@ -99,6 +100,9 @@ pub(super) struct Trace {
         )
     ))]
     extreme: Option<(u8, Box<crate::presentation_delay::ReserveTrial>)>,
+    extreme_segment: u8,
+    extreme_total: u8,
+    extreme_seconds: u64,
     pub drain: Option<drain::Trial>,
     pub network: network::Capture,
     pub decoded: bench::DecodeTrace,
@@ -349,7 +353,10 @@ impl Trace {
             // assignment in the renderer history for a later benchmark.
             #[cfg(any(test, feature = "switch-display-sweep"))]
             let history = if let Some((run, trial)) = &self.extreme {
-                write_fields(file, serde_json::json!({ "extreme_run": run }))?;
+                write_fields(
+                    file,
+                    serde_json::json!({ "extreme_run": run, "extreme_total": self.extreme_total, "extreme_seconds": self.extreme_seconds, "extreme_segment": self.extreme_segment }),
+                )?;
                 let mut snapshot = *history;
                 snapshot.reservation_trial = Some(trial.report());
                 snapshot
@@ -485,9 +492,43 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     #[cfg(any(test, feature = "switch-display-sweep"))]
+    pub(crate) fn arm_extreme_plan(&mut self, plan: sweep::ExtremeRun) {
+        self.capture.extreme_plan = Some(plan);
+        self.model.extreme_total = plan.total;
+        self.model.comparison_status = ComparisonStatus::ExtremeWaiting { run: plan.number };
+    }
+
+    #[cfg(test)]
     pub(crate) fn arm_extreme(&mut self, run: u8, control: bool) {
-        self.capture.extreme_control = Some(control);
-        self.model.comparison_status = ComparisonStatus::ExtremeWaiting { run };
+        self.arm_extreme_plan(sweep::ExtremeRun {
+            number: run,
+            control,
+            total: 2,
+            seconds: 240,
+        });
+    }
+
+    #[cfg(any(
+        test,
+        all(
+            target_os = "horizon",
+            feature = "switch-media",
+            feature = "switch-display-sweep"
+        )
+    ))]
+    fn start_extreme_segment(&mut self, now: u64, plan: sweep::ExtremeRun, segment: u8) {
+        self.sync_benchmark(now);
+        let trace = self.capture.active.as_mut().unwrap();
+        trace.extreme_segment = segment;
+        trace.extreme_total = plan.total;
+        trace.extreme_seconds = plan.seconds;
+        trace.extreme = Some((
+            plan.number,
+            Box::new(crate::presentation_delay::ReserveTrial::continuous(
+                plan.control,
+                plan.seconds,
+            )),
+        ));
     }
 
     #[cfg(any(
@@ -502,7 +543,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         use ComparisonStatus::*;
         match self.model.comparison_status {
             ExtremeWaiting { run } | ExtremeRunning { run, .. } => {
-                self.capture.extreme_control = None;
+                self.capture.extreme_plan = None;
                 self.capture.active = None;
                 self.model.benchmark.reset();
                 self.model.comparison_status = ExtremeCancelled { run };
@@ -524,7 +565,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     ))]
     pub(super) fn advance_extreme(&mut self, now: u64, snapshot: &StreamSnapshot) {
         use ComparisonStatus::*;
-        const SECONDS: u64 = 240;
+        if matches!(self.worker, Some((Job::Segment(_), _))) {
+            let _ = self.poll_worker();
+        }
         match self.model.comparison_status {
             ExtremeWaiting { run } => {
                 // Starting before renderer_opened would record a spurious
@@ -532,7 +575,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 if self.capture.display.is_none() || snapshot.pipeline.first_present.is_none() {
                     return;
                 }
-                let Some(control) = self.capture.extreme_control.take() else {
+                let Some(plan) = self.capture.extreme_plan else {
                     self.model.comparison_status = ExtremeFailed { run };
                     return;
                 };
@@ -544,38 +587,57 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                     self.model.comparison_status = ExtremeFailed { run };
                     return;
                 }
-                self.sync_benchmark(now);
-                let trace = self.capture.active.as_mut().unwrap();
-                trace.extreme = Some((
-                    run,
-                    Box::new(crate::presentation_delay::ReserveTrial::continuous(control)),
-                ));
+                self.capture.extreme_started_ms = now;
+                self.start_extreme_segment(now, plan, 1);
                 self.model.comparison_status = ExtremeRunning {
                     run,
-                    remaining: SECONDS,
+                    remaining: plan.seconds,
                 };
             }
             ExtremeRunning { run, .. } => {
-                let Some(trace) = self.capture.active.as_ref() else {
+                let (Some(trace), Some(plan)) =
+                    (self.capture.active.as_ref(), self.capture.extreme_plan)
+                else {
                     self.model.comparison_status = ExtremeFailed { run };
                     return;
                 };
-                let remaining = SECONDS.saturating_sub(now.saturating_sub(trace.start_ms) / 1000);
-                if remaining > 0 {
-                    self.model.comparison_status = ExtremeRunning { run, remaining };
+                let elapsed = now.saturating_sub(self.capture.extreme_started_ms);
+                let remaining = plan.seconds.saturating_sub(elapsed / 1000);
+                let segment = trace.extreme_segment;
+                let split =
+                    plan.seconds == 1800 && segment < 10 && elapsed >= u64::from(segment) * 180_000;
+                self.model.comparison_status = ExtremeRunning { run, remaining };
+                if remaining > 0 && !split {
                     return;
                 }
+                // Preserve a single connection and GPU trace across bounded exports.
+                // Never wait for a slow SD card or allow a failed part to resume.
                 let recorded = !trace.presented.is_empty() && trace.delay_evidence.is_some();
+                let fifo = trace.last_fifo_count;
+                let route = trace.route.clone();
+                let evidence = trace.delay_evidence;
                 self.model.benchmark.freeze();
                 self.sync_benchmark(now);
-                self.model.comparison_status = if recorded
-                    && self.model.benchmark.can_save()
-                    && self.start_export(Some(run))
+                if !recorded
+                    || !self.model.benchmark.can_save()
+                    || (split && remaining == 0)
+                    || !self.start_export(Some(run), split)
                 {
-                    ExtremeSaving { run }
+                    self.model.comparison_status = ExtremeFailed { run };
+                } else if split {
+                    if !self.model.benchmark.start(self.live().profile.fps) {
+                        self.model.comparison_status = ExtremeFailed { run };
+                        return;
+                    }
+                    self.start_extreme_segment(now, plan, segment + 1);
+                    let next = self.capture.active.as_mut().unwrap();
+                    next.gpu_started = true;
+                    next.last_fifo_count = fifo;
+                    next.route = route;
+                    next.delay_evidence = evidence;
                 } else {
-                    ExtremeFailed { run }
-                };
+                    self.model.comparison_status = ExtremeSaving { run };
+                }
             }
             ExtremeSaving { .. } => {
                 // The input lane may be handling every gameplay sample.

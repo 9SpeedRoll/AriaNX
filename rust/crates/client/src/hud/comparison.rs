@@ -8,6 +8,7 @@ pub(super) fn bounds(below_badge: bool) -> [usize; 4] {
 #[derive(Default)]
 pub(super) struct Banner {
     status: ComparisonStatus,
+    pub(super) extreme_total: u8,
     expires: Option<u64>,
     visible: bool,
 }
@@ -63,8 +64,20 @@ impl Banner {
             | ExtremeSaved { run }
             | ExtremeFailed { run }
             | ExtremeCancelled { run } => (
-                format!("Extreme A/B  {run}/2"),
-                self.status.detail(),
+                format!("Extreme A/B  {run}/{}", self.extreme_total),
+                if matches!(self.status, ExtremeSaved { .. }) {
+                    if run == self.extreme_total {
+                        if run == 2 {
+                            "Both runs saved  ·  Open menu".into()
+                        } else {
+                            "All runs saved  ·  Open menu".into()
+                        }
+                    } else {
+                        "Run saved  ·  Reconnecting".into()
+                    }
+                } else {
+                    self.status.detail()
+                },
                 match self.status {
                     ExtremeRunning { .. } | ExtremeSaved { .. } => GREEN,
                     ExtremeFailed { .. } => PINK,

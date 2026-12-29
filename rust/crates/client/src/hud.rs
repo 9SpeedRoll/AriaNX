@@ -348,6 +348,7 @@ impl Hud {
         fresh: bool,
     ) -> bool {
         let now = self.time.unwrap_or(0);
+        self.comparison.extreme_total = overlay.extreme_total;
         let was_visible = self.comparison.visible();
         // Never spend a display slot redrawing a retained frame for a countdown tick.
         let banner_changed = (fresh || !overlay.comparison_status.running())

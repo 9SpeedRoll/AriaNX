@@ -1509,7 +1509,7 @@ pub fn play(
     };
     #[cfg(feature = "switch-display-sweep")]
     if let Some(run) = extreme_run {
-        menu.arm_extreme(run.number, run.control);
+        menu.arm_extreme_plan(run);
     }
     menu.set_initial_rotation(pads.transform.rotation);
     let mut virtual_controls =
@@ -1799,7 +1799,7 @@ pub fn play(
     let mut background = false;
     #[cfg(feature = "switch-display-sweep")]
     let mut can_resume = (run_sweep && matches!(choice, Launch::Check | Launch::Requested))
-        || choice == Launch::ExtremeRecovery;
+        || extreme_run.is_some_and(|r| r.number < r.total);
     let play = |lane: &gameplay::Lane<'_, artemis_pad::Libnx>, active: bool| -> Result<End> {
         if (run_sweep || extreme) && !active {
             return Err("Display test unavailable without a gameplay input thread".into());

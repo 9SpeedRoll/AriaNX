@@ -2,6 +2,7 @@ use super::*;
 use std::{thread, time::Duration};
 
 pub(super) enum Job {
+    Segment(u8),
     Clipboard(u64, crate::pair::Cancellation),
     Export {
         extreme_run: Option<u8>,
@@ -49,14 +50,14 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             self.view.notice("Another operation is in progress");
             return;
         }
-        if self.start_export(None) {
+        if self.start_export(None, false) {
             self.view.notice("Saving benchmark...");
         } else {
             self.view.notice("Could not start benchmark export");
         }
     }
 
-    pub(super) fn start_export(&mut self, extreme_run: Option<u8>) -> bool {
+    pub(super) fn start_export(&mut self, extreme_run: Option<u8>, segment: bool) -> bool {
         let Some(home) = self.home.clone() else {
             return false;
         };
@@ -75,7 +76,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             Ok(String::new())
         }) {
             Ok(handle) => {
-                self.worker = Some((Job::Export { extreme_run }, handle));
+                let job = match (extreme_run, segment) {
+                    (Some(run), true) => Job::Segment(run),
+                    _ => Job::Export { extreme_run },
+                };
+                self.worker = Some((job, handle));
                 true
             }
             Err(_) => false,
@@ -163,6 +168,16 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 } else {
                     ComparisonStatus::Saved
                 };
+                vec![]
+            }
+            Job::Segment(run) => {
+                if result.is_err()
+                    && matches!(self.model.comparison_status, ComparisonStatus::ExtremeRunning { run: current, .. } if current == run)
+                {
+                    self.capture.active = None;
+                    self.model.benchmark.reset();
+                    self.model.comparison_status = ComparisonStatus::ExtremeFailed { run };
+                }
                 vec![]
             }
             Job::Export {

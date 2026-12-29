@@ -83,7 +83,7 @@ impl ReserveTrial {
             write: 0,
         }
     }
-    pub(crate) fn continuous(control: bool) -> Self {
+    pub(crate) fn continuous(control: bool, seconds: u64) -> Self {
         let mut trial = Self::new(control);
         trial.report.mode = if control {
             "normal_acquire"
@@ -91,7 +91,7 @@ impl ReserveTrial {
             "always_reserve"
         };
         trial.report.status = "recording";
-        trial.report.window_us = 240_000_000;
+        trial.report.window_us = seconds * 1_000_000;
         trial.report.continuous = Some(Continuous::default());
         trial
     }

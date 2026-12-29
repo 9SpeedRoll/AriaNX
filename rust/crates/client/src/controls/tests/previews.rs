@@ -103,9 +103,14 @@ fn extreme_picker_and_reconnect_previews() {
     let mut renderer = display::Renderer::default();
     let mut picker = sweep::Launch::page();
     picker.selected = 1;
-    let reconnect = sweep::Launch::ExtremeResume(true)
-        .countdown(Duration::ZERO)
-        .unwrap();
+    let reconnect = sweep::Launch::ExtremeResume(sweep::ExtremeRun {
+        number: 2,
+        total: 12,
+        control: true,
+        seconds: 240,
+    })
+    .countdown(Duration::ZERO)
+    .unwrap();
     for mode in [Mode::Handheld, Mode::Docked] {
         let mut frame = Frame::new(mode);
         for (name, page) in [("picker", &picker), ("reconnect", &reconnect)] {

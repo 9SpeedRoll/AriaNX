@@ -374,11 +374,11 @@ impl ComparisonStatus {
             }
             Self::ExtremeSaving { .. } => "Saving benchmark...",
             Self::ExtremeSaved { run: 1 } => "Run 1 saved",
-            Self::ExtremeSaved { .. } => "Both runs saved  ·  Open menu",
+            Self::ExtremeSaved { .. } => "Run saved  ·  Open menu",
             Self::ExtremeFailed { run: 1 } => "Run 1 failed  ·  Test stopped",
-            Self::ExtremeFailed { .. } => "Run 2 failed  ·  Run 1 saved",
+            Self::ExtremeFailed { .. } => "Run failed  ·  Test stopped",
             Self::ExtremeCancelled { run: 1 } => "Run 1 cancelled",
-            Self::ExtremeCancelled { .. } => "Run 2 cancelled  ·  Run 1 saved",
+            Self::ExtremeCancelled { .. } => "Run cancelled",
             Self::Failed => "Save failed",
             Self::Cancelled => "Cancelled",
             Self::Busy => "Busy",
@@ -423,6 +423,7 @@ pub struct Overlay {
     pub diagnostics: Option<pad::Diagnostics>,
     /// Feed Benchmark::tick even while the menu is closed.
     pub comparison_status: ComparisonStatus,
+    pub extreme_total: u8,
     // Diagnostics share progress and save status. Label the selected one only.
     diagnostic: usize,
     pub benchmark: Benchmark,
@@ -491,6 +492,7 @@ impl Overlay {
             slot: 0,
             diagnostics: None,
             comparison_status: ComparisonStatus::Idle,
+            extreme_total: 2,
             diagnostic: 0,
             detail: None,
             results: None,

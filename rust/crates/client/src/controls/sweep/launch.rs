@@ -15,7 +15,9 @@ pub(crate) enum Launch {
     RequestedResume(u8),
     RecoveryReference,
     ExtremeRecovery,
-    ExtremeResume(bool),
+    ExtremeStarts,
+    ExtremeEndurance,
+    ExtremeResume(ExtremeRun),
     Recovery40,
     Starts40,
     StartsReference,
@@ -28,9 +30,10 @@ pub(crate) enum Launch {
 
 // Keep the assignment local to this pair. Cancelling a run must not influence
 // the next selection from the picker or reveal the arm on the HUD.
-#[cfg(any(test, feature = "switch-display-sweep"))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ExtremeRun {
+    pub total: u8,
+    pub seconds: u64,
     pub number: u8,
     pub control: bool,
 }
@@ -40,7 +43,13 @@ impl ExtremeRun {
     pub fn resume(self, status: artemis_overlay::ComparisonStatus) -> Option<Launch> {
         use artemis_overlay::ComparisonStatus::ExtremeSaved;
         match (self.number, status) {
-            (1, ExtremeSaved { run: 1 }) => Some(Launch::ExtremeResume(!self.control)),
+            (n, ExtremeSaved { run }) if n == run && n < self.total => {
+                Some(Launch::ExtremeResume(Self {
+                    number: n + 1,
+                    control: !self.control,
+                    ..self
+                }))
+            }
             _ => None,
         }
     }
@@ -50,22 +59,33 @@ impl Launch {
     #[cfg(any(test, feature = "switch-display-sweep"))]
     pub(crate) fn extreme_run(self) -> Result<Option<ExtremeRun>, &'static str> {
         Ok(match self {
-            Self::ExtremeRecovery => {
+            Self::ExtremeRecovery | Self::ExtremeStarts | Self::ExtremeEndurance => {
                 let mut byte = [0];
                 getrandom::fill(&mut byte).map_err(|_| "Cannot randomize recovery arm")?;
                 Some(ExtremeRun {
                     number: 1,
+                    total: if self == Self::ExtremeStarts { 12 } else { 2 },
+                    seconds: if self == Self::ExtremeEndurance {
+                        1800
+                    } else {
+                        240
+                    },
                     control: byte[0] & 1 == 1,
                 })
             }
-            Self::ExtremeResume(control) => Some(ExtremeRun { number: 2, control }),
+            Self::ExtremeResume(run) => Some(run),
             _ => None,
         })
     }
 
     #[cfg(any(test, feature = "switch-display-sweep"))]
-    pub(crate) const ITEMS: [Self; 3] =
-        [Self::RecoveryReference, Self::ExtremeRecovery, Self::Normal];
+    pub(crate) const ITEMS: [Self; 5] = [
+        Self::RecoveryReference,
+        Self::ExtremeRecovery,
+        Self::ExtremeStarts,
+        Self::ExtremeEndurance,
+        Self::Normal,
+    ];
 
     #[cfg(any(test, feature = "switch-display-sweep"))]
     pub(crate) fn page() -> Page {
@@ -88,6 +108,14 @@ impl Launch {
                     Self::ExtremeRecovery | Self::ExtremeResume(_) => (
                         "Extreme A/B  ·  11 Mbps",
                         "Normal vs early acquire  ·  2 × 4 min  ·  Menu cancels",
+                    ),
+                    Self::ExtremeStarts => (
+                        "Extreme repeated starts  ·  11 Mbps",
+                        "12 × 4 min  ·  Auto-reconnect  ·  Menu cancels",
+                    ),
+                    Self::ExtremeEndurance => (
+                        "Extreme endurance  ·  11 Mbps",
+                        "2 × 30 min  ·  Save every 3 min  ·  Menu cancels",
                     ),
                     Self::Recovery40 => (
                         "Test recovery  ·  40 Mbps",
@@ -126,7 +154,9 @@ impl Launch {
             }
             Self::RecoveryReference => Some("Recovery at 12.5 Mbps"),
             Self::ExtremeRecovery => Some("Extreme A/B 1/2  ·  11 Mbps"),
-            Self::ExtremeResume(_) => Some("Extreme A/B 2/2  ·  11 Mbps"),
+            Self::ExtremeStarts => Some("Extreme repeated starts"),
+            Self::ExtremeEndurance => Some("Extreme endurance"),
+            Self::ExtremeResume(_) => Some("Extreme A/B  ·  Resuming"),
             Self::Recovery40 => Some("Recovery at 40 Mbps"),
             Self::Extended => Some("Full sweep"),
             Self::Reproduce => Some("40 Mbps capture"),
@@ -142,10 +172,16 @@ impl Launch {
         if left == 0 {
             return None;
         }
-        let (saved, next) = if matches!(self, Self::ExtremeResume(_)) {
-            ("Extreme run 1/2 saved", "Extreme run 2/2 at 11 Mbps")
+        let (saved, next) = if let Self::ExtremeResume(r) = self {
+            (
+                format!("Extreme run {}/{} saved", r.number - 1, r.total),
+                format!("Extreme run {}/{} at 11 Mbps", r.number, r.total),
+            )
         } else {
-            ("12.5 Mbps capture saved", "Resuming at 40 Mbps")
+            (
+                "12.5 Mbps capture saved".to_owned(),
+                "Resuming at 40 Mbps".to_owned(),
+            )
         };
         let mut page = Page::rows(
             "Display diagnostics  ·  Reconnecting",
@@ -221,7 +257,13 @@ impl Launch {
         p.custom_resolution_enabled = false;
         p.fps = 60;
         p.client_refresh_rate_x100 = 6000;
-        let extreme = matches!(self, Self::ExtremeRecovery | Self::ExtremeResume(_));
+        let extreme = matches!(
+            self,
+            Self::ExtremeRecovery
+                | Self::ExtremeStarts
+                | Self::ExtremeEndurance
+                | Self::ExtremeResume(_)
+        );
         p.set_pacing_preset(if extreme {
             PacingPreset::Extreme
         } else {
@@ -271,7 +313,12 @@ mod tests {
             assert_eq!(first.resume(status), None);
         }
         for control in [false, true] {
-            let first = ExtremeRun { number: 1, control };
+            let first = ExtremeRun {
+                number: 1,
+                control,
+                total: 2,
+                seconds: 240,
+            };
             let next = first.resume(ExtremeSaved { run: 1 }).unwrap();
             let second = next.extreme_run().unwrap().unwrap();
             assert_eq!(second.number, 2);
@@ -300,10 +347,12 @@ mod tests {
             [
                 Launch::RecoveryReference,
                 Launch::ExtremeRecovery,
+                Launch::ExtremeStarts,
+                Launch::ExtremeEndurance,
                 Launch::Normal
             ]
         );
-        assert_eq!(page.rows.len(), 3);
+        assert_eq!(page.rows.len(), 5);
         assert_eq!(page.rows[0].label, "Test recovery  ·  12.5 Mbps");
         assert!(page.rows[0].detail.contains("Old redraw off"));
         assert_eq!(page.buttons(A), Some(Action::Activate(0)));
@@ -312,7 +361,9 @@ mod tests {
         assert!(page.rows[1].detail.contains("2 × 4 min"));
         assert_eq!(page.buttons(A), Some(Action::Activate(1)));
         assert_eq!(page.buttons(DOWN), Some(Action::Focus(2)));
-        assert_eq!(page.rows[2].label, "Play normally");
+        assert!(page.rows[2].label.contains("repeated starts"));
+        assert!(page.rows[3].label.contains("endurance"));
+        assert_eq!(page.rows[4].label, "Play normally");
         assert_eq!(page.buttons(A), Some(Action::Activate(2)));
         assert_eq!(page.buttons(B), Some(Action::Back));
         let choice = Launch::ExtremeRecovery;
@@ -376,9 +427,14 @@ mod tests {
         assert!(Launch::CheckResume
             .countdown(Duration::from_secs(15))
             .is_none());
-        assert!(Launch::ExtremeResume(true)
-            .countdown(Duration::from_secs(42))
-            .is_none());
+        assert!(Launch::ExtremeResume(ExtremeRun {
+            number: 2,
+            control: true,
+            total: 2,
+            seconds: 240
+        })
+        .countdown(Duration::from_secs(42))
+        .is_none());
     }
 
     #[test]

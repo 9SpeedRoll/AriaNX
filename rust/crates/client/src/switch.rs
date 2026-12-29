@@ -459,17 +459,24 @@ fn perform(
                 choice,
             );
             #[cfg(feature = "switch-display-sweep")]
-            let result = match result {
-                Ok(End::NextBank(next)) => diagnostics::resume(
-                    ui,
-                    logging.as_deref(),
-                    &host,
-                    &app,
-                    resume_profile,
-                    encrypted,
-                    next,
-                ),
-                other => other,
+            let result = {
+                // A confirmed save and full teardown precede each reconnect.
+                let mut result = result;
+                for _ in 1..12 {
+                    let Ok(End::NextBank(next)) = result else {
+                        break;
+                    };
+                    result = diagnostics::resume(
+                        ui,
+                        logging.as_deref(),
+                        &host,
+                        &app,
+                        resume_profile.clone(),
+                        encrypted,
+                        next,
+                    );
+                }
+                result
             };
             let result = match result {
                 #[cfg(feature = "switch-display-sweep")]

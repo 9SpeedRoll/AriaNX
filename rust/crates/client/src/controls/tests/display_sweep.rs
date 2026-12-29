@@ -722,3 +722,114 @@ fn display_sweep_serializes_adaptive_start_and_seventeen_resets() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn extreme_repeated_starts_require_twelve_confirmed_exports() {
+    use ComparisonStatus::*;
+    let mut launch = sweep::Launch::ExtremeStarts;
+    let mut controls = 0;
+    for number in 1..=12 {
+        let plan = launch.extreme_run().unwrap().unwrap();
+        assert_eq!((plan.number, plan.total, plan.seconds), (number, 12, 240));
+        controls += u8::from(plan.control);
+        assert_eq!(plan.resume(ExtremeFailed { run: number }), None);
+        assert_eq!(plan.resume(ExtremeCancelled { run: number }), None);
+        assert_eq!(plan.resume(ExtremeSaved { run: number + 1 }), None);
+        let next = plan.resume(ExtremeSaved { run: number });
+        if number == 12 {
+            assert_eq!(next, None);
+        } else {
+            launch = next.unwrap();
+            assert_ne!(launch.extreme_run().unwrap().unwrap().control, plan.control);
+            assert!(launch.countdown(Duration::ZERO).unwrap().rows[0]
+                .label
+                .contains(&format!("{}/12", number + 1)));
+        }
+    }
+    assert_eq!(controls, 6);
+}
+
+#[test]
+fn extreme_endurance_keeps_one_renderer_across_ten_confirmed_exports() {
+    use ComparisonStatus::*;
+    let size = Size::new(1280, 720);
+    let mut snapshot = StreamSnapshot::default();
+    snapshot.pipeline.first_present = Some(Duration::ZERO);
+    let runtime = RuntimeMetadata::switch(bench::OperationMode::Handheld);
+    let launch = sweep::Launch::ExtremeEndurance;
+    let plan = launch.extreme_run().unwrap().unwrap();
+    let mut settings = Settings::default();
+    launch.apply(&mut settings.stream);
+    let mut r = Rig::new(settings);
+    let dir = std::env::temp_dir().join(format!("artemis-endurance-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    r.menu.configure("App", &dir, (1280, 720));
+    r.menu.renderer_opened(true, false, size, size);
+    r.menu.arm_extreme_plan(plan);
+    r.menu.observe_dashboard(0, &snapshot, &runtime);
+    let delay = crate::presentation_delay::PresentationDelay::new(60, 6000);
+    for part in 1..=10u64 {
+        let end = part * 180_000;
+        assert_eq!(r.menu.trace_pump(), Some(part == 1));
+        r.menu.capture_delay_evidence(&delay);
+        r.menu.capture_present(
+            [part as i64; 9],
+            Some(false),
+            true,
+            None,
+            None,
+            &Default::default(),
+        );
+        r.menu.observe_dashboard(end - 250, &snapshot, &runtime);
+        r.menu.observe_dashboard(end, &snapshot, &runtime);
+        for _ in 0..2500 {
+            r.menu.observe_dashboard(end, &snapshot, &runtime);
+            if r.menu.worker.is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(r.menu.worker.is_none());
+        if part < 10 {
+            assert_eq!(
+                r.menu.model.comparison_status,
+                ExtremeRunning {
+                    run: 1,
+                    remaining: 1800 - end / 1000
+                }
+            );
+        } else {
+            assert_eq!(r.menu.model.comparison_status, ExtremeSaved { run: 1 });
+            let next = plan
+                .resume(r.menu.model.comparison_status)
+                .unwrap()
+                .extreme_run()
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (next.number, next.seconds, next.control),
+                (2, 1800, !plan.control)
+            );
+        }
+        let path = dir.join("benchmarks");
+        let files: Vec<_> = std::fs::read_dir(&path)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 2);
+        let json = files
+            .iter()
+            .find(|p| p.extension().unwrap() == "json")
+            .unwrap();
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
+        assert_eq!(data["extreme_segment"], part);
+        assert_eq!(data["elapsed_ms"], 180_000);
+        assert_eq!(data["extreme_seconds"], 1800);
+        for f in files {
+            std::fs::remove_file(f).unwrap();
+        }
+    }
+    std::fs::remove_dir(dir.join("benchmarks")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
