@@ -33,12 +33,12 @@ impl Launch {
 
     pub(crate) fn page() -> Page {
         let mut page = Page::rows(
-            "Display diagnostics  ·  Test 8",
+            "Display diagnostics  ·  Test 9",
             Self::ITEMS.map(|mode| {
                 let (label, detail) = match mode {
                     Self::Check | Self::CheckResume => (
                         "Check disconnect and reconnect",
-                        "15s at 12.5 Mbps  ·  Wait 30s  ·  Resume at 40 Mbps for 15s",
+                        "15s at 12.5 Mbps  ·  Wait 15s  ·  Resume at 40 Mbps for 15s",
                     ),
                     Self::Requested | Self::RequestedResume(_) => (
                         "[20261229.1443] Run requested tests",
@@ -73,7 +73,7 @@ impl Launch {
     }
 
     pub(crate) fn countdown(elapsed: std::time::Duration) -> Option<Page> {
-        let left = 30u64.checked_sub(elapsed.as_secs())?;
+        let left = 15u64.checked_sub(elapsed.as_secs())?;
         if left == 0 {
             return None;
         }
@@ -170,12 +170,12 @@ mod tests {
         assert!(Launch::CheckResume.resuming());
         assert!(Launch::RequestedResume(7).resuming());
         assert!(Launch::ITEMS.iter().all(|item| !item.resuming()));
-        for (ms, text) in [(0, "30s"), (999, "30s"), (1000, "29s"), (29_999, "1s")] {
+        for (ms, text) in [(0, "15s"), (999, "15s"), (1000, "14s"), (14_999, "1s")] {
             let page = Launch::countdown(Duration::from_millis(ms)).unwrap();
             assert!(page.rows[0].label.ends_with(text));
             assert!(page.footer.contains("Cancel"));
         }
-        assert!(Launch::countdown(Duration::from_secs(30)).is_none());
+        assert!(Launch::countdown(Duration::from_secs(15)).is_none());
         assert!(Launch::countdown(Duration::from_secs(42)).is_none());
     }
 

@@ -16,6 +16,11 @@ const HOME: &str = "sdmc:/switch/AriaNX";
 extern "C" {
     fn artemis_user_exit();
     fn artemis_suspend_console() -> bool;
+    fn artemis_window_available() -> bool;
+    #[cfg(feature = "switch-media")]
+    fn artemis_begin_handoff();
+    #[cfg(feature = "switch-media")]
+    fn artemis_end_handoff();
     fn artemis_resume_console() -> bool;
     pub(crate) fn artemis_console_ready() -> bool;
     fn artemis_poll_input() -> u64;
@@ -364,7 +369,7 @@ use crate::controls::sweep::Launch;
 #[cfg(feature = "switch-media")]
 fn resume_wait(ui: &mut Console) -> std::result::Result<(), bool> {
     use std::time::Instant;
-    if !unsafe { artemis_console_ready() } {
+    if !unsafe { artemis_window_available() } {
         return Err(false);
     }
     // Test 7 aborted in libnx's console drawChar on the first countdown
@@ -383,7 +388,7 @@ fn resume_wait(ui: &mut Console) -> std::result::Result<(), bool> {
         {
             let Some(mut page) = Launch::countdown(elapsed) else {
                 window.close();
-                return if unsafe { artemis_console_ready() } {
+                return if unsafe { artemis_window_available() } {
                     Ok(())
                 } else {
                     Err(false)
@@ -595,9 +600,25 @@ fn dispatch(
     } else {
         Launch::Normal
     };
+    // Keep the console detached across both plays, including all reset
+    // boundaries and the intervening countdown. Drop only after the browser
+    // has reclaimed the window. Never reopen a quarantined display on exit.
+    #[cfg(feature = "switch-media")]
+    struct Handoff;
+    #[cfg(feature = "switch-media")]
+    impl Drop for Handoff {
+        fn drop(&mut self) {
+            unsafe { artemis_end_handoff() }
+        }
+    }
+    #[cfg(feature = "switch-media")]
+    let _handoff = choice.repeat().then(|| {
+        unsafe { artemis_begin_handoff() };
+        Handoff
+    });
     if transfer && (!cfg!(feature = "switch-stream-startup") || window.0.is_none()) {
         window.close();
-        if !unsafe { artemis_console_ready() } {
+        if !unsafe { artemis_window_available() } {
             return Ok(false);
         }
     }
@@ -623,10 +644,14 @@ fn dispatch(
         debug.push(event);
     }
     if transfer && !matches!(result, Ok(false)) {
-        if !unsafe { artemis_console_ready() } {
+        if !unsafe { artemis_window_available() } {
             return Ok(false);
         }
         *window = Window::open();
+        #[cfg(feature = "switch-media")]
+        if choice.repeat() && window.0.is_none() {
+            return Ok(false);
+        }
     }
     result
 }

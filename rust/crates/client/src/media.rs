@@ -1534,7 +1534,7 @@ pub fn play(
     let status = "Starting stream...    B  Cancel";
     // Both automatic resumes follow a video-to-menu handoff. Avoid writing
     // to the libnx text framebuffer here as well as during the countdown.
-    if !input_only && !graphical && !choice.resuming() {
+    if !input_only && !graphical && !choice.repeat() && !choice.resuming() {
         println!("\x1b[2J\x1b[H{status}\nL + R + Minus + Plus  Disconnect");
         if run_sweep {
             println!(

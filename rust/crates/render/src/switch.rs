@@ -100,7 +100,7 @@ mod ffi {
         pub fn threadGetCurHandle() -> u32;
         pub fn envGetMainThreadHandle() -> u32;
         pub fn artemis_suspend_console() -> bool;
-        pub fn artemis_console_ready() -> bool;
+        pub fn artemis_window_available() -> bool;
         pub fn artemis_resume_console() -> bool;
         pub fn ar_video_open(
             w: u32,
@@ -213,8 +213,8 @@ impl Renderer {
         }
         let handle = QUARANTINE.load(Ordering::Relaxed);
         if handle.is_null() {
-            // A failed console allocation during ordinary Drop is terminal.
-            return unsafe { ffi::artemis_console_ready() };
+            // A display may be idle without a console during direct handoff.
+            return unsafe { ffi::artemis_window_available() };
         }
         // SAFETY: only this thread uses the quarantine slot. Failed close
         // retains full ownership there. Never wait a second time on a stall.
@@ -680,7 +680,7 @@ mod ffi {
     pub unsafe fn artemis_suspend_console() -> bool {
         CONSOLE.swap(false, SeqCst)
     }
-    pub unsafe fn artemis_console_ready() -> bool {
+    pub unsafe fn artemis_window_available() -> bool {
         CONSOLE.load(SeqCst)
     }
     pub unsafe fn artemis_resume_console() -> bool {
