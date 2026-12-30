@@ -904,7 +904,10 @@ mod tests {
         // No more packets arrive from the peer, including the FIN acknowledgement.
         a.poll(Tick::from_millis(1040));
         assert!(a.buffer_usage() > baseline);
-        a.poll(Tick::from_millis(10040));
+        // 1.6.0 allows outstanding sends up to 60 s, then 2 s to emit RST.
+        a.poll(Tick::from_millis(60040));
+        a.poll(Tick::from_millis(62040));
+        assert_eq!(a.tcp_stats().closing, 0);
         assert_eq!(a.buffer_usage(), baseline);
         assert_eq!(a.send(live, b"still open"), Ok(10));
     }
