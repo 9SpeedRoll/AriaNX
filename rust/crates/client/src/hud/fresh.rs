@@ -51,6 +51,13 @@ struct Sample {
     late: Option<Event>,
     waits: [u64; 2],
     path: Path,
+    #[cfg_attr(
+        not(any(test, all(target_os = "horizon", feature = "switch-media"))),
+        allow(dead_code)
+    )]
+    number: Option<i32>,
+    /// Submit to GPU start. Only sampled frames have one.
+    gpu_wait: Option<u32>,
 }
 
 pub(super) struct History {
@@ -175,6 +182,8 @@ impl Hud {
             late,
             waits: [waits[0], waits[1]],
             path: path.map(|v| v.and_then(|us| u32::try_from(us).ok()).unwrap_or(MISSING)),
+            number: unit.map(|u| u.number),
+            gpu_wait: None,
         });
     }
 }
@@ -211,6 +220,47 @@ impl History {
 
     pub(super) fn causes(&self) -> impl ExactSizeIterator<Item = Option<Cause>> + Clone + '_ {
         self.frames.iter().map(|f| f.late.map(|e| e.cause))
+    }
+
+    /// The GPU finishes a frame or two after its present returns. Put the
+    /// reading under its own frame. At most eight submissions can be queued.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(super) fn gpu_sample(&mut self, number: i64, wait_us: u32) {
+        let mut recent = self.frames.iter_mut().rev().take(16);
+        if let Some(f) = recent.find(|f| f.number.map(i64::from) == Some(number)) {
+            f.gpu_wait = Some(wait_us);
+        }
+    }
+
+    pub(super) fn gpu_waits(&self) -> impl ExactSizeIterator<Item = Option<u64>> + Clone + '_ {
+        self.frames.iter().map(|f| f.gpu_wait.map(u64::from))
+    }
+
+    /// Room for two refreshes, so the scale stays put in normal use.
+    pub(super) fn gpu_ceiling(&self) -> u64 {
+        ceiling_ms(self.gpu_waits().flatten().max().unwrap_or(0)).max(40)
+    }
+
+    pub(super) fn gpu_summary(&self) -> String {
+        let (count, low, high) = self
+            .gpu_waits()
+            .flatten()
+            .fold((0, u64::MAX, 0), |(n, low, high), us| {
+                (n + 1, low.min(us), high.max(us))
+            });
+        let ms = |us| us as f64 / 1000.;
+        match count {
+            0 => "No samples".into(),
+            1 => format!("1 sample, {:.1} ms", ms(high)),
+            _ => format!("{count} samples, {:.1} to {:.1} ms", ms(low), ms(high)),
+        }
+    }
+
+    /// Some frames have a total but no stage times.
+    pub(super) fn has_unsplit(&self) -> bool {
+        self.pipeline_samples()
+            .flatten()
+            .any(|(_, parts)| parts.is_empty())
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]

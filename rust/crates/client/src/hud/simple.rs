@@ -214,16 +214,16 @@ impl Hud {
             );
         }
         match self.recent_seconds.total() {
-            _ if missing => good("Running well now", "Some video lost in the last 5 s".into()),
+            _ if missing => good("Healthy", "Some video lost in the last 5 s".into()),
             0 => good("Running smoothly", "No problems in the last 30 s".into()),
-            _ => good("Running well now", "Hitches in the last 30 s".into()),
+            _ => good("Healthy", "Hitches in the last 30 s".into()),
         }
     }
 
     pub(super) fn simple_panel(&mut self, f: &mut Frame) {
         let verdict = self.verdict();
         let delay = self.delay();
-        let ready = self.history.back().is_some_and(|r| r.rates.is_some());
+        let ready = self.history.back().is_some_and(|r| r.ready);
         let dash = || "–".to_owned();
         let tone = if verdict.ok { GREEN } else { PINK };
         f.fill_rect([596, 74, 12, 12], tone);
@@ -504,7 +504,7 @@ mod tests {
                 "Skipping frames",
                 "Fewer frames arriving",
                 "Running smoothly",
-                "Running well now",
+                "Healthy",
             ] {
                 let size = dashboard::title_size(title);
                 assert!(fits(mode, 1216 - dashboard::STATUS, title, size), "{title}");
@@ -531,8 +531,26 @@ mod tests {
             // The Detailed legend row, and both route lines beside the buffer
             // mode. Their sizes match the dashboard.
             for (width, text, size) in [
-                (176, "Averages + GPU sample", 14),
-                (98, "Present above", 13),
+                (280, "Averages, then recent GPU sample", 14),
+                (280, "Partial averages, then GPU sample", 14),
+                (118, "Each frame (ms)", 14),
+                (155, "Bitrate 123.4 Mbps", 15),
+                (151, "Shown 120.0 FPS", 15),
+                (165, "Lost video 5s 12.34%", 15),
+                (146, "Ping 1234 ms", 15),
+                (150, "Received 120.0 FPS", 15),
+                (155, "Decoded 120.0 FPS", 15),
+                (
+                    470,
+                    "CPU   Main 100%   Receive 100%   Decode 100%   Tunnel 100%",
+                    14,
+                ),
+                (130, "Queue + decode", 14),
+                (49, "Wait", 14),
+                (130, "Render + present", 14),
+                (130, "No split", 14),
+                (330, "GPU wait (ms), up to 10 samples a second", 14),
+                (276, "600 samples, 123.4 to 1000.0 ms", 14),
                 (330, "Last p99 with Present 123.4 ms  (599/600)", 15),
                 (492, "Built-in TS | Peer relay | Tunnel RTT 1234 ms", 16),
                 (
@@ -636,7 +654,7 @@ mod tests {
     fn gpu_wait_warning_tracks_the_display_even_after_a_hitch() {
         let mut hud = playing(60);
         hud.loss.observe(1000, [0, 0, 1000, 0, 1, 1000, 1]);
-        assert_eq!(hud.verdict().title, "Running well now");
+        assert_eq!(hud.verdict().title, "Healthy");
         for wait in [8_333, 11_500, 16_667, 24_999] {
             hud.gpu_recent = sampled(wait, 900);
             assert_eq!(hud.verdict().title, "Elevated GPU wait");
@@ -654,7 +672,7 @@ mod tests {
         }
         for reading in [sampled(8_332, 900), sampled(340, 900), None] {
             hud.gpu_recent = reading;
-            assert_eq!(hud.verdict().title, "Running well now");
+            assert_eq!(hud.verdict().title, "Healthy");
             assert_eq!(hud.status(), ("Healthy", GREEN));
             assert!(hud.badge_reading().ok);
             assert!(!hud.display_slow());
@@ -707,7 +725,7 @@ mod tests {
         hud.loss.observe(1000, [0, 0, 1000, 0, 1, 1000, 1]);
         assert!(!hud.loss.high());
         let verdict = hud.verdict();
-        assert_eq!((verdict.title, verdict.ok), ("Running well now", true));
+        assert_eq!((verdict.title, verdict.ok), ("Healthy", true));
         assert!(verdict.advice.contains("lost"));
     }
 
@@ -759,7 +777,7 @@ mod tests {
         }
         hud.recent_seconds.tick(50., 60);
         assert_eq!(hud.recent_seconds.total(), 2);
-        assert_eq!(hud.verdict().title, "Running well now");
+        assert_eq!(hud.verdict().title, "Healthy");
         for _ in 0..TICKS - 1 {
             hud.recent_seconds.tick(60., 60);
         }

@@ -686,10 +686,10 @@ pub(crate) use reservation::ReturnTrial;
 pub(crate) use reservation::{ReserveReport, ReserveTrial};
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn row(i: i32, at: u64, image: i64, wait_us: u64) -> [i64; 20] {
+    pub(crate) fn row(i: i32, at: u64, image: i64, wait_us: u64) -> [i64; 20] {
         let mut r = [0; 20];
         let submit = (at * 192 / 10) as i64;
         r[1] = i64::from(i);

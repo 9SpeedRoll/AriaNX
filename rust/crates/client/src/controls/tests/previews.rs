@@ -332,7 +332,9 @@ fn performance_dashboard_previews() {
         settings.global.show_performance_tab = true;
         settings.global.theme = artemis_settings::Theme::BorealisGrey;
         settings.stream.fps = 60;
-        settings.stream.set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
+        settings
+            .stream
+            .set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
         settings.stream.bitrate_kbps = 12500;
         let mut r = Rig::new(settings);
         r.menu.enable_spacing_fallback();
@@ -394,6 +396,10 @@ fn performance_dashboard_previews() {
         let mut slot = 0;
         let (mut previous, mut gaps) = (Duration::ZERO, vec![]);
         let (mut lost, mut tick) = (0, 0);
+        // Mark a submission every 100 ms, as the renderer does. The wait moves
+        // between three levels, with one spike and one second of no readings.
+        let mut marked: Option<(u64, u64)> = None;
+        let mut marked_at = 0;
         for n in 1..=LAST {
             let event = events.iter().find(|e| e.0 == n);
             let extra = event.map_or(0, |e| e.1);
@@ -436,6 +442,7 @@ fn performance_dashboard_previews() {
             hud.fresh(
                 at,
                 Some(Transport {
+                    number: n as i32,
                     submitted,
                     receive_us: 1000,
                     enqueue_us: 1580 + (n * 41 % 170) as u32 as u64,
@@ -454,6 +461,30 @@ fn performance_dashboard_previews() {
                 number: None,
                 elapsed: at,
             });
+            // The GPU retires a frame two pictures later.
+            if let Some((frame, submit)) = marked.filter(|m| m.0 + 2 <= n) {
+                let wait = match frame {
+                    560..=640 => None,
+                    740..=746 => Some(47_000),
+                    _ => Some([300, 32_000, 16_100, 300, 31_600][(frame / 45 % 5) as usize]),
+                };
+                if let Some(wait) = wait {
+                    let jitter = mix(frame) % 300;
+                    let row = crate::presentation_delay::tests::row(
+                        frame as i32,
+                        submit,
+                        0,
+                        wait + jitter,
+                    );
+                    hud.gpu_row(&row);
+                }
+                marked = None;
+            }
+            let now = at.as_micros() as u64;
+            if marked.is_none() && now >= marked_at + 100_000 {
+                marked = Some((n, now));
+                marked_at = now;
+            }
         }
         // Independent of the HUD's own arithmetic, to compare with the image.
         let last = &gaps[gaps.len() - 600..];
@@ -474,7 +505,7 @@ fn performance_dashboard_previews() {
         r.menu.set_video_codec(Some("HEVC"));
         r.menu
             .observe_dashboard(slot * 1000 / 60, &m.snapshot, &m.device.unwrap().runtime());
-        for (i, name) in ["performance", "usb", "tunnel", "ethernet"]
+        for (i, name) in ["performance", "usb", "tunnel", "ethernet", "missing"]
             .into_iter()
             .enumerate()
         {
@@ -490,6 +521,21 @@ fn performance_dashboard_previews() {
             #[cfg(feature = "switch-display-sweep")]
             {
                 hud.triple_buffer = Some(docked);
+            }
+            if name == "missing" {
+                // Early frames without stage times, some without any age, and
+                // a renderer that has not reported a GPU sample.
+                hud.diagnostic_boundary();
+                for n in 0..240 {
+                    let at = m.sampled_at + Duration::from_micros(n * 16_667);
+                    let unit = Transport {
+                        submitted: at - Duration::from_micros(6000 + mix(n) % 3000),
+                        ..Default::default()
+                    };
+                    let known = !(100..130).contains(&n);
+                    let mark = if n < 100 { Duration::ZERO } else { at };
+                    hud.fresh(at, known.then_some(unit), None, [0; 3], [mark; 3]);
+                }
             }
             if i != 0 {
                 m.sampled_at += Duration::from_millis(250);
@@ -511,12 +557,13 @@ fn performance_dashboard_previews() {
             // One route also shows a picture queue that is stuck.
             let slow = name == "tunnel";
             // The Ethernet route also shows the fallback without GPU samples.
-            hud.gpu_recent = (name != "ethernet").then_some(crate::hud::GpuTime {
-                wait_us: if slow { 32_000 } else { 400 },
-                draw_us: 1000,
-                submit_us: 30,
-                present_us: 70,
-            });
+            hud.gpu_recent =
+                (!matches!(name, "ethernet" | "missing")).then_some(crate::hud::GpuTime {
+                    wait_us: if slow { 32_000 } else { 400 },
+                    draw_us: 1000,
+                    submit_us: 30,
+                    present_us: 70,
+                });
             r.menu.set_recovery(
                 Some(if slow { "Delay detected" } else { "Watching" }),
                 Some(0),
@@ -758,7 +805,11 @@ fn vsync_menu_previews() {
                 video.blend_layer(layer.draw().unwrap());
                 let file = format!(
                     "vsync-stream-{}-{}-{}-{}.png",
-                    if performance { "performance" } else { "options" },
+                    if performance {
+                        "performance"
+                    } else {
+                        "options"
+                    },
                     if preset.is_empty() { "plain" } else { "preset" },
                     if on { "on" } else { "off" },
                     mode.dimensions().1

@@ -4,15 +4,17 @@ use crate::hitches;
 use artemis_benchmark::Cause;
 
 pub(super) const WELL: Color = [20, 19, 32, 255];
-const STEADY: Color = [142, 139, 163, 255];
+pub(super) const STEADY: Color = [142, 139, 163, 255];
 pub(super) const LEFT: usize = 616;
-const HEIGHT: usize = 62;
-pub(super) const GAPS_Y: usize = 201;
+pub(super) const HEIGHT: usize = 60;
+pub(super) const GAPS_Y: usize = 193;
 const GAPS_H: usize = 52;
-pub(super) const PIPE_Y: usize = 365;
+pub(super) const PIPE_Y: usize = 349;
+pub(super) const GPU_Y: usize = 462;
+pub(super) const GPU_H: usize = 42;
 
 // Widen isolated peaks underneath the measured columns, never across
-// missing readings. Use the same stage colors and overflow cut at both widths.
+// missing readings. Only for hitches, which have one color and a pointer.
 fn columns<T: Copy>(
     samples: impl ExactSizeIterator<Item = Option<T>> + Clone,
     high: impl Fn(T) -> bool,
@@ -67,34 +69,93 @@ pub(super) fn gap_y(us: u64, top: u64) -> usize {
     GAPS_Y + GAPS_H - ((us.min(top) * GAPS_H as u64 + top / 2) / top) as usize
 }
 
-pub(super) fn pipeline(frame: &mut Frame, history: &fresh::History, ceiling: u64, fps: i32) {
+/// One column per frame, stacked in path order up to the present return.
+pub(super) fn pipeline(frame: &mut Frame, history: &fresh::History, ceiling: u64) {
     frame.fill_rect([LEFT, PIPE_Y, fresh::WINDOW, HEIGHT], WELL);
     frame.fill_rect([LEFT, PIPE_Y + HEIGHT / 2, fresh::WINDOW, 1], RULE);
     let scale = HEIGHT as f64 / (ceiling as f64 * 1000.);
     let y = |us: u64| PIPE_Y + HEIGHT - (us as f64 * scale).round() as usize;
-    let refresh = fresh::hitch_limit(fps) * 2 / 3;
-    columns(
-        history.pipeline_samples(),
-        |(total, _)| total > refresh,
-        |x, width, (total, parts)| {
-            let mut bottom = PIPE_Y + HEIGHT;
-            let mut sum = 0u64;
-            let mut add = |us, color| {
-                sum += us;
-                let edge = y(sum);
-                if edge < bottom {
-                    frame.fill_rect([x, edge, width, bottom - edge], color);
-                    bottom = edge;
-                }
-            };
-            if parts.is_empty() {
-                add(total, STEADY);
+    let samples = history.pipeline_samples();
+    let start = LEFT + fresh::WINDOW - samples.len();
+    for (i, sample) in samples.enumerate() {
+        let Some((total, parts)) = sample else {
+            continue;
+        };
+        // Three groups at most. More colors are hard to tell apart in columns
+        // one pixel wide. The breakdown below keeps every stage.
+        let groups = match *parts {
+            [queue, decode, wait, render, present] => [
+                (u64::from(queue) + u64::from(decode), Hud::STAGES[4].1),
+                (u64::from(wait), Hud::STAGES[5].1),
+                (u64::from(render) + u64::from(present), Hud::STAGES[6].1),
+            ],
+            _ => [(total, STEADY), (0, STEADY), (0, STEADY)],
+        };
+        // A measured frame always leaves a mark, unlike a missing one.
+        let top = y(total).min(PIPE_Y + HEIGHT - 1);
+        let mut bottom = PIPE_Y + HEIGHT;
+        let mut sum = 0u64;
+        // The longest group colors a column too short to split.
+        let mut color = groups.iter().max_by_key(|g| g.0).map_or(STEADY, |g| g.1);
+        for (us, next) in groups {
+            sum += us;
+            // Rounding must not give a group under half a pixel its own
+            // speck. The next visible group covers it and the total stays.
+            if us as f64 * scale < 0.5 {
+                continue;
             }
-            for (&us, &(_, color)) in parts.iter().zip(&Hud::STAGES[3..]) {
-                add(u64::from(us), color);
+            color = next;
+            let edge = y(sum).max(top);
+            if edge < bottom {
+                frame.fill_rect([start + i, edge, 1, bottom - edge], color);
+                bottom = edge;
             }
-        },
-    );
+        }
+        if top < bottom {
+            frame.fill_rect([start + i, top, 1, bottom - top], color);
+        }
+    }
+}
+
+pub(super) fn gpu_y(us: u64, top: u64) -> usize {
+    GPU_Y + GPU_H - ((us.min(top) * GPU_H as u64 + top / 2) / top) as usize
+}
+
+/// GPU wait on its own scale, under the frame that was sampled. It overlaps
+/// Render and Present, so it never joins the stack above. Most frames have no
+/// sample. Leave those empty instead of joining or repeating their neighbors.
+pub(super) fn gpu_waits(frame: &mut Frame, history: &fresh::History, top: u64, refresh: u64) {
+    frame.fill_rect([LEFT, GPU_Y, fresh::WINDOW, GPU_H], WELL);
+    // One and two display refreshes, not stream frames.
+    for line in [refresh, 2 * refresh] {
+        if line > 0 && line < top {
+            for x in (0..fresh::WINDOW).step_by(8) {
+                frame.fill_rect([LEFT + x, gpu_y(line, top), 4, 1], RULE);
+            }
+        }
+    }
+    let start = LEFT + fresh::WINDOW - history.gpu_waits().len();
+    let mut samples = history
+        .gpu_waits()
+        .enumerate()
+        .filter_map(|(i, us)| Some((start + i, us?)))
+        .peekable();
+    let mut last = 0;
+    while let Some((x, us)) = samples.next() {
+        // Three pixels are easier to see. Use one if a neighbor was sampled
+        // too, so no bar covers another frame's reading.
+        let alone = x - last > 2 && samples.peek().is_none_or(|next| next.0 - x > 2);
+        let (left, right) = if alone {
+            ((x - 1).max(LEFT), (x + 2).min(LEFT + fresh::WINDOW))
+        } else {
+            (x, x + 1)
+        };
+        // A real zero stays visible on the baseline.
+        let y = gpu_y(us, top).min(GPU_Y + GPU_H - 2);
+        let bar = [left, y, right - left, GPU_Y + GPU_H - y];
+        frame.fill_rect(bar, Hud::STAGES[8].1);
+        last = x;
+    }
 }
 
 // Distance to a finite segment gives round joins and caps. A zero-length
@@ -183,52 +244,171 @@ mod tests {
     use artemis_playback::telemetry::Transport;
     use std::time::Duration;
 
+    fn us(v: u64) -> Duration {
+        Duration::from_micros(v)
+    }
+
+    /// Frames of one total, split into queue, decode, wait, render, present.
+    fn show(hud: &mut Hud, number: i32, at: u64, parts: [u64; 5]) {
+        let [queue, decode, wait, render, present] = parts;
+        let submitted = at - parts.iter().sum::<u64>();
+        hud.shown(
+            us(at),
+            Some(Transport {
+                number,
+                submitted: us(submitted),
+                ..Default::default()
+            }),
+            None,
+            [0, 0, present],
+            [
+                us(submitted + queue),
+                us(submitted + queue + decode),
+                us(at - present - render),
+            ],
+            Some(artemis_benchmark::Origin::Ready),
+        );
+        assert_eq!(submitted + queue + decode + wait + render + present, at);
+    }
+
+    fn pixel(f: &Frame, x: usize, y: usize) -> Color {
+        let w = f.mode().dimensions().0;
+        f.rgba().as_chunks::<4>().0[(y * w / 1280) * w + (x * w).div_ceil(1280)]
+    }
+
     #[test]
-    fn isolated_spikes_align_and_keep_all_three_columns_at_both_scales() {
+    fn a_spike_stays_in_its_own_column_of_the_stack_at_both_scales() {
         for mode in [Mode::Handheld, Mode::Docked] {
             let mut h = Hud {
                 target_fps: 60,
                 ..Default::default()
             };
             let mut f = Frame::new(mode);
-            let us = Duration::from_micros;
-            for (at, age) in [
+            for (n, (at, age)) in [
                 (100_000, 5000),
                 (116_000, 5000),
                 (316_000, 40_000),
                 (332_000, 5000),
-            ] {
-                let unit = Transport {
-                    submitted: us(at - age),
-                    ..Default::default()
-                };
-                // The tall column is equally split between decode and wait.
-                h.shown(
-                    us(at),
-                    Some(unit),
-                    None,
-                    [0; 3],
-                    [unit.submitted, us(at - age / 2), us(at)],
-                    Some(artemis_benchmark::Origin::Ready),
-                );
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                show(&mut h, n as i32, at, [0, age / 2, age / 2, 0, 0]);
             }
             intervals(&mut f, &h.fresh, 25_000, 100_000);
-            pipeline(&mut f, &h.fresh, 40, 60);
-            let w = mode.dimensions().0;
-            let scale = |x| x * w / 1280;
-            for (row, color) in [
-                (GAPS_Y + 1, super::super::PINK),
-                (GAPS_Y + 9, WELL),
-                (PIPE_Y + 10, Hud::STAGES[5].1),
-                (PIPE_Y + 40, Hud::STAGES[4].1),
-            ] {
-                let base = scale(row) * w;
-                let pixels = f.rgba().as_chunks::<4>().0;
-                assert_eq!(pixels[base + scale(1213) - 1], WELL);
-                for x in scale(1213)..scale(1216) {
-                    assert_eq!(pixels[base + x], color);
-                }
+            pipeline(&mut f, &h.fresh, 40);
+            // A hitch marker is three pixels wide, with an overflow cut.
+            for x in 1213..1216 {
+                assert_eq!(pixel(&f, x, GAPS_Y + 1), super::super::PINK);
+                assert_eq!(pixel(&f, x, GAPS_Y + 9), WELL);
+            }
+            // The stage stack never lends one frame's time to another.
+            for (row, color) in [(10, Hud::STAGES[5].1), (40, Hud::STAGES[4].1)] {
+                assert_eq!(pixel(&f, 1213, PIPE_Y + row), WELL);
+                assert_eq!(pixel(&f, 1214, PIPE_Y + row), color);
+                assert_eq!(pixel(&f, 1215, PIPE_Y + row), WELL);
             }
         }
+    }
+
+    #[test]
+    fn rounding_never_paints_specks_for_stages_too_short_to_see() {
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut h = Hud::default();
+            let mut f = Frame::new(mode);
+            let mut totals = vec![];
+            for n in 0..fresh::WINDOW as u64 {
+                // Step the total through every rounding position.
+                let parts = [100, 4800, 10_000 + n * 37, 300, 70];
+                totals.push(parts.iter().sum::<u64>());
+                show(&mut h, n as i32, 1_000_000 + n * 16_667, parts);
+            }
+            pipeline(&mut f, &h.fresh, 45);
+            for (i, total) in totals.iter().enumerate() {
+                let x = LEFT + i;
+                let height = (*total as f64 * HEIGHT as f64 / 45_000.).round() as usize;
+                let top = PIPE_Y + HEIGHT - height;
+                assert!([WELL, RULE].contains(&pixel(&f, x, top - 1)));
+                assert_eq!(pixel(&f, x, top), Hud::STAGES[5].1);
+                assert_eq!(pixel(&f, x, PIPE_Y + HEIGHT - 1), Hud::STAGES[4].1);
+            }
+            // A long present call is a real cap and keeps its color.
+            show(&mut h, 9000, 20_000_000, [100, 4800, 10_000, 300, 4000]);
+            pipeline(&mut f, &h.fresh, 45);
+            let top = PIPE_Y + HEIGHT - (19_200. * HEIGHT as f64 / 45_000.).round() as usize;
+            assert_eq!(pixel(&f, 1215, top), Hud::STAGES[6].1);
+            // Even a total far below one pixel differs from a missing frame.
+            show(&mut h, 9001, 20_016_667, [1, 2, 3, 1, 1]);
+            h.fresh(us(20_033_334), None, None, [0; 3], [us(0); 3]);
+            pipeline(&mut f, &h.fresh, 45);
+            assert_eq!(pixel(&f, 1214, PIPE_Y + HEIGHT - 1), Hud::STAGES[5].1);
+            assert_eq!(pixel(&f, 1215, PIPE_Y + HEIGHT - 1), WELL);
+        }
+    }
+
+    #[test]
+    fn gpu_waits_stay_under_their_own_frame_and_leave_gaps_empty() {
+        let ink = Hud::STAGES[8].1;
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut h = Hud::default();
+            let mut f = Frame::new(mode);
+            let waits = [300, 16_000, 32_000, 0];
+            for n in 0..fresh::WINDOW as i32 {
+                let at = 1_000_000 + n as u64 * 16_667;
+                show(&mut h, n, at, [100, 3000, 3000, 300, 70]);
+                // One sample in six, retired two frames late. None arrive in
+                // the middle, as when the renderer has no valid clock.
+                let frame = n - 2;
+                if frame >= 0 && frame % 6 == 0 && !(240..360).contains(&frame) {
+                    let wait = waits[frame as usize / 6 % 4];
+                    h.fresh.gpu_sample(i64::from(frame), wait);
+                }
+            }
+            // Unknown and long gone frames never land on a neighbor.
+            h.fresh.gpu_sample(-1, 99_000);
+            h.fresh.gpu_sample(3, 99_000);
+            assert_eq!(h.fresh.gpu_ceiling(), 40);
+            assert_eq!(h.fresh.gpu_summary(), "80 samples, 0.0 to 32.0 ms");
+            gpu_waits(&mut f, &h.fresh, 40_000, 16_667);
+            for n in 0..fresh::WINDOW {
+                let (x, base) = (LEFT + n, GPU_Y + GPU_H - 1);
+                let near = [n.wrapping_sub(1), n, n + 1]
+                    .into_iter()
+                    .find(|i| i % 6 == 0 && *i < 598 && !(240..360).contains(i));
+                let Some(sample) = near else {
+                    assert_eq!(pixel(&f, x, base), WELL, "frame {n}");
+                    continue;
+                };
+                let us = u64::from(waits[sample / 6 % 4]);
+                let top = gpu_y(us, 40_000).min(base - 1);
+                assert_eq!(pixel(&f, x, base), ink, "frame {n}");
+                assert_eq!(pixel(&f, x, top), ink, "frame {n}");
+                assert_ne!(pixel(&f, x, top - 1), ink, "frame {n}");
+            }
+            // The three levels of an oscillation are far apart.
+            let level = |us| gpu_y(us, 40_000);
+            assert!(level(300) - level(16_000) >= 8 && level(16_000) - level(32_000) >= 8);
+        }
+    }
+
+    #[test]
+    fn neighboring_gpu_samples_keep_one_column_each() {
+        let mut h = Hud::default();
+        let mut f = Frame::new(Mode::Handheld);
+        for n in 0..4 {
+            show(
+                &mut h,
+                n,
+                1_000_000 + n as u64 * 100_000,
+                [0, 1000, 1000, 0, 0],
+            );
+            h.fresh
+                .gpu_sample(i64::from(n), [0, 32_000, 0, 32_000][n as usize]);
+        }
+        gpu_waits(&mut f, &h.fresh, 40_000, 16_667);
+        let y = gpu_y(32_000, 40_000);
+        let ink = Hud::STAGES[8].1;
+        let row = [1212, 1213, 1214, 1215].map(|x| pixel(&f, x, y) == ink);
+        assert_eq!(row, [false, true, false, true]);
     }
 }

@@ -2,10 +2,10 @@
 //! Only a telemetry tick or an existing UI invalidation repaints it.
 use super::*;
 use crate::hitches::{self, Mark};
-use graph::{GAPS_Y, LEFT, PIPE_Y, WELL};
+use graph::{GAPS_Y, GPU_H, GPU_Y, HEIGHT, LEFT, PIPE_Y, WELL};
 
 pub(super) struct Reading {
-    pub(super) rates: Option<[f32; 2]>,
+    pub(super) ready: bool,
     signal: Option<f32>,
 }
 
@@ -19,6 +19,13 @@ pub(super) fn title_size(title: &str) -> usize {
     }
 }
 
+/// Legend below the stack of each frame.
+const STACK: [(&str, usize, usize); 4] = [
+    ("Queue + decode", 4, 716),
+    ("Wait", 5, 862),
+    ("Render + present", 6, 922),
+    ("No split", usize::MAX, 1072),
+];
 /// Legend columns under the path bar. The names differ in length.
 const LEGEND: [usize; 9] = [0, 58, 131, 206, 275, 349, 407, 477, 570];
 
@@ -33,9 +40,7 @@ fn time(us: f64) -> String {
 impl Hud {
     pub(super) fn record_reading(&mut self, elapsed: u64) {
         let m = &self.sample;
-        let d = m.snapshot.decode;
-        let rates = (elapsed > 0 && m.snapshot.pipeline.first_present.is_some())
-            .then_some([d.received_fps as f32, d.decoded_fps as f32]);
+        let ready = elapsed > 0 && m.snapshot.pipeline.first_present.is_some();
         let signal = m
             .device
             .map(|d| d.link)
@@ -44,13 +49,13 @@ impl Hud {
         if self.history.len() == POINTS {
             self.history.pop_front();
         }
-        self.history.push_back(Reading { rates, signal });
+        self.history.push_back(Reading { ready, signal });
     }
 
     pub(super) fn live_panel(&mut self, f: &mut Frame) {
         self.header(f);
         self.intervals(f);
-        f.fill_rect([596, 281, 620, 1], RULE);
+        f.fill_rect([596, 273, 620, 1], RULE);
         self.pipeline_section(f);
         self.stream_section(f);
     }
@@ -59,16 +64,11 @@ impl Hud {
         let verdict = self.verdict();
         let accent = if verdict.ok { GREEN } else { PINK };
         let l = &mut self.labels;
-        f.fill_rect([STATUS - 16, 57, 10, 10], accent);
-        let status = [STATUS, 51, 1216 - STATUS, 24];
-        l.draw_line(
-            f,
-            status,
-            verdict.title,
-            title_size(verdict.title),
-            accent,
-            false,
-        );
+        let size = title_size(verdict.title);
+        let left = STATUS.max(1216 - l.width(f, verdict.title, size));
+        f.fill_rect([left - 16, 57, 10, 10], accent);
+        let status = [left, 51, 1216 - left, 24];
+        l.draw_line(f, status, verdict.title, size, accent, false);
         // Preserve a separate full route line for the tunnel path and RTT.
         let route = if self.usb_route {
             Some("Aria Link | Direct USB")
@@ -168,16 +168,9 @@ impl Hud {
         .enumerate()
         {
             let x = 596 + i * 159;
-            l.draw_line(f, [x, 128, 150, 18], title, 16, MUTED, false);
+            l.draw_line(f, [x, 126, 150, 18], title, 16, MUTED, false);
             let ink = if alert { PINK } else { WHITE };
-            l.draw_line(
-                f,
-                [x, 146, 154, 30],
-                &value,
-                if value.len() > 8 { 25 } else { 28 },
-                ink,
-                false,
-            );
+            l.draw_line(f, [x, 143, 154, 26], &value, 20, ink, false);
         }
 
         // Preserve the shape of normal frames even after a multi-second stall.
@@ -212,11 +205,11 @@ impl Hud {
                     cause: cause?,
                 })
             }));
-            let row = [LEFT, LEFT + fresh::WINDOW, 179, 16];
+            let row = [LEFT, LEFT + fresh::WINDOW, 171, 16];
             events::annotate(f, l, row, marks, |m| hitches::timed(m.cause, m.us));
             let span = format!("Span {:.2} s", s.span as f64 / 1e6);
-            l.draw_line(f, [LEFT, 257, 150, 18], &span, 14, MUTED, false);
-            l.draw_line(f, [1066, 257, 150, 18], "Latest", 14, MUTED, true);
+            l.draw_line(f, [LEFT, 249, 150, 18], &span, 14, MUTED, false);
+            l.draw_line(f, [1066, 249, 150, 18], "Latest", 14, MUTED, true);
         }
     }
 
@@ -246,24 +239,24 @@ impl Hud {
         ] {
             let mut left = x;
             if let Some(color) = swatch {
-                f.fill_rect([x, 294, 10, 10], color);
+                f.fill_rect([x, 286, 10, 10], color);
                 left += 16;
             }
             l.draw_line(
                 f,
-                [left, 289, width - (left - x), 19],
+                [left, 281, width - (left - x), 19],
                 title,
                 16,
                 MUTED,
                 false,
             );
             let ink = if slow && x == 789 { PINK } else { WHITE };
-            l.draw_line(f, [x, 307, 180, 31], value, 25, ink, false);
+            l.draw_line(f, [x, 299, 180, 26], value, 20, ink, false);
         }
         let [age, tail] = self.fresh.lines();
         l.draw_line(
             f,
-            [596, 340, 420, 20],
+            [596, 325, 420, 20],
             &age,
             if age.len() > 48 { 13 } else { 15 },
             MUTED,
@@ -283,39 +276,67 @@ impl Hud {
                 self.flow.requests
             )
         };
-        l.draw_line(f, [1016, 340, 200, 20], &depth, 15, MUTED, true);
+        l.draw_line(f, [1016, 325, 200, 20], &depth, 15, MUTED, true);
 
+        // The plot has its own legend directly below it. The stack is per
+        // frame and ends at the present return.
+        l.draw_line(f, [596, 415, 118, 18], "Each frame (ms)", 14, WHITE, false);
+        let shown = if self.fresh.has_unsplit() { 4 } else { 3 };
+        for (name, stage, x) in &STACK[..shown] {
+            let color = Self::STAGES.get(*stage).map_or(graph::STEADY, |s| s.1);
+            f.fill_rect([*x, 420, 8, 8], color);
+            l.draw_line(f, [x + 11, 415, 130, 18], name, 14, MUTED, false);
+        }
         // Same frames and the same x positions as the interval plot above.
         let ceiling = self.fresh.pipeline_ceiling();
-        graph::pipeline(f, &self.fresh, ceiling, self.target_fps);
+        graph::pipeline(f, &self.fresh, ceiling);
         let axis = if ceiling >= 1000 {
             format!("{}s", ceiling as f64 / 1000.)
         } else {
             ceiling.to_string()
         };
         l.draw(f, [574, PIPE_Y - 2, 36], &axis, 14, MUTED, true);
-        l.draw(f, [580, PIPE_Y + 53, 30], "0", 14, MUTED, true);
+        l.draw(f, [580, PIPE_Y + HEIGHT - 9, 30], "0", 14, MUTED, true);
 
-        // The averages double as the legend for the plot above, which ends at
-        // the present call. What follows Render is one recent sample, so say
-        // that next to the averages.
+        // Again the same frames. The renderer samples at most 10 a second, so
+        // only about one in six has a reading at 60 FPS.
+        f.fill_rect([596, 444, 8, 8], Self::STAGES[8].1);
+        let title = "GPU wait (ms), up to 10 samples a second";
+        l.draw_line(f, [607, 439, 330, 18], title, 14, WHITE, false);
+        let range = self.fresh.gpu_summary();
+        l.draw_line(f, [940, 439, 276, 18], &range, 14, MUTED, true);
+        let ceiling = self.fresh.gpu_ceiling();
+        let refresh = self.gpu_period_us;
+        graph::gpu_waits(f, &self.fresh, ceiling * 1000, refresh);
+        let axis = if ceiling >= 1000 {
+            format!("{}s", ceiling as f64 / 1000.)
+        } else {
+            ceiling.to_string()
+        };
+        l.draw(f, [574, GPU_Y - 4, 36], &axis, 14, MUTED, true);
+        if ceiling <= 50 && refresh > 0 {
+            // One display refresh, next to its dashed line.
+            let y = graph::gpu_y(refresh, ceiling * 1000) - 7;
+            let label = format!("{:.1}", refresh as f64 / 1000.);
+            l.draw(f, [574, y, 36], &label, 13, MUTED, true);
+        }
+        l.draw(f, [580, GPU_Y + GPU_H - 9, 30], "0", 14, MUTED, true);
+
+        // The bar below names its own parts. What follows Render is one
+        // recent GPU sample, so say that next to the averages. It replaces
+        // Present, because the two overlap.
         let gpu = delay.stages[9].is_some();
         let legend = match (delay.partial, delay.display.is_some()) {
-            (false, true) => "Averages + GPU sample",
-            (false, false) => "Average path",
-            (true, true) => "Partial + GPU sample",
-            (true, false) => "Available stages",
+            (false, true) => "Averages, then recent GPU sample",
+            (false, false) => "Averages",
+            (true, true) => "Partial averages, then GPU sample",
+            (true, false) => "Partial averages",
         };
-        l.draw_line(f, [596, 434, 176, 21], legend, 14, MUTED, false);
-        if gpu {
-            // The plot still has Present, which the GPU stages replace below.
-            f.fill_rect([776, 439, 8, 8], Self::STAGES[7].1);
-            l.draw_line(f, [787, 434, 98, 21], "Present above", 13, MUTED, false);
-        }
-        l.draw_line(f, [886, 434, 330, 21], &tail, 15, MUTED, true);
+        l.draw_line(f, [596, 511, 280, 19], legend, 14, WHITE, false);
+        l.draw_line(f, [886, 511, 330, 20], &tail, 15, MUTED, true);
         let total = delay.stages.iter().flatten().sum::<f64>();
         if total == 0. {
-            f.fill_rect([596, 457, 620, 8], RULE);
+            f.fill_rect([596, 535, 620, 8], RULE);
         }
         let (mut edge, mut sum) = (596, 0.);
         let end = if gpu { 8..10 } else { 7..8 };
@@ -324,25 +345,23 @@ impl Hud {
             if let Some(cost) = cost.filter(|&v| v > 0.) {
                 sum += cost;
                 let end = 596 + (620. * sum / total).round() as usize;
-                f.fill_rect([edge, 457, end - edge, 8], color);
+                f.fill_rect([edge, 535, end - edge, 8], color);
                 edge = end;
             }
             let x = 596 + LEGEND[column];
-            f.fill_rect([x, 477, 8, 8], if cost.is_some() { color } else { RULE });
-            l.draw_line(f, [x + 11, 472, 80, 19], name, 14, MUTED, false);
+            f.fill_rect([x, 554, 8, 8], if cost.is_some() { color } else { RULE });
+            l.draw_line(f, [x + 11, 549, 80, 18], name, 14, MUTED, false);
             let value = cost.map_or_else(|| "–".into(), |v| format!("{v:.1}"));
             let ink = if column == 7 && slow { PINK } else { WHITE };
-            l.draw_line(f, [x + 11, 491, 60, 21], &value, 17, ink, false);
+            l.draw_line(f, [x + 11, 565, 60, 21], &value, 17, ink, false);
         }
     }
 
     fn stream_section(&mut self, f: &mut Frame) {
-        // Leave room for the developer sampler without displacing loss data.
-        let offset = if self.cpu_line.is_some() { 12 } else { 0 };
-        f.fill_rect([596, 521 - offset / 2, 620, 1], RULE);
+        f.fill_rect([596, 591, 620, 1], RULE);
         let m = &self.sample;
         let s = &m.snapshot;
-        let ready = self.history.back().is_some_and(|r| r.rates.is_some());
+        let ready = self.history.back().is_some_and(|r| r.ready);
         let value = |v: f64| {
             if ready {
                 format!("{v:.1}")
@@ -369,67 +388,26 @@ impl Hud {
         let missing = video.is_some_and(|[missing, _, _]| missing > 0);
         let ink = if missing { PINK } else { WHITE };
         let l = &mut self.labels;
-        for (i, (title, number, color)) in [
-            ("FPS shown", value(s.render.rendered_fps), WHITE),
-            ("Bitrate (Mbps)", value(s.decode.video_mbps), WHITE),
-            (loss.0, loss.1, ink),
-            ("Stream ping", rtt_label(transport_rtt(m)), WHITE),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = 596 + i * 159;
-            l.draw_line(f, [x, 528 - offset / 2, 150, 18], title, 15, MUTED, false);
-            l.draw_line(f, [x, 545 - offset / 2, 150, 24], &number, 21, color, false);
-        }
-
-        // Zero to just over the target, so a dip has a readable depth.
-        let rates = [LEFT, 599 - offset, 434, 56];
-        f.fill_rect(rates, WELL);
-        for (level, text) in [
-            (1., self.target_fps.to_string()),
-            (0.5, String::new()),
-            (0., "0".into()),
+        // Numbers only. The frametime plot already shows every rate dip.
+        let fps = |v| format!("{} FPS", value(v));
+        let mbps = format!("{} Mbps", value(s.decode.video_mbps));
+        for (x, y, title, number, color) in [
+            (596, 600, "Shown", fps(s.render.rendered_fps), WHITE),
+            (748, 600, "Bitrate", mbps, WHITE),
+            (904, 600, loss.0, loss.1, ink),
+            (1070, 600, "Ping", rtt_label(transport_rtt(m)), WHITE),
+            (596, 623, "Received", fps(s.decode.received_fps), WHITE),
+            (748, 623, "Decoded", fps(s.decode.decoded_fps), WHITE),
         ] {
-            let y = graph::strip_y(rates, level) as usize;
-            f.fill_rect([LEFT, y, 434, 1], RULE);
-            l.draw(f, [580, y - 7, 30], &text, 14, MUTED, true);
-        }
-        for (rate, x, title, number, color) in [
-            (0, 596, "Received", s.decode.received_fps, BLUE),
-            (1, 776, "Decoded", s.decode.decoded_fps, GREEN),
-        ] {
-            f.fill_rect([x, 581 - offset, 8, 8], color);
-            let text = format!("{title} {} FPS", value(number));
-            l.draw_line(f, [x + 13, 575 - offset, 157, 21], &text, 15, WHITE, false);
-            let fps = self.target_fps;
-            let levels = self
-                .history
-                .iter()
-                .map(|p| p.rates.map(|r| r[rate] / fps as f32));
-            // Decoded normally sits on top of Received. Keep a blue rim.
-            let radius = if rate == 0 { 2.7 } else { 1. };
-            graph::strip(f, rates, radius, color, levels);
+            l.draw_line(f, [x, y, 146, 20], title, 15, MUTED, false);
+            let left = x + l.width(f, title, 15) + 5;
+            l.draw_line(f, [left, y, 110, 20], &number, 15, color, false);
         }
         let link = m.device.map_or(Link::Unknown, |dev| dev.link);
         if !self.usb_route && matches!(link, Link::Wifi(_)) {
-            l.draw_line(
-                f,
-                [1070, 575 - offset, 95, 21],
-                "Wi-Fi signal",
-                15,
-                WHITE,
-                false,
-            );
-            l.draw_line(
-                f,
-                [1166, 575 - offset, 50, 21],
-                &link.label(),
-                15,
-                WHITE,
-                true,
-            );
-            let bounds = [1070, 599 - offset, 146, 56];
+            l.draw_line(f, [1070, 623, 95, 20], "Wi-Fi signal", 15, MUTED, false);
+            l.draw_line(f, [1166, 623, 50, 20], &link.label(), 15, WHITE, true);
+            let bounds = [1070, 648, 146, 30];
             f.fill_rect(bounds, WELL);
             graph::strip(
                 f,
@@ -446,20 +424,13 @@ impl Hud {
             } else {
                 "–"
             };
-            l.draw_line(
-                f,
-                [1070, 575 - offset, 146, 21],
-                "Connection",
-                15,
-                MUTED,
-                false,
-            );
-            l.draw_line(f, [1070, 611 - offset, 146, 25], kind, 20, WHITE, false);
+            l.draw_line(f, [1070, 623, 146, 20], "Connection", 15, MUTED, false);
+            l.draw_line(f, [1070, 647, 146, 25], kind, 20, WHITE, false);
         }
         if self.loss.available() {
             l.draw_line(
                 f,
-                [596, 662 - offset, 620, 18],
+                [596, 645, 470, 18],
                 &self.loss.summary(),
                 14,
                 MUTED,
@@ -467,7 +438,7 @@ impl Hud {
             );
         }
         if let Some(line) = &self.cpu_line {
-            l.draw_line(f, [596, 666, 620, 17], line, 14, WHITE, false);
+            l.draw_line(f, [596, 663, 470, 18], line, 14, WHITE, false);
         }
     }
 }

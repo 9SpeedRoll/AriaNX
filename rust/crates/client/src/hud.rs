@@ -673,6 +673,7 @@ impl Hud {
             // A rejected mark must not erase a valid one from this refresh.
             if let Some(gpu) = self.gpu_clock.and_then(|clock| clock.time(row)) {
                 self.gpu_latest = Some(gpu);
+                self.fresh.gpu_sample(row[1], gpu.wait_us);
             }
         }
     }
@@ -780,7 +781,7 @@ mod tests {
                 assert!(hud.update(mode, &overlay, 0));
                 hud.draw(Some(&mut frame));
                 let w = mode.dimensions().0;
-                let row = w * (461 * w / 1280);
+                let row = w * (538 * w / 1280);
                 let bar =
                     &frame.rgba().as_chunks::<4>().0[row + 596 * w / 1280..row + 1216 * w / 1280];
                 // No GPU sample here, so the bar ends with the present call.
@@ -898,12 +899,12 @@ mod tests {
                         .any(|p| p[1] > 100)
                 })
             };
-            assert!(has_ink(580, 363, 30, 14));
-            assert!(has_ink(580, 418, 30, 14));
-            assert!(has_ink(596, 307, 180, 25));
-            assert!(has_ink(990, 307, 180, 25));
-            assert!(!has_ink(616, 367, 300, 58));
-            assert!(has_ink(976, 380, 240, 20));
+            assert!(has_ink(580, 347, 30, 14));
+            assert!(has_ink(580, 400, 30, 14));
+            assert!(has_ink(596, 299, 180, 22));
+            assert!(has_ink(990, 299, 180, 22));
+            assert!(!has_ink(616, 351, 300, 56));
+            assert!(has_ink(976, 364, 240, 20));
             assert!(!hud.update(mode, &overlay, 0));
         }
     }
@@ -1734,16 +1735,12 @@ mod tests {
                 assert!(hud.update(mode, &overlay, 0));
                 hud.draw(Some(&mut frame)).unwrap();
                 let wifi = !usb && matches!(link, Link::Wifi(_));
-                assert_eq!(contains(&frame, 1070, 599, 146, 56, graph::WELL), wifi);
-                assert_eq!(contains(&frame, 616, 599, 434, 56, BLUE), tick > 0);
-                if tick >= 2 {
-                    assert!(contains(&frame, 616, 599, 434, 56, GREEN));
-                }
+                assert_eq!(contains(&frame, 1070, 648, 146, 30, graph::WELL), wifi);
                 if tick == 4 {
                     // A real zero stays on the baseline. Do not connect
                     // across the two ticks spent on USB and Ethernet.
-                    assert!(contains(&frame, 1190, 647, 10, 7, Hud::STAGES[2].1));
-                    assert!(!contains(&frame, 1199, 615, 8, 29, Hud::STAGES[2].1));
+                    assert!(contains(&frame, 1190, 670, 10, 7, Hud::STAGES[2].1));
+                    assert!(!contains(&frame, 1199, 649, 8, 20, Hud::STAGES[2].1));
                 }
             }
         }
@@ -1821,7 +1818,7 @@ mod tests {
             let width = mode.dimensions().0;
             assert!(hud.update(mode, &overlay, 0));
             hud.draw(Some(&mut frame));
-            let plot = (640 * width / 1280 * width + 1100 * width / 1280) * 4;
+            let plot = (660 * width / 1280 * width + 1100 * width / 1280) * 4;
             assert_ne!(frame.rgba()[plot..plot + 4], [20, 19, 32, 255]);
             let save = |which: &str, frame: &Frame| {
                 if let Some(path) = std::env::var_os("ARIANX_UI_REVIEW") {
