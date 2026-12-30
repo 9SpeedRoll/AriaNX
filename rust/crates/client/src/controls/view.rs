@@ -63,9 +63,6 @@ fn tab_title(page: Page) -> &'static str {
 /// is nothing to tell apart, and the line would only take room from the rows.
 fn scope(page: Page, focus: Option<Action>, profile: &Profile, switch: bool) -> String {
     use Action::*;
-    if focus == Some(MotionSpacing) {
-        return "This stream only · Steadier motion may add input delay".into();
-    }
     if profile.id.is_empty()
         || matches!(
             page,
@@ -750,6 +747,20 @@ pub(super) fn edit(initial: Option<&str>) -> Edit {
 #[cfg(test)]
 mod scope_tests {
     use super::*;
+
+    #[test]
+    fn highlighting_even_frame_spacing_keeps_the_normal_menu_note() {
+        for page in [Page::Options, Page::Performance] {
+            let mut profile = Profile::default();
+            for id in ["", "mobile"] {
+                profile.id = id.into();
+                assert_eq!(
+                    scope(page, Some(Action::MotionSpacing), &profile, true),
+                    scope(page, None, &profile, true)
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_menu_says_where_a_change_is_saved() {
