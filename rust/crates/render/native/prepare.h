@@ -63,10 +63,10 @@ static bool can_update(const Video *v) {
            v->acquired < 0 && !v->deferred_wait;
 }
 
-static void finish_target(Video *v, int slot, bool hardware, bool updated) {
+static void finish_target(Video *v, int slot, bool reusable, bool updated) {
     v->acquired = -1;
     v->shown = slot;
-    v->seeded = hardware && v->in_place;
+    v->seeded = reusable && v->in_place;
     if (updated) ++v->in_place_writes;
 }
 

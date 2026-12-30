@@ -18,6 +18,7 @@ static void ar_video_ownership_fault(unsigned reason, const void *object) {
 #endif
 #include "ownership.h"
 #include "gpu_trace.h"
+#include "coverage.h"
 
 enum { DkResult_Success = 0, REPORTS = 5 };
 typedef uint64_t Counter;
@@ -312,6 +313,23 @@ static void drain_trace(void) {
     puts("trace owner, held image, fresh/refill, timeout, reuse, overflow and restart OK");
 }
 
+static void coverage_test(void) {
+    assert(clear_pass(false, false) && clear_pass(false, true));
+    assert(clear_pass(true, false) && !clear_pass(true, true));
+    const VideoCoverage fit = {{0, 60.25f, 1280, 599.5f}, {0, 60, 1280, 600}};
+    const float full[] = {0, 0, 1280, 720};
+    const uint32_t clip[] = {0, 0, 1280, 720};
+    assert(same_coverage(&fit, fit.viewport, fit.scissor));
+    assert(!same_coverage(&fit, full, fit.scissor));
+    assert(!same_coverage(&fit, fit.viewport, clip));
+    assert(video_covers_overlay(full, clip, 0, 0, 1280, 720));
+    assert(video_covers_overlay(fit.viewport, fit.scissor, 0, 61, 1280, 598));
+    assert(!video_covers_overlay(fit.viewport, fit.scissor, 0, 60, 1280, 599));
+    assert(!video_covers_overlay(fit.viewport, fit.scissor, 0, 61, 1280, 599));
+    assert(!video_covers_overlay(full, fit.scissor, 0, 0, 1280, 720));
+    assert(!video_covers_overlay(full, clip, 1, 1, UINT32_MAX, 1));
+}
+
 static void in_place_test(void) {
     for (unsigned count = 2; count <= 3; ++count) {
         Video v = {.images = count, .acquired = -1, .shown = -1};
@@ -349,6 +367,7 @@ int main(void) {
     incorrect_ownership();
 #endif
     delayed_release();
+    coverage_test();
     in_place_test();
     // Smooth and mixed rates may only retire, even if a draw will be held.
     Video paced = {.images = 2};

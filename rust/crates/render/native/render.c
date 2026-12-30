@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "storage.h"
+#include "coverage.h"
 
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -186,6 +187,7 @@ typedef struct {
     DkShader shaders[SHADER_COUNT];
     Submission slots[SLOTS], *work;
     bool in_place, seeded;
+    VideoCoverage coverage;
     uint64_t in_place_writes;
     bool overlap_unavailable;
     bool deferred_wait;
@@ -488,13 +490,13 @@ static bool prepare_post(Video *v, const FramePlan *frame, unsigned *skip) {
     return true;
 }
 
-static void bind_target(DkCmdBuf cmd, Surface *target, const Draw *screen_rect) {
+static void bind_target(DkCmdBuf cmd, Surface *target, const Draw *screen_rect, bool clear) {
     dkCmdBufBindRenderTarget(cmd, &target->view, NULL);
     DkViewport screen = {0, 0, target->rect.width, target->rect.height, 0, 1};
     DkScissor full = {0, 0, target->rect.width, target->rect.height};
     dkCmdBufSetViewports(cmd, 0, &screen, 1);
     dkCmdBufSetScissors(cmd, 0, &full, 1);
-    dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0, 0, 0, 1);
+    if (clear) dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0, 0, 0, 1);
     if (screen_rect) {
         const float *v = screen_rect->viewport;
         const uint32_t *s = screen_rect->scissor;
@@ -533,7 +535,7 @@ static void draw_gutters(DkCmdBuf cmd, const Dashboard *d, const uint32_t clip[4
     dkCmdBufBindColorState(cmd, &color);
 }
 
-static void draw(Video *v, const FramePlan *frame, int slot) {
+static void draw(Video *v, const FramePlan *frame, int slot, bool update) {
     Submission *work = v->work;
     DkCmdBuf cmd = work->cmd;
     unsigned skip = POST_COUNT + 1;
@@ -582,7 +584,7 @@ static void draw(Video *v, const FramePlan *frame, int slot) {
         const Pass *pass = &frame->passes[i == skip ? i + 1 : i];
         bool screen = !filtered || !pass->width || i == POST_COUNT;
         Surface *target = screen ? &v->target[slot] : &v->work->post[i];
-        bind_target(cmd, target, screen ? &frame->direct : NULL);
+        bind_target(cmd, target, screen ? &frame->direct : NULL, clear_pass(screen, update));
         unsigned shader = filtered ? pass->shader : DECODE;
         const DkShader *shaders[] = {&v->shaders[0], &v->shaders[shader]};
         dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
@@ -779,14 +781,22 @@ static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *co
     // Only imported video can reuse the last queued target. CPU uploads,
     // recovery UI and the first frame after a menu always acquire normally.
     const bool hardware = v->work->source != NULL;
-    const bool update = hardware && can_update(v);
+    const DkImageRect *dst = &v->destination;
+    // Dashboard gutters blend over black. Also avoid accumulating alpha in
+    // letterbox bars when the next draw cannot repaint the entire overlay.
+    const bool reusable = hardware && p && v->in_place &&
+        (!v->overlay || (!v->overlay->dashboard[0] &&
+         video_covers_overlay(p->direct.viewport, p->direct.scissor,
+                              dst->x, dst->y, dst->width, dst->height)));
+    const bool update = reusable && can_update(v) &&
+        same_coverage(&v->coverage, p->direct.viewport, p->direct.scissor);
     if (!update && !acquire(v, false)) return 0;
     // Acquire waits for the display pipeline when every image is in use.
     if (stale && stale(context)) return 2;
     int slot = update ? v->shown : v->acquired;
     Submission *work = v->work;
-    if (p) draw(v, p, slot);
-    else bind_target(work->cmd, &v->target[slot], NULL);
+    if (p) draw(v, p, slot, update);
+    else bind_target(work->cmd, &v->target[slot], NULL, true);
     composite(v, &v->target[slot]);
     CAPTURE_OWNER(work);
     wait_reserved_image(v);
@@ -810,7 +820,11 @@ static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *co
         dkQueuePresentImage(v->queue, v->swapchain, slot);
     }
     atomic_store_explicit(&gpu_wait, 0, memory_order_relaxed);
-    finish_target(v, slot, hardware, update);
+    if (reusable && !update) {
+        memcpy(v->coverage.viewport, p->direct.viewport, sizeof(v->coverage.viewport));
+        memcpy(v->coverage.scissor, p->direct.scissor, sizeof(v->coverage.scissor));
+    }
+    finish_target(v, slot, reusable, update);
     const uint64_t done = armGetSystemTick();
     v->timings.present_ns = armTicksToNs(done - present);
     gpu_trace_submit(&v->trace, &work->trace, tag, v->last, slot, start, end, present, done);
