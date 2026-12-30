@@ -55,6 +55,10 @@ pub struct GlobalSettings {
     /// Allow Switch to skip a decoded frame to catch up after sustained display backlog.
     #[serde(rename = "rust_auto_display_queue_recovery")]
     pub auto_display_queue_recovery: bool,
+    /// Align Switch pacing with the display's VSync. Device-wide, so stream
+    /// profiles cannot override it.
+    #[serde(rename = "rust_vsync_aligned_pacing")]
+    pub vsync_aligned_pacing: bool,
     pub stream_encryption: bool,
     pub click_by_tap: bool,
     pub wireguard_enabled: bool,
@@ -118,6 +122,7 @@ impl Default for GlobalSettings {
             disable_triple_buffer: false,
             early_image_acquisition: true,
             auto_display_queue_recovery: true,
+            vsync_aligned_pacing: true,
             stream_encryption: false,
             click_by_tap: false,
             wireguard_enabled: false,

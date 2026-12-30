@@ -612,3 +612,37 @@ fn pan_steps_do_not_drift_and_stop_at_the_crop() {
     assert_eq!(format!("{:.2}", still.pan_x), "0.00");
     assert_eq!(format!("{:.2}", start.with_pan(true, -0.004).pan_y), "0.00");
 }
+
+#[test]
+fn vsync_aligned_pacing_defaults_on_and_patches_only_its_own_key() {
+    const KEY: &str = "rust_vsync_aligned_pacing";
+    assert!(Settings::default().global.vsync_aligned_pacing);
+    let dir = std::env::temp_dir().join(format!("artemis-vsync-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("settings.json");
+    // An older file has no key. An unknown one has to survive.
+    let older = json!({"settings": {"low_latency_frame_pacing": true, "future": 7}});
+    fs::write(&path, older.to_string()).unwrap();
+    let mut settings = Settings::load(&dir).unwrap();
+    assert!(settings.global.vsync_aligned_pacing);
+    settings.save(&dir).unwrap();
+    // A pending edit in memory must not reach the file.
+    settings.stream.bitrate_kbps += 1;
+    for enabled in [false, true] {
+        let mut expected: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        settings.save_vsync_aligned_pacing(&dir, enabled).unwrap();
+        assert_eq!(settings.global.vsync_aligned_pacing, enabled);
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        expected["settings"][KEY] = json!(enabled);
+        assert_eq!(saved, expected);
+        let loaded = Settings::load(&dir).unwrap();
+        assert_eq!(loaded.global.vsync_aligned_pacing, enabled);
+        assert!(loaded.snapshot().to_json().get(KEY).is_none());
+        loaded.save(&dir).unwrap();
+        assert_eq!(
+            Settings::load(&dir).unwrap().global.vsync_aligned_pacing,
+            enabled
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
