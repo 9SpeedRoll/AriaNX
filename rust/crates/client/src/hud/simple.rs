@@ -7,8 +7,10 @@ use graph::WELL;
 
 /// 30 seconds of telemetry ticks.
 const TICKS: usize = 120;
-/// Pictures normally start drawing well within one 60 Hz refresh.
-const SLOW_DISPLAY_US: u32 = 25_000;
+// Half and one-and-a-half Switch display refreshes. A 30 fps stream
+// still uses a 60 Hz display. These labels never authorize a frame skip.
+const ELEVATED_GPU_WAIT_US: u32 = 1_000_000 / (2 * 60);
+const HIGH_GPU_WAIT_US: u32 = 3_000_000 / (2 * 60);
 
 #[derive(Default)]
 pub(super) struct Recent {
@@ -127,9 +129,16 @@ impl Hud {
         }
     }
 
+    fn gpu_wait_warning(&self) -> Option<&'static str> {
+        match self.gpu_recent?.wait_us {
+            HIGH_GPU_WAIT_US.. => Some("High GPU wait"),
+            ELEVATED_GPU_WAIT_US.. => Some("Elevated GPU wait"),
+            _ => None,
+        }
+    }
+
     pub(super) fn display_slow(&self) -> bool {
-        self.gpu_recent
-            .is_some_and(|gpu| gpu.wait_us >= SLOW_DISPLAY_US)
+        self.gpu_wait_warning().is_some()
     }
 
     fn weak_wifi(&self) -> bool {
@@ -177,8 +186,8 @@ impl Hud {
         if self.network_status().1 == PINK {
             return bad("Unsteady network", network);
         }
-        if self.display_slow() {
-            return bad("High display delay", "Frames are waiting for the screen");
+        if let Some(title) = self.gpu_wait_warning() {
+            return bad(title, "Frames are waiting for the GPU to start drawing");
         }
         match self.pressure() {
             Some("Slow decode") => return bad("Slow decoding", "Lower the resolution or bitrate"),
@@ -480,7 +489,8 @@ mod tests {
                 "Waiting for video",
                 "Losing video",
                 "Unsteady network",
-                "High display delay",
+                "Elevated GPU wait",
+                "High GPU wait",
                 "Slow decoding",
                 "Slow drawing",
                 "Video arriving late",
@@ -499,6 +509,7 @@ mod tests {
                 "Weak Wi-Fi signal here, move closer to the router",
                 "Check both connections or lower the bitrate",
                 "Turn off upscaling and sharpening",
+                "Frames are waiting for the GPU to start drawing",
                 "118 of 120 FPS, may be a still screen",
             ] {
                 assert!(fits(mode, 620, advice, 20), "{advice}");
@@ -595,13 +606,35 @@ mod tests {
     }
 
     #[test]
+    fn gpu_wait_warning_tracks_the_display_even_after_a_hitch() {
+        let mut hud = playing(60);
+        hud.loss.observe(1000, [0, 0, 1000, 0, 1, 1000, 1]);
+        assert_eq!(hud.verdict().title, "Running well now");
+        for wait in [8_333, 11_500, 16_667, 24_999] {
+            hud.gpu_recent = sampled(wait, 900);
+            assert_eq!(hud.verdict().title, "Elevated GPU wait");
+            assert!(!hud.badge_reading().ok);
+            assert!(hud.display_slow());
+        }
+        for wait in [25_000, 32_000] {
+            hud.gpu_recent = sampled(wait, 900);
+            assert_eq!(hud.verdict().title, "High GPU wait");
+        }
+        for reading in [sampled(8_332, 900), sampled(340, 900), None] {
+            hud.gpu_recent = reading;
+            assert_eq!(hud.verdict().title, "Running well now");
+            assert!(!hud.display_slow());
+        }
+    }
+
+    #[test]
     fn verdict_blames_this_end_only_for_a_weak_signal() {
         let mut hud = playing(30);
         assert_eq!(hud.verdict().title, "Running smoothly");
         hud.gpu_recent = sampled(24_999, 900);
-        assert!(hud.verdict().ok);
+        assert_eq!(hud.verdict().title, "Elevated GPU wait");
         hud.gpu_recent = sampled(25_000, 900);
-        assert_eq!(hud.verdict().title, "High display delay");
+        assert_eq!(hud.verdict().title, "High GPU wait");
 
         // Repaired packets are a network warning, not lost video.
         hud.loss.observe(750, [0, 0, 200, 20, 0, 200, 20]);
