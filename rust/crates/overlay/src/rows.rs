@@ -649,7 +649,7 @@ impl Overlay {
 
     #[cfg(feature = "switch-renderer-restart")]
     fn renderer_rows(&self) -> impl Iterator<Item = Row> {
-        (self.renderer_tests && self.renderer_request.is_none()
+        (self.renderer_tests
             && !self.comparison_status.running()
             && !matches!(
                 self.comparison_status,

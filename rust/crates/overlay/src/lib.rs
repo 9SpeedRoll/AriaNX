@@ -983,8 +983,15 @@ impl Overlay {
             ComparePacing => return self.close(Effect::ComparePacing),
             #[cfg(feature = "switch-renderer-restart")]
             RestartRenderer | RedrawRetained | SkipNextFrame => {
-                self.renderer_request = Some((a, std::time::Instant::now()));
-                return self.close(Effect::Dismiss);
+                // Keep one pending intervention at most. A stalled stream must
+                // never replay a backlog of skips when pictures resume.
+                if a == RestartRenderer {
+                    self.renderer_request = Some((a, std::time::Instant::now()));
+                    return self.close(Effect::Dismiss);
+                }
+                self.renderer_request
+                    .get_or_insert_with(|| (a, std::time::Instant::now()));
+                return vec![];
             }
             DrainTest | RecoveryTest | BacklogProbe | BacklogSearch => {
                 let (index, effect) = match a {

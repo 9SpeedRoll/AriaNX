@@ -48,6 +48,39 @@ impl Rig {
     }
 }
 
+#[cfg(feature = "switch-renderer-restart")]
+#[test]
+fn one_shot_frame_controls_keep_focus_and_require_a_new_press() {
+    for performance in [true, false] {
+        let mut settings = Settings::default();
+        settings.global.show_performance_tab = performance;
+        let mut r = Rig::new(settings);
+        r.menu.offer_renderer_restart();
+        r.open();
+        let page = if performance { Page::Performance } else { Page::Options };
+        r.menu.model.select_tab(page);
+        for action in [Action::RedrawRetained, Action::SkipNextFrame] {
+            r.focus(action);
+            for _ in 0..3 {
+                r.frame([A]);
+                assert_eq!(r.menu.model.page(), page);
+                assert_eq!(r.menu.model.focused(), Some(action));
+                // The open menu keeps HID. A pending action must not hide the rows.
+                assert_eq!(r.menu.take_renderer_request(false), Some(action));
+                r.now += 600;
+                r.frame([A]);
+                r.frame([]);
+                assert_eq!(r.menu.take_renderer_request(false), None);
+                assert_eq!(r.menu.model.focused(), Some(action));
+            }
+        }
+        r.press(A);
+        r.press(B);
+        assert!(!r.menu.visible());
+        assert_eq!(r.menu.take_renderer_request(true), None);
+    }
+}
+
 fn directions() -> [(Pad, Pad); 2] {
     let stick = |x| Pad {
         left: [x, 0.],

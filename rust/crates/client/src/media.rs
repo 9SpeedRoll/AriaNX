@@ -484,14 +484,16 @@ impl Video {
             }
             self.awaiting_fresh = false;
         }
-        // Consume on the first candidate only. Do not let closing the menu
-        // repaint the retained picture ahead of a requested intervention.
+        // Wait for a fresh candidate. Only restart closes the menu, so keep
+        // processing menu repaints while a frame action waits for video.
         #[cfg(feature = "switch-renderer-restart")]
         let (manual, manual_redraw, manual_skip) = {
             use artemis_overlay::Action;
-            if next.is_none() && menu.overlay().renderer_request.is_some_and(|(_, at)| {
-                at.elapsed() <= Duration::from_millis(500)
-            }) {
+            let waiting = next.is_none() && menu.overlay().renderer_request.is_some_and(|(action, at)| {
+                (action == Action::RestartRenderer || menu.visible())
+                    && at.elapsed() <= Duration::from_millis(500)
+            });
+            if waiting && !menu.visible() {
                 return Ok(Progress::Waiting);
             }
             let valid = menu.overlay().renderer_request.is_some() && !drain && !in_place && next.as_ref().is_some_and(|fresh| {
@@ -500,10 +502,14 @@ impl Video {
                     && matches!(&self.display, Some((_, size, current)) if *current == output
                         && *size == Size::new(fresh.frame.width() as i32, fresh.frame.height() as i32))
             });
-            let request = menu.take_renderer_request(input_lent || !valid).filter(|_| valid);
+            let request = if waiting {
+                None
+            } else {
+                menu.take_renderer_request(input_lent || !valid).filter(|_| valid)
+            };
             (
                 request == Some(Action::RestartRenderer) && input_lent,
-                request == Some(Action::RedrawRetained) && input_lent,
+                request == Some(Action::RedrawRetained),
                 request == Some(Action::SkipNextFrame),
             )
         };

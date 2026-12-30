@@ -1435,25 +1435,22 @@ fn renderer_restart_preserves_manual_benchmark_and_marks_same_size_reopen() {
     r.activate(Action::RestartRenderer);
     assert!(!r.menu.visible());
     assert!(r.menu.passive_recording());
+    assert_eq!(r.menu.take_renderer_request(false), None);
     assert_eq!(r.menu.take_renderer_request(true), Some(Action::RestartRenderer));
     assert!(r.menu.take_renderer_request(true).is_none());
+    r.menu.model.show(Page::Quick);
+    r.menu.model.select_tab(Page::Performance);
     for (action, label, frame) in [
         (Action::RedrawRetained, "redraw", 12),
         (Action::SkipNextFrame, "skip", 13),
     ] {
-        r.menu.model.show(Page::Quick);
-        r.menu.model.select_tab(Page::Performance);
         r.activate(action);
-        assert!(!r.menu.visible() && r.menu.passive_recording());
-        if action == Action::RedrawRetained {
-            assert_eq!(r.menu.take_renderer_request(false), None);
-        }
-        assert_eq!(r.menu.take_renderer_request(action == Action::RedrawRetained), Some(action));
+        assert!(r.menu.visible() && r.menu.passive_recording());
+        assert_eq!(r.menu.model.focused(), Some(action));
+        assert_eq!(r.menu.take_renderer_request(false), Some(action));
         assert_eq!(r.menu.take_renderer_request(true), None);
         r.menu.capture_intervention(label, frame, frame as u64 * 1000);
     }
-    r.menu.model.show(Page::Quick);
-    r.menu.model.select_tab(Page::Performance);
     r.activate(Action::SkipNextFrame);
     r.menu.model.renderer_request.as_mut().unwrap().1 -= Duration::from_secs(1);
     assert_eq!(r.menu.take_renderer_request(true), None);

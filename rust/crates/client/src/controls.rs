@@ -258,19 +258,24 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     #[cfg(all(feature = "switch-renderer-restart", any(test, target_os = "horizon")))]
     pub(crate) fn take_renderer_request(&mut self, input_lent: bool) -> Option<artemis_overlay::Action> {
         let (action, requested) = self.model.renderer_request?;
-        // Closing the overlay waits for neutral buttons before lending HID.
-        // Keep rendering normally until the independent input lane is ready.
-        if !input_lent && action != artemis_overlay::Action::SkipNextFrame
-            && requested.elapsed() <= std::time::Duration::from_millis(500)
-        {
+        let restart = action == Action::RestartRenderer;
+        let fresh = requested.elapsed() <= std::time::Duration::from_millis(500);
+        // Only a restart closes the menu and waits for gameplay to reclaim HID.
+        // Frame actions run with the menu in control and expire on dismissal.
+        if restart && !input_lent && fresh {
             return None;
         }
         self.model.renderer_request = None;
-        (self.model.renderer_tests
-            && !self.visible()
+        let active = if restart {
+            !self.visible()
+        } else {
+            matches!(self.model.page(), Page::Performance | Page::Options)
+        };
+        (fresh
+            && active
+            && self.model.renderer_tests
             && self.comparison.is_none()
-            && self.pending_search.is_none()
-            && requested.elapsed() <= std::time::Duration::from_millis(500))
+            && self.pending_search.is_none())
             .then_some(action)
     }
 
