@@ -620,6 +620,32 @@ fn options_gate_platform_controls_and_skip_conflicting_system_binding() {
 }
 
 #[test]
+fn performance_without_developer_options_keeps_benchmarks_and_rejects_debug_actions() {
+    let mut s = Settings::default();
+    s.global.show_performance_tab = true;
+    s.global.write_log = true;
+    s.stream.fps = 60;
+    let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
+    m.caps.benchmark_export = true;
+    m.select_tab(Page::Performance);
+    for a in [StartBenchmark, ComparePacing, Results, ShowFps] {
+        assert!(actions(&m).contains(&a));
+    }
+    for a in [
+        Logs,
+        Debug,
+        DrainTest,
+        RecoveryTest,
+        BacklogProbe,
+        BacklogSearch,
+    ] {
+        assert!(!actions(&m).contains(&a));
+        assert!(m.activate(a).is_empty());
+    }
+    assert!(!m.live().logs && !m.live().debug);
+}
+
+#[test]
 fn diagnostics_require_video_export_a_capable_frontend_and_60_fps() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
@@ -771,7 +797,10 @@ fn displayed_rows_keep_focus_when_actions_change() {
 
 #[test]
 fn performance_skips_read_only_rows_and_gates_benchmark_export() {
-    let mut m = menu();
+    let mut s = Settings::default();
+    s.global.show_performance_tab = true;
+    s.global.show_developer_options = true;
+    let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
     m.caps.benchmark_export = true;
     m.select_tab(Page::Performance);
     assert_eq!(m.focused(), Some(StartBenchmark));

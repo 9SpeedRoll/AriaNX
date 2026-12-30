@@ -4,9 +4,12 @@ use artemis_pad::{Finger, Peripherals, Sample};
 use artemis_stream::{Controller, TouchPhase};
 use std::{cell::RefCell, rc::Rc};
 
+mod timing;
+
 #[derive(Default)]
 struct Devices {
     pads: Vec<Sample>,
+    history: Vec<Pad>,
     raw: Peripherals,
     motors: Vec<Motors>,
 }
@@ -15,6 +18,12 @@ struct Devices {
 struct Fake(Rc<RefCell<Devices>>);
 
 impl Backend for Fake {
+    fn previous_pad(&self, device: u32, index: u32) -> Option<Pad> {
+        if device != 1 {
+            return None;
+        }
+        self.0.borrow().history.get(index as usize).copied()
+    }
     fn sample(&mut self, out: &mut [Sample; MAX_CONTROLLERS]) -> usize {
         let d = self.0.borrow();
         out[..d.pads.len()].copy_from_slice(&d.pads);
@@ -60,6 +69,188 @@ impl Fake {
 }
 
 const SCREEN: Size = Size::new(1280, 720);
+
+fn states(input: &mut PlayingInput<Fake>, ms: u64) -> Vec<Controller> {
+    forward_at(input, 0, ms)
+        .0
+        .into_iter()
+        .filter_map(|event| {
+            if let Input::Controller(c) = event {
+                Some(c)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn hold_then_tap_is_a_release_and_new_press_in_the_same_poll() {
+    use Button::*;
+    for key in [
+        Y, A, B, X, Up, Down, Left, Right, Lb, Rb, Lt, Rt, Lsb, Rsb, Start, Back,
+    ] {
+        let d = Fake::default();
+        let s = Settings::default();
+        let mut input = d.session(&s, &s.stream);
+        d.players(&[[key].into()]);
+        input.sample(0);
+        let held = states(&mut input, 0).pop().unwrap();
+        assert!(held.buttons != 0 || held.triggers != [0; 2]);
+        input.sample(1000);
+        assert!(states(&mut input, 1000).is_empty());
+        // Release at 1005, re-press at 1010. No waiting for a later poll.
+        d.0.borrow_mut().history = vec![Pad::default()];
+        input.sample(1012);
+        let tap = states(&mut input, 1012);
+        assert_eq!(tap.len(), 2, "{key:?}");
+        assert_eq!((tap[0].buttons, tap[0].triggers), (0, [0; 2]));
+        assert_eq!(tap[1], held);
+        d.0.borrow_mut().history.clear();
+        d.players(&[Buttons::default()]);
+        input.sample(1040);
+        assert_eq!(states(&mut input, 1040), [tap[0]]);
+    }
+}
+
+#[test]
+fn rejected_history_still_attempts_the_current_release_without_replaying() {
+    let d = Fake::default();
+    let s = Settings::default();
+    let mut input = d.session(&s, &s.stream);
+    d.players(&[[Button::Y].into()]);
+    input.sample(0);
+    states(&mut input, 0);
+    d.players(&[Buttons::default()]);
+    d.0.borrow_mut().history = vec![Pad {
+        buttons: [Button::A].into(),
+        ..Default::default()
+    }];
+    input.sample(20);
+    let mut attempts = vec![];
+    assert!(!input.submit(
+        20,
+        0,
+        Size::new(960, 720),
+        SCREEN,
+        |packet| {
+            if let Input::Controller(c) = packet {
+                attempts.push(c.buttons);
+                return c.buttons == 0;
+            }
+            true
+        },
+        |_| {}
+    ));
+    assert_eq!(attempts.len(), 2);
+    assert_ne!(attempts[0], 0);
+    assert_eq!(attempts[1], 0);
+    assert!(states(&mut input, 21).is_empty());
+}
+
+#[test]
+fn a_stick_sweep_does_not_queue_a_backlog_of_old_positions() {
+    let d = Fake::default();
+    let s = Settings::default();
+    let mut input = d.session(&s, &s.stream);
+    d.players(&[Buttons::default()]);
+    d.0.borrow_mut().pads[0].pad.left = [0.5, 0.];
+    input.sample(0);
+    states(&mut input, 0);
+    d.0.borrow_mut().history = (1..=15)
+        .map(|i| Pad {
+            left: [0.5 + i as f32 * 0.03, 0.],
+            ..Default::default()
+        })
+        .collect();
+    d.0.borrow_mut().pads[0].pad.left = [1., 0.];
+    input.sample(80);
+    let packets = states(&mut input, 80);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].left, [32767, 0]);
+}
+
+#[test]
+fn rapid_y_and_stick_flicks_survive_an_input_gap_once() {
+    let d = Fake::default();
+    let s = Settings::default();
+    let mut input = d.session(&s, &s.stream);
+    let y = [Button::Y].into();
+    d.players(&[y, [Button::A].into()]);
+    input.sample(56);
+    let first = states(&mut input, 56);
+    let held = first.iter().find(|c| c.number == 0).unwrap().buttons;
+    assert_ne!(held, 0);
+    // The same Y state at 56 and 76 ms hides a 10 ms release. Neither
+    // stick is deflected at the polling boundaries. Player two stays held.
+    d.0.borrow_mut().history = vec![
+        Pad::default(),
+        Pad {
+            left: [1., -1.],
+            right: [-1., 1.],
+            ..Default::default()
+        },
+        Pad {
+            buttons: y,
+            ..Default::default()
+        },
+    ];
+    input.sample(76);
+    let actual = states(&mut input, 76);
+    assert_eq!(actual.len(), 3);
+    assert!(actual.iter().all(|c| c.number == 0 && c.active_mask == 3));
+    assert_eq!(
+        [actual[0].buttons, actual[1].buttons, actual[2].buttons],
+        [0, 0, held]
+    );
+    assert_eq!(actual[1].left, [32767, 32767]);
+    assert_eq!(actual[1].right, [-32767, -32767]);
+    assert_eq!(actual[2].left, [0, 0]);
+    assert_eq!(actual[2].right, [0, 0]);
+    assert!(states(&mut input, 77).is_empty());
+}
+
+#[test]
+fn history_uses_saved_mapping_and_respects_local_chords_pause_and_replacement() {
+    let d = Fake::default();
+    let mut s = Settings::default();
+    s.mapping_layouts.push(settings::MappingLayout {
+        title: "Custom".into(),
+        mapping: [("11".into(), "1".into())].into(),
+    });
+    s.stream.mapping_layout_title = "Custom".into();
+    let mut input = d.session(&s, &s.stream);
+    d.players(&[Buttons::default()]);
+    let tap = Pad {
+        buttons: [Button::Y].into(),
+        ..Default::default()
+    };
+    d.0.borrow_mut().history = vec![tap];
+    input.sample(0);
+    assert!(states(&mut input, 0).iter().all(|c| c.buttons == 0));
+    input.sample(20);
+    let events = states(&mut input, 20);
+    assert_eq!(
+        events.iter().map(|c| c.buttons).collect::<Vec<_>>(),
+        [Button::Lb as u32, 0]
+    );
+    d.0.borrow_mut().history = vec![
+        Pad {
+            buttons: [Button::Back, Button::Start].into(),
+            ..Default::default()
+        },
+        tap,
+    ];
+    input.sample(40);
+    assert!(states(&mut input, 40).is_empty());
+    d.0.borrow_mut().history = vec![tap];
+    assert!(input.pause(|_| true));
+    input.sample(60);
+    assert!(states(&mut input, 60).iter().all(|c| c.buttons == 0));
+    d.0.borrow_mut().pads[0].device = 2;
+    input.sample(80);
+    assert!(states(&mut input, 80).iter().all(|c| c.buttons == 0));
+}
 
 fn forward(s: &mut PlayingInput<Fake>, features: u32) -> (Vec<Input>, Vec<LocalEvent>) {
     forward_at(s, features, 100)

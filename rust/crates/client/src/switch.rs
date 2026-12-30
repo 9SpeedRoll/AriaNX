@@ -15,8 +15,10 @@ const HOME: &str = "sdmc:/switch/AriaNX";
 
 extern "C" {
     fn artemis_user_exit();
-    fn artemis_suspend_console() -> bool;
-    fn artemis_resume_console() -> bool;
+    fn artemis_claim_window() -> bool;
+    fn artemis_window_available() -> bool;
+    fn artemis_use_graphics();
+    fn artemis_release_window() -> bool;
     pub(crate) fn artemis_console_ready() -> bool;
     fn artemis_poll_input() -> u64;
     fn artemis_poll_browser(cancel_touch: *mut bool) -> u64;
@@ -33,8 +35,9 @@ extern "C" {
     fn ar_video_set_trace(enabled: bool);
 }
 
-/// Exclusive use of the default window. Release before entering playback.
-/// If graphics initialization fails the text browser remains usable.
+/// Exclusive use of the default window. Release before opening the video renderer.
+/// A text fallback is available only before the first video launch.
+#[derive(Default)]
 pub(crate) struct Window(pub(crate) Option<Display>, Hold);
 
 /// Held directions, limited by the page last shown.
@@ -56,21 +59,39 @@ impl Default for Hold {
 
 impl Window {
     pub(crate) fn open() -> Self {
-        // SAFETY: only called on libnx's main thread with the console active.
-        if unsafe { artemis_suspend_console() } {
+        // SAFETY: only the libnx main thread can change the window owner.
+        if unsafe { artemis_claim_window() } {
             if let Ok(display) = Display::new() {
                 return Self(Some(display), Hold::default());
             }
-            unsafe { artemis_resume_console() };
+            unsafe { artemis_release_window() };
         }
         Self(None, Hold::default())
+    }
+
+    /// From the first video launch onward, never put the text console
+    /// between a graphical browser and a swapchain, even on a failed launch.
+    pub(crate) fn begin_video(&mut self) -> bool {
+        // SAFETY: the applet thread still owns the browser or text fallback.
+        unsafe { artemis_use_graphics() };
+        self.0.is_some() || unsafe { artemis_window_available() }
+    }
+
+    pub(crate) fn after_video() -> Option<Self> {
+        // Never take a window still owned by a timed-out renderer. A
+        // failed graphical reopen after playback is terminal as well.
+        if !unsafe { artemis_window_available() } {
+            return None;
+        }
+        let window = Self::open();
+        window.0.is_some().then_some(window)
     }
 
     pub(crate) fn close(&mut self) {
         if let Some(display) = self.0.take() {
             drop(display);
             // SAFETY: framebufferClose has released the default window.
-            unsafe { artemis_resume_console() };
+            unsafe { artemis_release_window() };
         }
     }
 
@@ -355,12 +376,19 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
     }
 }
 
+#[cfg(all(feature = "switch-media", feature = "switch-display-sweep"))]
+use crate::controls::sweep::Launch;
+
+#[cfg(all(feature = "switch-media", feature = "switch-display-sweep"))]
+mod diagnostics;
+
 fn perform(
     ui: &mut Console,
     action: Action,
     window: &mut Window,
     logging: Option<&mut Logging>,
     debug: &mut DebugView,
+    #[cfg(all(feature = "switch-media", feature = "switch-display-sweep"))] choice: Launch,
 ) -> Result<bool> {
     match action {
         Action::Keyboard { title, initial } => {
@@ -384,12 +412,12 @@ fn perform(
             );
         }
         Action::About => return about(ui, window),
-        #[cfg(feature = "switch-media")]
+        #[cfg(all(feature = "switch-media", feature = "switch-private-tests"))]
         Action::CombinationTest(index) => {
             return crate::combinations::live::run(ui, index, window, logging.as_deref())
         }
-        #[cfg(not(feature = "switch-media"))]
-        Action::CombinationTest(_) => return Err("This build omits streaming".into()),
+        #[cfg(not(all(feature = "switch-media", feature = "switch-private-tests")))]
+        Action::CombinationTest(_) => return Err("Combination Test is unavailable".into()),
         Action::Web(url) => {
             if let Err(message) = artemis_host_ui::WebConfig::open(&url, |address| {
                 // SAFETY: the applet borrows this C string synchronously.
@@ -413,7 +441,10 @@ fn perform(
             } else {
                 app.uuid.clone()
             };
-            let result = match crate::media::play(
+            let startup = (!input_only && window.0.is_some()).then(|| std::mem::take(window));
+            #[cfg(feature = "switch-display-sweep")]
+            let resume_profile = profile.clone();
+            let result = crate::media::play(
                 ui,
                 logging.as_deref(),
                 &host,
@@ -421,11 +452,33 @@ fn perform(
                 artemis_overlay::StreamPreferences::new(profile),
                 encrypted,
                 input_only.then_some(&mut *window),
+                startup,
+                #[cfg(feature = "switch-private-tests")]
                 None,
-            ) {
+                #[cfg(feature = "switch-display-sweep")]
+                choice,
+            );
+            #[cfg(feature = "switch-display-sweep")]
+            let result = match result {
+                Ok(End::NextBank(next)) => diagnostics::resume(
+                    ui,
+                    logging.as_deref(),
+                    &host,
+                    &app,
+                    resume_profile,
+                    encrypted,
+                    next,
+                ),
+                other => other,
+            };
+            let result = match result {
+                #[cfg(feature = "switch-display-sweep")]
+                Ok(End::NextBank(_)) => Err("Unexpected extra test bank".into()),
                 Ok(End::Exit) => Ok(false),
                 Ok(End::Quit) => ui.quit_after_stream(id, uuid).map(|_| true),
-                Ok(End::Refresh | End::Measured) => ui.refresh().map(|_| true),
+                #[cfg(feature = "switch-private-tests")]
+                Ok(End::Measured) => ui.refresh().map(|_| true),
+                Ok(End::Refresh) => ui.refresh().map(|_| true),
                 Err(error) => {
                     debug.push(Event::ActionFailed);
                     ui.stream_failed(&error.to_string());
@@ -454,11 +507,17 @@ fn dispatch(
     };
     // Input-only sessions use the same framebuffer as the browser.
     let transfer = action.needs_video_window(cfg!(feature = "switch-media"));
-    if transfer {
-        window.close();
-        if !unsafe { artemis_console_ready() } {
-            return Ok(false);
+    #[cfg(all(feature = "switch-media", feature = "switch-display-sweep"))]
+    let choice = if transfer {
+        match diagnostics::choose(ui, window) {
+            Ok(choice) => choice,
+            Err(keep_running) => return Ok(keep_running),
         }
+    } else {
+        Launch::Normal
+    };
+    if transfer && !window.begin_video() {
+        return Ok(false);
     }
     // Classify platform transitions without copying any user-provided field.
     let event = match &action {
@@ -467,17 +526,26 @@ fn dispatch(
         Action::Launch { .. } => Some(Event::StreamClosed),
         _ => None,
     };
-    let result = perform(ui, action, window, logging, debug);
+    let result = perform(
+        ui,
+        action,
+        window,
+        logging,
+        debug,
+        #[cfg(all(feature = "switch-media", feature = "switch-display-sweep"))]
+        choice,
+    );
     // Playback may have committed a live Show logs edit before returning.
-    debug.set_enabled(ui.library_mut().settings.global.write_log);
+    let g = &ui.library_mut().settings.global;
+    debug.set_enabled(g.show_developer_options && g.write_log);
     if let Some(event) = event {
         debug.push(event);
     }
     if transfer && !matches!(result, Ok(false)) {
-        if !unsafe { artemis_console_ready() } {
+        let Some(browser) = Window::after_video() else {
             return Ok(false);
-        }
-        *window = Window::open();
+        };
+        *window = browser;
     }
     result
 }
@@ -539,7 +607,8 @@ fn run(args: &[u8]) -> i32 {
     };
     let mut logging = Logging::open(&library).ok();
     let mut debug = DebugView::default();
-    debug.set_enabled(library.settings.global.write_log);
+    let g = &library.settings.global;
+    debug.set_enabled(g.show_developer_options && g.write_log);
     // Does nothing unless the build sets ARTEMIS_RENDER_TRACE=1.
     // SAFETY: the native renderer exports this setter in every build.
     unsafe { ar_video_set_trace(true) };

@@ -23,6 +23,11 @@ impl Banner {
             self.visible = status != ComparisonStatus::Idle;
             self.expires = match status {
                 ComparisonStatus::Idle
+                | ComparisonStatus::StartsSaved { .. }
+                | ComparisonStatus::Reconnected
+                | ComparisonStatus::CheckFailed
+                | ComparisonStatus::BothSaved { .. }
+                | ComparisonStatus::StartsRunning { .. }
                 | ComparisonStatus::Running { .. }
                 | ComparisonStatus::DrainRunning { .. }
                 | ComparisonStatus::ProbeRunning { .. }
@@ -109,6 +114,68 @@ impl Banner {
                 BLUE,
             ),
             DrainSaved => (self.status.detail(), "Capture complete".into(), GREEN),
+            StartsRunning {
+                attempt,
+                delayed,
+                extended,
+                bank,
+                check,
+                remaining,
+            } => {
+                let rate = if bank == 1 { "12.5" } else { "40" };
+                if check {
+                    (
+                        format!("Reconnect check {bank}/2  ·  {rate} Mbps"),
+                        format!(
+                            "{remaining}s left  ·  {}",
+                            if bank == 1 {
+                                "Then disconnect"
+                            } else {
+                                "Checking video"
+                            }
+                        ),
+                        BLUE,
+                    )
+                } else {
+                    let title = if bank == 0 {
+                        format!("Start {attempt}/20")
+                    } else {
+                        format!("{bank}/2  ·  {rate} Mbps  ·  Start {attempt}/20")
+                    };
+                    (
+                        title,
+                        format!(
+                            "{remaining}s left  ·  {delayed} delayed{}",
+                            if extended { "  ·  Extended" } else { "" }
+                        ),
+                        if extended { PINK } else { BLUE },
+                    )
+                }
+            }
+            Reconnected => (
+                "Reconnect passed".into(),
+                "Both captures saved  ·  Open menu".into(),
+                GREEN,
+            ),
+            CheckFailed => (
+                "Reconnect check incomplete".into(),
+                "Too few fresh video frames".into(),
+                PINK,
+            ),
+            BothSaved { reference, stress } => (
+                "40/40 starts saved".into(),
+                format!("Delayed  ·  12.5 Mbps {reference}  ·  40 Mbps {stress}"),
+                GREEN,
+            ),
+            StartsSaved { saved, delayed } => (
+                format!("{saved}/{} starts saved", crate::controls::sweep::STARTS),
+                format!("{delayed} delayed  ·  Open menu to hide"),
+                if saved == crate::controls::sweep::STARTS {
+                    GREEN
+                } else {
+                    PINK
+                },
+            ),
             Failed => (
                 "Benchmark save failed".into(),
                 "Check SD card space".into(),

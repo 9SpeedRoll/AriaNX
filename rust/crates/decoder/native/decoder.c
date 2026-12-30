@@ -325,9 +325,12 @@ static int decoder_open(Decoder **out, const AVCodec *codec, const Options *o, c
 int art_decoder_open(Decoder **out, const AVCodec *codec, const Options *o, const char *device,
                      void *shared) {
 #ifdef ARTEMIS_NVDEC_PROBE
+    bool hold = false;
+#if ARTEMIS_PRIVATE_TESTS
     struct stat marker;
-    bool hold = device && codec->id == AV_CODEC_ID_HEVC && o->low_delay &&
+    hold = device && codec->id == AV_CODEC_ID_HEVC && o->low_delay &&
         stat("sdmc:/switch/AriaNX/nvdec-startup-clock", &marker) == 0 && S_ISREG(marker.st_mode);
+#endif
 #endif
     codec_lock();
     int ret = decoder_open(out, codec, o, device, shared);

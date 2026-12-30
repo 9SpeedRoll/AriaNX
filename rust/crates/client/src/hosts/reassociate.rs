@@ -121,6 +121,7 @@ impl Routes {
                     return Ok(None);
                 }
                 let target = Target {
+                    pairing_name: String::new(),
                     host: host.clone(),
                     dir: home.join("key").join(host.credential_id()),
                     routes: self.clone(),
@@ -236,6 +237,7 @@ impl RouteReview {
                 None,
                 |der| Desktop::paired(client.cert_pem(), client.key_pem(), der),
                 Some(info),
+                &self.target.pairing_name,
             )?;
             (client, pin)
         } else {

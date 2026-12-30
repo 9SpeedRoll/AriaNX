@@ -208,7 +208,7 @@ PersistentKeepalive = 25
 
     // --- Standalone IPv4 routing policy -----------------------------------
     assert(wireguard_ipv4_matches_allowed_ips("100.64.9.144",
-                                               "100.115.0.0/16"));
+                                               "100.64.0.0/16"));
     assert(wireguard_ipv4_matches_allowed_ips(
         "10.0.0.8", "fd00::/8, 10.0.0.0/24, 192.168.1.7/32"));
     assert(wireguard_ipv4_matches_allowed_ips("203.0.113.9", "0.0.0.0/0"));

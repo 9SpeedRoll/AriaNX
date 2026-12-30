@@ -86,6 +86,11 @@ pub(super) struct Trace {
     pub decoded: bench::DecodeTrace,
     pub presented: Vec<[i64; 9]>,
     graphics: Vec<[i32; GRAPHICS_COLUMNS.len()]>,
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    delay_evidence: Option<(
+        crate::presentation_delay::Stats,
+        crate::presentation_delay::Evidence,
+    )>,
     auto_omissions: Vec<[i64; 2]>,
     omissions_dropped: u64,
     gpu: Vec<[i64; 20]>,
@@ -311,6 +316,20 @@ impl Trace {
                 "summary_dropped_samples": self.summary_dropped_samples
             }),
         )?;
+        #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+        if let Some((stats, history)) = &self.delay_evidence {
+            write_fields(
+                file,
+                serde_json::json!({
+                    "gpu_recovery": {
+                        "stats": stats,
+                        "renderer_history": history,
+                        "candidate_columns": ["frame", "selected_us", "median_age_us", "steady_frames"],
+                        "first_skip_columns": ["frame", "selected_us"]
+                    }
+                }),
+            )?;
+        }
         file.write_all(br#","presentation_modes":"#)?;
         serde_json::to_writer(&mut *file, &self.modes)?;
         file.write_all(br#","decoded":"#)?;
@@ -411,6 +430,32 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             }
             trace.last_fifo_count = 0;
             trace.mode(preset, Some(display));
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    #[cfg(any(test, feature = "switch-display-sweep"))]
+    pub(crate) fn recovery_trace_clean(&mut self) -> bool {
+        self.testing_recovery()
+            && self.active_trace().is_some_and(|t| {
+                !t.mixed
+                    && t.drain.as_ref().is_some_and(|d| d.gpu_dropped == 0)
+                    && t.modes_dropped == 0
+                    && t.gpu_fifo_dropped == 0
+                    && t.gpu_dropped == 0
+                    && t.presented_dropped == 0
+                    && t.decoded.dropped == 0
+                    && t.omissions_dropped == 0
+            })
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn capture_delay_evidence(
+        &mut self,
+        delay: &crate::presentation_delay::PresentationDelay,
+    ) {
+        if let Some(trace) = self.active_trace() {
+            trace.delay_evidence = Some((delay.stats(), delay.evidence));
         }
     }
 

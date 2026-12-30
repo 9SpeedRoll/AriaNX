@@ -45,8 +45,11 @@ impl Flow {
         };
         let received = m.received.saturating_sub(previous.received);
         let lost = m.missing_frames.saturating_sub(previous.missing_frames);
-        self.loss = (received > 0 && m.missing_frames >= previous.missing_frames)
-            .then(|| 100. * lost as f64 / (lost as f64 + received as f64));
+        self.loss = if received > 0 && m.missing_frames >= previous.missing_frames {
+            Some(100. * lost as f64 / (lost as f64 + received as f64))
+        } else {
+            None
+        };
         let d = &mut m.snapshot.decode;
         d.network_dropped_frames = m.missing_frames;
         d.host_fps = (received as f64 + lost as f64) / seconds;

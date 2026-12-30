@@ -50,11 +50,13 @@ bool ar_video_retire_post(Video *v) {
     return !ar_video_pending_post(v) || retire_slot(v, &v->slots[1 - v->last]);
 }
 
-static bool acquire(Video *v) {
+static bool acquire(Video *v, bool defer_wait) {
     if (v->acquired >= 0) return true;
     const uint64_t start = armGetSystemTick();
     atomic_store_explicit(&gpu_wait, 2, memory_order_relaxed);
-    int slot = dkQueueAcquireImage(v->queue, v->swapchain);
+    int slot = -1;
+    if (defer_wait) dkSwapchainAcquireImage(v->swapchain, &slot, &v->image_fence);
+    else slot = dkQueueAcquireImage(v->queue, v->swapchain);
     atomic_store_explicit(&gpu_wait, 0, memory_order_relaxed);
     const uint64_t end = armGetSystemTick();
     v->timings.acquire_ns = armTicksToNs(end - start);
@@ -63,7 +65,30 @@ static bool acquire(Video *v) {
     v->trace.acquired_until = end;
     v->trace.reuses = 0;
     v->acquired = slot;
+    v->deferred_wait = defer_wait;
     return true;
+}
+
+// Diagnostic only. Dequeue immediately after Present with both command slots
+// still in flight. Keep the release fence off the queue until an actual draw
+// so stopping the stream here leaves no additional GPU wait at teardown.
+int ar_video_reserve_next_image(Video *v) {
+    if (v->images != 3 || v->acquired >= 0 || !v->slots[v->last].pending ||
+        dkQueueIsInErrorState(v->queue)) return -1;
+    return acquire(v, true) ? v->acquired : -1;
+}
+
+// An early reservation leaves work pointing at the last submitted command
+// slot. An unprepared draw must still retire it before touching its storage.
+static bool prepared_for_submission(const Video *v) {
+    return v->acquired >= 0 && !v->work->pending;
+}
+
+static void wait_reserved_image(Video *v) {
+    if (v->deferred_wait) {
+        dkQueueWaitFence(v->queue, &v->image_fence);
+        v->deferred_wait = false;
+    }
 }
 
 // Reserve only for an eligible picture. An interrupted draw keeps the same
@@ -81,5 +106,5 @@ bool ar_video_prepare(Video *v, bool overlap, bool early_post) {
     if (v->acquired >= 0) v->trace.reuses++;
     // Only the selected slot needs to finish, including filtered draws.
     (void)early_post;
-    return acquire(v);
+    return acquire(v, false);
 }

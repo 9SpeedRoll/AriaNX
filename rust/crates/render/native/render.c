@@ -186,6 +186,8 @@ typedef struct {
     DkShader shaders[SHADER_COUNT];
     Submission slots[SLOTS], *work;
     bool overlap_unavailable;
+    bool deferred_wait;
+    DkFence image_fence;
     unsigned last;
     int acquired, shown; // image index, -1 before the first
     unsigned images; // 2, or 3 with swap interval 0
@@ -330,6 +332,11 @@ bool ar_video_close(Video *v, int64_t timeout_ns) {
     // The window outlives this swapchain. Hand it back with the default pacing.
     if (v->swapchain && v->images > 2) dkSwapchainSetSwapInterval(v->swapchain, 1);
     if (v->swapchain) dkSwapchainDestroy(v->swapchain);
+    // Disconnecting can leave slot 2 marked as preallocated, without its buffer.
+    // A later two-image swapchain is then handed that slot when both of its own
+    // are busy, and deko3d aborts. Unmark it for the menu and the next stream.
+    if (v->swapchain && v->images > 2)
+        bqSetPreallocatedBuffer(&nwindowGetDefault()->bq, 2, NULL);
     trace_line("close swapchain destroyed v=%p", v);
     for (unsigned i = 0; i < SLOTS; ++i) destroy_slot(&v->slots[i]);
     trace_line("close slots destroyed v=%p", v);
@@ -665,6 +672,25 @@ int ar_video_last_image(const Video *v) {
 
 #include "prepare.h"
 
+// Trial only. Owner calls once after a successful fresh Present, before any
+// further preparation. The *previous* command slot is needed by the next draw.
+// 1 permits one reservation, 0 leaves normal scheduling intact, -1 is fatal.
+// This never retires work, touches the image-release fence or acquires an image.
+int ar_video_trial_ready(Video *v) {
+    if (!v || !v->queue || !v->swapchain || v->last > 1 ||
+        dkQueueIsInErrorState(v->queue)) return -1;
+    if (v->images != 3 || v->acquired >= 0 || v->deferred_wait ||
+        v->overlap_unavailable || !v->slots[0].cmd || !v->slots[1].cmd ||
+        !v->slots[v->last].pending) return 0;
+    Submission *s = &v->slots[1 - v->last];
+    if (!s->pending) return 0;
+    VERIFY_OWNER(s);
+    DkResult result = dkFenceWait(&s->fence, 0);
+    if (dkQueueIsInErrorState(v->queue)) return -1;
+    if (result == DkResult_Timeout) return 0;
+    return result == DkResult_Success ? 1 : -1;
+}
+
 // Command lists retain their own surface until retirement. Two distinct
 // readers imply two pending submissions, so only the oldest must retire.
 static bool reading(Video *v, Surface *s) {
@@ -744,7 +770,7 @@ static void composite(Video *v, Surface *target) {
 // blocking wait and immediately before the first GPU command, so an
 // interrupted draw keeps its reserved image until the next submission.
 static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *context, TraceTag tag) {
-    if (!acquire(v)) return 0;
+    if (!acquire(v, false)) return 0;
     // Acquire waits for the display pipeline when every image is in use.
     if (stale && stale(context)) return 2;
     int slot = v->acquired;
@@ -753,6 +779,7 @@ static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *co
     else bind_target(work->cmd, &v->target[slot], NULL);
     composite(v, &v->target[slot]);
     CAPTURE_OWNER(work);
+    wait_reserved_image(v);
     const uint64_t start = armGetSystemTick();
     dkQueueSubmitCommands(v->queue, dkCmdBufFinishList(work->cmd));
     dkQueueSignalFence(v->queue, &work->fence, true);
@@ -877,7 +904,7 @@ int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, co
     if (changed)
         trace_line("present_nvtegra changed v=%p pool=%p ctx=%p", v, v->pool, frame->hw_frames_ctx->data);
     // Pool changes invalidate shared imports. Unprepared draws still need a full drain.
-    if (changed || v->acquired < 0) {
+    if (changed || !prepared_for_submission(v)) {
         if (!retire(v)) {
             trace_line("present_nvtegra retire failed v=%p", v);
             return -1;

@@ -29,12 +29,7 @@ pub fn verify_nro(file: &mut (impl Read + Seek)) -> io::Result<()> {
 /// may carry the same title, so also check for trailing records. Publisher
 /// authentication remains the responsibility of the transport.
 pub fn verify_rust_nro(file: &mut (impl Read + Seek)) -> io::Result<()> {
-    let mismatch = || {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Expected an AriaNX client NRO",
-        )
-    };
+    let mismatch = || io::Error::new(io::ErrorKind::InvalidData, "Expected an AriaNX client NRO");
     let offset = layout(file)?.ok_or_else(mismatch)?;
     file.seek(SeekFrom::Start(offset))?;
     // nacptool writes at least twelve language records. Newer versions
@@ -47,8 +42,7 @@ pub fn verify_rust_nro(file: &mut (impl Read + Seek)) -> io::Result<()> {
             continue;
         }
         let publisher = nro_author(&slot[0x200..]).ok_or_else(mismatch)?;
-        if !slot[..0x200].starts_with(b"AriaNX\0")
-            || *author.get_or_insert(publisher) != publisher
+        if !slot[..0x200].starts_with(b"AriaNX\0") || *author.get_or_insert(publisher) != publisher
         {
             return Err(mismatch());
         }

@@ -44,6 +44,9 @@ struct State {
     // CPU tick * 32 minus GPU tick. GPU counter rate is 614.4 MHz.
     offset: Option<(i64, i64)>,
     lag: [i64; 12],
+    // Same slots as lag. Frame ID and calibrated GPU end relative to
+    // native Present return, in microseconds. Frame zero means invalid.
+    end: [(i64, i64); 12],
     samples: usize,
     latest: i64,
     images: u8,
@@ -57,6 +60,42 @@ struct State {
     initial_lag: i64,
     drained_lag: i64,
     stage: Stage,
+}
+
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+impl State {
+    fn end_window(&self, shown: &[[i64; 9]], selected_us: i64) -> Option<[i64; 12]> {
+        if self.samples < self.end.len() {
+            return None;
+        }
+        let mut ages = [0; 12];
+        let mut previous = self.after;
+        for offset in 0..self.end.len() {
+            let i = (self.samples + offset) % self.end.len();
+            let (frame, delta) = self.end[i];
+            if frame <= previous {
+                return None;
+            }
+            previous = frame;
+            // Skipped IDs and missing rows make an index derived from frame
+            // distance unreliable. Only the exact fresh return can anchor it.
+            let row = &shown[shown.binary_search_by_key(&frame, |r| r[0]).ok()?];
+            if row[8] != 0
+                || row[1] <= 0
+                || row[1] > row[2]
+                || row[2] > row[3]
+                || row[3] > row[4]
+                || !(0..=2_000_000).contains(&(selected_us - row[4]))
+            {
+                return None;
+            }
+            ages[i] = row[4] - row[1] + delta;
+            if ages[i] < 0 {
+                return None;
+            }
+        }
+        Some(ages)
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -87,6 +126,12 @@ impl Probe {
             .any(|e| e.action == "drain" && e.completed)
     }
     pub(crate) fn rotation_clock(&mut self, ms: u64) {
+        if self.search.as_ref().is_some_and(|s| s.sweep.is_some()) {
+            if !matches!(self.state.stage, Stage::Done) {
+                self.phase = "Display sweep";
+            }
+            return;
+        }
         if self.search.as_ref().is_some_and(|s| s.rotation)
             && !matches!(self.state.stage, Stage::Done)
         {
@@ -112,6 +157,9 @@ impl Probe {
             && self.phase == "Fast start"
     }
     pub(crate) fn can_continue(&self) -> bool {
+        if self.search.as_ref().is_some_and(|s| s.sweep.is_some()) {
+            return matches!(self.phase, "Display sweep" | "Stream changed");
+        }
         if self
             .search
             .as_ref()
@@ -139,6 +187,9 @@ impl Probe {
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 impl Probe {
     pub(crate) fn stop(&mut self, reason: &'static str) {
+        if let Some(sweep) = self.search.as_mut().and_then(|s| s.sweep.as_mut()) {
+            sweep.interrupt();
+        }
         if !matches!(self.state.stage, Stage::Done) || self.fast_start() || self.search.is_some() {
             self.phase = reason;
             self.state.stage = Stage::Done;
@@ -150,7 +201,9 @@ impl Probe {
         if matches!(s.stage, Stage::Done) {
             return;
         }
-        if self.search.as_ref().is_some_and(|s| s.rotation) {
+        if let Some(sweep) = self.search.as_mut().and_then(|s| s.sweep.as_mut()) {
+            sweep.observe(r);
+        } else if self.search.as_ref().is_some_and(|s| s.rotation) {
             if r[2] == 8
                 && self
                     .stimuli
@@ -195,7 +248,26 @@ impl Probe {
         if !(0..=61_440_000).contains(&ticks) {
             return;
         }
-        s.lag[s.samples % 12] = ticks * 10 / 6144;
+        let i = s.samples % s.lag.len();
+        s.lag[i] = ticks * 10 / 6144;
+        if let Some(sweep) = self.search.as_mut().and_then(|s| s.sweep.as_mut()) {
+            sweep.sample_start(r, s.lag[i]);
+        }
+        if self.search.as_ref().is_some_and(|s| s.sweep.is_some()) {
+            // Align the native Present return with the owner's return, as in
+            // switch-display-sweep.mjs. GPU end may precede either return.
+            // Allow half the maximum calibration bracket plus 1 us rounding.
+            let end = r[15] + offset;
+            s.end[i] = if r[11] >= r[8]
+                && r[13] >= r[11]
+                && (end - r[13] * 32) * 10 <= 101 * 6144
+                && r[19] == 0
+            {
+                (r[1], (end - r[11] * 32) * 10 / 6144)
+            } else {
+                (0, 0)
+            };
+        }
         s.samples += 1;
         s.latest = r[1];
     }
@@ -255,6 +327,21 @@ impl Probe {
     pub(crate) fn choose(&mut self, shown: &[[i64; 9]], c: super::Candidate) -> bool {
         use Stage::*;
         if matches!(self.state.stage, Done) {
+            return false;
+        }
+        if let Some(sweep) = self.search.as_mut().and_then(|s| s.sweep.as_mut()) {
+            if !sweep.measuring() {
+                return false;
+            }
+            let s = &mut self.state;
+            let lag =
+                (s.samples >= 12 && (1..=24).contains(&(c.frame - s.latest))).then_some(s.lag);
+            sweep.set_end_us(lag.and_then(|_| s.end_window(shown, c.selected_us)));
+            if sweep.choose(shown, c, lag) {
+                s.after = c.frame;
+                s.samples = 0;
+                return true;
+            }
             return false;
         }
         if self.search.as_ref().is_some_and(|s| s.rotation) {
@@ -365,6 +452,10 @@ impl Probe {
     }
 
     pub(crate) fn omitted(&mut self, acquire: u64, fence: u64) {
+        if let Some(sweep) = self.search.as_mut().and_then(|s| s.sweep.as_mut()) {
+            sweep.omitted(acquire, fence);
+            return;
+        }
         if let Some(e) = self.stimuli.last_mut() {
             e.preparation_us = Some([acquire, fence]);
             return;
@@ -404,6 +495,9 @@ impl Probe {
         }
     }
 }
+
+#[cfg(test)]
+mod sweep_replay;
 
 #[cfg(test)]
 mod tests {

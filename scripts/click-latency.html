@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Click latency</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --u: min(1vw, 1.65vh);
+    --accent: #7aebdb;
+    --muted: #adbdcc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: #0b111a; color: #f4f8fc;
+    display: grid; place-items: center; font: 500 calc(1.35 * var(--u))/1.35 "Segoe UI", sans-serif;
+    user-select: none; touch-action: none; cursor: none;
+  }
+  main { width: calc(92 * var(--u)); }
+  header, footer, .brand, .tools, .state { display: flex; align-items: center; }
+  header, footer { justify-content: space-between; }
+  .tools, .brand, .state { gap: calc(.85 * var(--u)); }
+  .brand { font-size: calc(2.2 * var(--u)); font-weight: 650; letter-spacing: -.03em; }
+  svg { width: calc(2.4 * var(--u)); color: var(--accent); }
+  .tools, footer { color: var(--muted); }
+  kbd { border: 1px solid #455265; color: white; border-radius: .32em; padding: .08em .4em; }
+  #rate { padding-right: 1.4em; border-right: 1px solid #405065; margin-right: .5em; }
+  .test {
+    display: grid; grid-template-columns: 2.15fr 1fr; gap: calc(4 * var(--u));
+    margin: calc(2 * var(--u)) 0;
+  }
+  #patch {
+    background: #000; border: 2px solid #8395aa; border-radius: calc(.9 * var(--u));
+    height: calc(29 * var(--u));
+  }
+  #patch.on { background: #fff; }
+  aside { display: flex; flex-direction: column; justify-content: space-between; }
+  .label, .state { text-transform: uppercase; letter-spacing: .12em; font-size: calc(1.18 * var(--u)); color: var(--muted); }
+  .state { color: var(--accent); font-weight: 700; }
+  .state::before { content: ""; width: .72em; height: .72em; border-radius: 50%; background: currentColor; }
+  .number { font: bold calc(5.55 * var(--u))/1.04 Consolas, monospace; font-variant-numeric: tabular-nums; }
+  #press { font-size: calc(8 * var(--u)); }
+  #clock { color: var(--accent); }
+  #grid { display: grid; grid-template-columns: repeat(10, 1fr); gap: calc(.43 * var(--u)); }
+  #grid div {
+    background: #192332; box-shadow: inset 0 0 0 1px #35455a; border-radius: calc(.32 * var(--u));
+    height: calc(6.5 * var(--u)); color: #91a2b6; font: calc(1.15 * var(--u)) Consolas, monospace;
+    padding: calc(.4 * var(--u));
+  }
+  #grid .on { background: white; color: #152235; }
+  footer { margin-top: calc(1.4 * var(--u)); }
+  strong { color: #fff; font-weight: 600; }
+  @media (orientation: portrait) {
+    :root { --u: 1vw; }
+    .test { grid-template-columns: 1fr; gap: 3vw; }
+    #patch { height: 48vw; }
+    aside { display: grid; grid-template-columns: .8fr 1fr 1fr; align-items: end; }
+    .state { grid-column: 1/-1; margin-bottom: 2vw; }
+    .brand, .label, .state, .tools, footer { font-size: 2.3vw; }
+    .number, #press { font-size: 8vw; }
+    #grid div { height: 9vw; }
+    footer { display: block; }
+  }
+</style>
+<main>
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true">
+        <path d="M7 7 28 15 19 18 16 27Z" fill="currentColor"/><path d="M7 0v4M0 7h4M1 1l3 3M11 4l3-3M4 11l-3 3"/>
+      </svg>
+      Click latency
+    </div>
+    <div class="tools"><span id="rate">Measuring Hz</span><kbd>F</kbd> Full screen <kbd>R</kbd> Reset</div>
+  </header>
+  <div class="test">
+    <div id="patch" aria-label="Mouse response patch"></div>
+    <aside>
+      <div class="state" id="state">Ready</div>
+      <div><div class="label">Press</div><div class="number" id="press">000</div></div>
+      <div><div class="label">Frame</div><div class="number" id="frame">00000</div></div>
+      <div><div class="label">Clock · ms</div><div class="number" id="clock">00000</div></div>
+    </aside>
+  </div>
+  <div id="grid" aria-hidden="true"></div>
+  <footer>
+    <span><strong>Left-click anywhere.</strong> Hold for half a second, then release.</span>
+    <span>10 ms per square · 200 ms per cycle</span>
+  </footer>
+</main>
+<script>
+  const el = id => document.getElementById(id);
+  const patch = el('patch'), state = el('state'), press = el('press');
+  const clock = el('clock'), frame = el('frame'), rate = el('rate');
+  const cells = Array.from({length: 20}, (_, i) => {
+    const cell = el('grid').appendChild(document.createElement('div'));
+    cell.textContent = i * 10;
+    return cell;
+  });
+
+  let down = false, count = 0;
+  function show(on) {
+    if (on === down) return;
+    // Update immediately. Waiting for a timer or a second animation frame adds delay.
+    patch.classList.toggle('on', on);
+    down = on;
+    if (on) press.textContent = String(++count).padStart(3, '0');
+    state.textContent = on ? 'Pressed' : 'Ready';
+  }
+  window.addEventListener('mousedown', e => {
+    if (e.button === 0) {
+      e.preventDefault();
+      show(true);
+    }
+  });
+  window.addEventListener('mouseup', e => { if (e.button === 0) show(false); });
+  window.addEventListener('blur', () => show(false));
+  document.addEventListener('visibilitychange', () => { if (document.hidden) show(false); });
+  window.addEventListener('contextmenu', e => e.preventDefault());
+  window.addEventListener('keydown', e => {
+    if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.code === 'KeyF') {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen();
+    }
+    if (e.code === 'KeyR' && !down) {
+      count = 0;
+      press.textContent = '000';
+    }
+  });
+  let active = 0, n = 0, last = 0, since = performance.now();
+  function tick(now) {
+    const t = Math.floor(now);
+    clock.textContent = String(t % 100000).padStart(5, '0');
+    frame.textContent = String(++n % 100000).padStart(5, '0');
+    const next = Math.floor(t / 10) % 20;
+    cells[active].className = '';
+    cells[next].className = 'on';
+    active = next;
+    if (now - since >= 1000) {
+      rate.textContent = Math.round((n - last) * 1000 / (now - since)) + ' Hz';
+      last = n;
+      since = now;
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+</script>
+</html>

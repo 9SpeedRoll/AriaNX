@@ -180,6 +180,10 @@ pub struct Hud {
     labels: Labels,
     transparent: Option<Frame>,
     debug_lines: Vec<String>,
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    gpu_clock: Option<crate::presentation_delay::Calibration>,
+    pub(crate) gpu_wait_us: Option<u32>,
+    gpu_caption: (Option<u32>, String),
     pub(crate) display_queue: Option<[u64; 3]>,
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     pub(crate) probe_lines: Vec<String>,
@@ -705,6 +709,47 @@ impl Hud {
         }
     }
 
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn reset_gpu_reading(&mut self) {
+        self.gpu_clock = None;
+        self.gpu_wait_us = None;
+    }
+
+    // A retired slot can belong to a repeat or overlay. Its calibration
+    // is still useful, but only show a marked fresh video submission.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn gpu_row(&mut self, row: &[i64; 20]) {
+        if row[16] != 0 {
+            self.gpu_clock = crate::presentation_delay::Calibration::read(row);
+        }
+        if row[2] == 1 && row[1] >= 0 && row[14] > 0 {
+            // A rejected mark must not erase a valid one from this refresh.
+            if let Some(wait) = self.gpu_clock.and_then(|clock| clock.wait_us(row)) {
+                self.gpu_wait_us = Some(wait);
+            }
+        }
+    }
+
+    // Consume the latest mark once per normal dashboard refresh. A missed
+    // interval shows a dash instead of recycling a reading indefinitely.
+    fn refresh_gpu_caption(&mut self) {
+        use std::fmt::Write;
+        let next = self.gpu_wait_us.take();
+        let (last, text) = &mut self.gpu_caption;
+        if *last == next && !text.is_empty() {
+            return;
+        }
+        *last = next;
+        text.clear();
+        text.push_str("240 frames  ·  GPU queue wait ");
+        if let Some(us) = *last {
+            let hundredths = (us + 5) / 10;
+            let _ = write!(text, "{}.{:02} ms", hundredths / 100, hundredths % 100);
+        } else {
+            text.push('–');
+        }
+    }
+
     fn performance(&mut self, f: &mut Frame) {
         // Replace every panel pixel once. The middle is always overwritten.
         // Fixed opaque geometry matches the native dashboard scissors and
@@ -961,11 +1006,14 @@ impl Hud {
         let ceiling = self.fresh.pipeline_ceiling();
         self.labels
             .draw(f, [596, 519, 196], "Pipeline latency", 18, WHITE, false);
+        self.refresh_gpu_caption();
         self.labels
-            .draw(f, [759, 521, 315], "Last 240 frames", 15, MUTED, false);
+            .draw(f, [759, 521, 308], &self.gpu_caption.1, 14, MUTED, false);
         self.labels
             .draw(f, [596, 544, 40], &ceiling.to_string(), 14, MUTED, true);
-        self.labels.draw(f, [596, 639, 40], "0", 14, MUTED, true);
+        let base = if self.cpu_line.is_some() { 626 } else { 649 };
+        self.labels
+            .draw(f, [596, base - 10, 40], "0", 14, MUTED, true);
         self.labels.draw(
             f,
             [1050, 516, 166],
@@ -974,7 +1022,35 @@ impl Hud {
             WHITE,
             true,
         );
-        graph::pipeline(f, &self.fresh, ceiling, &Self::STAGES);
+        graph::pipeline(f, &self.fresh, ceiling, &Self::STAGES, base);
+        let y = base + 6;
+        if let Some(s) = self.fresh.gap_stats(self.target_fps) {
+            let threshold = s.threshold as f64 / 1000.;
+            let ms = |us: f64| {
+                if us < 1_000_000. {
+                    format!("{:.2} ms", us / 1000.)
+                } else {
+                    format!("{:.2} s", us / 1_000_000.)
+                }
+            };
+            for (x, width, label, color) in [
+                (596, 150, format!("Frame gaps · {}", s.count), MUTED),
+                (751, 139, format!("p99 {}", ms(s.p99)), WHITE),
+                (896, 142, format!("Max {}", ms(s.max as f64)), WHITE),
+                (
+                    1042,
+                    174,
+                    format!("Hitches >{threshold} ms · {}", s.hitches),
+                    if s.hitches == 0 { GREEN } else { PINK },
+                ),
+            ] {
+                self.labels
+                    .draw(f, [x, y, width], &label, 16, color, x == 1042);
+            }
+        } else {
+            self.labels
+                .draw(f, [596, y, 620], "Frame gaps · –", 16, MUTED, false);
+        }
         if let Some(line) = &self.cpu_line {
             self.labels.draw(f, [596, 658, 620], line, 17, WHITE, false);
         }
@@ -1050,6 +1126,44 @@ mod tests {
     }
 
     #[test]
+    fn rejected_gpu_mark_preserves_only_the_current_dashboard_reading() {
+        let mut hud = Hud::default();
+        let overlay = menu();
+        let mode = Mode::Handheld;
+        let mut frame = Frame::new(mode);
+        hud.observe(0, &Metrics::default());
+        assert!(hud.update(mode, &overlay, 0));
+        hud.draw(Some(&mut frame));
+        // Calibrated fresh submissions at 0 and 100 ms into the tick.
+        for i in 0..2 {
+            let submit = 19_200_000 + i * 1_920_000;
+            let mut row = [0; 20];
+            row[1] = i;
+            row[2] = 1;
+            row[8] = submit;
+            row[11] = submit + 19_200;
+            row[13] = submit + 1_920_000;
+            row[14] = submit * 32 + 31_900 * 6144 / 10;
+            row[15] = row[14] + if i == 0 { 614_400 } else { 0 };
+            row[16] = row[13];
+            row[17] = row[16] * 32;
+            row[18] = row[16];
+            hud.gpu_row(&row);
+        }
+        for (ms, caption) in [(250, "wait 31.90 ms"), (500, "wait –")] {
+            hud.observe(ms, &Metrics::default());
+            assert!(hud.update(mode, &overlay, 0));
+            hud.draw(Some(&mut frame));
+            assert!(
+                hud.gpu_caption.1.ends_with(caption),
+                "{}",
+                hud.gpu_caption.1
+            );
+            assert_eq!(hud.gpu_wait_us, None);
+        }
+    }
+
+    #[test]
     fn pipeline_graph_and_readout_follow_the_dashboard_tick() {
         use std::time::Duration;
         let overlay = menu();
@@ -1073,11 +1187,23 @@ mod tests {
                     [at; 3],
                 );
             }
+            assert!(hud.gpu_caption.1.ends_with("wait –"));
+            hud.gpu_wait_us = Some(31_895);
             hud.observe(249, &Metrics::default());
             assert!(!hud.update(mode, &overlay, 0));
             hud.observe(250, &Metrics::default());
             assert!(hud.update(mode, &overlay, 0));
             hud.draw(Some(&mut frame));
+            assert!(hud.gpu_caption.1.ends_with("wait 31.90 ms"));
+            hud.gpu_wait_us = Some(340);
+            hud.observe(499, &Metrics::default());
+            assert!(!hud.update(mode, &overlay, 0));
+            hud.observe(500, &Metrics::default());
+            assert!(hud.update(mode, &overlay, 0));
+            hud.draw(Some(&mut frame));
+            assert!(hud.gpu_caption.1.ends_with("wait 0.34 ms"));
+            hud.refresh_gpu_caption();
+            assert!(hud.gpu_caption.1.ends_with("wait –"));
             let width = mode.dimensions().0;
             let scale = |v| v * width / 1280;
             let has_ink = |x, y, w, h| {
@@ -1099,6 +1225,7 @@ mod tests {
     fn menu() -> Overlay {
         let mut settings = Settings::default();
         settings.global.show_performance_tab = true;
+        settings.global.show_developer_options = true;
         let host = artemis_host::parse_server_info(
             r#"<root status_code="200"><appversion>7.1.0</appversion><PairStatus>1</PairStatus><currentgame>1</currentgame><state>BUSY</state><ServerCodecModeSupport>1</ServerCodecModeSupport></root>"#,
         ).unwrap();

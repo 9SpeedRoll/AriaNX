@@ -24,19 +24,35 @@ const P: i64 = 16_666_667;
 
 fn stats(mut v: Vec<i64>) -> String {
     v.sort_unstable();
-    let index = (v.len() - 1) as f64 * 0.99;
-    let lo = v[index.floor() as usize] as f64;
-    let hi = v[index.ceil() as usize] as f64;
-    format!(
-        "{:.3}/{:.3}",
-        v.iter().sum::<i64>() as f64 / v.len() as f64 / 1e6,
+    let quantile = |p: f64| {
+        let index = (v.len() - 1) as f64 * p;
+        let lo = v[index.floor() as usize] as f64;
+        let hi = v[index.ceil() as usize] as f64;
         (lo + (hi - lo) * index.fract()) / 1e6
+    };
+    format!(
+        "{:.3}/{:.3}/{:.3}",
+        quantile(0.5),
+        v.iter().sum::<i64>() as f64 / v.len() as f64 / 1e6,
+        quantile(0.99)
     )
+}
+
+#[derive(Default)]
+struct Trial {
+    // Picture ID, selection time and age. Matching averages can hide a skip.
+    frames: Vec<(usize, i64, i64)>,
+    reports: usize,
+    releases: usize,
+    accepted: usize,
+    aside: usize,
+    applied: usize,
+    changed: usize,
 }
 
 // One opportunity per 60 Hz refresh. Replay measured arrival variation,
 // letting only future picture times change in response to host feedback.
-fn run(input: &[(i64, i64)], enable: bool, fps: u32, stall: bool) {
+fn run(input: &[(i64, i64)], enable: bool, fps: u32, stall: bool, grid: bool) -> Trial {
     let mut host = PhaseSync::default();
     let mut observer = Feedback::new();
     let start = Instant::now();
@@ -45,20 +61,26 @@ fn run(input: &[(i64, i64)], enable: bool, fps: u32, stall: bool) {
     let mut pending: Option<(usize, [u8; 16])> = None;
     let mut shift = 0_i64;
     let mut ready = Vec::new();
-    let mut age = Vec::new();
-    let mut gap = Vec::new();
-    let mut last = None;
+    let mut trial = Trial::default();
     let mut previous_done = 0;
-    let mut reports = 0;
-    let mut releases = 0;
     for i in 0..input.len() {
         let now = start + period * i as u32;
         if pending.is_some_and(|(due, _)| i >= due) {
             let (_, bytes) = pending.take().unwrap();
-            host.on_payload(now, &bytes);
+            trial.accepted += usize::from(host.on_payload(now, &bytes).is_some());
         }
-        host.set_source(source, source, period);
-        shift += host.interval(now, period).unwrap_or(period).as_nanos() as i64 - P;
+        if grid {
+            host.set_grid_source(source, source, period);
+        } else {
+            host.set_source(source, source, period);
+        }
+        let interval = host.interval(now, period);
+        trial.aside += usize::from(host.standing_aside());
+        if let Some(interval) = interval {
+            trial.applied += 1;
+            trial.changed += usize::from(interval != period);
+            shift += interval.as_nanos() as i64 - P;
+        }
         // Simulate an 80 ms freeze once every four seconds. Frames held
         // behind the freeze are released in order, without decoder reordering.
         let (slack, decode) = input[i];
@@ -83,10 +105,7 @@ fn run(input: &[(i64, i64)], enable: bool, fps: u32, stall: bool) {
         }
         let (id, done, decode) = ready[count - 1];
         ready.drain(..count);
-        age.push(tick - done + decode);
-        if let Some(prev) = last.replace(tick) {
-            gap.push(tick - prev);
-        }
+        trial.frames.push((id, tick, tick - done + decode));
         if !enable {
             continue;
         }
@@ -103,7 +122,7 @@ fn run(input: &[(i64, i64)], enable: bool, fps: u32, stall: bool) {
                     lead_ns,
                     spread_ns,
                 } => {
-                    reports += 1;
+                    trial.reports += 1;
                     Report {
                         frames: samples,
                         period_ns: P as u32,
@@ -113,7 +132,7 @@ fn run(input: &[(i64, i64)], enable: bool, fps: u32, stall: bool) {
                     .encode()
                 }
                 Message::Release => {
-                    releases += 1;
+                    trial.releases += 1;
                     Report::RELEASE.encode()
                 }
             };
@@ -121,16 +140,79 @@ fn run(input: &[(i64, i64)], enable: bool, fps: u32, stall: bool) {
             pending = Some((i + 6 - i % 6, bytes));
         }
     }
-    let hitches = gap.iter().filter(|&&g| g > 25_000_000).count();
-    println!(
-        "{fps} {stall} {enable} {} {} {hitches} {reports} {releases}",
-        stats(age),
-        stats(gap)
-    );
+    trial
+}
+
+impl Trial {
+    fn print(&self, case: &str) {
+        let gap: Vec<_> = self.frames.windows(2).map(|w| w[1].1 - w[0].1).collect();
+        let skips: usize = self.frames.windows(2).map(|w| w[1].0 - w[0].0 - 1).sum();
+        let hitches = gap.iter().filter(|&&g| g > 25_000_000).count();
+        let max_gap = *gap.iter().max().unwrap() as f64 / 1e6;
+        println!(
+            "{case} {} {} {hitches} {} {} {} {} {} {} {max_gap:.3} {skips}",
+            stats(self.frames.iter().map(|f| f.2).collect()),
+            stats(gap),
+            self.reports,
+            self.releases,
+            self.accepted,
+            self.aside,
+            self.applied,
+            self.changed,
+        );
+    }
+}
+
+// Both the stream and the display stay at 60. Only the host source rate
+// changes for the positive control. No private traces or real-time sleeps.
+fn check_60() {
+    assert!(Feedback::eligible(pacing::Pacing::Extreme, 60));
+    for grid in [false, true] {
+        println!(
+            "Host pacing — {}",
+            if grid { "fixed grid" } else { "arrival" }
+        );
+        let input = [(11_500_000, 3_400_000); 1800];
+        for stall in [false, true] {
+            let off = run(&input, false, 60, stall, grid);
+            let on = run(&input, true, 60, stall, grid);
+            let case = if stall { "stalls" } else { "steady" };
+            off.print(&format!("60 {case} off"));
+            on.print(&format!("60 {case} on"));
+            assert_eq!(off.reports, 0);
+            assert_eq!(on.reports, if stall { 14 } else { 54 });
+            assert_eq!(on.accepted, on.reports);
+            assert!(on.aside > 0, "host never stood aside");
+            assert_eq!(on.releases, if stall { 7 } else { 0 });
+            assert_eq!(on.applied, 0, "host steered a matched source");
+            assert!(
+                off.frames == on.frames,
+                "60 to 60 changed a picture or timestamp"
+            );
+        }
+        let fast = run(&input, true, 144, false, grid);
+        fast.print("144 steady on");
+        assert!(
+            fast.accepted > 0 && fast.changed > 0,
+            "positive control failed"
+        );
+        assert_eq!(fast.aside, 0);
+        let aligned = run(&[(5_500_000, 3_400_000); 1800], true, 60, false, grid);
+        aligned.print("60 aligned on");
+        assert_eq!(aligned.reports, 0, "well-aligned client should stay quiet");
+    }
+    println!("PASS: 60 to 60 reported without steering. 144 to 60 adjusted capture.");
 }
 
 fn main() {
     assert_eq!(phase_sync::REPORT_MESSAGE_TYPE, 0x5530);
+    println!("age and gap in ms (median/mean/p99), aside/applied/changed in host ticks");
+    println!(
+        "source_fps case feedback age_ms gap_ms hitches reports releases accepted aside applied changed max_gap_ms skips"
+    );
+    if std::env::args().nth(1).as_deref() == Some("--check-60") {
+        return check_60();
+    }
     let input: Vec<_> = std::io::stdin()
         .lines()
         .map(|l| {
@@ -140,16 +222,18 @@ fn main() {
         })
         .collect();
     assert!(input.len() >= 300);
-    println!("source_fps stalls feedback age_ms gap_ms hitches reports releases");
     for (fps, stall) in [
         (120, false),
         (144, false),
         (60, false),
+        (60, true),
         (120, true),
         (144, true),
     ] {
         for enabled in [false, true] {
-            run(&input, enabled, fps, stall);
+            let case = if stall { "stalls" } else { "steady" };
+            let feedback = if enabled { "on" } else { "off" };
+            run(&input, enabled, fps, stall, false).print(&format!("{fps} {case} {feedback}"));
         }
     }
 }

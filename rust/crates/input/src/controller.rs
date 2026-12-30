@@ -296,8 +296,11 @@ impl Controllers {
             }
         }
         for (slot, &raw) in pads[..count].iter().enumerate() {
-            let last = &mut self.last[slot];
-            let state = mapping.gamepad(raw, last.unwrap_or_default(), assist && slot == 0);
+            let state = mapping.gamepad(
+                raw,
+                self.last[slot].unwrap_or_default(),
+                assist && slot == 0,
+            );
             let d = &mut self.slots[slot].snapshot;
             d.identity = if self.handheld && slot == 0 {
                 Identity::Handheld
@@ -308,21 +311,61 @@ impl Controllers {
             if self.announced & mask & (1 << slot) == 0 {
                 continue;
             }
-            if self.last_mask[slot] != mask || *last != Some(state) {
-                let sent = send(Event::Gamepad {
-                    slot: slot as u8,
-                    mask,
-                    state,
-                });
-                if sent {
-                    self.visible |= mask;
-                    *last = Some(state);
-                    self.last_mask[slot] = mask;
-                }
-                ok &= sent;
-            }
+            ok &= self.send_state(slot, mask, state, &mut send);
         }
         ok
+    }
+
+    /// Send an intermediate pad change for an already active slot without
+    /// registering players, retrying motors or repeating other players' input.
+    pub fn submit_previous(
+        &mut self,
+        slot: usize,
+        pad: Pad,
+        mapping: &Mapping,
+        assist: bool,
+        mut send: impl FnMut(Event) -> bool,
+    ) -> bool {
+        if !self.announced(slot) || self.released.is_some() {
+            return true;
+        }
+        let Some(last) = self.last[slot] else {
+            return true;
+        };
+        let state = mapping.gamepad(pad, last, assist && slot == 0);
+        // Never queue a backlog of old stick positions along the same
+        // direction. The latest sample below still sends full precision.
+        if state.flags == last.flags
+            && state.triggers == last.triggers
+            && state.left.map(i16::signum) == last.left.map(i16::signum)
+            && state.right.map(i16::signum) == last.right.map(i16::signum)
+        {
+            return true;
+        }
+        self.send_state(slot, self.last_mask[slot], state, &mut send)
+    }
+
+    fn send_state(
+        &mut self,
+        slot: usize,
+        mask: u16,
+        state: Gamepad,
+        send: &mut impl FnMut(Event) -> bool,
+    ) -> bool {
+        if self.last_mask[slot] == mask && self.last[slot] == Some(state) {
+            return true;
+        }
+        if !send(Event::Gamepad {
+            slot: slot as u8,
+            mask,
+            state,
+        }) {
+            return false;
+        }
+        self.visible |= mask;
+        self.last[slot] = Some(state);
+        self.last_mask[slot] = mask;
+        true
     }
 
     pub fn release_all(&mut self, connected: usize, mut send: impl FnMut(Event) -> bool) -> bool {

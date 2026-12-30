@@ -282,6 +282,7 @@ enum Row<'a> {
     Addresses,
     Address(usize),
     Endpoint(EndpointAction, &'static str),
+    #[cfg(feature = "switch-private-tests")]
     CombinationTest,
     CheckHost,
     Pair,
@@ -614,7 +615,9 @@ impl Browser {
                     EndpointAction::Down => "down",
                     EndpointAction::Remove => "delete",
                 },
-                Row::CombinationTest | Row::CheckHost => "check",
+                #[cfg(feature = "switch-private-tests")]
+                Row::CombinationTest => "check",
+                Row::CheckHost => "check",
                 Row::Pair => "pair",
                 Row::ImportIdentity(_) | Row::Identities => "identity",
                 Row::Wake | Row::WakeMac => "wake",
@@ -707,7 +710,7 @@ impl Browser {
                 // that deliberately skip passive checks on selection.
                 if self.main_tabs.is_some() {
                     rows.push(Row::CheckHost);
-                    // A developer tool stays out of the way at the end.
+                    #[cfg(feature = "switch-private-tests")]
                     if cfg!(target_os = "horizon") {
                         rows.push(Row::CombinationTest);
                     }
@@ -1356,6 +1359,7 @@ impl Browser {
             Row::Candidate(i) => Some(Effect::SaveCandidate(self.candidates.get(i)?.clone())),
             Row::Subnet(i) => Some(Effect::AddSubnet(self.subnets.get(i)?.clone())),
             Row::Connect => Some(Effect::Connect(self.host)),
+            #[cfg(feature = "switch-private-tests")]
             Row::CombinationTest => Some(Effect::CombinationTest(self.host)),
             Row::CheckHost => Some(Effect::CheckHost(self.host)),
             Row::Pair => self.prompt(

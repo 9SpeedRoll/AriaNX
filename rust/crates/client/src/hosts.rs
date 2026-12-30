@@ -65,7 +65,14 @@ fn check_bindings(hosts: &HostLibrary, host: &Host) -> Result<()> {
 
 impl Library {
     pub fn open(home: impl AsRef<Path>) -> Result<Self> {
-        let home = home.as_ref().to_owned();
+        Self::open_with_name(home.as_ref(), crate::pair::default_pairing_name)
+    }
+
+    fn open_with_name(
+        home: &Path,
+        default_name: impl FnOnce(&Path) -> Result<String>,
+    ) -> Result<Self> {
+        let home = home.to_owned();
         // This loader can recover credentials or publish default profiles.
         // A legacy directory is only ever a source for the read-only importer.
         #[cfg(target_os = "horizon")]
@@ -84,6 +91,11 @@ impl Library {
             return Err("Open AriaNX and import legacy settings explicitly".into());
         }
         let mut settings = Settings::load(&home)?;
+        if settings.global.pairing_name.is_empty() {
+            // A missing display name must never lock users out of saved hosts.
+            // Pairing can use its identity fallback and startup retries next time.
+            settings.global.pairing_name = default_name(&home).unwrap_or_default();
+        }
         // The legacy flag describes a running session, never consent to start.
         settings.global.wireguard_enabled = false;
         let hosts = HostLibrary::from_settings(&settings)?;
@@ -430,6 +442,7 @@ impl Library {
         let dir = self.home.join("key").join(host.credential_id());
         Ok(Target {
             host: host.clone(),
+            pairing_name: self.settings.global.pairing_name.clone(),
             dir,
             routes: self.mesh.routes(),
         })
@@ -438,6 +451,7 @@ impl Library {
 
 #[derive(Clone)]
 pub struct Target {
+    pairing_name: String,
     host: Host,
     dir: PathBuf,
     routes: Routes,
@@ -843,6 +857,7 @@ impl Target {
             pinned,
             tls,
             info,
+            &self.pairing_name,
         )?;
         Ok(PendingPin {
             dir: self.dir.clone(),
@@ -1391,6 +1406,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pairing_name_failure_keeps_existing_hosts_accessible() {
+        let home = std::env::temp_dir().join(format!("aria-name-failure-{}", std::process::id()));
+        let fail = |_: &Path| -> Result<String> { Err("Random source unavailable".into()) };
+        let mut library = Library::open_with_name(&home, fail).unwrap();
+        let index = library
+            .remember(Host {
+                hostname: "Studio".into(),
+                address: "pc.local".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let reopened = Library::open_with_name(&home, fail).unwrap();
+        assert_eq!(reopened.target(index).unwrap().host.hostname, "Studio");
+        assert!(reopened.settings.global.pairing_name.is_empty());
+        let recovered = Library::open(&home).unwrap();
+        assert!(recovered
+            .settings
+            .global
+            .pairing_name
+            .starts_with("AriaNX-"));
+        assert_eq!(
+            recovered.target(index).unwrap().dir,
+            reopened.target(index).unwrap().dir
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     #[cfg(feature = "switch-usb-probe")]
     #[test]
     fn usb_test_profile_starts_unpaired_and_preserves_the_normal_pin() {
@@ -1561,6 +1604,7 @@ mod tests {
         let mesh = Mesh::fake(Manager::new(vec![]).unwrap());
         mesh.set_pending_for_test(true);
         let target = |addresses: &[&str]| Target {
+            pairing_name: String::new(),
             host: Host {
                 endpoints: addresses
                     .iter()
@@ -1931,6 +1975,7 @@ mod tests {
         extra.insert("provider_id".into(), "tailscale".into());
         extra.insert("peer_id".into(), "stable".into());
         let mut target = Target {
+            pairing_name: String::new(),
             host,
             dir: PathBuf::new(),
             routes: off.routes(),
@@ -1980,6 +2025,7 @@ mod tests {
         host.add_endpoint("Remote", "192.0.2.80");
         host.add_endpoint("Other", "10.0.0.1");
         let target = Target {
+            pairing_name: String::new(),
             host,
             dir: PathBuf::new(),
             routes: mesh.routes(),
@@ -2026,6 +2072,7 @@ mod tests {
         host.add_endpoint("Local", "first");
         host.add_endpoint("Local", "second");
         let target = Target {
+            pairing_name: String::new(),
             host,
             dir: PathBuf::new(),
             routes: mesh.routes(),
@@ -2060,6 +2107,7 @@ mod tests {
         host.add_endpoint("Local", "10.0.0.9");
         host.endpoints[1].priority = -1;
         let mut target = Target {
+            pairing_name: String::new(),
             host,
             dir: PathBuf::new(),
             routes: mesh.routes(),
@@ -2134,6 +2182,7 @@ mod tests {
         host.add_endpoint("Remote", "192.0.2.80:50000");
         host.add_endpoint("Local", "10.0.0.1");
         let target = Target {
+            pairing_name: String::new(),
             host,
             dir: PathBuf::new(),
             routes: routes.clone(),
@@ -2285,6 +2334,7 @@ mod tests {
         let mut host = Host::default();
         host.add_endpoint("Remote", address);
         let target = Target {
+            pairing_name: String::new(),
             host,
             dir: PathBuf::new(),
             routes: routes.clone(),

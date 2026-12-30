@@ -98,9 +98,24 @@ endif()
 string(REPLACE "    memset(currentGamepadSensorState,"
     "    memset(currentQueuedControllerPacket, 0, sizeof(currentQueuedControllerPacket));
     memset(currentGamepadSensorState," input "${input}")
-# Do not coalesce unplug/plug transitions that have identical button bits.
+# Preserve flicks through neutral or across directions. Consecutive movement
+# in the same direction can still batch. Values are after Rust deadzones.
+string(REPLACE "static int sendControllerEventInternal("
+    "static bool artemisAxisEdge(short previousLE, short next) {
+    short previous = (short)LE16(previousLE);
+    return (previous == 0) != (next == 0) || (previous < 0) != (next < 0);
+}
+
+static int sendControllerEventInternal(" input "${input}")
+# Switch ZL/ZR are digital, but travel as analog triggers.
 string(REPLACE "if (holder->packet.multiController.buttonFlags !="
     "if (holder->packet.multiController.activeGamepadMask != LE16(activeGamepadMask) ||
+            holder->packet.multiController.leftTrigger != leftTrigger ||
+            holder->packet.multiController.rightTrigger != rightTrigger ||
+            artemisAxisEdge(holder->packet.multiController.leftStickX, leftStickX) ||
+            artemisAxisEdge(holder->packet.multiController.leftStickY, leftStickY) ||
+            artemisAxisEdge(holder->packet.multiController.rightStickX, rightStickX) ||
+            artemisAxisEdge(holder->packet.multiController.rightStickY, rightStickY) ||
             holder->packet.multiController.buttonFlags !=" input "${input}")
 
 # Publish a batch only after the queue owns it. The consumer releases the

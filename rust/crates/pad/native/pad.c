@@ -40,7 +40,13 @@ typedef struct {
     Result stop_error;
 } Device;
 
-static PadState pads[ID_COUNT];
+typedef struct {
+    u64 last;
+    HidNpadCommonState earlier[16];
+    u32 count;
+    bool seen;
+} PadHistory;
+static PadHistory history[ID_COUNT];
 static Device devices[ID_COUNT];
 // One failed retirement per physical ID. Replacement pads can report input,
 // but cannot open another actuator or sensor until the old handles stop.
@@ -112,8 +118,7 @@ Result artemis_pad_open(void) {
     earlier_touches = 0;
     first_sample = true;
     memset(devices, 0, sizeof(devices));
-    for (unsigned i = 0; i < ID_COUNT; ++i)
-        padInitialize(&pads[i], ids[i]);
+    memset(history, 0, sizeof(history));
     return 0;
 }
 
@@ -198,6 +203,7 @@ static void retry_stop(unsigned i, bool force) {
 
 Result artemis_pad_suspend(void) {
     artemis_pad_console_stop();
+    memset(history, 0, sizeof(history));
     mouse_seen = keyboard_seen = touch_seen = false;
     earlier_touches = 0;
     Result first = 0;
@@ -264,20 +270,99 @@ static HidPowerInfo power(HidNpadIdType id, HidNpadStyleTag style, u32 attrs) {
     return info;
 }
 
+// Each player owns one Npad ID. Read its standard style directly so that
+// buttons, sticks and the sampling number all refer to the same record.
+static size_t npad(HidNpadIdType id, u32 style, HidNpadCommonState *out, size_t n) {
+    switch (style) {
+    case HidNpadStyleTag_NpadFullKey: return hidGetNpadStatesFullKey(id, out, n);
+    case HidNpadStyleTag_NpadHandheld: return hidGetNpadStatesHandheld(id, out, n);
+    case HidNpadStyleTag_NpadJoyDual: return hidGetNpadStatesJoyDual(id, out, n);
+    case HidNpadStyleTag_NpadJoyLeft: return hidGetNpadStatesJoyLeft(id, out, n);
+    case HidNpadStyleTag_NpadJoyRight: return hidGetNpadStatesJoyRight(id, out, n);
+    default: return 0;
+    }
+}
+
+static u32 joy_sides(u32 style, u32 attrs) {
+    return style == HidNpadStyleTag_NpadJoyDual ?
+        attrs & (HidNpadAttribute_IsLeftConnected | HidNpadAttribute_IsRightConnected) : 0;
+}
+
+// The usual poll needs just one record. After a gap, recover changes only
+// if the ring still contains our last read and no disconnect or side change.
+static void read_history(unsigned i, const HidNpadCommonState *current) {
+    PadHistory *h = &history[i];
+    const Device *d = &devices[i];
+    u64 gap = current->sampling_number - h->last;
+    h->count = 0;
+    if (h->seen && gap > 1 && gap < 17) {
+        HidNpadCommonState ring[17];
+        size_t n = npad(ids[i], d->style, ring, 17);
+        // A newer sample may have arrived since the first read. Leave it
+        // for next time, and never replay an incomplete sequence.
+        size_t start = 0;
+        while (start < n && ring[start].sampling_number != current->sampling_number) ++start;
+        if (start + gap < n && ring[start + gap].sampling_number == h->last) {
+            for (size_t k = start + (size_t)gap - 1; k > start; --k) {
+                const HidNpadCommonState *s = &ring[k];
+                if (!(s->attributes & HidNpadAttribute_IsConnected) ||
+                    joy_sides(d->style, s->attributes) != d->joy_sides ||
+                    s->sampling_number != ring[k + 1].sampling_number + 1) {
+                    h->count = 0;
+                    break;
+                }
+                const HidNpadCommonState *prev = &ring[k + 1];
+                if (s->buttons != prev->buttons ||
+                    s->analog_stick_l.x != prev->analog_stick_l.x ||
+                    s->analog_stick_l.y != prev->analog_stick_l.y ||
+                    s->analog_stick_r.x != prev->analog_stick_r.x ||
+                    s->analog_stick_r.y != prev->analog_stick_r.y)
+                    h->earlier[h->count++] = *s;
+            }
+        }
+    }
+    h->last = current->sampling_number;
+    h->seen = true;
+}
+
+static PadSample controls(const Device *d, const HidNpadCommonState *state) {
+    HidAnalogStickState l = state->analog_stick_l, r = state->analog_stick_r;
+    return (PadSample){
+        .buttons = state->buttons,
+        .sticks = { l.x, l.y, r.x, r.y },
+        .device = d->token,
+        // A JoyDual missing its other half still uses the full layout.
+        .single_joycon = d->style == HidNpadStyleTag_NpadJoyLeft ||
+                         d->style == HidNpadStyleTag_NpadJoyRight,
+    };
+}
+
+u32 artemis_pad_previous(u32 device, u32 index, PadSample *out) {
+    unsigned i = device & 0xff;
+    if (!device || i >= ID_COUNT || devices[i].token != device || index >= history[i].count)
+        return 0;
+    *out = controls(&devices[i], &history[i].earlier[index]);
+    return 1;
+}
+
 u32 artemis_pad_sample(PadSample *out, u32 capacity) {
     u32 count = 0;
     for (unsigned i = 0; i < ID_COUNT; ++i) {
-        PadState *pad = &pads[i];
         Device *d = &devices[i];
-        padUpdate(pad);
-        u32 style = padGetStyleSet(pad) & HidNpadStyleSet_NpadStandard;
-        if (!padIsConnected(pad) || count >= capacity) style = 0;
-        u32 attrs = padGetAttributes(pad);
-        u32 sides = style == HidNpadStyleTag_NpadJoyDual ?
-            attrs & (HidNpadAttribute_IsLeftConnected | HidNpadAttribute_IsRightConnected) : 0;
+        HidNpadCommonState state = {0};
+        // Match libnx padUpdate: handheld has a dedicated ring. For player
+        // IDs prefer FullKey, then JoyDual, JoyLeft and JoyRight in bit order.
+        u32 style = ids[i] == HidNpadIdType_Handheld ? HidNpadStyleTag_NpadHandheld :
+            hidGetNpadStyleSet(ids[i]) & (HidNpadStyleSet_NpadStandard & ~HidNpadStyleTag_NpadHandheld);
+        style &= 0u - style;
+        if (count >= capacity || !npad(ids[i], style, &state, 1) ||
+            !(state.attributes & HidNpadAttribute_IsConnected)) style = 0;
+        u32 attrs = state.attributes;
+        u32 sides = joy_sides(style, attrs);
         retry_stop(i, first_sample);
         if (d->style != style || d->joy_sides != sides) {
             pause_device(i);
+            history[i] = (PadHistory){0};
             *d = (Device){ .style = style, .joy_sides = sides };
             if (style) {
                 if (++generation > 0xffffff) generation = 1;
@@ -288,20 +373,13 @@ u32 artemis_pad_sample(PadSample *out, u32 capacity) {
             }
         }
         if (!style) continue;
-        HidAnalogStickState l = padGetStickPos(pad, 0), r = padGetStickPos(pad, 1);
+        read_history(i, &state);
         HidPowerInfo battery = power(ids[i], style, attrs);
         PadSample *sample = &out[count++];
-        *sample = (PadSample){
-            .buttons = padGetButtons(pad),
-            .sticks = { l.x, l.y, r.x, r.y },
-            .device = d->token,
-            .level = battery.battery_level,
-            .powered = battery.is_powered,
-            .charging = battery.is_charging,
-            // A JoyDual missing its other half still uses the full layout.
-            .single_joycon = style == HidNpadStyleTag_NpadJoyLeft ||
-                             style == HidNpadStyleTag_NpadJoyRight,
-        };
+        *sample = controls(d, &state);
+        sample->level = battery.battery_level;
+        sample->powered = battery.is_powered;
+        sample->charging = battery.is_charging;
         if (!retiring[i].token) {
             if (d->clear_on_attach) {
                 // Best effort once. A pad without rumble must still work.

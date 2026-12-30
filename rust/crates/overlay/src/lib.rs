@@ -260,6 +260,24 @@ pub enum ComparisonStatus {
     Saved,
     DrainSaving,
     DrainSaved,
+    StartsRunning {
+        attempt: u8,
+        delayed: u8,
+        extended: bool,
+        bank: u8,
+        check: bool,
+        remaining: u64,
+    },
+    Reconnected,
+    CheckFailed,
+    BothSaved {
+        reference: u8,
+        stress: u8,
+    },
+    StartsSaved {
+        saved: u8,
+        delayed: u8,
+    },
     Failed,
     Cancelled,
     Busy,
@@ -269,7 +287,10 @@ impl ComparisonStatus {
     pub fn running(self) -> bool {
         matches!(
             self,
-            Self::Running { .. } | Self::DrainRunning { .. } | Self::ProbeRunning { .. }
+            Self::Running { .. }
+                | Self::DrainRunning { .. }
+                | Self::ProbeRunning { .. }
+                | Self::StartsRunning { .. }
         )
     }
 
@@ -312,6 +333,15 @@ impl ComparisonStatus {
             Self::Saving | Self::DrainSaving => "Saving...",
             Self::Saved => "4 saved",
             Self::DrainSaved => "Diagnostic saved",
+            Self::StartsRunning {
+                attempt, remaining, ..
+            } => return format!("Start {attempt} · {remaining}s"),
+            Self::Reconnected => "Reconnect passed",
+            Self::CheckFailed => "Insufficient video",
+            Self::BothSaved { .. } => "40 starts saved",
+            Self::StartsSaved { saved, delayed } => {
+                return format!("{saved} saved, {delayed} delayed")
+            }
             Self::Failed => "Save failed",
             Self::Cancelled => "Cancelled",
             Self::Busy => "Busy",
@@ -346,6 +376,7 @@ pub struct Overlay {
     pointer: PointerMemory,
     os: pad::HostDeviceOs,
     performance: bool,
+    developer: bool,
     overlay_system: i32,
     host: ServerInfo,
     generation: u64,
@@ -402,7 +433,7 @@ impl Overlay {
                 mouse_buttons: g.mouse_input_buttons.clone(),
                 guide_system: g.guide_system_button,
                 mouse_hold: g.mouse_input_hold_time.clamp(0, 5),
-                logs: g.write_log,
+                logs: g.show_developer_options && g.write_log,
                 show_fps: settings.show_fps,
                 fps_position: settings.resolved_fps_position(),
                 debug: false,
@@ -414,6 +445,7 @@ impl Overlay {
                 HostDeviceOs::Linux => pad::HostDeviceOs::Linux,
             },
             performance: g.show_performance_tab,
+            developer: g.show_developer_options,
             overlay_system: g.overlay_system_button,
             host: host.clone(),
             generation: 0,

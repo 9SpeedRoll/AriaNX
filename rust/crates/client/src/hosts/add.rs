@@ -130,8 +130,11 @@ impl Routes {
         saved: &HostLibrary,
         home: &Path,
         cancel: &Cancellation,
+        pairing_name: String,
     ) -> Result<Addition> {
-        self.check_add_with(input, saved, home, cancel, &Desktop::plain())
+        let mut addition = self.check_add_with(input, saved, home, cancel, &Desktop::plain())?;
+        addition.target.pairing_name = pairing_name;
+        Ok(addition)
     }
 
     pub(super) fn check_add_with(
@@ -209,6 +212,7 @@ impl Routes {
                         primary.mac = old.mac.clone();
                     }
                     let target = Target {
+                        pairing_name: String::new(),
                         host: primary,
                         dir,
                         routes: self.clone(),
@@ -309,6 +313,7 @@ impl Addition {
             return Err("Saved certificates differ. Check the PC before pairing again.".into());
         }
         let target = Target {
+            pairing_name: self.target.pairing_name.clone(),
             host: self.target.host.clone(),
             routes: self.target.routes.clone(),
             dir,
@@ -422,6 +427,7 @@ mod alternate_tests {
             credentials::save_pin(&original, b"paired").unwrap();
             let add = Addition {
                 target: Target {
+                    pairing_name: String::new(),
                     dir: home.join("key").join(host.credential_id()),
                     routes: lib.mesh.routes(),
                     host: host.clone(),
@@ -468,6 +474,7 @@ mod alternate_tests {
             let address = host.preferred_address().parse().unwrap();
             let add = Addition {
                 target: Target {
+                    pairing_name: String::new(),
                     host: host.clone(),
                     dir: dir.clone(),
                     routes: lib.mesh.routes(),

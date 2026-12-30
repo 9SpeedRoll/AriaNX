@@ -17,19 +17,30 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct Device<'a>(&'a Cell<bool>);
+struct Device<'a>(&'a Cell<(u32, u32)>);
+
+fn y_state(n: u32) -> artemis_input::Pad {
+    let mut pad = artemis_input::Pad::default();
+    if n % 2 == 1 {
+        pad.buttons.insert(Button::Y);
+    }
+    pad
+}
 
 impl Backend for Device<'_> {
     fn sample(&mut self, out: &mut [Sample; MAX_CONTROLLERS]) -> usize {
         out[0] = Sample {
             handheld: true,
             device: 1,
+            pad: y_state(self.0.get().1),
             ..Sample::default()
         };
-        if self.0.get() {
-            out[0].pad.buttons.insert(Button::A);
-        }
         1
+    }
+    fn previous_pad(&self, _: u32, index: u32) -> Option<artemis_input::Pad> {
+        let (last, current) = self.0.get();
+        let n = last + 1 + index;
+        (current - last < 17 && n < current).then(|| y_state(n))
     }
     fn rumble(&mut self, _: u32, _: Motors) -> bool {
         true
@@ -53,11 +64,12 @@ impl VideoRenderer for Frames {
     }
 }
 
-fn stats(samples: impl Iterator<Item = Duration>) -> (f64, f64) {
+fn stats(samples: impl Iterator<Item = Duration>) -> (f64, f64, f64) {
     let mut ms: Vec<_> = samples.map(|d| d.as_secs_f64() * 1000.).collect();
     assert!(!ms.is_empty());
     ms.sort_by(f64::total_cmp);
     (
+        ms[ms.len().div_ceil(2) - 1],
         ms.iter().sum::<f64>() / ms.len() as f64,
         ms[(ms.len() * 99).div_ceil(100) - 1],
     )
@@ -73,12 +85,13 @@ struct Edge {
     submitted: Instant,
 }
 
-fn sample(link: &Connection, start: Instant, hz: u32) -> (usize, Vec<Edge>) {
+fn sample(link: &Connection, start: Instant, hz: u32, hid_stalls: bool) -> (usize, Vec<Edge>) {
     let mut polls = 0;
     let mut sent = Vec::with_capacity(EDGES as usize);
     let settings = Settings::default();
-    let down = Cell::new(false);
-    let mut input = PlayingInput::new(Pads::new(Device(&down)), &settings, &settings.stream);
+    let interval = Cell::new((0, 0));
+    let mut input = PlayingInput::new(Pads::new(Device(&interval)), &settings, &settings.stream);
+    let mut next_stall = 40;
     let size = Size::new(1280, 720);
     let features = link.features().unwrap();
     let period = Duration::from_secs(1) / hz;
@@ -86,11 +99,11 @@ fn sample(link: &Connection, start: Instant, hz: u32) -> (usize, Vec<Edge>) {
     loop {
         let read = Instant::now();
         let ms = (read - epoch).as_millis() as u64;
-        // Read only the latest state. A delayed poll cannot reconstruct both
-        // edges of a tap that has already ended. Report misses separately.
         let elapsed = read.saturating_duration_since(start).min(PHASE);
         let n = (elapsed.as_nanos() * u128::from(EDGES) / PHASE.as_nanos()) as u32;
-        down.set(n % 2 == 1);
+        let last = interval.get().1;
+        interval.set((last, n));
+        let mut change = if n - last < 17 { last + 1 } else { n };
         polls += usize::from(read >= start);
         input.sample(ms);
         assert!(input.submit(
@@ -101,10 +114,11 @@ fn sample(link: &Connection, start: Instant, hz: u32) -> (usize, Vec<Edge>) {
             |packet| {
                 if n > 0 && matches!(packet, Input::Controller(_)) {
                     sent.push(Edge {
-                        ready: start + PHASE * n / EDGES,
+                        ready: start + PHASE * change / EDGES,
                         read,
                         submitted: Instant::now(),
                     });
+                    change += 1;
                 }
                 link.send(Command::Input(packet))
             },
@@ -114,7 +128,13 @@ fn sample(link: &Connection, start: Instant, hz: u32) -> (usize, Vec<Edge>) {
             return (polls, sent);
         }
         // Same rebase rule as GameplayClock. Never catch up missed polls.
-        thread::sleep((read + period).saturating_duration_since(Instant::now()));
+        let wait = if hid_stalls && n >= next_stall {
+            next_stall += 40;
+            Duration::from_millis(24)
+        } else {
+            period
+        };
+        thread::sleep((read + wait).saturating_duration_since(Instant::now()));
     }
 }
 
@@ -149,13 +169,18 @@ fn controller_delivery() {
     let mut id = 0;
     // Repeat in reverse order so neither cap always goes first.
     let trials = [(250, false), (500, false), (500, true), (250, true)];
-    for (hz, stalls) in trials.into_iter().chain(trials.into_iter().rev()) {
+    for (hz, stalls, hid_stalls) in trials
+        .into_iter()
+        .chain(trials.into_iter().rev())
+        .map(|(hz, stalls)| (hz, stalls, false))
+        .chain([(250, false, true), (500, false, true)])
+    {
         // Give registration and the automatic neutral report their own window.
         let start = Instant::now() + Duration::from_millis(100);
         let mut issued = Vec::with_capacity(FRAMES as usize);
         let (polls, sent) = thread::scope(|scope| {
             let link = &mut owner;
-            let sampler = scope.spawn(move || sample(link, start, hz));
+            let sampler = scope.spawn(move || sample(link, start, hz, hid_stalls));
             let producer = scope.spawn(|| {
                 for i in 0..FRAMES {
                     // Hold three 60 Hz frames, then release the burst together.
@@ -182,6 +207,7 @@ fn controller_delivery() {
         // Changes alternate buttons on one reliable channel. A missing or extra
         // packet would invalidate ordinal matching, so fail the entire run.
         assert_eq!(packets.len(), sent.len());
+        assert_eq!(sent.len(), EDGES as usize);
         let callbacks = std::mem::take(&mut *frames.0.lock().unwrap());
         assert_eq!(callbacks.len(), issued.len());
         let source_gap = stats(issued.windows(2).map(|w| w[1].1 - w[0].1));
@@ -198,7 +224,7 @@ fn controller_delivery() {
         }));
         let total = stats(arrivals.map(|(end, edge)| *end - edge.ready));
         println!(
-            "hz={hz} stalls={stalls} polls={polls} edges={}/{EDGES} mean/p99 ms \
+            "hz={hz} stalls={stalls} hid_stalls={hid_stalls} polls={polls} edges={}/{EDGES} median/mean/p99 ms \
              pickup={pickup:.3?} submit_to_host={transport:.3?} ready_to_host={total:.3?} \
              video_callback={video_delay:.3?} source_gap={source_gap:.3?} frame_gap={frame_gap:.3?}",
             sent.len()

@@ -166,6 +166,7 @@ pub(crate) struct State {
     ignored: BTreeSet<u32>,
     captures: BTreeMap<u32, Capture>,
     pinching: bool,
+    mouse_assist: bool,
     pair: Option<[Finger; 2]>,
     previous: Option<(PointerMode, bool, bool, bool, bool, bool)>,
     // Preserve both sides of the last accepted merge. The physical
@@ -446,6 +447,31 @@ impl<B: Backend> Pads<B> {
                     (pad, self.mapping.deadzones)
                 });
             let mouse = &mut self.input.mouse;
+            // During continuous mouse assist, ZL/ZR belong to the mouse.
+            // Recover clicks without repeating USB deltas or stick scrolling.
+            if assist && state.mouse_assist && self.pad_history_pending && self.count > 0 {
+                let buttons = raw
+                    .previous
+                    .first()
+                    .filter(|_| raw.previous_count > 0)
+                    .map_or(raw.buttons, |run| run.buttons);
+                let physical = [1, 4, 2].map(|bit| buttons & bit != 0);
+                for mut old in
+                    super::pad_history(&self.backend, self.samples[0].device, self.local_chords)
+                {
+                    old.buttons = old.buttons.remap(&self.mapping.layout);
+                    old.left = [0.; 2];
+                    old.right = [0.; 2];
+                    ok &= mouse.stream(
+                        physical,
+                        Some((old, self.mapping.deadzones)),
+                        ctx.mouse,
+                        now_ms,
+                        &mut emit,
+                    );
+                }
+            }
+            state.mouse_assist = assist;
             let mut run = |sample: MouseRun, pad| {
                 let physical = [1, 4, 2].map(|bit| sample.buttons & bit != 0);
                 ok &= mouse.stream(physical, pad, ctx.mouse, now_ms, &mut emit);

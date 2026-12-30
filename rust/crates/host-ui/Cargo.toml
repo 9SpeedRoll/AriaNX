@@ -5,6 +5,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+switch-private-tests = []
+
 [dependencies]
 artemis-display = { path = "../display" }
 artemis-host = { path = "../host" }

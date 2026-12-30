@@ -127,6 +127,7 @@ static void failed_close_and_reopen(void) {
 }
 
 static void unsupported_pad(void) {
+    physical[pad_id].style = HidNpadStyleTag_NpadFullKey;
     unsupported = true;
     assert(!artemis_pad_open());
     u32 before = initializations, sent = sends;
@@ -224,12 +225,62 @@ static void touch_history(void) {
     enable_touch = false;
 }
 
+static void button_history(void) {
+    const u64 y = 1u << 3;
+    physical[pad_id].style = HidNpadStyleTag_NpadFullKey;
+    assert(!artemis_pad_open());
+    pad_samples = 5;
+    for (size_t i = 0; i < pad_samples; ++i)
+        pad_ring[i] = (HidNpadCommonState){ .sampling_number = 10 - i,
+            .buttons = y, .attributes = HidNpadAttribute_IsConnected };
+    u32 token = one();
+    PadSample old;
+    assert(!artemis_pad_previous(token, 0, &old));
+    // Y held at both polls, with two releases and a press in between.
+    for (size_t i = 0; i < pad_samples; ++i) pad_ring[i].sampling_number += 4;
+    pad_ring[1].buttons = pad_ring[3].buttons = 0;
+    assert(one() == token && out[0].buttons == y);
+    assert(artemis_pad_previous(token, 0, &old) && !old.buttons);
+    assert(artemis_pad_previous(token, 1, &old) && old.buttons == y);
+    assert(artemis_pad_previous(token, 2, &old) && !old.buttons);
+    assert(!artemis_pad_previous(token, 3, &old));
+    assert(one() == token && !artemis_pad_previous(token, 0, &old));
+    // A flick on each stick returns to center before the next poll.
+    for (size_t i = 0; i < pad_samples; ++i) {
+        pad_ring[i].sampling_number += 4;
+        pad_ring[i].buttons = y;
+    }
+    pad_ring[2].analog_stick_l = (HidAnalogStickState){32767, -12000};
+    pad_ring[2].analog_stick_r = (HidAnalogStickState){-32768, 18000};
+    assert(one() == token && !out[0].sticks[0] && !out[0].sticks[3]);
+    assert(artemis_pad_previous(token, 0, &old) && old.device == token);
+    assert(old.sticks[0] == 32767 && old.sticks[1] == -12000);
+    assert(old.sticks[2] == -32768 && old.sticks[3] == 18000);
+    assert(artemis_pad_previous(token, 1, &old) && !old.sticks[0] && !old.sticks[3]);
+    assert(!artemis_pad_previous(token, 2, &old));
+    // A ring overrun must not replay an old flick.
+    for (size_t i = 0; i < pad_samples; ++i) pad_ring[i].sampling_number += 18;
+    assert(one() == token && !artemis_pad_previous(token, 0, &old));
+    // Ignore history if a disconnect or a pause interrupted the sequence.
+    for (size_t i = 0; i < pad_samples; ++i) pad_ring[i].sampling_number += 4;
+    pad_ring[2].attributes = 0;
+    assert(one() == token && !artemis_pad_previous(token, 0, &old));
+    pad_ring[2].attributes = HidNpadAttribute_IsConnected;
+    assert(!artemis_pad_suspend());
+    for (size_t i = 0; i < pad_samples; ++i) pad_ring[i].sampling_number += 4;
+    assert(one() == token && !artemis_pad_previous(token, 0, &old));
+    artemis_pad_close();
+    pad_samples = 0;
+    physical[pad_id] = (Physical){0};
+}
+
 int main(void) {
     touch_history();
     mouse_history();
     start_and_handoff();
     joycon_handoff_and_stop_backoff();
     failed_close_and_reopen();
+    button_history();
     unsupported_pad();
     return 0;
 }

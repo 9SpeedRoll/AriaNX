@@ -1378,6 +1378,44 @@ mod tests {
     }
 
     #[test]
+    fn pairing_name_is_stable_before_first_save_without_blocking_import() {
+        let root = std::env::temp_dir().join(format!("prefs-name-{}", std::process::id()));
+        let home = root.join(artemis_migration::CURRENT);
+        let first = Library::open(&home).unwrap().settings.global.pairing_name;
+        assert_eq!(
+            Library::open(&home).unwrap().settings.global.pairing_name,
+            first
+        );
+        assert!(!home.join("settings.json").exists());
+        assert!(!home.join("profile.json").exists());
+        fs::remove_file(home.join("pairing-name.seed")).unwrap();
+        fs::remove_dir(home).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn pairing_name_survives_restart_and_can_be_edited_in_general() {
+        let mut t = Test::new("pairing-name");
+        let name = t.lib.settings.global.pairing_name.clone();
+        assert_eq!(name.strip_prefix("AriaNX-").unwrap().len(), 7);
+        assert_eq!(
+            Library::open(&t.home).unwrap().settings.global.pairing_name,
+            name
+        );
+        let mut p = Preferences::settings(&t.lib).unwrap();
+        p.menu.select_tab(3);
+        t.focus(&mut p, Field::PairingName);
+        t.platform.keyboard = Some(Reply::Submitted("  Living Room & TV  ".into()));
+        t.stay(&mut p, &[A]);
+        assert_eq!(t.lib.settings.global.pairing_name, name);
+        assert_eq!(t.send(&mut p, PLUS).unwrap(), Outcome::Saved(vec![]));
+        assert_eq!(
+            Library::open(&t.home).unwrap().settings.global.pairing_name,
+            "Living Room & TV"
+        );
+    }
+
+    #[test]
     fn every_theme_previews_then_survives_a_restart() {
         use artemis_settings::Theme::*;
         let mut t = Test::new("theme-restart");

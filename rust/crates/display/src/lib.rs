@@ -14,6 +14,8 @@ pub use artemis_settings::Theme;
 pub use canvas::{Art, Frame};
 pub use input::{Action, Touch};
 pub use layout::LIST_SLOTS;
+#[cfg(feature = "stream-startup")]
+pub use render::startup::StreamStart;
 pub use render::{
     link::{LinkPhase, LinkView},
     Renderer,

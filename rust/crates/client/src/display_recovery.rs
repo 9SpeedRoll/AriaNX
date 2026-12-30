@@ -110,6 +110,18 @@ impl DisplayRecovery {
         matches!(self.phase, Phase::Ready { .. })
     }
 
+    // A GPU-driven omission also starts the queue controller's cooldown.
+    // Its statistics belong to the GPU detector, so count it only there.
+    pub fn external_skip(&mut self, selected_us: u64) {
+        self.interrupt();
+        self.last_skip_us = Some(selected_us);
+    }
+
+    pub fn cooling_down(&self, selected_us: u64) -> bool {
+        self.last_skip_us
+            .is_some_and(|last| selected_us.saturating_sub(last) < COOLDOWN_US)
+    }
+
     pub fn stats(&self) -> Stats {
         self.stats
     }
@@ -244,9 +256,7 @@ impl DisplayRecovery {
             && (11_000..=22_000).contains(&c.selected_us.saturating_sub(prev.presented_us))
             && (10_000..=23_000).contains(&(c.decoded_us - prev.candidate.decoded_us))
             && wait.is_some_and(|us| us <= 25_000 && (!blocked || us >= 8_000))
-            && self
-                .last_skip_us
-                .is_none_or(|last| c.selected_us.saturating_sub(last) >= COOLDOWN_US);
+            && !self.cooling_down(c.selected_us);
         // Decisions expire immediately, even on veto. Never chase a stale hint.
         self.interrupt();
         if skip {
@@ -260,6 +270,16 @@ impl DisplayRecovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_omission_preserves_cooldown_without_double_counting() {
+        let mut queue = DisplayRecovery::default();
+        queue.external_skip(1_000);
+        queue.interrupt();
+        assert!(queue.cooling_down(1_000 + COOLDOWN_US - 1));
+        assert!(!queue.cooling_down(1_000 + COOLDOWN_US));
+        assert_eq!(queue.stats().skipped, 0);
+    }
 
     fn frame(i: i32, behind: bool) -> Present {
         let selected_us = 100_000 + i as u64 * 1_000_000 / 60;

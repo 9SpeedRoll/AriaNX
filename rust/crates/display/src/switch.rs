@@ -18,7 +18,7 @@ extern "C" {
     fn ad_fonts_close();
     fn ad_font(kind: u32, size: *mut u32) -> *const u8;
     fn ad_touch(x: *mut u32, y: *mut u32, finger: *mut u32) -> i32;
-    fn ad_present(rgba: *const u8, w: u32, h: u32);
+    fn ad_present(rgba: *const u8, w: u32, h: u32) -> u32;
     fn ad_keyboard(
         title: *const c_char,
         initial: *const c_char,
@@ -166,6 +166,23 @@ impl Display {
         self.present_with(page, 0, |_| {})
     }
 
+    #[cfg(feature = "stream-startup")]
+    pub fn present_startup(
+        &mut self,
+        start: &mut crate::StreamStart,
+        ms: u64,
+        connected: bool,
+    ) -> Result<(), Error> {
+        let resized = self.needs_resize();
+        if resized {
+            self.resize()?;
+        }
+        if start.draw(&mut self.renderer, &mut self.frame, ms, connected, resized) {
+            Self::upload(&self.frame)?;
+        }
+        Ok(())
+    }
+
     /// Paint a bounded header over the page before the same framebuffer copy.
     /// Reserve logical pixels on the right. The callback must preserve the mode.
     pub fn present_with(
@@ -187,8 +204,7 @@ impl Display {
             self.frame = Frame::new(mode);
             return Err(Error::FrameSizeChanged);
         }
-        Self::upload(&self.frame);
-        Ok(())
+        Self::upload(&self.frame)
     }
     /// Present a stream keyboard. Dock changes can race the caller's mode
     /// sample. Request another draw instead of reading past a smaller frame.
@@ -198,14 +214,17 @@ impl Display {
             return Ok(false);
         }
         self.cancel_touch();
-        Self::upload(frame);
+        Self::upload(frame)?;
         Ok(true)
     }
 
-    fn upload(frame: &Frame) {
+    fn upload(frame: &Frame) -> Result<(), Error> {
         let (w, h) = frame.mode().dimensions();
         // Frame owns w*h*4 tightly packed bytes. libnx copies them synchronously.
-        unsafe { ad_present(frame.rgba().as_ptr(), w as u32, h as u32) }
+        match unsafe { ad_present(frame.rgba().as_ptr(), w as u32, h as u32) } {
+            0 => Ok(()),
+            rc => Err(Error::Libnx(rc)),
+        }
     }
 
     /// Cancel a gesture when replacing the page or accepting gamepad input.

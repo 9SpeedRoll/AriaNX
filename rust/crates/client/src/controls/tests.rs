@@ -1,6 +1,7 @@
 use super::*;
 #[cfg(not(target_os = "horizon"))]
 mod benchmark_fixture;
+mod display_sweep;
 #[cfg(not(target_os = "horizon"))]
 mod previews;
 use crate::control::Endpoint;
@@ -1712,6 +1713,10 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
             ..Default::default()
         },
     );
+    let mut detector = crate::presentation_delay::PresentationDelay::new(60, 6000);
+    detector.submitted(41, 1000, 1200, 500);
+    detector.blocked(true);
+    r.menu.capture_delay_evidence(&detector);
     r.menu.capture_auto_omission(43, 31_000);
     let mut gpu = [0; 20];
     gpu[..3].copy_from_slice(&[1, 42, 1]);
@@ -1789,6 +1794,10 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     assert_eq!(data["graphics"][0][3], 4000);
     assert_eq!(data["queue_settings"]["auto_display_queue_recovery"], true);
     assert_eq!(data["graphics"][0][14], 1);
+    let recovery = &data["gpu_recovery"];
+    assert_eq!(recovery["stats"]["reason"], "observing");
+    assert_eq!(recovery["renderer_history"]["opened_at_frame"], 41);
+    assert_eq!(recovery["renderer_history"]["cooldown_blocks"], 1);
     assert_eq!(data["auto_omissions"], serde_json::json!([[43, 31_000]]));
     assert_eq!(data["auto_omissions_dropped_rows"], 0);
     assert_eq!(data["gpu"].as_array().unwrap().len(), 2);
@@ -3004,6 +3013,7 @@ fn pacing_comparison_cancel_restores_immediately() {
 fn tapping_a_row_leaves_the_scrolled_list_where_it_is() {
     let mut s = Settings::default();
     s.global.show_performance_tab = true;
+    s.global.show_developer_options = true;
     let mut r = Rig::new(s);
     r.open();
     r.menu.model.select_tab(Page::Performance);
@@ -3039,6 +3049,7 @@ fn tapping_a_row_leaves_the_scrolled_list_where_it_is() {
 fn a_held_stick_steps_a_choice_once_and_ignores_the_weaker_axis() {
     let mut s = Settings::default();
     s.global.show_performance_tab = true;
+    s.global.show_developer_options = true;
     let mut r = Rig::new(s);
     r.open();
     r.menu.model.select_tab(Page::Performance);
@@ -3165,7 +3176,7 @@ fn tap_desktop_then_dismiss_above_keys() {
     for i in 0..3 {
         sample.touch_count = i + 1;
         sample.touches[i as usize] = key_touch(0, i as usize).touches[0];
-        sample.touches[i as usize].id = i as u32;
+        sample.touches[i as usize].id = i;
         sample.touches[i as usize].y = 30;
         r.pad.1.set(sample);
         r.frame([]);
@@ -3250,8 +3261,12 @@ fn key_down_is_immediate_and_only_desktop_chords_dismiss() {
         r.frame([]);
         assert_eq!(key_packets(&r), [(81, true)]);
         sample.touch_count = count as _;
-        for i in 1..count as usize {
-            sample.touches[i] = artemis_pad::Finger {
+        for (i, finger) in sample.touches[..count as usize]
+            .iter_mut()
+            .enumerate()
+            .skip(1)
+        {
+            *finger = artemis_pad::Finger {
                 id: i as u32 + 10,
                 x: 100 * i as u32,
                 y: 30,
