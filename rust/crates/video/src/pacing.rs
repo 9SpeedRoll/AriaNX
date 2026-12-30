@@ -1165,13 +1165,7 @@ impl Reserve {
             Some(b) => {
                 // Two intervals each have two endpoints with up to two
                 // ticks of noise plus one tick of interval rounding.
-                let tolerance = if self.coarse_clock() {
-                    90
-                } else if established {
-                    9
-                } else {
-                    2
-                };
+                let tolerance = if self.coarse_clock() { 90 } else { 9 };
                 a.abs_diff(b) <= tolerance
                     && gap.abs_diff(Duration::from_nanos(u64::from(b) * 100_000 / 9))
                         < self.period / 2
@@ -1186,18 +1180,11 @@ impl Reserve {
         // renew this exception forever. On exit, relearn the arrival rate
         // instead of holding faster pictures for the previous slow rate.
         let ended = self.source_step.is_some() && !continuing;
-        // A further downshift can follow a stable slow run. Require three
+        // The next slow cadence can be faster or slower. Require three
         // matching prior intervals before changing the reference again.
-        let slower = self.source_step.zip(step).is_some_and(|(a, b)| {
-            ended
-                && (1799..2996).contains(&b)
-                && b > a
-                && gap < self.period * 2
-                && gap.abs_diff(Duration::from_nanos(u64::from(b) * 100_000 / 9)) < self.period / 2
-                && established
-        });
+        let changed = ended && established && step.is_some_and(|b| self.slow_interval(b, gap));
         let error =
-            if continuing || slower || fallback || (empty && rate_reset && self.source_gap(gap)) {
+            if continuing || changed || fallback || (empty && rate_reset && self.source_gap(gap)) {
                 if !continuing {
                     self.source_step =
                         Some(step.unwrap_or_else(|| (gap.as_micros() * 9 / 100) as u32));
@@ -1249,10 +1236,11 @@ impl Reserve {
         let (x, y, z) = (b.wrapping_sub(a), c.wrapping_sub(b), d.wrapping_sub(c));
         // Allow one tick of rounding around 54 fps. Exclude full-rate
         // steps, a missing 60 Hz frame (3000 ticks), and delivery stalls.
-        x.min(y) > 1530
-            && x.max(y) <= 1668
-            && x.abs_diff(y) <= 1
-            && (1799..2996).contains(&z)
+        x.min(y) > 1530 && x.max(y) <= 1668 && x.abs_diff(y) <= 1 && self.slow_interval(z, gap)
+    }
+
+    fn slow_interval(&self, z: u32, gap: Duration) -> bool {
+        (1799..2996).contains(&z)
             && gap < self.period * 2
             && gap.abs_diff(Duration::from_nanos(u64::from(z) * 100_000 / 9)) < self.period / 2
     }

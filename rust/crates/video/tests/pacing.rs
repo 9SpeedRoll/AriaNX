@@ -779,6 +779,78 @@ fn a_brief_pair_at_full_rate_cannot_delay_the_next_quarter_second() {
 }
 
 #[test]
+fn smooth_follows_early_stamp_noise_and_changes_between_slow_rates() {
+    for chain in [false, true] {
+        for phase in 0..17 {
+            for mut seed in 1..=20u32 {
+                let mut q = smooth().with_empty_reserve(true);
+                let mut tick = 0;
+                let mut last = 0;
+                let mut shown = 0;
+                let mut source = 0.0_f64;
+                let (start, max_gap) = if chain { (590, 2) } else { (360, 3) };
+                for id in 0..=720 {
+                    let rate = match id {
+                        0..=120 => 60.,
+                        121..=359 => 54.,
+                        360..=509 | 600.. if chain => 45.,
+                        _ => 40.,
+                    };
+                    if id > 0 {
+                        source += 90_000. / rate;
+                    }
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let jitter = if id < 360 {
+                        0
+                    } else {
+                        (u64::from(seed) * 6000) >> 32
+                    };
+                    // Drain the queue after the final source picture.
+                    let done = if id == 720 {
+                        Duration::from_secs(18)
+                    } else {
+                        Duration::from_micros(
+                            (source / 0.09).round() as u64 + phase * 1000 + jitter,
+                        )
+                    };
+                    while Duration::from_secs_f64(f64::from(tick) / 60.) < done {
+                        if let Some((n, _)) =
+                            q.draw(Duration::from_secs_f64(f64::from(tick) / 60.), None)
+                        {
+                            if n >= start {
+                                assert!(
+                                    tick - last <= max_gap,
+                                    "chain={chain} phase={phase} picture={n}"
+                                );
+                                shown += 1;
+                            }
+                            last = tick;
+                        }
+                        tick += 1;
+                    }
+                    if id == 720 {
+                        break;
+                    }
+                    let offset = match (chain, id) {
+                        (false, 361) => 0,
+                        (false, 362) => 4,
+                        _ => 2,
+                    };
+                    q.push_stamped(
+                        id,
+                        done,
+                        None,
+                        Arrival::Unknown,
+                        Some(source.round() as u32 + offset),
+                    );
+                }
+                assert_eq!(shown, 720 - start);
+            }
+        }
+    }
+}
+
+#[test]
 fn quiet_54_fps_tolerates_two_ticks_of_rtp_noise() {
     for phase in 0..16 {
         let mut seed = 55u32;
