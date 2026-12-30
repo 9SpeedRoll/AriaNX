@@ -665,14 +665,11 @@ impl<T> FrameQueue<T> {
                         self.target
                     };
                     let mut due = self.adaptive.due(depth, target);
-                    // A late delivery can depress the arrival estimate even
-                    // while the host is still sending a picture per refresh.
-                    // During rate estimation, keep the one-picture cushion
-                    // under mild jitter. Spending it adds a later repeat.
                     if due == 0
                         && depth > 0
-                        && (self.target > 1 || self.adaptive.arrivals.fps > 0.0)
-                        && self.reserve.as_ref().is_some_and(|r| r.full_rate_left > 0)
+                        && self.reserve.as_ref().is_some_and(|r| {
+                            r.use_ready_picture(self.target, self.adaptive.arrivals.fps)
+                        })
                     {
                         self.adaptive.credit = 0.0;
                         due = 1;
@@ -908,6 +905,19 @@ struct Reserve {
 }
 
 impl Reserve {
+    fn use_ready_picture(&self, target: usize, fps: f64) -> bool {
+        // With no Switch reserve, let an empty tick supply the repeat.
+        // Holding a ready picture for credit can make it stale on the next
+        // draw. Include both rounded 90 kHz spans for two 54 fps intervals
+        // (3333 or 3334 ticks), since the stale trim can see the faster one.
+        if !self.keeps_spare && target == 0 && fps >= 180_000.0 / 3334.0 {
+            return true;
+        }
+        // Full-rate RTP can outlast a dip in the arrival estimate. During
+        // estimation keep the one-picture cushion under mild jitter.
+        self.full_rate_left > 0 && (target > 1 || fps > 0.0)
+    }
+
     fn new(ceiling: usize, fps: u32) -> Self {
         Self {
             transport: None,

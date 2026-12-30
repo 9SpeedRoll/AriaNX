@@ -711,6 +711,43 @@ fn empty_reserve_shows_steady_pictures_on_arrival() {
 }
 
 #[test]
+fn empty_reserve_does_not_hold_a_ready_picture_until_it_goes_stale() {
+    // A 57 fps game, negotiated at 60, without matching transport stamps.
+    // Picture 15 completes the first quarter-second rate sample. Holding it
+    // for fractional credit would make it stale when 16 arrives.
+    let mut q = smooth().with_empty_reserve(true);
+    let mut id = 0;
+    for tick in 0..=180 {
+        let now = Duration::from_micros(1) + FRAME * tick;
+        let done = Duration::from_micros(7500 + (u64::from(id) * 1_000_000 + 28) / 57);
+        let ready = (done <= now).then_some(id);
+        if ready.is_some() {
+            q.push(id, done, None);
+            id += 1;
+        }
+        assert_eq!(q.draw(now, None).map(|p| p.0), ready, "tick {tick}");
+    }
+    assert_eq!(id, 171);
+    assert_eq!(q.stats().dropped(), 0);
+}
+
+#[test]
+fn switch_smooth_accepts_both_rounded_rtp_steps_at_54_fps() {
+    let mut q = smooth().with_empty_reserve(true);
+    // After four 60 fps steps, adjacent pairs span 3334 and 3333 ticks.
+    // Do not hold the first slower pair just to discard it on the next draw.
+    for (i, stamp) in [0, 1500, 3000, 4500, 6000, 7667, 9334, 11000]
+        .into_iter()
+        .enumerate()
+    {
+        let id = i as u32;
+        let done = ms(5) + Duration::from_secs_f64(f64::from(stamp) / 90_000.);
+        q.push_stamped(id, done, None, Arrival::Unknown, Some(stamp));
+        assert_eq!(q.draw(FRAME * (id + 1), None).map(|p| p.0), Some(id));
+    }
+}
+
+#[test]
 fn switch_smooth_uses_a_ready_picture_when_delivery_slows_but_the_stream_does_not() {
     // The late arrival raises the reserve to two before the arrival rate
     // estimate has settled. There is a real picture at the next refresh.
