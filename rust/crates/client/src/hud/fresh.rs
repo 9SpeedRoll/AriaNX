@@ -19,7 +19,6 @@ pub(super) struct GapStats {
     pub p99: f64,
     pub max: u64,
     pub hitches: usize,
-    pub worst_index: usize,
     pub span: u64,
 }
 
@@ -224,15 +223,13 @@ impl History {
     pub(super) fn gap_stats(&mut self, fps: i32) -> Option<GapStats> {
         let threshold = hitch_limit(fps);
         self.scratch.clear();
-        let (mut max, mut worst_index, mut span, mut hitches) = (0, 0, 0u64, 0);
-        for (i, frame) in self.frames.iter().enumerate() {
+        let (mut max, mut span, mut hitches) = (0, 0u64, 0);
+        for frame in &self.frames {
             if let Some(gap) = frame.gap {
                 self.scratch.push(gap);
                 span = span.saturating_add(gap);
                 hitches += usize::from(gap > threshold);
-                if gap >= max {
-                    (max, worst_index) = (gap, i);
-                }
+                max = max.max(gap);
             }
         }
         let count = self.scratch.len();
@@ -244,7 +241,6 @@ impl History {
             count,
             p99,
             max,
-            worst_index,
             hitches,
             span,
         })
@@ -416,7 +412,6 @@ mod tests {
         assert_eq!(hud.fresh.gap_stats(40).unwrap().hitches, 4);
         assert_eq!(hud.fresh.gap_stats(120).unwrap().hitches, 7);
         assert_eq!(s.span, gaps.iter().sum::<u64>());
-        assert_eq!(s.worst_index, 0);
         assert_eq!(hud.fresh.frames.len(), WINDOW);
         at += Duration::from_micros(16_667);
         push(&mut hud, at);
@@ -455,10 +450,6 @@ mod tests {
             let count = raw.len();
             raw.sort_unstable();
             assert_eq!((stats.count, stats.max), (count, raw[count - 1]));
-            assert_eq!(
-                hud.fresh.gaps().nth(stats.worst_index),
-                Some(Some(stats.max))
-            );
             let reference =
                 artemis_benchmark::Distribution::summarize(raw.iter().map(|&v| v as f64));
             assert!((stats.p99 - reference.p99).abs() < 0.000001);
