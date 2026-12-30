@@ -44,12 +44,8 @@ pub fn run() -> Result<()> {
         ui.draw(&prefs)?;
         Ok(())
     })();
-    // The profile store creates defaults on first open.
-    let profile = home.join("profile.json");
-    if profile.exists() {
-        fs::remove_file(profile)?;
-    }
-    fs::remove_dir(&home)?;
+    // The library writes its defaults here on first open.
+    fs::remove_dir_all(&home)?;
     menus?;
     video(&ui.window)?;
     controls(&ui)?;
