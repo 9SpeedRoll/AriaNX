@@ -14,7 +14,7 @@ compile_media() {
 
 # Wrap only the Switch media link, using the native ld or GCC driver syntax.
 wrap_entries=(av_nvtegra_syncpt_wait av_nvtegra_dfs_update)
-if [[ ${ARTEMIS_DISPLAY_CLOCK:-0} == 1 ]]; then
+if [[ $ARTEMIS_DISPLAY_CLOCK == 1 ]]; then
     wrap_entries+=(viOpenDisplay viCloseDisplay)
     "$arm-gcc" "${cflags[@]}" "${artemis_cflags[@]}" -std=gnu11 -ffunction-sections -fdata-sections \
         -c display-clock.c -o "$out-display-clock.o"

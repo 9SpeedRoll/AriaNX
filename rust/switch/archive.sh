@@ -80,7 +80,7 @@ if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
         args+=(--features switch-renderer-restart)
         echo "Test build: in-stream renderer restart enabled"
     fi
-    if [[ ${ARTEMIS_DISPLAY_CLOCK:-0} == 1 ]]; then
+    if [[ $ARTEMIS_DISPLAY_CLOCK == 1 ]]; then
         args+=(--features switch-display-clock)
         echo "Switch VSync-aware swapchain enabled"
     fi

@@ -52,6 +52,27 @@ check() (
 unset ARTEMIS_SWITCH_TLS ARTEMIS_SWITCH_MEDIA ARTEMIS_SWITCH_REMOTE ARTEMIS_SWITCH_TAILSCALE
 unset ARTEMIS_GPU_OVERLAP ARTEMIS_ADAPTIVE_RESERVE ARTEMIS_QUEUED_PREP ARTEMIS_STREAM_STARTUP
 unset ARTEMIS_PRIVATE_TESTS ARTEMIS_DISPLAY_SWEEP ARTEMIS_ROTATION_TRIAL
+unset ARTEMIS_DISPLAY_CLOCK ARTEMIS_IN_PLACE
+ARTEMIS_DISPLAY_CLOCK=invalid check 2 1
+ARTEMIS_DISPLAY_CLOCK='' check 2 1
+(
+    export ARTEMIS_SWITCH_MEDIA=1
+    switch_options 0
+    [[ $ARTEMIS_DISPLAY_CLOCK == 1 ]]
+    export ARTEMIS_DISPLAY_CLOCK=0
+    switch_options 1
+    [[ $ARTEMIS_DISPLAY_CLOCK == 0 ]]
+)
+(
+    export ARTEMIS_IN_PLACE=1
+    switch_options 1
+    [[ $ARTEMIS_DISPLAY_CLOCK == 0 ]]
+    export ARTEMIS_DISPLAY_CLOCK=1
+    switch_options 1
+    [[ $ARTEMIS_DISPLAY_CLOCK == 1 ]]
+    switch_options 1 --probe
+    [[ $ARTEMIS_DISPLAY_CLOCK == 0 ]]
+)
 renderer_restart_version 0.0.1-beta.3.test.1
 for version in 0.0.1-beta.3 2.0.0-beta.2 2.0.0 0.0.1-beta.3.test.0 0.0.1-beta.3.test.1.extra; do
     if renderer_restart_version "$version"; then exit 1; fi
@@ -109,6 +130,7 @@ unset ARTEMIS_END_STREAM_ON_FOCUS_LOSS ARTEMIS_SWITCH_RUNTIME_CLOCKS ARTEMIS_CLE
 for default in 0 1; do
     (
         switch_options "$default"
+        [[ $ARTEMIS_DISPLAY_CLOCK == "$default" ]]
         [[ $lib == artemis_client && $ARTEMIS_SWITCH_MEDIA == "$default" &&
            $ARTEMIS_SWITCH_TLS == 1 && $ARTEMIS_SWITCH_REMOTE == 0 && $ARTEMIS_SWITCH_TAILSCALE == 0 ]]
     )

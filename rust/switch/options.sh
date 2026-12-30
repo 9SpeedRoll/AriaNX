@@ -33,6 +33,7 @@ switch_options() {
     if (( $# == 1 )) && [[ $1 == --probe ]]; then
         # A toolchain probe must never fetch media or VPN dependencies.
         lib=artemis_probe
+        export ARTEMIS_DISPLAY_CLOCK=0
         export ARTEMIS_SWITCH_TLS=0 ARTEMIS_SWITCH_MEDIA=0 ARTEMIS_SWITCH_REMOTE=0 ARTEMIS_SWITCH_TAILSCALE=0
         # Ignore client policy overrides for the isolated toolchain probe.
         export ARTEMIS_END_STREAM_ON_FOCUS_LOSS=1 ARTEMIS_SWITCH_RUNTIME_CLOCKS=1 ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START=1
@@ -44,6 +45,11 @@ switch_options() {
     lib=artemis_client
     export ARTEMIS_SWITCH_TLS=${ARTEMIS_SWITCH_TLS-1}
     export ARTEMIS_SWITCH_MEDIA=${ARTEMIS_SWITCH_MEDIA-$media_default}
+    # Resolve once for native VI wrappers and the Rust archive. The in-place
+    # experiment retains its opt-in clock, independent of the runtime toggle.
+    local clock_default=$ARTEMIS_SWITCH_MEDIA
+    if [[ ${ARTEMIS_IN_PLACE:-0} == 1 ]]; then clock_default=0; fi
+    export ARTEMIS_DISPLAY_CLOCK=${ARTEMIS_DISPLAY_CLOCK-$clock_default}
     # Ordinary launches animate on the browser window. The private test
     # picker and silent rotation capture are separate, build-time opt-ins.
     export ARTEMIS_STREAM_STARTUP=${ARTEMIS_STREAM_STARTUP-1}
@@ -63,7 +69,7 @@ switch_options() {
     export ARTEMIS_SWITCH_RUNTIME_CLOCKS=${ARTEMIS_SWITCH_RUNTIME_CLOCKS-1}
     export ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START=${ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START-1}
     for flag in ARTEMIS_SWITCH_TLS ARTEMIS_SWITCH_MEDIA ARTEMIS_SWITCH_REMOTE ARTEMIS_SWITCH_TAILSCALE \
-        ARTEMIS_STREAM_STARTUP ARTEMIS_PRIVATE_TESTS ARTEMIS_DISPLAY_SWEEP ARTEMIS_ROTATION_TRIAL \
+        ARTEMIS_DISPLAY_CLOCK ARTEMIS_STREAM_STARTUP ARTEMIS_PRIVATE_TESTS ARTEMIS_DISPLAY_SWEEP ARTEMIS_ROTATION_TRIAL \
         ARTEMIS_GPU_OVERLAP ARTEMIS_EARLY_POST_FENCE ARTEMIS_FENCE_CHECKS ARTEMIS_RENDER_TRACE ARTEMIS_QUEUED_PREP ARTEMIS_ADAPTIVE_RESERVE \
         ARTEMIS_END_STREAM_ON_FOCUS_LOSS ARTEMIS_SWITCH_RUNTIME_CLOCKS ARTEMIS_CLEAR_RUMBLE_ON_STREAM_START; do
         if [[ ${!flag} != 0 && ${!flag} != 1 ]]; then
