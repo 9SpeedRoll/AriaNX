@@ -577,7 +577,15 @@ impl Renderer {
             left += 68;
         }
         let end = x + w - 18;
-        let bounds = Rect(left, y + 4, end - left, h - 8);
+        let mut bounds = Rect(left, y + 4, end - left, h - 8);
+        if w > PANEL.2 && !row.help.is_empty() {
+            // The label and value share the upper line, so the help can use
+            // the full width without running into the value.
+            let area = Rect(left, y + 37, bounds.2, 25);
+            let size = self.text.fit(f, area.2, &row.help, &[18]);
+            self.text.draw(f, area, &row.help, size, self.palette.muted);
+            bounds = Rect(left, y + 6, bounds.2, 32);
+        }
         if w <= PANEL.2 {
             self.overlay_row(f, bounds, row, color);
         } else if row.detail.is_empty() && row.label.contains('\n') {
@@ -863,6 +871,56 @@ mod tests {
         let down: Vec<_> = [0].into_iter().chain(7..=21).collect();
         assert_eq!(walk(0, false), down);
         assert_eq!(walk(21, true), down.into_iter().rev().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn help_sits_under_the_label_inside_the_same_row() {
+        let mut plain = Row::new("Use triple buffering");
+        plain.detail = "On".into();
+        let mut helped = plain.clone();
+        // Longer than the label column, so it must pass below the value.
+        helped.help = "Help text that runs past the label and below the value.".into();
+        let mut page = Page::rows("Settings", [Row::new("Above"), helped, Row::new("Below")]);
+        page.theme = Theme::Pink;
+        page.tabs = vec!["Performance".into()];
+        page.selected = 1;
+        let boxes: Vec<_> = page.boxes().map(|(_, r)| r).collect();
+        let r = boxes[1];
+        // The help is part of the toggle's touch target, not a row of its own.
+        for y in [r.1 + 2, r.1 + 20, r.1 + 50, r.1 + r.3 - 2] {
+            for x in [r.0 + 20, r.0 + r.2 - 20] {
+                assert_eq!(page.hit_test(x, y), Some(crate::Action::Activate(1)));
+            }
+        }
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut renderer = Renderer::default();
+            let mut frame = Frame::new(mode);
+            renderer.draw(&mut frame, &page);
+            let px = mode.scale(18);
+            let width = renderer.text.run_width(&page.rows[1].help, px);
+            assert!(width < mode.scale(r.2 - 36));
+            let stride = mode.dimensions().0;
+            // Text pixels inside one band of the focused row.
+            let ink = |top, bottom| {
+                (mode.scale(top)..mode.scale(bottom))
+                    .flat_map(|y| {
+                        (mode.scale(r.0 + 12)..mode.scale(r.0 + r.2 - 12)).map(move |x| (x, y))
+                    })
+                    .filter(|(x, y)| {
+                        let at = (y * stride + x) * 4;
+                        frame.rgba()[at..at + 3] != PINK.focus[..3]
+                    })
+                    .count()
+            };
+            assert!(ink(r.1 + 8, r.1 + 36) > 0 && ink(r.1 + 40, r.1 + 60) > 0);
+            // Clear of the focus ring at both edges.
+            assert_eq!(ink(r.1 + 5, r.1 + 8), 0, "{mode:?}");
+            assert_eq!(ink(r.1 + 62, r.1 + r.3 - 4), 0, "{mode:?}");
+            // The neighbours keep their full height and place.
+            page.rows[1] = plain.clone();
+            assert!(page.boxes().map(|(_, b)| b.1).eq(boxes.iter().map(|b| b.1)));
+            page.rows[1].help = "Help text that runs past the label and below the value.".into();
+        }
     }
 
     #[test]

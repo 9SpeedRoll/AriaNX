@@ -36,6 +36,8 @@ pub struct Item {
     pub toggle: Option<bool>,
     pub title: String,
     pub value: String,
+    /// A short explanation to draw under the title. Empty for none.
+    pub help: String,
     pub section: String,
     pub enabled: bool,
     pub(super) adjustable: bool,
@@ -48,6 +50,7 @@ impl Item {
             toggle: None,
             title: clean(title, 256, false),
             value: String::new(),
+            help: String::new(),
             section: String::new(),
             enabled: true,
             adjustable: false,

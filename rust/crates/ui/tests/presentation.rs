@@ -941,3 +941,62 @@ fn pan_opens_a_signed_number_pad_on_the_switch_only() {
     assert!(!m.types_value());
     h.stay(&mut m, [Accept]);
 }
+
+#[test]
+fn triple_buffering_is_one_row_that_inverts_the_saved_opt_out() {
+    for saved in [None, Some(false), Some(true)] {
+        let mut h = Harness::new(&format!("triple-{saved:?}").replace(['(', ')'], "-"));
+        // Load as an existing install would. None leaves the key out.
+        h.s.save(&h.home).unwrap();
+        let path = h.home.join("settings.json");
+        let text = fs::read_to_string(&path).unwrap();
+        let (key, value) = ("\"rust_disable_triple_buffer\"", ": false");
+        assert!(text.contains(&format!("{key}{value}")));
+        let text = match saved {
+            None => text.replace(key, "\"unknown\""),
+            Some(on) => text.replace(&format!("{key}{value}"), &format!("{key}: {on}")),
+        };
+        fs::write(&path, text).unwrap();
+        h.s = Settings::load(&h.home).unwrap();
+        let disabled = saved == Some(true);
+        assert_eq!(h.s.global.disable_triple_buffer, disabled);
+
+        let mut m = h.settings();
+        m.select_tab(2);
+        // The row above and the row below are one press away. No help stop.
+        h.focus(&mut m, RubylightPhaseLock);
+        h.stay(&mut m, [Down]);
+        assert_eq!(m.focused_field(), Some(TripleBuffering));
+        h.stay(&mut m, [Down]);
+        assert_eq!(m.focused_field(), Some(EarlyImageAcquisition));
+        h.stay(&mut m, [Up]);
+        let shown = |m: &Menu| {
+            let view = m.view();
+            let row = &view.rows[view.selected];
+            assert_eq!(row.title, "Use triple buffering");
+            assert_eq!(row.help, "Turn off if video judders.");
+            assert!(view.rows.iter().filter(|r| !r.help.is_empty()).count() == 1);
+            assert_eq!(row.value, if row.toggle.unwrap() { "On" } else { "Off" });
+            row.toggle.unwrap()
+        };
+        assert_eq!(shown(&m), !disabled);
+        // Opening and saving alone keeps the preference.
+        assert!(!matches!(h.send(&mut m, Save), Signal::Stay));
+        let reload = |h: &Harness| {
+            Settings::load(&h.home)
+                .unwrap()
+                .global
+                .disable_triple_buffer
+        };
+        assert_eq!(reload(&h), disabled);
+        for expected in [!disabled, disabled] {
+            let mut m = h.settings();
+            m.select_tab(2);
+            h.focus(&mut m, TripleBuffering);
+            h.stay(&mut m, [Accept]);
+            assert_eq!(shown(&m), !expected);
+            h.send(&mut m, Save);
+            assert_eq!(reload(&h), expected);
+        }
+    }
+}

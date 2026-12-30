@@ -243,16 +243,13 @@ impl<'a> SettingsPage<'a> {
                 ),
             ]);
             screen.section(Some(Frontend("Display"))).extend([
+                // Saved as an opt-out, shown the positive way round.
                 Row::new(
-                    TripleBufferHelp,
-                    Frontend("On by default · Disable if video judders · Reconnect to apply"),
-                    Control::ReadOnly(None),
-                ),
-                Row::new(
-                    DisableTripleBuffer,
-                    Frontend("Disable triple buffer"),
-                    Control::Toggle(g.disable_triple_buffer),
-                ),
+                    TripleBuffering,
+                    Frontend("Use triple buffering"),
+                    Control::Toggle(!g.disable_triple_buffer),
+                )
+                .with_help(Frontend("Turn off if video judders.")),
                 Row::new(
                     EarlyImageAcquisition,
                     Frontend("Acquire images early at startup"),
@@ -578,7 +575,7 @@ impl<'a> SettingsPage<'a> {
             (SpikeBuffer, Toggle(v)) => g.spike_buffer = v,
             (GradualRelease, Toggle(v)) => g.gradual_release = v,
             (RubylightPhaseLock, Toggle(v)) => g.rubylight_phase_lock = v,
-            (DisableTripleBuffer, Toggle(v)) => g.disable_triple_buffer = v,
+            (TripleBuffering, Toggle(v)) => g.disable_triple_buffer = !v,
             (EarlyImageAcquisition, Toggle(v)) => g.early_image_acquisition = v,
             (AutoDisplayQueueRecovery, Toggle(v)) => g.auto_display_queue_recovery = v,
             (PreallocateFrames, Toggle(v)) => g.preallocate_frames = v,

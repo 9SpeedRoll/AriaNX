@@ -517,6 +517,7 @@ fn menu_display(menu: &Menu) -> Page {
         view.rows.iter().map(|item| Row {
             label: item.title.clone(),
             detail: item.value.clone(),
+            help: item.help.clone(),
             disabled: !item.enabled,
             percent: item.percent,
             toggle: item.toggle,
@@ -1364,6 +1365,38 @@ mod tests {
             frame
                 .write_png(std::io::BufWriter::new(fs::File::create(path).unwrap()))
                 .unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(not(target_os = "horizon"))]
+    fn triple_buffer_previews() {
+        use artemis_display::{Frame, Mode, Renderer};
+        let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
+            return;
+        };
+        let mut t = Test::new("triple-buffer-preview");
+        let mut renderer = Renderer::default();
+        for (locale, _) in &artemis_locale::APP_LOCALES[1..] {
+            t.lib.settings.global.app_locale = (*locale).into();
+            let mut p = Preferences::settings(&t.lib).unwrap();
+            p.menu.select_tab(2);
+            for (state, field) in [
+                ("focused", Field::TripleBuffering),
+                ("unfocused", Field::AutoDisplayQueueRecovery),
+            ] {
+                t.focus(&mut p, field);
+                for mode in [Mode::Handheld, Mode::Docked] {
+                    let mut frame = Frame::new(mode);
+                    renderer.draw(&mut frame, &p.display());
+                    let height = mode.dimensions().1;
+                    let file = format!("after-{state}-{locale}-{height}.png");
+                    let path = std::path::Path::new(&dir).join(file);
+                    frame
+                        .write_png(std::io::BufWriter::new(fs::File::create(path).unwrap()))
+                        .unwrap();
+                }
+            }
         }
     }
 

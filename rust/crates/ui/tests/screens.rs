@@ -23,6 +23,7 @@ fn verify_labels(screen: &Screen) {
         for row in &section.rows {
             assert!(ids.insert(row.field), "duplicate {:?}", row.field);
             check(&row.title);
+            row.help.iter().for_each(check);
             match &row.control {
                 Control::Choice { selected, options } => {
                     assert!(*selected < options.len());
@@ -162,8 +163,7 @@ fn global_tabs_match_switch_defaults() {
             Encryption,
             RubylightPhaseHelp,
             RubylightPhaseLock,
-            TripleBufferHelp,
-            DisableTripleBuffer,
+            TripleBuffering,
             EarlyImageAcquisition,
             DisplayQueueRecoveryHelp,
             AutoDisplayQueueRecovery
@@ -312,7 +312,7 @@ fn profile_dialog_order_and_only_profile_controls() {
         HostOs,
         Encryption,
         RubylightPhaseLock,
-        DisableTripleBuffer,
+        TripleBuffering,
         EarlyImageAcquisition,
         AutoDisplayQueueRecovery,
         JitterBuffer,
@@ -392,7 +392,7 @@ fn auto_display_queue_recovery_is_an_independent_switch_opt_out() {
         .unwrap();
     assert!(!page.settings().global.disable_triple_buffer);
     assert!(!page.settings().global.rubylight_phase_lock);
-    page.apply(DisableTripleBuffer, Edit::Toggle(true)).unwrap();
+    page.apply(TripleBuffering, Edit::Toggle(false)).unwrap();
     page.apply(RubylightPhaseLock, Edit::Toggle(true)).unwrap();
     page.apply(PerformanceProfile, Edit::Select(1)).unwrap();
     assert_eq!(
@@ -431,10 +431,10 @@ fn phase_lock_is_a_switch_only_opt_in_independent_of_performance_profiles() {
     );
     assert!(!screen.row(RubylightPhaseHelp).unwrap().enabled);
     assert_eq!(
-        screen.row(DisableTripleBuffer).unwrap().control,
-        Control::Toggle(false)
+        screen.row(TripleBuffering).unwrap().control,
+        Control::Toggle(true)
     );
-    page.apply(DisableTripleBuffer, Edit::Toggle(true)).unwrap();
+    page.apply(TripleBuffering, Edit::Toggle(false)).unwrap();
     assert!(page.settings().global.disable_triple_buffer);
     page.apply(RubylightPhaseLock, Edit::Toggle(true)).unwrap();
     page.apply(PerformanceProfile, Edit::Select(1)).unwrap();

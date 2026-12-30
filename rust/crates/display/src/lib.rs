@@ -53,6 +53,8 @@ impl Mode {
 pub struct Row {
     pub label: String,
     pub detail: String,
+    /// Smaller muted text under the label. Only full-width list rows draw it.
+    pub help: String,
     pub art: Option<Art>,
     pub favorite: bool,
     /// Grid navigation tiles stay selectable without a favorite action.

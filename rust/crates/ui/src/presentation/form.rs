@@ -106,6 +106,9 @@ impl Menu {
                 if let Control::Toggle(on) = row.control {
                     item.toggle = Some(on);
                 }
+                if let Some(help) = &row.help {
+                    item.help = help.resolve(&self.catalog).into();
+                }
                 item.enabled = row.enabled;
                 item.adjustable = row.enabled
                     && matches!(
