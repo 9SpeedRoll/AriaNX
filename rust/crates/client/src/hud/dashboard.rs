@@ -8,6 +8,19 @@ pub(super) struct Reading {
     signal: Option<f32>,
 }
 
+// Wide enough for every verdict title, clear of the longest stream label.
+pub(super) const STATUS: usize = 942;
+pub(super) fn title_size(title: &str) -> usize {
+    if title.len() > 26 {
+        16
+    } else {
+        18
+    }
+}
+
+/// Legend columns under the path bar. The names differ in length.
+const LEGEND: [usize; 9] = [0, 58, 131, 206, 275, 349, 407, 477, 570];
+
 fn time(us: f64) -> String {
     if us >= 999_995. {
         format!("{:.2} s", us / 1e6)
@@ -42,21 +55,20 @@ impl Hud {
     }
 
     fn header(&mut self, f: &mut Frame) {
-        let (status, accent) = if self.sample.snapshot.pipeline.first_present.is_none()
-            && self.flow.stage == Stage::Live
-        {
-            ("Waiting for video", MUTED)
-        } else {
-            self.status()
-        };
-        let status = if status == "Healthy" {
-            "Network healthy"
-        } else {
-            status
-        };
+        let verdict = self.verdict();
+        let accent = if verdict.ok { GREEN } else { PINK };
         let l = &mut self.labels;
-        l.draw_line(f, [960, 51, 256, 24], status, 19, accent, true);
-        // Preserve a separate full route line for the tunnel RTT and UDP buffer.
+        f.fill_rect([STATUS - 16, 57, 10, 10], accent);
+        let status = [STATUS, 51, 1216 - STATUS, 24];
+        l.draw_line(
+            f,
+            status,
+            verdict.title,
+            title_size(verdict.title),
+            accent,
+            false,
+        );
+        // Preserve a separate full route line for the tunnel path and RTT.
         let route = if self.usb_route {
             Some("Aria Link | Direct USB")
         } else {
@@ -208,7 +220,11 @@ impl Hud {
     }
 
     fn pipeline_section(&mut self, f: &mut Frame) {
-        self.refresh_gpu_caption();
+        let delay = self.delay();
+        let slow = self.display_slow();
+        let total = delay
+            .total
+            .map_or_else(|| "–".into(), |ms| format!("{ms:.1} ms"));
         let wait = self
             .fresh
             .latest_wait()
@@ -218,7 +234,7 @@ impl Hud {
         let queue = self.sample.snapshot.queue;
         for (x, width, title, value, swatch) in [
             (596, 190, "Pipeline age", age.as_str(), None),
-            (789, 200, "GPU queue wait", self.gpu_caption.as_str(), None),
+            (789, 200, "Delay", total.as_str(), None),
             (
                 988,
                 228,
@@ -240,9 +256,10 @@ impl Hud {
                 MUTED,
                 false,
             );
-            l.draw_line(f, [x, 307, 180, 31], value, 25, WHITE, false);
+            let ink = if slow && x == 789 { PINK } else { WHITE };
+            l.draw_line(f, [x, 307, 180, 31], value, 25, ink, false);
         }
-        let [age, host] = self.fresh.lines();
+        let [age, tail] = self.fresh.lines();
         l.draw_line(
             f,
             [596, 340, 420, 20],
@@ -278,39 +295,43 @@ impl Hud {
         l.draw(f, [574, PIPE_Y - 2, 36], &axis, 14, MUTED, true);
         l.draw(f, [580, PIPE_Y + 53, 30], "0", 14, MUTED, true);
 
-        // The averages double as the legend for the plot above.
-        let (parts, complete) = self.fresh.breakdown();
-        let total = parts.iter().flatten().sum::<f64>();
-        let legend = if complete {
-            "Average path"
-        } else {
-            "Available stages"
+        // The averages double as the legend for the plot above, which ends at
+        // the present call. What follows Render is one recent sample, so say
+        // that next to the averages.
+        let gpu = delay.stages[9].is_some();
+        let legend = match (delay.partial, delay.display.is_some()) {
+            (false, true) => "Averages + GPU sample",
+            (false, false) => "Average path",
+            (true, true) => "Partial + GPU sample",
+            (true, false) => "Available stages",
         };
-        let line = format!("{legend}  ·  {host}");
-        l.draw_line(
-            f,
-            [596, 434, 620, 21],
-            &line,
-            if line.len() > 72 { 14 } else { 15 },
-            MUTED,
-            false,
-        );
+        l.draw_line(f, [596, 434, 176, 21], legend, 14, MUTED, false);
+        if gpu {
+            // The plot still has Present, which the GPU stages replace below.
+            f.fill_rect([776, 439, 8, 8], Self::STAGES[7].1);
+            l.draw_line(f, [787, 434, 98, 21], "Present above", 13, MUTED, false);
+        }
+        l.draw_line(f, [886, 434, 330, 21], &tail, 15, MUTED, true);
+        let total = delay.stages.iter().flatten().sum::<f64>();
         if total == 0. {
             f.fill_rect([596, 457, 620, 8], RULE);
         }
         let (mut edge, mut sum) = (596, 0.);
-        for (i, ((name, color), cost)) in Self::STAGES.into_iter().zip(parts).enumerate() {
+        let end = if gpu { 8..10 } else { 7..8 };
+        for (column, i) in (0..7).chain(end).enumerate() {
+            let ((name, color), cost) = (Self::STAGES[i], delay.stages[i]);
             if let Some(cost) = cost.filter(|&v| v > 0.) {
                 sum += cost;
                 let end = 596 + (620. * sum / total).round() as usize;
                 f.fill_rect([edge, 457, end - edge, 8], color);
                 edge = end;
             }
-            let x = 596 + i * 78;
+            let x = 596 + LEGEND[column];
             f.fill_rect([x, 477, 8, 8], if cost.is_some() { color } else { RULE });
-            l.draw_line(f, [x + 12, 472, 64, 19], name, 15, MUTED, false);
+            l.draw_line(f, [x + 11, 472, 80, 19], name, 14, MUTED, false);
             let value = cost.map_or_else(|| "–".into(), |v| format!("{v:.1}"));
-            l.draw_line(f, [x + 12, 491, 60, 21], &value, 17, WHITE, false);
+            let ink = if column == 7 && slow { PINK } else { WHITE };
+            l.draw_line(f, [x + 11, 491, 60, 21], &value, 17, ink, false);
         }
     }
 
@@ -328,8 +349,15 @@ impl Hud {
                 "–".into()
             }
         };
+        // Lost for good, as in the simple view. The line at the bottom keeps
+        // the rate before repair.
+        let video = self.loss.video();
         let loss = if self.loss.available() {
-            (self.loss.title(), self.loss.value())
+            let lost = video.map_or_else(
+                || "–".into(),
+                |[missing, _, sent]| loss::percent((missing, sent)),
+            );
+            ("Lost video 5s", lost)
         } else {
             let loss = self
                 .flow
@@ -337,13 +365,14 @@ impl Hud {
                 .map_or_else(|| "–".into(), |v| format!("{v:.2}%"));
             ("Frame loss", loss)
         };
-        let ink = if self.loss.high() { PINK } else { WHITE };
+        let missing = video.is_some_and(|[missing, _, _]| missing > 0);
+        let ink = if missing { PINK } else { WHITE };
         let l = &mut self.labels;
         for (i, (title, number, color)) in [
-            ("Rendered FPS", value(s.render.rendered_fps), WHITE),
+            ("FPS shown", value(s.render.rendered_fps), WHITE),
             ("Bitrate (Mbps)", value(s.decode.video_mbps), WHITE),
             (loss.0, loss.1, ink),
-            ("Transport RTT", rtt_label(transport_rtt(m)), WHITE),
+            ("Stream ping", rtt_label(transport_rtt(m)), WHITE),
         ]
         .into_iter()
         .enumerate()

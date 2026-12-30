@@ -2,8 +2,10 @@ use super::Hud;
 use artemis_playback::telemetry::Transport;
 use std::{collections::VecDeque, time::Duration};
 
+// Inspired by Nightjar's DisplayedIntervals. This window measures fresh owner
+// returns, not panel scanout.
 // One column per fresh owner return, with its preceding interval. The
-// first return anchors the clock but has no interval. This is not scanout.
+// first return anchors the clock but has no interval.
 pub(super) const WINDOW: usize = 600;
 
 pub(super) fn hitch_limit(fps: i32) -> u64 {
@@ -76,8 +78,8 @@ impl Hud {
     pub(crate) fn diagnostic_boundary(&mut self) {
         self.fresh.frames.clear();
         self.fresh.estimates.clear();
-        self.gpu_wait_us = None;
-        self.gpu_caption.clear();
+        self.gpu_latest = None;
+        self.gpu_recent = None;
         self.fresh.last = None;
     }
 
@@ -169,16 +171,17 @@ fn p99(values: &mut [u64]) -> f64 {
     *lo as f64 + (hi - *lo) as f64 * (rank % 100) as f64 / 100.
 }
 
-fn stats(values: &mut [u64], max: bool) -> String {
+fn stats(values: &mut [u64]) -> String {
     let Some(&peak) = values.iter().max() else {
         return "–".into();
     };
     let mean = values.iter().map(|&x| x as f64).sum::<f64>() / values.len() as f64;
-    let mut text = format!("{:.1} / {:.1}", mean / 1000., p99(values) / 1000.);
-    if max {
-        text.push_str(&format!(" / {:.1}", peak as f64 / 1000.));
-    }
-    text
+    format!(
+        "{:.1} / {:.1} / {:.1}",
+        mean / 1000.,
+        p99(values) / 1000.,
+        peak as f64 / 1000.
+    )
 }
 
 impl History {
@@ -261,7 +264,7 @@ impl History {
             .map_or_else(|| "–".into(), |us| format!("{:.1} ms", us as f64 / 1000.))
     }
 
-    // Use the same complete frames for the host-to-present line and the stacked bar.
+    // Use the same complete frames for the p99 with Present and the stacked bar.
     // If host timing disappears, show available stages on the current
     // window. Never substitute a stale host duration or an invented zero.
     pub(super) fn breakdown(&self) -> ([Option<f64>; PARTS], bool) {
@@ -300,7 +303,7 @@ impl History {
         };
         let pipe = format!(
             "Age avg / p99 / max  {} ms{}",
-            stats(buf, true),
+            stats(buf),
             coverage(buf.len())
         );
         buf.clear();
@@ -310,15 +313,15 @@ impl History {
         if held {
             buf.extend(self.estimates.iter().copied());
         }
-        let prefix = if held { "Last est." } else { "Est." };
-        let end = stats(buf, false);
-        [
-            pipe,
-            format!(
-                "{prefix} host to present avg / p99  {end} ms{}",
-                coverage(e)
-            ),
-        ]
+        let prefix = if held { "Last p99" } else { "p99" };
+        // Every frame up to its present return. GPU time is only sampled, so
+        // it has no matching percentile to add here.
+        let end = if buf.is_empty() {
+            "–".into()
+        } else {
+            format!("{:.1} ms{}", p99(buf) / 1000., coverage(e))
+        };
+        [pipe, format!("{prefix} with Present {end}")]
     }
 }
 
@@ -513,7 +516,7 @@ mod tests {
         }
         let [a, b] = hud.fresh.lines();
         assert!(a.contains("6.5 / 10.0 / 10.0"));
-        assert!(b.contains("16.0 / 16.0 ms  (599/600)"));
+        assert_eq!(b, "p99 with Present 16.0 ms  (599/600)");
         assert_eq!(hud.fresh.gap_stats(60).unwrap().hitches, 6);
         assert_eq!(hud.fresh.gpu_peaks(WINDOW), [1200, 2500]);
         let (parts, paired) = hud.fresh.breakdown();
@@ -525,7 +528,10 @@ mod tests {
             hud.fresh(at, None, None, [0; 3], [Duration::ZERO; 3]);
         }
         // Coverage falls to zero but the last readings stay on screen.
-        assert!(hud.fresh.lines()[1].contains("16.0 / 16.0 ms  (0/600)"));
+        assert_eq!(
+            hud.fresh.lines()[1],
+            "Last p99 with Present 16.0 ms  (0/600)"
+        );
         // A diagnostic boundary must drop both held estimates and the gap anchor.
         hud.diagnostic_boundary();
         hud.fresh(
@@ -536,7 +542,7 @@ mod tests {
             [Duration::ZERO; 3],
         );
         assert_eq!(hud.fresh.latest_pipeline(), "–");
-        assert!(!hud.fresh.lines()[1].contains("16.0 / 16.0 ms"));
+        assert_eq!(hud.fresh.lines()[1], "p99 with Present –");
         assert_eq!(hud.fresh.frames.len(), 1);
     }
 }

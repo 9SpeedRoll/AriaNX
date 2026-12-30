@@ -81,6 +81,28 @@ fn host_avg_label(tenths: Option<u32>) -> String {
     tenths.map_or_else(|| "N/A".into(), |v| format!("{}.{} ms", v / 10, v % 10))
 }
 
+/// One sampled fresh submission. The GPU wait and the submit call start
+/// together. Present starts when the submit call ends and overlaps the GPU.
+/// The overlay blit and screen refresh come after the draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GpuTime {
+    pub wait_us: u32,
+    pub draw_us: u32,
+    pub submit_us: u32,
+    pub present_us: u32,
+}
+
+/// How the active Tailscale connection reaches the PC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "horizon"), allow(dead_code))]
+pub(crate) enum Tailscale {
+    Direct,
+    Derp,
+    PeerRelay,
+    Connecting,
+    Unknown,
+}
+
 #[derive(Default)]
 pub struct Hud {
     recent: compact::Window,
@@ -102,17 +124,18 @@ pub struct Hud {
     debug_lines: Vec<String>,
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     gpu_clock: Option<crate::presentation_delay::Calibration>,
-    pub(crate) gpu_wait_us: Option<u32>,
-    /// Recent wait for the GPU while delay recovery is measuring it.
-    pub(crate) display_wait_us: Option<u32>,
+    /// Newest retired sample since the last telemetry tick.
+    pub(crate) gpu_latest: Option<GpuTime>,
+    /// Reading for the current tick. Delay recovery supplies a typical one.
+    pub(crate) gpu_recent: Option<GpuTime>,
     detailed: bool,
     recent_seconds: simple::Recent,
-    gpu_caption: String,
     pub(crate) display_queue: Option<[u64; 3]>,
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     pub(crate) probe_lines: Vec<String>,
     pub(crate) cpu_line: Option<String>,
     pub(crate) route: Option<String>,
+    pub(crate) tailscale: Option<Tailscale>,
     pub(crate) usb_route: bool,
     pub(crate) udp_active: Option<bool>,
     previous: Vec<String>,
@@ -180,7 +203,8 @@ impl Hud {
         self.record_reading(elapsed);
         self.recent_seconds
             .tick(self.sample.snapshot.render.rendered_fps, self.target_fps);
-        self.gpu_caption.clear();
+        // A missed interval shows no reading instead of repeating an old one.
+        self.gpu_recent = self.gpu_latest.take();
         self.dirty = true;
     }
 
@@ -552,22 +576,24 @@ impl Hud {
         }
     }
 
-    const STAGES: [(&'static str, Color); 8] = [
+    const STAGES: [(&'static str, Color); 10] = [
         ("Host", [186, 156, 255, 255]),
-        ("RTT / 2", BLUE),
+        ("Ping / 2", BLUE),
         ("Packets", [78, 218, 225, 255]),
         ("Queue", [255, 181, 102, 255]),
         ("Decode", GREEN),
         ("Wait", [255, 220, 105, 255]),
         ("Render", [255, 131, 126, 255]),
+        // The path ends with Present or with the two GPU stages, never both.
         ("Present", PINK),
+        ("GPU wait", [126, 104, 230, 255]),
+        ("Draw", [232, 230, 242, 255]),
     ];
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn reset_gpu_reading(&mut self) {
         self.gpu_clock = None;
-        self.gpu_wait_us = None;
-        self.gpu_caption.clear();
+        self.gpu_latest = None;
     }
 
     // A retired slot can belong to a repeat or overlay. Its calibration
@@ -579,27 +605,9 @@ impl Hud {
         }
         if row[2] == 1 && row[1] >= 0 && row[14] > 0 {
             // A rejected mark must not erase a valid one from this refresh.
-            if let Some(wait) = self.gpu_clock.and_then(|clock| clock.wait_us(row)) {
-                self.gpu_wait_us = Some(wait);
+            if let Some(gpu) = self.gpu_clock.and_then(|clock| clock.time(row)) {
+                self.gpu_latest = Some(gpu);
             }
-        }
-    }
-
-    // Consume the latest mark once per normal dashboard refresh. A missed
-    // interval shows a dash instead of recycling a reading indefinitely.
-    fn refresh_gpu_caption(&mut self) {
-        use std::fmt::Write;
-        // Scrolling can repaint between ticks. Reuse this tick's caption
-        // without consuming a mark that belongs to the next one.
-        let text = &mut self.gpu_caption;
-        if !text.is_empty() {
-            return;
-        }
-        if let Some(us) = self.gpu_wait_us.take() {
-            let hundredths = (u64::from(us) + 5) / 10;
-            let _ = write!(text, "{}.{:02} ms", hundredths / 100, hundredths % 100);
-        } else {
-            text.push('–');
         }
     }
 
@@ -730,6 +738,15 @@ mod tests {
 
     include!("hud/upload_profile.rs");
 
+    fn sampled(wait_us: u32) -> GpuTime {
+        GpuTime {
+            wait_us,
+            draw_us: 1000,
+            submit_us: 100,
+            present_us: 900,
+        }
+    }
+
     #[test]
     fn latency_bar_keeps_available_stages_without_host_timing() {
         use artemis_playback::telemetry::Transport;
@@ -770,7 +787,9 @@ mod tests {
                 let row = w * (461 * w / 1280);
                 let bar =
                     &frame.rgba().as_chunks::<4>().0[row + 596 * w / 1280..row + 1216 * w / 1280];
-                for (i, (_, color)) in Hud::STAGES.iter().enumerate() {
+                // No GPU sample here, so the bar ends with the present call.
+                assert!(!bar.contains(&Hud::STAGES[8].1) && !bar.contains(&Hud::STAGES[9].1));
+                for (i, (_, color)) in Hud::STAGES[..8].iter().enumerate() {
                     assert_eq!(
                         bar.contains(color),
                         i >= 2 || host != 0,
@@ -806,6 +825,7 @@ mod tests {
             row[1] = i;
             row[2] = 1;
             row[8] = submit;
+            row[10] = submit + 1920;
             row[11] = submit + 19_200;
             row[13] = submit + 1_920_000;
             row[14] = submit * 32 + 31_900 * 6144 / 10;
@@ -815,15 +835,15 @@ mod tests {
             row[18] = row[16];
             hud.gpu_row(&row);
             hud.draw(Some(&mut frame)); // a navigation repaint between telemetry ticks
-            assert_eq!(hud.gpu_caption, "–");
-            assert_eq!(hud.gpu_wait_us, Some(31_900));
+            assert_eq!(hud.gpu_recent, None);
+            assert_eq!(hud.gpu_latest, Some(sampled(31_900)));
         }
-        for (ms, caption) in [(250, "31.90 ms"), (500, "–")] {
+        for (ms, reading) in [(250, Some(sampled(31_900))), (500, None)] {
             hud.observe(ms, &Metrics::default());
             assert!(hud.update(mode, &overlay, 0));
             hud.draw(Some(&mut frame));
-            assert_eq!(hud.gpu_caption, caption);
-            assert_eq!(hud.gpu_wait_us, None);
+            assert_eq!(hud.gpu_recent, reading);
+            assert_eq!(hud.gpu_latest, None);
         }
     }
 
@@ -851,27 +871,27 @@ mod tests {
                     [at; 3],
                 );
             }
-            assert_eq!(hud.gpu_caption, "–");
-            hud.gpu_wait_us = Some(31_895);
+            assert_eq!(hud.gpu_recent, None);
+            hud.gpu_latest = Some(sampled(31_895));
             hud.observe(249, &Metrics::default());
             assert!(!hud.update(mode, &overlay, 0));
             hud.observe(250, &Metrics::default());
             assert!(hud.update(mode, &overlay, 0));
             hud.draw(Some(&mut frame));
-            assert_eq!(hud.gpu_caption, "31.90 ms");
-            hud.gpu_wait_us = Some(340);
+            assert_eq!(hud.gpu_recent, Some(sampled(31_895)));
+            hud.gpu_latest = Some(sampled(340));
             hud.observe(499, &Metrics::default());
             assert!(!hud.update(mode, &overlay, 0));
             hud.observe(500, &Metrics::default());
             assert!(hud.update(mode, &overlay, 0));
             hud.draw(Some(&mut frame));
-            assert_eq!(hud.gpu_caption, "0.34 ms");
+            assert_eq!(hud.gpu_recent, Some(sampled(340)));
             hud.draw(Some(&mut frame));
-            assert_eq!(hud.gpu_caption, "0.34 ms");
+            assert_eq!(hud.gpu_recent, Some(sampled(340)));
             hud.observe(750, &Metrics::default());
             assert!(hud.update(mode, &overlay, 0));
             hud.draw(Some(&mut frame));
-            assert_eq!(hud.gpu_caption, "–");
+            assert_eq!(hud.gpu_recent, None);
             let width = mode.dimensions().0;
             let scale = |v| v * width / 1280;
             let has_ink = |x, y, w, h| {

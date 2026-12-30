@@ -473,18 +473,16 @@ fn performance_dashboard_previews() {
             hud.usb_route = name == "usb";
             hud.route = match name {
                 "usb" => Some("Aria Link | Direct USB".into()),
-                "tunnel" => {
-                    Some("Built-in TS | Peer relay | RTT 123 ms | UDP buffer 512 KiB".into())
-                }
+                "tunnel" => Some("Built-in TS | Peer relay | Tunnel RTT 3 ms".into()),
                 _ => None,
             };
+            hud.tailscale = (name == "tunnel").then_some(crate::hud::Tailscale::PeerRelay);
             hud.cpu_line = (name == "tunnel")
                 .then(|| "CPU   Main 100%   Receive 100%   Decode 100%   Tunnel 100%".into());
             #[cfg(feature = "switch-display-sweep")]
             {
                 hud.triple_buffer = Some(docked);
             }
-            hud.gpu_wait_us = Some(7_940);
             if i != 0 {
                 m.sampled_at += Duration::from_millis(250);
                 m.device.as_mut().unwrap().link = if name == "ethernet" {
@@ -504,7 +502,13 @@ fn performance_dashboard_previews() {
             }
             // One route also shows a picture queue that is stuck.
             let slow = name == "tunnel";
-            hud.display_wait_us = Some(if slow { 32_000 } else { 700 });
+            // The Ethernet route also shows the fallback without GPU samples.
+            hud.gpu_recent = (name != "ethernet").then_some(crate::hud::GpuTime {
+                wait_us: if slow { 32_000 } else { 400 },
+                draw_us: 1000,
+                submit_us: 30,
+                present_us: 70,
+            });
             r.menu
                 .set_recovery(Some(if slow { "Delay detected" } else { "Watching" }));
             for view in ["hud", "simple", "mini"] {

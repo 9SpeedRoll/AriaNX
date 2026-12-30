@@ -58,7 +58,7 @@ impl std::fmt::Display for PacketCount {
     }
 }
 
-fn percent((lost, total): (u64, u64)) -> String {
+pub(super) fn percent((lost, total): (u64, u64)) -> String {
     if total == 0 {
         return "n/a".into();
     }
@@ -156,6 +156,9 @@ impl Loss {
         let age = self.last.map_or(0, |at| self.now.saturating_sub(at));
         let status = if age >= 500 {
             format!("Last sample {:.1}s ago", age as f64 / 1000.)
+        } else if compact {
+            // The dashboard already shows what is still lost after repair.
+            format!("Before FEC 5s {}", self.value())
         } else {
             format!(
                 "After FEC 5s {}",
@@ -193,7 +196,8 @@ mod tests {
         l.observe(250, [90, 70, 80, 6, 4, 100, 10]);
         l.observe(500, [900, 800, 800, 0, 0, 900, 0]);
         assert_eq!(l.value(), "1.00%");
-        assert!(l.summary().contains("After FEC 5s 0.45%"));
+        assert!(l.summary().contains("Before FEC 5s 1.00%"));
+        assert!(l.log().contains("After FEC 5s 0.45%"));
         l.observe(1500, [0; 7]);
         assert_eq!(l.value(), "1.00%");
         assert!(l.summary().contains("1.0s ago"));
@@ -214,7 +218,7 @@ mod tests {
         l.observe(500, [100, 90, 100, 8, 2, 0, 0]);
         assert_eq!(l.title(), "Data loss 5s");
         assert_eq!(l.value(), "10.00%");
-        assert!(l.summary().contains("After FEC 5s 2.00%"));
+        assert!(l.summary().contains("Before FEC 5s 10.00%"));
         assert_eq!(percent((1, 100000)), "<0.01%");
     }
 

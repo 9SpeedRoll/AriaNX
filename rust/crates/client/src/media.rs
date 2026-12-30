@@ -643,6 +643,7 @@ impl Video {
                     self.reservation = None;
                 }
                 self.hud.reset_gpu_reading();
+                self.hud.gpu_recent = None;
                 self.startup.clear();
                 self.startup_active = drain && trace.is_none() && self.triple_buffer;
                 if self.startup_active {
@@ -2092,15 +2093,20 @@ pub fn play(
                 video.hud.observe(now, &metrics);
                 video.hud.raw_mouse(crate::raw_mouse::state());
                 if sysmodule {
-                    video.hud.route = Some(
-                        route
-                            .as_ref()
-                            .filter(|(at, _)| at.elapsed() < Duration::from_secs(5))
-                            .map_or_else(
-                                || "Tailscale-nx | Route and RTT unavailable".into(),
-                                |(_, r)| r.clone(),
-                            ),
-                    );
+                    let (path, title) = route
+                        .as_ref()
+                        .filter(|(at, _)| at.elapsed() < Duration::from_secs(5))
+                        .map_or_else(
+                            || {
+                                (
+                                    crate::hud::Tailscale::Unknown,
+                                    "Tailscale-nx | Route and tunnel RTT unavailable".into(),
+                                )
+                            },
+                            |(_, r)| r.clone(),
+                        );
+                    video.hud.tailscale = Some(path);
+                    video.hud.route = Some(title);
                 }
                 let enabled = video.measure || menu.live().debug;
                 if measure != enabled {
@@ -2156,8 +2162,10 @@ pub fn play(
                         menu.capture_delay_evidence(delay);
                     }
                 }
-                let wait = video.delay.as_ref().and_then(|d| d.recent_wait_us());
-                video.hud.display_wait_us = wait.and_then(|us| us.try_into().ok());
+                // A typical sample beats the newest one the dashboard kept.
+                if let Some(gpu) = video.delay.as_ref().and_then(|d| d.recent_gpu()) {
+                    video.hud.gpu_recent = Some(gpu);
+                }
                 menu.set_recovery(
                     (!input_only)
                         .then(|| video.delay.as_ref().map_or("Off", |delay| delay.status())),
@@ -2200,8 +2208,11 @@ pub fn play(
                     #[cfg(feature = "switch-tailscale")]
                     if let Some(monitor) = &builtin {
                         video.hud.route = None;
-                        if let Some((title, lines, detail)) = crate::stream_probe::builtin(monitor)
+                        video.hud.tailscale = None;
+                        if let Some((path, title, lines, detail)) =
+                            crate::stream_probe::builtin(monitor)
                         {
+                            video.hud.tailscale = Some(path);
                             video.hud.route = Some(title);
                             video.hud.probe_lines.extend(lines);
                             if let Some(log) = logging.filter(|log| log.enabled()) {
@@ -2302,7 +2313,7 @@ pub fn play(
                 && menu.overlay().page().dashboard()
                 && menu.overlay().results.is_none()
                 && !menu.drain_active();
-            if !dashboard && video.hud.gpu_wait_us.is_some() {
+            if !dashboard && video.hud.gpu_latest.is_some() {
                 video.hud.reset_gpu_reading();
             }
             if passive || (dashboard && matches!(progress, Progress::Presented)) {

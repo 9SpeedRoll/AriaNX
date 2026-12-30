@@ -7,6 +7,7 @@ const SAMPLES: usize = 12;
 const MAX_AGE_US: u64 = 2_000_000;
 const RECHECK_US: u64 = 10_000_000;
 const EXPIRE_US: u64 = 16_000_000;
+use crate::hud::GpuTime;
 mod watch;
 use watch::Watch;
 mod retry;
@@ -83,6 +84,22 @@ impl Calibration {
             return None;
         }
         Some((wait * 10 / 6144) as u32)
+    }
+
+    /// The same wait for the HUD, with the draw and the CPU calls beside it.
+    /// Both ends of the draw share a clock, so they need no offset.
+    pub(crate) fn time(self, r: &[i64; 20]) -> Option<GpuTime> {
+        let wait_us = self.wait_us(r)?;
+        let us = |ticks: i64, per_10_us| {
+            let ticks = u64::try_from(ticks).ok()?;
+            u32::try_from(ticks * 10 / per_10_us).ok()
+        };
+        Some(GpuTime {
+            wait_us,
+            draw_us: us(r[15] - r[14], 6144)?,
+            submit_us: us(r[10] - r[8], 192)?,
+            present_us: us(r[11] - r[10], 192)?,
+        })
     }
 
     fn sample(self, r: &[i64; 20], shown: Return) -> Option<Sample> {
@@ -213,26 +230,27 @@ pub(crate) struct PresentationDelay {
 // so a healthy stream would never have a reading to show.
 #[derive(Default)]
 struct Waits {
-    marks: [u64; 5],
+    marks: [Option<GpuTime>; 5],
     count: usize,
     at: u64,
 }
 
 impl Waits {
-    fn push(&mut self, sample: Sample) {
-        if sample.at.saturating_sub(self.at) > 1_000_000 {
+    fn push(&mut self, at: u64, gpu: GpuTime) {
+        if at.saturating_sub(self.at) > 1_000_000 {
             self.count = 0;
         }
-        self.at = sample.at;
+        self.at = at;
         self.marks.rotate_left(1);
-        self.marks[4] = sample.wait;
+        self.marks[4] = Some(gpu);
         self.count = (self.count + 1).min(5);
     }
 
-    fn median(&self) -> Option<u64> {
+    // Take every part from the frame with the median wait.
+    fn median(&self) -> Option<GpuTime> {
         let mut marks = self.marks;
-        marks.sort_unstable();
-        (self.count == 5).then(|| marks[2])
+        marks.sort_unstable_by_key(|gpu| gpu.map(|gpu| gpu.wait_us));
+        marks[2].filter(|_| self.count == 5)
     }
 }
 
@@ -262,12 +280,16 @@ impl PresentationDelay {
         }
     }
 
-    /// Median of the last five retired waits, or None once they go stale.
-    pub(crate) fn recent_wait_us(&self) -> Option<u64> {
+    /// The middle of the last five retired samples, or None once they go stale.
+    pub(crate) fn recent_gpu(&self) -> Option<GpuTime> {
         let now = self.last.map_or(self.display.at, |(_, _, at)| at);
         self.display
             .median()
             .filter(|_| now.saturating_sub(self.display.at) <= 1_000_000)
+    }
+
+    fn recent_wait_us(&self) -> Option<u64> {
+        self.recent_gpu().map(|gpu| u64::from(gpu.wait_us))
     }
 
     /// The menu's words for the current phase. A finished watch keeps its
@@ -366,6 +388,8 @@ impl PresentationDelay {
         if let Some(w) = self.active_watch() {
             w.result = "interrupted";
         }
+        // Without a last picture these samples would never age out.
+        self.display = Waits::default();
         self.retry.clear_healthy();
         if let Phase::Verify(start) | Phase::Passive(start) = self.phase {
             self.evidence.interrupted_after_frame = self.last.map(|x| x.0);
@@ -475,7 +499,9 @@ impl PresentationDelay {
             w.observe(sample, half);
         }
         self.rotation.push(sample);
-        self.display.push(sample);
+        if let Some(gpu) = self.calibration.and_then(|c| c.time(r)) {
+            self.display.push(sample.at, gpu);
+        }
         if matches!(self.phase, Phase::Cooling(_) | Phase::Observing) {
             self.retry.observe(sample.at, sample.wait < self.period / 4);
         }
@@ -645,6 +671,7 @@ mod tests {
         r[2] = 1;
         r[4] = image;
         r[8] = submit;
+        r[10] = submit + 1920;
         r[11] = submit + 19_200;
         r[13] = submit + 1_920_000;
         r[14] = submit * 32 + (wait_us * 6144 / 10) as i64;
@@ -686,7 +713,16 @@ mod tests {
             send(&mut d, i, 32_000, 15_000);
         }
         assert_eq!(d.status(), "Delay detected");
-        assert_eq!(d.recent_wait_us(), Some(32_000));
+        // The fixture draws for 614,400 GPU ticks, exactly 1 ms.
+        assert_eq!(
+            d.recent_gpu(),
+            Some(GpuTime {
+                wait_us: 32_000,
+                draw_us: 1000,
+                submit_us: 100,
+                present_us: 900,
+            })
+        );
         assert!(skip(&mut d, 79));
         for i in 80..679 {
             send(&mut d, i, 1_000, 15_000);
@@ -704,6 +740,11 @@ mod tests {
         let t = 1_000_000 + 900 * d.period;
         d.submitted(900, t, t + 1000, t);
         assert_eq!(d.recent_wait_us(), None);
+        // Nor is one from before an interruption.
+        let mut d = severe();
+        assert!(d.recent_gpu().is_some());
+        d.interrupt();
+        assert_eq!(d.recent_gpu(), None);
         assert_eq!(PresentationDelay::new(0, 0).status(), "Unavailable");
     }
 
@@ -867,24 +908,79 @@ mod tests {
         let mut hud = crate::hud::Hud::default();
         let mut r = row(4, 1_000_000, 1, 31_900);
         hud.gpu_row(&r);
-        assert_eq!(hud.gpu_wait_us, Some(31_900));
+        assert_eq!(hud.gpu_latest.map(|g| g.wait_us), Some(31_900));
         r[2] = 2;
         r[14] += 6144;
         hud.gpu_row(&r);
-        assert_eq!(hud.gpu_wait_us, Some(31_900));
-        hud.gpu_wait_us = None;
+        assert_eq!(hud.gpu_latest.map(|g| g.wait_us), Some(31_900));
+        hud.gpu_latest = None;
         let mut later = row(5, 1_250_000, 0, 340);
         later[16..19].fill(0);
         hud.gpu_row(&later);
-        assert_eq!(hud.gpu_wait_us, Some(340));
-        hud.gpu_wait_us = None;
+        assert_eq!(hud.gpu_latest.map(|g| g.wait_us), Some(340));
+        hud.gpu_latest = None;
         let mut stale = row(6, 4_000_000, 1, 12_000);
         stale[16..19].fill(0);
         hud.gpu_row(&stale);
-        assert_eq!(hud.gpu_wait_us, None);
+        assert_eq!(hud.gpu_latest.map(|g| g.wait_us), None);
         hud.reset_gpu_reading();
         hud.gpu_row(&later);
-        assert_eq!(hud.gpu_wait_us, None);
+        assert_eq!(hud.gpu_latest.map(|g| g.wait_us), None);
+    }
+
+    #[test]
+    fn a_typical_sample_keeps_every_part_of_one_frame() {
+        let mut waits = Waits::default();
+        let mut push = |i: u64, wait_us, draw_us| {
+            let gpu = GpuTime {
+                wait_us,
+                draw_us,
+                ..Default::default()
+            };
+            waits.push(i * 100_000, gpu);
+            waits.median().map(|g| (g.wait_us, g.draw_us))
+        };
+        for (i, wait, draw) in [(1, 300, 9000), (2, 32_000, 800), (3, 500, 1100)] {
+            assert_eq!(push(i, wait, draw), None);
+        }
+        assert_eq!(push(4, 60_000, 700), None);
+        assert_eq!(push(5, 400, 1300), Some((500, 1100)));
+        // Quiet for over a second. Old samples must not join the new ones.
+        assert_eq!(push(16, 700, 900), None);
+    }
+
+    #[test]
+    fn unsampled_and_uncomparable_rows_give_no_gpu_time() {
+        let good = row(4, 1_000_000, 1, 31_900);
+        let clock = Calibration::read(&good).unwrap();
+        assert_eq!(clock.time(&good).unwrap().draw_us, 1000);
+        // Zero stamps, a reversed pair, a stale clock, a missing fence.
+        for (index, value) in [
+            (14, 0),
+            (15, 0),
+            (15, good[14]),
+            (15, good[14] - 1),
+            (8, good[8] + 80_000_000),
+            (8, 0),
+            (13, 0),
+        ] {
+            let mut r = good;
+            r[index] = value;
+            assert_eq!(clock.time(&r), None, "{index} {value}");
+        }
+        // A Present start outside its own call hides the reading, but delay
+        // recovery never used that mark and must keep its sample.
+        for value in [good[8] - 1, good[11] + 1920] {
+            let mut r = good;
+            r[10] = value;
+            assert_eq!(clock.time(&r), None);
+            assert_eq!(clock.wait_us(&r), Some(31_900));
+        }
+        for (index, value) in [(16, 0), (17, 0), (18, good[16] - 1), (18, good[16] + 3841)] {
+            let mut r = good;
+            r[index] = value;
+            assert!(Calibration::read(&r).is_none(), "{index} {value}");
+        }
     }
 
     #[test]

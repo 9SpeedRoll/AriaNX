@@ -36,50 +36,76 @@ impl Recent {
     }
 }
 
-/// Milliseconds. The parts add up to the total.
-#[derive(Default)]
+/// Milliseconds. The stages add up to the total. Both views read this.
 pub(super) struct Delay {
+    /// None until every stage inside this client has a reading.
     pub total: Option<f64>,
-    /// Half the round trip counts towards the total. Ping shows all of it.
-    ping: Option<u32>,
-    video: Option<f64>,
-    display: Option<f64>,
-    /// The PC did not report its share.
-    partial: bool,
+    /// Same order as Hud::STAGES. The end is either Present or GPU wait and
+    /// draw, whichever finished last.
+    pub stages: [Option<f64>; 10],
+    /// Everything but the ping and the end.
+    video: f64,
+    /// Everything after Render. Only while the GPU is sampled.
+    pub display: Option<f64>,
+    /// The PC or the network did not report its share.
+    pub partial: bool,
+}
+
+/// Two or three digits in every part of the delay need smaller text.
+fn note_size(note: &str) -> usize {
+    match note.chars().count() {
+        0..=38 => 16,
+        41..=45 => 14,
+        _ => 12,
+    }
 }
 
 pub(super) struct Verdict {
-    title: &'static str,
+    pub title: &'static str,
     advice: String,
     pub ok: bool,
 }
 
 impl Hud {
-    /// The wait begins at the GPU submission, just before the present call.
-    /// Count whichever of the two is longer instead of adding both.
+    /// Averages of recent frames up to the present call, then one sampled
+    /// frame. Render already holds the submit call, where the GPU wait starts,
+    /// so only count the GPU from the present call on. The two overlap, and a
+    /// picture needs both, so the later one ends the delay. Input, the game
+    /// and the time from there to the screen are not measured.
     pub(super) fn delay(&self) -> Delay {
         let (parts, complete) = self.fresh.breakdown();
         let [host, half_rtt, packets, queue, decode, wait, render, present] = parts;
-        let Some(client) = [queue, decode, wait, render]
-            .into_iter()
-            .try_fold(0., |sum, part| Some(sum + part?))
-        else {
-            return Delay::default();
-        };
-        let video = client + host.unwrap_or(0.) + packets.unwrap_or(0.);
-        let display = self.display_wait_us.map(|us| f64::from(us) / 1000.);
-        let end = display.unwrap_or(0.).max(present.unwrap_or(0.));
+        let ms = |us| Some(f64::from(us) / 1000.);
+        let mut end = [present, None, None];
+        let mut display = None;
+        if let Some(gpu) = self.gpu_recent {
+            let drawn = (gpu.wait_us + gpu.draw_us).saturating_sub(gpu.submit_us);
+            display = ms(drawn.max(gpu.present_us));
+            end = if gpu.present_us > drawn {
+                [ms(gpu.present_us), None, None]
+            } else {
+                let draw = gpu.draw_us.min(drawn);
+                [None, ms(drawn - draw), ms(draw)]
+            };
+        }
+        let [present, gpu_wait, draw] = end;
+        let stages = [
+            host, half_rtt, packets, queue, decode, wait, render, present, gpu_wait, draw,
+        ];
+        let sum = |parts: &[Option<f64>]| parts.iter().flatten().sum::<f64>();
+        let ready = [queue, decode, wait, render].iter().all(Option::is_some);
         Delay {
-            total: Some(video + half_rtt.unwrap_or(0.) + end),
-            ping: transport_rtt(&self.sample),
-            video: Some(video),
+            total: ready.then(|| sum(&stages)),
+            stages,
+            video: sum(&[host, packets, queue, decode, wait, render]),
             display,
             partial: !complete,
         }
     }
 
     pub(super) fn display_slow(&self) -> bool {
-        self.display_wait_us.is_some_and(|us| us >= SLOW_DISPLAY_US)
+        self.gpu_recent
+            .is_some_and(|gpu| gpu.wait_us >= SLOW_DISPLAY_US)
     }
 
     fn weak_wifi(&self) -> bool {
@@ -115,8 +141,14 @@ impl Hud {
         } else {
             "Check the connection at both ends, or lower the bitrate"
         };
+        let missing = self.loss.video().is_some_and(|[missing, _, _]| missing > 0);
         if self.loss.high() {
-            return bad("Video is getting lost", network);
+            // High counts packets before repair. Lost video is what is left.
+            return if missing {
+                bad("Video is getting lost", network)
+            } else {
+                bad("Packets are getting lost", network)
+            };
         }
         if self.network_status().1 == PINK {
             return bad("The network is unsteady", network);
@@ -143,7 +175,16 @@ impl Hud {
             Some("Late first packet" | "Late assembly") => {
                 return bad("Video is arriving late", network)
             }
-            Some(_) => return bad("Playback is uneven", "Try another frame pacing mode"),
+            Some("Queue delay") => {
+                return bad(
+                    "Frames are waiting too long",
+                    "Try another frame pacing mode",
+                )
+            }
+            Some("Queue full") => {
+                return bad("The frame queue is full", "Try another frame pacing mode")
+            }
+            Some(_) => return bad("Frames are being skipped", "Try another frame pacing mode"),
             None => (),
         }
         let sent = self.sample.snapshot.decode.received_fps;
@@ -154,6 +195,10 @@ impl Hud {
             );
         }
         match self.recent_seconds.total() {
+            _ if missing => good(
+                "Running well now",
+                "A little video was lost in the last 5 seconds".into(),
+            ),
             0 => good(
                 "Running smoothly",
                 "No problems in the last 30 seconds".into(),
@@ -166,10 +211,6 @@ impl Hud {
     }
 
     pub(super) fn simple_panel(&mut self, f: &mut Frame) {
-        // Without delay recovery the dashboard's own GPU reading still works.
-        if let (None, Some(us)) = (self.display_wait_us, self.gpu_wait_us.take()) {
-            self.display_wait_us = Some(us);
-        }
         let verdict = self.verdict();
         let delay = self.delay();
         let ready = self.history.back().is_some_and(|r| r.rates.is_some());
@@ -180,15 +221,17 @@ impl Hud {
         let target = self.target_fps;
         let smooth = if ready { format!("{shown:.0}") } else { dash() };
         let mut breakdown = Vec::with_capacity(3);
-        if let Some(ms) = delay.ping {
-            breakdown.push(format!("Ping {ms} ms"));
-        }
-        if let Some(ms) = delay.video {
+        if delay.total.is_some() {
+            if let Some(ms) = delay.stages[1] {
+                breakdown.push(format!("Ping/2: {ms:.0} ms"));
+            }
             let name = if delay.partial { "Playback" } else { "Video" };
-            breakdown.push(format!("{name} {ms:.0} ms"));
-        }
-        if let Some(ms) = delay.display {
-            breakdown.push(format!("Display {ms:.0} ms"));
+            breakdown.push(format!("{name}: {:.0} ms", delay.video));
+            if let Some(ms) = delay.display {
+                breakdown.push(format!("Display: {ms:.0} ms"));
+            } else if let Some(ms) = delay.stages[7] {
+                breakdown.push(format!("Present: {ms:.0} ms"));
+            }
         }
         let display_slow = self.display_slow();
         let lost = self.loss.video();
@@ -237,7 +280,7 @@ impl Hud {
             l.draw_line(f, [x, 172, w, 26], name, 18, MUTED, false);
             let ink = if alert { PINK } else { WHITE };
             l.draw_line(f, [x, 200, w, 50], &value, 36, ink, false);
-            l.draw_line(f, [x, 250, w, 24], &note, 16, MUTED, false);
+            l.draw_line(f, [x, 250, w, 24], &note, note_size(&note), MUTED, false);
         }
 
         f.fill_rect([596, 296, 620, 1], RULE);
@@ -279,12 +322,14 @@ impl Hud {
             }
         }
         .to_owned();
-        if self
-            .route
-            .as_deref()
-            .is_some_and(|r| r.starts_with("Built-in TS") || r.starts_with("Tailscale"))
-        {
-            connection.push_str(" · Tailscale");
+        if let Some(path) = self.tailscale {
+            connection.push_str(match path {
+                Tailscale::Direct => " · Tailscale direct",
+                Tailscale::Derp => " · Tailscale DERP",
+                Tailscale::PeerRelay => " · Tailscale peer relay",
+                Tailscale::Connecting => " · Tailscale connecting",
+                Tailscale::Unknown => " · Tailscale",
+            });
         }
         let video = self
             .sample
@@ -305,8 +350,8 @@ impl Hud {
         .enumerate()
         {
             let y = 532 + i * 46;
-            l.draw_line(f, [596, y, 220, 30], name, 21, MUTED, false);
-            l.draw_line(f, [816, y, 400, 30], &value, 21, WHITE, true);
+            l.draw_line(f, [596, y, 130, 30], name, 21, MUTED, false);
+            l.draw_line(f, [736, y, 480, 30], &value, 21, WHITE, true);
         }
     }
 }
@@ -352,37 +397,191 @@ mod tests {
         hud
     }
 
+    /// 0.1 ms to submit, then a 0.9 ms present call.
+    fn sampled(wait_us: u32, draw_us: u32) -> Option<GpuTime> {
+        Some(GpuTime {
+            wait_us,
+            draw_us,
+            submit_us: 100,
+            present_us: 900,
+        })
+    }
+
     #[test]
     fn delay_parts_add_up_and_never_count_the_present_call_twice() {
-        // 3 host + 2 half ping + 1 packets + 7 client before the present call.
+        // 3 host + 2 half ping + 1 packets + 7 client, then the end.
         let mut hud = playing(30);
-        for (wait_us, total) in [
-            (None, 14.),
-            (Some(400), 14.),
-            (Some(1000), 14.),
-            (Some(32_000), 45.),
+        let stall = |present_us| sampled(300, 1000).map(|gpu| GpuTime { present_us, ..gpu });
+        for (gpu, end) in [
+            // Without a sample the average present call ends the path.
+            (None, [Some(1.), None, None]),
+            // The first 0.1 ms of each wait is already part of Render.
+            (sampled(400, 1200), [None, Some(0.3), Some(1.2)]),
+            (sampled(32_000, 1000), [None, Some(31.9), Some(1.)]),
+            (sampled(300, 21_000), [None, Some(0.2), Some(21.)]),
+            // The GPU can start before the submit call returns.
+            (sampled(40, 1200), [None, Some(0.), Some(1.14)]),
+            // The GPU finishes inside the present call, or exactly with it.
+            (sampled(200, 300), [Some(0.9), None, None]),
+            (sampled(20, 50), [Some(0.9), None, None]),
+            (stall(1200), [None, Some(0.2), Some(1.)]),
+            (stall(1201), [Some(1.201), None, None]),
+            (stall(40_000), [Some(40.), None, None]),
         ] {
-            hud.display_wait_us = wait_us;
+            hud.gpu_recent = gpu;
             let delay = hud.delay();
-            assert!((delay.total.unwrap() - total).abs() < 0.01, "{wait_us:?}");
-            assert!((delay.video.unwrap() - 11.).abs() < 0.01);
-            assert_eq!(delay.ping, Some(4));
-            assert_eq!(delay.display, wait_us.map(|us| f64::from(us) / 1000.));
+            let near = |a: f64, b: f64| assert!((a - b).abs() < 0.01, "{gpu:?}: {a} {b}");
+            for (stage, expected) in delay.stages[7..].iter().zip(end) {
+                assert_eq!(stage.is_some(), expected.is_some(), "{gpu:?}");
+                near(stage.unwrap_or(0.), expected.unwrap_or(0.));
+            }
+            let last = end.iter().flatten().sum::<f64>();
+            near(delay.total.unwrap(), 13. + last);
+            near(delay.stages.iter().flatten().sum(), 13. + last);
+            // The three parts of the simple view add up to the same total.
+            near(delay.video, 11.);
+            near(delay.stages[1].unwrap(), 2.);
+            near(delay.display.or(delay.stages[7]).unwrap(), last);
+            assert_eq!(delay.display.is_some(), gpu.is_some());
             assert!(!delay.partial);
         }
         // Say so when the PC leaves out its share.
         assert!(playing(0).delay().partial);
-        assert!(Hud::default().delay().total.is_none());
+        // A GPU sample alone is not a total.
+        let mut empty = Hud::default();
+        assert!(empty.delay().total.is_none());
+        empty.gpu_recent = sampled(400, 1200);
+        assert!(empty.delay().total.is_none());
+    }
+
+    #[test]
+    fn every_verdict_title_fits_beside_the_heading_in_both_modes() {
+        for mode in [Mode::Handheld, Mode::Docked] {
+            for title in [
+                "Video has stopped",
+                "Waiting for video",
+                "Video is getting lost",
+                "The network is unsteady",
+                "Display delay is high",
+                "Decoding is falling behind",
+                "Drawing is falling behind",
+                "Video is arriving late",
+                "Packets are getting lost",
+                "Frames are waiting too long",
+                "The frame queue is full",
+                "Frames are being skipped",
+                "Your PC is sending fewer frames",
+                "Running smoothly",
+                "Running well now",
+            ] {
+                let size = dashboard::title_size(title);
+                assert!(fits(mode, 1216 - dashboard::STATUS, title, size), "{title}");
+            }
+            for note in [
+                "Ping/2: 2 ms · Video: 10 ms · Display: 2 ms",
+                "Ping/2: 23 ms · Video: 25 ms · Display: 34 ms",
+                "Ping/2: 123 ms · Playback: 125 ms · Display: 134 ms",
+                "Playback: 125 ms · Display: 34 ms",
+                "Can cause hitches",
+            ] {
+                let width = if note.contains(" ms") { 336 } else { 150 };
+                assert!(fits(mode, width, note, note_size(note)), "{note}");
+            }
+            // The Detailed legend row, and both route lines beside the buffer
+            // mode. Their sizes match the dashboard.
+            for (width, text, size) in [
+                (176, "Averages + GPU sample", 14),
+                (98, "Present above", 13),
+                (330, "Last p99 with Present 123.4 ms  (599/600)", 15),
+                (492, "Built-in TS | Peer relay | Tunnel RTT 1234 ms", 16),
+                (
+                    492,
+                    "Tailscale-nx (name match)  DERP #12  | Tunnel RTT 1234 ms",
+                    14,
+                ),
+            ] {
+                assert!(fits(mode, width, text, size), "{text}");
+            }
+            // The longest link beside the longest path in the simple view.
+            let link = "Wi-Fi, strong signal · Tailscale peer relay";
+            assert!(fits(mode, 480, link, 21));
+        }
+    }
+
+    #[test]
+    fn a_path_change_and_a_lost_gpu_sample_show_on_the_next_tick() {
+        let mut settings = artemis_settings::Settings::default();
+        settings.global.show_performance_tab = true;
+        let host = artemis_host::parse_server_info(
+            r#"<root status_code="200"><appversion>7.1.0</appversion><PairStatus>1</PairStatus><currentgame>1</currentgame><state>BUSY</state><ServerCodecModeSupport>1</ServerCodecModeSupport></root>"#,
+        )
+        .unwrap();
+        let mut overlay = Overlay::new(
+            &settings,
+            settings.stream.clone(),
+            &host,
+            Default::default(),
+        );
+        overlay.show(Page::Quick);
+        overlay.select_tab(Page::Performance);
+        let mode = Mode::Handheld;
+        let mut hud = playing(30);
+        let mut frame = Frame::new(mode);
+        let metrics = hud.sample;
+        let mut shot = |hud: &mut Hud, tick: u64, path, gpu| {
+            hud.gpu_latest = gpu;
+            hud.observe(tick * 250, &metrics);
+            hud.tailscale = path;
+            assert!(hud.update(mode, &overlay, 0));
+            hud.draw(Some(&mut frame)).unwrap();
+            assert!(!hud.update(mode, &overlay, 0));
+            // The delay reading and the connection row.
+            [(200, 250), (532, 562)].map(|(top, bottom)| {
+                (top..bottom)
+                    .flat_map(|y| {
+                        frame.rgba()[(y * 1280 + 728) * 4..(y * 1280 + 1064) * 4].to_vec()
+                    })
+                    .collect::<Vec<u8>>()
+            })
+        };
+        let gpu = sampled(32_000, 1000);
+        let derp = shot(&mut hud, 1, Some(Tailscale::Derp), gpu);
+        assert!(hud.display_slow());
+        let direct = shot(&mut hud, 2, Some(Tailscale::Direct), gpu);
+        assert!(derp[0] == direct[0]);
+        assert!(derp[1] != direct[1]);
+        let missing = shot(&mut hud, 3, Some(Tailscale::Direct), None);
+        assert!(!hud.display_slow());
+        assert!(missing[0] != direct[0]);
+        assert!(missing[1] == direct[1]);
+    }
+
+    /// A label that does not fit loses its last letters.
+    fn fits(mode: Mode, width: usize, text: &str, size: usize) -> bool {
+        let mut labels = Labels::default();
+        let mut draw = |width| {
+            let mut frame = Frame::new(mode);
+            frame.rgba_mut().fill(0);
+            labels.draw_line(&mut frame, [0, 0, width, 40], text, size, WHITE, false);
+            frame.rgba().to_vec()
+        };
+        draw(width) == draw(1280)
     }
 
     #[test]
     fn verdict_blames_this_end_only_for_a_weak_signal() {
         let mut hud = playing(30);
         assert_eq!(hud.verdict().title, "Running smoothly");
-        hud.display_wait_us = Some(24_999);
+        hud.gpu_recent = sampled(24_999, 900);
         assert!(hud.verdict().ok);
-        hud.display_wait_us = Some(25_000);
+        hud.gpu_recent = sampled(25_000, 900);
         assert_eq!(hud.verdict().title, "Display delay is high");
+
+        // Repaired packets are a network warning, not lost video.
+        hud.loss.observe(750, [0, 0, 200, 20, 0, 200, 20]);
+        assert_eq!(hud.loss.video(), Some([0, 20, 200]));
+        assert_eq!(hud.verdict().title, "Packets are getting lost");
+        assert!(!hud.verdict().ok);
 
         // Loss outranks the display. It never says which side is at fault.
         hud.loss.observe(1000, [0, 0, 200, 0, 20, 200, 20]);
@@ -406,6 +605,16 @@ mod tests {
             assert!(!verdict.ok);
             assert_eq!(verdict.advice.contains("signal here"), here);
         }
+    }
+
+    #[test]
+    fn a_little_lost_video_is_not_called_problem_free() {
+        let mut hud = playing(30);
+        hud.loss.observe(1000, [0, 0, 1000, 0, 1, 1000, 1]);
+        assert!(!hud.loss.high());
+        let verdict = hud.verdict();
+        assert_eq!((verdict.title, verdict.ok), ("Running well now", true));
+        assert!(verdict.advice.contains("lost"));
     }
 
     #[test]

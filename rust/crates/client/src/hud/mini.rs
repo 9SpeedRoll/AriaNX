@@ -19,13 +19,14 @@ pub(super) struct Badge {
 
 impl Hud {
     pub(super) fn badge_reading(&self) -> Badge {
+        let delay = self.delay();
         Badge {
             fps: self.sample.snapshot.render.rendered_fps.round() as u32,
-            delay_ms: self.delay().total.map(|ms| ms.round() as u32),
-            display_ms: self
-                .display_wait_us
+            delay_ms: delay.total.map(|ms| ms.round() as u32),
+            display_ms: delay
+                .display
                 .filter(|_| self.display_slow())
-                .map(|us| (us + 500) / 1000),
+                .map(|ms| ms.round() as u32),
             lost: self
                 .loss
                 .video()
