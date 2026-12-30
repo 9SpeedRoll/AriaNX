@@ -9,6 +9,7 @@ pub(super) enum Destination {
     Browser(usize),
     #[cfg(all(feature = "switch-usb-probe", target_os = "horizon"))]
     Usb(aria_usb_link::Link),
+    Benchmarks,
     About,
 }
 
@@ -18,6 +19,7 @@ pub(super) struct Sidebar {
     settings: Range<usize>,
     order: Vec<usize>,
     aria_link: Option<usize>,
+    benchmarks: Option<usize>,
     #[cfg(feature = "switch-usb-probe")]
     pub(super) open_aria_link: bool,
     focus: Option<usize>,
@@ -38,6 +40,7 @@ impl Sidebar {
             settings,
             order: ui.browser().switch_settings_order(),
             aria_link: ui.browser().switch_aria_link_tab(),
+            benchmarks: ui.browser().switch_benchmarks_tab(),
             ..Self::default()
         }
     }
@@ -51,7 +54,7 @@ impl Sidebar {
     pub(super) fn display(&mut self, menu: &Preferences) -> Page {
         let mut page = menu.display();
         let visible = !self.tabs.is_empty()
-            && self.tabs.len() == self.settings.end + 1
+            && self.tabs.len() == self.settings.end + 1 + usize::from(self.benchmarks.is_some())
             && menu.dialog.is_none()
             && !page.tabs.is_empty()
             && page.tabs.len() == self.settings.len();
@@ -184,7 +187,9 @@ impl Sidebar {
             self.focus = None;
             return Some(Action::Tab(self.order[index - self.settings.start]));
         }
-        self.destination = Some(if index == self.settings.end {
+        self.destination = Some(if self.benchmarks == Some(index) {
+            Destination::Benchmarks
+        } else if index + 1 == self.tabs.len() {
             Destination::About
         } else {
             Destination::Browser(index)

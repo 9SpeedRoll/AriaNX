@@ -420,6 +420,7 @@ impl Browser {
                     Tab::Add => "Add host".into(),
                     Tab::AriaLink => "Aria Link".into(),
                     Tab::Settings(_, name) => name.into(),
+                    Tab::Benchmarks => "Benchmarks".into(),
                     Tab::About => "About".into(),
                 })
                 .collect();

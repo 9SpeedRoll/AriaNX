@@ -9,6 +9,7 @@ pub(crate) enum Tab {
     Add,
     AriaLink,
     Settings(usize, &'static str),
+    Benchmarks,
     About,
 }
 
@@ -19,10 +20,17 @@ pub(crate) struct MainTabs {
     mesh: bool,
     aria_link: bool,
     developer: bool,
+    benchmarks: bool,
 }
 
 impl MainTabs {
-    fn new(model: Model<'_>, mesh: bool, aria_link: bool, developer: bool) -> Self {
+    fn new(
+        model: Model<'_>,
+        mesh: bool,
+        aria_link: bool,
+        developer: bool,
+        benchmarks: bool,
+    ) -> Self {
         let hosts = model.hosts.list();
         Self {
             favorites: hosts.iter().any(|h| !h.favorites.is_empty()),
@@ -30,6 +38,7 @@ impl MainTabs {
             mesh,
             aria_link,
             developer,
+            benchmarks,
         }
     }
 
@@ -53,6 +62,7 @@ impl MainTabs {
                 4 + usize::from(self.mesh),
                 "Developer Options",
             )))
+            .chain(self.benchmarks.then_some(Tab::Benchmarks))
             .chain([Tab::About])
     }
 
@@ -77,6 +87,11 @@ impl Browser {
         self.prepare_switch_with_options(model, mesh, aria_link, false);
     }
 
+    /// Only the Switch client has the page behind this destination.
+    pub fn show_benchmarks(&mut self, show: bool) {
+        self.benchmarks = show;
+    }
+
     /// Use the committed visibility setting for the browser and its settings sidebar.
     pub fn prepare_switch_with_options(
         &mut self,
@@ -86,7 +101,7 @@ impl Browser {
         developer: bool,
     ) {
         self.switch_picker = true;
-        let tabs = MainTabs::new(model, mesh, aria_link, developer);
+        let tabs = MainTabs::new(model, mesh, aria_link, developer, self.benchmarks);
         let choose_host = self.page == Page::Hosts
             || (self.page == Page::HostOptions && self.host >= tabs.hosts)
             || (self.page == Page::Favorites && !tabs.favorites);
@@ -116,8 +131,15 @@ impl Browser {
     pub fn switch_settings_tabs(&self) -> Option<std::ops::Range<usize>> {
         let tabs = self.main_tabs?;
         let first = tabs.items().position(|t| matches!(t, Tab::Settings(..)))?;
-        let about = tabs.items().position(|t| t == Tab::About)?;
-        Some(first..about)
+        let count = tabs
+            .items()
+            .filter(|t| matches!(t, Tab::Settings(..)))
+            .count();
+        Some(first..first + count)
+    }
+
+    pub fn switch_benchmarks_tab(&self) -> Option<usize> {
+        self.main_tabs?.items().position(|t| t == Tab::Benchmarks)
     }
 
     pub fn switch_aria_link_tab(&self) -> Option<usize> {
@@ -171,7 +193,14 @@ impl Browser {
         bottom: usize,
         model: Model<'_>,
     ) -> Option<Effect> {
-        if tabs != MainTabs::new(model, tabs.mesh, tabs.aria_link, tabs.developer) {
+        let current = MainTabs::new(
+            model,
+            tabs.mesh,
+            tabs.aria_link,
+            tabs.developer,
+            tabs.benchmarks,
+        );
+        if tabs != current {
             self.notice = "Host, app or profile changed. Please choose again.";
             return None;
         }
@@ -194,6 +223,7 @@ impl Browser {
             Tab::Add => self.go(Page::Discovery),
             Tab::AriaLink => return Some(Effect::AriaLink),
             Tab::Settings(index, _) => return Some(Effect::SettingsTab(index)),
+            Tab::Benchmarks => return Some(Effect::Benchmarks),
             Tab::About => return Some(Effect::About),
         }
         None

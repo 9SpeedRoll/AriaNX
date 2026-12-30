@@ -1562,6 +1562,34 @@ fn minus_quits_only_the_selected_running_card_after_confirmation() {
 }
 
 #[test]
+fn benchmarks_follow_the_settings_only_where_the_client_has_the_page() {
+    let f = Fixture::new();
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    let mut b = Browser::default();
+    b.prepare_switch(m, true);
+    assert_eq!(b.switch_benchmarks_tab(), None);
+    let settings = b.switch_settings_tabs().unwrap();
+    let mut b = Browser::default();
+    b.show_benchmarks(true);
+    b.prepare_switch(m, true);
+    assert_eq!(b.switch_settings_tabs(), Some(settings.clone()));
+    assert_eq!(b.switch_benchmarks_tab(), Some(settings.end));
+    let tabs = b.display(m, "").tabs;
+    assert_eq!(tabs[settings.end..], ["Benchmarks", "About"]);
+    assert_eq!(
+        b.touch(artemis_display::Action::Tab(settings.end), m),
+        Some(Effect::Benchmarks)
+    );
+    assert_eq!(
+        b.touch(artemis_display::Action::Tab(settings.end + 1), m),
+        Some(Effect::About)
+    );
+}
+
+#[test]
 fn shoulders_cycle_sections_without_profile_shortcuts() {
     let f = Fixture::new();
     let m = Model {

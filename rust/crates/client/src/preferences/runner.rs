@@ -95,6 +95,7 @@ pub(crate) fn run(
             crate::switch::update_network(ui);
             ui.return_to_browser_tab(index, sidebar.bottom)
         }
+        Some(Destination::Benchmarks) => crate::switch::benchmarks(ui, window),
         Some(Destination::About) => crate::switch::about(ui, window),
         #[cfg(feature = "switch-usb-probe")]
         Some(Destination::Usb(link)) => {

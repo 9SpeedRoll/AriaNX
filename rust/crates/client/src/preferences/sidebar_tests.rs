@@ -81,6 +81,15 @@ fn every_saved_host_and_root_tab_stays_reachable_from_video() {
                 assert_eq!(ui.host_index(), i - 1);
             }
             assert!(ui.take_action().is_none());
+        } else if i + 2 == page.tabs.len() {
+            assert_eq!(page.tabs[i], "Benchmarks");
+            assert_eq!(outcome, Outcome::Close);
+            assert_eq!(sidebar.destination, Some(Destination::Benchmarks));
+            ui.touch(Action::Tab(i)).unwrap();
+            assert!(matches!(
+                ui.take_action(),
+                Some(crate::console::Action::Benchmarks)
+            ));
         } else if i + 1 == page.tabs.len() {
             assert_eq!(outcome, Outcome::Close);
             assert_eq!(sidebar.destination, Some(Destination::About));
@@ -562,7 +571,7 @@ fn shoulders_from_settings_reach_previous_connection_and_about() {
         sidebar.route(Action::Buttons(R), &last, ui.library_mut()),
         Some(Action::Back)
     );
-    assert_eq!(sidebar.destination, Some(Destination::About));
+    assert_eq!(sidebar.destination, Some(Destination::Benchmarks));
 }
 
 #[test]

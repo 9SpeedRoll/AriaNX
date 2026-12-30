@@ -25,6 +25,8 @@ pub enum Action {
     CombinationTest(usize),
     #[cfg(all(feature = "switch-usb-probe", any(test, target_os = "horizon")))]
     AriaLink,
+    #[cfg(any(test, target_os = "horizon"))]
+    Benchmarks,
     About,
     Keyboard {
         title: String,
@@ -1549,6 +1551,8 @@ impl Console {
         if self.pending.is_none() && self.shortcut.is_none() && self.stream_error.is_none() {
             let mesh = artemis_ui::Page::available(self.library.mesh.capabilities())
                 .any(|p| p == artemis_ui::Page::Mesh);
+            self.browser
+                .show_benchmarks(cfg!(any(test, target_os = "horizon")));
             self.browser.prepare_switch_with_options(
                 model(&self.library, self.apps.as_deref(), self.wol.as_ref()),
                 mesh,
@@ -1844,6 +1848,12 @@ impl Console {
     fn dispatch(&mut self, effect: Effect) -> Result<bool> {
         match effect {
             Effect::About => self.action = Some(Action::About),
+            Effect::Benchmarks => {
+                #[cfg(any(test, target_os = "horizon"))]
+                {
+                    self.action = Some(Action::Benchmarks);
+                }
+            }
             Effect::AriaLink => {
                 #[cfg(all(feature = "switch-usb-probe", any(test, target_os = "horizon")))]
                 {

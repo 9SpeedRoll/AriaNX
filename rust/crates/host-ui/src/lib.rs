@@ -178,6 +178,7 @@ pub struct Subnet {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
     Endpoint(usize, usize, EndpointAction),
+    Benchmarks,
     About,
     Exit,
     Settings,
@@ -335,6 +336,7 @@ pub struct Browser {
     sidebar_focus: Option<usize>,
     sidebar_bottom: Option<usize>,
     main_tabs: Option<tabs::MainTabs>,
+    benchmarks: bool,
     switch_picker: bool,
     filter: String,
     limit: usize,
@@ -362,6 +364,7 @@ impl Default for Browser {
             sidebar_focus: None,
             sidebar_bottom: None,
             main_tabs: None,
+            benchmarks: false,
             switch_picker: false,
             filter: String::new(),
             limit: PAGE_SIZE,

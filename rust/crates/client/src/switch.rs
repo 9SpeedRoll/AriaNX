@@ -131,6 +131,28 @@ impl Window {
         false
     }
 
+    /// Paint over the page before one copy to the screen. `touched` keeps the
+    /// live gesture that moved it.
+    fn present_over(
+        &mut self,
+        page: &Page,
+        touched: bool,
+        draw: impl FnOnce(&mut artemis_display::Frame),
+    ) -> bool {
+        self.1.room = Room::new(page);
+        let Some(display) = &mut self.0 else {
+            return false;
+        };
+        if !touched {
+            display.cancel_touch();
+        }
+        if display.present_with(page, 0, draw).is_ok() {
+            return true;
+        }
+        self.close();
+        false
+    }
+
     pub(crate) fn touch(
         &mut self,
         page: &mut Page,
@@ -353,7 +375,9 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
             if matches!(keys, L | R) {
                 if let Some(range) = ui.browser().switch_settings_tabs() {
                     return ui.touch(artemis_display::Action::Tab(if keys == L {
-                        range.end - 1
+                        ui.browser()
+                            .switch_benchmarks_tab()
+                            .unwrap_or(range.end - 1)
                     } else {
                         0
                     }));
@@ -378,6 +402,78 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
             None => (),
         }
         redraw = true;
+    }
+}
+
+/// Saved benchmarks and pacing comparisons. File work stays on its own
+/// thread, and none of this exists while a stream runs.
+pub(crate) fn benchmarks(ui: &mut Console, window: &mut Window) -> Result<bool> {
+    use crate::benchmarks::page::{Browser, Request};
+    const UNAVAILABLE: &str = "Benchmarks need the graphical menu. Restart the app to open them.";
+    if window.0.is_none() {
+        return Err(UNAVAILABLE.into());
+    }
+    let library = ui.library_mut();
+    let mut menu = Browser::new(library.home().join("benchmarks"));
+    menu.theme = library.settings.global.theme;
+    let profile = &library.settings.stream;
+    menu.swaps = [profile.swap_ui_ab, profile.swap_ui_xy];
+    let mut labels = artemis_display::Labels::default();
+    let mut page = menu.page();
+    let mut redraw = true;
+    let mut touched = false;
+    loop {
+        redraw |= menu.poll();
+        if redraw || window.0.as_ref().is_some_and(Display::needs_resize) {
+            page = menu.page();
+            touched = false;
+        }
+        if redraw || touched || window.0.as_ref().is_some_and(Display::needs_resize) {
+            if !window.present_over(&page, touched, |f| menu.draw(f, &mut labels, &page)) {
+                // SAFETY: queried on the main thread after the window closed.
+                return if unsafe { artemis_console_ready() } {
+                    Err(UNAVAILABLE.into())
+                } else {
+                    Ok(false)
+                };
+            }
+            (redraw, touched) = (false, false);
+        }
+        let keys = window.poll();
+        if keys == u64::MAX {
+            return Ok(false);
+        }
+        let action = if keys == 0 {
+            let before = page.scroll_position();
+            let action = window.0.as_mut().and_then(|d| d.poll_touch(&mut page));
+            let Some(action) = action else {
+                touched = before != page.scroll_position();
+                continue;
+            };
+            action
+        } else {
+            // Settle a moving page first, then act on the same press.
+            if let Some(focus) = page.stop_scroll() {
+                menu.input(focus);
+            }
+            artemis_display::Action::Buttons(ui.buttons(keys))
+        };
+        redraw = true;
+        match menu.input(action) {
+            Some(Request::Close) => return Ok(true),
+            Some(Request::Section { next }) => {
+                let Some(tab) = ui.browser().switch_benchmarks_tab() else {
+                    return Ok(true);
+                };
+                let tab = if next { tab + 1 } else { tab - 1 };
+                return ui.touch(artemis_display::Action::Tab(tab));
+            }
+            Some(Request::Keyboard { title, initial }) => {
+                menu.text(keyboard(&title, &initial));
+                update_network(ui);
+            }
+            None => (),
+        }
     }
 }
 
@@ -416,6 +512,7 @@ fn perform(
                 logging,
             );
         }
+        Action::Benchmarks => return benchmarks(ui, window),
         Action::About => return about(ui, window),
         #[cfg(all(feature = "switch-media", feature = "switch-private-tests"))]
         Action::CombinationTest(index) => {
