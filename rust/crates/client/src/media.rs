@@ -109,6 +109,8 @@ struct Video {
     startup: Vec<[i64; 20]>,
     startup_active: bool,
     vsync_tick: u64,
+    #[cfg(feature = "switch-display-clock")]
+    clock_available: bool,
     first_offset: Option<u32>,
     retained: Option<ScheduledFrame>,
     // Renderer::present copies both planes synchronously. One lazy slot suffices.
@@ -213,6 +215,7 @@ impl Video {
                 }
             }
         }
+        let aligning = menu.overlay().display_clock == Some(true) && !drain;
         let rotation = probe && menu.rotation_active();
         if probe && (menu.visible() || !self.triple_buffer) {
             menu.stop_probe(if menu.visible() {
@@ -228,7 +231,7 @@ impl Video {
             && menu.overlay().page().dashboard()
             && menu.overlay().results.is_none()
             && !drain;
-        let track_delay = !in_place && self.delay.as_ref().is_some_and(PresentationDelay::tracking)
+        let track_delay = !aligning && !in_place && self.delay.as_ref().is_some_and(PresentationDelay::tracking)
             && (!drain || (recording && !menu.visible() && menu.testing_recovery()));
         if !track_delay {
             if let Some(delay) = self.delay.as_mut().filter(|d| d.tracking()) {
@@ -316,7 +319,7 @@ impl Video {
         let changed = self.pacing != Some(pacing);
         // No waiting or redraw is needed to omit a selected picture. The
         // decision also works with uncapped input on the owner thread.
-        let auto = !in_place && self.auto_queue.is_some()
+        let auto = !aligning && !in_place && self.auto_queue.is_some()
             && (!drain || (menu.wifi_comparison() && !menu.visible()))
             && DisplayRecovery::matched_rate(p.fps, p.refresh_rate_x100());
         if !auto || changed {
@@ -328,7 +331,7 @@ impl Video {
             }
         }
         // The recovery sweep measures the delay before any image wakeup.
-        let watch_images = !in_place && self.images.is_some()
+        let watch_images = !aligning && !in_place && self.images.is_some()
             && menu.image_wakeup_allowed()
             && !menu.visible()
             && DisplayRecovery::matched_rate(p.fps, p.refresh_rate_x100());
@@ -349,12 +352,13 @@ impl Video {
             let enabled = menu.overlay().display_clock == Some(true) && !in_place && !drain;
             let status = self.player.set_display_clock(
                 (enabled && !menu.visible()).then(display_clock::age),
+                p.rcas || p.dithering || matches!(p.upscaling_mode, 2..=4),
             );
             if !menu.visible() {
                 menu.clock_status(status);
             }
         }
-        let phase_eligible = !in_place && self.phase_offered
+        let phase_eligible = !aligning && !in_place && self.phase_offered
             && !drain
             && !menu.visible()
             && crate::phase::Feedback::eligible(pacing, menu.live().profile.fps);
@@ -1014,7 +1018,7 @@ impl Video {
         // A reservation moves the next dequeue forward. Ordinary preparation
         // still retires the command slot and consumes the image fence once.
         let mut saved = None;
-        if let Some(early) = self.early_images.as_mut().filter(|s| !in_place && !s.stopped) {
+        if let Some(early) = self.early_images.as_mut().filter(|s| !aligning && !in_place && !s.stopped) {
             if !direct
                 || !connection.can_present()
                 || !self.player.is_current_generation(generation)
@@ -1080,6 +1084,13 @@ impl Video {
         let t = saved
             .as_ref()
             .map_or_else(|| display.timings(), |(_, timings, _)| *timings);
+        #[cfg(feature = "switch-display-clock")]
+        {
+            if next.is_some() && !menu.visible() {
+                self.player.observe_display_gpu(t.passes.gpu_us);
+            }
+            menu.clock_sample(self.clock_available, self.player.display_phase_us());
+        }
         self.waits.observe(t.fence_us, t.acquire_us, t.present_us);
         self.probe.fence.push(t.fence_us);
         self.probe.present.push(t.present_us);
@@ -1836,6 +1847,8 @@ pub fn play(
         startup: Vec::new(),
         startup_active: false,
         vsync_tick: 0,
+        #[cfg(feature = "switch-display-clock")]
+        clock_available: _observer.is_some(),
         first_offset: None,
         watch,
         display: None,

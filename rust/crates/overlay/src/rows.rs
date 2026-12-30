@@ -626,6 +626,8 @@ impl Overlay {
         let (locked, ticks, late, _) = self.clock_status;
         let detail = if !enabled {
             "Off".into()
+        } else if !self.clock_available {
+            "On · unavailable".into()
         } else if locked {
             format!("On · {ticks} ticks · {late} late")
         } else {

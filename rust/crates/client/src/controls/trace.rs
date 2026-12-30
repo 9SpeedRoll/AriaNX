@@ -23,7 +23,7 @@ const PRESENTED_COLUMNS: [&str; 9] = [
 ];
 // One row per fresh presentation, in the same order as "presented".
 // Retired counters describe previous work, never the current picture.
-const GRAPHICS_COLUMNS: [&str; 15] = [
+const GRAPHICS_COLUMNS: [&str; 16] = [
     "direct",
     "overlay_upload_pixels",
     "cpu_submit_us",
@@ -39,6 +39,7 @@ const GRAPHICS_COLUMNS: [&str; 15] = [
     "rcas",
     "dithering",
     "consumer_running_behind",
+    "vi_age_at_selection_us",
 ];
 
 #[derive(Default)]
@@ -63,6 +64,8 @@ pub(super) struct Session {
 struct QueueSettings {
     display_clock_at_start: bool,
     display_clock_changed: bool,
+    clock_observer_started: bool,
+    clock_ticks_late_losses: [u64;3],
     clock_locked_polls: u64,
     clock_fallback_polls: u64,
     in_place_at_start: bool,
@@ -543,6 +546,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.capture.queue = Some(QueueSettings {
             display_clock_at_start: false,
             display_clock_changed: false,
+            clock_observer_started: false,
+            clock_ticks_late_losses: [0;3],
             clock_locked_polls: 0,
             clock_fallback_polls: 0,
             in_place_at_start: false,
@@ -843,9 +848,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         let spacing = self.motion_spacing();
         let in_place = self.model.in_place == Some(true);
         let enabled = self.model.display_clock == Some(true);
-        let locked = self.model.clock_status.0;
+        let (locked,ticks,late,losses) = self.model.clock_status;
+        let started = self.model.clock_available;
         let trace = self.active_trace()?;
         if let Some(q) = &mut trace.queue {
+            q.clock_observer_started=started;
+            q.clock_ticks_late_losses=[ticks,late,losses];
             q.display_clock_changed |= enabled != q.display_clock_at_start;
             q.clock_locked_polls += u64::from(enabled && locked);
             q.clock_fallback_polls += u64::from(enabled && !locked);
@@ -987,6 +995,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             i32::from(self.effective_rcas()),
             i32::from(live.profile.dithering),
             consumer_running_behind.map_or(-1, i32::from),
+            us(self.model.clock_phase_us),
         ];
         let Some(trace) = self.active_trace() else {
             return;

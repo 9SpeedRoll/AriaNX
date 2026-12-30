@@ -244,6 +244,13 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn offer_display_clock(&mut self) {
         self.model.display_clock = Some(true);
+        self.model.clock_available = true;
+    }
+
+    #[cfg(all(target_os = "horizon", feature = "switch-display-clock"))]
+    pub(crate) fn clock_sample(&mut self, available: bool, phase: Option<u64>) {
+        self.model.clock_available=available;
+        self.model.clock_phase_us=phase;
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]

@@ -8,6 +8,17 @@ pub(super) struct DisplayClock {
     pub(super) selected: u64,
     pub(super) late: u64,
     pub(super) losses: u64,
+    pub(super) phase_us: Option<u64>,
+    anchor_age: Duration,
+    sampled: Duration,
+    last: Option<Duration>,
+    vacant: bool,
+    misses: u8,
+    cooldown: Duration,
+    gpu: [u64; 20],
+    cursor: usize,
+    pub(super) filtered: bool,
+    pub(super) lead: Duration,
 }
 
 impl DisplayClock {
@@ -15,26 +26,66 @@ impl DisplayClock {
     const LEAD: Duration = Duration::from_micros(3200);
     const GUARD: Duration = Duration::from_micros(550);
 
+    pub(super) fn reset_phase(&mut self) {
+        self.due = None;
+        self.last = None;
+        self.vacant = false;
+        self.misses = 0;
+        self.phase_us = None;
+        self.cooldown = Duration::ZERO;
+    }
+
+    pub(super) fn observe(&mut self, gpu_us: Option<u64>) {
+        if let Some(t) = gpu_us.filter(|t| *t > 0) {
+            self.gpu[self.cursor] = t;
+            self.cursor = (self.cursor + 1) % self.gpu.len();
+            let mut times = self.gpu;
+            times.sort_unstable();
+            // p95 of the last 20 valid GPU reports. Set the lead on fresh
+            // retirements only, without allocating or sorting on idle polls.
+            self.lead = Duration::from_micros(times[18].min(5800) + 2200);
+        }
+    }
+
     pub(super) fn update(&mut self, now: Duration, period: Duration, age: Option<Duration>) {
-        let Some(age) = age.filter(|a| period > Self::LEAD && *a < period + period / 4) else {
+        let floor = if self.filtered {
+            Duration::from_micros(5500)
+        } else {
+            Self::LEAD
+        };
+        let lead = self.lead.max(floor).min(period / 2);
+        let Some(age) = age
+            .filter(|a| now >= self.cooldown && !period.is_zero() && *a < period * 2 + period / 4)
+        else {
             if self.due.take().is_some() && age.is_some() {
                 self.losses += 1;
             }
+            self.last = None;
+            self.vacant = false;
+            self.misses = 0;
+            self.phase_us = None;
             return;
         };
-        let mut prediction = now + period - Self::LEAD;
-        if prediction < now + age {
-            prediction += period;
+        self.sampled = now;
+        self.anchor_age = age;
+        // The event is timestamped on wake. Project past a missed pulse
+        // without deriving a new phase from a late poll.
+        let age = Duration::from_nanos((age.as_nanos() % period.as_nanos()) as u64);
+        let mut predicted = now + period - lead;
+        if age > period - lead {
+            predicted += period;
         }
-        prediction -= age;
-        // Preserve a just-expired slot until draw_due consumes it. Polling
-        // after the wake must not postpone selection by an entire refresh.
-        if let Some(due) = self.due {
-            if due <= now || due.abs_diff(prediction) > period / 4 {
-                return;
+        predicted -= age;
+        if self.due.is_some_and(|at| at <= now) && predicted > now {
+            predicted = predicted.saturating_sub(period);
+        }
+        if let Some(last) = self.last {
+            let earliest = last + period * 3 / 4;
+            while predicted < earliest {
+                predicted += period;
             }
         }
-        self.due = Some(prediction);
+        self.due = Some(predicted);
     }
 
     pub(super) fn take(&mut self, now: Duration, period: Duration, queued: bool) -> bool {
@@ -42,14 +93,32 @@ impl DisplayClock {
         if now < due {
             return false;
         }
-        self.due = Some(if now - due >= period {
-            now + period
+        if !queued {
+            self.vacant = true;
+            return false;
+        }
+        let delay = now - due;
+        let late = delay > Self::GUARD;
+        self.misses = if late && !self.vacant {
+            self.misses + 1
         } else {
-            due + period
-        });
-        if queued {
-            self.selected += 1;
-            self.late += u64::from(now - due > Self::GUARD);
+            0
+        };
+        self.vacant = false;
+        self.last = Some(now);
+        self.selected += 1;
+        self.late += u64::from(late);
+        self.phase_us =
+            Some((self.anchor_age + now.saturating_sub(self.sampled)).as_micros() as u64);
+        let elapsed = Duration::from_nanos((delay.as_nanos() % period.as_nanos()) as u64);
+        let mut next = now + period - elapsed;
+        if next - now < period * 3 / 4 {
+            next += period;
+        }
+        self.due = Some(next);
+        if self.misses >= 3 {
+            self.cooldown = now + Duration::from_millis(250);
+            self.misses = 0;
         }
         true
     }
@@ -92,5 +161,51 @@ mod tests {
         c.update(us(11000), p, None);
         assert_eq!(c.due, None);
         assert_eq!(c.losses, 1);
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    fn us(n: u64) -> Duration {
+        Duration::from_micros(n)
+    }
+    #[test]
+    fn display_clock_stalls_rejoin_grid_without_a_burst() {
+        let period = us(16667);
+        for delay in (0..60000).step_by(137) {
+            let mut c = DisplayClock::default();
+            c.update(us(0), period, Some(us(0)));
+            let now = us(13467 + delay);
+            assert!(c.take(now, period, true));
+            c.update(now, period, Some(us((13467 + delay) % 16667)));
+            let due = c.due.unwrap();
+            assert!(due >= now + period * 3 / 4);
+            assert_eq!((due.as_micros() + 3200) % 16667, 0);
+        }
+    }
+    #[test]
+    fn display_clock_empty_recovery_and_missed_guard() {
+        let mut c = DisplayClock::default();
+        let p = us(16667);
+        c.update(us(0), p, Some(us(0)));
+        assert!(!c.take(us(13467), p, false));
+        c.update(us(13567), p, Some(us(13567)));
+        assert!(c.take(us(13567), p, true));
+        for _ in 0..3 {
+            let now = c.due.unwrap() + us(700);
+            assert!(c.take(now, p, true));
+            c.update(now, p, Some(us(14167)));
+        }
+        assert_eq!(c.due, None);
+        assert_eq!(c.losses, 1);
+        c.filtered = true;
+        c.update(us(500000), p, Some(us(0)));
+        assert_eq!(c.due, Some(us(511167)));
+        for _ in 0..20 {
+            c.observe(Some(4500));
+        }
+        c.update(us(500000), p, Some(us(0)));
+        assert_eq!(c.due, Some(us(509967)));
     }
 }

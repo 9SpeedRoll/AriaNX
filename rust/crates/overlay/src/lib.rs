@@ -488,6 +488,8 @@ pub struct Overlay {
     pub motion_spacing: Option<bool>,
     /// Experimental session toggle and cumulative GPU submissions on this renderer.
     pub display_clock: Option<bool>,
+    pub clock_available: bool,
+    pub clock_phase_us: Option<u64>,
     pub clock_status: (bool, u64, u64, u64),
     pub in_place: Option<bool>,
     pub in_place_writes: u64,
@@ -580,6 +582,8 @@ impl Overlay {
             performance: g.show_performance_tab,
             motion_spacing: None,
             display_clock: None,
+            clock_available: false,
+            clock_phase_us: None,
             clock_status: Default::default(),
             in_place: None,
             in_place_writes: 0,

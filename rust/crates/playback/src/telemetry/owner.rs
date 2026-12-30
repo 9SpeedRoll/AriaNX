@@ -181,7 +181,7 @@ impl Owner {
 
     pub(crate) fn clear(&mut self) {
         self.batch.clear();
-        self.clock.due = None;
+        self.clock.reset_phase();
         self.retired = self.totals();
         self.retired.depth = 0;
         self.queue = None;
@@ -446,14 +446,17 @@ impl Owner {
 
     fn draw_due(&mut self, now: Duration, platform: Platform, queued: bool) -> bool {
         if platform == Platform::Switch && self.clock.due.is_some() {
+            if self.queue.as_ref().is_some_and(|q| q.frames.has_playout()
+                && q.frames.playout_due().is_none_or(|due| now < due)) {
+                return false;
+            }
             if !self.clock.take(now, self.period, queued) {
                 return false;
             }
             self.next = self.clock.due.unwrap();
             self.empty_slot = false;
             self.reuse_after = self.next;
-            return self.queue.as_ref().is_none_or(|q| !q.frames.has_playout()
-                || q.frames.playout_due().is_some_and(|due| now >= due));
+            return true;
         }
         if self.spacing_until.is_some_and(|due| now < due) {
             return false;
@@ -580,8 +583,17 @@ impl Player {
     }
 
     /// Sample the VI observer before pumping. None restores the normal timer.
-    pub fn set_display_clock(&mut self, age: Option<Duration>) -> (bool, u64, u64, u64) {
+    pub fn observe_display_gpu(&mut self, gpu_us: Option<u64>) {
+        self.owner.clock.observe(gpu_us);
+    }
+
+    pub fn display_phase_us(&self) -> Option<u64> {
+        self.owner.clock.phase_us
+    }
+
+    pub fn set_display_clock(&mut self, age: Option<Duration>, filtered: bool) -> (bool, u64, u64, u64) {
         let owner = &mut self.owner;
+        owner.clock.filtered = filtered;
         owner.clock.update(owner.epoch.elapsed(), owner.period, age);
         let c = &owner.clock;
         if c.due.is_some() {

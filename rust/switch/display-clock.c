@@ -5,13 +5,13 @@
 // libnx opens the default window before main. Borrow its display identity
 // rather than trying to open a second display in the same VI session.
 static ViDisplay display;
-static bool captured;
+static ViDisplay *owner;
 Result __real_viOpenDisplay(const char *, ViDisplay *);
 Result __wrap_viOpenDisplay(const char *name, ViDisplay *out) {
     Result rc = __real_viOpenDisplay(name, out);
-    if (R_SUCCEEDED(rc) && !captured && !strcmp(name, "Default")) {
+    if (R_SUCCEEDED(rc) && !owner && !strcmp(name, "Default")) {
         display = *out;
-        captured = true;
+        owner = out;
     }
     return rc;
 }
@@ -21,6 +21,18 @@ static Event pulse;
 static atomic_bool stopping;
 static _Atomic uint64_t anchor;
 static bool running;
+static bool subscribed;
+void ar_clock_stop(void);
+Result __real_viCloseDisplay(ViDisplay *);
+Result __wrap_viCloseDisplay(ViDisplay *out) {
+    if (out == owner && owner) {
+        ar_clock_stop();
+        if (subscribed) eventClose(&pulse);
+        subscribed = false;
+        owner = NULL;
+    }
+    return __real_viCloseDisplay(out);
+}
 
 // No rendering, decoder or input resources are touched on this thread.
 // Reacquire phase after missed pulses, suspend and mode changes.
@@ -28,20 +40,32 @@ static void observe(void *unused) {
     (void)unused;
     uint64_t previous = 0;
     unsigned stable = 0;
+    unsigned suspect = 0;
     while (!atomic_load(&stopping)) {
         Result rc = eventWait(&pulse, 40000000ULL);
         uint64_t tick = armGetSystemTick();
         if (R_FAILED(rc)) {
             atomic_store(&anchor, 0);
             if (R_VALUE(rc) != KERNELRESULT(TimedOut)) break;
+            suspect = 0;
             previous = 0;
             stable = 0;
             continue;
         }
         if (!pulse.autoclear && R_FAILED(eventClear(&pulse))) break;
         uint64_t ns = armTicksToNs(tick - previous);
-        if (!previous || ns < 16200000 || ns > 17130000) stable = 0;
-        else if (stable < 6) stable++;
+        // Keep the last good anchor across one outlier. Accept the next
+        // pulse only when it returns to the original two-period phase.
+        uint64_t expected = suspect ? 33333333 : 16666667;
+        if (previous && ns >= expected-460000 && ns <= expected+460000) {
+            if (stable < 6) stable++;
+        } else if (stable == 6 && !suspect) {
+            suspect = 1;
+            continue;
+        } else {
+            stable = 0;
+        }
+        suspect = 0;
         previous = tick;
         atomic_store(&anchor, stable == 6 ? tick : 0);
     }
@@ -49,7 +73,11 @@ static void observe(void *unused) {
 }
 
 bool ar_clock_start(void) {
-    if (running || !captured || R_FAILED(viGetDisplayVsyncEvent(&display, &pulse))) return false;
+    if (running || !owner) return false;
+    if (!subscribed) {
+        if (R_FAILED(viGetDisplayVsyncEvent(&display, &pulse))) return false;
+        subscribed = true;
+    }
     atomic_store(&stopping, false);
     atomic_store(&anchor, 0);
     if (R_SUCCEEDED(threadCreate(&observer, observe, NULL, NULL, 0x8000, 0x2b, -2))) {
@@ -59,7 +87,6 @@ bool ar_clock_start(void) {
         }
         threadClose(&observer);
     }
-    eventClose(&pulse);
     return false;
 }
 
@@ -73,6 +100,5 @@ void ar_clock_stop(void) {
     atomic_store(&stopping, true);
     threadWaitForExit(&observer);
     threadClose(&observer);
-    eventClose(&pulse);
     running = false;
 }
