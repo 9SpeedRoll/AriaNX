@@ -700,7 +700,11 @@ impl Overlay {
         if b.can_save() && self.caps.benchmark_export {
             rows.extend([
                 row(ViewBenchmark, "View benchmark", ""),
-                row(SaveBenchmark, "Save benchmark", ""),
+                row(
+                    SaveBenchmark,
+                    "Save benchmark",
+                    self.benchmark_save.detail(),
+                ),
             ]);
         }
         if b.can_reset() {

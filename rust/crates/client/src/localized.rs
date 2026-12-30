@@ -180,6 +180,7 @@ pub fn overlay(c: &Catalog, model: &Overlay, page: &mut Page) {
                 if matches!(
                     row.detail.as_str(),
                     "Ready"
+                        | "Saving..."
                         | "Saved"
                         | "Save failed"
                         | "On"

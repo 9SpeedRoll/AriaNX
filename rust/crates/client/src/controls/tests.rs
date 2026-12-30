@@ -1,4 +1,5 @@
 use super::*;
+mod autosave;
 #[cfg(not(target_os = "horizon"))]
 mod benchmark_fixture;
 mod display_sweep;
@@ -160,7 +161,7 @@ impl Rig {
     fn wait_job(&mut self) {
         for _ in 0..500 {
             self.frame([]);
-            if self.menu.worker.is_none() {
+            if self.menu.worker.is_none() && self.menu.saves.idle() {
                 return;
             }
             thread::sleep(Duration::from_millis(2));

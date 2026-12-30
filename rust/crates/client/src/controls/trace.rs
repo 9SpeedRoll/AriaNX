@@ -1,6 +1,7 @@
 //! One capture per measured window. The owner appends to preallocated
 //! storage. Stop transfers ownership, leaving all sorting and I/O to a worker.
 use super::*;
+use artemis_overlay::SaveStatus;
 use artemis_settings::PacingPreset;
 use serde::Serialize;
 use std::{
@@ -438,6 +439,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         if self.model.benchmark.running() {
             if self.capture.active.is_none() {
                 self.capture.frozen = None;
+                self.model.benchmark_save = SaveStatus::Idle;
                 let trace = Trace::start(
                     &self.capture,
                     self.live().profile.pacing_preset(),
@@ -450,10 +452,19 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             }
         } else if let Some(mut trace) = self.capture.active.take() {
             trace.stop(now);
-            let report = self.benchmark_report(Default::default(), self.runtime.clone());
+            let mut report = self.benchmark_report(Default::default(), self.runtime.clone());
+            self.saves.distinct(&mut report);
+            // Extreme runs export themselves and report through their own status.
+            let automatic = trace.extreme_segment == 0;
             self.capture.frozen = Some((Arc::new(trace), report));
+            if automatic {
+                self.autosave();
+            }
         } else if !self.model.benchmark.can_reset() {
-            self.capture.frozen = None;
+            if let Some((trace, _)) = self.capture.frozen.take() {
+                self.saves.discard(&trace);
+                self.model.benchmark_save = SaveStatus::Idle;
+            }
         }
     }
 
@@ -647,7 +658,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 if !recorded
                     || !self.model.benchmark.can_save()
                     || (split && remaining == 0)
-                    || !self.start_export(Some(run), split)
+                    || !self.start_export(run, split)
                 {
                     self.model.comparison_status = ExtremeFailed { run };
                 } else if split {
@@ -667,13 +678,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             }
             ExtremeSaving { .. } => {
                 // The input lane may be handling every gameplay sample.
-                if let Some((
-                    Job::Export {
-                        extreme_run: Some(_),
-                    },
-                    _,
-                )) = &self.worker
-                {
+                if let Some((Job::Export(_), _)) = &self.worker {
                     let _ = self.poll_worker();
                 }
             }

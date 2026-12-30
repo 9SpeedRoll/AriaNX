@@ -408,6 +408,26 @@ impl ComparisonStatus {
     }
 }
 
+/// File state of the stopped benchmark. It outlives the page and menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveStatus {
+    #[default]
+    Idle,
+    Saving,
+    Saved,
+    Failed,
+}
+impl SaveStatus {
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::Idle => "",
+            Self::Saving => "Saving...",
+            Self::Saved => "Saved",
+            Self::Failed => "Save failed",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ResultKind {
     Detail,
@@ -450,6 +470,7 @@ pub struct Overlay {
     // Diagnostics share progress and save status. Label the selected one only.
     diagnostic: usize,
     pub benchmark: Benchmark,
+    pub benchmark_save: SaveStatus,
     pub metrics: Option<LiteStatus>,
     /// With a separate live dashboard, show only supplemental readings below the actions.
     pub dashboard_details: Option<Vec<(&'static str, String)>>,
@@ -524,6 +545,7 @@ impl Overlay {
             detail: None,
             results: None,
             benchmark: Benchmark::default(),
+            benchmark_save: SaveStatus::Idle,
             metrics: None,
             dashboard_details: None,
             recovery: None,

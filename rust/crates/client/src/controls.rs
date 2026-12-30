@@ -41,6 +41,7 @@ use std::{
     thread::JoinHandle,
 };
 
+mod autosave;
 mod comparison;
 pub(crate) use comparison::Search;
 #[cfg(any(test, feature = "stream-hud"))]
@@ -112,6 +113,7 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     outcome: Outcome,
     view: view::View,
     capture: trace::Session,
+    saves: autosave::Saves,
     comparison: Option<comparison::Comparison>,
     pending_search: Option<Search>,
     silent_rotation: bool,
@@ -178,6 +180,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             view: Default::default(),
             decoded_video: None,
             capture: Default::default(),
+            saves: Default::default(),
             comparison: None,
             pending_search: None,
             silent_rotation: false,
@@ -385,6 +388,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             return false;
         }
         self.last_refresh = Some(now);
+        // Gameplay may lend out the input lane, so frame() alone is not enough.
+        self.advance_saves();
         self.runtime = runtime.clone();
         true
     }
@@ -625,6 +630,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             self.wait_neutral = false;
             self.view.reset_input();
         }
+        self.advance_saves();
         let effects = self.poll_worker();
         self.apply(effects, input, q, now);
         let was_visible = self.visible();
@@ -880,7 +886,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                     self.edit(Some(request), q);
                 }
                 Effect::Clipboard { action, request } => self.clipboard(action, request),
-                Effect::SaveBenchmark => self.export(),
+                Effect::SaveBenchmark => self.save_benchmark(),
                 Effect::ComparePacing => self.toggle_comparison(false),
                 Effect::DrainTest
                 | Effect::RecoveryTest

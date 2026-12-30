@@ -4,9 +4,7 @@ use std::{thread, time::Duration};
 pub(super) enum Job {
     Segment(u8),
     Clipboard(u64, crate::pair::Cancellation),
-    Export {
-        extreme_run: Option<u8>,
-    },
+    Export(u8),
     Comparison {
         drain: bool,
         starts: Option<ComparisonStatus>,
@@ -45,19 +43,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.view.notice("Clipboard worker busy or unavailable");
     }
 
-    pub(super) fn export(&mut self) {
-        if self.worker.is_some() {
-            self.view.notice("Another operation is in progress");
-            return;
-        }
-        if self.start_export(None, false) {
-            self.view.notice("Saving benchmark...");
-        } else {
-            self.view.notice("Could not start benchmark export");
-        }
-    }
-
-    pub(super) fn start_export(&mut self, extreme_run: Option<u8>, segment: bool) -> bool {
+    /// Extreme runs only, so unused outside display-sweep builds. Other
+    /// benchmarks go through autosave.
+    #[allow(dead_code)]
+    pub(super) fn start_export(&mut self, run: u8, segment: bool) -> bool {
         let Some(home) = self.home.clone() else {
             return false;
         };
@@ -76,9 +65,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             Ok(String::new())
         }) {
             Ok(handle) => {
-                let job = match (extreme_run, segment) {
-                    (Some(run), true) => Job::Segment(run),
-                    _ => Job::Export { extreme_run },
+                let job = if segment {
+                    Job::Segment(run)
+                } else {
+                    Job::Export(run)
                 };
                 self.worker = Some((job, handle));
                 true
@@ -180,23 +170,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 }
                 vec![]
             }
-            Job::Export {
-                extreme_run: Some(run),
-            } => {
+            Job::Export(run) => {
                 self.model.comparison_status = if result.is_ok() {
                     ComparisonStatus::ExtremeSaved { run }
                 } else {
                     ComparisonStatus::ExtremeFailed { run }
                 };
-                vec![]
-            }
-            Job::Export { extreme_run: None } => {
-                self.model.report(Effect::SaveBenchmark, result.is_ok());
-                self.view.notice(if result.is_ok() {
-                    "Benchmark saved"
-                } else {
-                    "Benchmark export failed"
-                });
                 vec![]
             }
         }
@@ -216,11 +195,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         if let Some((_, handle)) = self.worker.take() {
             let _ = wait(handle, &mut pump);
         }
+        self.finish_saves(&mut pump);
         Ok(())
     }
 }
 
-fn wait(handle: JoinHandle<Result<String>>, pump: &mut impl FnMut()) -> Result<String> {
+pub(super) fn wait(handle: JoinHandle<Result<String>>, pump: &mut impl FnMut()) -> Result<String> {
     while !handle.is_finished() {
         pump();
         thread::sleep(Duration::from_millis(4));
@@ -235,5 +215,6 @@ impl<T: Transport + Clone + Send + 'static> Drop for StreamMenu<T> {
         if let Some((_, handle)) = self.worker.take() {
             let _ = handle.join();
         }
+        self.finish_saves(&mut || {});
     }
 }
