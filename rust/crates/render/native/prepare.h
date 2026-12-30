@@ -50,6 +50,8 @@ bool ar_video_retire_post(Video *v) {
     return !ar_video_pending_post(v) || retire_slot(v, &v->slots[1 - v->last]);
 }
 
+// Experimental. Copying a finished frame
+// into the displayed image can still tear during scanout, including the HUD.
 // Never pretend the displayed image was dequeued. A real reservation and
 // its release fence always take precedence, even across mode changes.
 uint64_t ar_video_in_place(Video *v, bool enable) {
