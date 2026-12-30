@@ -113,7 +113,7 @@ impl Analysis {
             s.gap_ms == hitch.gap_ms && s.cause == Some(hitch.cause)
         });
         let first = bars.next()?;
-        let last = bars.last().unwrap_or(first);
+        let last = bars.next_back().unwrap_or(first);
         Some((first + last + 1) as f64 / (2 * SLICES) as f64)
     }
 

@@ -207,7 +207,9 @@ fn loss_needs_a_missing_picture_and_missing_packets() {
     assert_eq!(s.cause(), Cause::Loss);
     // Sequence gaps expire after the repair, so they can be a tick apart.
     let mut s = gone();
-    let i = s.samples.partition_point(|l| l.at_us < s.shown[300].ready_us);
+    let i = s
+        .samples
+        .partition_point(|l| l.at_us < s.shown[300].ready_us);
     s.samples[i - 1].repaired = 4;
     s.sample(0).lost = 4;
     assert_eq!(s.cause(), Cause::Unknown, "repaired a tick earlier");

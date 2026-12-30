@@ -56,7 +56,11 @@ fn one_shot_frame_controls_keep_focus_and_require_a_new_press() {
         let mut r = Rig::new(settings);
         r.menu.offer_frame_recovery();
         r.open();
-        let page = if performance { Page::Performance } else { Page::Options };
+        let page = if performance {
+            Page::Performance
+        } else {
+            Page::Options
+        };
         r.menu.model.select_tab(page);
         {
             let action = Action::SkipNextFrame;

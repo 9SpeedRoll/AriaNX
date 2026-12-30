@@ -256,7 +256,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, target_os = "horizon"))]
-    pub(crate) fn take_renderer_request(&mut self, input_lent: bool) -> Option<artemis_overlay::Action> {
+    pub(crate) fn take_renderer_request(
+        &mut self,
+        input_lent: bool,
+    ) -> Option<artemis_overlay::Action> {
         let (action, requested) = self.model.renderer_request?;
         let restart = action != Action::SkipNextFrame;
         let fresh = requested.elapsed() <= std::time::Duration::from_millis(500);
@@ -276,7 +279,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             && self.model.frame_recovery
             && self.comparison.is_none()
             && self.pending_search.is_none())
-            .then_some(action)
+        .then_some(action)
     }
 
     // Opening the overlay changes what we draw, not the video clock.
@@ -287,8 +290,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
 
     #[cfg(all(target_os = "horizon", feature = "switch-display-clock"))]
     pub(crate) fn clock_sample(&mut self, available: bool, phase: Option<u64>) {
-        self.model.clock_available=available;
-        self.model.clock_phase_us=phase;
+        self.model.clock_available = available;
+        self.model.clock_phase_us = phase;
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
@@ -462,7 +465,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn set_recovery(&mut self, status: Option<&'static str>, omitted: Option<u64>, cooldown: Option<u64>) {
+    pub(crate) fn set_recovery(
+        &mut self,
+        status: Option<&'static str>,
+        omitted: Option<u64>,
+        cooldown: Option<u64>,
+    ) {
         self.model.recovery_cooldown = cooldown;
         self.model.recovery = status;
         self.model.recovery_omitted = omitted;

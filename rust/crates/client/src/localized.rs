@@ -176,13 +176,21 @@ pub fn overlay(c: &Catalog, model: &Overlay, page: &mut Page) {
         }
         if kind == Performance && row.label.starts_with("Delay recovery · Cooldown ") {
             if let Some(s) = model.recovery_cooldown {
-                row.label = format!("{} · {} {}:{:02}", c.frontend("Delay recovery"), c.frontend("Cooldown"), s / 60, s % 60);
+                row.label = format!(
+                    "{} · {} {}:{:02}",
+                    c.frontend("Delay recovery"),
+                    c.frontend("Cooldown"),
+                    s / 60,
+                    s % 60
+                );
             }
         } else {
             translate(c, &mut row.label);
         }
         match kind {
-            Performance | Options if row.detail == "Reduce GPU delay" => translate(c, &mut row.detail),
+            Performance | Options if row.detail == "Reduce GPU delay" => {
+                translate(c, &mut row.detail)
+            }
             Performance if row.detail.contains(" · Skipped ") => {
                 if let Some((status, count)) = row.detail.split_once(" · Skipped ") {
                     row.detail =

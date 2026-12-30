@@ -94,7 +94,9 @@ impl DisplayClock {
     // skipped refresh must not count as a late wake against the old slot.
     pub(super) fn slot(&self, period: Duration, playout: Option<Duration>) -> Option<Duration> {
         let due = self.due?;
-        let Some(at) = playout.filter(|at| *at > due) else { return Some(due) };
+        let Some(at) = playout.filter(|at| *at > due) else {
+            return Some(due);
+        };
         let remainder = (at - due).as_nanos() % period.as_nanos();
         Some(if remainder == 0 {
             at

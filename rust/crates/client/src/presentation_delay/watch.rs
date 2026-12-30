@@ -116,20 +116,18 @@ impl Watch {
                 "worse"
             } else if self.rebound_at_us.is_some() {
                 "rebounded"
-            } else if self.after_age_us.is_none() || now.wrapping_sub(self.last_us) > 250_000 {
+            } else if now.wrapping_sub(self.last_us) > 250_000 {
                 "insufficient_data"
-            } else if self
-                .before_wait_us
-                .saturating_sub(self.after_wait_us.unwrap())
-                >= half
-                && self
-                    .before_age_us
-                    .saturating_sub(self.after_age_us.unwrap())
-                    >= half
-            {
-                "improved"
+            } else if let (Some(wait), Some(age)) = (self.after_wait_us, self.after_age_us) {
+                if self.before_wait_us.saturating_sub(wait) >= half
+                    && self.before_age_us.saturating_sub(age) >= half
+                {
+                    "improved"
+                } else {
+                    "unchanged"
+                }
             } else {
-                "unchanged"
+                "insufficient_data"
             };
         }
         self.result

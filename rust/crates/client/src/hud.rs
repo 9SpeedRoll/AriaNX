@@ -13,8 +13,8 @@ pub(crate) mod events;
 mod flow;
 pub use flow::Stage;
 mod fresh;
-mod graph;
 pub(crate) mod gpu_wait;
+mod graph;
 mod loss;
 mod mini;
 use mini::Badge;
@@ -705,8 +705,7 @@ impl Hud {
         let mut text = |x, y, width, size, color, right, label: &str| {
             // Keep the descenders. Nothing below is this close.
             let bounds = [x, y, width, size * 4 / 3];
-            self.labels
-                .draw_line(f, bounds, label, size, color, right);
+            self.labels.draw_line(f, bounds, label, size, color, right);
         };
         if let Some(page) = &self.results {
             use crate::benchmarks::chart::{Area, Ink};

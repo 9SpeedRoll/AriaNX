@@ -18,8 +18,7 @@ pub use layout::{LIST_PITCH, LIST_SLOTS};
 pub use render::startup::StreamStart;
 pub use render::{
     link::{LinkPhase, LinkView},
-    theme_colors,
-    Renderer,
+    theme_colors, Renderer,
 };
 pub use scroll::Position as ScrollPosition;
 #[cfg(switch)]

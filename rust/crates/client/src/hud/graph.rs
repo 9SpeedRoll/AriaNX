@@ -357,7 +357,7 @@ mod tests {
             delay.submitted(n, at, at + 1000, at - 7500);
             let mut r = row(n, at, 0, 32_000);
             match n {
-                0 => r[2] = 8, // retained redraw
+                0 => r[2] = 8,  // retained redraw
                 1 => r[19] = 1, // dropped trace rows
                 2 => r[17] = 0, // invalid calibration
                 3 => r[1] = 80, // unmatched frame
@@ -388,7 +388,8 @@ mod tests {
                 let frame = n - 2;
                 if frame >= 0 && frame % 6 == 0 && !(240..360).contains(&frame) {
                     let wait = waits[frame as usize / 6 % 4];
-                    let row = crate::presentation_delay::tests::row(frame, at - 2 * 16_667, 0, wait);
+                    let row =
+                        crate::presentation_delay::tests::row(frame, at - 2 * 16_667, 0, wait);
                     let dashboard = n >= 540;
                     h.gpu_row(Some(&mut delay), dashboard, &row);
                     if !dashboard {
@@ -411,7 +412,7 @@ mod tests {
                     assert_eq!(pixel(&f, x, base), WELL, "frame {n}");
                     continue;
                 };
-                let us = u64::from(waits[sample / 6 % 4]);
+                let us = waits[sample / 6 % 4];
                 let top = gpu_y(us, 40_000).min(base - 1);
                 assert_eq!(pixel(&f, x, base), ink, "frame {n}");
                 assert_eq!(pixel(&f, x, top), ink, "frame {n}");

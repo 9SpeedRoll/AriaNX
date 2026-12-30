@@ -372,8 +372,8 @@ pub use owner::{Decoded, ScheduledFrame};
 #[cfg(test)]
 mod received_tests {
     use super::*;
-    use std::vec::Vec;
     use artemis_benchmark::{Cause, LinkSample, Origin, Shown};
+    use std::vec::Vec;
 
     /// 60 FPS on time, except for picture 30. Returns the live cause and the
     /// one a recording of the same pictures gives.

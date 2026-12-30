@@ -1356,9 +1356,17 @@ fn in_place_is_session_only_and_independent_of_pacing() {
         r.menu.offer_in_place();
         r.menu.in_place_writes(42);
         r.open();
-        r.menu.model.select_tab(if performance { Page::Performance } else { Page::Options });
-        assert!(r.menu.model.rows().iter().any(|row| row.action == Action::InPlace
-            && row.detail.contains("42 writes")));
+        r.menu.model.select_tab(if performance {
+            Page::Performance
+        } else {
+            Page::Options
+        });
+        assert!(r
+            .menu
+            .model
+            .rows()
+            .iter()
+            .any(|row| row.action == Action::InPlace && row.detail.contains("42 writes")));
         r.activate(Action::InPlace);
         assert_eq!(r.menu.model.in_place, Some(false));
         r.activate(Action::LowLatency);
@@ -1374,18 +1382,25 @@ fn motion_spacing_is_automatic_only_for_normal_60fps_low_latency() {
             let mut s = Settings::default();
             s.global.show_performance_tab = performance;
             s.stream.fps = fps;
-            s.stream.set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
+            s.stream
+                .set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
             let mut r = Rig::new(s);
             assert!(!r.menu.motion_spacing());
             r.menu.enable_spacing_fallback();
             r.menu.offer_display_clock(true);
             r.open();
-            r.menu.model.select_tab(if performance { Page::Performance } else { Page::Options });
+            r.menu.model.select_tab(if performance {
+                Page::Performance
+            } else {
+                Page::Options
+            });
             let rows = r.menu.model.rows();
-            assert!(rows.iter().any(|row| row.action == Action::DisplayClock
-                && row.title == "VSync-aligned pacing"));
+            assert!(rows.iter().any(
+                |row| row.action == Action::DisplayClock && row.title == "VSync-aligned pacing"
+            ));
             assert!(!rows.iter().any(|row| matches!(
-                row.title.as_str(), "Even frame spacing" | "Frame interval smoothing"
+                row.title.as_str(),
+                "Even frame spacing" | "Frame interval smoothing"
             )));
             assert_eq!(r.menu.motion_spacing(), fps == 60);
             r.activate(Action::DisplayClock);
@@ -1403,8 +1418,18 @@ fn renderer_restart_is_only_offered_in_test_video_sessions() {
         settings.global.show_performance_tab = performance;
         let mut r = Rig::new(settings);
         r.open();
-        r.menu.model.select_tab(if performance { Page::Performance } else { Page::Options });
-        let offered = |r: &Rig| r.menu.model.rows().iter().any(|row| row.title == "Restart renderer");
+        r.menu.model.select_tab(if performance {
+            Page::Performance
+        } else {
+            Page::Options
+        });
+        let offered = |r: &Rig| {
+            r.menu
+                .model
+                .rows()
+                .iter()
+                .any(|row| row.title == "Restart renderer")
+        };
         assert!(!offered(&r));
         #[cfg(feature = "switch-renderer-restart")]
         {
@@ -1437,7 +1462,10 @@ fn frame_recovery_preserves_manual_benchmark_and_marks_same_size_reopen() {
         assert!(!r.menu.visible());
         assert!(r.menu.passive_recording());
         assert_eq!(r.menu.take_renderer_request(false), None);
-        assert_eq!(r.menu.take_renderer_request(true), Some(Action::RestartRenderer));
+        assert_eq!(
+            r.menu.take_renderer_request(true),
+            Some(Action::RestartRenderer)
+        );
         assert!(r.menu.take_renderer_request(true).is_none());
         r.menu.model.show(Page::Quick);
         r.menu.model.select_tab(Page::Performance);
@@ -1450,7 +1478,8 @@ fn frame_recovery_preserves_manual_benchmark_and_marks_same_size_reopen() {
         assert_eq!(r.menu.model.focused(), Some(action));
         assert_eq!(r.menu.take_renderer_request(false), Some(action));
         assert_eq!(r.menu.take_renderer_request(true), None);
-        r.menu.capture_intervention(label, frame, frame as u64 * 1000);
+        r.menu
+            .capture_intervention(label, frame, frame as u64 * 1000);
     }
     r.activate(Action::SkipNextFrame);
     r.menu.model.renderer_request.as_mut().unwrap().1 -= Duration::from_secs(1);
@@ -1458,7 +1487,11 @@ fn frame_recovery_preserves_manual_benchmark_and_marks_same_size_reopen() {
     for frame in 1..=2 {
         r.menu.capture_present(
             [frame, 0, 0, 0, frame * 50000, 0, 0, 0, 0],
-            None, false, None, None, &Default::default(),
+            None,
+            false,
+            None,
+            None,
+            &Default::default(),
         );
         if frame == 1 {
             r.menu.renderer_opened(true, false, size, size);
@@ -1473,7 +1506,10 @@ fn frame_recovery_preserves_manual_benchmark_and_marks_same_size_reopen() {
     trace.write_run(&mut json, report).unwrap();
     json.push(b'}');
     let data: serde_json::Value = serde_json::from_slice(&json).unwrap();
-    assert_eq!(data["manual_interventions"], serde_json::json!([["skip",12,12000],["skip",13,13000]]));
+    assert_eq!(
+        data["manual_interventions"],
+        serde_json::json!([["skip", 12, 12000], ["skip", 13, 13000]])
+    );
     assert_eq!(data["auto_omissions"], serde_json::json!([]));
     let modes = &data["presentation_modes"];
     assert_eq!(modes[0]["display"]["renderer_id"], 1);
@@ -1487,7 +1523,8 @@ fn benchmark_marks_spacing_changes_even_when_switched_back() {
     let mut s = Settings::default();
     s.global.show_performance_tab = true;
     s.stream.fps = 60;
-    s.stream.set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
+    s.stream
+        .set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
     let mut r = Rig::new(s);
     r.menu.capture_queue(3, Default::default(), true, true);
     r.menu.enable_spacing_fallback();
@@ -1500,7 +1537,13 @@ fn benchmark_marks_spacing_changes_even_when_switched_back() {
         r.menu.spacing_fallback = enabled;
         r.menu.trace_pump().unwrap();
         let mut header = b"{\"test\":true".to_vec();
-        r.menu.capture.active.as_ref().unwrap().write_header(&mut header, None).unwrap();
+        r.menu
+            .capture
+            .active
+            .as_ref()
+            .unwrap()
+            .write_header(&mut header, None)
+            .unwrap();
         header.push(b'}');
         let data: serde_json::Value = serde_json::from_slice(&header).unwrap();
         assert_eq!(data["queue_settings"]["motion_spacing_at_start"], true);
@@ -3872,7 +3915,13 @@ fn vsync_choice_survives_reconnects_with_or_without_a_preset() {
                 let row = rows.iter().find(|row| row.action == Action::DisplayClock);
                 row.unwrap().detail.clone()
             };
-            let shown = |on| if on { "On · 37 ticks · 2 late" } else { "Off" };
+            let shown = |on| {
+                if on {
+                    "On · 37 ticks · 2 late"
+                } else {
+                    "Off"
+                }
+            };
             assert_eq!(detail(&r), shown(before));
             if toggle {
                 r.activate(Action::DisplayClock);

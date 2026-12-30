@@ -686,7 +686,8 @@ fn recovery_count_previews() {
             if omitted == 0 && *locale != "en-US" {
                 continue;
             }
-            r.menu.set_recovery(Some(status), Some(omitted), (omitted > 0).then_some(600));
+            r.menu
+                .set_recovery(Some(status), Some(omitted), (omitted > 0).then_some(600));
             for mode in [Mode::Handheld, Mode::Docked] {
                 let mut layer = Layer::default();
                 layer.update(mode, r.menu.page());
@@ -791,7 +792,8 @@ fn vsync_menu_previews() {
             r.menu.offer_frame_recovery();
             r.menu.offer_display_clock(on);
             r.menu.clock_status((true, 37, 2, 1));
-            r.menu.set_recovery(Some("Waiting to retry"), Some(4), Some(9));
+            r.menu
+                .set_recovery(Some("Waiting to retry"), Some(4), Some(9));
             r.open();
             r.menu.model.select_tab(if performance {
                 Page::Performance

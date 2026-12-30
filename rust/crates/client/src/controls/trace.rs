@@ -53,6 +53,14 @@ pub(super) struct Session {
         )
     ))]
     extreme_plan: Option<sweep::ExtremeRun>,
+    #[cfg(any(
+        test,
+        all(
+            target_os = "horizon",
+            feature = "switch-media",
+            feature = "switch-display-sweep"
+        )
+    ))]
     extreme_started_ms: u64,
     pub active: Option<Trace>,
     pub frozen: Option<(Arc<Trace>, bench::Report)>,
@@ -65,7 +73,7 @@ struct QueueSettings {
     display_clock_at_start: bool,
     display_clock_changed: bool,
     clock_observer_started: bool,
-    clock_ticks_late_losses: [u64;3],
+    clock_ticks_late_losses: [u64; 3],
     clock_locked_polls: u64,
     clock_fallback_polls: u64,
     in_place_at_start: bool,
@@ -118,7 +126,23 @@ pub(super) struct Trace {
     #[cfg(any(test, feature = "switch-display-sweep"))]
     low_run: Option<u8>,
     extreme_segment: u8,
+    #[cfg(any(
+        test,
+        all(
+            target_os = "horizon",
+            feature = "switch-media",
+            feature = "switch-display-sweep"
+        )
+    ))]
     extreme_total: u8,
+    #[cfg(any(
+        test,
+        all(
+            target_os = "horizon",
+            feature = "switch-media",
+            feature = "switch-display-sweep"
+        )
+    ))]
     extreme_seconds: u64,
     pub drain: Option<drain::Trial>,
     pub network: network::Capture,
@@ -563,7 +587,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             display_clock_at_start: false,
             display_clock_changed: false,
             clock_observer_started: false,
-            clock_ticks_late_losses: [0;3],
+            clock_ticks_late_losses: [0; 3],
             clock_locked_polls: 0,
             clock_fallback_polls: 0,
             in_place_at_start: false,
@@ -864,14 +888,14 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         let spacing = self.motion_spacing();
         let in_place = self.model.in_place == Some(true);
         let enabled = self.model.live().display_clock == Some(true);
-        let (locked,ticks,late,losses) = self.model.clock_status;
+        let (locked, ticks, late, losses) = self.model.clock_status;
         let started = self.model.clock_available;
         // The menu suspends alignment and retains the last lock reading.
         let scheduling = enabled && started && !self.visible() && !in_place && !self.drain_active();
         let trace = self.active_trace()?;
         if let Some(q) = &mut trace.queue {
-            q.clock_observer_started=started;
-            q.clock_ticks_late_losses=[ticks,late,losses];
+            q.clock_observer_started = started;
+            q.clock_ticks_late_losses = [ticks, late, losses];
             q.display_clock_changed |= enabled != q.display_clock_at_start;
             q.clock_locked_polls += u64::from(scheduling && locked);
             q.clock_fallback_polls += u64::from(scheduling && !locked);

@@ -642,7 +642,11 @@ impl Overlay {
         Some(row(
             Action::InPlace,
             "In-place rendering",
-            if on { format!("On · {} writes", self.in_place_writes) } else { "Off".into() },
+            if on {
+                format!("On · {} writes", self.in_place_writes)
+            } else {
+                "Off".into()
+            },
         ))
     }
 
@@ -655,11 +659,17 @@ impl Overlay {
                     | ComparisonStatus::Saving
                     | ComparisonStatus::ExtremeSaving { .. }
             ))
-        .then(|| [
-            #[cfg(feature = "switch-renderer-restart")]
-            row(Action::RestartRenderer, "Restart renderer", "Test build only"),
-            row(Action::SkipNextFrame, "Skip one frame", "Reduce GPU delay"),
-        ])
+        .then(|| {
+            [
+                #[cfg(feature = "switch-renderer-restart")]
+                row(
+                    Action::RestartRenderer,
+                    "Restart renderer",
+                    "Test build only",
+                ),
+                row(Action::SkipNextFrame, "Skip one frame", "Reduce GPU delay"),
+            ]
+        })
         .into_iter()
         .flatten()
     }

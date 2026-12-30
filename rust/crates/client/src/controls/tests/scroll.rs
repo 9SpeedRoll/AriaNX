@@ -212,13 +212,17 @@ impl Replay {
         match scroll {
             Scroll::Idle => drop(self.rig.frame([])),
             Scroll::Held => {
-                let key = if ms / 2000 % 2 == 0 { Down } else { Up };
+                let key = if (ms / 2000).is_multiple_of(2) {
+                    Down
+                } else {
+                    Up
+                };
                 self.rig.frame([key]);
             }
             Scroll::Touch => {
                 // One 400 ms swipe each second, reversing every three.
                 let t = (ms % 1000) as u32;
-                let y = if ms / 3000 % 2 == 0 {
+                let y = if (ms / 3000).is_multiple_of(2) {
                     600 - t.min(400)
                 } else {
                     200 + t.min(400)
@@ -285,7 +289,9 @@ fn uneven() -> Vec<u64> {
             *t = 2_183_000 + (*t - 2_000_000) / 100;
         }
     }
-    out.retain(|t| !(3_000_000..4_000_000).contains(t) || (t - 1_000_000) / FRAME_US % 3 == 0);
+    out.retain(|t| {
+        !(3_000_000..4_000_000).contains(t) || ((t - 1_000_000) / FRAME_US).is_multiple_of(3)
+    });
     out
 }
 

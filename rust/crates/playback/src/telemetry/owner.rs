@@ -451,7 +451,9 @@ impl Owner {
     fn draw_due(&mut self, now: Duration, platform: Platform, queued: bool) -> bool {
         if platform == Platform::Switch && self.clock.due.is_some() {
             if self.queue.as_ref().is_some_and(|q| q.frames.has_playout()) {
-                let Some(at) = self.playout_due() else { return false };
+                let Some(at) = self.playout_due() else {
+                    return false;
+                };
                 self.clock.due = self.clock.slot(self.period, Some(at));
             }
             if !self.clock.take(now, self.period, queued) {
@@ -595,7 +597,11 @@ impl Player {
         self.owner.clock.phase_us
     }
 
-    pub fn set_display_clock(&mut self, age: Option<Duration>, filtered: bool) -> (bool, u64, u64, u64) {
+    pub fn set_display_clock(
+        &mut self,
+        age: Option<Duration>,
+        filtered: bool,
+    ) -> (bool, u64, u64, u64) {
         let owner = &mut self.owner;
         owner.clock.filtered = filtered;
         owner.clock.update(owner.epoch.elapsed(), owner.period, age);
@@ -883,9 +889,11 @@ impl Player {
             return Ok(None);
         }
         if self.owner.motion_spacing {
-            let (fps, queued) = self.owner.queue.as_ref().map_or((0, false), |q| {
-                (q.source_fps, q.frames.newest().is_some())
-            });
+            let (fps, queued) = self
+                .owner
+                .queue
+                .as_ref()
+                .map_or((0, false), |q| (q.source_fps, q.frames.newest().is_some()));
             if self.owner.defer_burst(now, platform, fps, queued) {
                 return Ok(None);
             }
@@ -1518,7 +1526,9 @@ mod tests {
                     // Arm on a synthetic tick. A real worker wake may already
                     // be more than 3 ms beyond the zero slot on a busy host.
                     player.owner.reuse_after = Duration::from_millis(4);
-                    assert!(player.owner.defer_burst(Duration::ZERO, Platform::Switch, 60, true));
+                    assert!(player
+                        .owner
+                        .defer_burst(Duration::ZERO, Platform::Switch, 60, true));
                     assert!(player.owner.spacing_until.is_some());
                     assert_eq!(player.owner.totals().depth, 1);
                     player.set_motion_spacing(false);
