@@ -1087,7 +1087,33 @@ impl Reserve {
             *target = 0;
             return;
         }
-        self.adjust(gap, gap.abs_diff(self.period), target);
+        let error = self.delivery_error(gap);
+        self.adjust(gap, error, target);
+    }
+
+    fn delivery_error(&self, gap: Duration) -> Duration {
+        let error = gap.abs_diff(self.period);
+        // Only reconsider a late gap that would request one spare. Keep
+        // burst, stall and full-rate recovery on the nominal clock.
+        if self.keeps_spare
+            || gap <= self.period
+            || error < self.period / 4
+            || error >= self.period / 2
+        {
+            return error;
+        }
+        let [_, _, Some(a), Some(b), Some(c)] = self.rtp else {
+            return error;
+        };
+        // At 54 fps the host itself accounts for 1.85 ms of the 4.17 ms
+        // threshold. Require two regular 90 kHz steps between the full-rate
+        // window and the rounded 54 fps limit used by use_ready_picture.
+        let (x, y) = (b.wrapping_sub(a), c.wrapping_sub(b));
+        if x.min(y) > 1530 && x.max(y) <= 1667 && x.abs_diff(y) <= 1 {
+            gap.saturating_sub(Duration::from_nanos(u64::from(y) * 100_000 / 9))
+        } else {
+            error
+        }
     }
 
     fn adjust(&mut self, gap: Duration, error: Duration, target: &mut usize) {

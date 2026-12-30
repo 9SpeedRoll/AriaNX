@@ -732,6 +732,38 @@ fn empty_reserve_does_not_hold_a_ready_picture_until_it_goes_stale() {
 }
 
 #[test]
+fn switch_smooth_counts_only_delivery_slip_on_a_regular_slow_source() {
+    // The third picture takes 21.2 ms to arrive. That is 4.53 ms late on
+    // a 60 Hz clock but less than 3.1 ms late on a 54 or 55 fps clock.
+    let target = |steps: Option<(u32, u32)>, gap_us: u64| {
+        let mut q = smooth().with_empty_reserve(true);
+        let start = u32::MAX - 2000;
+        for (i, us) in [5000, 23_500, 23_500 + gap_us].into_iter().enumerate() {
+            let stamp = steps.map(|(a, b)| start.wrapping_add([0, a, a + b][i]));
+            let now = Duration::from_micros(us);
+            q.push_stamped(i as u32, now, None, Arrival::Unknown, stamp);
+            q.draw(now, None);
+        }
+        q.target_depth()
+    };
+    for steps in [(1666, 1667), (1667, 1666), (1636, 1637)] {
+        assert_eq!(target(Some(steps), 21_200), 0);
+        assert_eq!(target(Some(steps), 23_000), 1);
+        assert_eq!(target(Some(steps), 25_100), 2);
+        assert_eq!(target(Some(steps), 8_000), 2);
+    }
+    // No evidence of a regular slower clock. Keep the usual protection.
+    for steps in [
+        None,
+        Some((1500, 1500)),
+        Some((1500, 1667)),
+        Some((3000, 3000)),
+    ] {
+        assert_eq!(target(steps, 21_200), 1);
+    }
+}
+
+#[test]
 fn switch_smooth_accepts_both_rounded_rtp_steps_at_54_fps() {
     let mut q = smooth().with_empty_reserve(true);
     // After four 60 fps steps, adjacent pairs span 3334 and 3333 ticks.
