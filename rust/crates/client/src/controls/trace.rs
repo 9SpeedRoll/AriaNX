@@ -860,13 +860,15 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         let enabled = self.model.live().display_clock == Some(true);
         let (locked,ticks,late,losses) = self.model.clock_status;
         let started = self.model.clock_available;
+        // The menu suspends alignment and retains the last lock reading.
+        let scheduling = enabled && started && !self.visible() && !in_place && !self.drain_active();
         let trace = self.active_trace()?;
         if let Some(q) = &mut trace.queue {
             q.clock_observer_started=started;
             q.clock_ticks_late_losses=[ticks,late,losses];
             q.display_clock_changed |= enabled != q.display_clock_at_start;
-            q.clock_locked_polls += u64::from(enabled && locked);
-            q.clock_fallback_polls += u64::from(enabled && !locked);
+            q.clock_locked_polls += u64::from(scheduling && locked);
+            q.clock_fallback_polls += u64::from(scheduling && !locked);
             q.motion_spacing_changed |= spacing != q.motion_spacing_at_start;
             q.in_place_changed |= in_place != q.in_place_at_start;
         }

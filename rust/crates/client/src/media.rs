@@ -234,13 +234,12 @@ impl Video {
             && menu.overlay().page().dashboard()
             && menu.overlay().results.is_none()
             && !drain;
-        let track_delay = !aligning && !in_place && self.delay.as_ref().is_some_and(PresentationDelay::tracking)
+        // Alignment schedules submissions. It cannot detect a GPU queue that
+        // is already a refresh behind. Keep the measured watchdog running
+        // both during aligned play and while the menu suspends alignment.
+        let allowed = !in_place
             && (!drain || (recording && !menu.visible() && menu.testing_recovery()));
-        if !track_delay {
-            if let Some(delay) = self.delay.as_mut().filter(|d| d.tracking()) {
-                delay.interrupt();
-            }
-        }
+        let track_delay = self.delay.as_mut().is_some_and(|d| d.set_active(allowed));
         if self.startup_active {
             if let Some((display, _, _)) = &self.display {
                 while let Some(row) = display.take_gpu_trace() {
@@ -329,7 +328,9 @@ impl Video {
             if let Some(queue) = &mut self.auto_queue {
                 queue.interrupt();
             }
-            if !probe || menu.visible() || changed {
+            // An aligned watchdog omission still needs its empty slot,
+            // even though the independent queue controller is disabled.
+            if changed || (!track_delay && (!probe || menu.visible())) {
                 self.awaiting_fresh = false;
             }
         }

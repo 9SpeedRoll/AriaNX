@@ -210,6 +210,7 @@ pub(crate) struct Evidence {
 }
 
 pub(crate) struct PresentationDelay {
+    paused: bool,
     pub(crate) evidence: Evidence,
     period: u64,
     frames: u32,
@@ -266,6 +267,7 @@ impl PresentationDelay {
         };
         Self {
             period,
+            paused: false,
             frames: fps.max(1) as u32,
             phase: Phase::Observing,
             retry: Retry::default(),
@@ -292,11 +294,22 @@ impl PresentationDelay {
         self.recent_gpu().map(|gpu| u64::from(gpu.wait_us))
     }
 
+    pub(crate) fn set_active(&mut self, allowed: bool) -> bool {
+        if !allowed && !self.paused && self.tracking() {
+            self.interrupt();
+        }
+        self.paused = !allowed;
+        allowed && self.tracking()
+    }
+
     /// The menu's words for the current phase. A finished watch keeps its
     /// result after the cooldown, so never report that on its own.
     pub(crate) fn status(&self) -> &'static str {
         if !self.tracking() {
             return "Unavailable";
+        }
+        if self.paused {
+            return "Paused";
         }
         let wait = self.recent_wait_us();
         let high = wait.is_some_and(|us| us >= self.period * 3 / 2);
@@ -468,7 +481,7 @@ impl PresentationDelay {
     }
 
     pub(crate) fn retired(&mut self, r: &[i64; 20]) {
-        if !self.tracking() {
+        if self.paused || !self.tracking() {
             return;
         }
         if r[16] != 0 {
@@ -558,7 +571,7 @@ impl PresentationDelay {
     /// Consume at most one selected picture now. Never defer a scheduled
     /// skip across a hitch, renderer reset, stale calibration or fallback.
     pub(crate) fn should_skip(&mut self, frame: i32, selected_us: u64) -> bool {
-        if self.period == 0 || !self.stats.detected {
+        if self.paused || self.period == 0 || !self.stats.detected {
             return false;
         }
         match self.phase {
@@ -703,6 +716,25 @@ mod tests {
 
     fn skip(d: &mut PresentationDelay, frame: i32) -> bool {
         d.should_skip(frame, 1_000_000 + frame as u64 * d.period)
+    }
+
+    #[test]
+    fn paused_watch_cannot_spend_old_evidence_on_resume() {
+        let mut d = PresentationDelay::new(60, 6000);
+        for i in 0..=78 {
+            assert!(d.set_active(true));
+            send(&mut d, i, 32_000, 15_000);
+        }
+        assert_eq!(d.status(), "Delay detected");
+        assert!(!d.set_active(false));
+        assert_eq!(d.status(), "Paused");
+        assert!(!skip(&mut d, 79));
+        assert!(d.set_active(true));
+        assert!(!skip(&mut d, 79));
+        for i in 79..=157 {
+            send(&mut d, i, 32_000, 15_000);
+        }
+        assert!(skip(&mut d, 158));
     }
 
     #[test]
@@ -1062,6 +1094,36 @@ mod tests {
                 send(&mut d, i, wait, 25_000);
             }
             assert_eq!(skip(&mut d, 79), eligible, "{hz}/{fps}/{wait}");
+        }
+    }
+
+    #[test]
+    #[ignore = "Set ARIA_MENU_BENCH to a menu-open benchmark JSON with sustained GPU wait"]
+    fn menu_first_omission() {
+        let file = std::env::var("ARIA_MENU_BENCH").unwrap();
+        let mut data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let shown: Vec<[i64; 9]> = serde_json::from_value(data["presented"].take()).unwrap();
+        let gpu: Vec<[i64; 20]> = serde_json::from_value(data["gpu"].take()).unwrap();
+        assert!(shown.iter().all(|p| p[8] == 1));
+        // Vary the assumed retirement lag. Stop at the first decision
+        // because an actual omission would change the rest of this trace.
+        for lag in 1..=3 {
+            let mut d = PresentationDelay::new(60, 6000);
+            d.renderer_opened();
+            let mut rows = gpu.iter().peekable();
+            let first = shown.iter().find(|p| {
+                assert!(d.set_active(true));
+                while rows.peek().is_some_and(|r| r[1] <= p[0] - lag) {
+                    d.retired(rows.next().unwrap());
+                }
+                if d.suppress_redraw() && d.should_skip(p[0] as i32, p[3] as u64) {
+                    return true;
+                }
+                d.submitted(p[0] as i32, p[3] as u64, p[4] as u64, p[1] as u64);
+                false
+            }).expect("sustained wait should trigger recovery");
+            println!("lag {lag}, frame {}, +{} us", first[0], first[3] - shown[0][3]);
         }
     }
 
