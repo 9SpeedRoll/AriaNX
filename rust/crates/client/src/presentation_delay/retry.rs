@@ -1,5 +1,9 @@
 //! Stream-local rate limit for GPU-wait skips. The source clock is the
 //! owner's monotonic clock, shared by renderer generations.
+//!
+//! The 60, 120 and 300 s backoff and the limit of six skips in ten minutes
+//! follow Nightjar's display_watch (RamazanKara, issue 7):
+//! https://github.com/RamazanKara/nightjar/blob/b1b805a4c5b227ba491f9f3f30caeb6909938c45/protocol/policy/src/video_queue/display_watch.rs#L68-L75
 const WINDOW: u64 = 600_000_000;
 const BACKOFF: [u64; 3] = [60_000_000, 120_000_000, 300_000_000];
 
