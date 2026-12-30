@@ -164,6 +164,7 @@ pub struct Hud {
     bitrate_kbps: i32,
     stream_label: String,
     results: Option<std::sync::Arc<artemis_overlay::ResultPage>>,
+    result_scroll: usize,
     stream_key: Option<(Option<artemis_benchmark::DecodedVideo>, i32, i32)>,
     jitter_since: Option<u64>,
 }
@@ -285,6 +286,14 @@ impl Hud {
         {
             return WaitForVideo;
         }
+        // The results panel follows the same rule.
+        if !fresh
+            && since_draw < MOTION_GAP
+            && self.results.is_some()
+            && self.result_scroll != overlay.result_scroll
+        {
+            return WaitForVideo;
+        }
         if self.dirty
             && self.view == View::Performance
             && overlay.page().dashboard()
@@ -382,7 +391,10 @@ impl Hud {
         if page_changed {
             self.results = results.cloned();
         }
+        let scrolled = self.results.is_some() && self.result_scroll != overlay.result_scroll;
+        self.result_scroll = overlay.result_scroll;
         let changed = page_changed
+            || scrolled
             || next != self.view
             || mode != self.mode
             || self.detailed != live.detailed_stats
@@ -469,9 +481,10 @@ impl Hud {
         &'a mut self,
         layer: &'a mut crate::layer::Layer,
     ) -> (Option<&'a Frame>, Option<[u64; 2]>) {
-        // Only the live dashboard has two fixed opaque panels. Other overlays
-        // retain the regular full alpha compositing path, including dialogs.
-        if self.view == View::Performance && self.results.is_none() {
+        // The readings and the results share one fixed opaque panel beside
+        // the menu, so scrolling either side uploads only that side. Other
+        // overlays keep the full alpha compositing path, including dialogs.
+        if self.view == View::Performance {
             let Some(canvas) = layer.dashboard() else {
                 return (None, None);
             };
@@ -660,102 +673,32 @@ impl Hud {
         f.fill_rect([570, 32 + height, 674, 2], border);
         f.fill_rect([572, 36, 670, height - 4], [30, 29, 43, 255]);
         let mut text = |x, y, width, size, color, right, label: &str| {
+            // Keep the descenders. Nothing below is this close.
+            let bounds = [x, y, width, size * 4 / 3];
             self.labels
-                .draw(f, [x, y, width], label, size, color, right);
+                .draw_line(f, bounds, label, size, color, right);
         };
         if let Some(page) = &self.results {
-            let single = page.kind != artemis_overlay::ResultKind::Comparison;
-            text(
-                596,
-                50,
-                620,
-                27,
-                WHITE,
-                false,
-                if single {
-                    "Benchmark results"
-                } else {
-                    "Pacing comparison"
-                },
-            );
-            text(596, 93, 620, 18, GREEN, false, &page.heading);
-            text(596, 125, 620, 17, MUTED, false, &page.context);
-            let columns = [
-                (596, 140),
-                (738, 70),
-                (812, 86),
-                (902, 106),
-                (1012, 92),
-                (1108, 104),
-            ];
-            let headers = if single {
-                ["Stage (ms)", "Avg", "Median", "p95", "p99", "Max"]
-            } else {
-                ["Preset", "FPS", "Delay", "Time p99", "Hitches", "Lost"]
+            use crate::benchmarks::chart::{Area, Ink};
+            let title = match (&page.facts.name, page.kind) {
+                (Some(name), _) => name,
+                (None, artemis_overlay::ResultKind::Comparison) => "Pacing comparison",
+                (None, _) => "Benchmark results",
             };
-            for (i, label) in headers.iter().enumerate() {
-                let (x, w) = columns[i];
-                text(x, 184, w, 18, MUTED, i != 0, label);
-            }
-            for (row, values) in page.columns.iter().enumerate() {
-                for (i, value) in values.iter().enumerate() {
-                    let (x, w) = columns[i];
-                    text(x, 223 + row * 44, w, 19, WHITE, i != 0, value);
-                }
-            }
-            for (i, note) in page.notes.iter().enumerate() {
-                text(
-                    596,
-                    420 + i * 39,
-                    620,
-                    18,
-                    if i < 2 { GREEN } else { WHITE },
-                    false,
-                    note,
-                );
-            }
-            text(
-                596,
-                595,
-                620,
+            text(596, 48, 620, 27, WHITE, false, title);
+            text(596, 88, 620, 17, GREEN, false, &page.heading);
+            text(596, 114, 620, 17, MUTED, false, &page.context);
+            let area = Area::PANEL;
+            f.fill_rect([596, area.top - 2, 620, 1], RULE);
+            area.draw(f, &mut self.labels, Ink::PANEL, page, self.result_scroll);
+            f.fill_rect([596, area.bottom, 620, 1], RULE);
+            self.labels.draw_line(
+                f,
+                [596, area.bottom + 7, 620, 22],
+                "Scroll with the right stick, ZL and ZR, or a swipe here",
                 16,
                 MUTED,
                 false,
-                if single {
-                    "Timing percentiles summarize samples taken about every 250 ms."
-                } else {
-                    "Delay = average client pipeline in ms, excluding network."
-                },
-            );
-            text(
-                596,
-                622,
-                620,
-                16,
-                MUTED,
-                false,
-                if single {
-                    "Pipeline includes decode, queue wait and rendering."
-                } else {
-                    "Time p99 covers 99% of intervals between new frames (ms)."
-                },
-            );
-            text(
-                596,
-                649,
-                620,
-                16,
-                MUTED,
-                false,
-                if single {
-                    if page.kind == artemis_overlay::ResultKind::Detail {
-                        "The comparison uses individual frames for FPS and frame time."
-                    } else {
-                        "Compare all 4 modes shows time between new frames."
-                    }
-                } else {
-                    "Lost = network frame drops. Conditions can vary by mode."
-                },
             );
             return;
         }
@@ -1212,6 +1155,8 @@ mod tests {
             for stamp in [8, 7, 8] {
                 overlay.results = Some(
                     artemis_overlay::ResultPage {
+                        facts: Default::default(),
+                        analysis: None,
                         details: Vec::new(),
                         kind: artemis_overlay::ResultKind::Comparison,
                         stamp,

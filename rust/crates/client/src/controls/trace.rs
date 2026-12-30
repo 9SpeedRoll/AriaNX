@@ -131,7 +131,7 @@ pub(super) struct Trace {
     gpu_fifo_dropped: u64,
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     last_fifo_count: u64,
-    presented_dropped: u64,
+    pub presented_dropped: u64,
     pub summary_dropped_samples: u64,
     phase_lock: Option<PhaseStats>,
     pub route: Option<String>,

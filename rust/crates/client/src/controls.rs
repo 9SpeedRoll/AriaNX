@@ -51,6 +51,8 @@ mod history;
 mod jobs;
 mod keyboard;
 mod network;
+#[cfg(any(test, feature = "stream-hud"))]
+mod results;
 pub(crate) mod sweep;
 mod trace;
 mod view;

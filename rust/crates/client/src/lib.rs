@@ -2,6 +2,7 @@
 pub mod about;
 pub mod address;
 pub mod art;
+mod benchmarks;
 #[cfg(any(
     test,
     all(

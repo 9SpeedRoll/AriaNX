@@ -17,6 +17,8 @@ pub(super) struct View {
     text: bool,
     pub(super) keyboard: Option<keyboard::KeyboardView>,
     scroll: Option<usize>,
+    #[cfg(any(test, feature = "stream-hud"))]
+    results: results::Scroller,
     /// The page last drawn and its bottom row.
     window: std::cell::Cell<Option<(Page, usize)>>,
 }
@@ -440,6 +442,13 @@ impl View {
         if let Some(keyboard) = self.keyboard.as_mut().filter(|k| k.gameplay()) {
             return keyboard.update(m, None, Pad::default(), peripherals, &mut self.text, now);
         }
+        #[cfg(any(test, feature = "stream-hud"))]
+        let beside_menu = {
+            let free = self.touch_id.is_none() && !self.ignore_touch;
+            self.results.update(m, pad, peripherals, free, now)
+        };
+        #[cfg(not(any(test, feature = "stream-hud")))]
+        let beside_menu = false;
         let page = m.page();
         let p = &m.live().profile;
         let accept = if p.swap_ui_ab { B } else { A };
@@ -489,7 +498,13 @@ impl View {
             }
             return vec![];
         }
-        if let Some(action) = self.touch_action(m, peripherals, edge.is_some(), now) {
+        let touches = if beside_menu {
+            0
+        } else {
+            peripherals.touch_count
+        };
+        let finger = peripherals.touches[0];
+        if let Some(action) = self.touch_action(m, touches, finger, edge.is_some(), now) {
             self.message = None;
             if edge != Some(cancel) {
                 return self.tap(m, action);
@@ -554,7 +569,8 @@ impl View {
     fn touch_action(
         &mut self,
         m: &Overlay,
-        raw: &Peripherals,
+        touches: u32,
+        finger: artemis_pad::Finger,
         button: bool,
         now: u64,
     ) -> Option<display::Action> {
@@ -562,13 +578,12 @@ impl View {
         if m.page() == Page::Mouse {
             return None;
         }
-        let down = raw.touch_count != 0;
-        let finger = raw.touches[0];
+        let down = touches != 0;
         // A second finger or a controller interruption cancels this gesture.
         // Never turn its remaining contact into a tap on a different control.
         if self.ignore_touch
             || button
-            || raw.touch_count > 1
+            || touches > 1
             || (down && self.touch_id.is_some_and(|id| id != finger.id))
         {
             let stop = self

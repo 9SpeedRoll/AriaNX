@@ -7,6 +7,8 @@ mod held;
 #[cfg(not(target_os = "horizon"))]
 mod previews;
 #[cfg(not(target_os = "horizon"))]
+mod results;
+#[cfg(not(target_os = "horizon"))]
 mod scroll;
 use crate::control::Endpoint;
 use artemis_input::{self as input, Button::*};

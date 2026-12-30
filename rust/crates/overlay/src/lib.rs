@@ -437,8 +437,36 @@ pub enum ResultKind {
     Current,
 }
 
+/// Values the sheet draws beside the charts. None was never recorded.
+#[derive(Clone, Default)]
+pub struct ResultFacts {
+    /// The name given in the library.
+    pub name: Option<String>,
+    pub target_fps: f64,
+    /// Sampled received, decoded and shown pictures per second.
+    pub rates: [Option<f64>; 3],
+    /// Every received picture over the length of the run.
+    pub received_fps: Option<f64>,
+    /// The sampled average, for files without picture timing.
+    pub pipeline_ms: Option<f64>,
+    /// Averages measured before a picture is ready to decode.
+    pub host_ms: Option<f64>,
+    pub assembly_ms: Option<f64>,
+    pub route: Option<String>,
+    /// Pictures shown after the frame recording was full.
+    pub uncharted: u64,
+    /// Pictures shown with the stream menu open.
+    pub menu_frames: u64,
+    /// Why the charts are absent, if there is a better reason than age.
+    pub missing: Option<&'static str>,
+}
+
 /// One results page, formatted on the file worker.
+#[derive(Clone)]
 pub struct ResultPage {
+    pub facts: ResultFacts,
+    /// None if the file has no usable picture timing.
+    pub analysis: Option<artemis_benchmark::Analysis>,
     pub details: Vec<std::sync::Arc<ResultPage>>,
     pub kind: ResultKind,
     pub stamp: u64,
@@ -453,6 +481,8 @@ pub struct Overlay {
     pub motion_spacing: Option<bool>,
     detail: Option<usize>,
     pub results: Option<std::sync::Arc<ResultPage>>,
+    /// Logical pixels above the visible part of the active result.
+    pub result_scroll: usize,
     live: Live,
     pointer: PointerMemory,
     os: pad::HostDeviceOs,
@@ -551,6 +581,7 @@ impl Overlay {
             diagnostic: 0,
             detail: None,
             results: None,
+            result_scroll: 0,
             benchmark: Benchmark::default(),
             benchmark_save: SaveStatus::Idle,
             metrics: None,
