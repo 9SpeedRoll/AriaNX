@@ -539,10 +539,10 @@ impl Video {
                 };
                 if manual_skip && self.player.can_redraw(fresh) {
                     if let Some(delay) = &mut self.delay {
-                        delay.interrupt();
+                        delay.manual_skip();
                     }
                     if let Some(queue) = &mut self.auto_queue {
-                        queue.external_skip(candidate.selected_us);
+                        queue.interrupt();
                     }
                     menu.capture_intervention("skip", candidate.frame, self.player.playback_time().as_micros() as u64);
                     if let Some((display, _, _)) = &self.display {

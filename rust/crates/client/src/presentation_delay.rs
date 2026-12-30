@@ -430,6 +430,24 @@ impl PresentationDelay {
         self.calibration = None;
     }
 
+    // A manual skip invalidates the before/after comparison. Do not
+    // treat it as a failed automatic attempt or move an existing deadline.
+    pub(crate) fn manual_skip(&mut self) {
+        if let Some(watch) = self.active_watch() {
+            watch.result = "interrupted";
+            self.evidence.interrupted_after_frame = self.last.map(|x| x.0);
+        }
+        if !matches!(self.phase, Phase::Cooling(_)) {
+            self.phase = Phase::Observing;
+            let skipped = self.stats.skipped;
+            self.stats = Stats::initial(self.period);
+            self.stats.skipped = skipped;
+        }
+        self.clear_window();
+        self.display = Waits::default();
+        self.calibration = None;
+    }
+
     pub(crate) fn interrupt(&mut self) {
         if let Some(w) = self.active_watch() {
             w.result = "interrupted";
@@ -862,6 +880,37 @@ pub(crate) mod tests {
         d.interrupt();
         assert_eq!(d.recent_gpu(), None);
         assert_eq!(PresentationDelay::new(0, 0).status(), "Unavailable");
+    }
+
+    #[test]
+    fn manual_skips_neither_spend_automatic_attempts_nor_move_cooldown() {
+        let mut d = severe();
+        for _ in 0..12 {
+            d.manual_skip();
+        }
+        assert!(!skip(&mut d, 79));
+        for i in 80..160 {
+            send(&mut d, i, 32_000, 15_000);
+        }
+        assert!(skip(&mut d, 160));
+        d.manual_skip();
+        assert_eq!(d.stats().skipped, 1);
+        assert_eq!(d.outcomes()[0], Some("interrupted"));
+        assert!(matches!(d.phase, Phase::Observing));
+        assert_eq!(d.evidence.retry_at_us, None);
+        for n in 1..6 {
+            assert!(d.retry.spend(n * 20_000_000));
+            d.manual_skip();
+        }
+        assert!(!d.retry.spend(120_000_000));
+        d.finish("rate_limited", 120_000_000);
+        let deadline = d.evidence.retry_at_us.unwrap();
+        for _ in 0..10 {
+            d.manual_skip();
+            assert_eq!(d.evidence.retry_at_us, Some(deadline));
+            assert_eq!(d.cooldown_seconds(deadline - 1), Some(1));
+        }
+        assert!(d.retry.spend(deadline));
     }
 
     #[test]
