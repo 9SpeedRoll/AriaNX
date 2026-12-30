@@ -628,3 +628,41 @@ fn switching_themes_repaints_the_same_frame_without_moving_targets() {
         assert_eq!(page.hit_test(600, 150), hit);
     }
 }
+
+#[test]
+fn buttons_sharing_a_row_have_their_own_targets_and_focus() {
+    let mut p = Page::rows("Pan", ["Slider", "", "Reset"]);
+    p.layout = Layout::Overlay;
+    p.selected = 1;
+    p.rows[1].buttons = ["-", "+", "x", "y"].map(Into::into).into();
+    p.rows[1].button = 2;
+    for (x, target) in [
+        (54, Some(Action::RowButton(1, 0))),
+        (165, Some(Action::RowButton(1, 0))),
+        (170, None),
+        (174, Some(Action::RowButton(1, 1))),
+        (300, Some(Action::RowButton(1, 2))),
+        (525, Some(Action::RowButton(1, 3))),
+        (540, None),
+    ] {
+        assert_eq!(p.hit_test(x, 220), target, "{x}");
+    }
+    // Sliding off a button cancels it.
+    let mut t = Touch::default();
+    t.sample(&mut p, Some((168 - 4, 220)));
+    t.sample(&mut p, Some((175, 220)));
+    assert_eq!(t.sample(&mut p, None), None);
+    t.sample(&mut p, Some((300, 220)));
+    assert_eq!(t.sample(&mut p, None), Some(Action::RowButton(1, 2)));
+    let mut draw = |button| {
+        p.rows[1].button = button;
+        let mut f = Frame::new(Mode::Handheld);
+        Renderer::default().draw(&mut f, &p);
+        [110, 230, 350, 470].map(|x| pixel(&f, x, 192).to_vec())
+    };
+    let (a, b) = (draw(2), draw(0));
+    assert!(a[2] != a[0] && a[0] == a[1] && a[1] == a[3]);
+    assert!(b[0] == a[2] && b[2] == a[0]);
+    p.rows[1].disabled = true;
+    assert_eq!(p.hit_test(300, 220), None);
+}

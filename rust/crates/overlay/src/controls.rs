@@ -23,6 +23,15 @@ impl Overlay {
         std::mem::replace(volume, next) != next
     }
 
+    /// Press one button of a pan row directly, as a finger does.
+    pub fn press_step(&mut self, a: Action, index: usize) -> Vec<Effect> {
+        if !matches!(a, Action::PanSteps { .. }) || index >= rows::PAN_STEPS.len() {
+            return vec![];
+        }
+        self.pan_step = index;
+        self.activate(a)
+    }
+
     /// Direct slider input for touch or graphical frontends.
     pub fn slide(&mut self, a: Action, progress: f32) -> Vec<Effect> {
         use Action::*;
@@ -43,8 +52,7 @@ impl Overlay {
                 p.clear_mismatched_fsr_preset();
             }
             Zoom => zoom.zoom = 1. + 3. * v,
-            PanX => zoom.pan_x = v * 2. - 1.,
-            PanY => zoom.pan_y = v * 2. - 1.,
+            PanX | PanY => *zoom = zoom.with_pan(a == PanY, v * 2. - 1.),
             _ => return vec![],
         }
         *zoom = zoom.normalized();
@@ -75,6 +83,14 @@ impl Overlay {
             return self.slide(a, next);
         }
         match a {
+            PanSteps { .. } => {
+                self.pan_step = if forward {
+                    (self.pan_step + 1).min(rows::PAN_STEPS.len() - 1)
+                } else {
+                    self.pan_step.saturating_sub(1)
+                };
+                vec![]
+            }
             LowLatency | Pointer | GuideSystem | MouseHold | KeyboardType | KeyboardLocale
             | KeyboardFingers | Upscaling | Slot | Rotate | Scale | FpsPosition | StatsDetail => {
                 self.change(a, forward)
@@ -93,7 +109,18 @@ impl Overlay {
         }
         let l = &mut self.live;
         let p = &mut l.profile;
+        let axis = |vertical| if vertical { PanY } else { PanX };
         match a {
+            // Report the axis, so applying and saving match the slider.
+            PanSteps { vertical } => {
+                let step = rows::PAN_STEPS[self.pan_step];
+                l.zoom = l.zoom.nudge_pan(vertical, step);
+                return vec![Effect::Changed(axis(vertical))];
+            }
+            ResetPan { vertical } => {
+                l.zoom = l.zoom.with_pan(vertical, 0.);
+                return vec![Effect::Changed(axis(vertical))];
+            }
             Pointer => {
                 p.pointer_mode = p
                     .pointer_mode

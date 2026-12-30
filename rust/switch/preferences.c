@@ -33,6 +33,10 @@ int artemis_preferences_keyboard(const char *title, const char *guide,
     } else {
         swkbdConfigMakePresetDefault(&keyboard);
         swkbdConfigSetType(&keyboard, flags & 1 ? SwkbdType_NumPad : SwkbdType_Normal);
+        if (flags & 4) {
+            swkbdConfigSetLeftOptionalSymbolKey(&keyboard, "-");
+            swkbdConfigSetRightOptionalSymbolKey(&keyboard, ".");
+        }
         swkbdConfigSetInitialText(&keyboard, initial);
     }
     swkbdConfigSetDicFlag(&keyboard, 0);

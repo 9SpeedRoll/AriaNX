@@ -61,6 +61,10 @@ pub struct Row {
     pub disabled: bool,
     /// Slider position, clamped to 0..=100 on display.
     pub percent: Option<u8>,
+    /// Buttons side by side, in place of the label. Empty for a normal row.
+    pub buttons: Vec<String>,
+    /// The one the controller would press.
+    pub button: usize,
     /// The next row carries on this row's text. They draw as one item.
     pub continued: bool,
     /// An on/off setting. PC frontends draw a switch in place of the value.

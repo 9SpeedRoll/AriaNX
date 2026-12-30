@@ -327,10 +327,12 @@ fn drive_with_sidebar<S: Surface>(
                     .is_some_and(|r| !r.disabled && r.percent.is_some());
             let action = if slider
                 && match edge {
-                    Some(Action::Buttons(keys)) => matches!(
-                        physical_command(keys, library),
-                        Command::Left | Command::Right | Command::Accept
-                    ),
+                    Some(Action::Buttons(keys)) => match physical_command(keys, library) {
+                        Command::Left | Command::Right => true,
+                        // A press that closed the number pad must not reopen it.
+                        Command::Accept => !menu.menu.types_value(),
+                        _ => false,
+                    },
                     None => true,
                     _ => false,
                 } {

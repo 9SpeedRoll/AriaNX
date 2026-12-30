@@ -158,6 +158,12 @@ pub struct View<'a> {
 }
 
 impl Menu {
+    /// Confirm opens the number pad here instead of stepping the slider.
+    pub fn types_value(&self) -> bool {
+        !self.caps.desktop
+            && self.modal.is_none()
+            && matches!(self.focused_field(), Some(Field::PanX | Field::PanY))
+    }
     /// Physical A/B/X/Y labels for confirm, back, delete, and edit.
     /// UI swaps in a draft become active only after dismissal.
     pub fn buttons(&self) -> [&'static str; 4] {

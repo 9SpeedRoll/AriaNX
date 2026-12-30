@@ -85,10 +85,36 @@ impl Default for ZoomPan {
 impl ZoomPan {
     pub fn normalized(mut self) -> Self {
         self.zoom = bounded(self.zoom, 1., 4., 1.);
-        let limit = 1. - 1. / self.zoom;
-        self.pan_x = bounded(self.pan_x, -limit, limit, 0.);
-        self.pan_y = bounded(self.pan_y, -limit, limit, 0.);
+        let limit = self.pan_limit();
+        // Adding zero turns -0.0 into 0.0, which would show as "-0.00".
+        self.pan_x = bounded(self.pan_x, -limit, limit, 0.) + 0.;
+        self.pan_y = bounded(self.pan_y, -limit, limit, 0.) + 0.;
         self
+    }
+
+    /// The farthest either axis can move. At 1x the whole picture is visible,
+    /// so this is zero.
+    pub fn pan_limit(self) -> f32 {
+        1. - 1. / bounded(self.zoom, 1., 4., 1.)
+    }
+
+    /// Set one axis to the nearest hundredth, within the current crop.
+    pub fn with_pan(mut self, vertical: bool, value: f32) -> Self {
+        let value = (value.clamp(-1., 1.) * 100.).round() / 100.;
+        if vertical {
+            self.pan_y = value;
+        } else {
+            self.pan_x = value;
+        }
+        self.normalized()
+    }
+
+    /// Move one axis by whole hundredths. Counting in integers keeps repeated
+    /// steps from drifting.
+    pub fn nudge_pan(self, vertical: bool, hundredths: i32) -> Self {
+        let now = if vertical { self.pan_y } else { self.pan_x };
+        let next = (now * 100.).round() + hundredths as f32;
+        self.with_pan(vertical, next / 100.)
     }
 }
 

@@ -1049,3 +1049,87 @@ fn the_dashboard_adds_recovery_and_detail_rows_without_losing_focus() {
     m.back();
     assert_eq!(m.rows()[0].action, StopBenchmark);
 }
+
+#[test]
+fn pan_buttons_share_a_row_and_change_one_axis() {
+    let mut m = menu();
+    m.select_tab(Page::Display);
+    m.activate(Open(Page::ZoomOptions));
+    m.slide(Zoom, 1.);
+    for (vertical, slider, page) in [
+        (false, PanX, Page::HorizontalPan),
+        (true, PanY, Page::VerticalPan),
+    ] {
+        let (steps, reset) = (PanSteps { vertical }, ResetPan { vertical });
+        let pan = |m: &Overlay| {
+            let z = m.live().zoom;
+            if vertical {
+                (z.pan_y, z.pan_x)
+            } else {
+                (z.pan_x, z.pan_y)
+            }
+        };
+        m.slide(slider, 0.5);
+        let before = pan(&m).1;
+        // Out of reach until its page is open.
+        assert!(m.press_step(steps, 2).is_empty());
+        // The slider still adjusts in place on the parent page.
+        assert_eq!(m.press(Right), [Effect::Changed(slider)]);
+        assert_eq!(pan(&m), (0.05, before));
+        m.press(Left);
+        assert!(m.press(A).is_empty());
+        assert_eq!((m.page(), m.focused()), (page, Some(slider)));
+        let actions: Vec<_> = m.rows().iter().map(|r| r.action).collect();
+        assert_eq!(actions, [slider, steps, reset]);
+        assert_eq!(m.rows()[0].detail, "0.00");
+
+        // Left and Right choose a button and stop at the ends.
+        m.press(Down);
+        assert_eq!(m.focused(), Some(steps));
+        for (key, expected) in [(Left, [1, 0, 0, 0]), (Right, [1, 2, 3, 3])] {
+            for button in expected {
+                assert!(m.press(key).is_empty());
+                assert_eq!(m.rows()[1].button, Some(button));
+            }
+        }
+        assert_eq!(pan(&m), (0., before));
+        m.press(A);
+        let coarse = pan(&m);
+        assert_eq!(coarse, (0.1, before));
+        m.press(Down);
+        assert_eq!(m.press(A), [Effect::Changed(slider)]);
+        assert_eq!(pan(&m), (0., before));
+        m.press(Up);
+        m.press(Left);
+        for _ in 0..10 {
+            assert_eq!(m.press(A), [Effect::Changed(slider)]);
+            assert_eq!(m.focused(), Some(steps));
+        }
+        assert_eq!(pan(&m), coarse);
+        for (button, limit) in [(0, "-0.75"), (3, "0.75")] {
+            for _ in 0..20 {
+                m.press_step(steps, button);
+            }
+            assert_eq!(m.rows()[0].detail, limit);
+        }
+        assert!(m.press_step(steps, 4).is_empty());
+        assert!(m.press_step(reset, 0).is_empty());
+        // The other axis's buttons stay out of reach here.
+        let other = PanSteps {
+            vertical: !vertical,
+        };
+        assert!(m.press_step(other, 1).is_empty());
+        assert_eq!(pan(&m), (0.75, before));
+        m.press_step(steps, 2);
+        m.press(B);
+        assert_eq!((m.page(), m.focused()), (Page::ZoomOptions, Some(slider)));
+    }
+    assert_eq!((m.live().zoom.pan_x, m.live().zoom.pan_y), (0.75, 0.75));
+    m.activate(ResetZoom);
+    assert_eq!(m.live().zoom, ZoomPan::default());
+    m.activate(PanX);
+    assert_eq!(
+        m.rows().last().unwrap().title,
+        "Zoom in to move the picture"
+    );
+}

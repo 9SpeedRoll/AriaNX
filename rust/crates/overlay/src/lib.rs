@@ -14,7 +14,7 @@ use artemis_input::{self as pad, Button, Shortcut};
 use artemis_settings::{HostDeviceOs, Profile, Settings, ZoomPan};
 use artemis_video::presentation::Rotation;
 pub use input::*;
-pub use rows::Row;
+pub use rows::{pan_step_labels, Row};
 
 /// Resolve the same saved or live profile on Switch and desktop.
 pub fn frame_pacing(profile: &Profile) -> artemis_video::pacing::Pacing {
@@ -47,6 +47,8 @@ pub enum Page {
     Clipboard,
     Display,
     ZoomOptions,
+    HorizontalPan,
+    VerticalPan,
     Performance,
     Benchmark,
     ConfirmQuit,
@@ -56,6 +58,10 @@ pub enum Page {
 }
 
 impl Page {
+    pub fn pan(self) -> bool {
+        matches!(self, Self::HorizontalPan | Self::VerticalPan)
+    }
+
     /// Both pages keep the live readings and saved results beside the menu.
     pub fn dashboard(self) -> bool {
         matches!(self, Self::Performance | Self::Benchmark)
@@ -111,6 +117,13 @@ pub enum Action {
     Zoom,
     PanX,
     PanY,
+    /// A row of buttons that move one axis by hundredths.
+    PanSteps {
+        vertical: bool,
+    },
+    ResetPan {
+        vertical: bool,
+    },
     ResetZoom,
     Fetch,
     Edit,
@@ -428,6 +441,8 @@ pub struct Overlay {
     pub caps: Capabilities,
     pub connected: i32,
     slot: usize,
+    /// The highlighted button in a row of pan steps.
+    pan_step: usize,
     pub diagnostics: Option<pad::Diagnostics>,
     /// Feed Benchmark::tick even while the menu is closed.
     pub comparison_status: ComparisonStatus,
@@ -501,6 +516,7 @@ impl Overlay {
             caps,
             connected: 0,
             slot: 0,
+            pan_step: 2,
             diagnostics: None,
             comparison_status: ComparisonStatus::Idle,
             extreme_total: 2,
@@ -816,6 +832,9 @@ impl Overlay {
         self.feedback = None;
         let effect = match a {
             Open(page) => return self.enter(page),
+            // Left, Right and the track adjust the slider without opening it.
+            PanX if self.page == Page::ZoomOptions => return self.enter(Page::HorizontalPan),
+            PanY if self.page == Page::ZoomOptions => return self.enter(Page::VerticalPan),
             Back => return self.back(),
             Confirm { quit } => return self.close(Effect::Disconnect { quit }),
             Shortcut(s) => {

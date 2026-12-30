@@ -1,6 +1,13 @@
 use super::*;
 use artemis_settings::{PointerMode, ScaleMode};
 
+/// Hundredths of the picture. See ZoomPan::nudge_pan.
+pub(crate) const PAN_STEPS: [i32; 4] = [-10, -1, 1, 10];
+
+pub fn pan_step_labels() -> [&'static str; PAN_STEPS.len()] {
+    ["−0.10", "−0.01", "+0.01", "+0.10"]
+}
+
 /// A disabled row is visible but skipped by controller navigation. Sliders use 0..=1.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
@@ -9,6 +16,8 @@ pub struct Row {
     pub detail: String,
     pub enabled: bool,
     pub progress: Option<f32>,
+    /// The highlighted button, when the row holds the pan steps.
+    pub button: Option<usize>,
 }
 
 fn row(action: Action, title: impl Into<String>, detail: impl Into<String>) -> Row {
@@ -18,6 +27,7 @@ fn row(action: Action, title: impl Into<String>, detail: impl Into<String>) -> R
         detail: detail.into(),
         enabled: action != Action::Info,
         progress: None,
+        button: None,
     }
 }
 fn battery_label(battery: pad::Battery) -> String {
@@ -39,6 +49,14 @@ fn slider(a: Action, title: &str, value: f32, text: String) -> Row {
         progress: Some(value.clamp(0., 1.)),
         ..row(a, title, text)
     }
+}
+fn pan_slider(z: ZoomPan, vertical: bool) -> Row {
+    let (action, title, pan) = if vertical {
+        (Action::PanY, "Vertical pan", z.pan_y)
+    } else {
+        (Action::PanX, "Horizontal pan", z.pan_x)
+    };
+    slider(action, title, (pan + 1.) / 2., format!("{pan:.2}"))
 }
 fn percent(a: Action, title: &str, value: f32) -> Row {
     slider(a, title, value, format!("{:.0}%", value * 100.))
@@ -451,22 +469,26 @@ impl Overlay {
                 let z = l.zoom;
                 vec![
                     slider(Zoom, "Zoom", (z.zoom - 1.) / 3., format!("{:.1}x", z.zoom)),
-                    slider(
-                        PanX,
-                        "Horizontal pan",
-                        (z.pan_x + 1.) / 2.,
-                        format!("{:.2}", z.pan_x),
-                    ),
-                    slider(
-                        PanY,
-                        "Vertical pan",
-                        (z.pan_y + 1.) / 2.,
-                        format!("{:.2}", z.pan_y),
-                    ),
+                    pan_slider(z, false),
+                    pan_slider(z, true),
                     toggle(Remember, "Remember zoom and pan", p.remember_zoom_pan),
                     row(ResetZoom, "Reset zoom and pan", ""),
                     back(),
                 ]
+            }
+            Page::HorizontalPan | Page::VerticalPan => {
+                let vertical = self.page == Page::VerticalPan;
+                let mut rows = vec![pan_slider(l.zoom, vertical)];
+                rows.push(Row {
+                    button: Some(self.pan_step),
+                    ..row(PanSteps { vertical }, "", "")
+                });
+                rows.push(row(ResetPan { vertical }, "Reset", ""));
+                if l.zoom.pan_limit() == 0. {
+                    rows.push(row(Info, "Zoom in to move the picture", ""));
+                }
+                rows.push(back());
+                rows
             }
             Page::Performance => self.performance_rows(pacing()),
             Page::Benchmark => self.benchmark_rows(),

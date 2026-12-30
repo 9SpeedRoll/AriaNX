@@ -4,6 +4,7 @@ use artemis_pad::Peripherals;
 #[derive(Default)]
 pub(super) struct View {
     previous: Buttons,
+    last_edge: Option<Button>,
     repeat: u64,
     held_since: u64,
     touch: display::Touch,
@@ -42,6 +43,8 @@ fn title(page: Page) -> &'static str {
         Page::Shortcuts => "Host shortcuts",
         Page::Display => "Display",
         Page::ZoomOptions => "Zoom and position",
+        Page::HorizontalPan => "Horizontal pan",
+        Page::VerticalPan => "Vertical pan",
         Page::Benchmark => "Test my stream",
         Page::ConfirmQuit => "Disconnect",
         Page::Mouse => "Mouse mode",
@@ -320,6 +323,11 @@ impl View {
                         detail,
                         disabled: !row.enabled,
                         percent: row.progress.map(|v| (v * 100.).round() as u8),
+                        buttons: row
+                            .button
+                            .map(|_| artemis_overlay::pan_step_labels().map(Into::into).into())
+                            .unwrap_or_default(),
+                        button: row.button.unwrap_or(0),
                         ..Default::default()
                     }
                 }),
@@ -356,7 +364,15 @@ impl View {
         Some((out, pointer))
     }
 
-    fn edge(&mut self, pad: Pad, pressed: Buttons, now: u64, stick: bool) -> Option<Button> {
+    /// `hold` is a face button that repeats while held, if it was the last press.
+    fn edge(
+        &mut self,
+        pad: Pad,
+        pressed: Buttons,
+        now: u64,
+        stick: bool,
+        hold: Option<Button>,
+    ) -> Option<Button> {
         use Button::*;
         let [x, y] = pad.left;
         // Only the stronger axis counts, so scrolling cannot change a value.
@@ -390,6 +406,7 @@ impl View {
             });
         self.previous = held;
         if edge.is_some() {
+            self.last_edge = edge;
             self.held_since = now;
             self.repeat = now.saturating_add(crate::slider::DELAY_MS);
             return edge;
@@ -404,7 +421,9 @@ impl View {
             self.repeat = now.saturating_add(crate::slider::interval_ms(
                 now.saturating_sub(self.held_since),
             ));
-            return [Up, Down, Left, Right].into_iter().find(|&b| held.has(b));
+            return hold
+                .filter(|&b| held.has(b) && self.last_edge == Some(b))
+                .or_else(|| [Up, Down, Left, Right].into_iter().find(|&b| held.has(b)));
         }
         None
     }
@@ -422,10 +441,13 @@ impl View {
             return keyboard.update(m, None, Pad::default(), peripherals, &mut self.text, now);
         }
         let page = m.page();
-        let edge = self.edge(pad, pressed, now, page != Page::Mouse);
         let p = &m.live().profile;
         let accept = if p.swap_ui_ab { B } else { A };
         let cancel = if p.swap_ui_ab { A } else { B };
+        // Pan steps repeat while held. Nothing else in the menu does.
+        let hold =
+            (page.pan() && matches!(m.focused(), Some(Action::PanSteps { .. }))).then_some(accept);
+        let edge = self.edge(pad, pressed, now, page != Page::Mouse, hold);
         if edge.is_some() {
             self.message = None;
         }
@@ -602,13 +624,23 @@ impl View {
                     return m.slide(row.action, f32::from(value) / 1000.);
                 }
             }
+            RowButton(i, index) => {
+                if let Some(row) = m.rows().get(i) {
+                    self.scroll = None;
+                    return m.press_step(row.action, index);
+                }
+            }
             Activate(i) | Focus(i) => {
                 let rows = m.rows();
                 let Some(row) = rows.get(i) else {
                     return vec![];
                 };
                 self.scroll = None;
-                if matches!(action, Focus(_)) {
+                // Touch already drags these sliders. Only the controller opens
+                // their step buttons, so a tap on the name just selects it.
+                let slider = m.page() == Page::ZoomOptions
+                    && matches!(row.action, Action::PanX | Action::PanY);
+                if slider || matches!(action, Focus(_)) {
                     if !row.enabled {
                         self.scroll = Some(i);
                     } else {

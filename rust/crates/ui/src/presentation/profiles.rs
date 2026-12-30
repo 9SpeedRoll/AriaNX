@@ -299,6 +299,7 @@ impl Menu {
                     initial: p.name.chars().take(40).collect(),
                     limit: 40,
                     numeric: false,
+                    signed: false,
                     sensitive: false,
                 }));
             }

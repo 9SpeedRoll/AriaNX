@@ -311,6 +311,16 @@ impl<'a> SettingsPage<'a> {
         let rows = screen.section(Some(K("artemis/settings/presentation")));
         s.add(rows, &[Scale]);
         let z = self.settings.zoom_pan.normalized();
+        let pan = |field, title, value: f32| {
+            Row::new(
+                field,
+                Frontend(title),
+                Control::Slider {
+                    progress: (value + 1.) / 2.,
+                    detail: format!("{value:.2}"),
+                },
+            )
+        };
         rows.extend([
             Row::slider(
                 Zoom,
@@ -318,18 +328,8 @@ impl<'a> SettingsPage<'a> {
                 (z.zoom - 1.) / 3.,
                 format!("{:.1}x", z.zoom),
             ),
-            Row::slider(
-                PanX,
-                "artemis/overlay/pan_x",
-                (z.pan_x + 1.) / 2.,
-                format!("{:.2}", z.pan_x),
-            ),
-            Row::slider(
-                PanY,
-                "artemis/overlay/pan_y",
-                (z.pan_y + 1.) / 2.,
-                format!("{:.2}", z.pan_y),
-            ),
+            pan(PanX, "Horizontal pan", z.pan_x),
+            pan(PanY, "Vertical pan", z.pan_y),
         ]);
         s.add(rows, &[RememberZoom]);
         rows.push(Row::action(ResetZoom, K("artemis/settings/reset_zoom_pan")));
@@ -621,16 +621,11 @@ impl<'a> SettingsPage<'a> {
             #[cfg(feature = "switch-usb-probe")]
             (UsbProbe, Activate) => return Ok(Effect::Action(field)),
             (UploadLogs | ClearLogs, Activate) => return Ok(Effect::Action(field)),
-            (Zoom | PanX | PanY, Slide(v)) => {
-                if field == Zoom {
-                    z.zoom = 1. + 3. * v;
-                } else if field == PanX {
-                    z.pan_x = v * 2. - 1.;
-                } else {
-                    z.pan_y = v * 2. - 1.;
-                }
+            (Zoom, Slide(v)) => {
+                z.zoom = 1. + 3. * v;
                 *z = z.normalized();
             }
+            (PanX | PanY, Slide(v)) => *z = z.with_pan(field == PanY, v * 2. - 1.),
             (ResetZoom, Activate) => *z = ZoomPan::default(),
             (f, e) => {
                 let p = &mut self.settings.stream;

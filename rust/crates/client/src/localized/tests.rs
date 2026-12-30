@@ -414,3 +414,27 @@ fn pairing_digits_and_unknown_status_are_preserved() {
         assert!(console.is_ascii() && console.contains("0007") && console.contains("    B  "));
     }
 }
+
+#[test]
+fn pan_pages_translate_their_text_but_not_the_step_labels() {
+    use artemis_overlay::Action;
+    let host = parse_server_info(include_str!("../../../host/tests/server.xml")).unwrap();
+    let settings = Settings::default();
+    let mut model = Overlay::new(
+        &settings,
+        settings.stream.clone(),
+        &host,
+        Default::default(),
+    );
+    model.select_tab(OverlayPage::Display);
+    model.activate(Action::Open(OverlayPage::ZoomOptions));
+    model.activate(Action::PanY);
+    for (code, _) in &artemis_locale::APP_LOCALES[2..] {
+        let c = Catalog::new(code, "").unwrap();
+        let page = localized_rows(&c, &model, "Vertical pan");
+        assert_ne!(page.title, "Vertical pan", "{code}");
+        for (row, source) in page.rows.iter().zip(model.rows()) {
+            assert_eq!(row.label == source.title, source.button.is_some(), "{code}");
+        }
+    }
+}

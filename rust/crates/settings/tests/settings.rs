@@ -578,3 +578,37 @@ fn performance_tab_starts_visible_and_respects_a_saved_choice() {
     assert!(Settings::load(&dir).unwrap().global.show_performance_tab);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn pan_steps_do_not_drift_and_stop_at_the_crop() {
+    let start = ZoomPan {
+        zoom: 4.,
+        ..Default::default()
+    };
+    for vertical in [false, true] {
+        let pan = |z: ZoomPan| if vertical { z.pan_y } else { z.pan_x };
+        let other = |z: ZoomPan| if vertical { z.pan_x } else { z.pan_y };
+        let fine = (0..10).fold(start, |z, _| z.nudge_pan(vertical, 1));
+        assert_eq!(fine, start.nudge_pan(vertical, 10));
+        assert_eq!(pan(fine), 0.1);
+        let home = (0..10).fold(fine, |z, _| z.nudge_pan(vertical, -1));
+        assert_eq!(home, start);
+        for (step, limit) in [(10, 0.75), (-10, -0.75)] {
+            let end = (0..30).fold(start, |z, _| z.nudge_pan(vertical, step));
+            assert_eq!((pan(end), other(end)), (limit, 0.));
+        }
+        // The value is limited to 1.00 even before the crop applies.
+        assert_eq!(pan(start.with_pan(vertical, 9.)), 0.75);
+    }
+    // A pinch leaves arbitrary fractions. The first step rounds them.
+    let pinched = ZoomPan {
+        pan_x: 0.12345,
+        ..start
+    };
+    assert_eq!(pinched.nudge_pan(false, 1).pan_x, 0.13);
+    // Nothing to pan at 1x, and no "-0.00".
+    let still = ZoomPan::default().nudge_pan(false, -10);
+    assert_eq!((still.pan_limit(), start.pan_limit()), (0., 0.75));
+    assert_eq!(format!("{:.2}", still.pan_x), "0.00");
+    assert_eq!(format!("{:.2}", start.with_pan(true, -0.004).pan_y), "0.00");
+}

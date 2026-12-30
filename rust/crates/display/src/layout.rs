@@ -305,6 +305,13 @@ impl Page {
         })
     }
 
+    /// Buttons that share a row, evenly spaced across it.
+    pub(crate) fn button_boxes(r: Rect, count: usize) -> impl Iterator<Item = Rect> {
+        const GAP: usize = 8;
+        let width = (r.2 + GAP) / count.max(1) - GAP;
+        (0..count).map(move |i| Rect(r.0 + i * (width + GAP), r.1 + 3, width, r.3 - 6))
+    }
+
     pub(crate) fn is_slider(&self, i: usize) -> bool {
         let row = &self.rows[i];
         self.slider_touch
@@ -360,6 +367,12 @@ impl Page {
                 if self.layout == Layout::Grid && !self.rows[i].hide_star && star(r).contains(x, y)
                 {
                     return Some(Action::Favorite(i));
+                }
+                let buttons = self.rows[i].buttons.len();
+                if buttons > 0 {
+                    return Self::button_boxes(r, buttons)
+                        .position(|b| b.contains(x, y))
+                        .map(|button| Action::RowButton(i, button));
                 }
                 if self.is_slider(i) {
                     let track = r.track(self.rows[i].art.is_some());

@@ -570,3 +570,42 @@ fn menu_page_previews() {
         }
     }
 }
+
+#[test]
+fn pan_page_previews() {
+    let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
+        return;
+    };
+    for (locale, zoom) in [("en-US", 1.), ("en-US", 0.), ("de", 0.), ("ja", 0.)] {
+        let mut settings = Settings::default();
+        settings.global.app_locale = locale.into();
+        let mut r = Rig::new(settings);
+        r.open();
+        r.menu.model.select_tab(Page::Display);
+        r.activate(Action::Open(Page::ZoomOptions));
+        r.menu.model.slide(Action::Zoom, zoom);
+        for (name, vertical, button) in [("horizontal", false, 3), ("vertical", true, 1)] {
+            r.activate(if vertical { Action::PanY } else { Action::PanX });
+            r.menu
+                .model
+                .press_step(Action::PanSteps { vertical }, button);
+            for mode in [Mode::Handheld, Mode::Docked] {
+                let mut layer = Layer::default();
+                layer.update(mode, r.menu.page());
+                let mut video = twilight(mode);
+                video.blend_layer(layer.draw().unwrap());
+                let state = if zoom > 0. { "zoomed" } else { "1x" };
+                let file = format!(
+                    "stream-pan-{name}-{state}-{locale}-{}.png",
+                    mode.dimensions().1
+                );
+                video
+                    .write_png(std::io::BufWriter::new(
+                        std::fs::File::create(std::path::Path::new(&dir).join(file)).unwrap(),
+                    ))
+                    .unwrap();
+            }
+            r.menu.model.back();
+        }
+    }
+}

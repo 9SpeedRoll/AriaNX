@@ -3546,3 +3546,75 @@ fn desktop_brush_waits_for_distance_not_time_and_chords_cancel_clicks() {
         pressed: true
     }));
 }
+
+#[test]
+fn pan_steps_work_by_touch_and_repeat_while_held() {
+    let steps = Action::PanSteps { vertical: false };
+    for swap in [false, true] {
+        let mut s = Settings::default();
+        s.stream.swap_ui_ab = swap;
+        let (accept, cancel) = if swap { (B, A) } else { (A, B) };
+        let mut r = Rig::new(s);
+        r.open();
+        r.menu.model.select_tab(Page::Display);
+        r.activate(Action::Open(Page::ZoomOptions));
+        let effects = r.menu.model.slide(Action::Zoom, 1.);
+        r.menu.apply(effects, &mut r.input, &r.sink, r.now);
+        let tap = |r: &mut Rig, x, y| {
+            r.contact(&[(1, x, y)]);
+            r.contact(&[]);
+        };
+        // A tap on Horizontal pan, below Zoom, only selects it. Its track
+        // still drags. The controller opens the buttons.
+        tap(&mut r, 120, 205);
+        assert_eq!(r.menu.model.page(), Page::ZoomOptions);
+        assert_eq!(r.menu.model.focused(), Some(Action::PanX));
+        r.press(accept);
+        assert_eq!(r.menu.model.page(), Page::HorizontalPan);
+        // Four buttons share the second row. The gaps between them do nothing.
+        for _ in 0..3 {
+            tap(&mut r, 350, 220);
+        }
+        assert_eq!(r.input.transform.pan, [0.03, 0.]);
+        tap(&mut r, 100, 220);
+        assert_eq!(r.input.transform.pan, [-0.07, 0.]);
+        tap(&mut r, 230, 220);
+        tap(&mut r, 291, 220);
+        assert_eq!(r.input.transform.pan, [-0.08, 0.]);
+        tap(&mut r, 470, 220);
+        assert_eq!(r.input.transform.pan, [0.02, 0.]);
+        tap(&mut r, 200, 290);
+        assert_eq!(r.input.transform.pan, [0., 0.]);
+        r.contact(&[(5, 291, 172)]);
+        r.contact(&[(5, 400, 172)]);
+        r.contact(&[]);
+        assert!(r.input.transform.pan[0] > 0.2);
+        assert_eq!(r.menu.model.focused(), Some(Action::PanX));
+
+        tap(&mut r, 200, 290);
+        r.press(Up);
+        r.press(Left);
+        assert_eq!(r.menu.model.focused(), Some(steps));
+        // One step at once, then more after the usual delay.
+        r.frame([accept]);
+        assert_eq!(r.input.transform.pan[0], 0.01);
+        for _ in 0..34 {
+            r.frame([accept]);
+        }
+        assert_eq!(r.input.transform.pan[0], 0.01);
+        for _ in 0..31 {
+            r.frame([accept]);
+        }
+        assert_eq!(r.input.transform.pan[0], 0.05);
+        r.frame([]);
+        // Holding the press that opens the page never reaches a step.
+        r.press(cancel);
+        assert_eq!(r.menu.model.page(), Page::ZoomOptions);
+        let pan = r.input.transform.pan;
+        for _ in 0..60 {
+            r.frame([accept]);
+        }
+        assert_eq!(r.input.transform.pan, pan);
+        assert_eq!(r.menu.model.page(), Page::HorizontalPan);
+    }
+}

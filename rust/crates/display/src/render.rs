@@ -557,6 +557,10 @@ impl Renderer {
 
     fn line(&mut self, f: &mut Frame, r: Rect, row: &Row, focused: bool, slider: bool) {
         let Rect(x, y, w, h) = r;
+        if !row.buttons.is_empty() {
+            self.button_row(f, r, row, focused);
+            return;
+        }
         if focused {
             highlight(self.palette, f, r, 11)
         } else {
@@ -630,6 +634,25 @@ impl Renderer {
                     self.palette.text,
                 );
             }
+        }
+    }
+
+    fn button_row(&mut self, f: &mut Frame, r: Rect, row: &Row, focused: bool) {
+        let color = if row.disabled {
+            self.palette.muted
+        } else {
+            self.palette.text
+        };
+        for (i, b) in Page::button_boxes(r, row.buttons.len()).enumerate() {
+            if focused && row.button == i {
+                highlight(self.palette, f, b, 11);
+            } else {
+                f.rounded(b, 11, self.palette.separator);
+                f.rounded(b.inset(2), 9, self.palette.button);
+            }
+            let label = &row.buttons[i];
+            let size = self.text.fit(f, b.2 - 12, label, &[ITEM, 20, 18]);
+            self.text.centered(f, b.inset(4), label, size, color);
         }
     }
 

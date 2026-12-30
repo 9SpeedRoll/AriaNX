@@ -909,3 +909,35 @@ fn developer_visibility_is_saved_and_skipped_by_both_tab_navigation_paths() {
         assert_eq!(h.s.global.show_developer_options, !enabled);
     }
 }
+
+#[test]
+fn pan_opens_a_signed_number_pad_on_the_switch_only() {
+    let mut h = Harness::new("pan-pad");
+    h.s.zoom_pan.zoom = 2.;
+    h.s.zoom_pan.pan_y = -0.2;
+    let mut m = h.settings();
+    for (field, title, initial) in [
+        (PanX, "Horizontal pan", ""),
+        (PanY, "Vertical pan", "-0.20"),
+    ] {
+        h.focus(&mut m, field);
+        assert!(m.types_value() && !m.open_slider());
+        let Signal::Keyboard(r) = h.send(&mut m, Accept) else {
+            panic!("Expected the number pad")
+        };
+        assert_eq!((r.title.as_str(), r.initial.as_str()), (title, initial));
+        assert_eq!((r.hint.as_str(), r.limit), ("-0.50 ... 0.50", 5));
+        assert!(r.numeric && r.signed && !r.sensitive);
+        h.stay(&mut m, [Back]);
+    }
+    h.focus(&mut m, Zoom);
+    assert!(!m.types_value());
+    let caps = Capabilities {
+        desktop: true,
+        ..Default::default()
+    };
+    let mut m = Menu::settings(&h.s, caps, "").unwrap();
+    h.focus(&mut m, PanX);
+    assert!(!m.types_value());
+    h.stay(&mut m, [Accept]);
+}

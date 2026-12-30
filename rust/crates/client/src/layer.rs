@@ -56,6 +56,8 @@ fn same(a: &Page, b: &Page, ignore_readings: bool) -> bool {
                 && a.label == b.label
                 && ((ignore_readings && a.disabled) || a.detail == b.detail)
                 && a.percent == b.percent
+                && a.buttons == b.buttons
+                && a.button == b.button
                 && a.disabled == b.disabled
                 && a.running == b.running
                 && a.favorite == b.favorite
