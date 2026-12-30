@@ -122,7 +122,8 @@ impl Hud {
         if network.1 == PINK {
             return network;
         }
-        if let Some(s) = self.pressure() {
+        // Match the Performance verdict without formatting its advice on every draw.
+        if let Some(s) = self.gpu_wait_warning().or_else(|| self.pressure()) {
             return (s, PINK);
         }
         network

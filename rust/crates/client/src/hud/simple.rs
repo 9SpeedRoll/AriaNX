@@ -129,7 +129,7 @@ impl Hud {
         }
     }
 
-    fn gpu_wait_warning(&self) -> Option<&'static str> {
+    pub(super) fn gpu_wait_warning(&self) -> Option<&'static str> {
         match self.gpu_recent?.wait_us {
             HIGH_GPU_WAIT_US.. => Some("High GPU wait"),
             ELEVATED_GPU_WAIT_US.. => Some("Elevated GPU wait"),
@@ -613,16 +613,23 @@ mod tests {
         for wait in [8_333, 11_500, 16_667, 24_999] {
             hud.gpu_recent = sampled(wait, 900);
             assert_eq!(hud.verdict().title, "Elevated GPU wait");
+            assert_eq!(hud.status(), (hud.verdict().title, PINK));
+            assert!(hud.compact_lines()[0].contains("Elevated GPU wait"));
             assert!(!hud.badge_reading().ok);
             assert!(hud.display_slow());
         }
         for wait in [25_000, 32_000] {
             hud.gpu_recent = sampled(wait, 900);
             assert_eq!(hud.verdict().title, "High GPU wait");
+            assert_eq!(hud.status(), (hud.verdict().title, PINK));
+            assert!(hud.compact_lines()[0].contains("High GPU wait"));
+            assert!(!hud.badge_reading().ok);
         }
         for reading in [sampled(8_332, 900), sampled(340, 900), None] {
             hud.gpu_recent = reading;
             assert_eq!(hud.verdict().title, "Running well now");
+            assert_eq!(hud.status(), ("Healthy", GREEN));
+            assert!(hud.badge_reading().ok);
             assert!(!hud.display_slow());
         }
     }
@@ -640,6 +647,7 @@ mod tests {
         hud.loss.observe(750, [0, 0, 200, 20, 0, 200, 20]);
         assert_eq!(hud.loss.video(), Some([0, 20, 200]));
         assert_eq!(hud.verdict().title, "Losing packets");
+        assert_eq!(hud.status(), ("Check stream: loss", PINK));
         assert!(!hud.verdict().ok);
 
         // Loss outranks the display. It never says which side is at fault.
