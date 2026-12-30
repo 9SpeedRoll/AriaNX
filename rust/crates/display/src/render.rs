@@ -381,7 +381,7 @@ impl Renderer {
             .selected()
             .filter(|_| page.scroll.is_none() && page.focused_tab().is_none())
             .filter(|&i| !page.rows[i].disabled || page.rows.iter().any(|r| !r.disabled));
-        let focus_block = focus.map(&block).filter(|b| b.start() != b.end());
+        let focus_block = focus.map(block).filter(|b| b.start() != b.end());
         if let Some(b) = &focus_block {
             let mut area: Option<Rect> = None;
             for (i, r) in page.boxes().filter(|(i, _)| b.contains(i)) {
