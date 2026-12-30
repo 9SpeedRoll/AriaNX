@@ -57,6 +57,16 @@ impl HostLibrary {
         &self.0
     }
 
+    /// Change display order without re-merging addresses or assigning a new identity.
+    pub fn move_host(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.0.len() || to >= self.0.len() || from == to {
+            return false;
+        }
+        let host = self.0.remove(from);
+        self.0.insert(to, host);
+        true
+    }
+
     /// An unauthenticated probe cannot choose a credential directory. Refuse
     /// conflicting or ambiguous identities to protect existing endpoints and pins.
     pub fn upsert(&mut self, mut host: Host) -> Option<usize> {

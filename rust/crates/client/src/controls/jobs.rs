@@ -2,13 +2,20 @@ use super::*;
 use std::{thread, time::Duration};
 
 pub(super) enum Job {
+    Segment(u8),
     Clipboard(u64, crate::pair::Cancellation),
-    Export,
+    Export(u8),
     Comparison {
         drain: bool,
         starts: Option<ComparisonStatus>,
     },
-    History(i8, std::sync::mpsc::Receiver<artemis_overlay::ResultPage>),
+    History {
+        direction: i8,
+        /// Where it was asked for. Leaving that page ends `wanted`.
+        page: Page,
+        wanted: bool,
+        rx: std::sync::mpsc::Receiver<artemis_overlay::ResultPage>,
+    },
 }
 
 pub(super) fn spawn(
@@ -42,19 +49,21 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.view.notice("Clipboard worker busy or unavailable");
     }
 
-    pub(super) fn export(&mut self) {
+    /// Extreme runs only, so unused outside display-sweep builds. Other
+    /// benchmarks go through autosave.
+    #[allow(dead_code)]
+    pub(super) fn start_export(&mut self, run: u8, segment: bool) -> bool {
         let Some(home) = self.home.clone() else {
-            return;
+            return false;
         };
         if self.worker.is_some() {
-            self.view.notice("Another operation is in progress");
-            return;
+            return false;
         }
         let Some(samples) = self.model.benchmark.frozen() else {
-            return;
+            return false;
         };
         let Some((trace, mut report)) = self.capture.frozen.clone() else {
-            return;
+            return false;
         };
         match spawn(move || {
             report.summary = trace.summarize(&samples);
@@ -62,10 +71,15 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             Ok(String::new())
         }) {
             Ok(handle) => {
-                self.worker = Some((Job::Export, handle));
-                self.view.notice("Saving benchmark...");
+                let job = if segment {
+                    Job::Segment(run)
+                } else {
+                    Job::Export(run)
+                };
+                self.worker = Some((job, handle));
+                true
             }
-            Err(_) => self.view.notice("Could not start benchmark export"),
+            Err(_) => false,
         }
     }
 
@@ -97,6 +111,19 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     pub(super) fn poll_worker(&mut self) -> Vec<Effect> {
+        if let Some((
+            Job::History {
+                direction,
+                page,
+                wanted,
+                ..
+            },
+            _,
+        )) = &mut self.worker
+        {
+            *wanted &=
+                *page == self.model.page() && (*direction == 0 || self.model.results.is_some());
+        }
         if !self
             .worker
             .as_ref()
@@ -117,9 +144,13 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 }
                 self.model.finish_clipboard(id, result)
             }
-            Job::History(direction, rx) => {
-                if self.model.page() == Page::Performance
-                    && (direction == 0 || self.model.results.is_some())
+            Job::History {
+                direction,
+                wanted,
+                rx,
+                ..
+            } => {
+                if wanted
                     && !self
                         .model
                         .active_result()
@@ -130,11 +161,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                         Err(_) => self.view.notice(if result.is_err() {
                             "Could not read benchmark files"
                         } else if direction == 0 {
-                            "No saved runs of this type yet"
+                            "No saved runs"
                         } else if direction < 0 {
                             "No older runs"
                         } else {
-                            "Already at newest run"
+                            "No newer runs"
                         }),
                     }
                 }
@@ -152,13 +183,22 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 };
                 vec![]
             }
-            Job::Export => {
-                self.model.report(Effect::SaveBenchmark, result.is_ok());
-                self.view.notice(if result.is_ok() {
-                    "Benchmark saved"
+            Job::Segment(run) => {
+                if result.is_err()
+                    && matches!(self.model.comparison_status, ComparisonStatus::ExtremeRunning { run: current, .. } if current == run)
+                {
+                    self.capture.active = None;
+                    self.model.benchmark.reset();
+                    self.model.comparison_status = ComparisonStatus::ExtremeFailed { run };
+                }
+                vec![]
+            }
+            Job::Export(run) => {
+                self.model.comparison_status = if result.is_ok() {
+                    ComparisonStatus::ExtremeSaved { run }
                 } else {
-                    "Benchmark export failed"
-                });
+                    ComparisonStatus::ExtremeFailed { run }
+                };
                 vec![]
             }
         }
@@ -178,11 +218,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         if let Some((_, handle)) = self.worker.take() {
             let _ = wait(handle, &mut pump);
         }
+        self.finish_saves(&mut pump);
         Ok(())
     }
 }
 
-fn wait(handle: JoinHandle<Result<String>>, pump: &mut impl FnMut()) -> Result<String> {
+pub(super) fn wait(handle: JoinHandle<Result<String>>, pump: &mut impl FnMut()) -> Result<String> {
     while !handle.is_finished() {
         pump();
         thread::sleep(Duration::from_millis(4));
@@ -197,5 +238,6 @@ impl<T: Transport + Clone + Send + 'static> Drop for StreamMenu<T> {
         if let Some((_, handle)) = self.worker.take() {
             let _ = handle.join();
         }
+        self.finish_saves(&mut || {});
     }
 }

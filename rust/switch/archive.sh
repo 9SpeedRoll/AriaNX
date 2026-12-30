@@ -75,6 +75,19 @@ if [[ $ARTEMIS_SWITCH_TLS == 1 ]]; then
 fi
 if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
     args+=(--features switch-media)
+    # Use the full version, before the launcher shortens the test suffix.
+    if renderer_restart_version "${ARTEMIS_VERSION:-$(tr -d '\r\n' < VERSION)}"; then
+        args+=(--features switch-renderer-restart)
+        echo "Test build: in-stream renderer restart enabled"
+    fi
+    if [[ $ARTEMIS_DISPLAY_CLOCK == 1 ]]; then
+        args+=(--features switch-display-clock)
+        echo "Switch VSync-aware swapchain enabled"
+    fi
+    if [[ ${ARTEMIS_IN_PLACE:-0} == 1 ]]; then
+        args+=(--features switch-in-place)
+        echo "Experimental in-place rendering enabled"
+    fi
     if [[ $ARTEMIS_PRIVATE_TESTS == 1 ]]; then
         args+=(--features switch-private-tests)
         echo "Private Switch test menus enabled"

@@ -25,6 +25,8 @@ pub enum Action {
     CombinationTest(usize),
     #[cfg(all(feature = "switch-usb-probe", any(test, target_os = "horizon")))]
     AriaLink,
+    #[cfg(any(test, target_os = "horizon"))]
+    Benchmarks,
     About,
     Keyboard {
         title: String,
@@ -122,6 +124,7 @@ struct Pending {
     task: JoinHandle<Result<Reply>>,
     started: std::time::Instant,
     host_check: Option<std::time::Instant>,
+    quit_check: bool,
     cancel: Cancellation,
     pairing: Option<(String, String)>,
     retry: Option<Retry>,
@@ -142,6 +145,7 @@ impl Pending {
             task,
             started: std::time::Instant::now(),
             host_check: None,
+            quit_check: false,
             cancel,
             pairing: None,
             retry: None,
@@ -175,7 +179,7 @@ pub struct Console {
     gateway: [u8; 4],
     network_profile: Option<[u8; 16]>,
     pending: Option<Pending>,
-    retiring_check: Option<JoinHandle<Result<Reply>>>,
+    retiring_check: Option<(&'static str, JoinHandle<Result<Reply>>)>,
     pairing_count: u32,
     pairing_events: std::collections::VecDeque<String>,
     // A saved row number alone can refer to a different host after deletion.
@@ -428,9 +432,13 @@ impl Console {
     }
 
     #[cfg(any(test, target_os = "horizon"))]
-    pub(crate) fn settings_sidebar(&self) -> Option<(Vec<String>, std::ops::Range<usize>)> {
-        let range = self.browser.switch_settings_tabs()?;
-        Some((self.page().tabs, range))
+    pub(crate) fn return_to_browser_tab(
+        &mut self,
+        index: usize,
+        bottom: Option<usize>,
+    ) -> Result<bool> {
+        self.browser.restore_tab_bottom(bottom);
+        self.touch(artemis_display::Action::Tab(index))
     }
 
     pub fn take_settings_tab(&mut self) -> Option<usize> {
@@ -538,14 +546,19 @@ impl Console {
         Ok(())
     }
 
-    fn start_host_check(
-        &mut self,
-        work: impl FnOnce(Cancellation) -> Result<Reply> + Send + 'static,
-    ) -> Result<()> {
+    fn check_worker_available(&mut self) -> Result<()> {
         self.reap_check();
         if self.retiring_check.is_some() {
             return Err("Previous check is still closing. Retry in a moment.".into());
         }
+        Ok(())
+    }
+
+    fn start_host_check(
+        &mut self,
+        work: impl FnOnce(Cancellation) -> Result<Reply> + Send + 'static,
+    ) -> Result<()> {
+        self.check_worker_available()?;
         self.start("Checking host...    B  Cancel", work)?;
         self.pending.as_mut().unwrap().host_check = Some(std::time::Instant::now());
         self.pair_event("PC check started".into());
@@ -556,10 +569,11 @@ impl Console {
         if self
             .retiring_check
             .as_ref()
-            .is_some_and(JoinHandle::is_finished)
+            .is_some_and(|(_, task)| task.is_finished())
         {
-            let _ = self.retiring_check.take().unwrap().join();
-            self.pair_event("PC check worker stopped".into());
+            let (label, task) = self.retiring_check.take().unwrap();
+            let _ = task.join();
+            self.pair_event(format!("{label} worker stopped"));
         }
     }
 
@@ -570,30 +584,52 @@ impl Console {
         let Some(pending) = self.pending.as_ref() else {
             return false;
         };
-        let Some(start) = pending.host_check else {
-            return false;
+        let refreshing = matches!(pending.reload, Reload::Required);
+        let (label, start) = match pending.host_check {
+            Some(start) => ("PC check", start),
+            None if refreshing => ("App refresh", pending.started),
+            None if pending.quit_check => ("Quit check", pending.started),
+            None => return false,
         };
         let elapsed = start.elapsed();
         let cancelled = pending.cancel.cancelled();
-        if !cancelled && elapsed < std::time::Duration::from_secs(20) {
+        if !cancelled
+            && (elapsed < std::time::Duration::from_secs(20)
+                || (pending.host_check.is_none()
+                    && pending
+                        .cancel
+                        .progress
+                        .read_in_budget(std::time::Instant::now())))
+        {
+            return false;
+        }
+        pending.cancel.cancel();
+        if pending.quit_check && pending.cancel.committed() {
             return false;
         }
         let pending = self.pending.take().unwrap();
-        pending.cancel.cancel();
-        self.retiring_check = Some(pending.task);
+        self.retiring_check = Some((label, pending.task));
         let result = if cancelled { "cancelled" } else { "timed out" };
         self.pair_event(format!(
-            "PC check {result} last_stage={} elapsed_ms={}",
+            "{label} {result} last_stage={} elapsed_ms={}",
             pending.cancel.progress.host_stage(),
             elapsed.as_millis()
         ));
-        if self.apps.is_none() {
+        if refreshing || pending.quit_check {
+            self.discard_apps();
+        } else if self.apps.is_none() {
             self.watched = None;
         }
         if !pending.cancel.stale_link() {
             self.message.clear();
             if !cancelled {
-                self.error("Host check timed out after 20s. Check the PC and VPN.");
+                self.error(if refreshing {
+                    "App list refresh timed out. Choose Connect to retry."
+                } else if pending.quit_check {
+                    "Quit check timed out. No quit sent. Choose Connect to retry."
+                } else {
+                    "Host check timed out after 20s. Check the PC and VPN."
+                });
                 if let Some(retry) = pending.retry {
                     self.retry = Some(retry);
                     self.stream_error = Some(std::mem::take(&mut self.message));
@@ -928,7 +964,11 @@ impl Console {
             // Back still belongs to the current tab or confirmation.
             "Loading applications..."
         } else {
-            self.art.clear();
+            if matches!(reload, Reload::Required) {
+                self.art.pause();
+            } else {
+                self.art.clear();
+            }
             "Loading applications...    B  Cancel"
         };
         let target = self.library.target(index)?;
@@ -949,16 +989,28 @@ impl Console {
         Ok(())
     }
 
-    /// After launching or quitting, stale session metadata is no longer safe
-    /// for a new command. Failed refresh leaves the saved host selected.
+    /// Keep the grid visible after playback. A required refresh blocks app
+    /// commands until the host supplies a fresh list, unlike a manual refresh.
     pub fn refresh(&mut self) -> Result<()> {
         if self.stream_error.is_none() && !self.stale() && self.apps.is_some() {
             let index = self.browser.host_index();
-            self.browser.saved(index);
-            self.apps = None;
-            self.load_apps(index)?;
+            if let Err(error) = self
+                .check_worker_available()
+                .and_then(|()| self.request_apps(index, Reload::Required))
+            {
+                self.discard_apps();
+                return Err(error);
+            }
         }
         Ok(())
+    }
+
+    fn discard_apps(&mut self) {
+        self.browser.saved(self.browser.host_index());
+        self.art.clear();
+        self.apps = None;
+        self.watched = None;
+        self.relaunch = None;
     }
 
     fn quit(&mut self, index: usize, app_id: i32) -> Result<()> {
@@ -976,7 +1028,12 @@ impl Console {
         if self.stale() || self.apps.is_none() || app_id <= 0 {
             return Err("No stream to quit".into());
         }
-        self.checked_quit(self.browser.host_index(), app_id, uuid)
+        let result = self.checked_quit(self.browser.host_index(), app_id, uuid);
+        // A changed app may already have started a required refresh.
+        if result.is_err() && self.pending.is_none() {
+            self.discard_apps();
+        }
+        result
     }
 
     fn checked_quit(&mut self, index: usize, app_id: i32, uuid: String) -> Result<()> {
@@ -986,7 +1043,8 @@ impl Console {
             return Err("Running app changed. Check Applications.".into());
         };
         let target = self.library.target(index)?;
-        self.start("Checking the running app and quitting...", move |cancel| {
+        self.check_worker_available()?;
+        self.start("Checking the running app...    B  Cancel", move |cancel| {
             // Cancel requests have no app ID. Recheck over the pinned channel
             // immediately before sending, not just against the cached model.
             let result = target.connect_cancellable(&cancel).and_then(|mut host| {
@@ -997,11 +1055,14 @@ impl Console {
                 // Confirm the unique title and app UUID, then read the running
                 // session once more before issuing the unqualified /cancel.
                 host.revalidate_launch(app_id, Some(&app), None, &cancel)?;
-                cancel.check()?;
+                cancel.commit_quit()?;
                 host.cancel()
             });
             Ok(Reply::Quit(result))
-        })
+        })?;
+        self.pending.as_mut().unwrap().quit_check = true;
+        self.art.pause();
+        Ok(())
     }
 
     pub fn error(&mut self, err: &str) {
@@ -1077,6 +1138,11 @@ impl Console {
             return false;
         };
         if !worker.task.is_finished() {
+            if worker.quit_check && worker.cancel.committed() && self.message.contains("B  Cancel")
+            {
+                self.message = "Quitting application...".into();
+                return true;
+            }
             if worker.pairing.is_some()
                 && worker.started.elapsed() >= std::time::Duration::from_secs(120)
                 && worker.cancel.cancel()
@@ -1160,9 +1226,7 @@ impl Console {
             self.shortcut = None;
             if !matches!(pending.reload, Reload::Other) {
                 // Do not accept launch/quit from an obsolete list after a failed refresh.
-                self.browser.saved(self.browser.host_index());
-                self.art.clear();
-                self.apps = None;
+                self.discard_apps();
             }
         }
         // A quit that reached the server cannot be undone by pressing B.
@@ -1324,12 +1388,7 @@ impl Console {
             Reply::Quit(result) => {
                 // A failed /cancel may mean the host already deleted the app.
                 // Retain search and focus only when a new list arrives.
-                let index = self.browser.host_index();
-                if let Err(e) = self.request_apps(index, Reload::Required) {
-                    self.browser.saved(index);
-                    self.apps = None;
-                    return Err(e);
-                }
+                self.refresh()?;
                 if let Some(pending) = &mut self.pending {
                     pending.notice = result.err().map(|e| e.to_string());
                 }
@@ -1492,6 +1551,8 @@ impl Console {
         if self.pending.is_none() && self.shortcut.is_none() && self.stream_error.is_none() {
             let mesh = artemis_ui::Page::available(self.library.mesh.capabilities())
                 .any(|p| p == artemis_ui::Page::Mesh);
+            self.browser
+                .show_benchmarks(cfg!(any(test, target_os = "horizon")));
             self.browser.prepare_switch_with_options(
                 model(&self.library, self.apps.as_deref(), self.wol.as_ref()),
                 mesh,
@@ -1531,6 +1592,7 @@ impl Console {
             }
         }
         let mut page = self.page();
+        // Do not start artwork requests through the pre-stream connection.
         if self.stream_error.is_some() {
             return page;
         }
@@ -1541,8 +1603,16 @@ impl Console {
             let rows = self
                 .browser
                 .grid_apps(model(&self.library, Some(apps), self.wol.as_ref()));
-            self.art
-                .populate(&mut page, &host.credential_id(), &apps.host, rows);
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|p| matches!(p.reload, Reload::Required) || p.quit_check)
+            {
+                self.art.show_cached(&mut page, &host.credential_id(), rows);
+            } else {
+                self.art
+                    .populate(&mut page, &host.credential_id(), &apps.host, rows);
+            }
         } else if self.browser.page() == artemis_host_ui::Page::Favorites {
             self.art.favorites(&mut page, &self.library.hosts);
         } else {
@@ -1778,6 +1848,12 @@ impl Console {
     fn dispatch(&mut self, effect: Effect) -> Result<bool> {
         match effect {
             Effect::About => self.action = Some(Action::About),
+            Effect::Benchmarks => {
+                #[cfg(any(test, target_os = "horizon"))]
+                {
+                    self.action = Some(Action::Benchmarks);
+                }
+            }
             Effect::AriaLink => {
                 #[cfg(all(feature = "switch-usb-probe", any(test, target_os = "horizon")))]
                 {
@@ -1914,6 +1990,10 @@ impl Console {
                     }
                 }
             }
+            Effect::MoveHost { from, to } => {
+                self.library.move_host(from, to)?;
+                self.browser.host_moved(to);
+            }
             Effect::RenameHost(i) => {
                 let name = self
                     .library
@@ -1969,7 +2049,7 @@ impl Console {
             }
             Effect::Profile { host, action } => self.profile(host, action)?,
             Effect::Launch(request) => {
-                self.art.clear();
+                self.art.pause();
                 let apps = self.apps.as_ref().ok_or("Not connected")?;
                 let key = self.profile_key(request.host)?;
                 let profile = self
@@ -2083,7 +2163,7 @@ impl Console {
     /// Stop the network worker before libnx closes sockets. Never publish
     /// results at exit, even if the worker won the cancellation race.
     pub fn stop_worker(&mut self) {
-        if let Some(task) = self.retiring_check.take() {
+        if let Some((_, task)) = self.retiring_check.take() {
             let _ = task.join();
         }
         if let Some(scan) = self.auto_scan.take() {
@@ -2678,6 +2758,67 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_host_keeps_it_selected_and_saves_the_whole_row() {
+        use artemis_display::Action as Gesture;
+        let home = Home::new("move-host");
+        let mut ui = home.open();
+        for i in 0..9 {
+            ui.library
+                .remember(Host {
+                    hostname: "Studio".into(),
+                    address: format!("pc-{i}.local"),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        ui.library
+            .favorite(
+                0,
+                &artemis_host::App {
+                    id: 7,
+                    name: "Arcade".into(),
+                    uuid: "game".into(),
+                    server_order: 0,
+                },
+                true,
+            )
+            .unwrap();
+        let mut expected = ui.library.hosts.list().to_vec();
+        let page = ui.graphical_page();
+        assert_eq!(page.tabs[0], "Favorites");
+        let find = |label| page.rows.iter().position(|r| r.label == label).unwrap();
+        let up = find("Move host up");
+        let down = find("Move host down");
+        assert!(page.rows[up].disabled && !page.rows[down].disabled);
+        let tap = page.hit_test(500, 140 + down * 75).unwrap();
+        assert_eq!(tap, Gesture::Activate(down));
+        for i in 1..expected.len() {
+            ui.touch(tap).unwrap();
+            expected.swap(i - 1, i);
+            let page = ui.graphical_page();
+            assert_eq!((ui.host_index(), page.tab, page.selected), (i, i + 1, down));
+            assert_eq!(ui.library.hosts.list(), expected);
+            assert_eq!(page.tabs[0], "Favorites");
+            assert_eq!(page.tabs[10], "Add host");
+        }
+        let mut page = ui.graphical_page();
+        assert!(page.rows[down].disabled && !page.rows[up].disabled);
+        assert_eq!(page.hit_test(120, 560), Some(Gesture::Tab(9)));
+        assert_eq!(page.hit_test(500, 140 + down * 75), None);
+        ui.graphical_input(A, &mut page).unwrap();
+        assert_eq!(ui.host_index(), 8);
+        ui.touch(Gesture::Focus(up)).unwrap();
+        ui.graphical_input(A, &mut ui.page()).unwrap();
+        expected.swap(8, 7);
+        assert_eq!(ui.host_index(), 7);
+        assert_eq!(
+            ui.graphical_page().hit_test(120, 490),
+            Some(Gesture::Tab(8))
+        );
+        assert_eq!(home.open().library.hosts.list(), expected);
+    }
+
+    #[test]
     fn graphical_controller_reaches_settings_and_yields_to_busy_cancellation() {
         let home = Home::new("sidebar");
         let mut ui = home.open();
@@ -2968,6 +3109,126 @@ mod tests {
     }
 
     #[test]
+    fn stalled_app_refresh_releases_the_browser_before_the_worker_returns() {
+        let home = Home::new("app-refresh-deadline");
+        for back in [false, true] {
+            let mut ui = home.open();
+            ui.browser.connected(0);
+            let (tx, rx) = std::sync::mpsc::channel();
+            ui.start("Loading applications...", move |_| {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+                Err("Late reply".into())
+            })
+            .unwrap();
+            let pending = ui.pending.as_mut().unwrap();
+            pending.reload = Reload::Required;
+            if back {
+                ui.touch(artemis_display::Action::Back).unwrap();
+            } else {
+                pending.started -= Duration::from_secs(21);
+            }
+            assert!(ui.poll());
+            assert!(ui.pending.is_none());
+            assert_eq!(ui.browser.page(), artemis_host_ui::Page::Hosts);
+            assert_eq!(ui.message.contains("timed out"), !back);
+            tx.send(()).unwrap();
+            ui.stop_worker();
+            assert!(!ui.poll());
+            assert!(!ui.message.contains("Late reply"));
+            assert!(ui
+                .pairing_events()
+                .any(|event| event.contains("App refresh")));
+        }
+    }
+
+    #[test]
+    fn slow_vpn_reads_have_time_to_fall_back_but_back_still_works() {
+        use crate::control::{Interruptible, Transport};
+        struct Timeout;
+        impl Transport for Timeout {
+            fn send(&self, _: &str, _: &artemis_host::Request) -> Result<Vec<u8>> {
+                Err("timeout".into())
+            }
+        }
+        for https in [false, true] {
+            let request = artemis_host::Request::server_info(https, artemis_host::Route::Direct);
+            for resolved in [false, true] {
+                let token = Cancellation::default();
+                let transport = Interruptible(&Timeout, &token);
+                if resolved {
+                    let _ = transport.send_resolved(
+                        "https://pc:47984/serverinfo",
+                        &request,
+                        "100.64.1.2".parse().unwrap(),
+                        None,
+                    );
+                } else {
+                    let _ = transport.send("http://100.64.1.2:47989/serverinfo", &request);
+                }
+                assert!(token
+                    .progress
+                    .read_in_budget(Instant::now() + Duration::from_secs(21)));
+            }
+        }
+        let home = Home::new("vpn-budget");
+        let mut ui = home.open();
+        let (tx, rx) = std::sync::mpsc::channel();
+        ui.start("", move |_| {
+            let _ = rx.recv_timeout(Duration::from_secs(3));
+            Err("late".into())
+        })
+        .unwrap();
+        let pending = ui.pending.as_mut().unwrap();
+        pending.reload = Reload::Required;
+        pending.started -= Duration::from_secs(21);
+        let cancel = pending.cancel.clone();
+        let request = artemis_host::Request::app_list(artemis_host::Route::NetBird);
+        let _ = Interruptible(&Timeout, &cancel).send("", &request);
+        assert!(cancel
+            .progress
+            .read_in_budget(Instant::now() + Duration::from_secs(21)));
+        assert!(!cancel
+            .progress
+            .read_in_budget(Instant::now() + Duration::from_secs(26)));
+        assert!(!ui.poll());
+        ui.input(B).unwrap();
+        assert!(ui.poll() && ui.pending.is_none());
+        tx.send(()).unwrap();
+    }
+
+    #[test]
+    fn quit_deadline_can_only_retire_before_the_command_is_committed() {
+        let home = Home::new("quit-deadline");
+        for committed in [false, true] {
+            let mut ui = home.open();
+            let (tx, rx) = std::sync::mpsc::channel();
+            ui.start("", move |_| {
+                let _ = rx.recv_timeout(Duration::from_secs(3));
+                Ok(Reply::Quit(Ok(())))
+            })
+            .unwrap();
+            let pending = ui.pending.as_mut().unwrap();
+            pending.quit_check = true;
+            pending.started -= Duration::from_secs(21);
+            let cancel = pending.cancel.clone();
+            if committed {
+                cancel.commit_quit().unwrap();
+                ui.input(B).unwrap();
+            }
+            assert_eq!(ui.retire_check(), !committed);
+            assert_eq!(ui.pending.is_some(), committed);
+            if !committed {
+                assert!(cancel.commit_quit().is_err());
+                assert!(ui.message.contains("No quit sent"));
+            }
+            tx.send(()).unwrap();
+            if committed {
+                wait(&mut ui);
+            }
+        }
+    }
+
+    #[test]
     fn cancellation_discards_results_and_drop_joins_worker() {
         let home = Home::new("cancel");
         let mut ui = home.open();
@@ -3229,6 +3490,63 @@ mod tests {
         assert!(ui.pending.is_none());
     }
 
+    fn exercise_stream_return(ui: &mut Console) {
+        use artemis_display::Action as Tap;
+        let key = ui.library.hosts.list()[0].credential_id();
+        let app = &ui.apps.as_ref().unwrap().apps[0];
+        let mut cache = artemis_display::box_art::Cache::new(ui.library.home());
+        let png = include_bytes!("../../../../resources/img/moonlight_96.png");
+        assert!(cache
+            .load(&key, app, |_| Ok::<_, ()>(png.to_vec()))
+            .art
+            .is_some());
+        ui.graphical_page();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !ui.poll_art() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        }
+        let before = ui.graphical_page();
+        let pixels = before.rows[before.selected].art.as_ref().unwrap().pixels();
+        assert_eq!(ui.browser.query(), "Desk");
+        assert_eq!(before.rows[before.selected].label, "Desktop");
+        ui.input(A).unwrap();
+        ui.input(A).unwrap();
+        assert!(matches!(ui.take_action(), Some(Action::Launch { .. })));
+
+        // The first browser draw after playback can precede the host's reply.
+        ui.refresh().unwrap();
+        let loading = ui.graphical_page();
+        assert_eq!(loading.tabs, before.tabs);
+        assert!(loading.layout == artemis_display::Layout::Grid);
+        assert_eq!(loading.selected, before.selected);
+        assert_eq!(loading.rows[loading.selected].label, "Desktop");
+        assert!(!loading.rows[loading.selected].running);
+        assert!(std::ptr::eq(
+            pixels,
+            loading.rows[loading.selected]
+                .art
+                .as_ref()
+                .unwrap()
+                .pixels()
+        ));
+        assert!(!ui.poll_art());
+        assert!(loading.footer.contains("Loading applications"));
+        assert!(!ui.art.pending());
+        ui.touch(Tap::Activate(loading.selected)).unwrap();
+        ui.input(A).unwrap();
+        ui.input(MINUS).unwrap();
+        assert!(ui.page().confirmation.is_none() && ui.take_action().is_none());
+
+        wait(ui);
+        assert_eq!(ui.browser.query(), "Desk");
+        let fresh = ui.page();
+        assert_eq!(fresh.tabs, before.tabs);
+        assert_eq!(fresh.selected, before.selected);
+        assert!(fresh.rows[fresh.selected].running);
+        assert!(ui.take_action().is_none());
+    }
+
     // The loopback server expects one new pinned snapshot per dismissal,
     // irrespective of the arrival order of any pre-failure app reply.
     fn exercise_stream_error(ui: &mut Console) {
@@ -3433,7 +3751,7 @@ mod tests {
             respond(accept(&http), "serverinfo", &info);
             respond(tls(), "serverinfo", &info);
             let apps = r#"<root status_code="200"><App><ID>7</ID><AppTitle>Desktop</AppTitle></App></root>"#;
-            for (round, game) in [7, 7, 7, 7, 7, 7, 7, 8, 8, 7, 7, 7, 7, 0, 0, 0, 0]
+            for (round, game) in [7, 7, 7, 7, 7, 7, 7, 8, 8, 7, 7, 7, 7, 0, 7, 0, 0, 0]
                 .into_iter()
                 .enumerate()
             {
@@ -3480,6 +3798,7 @@ mod tests {
                     _ => respond(tls(), "applist", apps),
                 }
             }
+            http
         });
         let initial = ui.library.hosts.list()[0].clone();
         ui.network([127, 0, 0, 1], [255, 0, 0, 0]);
@@ -3671,13 +3990,77 @@ mod tests {
         ui.input(MINUS).unwrap();
         ui.input(A).unwrap();
         wait(&mut ui);
+        exercise_stream_return(&mut ui);
         exercise_stream_error(&mut ui);
-        server.join().unwrap();
+        let silent_host = server.join().unwrap();
         assert!(ui.render().contains("Desktop"));
         assert!(!ui.render().contains("Resume"));
-        // Reusing the same list index for another user cannot publish the
-        // first user's apps, web config or launch request.
         let live = ui.apps.as_ref().unwrap();
+        let copy = || {
+            Box::new(Applications {
+                host: live.host.clone(),
+                apps: live.apps.clone(),
+                identity: live.identity.clone(),
+            })
+        };
+        // A previous cancelled check may still be unwinding after playback.
+        {
+            let mut cached = home.open();
+            cached.apply(Reply::Apps(0, copy())).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            cached.retiring_check = Some((
+                "PC check",
+                thread::spawn(move || {
+                    let _ = rx.recv_timeout(Duration::from_secs(3));
+                    Err("late".into())
+                }),
+            ));
+            assert!(cached
+                .quit_after_stream(live.apps[0].id, String::new())
+                .is_err());
+            tx.send(()).unwrap();
+            assert!(cached.apps.is_none() && cached.watched.is_none());
+        }
+        // A stalled quit preflight must be cancellable before /cancel.
+        for back in [false, true] {
+            let mut cached = home.open();
+            cached.apply(Reply::Apps(0, copy())).unwrap();
+            cached
+                .quit_after_stream(live.apps[0].id, String::new())
+                .unwrap();
+            let _socket = accept(&silent_host);
+            assert!(cached.message.contains("B  Cancel"));
+            let page = cached.graphical_page();
+            assert_eq!(page.footer, "B  Cancel       Checking the running app...");
+            if back {
+                cached.input(B).unwrap();
+            } else {
+                cached.pending.as_mut().unwrap().started -= Duration::from_secs(21);
+            }
+            assert!(cached.poll());
+            assert!(cached.apps.is_none() && cached.pending.is_none());
+            assert_eq!(cached.message.contains("No quit sent"), !back);
+        }
+        // Accept the connection but never answer the post-stream request.
+        for back in [false, true] {
+            let mut cached = home.open();
+            cached.apply(Reply::Apps(0, copy())).unwrap();
+            cached.refresh().unwrap();
+            let _socket = accept(&silent_host);
+            assert_eq!(cached.graphical_page().tabs[0], "Applications");
+            if back {
+                cached.input(B).unwrap();
+            } else {
+                cached.pending.as_mut().unwrap().started -= Duration::from_secs(21);
+            }
+            assert!(cached.poll());
+            assert_eq!(cached.message.contains("timed out"), !back);
+            assert!(cached.apps.is_none() && cached.watched.is_none() && cached.pending.is_none());
+            let page = cached.graphical_page();
+            assert_eq!(cached.browser.page(), artemis_host_ui::Page::HostOptions);
+            assert_eq!(page.rows[0].label, "Connect");
+        }
+        drop(silent_host);
         exercise_authenticated_profile(live);
         // Simulate a cached grid while a refresh result is waiting in the
         // worker. Confirmation must never retarget a new or disappeared app.
@@ -3690,13 +4073,6 @@ mod tests {
             "network",
         ] {
             let mut cached = home.open();
-            let copy = || {
-                Box::new(Applications {
-                    host: live.host.clone(),
-                    apps: live.apps.clone(),
-                    identity: live.identity.clone(),
-                })
-            };
             cached.watched = Some((0, cached.library.target(0).unwrap()));
             cached.apply(Reply::Apps(0, copy())).unwrap();
             let mut fresh = copy();
@@ -3757,19 +4133,12 @@ mod tests {
                 assert!(!cached.render().contains("Desktop"));
             }
         }
+        // Reusing the same list index for another user cannot publish the
+        // first user's apps, web config or launch request.
         for link_change in [true, false] {
             let mut stale = home.open();
             stale.watched = Some((0, stale.library.target(0).unwrap()));
-            stale
-                .apply(Reply::Apps(
-                    0,
-                    Box::new(Applications {
-                        host: live.host.clone(),
-                        apps: live.apps.clone(),
-                        identity: live.identity.clone(),
-                    }),
-                ))
-                .unwrap();
+            stale.apply(Reply::Apps(0, copy())).unwrap();
             if link_change {
                 stale.network([10, 0, 0, 5], [255, 255, 255, 0]);
                 stale.touch(artemis_display::Action::Activate(0)).unwrap();

@@ -1,9 +1,15 @@
 use super::*;
+mod autosave;
 #[cfg(not(target_os = "horizon"))]
 mod benchmark_fixture;
 mod display_sweep;
+mod held;
 #[cfg(not(target_os = "horizon"))]
 mod previews;
+#[cfg(not(target_os = "horizon"))]
+mod results;
+#[cfg(not(target_os = "horizon"))]
+mod scroll;
 use crate::control::Endpoint;
 use artemis_input::{self as input, Button::*};
 use artemis_pad::{Pads, Peripherals, Sample};
@@ -108,7 +114,11 @@ struct Rig {
     now: u64,
 }
 impl Rig {
-    fn new(mut s: Settings) -> Self {
+    fn new(s: Settings) -> Self {
+        let profile = s.stream.clone();
+        Self::with_profile(s, profile)
+    }
+    fn with_profile(mut s: Settings, profile: Profile) -> Self {
         if s.global.app_locale == "auto" {
             s.global.app_locale = "en-US".into();
         }
@@ -116,12 +126,12 @@ impl Rig {
         let client = Endpoint::direct("test.invalid".parse().unwrap())
             .connect(host.clone())
             .unwrap();
-        let menu = StreamMenu::new(&s, &s.stream, &client);
+        let menu = StreamMenu::new(&s, &profile, &client);
         let pad = Device::default();
         Self {
             host,
             menu,
-            input: PlayingInput::new(Pads::new(pad.clone()), &s, &s.stream),
+            input: PlayingInput::new(Pads::new(pad.clone()), &s, &profile),
             pad,
             sink: Sink::default(),
             now: 0,
@@ -152,10 +162,14 @@ impl Rig {
         self.menu
             .apply(effects, &mut self.input, &self.sink, self.now);
     }
+    fn benchmark(&mut self) {
+        self.menu.model.select_tab(Page::Performance);
+        self.activate(Action::Open(Page::Benchmark));
+    }
     fn wait_job(&mut self) {
         for _ in 0..500 {
             self.frame([]);
-            if self.menu.worker.is_none() {
+            if self.menu.worker.is_none() && self.menu.saves.idle() {
                 return;
             }
             thread::sleep(Duration::from_millis(2));
@@ -384,6 +398,7 @@ fn live_touch_gesture_and_pinch_use_playing_input_view() {
     assert_eq!(r.menu.live().zoom.zoom, 2.);
     r.press(Rb);
     r.press(Rb);
+    r.press(Down);
     r.press(A);
     assert_eq!(r.input.transform.zoom, 2.);
     assert_eq!(r.input.transform.rotation as u16, 90);
@@ -404,6 +419,7 @@ fn restore_rotation_before_first_frame_and_preserve_zoom() {
     r.open();
     r.press(Rb);
     r.press(Rb);
+    r.press(Down);
     r.press(A);
     assert_eq!(r.input.transform.rotation, Rotation::Deg0);
     assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Rotate]);
@@ -1046,14 +1062,13 @@ fn overlay_slider_drag_is_live_and_cannot_toggle_another_row() {
     assert_eq!(r.menu.live().profile.volume, 250);
 
     r.press(Rb);
-    r.activate(Action::Open(Page::MouseOptions));
     r.contact(&[(4, 72, 172)]);
     r.contact(&[(4, 291, 172)]);
     assert_eq!(r.menu.live().profile.mouse_speed_multiplier, 50);
     r.contact(&[(4, 510, 243)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.mouse_speed_multiplier, 100);
-    assert_eq!(r.menu.model.page(), Page::MouseOptions);
+    assert_eq!(r.menu.model.page(), Page::Options);
 }
 
 #[test]
@@ -1085,25 +1100,22 @@ fn overlay_coasts_on_empty_samples_and_stops_without_editing() {
 #[test]
 fn scrolled_overlay_drag_keeps_the_original_track_in_view() {
     let mut r = Rig::new(Settings::default());
+    r.menu.model.caps.switch_system_buttons = true;
     r.open();
     r.press(Rb);
-    r.activate(Action::Open(Page::MouseOptions));
+    r.activate(Action::Open(Page::Controllers));
     r.press(Up); // Wrap to the last row, scrolling the sliders upwards.
-    assert_eq!(r.menu.model.focused(), Some(Action::InvertScroll));
     let before = r.menu.page().unwrap().visible_rows();
     assert!(before.start > 0);
-    r.contact(&[(1, 72, 172)]);
-    r.contact(&[(1, 291, 172)]);
-    assert_eq!(r.menu.live().profile.mouse_wheel_percent, 50);
+    r.contact(&[(1, 72, 243)]);
+    r.contact(&[(1, 291, 243)]);
+    assert_eq!(r.menu.live().profile.rumble_force, 0.5);
     assert_eq!(r.menu.page().unwrap().visible_rows(), before);
-    r.contact(&[(1, 510, 314)]); // Leaving the track keeps the same slider.
-    assert_eq!(r.menu.live().profile.mouse_wheel_percent, 100);
+    r.contact(&[(1, 510, 385)]); // Leaving the track keeps the same slider.
+    assert_eq!(r.menu.live().profile.rumble_force, 1.);
     r.contact(&[]);
-    assert_eq!(r.menu.model.focused(), Some(Action::MouseWheelSpeed));
-    assert_eq!(
-        r.menu.changes().collect::<Vec<_>>(),
-        [Action::MouseWheelSpeed]
-    );
+    assert_eq!(r.menu.model.focused(), Some(Action::Rumble));
+    assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Rumble]);
 }
 
 #[test]
@@ -1120,14 +1132,11 @@ fn interrupted_overlay_drag_ignores_other_fingers_until_release() {
         assert_eq!(r.menu.model.page(), Page::Quick);
         assert_eq!(r.menu.live().profile.volume, 50);
     }
-    // The last row (More) is reachable with one swipe, then a tap.
-    r.contact(&[(3, 291, 598)]);
-    r.contact(&[(3, 291, 215)]);
-    r.contact(&[]);
-    assert_eq!(r.menu.page().unwrap().visible_rows(), 2..9);
+    // All seven rows fit, so the last one needs only a tap.
+    assert_eq!(r.menu.page().unwrap().visible_rows(), 0..7);
     r.contact(&[(4, 291, 598)]);
     r.contact(&[]);
-    assert_eq!(r.menu.model.page(), Page::More);
+    assert_eq!(r.menu.model.page(), Page::ConfirmQuit);
 }
 
 #[test]
@@ -1152,12 +1161,14 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
     assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Volume]);
     r.press(Rb);
     r.press(Rb);
+    r.press(Down);
     r.press(A);
     assert_eq!(r.input.transform.rotation as u16, 90);
-    r.contact(&[(2, 72, 385)]);
-    r.contact(&[(2, 291, 385)]);
+    r.activate(Action::Open(Page::ZoomOptions));
+    r.contact(&[(2, 72, 172)]);
+    r.contact(&[(2, 291, 172)]);
     assert_eq!(r.menu.live().zoom.zoom, 2.5);
-    r.contact(&[(2, 510, 598)]); // Releasing over Reset must not reset zoom.
+    r.contact(&[(2, 510, 456)]); // Releasing over Reset must not reset zoom.
     r.contact(&[]);
     assert_eq!(r.menu.live().zoom.zoom, 4.);
     assert_ne!(r.menu.live().profile.volume, s.stream.volume);
@@ -1167,13 +1178,14 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
 fn negotiated_commands_replace_the_browser_order_and_revoke_old_grants() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    r.activate(Action::Open(Page::More));
+    r.activate(Action::Open(Page::Shortcuts));
+    r.activate(Action::Open(Page::Commands));
     let restart = |r: &Rig| {
         r.menu
             .model
             .rows()
             .into_iter()
-            .find(|row| row.title == "Restart server")
+            .find(|row| row.title.contains("estart"))
             .map(|row| row.action)
     };
     let stale = restart(&r).unwrap();
@@ -1190,6 +1202,7 @@ fn negotiated_commands_replace_the_browser_order_and_revoke_old_grants() {
     );
     assert_eq!(r.menu.host.info(), &fresh);
     assert!(!r.menu.host.info().can_write_clipboard());
+    r.activate(Action::Open(Page::Commands));
     let current = restart(&r).unwrap();
     r.activate(current);
     assert_eq!(*r.sink.commands.borrow(), [0]);
@@ -1206,7 +1219,7 @@ fn negotiated_commands_replace_the_browser_order_and_revoke_old_grants() {
 
     fresh.permission = Some(0);
     r.menu.install_negotiated_info(&fresh);
-    assert_eq!(r.menu.model.page(), Page::More);
+    assert_eq!(r.menu.model.page(), Page::Shortcuts);
     assert!(restart(&r).is_none());
     r.activate(current);
     assert_eq!(*r.sink.commands.borrow(), [0]);
@@ -1304,9 +1317,7 @@ fn automatic_recovery_keeps_tab_and_disabled_pointer_memory_only() {
     s.stream.pointer_mode = AbsoluteSwapped;
     let mut r = Rig::new(s.clone());
     r.open();
-    r.activate(Action::Open(Page::More));
-    r.activate(Action::Touch);
-    r.activate(Action::Back);
+    r.activate(Action::Pointer);
     assert_eq!(r.menu.live().profile.pointer_mode, Disabled);
     r.frame([]);
     r.press(Rb);
@@ -1327,11 +1338,222 @@ fn automatic_recovery_keeps_tab_and_disabled_pointer_memory_only() {
     r.activate(Action::Open(Page::Clipboard));
     assert_eq!(r.menu.model.page(), Page::Options);
     r.press(Lb);
-    r.activate(Action::Open(Page::More));
-    r.activate(Action::Touch);
-    r.activate(Action::Back);
+    for _ in 0..3 {
+        r.activate(Action::Pointer);
+    }
     assert_eq!(r.menu.live().profile.pointer_mode, AbsoluteSwapped);
     assert!(r.host.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn in_place_is_session_only_and_independent_of_pacing() {
+    for performance in [true, false] {
+        let mut s = Settings::default();
+        s.global.show_performance_tab = performance;
+        s.stream.fps = 30;
+        let mut r = Rig::new(s);
+        assert_eq!(r.menu.model.in_place, None);
+        r.menu.offer_in_place();
+        r.menu.in_place_writes(42);
+        r.open();
+        r.menu.model.select_tab(if performance {
+            Page::Performance
+        } else {
+            Page::Options
+        });
+        assert!(r
+            .menu
+            .model
+            .rows()
+            .iter()
+            .any(|row| row.action == Action::InPlace && row.detail.contains("42 writes")));
+        r.activate(Action::InPlace);
+        assert_eq!(r.menu.model.in_place, Some(false));
+        r.activate(Action::LowLatency);
+        r.activate(Action::InPlace);
+        assert_eq!(r.menu.model.in_place, Some(true));
+    }
+}
+
+#[test]
+fn motion_spacing_requires_explicit_test_opt_in_even_without_vsync() {
+    for performance in [true, false] {
+        for fps in [30, 60] {
+            let mut s = Settings::default();
+            s.global.show_performance_tab = performance;
+            s.stream.fps = fps;
+            s.stream
+                .set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
+            let mut r = Rig::new(s);
+            assert!(!r.menu.motion_spacing());
+            r.menu.offer_display_clock(
+                artemis_settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING,
+            );
+            assert_eq!(r.menu.live().display_clock, Some(true));
+            assert!(!r.menu.motion_spacing());
+            r.open();
+            r.menu.model.select_tab(if performance {
+                Page::Performance
+            } else {
+                Page::Options
+            });
+            let rows = r.menu.model.rows();
+            assert!(rows.iter().any(
+                |row| row.action == Action::DisplayClock && row.title == "VSync-aligned pacing"
+            ));
+            assert!(!rows.iter().any(|row| matches!(
+                row.title.as_str(),
+                "Even frame spacing" | "Frame interval smoothing"
+            )));
+            r.activate(Action::DisplayClock);
+            assert_eq!(r.menu.live().display_clock, Some(false));
+            assert!(!r.menu.motion_spacing());
+            r.menu.enable_spacing_fallback();
+            assert_eq!(r.menu.motion_spacing(), fps == 60);
+            r.activate(Action::LowLatency);
+            assert!(!r.menu.motion_spacing());
+        }
+    }
+}
+
+#[test]
+fn renderer_restart_is_only_offered_in_test_video_sessions() {
+    for performance in [true, false] {
+        let mut settings = Settings::default();
+        settings.global.show_performance_tab = performance;
+        let mut r = Rig::new(settings);
+        r.open();
+        r.menu.model.select_tab(if performance {
+            Page::Performance
+        } else {
+            Page::Options
+        });
+        let offered = |r: &Rig| {
+            r.menu
+                .model
+                .rows()
+                .iter()
+                .any(|row| row.title == "Restart renderer")
+        };
+        assert!(!offered(&r));
+        #[cfg(feature = "switch-renderer-restart")]
+        {
+            r.menu.offer_frame_recovery();
+            assert!(offered(&r));
+            r.menu.model.comparison_status = artemis_overlay::ComparisonStatus::DrainSaving;
+            assert!(!offered(&r));
+            r.activate(Action::RestartRenderer);
+            assert!(r.menu.take_renderer_request(true).is_none());
+        }
+    }
+}
+
+#[test]
+fn frame_recovery_preserves_manual_benchmark_and_marks_same_size_reopen() {
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    let mut r = Rig::new(settings);
+    let size = Size::new(1280, 720);
+    r.menu.offer_frame_recovery();
+    r.menu.renderer_opened(true, false, size, size);
+    r.open();
+    r.benchmark();
+    r.activate(Action::StartBenchmark);
+    assert_eq!(r.menu.trace_pump(), Some(true));
+    r.menu.model.back();
+    #[cfg(feature = "switch-renderer-restart")]
+    {
+        r.activate(Action::RestartRenderer);
+        assert!(!r.menu.visible());
+        assert!(r.menu.passive_recording());
+        assert_eq!(r.menu.take_renderer_request(false), None);
+        assert_eq!(
+            r.menu.take_renderer_request(true),
+            Some(Action::RestartRenderer)
+        );
+        assert!(r.menu.take_renderer_request(true).is_none());
+        r.menu.model.show(Page::Quick);
+        r.menu.model.select_tab(Page::Performance);
+    }
+    for frame in [12, 13] {
+        let action = Action::SkipNextFrame;
+        let label = "skip";
+        r.activate(action);
+        assert!(r.menu.visible() && r.menu.passive_recording());
+        assert_eq!(r.menu.model.focused(), Some(action));
+        assert_eq!(r.menu.take_renderer_request(false), Some(action));
+        assert_eq!(r.menu.take_renderer_request(true), None);
+        r.menu
+            .capture_intervention(label, frame, frame as u64 * 1000);
+    }
+    r.activate(Action::SkipNextFrame);
+    r.menu.model.renderer_request.as_mut().unwrap().1 -= Duration::from_secs(1);
+    assert_eq!(r.menu.take_renderer_request(true), None);
+    for frame in 1..=2 {
+        r.menu.capture_present(
+            [frame, 0, 0, 0, frame * 50000, 0, 0, 0, 0],
+            None,
+            false,
+            None,
+            None,
+            &Default::default(),
+        );
+        if frame == 1 {
+            r.menu.renderer_opened(true, false, size, size);
+            assert_eq!(r.menu.trace_pump(), Some(false));
+        }
+    }
+    r.menu.model.show(Page::Quick);
+    r.menu.model.select_tab(Page::Performance);
+    r.activate(Action::StopBenchmark);
+    let (trace, report) = r.menu.capture.frozen.as_ref().unwrap();
+    let mut json = br#"{"test":true"#.to_vec();
+    trace.write_run(&mut json, report).unwrap();
+    json.push(b'}');
+    let data: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(
+        data["manual_interventions"],
+        serde_json::json!([["skip", 12, 12000], ["skip", 13, 13000]])
+    );
+    assert_eq!(data["auto_omissions"], serde_json::json!([]));
+    let modes = &data["presentation_modes"];
+    assert_eq!(modes[0]["display"]["renderer_id"], 1);
+    assert_eq!(modes[1]["display"]["renderer_id"], 2);
+    assert_eq!(modes[1]["first_presented"], 1);
+    assert_eq!(data["presented"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn benchmark_marks_spacing_changes_even_when_switched_back() {
+    let mut s = Settings::default();
+    s.global.show_performance_tab = true;
+    s.stream.fps = 60;
+    s.stream
+        .set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
+    let mut r = Rig::new(s);
+    r.menu.capture_queue(3, Default::default(), true, true);
+    r.menu.enable_spacing_fallback();
+    r.open();
+    r.menu.model.select_tab(Page::Performance);
+    assert!(r.menu.motion_spacing());
+    r.benchmark();
+    r.activate(Action::StartBenchmark);
+    for (enabled, changed) in [(true, false), (false, true), (true, true)] {
+        r.menu.spacing_fallback = enabled;
+        r.menu.trace_pump().unwrap();
+        let mut header = b"{\"test\":true".to_vec();
+        r.menu
+            .capture
+            .active
+            .as_ref()
+            .unwrap()
+            .write_header(&mut header, None)
+            .unwrap();
+        header.push(b'}');
+        let data: serde_json::Value = serde_json::from_slice(&header).unwrap();
+        assert_eq!(data["queue_settings"]["motion_spacing_at_start"], true);
+        assert_eq!(data["queue_settings"]["motion_spacing_changed"], changed);
+    }
 }
 
 #[test]
@@ -1344,18 +1566,15 @@ fn performance_shows_negotiated_codec_independently_of_settings() {
     r.menu.model.select_tab(Page::Performance);
     r.menu
         .observe(250, &StreamSnapshot::default(), &RuntimeMetadata::default());
+    // Readings join the menu only when asked for, below its actions.
+    assert_eq!(r.menu.page().unwrap().rows.len(), 4);
+    r.activate(Action::StatsDetail);
     assert!(r.menu.page().unwrap().rows.len() > 7);
     for codec in [None, Some("H.264"), Some("AV1"), Some("HEVC (H.265)")] {
         r.menu.set_video_codec(codec);
         let page = r.menu.page().unwrap();
-        let index = page
-            .visible_rows()
-            .find(|&i| page.rows[i].label == "Video codec")
-            .unwrap();
-        assert_eq!(
-            page.rows[index].detail,
-            codec.unwrap_or("Waiting for video")
-        );
+        let row = page.rows.iter().find(|row| row.label == "Video codec");
+        assert_eq!(row.unwrap().detail, codec.unwrap_or("Waiting for video"));
     }
 }
 
@@ -1389,7 +1608,7 @@ fn apollo_mouse_warning_follows_the_paired_clients_grants() {
 fn pointer_warnings_follow_actual_packet_type_and_keep_the_controls_usable() {
     use artemis_settings::PointerMode::*;
     use artemis_stream::PEN_TOUCH_EVENTS;
-    for (mode, _) in [
+    for (mode, state) in [
         (Absolute, "Direct mouse"),
         (AbsoluteSwapped, "Direct mouse"),
         (NaturalTrackpad, "Touchpad"),
@@ -1417,11 +1636,8 @@ fn pointer_warnings_follow_actual_packet_type_and_keep_the_controls_usable() {
                 } else {
                     ""
                 };
-                r.menu.model.select_tab(Page::Quick);
-                r.activate(Action::Open(Page::More));
-                let more = r.menu.page().unwrap();
-                let touch = more.rows.last().unwrap();
-                let state = if mode == Disabled { "Off" } else { "On" };
+                let quick = r.menu.page().unwrap();
+                let touch = &quick.rows[1];
                 assert_eq!(
                     touch.detail,
                     format!("{state}{suffix}"),
@@ -1444,34 +1660,12 @@ fn denied_pointer_preserves_translated_mode_and_touch_state() {
     let c = r.menu.catalog.clone().unwrap();
     let quick = r.menu.page().unwrap();
     assert_eq!(
-        quick.rows[2].detail,
-        format!("{} · Tactile bloqué par l’hôte", c.frontend("Touchscreen"))
-    );
-    r.activate(Action::Open(Page::More));
-    let more = r.menu.page().unwrap();
-    let idx = more.rows.len() - 1;
-    assert_eq!(
-        more.rows[idx].detail,
-        format!(
-            "{} · Tactile bloqué par l’hôte",
-            c.overlay_touch_state(true)
-        )
-    );
-    r.activate(Action::Touch);
-    assert_eq!(
-        r.menu.page().unwrap().rows[idx].detail,
-        c.overlay_touch_state(false)
-    );
-    r.activate(Action::Touch);
-    r.activate(Action::Back);
-    r.frame([]); // Release the toggle before changing tabs.
-    assert_eq!(
-        r.menu.page().unwrap().rows[2].detail,
+        quick.rows[1].detail,
         format!("{} · Tactile bloqué par l’hôte", c.frontend("Touchscreen"))
     );
     r.activate(Action::Pointer);
     assert_eq!(
-        r.menu.page().unwrap().rows[2].detail,
+        r.menu.page().unwrap().rows[1].detail,
         format!("{} · Souris bloquée par l’hôte", c.frontend("Direct mouse"))
     );
 }
@@ -1484,7 +1678,8 @@ fn default_mouse_action_opens_directly_without_a_binding() {
     r.menu.install_negotiated_info(&info);
     r.open();
     let page = r.menu.page().unwrap();
-    assert_eq!(page.rows[2].label, "Pointer mode");
+    assert_eq!(page.rows[1].label, "Touch screen");
+    assert_eq!(page.rows[4].label, "Mouse mode");
     let mouse = page
         .rows
         .iter()
@@ -1539,6 +1734,7 @@ fn negotiated_server_change_blocks_held_quit_input() {
     r.open();
     r.activate(Action::Open(Page::ConfirmQuit));
     r.press(Down);
+    r.press(Down);
     let mut info = r.menu.host.info().clone();
     info.hostname = "Fresh host".into();
     r.menu.install_negotiated_info(&info);
@@ -1564,13 +1760,14 @@ fn disconnect_cancels_clipboard_before_join() {
 fn commands_and_clipboard_use_separate_transports_and_stale_paste_is_ignored() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    r.activate(Action::Open(Page::More));
+    r.activate(Action::Open(Page::Shortcuts));
+    r.activate(Action::Open(Page::Commands));
     let a = r
         .menu
         .model
         .rows()
         .into_iter()
-        .find(|row| row.title == "Restart server")
+        .find(|row| row.title.contains("estart"))
         .unwrap()
         .action;
     r.activate(a);
@@ -1619,6 +1816,8 @@ fn opening_chord_with_accept_held_cannot_disconnect_until_neutral() {
         for _ in 0..6 {
             r.press(Down);
         }
+        r.press(accept);
+        assert_eq!(r.menu.model.page(), Page::ConfirmQuit);
         assert_eq!(r.frame([accept]), Outcome::Disconnect { quit: false });
     }
 }
@@ -1634,6 +1833,9 @@ fn disconnect_needs_a_fresh_touch_after_opening() {
     assert_eq!(r.menu.model.page(), Page::Quick);
     r.contact(&[(2, 291, 560)]);
     r.contact(&[]);
+    assert_eq!(r.menu.model.page(), Page::ConfirmQuit);
+    r.contact(&[(3, 291, 172)]);
+    r.contact(&[]);
     assert_eq!(r.frame([]), Outcome::Disconnect { quit: false });
 }
 
@@ -1645,11 +1847,11 @@ fn confirmed_quit_is_only_an_intent_even_during_shutdown() {
         for _ in 0..6 {
             r.press(Down);
         }
+        r.press(A);
+        assert_eq!(r.menu.model.page(), Page::ConfirmQuit);
         if quit {
+            r.press(Down); // Cancel
             r.press(Down); // Disconnect and end session
-            r.press(A);
-            assert_eq!(r.menu.model.page(), Page::ConfirmQuit);
-            r.press(Down);
         }
         assert_eq!(r.frame([A]), Outcome::Disconnect { quit });
         assert!(r.host.0.lock().unwrap().is_empty());
@@ -1670,10 +1872,15 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     r.menu.configure("App", &dir, (1280, 720));
     let size = Size::new(1280, 720);
     r.menu.renderer_opened(true, false, size, size);
-    r.menu.capture_queue(3, Default::default(), true);
+    r.menu.capture_queue(3, Default::default(), true, true);
+    let mut early = crate::image_rotation::Startup::default();
+    early
+        .after_present(Some(0), || Ok::<_, ()>(Some((2, 9_000))))
+        .unwrap();
+    r.menu.capture_startup_images(early);
     assert_eq!(r.menu.trace_pump(), None);
     r.open();
-    r.menu.model.select_tab(Page::Performance);
+    r.benchmark();
     r.activate(Action::StartBenchmark);
     assert_eq!(r.menu.trace_pump(), Some(true));
     assert!(r.menu.passive_recording());
@@ -1741,11 +1948,12 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
         &RuntimeMetadata::switch(bench::OperationMode::Docked),
     );
     r.menu.capture_gpu([99; 20]);
+    r.benchmark();
     r.activate(Action::ViewBenchmark);
     r.wait_job();
     let result = r.menu.model.results.as_ref().unwrap();
     assert!(result.kind == artemis_overlay::ResultKind::Current);
-    assert!(result.notes[0].contains("Short sample"));
+    assert!(result.notes[0].contains("Short run"));
     assert_eq!(result.columns[1][0], "Queue wait");
     r.activate(Action::Results);
     r.activate(Action::SaveBenchmark);
@@ -1793,6 +2001,11 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     assert_eq!(data["graphics"].as_array().unwrap().len(), 1);
     assert_eq!(data["graphics"][0][3], 4000);
     assert_eq!(data["queue_settings"]["auto_display_queue_recovery"], true);
+    assert_eq!(data["queue_settings"]["early_image_acquisition"], true);
+    assert_eq!(
+        data["queue_settings"]["startup_images"]["attempts"][0],
+        serde_json::json!([0, 2, 9000])
+    );
     assert_eq!(data["graphics"][0][14], 1);
     let recovery = &data["gpu_recovery"];
     assert_eq!(recovery["stats"]["reason"], "observing");
@@ -1827,6 +2040,98 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
 }
 
 #[test]
+fn extreme_reservation_is_scoped_to_the_automatic_recording() {
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    sweep::Launch::ExtremeRecovery.apply(&mut settings.stream);
+    for arm in [None, Some(true), Some(false)] {
+        let mut r = Rig::new(settings.clone());
+        let size = Size::new(1280, 720);
+        r.menu.renderer_opened(true, false, size, size);
+        r.menu.configure("App", &std::env::temp_dir(), (1280, 720));
+        assert!(r.menu.extreme_trial().is_none());
+        for round in 0..2 {
+            let assigned = arm.is_some() && round == 0;
+            if assigned {
+                r.menu.arm_extreme(1, arm.unwrap());
+                let mut snapshot = StreamSnapshot::default();
+                snapshot.pipeline.first_present = Some(Duration::ZERO);
+                r.menu.observe_dashboard(0, &snapshot, &Default::default());
+            } else {
+                if !r.menu.visible() {
+                    r.open();
+                    r.benchmark();
+                }
+                r.activate(Action::StartBenchmark);
+            }
+            assert_eq!(r.menu.trace_pump(), Some(true));
+            assert_eq!(r.menu.extreme_trial().is_some(), assigned);
+            if assigned {
+                let trial = r.menu.extreme_trial().unwrap();
+                let meta = serde_json::to_value(trial.report()).unwrap();
+                assert_eq!(meta["status"], "recording");
+                assert_eq!(
+                    meta["mode"],
+                    if arm.unwrap() {
+                        "normal_acquire"
+                    } else {
+                        "always_reserve"
+                    }
+                );
+                if arm == Some(true) {
+                    let mut row = [0; 20];
+                    row[19] = 1;
+                    r.menu.capture_gpu(row);
+                } else {
+                    r.menu
+                        .renderer_opened(true, true, size, Size::new(1920, 1080));
+                }
+                r.menu
+                    .extreme_trial()
+                    .unwrap()
+                    .after_present::<()>(true, || panic!())
+                    .unwrap();
+            }
+            let delay = crate::presentation_delay::PresentationDelay::new(60, 6000);
+            r.menu.capture_delay_evidence(&delay);
+            if assigned {
+                r.menu
+                    .observe_dashboard(240_000, &Default::default(), &Default::default());
+                // No presented frames. Preserve diagnostics but don't auto-resume.
+                assert_eq!(
+                    r.menu.model.comparison_status,
+                    ComparisonStatus::ExtremeFailed { run: 1 }
+                );
+            } else {
+                r.activate(Action::StopBenchmark);
+            }
+            let (trace, report) = r.menu.capture.frozen.as_ref().unwrap();
+            let mut json = br#"{"test":true"#.to_vec();
+            trace.write_run(&mut json, report).unwrap();
+            json.push(b'}');
+            let data: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            let trial = &data["gpu_recovery"]["renderer_history"]["reservation_trial"];
+            if assigned {
+                assert_eq!(
+                    trial["status"],
+                    if arm == Some(true) {
+                        "trace_loss"
+                    } else {
+                        "capture_changed"
+                    }
+                );
+                assert_eq!(trial["window_us"], 240_000_000);
+            } else {
+                assert!(trial.is_null());
+            }
+            if !assigned {
+                r.activate(Action::ResetBenchmark);
+            }
+        }
+    }
+}
+
+#[test]
 fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
     use artemis_settings::PacingPreset;
     let mut settings = Settings::default();
@@ -1836,7 +2141,7 @@ fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
     let size = Size::new(1280, 720);
     r.menu.renderer_opened(true, false, size, size);
     r.open();
-    r.menu.model.select_tab(Page::Performance);
+    r.benchmark();
     r.activate(Action::StartBenchmark);
     let start = r.now;
     let mut snapshot = StreamSnapshot::default();
@@ -1853,7 +2158,7 @@ fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
         None,
         &Default::default(),
     );
-    r.menu.model.select_tab(Page::Options);
+    r.menu.model.back();
     r.activate(Action::LowLatency);
     assert_eq!(r.menu.effective_preset(), PacingPreset::LowLatency);
     assert_eq!(r.menu.trace_pump(), Some(false));
@@ -1898,6 +2203,7 @@ fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
     }
     r.now = start + 14_402 * 250;
     r.activate(Action::StopBenchmark);
+    r.benchmark();
     let (trace, mut report) = r.menu.capture.frozen.clone().unwrap();
     let samples = r.menu.model.benchmark.frozen().unwrap();
     r.activate(Action::StartBenchmark);
@@ -1930,6 +2236,27 @@ fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
     assert_eq!(data["fresh"]["hitches"], 1);
     assert_eq!(data["fresh"]["menu_frames"], 1);
     assert_eq!(data["fresh"]["gap_ms_max"], 30.);
+    // The summary reads the same frames, so the stall is not averaged out.
+    let gap = report.summary.present_interval_ms;
+    assert_eq!(gap.max, 30.);
+    assert_eq!(data["present_interval_source"], "fresh frames");
+    for (key, value) in [
+        ("mean", gap.mean),
+        ("median", gap.median),
+        ("p95", gap.p95),
+        ("p99", gap.p99),
+    ] {
+        assert_eq!(data["fresh"][format!("gap_ms_{key}")], value);
+    }
+    // A freeze of a quarter second or more used to be left out.
+    let mut frozen = trace::Trace::start(&r.menu.capture, PacingPreset::Extreme, 0, 4, 0, None);
+    let sampled = samples.summarize().present_interval_ms;
+    assert_eq!(frozen.summarize(&samples).present_interval_ms, sampled);
+    for us in [0, 16_667, 3_258_667] {
+        frozen.presented.push([1, 0, 0, 0, us, 0, 0, 0, 0]);
+    }
+    let gap = frozen.summarize(&samples).present_interval_ms;
+    assert_eq!((gap.min, gap.max), (16.667, 3242.));
 }
 
 #[test]
@@ -1949,15 +2276,18 @@ fn dashboard_keeps_benchmark_actions_first_and_only_supplemental_readings() {
     assert!(r.menu.model.platform.is_empty());
     assert!(r.menu.model.metrics.is_none());
     let rows = r.menu.model.rows();
-    assert_eq!(rows[0].action, Action::StartBenchmark);
+    assert_eq!(rows[0].action, Action::LowLatency);
+    assert!(rows.iter().all(|row| row.title != "Host FPS"));
+    r.activate(Action::StatsDetail);
+    let rows = r.menu.model.rows();
     let compare = rows
         .iter()
-        .position(|row| row.action == Action::ComparePacing)
+        .position(|row| row.action == Action::Open(Page::Benchmark))
         .unwrap();
     let readings: Vec<_> = rows
         .iter()
         .enumerate()
-        .filter(|(_, row)| row.action == Action::Info)
+        .filter(|(_, row)| row.action == Action::Info && row.title != "Delay recovery")
         .map(|(i, row)| {
             assert!(i > compare);
             row.title.as_str()
@@ -1973,7 +2303,9 @@ fn dashboard_keeps_benchmark_actions_first_and_only_supplemental_readings() {
             "Scale / range"
         ]
     );
+    r.benchmark();
     r.activate(Action::StartBenchmark);
+    r.menu.model.back();
     r.menu.observe_dashboard(250, &stream, &runtime);
     assert_eq!(r.menu.model.rows()[0].action, Action::StopBenchmark);
     assert_eq!(r.menu.model.benchmark.sample_count(), 1);
@@ -2054,6 +2386,7 @@ fn worker_gesture_transfers_to_menu_and_blocks_another_loan() {
 fn recovery_test_preserves_the_profile_and_attempts_only_during_hold() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     settings.stream.rcas = true;
     let mut rig = Rig::new(settings);
@@ -2069,7 +2402,7 @@ fn recovery_test_preserves_the_profile_and_attempts_only_during_hold() {
     rig.menu.model.caps.drain_test = true;
     let original = rig.menu.effective_pacing();
     rig.open();
-    rig.menu.model.select_tab(Page::Performance);
+    rig.benchmark();
     rig.activate(Action::RecoveryTest);
     assert!(rig.menu.drain_active());
     let mut s = StreamSnapshot::default();
@@ -2189,6 +2522,7 @@ fn probe_search_failure_keeps_stage_and_omits_host_text() {
 fn probe_search_cancels_and_does_not_resume_on_failed_write() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     let mut rig = Rig::new(settings);
     rig.menu
@@ -2217,6 +2551,7 @@ fn probe_search_cancels_and_does_not_resume_on_failed_write() {
 fn probe_search_reuses_stream_and_resets_display_only_after_save() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     let dir = std::env::temp_dir().join(format!(
         "aria-search-{}-{}",
@@ -2351,6 +2686,7 @@ fn probe_search_reuses_stream_and_resets_display_only_after_save() {
 fn probe_rotation_keeps_one_renderer_and_runs_without_a_menu() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     let mut rig = Rig::new(settings);
     let dir = std::env::temp_dir().join(format!(
@@ -2471,6 +2807,7 @@ fn probe_rotation_keeps_one_renderer_and_runs_without_a_menu() {
 fn probe_wifi_compares_five_silent_passes_without_skipping_frames() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     let mut arms = Vec::new();
     for parity in 0..2 {
@@ -2577,6 +2914,7 @@ fn probe_wifi_compares_five_silent_passes_without_skipping_frames() {
 fn probe_exports_one_run_and_restores_profile() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     let mut rig = Rig::new(settings);
     let dir = std::env::temp_dir().join(format!(
@@ -2591,7 +2929,7 @@ fn probe_exports_one_run_and_restores_profile() {
     rig.menu.model.caps.drain_test = true;
     let original = rig.menu.effective_pacing();
     rig.open();
-    rig.menu.model.select_tab(Page::Performance);
+    rig.benchmark();
     rig.activate(Action::BacklogProbe);
     assert!(rig.menu.probe_active());
     let mut s = StreamSnapshot::default();
@@ -2632,6 +2970,7 @@ fn probe_exports_one_run_and_restores_profile() {
 fn drain_test_exports_paired_trials_and_restores_after_cancel_or_completion() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     settings.stream.rcas = true;
     let mut rig = Rig::new(settings);
@@ -2647,7 +2986,7 @@ fn drain_test_exports_paired_trials_and_restores_after_cancel_or_completion() {
     rig.menu.model.caps.drain_test = true;
     let original = rig.menu.effective_pacing();
     rig.open();
-    rig.menu.model.select_tab(Page::Performance);
+    rig.benchmark();
     rig.activate(Action::DrainTest);
     assert!(rig.menu.drain_active());
     assert!(!rig.menu.drain_recording());
@@ -2657,6 +2996,7 @@ fn drain_test_exports_paired_trials_and_restores_after_cancel_or_completion() {
     assert!(!rig.menu.drain_active());
     assert_eq!(rig.menu.effective_pacing(), original);
     assert!(!dir.exists());
+    rig.benchmark();
     rig.activate(Action::DrainTest);
     assert!(rig.menu.drain_active());
     let mut s = StreamSnapshot::default();
@@ -2756,6 +3096,10 @@ fn drain_test_exports_paired_trials_and_restores_after_cancel_or_completion() {
         assert_eq!(graphics.last().unwrap()[12], 1);
         assert_eq!(rows.iter().any(|p| p[0] == marker["frame"]), !skipped);
         assert_eq!(run["fresh"]["hitches"], u64::from(skipped));
+        assert_eq!(
+            run["report"]["stats"]["present_interval_ms"]["max"],
+            run["fresh"]["gap_ms_max"]
+        );
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2778,7 +3122,7 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
         .renderer_opened(false, true, Size::new(960, 540), Size::new(1920, 1080));
     let original = r.menu.effective_pacing();
     r.open();
-    r.menu.model.select_tab(Page::Performance);
+    r.benchmark();
     r.activate(Action::ComparePacing);
     assert!(!r.menu.visible());
     let mut s = StreamSnapshot::default();
@@ -2957,6 +3301,7 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
     std::fs::write(&older, serde_json::to_vec(&legacy).unwrap()).unwrap();
     std::fs::write(&broken, b"{").unwrap();
     r.reopen(Page::Performance);
+    r.benchmark();
     r.activate(Action::Results);
     r.wait_job();
     let latest = r.menu.model.results.as_ref().unwrap();
@@ -2997,7 +3342,7 @@ fn pacing_comparison_cancel_restores_immediately() {
     r.menu.configure("App", &std::env::temp_dir(), (1280, 720));
     let original = r.menu.effective_pacing();
     r.open();
-    r.menu.model.select_tab(Page::Performance);
+    r.benchmark();
     r.activate(Action::ComparePacing);
     assert!(r.menu.model.comparison_status.running());
     r.frame([]); // Release the activation buttons before reopening.
@@ -3017,6 +3362,9 @@ fn tapping_a_row_leaves_the_scrolled_list_where_it_is() {
     let mut r = Rig::new(s);
     r.open();
     r.menu.model.select_tab(Page::Performance);
+    r.menu
+        .observe_dashboard(0, &Default::default(), &Default::default());
+    r.activate(Action::StatsDetail);
     r.frame([]);
     r.contact(&[(1, 291, 560)]);
     for y in [500, 420, 340, 260, 200] {
@@ -3033,15 +3381,13 @@ fn tapping_a_row_leaves_the_scrolled_list_where_it_is() {
     assert!(before.start > 0);
     let at = |r: &Rig| {
         let rows = r.menu.model.rows();
-        rows.iter()
-            .position(|x| x.action == Action::ShowFps)
-            .unwrap()
+        rows.iter().position(|x| x.action == Action::Logs).unwrap()
     };
     let index = at(&r);
     r.contact(&[(2, 291, 146 + 71 * (index - before.start) as u32)]);
     r.contact(&[]);
     r.frame([]);
-    assert_eq!(r.menu.model.focused(), Some(Action::ShowFps));
+    assert_eq!(r.menu.model.focused(), Some(Action::Logs));
     assert_eq!(r.menu.page().unwrap().visible_rows(), before);
 }
 
@@ -3445,4 +3791,159 @@ fn desktop_brush_waits_for_distance_not_time_and_chords_cancel_clicks() {
         button: 1,
         pressed: true
     }));
+}
+
+#[test]
+fn pan_steps_work_by_touch_and_repeat_while_held() {
+    let steps = Action::PanSteps { vertical: false };
+    for swap in [false, true] {
+        let mut s = Settings::default();
+        s.stream.swap_ui_ab = swap;
+        let (accept, cancel) = if swap { (B, A) } else { (A, B) };
+        let mut r = Rig::new(s);
+        r.open();
+        r.menu.model.select_tab(Page::Display);
+        r.activate(Action::Open(Page::ZoomOptions));
+        let effects = r.menu.model.slide(Action::Zoom, 1.);
+        r.menu.apply(effects, &mut r.input, &r.sink, r.now);
+        let tap = |r: &mut Rig, x, y| {
+            r.contact(&[(1, x, y)]);
+            r.contact(&[]);
+        };
+        // A tap on Horizontal pan, below Zoom, only selects it. Its track
+        // still drags. The controller opens the buttons.
+        tap(&mut r, 120, 205);
+        assert_eq!(r.menu.model.page(), Page::ZoomOptions);
+        assert_eq!(r.menu.model.focused(), Some(Action::PanX));
+        r.press(accept);
+        assert_eq!(r.menu.model.page(), Page::HorizontalPan);
+        // Four buttons share the second row. The gaps between them do nothing.
+        for _ in 0..3 {
+            tap(&mut r, 350, 220);
+        }
+        assert_eq!(r.input.transform.pan, [0.03, 0.]);
+        tap(&mut r, 100, 220);
+        assert_eq!(r.input.transform.pan, [-0.07, 0.]);
+        tap(&mut r, 230, 220);
+        tap(&mut r, 291, 220);
+        assert_eq!(r.input.transform.pan, [-0.08, 0.]);
+        tap(&mut r, 470, 220);
+        assert_eq!(r.input.transform.pan, [0.02, 0.]);
+        tap(&mut r, 200, 290);
+        assert_eq!(r.input.transform.pan, [0., 0.]);
+        r.contact(&[(5, 291, 172)]);
+        r.contact(&[(5, 400, 172)]);
+        r.contact(&[]);
+        assert!(r.input.transform.pan[0] > 0.2);
+        assert_eq!(r.menu.model.focused(), Some(Action::PanX));
+
+        tap(&mut r, 200, 290);
+        r.press(Up);
+        r.press(Left);
+        assert_eq!(r.menu.model.focused(), Some(steps));
+        // One step at once, then more after the usual delay.
+        r.frame([accept]);
+        assert_eq!(r.input.transform.pan[0], 0.01);
+        for _ in 0..34 {
+            r.frame([accept]);
+        }
+        assert_eq!(r.input.transform.pan[0], 0.01);
+        for _ in 0..31 {
+            r.frame([accept]);
+        }
+        assert_eq!(r.input.transform.pan[0], 0.05);
+        r.frame([]);
+        // Holding the press that opens the page never reaches a step.
+        r.press(cancel);
+        assert_eq!(r.menu.model.page(), Page::ZoomOptions);
+        let pan = r.input.transform.pan;
+        for _ in 0..60 {
+            r.frame([accept]);
+        }
+        assert_eq!(r.input.transform.pan, pan);
+        assert_eq!(r.menu.model.page(), Page::HorizontalPan);
+    }
+}
+
+/// Each pass is one stream: open the saved library, offer the row as play()
+/// does, toggle it in the menu and save as the stream ends.
+#[test]
+fn vsync_choice_survives_reconnects_with_or_without_a_preset() {
+    use crate::{hosts::Library, live_settings::LiveSettings};
+    for (n, (performance, preset)) in [(true, false), (true, true), (false, false), (false, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let home = std::env::temp_dir().join(format!("artemis-vsync-{}-{n}", std::process::id()));
+        std::fs::create_dir(&home).unwrap();
+        let mut library = Library::open(&home).unwrap();
+        library.settings.global.show_performance_tab = performance;
+        library
+            .remember(artemis_library::Host {
+                address: "test.invalid".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        if preset {
+            let id = library.profiles.create("Named", None);
+            library.select_profile(0, Some(&id)).unwrap();
+        }
+        let profiles = std::fs::read(home.join("profile.json")).ok();
+        // Default On, then Off, a reconnect without changes, then On again.
+        for (before, toggle) in [(true, true), (false, false), (false, true), (true, false)] {
+            let mut library = Library::open(&home).unwrap();
+            let volume = library.settings.stream.volume;
+            assert_eq!(library.settings.global.vsync_aligned_pacing, before);
+            let mut pending = LiveSettings::new(&library, 0).unwrap();
+            let key = library.hosts.list()[0].profile_key("");
+            let profile = library.settings.effective_profile(&library.profiles, key);
+            assert_eq!(profile.id.is_empty(), !preset);
+            let mut r = Rig::with_profile(library.settings.clone(), profile);
+            assert_eq!(r.menu.live().display_clock, None);
+            r.menu
+                .offer_display_clock(library.settings.global.vsync_aligned_pacing);
+            // Known before any frame runs.
+            assert_eq!(r.menu.live().display_clock, Some(before));
+            r.menu.clock_status((true, 37, 2, 1));
+            assert_eq!(r.menu.align_video(true, false), before);
+            r.open();
+            assert_eq!(r.menu.align_video(true, false), before);
+            assert!(!r.menu.align_video(false, false));
+            assert!(!r.menu.align_video(true, true));
+            r.menu.model.select_tab(if performance {
+                Page::Performance
+            } else {
+                Page::Options
+            });
+            let detail = |r: &Rig| {
+                let rows = r.menu.model.rows();
+                let row = rows.iter().find(|row| row.action == Action::DisplayClock);
+                row.unwrap().detail.clone()
+            };
+            let shown = |on| {
+                if on {
+                    "On · 37 ticks · 2 late"
+                } else {
+                    "Off"
+                }
+            };
+            assert_eq!(detail(&r), shown(before));
+            if toggle {
+                r.activate(Action::DisplayClock);
+                assert_eq!(r.menu.live().display_clock, Some(!before));
+                assert_eq!(r.menu.align_video(true, false), !before);
+                assert_eq!(detail(&r), shown(!before));
+            }
+            // A preset still keeps this stream's volume to itself.
+            r.menu.adjust_volume(-5);
+            let changes: Vec<_> = r.menu.changes().collect();
+            pending.record(changes.into_iter(), r.menu.live());
+            pending.save(&mut library).unwrap();
+            let saved = Library::open(&home).unwrap().settings;
+            assert_eq!(saved.global.vsync_aligned_pacing, before != toggle);
+            assert_eq!(saved.stream.volume == volume, preset);
+        }
+        assert_eq!(std::fs::read(home.join("profile.json")).ok(), profiles);
+        std::fs::remove_dir_all(home).unwrap();
+    }
 }

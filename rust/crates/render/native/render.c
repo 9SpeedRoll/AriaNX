@@ -143,7 +143,7 @@ typedef struct {
     DkImageView view;
     VideoBlock memory;
     DkImageRect rect;
-    uint64_t dashboard;
+    uint64_t dashboard[DASH_PANELS];
 } Surface;
 
 // One entry per decoder surface in rotation: up to 16 references plus queued
@@ -163,6 +163,8 @@ typedef struct {
     Import *source;
     Surface *layer;
     Surface post[POST_COUNT];
+    // Held through this slot's submission fence, including the final copy.
+    Surface completed;
     DkFence fence;
     bool pending;
     uint32_t reports_offset, stages[MAX_PASSES], count;
@@ -185,6 +187,9 @@ typedef struct {
     VideoBlock code, upload;
     DkShader shaders[SHADER_COUNT];
     Submission slots[SLOTS], *work;
+    bool in_place, seeded;
+    bool copy_unavailable;
+    uint64_t in_place_writes;
     bool overlap_unavailable;
     bool deferred_wait;
     DkFence image_fence;
@@ -292,6 +297,7 @@ static void destroy_slot(Submission *s) {
     trace_line("destroy_slot begin s=%p cmd=%p held=%p", s, s->cmd, s->held);
     if (s->cmd) dkCmdBufDestroy(s->cmd);
     for (unsigned i = 0; i < POST_COUNT; ++i) release_surface(&s->post[i]);
+    release_surface(&s->completed);
     video_block_destroy(&s->commands);
     video_block_destroy(&s->bindings);
     trace_line("destroy_slot blocks destroyed s=%p", s);
@@ -531,7 +537,7 @@ static void draw_gutters(DkCmdBuf cmd, const Dashboard *d, const uint32_t clip[4
     dkCmdBufBindColorState(cmd, &color);
 }
 
-static void draw(Video *v, const FramePlan *frame, int slot) {
+static void draw(Video *v, const FramePlan *frame, Surface *output) {
     Submission *work = v->work;
     DkCmdBuf cmd = work->cmd;
     unsigned skip = POST_COUNT + 1;
@@ -579,7 +585,7 @@ static void draw(Video *v, const FramePlan *frame, int slot) {
     for (unsigned i = 0; i <= POST_COUNT; ++i) {
         const Pass *pass = &frame->passes[i == skip ? i + 1 : i];
         bool screen = !filtered || !pass->width || i == POST_COUNT;
-        Surface *target = screen ? &v->target[slot] : &v->work->post[i];
+        Surface *target = screen ? output : &v->work->post[i];
         bind_target(cmd, target, screen ? &frame->direct : NULL);
         unsigned shader = filtered ? pass->shader : DECODE;
         const DkShader *shaders[] = {&v->shaders[0], &v->shaders[shader]};
@@ -597,7 +603,7 @@ static void draw(Video *v, const FramePlan *frame, int slot) {
         dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, uniform, DK_UNIFORM_BUF_ALIGNMENT);
         dkCmdBufPushConstants(cmd, uniform, DK_UNIFORM_BUF_ALIGNMENT, 0, bytes, data);
         // Intermediate passes need the full image for downstream filter taps.
-        if (screen && v->overlay && v->overlay->dashboard)
+        if (screen && v->overlay && v->overlay->dashboard[0])
             draw_gutters(cmd, &v->dashboard, frame->direct.scissor);
         else
             dkCmdBufDraw(cmd, DkPrimitive_Quads, 4, 1, 0, 0);
@@ -630,7 +636,7 @@ static void collect_counters(Video *v, Submission *s) {
     v->timings.count = count;
     if (s->trace.id) {
         // Reuse the existing sampled counter pair, before the first pass
-        // and after the last pass. The overlay blit is outside this range.
+        // and after the last pass. Overlay and final copy costs are excluded.
         s->trace.gpu_start = reports[0].timestamp;
         s->trace.gpu_end = start;
     }
@@ -698,14 +704,15 @@ static bool reading(Video *v, Surface *s) {
 }
 
 int ar_video_overlay(Video *v, const uint8_t *rgba, uint32_t stride, const uint32_t *dst,
-                     uint32_t w, uint32_t h, uint64_t dashboard) {
+                     uint32_t w, uint32_t h, const uint64_t dashboard[DASH_PANELS]) {
     v->overlay = NULL;
     if (dashboard && (!rgba || !dashboard_layout(&v->dashboard, w, h, stride, dst,
-            v->target[0].rect.width, v->target[0].rect.height))) dashboard = 0;
+            v->target[0].rect.width, v->target[0].rect.height))) dashboard = NULL;
     // Discard stale CPU metadata even for in-flight surfaces. Their backing
     // pixels and descriptors remain untouched until retirement.
     if (!dashboard)
-        for (unsigned i = 0; i < SLOTS; ++i) v->layers[i].dashboard = 0;
+        for (unsigned i = 0; i < SLOTS; ++i)
+            memset(v->layers[i].dashboard, 0, sizeof(v->layers[i].dashboard));
     if (!rgba) {
         for (unsigned i = 0; i < SLOTS; ++i)
             if (!reading(v, &v->layers[i])) release_surface(&v->layers[i]);
@@ -715,9 +722,12 @@ int ar_video_overlay(Video *v, const uint8_t *rgba, uint32_t stride, const uint3
     for (unsigned i = 0; i < SLOTS; ++i) {
         Surface *candidate = &v->layers[i];
         if (reading(v, candidate)) continue;
-        if (dashboard && candidate->dashboard == dashboard) {
-            s = candidate;
-            break;
+        // Take the idle surface that needs the fewest panels. One without
+        // both panels never matches, so its size is checked below as before.
+        if (dashboard && candidate->dashboard[0]) {
+            if (!s || dashboard_missing(dashboard, candidate->dashboard) <
+                      dashboard_missing(dashboard, s->dashboard)) s = candidate;
+            continue;
         }
         if (s && s->rect.width == w && s->rect.height == h) continue;
         s = candidate;
@@ -737,7 +747,7 @@ int ar_video_overlay(Video *v, const uint8_t *rgba, uint32_t stride, const uint3
     }
     uint8_t *out = dkMemBlockGetCpuAddr(s->memory.handle);
     uint32_t pitch = overlay_pitch(w);
-    dashboard_upload(&v->dashboard, dashboard, &s->dashboard, out, pitch, rgba, stride, w, h);
+    dashboard_upload(&v->dashboard, dashboard, s->dashboard, out, pitch, rgba, stride, w, h);
     v->destination = (DkImageRect){dst[0], dst[1], 0, dst[2], dst[3], 1};
     v->overlay = s;
     return 1;
@@ -751,7 +761,7 @@ static void composite(Video *v, Surface *target) {
     // screen coordinates, including the bars left by Fit. Use nearest filtering
     // to avoid mixing RGB from fully transparent straight-alpha pixels.
     dkCmdBufBarrier(v->work->cmd, DkBarrier_Full, 0);
-    if (s->dashboard) {
+    if (s->dashboard[0]) {
         for (unsigned i = 0; i < DASH_PANELS; ++i) {
             DashboardRect r = v->dashboard.panel[i];
             DkImageRect rect = {r.x, r.y, 0, r.w, r.h, 1};
@@ -770,14 +780,38 @@ static void composite(Video *v, Surface *target) {
 // blocking wait and immediately before the first GPU command, so an
 // interrupted draw keeps its reserved image until the next submission.
 static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *context, TraceTag tag) {
-    if (!acquire(v, false)) return 0;
+    // Only imported video can reuse the last queued target. CPU uploads,
+    // recovery UI and the first frame after a menu always acquire normally.
+    Submission *work = v->work;
+    bool reusable = work->source && p && v->in_place && !v->copy_unavailable;
+    if (reusable && can_update(v) && !work->completed.memory.handle) {
+        // The renderer has a fixed output size. Allocate once per retired slot.
+        const DkImageRect *r = &v->target[v->shown].rect;
+        if (!surface(v, &work->completed, r->width, r->height, DkImageFormat_RGBA8_Unorm,
+                     DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)) {
+            // Stop retrying on each frame. Fall back to ordinary presentation.
+            v->copy_unavailable = true;
+            reusable = false;
+        }
+    }
+    const bool update = reusable && can_update(v);
+    if (!update && !acquire(v, false)) return 0;
     // Acquire waits for the display pipeline when every image is in use.
     if (stale && stale(context)) return 2;
-    int slot = v->acquired;
-    Submission *work = v->work;
-    if (p) draw(v, p, slot);
-    else bind_target(work->cmd, &v->target[slot], NULL);
-    composite(v, &v->target[slot]);
+    int slot = update ? v->shown : v->acquired;
+    Surface *display = &v->target[slot];
+    Surface *output = update ? &work->completed : display;
+    if (p) draw(v, p, output);
+    else bind_target(work->cmd, output, NULL);
+    composite(v, output);
+    if (update) {
+        // composite already ends with a full barrier when a layer is present.
+        // Never clear or blend into the displayed image. Only the finished
+        // picture reaches it, in the same command list and before its fence.
+        if (!v->overlay) dkCmdBufBarrier(work->cmd, DkBarrier_Full, 0);
+        dkCmdBufCopyImage(work->cmd, &output->view, &output->rect,
+                          &display->view, &display->rect, 0);
+    }
     CAPTURE_OWNER(work);
     wait_reserved_image(v);
     const uint64_t start = armGetSystemTick();
@@ -790,10 +824,17 @@ static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *co
     if (dkQueueIsInErrorState(v->queue)) return 0;
     const uint64_t present = armGetSystemTick();
     atomic_store_explicit(&gpu_wait, 3, memory_order_relaxed);
-    dkQueuePresentImage(v->queue, v->swapchain, slot);
+    if (update) {
+        // No Present to flush the work. Keep the submission fence and
+        // decoder reference exactly as on the regular path.
+        dkQueueFlush(v->queue);
+        v->trace.acquired_at = v->trace.acquired_until = start;
+        v->trace.reuses = 0;
+    } else {
+        dkQueuePresentImage(v->queue, v->swapchain, slot);
+    }
     atomic_store_explicit(&gpu_wait, 0, memory_order_relaxed);
-    v->acquired = -1;
-    v->shown = slot;
+    finish_target(v, slot, reusable, update);
     const uint64_t done = armGetSystemTick();
     v->timings.present_ns = armTicksToNs(done - present);
     gpu_trace_submit(&v->trace, &work->trace, tag, v->last, slot, start, end, present, done);
@@ -901,6 +942,7 @@ static Import *import_frame(Video *v, const AVFrame *frame, uint32_t offset) {
 int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, const FramePlan *p,
                              StaleProbe stale, const void *context, TraceTag tag) {
     bool changed = !v->pool || v->pool->data != frame->hw_frames_ctx->data;
+    if (changed) v->seeded = false;
     if (changed)
         trace_line("present_nvtegra changed v=%p pool=%p ctx=%p", v, v->pool, frame->hw_frames_ctx->data);
     // Pool changes invalidate shared imports. Unprepared draws still need a full drain.

@@ -13,6 +13,10 @@ fn slider(f: Field, progress: f32, forward: bool, profile: bool) -> f32 {
         let step = crate::stream::bitrate_step(if forward { kbps } else { kbps - 1 });
         return bitrate_progress(kbps + step * direction as i32);
     }
+    if matches!(f, Field::PanX | Field::PanY) {
+        // Keep the odd hundredths a typed value or a pan button can leave.
+        return (progress + 0.01 * direction).clamp(0., 1.);
+    }
     let steps = match f {
         Field::DitheringStrength if profile => 90.,
         Field::DitheringStrength => 9.,
@@ -78,10 +82,9 @@ impl Menu {
                 .unwrap_or("");
             for row in &section.rows {
                 let detail = match &row.control {
-                    Control::Toggle(v) => self
-                        .catalog
-                        .get(if *v { "hints/on" } else { "hints/off" })
-                        .to_owned(),
+                    Control::Toggle(v) => {
+                        self.catalog.frontend(artemis_locale::on_off(*v)).to_owned()
+                    }
                     Control::Buttons { current: None, .. } => "Minus + Plus".into(),
                     Control::Buttons {
                         current: Some(buttons),
@@ -101,6 +104,13 @@ impl Menu {
                 }
                 if let Control::Toggle(on) = row.control {
                     item.toggle = Some(on);
+                }
+                if let Some(help) = &row.help {
+                    item.help = help.resolve(&self.catalog).into();
+                    if let Some(on) = row.help_default {
+                        let word = self.catalog.frontend(artemis_locale::on_off(on));
+                        item.help = item.help.replace("{}", word);
+                    }
                 }
                 item.enabled = row.enabled;
                 item.adjustable = row.enabled
@@ -156,6 +166,9 @@ impl Menu {
             return Ok(Signal::Stay);
         };
         let title = row.title.resolve(&self.catalog).to_owned();
+        if matches!(cmd, Command::Accept | Command::Edit) && self.types_value() {
+            return Ok(self.type_pan(field, title));
+        }
         let activate = accept || matches!(cmd, Command::Edit);
         let forward = !matches!(cmd, Command::Left);
         let edit = match &row.control {
@@ -307,6 +320,42 @@ impl Menu {
         self.change(field, edit)
     }
 
+    fn pan_range(&self) -> String {
+        let limit = match &self.source {
+            Source::Global { draft, .. } => draft.zoom_pan.pan_limit(),
+            Source::Host { .. } => 0.,
+        };
+        format!("-{limit:.2} ... {limit:.2}")
+    }
+
+    /// Type one axis on the number pad. Zero starts empty, ready for a value.
+    fn type_pan(&mut self, field: Field, title: String) -> Signal {
+        let Source::Global { draft, .. } = &self.source else {
+            return Signal::Stay;
+        };
+        let z = draft.zoom_pan.normalized();
+        if z.pan_limit() == 0. {
+            self.message = self.catalog.frontend("Zoom in to move the picture").into();
+            return Signal::Stay;
+        }
+        let pan = if field == Field::PanY {
+            z.pan_y
+        } else {
+            z.pan_x
+        };
+        let initial = if pan == 0. {
+            String::new()
+        } else {
+            format!("{pan:.2}")
+        };
+        let hint = self.pan_range();
+        let mut signal = self.keyboard(field, title, hint, initial, 5, true);
+        if let Signal::Keyboard(request) = &mut signal {
+            request.signed = true;
+        }
+        signal
+    }
+
     fn keyboard(
         &mut self,
         field: Field,
@@ -323,6 +372,7 @@ impl Menu {
             initial,
             limit,
             numeric,
+            signed: false,
             sensitive: field == Field::NetBirdKey,
         })
     }
@@ -487,6 +537,9 @@ impl Menu {
         if self.caps.desktop {
             return self.focused_field() != Some(Field::Bitrate);
         }
+        if self.types_value() {
+            return false;
+        }
         let title = format!("{} / {}", item.title, item.value);
         self.modal = Some(Panel::new(
             &title,
@@ -604,6 +657,17 @@ impl Menu {
                             return Ok(Signal::Stay);
                         }
                     },
+                    Field::PanX | Field::PanY => {
+                        match text.trim().replace(',', ".").parse::<f32>() {
+                            Ok(pan) if pan.is_finite() => {
+                                Edit::Slide((pan.clamp(-1., 1.) + 1.) / 2.)
+                            }
+                            _ => {
+                                self.message = self.pan_range();
+                                return Ok(Signal::Stay);
+                            }
+                        }
+                    }
                     _ => {
                         if !text.bytes().all(|b| b.is_ascii_digit()) || text.len() > 5 {
                             return Err(invalid());

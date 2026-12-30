@@ -20,6 +20,7 @@ impl Rect {
 }
 /// Rows visible at once in a list or overlay.
 pub const LIST_SLOTS: usize = 7;
+pub const LIST_PITCH: usize = 75;
 pub(crate) const SIDEBAR_WIDTH: usize = 410;
 pub(crate) const PANEL: Rect = Rect(36, 34, 510, 652);
 pub(crate) const THIRD_ANSWER: Rect = Rect(330, 323, 620, 68);
@@ -187,10 +188,15 @@ impl Page {
             .max(6)
     }
 
+    /// Keep a visible tab in place. Move the seven-row window only at its edges.
+    pub fn tab_bottom_for(bottom: usize, index: usize) -> usize {
+        bottom.max(6).clamp(index, index.saturating_add(6))
+    }
+
     /// Move a swiped sidebar only as far as necessary for controller navigation.
     pub fn reveal_tab(&self, index: usize) -> Option<usize> {
         self.tab_bottom
-            .map(|_| self.resting_tab_bottom().clamp(index, index + 6))
+            .map(|_| Self::tab_bottom_for(self.resting_tab_bottom(), index))
     }
 
     pub(crate) fn tab_boxes(&self) -> impl Iterator<Item = (usize, Rect)> {
@@ -285,7 +291,7 @@ impl Page {
             }
             let rect = match self.layout {
                 Layout::Grid => Rect(left + n % cols * step, 110 + n / cols * 264, step - 16, 248),
-                Layout::List => Rect(left, 110 + n * 75, right - left, 69),
+                Layout::List => Rect(left, 110 + n * LIST_PITCH, right - left, 69),
                 Layout::Overlay => {
                     let (top, pitch) = self.overlay_rows();
                     Rect(
@@ -298,6 +304,13 @@ impl Page {
             };
             (i, rect)
         })
+    }
+
+    /// Buttons that share a row, evenly spaced across it.
+    pub(crate) fn button_boxes(r: Rect, count: usize) -> impl Iterator<Item = Rect> {
+        const GAP: usize = 8;
+        let width = (r.2 + GAP) / count.max(1) - GAP;
+        (0..count).map(move |i| Rect(r.0 + i * (width + GAP), r.1 + 3, width, r.3 - 6))
     }
 
     pub(crate) fn is_slider(&self, i: usize) -> bool {
@@ -355,6 +368,12 @@ impl Page {
                 if self.layout == Layout::Grid && !self.rows[i].hide_star && star(r).contains(x, y)
                 {
                     return Some(Action::Favorite(i));
+                }
+                let buttons = self.rows[i].buttons.len();
+                if buttons > 0 {
+                    return Self::button_boxes(r, buttons)
+                        .position(|b| b.contains(x, y))
+                        .map(|button| Action::RowButton(i, button));
                 }
                 if self.is_slider(i) {
                     let track = r.track(self.rows[i].art.is_some());

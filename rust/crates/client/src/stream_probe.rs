@@ -1,27 +1,37 @@
 //! The sysmodule identifies active peers by first DNS label, never by IP.
 //! Never infer a route from its global direct flag or from peer count.
+use crate::hud::Tailscale;
 use artemis_playback::telemetry::{Samples, Timings};
 
+/// The app always asks for 512 KiB and there is no setting for it. Only
+/// mention the buffer when the system gave less. Logs keep the exact size.
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-tailscale")))]
+fn buffer_note(direct: bool, bytes: Option<u32>) -> String {
+    match bytes {
+        _ if !direct => " | Direct UDP off".into(),
+        Some(n) if n >= 512 * 1024 => String::new(),
+        Some(n) => format!(" | UDP buffer {} KiB", n / 1024),
+        None => " | UDP buffer unknown".into(),
+    }
+}
+
 #[cfg(all(target_os = "horizon", feature = "switch-tailscale"))]
-pub(crate) fn builtin(monitor: &artemis_tsnx::Monitor) -> Option<(String, [String; 2], String)> {
+pub(crate) fn builtin(
+    monitor: &artemis_tsnx::Monitor,
+) -> Option<(Tailscale, String, [String; 2], String)> {
     use artemis_tsnx::Transport;
     let (route, r) = monitor.stream()?;
-    let path = match route.transport {
-        Some(Transport::Direct) => "Direct",
-        Some(Transport::Derp) => "DERP",
-        Some(Transport::PeerRelay) => "Peer relay",
-        Some(Transport::WaitingForRelay) => "Connecting",
-        None => "Unknown",
+    let (kind, path) = match route.transport {
+        Some(Transport::Direct) => (Tailscale::Direct, "Direct"),
+        Some(Transport::Derp) => (Tailscale::Derp, "DERP"),
+        Some(Transport::PeerRelay) => (Tailscale::PeerRelay, "Peer relay"),
+        Some(Transport::WaitingForRelay) => (Tailscale::Connecting, "Connecting"),
+        None => (Tailscale::Unknown, "Unknown"),
     };
     let rtt = route
         .rtt_ms
         .map_or_else(|| "n/a".to_owned(), |n| format!("{n} ms"));
-    let buf = if r.direct_enabled {
-        r.socket_bytes
-            .map_or_else(|| "unknown".to_owned(), |n| format!("{} KiB", n / 1024))
-    } else {
-        "off".to_owned()
-    };
+    let buffer = buffer_note(r.direct_enabled, r.socket_bytes);
     let age = r.age.map_or_else(
         || "n/a".to_owned(),
         |a| {
@@ -33,7 +43,7 @@ pub(crate) fn builtin(monitor: &artemis_tsnx::Monitor) -> Option<(String, [Strin
             )
         },
     );
-    let title = format!("Built-in TS | {path} | RTT {rtt} | UDP buffer {buf}");
+    let title = format!("Built-in TS | {path} | Tunnel RTT {rtt}{buffer}");
     let lines = [
         format!(
             "UDP peak KiB socket {} / 512, pool {} / 2048 | Evictions {} + {} | Rejected {}",
@@ -117,7 +127,7 @@ pub(crate) fn builtin(monitor: &artemis_tsnx::Monitor) -> Option<(String, [Strin
             s.idle_skipped
         );
     }
-    Some((title, lines, log))
+    Some((kind, title, lines, log))
 }
 
 pub(crate) type Peers = Vec<[u8; 40]>;
@@ -139,7 +149,7 @@ pub(crate) fn peers() -> Peers {
     rows
 }
 
-pub(crate) fn route(rows: &Peers, host: &str) -> Option<String> {
+pub(crate) fn route(rows: &Peers, host: &str) -> Option<(Tailscale, String)> {
     let label = host.trim().split('.').next()?;
     if label.is_empty() || label.len() >= 31 {
         return None;
@@ -156,11 +166,11 @@ pub(crate) fn route(rows: &Peers, host: &str) -> Option<String> {
     }
     let rtt = u16::from_le_bytes([p[34], p[35]]);
     let region = u32::from_le_bytes(p[36..40].try_into().ok()?);
-    let path = match p[32] {
-        0 if region != 0 => format!("DERP #{region}"),
-        0 => "DERP".into(),
-        1 => "Direct".into(),
-        2 => "Peer relay".into(),
+    let (kind, path) = match p[32] {
+        0 if region != 0 => (Tailscale::Derp, format!("DERP #{region}")),
+        0 => (Tailscale::Derp, "DERP".into()),
+        1 => (Tailscale::Direct, "Direct".into()),
+        2 => (Tailscale::PeerRelay, "Peer relay".into()),
         _ => return None,
     };
     let ms = if rtt == 0 {
@@ -168,7 +178,10 @@ pub(crate) fn route(rows: &Peers, host: &str) -> Option<String> {
     } else {
         format!("{rtt} ms")
     };
-    Some(format!("Tailscale-nx (name match)  {path}  | RTT {ms}"))
+    Some((
+        kind,
+        format!("Tailscale-nx (name match)  {path}  | Tunnel RTT {ms}"),
+    ))
 }
 
 #[derive(Default)]
@@ -232,17 +245,28 @@ mod tests {
         p[32] = 1;
         assert!(route(&vec![p], "other").is_none());
         assert!(route(&vec![p, p], "host").is_none());
-        assert!(route(&vec![p], "HOST.example")
-            .unwrap()
-            .contains("Direct  | RTT n/a"));
+        let (kind, text) = route(&vec![p], "HOST.example").unwrap();
+        assert_eq!(kind, Tailscale::Direct);
+        assert!(text.contains("Direct  | Tunnel RTT n/a"));
         p[32] = 0;
         p[34] = 18;
         p[36] = 7;
-        assert!(route(&vec![p], "host")
-            .unwrap()
-            .contains("DERP #7  | RTT 18 ms"));
+        let (kind, text) = route(&vec![p], "host").unwrap();
+        assert_eq!(kind, Tailscale::Derp);
+        assert!(text.contains("DERP #7  | Tunnel RTT 18 ms"));
         p[32] = 2;
-        assert!(route(&vec![p], "host").unwrap().contains("Peer relay"));
+        let (kind, text) = route(&vec![p], "host").unwrap();
+        assert_eq!(kind, Tailscale::PeerRelay);
+        assert!(text.contains("Peer relay"));
+        p[32] = 3;
+        assert!(route(&vec![p], "host").is_none());
+    }
+    #[test]
+    fn the_usual_buffer_stays_out_of_the_route_line() {
+        assert_eq!(buffer_note(true, Some(524_288)), "");
+        assert_eq!(buffer_note(true, Some(262_144)), " | UDP buffer 256 KiB");
+        assert_eq!(buffer_note(true, None), " | UDP buffer unknown");
+        assert_eq!(buffer_note(false, Some(524_288)), " | Direct UDP off");
     }
     #[test]
     fn intervals_do_not_reuse_stale_values() {

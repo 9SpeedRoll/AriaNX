@@ -9,6 +9,7 @@ pub(super) enum Destination {
     Browser(usize),
     #[cfg(all(feature = "switch-usb-probe", target_os = "horizon"))]
     Usb(aria_usb_link::Link),
+    Benchmarks,
     About,
 }
 
@@ -18,24 +19,28 @@ pub(super) struct Sidebar {
     settings: Range<usize>,
     order: Vec<usize>,
     aria_link: Option<usize>,
+    benchmarks: Option<usize>,
     #[cfg(feature = "switch-usb-probe")]
     pub(super) open_aria_link: bool,
     focus: Option<usize>,
-    bottom: Option<usize>,
+    pub(super) bottom: Option<usize>,
     active: bool,
     pub(super) destination: Option<Destination>,
 }
 
 impl Sidebar {
     pub(super) fn new(ui: &crate::console::Console) -> Self {
-        let Some((tabs, settings)) = ui.settings_sidebar() else {
+        let Some(settings) = ui.browser().switch_settings_tabs() else {
             return Self::default();
         };
+        let page = ui.page();
         Self {
-            tabs,
+            tabs: page.tabs,
+            bottom: page.tab_bottom,
             settings,
             order: ui.browser().switch_settings_order(),
             aria_link: ui.browser().switch_aria_link_tab(),
+            benchmarks: ui.browser().switch_benchmarks_tab(),
             ..Self::default()
         }
     }
@@ -49,7 +54,7 @@ impl Sidebar {
     pub(super) fn display(&mut self, menu: &Preferences) -> Page {
         let mut page = menu.display();
         let visible = !self.tabs.is_empty()
-            && self.tabs.len() == self.settings.end + 1
+            && self.tabs.len() == self.settings.end + 1 + usize::from(self.benchmarks.is_some())
             && menu.dialog.is_none()
             && !page.tabs.is_empty()
             && page.tabs.len() == self.settings.len();
@@ -177,11 +182,14 @@ impl Sidebar {
             return None;
         }
         if self.settings.contains(&index) {
-            self.bottom = None;
+            let bottom = self.bottom.or(self.focus).unwrap_or(page.tab);
+            self.bottom = Some(Page::tab_bottom_for(bottom, index));
             self.focus = None;
             return Some(Action::Tab(self.order[index - self.settings.start]));
         }
-        self.destination = Some(if index == self.settings.end {
+        self.destination = Some(if self.benchmarks == Some(index) {
+            Destination::Benchmarks
+        } else if index + 1 == self.tabs.len() {
             Destination::About
         } else {
             Destination::Browser(index)

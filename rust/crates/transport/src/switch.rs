@@ -24,19 +24,7 @@ pub fn shutdown_switch_transport() {
 const MAX_INFORMATIONAL: usize = 8;
 const MAX_HEAD_BYTES: usize = 32 * 1024;
 
-// The sysmodule handles 100.64.0.0/10 through ordinary sockets. Match the
-// built-in VPN serverinfo deadline without extending LAN or custom budgets.
-fn probe_timeout_ms(path: &str, ip: Option<IpAddr>, host: &str, ms: u32) -> u32 {
-    if ms == 1000 && path == "/serverinfo" {
-        if let Some(IpAddr::V4(addr)) = ip.or_else(|| host.parse().ok()).map(|ip| ip.to_canonical())
-        {
-            if matches!(addr.octets(), [100, 64..=127, _, _]) {
-                return 20_000;
-            }
-        }
-    }
-    ms
-}
+use crate::switch_probe_timeout_ms as probe_timeout_ms;
 
 #[test]
 fn only_extend_direct_tailnet_server_info() {

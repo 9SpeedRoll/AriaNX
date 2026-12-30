@@ -277,6 +277,29 @@ mod native {
     }
 
     #[test]
+    fn early_dequeue_does_not_move_the_previous_present_timestamp() {
+        let (tx, mut player) = player();
+        player.set_pacing(Pacing::Extreme, 60);
+        let mut samples = Vec::new();
+        for id in [1, 4] {
+            burst(&tx, id);
+            let frame = player.pump_scheduled().unwrap().unwrap();
+            let returned = std::time::Instant::now();
+            assert!(player.record_presentation_at(
+                &frame,
+                true,
+                PassTimes::default(),
+                None,
+                returned
+            ));
+            let displayed = player.last_display().0;
+            assert_eq!(player.metrics().last_presented.unwrap().elapsed, displayed);
+            samples.push((returned, displayed));
+        }
+        assert_eq!(samples[1].1 - samples[0].1, samples[1].0 - samples[0].0);
+    }
+
+    #[test]
     fn overflow_during_a_draw_cannot_commit_the_old_generation() {
         let (tx, mut player) = player();
         player.set_pacing(Pacing::LowLatency, 60);

@@ -23,6 +23,15 @@ impl Overlay {
         std::mem::replace(volume, next) != next
     }
 
+    /// Press one button of a pan row directly, as a finger does.
+    pub fn press_step(&mut self, a: Action, index: usize) -> Vec<Effect> {
+        if !matches!(a, Action::PanSteps { .. }) || index >= rows::PAN_STEPS.len() {
+            return vec![];
+        }
+        self.pan_step = index;
+        self.activate(a)
+    }
+
     /// Direct slider input for touch or graphical frontends.
     pub fn slide(&mut self, a: Action, progress: f32) -> Vec<Effect> {
         use Action::*;
@@ -43,8 +52,7 @@ impl Overlay {
                 p.clear_mismatched_fsr_preset();
             }
             Zoom => zoom.zoom = 1. + 3. * v,
-            PanX => zoom.pan_x = v * 2. - 1.,
-            PanY => zoom.pan_y = v * 2. - 1.,
+            PanX | PanY => *zoom = zoom.with_pan(a == PanY, v * 2. - 1.),
             _ => return vec![],
         }
         *zoom = zoom.normalized();
@@ -75,8 +83,16 @@ impl Overlay {
             return self.slide(a, next);
         }
         match a {
+            PanSteps { .. } => {
+                self.pan_step = if forward {
+                    (self.pan_step + 1).min(rows::PAN_STEPS.len() - 1)
+                } else {
+                    self.pan_step.saturating_sub(1)
+                };
+                vec![]
+            }
             LowLatency | Pointer | GuideSystem | MouseHold | KeyboardType | KeyboardLocale
-            | KeyboardFingers | Upscaling | Slot | Rotate | Scale | FpsPosition => {
+            | KeyboardFingers | Upscaling | Slot | Rotate | Scale | FpsPosition | StatsDetail => {
                 self.change(a, forward)
             }
             _ => vec![],
@@ -93,19 +109,19 @@ impl Overlay {
         }
         let l = &mut self.live;
         let p = &mut l.profile;
+        let axis = |vertical| if vertical { PanY } else { PanX };
         match a {
-            Touch => {
-                p.pointer_mode = if p.pointer_mode == Disabled {
-                    self.pointer.last
-                } else {
-                    self.pointer.last = p.pointer_mode;
-                    Disabled
-                }
+            // Report the axis, so applying and saving match the slider.
+            PanSteps { vertical } => {
+                let step = rows::PAN_STEPS[self.pan_step];
+                l.zoom = l.zoom.nudge_pan(vertical, step);
+                return vec![Effect::Changed(axis(vertical))];
+            }
+            ResetPan { vertical } => {
+                l.zoom = l.zoom.with_pan(vertical, 0.);
+                return vec![Effect::Changed(axis(vertical))];
             }
             Pointer => {
-                if p.pointer_mode != Disabled {
-                    self.pointer.last = p.pointer_mode;
-                }
                 p.pointer_mode = p
                     .pointer_mode
                     .with_choice(adjacent(p.pointer_mode.choice(), 4, forward))
@@ -181,6 +197,9 @@ impl Overlay {
             ResetZoom => l.zoom = ZoomPan::default(),
             Logs => l.logs ^= true,
             ShowFps => l.show_fps ^= true,
+            StatsDetail => l.detailed_stats ^= true,
+            DisplayClock => l.display_clock = l.display_clock.map(|on| !on),
+            InPlace => self.in_place = self.in_place.map(|on| !on),
             FpsPosition => l.fps_position = adjacent(l.fps_position as usize, 9, forward) as u8,
             Debug => l.debug ^= true,
             _ => return vec![],
@@ -188,10 +207,7 @@ impl Overlay {
         if matches!(a, Upscaling | Rcas) {
             p.clear_mismatched_fsr_preset();
         }
-        if matches!(
-            a,
-            Touch | Pointer | TrackpadGaming | SwapDirectButtons | Rotate
-        ) {
+        if matches!(a, Pointer | TrackpadGaming | SwapDirectButtons | Rotate) {
             vec![Effect::ReleaseInput, Effect::Changed(a)]
         } else {
             vec![Effect::Changed(a)]

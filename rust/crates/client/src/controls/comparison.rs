@@ -792,6 +792,21 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         artemis_overlay::pacing_mode(self.effective_preset())
     }
 
+    // Test opt-in only. Normal playback uses the regular timer when VI loses lock.
+    #[cfg(test)]
+    pub(crate) fn enable_spacing_fallback(&mut self) {
+        self.spacing_fallback = true;
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn motion_spacing(&self) -> bool {
+        self.spacing_fallback
+            && self.comparison.is_none()
+            && self.pending_search.is_none()
+            && self.live().profile.fps == 60
+            && self.effective_preset() == PacingPreset::LowLatency
+    }
+
     pub(super) fn advance_comparison(
         &mut self,
         now: u64,
@@ -1010,7 +1025,7 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
     runs[0].trace.write_header(&mut file, route.as_deref())?;
     file.write_all(br#","runs":["#)?;
     for (i, mut run) in runs.into_iter().enumerate() {
-        run.report.summary = run.samples.snapshot();
+        run.report.summary = run.trace.complete(run.samples.snapshot());
         if i != 0 {
             file.write_all(b",")?;
         }

@@ -127,7 +127,7 @@ fn overlay_preserves_command_names_and_swapped_buttons() {
         Default::default(),
     );
     model.show(OverlayPage::Quick);
-    let mut page = Page::rows("Quick Actions", ["Show keyboard", "Volume", "More"]);
+    let mut page = Page::rows("Quick Actions", ["Show keyboard", "Volume", "Disconnect"]);
     page.footer = "A Back   B Select   L/R Tabs".into();
     overlay(&c, &model, &mut page);
     assert_eq!(page.rows[0].label, c.get("artemis/overlay/show_keyboard"));
@@ -135,7 +135,7 @@ fn overlay_preserves_command_names_and_swapped_buttons() {
         page.footer,
         format!("A {}   B Sélectionner   L/R Onglets", c.get("hints/back"))
     );
-    model.activate(artemis_overlay::Action::Open(OverlayPage::More));
+    model.activate(artemis_overlay::Action::Open(OverlayPage::Shortcuts));
     model.activate(artemis_overlay::Action::Open(OverlayPage::Commands));
     assert_eq!(model.page(), OverlayPage::Commands);
     let mut page = Page::rows("Server commands", model.rows().into_iter().map(|r| r.title));
@@ -192,55 +192,29 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
             "mouse_input/keyboard"
         };
         assert_eq!(page.rows[6].label, c.frontend("Disconnect"));
-        assert_eq!(page.rows[2].label, c.frontend("Pointer mode"));
+        assert_eq!(page.rows[1].label, c.get("artemis/overlay/touch_controls"));
         let mouse = c.frontend("Mouse mode");
         assert_ne!(mouse, "Mouse mode", "{code}");
-        assert_eq!(page.rows[1].label, mouse);
+        assert_eq!(page.rows[4].label, mouse);
         assert_eq!(page.rows[0].label, c.get(keyboard));
         assert_eq!(page.rows[3].label, c.get("streaming/volume"));
         assert_eq!(
-            page.rows[4].label,
+            page.rows[2].label,
             c.get("artemis/overlay/shortcut/close_window")
         );
-        assert_eq!(page.rows.last().unwrap().label, c.frontend("More"));
         assert_ne!(page.rows[5].label, "Host shortcuts", "{code}");
         assert_ne!(
             page.rows[5].detail, "Send keyboard shortcuts to the host",
             "{code}"
         );
-        model.activate(Action::Open(OverlayPage::More));
-        let page = localized_rows(&c, &model, "More");
-        let touch = page.rows.len() - 1;
-        assert_eq!(
-            page.rows[touch].label,
-            c.get("artemis/overlay/touch_controls")
-        );
-        if *code == "fr" {
-            assert_eq!(page.rows[touch].detail, c.get("artemis/overlay/touch_on"));
-            model.activate(Action::Touch);
-            assert_eq!(
-                localized_rows(&c, &model, "More").rows[touch].detail,
-                c.get("artemis/overlay/touch_off")
-            );
-        }
-        assert_ne!(page.rows[2].label, "Server commands", "{code}");
+        model.activate(Action::Open(OverlayPage::Shortcuts));
+        let page = localized_rows(&c, &model, "Host shortcuts");
+        let commands = page.rows.last().unwrap();
+        assert_ne!(commands.label, "Server commands", "{code}");
         assert_ne!(
-            page.rows[2].detail, "Run a command advertised by the server",
+            commands.detail, "Run a command advertised by the server",
             "{code}"
         );
-        for (index, name) in host.server_commands[..2].iter().enumerate() {
-            let matched = &page.rows[index];
-            assert_ne!(&matched.label, name, "{code}");
-            assert_eq!(&matched.detail, name, "{code}");
-            let action = model.rows()[index].action;
-            let effect = Effect::ServerCommand(index as u8);
-            assert_eq!(model.activate(action), [effect]);
-            model.report(effect, index == 0);
-            let status = if index == 0 { "Sent" } else { "Send failed" };
-            let updated = localized_rows(&c, &model, "More");
-            assert_eq!(updated.rows[index].detail, c.frontend(status));
-            assert_ne!(updated.rows[index].detail, status, "{code}");
-        }
         model.activate(Action::Open(OverlayPage::Commands));
         let page = localized_rows(&c, &model, "Server commands");
         for (row, name) in page.rows.iter().zip(&host.server_commands) {
@@ -251,6 +225,46 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
                 assert_eq!(&row.label, name, "{code}");
             }
         }
+        // The host's own names never change, but the local status does.
+        for (index, status) in ["Sent", "Send failed"].into_iter().enumerate() {
+            let action = model.rows()[index].action;
+            let effect = Effect::ServerCommand(index as u8);
+            assert_eq!(model.activate(action), [effect]);
+            model.report(effect, index == 0);
+            let page = localized_rows(&c, &model, "Host shortcuts");
+            let detail = &page.rows.last().unwrap().detail;
+            assert_eq!(detail, c.frontend(status));
+            assert_ne!(detail, status, "{code}");
+            model.activate(Action::Open(OverlayPage::Commands));
+        }
+        model.back();
+        model.back();
+        model.select_tab(OverlayPage::Performance);
+        model.dashboard_details = Some(vec![]);
+        for status in ["Watching", "Checking", "Delay detected", "Delay cleared"]
+            .into_iter()
+            .chain(["Waiting to retry", "Unavailable"])
+        {
+            model.recovery = Some(status);
+            let page = localized_rows(&c, &model, "Performance");
+            for (row, source) in page.rows.iter().zip(model.rows()) {
+                assert_ne!(row.label, source.title, "{code}");
+            }
+            assert_ne!(page.rows[3].detail, status, "{code}");
+            model.recovery_omitted = Some(1234);
+            let page = localized_rows(&c, &model, "Performance");
+            assert_ne!(c.frontend("Skipped"), "Skipped", "{code}");
+            assert_eq!(
+                page.rows[3].detail,
+                format!("{} · {} 1234", c.frontend(status), c.frontend("Skipped"))
+            );
+            model.recovery_omitted = None;
+        }
+        model.activate(Action::Open(OverlayPage::Benchmark));
+        assert_ne!(
+            localized_rows(&c, &model, "Test my stream").title,
+            "Test my stream"
+        );
     }
 }
 
@@ -365,6 +379,7 @@ fn cancellable_browser_status_uses_one_localized_back_action() {
         for task in [
             "Discovering hosts...",
             "Checking host...",
+            "Checking the running app...",
             "Verifying host certificate...",
             "Sending wake packets...",
             "Loading applications...",
@@ -405,5 +420,29 @@ fn pairing_digits_and_unknown_status_are_preserved() {
         );
         let console = console_status(&catalog, "Enter 0007 on the host.    B  Cancel", true);
         assert!(console.is_ascii() && console.contains("0007") && console.contains("    B  "));
+    }
+}
+
+#[test]
+fn pan_pages_translate_their_text_but_not_the_step_labels() {
+    use artemis_overlay::Action;
+    let host = parse_server_info(include_str!("../../../host/tests/server.xml")).unwrap();
+    let settings = Settings::default();
+    let mut model = Overlay::new(
+        &settings,
+        settings.stream.clone(),
+        &host,
+        Default::default(),
+    );
+    model.select_tab(OverlayPage::Display);
+    model.activate(Action::Open(OverlayPage::ZoomOptions));
+    model.activate(Action::PanY);
+    for (code, _) in &artemis_locale::APP_LOCALES[2..] {
+        let c = Catalog::new(code, "").unwrap();
+        let page = localized_rows(&c, &model, "Vertical pan");
+        assert_ne!(page.title, "Vertical pan", "{code}");
+        for (row, source) in page.rows.iter().zip(model.rows()) {
+            assert_eq!(row.label == source.title, source.button.is_some(), "{code}");
+        }
     }
 }

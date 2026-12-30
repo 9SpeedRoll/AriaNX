@@ -711,6 +711,303 @@ fn empty_reserve_shows_steady_pictures_on_arrival() {
 }
 
 #[test]
+fn empty_reserve_does_not_hold_a_ready_picture_until_it_goes_stale() {
+    // A 57 fps game, negotiated at 60, without matching transport stamps.
+    // Picture 15 completes the first quarter-second rate sample. Holding it
+    // for fractional credit would make it stale when 16 arrives.
+    let mut q = smooth().with_empty_reserve(true);
+    let mut id = 0;
+    for tick in 0..=180 {
+        let now = Duration::from_micros(1) + FRAME * tick;
+        let done = Duration::from_micros(7500 + (u64::from(id) * 1_000_000 + 28) / 57);
+        let ready = (done <= now).then_some(id);
+        if ready.is_some() {
+            q.push(id, done, None);
+            id += 1;
+        }
+        assert_eq!(q.draw(now, None).map(|p| p.0), ready, "tick {tick}");
+    }
+    assert_eq!(id, 171);
+    assert_eq!(q.stats().dropped(), 0);
+}
+
+#[test]
+fn a_brief_pair_at_full_rate_cannot_delay_the_next_quarter_second() {
+    // Exercise both resync and ordinary credit after a scheduled hold.
+    for extra in [0, 150] {
+        for next in [Some(33153), None] {
+            let mut q = smooth().with_empty_reserve(true);
+            let mut pics: Vec<_> = (0..20u32)
+                .map(|i| {
+                    (
+                        15_000 + (i * 50_000 + 1) / 3,
+                        Some(i * 1500 + i.saturating_sub(17) * extra / 2),
+                    )
+                })
+                .collect();
+            pics.extend([
+                (351_000, Some(30_075 + extra)),
+                (365_000, Some(31_650 + extra)),
+            ]);
+            for i in 1..=40 {
+                let stamp = if i == 1 {
+                    next
+                } else {
+                    Some(next.unwrap_or(33_150) + (i - 1) * 1500)
+                };
+                pics.push((365_000 + (i * 50_000 + 1) / 3, stamp.map(|s| s + extra)));
+            }
+            let mut cursor = 0;
+            for tick in 0..=62 {
+                let now = Duration::from_secs_f64(tick as f64 / 60.);
+                while cursor < pics.len() {
+                    let (us, stamp) = pics[cursor];
+                    let done = Duration::from_micros(us.into());
+                    if done > now {
+                        break;
+                    }
+                    q.push_stamped(cursor as u32, done, None, Arrival::Unknown, stamp);
+                    cursor += 1;
+                }
+                let shown = q.draw(now, None).map(|p| p.0);
+                if tick >= 23 || (extra == 0 && tick == 22) {
+                    assert_eq!(shown, Some(tick - 1), "{next:?} tick {tick}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn smooth_follows_early_stamp_noise_and_changes_between_slow_rates() {
+    for chain in [false, true] {
+        for phase in 0..17 {
+            for mut seed in 1..=20u32 {
+                let mut q = smooth().with_empty_reserve(true);
+                let mut tick = 0;
+                let mut last = 0;
+                let mut shown = 0;
+                let mut source = 0.0_f64;
+                let (start, max_gap) = if chain { (590, 2) } else { (360, 3) };
+                for id in 0..=720 {
+                    let rate = match id {
+                        0..=120 => 60.,
+                        121..=359 => 54.,
+                        360..=509 | 600.. if chain => 45.,
+                        _ => 40.,
+                    };
+                    if id > 0 {
+                        source += 90_000. / rate;
+                    }
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let jitter = if id < 360 {
+                        0
+                    } else {
+                        (u64::from(seed) * 6000) >> 32
+                    };
+                    // Drain the queue after the final source picture.
+                    let done = if id == 720 {
+                        Duration::from_secs(18)
+                    } else {
+                        Duration::from_micros(
+                            (source / 0.09).round() as u64 + phase * 1000 + jitter,
+                        )
+                    };
+                    while Duration::from_secs_f64(f64::from(tick) / 60.) < done {
+                        if let Some((n, _)) =
+                            q.draw(Duration::from_secs_f64(f64::from(tick) / 60.), None)
+                        {
+                            if n >= start {
+                                assert!(
+                                    tick - last <= max_gap,
+                                    "chain={chain} phase={phase} picture={n}"
+                                );
+                                shown += 1;
+                            }
+                            last = tick;
+                        }
+                        tick += 1;
+                    }
+                    if id == 720 {
+                        break;
+                    }
+                    let offset = match (chain, id) {
+                        (false, 361) => 0,
+                        (false, 362) => 4,
+                        _ => 2,
+                    };
+                    q.push_stamped(
+                        id,
+                        done,
+                        None,
+                        Arrival::Unknown,
+                        Some(source.round() as u32 + offset),
+                    );
+                }
+                assert_eq!(shown, 720 - start);
+            }
+        }
+    }
+}
+
+#[test]
+fn quiet_54_fps_tolerates_two_ticks_of_rtp_noise() {
+    for phase in 0..16 {
+        let mut seed = 55u32;
+        let mut q = smooth().with_empty_reserve(true);
+        let mut id = 0u32;
+        let mut shown = 0;
+        for tick in 0..3800 {
+            let now = Duration::from_secs_f64(tick as f64 / 60.);
+            while id < 3360 {
+                let t = if id < 120 {
+                    f64::from(id) * 1500.
+                } else {
+                    180000. + f64::from(id - 120) * 90000. / 54.
+                };
+                let done = Duration::from_micros((t / 0.09).round() as u64 + phase * 1000);
+                if done > now {
+                    break;
+                }
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                q.push_stamped(
+                    id,
+                    done,
+                    None,
+                    Arrival::Unknown,
+                    Some(t.round() as u32 + 100 + seed % 5 - 2),
+                );
+                id += 1;
+            }
+            if q.draw(now, None).is_some_and(|p| p.0 >= 120) {
+                shown += 1;
+            }
+        }
+        assert_eq!(shown, 3240, "phase {phase}");
+    }
+}
+
+#[test]
+fn a_partial_return_interval_does_not_refill_on_degraded_timestamps() {
+    for mode in ["none", "rounded", "missing before", "missing after"] {
+        for phase in 0..17 {
+            let mut q = smooth().with_empty_reserve(true);
+            let mut id = 0;
+            let mut last = 0;
+            for tick in 0..550 {
+                let now = Duration::from_secs_f64(tick as f64 / 60.);
+                while id < 480 {
+                    let t = match id {
+                        0..120 => f64::from(id) * 1500.,
+                        120..360 => 180000. + f64::from(id - 120) * 90000. / 54.,
+                        _ => 180000. + 239. * 90000. / 54. + 2260. + f64::from(id - 360) * 1500.,
+                    };
+                    let done = Duration::from_micros((t / 0.09).round() as u64 + phase * 1000);
+                    if done > now {
+                        break;
+                    }
+                    let stamp = match mode {
+                        "none" => None,
+                        "rounded" => Some((t / 90.).round() as u32 * 90),
+                        "missing before" if id == 359 => None,
+                        "missing after" if id == 360 => None,
+                        _ => Some(t.round() as u32),
+                    };
+                    q.push_stamped(id, done, None, Arrival::Unknown, stamp);
+                    id += 1;
+                }
+                if let Some((n, _)) = q.draw(now, None) {
+                    if n >= 360 {
+                        assert!(tick - last <= 2, "{mode} phase {phase} id {n}");
+                    }
+                    last = tick;
+                }
+            }
+            assert_eq!(q.newest(), None);
+            assert_eq!(id, 480);
+        }
+    }
+}
+
+#[test]
+fn switch_smooth_distinguishes_a_partial_source_interval_from_late_delivery() {
+    let target = |step, gap| {
+        let mut q = smooth().with_empty_reserve(true);
+        let mut stamp = u32::MAX - 11_000;
+        let mut now = ms(5);
+        for (i, delta) in [1500, 1500, 1500, 1500, 1500, 1666, 1667, step]
+            .into_iter()
+            .enumerate()
+        {
+            stamp = stamp.wrapping_add(delta);
+            now += if i == 7 {
+                ms(gap)
+            } else {
+                Duration::from_secs_f64(f64::from(delta) / 90_000.)
+            };
+            q.push_stamped(i as u32, now, None, Arrival::Unknown, Some(stamp));
+            if i < 7 {
+                assert!(q.draw(now, None).is_some());
+            }
+        }
+        q.target_depth()
+    };
+    assert_eq!(target(2333, 26), 0);
+    assert_eq!(target(2333, 35), 2);
+    assert_eq!(target(1500, 26), 2);
+    assert_eq!(target(3000, 33), 2);
+    assert_eq!(target(0, 26), 2);
+}
+
+#[test]
+fn switch_smooth_counts_only_delivery_slip_on_a_regular_slow_source() {
+    // The third picture takes 21.2 ms to arrive. That is 4.53 ms late on
+    // a 60 Hz clock but less than 3.1 ms late on a 54 or 55 fps clock.
+    let target = |steps: Option<(u32, u32)>, gap_us: u64| {
+        let mut q = smooth().with_empty_reserve(true);
+        let start = u32::MAX - 2000;
+        for (i, us) in [5000, 23_500, 23_500 + gap_us].into_iter().enumerate() {
+            let stamp = steps.map(|(a, b)| start.wrapping_add([0, a, a + b][i]));
+            let now = Duration::from_micros(us);
+            q.push_stamped(i as u32, now, None, Arrival::Unknown, stamp);
+            q.draw(now, None);
+        }
+        q.target_depth()
+    };
+    for steps in [(1666, 1667), (1667, 1666), (1636, 1637)] {
+        assert_eq!(target(Some(steps), 21_200), 0);
+        assert_eq!(target(Some(steps), 23_000), 1);
+        assert_eq!(target(Some(steps), 25_100), 2);
+        assert_eq!(target(Some(steps), 8_000), 2);
+    }
+    // No evidence of a regular slower clock. Keep the usual protection.
+    for steps in [
+        None,
+        Some((1500, 1500)),
+        Some((1500, 1667)),
+        Some((3000, 3000)),
+    ] {
+        assert_eq!(target(steps, 21_200), 1);
+    }
+}
+
+#[test]
+fn switch_smooth_accepts_both_rounded_rtp_steps_at_54_fps() {
+    let mut q = smooth().with_empty_reserve(true);
+    // After four 60 fps steps, adjacent pairs span 3334 and 3333 ticks.
+    // Do not hold the first slower pair just to discard it on the next draw.
+    for (i, stamp) in [0, 1500, 3000, 4500, 6000, 7667, 9334, 11000]
+        .into_iter()
+        .enumerate()
+    {
+        let id = i as u32;
+        let done = ms(5) + Duration::from_secs_f64(f64::from(stamp) / 90_000.);
+        q.push_stamped(id, done, None, Arrival::Unknown, Some(stamp));
+        assert_eq!(q.draw(FRAME * (id + 1), None).map(|p| p.0), Some(id));
+    }
+}
+
+#[test]
 fn switch_smooth_uses_a_ready_picture_when_delivery_slows_but_the_stream_does_not() {
     // The late arrival raises the reserve to two before the arrival rate
     // estimate has settled. There is a real picture at the next refresh.

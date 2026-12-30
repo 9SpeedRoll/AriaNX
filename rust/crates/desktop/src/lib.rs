@@ -259,6 +259,7 @@ fn dispatch(ui: &mut Ui, console: &mut Console, request: Action) -> Result<bool>
                 limit: 255,
                 hint: String::new(),
                 numeric: false,
+                signed: false,
                 sensitive: false,
             };
             match ui.keyboard(&request) {

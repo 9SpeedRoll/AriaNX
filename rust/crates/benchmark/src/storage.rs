@@ -1,4 +1,4 @@
-use crate::{csv_header, Report};
+use crate::Report;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -78,7 +78,7 @@ impl Report {
         let backup = staging.join("previous.json");
         let result = (|| {
             write_json(&json)?;
-            fs::write(&csv, csv_header() + &self.to_csv_row())?;
+            fs::write(&csv, self.to_csv())?;
             let prior = match fs::symlink_metadata(&paths.json) {
                 Ok(meta) if meta.is_file() => {
                     fs::rename(&paths.json, &backup)?;

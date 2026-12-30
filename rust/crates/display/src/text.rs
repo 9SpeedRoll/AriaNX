@@ -358,6 +358,13 @@ impl Text {
 }
 
 impl Labels {
+    /// Width of a line in 1280-wide units, rounded up.
+    pub fn width(&mut self, frame: &Frame, text: &str, size: usize) -> usize {
+        let px = frame.mode.scale(size);
+        let advance: usize = text.chars().map(|c| self.0.glyph(c, px).advance).sum();
+        (advance * 1280).div_ceil(frame.mode().dimensions().0)
+    }
+
     pub fn draw(
         &mut self,
         frame: &mut Frame,
@@ -367,10 +374,24 @@ impl Labels {
         color: [u8; 4],
         right: bool,
     ) {
-        if x >= 1280 || y >= 720 || width == 0 || !(1..=128).contains(&size) {
+        self.draw_line(frame, [x, y, width, size], text, size, color, right);
+    }
+
+    /// Top-aligned overlay text with an explicit clip height for descenders.
+    /// Use draw for tight rows whose partial refresh clears only the font size.
+    pub fn draw_line(
+        &mut self,
+        frame: &mut Frame,
+        [x, y, width, height]: [usize; 4],
+        text: &str,
+        size: usize,
+        color: [u8; 4],
+        right: bool,
+    ) {
+        if x >= 1280 || y >= 720 || width == 0 || height == 0 || !(1..=128).contains(&size) {
             return;
         }
-        let bounds = frame.physical(Rect(x, y, width.min(1280 - x), size.min(720 - y)));
+        let bounds = frame.physical(Rect(x, y, width.min(1280 - x), height.min(720 - y)));
         let Rect(left, top, w, _) = bounds;
         let px = frame.mode.scale(size);
         let chars = text.chars().filter(|c| !c.is_control()).take(512);

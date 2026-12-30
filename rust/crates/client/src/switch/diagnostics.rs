@@ -7,7 +7,7 @@ use artemis_settings::Profile;
 
 // Called only after media::play has returned and dropped the previous
 // session. Keep polling the applet and allow B to cancel the second launch.
-fn resume_wait(ui: &mut Console) -> std::result::Result<Window, bool> {
+fn resume_wait(ui: &mut Console, next: Launch) -> std::result::Result<Window, bool> {
     use std::time::Instant;
     let mut window = Window::after_video().ok_or(false)?;
     let theme = ui.library_mut().settings.global.theme;
@@ -18,7 +18,7 @@ fn resume_wait(ui: &mut Console) -> std::result::Result<Window, bool> {
         if previous != Some(elapsed.as_secs())
             || window.0.as_ref().is_some_and(Display::needs_resize)
         {
-            let Some(mut page) = Launch::countdown(elapsed) else {
+            let Some(mut page) = next.countdown(elapsed) else {
                 return window.begin_video().then_some(window).ok_or(false);
             };
             page.theme = theme;
@@ -96,7 +96,7 @@ pub(super) fn resume(
     encrypted: bool,
     next: Launch,
 ) -> Result<End> {
-    let window = match resume_wait(ui) {
+    let window = match resume_wait(ui, next) {
         Ok(window) => window,
         Err(true) => return Ok(End::Refresh),
         Err(false) => return Ok(End::Exit),

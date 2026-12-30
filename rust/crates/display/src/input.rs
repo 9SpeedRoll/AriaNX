@@ -8,6 +8,8 @@ pub enum Action {
     Focus(usize),
     Activate(usize),
     Favorite(usize),
+    /// One of the buttons that share a row.
+    RowButton(usize, usize),
     Adjust(usize, i8),
     /// Absolute position in thousandths, so 500 kbps bitrate steps remain reachable.
     Slide(usize, u16),

@@ -48,20 +48,33 @@ static inline bool dashboard_clip(DashboardRect *r, const uint32_t clip[4]) {
     return true;
 }
 
-// Only called on an idle surface. The key describes the static pixels in
-// this particular surface, which can lag the most recently submitted one.
-static inline void dashboard_upload(const Dashboard *d, uint64_t key, uint64_t *saved,
+// Panels to copy into a surface, the wider live one counting double.
+// A surface that never held a complete dashboard needs every pixel.
+static inline unsigned dashboard_missing(const uint64_t key[DASH_PANELS],
+                                         const uint64_t saved[DASH_PANELS]) {
+    if (!saved[0]) return 4;
+    return (key[0] != saved[0]) + 2 * (key[1] != saved[1]);
+}
+
+// Only called on an idle surface. The keys describe the panels in this
+// particular surface, which can lag the most recently submitted one. Both are
+// nonzero, or key is NULL for an ordinary upload. The gutters never change.
+static inline void dashboard_upload(const Dashboard *d, const uint64_t key[DASH_PANELS],
+                                    uint64_t saved[DASH_PANELS],
                                     uint8_t *out, uint32_t pitch, const uint8_t *rgba,
                                     uint32_t stride, uint32_t w, uint32_t h) {
-    if (key && key == *saved) {
-        const DashboardRect r = d->panel[1];
-        for (uint32_t y = r.y; y < r.y + r.h; ++y)
-            memcpy(out + y * pitch + 4 * r.x, rgba + y * stride + 4 * r.x, 4 * r.w);
+    if (key && saved[0]) {
+        for (unsigned i = 0; i < DASH_PANELS; ++i) {
+            if (key[i] == saved[i]) continue;
+            const DashboardRect r = d->panel[i];
+            for (uint32_t y = r.y; y < r.y + r.h; ++y)
+                memcpy(out + y * pitch + 4 * r.x, rgba + y * stride + 4 * r.x, 4 * r.w);
+        }
     } else if (pitch == stride && stride == w * 4) {
         memcpy(out, rgba, stride * h);
     } else {
         for (uint32_t y = 0; y < h; ++y)
             memcpy(out + y * pitch, rgba + y * stride, w * 4);
     }
-    *saved = key;
+    for (unsigned i = 0; i < DASH_PANELS; ++i) saved[i] = key ? key[i] : 0;
 }

@@ -230,6 +230,15 @@ impl KeyboardView {
         }
     }
 
+    /// The open language list has no further item in this direction.
+    pub(super) fn at_end(&self, button: Button) -> bool {
+        match button {
+            Button::Up => self.choosing == Some(0),
+            Button::Down => self.choosing == Some(KEYBOARD_LOCALES.len() - 1),
+            _ => false,
+        }
+    }
+
     fn locale(
         &mut self,
         m: &mut Overlay,

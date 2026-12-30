@@ -113,6 +113,8 @@ pub struct KeyboardRequest {
     pub initial: String,
     pub limit: usize,
     pub numeric: bool,
+    /// The number pad also offers a minus and a decimal point.
+    pub signed: bool,
     pub sensitive: bool,
 }
 

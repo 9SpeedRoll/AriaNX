@@ -46,13 +46,21 @@ fn display_queue_recovery_defaults_on_and_retains_saved_choice_outside_profiles(
     fs::write(&path, older.to_string()).unwrap();
     let mut settings = Settings::load(&dir).unwrap();
     assert!(settings.global.auto_display_queue_recovery);
+    assert!(settings.global.early_image_acquisition);
     for enabled in [false, true] {
         settings.global.auto_display_queue_recovery = enabled;
+        settings.global.early_image_acquisition = !enabled;
         settings.save(&dir).unwrap();
         let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["settings"][KEY], enabled);
         settings = Settings::load(&dir).unwrap();
         assert_eq!(settings.global.auto_display_queue_recovery, enabled);
+        assert_eq!(settings.global.early_image_acquisition, !enabled);
+        assert!(settings
+            .snapshot()
+            .to_json()
+            .get("rust_early_image_acquisition")
+            .is_none());
         assert!(settings.global.disable_triple_buffer);
         assert!(settings.global.rubylight_phase_lock);
         assert!(settings.snapshot().to_json().get(KEY).is_none());
@@ -544,6 +552,99 @@ fn fresh_global_uses_balanced_and_explicit_pacing_survives_reload() {
         s.save(&dir).unwrap();
         s = Settings::load(&dir).unwrap();
         assert_eq!(s.stream.pacing_preset(), mode);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn performance_tab_starts_visible_and_respects_a_saved_choice() {
+    let dir = std::env::temp_dir().join(format!("artemis-performance-{}", std::process::id()));
+    let mut s = Settings::load(&dir).unwrap();
+    assert!(s.global.show_performance_tab);
+    assert!(!s.show_fps && !s.detailed_stats);
+    s.global.show_performance_tab = false;
+    s.save(&dir).unwrap();
+    assert!(!Settings::load(&dir).unwrap().global.show_performance_tab);
+
+    // Files from before the option existed get the new default.
+    let path = dir.join("settings.json");
+    let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let old = doc["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("show_performance_tab");
+    assert_eq!(old, Some(json!(false)));
+    fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert!(Settings::load(&dir).unwrap().global.show_performance_tab);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn pan_steps_do_not_drift_and_stop_at_the_crop() {
+    let start = ZoomPan {
+        zoom: 4.,
+        ..Default::default()
+    };
+    for vertical in [false, true] {
+        let pan = |z: ZoomPan| if vertical { z.pan_y } else { z.pan_x };
+        let other = |z: ZoomPan| if vertical { z.pan_x } else { z.pan_y };
+        let fine = (0..10).fold(start, |z, _| z.nudge_pan(vertical, 1));
+        assert_eq!(fine, start.nudge_pan(vertical, 10));
+        assert_eq!(pan(fine), 0.1);
+        let home = (0..10).fold(fine, |z, _| z.nudge_pan(vertical, -1));
+        assert_eq!(home, start);
+        for (step, limit) in [(10, 0.75), (-10, -0.75)] {
+            let end = (0..30).fold(start, |z, _| z.nudge_pan(vertical, step));
+            assert_eq!((pan(end), other(end)), (limit, 0.));
+        }
+        // The value is limited to 1.00 even before the crop applies.
+        assert_eq!(pan(start.with_pan(vertical, 9.)), 0.75);
+    }
+    // A pinch leaves arbitrary fractions. The first step rounds them.
+    let pinched = ZoomPan {
+        pan_x: 0.12345,
+        ..start
+    };
+    assert_eq!(pinched.nudge_pan(false, 1).pan_x, 0.13);
+    // Nothing to pan at 1x, and no "-0.00".
+    let still = ZoomPan::default().nudge_pan(false, -10);
+    assert_eq!((still.pan_limit(), start.pan_limit()), (0., 0.75));
+    assert_eq!(format!("{:.2}", still.pan_x), "0.00");
+    assert_eq!(format!("{:.2}", start.with_pan(true, -0.004).pan_y), "0.00");
+}
+
+#[test]
+fn vsync_aligned_pacing_defaults_on_and_patches_only_its_own_key() {
+    const KEY: &str = "rust_vsync_aligned_pacing";
+    let default = GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING;
+    assert!(default);
+    assert_eq!(Settings::default().global.vsync_aligned_pacing, default);
+    let dir = std::env::temp_dir().join(format!("artemis-vsync-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("settings.json");
+    // An older file has no key. An unknown one has to survive.
+    let older = json!({"settings": {"low_latency_frame_pacing": true, "future": 7}});
+    fs::write(&path, older.to_string()).unwrap();
+    let mut settings = Settings::load(&dir).unwrap();
+    assert_eq!(settings.global.vsync_aligned_pacing, default);
+    settings.save(&dir).unwrap();
+    // A pending edit in memory must not reach the file.
+    settings.stream.bitrate_kbps += 1;
+    for enabled in [false, true] {
+        let mut expected: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        settings.save_vsync_aligned_pacing(&dir, enabled).unwrap();
+        assert_eq!(settings.global.vsync_aligned_pacing, enabled);
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        expected["settings"][KEY] = json!(enabled);
+        assert_eq!(saved, expected);
+        let loaded = Settings::load(&dir).unwrap();
+        assert_eq!(loaded.global.vsync_aligned_pacing, enabled);
+        assert!(loaded.snapshot().to_json().get(KEY).is_none());
+        loaded.save(&dir).unwrap();
+        assert_eq!(
+            Settings::load(&dir).unwrap().global.vsync_aligned_pacing,
+            enabled
+        );
     }
     fs::remove_dir_all(dir).unwrap();
 }

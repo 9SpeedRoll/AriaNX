@@ -291,6 +291,14 @@ impl Library {
         self.commit_hosts(HostLibrary::from_settings(&next)?)
     }
 
+    pub fn move_host(&mut self, from: usize, to: usize) -> Result<()> {
+        let mut next = self.hosts.clone();
+        if !next.move_host(from, to) {
+            return Err("Invalid host position".into());
+        }
+        self.commit_hosts(next)
+    }
+
     /// Forget the saved row and favorites. Keep pins and profile data intact.
     pub fn forget(&mut self, index: usize) -> Result<()> {
         let host = self.hosts.list().get(index).ok_or("Unknown host")?;
@@ -655,6 +663,7 @@ impl Target {
             if let Some(value) = self.lan_attempt(cancel, |e| attempt(e, false))? {
                 return Ok(value);
             }
+            cancel.progress.allow_read(35);
             let started = std::time::Instant::now();
             while self.routes.starting() && started.elapsed() < std::time::Duration::from_secs(30) {
                 cancel.check()?;
@@ -771,6 +780,9 @@ impl Target {
                     .host()
                     .parse::<std::net::Ipv4Addr>()
                     .is_ok_and(|ip| matches!(ip.octets(), [100, 64..=127, _, _]) && external(ip));
+            if last.is_some() || route.is_some() || via_nx {
+                cancel.progress.allow_read(25);
+            }
             let result = self.routes.attempt_endpoint(
                 &saved.address,
                 if via_nx { None } else { route },
@@ -2049,6 +2061,48 @@ mod tests {
     }
 
     #[test]
+    fn vpn_fallback_releases_the_first_lease_and_renews_the_read_deadline() {
+        let events = Arc::default();
+        let mesh = mesh(Arc::clone(&events), None);
+        wait(|| mesh.status().online == 1);
+        let mut host = Host::default();
+        host.add_endpoint("First", "192.0.2.80:50000");
+        host.add_endpoint("Second", "192.0.2.80:51000");
+        for saved in &mut host.endpoints {
+            saved.extra.insert("provider_id".into(), "netbird".into());
+            saved.extra.insert("peer_id".into(), "stable".into());
+        }
+        let target = Target {
+            pairing_name: String::new(),
+            host,
+            dir: PathBuf::new(),
+            routes: mesh.routes(),
+        };
+        let cancel = Cancellation::default();
+        let mut attempts = 0;
+        target
+            .route_attempts(&cancel, true, |endpoint, _| {
+                assert!(endpoint.direct_path.is_none());
+                assert!(cancel
+                    .progress
+                    .read_in_budget(Instant::now() + Duration::from_secs(21)));
+                attempts += 1;
+                if attempts == 1 {
+                    // Exhaust the first budget without sleeping on a real VPN.
+                    cancel.progress.allow_read(0);
+                    return Err("transport timeout".into());
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(attempts, 2);
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["start", "activate", "deactivate", "activate", "deactivate"]
+        );
+    }
+
+    #[test]
     fn failed_app_list_falls_back_only_for_idempotent_reads() {
         #[derive(Clone, Default)]
         struct Read(std::rc::Rc<RefCell<Vec<String>>>);
@@ -2078,9 +2132,11 @@ mod tests {
             routes: mesh.routes(),
         };
         let read = Read::default();
-        let (connected, apps) = target
-            .applications_with(&read, &Cancellation::default())
-            .unwrap();
+        let cancel = Cancellation::default();
+        let (connected, apps) = target.applications_with(&read, &cancel).unwrap();
+        assert!(cancel
+            .progress
+            .read_in_budget(Instant::now() + Duration::from_secs(21)));
         assert_eq!(connected.address().host(), "second");
         assert_eq!(apps[0].id, 7);
         assert_eq!(

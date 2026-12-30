@@ -2,12 +2,13 @@
 use super::*;
 
 pub(super) fn bounds(below_badge: bool) -> [usize; 4] {
-    [460, if below_badge { 86 } else { 12 }, 360, 62]
+    [460, if below_badge { 48 } else { 12 }, 360, 62]
 }
 
 #[derive(Default)]
 pub(super) struct Banner {
     status: ComparisonStatus,
+    pub(super) extreme_total: u8,
     expires: Option<u64>,
     visible: bool,
 }
@@ -27,6 +28,11 @@ impl Banner {
                 | ComparisonStatus::Reconnected
                 | ComparisonStatus::CheckFailed
                 | ComparisonStatus::BothSaved { .. }
+                | ComparisonStatus::ExtremeWaiting { .. }
+                | ComparisonStatus::ExtremeRunning { .. }
+                | ComparisonStatus::ExtremeSaving { .. }
+                | ComparisonStatus::ExtremeSaved { .. }
+                | ComparisonStatus::ExtremeFailed { .. }
                 | ComparisonStatus::StartsRunning { .. }
                 | ComparisonStatus::Running { .. }
                 | ComparisonStatus::DrainRunning { .. }
@@ -52,6 +58,33 @@ impl Banner {
         use ComparisonStatus::*;
         let (title, detail, color) = match self.status {
             Idle => return,
+            ExtremeWaiting { run }
+            | ExtremeRunning { run, .. }
+            | ExtremeSaving { run }
+            | ExtremeSaved { run }
+            | ExtremeFailed { run }
+            | ExtremeCancelled { run } => (
+                format!("Timed test  {run}/{}", self.extreme_total),
+                if matches!(self.status, ExtremeSaved { .. }) {
+                    if run == self.extreme_total {
+                        if run == 2 {
+                            "Both runs saved  ·  Open menu".into()
+                        } else {
+                            "All runs saved  ·  Open menu".into()
+                        }
+                    } else {
+                        "Run saved  ·  Reconnecting".into()
+                    }
+                } else {
+                    self.status.detail()
+                },
+                match self.status {
+                    ExtremeRunning { .. } | ExtremeSaved { .. } => GREEN,
+                    ExtremeFailed { .. } => PINK,
+                    ExtremeCancelled { .. } => MUTED,
+                    _ => BLUE,
+                },
+            ),
             ProbeRunning {
                 phase,
                 remaining,
@@ -104,7 +137,7 @@ impl Banner {
             }
             Saving => (
                 "Saving benchmark...".into(),
-                "Writing all four results".into(),
+                "Writing 4 results".into(),
                 BLUE,
             ),
             Saved => ("Benchmark done".into(), "All 4 modes saved".into(), GREEN),
@@ -159,7 +192,7 @@ impl Banner {
             ),
             CheckFailed => (
                 "Reconnect check incomplete".into(),
-                "Too few fresh video frames".into(),
+                "Too few new frames".into(),
                 PINK,
             ),
             BothSaved { reference, stress } => (
@@ -188,7 +221,7 @@ impl Banner {
             ),
             Busy => (
                 "Benchmark unavailable".into(),
-                "Try again after the current task".into(),
+                "Another task is running".into(),
                 PINK,
             ),
         };

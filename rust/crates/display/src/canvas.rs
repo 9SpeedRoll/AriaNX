@@ -197,6 +197,11 @@ impl Frame {
         self.shift = self.mode.scale(offset);
         self.clip = self.mode.scale(top) + self.shift..self.mode.scale(bottom) + self.shift;
     }
+    /// Limit every later draw to these logical lines. None restores the canvas.
+    pub fn set_clip(&mut self, lines: Option<[usize; 2]>) {
+        let [top, bottom] = lines.unwrap_or([0, 720]);
+        self.scroll(top.min(720), bottom.min(720), 0);
+    }
     pub(crate) fn fill_px(&mut self, Rect(x, y, w, h): Rect, color: Color) {
         let width = self.mode.dimensions().0;
         let start = y.max(self.clip.start);

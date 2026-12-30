@@ -868,7 +868,7 @@ fn performance_hud_uses_the_same_display_file_as_the_stream_overlay() {
     let saved = Settings::load(&h.home).unwrap();
     assert!(saved.show_fps);
     assert_eq!(saved.fps_position, Some(1));
-    assert!(!saved.global.show_performance_tab);
+    assert!(saved.global.show_performance_tab);
 
     let mut m = h.settings();
     m.select_tab(2);
@@ -880,7 +880,7 @@ fn performance_hud_uses_the_same_display_file_as_the_stream_overlay() {
     let saved = Settings::load(&h.home).unwrap();
     assert!(!saved.show_fps);
     assert_eq!(saved.fps_position, Some(1));
-    assert!(saved.global.show_performance_tab);
+    assert!(!saved.global.show_performance_tab);
 }
 
 #[test]
@@ -907,5 +907,127 @@ fn developer_visibility_is_saved_and_skipped_by_both_tab_navigation_paths() {
         assert!(matches!(h.send(&mut m, Save), Signal::Saved(_)));
         h.s = Settings::load(&h.home).unwrap();
         assert_eq!(h.s.global.show_developer_options, !enabled);
+    }
+}
+
+#[test]
+fn pan_opens_a_signed_number_pad_on_the_switch_only() {
+    let mut h = Harness::new("pan-pad");
+    h.s.zoom_pan.zoom = 2.;
+    h.s.zoom_pan.pan_y = -0.2;
+    let mut m = h.settings();
+    for (field, title, initial) in [
+        (PanX, "Horizontal pan", ""),
+        (PanY, "Vertical pan", "-0.20"),
+    ] {
+        h.focus(&mut m, field);
+        assert!(m.types_value() && !m.open_slider());
+        let Signal::Keyboard(r) = h.send(&mut m, Accept) else {
+            panic!("Expected the number pad")
+        };
+        assert_eq!((r.title.as_str(), r.initial.as_str()), (title, initial));
+        assert_eq!((r.hint.as_str(), r.limit), ("-0.50 ... 0.50", 5));
+        assert!(r.numeric && r.signed && !r.sensitive);
+        h.stay(&mut m, [Back]);
+    }
+    h.focus(&mut m, Zoom);
+    assert!(!m.types_value());
+    let caps = Capabilities {
+        desktop: true,
+        ..Default::default()
+    };
+    let mut m = Menu::settings(&h.s, caps, "").unwrap();
+    h.focus(&mut m, PanX);
+    assert!(!m.types_value());
+    h.stay(&mut m, [Accept]);
+}
+
+#[test]
+fn triple_buffering_is_one_row_that_inverts_the_saved_opt_out() {
+    for saved in [None, Some(false), Some(true)] {
+        let mut h = Harness::new(&format!("triple-{saved:?}").replace(['(', ')'], "-"));
+        // Load as an existing install would. None leaves the key out.
+        h.s.save(&h.home).unwrap();
+        let path = h.home.join("settings.json");
+        let text = fs::read_to_string(&path).unwrap();
+        let (key, value) = ("\"rust_disable_triple_buffer\"", ": false");
+        assert!(text.contains(&format!("{key}{value}")));
+        let text = match saved {
+            None => text.replace(key, "\"unknown\""),
+            Some(on) => text.replace(&format!("{key}{value}"), &format!("{key}: {on}")),
+        };
+        fs::write(&path, text).unwrap();
+        h.s = Settings::load(&h.home).unwrap();
+        let disabled = saved == Some(true);
+        assert_eq!(h.s.global.disable_triple_buffer, disabled);
+
+        let mut m = h.settings();
+        m.select_tab(2);
+        // The row above and the row below are one press away. No help stop.
+        h.focus(&mut m, RubylightPhaseLock);
+        h.stay(&mut m, [Down]);
+        assert_eq!(m.focused_field(), Some(TripleBuffering));
+        h.stay(&mut m, [Down]);
+        assert_eq!(m.focused_field(), Some(EarlyImageAcquisition));
+        h.stay(&mut m, [Up]);
+        let shown = |m: &Menu| {
+            let view = m.view();
+            let row = &view.rows[view.selected];
+            assert_eq!(row.title, "Use triple buffering");
+            assert_eq!(row.help, "On by default. Turn off for testing.");
+            let helped = 1 + usize::from(cfg!(feature = "switch-display-clock"));
+            assert_eq!(
+                view.rows.iter().filter(|r| !r.help.is_empty()).count(),
+                helped
+            );
+            assert_eq!(row.value, if row.toggle.unwrap() { "On" } else { "Off" });
+            row.toggle.unwrap()
+        };
+        assert_eq!(shown(&m), !disabled);
+        // Opening and saving alone keeps the preference.
+        assert!(!matches!(h.send(&mut m, Save), Signal::Stay));
+        let reload = |h: &Harness| {
+            Settings::load(&h.home)
+                .unwrap()
+                .global
+                .disable_triple_buffer
+        };
+        assert_eq!(reload(&h), disabled);
+        for expected in [!disabled, disabled] {
+            let mut m = h.settings();
+            m.select_tab(2);
+            h.focus(&mut m, TripleBuffering);
+            h.stay(&mut m, [Accept]);
+            assert_eq!(shown(&m), !expected);
+            h.send(&mut m, Save);
+            assert_eq!(reload(&h), expected);
+        }
+    }
+}
+
+#[cfg(feature = "switch-display-clock")]
+#[test]
+fn vsync_help_states_the_settings_default_in_every_language() {
+    use artemis_locale::{on_off, Catalog, APP_LOCALES};
+    let default = artemis_settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING;
+    let mut h = Harness::new("vsync-default");
+    for (locale, _) in &APP_LOCALES[1..] {
+        let catalog = Catalog::new(locale, "").unwrap();
+        // The saved choice changes the value, never the stated default.
+        for saved in [true, false] {
+            h.s.global.app_locale = (*locale).into();
+            h.s.global.vsync_aligned_pacing = saved;
+            let mut m = h.settings();
+            m.select_tab(2);
+            h.focus(&mut m, VsyncAlignedPacing);
+            let view = m.view();
+            let row = &view.rows[view.selected];
+            assert_eq!(row.value, catalog.frontend(on_off(saved)));
+            let help = catalog
+                .frontend("Default: {}. Applies to all profiles.")
+                .replace("{}", catalog.frontend(on_off(default)));
+            assert_eq!(row.help, help);
+            assert!(*locale == "en-US" || !help.starts_with("Default"));
+        }
     }
 }

@@ -34,6 +34,8 @@ pub struct LiveSettings {
     rotation: Option<u16>,
     fps_position: Option<u8>,
     show_fps: Option<bool>,
+    detailed_stats: Option<bool>,
+    vsync_aligned: Option<bool>,
     edits: Edits,
 }
 
@@ -64,6 +66,8 @@ impl LiveSettings {
             rotation: None,
             fps_position: None,
             show_fps: None,
+            detailed_stats: None,
+            vsync_aligned: None,
             edits: Edits::default(),
         }
     }
@@ -75,6 +79,9 @@ impl LiveSettings {
                 Action::KeyboardType => self.keyboard = Some(live.profile.keyboard_type),
                 // artemis_display.json is device-wide and outside C++ profile rollback.
                 Action::ShowFps => self.show_fps = Some(live.show_fps),
+                Action::StatsDetail => self.detailed_stats = Some(live.detailed_stats),
+                // Device-wide too, but stored with the other global settings.
+                Action::DisplayClock => self.vsync_aligned = live.display_clock,
                 Action::FpsPosition => self.fps_position = Some(live.fps_position),
                 Action::Rotate => self.rotation = Some(live.rotation as u16),
                 _ if self.profile.is_none() => self.edits.record(action, live),
@@ -115,6 +122,18 @@ impl LiveSettings {
             .filter(|&show| show != library.settings.show_fps)
         {
             library.settings.save_fps_visibility(&home, show)?;
+        }
+        if let Some(detailed) = self
+            .detailed_stats
+            .filter(|&detailed| detailed != library.settings.detailed_stats)
+        {
+            library.settings.save_stats_detail(&home, detailed)?;
+        }
+        if let Some(enabled) = self
+            .vsync_aligned
+            .filter(|&on| on != library.settings.global.vsync_aligned_pacing)
+        {
+            library.settings.save_vsync_aligned_pacing(&home, enabled)?;
         }
         if let Some(profile) = self.profile {
             let Some(kind) = self.keyboard else {
@@ -203,7 +222,7 @@ impl Edits {
         use Action::*;
         let p = &live.profile;
         match action {
-            Touch | Pointer | TrackpadGaming | SwapDirectButtons => {
+            Pointer | TrackpadGaming | SwapDirectButtons => {
                 self.pointer_mode = Some(p.pointer_mode)
             }
             Volume | Amplification => {
