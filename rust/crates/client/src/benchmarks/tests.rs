@@ -503,6 +503,44 @@ fn the_sheet_stays_inside_its_area_at_both_sizes() {
     }
 }
 
+#[test]
+fn a_late_reader_never_replaces_the_run_on_screen() {
+    let home = Folder::new("library-late");
+    benchmark(&home.0, 100);
+    benchmark(&home.0, 200);
+    let mut b = Browser::new(home.0.join("benchmarks"));
+    wait(&mut b);
+    b.input(Action::Activate(0));
+    b.input(Action::Activate(0));
+    b.input(Action::Back);
+    b.input(Action::Activate(1));
+    let page = b.page();
+    let saved_as = |page: &artemis_display::Page| {
+        let row = page.rows.iter().find(|r| r.label == "Saved as").unwrap();
+        row.detail.clone()
+    };
+    assert_eq!(saved_as(&page), "benchmark_100");
+    assert_eq!(page.rows[0].detail, "");
+    wait(&mut b);
+    assert!(!b.drawn_over());
+    assert_eq!(saved_as(&b.page()), "benchmark_100");
+
+    // Choosing another run while the first is still read opens that one.
+    b.input(Action::Back);
+    b.input(Action::Activate(0));
+    b.input(Action::Activate(0));
+    b.input(Action::Back);
+    b.input(Action::Activate(1));
+    b.input(Action::Activate(0));
+    wait(&mut b);
+    if !b.drawn_over() {
+        wait(&mut b);
+    }
+    assert!(b.drawn_over());
+    b.input(Action::Back);
+    assert_eq!(saved_as(&b.page()), "benchmark_100");
+}
+
 /// Real pages for review. Copies the saved runs in ARIA_BENCHMARK_FILES first,
 /// so the originals are only ever read.
 #[test]

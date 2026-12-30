@@ -106,6 +106,11 @@ pub(crate) struct Browser {
     selected: usize,
     view: View,
     job: Option<JoinHandle<Loaded>>,
+    /// The run the job is reading. None while it lists the folder.
+    reading: Option<Id>,
+    /// The run to show. Leaving its page clears this, so a late reader can
+    /// never replace what is on screen by then.
+    opening: Option<Id>,
     edit: Option<Edit>,
     message: String,
     pub theme: Theme,
@@ -130,6 +135,8 @@ impl Browser {
             selected: 0,
             view: View::List,
             job: None,
+            reading: None,
+            opening: None,
             edit: None,
             message: String::new(),
             theme: Theme::default(),
@@ -150,13 +157,39 @@ impl Browser {
         }
     }
 
+    fn start_reading(&mut self, id: Id) {
+        self.reading = None;
+        let Some(run) = self.entry(id).cloned() else {
+            self.opening = None;
+            return;
+        };
+        let dir = self.dir.clone();
+        self.spawn(move || Loaded::Run(id, library::open(&dir, &run).map(Box::new)));
+        if self.job.is_some() {
+            self.reading = Some(id);
+        } else {
+            self.opening = None;
+        }
+    }
+
     /// Take finished file work. Returns true if the page changed.
     pub fn poll(&mut self) -> bool {
         if !self.job.as_ref().is_some_and(JoinHandle::is_finished) {
             return false;
         }
+        let read = self.reading.take();
+        let done = self.job.take().unwrap().join();
+        // One file is read at a time. Drop a run nobody waits for any more and
+        // read the one chosen since.
+        if read.is_some() && read != self.opening {
+            if let Some(id) = self.opening {
+                self.start_reading(id);
+            }
+            return true;
+        }
+        self.opening = None;
         self.message.clear();
-        match self.job.take().unwrap().join() {
+        match done {
             Ok(Loaded::List(Ok(listing))) => {
                 self.runs = listing.runs;
                 if let Err(e) = listing.index {
@@ -179,10 +212,11 @@ impl Browser {
                 );
             }
             Ok(Loaded::Run(_, Err(e))) => {
-                self.message = if e.kind() == io::ErrorKind::NotFound {
-                    "The file is missing. You can remove this run from the list."
-                } else {
-                    "This file is damaged and has no usable results. You can delete it."
+                self.message = match e.kind() {
+                    io::ErrorKind::NotFound => {
+                        "The file is missing. You can remove this run from the list."
+                    }
+                    _ => "This file is damaged and has no usable results. You can delete it.",
                 }
                 .into();
             }
@@ -280,7 +314,7 @@ impl Browser {
             })
             .collect();
         if rows.is_empty() {
-            let (label, help) = if self.job.is_some() {
+            let (label, help) = if self.job.is_some() && self.reading.is_none() {
                 ("Reading saved runs…", "")
             } else if self.runs.is_empty() {
                 (
@@ -316,7 +350,7 @@ impl Browser {
     }
 
     fn run(&self, run: &Entry, row: usize, confirm: bool) -> Page {
-        let busy = self.job.is_some();
+        let busy = self.opening == Some(run.id);
         let mut rows: Vec<_> = ACTIONS
             .iter()
             .enumerate()
@@ -509,20 +543,23 @@ impl Browser {
             return None;
         }
         match action {
-            Action::Back => self.view = View::List,
-            Action::Buttons(keys) if keys & (B | PLUS) != 0 => self.view = View::List,
+            Action::Back => {
+                self.opening = None;
+                self.view = View::List;
+            }
+            Action::Buttons(keys) if keys & (B | PLUS) != 0 => return self.input(Action::Back),
             Action::Buttons(keys) => return self.forward(keys),
             Action::Focus(i) => *row = i,
-            // One file is read at a time. Leave its run alone meanwhile.
-            Action::Activate(i) if self.job.is_none() => {
+            // Leave a run alone while it opens.
+            Action::Activate(i) if self.opening != Some(id) => {
                 *row = i;
                 let run = self.entry(id)?.clone();
                 match i {
                     0 => {
-                        let dir = self.dir.clone();
-                        self.spawn(move || {
-                            Loaded::Run(id, library::open(&dir, &run).map(Box::new))
-                        });
+                        self.opening = Some(id);
+                        if self.job.is_none() {
+                            self.start_reading(id);
+                        }
                     }
                     1 => {
                         self.edit = Some(Edit::Name);
@@ -537,6 +574,10 @@ impl Browser {
                             title: "Tags, separated by commas".into(),
                             initial: run.label.tags.join(", "),
                         });
+                    }
+                    // The card may refuse to delete an open file.
+                    3 if self.reading == Some(id) => {
+                        self.message = "Still closing this file. Try again in a moment.".into();
                     }
                     3 => {
                         if let View::Run { confirm, .. } = &mut self.view {
