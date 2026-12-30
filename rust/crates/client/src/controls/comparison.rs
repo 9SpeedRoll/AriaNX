@@ -792,8 +792,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         artemis_overlay::pacing_mode(self.effective_preset())
     }
 
-    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    // The playback owner skips this hold whenever the display clock has a deadline.
+    // Test opt-in only. Normal playback uses the regular timer when VI loses lock.
+    #[cfg(test)]
     pub(crate) fn enable_spacing_fallback(&mut self) {
         self.spacing_fallback = true;
     }

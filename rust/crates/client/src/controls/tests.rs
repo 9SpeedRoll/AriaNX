@@ -1376,7 +1376,7 @@ fn in_place_is_session_only_and_independent_of_pacing() {
 }
 
 #[test]
-fn motion_spacing_is_automatic_only_for_normal_60fps_low_latency() {
+fn motion_spacing_requires_explicit_test_opt_in_even_without_vsync() {
     for performance in [true, false] {
         for fps in [30, 60] {
             let mut s = Settings::default();
@@ -1386,8 +1386,9 @@ fn motion_spacing_is_automatic_only_for_normal_60fps_low_latency() {
                 .set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
             let mut r = Rig::new(s);
             assert!(!r.menu.motion_spacing());
-            r.menu.enable_spacing_fallback();
-            r.menu.offer_display_clock(true);
+            r.menu.offer_display_clock(artemis_settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING);
+            assert_eq!(r.menu.live().display_clock, Some(true));
+            assert!(!r.menu.motion_spacing());
             r.open();
             r.menu.model.select_tab(if performance {
                 Page::Performance
@@ -1402,8 +1403,10 @@ fn motion_spacing_is_automatic_only_for_normal_60fps_low_latency() {
                 row.title.as_str(),
                 "Even frame spacing" | "Frame interval smoothing"
             )));
-            assert_eq!(r.menu.motion_spacing(), fps == 60);
             r.activate(Action::DisplayClock);
+            assert_eq!(r.menu.live().display_clock, Some(false));
+            assert!(!r.menu.motion_spacing());
+            r.menu.enable_spacing_fallback();
             assert_eq!(r.menu.motion_spacing(), fps == 60);
             r.activate(Action::LowLatency);
             assert!(!r.menu.motion_spacing());

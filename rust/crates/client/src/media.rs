@@ -1729,7 +1729,6 @@ pub fn play(
     }
     if !input_only && !testing && choice == Launch::Normal {
         menu.offer_frame_recovery();
-        menu.enable_spacing_fallback();
         if cfg!(feature = "switch-display-clock") {
             menu.offer_display_clock(library.settings.global.vsync_aligned_pacing);
         } else if cfg!(feature = "switch-in-place") {
