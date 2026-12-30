@@ -732,6 +732,36 @@ fn empty_reserve_does_not_hold_a_ready_picture_until_it_goes_stale() {
 }
 
 #[test]
+fn switch_smooth_distinguishes_a_partial_source_interval_from_late_delivery() {
+    let target = |step, gap| {
+        let mut q = smooth().with_empty_reserve(true);
+        let mut stamp = u32::MAX - 11_000;
+        let mut now = ms(5);
+        for (i, delta) in [1500, 1500, 1500, 1500, 1500, 1666, 1667, step]
+            .into_iter()
+            .enumerate()
+        {
+            stamp = stamp.wrapping_add(delta);
+            now += if i == 7 {
+                ms(gap)
+            } else {
+                Duration::from_secs_f64(f64::from(delta) / 90_000.)
+            };
+            q.push_stamped(i as u32, now, None, Arrival::Unknown, Some(stamp));
+            if i < 7 {
+                assert!(q.draw(now, None).is_some());
+            }
+        }
+        q.target_depth()
+    };
+    assert_eq!(target(2333, 26), 0);
+    assert_eq!(target(2333, 35), 2);
+    assert_eq!(target(1500, 26), 2);
+    assert_eq!(target(3000, 33), 2);
+    assert_eq!(target(0, 26), 2);
+}
+
+#[test]
 fn switch_smooth_counts_only_delivery_slip_on_a_regular_slow_source() {
     // The third picture takes 21.2 ms to arrive. That is 4.53 ms late on
     // a 60 Hz clock but less than 3.1 ms late on a 54 or 55 fps clock.
