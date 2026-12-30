@@ -122,6 +122,21 @@ impl Report {
     }
 }
 
+/// A short UTC label for a file named after its epoch second.
+pub fn utc_minute(seconds: u64) -> String {
+    let at = i64::try_from(seconds)
+        .ok()
+        .and_then(|s| DateTime::<Utc>::from_timestamp(s, 0));
+    at.filter(|at| at.timestamp() < 253_402_300_800)
+        .map_or_else(
+            || "Unknown date".into(),
+            |at| {
+                let text = at.to_rfc3339_opts(SecondsFormat::Secs, true);
+                format!("{} UTC", text[..16].replace('T', " "))
+            },
+        )
+}
+
 fn json_string(value: &str) -> String {
     let mut out = String::from("\"");
     for c in value.chars() {
