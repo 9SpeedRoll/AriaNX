@@ -17,6 +17,7 @@ pub(crate) enum Launch {
     ExtremeRecovery,
     ExtremeStarts,
     ExtremeEndurance,
+    LowEndurance,
     ExtremeResume(ExtremeRun),
     Recovery40,
     Starts40,
@@ -91,17 +92,19 @@ impl Launch {
                     control: byte[0] & 1 == 1,
                 })
             }
+            Self::LowEndurance => Some(ExtremeRun::low_endurance()?),
             Self::ExtremeResume(run) => Some(run),
             _ => None,
         })
     }
 
     #[cfg(any(test, feature = "switch-display-sweep"))]
-    pub(crate) const ITEMS: [Self; 5] = [
+    pub(crate) const ITEMS: [Self; 6] = [
         Self::RecoveryReference,
         Self::ExtremeRecovery,
         Self::ExtremeStarts,
         Self::ExtremeEndurance,
+        Self::LowEndurance,
         Self::Normal,
     ];
 
@@ -134,6 +137,10 @@ impl Launch {
                     Self::ExtremeEndurance => (
                         "Extreme endurance  ·  11 Mbps",
                         "2 × 30 min  ·  Save every 3 min  ·  Menu cancels",
+                    ),
+                    Self::LowEndurance => (
+                        "Low Latency  ·  11 Mbps  ·  USB or Wi-Fi",
+                        "4 × 12 min  ·  Auto-reconnect  ·  Menu cancels",
                     ),
                     Self::Recovery40 => (
                         "Test recovery  ·  40 Mbps",
@@ -174,6 +181,8 @@ impl Launch {
             Self::ExtremeRecovery => Some("Extreme A/B 1/2  ·  11 Mbps"),
             Self::ExtremeStarts => Some("Extreme repeated starts"),
             Self::ExtremeEndurance => Some("Extreme endurance"),
+            Self::LowEndurance => Some("Low Latency endurance"),
+            Self::ExtremeResume(run) if run.low_latency => Some("Low Latency  ·  Resuming"),
             Self::ExtremeResume(_) => Some("Extreme A/B  ·  Resuming"),
             Self::Recovery40 => Some("Recovery at 40 Mbps"),
             Self::Extended => Some("Full sweep"),
@@ -191,9 +200,14 @@ impl Launch {
             return None;
         }
         let (saved, next) = if let Self::ExtremeResume(r) = self {
+            let name = if r.low_latency {
+                "Low Latency"
+            } else {
+                "Extreme"
+            };
             (
-                format!("Extreme run {}/{} saved", r.number - 1, r.total),
-                format!("Extreme run {}/{} at 11 Mbps", r.number, r.total),
+                format!("{name} run {}/{} saved", r.number - 1, r.total),
+                format!("{name} run {}/{} at 11 Mbps", r.number, r.total),
             )
         } else {
             (
@@ -280,9 +294,11 @@ impl Launch {
             Self::ExtremeRecovery
                 | Self::ExtremeStarts
                 | Self::ExtremeEndurance
+                | Self::LowEndurance
                 | Self::ExtremeResume(_)
         );
-        let low = matches!(self, Self::ExtremeResume(run) if run.low_latency);
+        let low = self == Self::LowEndurance
+            || matches!(self, Self::ExtremeResume(run) if run.low_latency);
         p.set_pacing_preset(if scheduled && !low {
             PacingPreset::Extreme
         } else {
@@ -319,7 +335,7 @@ mod tests {
     #[test]
     fn low_endurance_alternates_only_after_confirmed_saves() {
         use artemis_overlay::ComparisonStatus::*;
-        let mut plan = ExtremeRun::low_endurance().unwrap();
+        let mut plan = Launch::LowEndurance.extreme_run().unwrap().unwrap();
         let first = plan.control;
         for run in 1..=4 {
             assert_eq!((plan.number, plan.total, plan.seconds), (run, 4, 720));
@@ -329,6 +345,9 @@ mod tests {
             );
             let mut profile = Profile::default();
             Launch::ExtremeResume(plan).apply(&mut profile);
+            let mut selected = Profile::default();
+            Launch::LowEndurance.apply(&mut selected);
+            assert_eq!(selected, profile);
             assert_eq!(profile.pacing_preset(), PacingPreset::LowLatency);
             assert_eq!(profile.bitrate_kbps, 11_000);
             assert_eq!(profile.video_codec, VideoCodec::H265);
@@ -341,6 +360,14 @@ mod tests {
             if run == 4 {
                 assert_eq!(next, None);
             } else {
+                let page = next.unwrap().countdown(std::time::Duration::ZERO).unwrap();
+                assert_eq!(
+                    page.rows[0].label,
+                    format!("Low Latency run {}/4 at 11 Mbps in 15s", run + 1)
+                );
+                assert!(page.rows[0]
+                    .detail
+                    .contains(&format!("Low Latency run {run}/4 saved")));
                 plan = next.unwrap().extreme_run().unwrap().unwrap();
             }
         }
@@ -389,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn sweep_keeps_normal_play_separate_from_both_experiments() {
+    fn sweep_keeps_normal_play_separate_from_the_experiments() {
         let mut page = Launch::page();
         assert_eq!(page.title, "Display diagnostics");
         assert_eq!(
@@ -399,10 +426,11 @@ mod tests {
                 Launch::ExtremeRecovery,
                 Launch::ExtremeStarts,
                 Launch::ExtremeEndurance,
+                Launch::LowEndurance,
                 Launch::Normal
             ]
         );
-        assert_eq!(page.rows.len(), 5);
+        assert_eq!(page.rows.len(), 6);
         assert_eq!(page.rows[0].label, "Test recovery  ·  12.5 Mbps");
         assert!(page.rows[0].detail.contains("Old redraw off"));
         assert_eq!(page.buttons(A), Some(Action::Activate(0)));
@@ -413,7 +441,12 @@ mod tests {
         assert_eq!(page.buttons(DOWN), Some(Action::Focus(2)));
         assert!(page.rows[2].label.contains("repeated starts"));
         assert!(page.rows[3].label.contains("endurance"));
-        assert_eq!(page.rows[4].label, "Play normally");
+        assert_eq!(
+            page.rows[4].label,
+            "Low Latency  ·  11 Mbps  ·  USB or Wi-Fi"
+        );
+        assert!(page.rows[4].detail.contains("4 × 12 min"));
+        assert_eq!(page.rows[5].label, "Play normally");
         assert_eq!(page.buttons(A), Some(Action::Activate(2)));
         assert_eq!(page.buttons(B), Some(Action::Back));
         let choice = Launch::ExtremeRecovery;

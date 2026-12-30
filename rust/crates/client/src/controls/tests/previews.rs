@@ -102,13 +102,13 @@ fn extreme_picker_and_reconnect_previews() {
     };
     let mut renderer = display::Renderer::default();
     let mut picker = sweep::Launch::page();
-    picker.selected = 1;
+    picker.selected = 4;
     let reconnect = sweep::Launch::ExtremeResume(sweep::ExtremeRun {
-        low_latency: false,
+        low_latency: true,
         number: 2,
-        total: 12,
+        total: 4,
         control: true,
-        seconds: 240,
+        seconds: 720,
     })
     .countdown(Duration::ZERO)
     .unwrap();

@@ -64,7 +64,7 @@ impl Banner {
             | ExtremeSaved { run }
             | ExtremeFailed { run }
             | ExtremeCancelled { run } => (
-                format!("Extreme A/B  {run}/{}", self.extreme_total),
+                format!("Timed test  {run}/{}", self.extreme_total),
                 if matches!(self.status, ExtremeSaved { .. }) {
                     if run == self.extreme_total {
                         if run == 2 {
