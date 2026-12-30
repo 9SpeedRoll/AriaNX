@@ -7,6 +7,7 @@ use crate::{
     controls::{sweep::Launch, Outcome, StreamMenu},
     desktop::Desktop,
     display_recovery::{Candidate, DisplayRecovery, Present},
+    hud::gpu_wait::SWITCH_NOMINAL_X100,
     image_rotation::{ImageRotation, Startup},
     layer::Layer,
     lifecycle::{before_present, gameplay, FrameStop, InputState, VideoGate},
@@ -43,10 +44,16 @@ mod display_clock {
         fn ar_clock_start() -> bool;
         fn ar_clock_stop();
         fn ar_clock_age_ns() -> u64;
+        fn ar_clock_period_ns() -> u64;
     }
 
     pub struct Observer;
     impl Observer {
+        pub fn refresh_x100(&self) -> i32 {
+            // SAFETY: the observer owns the live subscription. Atomic read only.
+            crate::hud::gpu_wait::switch_refresh_x100(unsafe { ar_clock_period_ns() })
+        }
+
         pub fn start() -> Option<Self> {
             // SAFETY: started once per playback session on the owner thread.
             unsafe { ar_clock_start() }.then_some(()).map(|_| Self)
@@ -1902,7 +1909,7 @@ pub fn play(
                 && !testing
                 && !trial
                 && library.settings.global.auto_display_queue_recovery
-                && DisplayRecovery::matched_rate(profile.fps, profile.refresh_rate_x100())));
+                && DisplayRecovery::matched_rate(profile.fps, SWITCH_NOMINAL_X100)));
     let mut video = Video {
         launch_screen: startup.map(|window| {
             let theme = library.settings.global.theme;
@@ -1925,7 +1932,7 @@ pub fn play(
         #[cfg(feature = "switch-display-sweep")]
         extreme_recovery: extreme && low_early.is_none(),
         delay: detect_delay
-            .then(|| PresentationDelay::new(profile.fps, profile.refresh_rate_x100())),
+            .then(|| PresentationDelay::new(profile.fps, SWITCH_NOMINAL_X100)),
         startup: Vec::new(),
         startup_active: false,
         vsync_tick: 0,
@@ -1938,7 +1945,11 @@ pub fn play(
         fallback: None,
         last_view: None,
         last_draw: Instant::now(),
-        hud: Default::default(),
+        hud: {
+            let mut hud = crate::hud::Hud::default();
+            hud.set_display_refresh(SWITCH_NOMINAL_X100);
+            hud
+        },
         corner: library.settings.global.debug_stats_corner,
         virtual_controls,
         player,
@@ -2270,6 +2281,14 @@ pub fn play(
                 #[cfg(feature = "switch-private-tests")]
                 if let Some(run) = test.as_deref_mut() {
                     run.observe_loss(run.elapsed(), metrics.missing_frames);
+                }
+                #[cfg(feature = "switch-display-clock")]
+                if let Some(observer) = &_observer {
+                    let refresh = observer.refresh_x100();
+                    video.hud.set_display_refresh(refresh);
+                    if let Some(delay) = &mut video.delay {
+                        delay.update_display_refresh(refresh);
+                    }
                 }
                 video.hud.observe(now, &metrics);
                 video.hud.raw_mouse(crate::raw_mouse::state());

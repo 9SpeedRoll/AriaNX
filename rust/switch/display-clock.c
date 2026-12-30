@@ -20,6 +20,7 @@ static Thread observer;
 static Event pulse;
 static atomic_bool stopping;
 static _Atomic uint64_t anchor;
+static _Atomic uint64_t period_ns;
 static bool running;
 static bool subscribed;
 void ar_clock_stop(void);
@@ -39,6 +40,8 @@ Result __wrap_viCloseDisplay(ViDisplay *out) {
 static void observe(void *unused) {
     (void)unused;
     uint64_t previous = 0;
+    uint64_t span = 0;
+    unsigned intervals = 0;
     unsigned stable = 0;
     unsigned suspect = 0;
     while (!atomic_load(&stopping)) {
@@ -46,6 +49,9 @@ static void observe(void *unused) {
         uint64_t tick = armGetSystemTick();
         if (R_FAILED(rc)) {
             atomic_store(&anchor, 0);
+            atomic_store(&period_ns, 0);
+            intervals = 0;
+            span = 0;
             if (R_VALUE(rc) != KERNELRESULT(TimedOut)) break;
             suspect = 0;
             previous = 0;
@@ -59,17 +65,31 @@ static void observe(void *unused) {
         uint64_t expected = suspect ? 33333333 : 16666667;
         if (previous && ns >= expected-460000 && ns <= expected+460000) {
             if (stable < 6) stable++;
+            // Average VI pulses over about two seconds so wake jitter does
+            // not obscure the 16.7 us difference between 59.94 and 60 Hz.
+            // A recovered outlier spans two refreshes, not one long frame.
+            span += ns;
+            intervals += suspect ? 2 : 1;
+            if (intervals >= 120) {
+                atomic_store(&period_ns, span / intervals);
+                intervals = 0;
+                span = 0;
+            }
         } else if (stable == 6 && !suspect) {
             suspect = 1;
             continue;
         } else {
             stable = 0;
+            intervals = 0;
+            span = 0;
+            atomic_store(&period_ns, 0);
         }
         suspect = 0;
         previous = tick;
         atomic_store(&anchor, stable == 6 ? tick : 0);
     }
     atomic_store(&anchor, 0);
+    atomic_store(&period_ns, 0);
 }
 
 bool ar_clock_start(void) {
@@ -88,6 +108,10 @@ bool ar_clock_start(void) {
         threadClose(&observer);
     }
     return false;
+}
+
+uint64_t ar_clock_period_ns(void) {
+    return atomic_load(&period_ns);
 }
 
 uint64_t ar_clock_age_ns(void) {

@@ -348,6 +348,15 @@ impl PresentationDelay {
         self.period != 0
     }
 
+    // Refine a matched session without rearming an unmatched stream or
+    // discarding the rolling skip budget on each VI measurement.
+    #[cfg(any(test, feature = "switch-display-clock"))]
+    pub(crate) fn update_display_refresh(&mut self, refresh_x100: i32) {
+        if self.tracking() {
+            self.period = gpu_wait::period_us(refresh_x100);
+        }
+    }
+
     pub(crate) fn verifying(&self) -> bool {
         matches!(self.phase, Phase::Verify(_))
     }
@@ -1099,6 +1108,25 @@ mod tests {
             d.submitted(79, at, at + 1000, at - 7500);
             d.retired(&r);
             assert!(!skip(&mut d, 80), "{index}");
+        }
+    }
+
+    #[test]
+    fn switch_refresh_tracks_vi_without_enabling_skips_for_30_fps() {
+        let nominal = gpu_wait::SWITCH_NOMINAL_X100;
+        let mut full = PresentationDelay::new(60, nominal);
+        let mut half = PresentationDelay::new(30, nominal);
+        for (pulse_ns, period_us) in [
+            (0, 16_667),
+            (16_683_333, 16_683),
+            (33_333_333, 16_667),
+            (16_666_667, 16_667),
+        ] {
+            let refresh = gpu_wait::switch_refresh_x100(pulse_ns);
+            full.update_display_refresh(refresh);
+            half.update_display_refresh(refresh);
+            assert_eq!(full.period, period_us);
+            assert!(!half.tracking());
         }
     }
 

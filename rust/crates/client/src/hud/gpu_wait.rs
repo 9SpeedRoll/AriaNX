@@ -1,6 +1,24 @@
-//! Shared by the HUD and the display delay watchdog. Ports (Windows, Linux)
-//! should supply the active display refresh in hundredths of Hz via the
-//! profile, even when the stream runs at a different frame rate.
+//! Shared by the HUD and the display delay watchdog. Use the output clock,
+//! independent of the stream FPS. Windows/Linux ports should likewise use
+//! the active monitor mode when supplying the display rate.
+
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+pub(crate) const SWITCH_NOMINAL_X100: i32 = 6000;
+
+// The Switch VI observer accepts only pulses near a 60 Hz fixed cadence.
+// Never infer the panel rate from the requested video mode (e.g. 30 fps).
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-display-clock")))]
+pub(crate) fn switch_refresh_x100(period_ns: u64) -> i32 {
+    if !(16_000_000..=17_000_000).contains(&period_ns) {
+        return SWITCH_NOMINAL_X100;
+    }
+    let rate = ((100_000_000_000 + period_ns / 2) / period_ns) as i32;
+    if (5990..=6010).contains(&rate) {
+        rate
+    } else {
+        SWITCH_NOMINAL_X100
+    }
+}
 
 pub(crate) fn period_us(refresh_x100: i32) -> u64 {
     let hz100 = refresh_x100.max(1) as u64;

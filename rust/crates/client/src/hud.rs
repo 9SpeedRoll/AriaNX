@@ -175,6 +175,14 @@ pub struct Hud {
 }
 
 impl Hud {
+    pub fn set_display_refresh(&mut self, refresh_x100: i32) {
+        if self.refresh_x100 != refresh_x100 {
+            self.refresh_x100 = refresh_x100;
+            self.gpu_period_us = gpu_wait::period_us(refresh_x100);
+            self.dirty = true;
+        }
+    }
+
     /// Keep the last 30 refreshes, including while the menu is closed.
     pub fn observe(&mut self, now_ms: u64, metrics: &Metrics) {
         if self
@@ -355,12 +363,9 @@ impl Hud {
         let noted = self.mouse.visible();
         let note_changed = fresh && self.mouse.update(now, overlay.comparison_status.running());
         let live = overlay.live();
-        let refresh = live.profile.refresh_rate_x100();
-        if self.refresh_x100 != refresh {
-            self.refresh_x100 = refresh;
-            self.gpu_period_us = gpu_wait::period_us(refresh);
-            self.dirty = true;
-        }
+        // Switch playback supplies VI timing even when alignment is off.
+        #[cfg(not(target_os = "horizon"))]
+        self.set_display_refresh(live.profile.refresh_rate_x100());
         // Reuse the dashboard window. The full debug panel already includes FPS.
         let enabled = overlay.page() == Page::Closed && live.show_fps && !live.debug;
         self.badge_pending |= self.dirty;

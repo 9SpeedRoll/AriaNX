@@ -618,7 +618,7 @@ mod tests {
             (5994, 8341, 25024),
             (12000, 4166, 12499),
         ] {
-            hud.gpu_period_us = gpu_wait::period_us(refresh);
+            hud.set_display_refresh(refresh);
             hud.gpu_recent = sampled(elevated - 1, 900);
             assert!(!hud.display_slow());
             for wait in [elevated, high - 1] {
