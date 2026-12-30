@@ -452,6 +452,8 @@ impl View {
             self.message = None;
         }
         if let Some(keyboard) = &mut self.keyboard {
+            // Languages stop at both ends while held, like every other list.
+            let edge = edge.filter(|&b| self.held_since == now || !keyboard.at_end(b));
             return keyboard.update(m, edge, pad, peripherals, &mut self.text, now);
         }
         if let Some(c) = &mut self.capture {

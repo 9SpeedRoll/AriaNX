@@ -99,6 +99,11 @@ impl Window {
         self.present(page, true, None)
     }
 
+    /// Narrow the held direction limits until the next page is shown.
+    pub(crate) fn limit(&mut self, room: Room) {
+        self.1.room = room;
+    }
+
     pub(crate) fn present(
         &mut self,
         page: &Page,

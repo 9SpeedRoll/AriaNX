@@ -815,11 +815,15 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     ) {
         // Start/stop actions change the model even when no effects are emitted.
         self.sync_benchmark(now);
+        // A setting changed on an open page releases host input, but the menu keeps
+        // tracking its own buttons. Waiting for rest here would forget a held
+        // stick, and every frame would then count as a new push.
+        let stays = effects.iter().any(|e| matches!(e, Effect::Changed(_)));
         for effect in effects {
             match effect {
                 Effect::ReleaseInput => {
                     input.request_release();
-                    self.wait_neutral = true;
+                    self.wait_neutral |= !stays;
                 }
                 Effect::Dismiss => self.view = Default::default(),
                 Effect::Disconnect { quit } => self.outcome = Outcome::Disconnect { quit },

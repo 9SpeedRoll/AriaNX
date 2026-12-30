@@ -2,6 +2,7 @@ use super::*;
 #[cfg(not(target_os = "horizon"))]
 mod benchmark_fixture;
 mod display_sweep;
+mod held;
 #[cfg(not(target_os = "horizon"))]
 mod previews;
 use crate::control::Endpoint;
