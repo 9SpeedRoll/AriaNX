@@ -1180,6 +1180,11 @@ impl Player {
         true
     }
 
+    /// Timestamp a manual intervention on the presentation clock.
+    pub fn playback_time(&self) -> Duration {
+        self.owner.epoch.elapsed()
+    }
+
     /// Where the last fresh presentation was held up, if it was a hitch.
     pub fn last_late(&self) -> Option<Origin> {
         self.owner.late

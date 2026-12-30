@@ -151,6 +151,10 @@ pub enum Action {
     DisplayClock,
     #[cfg(feature = "switch-renderer-restart")]
     RestartRenderer,
+    #[cfg(feature = "switch-renderer-restart")]
+    RedrawRetained,
+    #[cfg(feature = "switch-renderer-restart")]
+    SkipNextFrame,
     InPlace,
     Debug,
     Confirm {
@@ -487,9 +491,11 @@ pub struct ResultPage {
 }
 
 pub struct Overlay {
-    /// None outside normal video sessions. A request is consumed after a fresh draw.
+    /// Only normal video sessions offer renderer tests.
     #[cfg(feature = "switch-renderer-restart")]
-    pub renderer_restart: Option<bool>,
+    pub renderer_tests: bool,
+    #[cfg(feature = "switch-renderer-restart")]
+    pub renderer_request: Option<(Action, std::time::Instant)>,
     pub clock_available: bool,
     pub clock_phase_us: Option<u64>,
     pub clock_status: (bool, u64, u64, u64),
@@ -589,7 +595,9 @@ impl Overlay {
             clock_status: Default::default(),
             in_place: None,
             #[cfg(feature = "switch-renderer-restart")]
-            renderer_restart: None,
+            renderer_tests: false,
+            #[cfg(feature = "switch-renderer-restart")]
+            renderer_request: None,
             in_place_writes: 0,
             developer: g.show_developer_options,
             overlay_system: g.overlay_system_button,
@@ -771,6 +779,10 @@ impl Overlay {
         if self.page != Page::Closed || !matches!(page, Page::Quick | Page::Keyboard | Page::Mouse)
         {
             return vec![];
+        }
+        #[cfg(feature = "switch-renderer-restart")]
+        {
+            self.renderer_request = None;
         }
         self.page = if page == Page::Quick {
             self.resume_tab()
@@ -970,8 +982,8 @@ impl Overlay {
             ComparePacing if self.comparison_status.running() => Effect::ComparePacing,
             ComparePacing => return self.close(Effect::ComparePacing),
             #[cfg(feature = "switch-renderer-restart")]
-            RestartRenderer => {
-                self.renderer_restart = Some(true);
+            RestartRenderer | RedrawRetained | SkipNextFrame => {
+                self.renderer_request = Some((a, std::time::Instant::now()));
                 return self.close(Effect::Dismiss);
             }
             DrainTest | RecoveryTest | BacklogProbe | BacklogSearch => {

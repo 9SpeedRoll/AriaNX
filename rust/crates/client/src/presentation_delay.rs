@@ -5,8 +5,9 @@
 
 const SAMPLES: usize = 12;
 const MAX_AGE_US: u64 = 2_000_000;
-const RECHECK_US: u64 = 10_000_000;
-const EXPIRE_US: u64 = 16_000_000;
+const RECHECK_US: u64 = 2_000_000;
+const PASSIVE_US: u64 = 10_000_000;
+const EXPIRE_US: u64 = 6_000_000;
 use crate::hud::GpuTime;
 mod watch;
 use watch::Watch;
@@ -437,7 +438,7 @@ impl PresentationDelay {
         // A healthy three-image rotation can remove every opportunity to
         // skip again. Still finish the measurement on the owner's clock.
         match self.phase {
-            Phase::Passive(start) if presented_us.wrapping_sub(start) >= RECHECK_US => {
+            Phase::Passive(start) if presented_us.wrapping_sub(start) >= PASSIVE_US => {
                 let result = self.evidence.cooldown[1]
                     .as_mut()
                     .unwrap()
@@ -625,7 +626,7 @@ impl PresentationDelay {
                 self.finish("no_sustained_delay", selected_us);
                 return false;
             }
-            if !self.retry.spend(selected_us) {
+            if !self.retry.spend_second(selected_us) {
                 self.finish("rate_limited", selected_us);
                 return false;
             }
@@ -756,15 +757,15 @@ mod tests {
             })
         );
         assert!(skip(&mut d, 79));
-        for i in 80..679 {
+        for i in 80..199 {
             send(&mut d, i, 1_000, 15_000);
             assert_eq!(d.status(), "Checking");
         }
-        assert!(!skip(&mut d, 679));
-        send(&mut d, 680, 1_000, 15_000);
+        assert!(!skip(&mut d, 199));
+        send(&mut d, 200, 1_000, 15_000);
         assert_eq!(d.status(), "Delay cleared");
         // The watch succeeded, but the delay came back during the cooldown.
-        for i in 681..760 {
+        for i in 201..280 {
             send(&mut d, i, 32_000, 15_000);
         }
         assert_eq!(d.status(), "Waiting to retry");
@@ -781,20 +782,40 @@ mod tests {
     }
 
     #[test]
+    fn three_second_rebound() {
+        let mut d = PresentationDelay::new(60, 6000);
+        let mut skips = Vec::new();
+        for i in 0..=4800 {
+            if skip(&mut d, i) {
+                skips.push(i);
+            } else {
+                let wait = if skips.first().is_some_and(|first| i - first < 180) {
+                    11_500
+                } else {
+                    28_300
+                };
+                send(&mut d, i, wait, 15_000);
+            }
+        }
+        assert_eq!(skips, [67, 187, 1459, 3451]);
+        println!("three-second rebound, selected frames omitted {skips:?}");
+    }
+
+    #[test]
     fn early_gain_then_relapse_is_observed_without_an_extra_skip() {
         let mut d = severe();
         assert!(skip(&mut d, 79));
-        for i in 80..679 {
+        for i in 80..199 {
             assert!(!skip(&mut d, i));
-            send(&mut d, i, if i < 300 { 17_000 } else { 32_000 }, 15_000);
+            send(&mut d, i, if i < 130 { 17_000 } else { 32_000 }, 15_000);
         }
-        assert!(!skip(&mut d, 679));
+        assert!(!skip(&mut d, 199));
         assert_eq!(d.stats().reason, "insufficient_gain");
         assert_eq!(d.outcomes(), [Some("rebounded"), None]);
         assert_eq!(d.stats().skipped, 1);
         assert_eq!(d.evidence.first_early_candidate.unwrap().2, 32_000);
-        assert!(d.evidence.last_early_candidate.unwrap().0 < 400);
-        assert_eq!(d.evidence.verification.unwrap().0, 679);
+        assert!(d.evidence.last_early_candidate.unwrap().0 < 199);
+        assert_eq!(d.evidence.verification.unwrap().0, 199);
         d.renderer_opened();
         assert!(d.evidence.first_skip.is_none() && d.evidence.verification.is_none());
     }
@@ -810,11 +831,11 @@ mod tests {
             let mut d = severe();
             assert!(skip(&mut d, 79));
             assert_eq!(d.stats().baseline_us, Some(47_000));
-            for i in 80..679 {
+            for i in 80..199 {
                 assert!(!skip(&mut d, i));
                 send(&mut d, i, residual, age);
             }
-            assert_eq!(skip(&mut d, 679), expected == "second_drain");
+            assert_eq!(skip(&mut d, 199), expected == "second_drain");
             assert_eq!(d.stats().reason, expected);
             assert_eq!(
                 matches!(d.phase, Phase::Passive(_)),
@@ -822,7 +843,7 @@ mod tests {
             );
             assert!(!d.suppress_redraw());
             assert_eq!(d.stats().recent_us, Some(residual + age));
-            for i in 680..2000 {
+            for i in 200..if expected == "second_drain" { 801 } else { 790 } {
                 send(&mut d, i, 32_000, 15_000);
                 assert!(!skip(&mut d, i));
             }
@@ -838,11 +859,11 @@ mod tests {
         for (during, expected) in [(32_000, "rebounded"), (45_000, "worse")] {
             let mut d = severe();
             assert!(skip(&mut d, 79));
-            for i in 80..679 {
+            for i in 80..199 {
                 send(
                     &mut d,
                     i,
-                    if (200..320).contains(&i) {
+                    if (115..145).contains(&i) {
                         during
                     } else {
                         16_000
@@ -850,7 +871,7 @@ mod tests {
                     15_000,
                 );
             }
-            assert!(!skip(&mut d, 679));
+            assert!(!skip(&mut d, 199));
             assert_eq!(d.stats().reason, expected);
             assert_eq!(d.stats().skipped, 1);
             assert_eq!(d.outcomes(), [Some(expected), None]);
@@ -863,12 +884,12 @@ mod tests {
     fn one_spike_does_not_poison_the_cooldown_and_passive_watch_cannot_skip() {
         let mut d = severe();
         assert!(skip(&mut d, 79));
-        for i in 80..679 {
-            send(&mut d, i, if i == 300 { 60_000 } else { 16_000 }, 15_000);
+        for i in 80..199 {
+            send(&mut d, i, if i == 120 { 60_000 } else { 16_000 }, 15_000);
         }
-        assert!(skip(&mut d, 679));
-        for i in 680..1281 {
-            send(&mut d, i, if i < 900 { 300 } else { 16_000 }, 15_000);
+        assert!(skip(&mut d, 199));
+        for i in 200..801 {
+            send(&mut d, i, if i < 400 { 300 } else { 16_000 }, 15_000);
             assert!(!skip(&mut d, i));
         }
         assert_eq!(d.outcomes(), [Some("improved"), Some("rebounded")]);
@@ -880,39 +901,39 @@ mod tests {
     fn rebound_rearms_only_on_new_evidence_and_can_verify_again() {
         let mut d = severe();
         assert!(skip(&mut d, 79));
-        for i in 80..679 {
-            send(&mut d, i, if i < 300 { 16_000 } else { 32_000 }, 15_000);
+        for i in 80..199 {
+            send(&mut d, i, if i < 130 { 16_000 } else { 32_000 }, 15_000);
         }
-        assert!(!skip(&mut d, 679));
+        assert!(!skip(&mut d, 199));
         assert_eq!(d.outcomes()[0], Some("rebounded"));
-        let until = 1_000_000 + 679 * d.period + 60_000_000;
+        let until = 1_000_000 + 199 * d.period + 10_000_000;
         assert_eq!(d.evidence.retry_at_us, Some(until));
-        for i in 679..4351 {
+        for i in 199..871 {
             assert!(!skip(&mut d, i));
             send(&mut d, i, 32_000, 15_000);
-            if i < 4339 {
+            if i < 859 {
                 assert!(!d.suppress_redraw());
             }
         }
         assert!(d.suppress_redraw());
-        assert!(skip(&mut d, 4351));
+        assert!(skip(&mut d, 871));
         assert!(d.verifying());
         assert_eq!(d.evidence.episode, 2);
         assert_eq!(d.outcomes(), [Some("watching"), None]);
-        for i in 4352..4951 {
+        for i in 872..991 {
             send(&mut d, i, 16_000, 15_000);
         }
-        assert!(skip(&mut d, 4951));
+        assert!(skip(&mut d, 991));
         assert!(!d.verifying());
         assert_eq!(d.stats.skipped, 3);
         assert_eq!(d.outcomes(), [Some("improved"), Some("watching")]);
-        for i in 4952..=5551 {
+        for i in 992..=1591 {
             send(&mut d, i, 32_000, 15_000);
         }
         assert_eq!(d.outcomes()[1], Some("worse"));
         assert_eq!(
             d.evidence.retry_at_us,
-            Some(1_001_000 + 5551 * d.period + 120_000_000)
+            Some(1_001_000 + 1591 * d.period + 30_000_000)
         );
     }
 

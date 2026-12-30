@@ -484,8 +484,37 @@ impl Video {
             }
             self.awaiting_fresh = false;
         }
+        // Consume on the first candidate only. Do not let closing the menu
+        // repaint the retained picture ahead of a requested intervention.
+        #[cfg(feature = "switch-renderer-restart")]
+        let (manual, manual_redraw, manual_skip) = {
+            use artemis_overlay::Action;
+            if next.is_none() && menu.overlay().renderer_request.is_some_and(|(_, at)| {
+                at.elapsed() <= Duration::from_millis(500)
+            }) {
+                return Ok(Progress::Waiting);
+            }
+            let valid = menu.overlay().renderer_request.is_some() && !drain && !in_place && next.as_ref().is_some_and(|fresh| {
+                self.retained.as_ref().is_some_and(|old| old.generation == fresh.generation)
+                    && self.player.can_redraw(fresh)
+                    && matches!(&self.display, Some((_, size, current)) if *current == output
+                        && *size == Size::new(fresh.frame.width() as i32, fresh.frame.height() as i32))
+            });
+            let request = menu.take_renderer_request(input_lent || !valid).filter(|_| valid);
+            (
+                request == Some(Action::RestartRenderer) && input_lent,
+                request == Some(Action::RedrawRetained) && input_lent,
+                request == Some(Action::SkipNextFrame),
+            )
+        };
+        #[cfg(not(feature = "switch-renderer-restart"))]
+        let (manual, manual_redraw, manual_skip) = (false, false, false);
+        let intervention = manual || manual_redraw || manual_skip;
+        #[cfg(feature = "switch-renderer-restart")]
+        let intervention = intervention || menu.overlay().renderer_request.is_some();
+        let mut repeat_retained = false;
         let mut queue_sample = None;
-        if let Some(fresh) = next.as_ref().filter(|_| auto || track_delay) {
+        if let Some(fresh) = next.as_ref().filter(|_| auto || track_delay || intervention) {
             let same_display = self
                 .retained
                 .as_ref()
@@ -500,6 +529,24 @@ impl Video {
                     selected_us: fresh.selected.as_micros() as u64,
                     decoded_us: fresh.decoded.timing.decode_done.as_micros() as u64,
                 };
+                if intervention && self.player.can_redraw(fresh) {
+                    repeat_retained = manual_redraw;
+                    if manual_skip {
+                        if let Some(delay) = &mut self.delay {
+                            delay.interrupt();
+                        }
+                        if let Some(queue) = &mut self.auto_queue {
+                            queue.external_skip(candidate.selected_us);
+                        }
+                        #[cfg(feature = "switch-renderer-restart")]
+                        menu.capture_intervention("skip", candidate.frame, self.player.playback_time().as_micros() as u64);
+                        if let Some((display, _, _)) = &self.display {
+                            let _ = display.timings();
+                        }
+                        self.awaiting_fresh = true;
+                        return Ok(Progress::Omitted);
+                    }
+                }
                 let mut omit = false;
                 let mut severe = false;
                 if let Some(delay) = self.delay.as_mut().filter(|_| track_delay) {
@@ -521,8 +568,8 @@ impl Video {
                         && self
                             .auto_queue
                             .as_ref()
-                            .is_some_and(|q| q.cooling_down(candidate.selected_us));
-                    severe = delay.suppress_redraw();
+                            .is_some_and(|q| q.blocks_watchdog(candidate.selected_us));
+                    severe = !intervention && delay.suppress_redraw();
                     if severe && (cooling || !self.player.can_redraw(fresh)) {
                         delay.blocked(cooling);
                     } else if severe {
@@ -537,7 +584,7 @@ impl Video {
                 // A queue transition and a two-image episode cannot both
                 // spend an omission. Give the measured GPU state priority.
                 if let Some(queue) = self.auto_queue.as_mut().filter(|_| auto) {
-                    if severe {
+                    if severe || intervention {
                         queue.interrupt();
                     } else if queue.armed()
                         && self.player.can_redraw(fresh)
@@ -890,7 +937,7 @@ impl Video {
         // Two images in steady use leave no spare one. Then a Wi-Fi hitch can
         // add a refresh of delay that never clears. One redraw can bring in
         // the third. Wait for a picture without its own overlay upload.
-        let wake_image = watch_images
+        let wake_image = !intervention && watch_images
             // Isolate the treatment for the rest of a measured pass.
             // In normal play, resume image wakeups once verification ends.
             && !self.delay.as_ref().is_some_and(|d| {
@@ -918,7 +965,7 @@ impl Video {
             && input_lent
             && !menu.visible()
             && fresh_id.is_some_and(|id| menu.take_rotation_redraw(id));
-        let mut redraws = u8::from(wake_image || legacy_redraw);
+        let mut redraws = u8::from(repeat_retained || wake_image || legacy_redraw);
         if drain && input_lent && !menu.visible() {
             if let (Some(id), Some(sweep)) = (fresh_id, menu.display_sweep()) {
                 if !recording && prepared {
@@ -946,13 +993,21 @@ impl Video {
                 display.trace_submission(0, 0);
                 match result {
                     Ok(Submission::Drawn) => {
-                        if wake_image {
+                        #[cfg(feature = "switch-renderer-restart")]
+                        if repeat_retained {
+                            menu.capture_intervention(
+                                "redraw",
+                                old.decoded.transport.map_or(-1, |unit| unit.number),
+                                self.player.playback_time().as_micros() as u64,
+                            );
+                        }
+                        if wake_image || repeat_retained {
                             // A separate controller has changed the queue.
                             // Do not credit its redraw to a previous skip.
                             if let Some(delay) = &mut self.delay {
                                 delay.interrupt();
                             }
-                            if let Some(images) = &mut self.images {
+                            if let Some(images) = self.images.as_mut().filter(|_| wake_image) {
                                 images.redrawn(picture.selected.as_micros() as u64);
                             }
                         }
@@ -1190,7 +1245,7 @@ impl Video {
                     .is_some_and(|old| old.generation == generation);
             let input = !input_lent || input_due.is_some();
             let overlay = dirty || hud_dirty || upload_pixels.is_some() || menu.visible();
-            let preparation = !prepared || wake_image || legacy_redraw;
+            let preparation = !prepared || repeat_retained || wake_image || legacy_redraw;
             let queue = reply != Some(false) || !self.player.can_redraw(&next);
             let trial = self.reservation.as_deref_mut();
             if let Some(trial) = trial {
@@ -1394,14 +1449,8 @@ impl Video {
         // Only retire a renderer immediately after a fresh, committed draw.
         // HID is lent to the gameplay lane. Keep the decoder and the last
         // picture alive. The regular mode-change path opens the next display.
-        #[cfg(feature = "switch-renderer-restart")]
-        let manual = menu.overlay().renderer_restart == Some(true);
-        #[cfg(not(feature = "switch-renderer-restart"))]
-        let manual = false;
         if (manual || (drain && !recording)) && input_lent && !menu.visible() && connection.can_present() {
             if let Some(last) = self.retained.as_ref().filter(|f| self.player.can_redraw(f)) {
-                #[cfg(feature = "switch-renderer-restart")]
-                let manual = menu.take_renderer_restart();
                 if manual || (drain && !recording && last.decoded.transport.is_some_and(|unit| {
                     menu.search_boundary(unit.number, at.as_micros() as u64)
                 })) {
@@ -1417,6 +1466,14 @@ impl Video {
                                 menu.capture_gpu(row);
                             }
                         }
+                    }
+                    #[cfg(feature = "switch-renderer-restart")]
+                    if manual {
+                        menu.capture_intervention(
+                            "restart",
+                            last.decoded.transport.map_or(-1, |unit| unit.number),
+                            self.player.playback_time().as_micros() as u64,
+                        );
                     }
                     drop(self.display.take());
                     if !Renderer::recover_display() {

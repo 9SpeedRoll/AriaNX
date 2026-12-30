@@ -98,6 +98,7 @@ pub struct DisplayRecovery {
     phase: Phase,
     window: Window,
     last_skip_us: Option<u64>,
+    last_queue_skip_us: Option<u64>,
     stats: Stats,
 }
 
@@ -115,6 +116,13 @@ impl DisplayRecovery {
     pub fn external_skip(&mut self, selected_us: u64) {
         self.interrupt();
         self.last_skip_us = Some(selected_us);
+    }
+
+    // An external GPU skip blocks queue recovery, but must not impose
+    // the queue's longer cooldown on the GPU watchdog itself.
+    pub fn blocks_watchdog(&self, selected_us: u64) -> bool {
+        self.last_queue_skip_us
+            .is_some_and(|last| selected_us.saturating_sub(last) < COOLDOWN_US)
     }
 
     pub fn cooling_down(&self, selected_us: u64) -> bool {
@@ -261,6 +269,7 @@ impl DisplayRecovery {
         self.interrupt();
         if skip {
             self.last_skip_us = Some(c.selected_us);
+            self.last_queue_skip_us = Some(c.selected_us);
             self.stats.skipped = self.stats.skipped.saturating_add(1);
         }
         skip
@@ -275,6 +284,7 @@ mod tests {
     fn external_omission_preserves_cooldown_without_double_counting() {
         let mut queue = DisplayRecovery::default();
         queue.external_skip(1_000);
+        assert!(!queue.blocks_watchdog(1_001));
         queue.interrupt();
         assert!(queue.cooling_down(1_000 + COOLDOWN_US - 1));
         assert!(!queue.cooling_down(1_000 + COOLDOWN_US));
@@ -349,6 +359,7 @@ mod tests {
         let mut r = DisplayRecovery::default();
         ready(&mut r, 0);
         assert!(r.should_skip(blocked(240).candidate));
+        assert!(r.blocks_watchdog(blocked(240).candidate.selected_us));
         assert!(!r.should_skip(blocked(240).candidate));
         assert_eq!(
             r.stats(),

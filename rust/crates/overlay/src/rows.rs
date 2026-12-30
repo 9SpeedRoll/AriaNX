@@ -245,7 +245,7 @@ impl Overlay {
                     rows.extend(self.clock_row());
                     rows.extend(self.in_place_row());
                     #[cfg(feature = "switch-renderer-restart")]
-                    rows.extend(self.restart_row());
+                    rows.extend(self.renderer_rows());
                 }
                 rows
             }
@@ -648,8 +648,8 @@ impl Overlay {
     }
 
     #[cfg(feature = "switch-renderer-restart")]
-    fn restart_row(&self) -> Option<Row> {
-        (self.renderer_restart == Some(false)
+    fn renderer_rows(&self) -> impl Iterator<Item = Row> {
+        (self.renderer_tests && self.renderer_request.is_none()
             && !self.comparison_status.running()
             && !matches!(
                 self.comparison_status,
@@ -657,7 +657,13 @@ impl Overlay {
                     | ComparisonStatus::Saving
                     | ComparisonStatus::ExtremeSaving { .. }
             ))
-        .then(|| row(Action::RestartRenderer, "Restart renderer", "Test build only"))
+        .then(|| [
+            row(Action::RestartRenderer, "Restart renderer", "Test build only"),
+            row(Action::RedrawRetained, "Redraw retained frame", "Once"),
+            row(Action::SkipNextFrame, "Skip next frame", "Once"),
+        ])
+        .into_iter()
+        .flatten()
     }
 
     fn performance_rows(&self, pacing: Row) -> Vec<Row> {
@@ -671,7 +677,7 @@ impl Overlay {
         rows.extend(self.clock_row());
         rows.extend(self.in_place_row());
         #[cfg(feature = "switch-renderer-restart")]
-        rows.extend(self.restart_row());
+        rows.extend(self.renderer_rows());
         rows.push(row(
             StatsDetail,
             "Stats detail",

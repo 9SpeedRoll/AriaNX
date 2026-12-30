@@ -252,16 +252,26 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
 
     #[cfg(all(feature = "switch-renderer-restart", any(test, target_os = "horizon")))]
     pub(crate) fn offer_renderer_restart(&mut self) {
-        self.model.renderer_restart = Some(false);
+        self.model.renderer_tests = true;
     }
 
     #[cfg(all(feature = "switch-renderer-restart", any(test, target_os = "horizon")))]
-    pub(crate) fn take_renderer_restart(&mut self) -> bool {
-        if self.model.renderer_restart != Some(true) {
-            return false;
+    pub(crate) fn take_renderer_request(&mut self, input_lent: bool) -> Option<artemis_overlay::Action> {
+        let (action, requested) = self.model.renderer_request?;
+        // Closing the overlay waits for neutral buttons before lending HID.
+        // Keep rendering normally until the independent input lane is ready.
+        if !input_lent && action != artemis_overlay::Action::SkipNextFrame
+            && requested.elapsed() <= std::time::Duration::from_millis(500)
+        {
+            return None;
         }
-        self.model.renderer_restart = Some(false);
-        self.comparison.is_none() && self.pending_search.is_none()
+        self.model.renderer_request = None;
+        (self.model.renderer_tests
+            && !self.visible()
+            && self.comparison.is_none()
+            && self.pending_search.is_none()
+            && requested.elapsed() <= std::time::Duration::from_millis(500))
+            .then_some(action)
     }
 
     #[cfg(all(target_os = "horizon", feature = "switch-display-clock"))]

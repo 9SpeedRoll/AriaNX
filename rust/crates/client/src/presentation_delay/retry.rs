@@ -1,11 +1,11 @@
 //! Stream-local rate limit for GPU-wait skips. The source clock is the
 //! owner's monotonic clock, shared by renderer generations.
 //!
-//! The 60, 120 and 300 s backoff and the limit of six skips in ten minutes
+//! The escalating backoff and the limit of six skips in ten minutes
 //! follow Nightjar's display_watch (RamazanKara, issue 7):
 //! https://github.com/RamazanKara/nightjar/blob/b1b805a4c5b227ba491f9f3f30caeb6909938c45/protocol/policy/src/video_queue/display_watch.rs#L68-L75
 const WINDOW: u64 = 600_000_000;
-const BACKOFF: [u64; 3] = [60_000_000, 120_000_000, 300_000_000];
+const BACKOFF: [u64; 3] = [10_000_000, 30_000_000, 60_000_000];
 
 #[derive(Default)]
 pub(super) struct Retry {
@@ -15,14 +15,23 @@ pub(super) struct Retry {
 }
 
 impl Retry {
-    fn available_at(&self) -> u64 {
+    fn available_at(&self, gap_us: u64) -> u64 {
         let budget = self.spent[0].map_or(0, |t| t.saturating_add(WINDOW));
-        let gap = self.spent[5].map_or(0, |t| t.saturating_add(super::RECHECK_US));
+        let gap = self.spent[5].map_or(0, |t| t.saturating_add(gap_us));
         budget.max(gap)
     }
 
     pub(super) fn spend(&mut self, now: u64) -> bool {
-        if now < self.available_at() {
+        self.try_spend(now, BACKOFF[0])
+    }
+
+    // Only the verified second omission can use the shorter gap.
+    pub(super) fn spend_second(&mut self, now: u64) -> bool {
+        self.try_spend(now, super::RECHECK_US)
+    }
+
+    fn try_spend(&mut self, now: u64, gap: u64) -> bool {
+        if now < self.available_at(gap) {
             return false;
         }
         self.spent.rotate_left(1);
@@ -44,7 +53,7 @@ impl Retry {
                 delay
             }
         };
-        now.saturating_add(delay).max(self.available_at())
+        now.saturating_add(delay).max(self.available_at(BACKOFF[0]))
     }
 
     pub(super) fn clear_healthy(&mut self) {
@@ -76,18 +85,18 @@ mod tests {
     #[test]
     fn failures_escalate_and_only_sustained_relief_resets_escalation() {
         let mut r = Retry::default();
-        for seconds in [60, 120, 300, 300] {
+        for seconds in [10, 30, 60, 60] {
             assert_eq!(r.after(0, "rebounded"), seconds * 1_000_000);
         }
         for i in 0..50 {
             r.observe(i * 100_000, true);
         }
         r.observe(6_000_000, true);
-        assert_eq!(r.after(0, "worse"), 300_000_000);
+        assert_eq!(r.after(0, "worse"), 60_000_000);
         for i in 61..=110 {
             r.observe(i * 100_000, true);
         }
-        assert_eq!(r.after(0, "worse"), 60_000_000);
+        assert_eq!(r.after(0, "worse"), 10_000_000);
     }
 
     #[test]

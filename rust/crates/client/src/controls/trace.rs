@@ -138,6 +138,8 @@ pub(super) struct Trace {
     link_dropped: u64,
     auto_omissions: Vec<[i64; 2]>,
     omissions_dropped: u64,
+    manual_interventions: Vec<(&'static str, i32, u64)>,
+    interventions_dropped: u64,
     gpu: Vec<[i64; 20]>,
     gpu_dropped: u64,
     gpu_fifo_dropped: u64,
@@ -206,6 +208,7 @@ impl Trace {
             }),
             // Four samples/s fit down to 32 fps.
             link: reserved(frames.div_ceil(8)),
+            manual_interventions: reserved(if cfg!(feature = "switch-renderer-restart") && frames > 0 { 128 } else { 0 }),
             auto_omissions: reserved(if frames > 0 { 32 } else { 0 }),
             gpu: if drain.is_some() {
                 Vec::new()
@@ -344,6 +347,7 @@ impl Trace {
             "presented_columns": PRESENTED_COLUMNS,
             "graphics_columns": GRAPHICS_COLUMNS,
             "link_columns": bench::LINK_COLUMNS,
+            "manual_intervention_columns": ["action", "frame", "at_us"],
             "auto_omission_columns": ["frame", "selected_us"],
             "timing": {
                 "presented_us": "playback clock after Present returns, scanout unobserved",
@@ -408,6 +412,8 @@ impl Trace {
                 "mode_dropped_rows": self.modes_dropped,
                 "decoded_dropped_rows": self.decoded.dropped,
                 "presented_dropped_rows": self.presented_dropped,
+                "manual_interventions": self.manual_interventions,
+                "manual_interventions_dropped_rows": self.interventions_dropped,
                 "auto_omissions": self.auto_omissions,
                 "auto_omissions_dropped_rows": self.omissions_dropped,
                 "gpu_dropped_rows": self.drain.as_ref().map_or(self.gpu_dropped, |d| u64::from(d.gpu_dropped)),
@@ -938,6 +944,18 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             trace.gpu_dropped += 1;
         }
         None
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    #[cfg(feature = "switch-renderer-restart")]
+    pub(crate) fn capture_intervention(&mut self, action: &'static str, frame: i32, at_us: u64) {
+        if let Some(trace) = self.active_trace() {
+            if trace.manual_interventions.len() < trace.manual_interventions.capacity() {
+                trace.manual_interventions.push((action, frame, at_us));
+            } else {
+                trace.interventions_dropped += 1;
+            }
+        }
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
