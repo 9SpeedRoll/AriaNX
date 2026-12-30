@@ -14,12 +14,12 @@ check_private_usb_version() {
         return 0
     fi
     if [[ ${ARTEMIS_SWITCH_USB_BULK:-0} == 1 &&
-          $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ &&
+          $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ &&
           ${ARTEMIS_SWITCH_USB_PRIVATE_VERSION:-} == "$version" ]]; then
         echo "Private Aria Link build only ($version). USB 1209:0002 is a shared test ID." >&2
         return 0
     fi
-    echo "USB test IDs require a local test version or explicit private bulk opt-in matching rust/VERSION (ARTEMIS_SWITCH_USB_PRIVATE_VERSION for X.Y.Z, ARTEMIS_SWITCH_USB_PRIVATE_ALPHA for alphas)" >&2
+    echo "USB test IDs require a local test version or explicit private bulk opt-in matching rust/VERSION (ARTEMIS_SWITCH_USB_PRIVATE_VERSION for releases and numbered betas, ARTEMIS_SWITCH_USB_PRIVATE_ALPHA for alphas)" >&2
     return 1
 }
 

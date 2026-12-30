@@ -8,10 +8,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or -not [Environment]::Is64BitProcess) { throw 'Use x64 PowerShell on Windows.' }
-if ($Version -cnotmatch '^(\d+)\.(\d+)\.(\d+)(?:-alpha\.(\d+)(?:\.test\.\d+)?)?$') {
+if ($Version -cnotmatch '^(\d+)\.(\d+)\.(\d+)(?:-alpha\.(?<revision>\d+)(?:\.test\.\d+)?|-beta\.(?<revision>\d+))?$') {
     throw 'Use the full AriaNX version from rust/VERSION.'
 }
-$numeric = [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4])
+$numeric = [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches['revision'])
 $compiler = Get-Command -CommandType Application -Name $MakeNSIS -ErrorAction Stop |
     Select-Object -First 1 -ExpandProperty Source
 $root = (Resolve-Path -LiteralPath $Directory).Path

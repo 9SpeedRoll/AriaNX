@@ -16,15 +16,24 @@ source ./options.sh
     }
     ARTEMIS_SWITCH_USB_BULK=1
     check_usb deny 0.0.1
+    check_usb deny 0.0.1-beta.2
     check_usb deny 2.0.0-alpha.27
     ARTEMIS_SWITCH_USB_PRIVATE_VERSION=0.0.1
     check_usb allow 0.0.1
     check_usb deny 0.0.2
+    check_usb deny 0.0.1-beta.2
+    ARTEMIS_SWITCH_USB_PRIVATE_VERSION=0.0.1-beta.2
+    check_usb allow 0.0.1-beta.2
+    check_usb deny 0.0.1-beta.1
+    check_usb deny 0.0.1
+    ARTEMIS_SWITCH_USB_PRIVATE_VERSION=0.0.1-beta check_usb deny 0.0.1-beta
     ARTEMIS_SWITCH_USB_PRIVATE_VERSION=invalid check_usb deny invalid
     ARTEMIS_SWITCH_USB_PRIVATE_ALPHA=2.0.0-alpha.27
     check_usb allow 2.0.0-alpha.27
     check_usb deny 2.0.0-alpha.28
     ARTEMIS_SWITCH_USB_BULK=0
+    check_usb deny 0.0.1-beta.2
+    ARTEMIS_SWITCH_USB_PRIVATE_VERSION=0.0.1
     check_usb deny 0.0.1
     check_usb deny 2.0.0-alpha.27
     check_usb allow 2.0.0-alpha.27.test.1
