@@ -104,6 +104,7 @@ fn extreme_picker_and_reconnect_previews() {
     let mut picker = sweep::Launch::page();
     picker.selected = 1;
     let reconnect = sweep::Launch::ExtremeResume(sweep::ExtremeRun {
+        low_latency: false,
         number: 2,
         total: 12,
         control: true,

@@ -751,24 +751,39 @@ fn extreme_repeated_starts_require_twelve_confirmed_exports() {
 
 #[test]
 fn extreme_endurance_keeps_one_renderer_across_ten_confirmed_exports() {
+    check_endurance(sweep::Launch::ExtremeEndurance, 10, "extreme");
+}
+
+#[test]
+fn low_endurance_saves_four_segments_before_restarting_without_a_reservation_trial() {
+    let plan = sweep::ExtremeRun::low_endurance().unwrap();
+    check_endurance(sweep::Launch::ExtremeResume(plan), 4, "low");
+}
+
+fn check_endurance(launch: sweep::Launch, parts: u64, kind: &str) {
     use ComparisonStatus::*;
     let size = Size::new(1280, 720);
     let mut snapshot = StreamSnapshot::default();
     snapshot.pipeline.first_present = Some(Duration::ZERO);
     let runtime = RuntimeMetadata::switch(bench::OperationMode::Handheld);
-    let launch = sweep::Launch::ExtremeEndurance;
     let plan = launch.extreme_run().unwrap().unwrap();
     let mut settings = Settings::default();
     launch.apply(&mut settings.stream);
     let mut r = Rig::new(settings);
-    let dir = std::env::temp_dir().join(format!("artemis-endurance-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("artemis-endurance-{kind}-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     r.menu.configure("App", &dir, (1280, 720));
     r.menu.renderer_opened(true, false, size, size);
     r.menu.arm_extreme_plan(plan);
+    r.menu.capture_queue(
+        3,
+        Default::default(),
+        true,
+        plan.startup_override().unwrap_or(false),
+    );
     r.menu.observe_dashboard(0, &snapshot, &runtime);
     let delay = crate::presentation_delay::PresentationDelay::new(60, 6000);
-    for part in 1..=10u64 {
+    for part in 1..=parts {
         let end = part * 180_000;
         assert_eq!(r.menu.trace_pump(), Some(part == 1));
         r.menu.capture_delay_evidence(&delay);
@@ -790,12 +805,12 @@ fn extreme_endurance_keeps_one_renderer_across_ten_confirmed_exports() {
             thread::sleep(Duration::from_millis(2));
         }
         assert!(r.menu.worker.is_none());
-        if part < 10 {
+        if part < parts {
             assert_eq!(
                 r.menu.model.comparison_status,
                 ExtremeRunning {
                     run: 1,
-                    remaining: 1800 - end / 1000
+                    remaining: parts * 180 - end / 1000
                 }
             );
         } else {
@@ -808,7 +823,7 @@ fn extreme_endurance_keeps_one_renderer_across_ten_confirmed_exports() {
                 .unwrap();
             assert_eq!(
                 (next.number, next.seconds, next.control),
-                (2, 1800, !plan.control)
+                (2, parts * 180, !plan.control)
             );
         }
         let path = dir.join("benchmarks");
@@ -823,9 +838,19 @@ fn extreme_endurance_keeps_one_renderer_across_ten_confirmed_exports() {
             .unwrap();
         let data: serde_json::Value =
             serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
-        assert_eq!(data["extreme_segment"], part);
+        assert_eq!(data[format!("{kind}_segment")], part);
         assert_eq!(data["elapsed_ms"], 180_000);
-        assert_eq!(data["extreme_seconds"], 1800);
+        assert_eq!(data[format!("{kind}_seconds")], parts * 180);
+        if kind == "low" {
+            assert_eq!(data["low_run"], 1);
+            assert_eq!(data["low_total"], 4);
+            assert_eq!(
+                data["queue_settings"]["early_image_acquisition"],
+                !plan.control
+            );
+            assert!(data["gpu_recovery"]["renderer_history"]["reservation_trial"].is_null());
+            assert!(data["extreme_run"].is_null());
+        }
         for f in files {
             std::fs::remove_file(f).unwrap();
         }

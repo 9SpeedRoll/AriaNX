@@ -32,6 +32,7 @@ pub(crate) enum Launch {
 // the next selection from the picker or reveal the arm on the HUD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ExtremeRun {
+    pub low_latency: bool,
     pub total: u8,
     pub seconds: u64,
     pub number: u8,
@@ -40,6 +41,22 @@ pub(crate) struct ExtremeRun {
 
 #[cfg(any(test, feature = "switch-display-sweep"))]
 impl ExtremeRun {
+    pub(crate) fn low_endurance() -> Result<Self, &'static str> {
+        let mut byte = [0];
+        getrandom::fill(&mut byte).map_err(|_| "Cannot randomize acquisition order")?;
+        Ok(Self {
+            low_latency: true,
+            number: 1,
+            total: 4,
+            seconds: 720,
+            control: byte[0] & 1 == 1,
+        })
+    }
+
+    pub(crate) fn startup_override(self) -> Option<bool> {
+        self.low_latency.then_some(!self.control)
+    }
+
     pub fn resume(self, status: artemis_overlay::ComparisonStatus) -> Option<Launch> {
         use artemis_overlay::ComparisonStatus::ExtremeSaved;
         match (self.number, status) {
@@ -63,6 +80,7 @@ impl Launch {
                 let mut byte = [0];
                 getrandom::fill(&mut byte).map_err(|_| "Cannot randomize recovery arm")?;
                 Some(ExtremeRun {
+                    low_latency: false,
                     number: 1,
                     total: if self == Self::ExtremeStarts { 12 } else { 2 },
                     seconds: if self == Self::ExtremeEndurance {
@@ -257,23 +275,24 @@ impl Launch {
         p.custom_resolution_enabled = false;
         p.fps = 60;
         p.client_refresh_rate_x100 = 6000;
-        let extreme = matches!(
+        let scheduled = matches!(
             self,
             Self::ExtremeRecovery
                 | Self::ExtremeStarts
                 | Self::ExtremeEndurance
                 | Self::ExtremeResume(_)
         );
-        p.set_pacing_preset(if extreme {
+        let low = matches!(self, Self::ExtremeResume(run) if run.low_latency);
+        p.set_pacing_preset(if scheduled && !low {
             PacingPreset::Extreme
         } else {
             PacingPreset::LowLatency
         });
-        if self.passive() || extreme {
+        if self.passive() || scheduled {
             p.request_hdr = false;
             p.use_hw_decoding = true;
             p.video_codec = VideoCodec::H265;
-            p.bitrate_kbps = if extreme {
+            p.bitrate_kbps = if scheduled {
                 11_000
             } else if matches!(
                 self,
@@ -298,6 +317,36 @@ mod tests {
     use artemis_host_ui::keys::{A, B, DOWN};
 
     #[test]
+    fn low_endurance_alternates_only_after_confirmed_saves() {
+        use artemis_overlay::ComparisonStatus::*;
+        let mut plan = ExtremeRun::low_endurance().unwrap();
+        let first = plan.control;
+        for run in 1..=4 {
+            assert_eq!((plan.number, plan.total, plan.seconds), (run, 4, 720));
+            assert_eq!(
+                plan.startup_override(),
+                Some(if run % 2 == 1 { !first } else { first })
+            );
+            let mut profile = Profile::default();
+            Launch::ExtremeResume(plan).apply(&mut profile);
+            assert_eq!(profile.pacing_preset(), PacingPreset::LowLatency);
+            assert_eq!(profile.bitrate_kbps, 11_000);
+            assert_eq!(profile.video_codec, VideoCodec::H265);
+            assert_eq!(profile.dimensions(1920, 1080), (1280, 720));
+            assert_eq!((profile.fps, profile.refresh_rate_x100()), (60, 6000));
+            assert_eq!(plan.resume(ExtremeCancelled { run }), None);
+            assert_eq!(plan.resume(ExtremeFailed { run }), None);
+            assert_eq!(plan.resume(ExtremeSaving { run }), None);
+            let next = plan.resume(ExtremeSaved { run });
+            if run == 4 {
+                assert_eq!(next, None);
+            } else {
+                plan = next.unwrap().extreme_run().unwrap().unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn only_a_confirmed_first_extreme_save_can_launch_the_opposite_arm() {
         use artemis_overlay::ComparisonStatus::*;
         let first = Launch::ExtremeRecovery.extreme_run().unwrap().unwrap();
@@ -314,6 +363,7 @@ mod tests {
         }
         for control in [false, true] {
             let first = ExtremeRun {
+                low_latency: false,
                 number: 1,
                 control,
                 total: 2,
@@ -428,6 +478,7 @@ mod tests {
             .countdown(Duration::from_secs(15))
             .is_none());
         assert!(Launch::ExtremeResume(ExtremeRun {
+            low_latency: false,
             number: 2,
             control: true,
             total: 2,

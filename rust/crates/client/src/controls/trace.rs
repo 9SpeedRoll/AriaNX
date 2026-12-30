@@ -104,6 +104,8 @@ pub(super) struct Trace {
         )
     ))]
     extreme: Option<(u8, Box<crate::presentation_delay::ReserveTrial>)>,
+    #[cfg(any(test, feature = "switch-display-sweep"))]
+    low_run: Option<u8>,
     extreme_segment: u8,
     extreme_total: u8,
     extreme_seconds: u64,
@@ -384,6 +386,13 @@ impl Trace {
         )?;
         #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
         if let Some((stats, history)) = &self.delay_evidence {
+            #[cfg(any(test, feature = "switch-display-sweep"))]
+            if let Some(run) = self.low_run {
+                write_fields(
+                    file,
+                    serde_json::json!({ "low_run": run, "low_total": self.extreme_total, "low_seconds": self.extreme_seconds, "low_segment": self.extreme_segment }),
+                )?;
+            }
             // Extreme trials belong to this recording. Never leave their
             // assignment in the renderer history for a later benchmark.
             #[cfg(any(test, feature = "switch-display-sweep"))]
@@ -559,6 +568,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     #[cfg(test)]
     pub(crate) fn arm_extreme(&mut self, run: u8, control: bool) {
         self.arm_extreme_plan(sweep::ExtremeRun {
+            low_latency: false,
             number: run,
             control,
             total: 2,
@@ -580,6 +590,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         trace.extreme_segment = segment;
         trace.extreme_total = plan.total;
         trace.extreme_seconds = plan.seconds;
+        if plan.low_latency {
+            // Exercise normal startup and recovery, without a continuous reservation.
+            trace.low_run = Some(plan.number);
+            return;
+        }
         trace.extreme = Some((
             plan.number,
             Box::new(crate::presentation_delay::ReserveTrial::continuous(
@@ -662,8 +677,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 let elapsed = now.saturating_sub(self.capture.extreme_started_ms);
                 let remaining = plan.seconds.saturating_sub(elapsed / 1000);
                 let segment = trace.extreme_segment;
-                let split =
-                    plan.seconds == 1800 && segment < 10 && elapsed >= u64::from(segment) * 180_000;
+                let split = (plan.low_latency || plan.seconds == 1800)
+                    && u64::from(segment) * 180 < plan.seconds
+                    && elapsed >= u64::from(segment) * 180_000;
                 self.model.comparison_status = ExtremeRunning { run, remaining };
                 if remaining > 0 && !split {
                     return;

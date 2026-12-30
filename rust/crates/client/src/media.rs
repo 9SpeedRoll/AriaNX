@@ -1489,20 +1489,32 @@ pub fn play(
     // Automated captures require an explicit build-time opt-in. Releases
     // leave both ARTEMIS_DISPLAY_SWEEP and ARTEMIS_ROTATION_TRIAL unset.
     // The temporary bitrate belongs to this stream only. Keep the saved
-    // profile and its identity intact. USB, input-only and scripted runs
-    // never participate in the wireless comparison.
+    // profile and its identity intact. Low Latency endurance accepts USB
+    // as well as Wi-Fi, while Extreme reservations remain Wi-Fi only.
     #[cfg(feature = "switch-display-sweep")]
     let extreme_run = choice.extreme_run()?;
     #[cfg(feature = "switch-display-sweep")]
     let extreme = extreme_run.is_some();
     #[cfg(not(feature = "switch-display-sweep"))]
     let extreme = false;
+    #[cfg(feature = "switch-display-sweep")]
+    let low_early = extreme_run.and_then(|run| run.startup_override());
+    #[cfg(not(feature = "switch-display-sweep"))]
+    let low_early: Option<bool> = None;
     if extreme {
-        if testing || input_only || usb_route || mode() != Mode::Handheld
+        if testing
+            || input_only
+            || (usb_route && low_early.is_none())
+            || mode() != Mode::Handheld
             || !cfg!(feature = "switch-gpu-overlap")
             // SAFETY: libnx services are active. No handles escape the call.
-            || !unsafe { aria_wifi_at_launch() }
+            || (!usb_route && !unsafe { aria_wifi_at_launch() })
         {
+            if low_early.is_some() {
+                return Err(
+                    "Low Latency endurance requires handheld USB or Wi-Fi and GPU overlap".into(),
+                );
+            }
             return Err("Extreme recovery requires handheld Wi-Fi and GPU overlap".into());
         }
         if !library.settings.global.auto_display_queue_recovery {
@@ -1613,12 +1625,14 @@ pub fn play(
         controllers: initial.controllers,
     };
     let queue_size = profile.frames_queue_size.clamp(1, 16);
-    let early_images = !input_only
-        && triple_buffer
-        && choice == Launch::Normal
-        && !testing
-        && !trial
-        && library.settings.global.early_image_acquisition;
+    let early_images = low_early.unwrap_or(
+        !input_only
+            && triple_buffer
+            && choice == Launch::Normal
+            && !testing
+            && !trial
+            && library.settings.global.early_image_acquisition,
+    );
     menu.capture_queue(
         queue_size,
         tuning,
@@ -1757,7 +1771,7 @@ pub fn play(
         #[cfg(feature = "switch-display-sweep")]
         reservation_control: false,
         #[cfg(feature = "switch-display-sweep")]
-        extreme_recovery: extreme,
+        extreme_recovery: extreme && low_early.is_none(),
         delay: detect_delay
             .then(|| PresentationDelay::new(profile.fps, profile.refresh_rate_x100())),
         startup: Vec::new(),
