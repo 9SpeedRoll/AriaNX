@@ -52,14 +52,21 @@ impl LatencyAccumulator {
     }
 
     pub fn finish(self) -> LatencySummary {
+        fn average(total: f64, count: u32) -> Option<f64> {
+            if count == 0 {
+                return None;
+            }
+            Some(total / count as f64)
+        }
+
         let sent = self.succeeded + self.failed;
         LatencySummary {
             sent,
             succeeded: self.succeeded,
             failed: self.failed,
-            avg_ms: (self.succeeded > 0).then(|| self.sum_ms / self.succeeded as f64),
-            jitter_ms: (self.pairs > 0).then(|| self.jitter_sum_ms / self.pairs as f64),
-            loss_percent: (sent > 0).then(|| self.failed as f64 * 100.0 / sent as f64),
+            avg_ms: average(self.sum_ms, self.succeeded),
+            jitter_ms: average(self.jitter_sum_ms, self.pairs),
+            loss_percent: average(self.failed as f64 * 100.0, sent),
         }
     }
 }
@@ -116,7 +123,10 @@ impl BitrateRecommendation {
 }
 
 pub fn compute_mbps(bytes: usize, elapsed_us: u64) -> Option<f64> {
-    (bytes > 0 && elapsed_us > 0).then(|| bytes as f64 * 8.0 / elapsed_us as f64)
+    if bytes == 0 || elapsed_us == 0 {
+        return None;
+    }
+    Some(bytes as f64 * 8.0 / elapsed_us as f64)
 }
 
 pub fn is_short_sample(bytes: usize, elapsed_us: u64) -> bool {
