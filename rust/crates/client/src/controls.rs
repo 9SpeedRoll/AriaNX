@@ -395,8 +395,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn set_recovery(&mut self, status: Option<&'static str>) {
+    pub(crate) fn set_recovery(&mut self, status: Option<&'static str>, omitted: Option<u64>) {
         self.model.recovery = status;
+        self.model.recovery_omitted = omitted;
     }
 
     /// The Switch dashboard already draws the device, stream and latency readings.

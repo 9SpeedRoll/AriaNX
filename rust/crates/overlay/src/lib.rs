@@ -476,6 +476,9 @@ pub struct Overlay {
     pub dashboard_details: Option<Vec<(&'static str, String)>>,
     /// What automatic delay recovery is doing now. None hides the row.
     pub recovery: Option<&'static str>,
+    /// Pictures omitted by queue and GPU recovery this stream, never pacing skips.
+    /// None means automatic recovery is disabled.
+    pub recovery_omitted: Option<u64>,
     pub video_codec: Option<&'static str>,
     /// Optional platform rows such as Wi-Fi, operation mode, clocks and battery.
     pub platform: Vec<(String, String)>,
@@ -549,6 +552,7 @@ impl Overlay {
             metrics: None,
             dashboard_details: None,
             recovery: None,
+            recovery_omitted: None,
             video_codec: None,
             platform: Vec::new(),
             page: Page::Quick,

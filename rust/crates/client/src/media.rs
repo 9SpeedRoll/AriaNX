@@ -2182,6 +2182,7 @@ pub fn play(
                 menu.set_recovery(
                     (!input_only)
                         .then(|| video.delay.as_ref().map_or("Off", |delay| delay.status())),
+                    video.hud.display_queue.map(|[_, _, omitted]| omitted),
                 );
                 menu.observe_dashboard(now, &metrics.snapshot, &runtime);
                 #[cfg(feature = "switch-display-sweep")]

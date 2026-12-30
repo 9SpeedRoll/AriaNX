@@ -1038,6 +1038,23 @@ fn the_dashboard_adds_recovery_and_detail_rows_without_losing_focus() {
     );
     let status = m.rows().remove(3);
     assert!(!status.enabled && status.detail == "Watching");
+    for (status, omitted, detail) in [
+        ("Watching", Some(0), "Watching · Omitted 0"),
+        (
+            "Waiting to retry",
+            Some(1234),
+            "Waiting to retry · Omitted 1234",
+        ),
+        // Losing the detector does not erase earlier omissions.
+        ("Unavailable", Some(2), "Unavailable · Omitted 2"),
+        ("Off", Some(0), "Off"),
+        ("Off", Some(2), "Off · Omitted 2"),
+        ("Off", None, "Off"),
+    ] {
+        m.recovery = Some(status);
+        m.recovery_omitted = omitted;
+        assert_eq!(m.rows()[3].detail, detail);
+    }
     assert_eq!(m.activate(StatsDetail), [Effect::Changed(StatsDetail)]);
     assert!(m.live().detailed_stats);
     assert_eq!(titles(&m).last().unwrap(), "Host FPS");

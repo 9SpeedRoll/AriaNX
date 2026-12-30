@@ -654,10 +654,14 @@ impl Overlay {
                 positions[self.live.fps_position as usize],
             ));
         }
-        rows.extend(
-            self.recovery
-                .map(|status| row(Info, "Delay recovery", status)),
-        );
+        rows.extend(self.recovery.map(|status| {
+            // Queue recovery can still omit pictures when the GPU detector is off.
+            let detail = match self.recovery_omitted {
+                Some(n) if n > 0 || status != "Off" => format!("{status} · Omitted {n}"),
+                _ => status.into(),
+            };
+            row(Info, "Delay recovery", detail)
+        }));
         rows.push(row(Open(Page::Benchmark), "Test my stream", ""));
         if self.developer {
             rows.extend([

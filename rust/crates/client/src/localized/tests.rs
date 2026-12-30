@@ -251,6 +251,14 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
                 assert_ne!(row.label, source.title, "{code}");
             }
             assert_ne!(page.rows[3].detail, status, "{code}");
+            model.recovery_omitted = Some(1234);
+            let page = localized_rows(&c, &model, "Performance");
+            assert_ne!(c.frontend("Omitted"), "Omitted", "{code}");
+            assert_eq!(
+                page.rows[3].detail,
+                format!("{} · {} 1234", c.frontend(status), c.frontend("Omitted"))
+            );
+            model.recovery_omitted = None;
         }
         model.activate(Action::Open(OverlayPage::Benchmark));
         assert_ne!(

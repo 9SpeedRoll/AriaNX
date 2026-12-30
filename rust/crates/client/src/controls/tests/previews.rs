@@ -509,8 +509,10 @@ fn performance_dashboard_previews() {
                 submit_us: 30,
                 present_us: 70,
             });
-            r.menu
-                .set_recovery(Some(if slow { "Delay detected" } else { "Watching" }));
+            r.menu.set_recovery(
+                Some(if slow { "Delay detected" } else { "Watching" }),
+                Some(0),
+            );
             for view in ["hud", "simple", "mini"] {
                 match view {
                     "mini" => {
@@ -606,6 +608,41 @@ fn pan_page_previews() {
                     .unwrap();
             }
             r.menu.model.back();
+        }
+    }
+}
+
+#[test]
+fn recovery_count_previews() {
+    let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
+        return;
+    };
+    for (locale, _) in &artemis_locale::APP_LOCALES[1..] {
+        let mut settings = Settings::default();
+        settings.global.app_locale = (*locale).into();
+        let mut r = Rig::new(settings);
+        r.open();
+        r.menu.model.select_tab(Page::Performance);
+        for (name, status, omitted) in
+            [("zero", "Watching", 0), ("retry", "Waiting to retry", 1234)]
+        {
+            // Every language needs the longest text. One is enough for zero.
+            if omitted == 0 && *locale != "en-US" {
+                continue;
+            }
+            r.menu.set_recovery(Some(status), Some(omitted));
+            for mode in [Mode::Handheld, Mode::Docked] {
+                let mut layer = Layer::default();
+                layer.update(mode, r.menu.page());
+                let mut video = twilight(mode);
+                video.blend_layer(layer.draw().unwrap());
+                let file = format!("recovery-{name}-{locale}-{}.png", mode.dimensions().1);
+                video
+                    .write_png(std::io::BufWriter::new(
+                        std::fs::File::create(std::path::Path::new(&dir).join(file)).unwrap(),
+                    ))
+                    .unwrap();
+            }
         }
     }
 }

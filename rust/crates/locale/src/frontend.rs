@@ -271,6 +271,7 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "Delay detected" => ["Délai détecté","Verzögerung erkannt","Retraso detectado","Ritardo rilevato","遅延を検出","지연 감지됨","Atraso detectado","Обнаружена задержка","检测到延迟","偵測到延遲"],
         "Delay cleared" => ["Délai corrigé","Verzögerung behoben","Retraso corregido","Ritardo risolto","遅延を解消","지연 해소됨","Atraso corrigido","Задержка устранена","延迟已消除","延遲已消除"],
         "Waiting to retry" => ["Nouvel essai bientôt","Wartet auf neuen Versuch","Esperando para reintentar","In attesa di riprovare","再試行を待機中","재시도 대기 중","Aguardando nova tentativa","Ожидание повтора","等待重试","等待重試"],
+        "Omitted" => ["Omises","Ausgelassen","Omitidas","Omesse","省略","생략","Omitidas","Пропущено","已省略","已省略"],
         "Unavailable" => ["Indisponible","Nicht verfügbar","No disponible","Non disponibile","利用不可","사용할 수 없음","Indisponível","Недоступно","不可用","無法使用"],
         "Test my stream" => ["Tester mon flux","Stream testen","Probar mi transmisión","Prova il mio streaming","ストリームをテスト","스트림 테스트","Testar minha transmissão","Проверить поток","测试串流","測試串流"],
         "Past benchmarks" => ["Tests précédents","Frühere Tests","Pruebas anteriores","Test precedenti","過去のベンチマーク","이전 벤치마크","Testes anteriores","Прошлые тесты","历史测试","歷史測試"],

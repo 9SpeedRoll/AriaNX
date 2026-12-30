@@ -176,6 +176,12 @@ pub fn overlay(c: &Catalog, model: &Overlay, page: &mut Page) {
         }
         translate(c, &mut row.label);
         match kind {
+            Performance if row.detail.contains(" · Omitted ") => {
+                if let Some((status, count)) = row.detail.split_once(" · Omitted ") {
+                    row.detail =
+                        format!("{} · {} {count}", c.frontend(status), c.frontend("Omitted"));
+                }
+            }
             Performance | Benchmark
                 if matches!(
                     row.detail.as_str(),
