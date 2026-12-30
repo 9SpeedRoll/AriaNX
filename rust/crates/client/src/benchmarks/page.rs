@@ -7,7 +7,7 @@ use super::{
 use artemis_display::{Action, Confirmation, Frame, Labels, Page, Row, Theme};
 use artemis_host_ui::keys::*;
 use artemis_overlay::ResultPage;
-use std::{io, path::PathBuf, thread::JoinHandle};
+use std::{collections::BTreeMap, io, path::PathBuf, thread::JoinHandle};
 
 /// Lines per ZL or ZR press.
 const JUMP: usize = 5;
@@ -102,6 +102,8 @@ enum Edit {
 pub(crate) struct Browser {
     dir: PathBuf,
     runs: Vec<Entry>,
+    /// Derived from the labels, so rebuilt only when they change.
+    filters: Vec<Filter>,
     filter: usize,
     selected: usize,
     view: View,
@@ -131,6 +133,7 @@ impl Browser {
         let mut browser = Self {
             dir,
             runs: Vec::new(),
+            filters: filters(&[]),
             filter: 0,
             selected: 0,
             view: View::List,
@@ -192,6 +195,7 @@ impl Browser {
         match done {
             Ok(Loaded::List(Ok(listing))) => {
                 self.runs = listing.runs;
+                self.filters = filters(&self.runs);
                 if let Err(e) = listing.index {
                     self.message = if e.kind() == io::ErrorKind::Unsupported {
                         "A newer version saved these names and tags, so they are not shown."
@@ -229,28 +233,9 @@ impl Browser {
         true
     }
 
-    fn filters(&self) -> Vec<Filter> {
-        let mut tags: Vec<String> = Vec::new();
-        for tag in self.runs.iter().flat_map(|r| &r.label.tags) {
-            if !tags.iter().any(|t| same(t, tag)) {
-                tags.push(tag.clone());
-            }
-        }
-        tags.sort_by_key(|t| t.to_lowercase());
-        [
-            Filter::All,
-            Filter::Kind(Kind::Benchmark),
-            Filter::Kind(Kind::Pacing),
-        ]
-        .into_iter()
-        .chain(tags.into_iter().map(Filter::Tag))
-        .collect()
-    }
-
     /// Indices of the runs behind the rows on screen.
     fn visible(&self) -> Vec<usize> {
-        let filters = self.filters();
-        let filter = filters.get(self.filter).unwrap_or(&Filter::All);
+        let filter = self.filters.get(self.filter).unwrap_or(&Filter::All);
         (0..self.runs.len())
             .filter(|&i| match filter {
                 Filter::All => true,
@@ -335,13 +320,13 @@ impl Browser {
         let mut page = Page::rows("Benchmarks", rows);
         page.selected = self.selected.min(page.rows.len() - 1);
         page.tabs = self
-            .filters()
-            .into_iter()
+            .filters
+            .iter()
             .map(|f| match f {
                 Filter::All => "All runs".into(),
                 Filter::Kind(Kind::Benchmark) => "Benchmarks".into(),
                 Filter::Kind(Kind::Pacing) => "Comparisons".into(),
-                Filter::Tag(tag) => tag,
+                Filter::Tag(tag) => tag.clone(),
             })
             .collect();
         page.tab = self.filter;
@@ -458,6 +443,7 @@ impl Browser {
                 if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
                     run.label = label;
                 }
+                self.filters = filters(&self.runs);
                 self.message = "Saved".into();
             }
             Err(e) if e.kind() == io::ErrorKind::Unsupported => {
@@ -501,7 +487,7 @@ impl Browser {
                 })
             }
             Action::Buttons(keys) if keys & (LEFT_KEYS | RIGHT_KEYS) != 0 => {
-                let count = self.filters().len();
+                let count = self.filters.len();
                 let step = if keys & LEFT_KEYS != 0 { count - 1 } else { 1 };
                 self.select_filter((self.filter + step) % count);
             }
@@ -521,7 +507,7 @@ impl Browser {
     }
 
     fn select_filter(&mut self, filter: usize) {
-        if filter < self.filters().len() && filter != self.filter {
+        if filter < self.filters.len() && filter != self.filter {
             self.filter = filter;
             self.selected = 0;
         }
@@ -605,8 +591,9 @@ impl Browser {
             return;
         }
         self.runs.retain(|r| r.id != id);
+        self.filters = filters(&self.runs);
         // A tag can disappear with its last run.
-        if self.filter >= self.filters().len() || self.visible().is_empty() {
+        if self.filter >= self.filters.len() || self.visible().is_empty() {
             self.filter = 0;
         }
         self.selected = self.selected.min(self.visible().len().saturating_sub(1));
@@ -651,6 +638,23 @@ impl Browser {
             _ => (),
         }
     }
+}
+
+fn filters(runs: &[Entry]) -> Vec<Filter> {
+    // The newest run decides how a tag is written.
+    let mut tags = BTreeMap::new();
+    for tag in runs.iter().flat_map(|r| &r.label.tags) {
+        tags.entry(tag.to_lowercase())
+            .or_insert_with(|| tag.clone());
+    }
+    [
+        Filter::All,
+        Filter::Kind(Kind::Benchmark),
+        Filter::Kind(Kind::Pacing),
+    ]
+    .into_iter()
+    .chain(tags.into_values().map(Filter::Tag))
+    .collect()
 }
 
 fn same(a: &str, b: &str) -> bool {

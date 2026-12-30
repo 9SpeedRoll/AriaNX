@@ -9,7 +9,13 @@ pub(super) enum Job {
         drain: bool,
         starts: Option<ComparisonStatus>,
     },
-    History(i8, std::sync::mpsc::Receiver<artemis_overlay::ResultPage>),
+    History {
+        direction: i8,
+        /// Where it was asked for. Leaving that page ends `wanted`.
+        page: Page,
+        wanted: bool,
+        rx: std::sync::mpsc::Receiver<artemis_overlay::ResultPage>,
+    },
 }
 
 pub(super) fn spawn(
@@ -105,6 +111,19 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     pub(super) fn poll_worker(&mut self) -> Vec<Effect> {
+        if let Some((
+            Job::History {
+                direction,
+                page,
+                wanted,
+                ..
+            },
+            _,
+        )) = &mut self.worker
+        {
+            *wanted &=
+                *page == self.model.page() && (*direction == 0 || self.model.results.is_some());
+        }
         if !self
             .worker
             .as_ref()
@@ -125,9 +144,13 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 }
                 self.model.finish_clipboard(id, result)
             }
-            Job::History(direction, rx) => {
-                if self.model.page().dashboard()
-                    && (direction == 0 || self.model.results.is_some())
+            Job::History {
+                direction,
+                wanted,
+                rx,
+                ..
+            } => {
+                if wanted
                     && !self
                         .model
                         .active_result()

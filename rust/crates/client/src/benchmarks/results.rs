@@ -367,6 +367,11 @@ impl Saved {
     }
 }
 
+/// The rate behind both the bar and the conclusion. None leaves only samples.
+pub(super) fn counted_fps(facts: &ResultFacts, analysis: Option<&Analysis>) -> Option<f64> {
+    facts.shown_fps.or(analysis.map(|a| a.fps))
+}
+
 pub(crate) fn single(
     report: &SingleReport,
     frames: &Frames,
@@ -385,8 +390,14 @@ pub(crate) fn single(
     let score = number(&summary["stability_score"])?;
     let target = number(&profile["fps"])?;
     // A sampled rate can miss a freeze, so prefer the count.
-    let facts = frames.facts();
-    let fps = facts.shown_fps.unwrap_or(sampled);
+    let mut facts = frames.facts();
+    // Clients that never record pictures count zero while the samples see
+    // them. That is a missing count, not a stopped stream.
+    if sampled > 0. && frames.shown.is_empty() {
+        facts.shown_fps = facts.shown_fps.filter(|v| *v > 0.);
+    }
+    let analysis = Analysis::new(&frames.shown, target as i32);
+    let fps = counted_fps(&facts, analysis.as_ref()).unwrap_or(sampled);
     let samples = s["sample_count"].as_u64()?;
     let when = if kind == ResultKind::Current {
         "Current run".into()
@@ -465,7 +476,7 @@ pub(crate) fn single(
             pipeline_ms: number(&s["client_pipeline_ms"]["mean"]),
             ..facts
         },
-        analysis: Analysis::new(&frames.shown, target as i32),
+        analysis,
         details: Vec::new(),
         kind,
         stamp,

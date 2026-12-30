@@ -125,6 +125,28 @@ fn results_scroll_within_bounds_without_moving_the_menu() {
 }
 
 #[test]
+fn leaving_the_page_drops_results_still_loading() {
+    let home = saved::Folder::new("results-late");
+    saved::benchmark(&home.0, 100);
+    let mut s = Settings::default();
+    s.global.show_performance_tab = true;
+    let mut r = Rig::new(s);
+    r.menu.configure("App", &home.0, (1280, 720));
+    r.open();
+    r.benchmark();
+    // Back goes to Performance, which also shows results beside its rows.
+    r.activate(Action::BenchmarkHistory);
+    r.menu.model.back();
+    assert!(r.menu.model.page().dashboard());
+    r.wait_job();
+    assert!(r.menu.model.results.is_none());
+    r.benchmark();
+    r.activate(Action::BenchmarkHistory);
+    r.wait_job();
+    assert!(r.menu.model.results.is_some());
+}
+
+#[test]
 fn scrolling_results_repaints_only_their_panel() {
     let home = saved::Folder::new("results-paint");
     saved::pacing(&home.0, 200_000);

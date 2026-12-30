@@ -725,8 +725,7 @@ impl<'a> Sheet<'a> {
         let target = f.target_fps.max(1.);
         let bar = self.w - 270;
         // Sampled rates skip freezes, so prefer counted pictures.
-        let recorded = page.analysis.as_ref().map(|a| a.fps);
-        let counted = f.shown_fps.or(recorded);
+        let counted = super::results::counted_fps(f, page.analysis.as_ref());
         let rates = match counted {
             Some(shown) => vec![("Received", f.received_fps), ("Shown", Some(shown))],
             None => ["Received", "Decoded", "Shown"]
@@ -795,7 +794,8 @@ impl<'a> Sheet<'a> {
             self.text(0, self.y, 130, 18, ink.text, false, &column[0]);
             self.rect(136, self.y + 3, plot, 18, ink.well);
             let label = if let Some(a) = a {
-                let at = |ms: f64| 136 + (ms / top * (plot - 8) as f64).round() as i32;
+                // The scale has a highest step, so a time can lie beyond it.
+                let at = |ms: f64| 136 + (ms.min(top) / top * (plot - 8) as f64).round() as i32;
                 let (l, r) = (at(a.latency.median), at(a.latency.p99));
                 let band = mix(ink.stages[2], ink.well, 0.42);
                 self.rect(l, self.y + 9, r - l, 6, band);

@@ -113,7 +113,15 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             }
             Ok(String::new())
         }) {
-            Ok(handle) => self.worker = Some((Job::History(direction, rx), handle)),
+            Ok(handle) => {
+                let job = Job::History {
+                    direction,
+                    page: self.model.page(),
+                    wanted: true,
+                    rx,
+                };
+                self.worker = Some((job, handle));
+            }
             Err(_) => self.view.notice("Could not start history reader"),
         }
     }

@@ -504,6 +504,10 @@ fn the_sheet_stays_inside_its_area_at_both_sizes() {
     }
 }
 
+fn run_at(dir: &Path) -> library::Entry {
+    library::list(dir).unwrap().runs.remove(0)
+}
+
 fn csv(text: &str) -> bool {
     library::parse_summary(text.as_bytes()).is_some()
 }
@@ -563,6 +567,8 @@ fn a_hostile_summary_is_refused_at_every_limit() {
         assert_eq!(library::open(&dir, &run).is_ok(), readable);
         assert_eq!(run.app.is_empty(), !readable);
     }
+    let error = library::open(&dir, &run_at(&dir)).err().unwrap();
+    assert_eq!(error.kind(), ErrorKind::FileTooLarge);
 }
 
 #[test]
@@ -630,6 +636,27 @@ fn a_hostile_recording_is_refused_at_every_limit() {
 }
 
 #[test]
+fn extreme_times_in_a_comparison_stay_on_the_chart() {
+    let home = Folder::new("library-extreme");
+    pacing(&home.0, 200_000);
+    let dir = home.0.join("benchmarks");
+    let path = dir.join("pacing_200000.json");
+    let mut all: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let max = i64::MAX;
+    all["runs"][0]["presented"] = serde_json::json!([[1, 1, 1, 1, 1], [2, 1, 2, max - 1, max]]);
+    all["runs"][1]["presented"] = serde_json::json!([[1, 0, 0, 0, i64::MIN], [2, 0, 0, 0, -1]]);
+    fs::write(&path, all.to_string()).unwrap();
+    let page = library::open(&dir, &run_at(&dir)).ok().unwrap();
+    let mut frame = Frame::new(Mode::Handheld);
+    for page in std::iter::once(&page).chain(page.details.iter().map(|d| &**d)) {
+        for scroll in (0..=Area::PANEL.max_scroll(page) + 400).step_by(400) {
+            let ink = super::chart::Ink::PANEL;
+            Area::PANEL.draw(&mut frame, &mut Labels::default(), ink, page, scroll);
+        }
+    }
+}
+
+#[test]
 fn a_freeze_at_either_end_and_a_full_recording_stay_visible() {
     let home = Folder::new("library-freeze");
     benchmark(&home.0, 100);
@@ -659,6 +686,25 @@ fn a_freeze_at_either_end_and_a_full_recording_stay_visible() {
     fs::write(&json, all.to_string()).unwrap();
     let page = library::open(&dir, &run).ok().unwrap();
     assert!(note(&page).unwrap().contains("last 40 pictures"));
+    // An older file has no count, so its frame table decides both readings.
+    let mut old = whole.clone();
+    old["presented"] = serde_json::json!([[1, 1, 2, 3, 1_000_000], [2, 1, 2, 3, 2_000_000]]);
+    fs::write(&json, old.to_string()).unwrap();
+    let page = library::open(&dir, &run).ok().unwrap();
+    assert_eq!(page.analysis.as_ref().unwrap().fps, 1.);
+    assert!(page.notes[0].contains("Below target"), "{}", page.notes[0]);
+    // Other clients record no pictures. Zero there is not a stopped stream,
+    // unless the samples saw nothing either.
+    for (sampled, text) in [(59., "Near target"), (0., "No fresh output")] {
+        let mut none = all.clone();
+        none["presented"] = serde_json::json!([]);
+        none["fresh"] = serde_json::json!({"fps": 0., "count": 0});
+        none["summary"]["rendered_fps_mean"] = sampled.into();
+        fs::write(&json, none.to_string()).unwrap();
+        let page = library::open(&dir, &run).ok().unwrap();
+        assert_eq!(page.facts.shown_fps.is_none(), sampled > 0.);
+        assert!(page.notes[0].contains(text), "{}", page.notes[0]);
+    }
     // Older files do not say, which is not the same as off.
     fs::write(&json, whole.to_string()).unwrap();
     let page = library::open(&dir, &run).ok().unwrap();

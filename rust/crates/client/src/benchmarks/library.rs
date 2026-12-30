@@ -466,7 +466,14 @@ pub(crate) fn open(dir: &Path, entry: &Entry) -> io::Result<ResultPage> {
     let mut page = match page {
         Err(e) if id.kind == Kind::Benchmark => {
             let failure = e.kind();
-            let report = summary(&id.file(dir, "csv")).map_err(|_| e)?;
+            // Without a main file, the problem to report is the summary's own.
+            let report = summary(&id.file(dir, "csv")).map_err(|csv| {
+                if failure == ErrorKind::NotFound {
+                    csv
+                } else {
+                    e
+                }
+            })?;
             let mut page = results::single(&report, &Frames::default(), id.stamp, kind)
                 .ok_or(ErrorKind::InvalidData)?;
             page.facts.missing = Some(if entry.json.is_none() {
