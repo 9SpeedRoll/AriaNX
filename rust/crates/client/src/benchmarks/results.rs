@@ -40,7 +40,7 @@ pub(crate) struct Frames {
     pub spacing: Option<Spacing>,
 }
 
-/// Even frame spacing, as recorded with the run.
+/// Frame interval smoothing, as recorded with the run.
 #[derive(Clone, Copy, Deserialize)]
 pub(crate) struct Spacing {
     #[serde(rename = "motion_spacing_at_start")]

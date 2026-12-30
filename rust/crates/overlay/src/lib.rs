@@ -457,7 +457,7 @@ pub struct ResultFacts {
     /// Every shown picture over the whole run, and its length in seconds.
     pub shown_fps: Option<f64>,
     pub elapsed: Option<f64>,
-    /// Even frame spacing. None if the file does not say.
+    /// Frame interval smoothing. None if the file does not say.
     pub spacing: Option<&'static str>,
     /// Pictures shown after the frame recording was full.
     pub uncharted: u64,

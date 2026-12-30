@@ -459,7 +459,7 @@ impl<'a> Sheet<'a> {
 
     fn spacing(&mut self, page: &ResultPage) {
         if let Some(state) = page.facts.spacing {
-            self.paragraph(&format!("Even frame spacing: {state}"), self.ink.text);
+            self.paragraph(&format!("Frame interval smoothing: {state}"), self.ink.text);
         }
     }
 

@@ -1377,7 +1377,12 @@ fn motion_spacing_is_automatic_only_for_normal_60fps_low_latency() {
             r.menu.offer_display_clock();
             r.open();
             r.menu.model.select_tab(if performance { Page::Performance } else { Page::Options });
-            assert!(!r.menu.model.rows().iter().any(|row| row.title == "Even frame spacing"));
+            let rows = r.menu.model.rows();
+            assert!(rows.iter().any(|row| row.action == Action::DisplayClock
+                && row.title == "VSync-aligned pacing"));
+            assert!(!rows.iter().any(|row| matches!(
+                row.title.as_str(), "Even frame spacing" | "Frame interval smoothing"
+            )));
             assert_eq!(r.menu.motion_spacing(), fps == 60);
             r.activate(Action::DisplayClock);
             assert_eq!(r.menu.motion_spacing(), fps == 60);
