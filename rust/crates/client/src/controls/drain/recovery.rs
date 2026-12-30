@@ -168,7 +168,9 @@ mod tests {
                 .collect();
             gpu.sort_by_key(|g| g[13]);
             let mut retired = gpu.iter().peekable();
-            let mut detector = Recovery::new(3);
+            // Replay every recorded arm through the active detector. Control
+            // arms record evidence but never return a recovery budget.
+            let mut detector = Recovery::new(1);
             let mut previous = false;
             let mut openings = Vec::new();
             for i in 1..ps.len() {
