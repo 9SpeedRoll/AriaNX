@@ -357,7 +357,7 @@ impl Video {
         let phase_eligible = !in_place && self.phase_offered
             && !drain
             && !menu.visible()
-            && crate::phase::Feedback::eligible(pacing, p.fps);
+            && crate::phase::Feedback::eligible(pacing, menu.live().profile.fps);
         if changed || !phase_eligible {
             if let Some(release) = self.phase.as_mut().and_then(crate::phase::Feedback::reset) {
                 crate::phase::publish(release);
