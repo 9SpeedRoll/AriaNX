@@ -296,9 +296,10 @@ fn current_results_use_the_recorded_packet_counts_and_ping() {
     trace.write_run(&mut bytes, report).unwrap();
     bytes.push(b'}');
     let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(data["wifi_samples"], serde_json::json!([
-        [run.links[0].at_us, 2, -63], [run.links[1].at_us, 2, null]
-    ]));
+    assert_eq!(
+        data["wifi_samples"],
+        serde_json::json!([[run.links[0].at_us, 2, -63], [run.links[1].at_us, 2, null]])
+    );
     assert_eq!(trace.link.capacity(), room, "no growth while recording");
     r.activate(Action::ViewBenchmark);
     r.wait_job();

@@ -309,8 +309,13 @@ impl Report {
         let p = &self.profile;
         let r = &self.runtime;
         let wifi = r.wifi.map_or_else(String::new, |signal| {
-            let dbm = signal.rssi_dbm.map_or_else(|| "null".into(), |v| v.to_string());
-            format!(", \"wifi_signal_bars\": {}, \"wifi_rssi_dbm\": {dbm}", signal.bars)
+            let dbm = signal
+                .rssi_dbm
+                .map_or_else(|| "null".into(), |v| v.to_string());
+            format!(
+                ", \"wifi_signal_bars\": {}, \"wifi_rssi_dbm\": {dbm}",
+                signal.bars
+            )
         });
         let s = &self.summary;
         let c = s.counters;

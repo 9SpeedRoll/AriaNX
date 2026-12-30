@@ -1386,7 +1386,9 @@ fn motion_spacing_requires_explicit_test_opt_in_even_without_vsync() {
                 .set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
             let mut r = Rig::new(s);
             assert!(!r.menu.motion_spacing());
-            r.menu.offer_display_clock(artemis_settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING);
+            r.menu.offer_display_clock(
+                artemis_settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING,
+            );
             assert_eq!(r.menu.live().display_clock, Some(true));
             assert!(!r.menu.motion_spacing());
             r.open();
