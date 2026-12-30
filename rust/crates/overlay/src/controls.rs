@@ -198,6 +198,7 @@ impl Overlay {
             Logs => l.logs ^= true,
             ShowFps => l.show_fps ^= true,
             StatsDetail => l.detailed_stats ^= true,
+            InPlace => self.in_place = self.in_place.map(|on| !on),
             MotionSpacing => self.motion_spacing = self.motion_spacing.map(|on| !on),
             FpsPosition => l.fps_position = adjacent(l.fps_position as usize, 9, forward) as u8,
             Debug => l.debug ^= true,

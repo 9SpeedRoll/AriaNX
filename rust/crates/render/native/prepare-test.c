@@ -32,9 +32,11 @@ typedef struct {
     FENCE_OWNER_FIELD
 } Submission;
 typedef struct {
-    int queue, swapchain, acquired;
+    int queue, swapchain, acquired, shown;
     unsigned images;
     unsigned last;
+    bool in_place, seeded;
+    uint64_t in_place_writes;
     bool overlap_unavailable;
     bool deferred_wait;
     unsigned image_fence;
@@ -310,12 +312,44 @@ static void drain_trace(void) {
     puts("trace owner, held image, fresh/refill, timeout, reuse, overflow and restart OK");
 }
 
+static void in_place_test(void) {
+    for (unsigned count = 2; count <= 3; ++count) {
+        Video v = {.images = count, .acquired = -1, .shown = -1};
+        v.slots[0].cmd = true;
+        unsigned before = acquisitions;
+        image = 1;
+        assert(ar_video_in_place(&v, true) == 0);
+        assert(!can_update(&v));
+        assert(ar_video_prepare(&v, true, false) && acquisitions == before + 1);
+        finish_target(&v, 1, true, false);
+        assert(can_update(&v));
+        for (int i = 0; i < 500; i++) {
+            submit(&v, v.work == &v.slots[1]);
+            v.images = count;
+            assert(ar_video_prepare(&v, true, false));
+            assert(prepared_for_submission(&v) && v.acquired == -1);
+            assert(ar_video_reserve_next_image(&v) == -2);
+            finish_target(&v, 1, true, true);
+        }
+        assert(acquisitions == before + 1);
+        assert(ar_video_in_place(&v, false) == 500 && !can_update(&v));
+        assert(ar_video_prepare(&v, true, false) && acquisitions == before + 2);
+        ar_video_in_place(&v, true);
+        assert(!can_update(&v));
+        finish_target(&v, 1, false, false);
+        assert(!can_update(&v));
+        assert(retire(&v) && allocated == released);
+    }
+    image = 0;
+}
+
 int main(void) {
     failures();
 #if ARTEMIS_FENCE_CHECKS
     incorrect_ownership();
 #endif
     delayed_release();
+    in_place_test();
     // Smooth and mixed rates may only retire, even if a draw will be held.
     Video paced = {.images = 2};
     submit(&paced, 0);

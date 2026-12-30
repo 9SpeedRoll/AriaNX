@@ -175,6 +175,17 @@ impl Video {
         let drain = menu.drain_active();
         let recording = drain && menu.drain_recording();
         let probe = recording && menu.probe_active();
+        // Presentation diagnostics require actual swapchain rotation. Ordinary
+        // gameplay uses the same owner cadence across all pacing presets.
+        let in_place = menu.overlay().in_place == Some(true) && !menu.visible() && !drain;
+        if cfg!(feature = "switch-in-place") {
+            if let Some((display, _, _)) = &mut self.display {
+                let writes = display.set_in_place(in_place);
+                if menu.visible() {
+                    menu.in_place_writes(writes);
+                }
+            }
+        }
         let rotation = probe && menu.rotation_active();
         if probe && (menu.visible() || !self.triple_buffer) {
             menu.stop_probe(if menu.visible() {
@@ -190,7 +201,7 @@ impl Video {
             && menu.overlay().page().dashboard()
             && menu.overlay().results.is_none()
             && !drain;
-        let track_delay = self.delay.as_ref().is_some_and(PresentationDelay::tracking)
+        let track_delay = !in_place && self.delay.as_ref().is_some_and(PresentationDelay::tracking)
             && (!drain || (recording && !menu.visible() && menu.testing_recovery()));
         if !track_delay {
             if let Some(delay) = self.delay.as_mut().filter(|d| d.tracking()) {
@@ -278,7 +289,7 @@ impl Video {
         let changed = self.pacing != Some(pacing);
         // No waiting or redraw is needed to omit a selected picture. The
         // decision also works with uncapped input on the owner thread.
-        let auto = self.auto_queue.is_some()
+        let auto = !in_place && self.auto_queue.is_some()
             && (!drain || (menu.wifi_comparison() && !menu.visible()))
             && DisplayRecovery::matched_rate(p.fps, p.refresh_rate_x100());
         if !auto || changed {
@@ -290,7 +301,7 @@ impl Video {
             }
         }
         // The recovery sweep measures the delay before any image wakeup.
-        let watch_images = self.images.is_some()
+        let watch_images = !in_place && self.images.is_some()
             && menu.image_wakeup_allowed()
             && !menu.visible()
             && DisplayRecovery::matched_rate(p.fps, p.refresh_rate_x100());
@@ -306,7 +317,7 @@ impl Video {
             self.player.set_pacing(pacing, 60);
             self.pacing = Some(pacing);
         }
-        let phase_eligible = self.phase_offered
+        let phase_eligible = !in_place && self.phase_offered
             && !drain
             && !menu.visible()
             && crate::phase::Feedback::eligible(pacing, p.fps);
@@ -966,7 +977,7 @@ impl Video {
         // A reservation moves the next dequeue forward. Ordinary preparation
         // still retires the command slot and consumes the image fence once.
         let mut saved = None;
-        if let Some(early) = self.early_images.as_mut().filter(|s| !s.stopped) {
+        if let Some(early) = self.early_images.as_mut().filter(|s| !in_place && !s.stopped) {
             if !direct
                 || !connection.can_present()
                 || !self.player.is_current_generation(generation)
@@ -1579,6 +1590,9 @@ pub fn play(
     }
     if !input_only && !testing && choice == Launch::Normal {
         menu.offer_motion_spacing();
+        if cfg!(feature = "switch-in-place") {
+            menu.offer_in_place();
+        }
     }
     menu.set_initial_rotation(pads.transform.rotation);
     let mut virtual_controls =

@@ -185,6 +185,8 @@ typedef struct {
     VideoBlock code, upload;
     DkShader shaders[SHADER_COUNT];
     Submission slots[SLOTS], *work;
+    bool in_place, seeded;
+    uint64_t in_place_writes;
     bool overlap_unavailable;
     bool deferred_wait;
     DkFence image_fence;
@@ -774,10 +776,14 @@ static void composite(Video *v, Surface *target) {
 // blocking wait and immediately before the first GPU command, so an
 // interrupted draw keeps its reserved image until the next submission.
 static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *context, TraceTag tag) {
-    if (!acquire(v, false)) return 0;
+    // Only imported video can reuse the last queued target. CPU uploads,
+    // recovery UI and the first frame after a menu always acquire normally.
+    const bool hardware = v->work->source != NULL;
+    const bool update = hardware && can_update(v);
+    if (!update && !acquire(v, false)) return 0;
     // Acquire waits for the display pipeline when every image is in use.
     if (stale && stale(context)) return 2;
-    int slot = v->acquired;
+    int slot = update ? v->shown : v->acquired;
     Submission *work = v->work;
     if (p) draw(v, p, slot);
     else bind_target(work->cmd, &v->target[slot], NULL);
@@ -794,10 +800,17 @@ static int submit(Video *v, const FramePlan *p, StaleProbe stale, const void *co
     if (dkQueueIsInErrorState(v->queue)) return 0;
     const uint64_t present = armGetSystemTick();
     atomic_store_explicit(&gpu_wait, 3, memory_order_relaxed);
-    dkQueuePresentImage(v->queue, v->swapchain, slot);
+    if (update) {
+        // No Present to flush the work. Keep the submission fence and
+        // decoder reference exactly as on the regular path.
+        dkQueueFlush(v->queue);
+        v->trace.acquired_at = v->trace.acquired_until = start;
+        v->trace.reuses = 0;
+    } else {
+        dkQueuePresentImage(v->queue, v->swapchain, slot);
+    }
     atomic_store_explicit(&gpu_wait, 0, memory_order_relaxed);
-    v->acquired = -1;
-    v->shown = slot;
+    finish_target(v, slot, hardware, update);
     const uint64_t done = armGetSystemTick();
     v->timings.present_ns = armTicksToNs(done - present);
     gpu_trace_submit(&v->trace, &work->trace, tag, v->last, slot, start, end, present, done);
@@ -905,6 +918,7 @@ static Import *import_frame(Video *v, const AVFrame *frame, uint32_t offset) {
 int ar_video_present_nvtegra(Video *v, const AVFrame *frame, uint32_t offset, const FramePlan *p,
                              StaleProbe stale, const void *context, TraceTag tag) {
     bool changed = !v->pool || v->pool->data != frame->hw_frames_ctx->data;
+    if (changed) v->seeded = false;
     if (changed)
         trace_line("present_nvtegra changed v=%p pool=%p ctx=%p", v, v->pool, frame->hw_frames_ctx->data);
     // Pool changes invalidate shared imports. Unprepared draws still need a full drain.

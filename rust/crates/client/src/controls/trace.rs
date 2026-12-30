@@ -61,6 +61,8 @@ pub(super) struct Session {
 
 #[derive(Clone, Copy, Serialize)]
 struct QueueSettings {
+    in_place_at_start: bool,
+    in_place_changed: bool,
     motion_spacing_at_start: bool,
     motion_spacing_changed: bool,
     auto_display_queue_recovery: bool,
@@ -500,8 +502,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
                 {
                     let spacing = self.motion_spacing();
+                    let in_place = self.model.in_place == Some(true);
                     if let Some(q) = self.capture.active.as_mut().and_then(|t| t.queue.as_mut()) {
                         q.motion_spacing_at_start = spacing;
+                        q.in_place_at_start = in_place;
                     }
                 }
             }
@@ -532,6 +536,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         early_image_acquisition: bool,
     ) {
         self.capture.queue = Some(QueueSettings {
+            in_place_at_start: false,
+            in_place_changed: false,
             motion_spacing_at_start: false,
             motion_spacing_changed: false,
             auto_display_queue_recovery,
@@ -826,9 +832,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         let preset = self.effective_preset();
         let display = self.capture.display;
         let spacing = self.motion_spacing();
+        let in_place = self.model.in_place == Some(true);
         let trace = self.active_trace()?;
         if let Some(q) = &mut trace.queue {
             q.motion_spacing_changed |= spacing != q.motion_spacing_at_start;
+            q.in_place_changed |= in_place != q.in_place_at_start;
         }
         trace.mode(preset, display);
         Some(!std::mem::replace(&mut trace.gpu_started, true))

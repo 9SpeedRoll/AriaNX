@@ -243,6 +243,7 @@ impl Overlay {
                 if !self.performance {
                     rows.push(pacing());
                     rows.extend(self.spacing_row());
+                    rows.extend(self.in_place_row());
                 }
                 rows
             }
@@ -619,6 +620,15 @@ impl Overlay {
         }
     }
 
+    fn in_place_row(&self) -> Option<Row> {
+        let on = self.in_place?;
+        Some(row(
+            Action::InPlace,
+            "In-place rendering",
+            if on { format!("On · {} writes", self.in_place_writes) } else { "Off".into() },
+        ))
+    }
+
     fn spacing_row(&self) -> Option<Row> {
         let profile = &self.live.profile;
         let enabled = self.motion_spacing?;
@@ -636,6 +646,7 @@ impl Overlay {
         rows.extend(self.running_row());
         rows.push(pacing);
         rows.extend(self.spacing_row());
+        rows.extend(self.in_place_row());
         rows.push(row(
             StatsDetail,
             "Stats detail",

@@ -241,6 +241,16 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub fn scale(&self) -> ScaleMode {
         scale_mode(&self.live().profile)
     }
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn offer_in_place(&mut self) {
+        self.model.in_place = Some(true);
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn in_place_writes(&mut self, writes: u64) {
+        self.model.in_place_writes = writes;
+    }
+
     pub fn visible(&self) -> bool {
         self.model.page() != Page::Closed
     }

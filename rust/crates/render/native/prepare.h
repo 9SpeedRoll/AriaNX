@@ -50,6 +50,26 @@ bool ar_video_retire_post(Video *v) {
     return !ar_video_pending_post(v) || retire_slot(v, &v->slots[1 - v->last]);
 }
 
+// Never pretend the displayed image was dequeued. A real reservation and
+// its release fence always take precedence, even across mode changes.
+uint64_t ar_video_in_place(Video *v, bool enable) {
+    v->in_place = enable;
+    if (!enable) v->seeded = false;
+    return v->in_place_writes;
+}
+
+static bool can_update(const Video *v) {
+    return v->in_place && v->seeded && (unsigned)v->shown < v->images &&
+           v->acquired < 0 && !v->deferred_wait;
+}
+
+static void finish_target(Video *v, int slot, bool hardware, bool updated) {
+    v->acquired = -1;
+    v->shown = slot;
+    v->seeded = hardware && v->in_place;
+    if (updated) ++v->in_place_writes;
+}
+
 static bool acquire(Video *v, bool defer_wait) {
     if (v->acquired >= 0) return true;
     const uint64_t start = armGetSystemTick();
@@ -76,7 +96,7 @@ int ar_video_reserve_next_image(Video *v) {
     // -2 means no dequeue was attempted. Only an actual device or dequeue
     // error (-1) must quarantine the renderer.
     if (dkQueueIsInErrorState(v->queue)) return -1;
-    if (v->images != 3 || v->acquired >= 0 || !v->slots[v->last].pending) return -2;
+    if (v->in_place || v->images != 3 || v->acquired >= 0 || !v->slots[v->last].pending) return -2;
     return acquire(v, true) ? v->acquired : -1;
 }
 
@@ -88,7 +108,7 @@ uint64_t ar_video_reservation_delay_ns(const Video *v) {
 // An early reservation leaves work pointing at the last submitted command
 // slot. An unprepared draw must still retire it before touching its storage.
 static bool prepared_for_submission(const Video *v) {
-    return v->acquired >= 0 && !v->work->pending;
+    return (v->acquired >= 0 || can_update(v)) && !v->work->pending;
 }
 
 static void wait_reserved_image(Video *v) {
@@ -113,5 +133,5 @@ bool ar_video_prepare(Video *v, bool overlap, bool early_post) {
     if (v->acquired >= 0) v->trace.reuses++;
     // Only the selected slot needs to finish, including filtered draws.
     (void)early_post;
-    return acquire(v, false);
+    return can_update(v) || acquire(v, false);
 }

@@ -1342,6 +1342,28 @@ fn automatic_recovery_keeps_tab_and_disabled_pointer_memory_only() {
 }
 
 #[test]
+fn in_place_is_session_only_and_independent_of_pacing() {
+    for performance in [true, false] {
+        let mut s = Settings::default();
+        s.global.show_performance_tab = performance;
+        s.stream.fps = 30;
+        let mut r = Rig::new(s);
+        assert_eq!(r.menu.model.in_place, None);
+        r.menu.offer_in_place();
+        r.menu.in_place_writes(42);
+        r.open();
+        r.menu.model.select_tab(if performance { Page::Performance } else { Page::Options });
+        assert!(r.menu.model.rows().iter().any(|row| row.action == Action::InPlace
+            && row.detail.contains("42 writes")));
+        r.activate(Action::InPlace);
+        assert_eq!(r.menu.model.in_place, Some(false));
+        r.activate(Action::LowLatency);
+        r.activate(Action::InPlace);
+        assert_eq!(r.menu.model.in_place, Some(true));
+    }
+}
+
+#[test]
 fn motion_spacing_is_live_and_limited_to_switch_low_latency() {
     let mut s = Settings::default();
     s.global.show_performance_tab = true;

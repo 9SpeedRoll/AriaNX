@@ -121,6 +121,7 @@ mod ffi {
             dashboard: *const [u64; 2],
         ) -> i32;
         pub fn ar_video_mapping(frame: *const c_void, mapping: *mut Mapping) -> bool;
+        pub fn ar_video_in_place(handle: *mut c_void, enable: bool) -> u64;
         pub fn ar_video_prepare(handle: *mut c_void, overlap: bool, early_post: bool) -> bool;
         pub fn ar_video_trial_ready(handle: *mut c_void) -> i32;
         pub fn ar_video_reserve_next_image(handle: *mut c_void) -> i32;
@@ -333,6 +334,13 @@ impl Renderer {
             return Err(Error::Device);
         }
         Ok(())
+    }
+
+    /// Select the experimental target on the presentation owner. The first
+    /// hardware submission after enabling still presents a fresh image.
+    pub fn set_in_place(&mut self, enable: bool) -> u64 {
+        // SAFETY: exclusively borrowed owner. This only changes CPU state.
+        unsafe { ffi::ar_video_in_place(self.handle.as_ptr(), enable) }
     }
 
     /// Wait for the selected command slot before the second decoder poll.
@@ -787,6 +795,9 @@ mod ffi {
             }
         }
         1
+    }
+    pub unsafe fn ar_video_in_place(_: *mut c_void, _: bool) -> u64 {
+        0
     }
     pub unsafe fn ar_video_prepare(_: *mut c_void, _: bool, _: bool) -> bool {
         assert!(OPEN.load(SeqCst));

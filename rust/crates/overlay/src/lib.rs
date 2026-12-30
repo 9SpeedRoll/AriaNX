@@ -149,6 +149,7 @@ pub enum Action {
     FpsPosition,
     StatsDetail,
     MotionSpacing,
+    InPlace,
     Debug,
     Confirm {
         quit: bool,
@@ -484,6 +485,9 @@ pub struct ResultPage {
 pub struct Overlay {
     /// Session-only Low Latency experiment. Never edit the saved profile.
     pub motion_spacing: Option<bool>,
+    /// Experimental session toggle and cumulative GPU submissions on this renderer.
+    pub in_place: Option<bool>,
+    pub in_place_writes: u64,
     detail: Option<usize>,
     pub results: Option<std::sync::Arc<ResultPage>>,
     /// Logical pixels above the visible part of the active result.
@@ -572,6 +576,8 @@ impl Overlay {
             },
             performance: g.show_performance_tab,
             motion_spacing: None,
+            in_place: None,
+            in_place_writes: 0,
             developer: g.show_developer_options,
             overlay_system: g.overlay_system_button,
             host: host.clone(),
