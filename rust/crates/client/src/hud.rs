@@ -1154,7 +1154,11 @@ mod tests {
             hud.observe(ms, &Metrics::default());
             assert!(hud.update(mode, &overlay, 0));
             hud.draw(Some(&mut frame));
-            assert!(hud.gpu_caption.1.ends_with(caption), "{}", hud.gpu_caption.1);
+            assert!(
+                hud.gpu_caption.1.ends_with(caption),
+                "{}",
+                hud.gpu_caption.1
+            );
             assert_eq!(hud.gpu_wait_us, None);
         }
     }

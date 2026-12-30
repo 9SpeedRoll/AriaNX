@@ -133,7 +133,10 @@ impl About {
             ("ClassicOldSong", "Apollo / Artemis Classic"),
             ("derflacco", "Artemide / FSR"),
             ("Nonary", "Vibepollo"),
-            ("RamazanKara", "Nightjar / Rubylight · Phase lock & HUD timing"),
+            (
+                "RamazanKara",
+                "Nightjar / Rubylight · Phase lock & HUD timing",
+            ),
         ]
         .map(|(name, project)| Row {
             detail: project.into(),

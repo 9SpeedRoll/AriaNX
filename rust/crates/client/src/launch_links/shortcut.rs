@@ -22,10 +22,7 @@ const ID_LEN: usize = 64;
 const MAX_FILE: u64 = 256 * 1024 * 1024;
 
 fn invalid() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        "Invalid AriaNX shortcut or NRO",
-    )
+    io::Error::new(io::ErrorKind::InvalidData, "Invalid AriaNX shortcut or NRO")
 }
 
 struct Layout {

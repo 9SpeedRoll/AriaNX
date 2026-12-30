@@ -207,10 +207,7 @@ fn oversized_normalized_fallback_cannot_publish_a_broken_installation() {
     let import = || artemis_migration::import_into_empty(&tree.root, Source::Moonlight);
     assert_eq!(import().unwrap_err().kind(), ErrorKind::InvalidData);
     assert_eq!(fs::read_dir(&tree.new).unwrap().count(), 1);
-    assert_eq!(
-        fs::read(tree.new.join("AriaNX.nro")).unwrap(),
-        b"existing"
-    );
+    assert_eq!(fs::read(tree.new.join("AriaNX.nro")).unwrap(), b"existing");
     assert_eq!(fs::read_to_string(&fallback).unwrap(), compact);
     assert!(!tree.old.join("profile.json").exists());
     fs::write(&fallback, r#"{"profiles":[]}"#).unwrap();

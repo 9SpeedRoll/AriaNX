@@ -197,10 +197,7 @@ fn side_by_side_startup_import_and_subsequent_saves_leave_all_old_clients_untouc
         assert_eq!(reopened.hosts.list()[0].hostname, "New host");
         assert_eq!(reopened.profiles.active().unwrap().name, "New profile");
         assert_eq!(credentials::load_pin(&slot).unwrap(), b"new pin");
-        assert_eq!(
-            fs::read(home.join("AriaNX.nro")).unwrap(),
-            b"new binary"
-        );
+        assert_eq!(fs::read(home.join("AriaNX.nro")).unwrap(), b"new binary");
         drop(reopened);
         assert!(originals() == before);
         fs::remove_dir_all(root).unwrap();
