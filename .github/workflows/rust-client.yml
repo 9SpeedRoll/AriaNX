@@ -2,6 +2,12 @@ name: Rust client
 
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Portable test runner
+        type: choice
+        default: windows-latest
+        options: [windows-latest, ubuntu-latest, macos-latest, all]
   pull_request:
     branches: [main]
     paths:
@@ -41,7 +47,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: >-
+          ${{ fromJSON(inputs.platform == 'all'
+              && '["windows-latest","ubuntu-latest","macos-latest"]'
+              || format('["{0}"]', inputs.platform || 'windows-latest')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -56,7 +65,8 @@ jobs:
       - run: cargo +stable test --locked --manifest-path switch/probe/Cargo.toml --lib
       - run: cargo +stable test --locked -p artemis-client --features switch-tls
       - name: Check Switch build variants and probe isolation
-        if: runner.os == 'Linux'
+        if: runner.os == 'Windows' || runner.os == 'Linux'
+        shell: bash
         run: bash switch/check-options.sh
       - name: Check Switch HID and console cleanup
         if: runner.os == 'Windows'
