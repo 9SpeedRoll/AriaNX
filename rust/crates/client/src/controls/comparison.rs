@@ -792,6 +792,20 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         artemis_overlay::pacing_mode(self.effective_preset())
     }
 
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn offer_motion_spacing(&mut self) {
+        self.model.motion_spacing = Some(false);
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn motion_spacing(&self) -> bool {
+        self.model.motion_spacing == Some(true)
+            && self.comparison.is_none()
+            && self.pending_search.is_none()
+            && self.live().profile.fps == 60
+            && self.effective_preset() == PacingPreset::LowLatency
+    }
+
     pub(super) fn advance_comparison(
         &mut self,
         now: u64,

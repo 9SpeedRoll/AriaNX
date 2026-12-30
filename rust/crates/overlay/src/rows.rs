@@ -242,6 +242,7 @@ impl Overlay {
                 ));
                 if !self.performance {
                     rows.push(pacing());
+                    rows.extend(self.spacing_row());
                 }
                 rows
             }
@@ -618,6 +619,14 @@ impl Overlay {
         }
     }
 
+    fn spacing_row(&self) -> Option<Row> {
+        let profile = &self.live.profile;
+        let enabled = self.motion_spacing?;
+        (profile.fps == 60
+            && profile.pacing_preset() == artemis_settings::PacingPreset::LowLatency)
+            .then(|| toggle(Action::MotionSpacing, "Even frame spacing", enabled))
+    }
+
     fn performance_rows(&self, pacing: Row) -> Vec<Row> {
         use Action::*;
         if let Some(page) = &self.results {
@@ -626,6 +635,7 @@ impl Overlay {
         let mut rows = Vec::new();
         rows.extend(self.running_row());
         rows.push(pacing);
+        rows.extend(self.spacing_row());
         rows.push(row(
             StatsDetail,
             "Stats detail",

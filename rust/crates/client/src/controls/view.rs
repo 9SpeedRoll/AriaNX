@@ -63,6 +63,9 @@ fn tab_title(page: Page) -> &'static str {
 /// is nothing to tell apart, and the line would only take room from the rows.
 fn scope(page: Page, focus: Option<Action>, profile: &Profile, switch: bool) -> String {
     use Action::*;
+    if focus == Some(MotionSpacing) {
+        return "This stream only · Wait up to 3 ms for steadier motion".into();
+    }
     if profile.id.is_empty()
         || matches!(
             page,

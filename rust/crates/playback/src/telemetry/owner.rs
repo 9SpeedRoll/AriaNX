@@ -106,6 +106,8 @@ pub(crate) struct Owner {
     next: Duration,
     empty_slot: bool,
     reuse_after: Duration,
+    motion_spacing: bool,
+    spacing_until: Option<Duration>,
     balanced: balanced::Recovery,
     prepared_due: Option<Duration>,
     recovery: Option<recovery::Request>,
@@ -133,6 +135,8 @@ impl Owner {
             next: Duration::ZERO,
             empty_slot: false,
             reuse_after: Duration::ZERO,
+            motion_spacing: false,
+            spacing_until: None,
             balanced: balanced::Recovery::default(),
             prepared_due: None,
             recovery: None,
@@ -184,6 +188,7 @@ impl Owner {
         self.next = Duration::ZERO;
         self.empty_slot = false;
         self.reuse_after = Duration::ZERO;
+        self.spacing_until = None;
         self.balanced = balanced::Recovery::default();
     }
 
@@ -313,6 +318,9 @@ impl Owner {
 
     /// Earliest time a queued picture may be selected.
     fn picture_due(&self) -> Duration {
+        if let Some(at) = self.spacing_until {
+            return at;
+        }
         if let Some(due) = self.playout_due() {
             due
         } else if !self.pacing.policy().software_wait() {
@@ -322,6 +330,29 @@ impl Owner {
         } else {
             self.next
         }
+    }
+
+    // Keep the selected slot open in the existing queue. Arm once per
+    // occupied tick, before display preparation, never on an empty poll.
+    fn defer_burst(&mut self, now: Duration, platform: Platform, fps: u32, queued: bool) -> bool {
+        if !self.motion_spacing
+            || platform != Platform::Switch
+            || fps != 60
+            || self.pacing != Pacing::LowLatency
+            || self.period != Duration::from_nanos(16_666_667)
+            || !queued
+        {
+            self.spacing_until = None;
+            return false;
+        }
+        if let Some(deadline) = self.spacing_until {
+            return now < deadline;
+        }
+        if now < self.picture_due() || now >= self.reuse_after {
+            return false;
+        }
+        self.spacing_until = Some(self.reuse_after.min(now + Duration::from_millis(3)));
+        true
     }
 
     // Split only the existing occupied wait. After the early opportunity,
@@ -398,6 +429,10 @@ impl Owner {
     }
 
     fn draw_due(&mut self, now: Duration, platform: Platform, queued: bool) -> bool {
+        if self.spacing_until.is_some_and(|due| now < due) {
+            return false;
+        }
+        self.spacing_until = None;
         if self.queue.as_ref().is_some_and(|q| q.frames.has_playout()) {
             // Stream time paces the pictures. Refresh slots would only move them.
             return self.playout_due().is_some_and(|due| now >= due);
@@ -520,6 +555,14 @@ impl Player {
 
     pub fn set_adaptive_reserve(&mut self, enabled: bool) {
         self.owner.adaptive_reserve = enabled;
+    }
+
+    /// Live Switch Low Latency experiment. Leave the decoder and queue intact.
+    pub fn set_motion_spacing(&mut self, enabled: bool) {
+        self.owner.motion_spacing = enabled;
+        if !enabled {
+            self.owner.spacing_until = None;
+        }
     }
 
     /// Call before pumping. Changing modes retires buffered pictures.
@@ -785,6 +828,14 @@ impl Player {
         if !self.is_live() {
             self.owner.clear();
             return Ok(None);
+        }
+        if self.owner.motion_spacing {
+            let (fps, queued) = self.owner.queue.as_ref().map_or((0, false), |q| {
+                (q.source_fps, q.frames.newest().is_some())
+            });
+            if self.owner.defer_burst(now, platform, fps, queued) {
+                return Ok(None);
+            }
         }
         let mut regular_start = None;
         let shared = pending_post
@@ -1203,6 +1254,30 @@ mod tests {
         assert_eq!(&second.rows()[0][..3], &[3, 7003, 8003]);
         assert_eq!(trace.dropped, 0);
         assert!(player.owner.trace.is_none());
+    }
+
+    #[test]
+    fn motion_spacing_never_extends_an_armed_deadline_or_holds_a_late_frame() {
+        let (_tx, rx) = crate::switch_channel(3).unwrap();
+        let mut owner = Owner::new(&rx);
+        owner.pacing = Pacing::LowLatency;
+        owner.period = Duration::from_nanos(16_666_667);
+        let ms = Duration::from_millis;
+        owner.next = ms(12);
+        owner.reuse_after = ms(17);
+        let switch = Platform::Switch;
+        assert!(!owner.defer_burst(ms(12), switch, 60, true));
+        owner.motion_spacing = true;
+        assert!(!owner.defer_burst(ms(12), switch, 30, true));
+        assert!(!owner.defer_burst(ms(12), switch, 60, false));
+        assert!(owner.defer_burst(ms(12), switch, 60, true));
+        assert!(owner.defer_burst(ms(14), switch, 60, true));
+        assert_eq!(owner.picture_due(), ms(15));
+        assert!(!owner.defer_burst(ms(15), switch, 60, true));
+        assert!(owner.draw_due(ms(15), switch, true));
+        assert!(!owner.defer_burst(ms(50), switch, 60, true));
+        owner.clear();
+        assert_eq!(owner.picture_due(), Duration::ZERO);
     }
 
     #[test]

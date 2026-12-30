@@ -274,6 +274,7 @@ impl Video {
         }
         let p = &menu.live().profile;
         let pacing = menu.effective_pacing();
+        self.player.set_motion_spacing(menu.motion_spacing());
         let changed = self.pacing != Some(pacing);
         // No waiting or redraw is needed to omit a selected picture. The
         // decision also works with uncapped input on the owner thread.
@@ -1575,6 +1576,9 @@ pub fn play(
     #[cfg(feature = "switch-display-sweep")]
     if let Some(run) = extreme_run {
         menu.arm_extreme_plan(run);
+    }
+    if !input_only && !testing && choice == Launch::Normal {
+        menu.offer_motion_spacing();
     }
     menu.set_initial_rotation(pads.transform.rotation);
     let mut virtual_controls =

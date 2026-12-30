@@ -148,6 +148,7 @@ pub enum Action {
     ShowFps,
     FpsPosition,
     StatsDetail,
+    MotionSpacing,
     Debug,
     Confirm {
         quit: bool,
@@ -448,6 +449,8 @@ pub struct ResultPage {
 }
 
 pub struct Overlay {
+    /// Session-only Low Latency experiment. Never edit the saved profile.
+    pub motion_spacing: Option<bool>,
     detail: Option<usize>,
     pub results: Option<std::sync::Arc<ResultPage>>,
     live: Live,
@@ -533,6 +536,7 @@ impl Overlay {
                 HostDeviceOs::Linux => pad::HostDeviceOs::Linux,
             },
             performance: g.show_performance_tab,
+            motion_spacing: None,
             developer: g.show_developer_options,
             overlay_system: g.overlay_system_button,
             host: host.clone(),

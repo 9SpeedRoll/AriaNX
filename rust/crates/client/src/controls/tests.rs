@@ -1340,6 +1340,28 @@ fn automatic_recovery_keeps_tab_and_disabled_pointer_memory_only() {
 }
 
 #[test]
+fn motion_spacing_is_live_and_limited_to_switch_low_latency() {
+    let mut s = Settings::default();
+    s.global.show_performance_tab = true;
+    s.stream.fps = 60;
+    s.stream.set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
+    let mut r = Rig::new(s);
+    r.menu.offer_motion_spacing();
+    r.open();
+    r.menu.model.select_tab(Page::Performance);
+    assert!(!r.menu.motion_spacing());
+    r.activate(Action::MotionSpacing);
+    assert!(r.menu.motion_spacing());
+    assert_eq!(r.menu.effective_preset(), artemis_settings::PacingPreset::LowLatency);
+    r.activate(Action::MotionSpacing);
+    assert!(!r.menu.motion_spacing());
+    r.activate(Action::MotionSpacing);
+    r.activate(Action::LowLatency);
+    assert!(!r.menu.motion_spacing());
+    assert!(!r.menu.model.rows().iter().any(|row| row.action == Action::MotionSpacing));
+}
+
+#[test]
 fn performance_shows_negotiated_codec_independently_of_settings() {
     let mut s = Settings::default();
     s.global.show_performance_tab = true;
