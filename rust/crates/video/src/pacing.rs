@@ -754,7 +754,9 @@ impl<T> FrameQueue<T> {
                 && (self.adaptive.arrivals.fps >= 54.0
                     // A stamp discontinuity after saving a pair can zero
                     // the estimate for 250 ms. The successor still ages.
-                    || (retained && reserve.regular_step().is_none() && reserve.source_step.is_none()))
+                    || (retained && reserve.source_step.is_none()
+                        && reserve.rtp[3].zip(reserve.rtp[4])
+                            .is_none_or(|(a,b)| (750..1530).contains(&b.wrapping_sub(a)))))
                 && self.queue.front().is_some_and(|frame| {
                     now.saturating_sub(frame.timing.decode_done)
                         >= reserve.period * (self.target as u32 + 1)
@@ -768,6 +770,14 @@ impl<T> FrameQueue<T> {
             {
                 due += 1;
             }
+            // A scheduled hold can leave the same surplus as a resync.
+            self.adaptive.retained_pair |= due == 1
+                && depth == 2
+                && self.target == 0
+                && !reserve.keeps_spare
+                && reserve.transport.is_none()
+                && !reserve.coarse_clock()
+                && reserve.established_cadence();
             // Retire at most one additional stale picture. Keep the full
             // reserve and, after a five-refresh stall, one extra picture.
             if reserve.full_rate_left > 0
@@ -1091,7 +1101,7 @@ impl Reserve {
         let fallback = !self.keeps_spare
             && empty
             && self.regular_decodes >= 8
-            && (self.rtp[4].is_none() || self.coarse_clock())
+            && (self.rtp[3].is_none() || self.rtp[4].is_none() || self.coarse_clock())
             && (Duration::from_micros(20_834)..Duration::from_millis(31)).contains(&gap);
         self.regular_decodes =
             if (Duration::from_micros(17_000)..=Duration::from_micros(18_519)).contains(&gap) {
@@ -1145,9 +1155,23 @@ impl Reserve {
         // old clock resets with no spare left, don't spend the next two
         // draws rebuilding a reserve for a gap already present at source.
         let step = self.rtp[3].zip(self.rtp[4]).map(|(a, b)| b.wrapping_sub(a));
+        let established = self.source_step.is_some_and(|a| {
+            self.rtp[..4].windows(2).all(|w| {
+                w[0].zip(w[1])
+                    .is_some_and(|(x, y)| y.wrapping_sub(x).abs_diff(a) <= 9)
+            })
+        });
         let continuing = self.source_step.is_some_and(|a| match step {
             Some(b) => {
-                let tolerance = if self.coarse_clock() { 90 } else { 2 };
+                // Two intervals each have two endpoints with up to two
+                // ticks of noise plus one tick of interval rounding.
+                let tolerance = if self.coarse_clock() {
+                    90
+                } else if established {
+                    9
+                } else {
+                    2
+                };
                 a.abs_diff(b) <= tolerance
                     && gap.abs_diff(Duration::from_nanos(u64::from(b) * 100_000 / 9))
                         < self.period / 2
@@ -1162,17 +1186,29 @@ impl Reserve {
         // renew this exception forever. On exit, relearn the arrival rate
         // instead of holding faster pictures for the previous slow rate.
         let ended = self.source_step.is_some() && !continuing;
-        let error = if continuing || fallback || (empty && rate_reset && self.source_gap(gap)) {
-            if !continuing {
-                self.source_step = Some(step.unwrap_or_else(|| (gap.as_micros() * 9 / 100) as u32));
-            }
-            *target = 0;
-            self.trim = false;
-            Duration::ZERO
-        } else {
-            self.source_step = None;
-            self.delivery_error(gap)
-        };
+        // A further downshift can follow a stable slow run. Require three
+        // matching prior intervals before changing the reference again.
+        let slower = self.source_step.zip(step).is_some_and(|(a, b)| {
+            ended
+                && (1799..2996).contains(&b)
+                && b > a
+                && gap < self.period * 2
+                && gap.abs_diff(Duration::from_nanos(u64::from(b) * 100_000 / 9)) < self.period / 2
+                && established
+        });
+        let error =
+            if continuing || slower || fallback || (empty && rate_reset && self.source_gap(gap)) {
+                if !continuing {
+                    self.source_step =
+                        Some(step.unwrap_or_else(|| (gap.as_micros() * 9 / 100) as u32));
+                }
+                *target = 0;
+                self.trim = false;
+                Duration::ZERO
+            } else {
+                self.source_step = None;
+                self.delivery_error(gap)
+            };
         self.adjust(gap, error, target);
         fallback || (ended && !rate_reset && self.expected_singles.is_none())
     }
@@ -1185,11 +1221,17 @@ impl Reserve {
     }
 
     fn established_cadence(&self) -> bool {
-        self.regular_step().is_some()
-            && self.rtp.windows(2).all(|w| {
-                w[0].zip(w[1])
-                    .is_some_and(|(a, b)| (1531..=1667).contains(&b.wrapping_sub(a)))
-            })
+        self.regular_step().is_some() && self.near_full_run()
+    }
+
+    // Two steps can be just a late pair after a full-rate run. Require
+    // one more interval of history, allowing a tick of RTP rounding at
+    // either edge when checking continuity across the next draw.
+    fn near_full_run(&self) -> bool {
+        self.rtp[1..].windows(2).all(|w| {
+            w[0].zip(w[1])
+                .is_some_and(|(a, b)| (1530..=1668).contains(&b.wrapping_sub(a)))
+        })
     }
 
     fn regular_step(&self) -> Option<u32> {

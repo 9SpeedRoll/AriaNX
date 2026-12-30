@@ -733,36 +733,46 @@ fn empty_reserve_does_not_hold_a_ready_picture_until_it_goes_stale() {
 
 #[test]
 fn a_brief_pair_at_full_rate_cannot_delay_the_next_quarter_second() {
-    // Two slower steps alone do not establish sustained slower motion.
-    for next in [Some(33153), None] {
-        let mut q = smooth().with_empty_reserve(true);
-        let mut pics: Vec<_> = (0..20u32)
-            .map(|i| (15_000 + (i * 50_000 + 1) / 3, Some(i * 1500)))
-            .collect();
-        pics.extend([(351_000, Some(30_075)), (365_000, Some(31_650))]);
-        for i in 1..=40 {
-            let stamp = if i == 1 {
-                next
-            } else {
-                Some(next.unwrap_or(33_150) + (i - 1) * 1500)
-            };
-            pics.push((365_000 + (i * 50_000 + 1) / 3, stamp));
-        }
-        let mut cursor = 0;
-        for tick in 0..=62 {
-            let now = Duration::from_secs_f64(tick as f64 / 60.);
-            while cursor < pics.len() {
-                let (us, stamp) = pics[cursor];
-                let done = Duration::from_micros(us.into());
-                if done > now {
-                    break;
-                }
-                q.push_stamped(cursor as u32, done, None, Arrival::Unknown, stamp);
-                cursor += 1;
+    // Exercise both resync and ordinary credit after a scheduled hold.
+    for extra in [0, 150] {
+        for next in [Some(33153), None] {
+            let mut q = smooth().with_empty_reserve(true);
+            let mut pics: Vec<_> = (0..20u32)
+                .map(|i| {
+                    (
+                        15_000 + (i * 50_000 + 1) / 3,
+                        Some(i * 1500 + i.saturating_sub(17) * extra / 2),
+                    )
+                })
+                .collect();
+            pics.extend([
+                (351_000, Some(30_075 + extra)),
+                (365_000, Some(31_650 + extra)),
+            ]);
+            for i in 1..=40 {
+                let stamp = if i == 1 {
+                    next
+                } else {
+                    Some(next.unwrap_or(33_150) + (i - 1) * 1500)
+                };
+                pics.push((365_000 + (i * 50_000 + 1) / 3, stamp.map(|s| s + extra)));
             }
-            let shown = q.draw(now, None).map(|p| p.0);
-            if tick >= 22 {
-                assert_eq!(shown, Some(tick - 1), "{next:?} tick {tick}");
+            let mut cursor = 0;
+            for tick in 0..=62 {
+                let now = Duration::from_secs_f64(tick as f64 / 60.);
+                while cursor < pics.len() {
+                    let (us, stamp) = pics[cursor];
+                    let done = Duration::from_micros(us.into());
+                    if done > now {
+                        break;
+                    }
+                    q.push_stamped(cursor as u32, done, None, Arrival::Unknown, stamp);
+                    cursor += 1;
+                }
+                let shown = q.draw(now, None).map(|p| p.0);
+                if tick >= 23 || (extra == 0 && tick == 22) {
+                    assert_eq!(shown, Some(tick - 1), "{next:?} tick {tick}");
+                }
             }
         }
     }
@@ -807,7 +817,7 @@ fn quiet_54_fps_tolerates_two_ticks_of_rtp_noise() {
 
 #[test]
 fn a_partial_return_interval_does_not_refill_on_degraded_timestamps() {
-    for mode in ["none", "rounded", "one missing"] {
+    for mode in ["none", "rounded", "missing before", "missing after"] {
         for phase in 0..17 {
             let mut q = smooth().with_empty_reserve(true);
             let mut id = 0;
@@ -827,7 +837,8 @@ fn a_partial_return_interval_does_not_refill_on_degraded_timestamps() {
                     let stamp = match mode {
                         "none" => None,
                         "rounded" => Some((t / 90.).round() as u32 * 90),
-                        _ if id == 360 => None,
+                        "missing before" if id == 359 => None,
+                        "missing after" if id == 360 => None,
                         _ => Some(t.round() as u32),
                     };
                     q.push_stamped(id, done, None, Arrival::Unknown, stamp);
