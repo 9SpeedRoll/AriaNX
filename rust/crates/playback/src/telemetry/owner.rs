@@ -11,6 +11,7 @@ use artemis_decoder::{
 };
 use artemis_video::pacing::{FrameQueue, FrameTuning, QueueStats};
 
+mod balanced;
 mod recovery;
 
 /// DecoderStats estimates backlog from all received units. Locally rejected
@@ -105,6 +106,7 @@ pub(crate) struct Owner {
     next: Duration,
     empty_slot: bool,
     reuse_after: Duration,
+    balanced: balanced::Recovery,
     prepared_due: Option<Duration>,
     recovery: Option<recovery::Request>,
     recovery_event: Option<[i64; 6]>,
@@ -131,6 +133,7 @@ impl Owner {
             next: Duration::ZERO,
             empty_slot: false,
             reuse_after: Duration::ZERO,
+            balanced: balanced::Recovery::default(),
             prepared_due: None,
             recovery: None,
             recovery_event: None,
@@ -181,6 +184,7 @@ impl Owner {
         self.next = Duration::ZERO;
         self.empty_slot = false;
         self.reuse_after = Duration::ZERO;
+        self.balanced = balanced::Recovery::default();
     }
 
     pub(crate) fn begin(&mut self, generation: u64, config: Config) -> Duration {
@@ -357,16 +361,39 @@ impl Owner {
         self.next = self.next.saturating_sub(step);
     }
 
+    #[cfg(test)]
     fn finish_selection(&mut self, now: Duration, age: Option<Duration>, bounded: bool) {
+        self.finish_selection_on(Platform::Switch, now, age, bounded);
+    }
+
+    fn finish_selection_on(
+        &mut self,
+        platform: Platform,
+        now: Duration,
+        age: Option<Duration>,
+        bounded: bool,
+    ) {
         if !self.pacing.policy().software_wait() {
             return;
         }
-        if let Some(age) = age {
+        let step = if bounded && platform == Platform::Switch && self.pacing == Pacing::Balanced {
+            self.balanced.advance(now, age, self.period)
+        } else {
+            Duration::ZERO
+        };
+        if !step.is_zero() {
+            self.next = self.next.saturating_sub(step);
+        } else if let Some(age) = age {
             self.recover_phase(now, age, bounded);
         }
         // A late acquire must not leave a second occupied tick a few ms away.
         if bounded {
             self.next = self.next.max(now + self.period * 3 / 4);
+            if !step.is_zero() {
+                // A decode just after the advanced tick may use it. The
+                // old reuse deadline would undo the last phase correction.
+                self.reuse_after = self.next;
+            }
         }
     }
 
@@ -917,7 +944,7 @@ impl Player {
                 // arrived during the wait has no recoverable delay.
                 start.saturating_sub(decoded.timing.decode_done)
             });
-        self.owner.finish_selection(now, age, bounded);
+        self.owner.finish_selection_on(platform, now, age, bounded);
         if catch_up
             && request.is_some_and(|r| r.long_hold())
             && self

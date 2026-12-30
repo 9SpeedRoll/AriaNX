@@ -357,7 +357,7 @@ fn run(name: &str, sources: &[Vec<Pic>], hz: f64, policy: Policy, stalls: bool) 
     );
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Net {
     Clean,
     Jitter,
