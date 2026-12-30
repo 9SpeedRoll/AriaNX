@@ -794,7 +794,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn offer_motion_spacing(&mut self) {
-        self.model.motion_spacing = Some(false);
+        self.model.motion_spacing = Some(true);
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
