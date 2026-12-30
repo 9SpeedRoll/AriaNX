@@ -696,12 +696,12 @@ impl<'a> Sheet<'a> {
         let Some((frame, labels)) = &mut self.out else {
             return;
         };
-        let span = (a.seconds * 1000.).max(1.);
         let mut marks: Vec<_> = a
             .longest
             .iter()
-            .map(|h| {
-                let middle = (h.start_ms + h.gap_ms / 2.) / span;
+            // A longer hitch can hide one. The legend still counts it.
+            .filter_map(|h| Some((h, a.visible(h)?)))
+            .map(|(h, middle)| {
                 Mark {
                     x: (x + (middle * f64::from(w)) as i32).clamp(x, x + w - 1) as usize,
                     // From the lane, so scrolling cannot make it negative.

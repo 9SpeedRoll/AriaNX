@@ -68,3 +68,36 @@ fn histogram_keeps_rare_outliers_countable() {
     assert_eq!(a.bin_ms, 0.25);
     assert_eq!(a.bins[22], 999);
 }
+
+#[test]
+fn a_hitch_behind_a_taller_bar_is_counted_but_not_pointed_at() {
+    // Both share a slice of a 20 second run. Only one arrived on time.
+    let mut rows = Vec::new();
+    let mut at = 1_000_000;
+    for i in 0..1200 {
+        at += match i {
+            600 => 40_000,
+            602 => 90_000,
+            900 => 60_000,
+            _ => 16_667,
+        };
+        let local = if i == 600 { 26_000 } else { 2000 };
+        rows.push(frame(i, at, [local, 1000, 500]));
+    }
+    let a = Analysis::new(&rows, 60).unwrap();
+    assert_eq!(a.hitches.count, 3);
+    assert_eq!(a.causes[Cause::Processing as usize], 1);
+    assert_eq!(a.causes[Cause::Waiting as usize], 2);
+    for hitch in &a.longest {
+        let Some(at) = a.visible(hitch) else {
+            assert_eq!(hitch.cause, Cause::Processing);
+            continue;
+        };
+        assert_eq!(hitch.cause, Cause::Waiting);
+        // The bar under the pointer belongs to this hitch.
+        let bar = &a.slices[(at * SLICES as f64) as usize];
+        assert_eq!((bar.gap_ms, bar.cause), (hitch.gap_ms, Some(hitch.cause)));
+    }
+    let hidden = a.longest.iter().filter(|h| a.visible(h).is_none());
+    assert_eq!(hidden.count(), 1);
+}

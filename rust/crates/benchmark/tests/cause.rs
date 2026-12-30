@@ -205,9 +205,16 @@ fn loss_needs_a_missing_picture_and_missing_packets() {
     assert_eq!(s.cause(), Cause::Unknown, "everything was repaired");
     s.sample(0).missing = 1;
     assert_eq!(s.cause(), Cause::Loss);
+    // Sequence gaps expire after the repair, so they can be a tick apart.
+    let mut s = gone();
+    let i = s.samples.partition_point(|l| l.at_us < s.shown[300].ready_us);
+    s.samples[i - 1].repaired = 4;
+    s.sample(0).lost = 4;
+    assert_eq!(s.cause(), Cause::Unknown, "repaired a tick earlier");
+    // A gap without repairs or missing data was only parity.
     let mut s = gone();
     s.sample(0).lost = 12;
-    assert_eq!(s.cause(), Cause::Loss, "a picture nobody saw");
+    assert_eq!(s.cause(), Cause::Unknown, "only parity is known lost");
     let mut s = Stream::new(Late {
         pause: 100_000,
         ..Default::default()

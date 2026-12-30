@@ -15,6 +15,16 @@ pub(super) struct Event {
 }
 
 impl Event {
+    #[cfg(test)]
+    pub fn settled(us: u64, cause: Cause) -> Self {
+        Self {
+            us,
+            cause,
+            origin: Origin::Unknown,
+            settled: true,
+        }
+    }
+
     fn settle(&mut self, samples: &VecDeque<LinkSample>) {
         if !self.settled {
             self.cause = self.origin.cause(samples.iter());

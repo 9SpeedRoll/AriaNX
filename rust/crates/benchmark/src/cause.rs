@@ -226,8 +226,10 @@ impl Origin {
         let during = samples
             .clone()
             .filter(|s| s.at_us > wait.from_us && s.at_us.saturating_sub(s.span_us) < wait.to_us);
-        // A skipped number alone can also follow a decoder restart here.
-        if wait.skipped && during.clone().any(|s| s.missing > 0 || s.lost > s.repaired) {
+        // A skipped number alone can also follow a decoder restart here. Only
+        // `missing` counts video data that stayed lost. `lost` includes parity
+        // and can follow the repair of the same packets by a tick or more.
+        if wait.skipped && during.clone().any(|s| s.missing > 0) {
             return Cause::Loss;
         }
         let explains = |us: i64| us >= MARGIN_US && us.saturating_mul(2) >= wait.excess_us;

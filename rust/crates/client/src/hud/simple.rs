@@ -46,6 +46,15 @@ impl Recent {
         self.late.push_back(self.worst.take());
     }
 
+    /// The bar that shows this tick's hitch. A freeze is counted when it ends,
+    /// so point into the dip before that, unless the dip has its own hitch.
+    /// Two hitches never share a bar.
+    fn bar(&self, tick: usize) -> usize {
+        let dip =
+            tick > 0 && self.ticks[tick - 1] < self.ticks[tick] && self.late[tick - 1].is_none();
+        tick - usize::from(dip)
+    }
+
     fn total(&self) -> u32 {
         self.hitches.iter().copied().map(u32::from).sum()
     }
@@ -293,9 +302,7 @@ impl Hud {
         marks.clear();
         for (i, event) in self.recent_seconds.late.iter().enumerate() {
             let Some(event) = event else { continue };
-            // A freeze is counted when it ends. Point into the dip before that.
-            let dip = i > 0 && ticks[i - 1] < ticks[i];
-            let i = i - usize::from(dip);
+            let i = self.recent_seconds.bar(i);
             // Two pixels stay visible at zero FPS.
             let height = height(i).max(2);
             let ink = hitches::color(event.cause);
@@ -369,6 +376,7 @@ impl Hud {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use artemis_benchmark::Cause;
 
     use artemis_playback::telemetry::{DeviceReadings, NetworkReadings, RoundTrip, Transport};
     use std::time::Duration;
@@ -633,6 +641,37 @@ mod tests {
         let verdict = hud.verdict();
         assert_eq!((verdict.title, verdict.ok), ("Running well now", true));
         assert!(verdict.advice.contains("lost"));
+    }
+
+    #[test]
+    fn hitches_in_neighbouring_ticks_keep_their_own_bars() {
+        let mut r = Recent::default();
+        let causes = [
+            (60., None),
+            (20., Some(Cause::Processing)),
+            (30., Some(Cause::Waiting)),
+            (45., Some(Cause::Network)),
+            (10., None),
+            (50., Some(Cause::Host)),
+        ];
+        for (fps, cause) in causes {
+            if let Some(cause) = cause {
+                r.hitch(Event::settled(90_000, cause));
+            }
+            r.tick(fps, 60);
+        }
+        let bars: Vec<_> = (0..causes.len())
+            .filter(|&i| r.late[i].is_some())
+            .map(|i| (r.bar(i), r.late[i].unwrap().cause))
+            .collect();
+        // Only the last one follows a dip without a hitch of its own.
+        let expected = [
+            (1, Cause::Processing),
+            (2, Cause::Waiting),
+            (3, Cause::Network),
+            (4, Cause::Host),
+        ];
+        assert_eq!(bars, expected);
     }
 
     #[test]

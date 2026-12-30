@@ -102,6 +102,21 @@ pub struct Analysis {
 }
 
 impl Analysis {
+    /// The middle of the bars that show this hitch, as a share of the run.
+    /// None if a longer interval covers every slice it touches.
+    pub fn visible(&self, hitch: &Hitch) -> Option<f64> {
+        let span = (self.seconds * 1000.).max(f64::MIN_POSITIVE);
+        let slot = |ms: f64| ((ms / span * SLICES as f64) as usize).min(SLICES - 1);
+        let range = slot(hitch.start_ms)..=slot(hitch.start_ms + hitch.gap_ms);
+        let mut bars = range.filter(|&i| {
+            let s = &self.slices[i];
+            s.gap_ms == hitch.gap_ms && s.cause == Some(hitch.cause)
+        });
+        let first = bars.next()?;
+        let last = bars.last().unwrap_or(first);
+        Some((first + last + 1) as f64 / (2 * SLICES) as f64)
+    }
+
     /// None if the frames cannot support a chart. Rows out of order or with
     /// missing times count as pictures but never as a latency measurement.
     pub fn new(rows: &[FrameRow], fps: i32) -> Option<Self> {

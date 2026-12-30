@@ -103,6 +103,8 @@ pub struct Metrics {
 struct Received {
     ring: [Arrived; 64],
     next: usize,
+    /// Times come from the transport clock, as in saved recordings.
+    native: bool,
 }
 
 impl Default for Received {
@@ -114,15 +116,29 @@ impl Default for Received {
         Self {
             ring: [none; 64],
             next: 0,
+            native: false,
         }
     }
 }
 
 impl Received {
     fn push(&mut self, unit: &Transport) {
+        // `submitted` also holds any delay on the way into this client, which
+        // is not the network's. Never compare times from the two clocks.
+        let native = unit.enqueue_us != 0;
+        if native != self.native {
+            *self = Self {
+                native,
+                ..Self::default()
+            };
+        }
         self.ring[self.next] = Arrived {
             number: i64::from(unit.number),
-            ready_us: unit.submitted.as_micros() as i64,
+            ready_us: if native {
+                unit.enqueue_us as i64
+            } else {
+                unit.submitted.as_micros() as i64
+            },
             rtp: unit.rtp_timestamp,
             host_us: i64::from(unit.host_latency_tenths_ms) * 100,
             // Repairs are only counted between two telemetry samples.
@@ -131,7 +147,7 @@ impl Received {
         self.next = (self.next + 1) % self.ring.len();
     }
 
-    #[cfg(feature = "ffmpeg")]
+    #[cfg(any(test, feature = "ffmpeg"))]
     fn iter(&self) -> impl Iterator<Item = Arrived> + '_ {
         let (newer, older) = self.ring.split_at(self.next);
         older.iter().chain(newer).copied()
@@ -352,3 +368,73 @@ impl core::fmt::Display for Log {
 pub(crate) mod owner;
 #[cfg(feature = "ffmpeg")]
 pub use owner::{Decoded, ScheduledFrame};
+
+#[cfg(test)]
+mod received_tests {
+    use super::*;
+    use std::vec::Vec;
+    use artemis_benchmark::{Cause, LinkSample, Origin, Shown};
+
+    /// 60 FPS on time, except for picture 30. Returns the live cause and the
+    /// one a recording of the same pictures gives.
+    fn causes(handoff_us: u64, network_us: u64, native: bool) -> [Cause; 2] {
+        let mut ring = Received::default();
+        let mut saved = Vec::new();
+        let mut shown = Vec::new();
+        for i in 0..=30u64 {
+            let late = |us| if i == 30 { us } else { 0 };
+            // The transport clock starts earlier than this client's.
+            let arrived = 1_000_000 + i * 16_667 + late(network_us);
+            let submitted = arrived + 200 + late(handoff_us);
+            let unit = Transport {
+                number: 100 + i as i32,
+                rtp_timestamp: (i * 1500) as u32,
+                host_latency_tenths_ms: 30,
+                enqueue_us: if native { arrived + 77_000_000 } else { 0 },
+                submitted: Duration::from_micros(submitted),
+                ..Default::default()
+            };
+            ring.push(&unit);
+            saved.push(Arrived {
+                number: i64::from(unit.number),
+                ready_us: unit.enqueue_us as i64,
+                rtp: unit.rtp_timestamp,
+                host_us: 3000,
+                repaired: false,
+            });
+            shown.push(Shown {
+                number: i64::from(unit.number),
+                ready_us: submitted as i64,
+                at_us: submitted as i64 + 8000,
+            });
+        }
+        let cause = |arrivals: Vec<Arrived>| {
+            let none: [LinkSample; 0] = [];
+            Origin::find(16_667, shown[29], shown[30], arrivals).cause(none.iter())
+        };
+        [cause(ring.iter().collect()), cause(saved)]
+    }
+
+    #[test]
+    fn a_slow_handoff_is_processing_live_and_in_the_recording() {
+        assert_eq!(causes(50_000, 0, true), [Cause::Processing; 2]);
+        assert_eq!(causes(0, 50_000, true), [Cause::Waiting; 2]);
+        // Without native times the submission is the best there is.
+        assert_eq!(causes(0, 50_000, false)[0], Cause::Waiting);
+    }
+
+    #[test]
+    fn a_clock_change_starts_the_history_again() {
+        let mut ring = Received::default();
+        for (number, enqueue_us) in [(1, 0), (2, 0), (3, 9_000_000)] {
+            ring.push(&Transport {
+                number,
+                enqueue_us,
+                ..Default::default()
+            });
+        }
+        let kept: Vec<_> = ring.iter().filter(|a| a.number >= 0).collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].number, kept[0].ready_us), (3, 9_000_000));
+    }
+}
