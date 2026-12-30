@@ -1416,7 +1416,7 @@ fn pointer_warnings_follow_actual_packet_type_and_keep_the_controls_usable() {
                     ""
                 };
                 let quick = r.menu.page().unwrap();
-                let touch = &quick.rows[4];
+                let touch = &quick.rows[1];
                 assert_eq!(
                     touch.detail,
                     format!("{state}{suffix}"),
@@ -1439,12 +1439,12 @@ fn denied_pointer_preserves_translated_mode_and_touch_state() {
     let c = r.menu.catalog.clone().unwrap();
     let quick = r.menu.page().unwrap();
     assert_eq!(
-        quick.rows[4].detail,
+        quick.rows[1].detail,
         format!("{} · Tactile bloqué par l’hôte", c.frontend("Touchscreen"))
     );
     r.activate(Action::Pointer);
     assert_eq!(
-        r.menu.page().unwrap().rows[4].detail,
+        r.menu.page().unwrap().rows[1].detail,
         format!("{} · Souris bloquée par l’hôte", c.frontend("Direct mouse"))
     );
 }
@@ -1457,7 +1457,8 @@ fn default_mouse_action_opens_directly_without_a_binding() {
     r.menu.install_negotiated_info(&info);
     r.open();
     let page = r.menu.page().unwrap();
-    assert_eq!(page.rows[4].label, "Touch screen");
+    assert_eq!(page.rows[1].label, "Touch screen");
+    assert_eq!(page.rows[4].label, "Mouse mode");
     let mouse = page
         .rows
         .iter()

@@ -57,24 +57,20 @@ fn actions(m: &Overlay) -> Vec<Action> {
 #[test]
 fn quick_pointer_mode_is_live_and_not_repeated_under_options() {
     let mut m = menu();
-    for _ in 0..4 {
-        m.press(Down);
-    }
+    m.press(Down);
     assert_eq!(m.focused(), Some(Pointer));
     assert_eq!(m.press(A), [Effect::ReleaseInput, Effect::Changed(Pointer)]);
-    assert_eq!(m.rows()[4].detail, "Touchscreen");
+    assert_eq!(m.rows()[1].detail, "Touchscreen");
     m.select_tab(Page::Options);
     assert!(!actions(&m).contains(&Pointer));
     m.select_tab(Page::Quick);
-    for _ in 0..4 {
-        m.press(Down);
-    }
+    m.press(Down);
     assert_eq!(
         m.press(Right),
         [Effect::ReleaseInput, Effect::Changed(Pointer)]
     );
     m.select_tab(Page::Quick);
-    assert_eq!(m.rows()[4].detail, "Direct mouse");
+    assert_eq!(m.rows()[1].detail, "Direct mouse");
 }
 
 #[test]
@@ -89,7 +85,7 @@ fn pointer_cycle_uses_four_choices_and_only_the_current_advanced_control() {
         ("Off", Disabled, None),
     ] {
         assert_eq!(m.live().profile.pointer_mode, mode);
-        assert_eq!(m.rows()[4].detail, label);
+        assert_eq!(m.rows()[1].detail, label);
         m.select_tab(Page::Options);
         m.activate(Open(Page::MouseOptions));
         let advanced = Open(Page::PointerOptions);
@@ -109,9 +105,7 @@ fn pointer_cycle_uses_four_choices_and_only_the_current_advanced_control() {
         }
         m.back();
         m.select_tab(Page::Quick);
-        for _ in 0..4 {
-            m.press(Down);
-        }
+        m.press(Down);
         assert_eq!(
             m.press(Right),
             [Effect::ReleaseInput, Effect::Changed(Pointer)]
@@ -169,12 +163,12 @@ fn focused_quick_menu_and_live_audio_are_isolated_from_settings() {
         actions(&m),
         [
             Open(Page::Keyboard),
-            Open(Page::Mouse),
+            Pointer,
             Shortcut(artemis_input::close_window(
                 artemis_input::HostDeviceOs::Windows
             )),
             Volume,
-            Pointer,
+            Open(Page::Mouse),
             Open(Page::Shortcuts),
             Confirm { quit: false },
         ]

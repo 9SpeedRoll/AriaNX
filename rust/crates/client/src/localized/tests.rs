@@ -192,10 +192,10 @@ fn quick_and_more_use_the_selected_catalog_and_keep_command_feedback_separate() 
             "mouse_input/keyboard"
         };
         assert_eq!(page.rows[6].label, c.frontend("Disconnect"));
-        assert_eq!(page.rows[4].label, c.get("artemis/overlay/touch_controls"));
+        assert_eq!(page.rows[1].label, c.get("artemis/overlay/touch_controls"));
         let mouse = c.frontend("Mouse mode");
         assert_ne!(mouse, "Mouse mode", "{code}");
-        assert_eq!(page.rows[1].label, mouse);
+        assert_eq!(page.rows[4].label, mouse);
         assert_eq!(page.rows[0].label, c.get(keyboard));
         assert_eq!(page.rows[3].label, c.get("streaming/volume"));
         assert_eq!(

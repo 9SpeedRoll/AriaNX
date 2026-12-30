@@ -140,7 +140,7 @@ impl Overlay {
                 let touch = ["Touchpad", "Touchscreen", "Direct mouse", "Off"];
                 vec![
                     row(Open(Page::Keyboard), "Show keyboard", ""),
-                    row(Open(Page::Mouse), "Mouse mode", ""),
+                    row(Pointer, "Touch screen", touch[p.pointer_mode.choice()]),
                     shortcut(pad::close_window(self.os), self.os),
                     slider(
                         Volume,
@@ -148,7 +148,7 @@ impl Overlay {
                         p.volume as f32 / self.max_volume(),
                         format!("{}%", p.volume),
                     ),
-                    row(Pointer, "Touch screen", touch[p.pointer_mode.choice()]),
+                    row(Open(Page::Mouse), "Mouse mode", ""),
                     row(
                         Open(Page::Shortcuts),
                         "Host shortcuts",
