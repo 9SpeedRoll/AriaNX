@@ -1,6 +1,7 @@
 //! Counter deltas over four telemetry ticks. No per-picture timing calls.
 use super::*;
 use artemis_benchmark::CadenceCounters;
+use artemis_video::pacing::Pacing;
 
 #[derive(Default, Clone, Copy)]
 struct Tick {
@@ -82,7 +83,17 @@ impl Hud {
         let p = self.sample.snapshot.pipeline;
         let budget = 1000. / self.target_fps.max(1) as f64;
         let w = &self.recent;
-        if p.queue_wait.mean >= budget && p.queue_wait.mean >= p.client_pipeline.mean * 0.5 {
+        // Balanced and Smooth hold pictures on purpose. In replays at 30 and
+        // 60 FPS their normal waits overlap the waits of a real backlog, so no
+        // limit tells them apart. Use the active queue's mode, not the setting.
+        let holds = matches!(
+            self.sample.snapshot.queue.pacing,
+            Some(Pacing::Balanced | Pacing::Adaptive)
+        );
+        if !holds
+            && p.queue_wait.mean >= budget
+            && p.queue_wait.mean >= p.client_pipeline.mean * 0.5
+        {
             Some("Queue delay")
         } else if p.decode.mean >= budget {
             Some("Slow decode")
@@ -224,7 +235,6 @@ pub(super) fn debug(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use artemis_video::pacing::Pacing;
 
     #[test]
     fn display_queue_counts_are_optional_and_separate_from_pacing_skips() {
@@ -295,7 +305,118 @@ mod tests {
         m.snapshot.pipeline.client_pipeline.mean = 70.;
         h.observe(1500, &m);
         assert_eq!(h.recent.fps, None);
-        assert_eq!(h.pressure(), Some("Queue delay"));
+        assert_eq!(h.pressure(), None);
         assert!(h.compact_lines()[0].starts_with("Smooth"));
+    }
+
+    /// Two samples a second apart in one mode, with `change` made to the second.
+    fn after(fps: i32, mode: Option<Pacing>, change: impl Fn(&mut Metrics)) -> Hud {
+        let mut h = Hud {
+            target_fps: fps,
+            ..Default::default()
+        };
+        let mut m = Metrics::default();
+        m.snapshot.queue.pacing = mode;
+        m.snapshot.pipeline.first_present = Some(std::time::Duration::ZERO);
+        h.observe(0, &m);
+        m.received = fps as u64;
+        m.decoded = fps as u64;
+        m.presented = fps as u64;
+        change(&mut m);
+        h.observe(1000, &m);
+        h
+    }
+
+    fn wait(m: &mut Metrics, ms: f64) {
+        m.snapshot.pipeline.queue_wait.mean = ms;
+        m.snapshot.pipeline.client_pipeline.mean = ms + 4.;
+    }
+
+    #[test]
+    fn only_modes_that_never_hold_pictures_warn_about_queue_wait() {
+        const TITLE: &str = "Frames are waiting too long";
+        for fps in [30, 60] {
+            let frame = 1000. / f64::from(fps);
+            for mode in [None, Some(Pacing::Extreme), Some(Pacing::LowLatency)] {
+                let h = after(fps, mode, |m| wait(m, frame * 0.99));
+                assert_eq!(h.pressure(), None, "{fps} {mode:?}");
+                let h = after(fps, mode, |m| wait(m, frame));
+                assert_eq!(h.pressure(), Some("Queue delay"), "{fps} {mode:?}");
+                assert_eq!(h.verdict().title, TITLE);
+            }
+            // The highest smoothed waits in the replays, in frame periods.
+            for (mode, frames) in [(Pacing::Balanced, 2.44), (Pacing::Adaptive, 6.76)] {
+                let h = after(fps, Some(mode), |m| wait(m, frame * frames));
+                assert_eq!(h.pressure(), None, "{fps} {mode:?}");
+                assert_eq!(h.verdict().title, "Running smoothly");
+            }
+        }
+    }
+
+    #[test]
+    fn long_waits_do_not_hide_other_problems_in_balanced_and_smooth() {
+        type Change = fn(&mut Metrics);
+        let problems: [(&str, Change); 7] = [
+            ("Slow decode", |m| m.snapshot.pipeline.decode.mean = 40.),
+            ("Slow draw", |m| m.snapshot.pipeline.render.mean = 40.),
+            ("Queue full", |m| m.snapshot.queue.overflow = 1),
+            ("Handoff skips", |m| {
+                m.snapshot.queue.skipped = 1;
+                m.snapshot.queue.handoff_skips = 1;
+            }),
+            ("Late first packet", |m| {
+                m.snapshot.queue.skipped = 1;
+                m.snapshot.queue.skip_timing.first = 1;
+            }),
+            ("Late assembly", |m| {
+                m.snapshot.queue.skipped = 1;
+                m.snapshot.queue.skip_timing.assembly = 1;
+            }),
+            ("Pacing skips", |_| ()),
+        ];
+        for fps in [30, 60] {
+            for mode in [Pacing::Balanced, Pacing::Adaptive] {
+                for (name, change) in problems {
+                    let mut h = after(fps, Some(mode), |m| {
+                        wait(m, 120.);
+                        change(m);
+                    });
+                    if name == "Pacing skips" {
+                        let mut m = h.sample;
+                        for i in 1..=8 {
+                            m.decoded += fps as u64 / 4;
+                            m.presented += fps as u64 / 4 - 2;
+                            m.snapshot.queue.skipped += 2;
+                            h.observe(1000 + i * 250, &m);
+                        }
+                    }
+                    assert_eq!(h.pressure(), Some(name), "{fps} {mode:?}");
+                    assert!(!h.verdict().ok);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn queue_wait_warning_follows_the_active_mode_after_a_switch() {
+        let mut m = Metrics::default();
+        let mut h = Hud {
+            target_fps: 60,
+            ..Default::default()
+        };
+        wait(&mut m, 40.);
+        for (i, (mode, expected)) in [
+            (Pacing::Adaptive, None),
+            (Pacing::LowLatency, Some("Queue delay")),
+            (Pacing::Balanced, None),
+            (Pacing::Extreme, Some("Queue delay")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            m.snapshot.queue.pacing = Some(mode);
+            h.observe(i as u64 * 250, &m);
+            assert_eq!(h.pressure(), expected, "{mode:?}");
+        }
     }
 }

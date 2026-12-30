@@ -180,6 +180,7 @@ fn run_schedule(
         let Some((id, t)) = q.draw(now, None) else {
             continue;
         };
+        queue_wait::selected(now, t);
         if !credit && !q.has_playout() {
             let age = (regular && fps == 60).then_some(now - t.decode_done);
             let bounded = pacing.policy().bounded(fps, owner.period, q.target_depth());
@@ -190,6 +191,7 @@ fn run_schedule(
         shown.push((id, k));
         free = screen.at(k);
     }
+    queue_wait::finished(q.stats());
     shown
 }
 

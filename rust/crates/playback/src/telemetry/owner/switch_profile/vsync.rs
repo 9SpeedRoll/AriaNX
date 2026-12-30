@@ -12,6 +12,7 @@ mod combos;
 mod fast;
 mod floor;
 mod hitches;
+mod queue_wait;
 mod rates;
 
 /// Submission to the latest point that still makes a flip.
