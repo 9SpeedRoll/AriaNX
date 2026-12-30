@@ -75,6 +75,10 @@ if [[ $ARTEMIS_SWITCH_TLS == 1 ]]; then
 fi
 if [[ $ARTEMIS_SWITCH_MEDIA == 1 ]]; then
     args+=(--features switch-media)
+    if [[ ${ARTEMIS_DISPLAY_CLOCK:-0} == 1 ]]; then
+        args+=(--features switch-display-clock)
+        echo "Switch VSync-aware swapchain enabled"
+    fi
     if [[ ${ARTEMIS_IN_PLACE:-0} == 1 ]]; then
         args+=(--features switch-in-place)
         echo "Experimental in-place rendering enabled"

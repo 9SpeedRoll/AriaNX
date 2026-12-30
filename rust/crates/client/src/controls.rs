@@ -242,6 +242,16 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         scale_mode(&self.live().profile)
     }
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn offer_display_clock(&mut self) {
+        self.model.display_clock = Some(true);
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn clock_status(&mut self, status: (bool, u64, u64, u64)) {
+        self.model.clock_status = status;
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn offer_in_place(&mut self) {
         self.model.in_place = Some(true);
     }

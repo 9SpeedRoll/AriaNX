@@ -61,6 +61,10 @@ pub(super) struct Session {
 
 #[derive(Clone, Copy, Serialize)]
 struct QueueSettings {
+    display_clock_at_start: bool,
+    display_clock_changed: bool,
+    clock_locked_polls: u64,
+    clock_fallback_polls: u64,
     in_place_at_start: bool,
     in_place_changed: bool,
     motion_spacing_at_start: bool,
@@ -506,6 +510,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                     if let Some(q) = self.capture.active.as_mut().and_then(|t| t.queue.as_mut()) {
                         q.motion_spacing_at_start = spacing;
                         q.in_place_at_start = in_place;
+                        q.display_clock_at_start = self.model.display_clock == Some(true);
                     }
                 }
             }
@@ -536,6 +541,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         early_image_acquisition: bool,
     ) {
         self.capture.queue = Some(QueueSettings {
+            display_clock_at_start: false,
+            display_clock_changed: false,
+            clock_locked_polls: 0,
+            clock_fallback_polls: 0,
             in_place_at_start: false,
             in_place_changed: false,
             motion_spacing_at_start: false,
@@ -833,8 +842,13 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         let display = self.capture.display;
         let spacing = self.motion_spacing();
         let in_place = self.model.in_place == Some(true);
+        let enabled = self.model.display_clock == Some(true);
+        let locked = self.model.clock_status.0;
         let trace = self.active_trace()?;
         if let Some(q) = &mut trace.queue {
+            q.display_clock_changed |= enabled != q.display_clock_at_start;
+            q.clock_locked_polls += u64::from(enabled && locked);
+            q.clock_fallback_polls += u64::from(enabled && !locked);
             q.motion_spacing_changed |= spacing != q.motion_spacing_at_start;
             q.in_place_changed |= in_place != q.in_place_at_start;
         }

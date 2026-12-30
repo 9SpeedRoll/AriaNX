@@ -243,6 +243,7 @@ impl Overlay {
                 if !self.performance {
                     rows.push(pacing());
                     rows.extend(self.spacing_row());
+                    rows.extend(self.clock_row());
                     rows.extend(self.in_place_row());
                 }
                 rows
@@ -620,6 +621,19 @@ impl Overlay {
         }
     }
 
+    fn clock_row(&self) -> Option<Row> {
+        let enabled = self.display_clock?;
+        let (locked, ticks, late, _) = self.clock_status;
+        let detail = if !enabled {
+            "Off".into()
+        } else if locked {
+            format!("On · {ticks} ticks · {late} late")
+        } else {
+            "On · waiting for VSync".into()
+        };
+        Some(row(Action::DisplayClock, "VSync alignment", detail))
+    }
+
     fn in_place_row(&self) -> Option<Row> {
         let on = self.in_place?;
         Some(row(
@@ -646,6 +660,7 @@ impl Overlay {
         rows.extend(self.running_row());
         rows.push(pacing);
         rows.extend(self.spacing_row());
+        rows.extend(self.clock_row());
         rows.extend(self.in_place_row());
         rows.push(row(
             StatsDetail,

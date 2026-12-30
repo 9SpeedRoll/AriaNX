@@ -37,6 +37,33 @@ extern "C" {
     fn aria_wifi_at_launch() -> bool;
 }
 
+#[cfg(feature = "switch-display-clock")]
+mod display_clock {
+    extern "C" {
+        fn ar_clock_start() -> bool;
+        fn ar_clock_stop();
+        fn ar_clock_age_ns() -> u64;
+    }
+
+    pub struct Observer;
+    impl Observer {
+        pub fn start() -> Option<Self> {
+            // SAFETY: started once per playback session on the owner thread.
+            unsafe { ar_clock_start() }.then_some(()).map(|_| Self)
+        }
+    }
+    impl Drop for Observer {
+        fn drop(&mut self) {
+            // SAFETY: only a successful start creates the owning guard.
+            unsafe { ar_clock_stop() }
+        }
+    }
+    pub fn age() -> std::time::Duration {
+        // SAFETY: reads only an atomic timestamp and the system counter.
+        std::time::Duration::from_nanos(unsafe { ar_clock_age_ns() })
+    }
+}
+
 fn mode() -> Mode {
     // SAFETY: libnx applet services remain active throughout this loop.
     if unsafe { artemis_docked() } {
@@ -316,6 +343,16 @@ impl Video {
             }
             self.player.set_pacing(pacing, 60);
             self.pacing = Some(pacing);
+        }
+        #[cfg(feature = "switch-display-clock")]
+        {
+            let enabled = menu.overlay().display_clock == Some(true) && !in_place && !drain;
+            let status = self.player.set_display_clock(
+                (enabled && !menu.visible()).then(display_clock::age),
+            );
+            if !menu.visible() {
+                menu.clock_status(status);
+            }
         }
         let phase_eligible = !in_place && self.phase_offered
             && !drain
@@ -1590,7 +1627,9 @@ pub fn play(
     }
     if !input_only && !testing && choice == Launch::Normal {
         menu.offer_motion_spacing();
-        if cfg!(feature = "switch-in-place") {
+        if cfg!(feature = "switch-display-clock") {
+            menu.offer_display_clock();
+        } else if cfg!(feature = "switch-in-place") {
             menu.offer_in_place();
         }
     }
@@ -1740,6 +1779,8 @@ pub fn play(
         force_full: profile.force_full_range_video,
         device: None,
     };
+    #[cfg(feature = "switch-display-clock")]
+    let _observer = menu.overlay().display_clock.and_then(|_| display_clock::Observer::start());
     let mut player = if input_only {
         Player::new(receiver, options)
     } else {

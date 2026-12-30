@@ -12,6 +12,7 @@ use artemis_decoder::{
 use artemis_video::pacing::{FrameQueue, FrameTuning, QueueStats};
 
 mod balanced;
+mod display_clock;
 mod recovery;
 
 /// DecoderStats estimates backlog from all received units. Locally rejected
@@ -102,6 +103,7 @@ pub(crate) struct Owner {
     pub(crate) event_wake: bool,
     tuning: FrameTuning,
     adaptive_reserve: bool,
+    clock: display_clock::DisplayClock,
     period: Duration,
     next: Duration,
     empty_slot: bool,
@@ -131,6 +133,7 @@ impl Owner {
             event_wake: false,
             tuning: FrameTuning::default(),
             adaptive_reserve: false,
+            clock: Default::default(),
             period: Duration::from_secs_f64(1.0 / 60.0),
             next: Duration::ZERO,
             empty_slot: false,
@@ -178,6 +181,7 @@ impl Owner {
 
     pub(crate) fn clear(&mut self) {
         self.batch.clear();
+        self.clock.due = None;
         self.retired = self.totals();
         self.retired.depth = 0;
         self.queue = None;
@@ -318,6 +322,9 @@ impl Owner {
 
     /// Earliest time a queued picture may be selected.
     fn picture_due(&self) -> Duration {
+        if let Some(due) = self.clock.due {
+            return due.max(self.playout_due().unwrap_or_default());
+        }
         if let Some(at) = self.spacing_until {
             return at;
         }
@@ -335,7 +342,8 @@ impl Owner {
     // Keep the selected slot open in the existing queue. Arm once per
     // occupied tick, before display preparation, never on an empty poll.
     fn defer_burst(&mut self, now: Duration, platform: Platform, fps: u32, queued: bool) -> bool {
-        if !self.motion_spacing
+        if self.clock.due.is_some()
+            || !self.motion_spacing
             || platform != Platform::Switch
             || fps != 60
             || self.pacing != Pacing::LowLatency
@@ -412,7 +420,7 @@ impl Owner {
         age: Option<Duration>,
         bounded: bool,
     ) {
-        if !self.pacing.policy().software_wait() {
+        if self.clock.due.is_some() || !self.pacing.policy().software_wait() {
             return;
         }
         let step = if bounded && platform == Platform::Switch && self.pacing == Pacing::Balanced {
@@ -437,6 +445,16 @@ impl Owner {
     }
 
     fn draw_due(&mut self, now: Duration, platform: Platform, queued: bool) -> bool {
+        if platform == Platform::Switch && self.clock.due.is_some() {
+            if !self.clock.take(now, self.period, queued) {
+                return false;
+            }
+            self.next = self.clock.due.unwrap();
+            self.empty_slot = false;
+            self.reuse_after = self.next;
+            return self.queue.as_ref().is_none_or(|q| !q.frames.has_playout()
+                || q.frames.playout_due().is_some_and(|due| now >= due));
+        }
         if self.spacing_until.is_some_and(|due| now < due) {
             return false;
         }
@@ -559,6 +577,17 @@ impl Player {
     /// Configure the next queue without changing the saved profile depth.
     pub fn set_frame_tuning(&mut self, tuning: FrameTuning) {
         self.owner.tuning = tuning;
+    }
+
+    /// Sample the VI observer before pumping. None restores the normal timer.
+    pub fn set_display_clock(&mut self, age: Option<Duration>) -> (bool, u64, u64, u64) {
+        let owner = &mut self.owner;
+        owner.clock.update(owner.epoch.elapsed(), owner.period, age);
+        let c = &owner.clock;
+        if c.due.is_some() {
+            owner.spacing_until = None;
+        }
+        (c.due.is_some(), c.selected, c.late, c.losses)
     }
 
     pub fn set_adaptive_reserve(&mut self, enabled: bool) {

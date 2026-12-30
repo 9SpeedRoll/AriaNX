@@ -3719,3 +3719,23 @@ fn pan_steps_work_by_touch_and_repeat_while_held() {
         assert_eq!(r.menu.model.page(), Page::HorizontalPan);
     }
 }
+
+#[test]
+fn display_clock_is_session_only() {
+    for performance in [true, false] {
+        let mut s = Settings::default();
+        s.global.show_performance_tab = performance;
+        let mut r = Rig::new(s);
+        assert_eq!(r.menu.model.display_clock, None);
+        r.menu.offer_display_clock();
+        r.menu.clock_status((true, 37, 2, 1));
+        r.open();
+        r.menu.model.select_tab(if performance { Page::Performance } else { Page::Options });
+        assert!(r.menu.model.rows().iter().any(|row| row.action == Action::DisplayClock
+            && row.detail.contains("37 ticks")));
+        r.activate(Action::DisplayClock);
+        assert_eq!(r.menu.model.display_clock, Some(false));
+        r.activate(Action::DisplayClock);
+        assert_eq!(r.menu.model.display_clock, Some(true));
+    }
+}
