@@ -460,7 +460,7 @@ impl Video {
                     }
                     // The second decision verifies the first. Only a new
                     // episode has to wait for the other controller's cooldown.
-                    let cooling = delay.stats().skipped == 0
+                    let cooling = !delay.verifying()
                         && self
                             .auto_queue
                             .as_ref()

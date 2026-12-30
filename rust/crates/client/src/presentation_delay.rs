@@ -9,6 +9,8 @@ const RECHECK_US: u64 = 10_000_000;
 const EXPIRE_US: u64 = 16_000_000;
 mod watch;
 use watch::Watch;
+mod retry;
+use retry::Retry;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Stats {
@@ -165,12 +167,15 @@ enum Phase {
     Observing,
     Verify(u64),
     Passive(u64),
-    Done,
+    Cooling(u64),
 }
 
 // Fixed-size renderer history. Only the benchmark writer serializes it.
 #[derive(Clone, Copy, Default, serde::Serialize)]
 pub(crate) struct Evidence {
+    // The two watches describe the most recent episode only.
+    episode: u32,
+    retry_at_us: Option<u64>,
     opened_at_frame: Option<i32>,
     detected_frame: Option<i32>,
     first_skip: Option<(i32, u64)>,
@@ -192,6 +197,7 @@ pub(crate) struct PresentationDelay {
     period: u64,
     frames: u32,
     phase: Phase,
+    retry: Retry,
     stats: Stats,
     rotation: Rotation,
     calibration: Option<Calibration>,
@@ -216,6 +222,7 @@ impl PresentationDelay {
             period,
             frames: fps.max(1) as u32,
             phase: Phase::Observing,
+            retry: Retry::default(),
             stats: Stats::initial(period),
             evidence: Evidence::default(),
             rotation: Rotation::default(),
@@ -246,7 +253,11 @@ impl PresentationDelay {
     }
 
     pub(crate) fn tracking(&self) -> bool {
-        self.period != 0 && !matches!(self.phase, Phase::Done)
+        self.period != 0
+    }
+
+    pub(crate) fn verifying(&self) -> bool {
+        matches!(self.phase, Phase::Verify(_))
     }
 
     // The trace keeps its first detection even if a natural gap clears it.
@@ -261,16 +272,23 @@ impl PresentationDelay {
                     })
             }
             Phase::Verify(_) => true,
-            Phase::Done | Phase::Passive(_) => false,
+            Phase::Cooling(_) | Phase::Passive(_) => false,
         }
     }
 
     pub(crate) fn renderer_opened(&mut self) {
         self.clear_window();
         self.calibration = None;
-        self.phase = Phase::Observing;
+        // Reopening invalidates the measurements, not the stream's skip budget.
+        if !matches!(self.phase, Phase::Cooling(_)) {
+            self.phase = Phase::Observing;
+        }
+        self.retry.clear_healthy();
         self.stats = Stats::initial(self.period);
         self.evidence = Evidence::default();
+        if let Phase::Cooling(until) = self.phase {
+            self.evidence.retry_at_us = Some(until);
+        }
     }
 
     fn clear_window(&mut self) {
@@ -280,21 +298,23 @@ impl PresentationDelay {
         self.steady = 0;
     }
 
-    fn finish(&mut self, reason: &'static str) {
+    fn finish(&mut self, reason: &'static str, now: u64) {
         self.stats.reason = reason;
-        self.phase = Phase::Done;
+        let until = self.retry.after(now, reason);
+        self.evidence.retry_at_us = Some(until);
+        self.phase = Phase::Cooling(until);
+        self.clear_window();
+        self.calibration = None;
     }
 
     pub(crate) fn interrupt(&mut self) {
         if let Some(w) = self.active_watch() {
             w.result = "interrupted";
         }
-        if matches!(self.phase, Phase::Passive(_)) {
-            self.phase = Phase::Done;
-        }
-        if matches!(self.phase, Phase::Verify(_)) {
+        self.retry.clear_healthy();
+        if let Phase::Verify(start) | Phase::Passive(start) = self.phase {
             self.evidence.interrupted_after_frame = self.last.map(|x| x.0);
-            self.finish("interrupted");
+            self.finish("interrupted", self.last.map_or(start, |x| x.2));
         }
         if self.last.is_some() {
             self.clear_window();
@@ -326,11 +346,11 @@ impl PresentationDelay {
         // skip again. Still finish the measurement on the owner's clock.
         match self.phase {
             Phase::Passive(start) if presented_us.wrapping_sub(start) >= RECHECK_US => {
-                self.evidence.cooldown[1]
+                let result = self.evidence.cooldown[1]
                     .as_mut()
                     .unwrap()
                     .finish(presented_us, self.period / 2);
-                self.phase = Phase::Done;
+                self.finish(result, presented_us);
                 return;
             }
             Phase::Verify(start) if presented_us.wrapping_sub(start) > EXPIRE_US => {
@@ -338,8 +358,17 @@ impl PresentationDelay {
                     .as_mut()
                     .unwrap()
                     .finish(presented_us, self.period / 2);
-                self.finish("expired");
+                self.finish("expired", presented_us);
                 return;
+            }
+            Phase::Cooling(until) if selected_us >= until => {
+                self.clear_window();
+                self.calibration = None;
+                self.phase = Phase::Observing;
+                self.evidence.retry_at_us = None;
+                let skipped = self.stats.skipped;
+                self.stats = Stats::initial(self.period);
+                self.stats.skipped = skipped;
             }
             _ => {}
         }
@@ -391,7 +420,11 @@ impl PresentationDelay {
             w.observe(sample, half);
         }
         self.rotation.push(sample);
+        if matches!(self.phase, Phase::Cooling(_) | Phase::Observing) {
+            self.retry.observe(sample.at, sample.wait < self.period / 4);
+        }
         if !self.stats.detected
+            && matches!(self.phase, Phase::Observing)
             && self.rotation.recent(self.frames, shown.at)
             && self.rotation.elevated(self.period * 3 / 2)
         {
@@ -447,7 +480,7 @@ impl PresentationDelay {
             return false;
         }
         match self.phase {
-            Phase::Done | Phase::Passive(_) => return false,
+            Phase::Cooling(_) | Phase::Passive(_) => return false,
             Phase::Verify(first) => {
                 let since = selected_us.wrapping_sub(first);
                 if since > EXPIRE_US {
@@ -455,7 +488,7 @@ impl PresentationDelay {
                         .as_mut()
                         .unwrap()
                         .finish(selected_us, self.period / 2);
-                    self.finish("expired");
+                    self.finish("expired", selected_us);
                     return false;
                 }
                 if since < RECHECK_US {
@@ -486,15 +519,19 @@ impl PresentationDelay {
                 .unwrap()
                 .finish(selected_us, self.period / 2);
             if before.saturating_sub(after) < self.period / 2 {
-                self.finish("insufficient_gain");
-                return false;
-            }
-            if !self.rotation.elevated(self.period * 2 / 3) {
-                self.finish("no_sustained_delay");
+                self.finish("insufficient_gain", selected_us);
                 return false;
             }
             if result != "improved" {
-                self.finish(result);
+                self.finish(result, selected_us);
+                return false;
+            }
+            if !self.rotation.elevated(self.period * 2 / 3) {
+                self.finish("no_sustained_delay", selected_us);
+                return false;
+            }
+            if !self.retry.spend(selected_us) {
+                self.finish("rate_limited", selected_us);
                 return false;
             }
             self.stats.reason = "second_drain";
@@ -503,17 +540,32 @@ impl PresentationDelay {
             if !self.rotation.elevated(self.period * 3 / 2) {
                 return false;
             }
+            if !self.retry.spend(selected_us) {
+                self.finish("rate_limited", selected_us);
+                return false;
+            }
+            self.evidence = Evidence {
+                episode: self.evidence.episode.saturating_add(1),
+                opened_at_frame: self.evidence.opened_at_frame,
+                detected_frame: self.evidence.detected_frame,
+                cooldown_blocks: self.evidence.cooldown_blocks,
+                redraw_blocks: self.evidence.redraw_blocks,
+                #[cfg(any(test, feature = "switch-display-sweep"))]
+                reservation_trial: self.evidence.reservation_trial,
+                ..Evidence::default()
+            };
             self.stats.baseline_us = Some(self.rotation.median_age());
             self.evidence.first_skip = Some((frame, selected_us));
             self.phase = Phase::Verify(selected_us);
             self.stats.reason = "first_drain";
         }
-        self.evidence.cooldown[self.stats.skipped as usize] = Some(Watch::new(
+        let index = usize::from(matches!(self.phase, Phase::Passive(_)));
+        self.evidence.cooldown[index] = Some(Watch::new(
             selected_us,
             self.rotation.median_wait(),
             self.rotation.median_age(),
         ));
-        self.stats.skipped += 1;
+        self.stats.skipped = self.stats.skipped.saturating_add(1);
         self.clear_window();
         true
     }
@@ -606,14 +658,17 @@ mod tests {
             }
             assert_eq!(skip(&mut d, 679), expected == "second_drain");
             assert_eq!(d.stats().reason, expected);
-            assert_eq!(d.tracking(), expected == "second_drain");
+            assert_eq!(
+                matches!(d.phase, Phase::Passive(_)),
+                expected == "second_drain"
+            );
             assert!(!d.suppress_redraw());
             assert_eq!(d.stats().recent_us, Some(residual + age));
             for i in 680..2000 {
                 send(&mut d, i, 32_000, 15_000);
                 assert!(!skip(&mut d, i));
             }
-            assert!(!d.tracking());
+            assert!(matches!(d.phase, Phase::Cooling(_)));
             if expected == "second_drain" {
                 assert_eq!(d.outcomes(), [Some("improved"), Some("worse")]);
             }
@@ -660,7 +715,66 @@ mod tests {
         }
         assert_eq!(d.outcomes(), [Some("improved"), Some("rebounded")]);
         assert_eq!(d.stats().skipped, 2);
-        assert!(!d.tracking());
+        assert!(matches!(d.phase, Phase::Cooling(_)));
+    }
+
+    #[test]
+    fn rebound_rearms_only_on_new_evidence_and_can_verify_again() {
+        let mut d = severe();
+        assert!(skip(&mut d, 79));
+        for i in 80..679 {
+            send(&mut d, i, if i < 300 { 16_000 } else { 32_000 }, 15_000);
+        }
+        assert!(!skip(&mut d, 679));
+        assert_eq!(d.outcomes()[0], Some("rebounded"));
+        let until = 1_000_000 + 679 * d.period + 60_000_000;
+        assert_eq!(d.evidence.retry_at_us, Some(until));
+        for i in 679..4351 {
+            assert!(!skip(&mut d, i));
+            send(&mut d, i, 32_000, 15_000);
+            if i < 4339 {
+                assert!(!d.suppress_redraw());
+            }
+        }
+        assert!(d.suppress_redraw());
+        assert!(skip(&mut d, 4351));
+        assert!(d.verifying());
+        assert_eq!(d.evidence.episode, 2);
+        assert_eq!(d.outcomes(), [Some("watching"), None]);
+        for i in 4352..4951 {
+            send(&mut d, i, 16_000, 15_000);
+        }
+        assert!(skip(&mut d, 4951));
+        assert!(!d.verifying());
+        assert_eq!(d.stats.skipped, 3);
+        assert_eq!(d.outcomes(), [Some("improved"), Some("watching")]);
+        for i in 4952..=5551 {
+            send(&mut d, i, 32_000, 15_000);
+        }
+        assert_eq!(d.outcomes()[1], Some("worse"));
+        assert_eq!(
+            d.evidence.retry_at_us,
+            Some(1_001_000 + 5551 * d.period + 120_000_000)
+        );
+    }
+
+    #[test]
+    fn reopening_does_not_refund_the_six_skip_budget() {
+        let mut d = severe();
+        for i in 0..6 {
+            assert!(d.retry.spend(i * 20_000_000));
+        }
+        d.renderer_opened();
+        for i in 6600..6680 {
+            send(&mut d, i, 32_000, 15_000);
+        }
+        assert!(d.suppress_redraw());
+        assert!(!skip(&mut d, 6680));
+        assert_eq!(d.stats.reason, "rate_limited");
+        assert_eq!(d.evidence.retry_at_us, Some(600_000_000));
+        d.renderer_opened();
+        assert!(!d.suppress_redraw());
+        assert_eq!(d.evidence.retry_at_us, Some(600_000_000));
     }
 
     #[test]
@@ -711,7 +825,7 @@ mod tests {
         d.interrupt();
         assert_eq!(d.stats().reason, "interrupted");
         assert_eq!(d.outcomes(), [Some("interrupted"), None]);
-        assert!(!d.tracking() && !d.suppress_redraw());
+        assert!(matches!(d.phase, Phase::Cooling(_)) && !d.suppress_redraw());
         assert_eq!(d.stats().skipped, 1);
         d.renderer_opened();
         assert!(!d.stats().detected && !d.suppress_redraw());
