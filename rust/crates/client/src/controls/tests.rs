@@ -2019,6 +2019,27 @@ fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
     assert_eq!(data["fresh"]["hitches"], 1);
     assert_eq!(data["fresh"]["menu_frames"], 1);
     assert_eq!(data["fresh"]["gap_ms_max"], 30.);
+    // The summary reads the same frames, so the stall is not averaged out.
+    let gap = report.summary.present_interval_ms;
+    assert_eq!(gap.max, 30.);
+    assert_eq!(data["present_interval_source"], "fresh frames");
+    for (key, value) in [
+        ("mean", gap.mean),
+        ("median", gap.median),
+        ("p95", gap.p95),
+        ("p99", gap.p99),
+    ] {
+        assert_eq!(data["fresh"][format!("gap_ms_{key}")], value);
+    }
+    // A freeze of a quarter second or more used to be left out.
+    let mut frozen = trace::Trace::start(&r.menu.capture, PacingPreset::Extreme, 0, 4, 0, None);
+    let sampled = samples.summarize().present_interval_ms;
+    assert_eq!(frozen.summarize(&samples).present_interval_ms, sampled);
+    for us in [0, 16_667, 3_258_667] {
+        frozen.presented.push([1, 0, 0, 0, us, 0, 0, 0, 0]);
+    }
+    let gap = frozen.summarize(&samples).present_interval_ms;
+    assert_eq!((gap.min, gap.max), (16.667, 3242.));
 }
 
 #[test]
@@ -2858,6 +2879,10 @@ fn drain_test_exports_paired_trials_and_restores_after_cancel_or_completion() {
         assert_eq!(graphics.last().unwrap()[12], 1);
         assert_eq!(rows.iter().any(|p| p[0] == marker["frame"]), !skipped);
         assert_eq!(run["fresh"]["hitches"], u64::from(skipped));
+        assert_eq!(
+            run["report"]["stats"]["present_interval_ms"]["max"],
+            run["fresh"]["gap_ms_max"]
+        );
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

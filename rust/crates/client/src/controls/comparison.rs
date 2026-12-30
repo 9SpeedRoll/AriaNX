@@ -1010,7 +1010,7 @@ fn save(home: &Path, runs: Vec<Run>, route: Option<String>) -> Result<()> {
     runs[0].trace.write_header(&mut file, route.as_deref())?;
     file.write_all(br#","runs":["#)?;
     for (i, mut run) in runs.into_iter().enumerate() {
-        run.report.summary = run.samples.snapshot();
+        run.report.summary = run.trace.complete(run.samples.snapshot());
         if i != 0 {
             file.write_all(b",")?;
         }

@@ -228,8 +228,30 @@ impl Trace {
         self.network.drain(true);
     }
 
+    /// Milliseconds between consecutive fresh frames, freezes included.
+    fn gaps(&self) -> bench::Distribution {
+        bench::Distribution::summarize(
+            self.presented
+                .windows(2)
+                .map(|p| (p[1][4] - p[0][4]) as f64 / 1000.),
+        )
+    }
+
     pub fn summarize(&self, samples: &bench::Accumulator) -> bench::Summary {
-        let mut summary = samples.summarize();
+        self.complete(samples.summarize())
+    }
+
+    /// Replace sampled values that the recorded frames measure exactly.
+    pub fn complete(&self, mut summary: bench::Summary) -> bench::Summary {
+        // The 250 ms samples hold a smoothed interval and leave out gaps of
+        // 250 ms or more, which hid freezes. Use every recorded frame instead.
+        // Playback already stores these timestamps, so this adds no sampling.
+        // A manual run records `MANUAL_ROWS` frames, about 4.5 minutes at
+        // 60 fps. Later ones count only in `presented_dropped_rows`.
+        // Clients without a frame trace keep the sampled values.
+        if self.presented.len() > 1 {
+            summary.present_interval_ms = self.gaps();
+        }
         // A short-lived change may fall between two 250 ms samples.
         if self.mixed {
             if let Some(cadence) = &mut summary.cadence {
@@ -313,11 +335,7 @@ impl Trace {
             .filter(|_| !self.mixed)
             .map_or("Mixed or unknown", |(p, _)| p.label());
         let frames = &self.presented;
-        let gap = bench::Distribution::summarize(
-            frames
-                .windows(2)
-                .map(|p| (p[1][4] - p[0][4]) as f64 / 1000.),
-        );
+        let gap = self.gaps();
         let pipeline = bench::Distribution::summarize(
             frames
                 .iter()
@@ -336,6 +354,7 @@ impl Trace {
             "pipeline_ms_p99": pipeline.p99,
             "gap_ms_mean": gap.mean,
             "gap_ms_median": gap.median,
+            "gap_ms_p95": gap.p95,
             "gap_ms_p99": gap.p99,
             "gap_ms_max": gap.max,
             "gaps_over_25ms": frames.windows(2).filter(|p| p[1][4] - p[0][4] > 25_000).count(),
@@ -348,6 +367,8 @@ impl Trace {
             serde_json::json!({
                 "preset": preset,
                 "fresh": stats,
+                // Tells these files from older ones with sampled intervals.
+                "present_interval_source": if frames.len() > 1 { "fresh frames" } else { "samples" },
                 "elapsed_ms": self.elapsed_ms,
                 "mode_dropped_rows": self.modes_dropped,
                 "decoded_dropped_rows": self.decoded.dropped,
