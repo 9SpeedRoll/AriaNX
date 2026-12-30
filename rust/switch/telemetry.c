@@ -40,6 +40,7 @@ void ar_stream_cpu_ticks(uint64_t *values, uint32_t main_thread, uint32_t tunnel
 typedef struct {
     uint32_t mode, battery, charging_enabled, cpu_hz, gpu_hz, memory_hz, link, signal;
     uint32_t charger_type, charging;
+    int32_t wifi_rssi_dbm; // Zero when unavailable. Never derive dBm from bars.
 } ArtemisDevice;
 
 typedef struct {
@@ -47,7 +48,7 @@ typedef struct {
     int32_t video_frames, audio_ms;
 } ArtemisNetwork;
 
-_Static_assert(sizeof(ArtemisDevice) == 40, "device telemetry ABI");
+_Static_assert(sizeof(ArtemisDevice) == 44, "device telemetry ABI");
 _Static_assert(sizeof(ArtemisNetwork) == 20, "stream telemetry ABI");
 
 // Only called by the connected stream owner, before LiStopConnection.
@@ -124,6 +125,16 @@ void artemis_device_stats(ArtemisDevice *out) {
             if (type == NifmInternetConnectionType_WiFi) {
                 out->link = 1;
                 out->signal = signal;
+                // wlan:inf was removed in 15.0.0. Only the device sampler
+                // queries it, never the frame or HUD rendering loops.
+                if (hosversionBefore(15, 0, 0) && R_SUCCEEDED(wlaninfInitialize())) {
+                    WlanInfState state;
+                    s32 dbm;
+                    if (R_SUCCEEDED(wlaninfGetState(&state)) && state == WlanInfState_Connected &&
+                        R_SUCCEEDED(wlaninfGetRSSI(&dbm)))
+                        out->wifi_rssi_dbm = dbm;
+                    wlaninfExit();
+                }
             } else if (type == NifmInternetConnectionType_Ethernet) {
                 out->link = 2;
             }

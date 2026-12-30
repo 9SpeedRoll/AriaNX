@@ -130,8 +130,20 @@ fn paired_files_replace_cleanly_and_failed_csv_restores_previous_json() {
         csv_header() + &r.to_csv_row()
     );
     r.host = "Replaced".into();
+    r.runtime.wifi = Some(artemis_benchmark::WifiSignal {
+        bars: 2,
+        rssi_dbm: Some(-63),
+    });
     assert_eq!(r.save_in(&base).unwrap(), paths);
+    let saved = fs::read_to_string(&paths.csv).unwrap();
+    assert!(saved
+        .lines()
+        .next()
+        .unwrap()
+        .ends_with(",wifi_signal_bars,wifi_rssi_dbm"));
+    assert!(saved.ends_with(",2,-63\n"));
     let previous = fs::read_to_string(&paths.json).unwrap();
+    assert!(previous.contains(r#""wifi_rssi_dbm": -63"#));
     assert_eq!(previous, r.to_json());
     fs::remove_file(&paths.csv).unwrap();
     fs::create_dir(&paths.csv).unwrap();

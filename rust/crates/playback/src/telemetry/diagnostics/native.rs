@@ -15,6 +15,7 @@ struct Device {
     signal: u32,
     charger_type: u32,
     charging: u32,
+    wifi_rssi_dbm: i32,
 }
 
 #[repr(C)]
@@ -27,7 +28,7 @@ struct Network {
     audio_ms: i32,
 }
 
-const _: () = assert!(core::mem::size_of::<Device>() == 40);
+const _: () = assert!(core::mem::size_of::<Device>() == 44);
 const _: () = assert!(core::mem::size_of::<Network>() == 20);
 
 impl From<Device> for DeviceReadings {
@@ -54,6 +55,9 @@ impl From<Device> for DeviceReadings {
             cpu_clock_hz: raw.cpu_hz,
             gpu_clock_hz: raw.gpu_hz,
             memory_clock_hz: raw.memory_hz,
+            wifi_rssi_dbm: i8::try_from(raw.wifi_rssi_dbm)
+                .ok()
+                .filter(|dbm| raw.link == 1 && (-126..=-1).contains(dbm)),
             link: match raw.link {
                 1 => Link::Wifi(raw.signal.min(3) as u8),
                 2 => Link::Ethernet,
@@ -114,6 +118,25 @@ pub use switch::capture_device;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rssi_requires_wifi_and_a_valid_signed_reading() {
+        for (link, dbm, expected) in [
+            (1, -63, Some(-63)),
+            (1, 0, None),
+            (1, -127, None),
+            (1, 193, None),
+            (2, -63, None),
+            (0, -63, None),
+        ] {
+            let sample = DeviceReadings::from(Device {
+                link,
+                wifi_rssi_dbm: dbm,
+                ..Device::default()
+            });
+            assert_eq!(sample.wifi_rssi_dbm, expected);
+        }
+    }
+
     #[test]
     fn stale_charging_flag_cannot_override_disabled_or_unknown_charging() {
         for charging_enabled in [0, u32::MAX] {

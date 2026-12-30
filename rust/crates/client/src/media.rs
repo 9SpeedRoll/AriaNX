@@ -2331,7 +2331,8 @@ pub fn play(
                 unsafe {
                     ariaTakeVideoCounts(batch.as_mut_ptr());
                 }
-                menu.capture_link(video.hud.link(now, batch));
+                let wifi = metrics.device.filter(|_| !usb_route).and_then(|d| d.wifi());
+                menu.capture_link(video.hud.link(now, batch), wifi);
                 if batch[0] > 0 {
                     last_udp = Some(now);
                 }
@@ -2352,6 +2353,7 @@ pub fn play(
                     }
                 }
                 let mut runtime = metrics.runtime();
+                runtime.wifi = wifi;
                 runtime.operation_mode = match output {
                     Mode::Handheld => OperationMode::Handheld,
                     Mode::Docked => OperationMode::Docked,

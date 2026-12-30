@@ -565,8 +565,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             bench::Link::Wifi(_) => "Wi-Fi signal",
             _ => "Network",
         };
+        let signal = match (link, runtime.wifi.and_then(|w| w.rssi_dbm)) {
+            (bench::Link::Wifi(_), Some(dbm)) => format!("{dbm} dBm"),
+            _ => link.label(),
+        };
         self.model.platform = vec![
-            (connection.into(), link.label()),
+            (connection.into(), signal),
             ("Operation mode".into(), mode.into()),
             (
                 "CPU".into(),

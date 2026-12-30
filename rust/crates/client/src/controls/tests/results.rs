@@ -280,14 +280,25 @@ fn current_results_use_the_recorded_packet_counts_and_ping() {
         trace.network.rows.push(row);
     }
     let room = trace.link.capacity();
-    for link in &run.links {
-        r.menu.capture_link(*link);
+    for (i, link) in run.links.iter().enumerate() {
+        let wifi = (i < 2).then_some(bench::WifiSignal {
+            bars: 2,
+            rssi_dbm: (i == 0).then_some(-63),
+        });
+        r.menu.capture_link(*link, wifi);
     }
     r.now = start + 8000;
     r.activate(Action::StopBenchmark);
     r.wait_job();
-    let (trace, _) = r.menu.capture.frozen.as_ref().unwrap();
+    let (trace, report) = r.menu.capture.frozen.as_ref().unwrap();
     assert_eq!(trace.link, run.links);
+    let mut bytes = br#"{"test":true"#.to_vec();
+    trace.write_run(&mut bytes, report).unwrap();
+    bytes.push(b'}');
+    let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(data["wifi_samples"], serde_json::json!([
+        [run.links[0].at_us, 2, -63], [run.links[1].at_us, 2, null]
+    ]));
     assert_eq!(trace.link.capacity(), room, "no growth while recording");
     r.activate(Action::ViewBenchmark);
     r.wait_job();

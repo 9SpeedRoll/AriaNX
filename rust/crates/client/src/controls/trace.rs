@@ -159,6 +159,7 @@ pub(super) struct Trace {
     )>,
     /// One per telemetry tick, to tell the causes of a late picture apart.
     pub link: Vec<bench::LinkSample>,
+    wifi: Vec<(i64, u8, Option<i8>)>,
     link_dropped: u64,
     auto_omissions: Vec<[i64; 2]>,
     omissions_dropped: u64,
@@ -232,6 +233,7 @@ impl Trace {
             }),
             // Four samples/s fit down to 32 fps.
             link: reserved(frames.div_ceil(8)),
+            wifi: reserved(frames.div_ceil(8)),
             manual_interventions: reserved(if frames > 0 { 128 } else { 0 }),
             auto_omissions: reserved(if frames > 0 { 32 } else { 0 }),
             gpu: if drain.is_some() {
@@ -371,9 +373,11 @@ impl Trace {
             "presented_columns": PRESENTED_COLUMNS,
             "graphics_columns": GRAPHICS_COLUMNS,
             "link_columns": bench::LINK_COLUMNS,
+            "wifi_columns": ["sampled_us", "signal_bars", "rssi_dbm"],
             "manual_intervention_columns": ["action", "frame", "at_us"],
             "auto_omission_columns": ["frame", "selected_us"],
             "timing": {
+                "wifi": "cached device reading at link tick, bars 0-3, null RSSI when unavailable",
                 "presented_us": "playback clock after Present returns, scanout unobserved",
                 "assembled_us": "presented uses decoded.submitted_us on the playback clock for matched IDs",
                 "transport_clock": "network_frames and decoded.receive_us/enqueue_us",
@@ -515,6 +519,8 @@ impl Trace {
         }
         file.write_all(br#","network_frames":"#)?;
         serde_json::to_writer(&mut *file, &self.network.rows)?;
+        file.write_all(br#","wifi_samples":"#)?;
+        serde_json::to_writer(&mut *file, &self.wifi)?;
         file.write_all(br#","link_samples":"#)?;
         let rows: Vec<_> = self.link.iter().map(|s| s.row()).collect();
         serde_json::to_writer(file, &rows)?;
@@ -996,9 +1002,16 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
 
     /// Uses the counters and ping the HUD already read on this tick.
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn capture_link(&mut self, sample: bench::LinkSample) {
+    pub(crate) fn capture_link(
+        &mut self,
+        sample: bench::LinkSample,
+        wifi: Option<bench::WifiSignal>,
+    ) {
         if let Some(trace) = self.active_trace() {
             if trace.link.len() < trace.link.capacity() {
+                if let Some(wifi) = wifi.filter(|_| trace.wifi.len() < trace.wifi.capacity()) {
+                    trace.wifi.push((sample.at_us, wifi.bars, wifi.rssi_dbm));
+                }
                 trace.link.push(sample);
             } else {
                 trace.link_dropped += 1;

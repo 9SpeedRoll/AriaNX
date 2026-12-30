@@ -6,7 +6,7 @@ use graph::{GAPS_Y, GPU_H, GPU_Y, HEIGHT, LEFT, PIPE_Y, WELL};
 
 pub(super) struct Reading {
     pub(super) ready: bool,
-    signal: Option<f32>,
+    signal: Option<artemis_benchmark::WifiSignal>,
 }
 
 // Wide enough for every verdict title, clear of the longest stream label.
@@ -41,11 +41,7 @@ impl Hud {
     pub(super) fn record_reading(&mut self, elapsed: u64) {
         let m = &self.sample;
         let ready = elapsed > 0 && m.snapshot.pipeline.first_present.is_some();
-        let signal = m
-            .device
-            .map(|d| d.link)
-            .filter(|link| !self.usb_route && matches!(link, Link::Wifi(_)))
-            .map(Link::signal);
+        let signal = m.device.filter(|_| !self.usb_route).and_then(|d| d.wifi());
         if self.history.len() == POINTS {
             self.history.pop_front();
         }
@@ -405,8 +401,10 @@ impl Hud {
         }
         let link = m.device.map_or(Link::Unknown, |dev| dev.link);
         if !self.usb_route && matches!(link, Link::Wifi(_)) {
-            l.draw_line(f, [1070, 623, 95, 20], "Wi-Fi signal", 15, MUTED, false);
-            l.draw_line(f, [1166, 623, 50, 20], &link.label(), 15, WHITE, true);
+            let signal = m.device.and_then(|d| d.wifi_rssi_dbm);
+            let value = signal.map_or_else(|| link.label(), |dbm| format!("{dbm} dBm"));
+            l.draw_line(f, [1070, 623, 65, 20], "Wi-Fi", 15, MUTED, false);
+            l.draw_line(f, [1135, 623, 81, 20], &value, 15, WHITE, true);
             let bounds = [1070, 648, 146, 30];
             f.fill_rect(bounds, WELL);
             graph::strip(
@@ -414,7 +412,15 @@ impl Hud {
                 bounds,
                 1.,
                 Self::STAGES[2].1,
-                self.history.iter().map(|p| p.signal),
+                // Keep one scale across the strip. Missing RSSI leaves a gap.
+                self.history.iter().map(|p| {
+                    let wifi = p.signal?;
+                    if signal.is_some() {
+                        Some(((f32::from(wifi.rssi_dbm?) + 90.) / 60.).clamp(0., 1.))
+                    } else {
+                        Some(Link::Wifi(wifi.bars).signal())
+                    }
+                }),
             );
         } else {
             let kind = if self.usb_route {

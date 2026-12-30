@@ -362,6 +362,7 @@ fn performance_dashboard_previews() {
                 gpu_clock_hz: if docked { 768_000_000 } else { 460_800_000 },
                 memory_clock_hz: if docked { 1_600_000_000 } else { 1_331_200_000 },
                 link: bench::Link::Wifi(3),
+                wifi_rssi_dbm: Some(-63),
                 ..Default::default()
             }),
             host_latency_ms: Some(3.2),
@@ -412,6 +413,8 @@ fn performance_dashboard_previews() {
                     m.decoded = n - 1 - if (795..840).contains(&slot) { 3 } else { 0 };
                     m.device.as_mut().unwrap().link =
                         bench::Link::Wifi(if (660..720).contains(&slot) { 2 } else { 3 });
+                    m.device.as_mut().unwrap().wifi_rssi_dbm =
+                        Some(if (660..720).contains(&slot) { -78 } else { -63 });
                     m.presented = m.decoded;
                     m.missing_frames = lost;
                     m.bytes = (n - 1) * 24_700;
@@ -539,6 +542,7 @@ fn performance_dashboard_previews() {
             }
             if i != 0 {
                 m.sampled_at += Duration::from_millis(250);
+                m.device.as_mut().unwrap().wifi_rssi_dbm = None;
                 m.device.as_mut().unwrap().link = if name == "ethernet" {
                     bench::Link::Ethernet
                 } else {
@@ -743,6 +747,7 @@ fn hitch_cause_previews() {
                 device: Some(DeviceReadings {
                     battery_percent: Some(84),
                     link: bench::Link::Wifi(3),
+                    wifi_rssi_dbm: Some(-63),
                     ..Default::default()
                 }),
                 host_latency_ms: Some(3.2),

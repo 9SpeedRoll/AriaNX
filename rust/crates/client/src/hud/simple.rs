@@ -340,7 +340,9 @@ impl Hud {
         f.fill_rect([596, 514, 620, 1], RULE);
         let link = self.sample.device.map_or(Link::Unknown, |d| d.link);
         let mut connection = if self.usb_route {
-            "Aria Link USB"
+            "Aria Link USB".to_owned()
+        } else if let Some(dbm) = self.sample.device.and_then(|d| d.wifi()?.rssi_dbm) {
+            format!("Wi-Fi, {dbm} dBm")
         } else {
             match link {
                 Link::Wifi(0 | 1) => "Wi-Fi, weak signal",
@@ -349,8 +351,8 @@ impl Hud {
                 Link::Ethernet => "Ethernet",
                 Link::Unknown => "–",
             }
-        }
-        .to_owned();
+            .to_owned()
+        };
         if let Some(path) = self.tailscale {
             connection.push_str(match path {
                 Tailscale::Direct => " · Tailscale direct",
