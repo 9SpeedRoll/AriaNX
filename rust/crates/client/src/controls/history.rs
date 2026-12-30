@@ -63,7 +63,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             return;
         };
         if self.worker.is_some() || self.comparison.is_some() {
-            self.view.notice("Another operation is in progress");
+            self.view.notice("Another task is running");
             return;
         }
         let current = self.model.results.as_ref().map(|p| p.stamp);
@@ -123,7 +123,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 };
                 self.worker = Some((job, handle));
             }
-            Err(_) => self.view.notice("Could not start history reader"),
+            Err(_) => self.view.notice("Could not read benchmark files"),
         }
     }
 }

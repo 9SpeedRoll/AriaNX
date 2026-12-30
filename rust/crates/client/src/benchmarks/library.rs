@@ -477,11 +477,11 @@ pub(crate) fn open(dir: &Path, entry: &Entry) -> io::Result<ResultPage> {
             let mut page = results::single(&report, &Frames::default(), id.stamp, kind)
                 .ok_or(ErrorKind::InvalidData)?;
             page.facts.missing = Some(if entry.json.is_none() {
-                "The main file is missing. These averages come from the CSV summary."
+                "JSON missing, CSV averages only"
             } else if failure == ErrorKind::FileTooLarge {
-                "The main file is too large to read. These averages come from the CSV summary."
+                "JSON too large, CSV averages only"
             } else {
-                "The main file is damaged. These averages come from the CSV summary."
+                "JSON damaged, CSV averages only"
             });
             page
         }

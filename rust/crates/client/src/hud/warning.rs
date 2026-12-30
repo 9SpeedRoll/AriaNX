@@ -48,7 +48,7 @@ impl Banner {
         if !self.visible() {
             return;
         }
-        let detail = format!("Try a bitrate below {} Mbps", f64::from(kbps) / 1000.);
+        let detail = format!("Try below {} Mbps", f64::from(kbps) / 1000.);
         draw_notice(
             frame,
             labels,

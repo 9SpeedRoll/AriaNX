@@ -1815,7 +1815,7 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     r.wait_job();
     let result = r.menu.model.results.as_ref().unwrap();
     assert!(result.kind == artemis_overlay::ResultKind::Current);
-    assert!(result.notes[0].contains("Short sample"));
+    assert!(result.notes[0].contains("Short run"));
     assert_eq!(result.columns[1][0], "Queue wait");
     r.activate(Action::Results);
     r.activate(Action::SaveBenchmark);

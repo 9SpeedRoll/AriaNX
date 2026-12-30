@@ -54,7 +54,7 @@ pub(crate) struct Spacing {
 impl Spacing {
     fn label(self) -> Option<&'static str> {
         Some(match (self.start?, self.changed?) {
-            (_, true) => "Changed during the run",
+            (_, true) => "Changed mid-run",
             (true, false) => "On",
             (false, false) => "Off",
         })
@@ -343,10 +343,7 @@ impl Saved {
                 r.preset.0,
                 r.report.stats["captured_at"].as_str()?.replace('T', " ")
             );
-            detail.notes[1] = format!(
-                "{}   ·   {:.1} fresh FPS   ·   {:.1} ms p99 frame time",
-                r.preset.0, shown, f.gap_ms_p99
-            );
+            detail.notes[1] = format!("{shown:.1} FPS   ·   p99 interval {:.1} ms", f.gap_ms_p99);
             details.push(detail.into());
             let hits = f
                 .hitches
@@ -382,10 +379,7 @@ impl Saved {
             stats.app
         );
         let takeaway = match (best, smooth) {
-            (Some((_, fast)), Some((_, steady))) if fast == steady => {
-                format!("{fast} had both the lowest delay and fewest hitches.")
-            }
-            (Some((ms, _)), Some((_, steady))) => {
+            (Some((ms, fast)), Some((_, steady))) if fast != steady => {
                 let delay = self
                     .runs
                     .iter()
@@ -393,24 +387,20 @@ impl Saved {
                     .unwrap()
                     .fresh
                     .pipeline_ms_mean;
-                format!(
-                    "{steady} costs {:.1} ms more than the fastest mode.",
-                    delay - ms
-                )
+                format!("{steady} adds {:.1} ms over {fast}", delay - ms)
             }
-            _ => "Repeat in a similar scene for a fuller comparison.".into(),
+            // The lines above already say it.
+            _ => String::new(),
         };
         let notes = [
-            best.map_or("No valid delay samples".into(), |(ms, name)| {
+            best.map_or("No delay samples".into(), |(ms, name)| {
                 format!("Lowest delay   {name}  ({ms:.1} ms)")
             }),
-            smooth.map_or("Hitch count unavailable".into(), |((n, _), name)| {
-                format!("Fewest hitches   {name}  ({n} intervals over {cutoff:.1} ms)")
+            smooth.map_or("No hitch count".into(), |((n, _), name)| {
+                format!("Fewest hitches   {name}  ({n} over {cutoff:.1} ms)")
             }),
             takeaway,
-            route.map_or("Route not recorded".into(), |s| {
-                format!("Route sample   {s}")
-            }),
+            route.map_or_else(String::new, |s| format!("Route: {s}")),
         ];
         Some(ResultPage {
             facts: ResultFacts {
@@ -502,25 +492,25 @@ pub(crate) fn single(
     let rate =
         |key: &str| number(&s[key]["mean"]).map_or_else(|| "-".into(), |v| format!("{v:.1}"));
     let conclusion = if samples < 8 || duration < 2. {
-        "Short sample. Record longer for a useful comparison."
+        "Short run, record longer to compare"
     } else if fps <= 0. {
-        "No fresh output measured."
+        "No new frames"
     } else if lost >= 0.5 {
-        "Network drops recorded. Repeat on a stable connection."
+        "Network drops, repeat on a stable connection"
     } else if s["queue_wait_ms"]["mean"]
         .as_f64()
         .is_some_and(|q| q > 1000. / target.clamp(1., 60.))
     {
-        "Over one frame in the queue. Try a faster preset."
+        "Over one frame queued, try a faster preset"
     } else if fps < target.min(60.) * 0.97 {
-        "Below target. Compare received and decoded FPS."
+        "Below target FPS"
     } else {
-        "Near target on average. Compare modes to check hitches."
+        "Near target FPS"
     };
     let notes = [
         conclusion.to_owned(),
         format!(
-            "Sampled rates   Received {}   Decoded {}   Shown {sampled:.1} FPS",
+            "Sampled FPS   Received {}   Decoded {}   Shown {sampled:.1}",
             rate("received_fps"),
             rate("decoded_fps")
         ),

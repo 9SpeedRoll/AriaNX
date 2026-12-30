@@ -409,7 +409,7 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
 /// thread, and none of this exists while a stream runs.
 pub(crate) fn benchmarks(ui: &mut Console, window: &mut Window) -> Result<bool> {
     use crate::benchmarks::page::{Browser, Request};
-    const UNAVAILABLE: &str = "Benchmarks need the graphical menu. Restart the app to open them.";
+    const UNAVAILABLE: &str = "Restart the app to open Benchmarks";
     if window.0.is_none() {
         return Err(UNAVAILABLE.into());
     }

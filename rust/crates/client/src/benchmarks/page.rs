@@ -156,7 +156,7 @@ impl Browser {
             .spawn(work)
         {
             Ok(job) => self.job = Some(job),
-            Err(_) => self.message = "Could not start the file reader. Try again.".into(),
+            Err(_) => self.message = "Could not read file, try again".into(),
         }
     }
 
@@ -198,9 +198,9 @@ impl Browser {
                 self.rebuild_filters();
                 if let Err(e) = listing.index {
                     self.message = if e.kind() == io::ErrorKind::Unsupported {
-                        "A newer version saved these names and tags, so they are not shown."
+                        "Names and tags need a newer app version"
                     } else {
-                        "Names and tags could not be read. The recordings are safe."
+                        "Names and tags unreadable, recordings are safe"
                     }
                     .into();
                 }
@@ -217,18 +217,16 @@ impl Browser {
             }
             Ok(Loaded::Run(_, Err(e))) => {
                 self.message = match e.kind() {
-                    io::ErrorKind::NotFound => {
-                        "The file is missing. You can remove this run from the list."
-                    }
-                    io::ErrorKind::FileTooLarge => "This file is too large to open.",
-                    _ => "This file is damaged and has no usable results. You can delete it.",
+                    io::ErrorKind::NotFound => "File missing, delete the run to clear it",
+                    io::ErrorKind::FileTooLarge => "File too large to open",
+                    _ => "File damaged, no usable results",
                 }
                 .into();
             }
             Ok(Loaded::List(Err(_))) => {
-                self.message = "Could not read the benchmarks folder.".into();
+                self.message = "Could not read benchmarks folder".into();
             }
-            Err(_) => self.message = "The file reader stopped. Try again.".into(),
+            Err(_) => self.message = "Could not read file, try again".into(),
         }
         true
     }
@@ -313,14 +311,14 @@ impl Browser {
             .collect();
         if rows.is_empty() {
             let (label, help) = if self.job.is_some() && self.reading.is_none() {
-                ("Reading saved runs…", "")
+                ("Loading runs…", "")
             } else if self.runs.is_empty() {
                 (
                     "No saved runs yet",
-                    "Open the stream menu, then Performance > Test my stream.",
+                    "Stream menu > Performance > Test my stream",
                 )
             } else {
-                ("No runs match this filter", "")
+                ("No matching runs", "")
             };
             rows.push(Row {
                 label: label.into(),
@@ -397,7 +395,7 @@ impl Browser {
         if confirm {
             page.confirmation = Some(Confirmation {
                 message: format!(
-                    "Delete “{}”?\nRecorded {}.\nIts files cannot be recovered.",
+                    "Delete “{}”?\nRecorded {}\nThis cannot be undone",
                     title(run),
                     date(run.id)
                 ),
@@ -459,13 +457,12 @@ impl Browser {
                 self.message = "Saved".into();
             }
             Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-                self.message =
-                    "A newer version saved the names and tags. Update to edit them.".into()
+                self.message = "Update the app to edit names and tags".into()
             }
             Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
-                self.message = "Too many names and tags are saved. Remove some first.".into()
+                self.message = "Too many names and tags, remove some first".into()
             }
-            Err(_) => self.message = "Could not save. Check the free space on the SD card.".into(),
+            Err(_) => self.message = "Could not save, check SD card space".into(),
         }
     }
 
@@ -566,20 +563,20 @@ impl Browser {
                     1 => {
                         self.edit = Some(Edit::Name);
                         return Some(Request::Keyboard {
-                            title: "Name this run (blank removes the name)".into(),
+                            title: "Run name (blank removes it)".into(),
                             initial: run.label.name,
                         });
                     }
                     2 => {
                         self.edit = Some(Edit::Tags);
                         return Some(Request::Keyboard {
-                            title: "Tags, separated by commas".into(),
+                            title: "Tags (comma-separated)".into(),
                             initial: run.label.tags.join(", "),
                         });
                     }
                     // The card may refuse to delete an open file.
                     3 if self.reading == Some(id) => {
-                        self.message = "Still closing this file. Try again in a moment.".into();
+                        self.message = "File still closing, try again".into();
                     }
                     3 => {
                         if let View::Run { confirm, .. } = &mut self.view {
@@ -599,7 +596,7 @@ impl Browser {
             if let View::Run { confirm, .. } = &mut self.view {
                 *confirm = false;
             }
-            self.message = "Could not delete every file of this run. Try again.".into();
+            self.message = "Some files were not deleted, try again".into();
             return;
         }
         self.runs.retain(|r| r.id != id);

@@ -18,7 +18,6 @@ pub(crate) struct Ink {
     /// Decode, wait and hand-off. Checked for color-blind separation and
     /// contrast on every surface below. The last one also marks the total.
     stages: [Color; 3],
-    alert: Color,
     /// Hitches, in the colors of the live graphs or darker ones to match.
     cause: fn(Cause) -> Color,
     /// Text inside the last stage's color.
@@ -42,7 +41,6 @@ impl Ink {
         muted: [0; 4],
         rule: [0; 4],
         stages: [[25, 158, 112, 255], [217, 89, 38, 255], [57, 135, 229, 255]],
-        alert: [235, 98, 99, 255],
         cause: hitches::color,
         on_series: [12, 12, 20, 255],
     };
@@ -50,7 +48,6 @@ impl Ink {
     const LIGHT: Self = Self {
         well: [255, 255, 255, 255],
         stages: [[15, 138, 95, 255], [196, 80, 31, 255], [42, 120, 214, 255]],
-        alert: [200, 40, 48, 255],
         cause: hitches::dark_color,
         on_series: [255; 4],
         ..Self::DARK
@@ -178,17 +175,17 @@ fn mix(a: Color, b: Color, share: f32) -> Color {
 
 /// The desktop client shares the in-stream panel.
 const DEVICE: &str = if cfg!(any(test, target_os = "horizon")) {
-    "This Switch"
+    "Switch"
 } else {
-    "This device"
+    "Client"
 };
 const TITLE: &str = if cfg!(any(test, target_os = "horizon")) {
-    "Time on this Switch"
+    "Switch processing"
 } else {
-    "Time on this device"
+    "Client processing"
 };
 const GUTTER: i32 = 62;
-const STAGES: [&str; 3] = ["Decode", "Wait", "Hand to display"];
+const STAGES: [&str; 3] = ["Decode", "Pacing wait", "Display handoff"];
 
 impl<'a> Sheet<'a> {
     fn new(
@@ -301,9 +298,9 @@ impl<'a> Sheet<'a> {
     }
 
     /// The path of a picture, with only the recorded part filled in.
-    fn scope(&mut self, value: Option<&str>) {
-        let names = ["Controller", "PC", "Network", DEVICE, "Screen"];
-        let share = [18, 15, 18, 31, 18];
+    fn scope(&mut self) {
+        let names = ["Controller", "Host", "Network", DEVICE, "Screen"];
+        let share = [20, 15, 20, 27, 18];
         let mut before = 0;
         for (i, (name, part)) in names.into_iter().zip(share).enumerate() {
             let x = self.w * before / 100;
@@ -313,50 +310,58 @@ impl<'a> Sheet<'a> {
             let (fill, ink) = if measured {
                 (self.ink.stages[2], self.ink.on_series)
             } else {
-                (self.ink.rule, self.ink.text)
+                (self.ink.rule, self.ink.muted)
             };
-            self.rect(x, self.y, w, 30, fill);
+            self.rect(x, self.y, w, 28, fill);
             if !measured {
-                self.rect(x + 1, self.y + 1, w - 2, 28, self.ink.surface);
+                self.rect(x + 1, self.y + 1, w - 2, 26, self.ink.surface);
             }
-            self.text(x + 9, self.y + 6, w - 12, 16, ink, false, name);
-            let label = if measured {
-                value.unwrap_or("measured")
-            } else {
-                "not timed"
-            };
-            let ink = if measured {
-                self.ink.text
-            } else {
-                self.ink.muted
-            };
-            self.text(x + 9, self.y + 35, w - 12, 15, ink, false, label);
+            self.text(x + 9, self.y + 5, w - 12, 16, ink, false, name);
         }
-        self.y += 64;
+        self.y += 42;
+    }
+
+    /// The title, with what the time covers beside it.
+    fn latency_title(&mut self) {
+        self.text(0, self.y, 216, 21, self.ink.text, false, TITLE);
+        self.text(
+            216,
+            self.y + 3,
+            self.w - 216,
+            17,
+            self.ink.muted,
+            false,
+            "Decode-ready to display handoff",
+        );
+    }
+
+    /// One measurement per line, with its value in a column of its own.
+    fn value(&mut self, name: &str, value: &str) {
+        self.text(0, self.y, 210, 17, self.ink.text, false, name);
+        self.text(216, self.y, self.w - 216, 17, self.ink.text, false, value);
+        self.y += 26;
     }
 
     fn single(&mut self, page: &ResultPage) {
         let ink = self.ink;
         let a = page.analysis.as_ref().filter(|a| a.frames > 0);
         let f = &page.facts;
-        self.text(0, self.y, self.w, 21, ink.text, false, TITLE);
+        self.latency_title();
         self.y += 30;
         let median = a.map_or(f.pipeline_ms, |a| Some(a.latency.median));
         let hero = median.map_or_else(|| "–".into(), time);
         self.text(0, self.y, 210, 42, ink.text, false, &hero);
         let (first, second) = match a {
             Some(a) => (
-                format!("Median of {} pictures", a.frames),
+                format!("Median · {} frames", a.frames),
                 format!(
-                    "99th percentile {}. Worst {}.",
+                    "p99 {} · Worst {}",
                     time(a.latency.p99),
                     time(a.latency.max)
                 ),
             ),
-            None => (
-                "Average of readings every 250 ms".into(),
-                "No timed pictures in this file".into(),
-            ),
+            None if median.is_some() => ("Average of 250 ms samples".into(), String::new()),
+            None => ("Not recorded".into(), String::new()),
         };
         self.text(216, self.y + 4, self.w - 216, 17, ink.text, false, &first);
         self.text(
@@ -373,74 +378,40 @@ impl<'a> Sheet<'a> {
             self.paragraph(&note, ink.text);
             self.y += 8;
         }
-        self.scope(Some(&hero));
-        self.paragraph(
-            "This is not total input lag. It starts when a picture's data is ready to decode and ends when the finished picture is handed to the display.",
-            ink.text,
-        );
-        self.paragraph(
-            "Your controller, the PC, the network and the screen all add delay on top.",
-            ink.text,
-        );
-        let mut also = Vec::new();
-        if let Some(ms) = f.host_ms {
-            also.push(format!("the PC reported {ms:.1} ms per picture"));
-        }
-        if let Some(ms) = f.assembly_ms {
-            also.push(format!("its packets arrived over {ms:.1} ms"));
-        }
-        if !also.is_empty() {
-            self.paragraph(
-                &format!(
-                    "Recorded separately and not included: on average {}.",
-                    also.join(" and ")
-                ),
-                ink.muted,
-            );
+        self.scope();
+        if f.host_ms.is_some() || f.assembly_ms.is_some() {
+            self.text(0, self.y, self.w, 16, ink.muted, false, "Separate averages");
+            self.y += 26;
+            for (name, ms) in [("Host", f.host_ms), ("Packet arrival span", f.assembly_ms)] {
+                if let Some(ms) = ms {
+                    self.value(name, &format!("{ms:.1} ms per frame"));
+                }
+            }
         }
 
         if let Some(a) = a {
-            self.heading("Over the run");
+            self.heading("Latency over time");
             self.span(f, a);
             self.latency_plot(a);
-            self.heading("How often each time came up");
+            self.heading("Latency distribution");
             self.histogram(a);
-            self.heading("Where the time goes");
+            self.heading("Processing stages");
             self.stages(a);
         }
         if let Some(a) = &page.analysis {
-            self.heading("Smoothness: time between new pictures");
+            self.heading("Frame intervals");
             self.span(f, a);
             self.gap_plot(a, 110, None);
             self.paragraph(&hitch_note(a), ink.text);
-            for cause in Cause::ALL {
-                if a.causes[cause as usize] > 0 {
-                    self.paragraph(explain(cause), ink.muted);
-                }
-            }
-            self.paragraph(
-                "Pictures that arrive late count here too, but not in the time above.",
-                ink.muted,
-            );
         } else {
-            self.paragraph(
-                f.missing.unwrap_or(
-                    "Charts need picture-by-picture timing, which this file does not have.",
-                ),
-                ink.text,
-            );
+            self.paragraph(f.missing.unwrap_or("No frame timing for charts"), ink.text);
         }
 
-        self.heading("Pictures per second");
         self.rates(page);
-        self.heading("Sampled readings");
+        self.heading("Sampled every 250 ms");
         self.table(
             ["Stage (ms)", "Avg", "Median", "p95", "p99", "Max"],
             page.columns.iter().map(|row| row.each_ref().map(|s| &**s)),
-        );
-        self.paragraph(
-            "Taken about every 250 ms, so short spikes and freezes can be missing here.",
-            ink.muted,
         );
         self.heading("Run details");
         self.notes(page);
@@ -449,20 +420,15 @@ impl<'a> Sheet<'a> {
             self.paragraph(&format!("Route: {route}"), ink.text);
         }
         if f.menu_frames > 0 {
-            self.paragraph(
-                &format!(
-                    "The stream menu was open for {} pictures, which can add work.",
-                    f.menu_frames
-                ),
-                ink.muted,
-            );
+            let note = format!("Menu open for {} frames", f.menu_frames);
+            self.paragraph(&note, ink.muted);
         }
     }
 
     /// Repeat a chart's reach beside it when it is not the whole run.
     fn span(&mut self, f: &ResultFacts, a: &Analysis) {
         if let (Some(_), Some(all)) = (coverage(f, a), f.elapsed) {
-            let note = format!("Covers {:.1} of {all:.1} seconds.", a.seconds);
+            let note = format!("Covers {:.1} of {all:.1} s", a.seconds);
             self.paragraph(&note, self.ink.muted);
         }
     }
@@ -548,7 +514,7 @@ impl<'a> Sheet<'a> {
             self.rect(left, high, width - 1, mid - high, band);
             self.rect(left, (mid - 1).min(y + H - 3), width, 3, series);
             if s.worst_ms > top {
-                self.rect(left, y, width - 1, 4, self.ink.alert);
+                self.rect(left, y, width - 1, 4, self.ink.text);
             }
         }
         self.seconds(a);
@@ -556,19 +522,11 @@ impl<'a> Sheet<'a> {
         self.rect(lx, self.y + 9, 16, 3, series);
         self.text(lx + 22, self.y, 90, 16, self.ink.text, false, "Typical");
         self.rect(lx + 112, self.y + 4, 16, 12, band);
-        self.text(
-            lx + 134,
-            self.y,
-            130,
-            16,
-            self.ink.text,
-            false,
-            "Up to the worst",
-        );
+        self.text(lx + 134, self.y, 60, 16, self.ink.text, false, "Worst");
         if a.latency.max > top {
-            self.rect(lx + 282, self.y + 8, 16, 4, self.ink.alert);
-            let note = format!("Off the scale, up to {}", time(a.latency.max));
-            self.text(lx + 304, self.y, 270, 16, self.ink.text, false, &note);
+            self.rect(lx + 214, self.y + 8, 16, 4, self.ink.text);
+            let note = format!("Off scale, max {}", time(a.latency.max));
+            self.text(lx + 236, self.y, 270, 16, self.ink.text, false, &note);
         }
         self.y += 26;
     }
@@ -580,7 +538,7 @@ impl<'a> Sheet<'a> {
         let share = peak / total * 100.;
         // One line, because close markers would make separate captions collide.
         let note = format!(
-            "Lines: median {}, 99th percentile (p99) {}",
+            "Lines: median {} · p99 {}",
             time(a.latency.median),
             time(a.latency.p99)
         );
@@ -623,8 +581,9 @@ impl<'a> Sheet<'a> {
         self.y += 28;
         if a.beyond > 0 {
             let note = format!(
-                "{} slower pictures are past the right edge, up to {}.",
+                "{} {} off scale, max {}",
                 a.beyond,
+                if a.beyond == 1 { "frame" } else { "frames" },
                 time(a.latency.max)
             );
             self.paragraph(&note, self.ink.text);
@@ -645,7 +604,7 @@ impl<'a> Sheet<'a> {
             |d: &Distribution| [d.mean, d.median, d.p95, d.p99, d.max].map(|v| format!("{v:.1}"));
         let rows: Vec<_> = STAGES
             .into_iter()
-            .chain(["Together"])
+            .chain(["Total"])
             .zip(a.stages.iter().chain([&a.latency]))
             .map(|(name, d)| (name, text(d)))
             .collect();
@@ -659,10 +618,6 @@ impl<'a> Sheet<'a> {
                 let [a, b, c, d, e] = v.each_ref().map(|s| &**s);
                 [*name, a, b, c, d, e]
             }),
-        );
-        self.paragraph(
-            "Wait covers the pacing queue and the turn for a free screen slot. More of it steadies motion but adds delay.",
-            self.ink.muted,
         );
     }
 
@@ -716,18 +671,23 @@ impl<'a> Sheet<'a> {
         self.seconds(a);
         if scale.is_none() {
             self.legend(|cause| a.causes[cause as usize]);
-            let hitch = format!("Hitches are over {} ms", plain(limit));
+            let hitch = format!("Hitch > {} ms", plain(limit));
             self.text(GUTTER, self.y, 198, 16, self.ink.text, false, &hitch);
-            self.rect(GUTTER + 206, self.y + 9, 5, 1, self.ink.text);
-            self.rect(GUTTER + 216, self.y + 9, 5, 1, self.ink.text);
-            let target = format!("Target {:.1} ms", a.target_ms);
-            self.text(GUTTER + 228, self.y, 150, 16, self.ink.text, false, &target);
+            self.target_key(a.target_ms);
             if a.gaps.max > top {
-                let broken = "Cut bars go higher";
+                let broken = "Cut bars: off scale";
                 self.text(GUTTER + 390, self.y, 180, 16, self.ink.muted, false, broken);
             }
             self.y += 28;
         }
+    }
+
+    /// What the dashed line is.
+    fn target_key(&mut self, ms: f64) {
+        self.rect(GUTTER + 206, self.y + 9, 5, 1, self.ink.text);
+        self.rect(GUTTER + 216, self.y + 9, 5, 1, self.ink.text);
+        let target = format!("Target {ms:.1} ms");
+        self.text(GUTTER + 228, self.y, 150, 16, self.ink.text, false, &target);
     }
 
     /// Name the longest hitches above the plot, at the middle of each one.
@@ -772,25 +732,27 @@ impl<'a> Sheet<'a> {
         }
     }
 
-    /// The color of every cause with a hitch, and how many it has.
+    /// One line for every cause with a hitch: its color, count and meaning.
     fn legend(&mut self, count: impl Fn(Cause) -> u64) {
-        const COLUMNS: i32 = 3;
-        let step = (self.w - GUTTER) / COLUMNS;
-        let present = || Cause::ALL.into_iter().filter(|c| count(*c) > 0);
-        for (i, cause) in present().enumerate() {
-            let x = GUTTER + step * (i as i32 % COLUMNS);
-            let y = self.y + 24 * (i as i32 / COLUMNS);
-            self.rect(x, y + 4, 12, 12, (self.ink.cause)(cause));
-            let text = format!("{}  {}", cause.name(), count(cause));
-            self.text(x + 18, y, step - 22, 16, self.ink.text, false, &text);
+        for cause in Cause::ALL.into_iter().filter(|c| count(*c) > 0) {
+            let y = self.y;
+            self.rect(GUTTER, y + 4, 12, 12, (self.ink.cause)(cause));
+            let name = format!("{}  {}", cause.name(), count(cause));
+            self.text(GUTTER + 18, y, 188, 16, self.ink.text, false, &name);
+            let x = GUTTER + 212;
+            let meaning = explain(cause);
+            self.text(x, y, self.w - x, 16, self.ink.muted, false, meaning);
+            self.y += 24;
         }
-        self.y += 24 * ((present().count() as i32 + COLUMNS - 1) / COLUMNS);
     }
 
     fn rates(&mut self, page: &ResultPage) {
         let ink = self.ink;
         let f = &page.facts;
         let target = f.target_fps.max(1.);
+        self.heading("Frame rate");
+        let label = format!("Target {target:.0} FPS");
+        self.text(self.w - 160, self.y - 29, 160, 17, ink.muted, true, &label);
         let bar = self.w - 270;
         // Sampled rates skip freezes, so prefer counted pictures.
         let counted = super::results::counted_fps(f, page.analysis.as_ref());
@@ -819,29 +781,21 @@ impl<'a> Sheet<'a> {
         }
         let x = 120 + (target / top * bar as f64) as i32 - 2;
         self.rect(x, start, 2, self.y - start - 6, ink.text);
-        let note = format!(
-            "Line marks the {target:.0} FPS target. {}",
-            if f.shown_fps.is_some() {
-                "Counted over the whole run, freezes included."
-            } else if counted.is_some() {
-                "Shown is counted from the first to the last recorded picture only."
+        if f.shown_fps.is_none() {
+            let note = if counted.is_some() {
+                "Shown: first to last recorded frame"
             } else {
-                "Averages of readings every 250 ms, which can miss freezes."
-            }
-        );
-        self.paragraph(&note, ink.muted);
+                "250 ms samples, may miss freezes"
+            };
+            self.paragraph(note, ink.muted);
+        }
     }
 
     fn comparison(&mut self, page: &ResultPage) {
         let ink = self.ink;
-        self.text(0, self.y, self.w, 21, ink.text, false, TITLE);
-        self.y += 32;
-        self.scope(None);
-        self.paragraph(
-            "This is not total input lag. Your controller, the PC, the network and the screen all add delay on top.",
-            ink.text,
-        );
-        self.y += 8;
+        self.latency_title();
+        self.y += 34;
+        self.scope();
         let runs: Vec<_> = page
             .columns
             .iter()
@@ -880,13 +834,9 @@ impl<'a> Sheet<'a> {
         let end = format!("{} ms", plain(top));
         self.text(136 + plot - 90, self.y, 90, 14, ink.muted, true, &end);
         self.y += 26;
-        self.paragraph(
-            "The block is the median and the thin mark is the 99th percentile (p99), near the slowest pictures. Further left is better.",
-            ink.muted,
-        );
 
         if runs.iter().any(|(_, a)| a.is_some()) {
-            self.heading("Smoothness: time between new pictures");
+            self.heading("Frame intervals");
             // A shared scale, or a rough mode would look as calm as a steady one.
             let scale = page
                 .details
@@ -912,25 +862,34 @@ impl<'a> Sheet<'a> {
                 let runs = page.details.iter().filter_map(|d| d.analysis.as_ref());
                 runs.map(|a| a.causes[cause as usize]).sum::<u64>()
             };
-            self.legend(total);
-            self.paragraph(
-                "Colored bars are hitches, counted over all modes. The dashed line is the target.",
-                ink.muted,
-            );
-            for cause in Cause::ALL.into_iter().filter(|c| total(*c) > 0) {
-                self.paragraph(explain(cause), ink.muted);
+            let mut runs = page.details.iter().filter_map(|d| d.analysis.as_ref());
+            if let Some(a) = runs.next() {
+                self.target_key(a.target_ms);
             }
+            if Cause::ALL.into_iter().any(|c| total(c) > 0) {
+                self.text(
+                    GUTTER,
+                    self.y,
+                    198,
+                    16,
+                    ink.muted,
+                    false,
+                    "Hitches, all modes",
+                );
+            }
+            self.y += 24;
+            self.legend(total);
         }
 
-        self.heading("Side by side");
+        self.heading("Mode results");
         self.table(
-            ["Preset", "FPS", "Avg ms", "Gap p99", "Hitches", "Lost"],
+            ["Preset", "FPS", "Avg ms", "Gap p99", "Hitches", "Net loss"],
             page.columns.iter().map(|row| row.each_ref().map(|s| &**s)),
         );
         self.notes(page);
         self.spacing(page);
         self.paragraph(
-            "Modes ran one after another, so the scene and network can differ. Lost counts pictures dropped by the network.",
+            "Modes ran in turn, so scenes and network can differ",
             ink.muted,
         );
     }
@@ -944,14 +903,14 @@ fn gap_scale(a: &Analysis) -> f64 {
 pub(super) fn coverage(f: &ResultFacts, a: &Analysis) -> Option<String> {
     if f.uncharted > 0 {
         return Some(format!(
-            "The recording filled up after {:.0} seconds. The last {} pictures are not in these times or charts.",
+            "Recording full after {:.0} s, last {} frames missing",
             a.seconds, f.uncharted
         ));
     }
     let silent = f.elapsed? - a.seconds;
     (silent > 0.5).then(|| {
         format!(
-            "No new pictures for {} at the start or end of this run. These times and charts leave that out.",
+            "No frames for {} at start or end, not charted",
             time(silent * 1000.)
         )
     })
@@ -960,36 +919,29 @@ pub(super) fn coverage(f: &ResultFacts, a: &Analysis) -> Option<String> {
 /// What a cause does and does not say.
 fn explain(cause: Cause) -> &'static str {
     match cause {
-        Cause::Processing => {
-            if cfg!(any(test, target_os = "horizon")) {
-                "Processing delay: a picture had reached this Switch but was shown late."
-            } else {
-                "Processing delay: a picture had reached this device but was shown late."
-            }
-        }
-        Cause::Waiting => "Waiting for video: no new picture arrived. A still loading screen does this too, so it does not point to a fault in the PC or network.",
-        Cause::Network => "Network delay: a picture arrived later than it was sent while the ping rose or packets needed repair.",
-        Cause::Host => "Host delay: the PC reported taking longer to prepare that picture.",
-        Cause::Loss => "Network loss: packets were lost for good, and a picture with them.",
-        Cause::Unknown => "Unknown: this recording does not have enough data to tell. Older recordings often do not.",
+        Cause::Processing => "Arrived, then shown late",
+        Cause::Waiting => "No new frame, including still screens",
+        Cause::Network => "Late with a ping spike or packet repair",
+        Cause::Host => "Host took longer on this frame",
+        Cause::Loss => "Packets missing after repair",
+        Cause::Unknown => "Not enough timing data",
     }
 }
 
 fn hitch_note(a: &Analysis) -> String {
     let h = &a.hitches;
     if h.count == 0 {
-        return format!("No hitches in {:.0} seconds.", a.seconds);
+        return "No hitches".into();
     }
     let mut note = format!(
-        "{} {} in {:.0} seconds. Worst {}, {} late in total.",
+        "{} {} · Worst {} · {} late in total",
         h.count,
         if h.count == 1 { "hitch" } else { "hitches" },
-        a.seconds,
         time(h.worst_ms),
         time(h.late_ms)
     );
     if h.over_100_ms > 0 {
-        note.push_str(&format!(" {} lasted over 100 ms.", h.over_100_ms));
+        note.push_str(&format!(" · {} over 100 ms", h.over_100_ms));
     }
     note
 }

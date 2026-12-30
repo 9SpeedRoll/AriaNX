@@ -769,11 +769,11 @@ fn a_freeze_at_either_end_and_a_full_recording_stay_visible() {
     let note = |page: &artemis_overlay::ResultPage| {
         super::chart::coverage(&page.facts, page.analysis.as_ref().unwrap())
     };
-    assert!(note(&page).unwrap().contains("No new pictures for 9.0 s"));
+    assert!(note(&page).unwrap().contains("No frames for 9.0 s"));
     all["presented_dropped_rows"] = 40.into();
     fs::write(&json, all.to_string()).unwrap();
     let page = library::open(&dir, &run).ok().unwrap();
-    assert!(note(&page).unwrap().contains("last 40 pictures"));
+    assert!(note(&page).unwrap().contains("last 40 frames"));
     // An older file has no count, so its frame table decides both readings.
     let mut old = whole.clone();
     old["presented"] = serde_json::json!([[1, 1, 2, 3, 1_000_000], [2, 1, 2, 3, 2_000_000]]);
@@ -785,8 +785,8 @@ fn a_freeze_at_either_end_and_a_full_recording_stay_visible() {
     // a Switch it is a stopped stream, even if the samples are out of date.
     for (platform, sampled, text) in [
         ("non-switch", 59., "Near target"),
-        ("non-switch", 0., "No fresh output"),
-        ("Nintendo Switch", 59., "No fresh output"),
+        ("non-switch", 0., "No new frames"),
+        ("Nintendo Switch", 59., "No new frames"),
     ] {
         let mut none = all.clone();
         none["presented"] = serde_json::json!([]);
@@ -875,8 +875,8 @@ fn a_comparison_and_its_modes_show_the_same_rate() {
         let page = library::open(&dir, &run_at(&dir)).ok().unwrap();
         let detail = &page.details[0];
         assert_eq!(page.columns[0][1], rate);
-        assert!(detail.notes[1].contains(&format!("{rate} fresh FPS")));
-        let stopped = detail.notes[0].contains("No fresh output");
+        assert!(detail.notes[1].contains(&format!("{rate} FPS")));
+        let stopped = detail.notes[0].contains("No new frames");
         assert_eq!(stopped, rate == "0.0");
     }
 }
@@ -1040,6 +1040,53 @@ fn benchmark_library_previews() {
             shot(&b, &format!("results-{row}-mode"));
         }
         b.input(Action::Back);
+        b.input(Action::Back);
+    }
+    // The states a tidy folder never shows.
+    let home = Folder::new("library-rare-previews");
+    let dir = home.0.join("benchmarks");
+    fs::create_dir(&dir).unwrap();
+    let mut b = Browser::new(dir.clone());
+    shot(&b, "loading");
+    wait(&mut b);
+    shot(&b, "empty");
+    // Newest first: full recording, freeze at the end, damaged JSON with a
+    // summary, no JSON, nothing readable.
+    for stamp in [105, 104, 103, 102, 101] {
+        benchmark(&home.0, stamp);
+    }
+    let json = |n: u64| dir.join(format!("benchmark_{n}.json"));
+    for (stamp, dropped) in [(105, 40), (104, 0)] {
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&fs::read(json(stamp)).unwrap()).unwrap();
+        file["fresh"] = serde_json::json!({"fps": 41.5, "count": 1240, "menu_frames": 12});
+        file["elapsed_ms"] = 29_000.into();
+        file["presented_dropped_rows"] = dropped.into();
+        file["queue_settings"] =
+            serde_json::json!({"motion_spacing_at_start": true, "motion_spacing_changed": true});
+        fs::write(json(stamp), file.to_string()).unwrap();
+    }
+    fs::write(json(103), "{").unwrap();
+    fs::remove_file(json(102)).unwrap();
+    fs::write(json(101), "{").unwrap();
+    fs::write(dir.join("benchmark_101.csv"), "x").unwrap();
+    let mut b = Browser::new(dir.clone());
+    wait(&mut b);
+    for (row, name) in ["full", "freeze", "damaged", "summary", "unreadable"]
+        .into_iter()
+        .enumerate()
+    {
+        b.input(Action::Activate(row));
+        b.input(Action::Activate(0));
+        wait(&mut b);
+        shot(&b, &format!("rare-{name}"));
+        for _ in 0..40 {
+            b.input(Action::Buttons(DOWN));
+        }
+        if b.drawn_over() {
+            shot(&b, &format!("rare-{name}-end"));
+            b.input(Action::Back);
+        }
         b.input(Action::Back);
     }
 }

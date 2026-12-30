@@ -161,11 +161,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                         Err(_) => self.view.notice(if result.is_err() {
                             "Could not read benchmark files"
                         } else if direction == 0 {
-                            "No saved runs of this type yet"
+                            "No saved runs"
                         } else if direction < 0 {
                             "No older runs"
                         } else {
-                            "Already at newest run"
+                            "No newer runs"
                         }),
                     }
                 }

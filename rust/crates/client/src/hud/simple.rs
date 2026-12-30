@@ -144,87 +144,58 @@ impl Hud {
             ok: true,
         };
         if self.flow.stage != Stage::Live {
-            return bad("Video has stopped", "Waiting for new pictures from your PC");
+            return bad("Video stopped", "Waiting for new frames");
         }
         if self.sample.snapshot.pipeline.first_present.is_none() {
-            return good("Waiting for video", "The stream is starting".into());
+            return good("Waiting for video", "Stream starting".into());
         }
         // A gap in the packets does not say which side lost them: the PC may
         // be on Wi-Fi too. Only blame this end if its own signal is weak.
         let network = if self.weak_wifi() {
-            "Weak Wi-Fi signal here. Move closer to your router"
+            "Weak Wi-Fi signal here, move closer to the router"
         } else {
-            "Check the connection at both ends, or lower the bitrate"
+            "Check both connections or lower the bitrate"
         };
         let missing = self.loss.video().is_some_and(|[missing, _, _]| missing > 0);
         if self.loss.high() {
             // High counts packets before repair. Lost video is what is left.
             return if missing {
-                bad("Video is getting lost", network)
+                bad("Losing video", network)
             } else {
-                bad("Packets are getting lost", network)
+                bad("Losing packets", network)
             };
         }
         if self.network_status().1 == PINK {
-            return bad("The network is unsteady", network);
+            return bad("Unsteady network", network);
         }
         if self.display_slow() {
-            return bad(
-                "Display delay is high",
-                "Pictures are waiting to reach the screen",
-            );
+            return bad("High display delay", "Frames are waiting for the screen");
         }
         match self.pressure() {
-            Some("Slow decode") => {
-                return bad(
-                    "Decoding is falling behind",
-                    "Try a lower resolution or bitrate",
-                )
-            }
-            Some("Slow draw") => {
-                return bad(
-                    "Drawing is falling behind",
-                    "Try turning off upscaling and sharpening",
-                )
-            }
+            Some("Slow decode") => return bad("Slow decoding", "Lower the resolution or bitrate"),
+            Some("Slow draw") => return bad("Slow drawing", "Turn off upscaling and sharpening"),
             Some("Late first packet" | "Late assembly") => {
-                return bad("Video is arriving late", network)
+                return bad("Video arriving late", network)
             }
-            Some("Queue delay") => {
-                return bad(
-                    "Frames are waiting too long",
-                    "Try another frame pacing mode",
-                )
-            }
-            Some("Queue full") => {
-                return bad("The frame queue is full", "Try another frame pacing mode")
-            }
-            Some(_) => return bad("Frames are being skipped", "Try another frame pacing mode"),
+            Some("Queue delay") => return bad("Frames queued too long", "Try another pacing mode"),
+            Some("Queue full") => return bad("Frame queue full", "Try another pacing mode"),
+            Some(_) => return bad("Skipping frames", "Try another pacing mode"),
             None => (),
         }
         let sent = self.sample.snapshot.decode.received_fps;
         if self.recent.fps.is_some() && sent < f64::from(self.target_fps) * 0.9 {
             return good(
-                "Fewer frames are arriving",
+                "Fewer frames arriving",
                 format!(
-                    "{sent:.0} of {} FPS arrived. A still screen can do this",
+                    "{sent:.0} of {} FPS, may be a still screen",
                     self.target_fps
                 ),
             );
         }
         match self.recent_seconds.total() {
-            _ if missing => good(
-                "Running well now",
-                "A little video was lost in the last 5 seconds".into(),
-            ),
-            0 => good(
-                "Running smoothly",
-                "No problems in the last 30 seconds".into(),
-            ),
-            _ => good(
-                "Running well now",
-                "There were hitches in the last 30 seconds".into(),
-            ),
+            _ if missing => good("Running well now", "Some video lost in the last 5 s".into()),
+            0 => good("Running smoothly", "No problems in the last 30 s".into()),
+            _ => good("Running well now", "Hitches in the last 30 s".into()),
         }
     }
 
@@ -497,24 +468,32 @@ mod tests {
     fn every_verdict_title_fits_beside_the_heading_in_both_modes() {
         for mode in [Mode::Handheld, Mode::Docked] {
             for title in [
-                "Video has stopped",
+                "Video stopped",
                 "Waiting for video",
-                "Video is getting lost",
-                "The network is unsteady",
-                "Display delay is high",
-                "Decoding is falling behind",
-                "Drawing is falling behind",
-                "Video is arriving late",
-                "Packets are getting lost",
-                "Frames are waiting too long",
-                "The frame queue is full",
-                "Frames are being skipped",
-                "Fewer frames are arriving",
+                "Losing video",
+                "Unsteady network",
+                "High display delay",
+                "Slow decoding",
+                "Slow drawing",
+                "Video arriving late",
+                "Losing packets",
+                "Frames queued too long",
+                "Frame queue full",
+                "Skipping frames",
+                "Fewer frames arriving",
                 "Running smoothly",
                 "Running well now",
             ] {
                 let size = dashboard::title_size(title);
                 assert!(fits(mode, 1216 - dashboard::STATUS, title, size), "{title}");
+            }
+            for advice in [
+                "Weak Wi-Fi signal here, move closer to the router",
+                "Check both connections or lower the bitrate",
+                "Turn off upscaling and sharpening",
+                "118 of 120 FPS, may be a still screen",
+            ] {
+                assert!(fits(mode, 620, advice, 20), "{advice}");
             }
             for note in [
                 "Ping/2: 2 ms · Video: 10 ms · Display: 2 ms",
@@ -614,12 +593,12 @@ mod tests {
         hud.gpu_recent = sampled(24_999, 900);
         assert!(hud.verdict().ok);
         hud.gpu_recent = sampled(25_000, 900);
-        assert_eq!(hud.verdict().title, "Display delay is high");
+        assert_eq!(hud.verdict().title, "High display delay");
 
         // Repaired packets are a network warning, not lost video.
         hud.loss.observe(750, [0, 0, 200, 20, 0, 200, 20]);
         assert_eq!(hud.loss.video(), Some([0, 20, 200]));
-        assert_eq!(hud.verdict().title, "Packets are getting lost");
+        assert_eq!(hud.verdict().title, "Losing packets");
         assert!(!hud.verdict().ok);
 
         // Loss outranks the display. It never says which side is at fault.
@@ -640,7 +619,7 @@ mod tests {
             hud.sample.device = device;
             hud.usb_route = usb;
             let verdict = hud.verdict();
-            assert_eq!(verdict.title, "Video is getting lost");
+            assert_eq!(verdict.title, "Losing video");
             assert!(!verdict.ok);
             assert_eq!(verdict.advice.contains("signal here"), here);
         }

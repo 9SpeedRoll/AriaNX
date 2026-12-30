@@ -438,7 +438,7 @@ impl Hud {
                             video.width, video.height, key.1, codec, rate
                         )
                     }
-                    None => "Waiting for decoded video".into(),
+                    None => "Waiting for video".into(),
                 };
                 self.dirty = true;
             }
@@ -697,7 +697,7 @@ impl Hud {
             self.labels.draw_line(
                 f,
                 [596, area.bottom + 7, 620, 22],
-                "Scroll with the right stick, ZL and ZR, or a swipe here",
+                "Right stick, ZL/ZR or swipe to scroll",
                 16,
                 MUTED,
                 false,
@@ -1585,7 +1585,7 @@ mod tests {
         let mut m = Metrics::default();
         h.observe(250, &m);
         assert!(h.update(Mode::Handheld, &overlay, 0));
-        assert_eq!(h.stream_label, "Waiting for decoded video");
+        assert_eq!(h.stream_label, "Waiting for video");
         m.snapshot.decoded_video = Some(artemis_benchmark::DecodedVideo {
             width: 960,
             height: 540,
@@ -1603,7 +1603,7 @@ mod tests {
         assert!(h.debug_lines.last().unwrap().starts_with("1024×540 @ "));
         h.observe(1000, &Metrics::default());
         assert!(h.update(Mode::Docked, &overlay, 0));
-        assert_eq!(h.debug_lines.last().unwrap(), "Waiting for decoded video");
+        assert_eq!(h.debug_lines.last().unwrap(), "Waiting for video");
     }
 
     #[test]

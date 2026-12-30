@@ -137,7 +137,7 @@ impl Banner {
             }
             Saving => (
                 "Saving benchmark...".into(),
-                "Writing all four results".into(),
+                "Writing 4 results".into(),
                 BLUE,
             ),
             Saved => ("Benchmark done".into(), "All 4 modes saved".into(), GREEN),
@@ -192,7 +192,7 @@ impl Banner {
             ),
             CheckFailed => (
                 "Reconnect check incomplete".into(),
-                "Too few fresh video frames".into(),
+                "Too few new frames".into(),
                 PINK,
             ),
             BothSaved { reference, stress } => (
@@ -221,7 +221,7 @@ impl Banner {
             ),
             Busy => (
                 "Benchmark unavailable".into(),
-                "Try again after the current task".into(),
+                "Another task is running".into(),
                 PINK,
             ),
         };

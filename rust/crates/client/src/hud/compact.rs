@@ -334,7 +334,7 @@ mod tests {
 
     #[test]
     fn only_modes_that_never_hold_pictures_warn_about_queue_wait() {
-        const TITLE: &str = "Frames are waiting too long";
+        const TITLE: &str = "Frames queued too long";
         for fps in [30, 60] {
             let frame = 1000. / f64::from(fps);
             for mode in [None, Some(Pacing::Extreme), Some(Pacing::LowLatency)] {

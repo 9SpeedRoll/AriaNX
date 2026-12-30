@@ -75,7 +75,7 @@ impl Notice {
             MouseCapture::Waiting => ("Replug the mouse", "Waiting to capture it", PINK),
             MouseCapture::Captured => ("Raw mouse captured", "Reading USB directly", GREEN),
             MouseCapture::Unsupported => (
-                "Raw mouse can't read this mouse",
+                "Raw mouse unsupported",
                 "Turn it off in Settings, then replug",
                 PINK,
             ),
