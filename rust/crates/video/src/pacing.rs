@@ -412,10 +412,10 @@ impl<T> FrameQueue<T> {
             }
             Selection::Credit => {
                 if let Some(reserve) = &mut self.reserve {
-                    let mut restarting_empty = false;
+                    let mut rate_reset = false;
                     if !reserve.keeps_spare {
                         if let Some(fps) = reserve.record_stream_time(rtp) {
-                            restarting_empty = fps == 0.0 && self.queue.is_empty();
+                            rate_reset = fps == 0.0;
                             // Preserve fractional draw credit across the switch.
                             self.adaptive.arrivals = Arrivals {
                                 fps,
@@ -423,8 +423,10 @@ impl<T> FrameQueue<T> {
                             };
                         }
                     }
-                    if reserve.transport.is_none() {
-                        reserve.record(now, &mut self.target, restarting_empty);
+                    if reserve.transport.is_none()
+                        && reserve.record(now, &mut self.target, rate_reset, self.queue.is_empty())
+                    {
+                        self.adaptive.arrivals = Arrivals::default();
                     }
                 }
                 self.adaptive.arrivals.record(now, self.fps);
@@ -567,6 +569,7 @@ impl<T> FrameQueue<T> {
     ) -> Option<(T, FrameTiming)> {
         self.burst = 0;
         let depth = self.queue.len();
+        let retained = std::mem::take(&mut self.adaptive.retained_pair);
         let due = match self.mode.policy().selection {
             _ if self.playout.is_some() && depth > 0 => {
                 // After a stall several pictures are due. Show the newest.
@@ -651,10 +654,11 @@ impl<T> FrameQueue<T> {
                         && self.target == 0
                         && self.reserve.as_ref().is_some_and(|r| {
                             r.transport.is_none()
-                                && r.regular_step().is_some()
+                                && (r.established_cadence() || r.source_step.is_some())
                                 && now.saturating_sub(self.queue[0].timing.decode_done) < r.period
                         })
                     {
+                        self.adaptive.retained_pair = true;
                         1
                     } else {
                         // Trim to target + 1, then select the oldest retained frame.
@@ -747,7 +751,10 @@ impl<T> FrameQueue<T> {
             let behind = self.fps == 60
                 && due == 1
                 && depth > self.target + 1
-                && self.adaptive.arrivals.fps >= 54.0
+                && (self.adaptive.arrivals.fps >= 54.0
+                    // A stamp discontinuity after saving a pair can zero
+                    // the estimate for 250 ms. The successor still ages.
+                    || (retained && reserve.regular_step().is_none() && reserve.source_step.is_none()))
                 && self.queue.front().is_some_and(|frame| {
                     now.saturating_sub(frame.timing.decode_done)
                         >= reserve.period * (self.target as u32 + 1)
@@ -919,6 +926,8 @@ struct Reserve {
     stable: Duration,
     trim: bool,
     keeps_spare: bool,
+    regular_decodes: u8,
+    source_step: Option<u32>,
     since_late: Duration,
 }
 
@@ -926,9 +935,18 @@ impl Reserve {
     fn use_ready_picture(&self, target: usize, fps: f64) -> bool {
         // With no Switch reserve, let an empty tick supply the repeat.
         // Holding a ready picture for credit can make it stale on the next
-        // draw. Include both rounded 90 kHz spans for two 54 fps intervals
-        // (3333 or 3334 ticks), since the stale trim can see the faster one.
-        if !self.keeps_spare && target == 0 && fps >= 180_000.0 / 3334.0 {
+        // draw. Two 54 fps intervals span up to 3334 RTP ticks. Allow
+        // another two ticks per endpoint only with independent evidence
+        // from four regular decode intervals. A slower confirmed cadence
+        // can also spend its ready picture until the next rate change.
+        if !self.keeps_spare
+            && target == 0
+            && (fps >= 180_000.0 / 3334.0
+                || self.source_step.is_some()
+                || (fps >= 180_000.0 / 3338.0
+                    && self.regular_decodes >= 4
+                    && self.expected_singles.is_some()))
+        {
             return true;
         }
         // Full-rate RTP can outlast a dip in the arrival estimate. During
@@ -953,6 +971,8 @@ impl Reserve {
             stable: Duration::ZERO,
             trim: false,
             keeps_spare: true,
+            regular_decodes: 0,
+            source_step: None,
             since_late: Duration::MAX,
         }
     }
@@ -1059,11 +1079,26 @@ impl Reserve {
             .is_some_and(|(first, last)| (4 * 750..=4 * 1530).contains(&last.wrapping_sub(first)))
     }
 
-    fn record(&mut self, now: Duration, target: &mut usize, restarting_empty: bool) {
+    // Returns true when the arrival estimate must restart independently
+    // of the RTP estimator (coarse or missing stamps, or a new cadence).
+    fn record(&mut self, now: Duration, target: &mut usize, rate_reset: bool, empty: bool) -> bool {
         let Some(previous) = self.last.replace(now) else {
-            return;
+            return false;
         };
         let gap = now.saturating_sub(previous);
+        // Without precise RTP, require eight consecutive 54–58 fps
+        // decode intervals. A full missing slot or stall never qualifies.
+        let fallback = !self.keeps_spare
+            && empty
+            && self.regular_decodes >= 8
+            && (self.rtp[4].is_none() || self.coarse_clock())
+            && (Duration::from_micros(20_834)..Duration::from_millis(31)).contains(&gap);
+        self.regular_decodes =
+            if (Duration::from_micros(17_000)..=Duration::from_micros(18_519)).contains(&gap) {
+                self.regular_decodes.saturating_add(1)
+            } else {
+                0
+            };
         // 50–58 fps on a regular capture grid can still spend ready
         // pictures safely on a quiet link. Only opt into the slower credit
         // schedule after two pictures arrived within half a refresh.
@@ -1103,19 +1138,58 @@ impl Reserve {
             self.stable = Duration::ZERO;
             self.trim = false;
             *target = 0;
-            return;
+            self.source_step = None;
+            return false;
         }
         // The host can leave a partial slot between cadences. When the
         // old clock resets with no spare left, don't spend the next two
         // draws rebuilding a reserve for a gap already present at source.
-        let error = if restarting_empty && self.source_gap(gap) {
+        let step = self.rtp[3].zip(self.rtp[4]).map(|(a, b)| b.wrapping_sub(a));
+        let continuing = self.source_step.is_some_and(|a| match step {
+            Some(b) => {
+                let tolerance = if self.coarse_clock() { 90 } else { 2 };
+                a.abs_diff(b) <= tolerance
+                    && gap.abs_diff(Duration::from_nanos(u64::from(b) * 100_000 / 9))
+                        < self.period / 2
+            }
+            None => {
+                gap.abs_diff(Duration::from_nanos(u64::from(a) * 100_000 / 9))
+                    < Duration::from_millis(1)
+            }
+        });
+        // A second matching step means the source actually slowed down.
+        // Keep the original interval as reference so gradual drift cannot
+        // renew this exception forever. On exit, relearn the arrival rate
+        // instead of holding faster pictures for the previous slow rate.
+        let ended = self.source_step.is_some() && !continuing;
+        let error = if continuing || fallback || (empty && rate_reset && self.source_gap(gap)) {
+            if !continuing {
+                self.source_step = Some(step.unwrap_or_else(|| (gap.as_micros() * 9 / 100) as u32));
+            }
             *target = 0;
             self.trim = false;
             Duration::ZERO
         } else {
+            self.source_step = None;
             self.delivery_error(gap)
         };
         self.adjust(gap, error, target);
+        fallback || (ended && !rate_reset && self.expected_singles.is_none())
+    }
+
+    fn coarse_clock(&self) -> bool {
+        self.rtp.windows(2).all(|w| {
+            w[0].zip(w[1])
+                .is_some_and(|(a, b)| b.wrapping_sub(a) % 90 == 0)
+        })
+    }
+
+    fn established_cadence(&self) -> bool {
+        self.regular_step().is_some()
+            && self.rtp.windows(2).all(|w| {
+                w[0].zip(w[1])
+                    .is_some_and(|(a, b)| (1531..=1667).contains(&b.wrapping_sub(a)))
+            })
     }
 
     fn regular_step(&self) -> Option<u32> {
@@ -1136,8 +1210,9 @@ impl Reserve {
         x.min(y) > 1530
             && x.max(y) <= 1668
             && x.abs_diff(y) <= 1
-            && (1875..2996).contains(&z)
-            && gap.abs_diff(Duration::from_nanos(u64::from(z) * 100_000 / 9)) < self.period / 4
+            && (1799..2996).contains(&z)
+            && gap < self.period * 2
+            && gap.abs_diff(Duration::from_nanos(u64::from(z) * 100_000 / 9)) < self.period / 2
     }
 
     fn delivery_error(&self, gap: Duration) -> Duration {
@@ -1214,15 +1289,15 @@ fn isolated_stall_expires_after_five_seconds_of_full_rate_delivery() {
     for i in 0..5 {
         r.record_stream_time(Some(i * 1500));
     }
-    r.record(Duration::ZERO, &mut target, false);
+    r.record(Duration::ZERO, &mut target, false, false);
     let stalled = r.period * 5;
-    r.record(stalled, &mut target, false);
+    r.record(stalled, &mut target, false, false);
     assert_eq!(r.last_stall, Some(stalled));
     for tick in 1..300 {
-        r.record(stalled + r.period * tick, &mut target, false);
+        r.record(stalled + r.period * tick, &mut target, false, false);
     }
     assert_eq!(r.last_stall, Some(stalled));
-    r.record(stalled + STALL_HISTORY, &mut target, false);
+    r.record(stalled + STALL_HISTORY, &mut target, false, false);
     assert!(r.last_stall.is_none() && !r.recurring);
 }
 
@@ -1276,7 +1351,7 @@ fn switch_smooth_distinguishes_slow_motion_from_a_single_lost_frame() {
             r.keeps_spare = false;
             let mut target = 0;
             let now = Duration::from_secs(singles as u64);
-            r.record(now, &mut target, false);
+            r.record(now, &mut target, false, false);
             // Repeated widely spaced skips on a quiet link keep the
             // low-delay schedule until a delivery burst calls for cover.
             for _ in 0..2 {
@@ -1285,7 +1360,7 @@ fn switch_smooth_distinguishes_slow_motion_from_a_single_lost_frame() {
                     step(&mut r, 1500);
                 }
             }
-            r.record(now + Duration::from_millis(4), &mut target, false);
+            r.record(now + Duration::from_millis(4), &mut target, false, false);
         }
         let fps = 60. * f64::from(singles + 1) / f64::from(singles + 2);
         assert_eq!(step(&mut r, 3000), Some(fps));
@@ -1388,6 +1463,7 @@ impl Arrivals {
 
 #[derive(Default)]
 struct Adaptive {
+    retained_pair: bool,
     arrivals: Arrivals,
     last_draw: Option<Duration>,
     last_paced_pick: Option<Duration>,
