@@ -114,7 +114,11 @@ struct Rig {
     now: u64,
 }
 impl Rig {
-    fn new(mut s: Settings) -> Self {
+    fn new(s: Settings) -> Self {
+        let profile = s.stream.clone();
+        Self::with_profile(s, profile)
+    }
+    fn with_profile(mut s: Settings, profile: Profile) -> Self {
         if s.global.app_locale == "auto" {
             s.global.app_locale = "en-US".into();
         }
@@ -122,12 +126,12 @@ impl Rig {
         let client = Endpoint::direct("test.invalid".parse().unwrap())
             .connect(host.clone())
             .unwrap();
-        let menu = StreamMenu::new(&s, &s.stream, &client);
+        let menu = StreamMenu::new(&s, &profile, &client);
         let pad = Device::default();
         Self {
             host,
             menu,
-            input: PlayingInput::new(Pads::new(pad.clone()), &s, &s.stream),
+            input: PlayingInput::new(Pads::new(pad.clone()), &s, &profile),
             pad,
             sink: Sink::default(),
             now: 0,
@@ -1374,7 +1378,7 @@ fn motion_spacing_is_automatic_only_for_normal_60fps_low_latency() {
             let mut r = Rig::new(s);
             assert!(!r.menu.motion_spacing());
             r.menu.enable_spacing_fallback();
-            r.menu.offer_display_clock();
+            r.menu.offer_display_clock(true);
             r.open();
             r.menu.model.select_tab(if performance { Page::Performance } else { Page::Options });
             let rows = r.menu.model.rows();
@@ -3727,22 +3731,74 @@ fn pan_steps_work_by_touch_and_repeat_while_held() {
     }
 }
 
+/// Each pass is one stream: open the saved library, offer the row as play()
+/// does, toggle it in the menu and save as the stream ends.
 #[test]
-fn display_clock_is_session_only() {
-    for performance in [true, false] {
-        let mut s = Settings::default();
-        s.global.show_performance_tab = performance;
-        let mut r = Rig::new(s);
-        assert_eq!(r.menu.model.display_clock, None);
-        r.menu.offer_display_clock();
-        r.menu.clock_status((true, 37, 2, 1));
-        r.open();
-        r.menu.model.select_tab(if performance { Page::Performance } else { Page::Options });
-        assert!(r.menu.model.rows().iter().any(|row| row.action == Action::DisplayClock
-            && row.detail.contains("37 ticks")));
-        r.activate(Action::DisplayClock);
-        assert_eq!(r.menu.model.display_clock, Some(false));
-        r.activate(Action::DisplayClock);
-        assert_eq!(r.menu.model.display_clock, Some(true));
+fn vsync_choice_survives_reconnects_with_or_without_a_preset() {
+    use crate::{hosts::Library, live_settings::LiveSettings};
+    for (n, (performance, preset)) in [(true, false), (true, true), (false, false), (false, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let home = std::env::temp_dir().join(format!("artemis-vsync-{}-{n}", std::process::id()));
+        std::fs::create_dir(&home).unwrap();
+        let mut library = Library::open(&home).unwrap();
+        library.settings.global.show_performance_tab = performance;
+        library
+            .remember(artemis_library::Host {
+                address: "test.invalid".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        if preset {
+            let id = library.profiles.create("Named", None);
+            library.select_profile(0, Some(&id)).unwrap();
+        }
+        let profiles = std::fs::read(home.join("profile.json")).ok();
+        // Default On, then Off, a reconnect without changes, then On again.
+        for (before, toggle) in [(true, true), (false, false), (false, true), (true, false)] {
+            let mut library = Library::open(&home).unwrap();
+            let volume = library.settings.stream.volume;
+            assert_eq!(library.settings.global.vsync_aligned_pacing, before);
+            let mut pending = LiveSettings::new(&library, 0).unwrap();
+            let key = library.hosts.list()[0].profile_key("");
+            let profile = library.settings.effective_profile(&library.profiles, key);
+            assert_eq!(profile.id.is_empty(), !preset);
+            let mut r = Rig::with_profile(library.settings.clone(), profile);
+            assert_eq!(r.menu.live().display_clock, None);
+            r.menu
+                .offer_display_clock(library.settings.global.vsync_aligned_pacing);
+            // Known before any frame runs.
+            assert_eq!(r.menu.live().display_clock, Some(before));
+            r.menu.clock_status((true, 37, 2, 1));
+            r.open();
+            r.menu.model.select_tab(if performance {
+                Page::Performance
+            } else {
+                Page::Options
+            });
+            let detail = |r: &Rig| {
+                let rows = r.menu.model.rows();
+                let row = rows.iter().find(|row| row.action == Action::DisplayClock);
+                row.unwrap().detail.clone()
+            };
+            let shown = |on| if on { "On · 37 ticks · 2 late" } else { "Off" };
+            assert_eq!(detail(&r), shown(before));
+            if toggle {
+                r.activate(Action::DisplayClock);
+                assert_eq!(r.menu.live().display_clock, Some(!before));
+                assert_eq!(detail(&r), shown(!before));
+            }
+            // A preset still keeps this stream's volume to itself.
+            r.menu.adjust_volume(-5);
+            let changes: Vec<_> = r.menu.changes().collect();
+            pending.record(changes.into_iter(), r.menu.live());
+            pending.save(&mut library).unwrap();
+            let saved = Library::open(&home).unwrap().settings;
+            assert_eq!(saved.global.vsync_aligned_pacing, before != toggle);
+            assert_eq!(saved.stream.volume == volume, preset);
+        }
+        assert_eq!(std::fs::read(home.join("profile.json")).ok(), profiles);
+        std::fs::remove_dir_all(home).unwrap();
     }
 }

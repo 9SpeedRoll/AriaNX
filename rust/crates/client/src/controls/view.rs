@@ -79,6 +79,7 @@ fn scope(page: Page, focus: Option<Action>, profile: &Profile, switch: bool) -> 
     }
     match focus {
         Some(ShowFps | FpsPosition | StatsDetail | Rotate) => "Saved for this device".into(),
+        Some(DisplayClock) => "Saved for this device · On by default".into(),
         Some(Action::Debug) => "For this stream only".into(),
         Some(KeyboardType) if profile.keyboard_type_override && !switch => {
             format!("Saved to preset “{name}”")
@@ -764,16 +765,14 @@ mod scope_tests {
     use super::*;
 
     #[test]
-    fn highlighting_vsync_alignment_keeps_the_normal_menu_note() {
+    fn vsync_alignment_is_saved_for_the_device_even_with_a_preset() {
         for page in [Page::Options, Page::Performance] {
             let mut profile = Profile::default();
-            for id in ["", "mobile"] {
-                profile.id = id.into();
-                assert_eq!(
-                    scope(page, Some(Action::DisplayClock), &profile, true),
-                    scope(page, None, &profile, true)
-                );
-            }
+            let note = |p: &Profile| scope(page, Some(Action::DisplayClock), p, true);
+            // As for every row, no preset means no line.
+            assert_eq!(note(&profile), "");
+            profile.id = "mobile".into();
+            assert_eq!(note(&profile), "Saved for this device · On by default");
         }
     }
 

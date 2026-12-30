@@ -621,7 +621,7 @@ impl Overlay {
     }
 
     fn clock_row(&self) -> Option<Row> {
-        let enabled = self.display_clock?;
+        let enabled = self.live.display_clock?;
         let (locked, ticks, late, _) = self.clock_status;
         let detail = if !enabled {
             "Off".into()

@@ -216,7 +216,7 @@ impl Video {
             }
         }
         #[cfg(feature = "switch-display-clock")]
-        let aligning = self.clock_available && menu.overlay().display_clock == Some(true) && !drain;
+        let aligning = self.clock_available && menu.live().display_clock == Some(true) && !drain;
         #[cfg(not(feature = "switch-display-clock"))]
         let aligning = false;
         let rotation = probe && menu.rotation_active();
@@ -1642,7 +1642,7 @@ pub fn play(
     if !input_only && !testing && choice == Launch::Normal {
         menu.enable_spacing_fallback();
         if cfg!(feature = "switch-display-clock") {
-            menu.offer_display_clock();
+            menu.offer_display_clock(library.settings.global.vsync_aligned_pacing);
         } else if cfg!(feature = "switch-in-place") {
             menu.offer_in_place();
         }
@@ -1794,7 +1794,8 @@ pub fn play(
         device: None,
     };
     #[cfg(feature = "switch-display-clock")]
-    let _observer = menu.overlay().display_clock.and_then(|_| display_clock::Observer::start());
+    // Start even when saved Off, so turning it on takes effect in this stream.
+    let _observer = menu.live().display_clock.and_then(|_| display_clock::Observer::start());
     #[cfg(feature = "switch-display-clock")]
     menu.clock_sample(_observer.is_some(), None);
     let mut player = if input_only {

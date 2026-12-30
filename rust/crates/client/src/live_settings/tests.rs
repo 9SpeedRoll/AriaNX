@@ -107,6 +107,7 @@ fn live(l: &Library) -> Live {
         fps_position: 0,
         show_fps: l.settings.show_fps,
         detailed_stats: l.settings.detailed_stats,
+        display_clock: None,
         logs: false,
         debug: false,
         hints: false,

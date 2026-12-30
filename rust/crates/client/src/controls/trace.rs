@@ -523,7 +523,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                     if let Some(q) = self.capture.active.as_mut().and_then(|t| t.queue.as_mut()) {
                         q.motion_spacing_at_start = spacing;
                         q.in_place_at_start = in_place;
-                        q.display_clock_at_start = self.model.display_clock == Some(true);
+                        q.display_clock_at_start = self.model.live().display_clock == Some(true);
                     }
                 }
             }
@@ -857,7 +857,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         let display = self.capture.display;
         let spacing = self.motion_spacing();
         let in_place = self.model.in_place == Some(true);
-        let enabled = self.model.display_clock == Some(true);
+        let enabled = self.model.live().display_clock == Some(true);
         let (locked,ticks,late,losses) = self.model.clock_status;
         let started = self.model.clock_available;
         let trace = self.active_trace()?;

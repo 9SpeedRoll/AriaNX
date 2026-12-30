@@ -721,3 +721,46 @@ fn hitch_cause_previews() {
         }
     }
 }
+
+#[test]
+fn vsync_menu_previews() {
+    let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
+        return;
+    };
+    for (preset, performance) in [("", true), ("Travel", true), ("Travel", false)] {
+        for on in [true, false] {
+            let mut settings = Settings::default();
+            settings.global.show_performance_tab = performance;
+            let mut profile = settings.stream.clone();
+            profile.id = preset.to_lowercase();
+            profile.name = preset.into();
+            let mut r = Rig::with_profile(settings, profile);
+            r.menu.offer_display_clock(on);
+            r.menu.clock_status((true, 37, 2, 1));
+            r.open();
+            r.menu.model.select_tab(if performance {
+                Page::Performance
+            } else {
+                Page::Options
+            });
+            // Toggle twice, which leaves the row focused and unchanged.
+            r.activate(Action::DisplayClock);
+            r.activate(Action::DisplayClock);
+            for mode in [Mode::Handheld, Mode::Docked] {
+                let mut layer = Layer::default();
+                layer.update(mode, r.menu.page());
+                let mut video = twilight(mode);
+                video.blend_layer(layer.draw().unwrap());
+                let file = format!(
+                    "vsync-stream-{}-{}-{}-{}.png",
+                    if performance { "performance" } else { "options" },
+                    if preset.is_empty() { "plain" } else { "preset" },
+                    if on { "on" } else { "off" },
+                    mode.dimensions().1
+                );
+                let file = std::fs::File::create(std::path::Path::new(&dir).join(file)).unwrap();
+                video.write_png(std::io::BufWriter::new(file)).unwrap();
+            }
+        }
+    }
+}

@@ -220,6 +220,8 @@ pub struct Live {
     pub show_fps: bool,
     /// Every stage and percentile instead of the plain summary.
     pub detailed_stats: bool,
+    /// VSync-aligned pacing. None if this stream cannot offer it.
+    pub display_clock: Option<bool>,
     pub debug: bool,
     pub hints: bool,
 }
@@ -483,11 +485,10 @@ pub struct ResultPage {
 }
 
 pub struct Overlay {
-    /// Experimental session toggle and cumulative GPU submissions on this renderer.
-    pub display_clock: Option<bool>,
     pub clock_available: bool,
     pub clock_phase_us: Option<u64>,
     pub clock_status: (bool, u64, u64, u64),
+    /// Experimental session toggle and cumulative GPU submissions on this renderer.
     pub in_place: Option<bool>,
     pub in_place_writes: u64,
     detail: Option<usize>,
@@ -567,6 +568,7 @@ impl Overlay {
                 logs: g.show_developer_options && g.write_log,
                 show_fps: settings.show_fps,
                 detailed_stats: settings.detailed_stats,
+                display_clock: None,
                 fps_position: settings.resolved_fps_position(),
                 debug: false,
                 hints: true,
@@ -577,7 +579,6 @@ impl Overlay {
                 HostDeviceOs::Linux => pad::HostDeviceOs::Linux,
             },
             performance: g.show_performance_tab,
-            display_clock: None,
             clock_available: false,
             clock_phase_us: None,
             clock_status: Default::default(),
@@ -627,6 +628,11 @@ impl Overlay {
 
     pub fn live(&self) -> &Live {
         &self.live
+    }
+    /// Show the VSync row with the saved choice, before the first frame.
+    pub fn offer_display_clock(&mut self, enabled: bool) {
+        self.live.display_clock = Some(enabled);
+        self.clock_available = true;
     }
     /// Import the current presentation without navigating or marking settings dirty.
     pub fn sync_view(&mut self, rotation: Rotation, zoom: ZoomPan) {
