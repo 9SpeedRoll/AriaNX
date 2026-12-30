@@ -1639,7 +1639,7 @@ pub fn play(
         menu.arm_extreme_plan(run);
     }
     if !input_only && !testing && choice == Launch::Normal {
-        menu.offer_motion_spacing();
+        menu.enable_spacing_fallback();
         if cfg!(feature = "switch-display-clock") {
             menu.offer_display_clock();
         } else if cfg!(feature = "switch-in-place") {

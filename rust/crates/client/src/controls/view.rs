@@ -764,13 +764,13 @@ mod scope_tests {
     use super::*;
 
     #[test]
-    fn highlighting_even_frame_spacing_keeps_the_normal_menu_note() {
+    fn highlighting_vsync_alignment_keeps_the_normal_menu_note() {
         for page in [Page::Options, Page::Performance] {
             let mut profile = Profile::default();
             for id in ["", "mobile"] {
                 profile.id = id.into();
                 assert_eq!(
-                    scope(page, Some(Action::MotionSpacing), &profile, true),
+                    scope(page, Some(Action::DisplayClock), &profile, true),
                     scope(page, None, &profile, true)
                 );
             }

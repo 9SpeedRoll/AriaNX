@@ -793,13 +793,14 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn offer_motion_spacing(&mut self) {
-        self.model.motion_spacing = Some(true);
+    // The playback owner skips this hold whenever the display clock has a deadline.
+    pub(crate) fn enable_spacing_fallback(&mut self) {
+        self.spacing_fallback = true;
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn motion_spacing(&self) -> bool {
-        self.model.motion_spacing == Some(true)
+        self.spacing_fallback
             && self.comparison.is_none()
             && self.pending_search.is_none()
             && self.live().profile.fps == 60

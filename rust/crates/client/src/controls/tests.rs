@@ -1364,25 +1364,27 @@ fn in_place_is_session_only_and_independent_of_pacing() {
 }
 
 #[test]
-fn motion_spacing_is_live_and_limited_to_switch_low_latency() {
-    let mut s = Settings::default();
-    s.global.show_performance_tab = true;
-    s.stream.fps = 60;
-    s.stream.set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
-    let mut r = Rig::new(s);
-    assert!(!r.menu.motion_spacing());
-    r.menu.offer_motion_spacing();
-    r.open();
-    r.menu.model.select_tab(Page::Performance);
-    assert!(r.menu.motion_spacing());
-    assert_eq!(r.menu.effective_preset(), artemis_settings::PacingPreset::LowLatency);
-    r.activate(Action::MotionSpacing);
-    assert!(!r.menu.motion_spacing());
-    r.activate(Action::MotionSpacing);
-    assert!(r.menu.motion_spacing());
-    r.activate(Action::LowLatency);
-    assert!(!r.menu.motion_spacing());
-    assert!(!r.menu.model.rows().iter().any(|row| row.action == Action::MotionSpacing));
+fn motion_spacing_is_automatic_only_for_normal_60fps_low_latency() {
+    for performance in [true, false] {
+        for fps in [30, 60] {
+            let mut s = Settings::default();
+            s.global.show_performance_tab = performance;
+            s.stream.fps = fps;
+            s.stream.set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
+            let mut r = Rig::new(s);
+            assert!(!r.menu.motion_spacing());
+            r.menu.enable_spacing_fallback();
+            r.menu.offer_display_clock();
+            r.open();
+            r.menu.model.select_tab(if performance { Page::Performance } else { Page::Options });
+            assert!(!r.menu.model.rows().iter().any(|row| row.title == "Even frame spacing"));
+            assert_eq!(r.menu.motion_spacing(), fps == 60);
+            r.activate(Action::DisplayClock);
+            assert_eq!(r.menu.motion_spacing(), fps == 60);
+            r.activate(Action::LowLatency);
+            assert!(!r.menu.motion_spacing());
+        }
+    }
 }
 
 #[test]
@@ -1393,14 +1395,14 @@ fn benchmark_marks_spacing_changes_even_when_switched_back() {
     s.stream.set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
     let mut r = Rig::new(s);
     r.menu.capture_queue(3, Default::default(), true, true);
-    r.menu.offer_motion_spacing();
+    r.menu.enable_spacing_fallback();
     r.open();
     r.menu.model.select_tab(Page::Performance);
     assert!(r.menu.motion_spacing());
     r.benchmark();
     r.activate(Action::StartBenchmark);
     for (enabled, changed) in [(true, false), (false, true), (true, true)] {
-        r.menu.model.motion_spacing = Some(enabled);
+        r.menu.spacing_fallback = enabled;
         r.menu.trace_pump().unwrap();
         let mut header = b"{\"test\":true".to_vec();
         r.menu.capture.active.as_ref().unwrap().write_header(&mut header, None).unwrap();

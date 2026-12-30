@@ -104,6 +104,8 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     host: Connected<T>,
     catalog: Option<std::rc::Rc<crate::localized::Catalog>>,
     model: Overlay,
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    spacing_fallback: bool,
     decoded_video: Option<bench::DecodedVideo>,
     owner: Option<u32>,
     changes: Vec<Action>,
@@ -181,6 +183,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             outcome: Outcome::Continue,
             view: Default::default(),
             decoded_video: None,
+            #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+            spacing_fallback: false,
             capture: Default::default(),
             saves: Default::default(),
             comparison: None,
