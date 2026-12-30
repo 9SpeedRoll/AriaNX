@@ -267,7 +267,7 @@ impl<'a> SettingsPage<'a> {
                     Frontend("Use triple buffering"),
                     Control::Toggle(!g.disable_triple_buffer),
                 )
-                .with_help(Frontend("Turn off if video judders.")),
+                .with_help(Frontend("On by default. Turn off for testing.")),
                 Row::new(
                     EarlyImageAcquisition,
                     Frontend("Acquire images early at startup"),
