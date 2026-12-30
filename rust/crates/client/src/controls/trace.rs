@@ -61,6 +61,8 @@ pub(super) struct Session {
 
 #[derive(Clone, Copy, Serialize)]
 struct QueueSettings {
+    motion_spacing_at_start: bool,
+    motion_spacing_changed: bool,
     auto_display_queue_recovery: bool,
     early_image_acquisition: bool,
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
@@ -479,6 +481,13 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                     None,
                 );
                 self.capture.active = Some(trace);
+                #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+                {
+                    let spacing = self.motion_spacing();
+                    if let Some(q) = self.capture.active.as_mut().and_then(|t| t.queue.as_mut()) {
+                        q.motion_spacing_at_start = spacing;
+                    }
+                }
             }
         } else if let Some(mut trace) = self.capture.active.take() {
             trace.stop(now);
@@ -507,6 +516,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         early_image_acquisition: bool,
     ) {
         self.capture.queue = Some(QueueSettings {
+            motion_spacing_at_start: false,
+            motion_spacing_changed: false,
             auto_display_queue_recovery,
             early_image_acquisition,
             startup_images: None,
@@ -798,7 +809,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub(crate) fn trace_pump(&mut self) -> Option<bool> {
         let preset = self.effective_preset();
         let display = self.capture.display;
+        let spacing = self.motion_spacing();
         let trace = self.active_trace()?;
+        if let Some(q) = &mut trace.queue {
+            q.motion_spacing_changed |= spacing != q.motion_spacing_at_start;
+        }
         trace.mode(preset, display);
         Some(!std::mem::replace(&mut trace.gpu_started, true))
     }

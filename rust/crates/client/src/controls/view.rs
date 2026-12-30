@@ -64,7 +64,7 @@ fn tab_title(page: Page) -> &'static str {
 fn scope(page: Page, focus: Option<Action>, profile: &Profile, switch: bool) -> String {
     use Action::*;
     if focus == Some(MotionSpacing) {
-        return "This stream only · Wait up to 3 ms for steadier motion".into();
+        return "This stream only · Steadier motion may add input delay".into();
     }
     if profile.id.is_empty()
         || matches!(

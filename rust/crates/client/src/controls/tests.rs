@@ -1362,6 +1362,32 @@ fn motion_spacing_is_live_and_limited_to_switch_low_latency() {
 }
 
 #[test]
+fn benchmark_marks_spacing_changes_even_when_switched_back() {
+    let mut s = Settings::default();
+    s.global.show_performance_tab = true;
+    s.stream.fps = 60;
+    s.stream.set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
+    let mut r = Rig::new(s);
+    r.menu.capture_queue(3, Default::default(), true, true);
+    r.menu.offer_motion_spacing();
+    r.open();
+    r.menu.model.select_tab(Page::Performance);
+    r.activate(Action::MotionSpacing);
+    r.benchmark();
+    r.activate(Action::StartBenchmark);
+    for (enabled, changed) in [(true, false), (false, true), (true, true)] {
+        r.menu.model.motion_spacing = Some(enabled);
+        r.menu.trace_pump().unwrap();
+        let mut header = b"{\"test\":true".to_vec();
+        r.menu.capture.active.as_ref().unwrap().write_header(&mut header, None).unwrap();
+        header.push(b'}');
+        let data: serde_json::Value = serde_json::from_slice(&header).unwrap();
+        assert_eq!(data["queue_settings"]["motion_spacing_at_start"], true);
+        assert_eq!(data["queue_settings"]["motion_spacing_changed"], changed);
+    }
+}
+
+#[test]
 fn performance_shows_negotiated_codec_independently_of_settings() {
     let mut s = Settings::default();
     s.global.show_performance_tab = true;

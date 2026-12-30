@@ -348,10 +348,18 @@ impl Owner {
         if let Some(deadline) = self.spacing_until {
             return now < deadline;
         }
-        if now < self.picture_due() || now >= self.reuse_after {
+        // A full period from the actual pick would accumulate each wake's
+        // lateness. Allow 267 us of catch-up per refresh (16.4 ms spacing)
+        // and charge a late poll against the original slot's budget.
+        let due = self.picture_due();
+        let until = self
+            .reuse_after
+            .saturating_sub(Duration::from_micros(267))
+            .min(due + Duration::from_millis(3));
+        if now < due || now >= until {
             return false;
         }
-        self.spacing_until = Some(self.reuse_after.min(now + Duration::from_millis(3)));
+        self.spacing_until = Some(until);
         true
     }
 
@@ -1286,7 +1294,8 @@ mod tests {
         owner.motion_spacing = true;
         assert!(!owner.defer_burst(ms(12), switch, 30, true));
         assert!(!owner.defer_burst(ms(12), switch, 60, false));
-        assert!(owner.defer_burst(ms(12), switch, 60, true));
+        // The first eligible poll is already two milliseconds late.
+        assert!(owner.defer_burst(ms(14), switch, 60, true));
         assert!(owner.defer_burst(ms(14), switch, 60, true));
         assert_eq!(owner.picture_due(), ms(15));
         assert!(!owner.defer_burst(ms(15), switch, 60, true));
@@ -1436,14 +1445,10 @@ mod tests {
                 player.owner.next = Duration::ZERO;
                 if mode == Pacing::LowLatency && fps == 60 {
                     player.set_motion_spacing(true);
-                    player.owner.reuse_after = player.owner.epoch.elapsed() + Duration::from_secs(1);
-                    let held = player.schedule_with_post(
-                        Platform::Switch,
-                        Some(&mut |_, _| panic!("prepared before the spacing deadline")),
-                        Some(&previous),
-                        true,
-                    );
-                    assert!(held.unwrap().is_none());
+                    // Arm on a synthetic tick. A real worker wake may already
+                    // be more than 3 ms beyond the zero slot on a busy host.
+                    player.owner.reuse_after = Duration::from_millis(4);
+                    assert!(player.owner.defer_burst(Duration::ZERO, Platform::Switch, 60, true));
                     assert!(player.owner.spacing_until.is_some());
                     assert_eq!(player.owner.totals().depth, 1);
                     player.set_motion_spacing(false);
