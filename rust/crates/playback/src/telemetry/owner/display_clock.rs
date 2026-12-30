@@ -53,6 +53,8 @@ impl DisplayClock {
         } else {
             Self::LEAD
         };
+        // This lead reserves GPU time before swapchain presentation. The
+        // in-place probe's 48% hold limit applies only to a displayed image.
         let lead = self.lead.max(floor).min(period / 2);
         let Some(age) = age
             .filter(|a| now >= self.cooldown && !period.is_zero() && *a < period * 2 + period / 4)
