@@ -168,13 +168,13 @@ impl<'a> SettingsPage<'a> {
         let hud = screen.section(Some(Frontend("Performance overlay")));
         hud.push(Row::new(
             ShowFps,
-            Frontend("Show FPS and latency"),
+            Frontend("Mini overlay"),
             Control::Toggle(self.settings.show_fps),
         ));
         if self.settings.show_fps {
             hud.push(Row::new(
                 FpsPosition,
-                Frontend("FPS position"),
+                Frontend("Overlay position"),
                 Control::Choice {
                     selected: self.settings.resolved_fps_position() as usize,
                     options: vec![

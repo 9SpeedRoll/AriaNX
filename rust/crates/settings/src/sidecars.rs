@@ -131,6 +131,12 @@ impl Settings {
         Ok(())
     }
 
+    pub fn save_stats_detail(&mut self, dir: &Path, detailed: bool) -> io::Result<()> {
+        self.save_display_field(dir, "detailed_stats", json!(detailed))?;
+        self.detailed_stats = detailed;
+        Ok(())
+    }
+
     fn save_display_field(
         &self,
         dir: &Path,
@@ -183,6 +189,7 @@ impl Settings {
         if let Ok(Some(doc)) = storage::read(&dir.join(storage::transaction::DISPLAY)) {
             if doc["schema_version"] == 1 {
                 self.show_fps = doc["show_fps"].as_bool().unwrap_or(false);
+                self.detailed_stats = doc["detailed_stats"].as_bool().unwrap_or(false);
                 self.fps_position = doc["fps_position"]
                     .as_u64()
                     .filter(|&i| i < 9)

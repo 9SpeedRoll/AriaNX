@@ -186,7 +186,7 @@ impl Video {
         // take sole control of omissions and repeats for their entire run.
         let trace = menu.trace_pump();
         let dashboard = menu.visible()
-            && menu.overlay().page() == artemis_overlay::Page::Performance
+            && menu.overlay().page().dashboard()
             && menu.overlay().results.is_none()
             && !drain;
         let track_delay = self.delay.as_ref().is_some_and(PresentationDelay::tracking)
@@ -2156,6 +2156,12 @@ pub fn play(
                         menu.capture_delay_evidence(delay);
                     }
                 }
+                let wait = video.delay.as_ref().and_then(|d| d.recent_wait_us());
+                video.hud.display_wait_us = wait.and_then(|us| us.try_into().ok());
+                menu.set_recovery(
+                    (!input_only)
+                        .then(|| video.delay.as_ref().map_or("Off", |delay| delay.status())),
+                );
                 menu.observe_dashboard(now, &metrics.snapshot, &runtime);
                 #[cfg(feature = "switch-display-sweep")]
                 if can_resume && connected && !menu.visible() && connection.can_present() {
@@ -2293,7 +2299,7 @@ pub fn play(
             // recording. Never retire a slot just to obtain its timestamps.
             let passive = menu.passive_recording();
             let dashboard = menu.visible()
-                && menu.overlay().page() == artemis_overlay::Page::Performance
+                && menu.overlay().page().dashboard()
                 && menu.overlay().results.is_none()
                 && !menu.drain_active();
             if !dashboard && video.hud.gpu_wait_us.is_some() {

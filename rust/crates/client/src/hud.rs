@@ -14,9 +14,12 @@ pub use flow::Stage;
 mod fresh;
 mod graph;
 mod loss;
+mod mini;
+use mini::Badge;
 mod mouse;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 pub(crate) use mouse::MouseCapture;
+mod simple;
 mod warning;
 
 const POINTS: usize = 30;
@@ -78,90 +81,6 @@ fn host_avg_label(tenths: Option<u32>) -> String {
     tenths.map_or_else(|| "N/A".into(), |v| format!("{}.{} ms", v / 10, v % 10))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Badge {
-    fps: u32,
-    rtt: Option<u32>,
-    host_tenths: Option<u32>,
-    usb_route: bool,
-    stages: [u32; 3],
-}
-
-impl Badge {
-    fn sample(m: &Metrics, usb_route: bool) -> Self {
-        let p = m.snapshot.pipeline;
-        Self {
-            fps: m.snapshot.render.rendered_fps.round() as u32,
-            rtt: transport_rtt(m),
-            // Compare only displayed precision so invisible changes never upload a badge.
-            host_tenths: host_avg_tenths(m),
-            usb_route,
-            stages: [p.decode.mean, p.queue_wait.mean, p.render.mean]
-                .map(|ms| (ms * 10.).round() as u32),
-        }
-    }
-    fn bounds(position: u8) -> [usize; 4] {
-        let index = usize::from(position);
-        [
-            [18, 518, 1018][index % 3],
-            [18, 330, 642][index / 3],
-            244,
-            60,
-        ]
-    }
-    fn draw(self, frame: &mut Frame, labels: &mut Labels, position: u8) {
-        let rect = Self::bounds(position);
-        let [x, y, _, h] = rect;
-        frame.fill_rect(rect, [22, 19, 33, 236]);
-        frame.fill_rect([x, y, 4, h], GREEN);
-        let route = if self.usb_route { " USB" } else { "" };
-        labels.draw(
-            frame,
-            [x + 13, y + 2, 111],
-            &format!("{} FPS{route}", self.fps),
-            17,
-            WHITE,
-            false,
-        );
-        labels.draw(
-            frame,
-            [x + 123, y + 3, 109],
-            &self
-                .rtt
-                .map_or_else(|| "RTT N/A".into(), |v| format!("RTT {v} ms")),
-            16,
-            GREEN,
-            true,
-        );
-        labels.draw(
-            frame,
-            [x + 13, y + 22, 123],
-            "Host proc avg",
-            15,
-            MUTED,
-            false,
-        );
-        labels.draw(
-            frame,
-            [x + 136, y + 22, 96],
-            &host_avg_label(self.host_tenths),
-            15,
-            WHITE,
-            true,
-        );
-        let [d, q, r] = self.stages.map(|v| v as f64 / 10.);
-        labels.draw(frame, [x + 13, y + 41, 58], "D/Q/R", 15, MUTED, false);
-        labels.draw(
-            frame,
-            [x + 73, y + 41, 159],
-            &format!("{d:.1}/{q:.1}/{r:.1} ms"),
-            15,
-            WHITE,
-            true,
-        );
-    }
-}
-
 #[derive(Default)]
 pub struct Hud {
     recent: compact::Window,
@@ -184,6 +103,10 @@ pub struct Hud {
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     gpu_clock: Option<crate::presentation_delay::Calibration>,
     pub(crate) gpu_wait_us: Option<u32>,
+    /// Recent wait for the GPU while delay recovery is measuring it.
+    pub(crate) display_wait_us: Option<u32>,
+    detailed: bool,
+    recent_seconds: simple::Recent,
     gpu_caption: String,
     pub(crate) display_queue: Option<[u64; 3]>,
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
@@ -255,6 +178,8 @@ impl Hud {
         }
         self.sample = next;
         self.record_reading(elapsed);
+        self.recent_seconds
+            .tick(self.sample.snapshot.render.rendered_fps, self.target_fps);
         self.gpu_caption.clear();
         self.dirty = true;
     }
@@ -313,7 +238,7 @@ impl Hud {
         use DashboardRefresh::*;
         if self.dirty
             && self.view == View::Performance
-            && overlay.page() == Page::Performance
+            && overlay.page().dashboard()
             && self.results.is_none()
             && overlay.results.is_none()
             && since_frame < std::time::Duration::from_millis(100)
@@ -368,17 +293,18 @@ impl Hud {
             None
         } else if fresh && (self.badge_pending || self.fps_badge.is_none()) {
             self.badge_pending = false;
-            Some(Badge::sample(&self.sample, self.usb_route))
+            Some(self.badge_reading())
         } else {
             self.fps_badge
         };
         let moved = badge.is_some() && self.fps_position != live.fps_position;
         self.fps_position = live.fps_position;
         let badge_changed = moved || self.fps_badge != badge;
-        let badge_toggled = self.fps_badge.is_some() != badge.is_some();
+        // A narrower strip must not leave part of the wider one behind.
+        let badge_toggled = self.fps_badge.map(Badge::width) != badge.map(Badge::width);
         self.fps_badge = badge;
         let next = match overlay.page() {
-            Page::Performance => View::Performance,
+            page if page.dashboard() => View::Performance,
             Page::Closed
                 if badge.is_some()
                     || live.debug
@@ -404,7 +330,9 @@ impl Hud {
         let changed = page_changed
             || next != self.view
             || mode != self.mode
+            || self.detailed != live.detailed_stats
             || self.stats_visible != live.debug;
+        self.detailed = live.detailed_stats;
         self.stats_visible = live.debug;
         if moved
             || badge_toggled
@@ -579,7 +507,7 @@ impl Hud {
             self.warning.visible().then(|| warning::bounds(below))
         };
         let bounds = [
-            position.map(Badge::bounds),
+            self.fps_badge.map(|b| b.bounds(self.fps_position)),
             banner,
             self.mouse
                 .visible()
@@ -786,7 +714,11 @@ impl Hud {
             );
             return;
         }
-        self.live_panel(f);
+        if self.detailed {
+            self.live_panel(f);
+        } else {
+            self.simple_panel(f);
+        }
     }
 }
 
@@ -962,7 +894,7 @@ mod tests {
 
     fn menu() -> Overlay {
         let mut settings = Settings::default();
-        settings.global.show_performance_tab = true;
+        settings.detailed_stats = true;
         settings.global.show_developer_options = true;
         let host = artemis_host::parse_server_info(
             r#"<root status_code="200"><appversion>7.1.0</appversion><PairStatus>1</PairStatus><currentgame>1</currentgame><state>BUSY</state><ServerCodecModeSupport>1</ServerCodecModeSupport></root>"#,
@@ -1410,7 +1342,7 @@ mod tests {
                 assert!(hud.update(mode, &overlay, 0));
                 let [x, y, w, h] = hud.standalone_region().unwrap().map(|v| v as usize);
                 if pos == 0 {
-                    assert_eq!([x, y, w, h], [18, 12, 802, 66].map(|v| v * width / 1280));
+                    assert_eq!([x, y, w, h], [12, 12, 808, 62].map(|v| v * width / 1280));
                 }
                 let px = hud.draw(None).unwrap().rgba().as_chunks::<4>().0;
                 let mut visible = 0;
@@ -1421,15 +1353,16 @@ mod tests {
                     );
                     visible += 1;
                 }
+                let [_, _, bw, bh] = hud.fps_badge.unwrap().bounds(pos);
                 assert_eq!(
                     visible,
-                    (244 * 60 + 360 * 62) * width * width / (1280 * 1280)
+                    (bw * bh + 360 * 62) * width * width / (1280 * 1280)
                 );
                 overlay.comparison_status = ComparisonStatus::Idle;
                 assert!(hud.update(mode, &overlay, 0));
                 assert_eq!(
                     hud.standalone_region().unwrap().map(|v| v as usize),
-                    Badge::bounds(pos).map(|v| v * width / 1280)
+                    hud.fps_badge.unwrap().bounds(pos).map(|v| v * width / 1280)
                 );
                 hud.draw(None).unwrap();
                 overlay.show(Page::Quick);
@@ -1468,15 +1401,17 @@ mod tests {
                 overlay.back();
                 let mut hud = Hud::default();
                 sample.presented = 0;
+                sample.received = 0;
                 hud.observe(0, &sample);
                 sample.presented = 15;
+                sample.received = 15;
                 hud.observe(250, &sample);
                 overlay.comparison_status = ExtremeWaiting { run: 1 };
                 assert!(hud.update(mode, &overlay, 0));
                 assert!(hud.draw(None).is_some());
                 assert_eq!(hud.fps_badge.is_some(), fps);
                 let crop = if fps {
-                    [460, 18, 360, 130]
+                    [460, 12, 360, 98]
                 } else {
                     [460, 12, 360, 62]
                 };
@@ -1505,6 +1440,7 @@ mod tests {
                 assert!(hud.update(mode, &overlay, 0));
                 save("recording", hud.draw(None).unwrap());
                 sample.presented = 30;
+                sample.received = 30;
                 hud.observe(500, &sample);
                 assert!(!hud.update(mode, &overlay, 0));
                 overlay.comparison_status = ExtremeRunning {
@@ -1674,8 +1610,9 @@ mod tests {
                 assert!(h.update(mode, &overlay, 0));
                 let [x, y, w, height] = h.standalone_region().unwrap().map(|n| n as usize);
                 let (width, rows) = mode.dimensions();
-                assert_eq!(x, [18, 518, 1018][index as usize % 3] * width / 1280);
-                assert_eq!(y, [18, 330, 642][index as usize / 3] * width / 1280);
+                let logical = h.fps_badge.unwrap().bounds(index);
+                assert_eq!(x, logical[0] * width / 1280);
+                assert_eq!(y, [12, 346, 680][index as usize / 3] * width / 1280);
                 assert!(x + w <= width && y + height <= rows);
                 let pixels = h.draw(None).unwrap().rgba();
                 assert_ne!(pixels[(y * width + x) * 4 + 3], 0);
@@ -1720,18 +1657,13 @@ mod tests {
         overlay.activate(Action::ShowFps);
         overlay.back();
         assert!(hud.update(Mode::Handheld, &overlay, 0));
-        assert_eq!(hud.fps_badge.unwrap().host_tenths, None);
+        // The mini overlay shows neither on its own, so it stays put.
         m.host_latency_ms = Some(3.21);
         hud.observe(250, &m);
-        assert!(hud.update(Mode::Handheld, &overlay, 0));
-        let badge = hud.fps_badge.unwrap();
-        assert_eq!((badge.rtt, badge.host_tenths), (Some(0), Some(32)));
-        m.host_latency_ms = Some(3.24);
-        hud.observe(500, &m);
         assert!(!hud.update(Mode::Handheld, &overlay, 0));
+        m.host_latency_ms = Some(3.24);
         m.network = None;
         hud.observe(750, &m);
-        assert!(hud.update(Mode::Handheld, &overlay, 0));
         assert!(hud
             .compact_lines()
             .iter()
@@ -1882,9 +1814,6 @@ mod tests {
             overlay.activate(Action::ShowFps);
             overlay.back();
             assert!(hud.update(mode, &overlay, 0));
-            let badge = hud.fps_badge.unwrap();
-            assert!(badge.usb_route);
-            assert_eq!((badge.rtt, badge.host_tenths), (Some(12), Some(32)));
             save("badge", hud.draw(None).unwrap());
             overlay.show(Page::Quick);
             overlay.select_tab(Page::Performance);
@@ -1908,10 +1837,11 @@ mod tests {
         let mut m = Metrics::default();
         h.observe(0, &m);
         m.presented = 15;
+        m.received = 15;
         h.observe(250, &m);
         assert!(h.update(Mode::Handheld, &overlay, 0));
         assert_eq!(h.fps_badge.unwrap().fps, 60);
-        assert_eq!(h.standalone_region(), Some([18, 18, 244, 60]));
+        assert_eq!(h.standalone_region(), Some([12, 12, 168, 28]));
         assert!(h.debug_lines.is_empty());
         let pixels = h.draw(None).unwrap().rgba();
         assert!(
@@ -1921,18 +1851,19 @@ mod tests {
                 .iter()
                 .filter(|p| p[3] != 0)
                 .count()
-                <= 244 * 60
+                <= 168 * 28
         );
         m.presented = 30;
+        m.received = 30;
         h.observe(500, &m);
         assert!(!h.update(Mode::Handheld, &overlay, 0));
         m.presented = 42;
+        m.received = 42;
         m.snapshot.pipeline.queue_wait.mean = 9.12;
         h.observe(750, &m);
         assert!(!h.update_video(Mode::Handheld, &overlay, 0, false));
         assert!(h.update(Mode::Handheld, &overlay, 0));
         assert_eq!(h.fps_badge.unwrap().fps, 56);
-        assert_eq!(h.fps_badge.unwrap().stages[1], 91);
         overlay.show(Page::Quick);
         overlay.select_tab(Page::Performance);
         overlay.activate(Action::Debug);

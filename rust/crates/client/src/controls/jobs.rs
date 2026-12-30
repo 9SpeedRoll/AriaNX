@@ -136,7 +136,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                 self.model.finish_clipboard(id, result)
             }
             Job::History(direction, rx) => {
-                if self.model.page() == Page::Performance
+                if self.model.page().dashboard()
                     && (direction == 0 || self.model.results.is_some())
                     && !self
                         .model

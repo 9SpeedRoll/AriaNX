@@ -1,5 +1,4 @@
 use super::*;
-use artemis_host::CommandShortcut;
 use artemis_settings::{PointerMode, ScaleMode};
 
 /// A disabled row is visible but skipped by controller navigation. Sliders use 0..=1.
@@ -135,70 +134,33 @@ impl Overlay {
             generation: self.generation,
         };
         let back = || row(Back, "Back", "");
-        let pointer = || {
-            let mode = ["Touchpad", "Touchscreen", "Direct mouse", "Off"][p.pointer_mode.choice()];
-            row(Pointer, "Pointer mode", mode)
-        };
+        let pacing = || row(LowLatency, "Frame pacing", p.pacing_preset().label());
         match self.page {
             Page::Quick => {
-                let mut rows = vec![
+                let touch = ["Touchpad", "Touchscreen", "Direct mouse", "Off"];
+                vec![
                     row(Open(Page::Keyboard), "Show keyboard", ""),
                     row(Open(Page::Mouse), "Mouse mode", ""),
-                    pointer(),
+                    shortcut(pad::close_window(self.os), self.os),
                     slider(
                         Volume,
                         "Volume",
                         p.volume as f32 / self.max_volume(),
                         format!("{}%", p.volume),
                     ),
-                    shortcut(pad::close_window(self.os), self.os),
+                    row(Pointer, "Touch screen", touch[p.pointer_mode.choice()]),
                     row(
                         Open(Page::Shortcuts),
                         "Host shortcuts",
                         "Send keyboard shortcuts to the host",
                     ),
-                ];
-                if !self.can_quit() || !p.terminate_app_on_disconnect {
-                    rows.push(row(
-                        Confirm { quit: false },
-                        "Disconnect",
-                        "Keep PC session",
-                    ));
-                }
-                if self.can_quit() {
-                    rows.push(row(
-                        Open(Page::ConfirmQuit),
-                        "Disconnect & end session",
-                        "Quit on PC",
-                    ));
-                }
-                rows.push(row(Open(Page::More), "More", "Touch screen & commands"));
-                rows
-            }
-            Page::More => {
-                let mut rows = Vec::new();
-                if server.paired && server.can_send_commands() {
-                    for (kind, title) in [
-                        (CommandShortcut::Restart, "Restart server"),
-                        (CommandShortcut::ResetDisplay, "Reset display"),
-                    ] {
-                        if let Some(i) = server.command_shortcut(kind) {
-                            rows.push(row(command(i), title, &server.commands()[i as usize]));
-                        }
-                    }
-                    rows.push(row(
-                        Open(Page::Commands),
-                        "Server commands",
-                        "Run a command advertised by the server",
-                    ));
-                }
-                rows.push(toggle(
-                    Touch,
-                    "Touch screen",
-                    p.pointer_mode != PointerMode::Disabled,
-                ));
-                rows.push(back());
-                rows
+                    // Only a grant to end the session needs a second page.
+                    if self.can_quit() {
+                        row(Open(Page::ConfirmQuit), "Disconnect", "")
+                    } else {
+                        row(Confirm { quit: false }, "Disconnect", "Keep PC session")
+                    },
+                ]
             }
             Page::Shortcuts => pad::shortcut_menu(self.os)
                 .into_iter()
@@ -213,6 +175,13 @@ impl Overlay {
                     SWITCH_WINDOW
                 }])
                 .map(|s| shortcut(s, self.os))
+                .chain((server.paired && server.can_send_commands()).then(|| {
+                    row(
+                        Open(Page::Commands),
+                        "Server commands",
+                        "Run a command advertised by the server",
+                    )
+                }))
                 .chain([back()])
                 .collect(),
             Page::Commands => server
@@ -231,8 +200,14 @@ impl Overlay {
                 .collect(),
             Page::Options => {
                 let mut rows = vec![
-                    row(Open(Page::MouseOptions), "Mouse", ""),
-                    row(Open(Page::KeyboardOptions), "Keyboard", ""),
+                    slider(
+                        MouseSpeed,
+                        "Mouse speed",
+                        p.mouse_speed_multiplier as f32 / 100.,
+                        format!("{:.1}x", l.mouse_settings().speed()),
+                    ),
+                    row(Open(Page::MouseOptions), "Mouse settings", ""),
+                    row(Open(Page::KeyboardOptions), "Keyboard settings", ""),
                     row(Open(Page::Controllers), "Controllers", count),
                 ];
                 if server.paired && server.capabilities().clipboard_sync {
@@ -242,32 +217,23 @@ impl Overlay {
                         "Fetch, edit or paste text",
                     ));
                 }
-                rows.extend([
-                    row(Open(Page::PictureOptions), "Picture", ""),
-                    row(LowLatency, "Frame pacing", p.pacing_preset().label()),
-                    toggle(
-                        Amplification,
-                        "Volume amplification",
-                        p.volume_amplification,
-                    ),
-                ]);
+                rows.push(toggle(
+                    Amplification,
+                    "Volume amplification",
+                    p.volume_amplification,
+                ));
+                if !self.performance {
+                    rows.push(pacing());
+                }
                 rows
             }
             Page::MouseOptions => {
-                let mut rows = vec![
-                    slider(
-                        MouseSpeed,
-                        "Mouse speed",
-                        p.mouse_speed_multiplier as f32 / 100.,
-                        format!("{:.1}x", l.mouse_settings().speed()),
-                    ),
-                    slider(
-                        MouseWheelSpeed,
-                        "USB wheel speed",
-                        p.mouse_wheel_percent as f32 / 100.,
-                        format!("{}%", p.mouse_wheel_percent),
-                    ),
-                ];
+                let mut rows = vec![slider(
+                    MouseWheelSpeed,
+                    "USB wheel speed",
+                    p.mouse_wheel_percent as f32 / 100.,
+                    format!("{}%", p.mouse_wheel_percent),
+                )];
                 if matches!(p.pointer_mode.choice(), 0 | 2) {
                     rows.push(row(
                         Open(Page::PointerOptions),
@@ -467,20 +433,23 @@ impl Overlay {
                 rows.push(back());
                 rows
             }
-            Page::Display => {
+            Page::Display => vec![
+                row(
+                    Scale,
+                    "Scale mode",
+                    match p.scale_mode {
+                        ScaleMode::Fit => "Fit",
+                        ScaleMode::Fill => "Fill",
+                        ScaleMode::Stretch => "Stretch",
+                    },
+                ),
+                row(Rotate, "Rotation", format!("{}°", l.rotation as u16)),
+                row(Open(Page::ZoomOptions), "Zoom and position", ""),
+                row(Open(Page::PictureOptions), "Picture quality", ""),
+            ],
+            Page::ZoomOptions => {
                 let z = l.zoom;
                 vec![
-                    row(Rotate, "Rotation", format!("{}°", l.rotation as u16)),
-                    row(
-                        Scale,
-                        "Scale mode",
-                        match p.scale_mode {
-                            ScaleMode::Fit => "Fit",
-                            ScaleMode::Fill => "Fill",
-                            ScaleMode::Stretch => "Stretch",
-                        },
-                    ),
-                    toggle(Remember, "Remember zoom and pan", p.remember_zoom_pan),
                     slider(Zoom, "Zoom", (z.zoom - 1.) / 3., format!("{:.1}x", z.zoom)),
                     slider(
                         PanX,
@@ -494,18 +463,30 @@ impl Overlay {
                         (z.pan_y + 1.) / 2.,
                         format!("{:.2}", z.pan_y),
                     ),
+                    toggle(Remember, "Remember zoom and pan", p.remember_zoom_pan),
                     row(ResetZoom, "Reset zoom and pan", ""),
+                    back(),
                 ]
             }
-            Page::Performance => self.performance_rows(),
+            Page::Performance => self.performance_rows(pacing()),
+            Page::Benchmark => self.benchmark_rows(),
             Page::ConfirmQuit => {
-                // Default to Back. Recheck the live grant before exposing the action.
-                let mut rows = vec![row(Back, "Cancel", "Unsaved work may be lost")];
+                // Start on the choice that loses nothing, or on Cancel if
+                // this profile always quits. Recheck the live grant.
+                let mut rows = Vec::new();
+                if !self.can_quit() || !p.terminate_app_on_disconnect {
+                    rows.push(row(
+                        Confirm { quit: false },
+                        "Disconnect",
+                        "Keep PC session",
+                    ));
+                }
+                rows.push(row(Back, "Cancel", ""));
                 if self.can_quit() {
                     rows.push(row(
                         Confirm { quit: true },
                         "Disconnect & end session",
-                        "Quit on PC",
+                        "Unsaved work may be lost",
                     ));
                 }
                 rows
@@ -556,147 +537,83 @@ impl Overlay {
         ));
     }
 
-    fn performance_rows(&self) -> Vec<Row> {
+    fn result_rows(&self, page: &crate::ResultPage) -> Vec<Row> {
         use Action::*;
-        if let Some(page) = &self.results {
-            let mut rows = Vec::new();
-            for (i, mode) in page.columns.iter().take(page.details.len()).enumerate() {
-                rows.push(row(
-                    ModeDetails(i),
-                    &mode[0],
-                    if self.detail == Some(i) {
-                        "Viewing"
-                    } else {
-                        "Details"
-                    },
-                ));
-            }
-            if self.detail.is_some() {
-                rows.push(row(Results, "Back to comparison", ""));
-                return rows;
-            }
-            if page.kind != crate::ResultKind::Current {
-                rows.push(row(OlderRun, "Older run", ""));
-                rows.push(row(NewerRun, "Newer run", ""));
-            }
-            rows.push(row(Results, "Back to live stats", ""));
+        let mut rows = Vec::new();
+        for (i, mode) in page.columns.iter().take(page.details.len()).enumerate() {
+            rows.push(row(
+                ModeDetails(i),
+                &mode[0],
+                if self.detail == Some(i) {
+                    "Viewing"
+                } else {
+                    "Details"
+                },
+            ));
+        }
+        if self.detail.is_some() {
+            rows.push(row(Results, "Back to comparison", ""));
             return rows;
         }
-        let mut rows = Vec::new();
-        if self.dashboard_details.is_none() {
-            self.live_readings(&mut rows);
+        if page.kind != crate::ResultKind::Current {
+            rows.push(row(OlderRun, "Older run", ""));
+            rows.push(row(NewerRun, "Newer run", ""));
         }
-        let b = &self.benchmark;
-        let diagnostics = [
-            (
-                DrainTest,
-                "Drain / refill test",
-                "Cancel drain / refill",
-                "Skips + repeats",
-            ),
-            (
-                RecoveryTest,
-                "Recovery + phase test",
-                "Cancel recovery + phase",
-                "May skip frames",
-            ),
-            (
-                BacklogProbe,
-                "GPU backlog probe",
-                "Cancel GPU probe",
-                "Skips + repeats",
-            ),
-            (
-                BacklogSearch,
-                "GPU rotation test",
-                "Cancel rotation test",
-                "Gap and redraw",
-            ),
-        ];
+        rows.push(row(Results, "Back to live stats", ""));
+        rows
+    }
+
+    /// The running or saving diagnostic, by row title and cancel label.
+    fn diagnostic(&self) -> (Action, &'static str, &'static str, &'static str) {
         // A resumed stream has a new overlay and no prior row selection.
-        let selected = if matches!(
+        if matches!(
             self.comparison_status,
             ComparisonStatus::ProbeRunning { attempt: 1.., .. }
         ) {
-            diagnostics[3]
+            DIAGNOSTICS[3]
         } else {
-            diagnostics[self.diagnostic]
-        };
+            DIAGNOSTICS[self.diagnostic]
+        }
+    }
+
+    /// Keep the way to stop a test first, on both pages.
+    fn running_row(&self) -> Option<Row> {
+        use Action::*;
         if self.comparison_status.running() {
-            rows.push(row(
-                ComparePacing,
-                if matches!(
-                    self.comparison_status,
-                    ComparisonStatus::DrainRunning { .. } | ComparisonStatus::ProbeRunning { .. }
-                ) {
-                    selected.2
-                } else {
-                    "Cancel comparison"
-                },
-                self.comparison_status.detail(),
-            ));
-        } else if self.comparison_status == ComparisonStatus::DrainSaving {
-            rows.push(row(Info, selected.1, self.comparison_status.detail()));
+            let title = if matches!(
+                self.comparison_status,
+                ComparisonStatus::DrainRunning { .. } | ComparisonStatus::ProbeRunning { .. }
+            ) {
+                self.diagnostic().2
+            } else {
+                "Cancel comparison"
+            };
+            Some(row(ComparePacing, title, self.comparison_status.detail()))
         } else {
-            rows.extend([
-                if b.running() {
-                    row(StopBenchmark, "Stop benchmark", "")
-                } else {
-                    row(StartBenchmark, "Start benchmark", "")
-                },
-                Row {
-                    enabled: b.can_save() && self.caps.benchmark_export,
-                    ..row(ViewBenchmark, "View benchmark", "")
-                },
-                Row {
-                    enabled: b.can_save() && self.caps.benchmark_export,
-                    ..row(SaveBenchmark, "Save benchmark", "")
-                },
-                Row {
-                    enabled: b.can_reset(),
-                    ..row(ResetBenchmark, "Reset benchmark", "")
-                },
-            ]);
-            if self.caps.benchmark_export && !b.running() {
-                rows.push(row(BenchmarkHistory, "Benchmark history", ""));
-                let drain_saved = self.comparison_status == ComparisonStatus::DrainSaved;
-                rows.push(row(
-                    ComparePacing,
-                    "Compare all 4 modes",
-                    if drain_saved {
-                        ComparisonStatus::Idle.detail()
-                    } else {
-                        self.comparison_status.detail()
-                    },
-                ));
-                if self.caps.drain_test
-                    && self.live.profile.fps == 60
-                    && self.comparison_status != ComparisonStatus::Saving
-                {
-                    for (action, title, _, warning) in diagnostics {
-                        let status = if drain_saved && action == selected.0 {
-                            "Saved"
-                        } else if action == BacklogSearch {
-                            "1m 10s, no resets"
-                        } else if action == BacklogProbe {
-                            "1m 10s"
-                        } else {
-                            "2m 40s"
-                        };
-                        rows.push(row(action, title, format!("{status} · {warning}")));
-                    }
-                }
-                rows.push(row(Results, "Comparison history", ""));
-            }
+            self.benchmark
+                .running()
+                .then(|| row(StopBenchmark, "Stop benchmark", ""))
         }
-        if let Some(details) = &self.dashboard_details {
-            rows.extend(
-                details
-                    .iter()
-                    .map(|(title, value)| row(Info, *title, value)),
-            );
+    }
+
+    fn performance_rows(&self, pacing: Row) -> Vec<Row> {
+        use Action::*;
+        if let Some(page) = &self.results {
+            return self.result_rows(page);
         }
-        rows.push(toggle(ShowFps, "Show FPS and latency", self.live.show_fps));
+        let mut rows = Vec::new();
+        rows.extend(self.running_row());
+        rows.push(pacing);
+        rows.push(row(
+            StatsDetail,
+            "Stats detail",
+            if self.live.detailed_stats {
+                "Detailed"
+            } else {
+                "Simple"
+            },
+        ));
+        rows.push(toggle(ShowFps, "Mini overlay", self.live.show_fps));
         if self.live.show_fps {
             let positions = [
                 "Top left",
@@ -711,16 +628,125 @@ impl Overlay {
             ];
             rows.push(row(
                 FpsPosition,
-                "FPS position",
+                "Overlay position",
                 positions[self.live.fps_position as usize],
             ));
         }
+        rows.extend(
+            self.recovery
+                .map(|status| row(Info, "Delay recovery", status)),
+        );
+        rows.push(row(Open(Page::Benchmark), "Test my stream", ""));
         if self.developer {
             rows.extend([
                 toggle(Logs, "Show logs", self.live.logs),
                 toggle(Debug, "Debug info", self.live.debug),
             ]);
         }
+        if self.live.detailed_stats {
+            match &self.dashboard_details {
+                Some(details) => rows.extend(
+                    details
+                        .iter()
+                        .map(|(title, value)| row(Info, *title, value)),
+                ),
+                None => self.live_readings(&mut rows),
+            }
+        }
+        rows
+    }
+
+    fn benchmark_rows(&self) -> Vec<Row> {
+        use Action::*;
+        if let Some(page) = &self.results {
+            return self.result_rows(page);
+        }
+        let mut rows: Vec<_> = self.running_row().into_iter().collect();
+        let status = self.comparison_status;
+        let b = &self.benchmark;
+        if status.running() || b.running() {
+            rows.push(row(Back, "Back", ""));
+            return rows;
+        }
+        if status == ComparisonStatus::DrainSaving {
+            return vec![
+                row(Info, self.diagnostic().1, status.detail()),
+                row(Back, "Back", ""),
+            ];
+        }
+        rows.push(row(StartBenchmark, "Start benchmark", ""));
+        if b.can_save() && self.caps.benchmark_export {
+            rows.extend([
+                row(ViewBenchmark, "View benchmark", ""),
+                row(SaveBenchmark, "Save benchmark", ""),
+            ]);
+        }
+        if b.can_reset() {
+            rows.push(row(ResetBenchmark, "Reset benchmark", ""));
+        }
+        if self.caps.benchmark_export {
+            let drain_saved = status == ComparisonStatus::DrainSaved;
+            rows.extend([
+                row(
+                    ComparePacing,
+                    "Compare all 4 modes",
+                    if drain_saved {
+                        ComparisonStatus::Idle.detail()
+                    } else {
+                        status.detail()
+                    },
+                ),
+                row(BenchmarkHistory, "Past benchmarks", ""),
+                row(Results, "Past comparisons", ""),
+            ]);
+            if self.developer
+                && self.caps.drain_test
+                && self.live.profile.fps == 60
+                && status != ComparisonStatus::Saving
+            {
+                for (action, title, _, warning) in DIAGNOSTICS {
+                    let status = if drain_saved && action == self.diagnostic().0 {
+                        "Saved"
+                    } else if action == BacklogSearch {
+                        "1m 10s, no resets"
+                    } else if action == BacklogProbe {
+                        "1m 10s"
+                    } else {
+                        "2m 40s"
+                    };
+                    rows.push(row(action, title, format!("{status} · {warning}")));
+                }
+            }
+        }
+        rows.push(row(Back, "Back", ""));
         rows
     }
 }
+
+/// Row, title, cancel label and what the player will see.
+const DIAGNOSTICS: [(Action, &str, &str, &str); 4] = [
+    (
+        Action::DrainTest,
+        "Drain / refill test",
+        "Cancel drain / refill",
+        "Skips + repeats",
+    ),
+    (
+        Action::RecoveryTest,
+        "Recovery + phase test",
+        "Cancel recovery + phase",
+        "May skip frames",
+    ),
+    (
+        Action::BacklogProbe,
+        "GPU backlog probe",
+        "Cancel GPU probe",
+        "Skips + repeats",
+    ),
+    (
+        Action::BacklogSearch,
+        "GPU rotation test",
+        "Cancel rotation test",
+        "Gap and redraw",
+    ),
+];

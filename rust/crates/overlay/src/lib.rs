@@ -35,7 +35,6 @@ pub fn pacing_mode(preset: artemis_settings::PacingPreset) -> artemis_video::pac
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Quick,
-    More,
     Shortcuts,
     Commands,
     Options,
@@ -47,11 +46,20 @@ pub enum Page {
     Diagnostics,
     Clipboard,
     Display,
+    ZoomOptions,
     Performance,
+    Benchmark,
     ConfirmQuit,
     Mouse,
     Keyboard,
     Closed,
+}
+
+impl Page {
+    /// Both pages keep the live readings and saved results beside the menu.
+    pub fn dashboard(self) -> bool {
+        matches!(self, Self::Performance | Self::Benchmark)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +73,6 @@ pub enum Action {
         index: u8,
         generation: u64,
     },
-    Touch,
     Volume,
     MouseSpeed,
     MouseWheelSpeed,
@@ -127,6 +134,7 @@ pub enum Action {
     Logs,
     ShowFps,
     FpsPosition,
+    StatsDetail,
     Debug,
     Confirm {
         quit: bool,
@@ -195,6 +203,8 @@ pub struct Live {
     pub logs: bool,
     pub fps_position: u8,
     pub show_fps: bool,
+    /// Every stage and percentile instead of the plain summary.
+    pub detailed_stats: bool,
     pub debug: bool,
     pub hints: bool,
 }
@@ -203,7 +213,6 @@ pub struct Live {
 // cycling modes in this stream, including after an automatic decoder restart.
 #[derive(Clone, Copy, PartialEq)]
 struct PointerMemory {
-    last: artemis_settings::PointerMode,
     gaming: bool,
     swapped: bool,
 }
@@ -222,7 +231,6 @@ impl StreamPreferences {
         use artemis_settings::PointerMode::*;
         Self {
             pointer: PointerMemory {
-                last: NaturalTrackpad,
                 gaming: profile.pointer_mode == GamingTrackpad,
                 swapped: profile.pointer_mode == AbsoluteSwapped,
             },
@@ -430,6 +438,8 @@ pub struct Overlay {
     pub metrics: Option<LiteStatus>,
     /// With a separate live dashboard, show only supplemental readings below the actions.
     pub dashboard_details: Option<Vec<(&'static str, String)>>,
+    /// What automatic delay recovery is doing now. None hides the row.
+    pub recovery: Option<&'static str>,
     pub video_codec: Option<&'static str>,
     /// Optional platform rows such as Wi-Fi, operation mode, clocks and battery.
     pub platform: Vec<(String, String)>,
@@ -473,6 +483,7 @@ impl Overlay {
                 mouse_hold: g.mouse_input_hold_time.clamp(0, 5),
                 logs: g.show_developer_options && g.write_log,
                 show_fps: settings.show_fps,
+                detailed_stats: settings.detailed_stats,
                 fps_position: settings.resolved_fps_position(),
                 debug: false,
                 hints: true,
@@ -499,6 +510,7 @@ impl Overlay {
             benchmark: Benchmark::default(),
             metrics: None,
             dashboard_details: None,
+            recovery: None,
             video_codec: None,
             platform: Vec::new(),
             page: Page::Quick,

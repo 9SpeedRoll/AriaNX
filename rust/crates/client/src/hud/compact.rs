@@ -78,7 +78,7 @@ impl Window {
 }
 
 impl Hud {
-    fn pressure(&self) -> Option<&'static str> {
+    pub(super) fn pressure(&self) -> Option<&'static str> {
         let p = self.sample.snapshot.pipeline;
         let budget = 1000. / self.target_fps.max(1) as f64;
         let w = &self.recent;

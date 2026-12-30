@@ -206,6 +206,34 @@ pub(crate) struct PresentationDelay {
     returns: [Option<Return>; 16],
     last: Option<(i32, u64, u64)>,
     steady: u32,
+    display: Waits,
+}
+
+// Display only. The detector's window clears whenever a third image rotates,
+// so a healthy stream would never have a reading to show.
+#[derive(Default)]
+struct Waits {
+    marks: [u64; 5],
+    count: usize,
+    at: u64,
+}
+
+impl Waits {
+    fn push(&mut self, sample: Sample) {
+        if sample.at.saturating_sub(self.at) > 1_000_000 {
+            self.count = 0;
+        }
+        self.at = sample.at;
+        self.marks.rotate_left(1);
+        self.marks[4] = sample.wait;
+        self.count = (self.count + 1).min(5);
+    }
+
+    fn median(&self) -> Option<u64> {
+        let mut marks = self.marks;
+        marks.sort_unstable();
+        (self.count == 5).then(|| marks[2])
+    }
 }
 
 impl PresentationDelay {
@@ -230,6 +258,32 @@ impl PresentationDelay {
             returns: [None; 16],
             last: None,
             steady: 0,
+            display: Waits::default(),
+        }
+    }
+
+    /// Median of the last five retired waits, or None once they go stale.
+    pub(crate) fn recent_wait_us(&self) -> Option<u64> {
+        let now = self.last.map_or(self.display.at, |(_, _, at)| at);
+        self.display
+            .median()
+            .filter(|_| now.saturating_sub(self.display.at) <= 1_000_000)
+    }
+
+    /// The menu's words for the current phase. A finished watch keeps its
+    /// result after the cooldown, so never report that on its own.
+    pub(crate) fn status(&self) -> &'static str {
+        if !self.tracking() {
+            return "Unavailable";
+        }
+        let wait = self.recent_wait_us();
+        let high = wait.is_some_and(|us| us >= self.period * 3 / 2);
+        match self.phase {
+            Phase::Verify(_) | Phase::Passive(_) => "Checking",
+            Phase::Cooling(_) if wait.is_some_and(|us| us < self.period / 2) => "Delay cleared",
+            Phase::Cooling(_) => "Waiting to retry",
+            Phase::Observing if high => "Delay detected",
+            Phase::Observing => "Watching",
         }
     }
 
@@ -278,6 +332,7 @@ impl PresentationDelay {
 
     pub(crate) fn renderer_opened(&mut self) {
         self.clear_window();
+        self.display = Waits::default();
         self.calibration = None;
         // Reopening invalidates the measurements, not the stream's skip budget.
         if !matches!(self.phase, Phase::Cooling(_)) {
@@ -420,6 +475,7 @@ impl PresentationDelay {
             w.observe(sample, half);
         }
         self.rotation.push(sample);
+        self.display.push(sample);
         if matches!(self.phase, Phase::Cooling(_) | Phase::Observing) {
             self.retry.observe(sample.at, sample.wait < self.period / 4);
         }
@@ -620,6 +676,35 @@ mod tests {
 
     fn skip(d: &mut PresentationDelay, frame: i32) -> bool {
         d.should_skip(frame, 1_000_000 + frame as u64 * d.period)
+    }
+
+    #[test]
+    fn status_and_wait_follow_the_current_phase() {
+        let mut d = PresentationDelay::new(60, 6000);
+        assert_eq!((d.status(), d.recent_wait_us()), ("Watching", None));
+        for i in 0..=78 {
+            send(&mut d, i, 32_000, 15_000);
+        }
+        assert_eq!(d.status(), "Delay detected");
+        assert_eq!(d.recent_wait_us(), Some(32_000));
+        assert!(skip(&mut d, 79));
+        for i in 80..679 {
+            send(&mut d, i, 1_000, 15_000);
+            assert_eq!(d.status(), "Checking");
+        }
+        assert!(!skip(&mut d, 679));
+        send(&mut d, 680, 1_000, 15_000);
+        assert_eq!(d.status(), "Delay cleared");
+        // The watch succeeded, but the delay came back during the cooldown.
+        for i in 681..760 {
+            send(&mut d, i, 32_000, 15_000);
+        }
+        assert_eq!(d.status(), "Waiting to retry");
+        // A reading from before a quiet spell is not the wait now.
+        let t = 1_000_000 + 900 * d.period;
+        d.submitted(900, t, t + 1000, t);
+        assert_eq!(d.recent_wait_us(), None);
+        assert_eq!(PresentationDelay::new(0, 0).status(), "Unavailable");
     }
 
     #[test]

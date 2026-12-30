@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) fn bounds(below_badge: bool) -> [usize; 4] {
-    [460, if below_badge { 86 } else { 12 }, 360, 62]
+    [460, if below_badge { 48 } else { 12 }, 360, 62]
 }
 
 #[derive(Default)]

@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) fn bounds(below_badge: bool) -> [usize; 4] {
-    [430, if below_badge { 86 } else { 12 }, 420, 62]
+    [430, if below_badge { 48 } else { 12 }, 420, 62]
 }
 
 const SHOWN_MS: u64 = 8_000;

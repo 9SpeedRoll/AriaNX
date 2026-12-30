@@ -106,6 +106,7 @@ fn live(l: &Library) -> Live {
         mouse_hold: 0,
         fps_position: 0,
         show_fps: l.settings.show_fps,
+        detailed_stats: l.settings.detailed_stats,
         logs: false,
         debug: false,
         hints: false,
@@ -387,11 +388,16 @@ fn fps_visibility_survives_relaunch_with_or_without_a_profile() {
             let mut session = LiveSettings::new(&l, 0).unwrap();
             let mut v = live(&l);
             v.show_fps = visible;
+            v.detailed_stats = visible;
             v.fps_position = 7;
-            session.record([Action::ShowFps, Action::FpsPosition].into_iter(), &v);
+            session.record(
+                [Action::ShowFps, Action::FpsPosition, Action::StatsDetail].into_iter(),
+                &v,
+            );
             session.save(&mut l).unwrap();
             l = home.reload();
             assert_eq!(l.settings.show_fps, visible);
+            assert_eq!(l.settings.detailed_stats, visible);
             assert_eq!(l.settings.fps_position, Some(7));
         }
     }

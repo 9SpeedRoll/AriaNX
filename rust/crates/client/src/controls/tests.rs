@@ -152,6 +152,10 @@ impl Rig {
         self.menu
             .apply(effects, &mut self.input, &self.sink, self.now);
     }
+    fn benchmark(&mut self) {
+        self.menu.model.select_tab(Page::Performance);
+        self.activate(Action::Open(Page::Benchmark));
+    }
     fn wait_job(&mut self) {
         for _ in 0..500 {
             self.frame([]);
@@ -384,6 +388,7 @@ fn live_touch_gesture_and_pinch_use_playing_input_view() {
     assert_eq!(r.menu.live().zoom.zoom, 2.);
     r.press(Rb);
     r.press(Rb);
+    r.press(Down);
     r.press(A);
     assert_eq!(r.input.transform.zoom, 2.);
     assert_eq!(r.input.transform.rotation as u16, 90);
@@ -404,6 +409,7 @@ fn restore_rotation_before_first_frame_and_preserve_zoom() {
     r.open();
     r.press(Rb);
     r.press(Rb);
+    r.press(Down);
     r.press(A);
     assert_eq!(r.input.transform.rotation, Rotation::Deg0);
     assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Rotate]);
@@ -1046,14 +1052,13 @@ fn overlay_slider_drag_is_live_and_cannot_toggle_another_row() {
     assert_eq!(r.menu.live().profile.volume, 250);
 
     r.press(Rb);
-    r.activate(Action::Open(Page::MouseOptions));
     r.contact(&[(4, 72, 172)]);
     r.contact(&[(4, 291, 172)]);
     assert_eq!(r.menu.live().profile.mouse_speed_multiplier, 50);
     r.contact(&[(4, 510, 243)]);
     r.contact(&[]);
     assert_eq!(r.menu.live().profile.mouse_speed_multiplier, 100);
-    assert_eq!(r.menu.model.page(), Page::MouseOptions);
+    assert_eq!(r.menu.model.page(), Page::Options);
 }
 
 #[test]
@@ -1085,25 +1090,22 @@ fn overlay_coasts_on_empty_samples_and_stops_without_editing() {
 #[test]
 fn scrolled_overlay_drag_keeps_the_original_track_in_view() {
     let mut r = Rig::new(Settings::default());
+    r.menu.model.caps.switch_system_buttons = true;
     r.open();
     r.press(Rb);
-    r.activate(Action::Open(Page::MouseOptions));
+    r.activate(Action::Open(Page::Controllers));
     r.press(Up); // Wrap to the last row, scrolling the sliders upwards.
-    assert_eq!(r.menu.model.focused(), Some(Action::InvertScroll));
     let before = r.menu.page().unwrap().visible_rows();
     assert!(before.start > 0);
-    r.contact(&[(1, 72, 172)]);
-    r.contact(&[(1, 291, 172)]);
-    assert_eq!(r.menu.live().profile.mouse_wheel_percent, 50);
+    r.contact(&[(1, 72, 243)]);
+    r.contact(&[(1, 291, 243)]);
+    assert_eq!(r.menu.live().profile.rumble_force, 0.5);
     assert_eq!(r.menu.page().unwrap().visible_rows(), before);
-    r.contact(&[(1, 510, 314)]); // Leaving the track keeps the same slider.
-    assert_eq!(r.menu.live().profile.mouse_wheel_percent, 100);
+    r.contact(&[(1, 510, 385)]); // Leaving the track keeps the same slider.
+    assert_eq!(r.menu.live().profile.rumble_force, 1.);
     r.contact(&[]);
-    assert_eq!(r.menu.model.focused(), Some(Action::MouseWheelSpeed));
-    assert_eq!(
-        r.menu.changes().collect::<Vec<_>>(),
-        [Action::MouseWheelSpeed]
-    );
+    assert_eq!(r.menu.model.focused(), Some(Action::Rumble));
+    assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Rumble]);
 }
 
 #[test]
@@ -1120,14 +1122,11 @@ fn interrupted_overlay_drag_ignores_other_fingers_until_release() {
         assert_eq!(r.menu.model.page(), Page::Quick);
         assert_eq!(r.menu.live().profile.volume, 50);
     }
-    // The last row (More) is reachable with one swipe, then a tap.
-    r.contact(&[(3, 291, 598)]);
-    r.contact(&[(3, 291, 215)]);
-    r.contact(&[]);
-    assert_eq!(r.menu.page().unwrap().visible_rows(), 2..9);
+    // All seven rows fit, so the last one needs only a tap.
+    assert_eq!(r.menu.page().unwrap().visible_rows(), 0..7);
     r.contact(&[(4, 291, 598)]);
     r.contact(&[]);
-    assert_eq!(r.menu.model.page(), Page::More);
+    assert_eq!(r.menu.model.page(), Page::ConfirmQuit);
 }
 
 #[test]
@@ -1152,12 +1151,14 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
     assert_eq!(r.menu.changes().collect::<Vec<_>>(), [Action::Volume]);
     r.press(Rb);
     r.press(Rb);
+    r.press(Down);
     r.press(A);
     assert_eq!(r.input.transform.rotation as u16, 90);
-    r.contact(&[(2, 72, 385)]);
-    r.contact(&[(2, 291, 385)]);
+    r.activate(Action::Open(Page::ZoomOptions));
+    r.contact(&[(2, 72, 172)]);
+    r.contact(&[(2, 291, 172)]);
     assert_eq!(r.menu.live().zoom.zoom, 2.5);
-    r.contact(&[(2, 510, 598)]); // Releasing over Reset must not reset zoom.
+    r.contact(&[(2, 510, 456)]); // Releasing over Reset must not reset zoom.
     r.contact(&[]);
     assert_eq!(r.menu.live().zoom.zoom, 4.);
     assert_ne!(r.menu.live().profile.volume, s.stream.volume);
@@ -1167,13 +1168,14 @@ fn touch_slider_and_live_transform_do_not_edit_settings() {
 fn negotiated_commands_replace_the_browser_order_and_revoke_old_grants() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    r.activate(Action::Open(Page::More));
+    r.activate(Action::Open(Page::Shortcuts));
+    r.activate(Action::Open(Page::Commands));
     let restart = |r: &Rig| {
         r.menu
             .model
             .rows()
             .into_iter()
-            .find(|row| row.title == "Restart server")
+            .find(|row| row.title.contains("estart"))
             .map(|row| row.action)
     };
     let stale = restart(&r).unwrap();
@@ -1190,6 +1192,7 @@ fn negotiated_commands_replace_the_browser_order_and_revoke_old_grants() {
     );
     assert_eq!(r.menu.host.info(), &fresh);
     assert!(!r.menu.host.info().can_write_clipboard());
+    r.activate(Action::Open(Page::Commands));
     let current = restart(&r).unwrap();
     r.activate(current);
     assert_eq!(*r.sink.commands.borrow(), [0]);
@@ -1206,7 +1209,7 @@ fn negotiated_commands_replace_the_browser_order_and_revoke_old_grants() {
 
     fresh.permission = Some(0);
     r.menu.install_negotiated_info(&fresh);
-    assert_eq!(r.menu.model.page(), Page::More);
+    assert_eq!(r.menu.model.page(), Page::Shortcuts);
     assert!(restart(&r).is_none());
     r.activate(current);
     assert_eq!(*r.sink.commands.borrow(), [0]);
@@ -1304,9 +1307,7 @@ fn automatic_recovery_keeps_tab_and_disabled_pointer_memory_only() {
     s.stream.pointer_mode = AbsoluteSwapped;
     let mut r = Rig::new(s.clone());
     r.open();
-    r.activate(Action::Open(Page::More));
-    r.activate(Action::Touch);
-    r.activate(Action::Back);
+    r.activate(Action::Pointer);
     assert_eq!(r.menu.live().profile.pointer_mode, Disabled);
     r.frame([]);
     r.press(Rb);
@@ -1327,9 +1328,9 @@ fn automatic_recovery_keeps_tab_and_disabled_pointer_memory_only() {
     r.activate(Action::Open(Page::Clipboard));
     assert_eq!(r.menu.model.page(), Page::Options);
     r.press(Lb);
-    r.activate(Action::Open(Page::More));
-    r.activate(Action::Touch);
-    r.activate(Action::Back);
+    for _ in 0..3 {
+        r.activate(Action::Pointer);
+    }
     assert_eq!(r.menu.live().profile.pointer_mode, AbsoluteSwapped);
     assert!(r.host.0.lock().unwrap().is_empty());
 }
@@ -1344,18 +1345,15 @@ fn performance_shows_negotiated_codec_independently_of_settings() {
     r.menu.model.select_tab(Page::Performance);
     r.menu
         .observe(250, &StreamSnapshot::default(), &RuntimeMetadata::default());
+    // Readings join the menu only when asked for, below its actions.
+    assert_eq!(r.menu.page().unwrap().rows.len(), 4);
+    r.activate(Action::StatsDetail);
     assert!(r.menu.page().unwrap().rows.len() > 7);
     for codec in [None, Some("H.264"), Some("AV1"), Some("HEVC (H.265)")] {
         r.menu.set_video_codec(codec);
         let page = r.menu.page().unwrap();
-        let index = page
-            .visible_rows()
-            .find(|&i| page.rows[i].label == "Video codec")
-            .unwrap();
-        assert_eq!(
-            page.rows[index].detail,
-            codec.unwrap_or("Waiting for video")
-        );
+        let row = page.rows.iter().find(|row| row.label == "Video codec");
+        assert_eq!(row.unwrap().detail, codec.unwrap_or("Waiting for video"));
     }
 }
 
@@ -1389,7 +1387,7 @@ fn apollo_mouse_warning_follows_the_paired_clients_grants() {
 fn pointer_warnings_follow_actual_packet_type_and_keep_the_controls_usable() {
     use artemis_settings::PointerMode::*;
     use artemis_stream::PEN_TOUCH_EVENTS;
-    for (mode, _) in [
+    for (mode, state) in [
         (Absolute, "Direct mouse"),
         (AbsoluteSwapped, "Direct mouse"),
         (NaturalTrackpad, "Touchpad"),
@@ -1417,11 +1415,8 @@ fn pointer_warnings_follow_actual_packet_type_and_keep_the_controls_usable() {
                 } else {
                     ""
                 };
-                r.menu.model.select_tab(Page::Quick);
-                r.activate(Action::Open(Page::More));
-                let more = r.menu.page().unwrap();
-                let touch = more.rows.last().unwrap();
-                let state = if mode == Disabled { "Off" } else { "On" };
+                let quick = r.menu.page().unwrap();
+                let touch = &quick.rows[4];
                 assert_eq!(
                     touch.detail,
                     format!("{state}{suffix}"),
@@ -1444,34 +1439,12 @@ fn denied_pointer_preserves_translated_mode_and_touch_state() {
     let c = r.menu.catalog.clone().unwrap();
     let quick = r.menu.page().unwrap();
     assert_eq!(
-        quick.rows[2].detail,
-        format!("{} · Tactile bloqué par l’hôte", c.frontend("Touchscreen"))
-    );
-    r.activate(Action::Open(Page::More));
-    let more = r.menu.page().unwrap();
-    let idx = more.rows.len() - 1;
-    assert_eq!(
-        more.rows[idx].detail,
-        format!(
-            "{} · Tactile bloqué par l’hôte",
-            c.overlay_touch_state(true)
-        )
-    );
-    r.activate(Action::Touch);
-    assert_eq!(
-        r.menu.page().unwrap().rows[idx].detail,
-        c.overlay_touch_state(false)
-    );
-    r.activate(Action::Touch);
-    r.activate(Action::Back);
-    r.frame([]); // Release the toggle before changing tabs.
-    assert_eq!(
-        r.menu.page().unwrap().rows[2].detail,
+        quick.rows[4].detail,
         format!("{} · Tactile bloqué par l’hôte", c.frontend("Touchscreen"))
     );
     r.activate(Action::Pointer);
     assert_eq!(
-        r.menu.page().unwrap().rows[2].detail,
+        r.menu.page().unwrap().rows[4].detail,
         format!("{} · Souris bloquée par l’hôte", c.frontend("Direct mouse"))
     );
 }
@@ -1484,7 +1457,7 @@ fn default_mouse_action_opens_directly_without_a_binding() {
     r.menu.install_negotiated_info(&info);
     r.open();
     let page = r.menu.page().unwrap();
-    assert_eq!(page.rows[2].label, "Pointer mode");
+    assert_eq!(page.rows[4].label, "Touch screen");
     let mouse = page
         .rows
         .iter()
@@ -1539,6 +1512,7 @@ fn negotiated_server_change_blocks_held_quit_input() {
     r.open();
     r.activate(Action::Open(Page::ConfirmQuit));
     r.press(Down);
+    r.press(Down);
     let mut info = r.menu.host.info().clone();
     info.hostname = "Fresh host".into();
     r.menu.install_negotiated_info(&info);
@@ -1564,13 +1538,14 @@ fn disconnect_cancels_clipboard_before_join() {
 fn commands_and_clipboard_use_separate_transports_and_stale_paste_is_ignored() {
     let mut r = Rig::new(Settings::default());
     r.open();
-    r.activate(Action::Open(Page::More));
+    r.activate(Action::Open(Page::Shortcuts));
+    r.activate(Action::Open(Page::Commands));
     let a = r
         .menu
         .model
         .rows()
         .into_iter()
-        .find(|row| row.title == "Restart server")
+        .find(|row| row.title.contains("estart"))
         .unwrap()
         .action;
     r.activate(a);
@@ -1619,6 +1594,8 @@ fn opening_chord_with_accept_held_cannot_disconnect_until_neutral() {
         for _ in 0..6 {
             r.press(Down);
         }
+        r.press(accept);
+        assert_eq!(r.menu.model.page(), Page::ConfirmQuit);
         assert_eq!(r.frame([accept]), Outcome::Disconnect { quit: false });
     }
 }
@@ -1634,6 +1611,9 @@ fn disconnect_needs_a_fresh_touch_after_opening() {
     assert_eq!(r.menu.model.page(), Page::Quick);
     r.contact(&[(2, 291, 560)]);
     r.contact(&[]);
+    assert_eq!(r.menu.model.page(), Page::ConfirmQuit);
+    r.contact(&[(3, 291, 172)]);
+    r.contact(&[]);
     assert_eq!(r.frame([]), Outcome::Disconnect { quit: false });
 }
 
@@ -1645,11 +1625,11 @@ fn confirmed_quit_is_only_an_intent_even_during_shutdown() {
         for _ in 0..6 {
             r.press(Down);
         }
+        r.press(A);
+        assert_eq!(r.menu.model.page(), Page::ConfirmQuit);
         if quit {
+            r.press(Down); // Cancel
             r.press(Down); // Disconnect and end session
-            r.press(A);
-            assert_eq!(r.menu.model.page(), Page::ConfirmQuit);
-            r.press(Down);
         }
         assert_eq!(r.frame([A]), Outcome::Disconnect { quit });
         assert!(r.host.0.lock().unwrap().is_empty());
@@ -1678,7 +1658,7 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     r.menu.capture_startup_images(early);
     assert_eq!(r.menu.trace_pump(), None);
     r.open();
-    r.menu.model.select_tab(Page::Performance);
+    r.benchmark();
     r.activate(Action::StartBenchmark);
     assert_eq!(r.menu.trace_pump(), Some(true));
     assert!(r.menu.passive_recording());
@@ -1746,6 +1726,7 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
         &RuntimeMetadata::switch(bench::OperationMode::Docked),
     );
     r.menu.capture_gpu([99; 20]);
+    r.benchmark();
     r.activate(Action::ViewBenchmark);
     r.wait_job();
     let result = r.menu.model.results.as_ref().unwrap();
@@ -1857,7 +1838,7 @@ fn extreme_reservation_is_scoped_to_the_automatic_recording() {
             } else {
                 if !r.menu.visible() {
                     r.open();
-                    r.menu.model.select_tab(Page::Performance);
+                    r.benchmark();
                 }
                 r.activate(Action::StartBenchmark);
             }
@@ -1938,7 +1919,7 @@ fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
     let size = Size::new(1280, 720);
     r.menu.renderer_opened(true, false, size, size);
     r.open();
-    r.menu.model.select_tab(Page::Performance);
+    r.benchmark();
     r.activate(Action::StartBenchmark);
     let start = r.now;
     let mut snapshot = StreamSnapshot::default();
@@ -1955,7 +1936,7 @@ fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
         None,
         &Default::default(),
     );
-    r.menu.model.select_tab(Page::Options);
+    r.menu.model.back();
     r.activate(Action::LowLatency);
     assert_eq!(r.menu.effective_preset(), PacingPreset::LowLatency);
     assert_eq!(r.menu.trace_pump(), Some(false));
@@ -2000,6 +1981,7 @@ fn manual_benchmark_tracks_subsample_mode_changes_and_keeps_a_bounded_prefix() {
     }
     r.now = start + 14_402 * 250;
     r.activate(Action::StopBenchmark);
+    r.benchmark();
     let (trace, mut report) = r.menu.capture.frozen.clone().unwrap();
     let samples = r.menu.model.benchmark.frozen().unwrap();
     r.activate(Action::StartBenchmark);
@@ -2051,15 +2033,18 @@ fn dashboard_keeps_benchmark_actions_first_and_only_supplemental_readings() {
     assert!(r.menu.model.platform.is_empty());
     assert!(r.menu.model.metrics.is_none());
     let rows = r.menu.model.rows();
-    assert_eq!(rows[0].action, Action::StartBenchmark);
+    assert_eq!(rows[0].action, Action::LowLatency);
+    assert!(rows.iter().all(|row| row.title != "Host FPS"));
+    r.activate(Action::StatsDetail);
+    let rows = r.menu.model.rows();
     let compare = rows
         .iter()
-        .position(|row| row.action == Action::ComparePacing)
+        .position(|row| row.action == Action::Open(Page::Benchmark))
         .unwrap();
     let readings: Vec<_> = rows
         .iter()
         .enumerate()
-        .filter(|(_, row)| row.action == Action::Info)
+        .filter(|(_, row)| row.action == Action::Info && row.title != "Delay recovery")
         .map(|(i, row)| {
             assert!(i > compare);
             row.title.as_str()
@@ -2075,7 +2060,9 @@ fn dashboard_keeps_benchmark_actions_first_and_only_supplemental_readings() {
             "Scale / range"
         ]
     );
+    r.benchmark();
     r.activate(Action::StartBenchmark);
+    r.menu.model.back();
     r.menu.observe_dashboard(250, &stream, &runtime);
     assert_eq!(r.menu.model.rows()[0].action, Action::StopBenchmark);
     assert_eq!(r.menu.model.benchmark.sample_count(), 1);
@@ -2156,6 +2143,7 @@ fn worker_gesture_transfers_to_menu_and_blocks_another_loan() {
 fn recovery_test_preserves_the_profile_and_attempts_only_during_hold() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     settings.stream.rcas = true;
     let mut rig = Rig::new(settings);
@@ -2171,7 +2159,7 @@ fn recovery_test_preserves_the_profile_and_attempts_only_during_hold() {
     rig.menu.model.caps.drain_test = true;
     let original = rig.menu.effective_pacing();
     rig.open();
-    rig.menu.model.select_tab(Page::Performance);
+    rig.benchmark();
     rig.activate(Action::RecoveryTest);
     assert!(rig.menu.drain_active());
     let mut s = StreamSnapshot::default();
@@ -2291,6 +2279,7 @@ fn probe_search_failure_keeps_stage_and_omits_host_text() {
 fn probe_search_cancels_and_does_not_resume_on_failed_write() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     let mut rig = Rig::new(settings);
     rig.menu
@@ -2319,6 +2308,7 @@ fn probe_search_cancels_and_does_not_resume_on_failed_write() {
 fn probe_search_reuses_stream_and_resets_display_only_after_save() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     let dir = std::env::temp_dir().join(format!(
         "aria-search-{}-{}",
@@ -2453,6 +2443,7 @@ fn probe_search_reuses_stream_and_resets_display_only_after_save() {
 fn probe_rotation_keeps_one_renderer_and_runs_without_a_menu() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     let mut rig = Rig::new(settings);
     let dir = std::env::temp_dir().join(format!(
@@ -2573,6 +2564,7 @@ fn probe_rotation_keeps_one_renderer_and_runs_without_a_menu() {
 fn probe_wifi_compares_five_silent_passes_without_skipping_frames() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     let mut arms = Vec::new();
     for parity in 0..2 {
@@ -2679,6 +2671,7 @@ fn probe_wifi_compares_five_silent_passes_without_skipping_frames() {
 fn probe_exports_one_run_and_restores_profile() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     let mut rig = Rig::new(settings);
     let dir = std::env::temp_dir().join(format!(
@@ -2693,7 +2686,7 @@ fn probe_exports_one_run_and_restores_profile() {
     rig.menu.model.caps.drain_test = true;
     let original = rig.menu.effective_pacing();
     rig.open();
-    rig.menu.model.select_tab(Page::Performance);
+    rig.benchmark();
     rig.activate(Action::BacklogProbe);
     assert!(rig.menu.probe_active());
     let mut s = StreamSnapshot::default();
@@ -2734,6 +2727,7 @@ fn probe_exports_one_run_and_restores_profile() {
 fn drain_test_exports_paired_trials_and_restores_after_cancel_or_completion() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     settings.stream.rcas = true;
     let mut rig = Rig::new(settings);
@@ -2749,7 +2743,7 @@ fn drain_test_exports_paired_trials_and_restores_after_cancel_or_completion() {
     rig.menu.model.caps.drain_test = true;
     let original = rig.menu.effective_pacing();
     rig.open();
-    rig.menu.model.select_tab(Page::Performance);
+    rig.benchmark();
     rig.activate(Action::DrainTest);
     assert!(rig.menu.drain_active());
     assert!(!rig.menu.drain_recording());
@@ -2759,6 +2753,7 @@ fn drain_test_exports_paired_trials_and_restores_after_cancel_or_completion() {
     assert!(!rig.menu.drain_active());
     assert_eq!(rig.menu.effective_pacing(), original);
     assert!(!dir.exists());
+    rig.benchmark();
     rig.activate(Action::DrainTest);
     assert!(rig.menu.drain_active());
     let mut s = StreamSnapshot::default();
@@ -2880,7 +2875,7 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
         .renderer_opened(false, true, Size::new(960, 540), Size::new(1920, 1080));
     let original = r.menu.effective_pacing();
     r.open();
-    r.menu.model.select_tab(Page::Performance);
+    r.benchmark();
     r.activate(Action::ComparePacing);
     assert!(!r.menu.visible());
     let mut s = StreamSnapshot::default();
@@ -3059,6 +3054,7 @@ fn pacing_comparison_exports_four_isolated_runs_and_restores_profile() {
     std::fs::write(&older, serde_json::to_vec(&legacy).unwrap()).unwrap();
     std::fs::write(&broken, b"{").unwrap();
     r.reopen(Page::Performance);
+    r.benchmark();
     r.activate(Action::Results);
     r.wait_job();
     let latest = r.menu.model.results.as_ref().unwrap();
@@ -3099,7 +3095,7 @@ fn pacing_comparison_cancel_restores_immediately() {
     r.menu.configure("App", &std::env::temp_dir(), (1280, 720));
     let original = r.menu.effective_pacing();
     r.open();
-    r.menu.model.select_tab(Page::Performance);
+    r.benchmark();
     r.activate(Action::ComparePacing);
     assert!(r.menu.model.comparison_status.running());
     r.frame([]); // Release the activation buttons before reopening.
@@ -3119,6 +3115,9 @@ fn tapping_a_row_leaves_the_scrolled_list_where_it_is() {
     let mut r = Rig::new(s);
     r.open();
     r.menu.model.select_tab(Page::Performance);
+    r.menu
+        .observe_dashboard(0, &Default::default(), &Default::default());
+    r.activate(Action::StatsDetail);
     r.frame([]);
     r.contact(&[(1, 291, 560)]);
     for y in [500, 420, 340, 260, 200] {
@@ -3135,15 +3134,13 @@ fn tapping_a_row_leaves_the_scrolled_list_where_it_is() {
     assert!(before.start > 0);
     let at = |r: &Rig| {
         let rows = r.menu.model.rows();
-        rows.iter()
-            .position(|x| x.action == Action::ShowFps)
-            .unwrap()
+        rows.iter().position(|x| x.action == Action::Logs).unwrap()
     };
     let index = at(&r);
     r.contact(&[(2, 291, 146 + 71 * (index - before.start) as u32)]);
     r.contact(&[]);
     r.frame([]);
-    assert_eq!(r.menu.model.focused(), Some(Action::ShowFps));
+    assert_eq!(r.menu.model.focused(), Some(Action::Logs));
     assert_eq!(r.menu.page().unwrap().visible_rows(), before);
 }
 

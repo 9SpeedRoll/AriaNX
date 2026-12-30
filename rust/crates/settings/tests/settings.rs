@@ -555,3 +555,26 @@ fn fresh_global_uses_balanced_and_explicit_pacing_survives_reload() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn performance_tab_starts_visible_and_respects_a_saved_choice() {
+    let dir = std::env::temp_dir().join(format!("artemis-performance-{}", std::process::id()));
+    let mut s = Settings::load(&dir).unwrap();
+    assert!(s.global.show_performance_tab);
+    assert!(!s.show_fps && !s.detailed_stats);
+    s.global.show_performance_tab = false;
+    s.save(&dir).unwrap();
+    assert!(!Settings::load(&dir).unwrap().global.show_performance_tab);
+
+    // Files from before the option existed get the new default.
+    let path = dir.join("settings.json");
+    let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let old = doc["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("show_performance_tab");
+    assert_eq!(old, Some(json!(false)));
+    fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert!(Settings::load(&dir).unwrap().global.show_performance_tab);
+    fs::remove_dir_all(dir).unwrap();
+}

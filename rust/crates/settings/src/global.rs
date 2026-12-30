@@ -136,7 +136,7 @@ impl Default for GlobalSettings {
             remote_access_prefer_lan: true,
             remote_access_auto_connect: false,
             show_host_web_config: false,
-            show_performance_tab: false,
+            show_performance_tab: true,
             show_developer_options: false,
             animate_stream_startup: true,
             pairing_name: String::new(),

@@ -14,7 +14,7 @@ fn recording_dashboard_defers_only_passive_ticks_and_keeps_uploads_separate() {
         let mut r = Rig::new(settings);
         r.menu.model.caps.benchmark_export = true;
         r.open();
-        r.menu.model.select_tab(Page::Performance);
+        r.benchmark();
         let mut hud = Hud::default();
         let mut layer = Layer::default();
         let mut sample = Metrics::default();
@@ -295,8 +295,10 @@ fn switch_overlay_previews() {
         }
     }
     let mut layer = Layer::default();
-    for name in ["badge", "dashboard"] {
-        if name == "dashboard" {
+    for name in ["mini", "dashboard", "test-my-stream"] {
+        if name == "test-my-stream" {
+            r.benchmark();
+        } else if name == "dashboard" {
             r.open();
             r.menu.model.select_tab(Page::Performance);
             r.menu.set_video_codec(Some("H.264"));
@@ -304,7 +306,9 @@ fn switch_overlay_previews() {
                 .observe_dashboard(8000, &m.snapshot, &m.device.unwrap().runtime());
         }
         layer.update(Mode::Handheld, r.menu.page());
-        assert!(hud.update(Mode::Handheld, r.menu.overlay(), 0));
+        // Opening Test my stream only changes the menu side.
+        let changed = hud.update(Mode::Handheld, r.menu.overlay(), 0);
+        assert_eq!(changed, name != "test-my-stream");
         let mut video = twilight(Mode::Handheld);
         video.blend_layer(hud.draw_layer(&mut layer).unwrap());
         let path = std::path::Path::new(&dir).join(format!("{name}-720.png"));
@@ -364,6 +368,8 @@ fn performance_dashboard_previews() {
         m.snapshot.pipeline.first_present = Some(Duration::ZERO);
         m.snapshot.queue_target = 1;
         hud.observe(0, &m);
+        // As in a stream, know the target rate before the first picture.
+        hud.update(mode, r.menu.overlay(), 0);
 
         // Work in 60 Hz refresh slots. A hitch spends extra slots without a
         // fresh picture. (frame, extra slots, extra decode, extra wait us)
@@ -496,16 +502,67 @@ fn performance_dashboard_previews() {
                 });
                 hud.observe(m.sampled_at.as_millis() as u64, &m);
             }
-            layer.update(mode, r.menu.page());
-            assert!(hud.update(mode, r.menu.overlay(), 0));
-            let mut video = twilight(mode);
-            video.blend_layer(hud.draw_layer(&mut layer).unwrap());
-            let name = format!("hud-{name}-{}.png", mode.dimensions().1);
-            video
-                .write_png(std::io::BufWriter::new(
-                    std::fs::File::create(std::path::Path::new(&dir).join(name)).unwrap(),
-                ))
-                .unwrap();
+            // One route also shows a picture queue that is stuck.
+            let slow = name == "tunnel";
+            hud.display_wait_us = Some(if slow { 32_000 } else { 700 });
+            r.menu
+                .set_recovery(Some(if slow { "Delay detected" } else { "Watching" }));
+            for view in ["hud", "simple", "mini"] {
+                match view {
+                    "mini" => {
+                        r.activate(Action::ShowFps);
+                        r.press(B);
+                    }
+                    _ => r.activate(Action::StatsDetail),
+                }
+                layer.update(mode, r.menu.page());
+                assert!(hud.update(mode, r.menu.overlay(), 0));
+                let mut video = twilight(mode);
+                video.blend_layer(hud.draw_layer(&mut layer).unwrap());
+                let name = format!("{view}-{name}-{}.png", mode.dimensions().1);
+                video
+                    .write_png(std::io::BufWriter::new(
+                        std::fs::File::create(std::path::Path::new(&dir).join(name)).unwrap(),
+                    ))
+                    .unwrap();
+            }
+            r.reopen(Page::Performance);
+            r.activate(Action::ShowFps);
+        }
+    }
+}
+
+#[test]
+fn menu_page_previews() {
+    let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
+        return;
+    };
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    let mut layer = Layer::default();
+    for (name, tab, page) in [
+        ("quick", Page::Quick, None),
+        ("options", Page::Options, None),
+        ("mouse", Page::Options, Some(Page::MouseOptions)),
+        ("display", Page::Display, None),
+        ("zoom", Page::Display, Some(Page::ZoomOptions)),
+        ("shortcuts", Page::Quick, Some(Page::Shortcuts)),
+    ] {
+        r.menu.model.select_tab(tab);
+        if let Some(page) = page {
+            r.activate(Action::Open(page));
+        }
+        layer.update(Mode::Handheld, r.menu.page());
+        let mut video = twilight(Mode::Handheld);
+        video.blend_layer(layer.draw().unwrap());
+        let path = std::path::Path::new(&dir).join(format!("menu-{name}-720.png"));
+        video
+            .write_png(std::io::BufWriter::new(
+                std::fs::File::create(path).unwrap(),
+            ))
+            .unwrap();
+        if page.is_some() {
+            r.menu.model.back();
         }
     }
 }

@@ -94,6 +94,9 @@ impl Hud {
         let h = &mut self.fresh;
         // Match the exported integer timestamps even at a hitch boundary.
         let gap = h.last.replace(at).and_then(|p| us(at).checked_sub(us(p)));
+        if gap.is_some_and(|us| us > hitch_limit(self.target_fps)) {
+            self.recent_seconds.hitch();
+        }
         let pipeline = unit.and_then(|u| at.checked_sub(u.submitted)).map(us);
         // Estimate host processing + symmetric transit + reassembly + client.
         // Transport timestamps share a clock only with each other. Input,

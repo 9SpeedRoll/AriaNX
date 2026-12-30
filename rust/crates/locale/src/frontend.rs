@@ -2,16 +2,6 @@
 use crate::Catalog;
 
 impl Catalog {
-    /// QuickTab uses its own on/off captions where available.
-    pub fn overlay_touch_state(&self, enabled: bool) -> &str {
-        let (key, fallback) = if enabled {
-            ("artemis/overlay/touch_on", "hints/on")
-        } else {
-            ("artemis/overlay/touch_off", "hints/off")
-        };
-        self.translated(key).unwrap_or_else(|| self.get(fallback))
-    }
-
     /// Keep the caller's English wording when a translation is absent.
     /// Unlike get(), this never emits a resource path or interprets arbitrary keys.
     pub fn frontend<'a>(&'a self, english: &'a str) -> &'a str {
@@ -248,6 +238,26 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "Save" => ["Enregistrer","Speichern","Guardar","Salva","保存","저장","Salvar","Сохранить","保存","儲存"],
         "Mouse" => ["Souris","Maus","Ratón","Mouse","マウス","마우스","Mouse","Мышь","鼠标","滑鼠"],
         "Keyboard" => ["Clavier","Tastatur","Teclado","Tastiera","キーボード","키보드","Teclado","Клавиатура","键盘","鍵盤"],
+        "Mini overlay" => ["Mini-affichage","Mini-Overlay","Miniindicador","Mini riquadro","ミニオーバーレイ","미니 오버레이","Mini sobreposição","Мини-оверлей","迷你悬浮窗","迷你懸浮窗"],
+        "Overlay position" => ["Position de l’affichage","Overlay-Position","Posición del indicador","Posizione riquadro","オーバーレイの位置","오버레이 위치","Posição da sobreposição","Положение оверлея","悬浮窗位置","懸浮窗位置"],
+        "Stats detail" => ["Détail des statistiques","Statistikdetails","Detalle de estadísticas","Dettaglio statistiche","統計の詳細度","통계 상세도","Detalhe das estatísticas","Подробность статистики","统计详细程度","統計詳細程度"],
+        "Simple" => ["Simple","Einfach","Simple","Semplice","シンプル","간단히","Simples","Кратко","简洁","簡潔"],
+        "Detailed" => ["Détaillé","Ausführlich","Detallado","Dettagliato","詳細","자세히","Detalhado","Подробно","详细","詳細"],
+        "Delay recovery" => ["Correction du délai","Verzögerungsabbau","Corrección de retraso","Recupero ritardo","遅延の回復","지연 복구","Correção de atraso","Устранение задержки","延迟恢复","延遲恢復"],
+        "Watching" => ["Surveillance","Überwacht","Supervisando","Monitoraggio","監視中","감시 중","Monitorando","Наблюдение","监测中","監測中"],
+        "Checking" => ["Vérification","Wird geprüft","Comprobando","Verifica","確認中","확인 중","Verificando","Проверка","检查中","檢查中"],
+        "Delay detected" => ["Délai détecté","Verzögerung erkannt","Retraso detectado","Ritardo rilevato","遅延を検出","지연 감지됨","Atraso detectado","Обнаружена задержка","检测到延迟","偵測到延遲"],
+        "Delay cleared" => ["Délai corrigé","Verzögerung behoben","Retraso corregido","Ritardo risolto","遅延を解消","지연 해소됨","Atraso corrigido","Задержка устранена","延迟已消除","延遲已消除"],
+        "Waiting to retry" => ["Nouvel essai bientôt","Wartet auf neuen Versuch","Esperando para reintentar","In attesa di riprovare","再試行を待機中","재시도 대기 중","Aguardando nova tentativa","Ожидание повтора","等待重试","等待重試"],
+        "Unavailable" => ["Indisponible","Nicht verfügbar","No disponible","Non disponibile","利用不可","사용할 수 없음","Indisponível","Недоступно","不可用","無法使用"],
+        "Test my stream" => ["Tester mon flux","Stream testen","Probar mi transmisión","Prova il mio streaming","ストリームをテスト","스트림 테스트","Testar minha transmissão","Проверить поток","测试串流","測試串流"],
+        "Past benchmarks" => ["Tests précédents","Frühere Tests","Pruebas anteriores","Test precedenti","過去のベンチマーク","이전 벤치마크","Testes anteriores","Прошлые тесты","历史测试","歷史測試"],
+        "Past comparisons" => ["Comparaisons précédentes","Frühere Vergleiche","Comparaciones anteriores","Confronti precedenti","過去の比較","이전 비교","Comparações anteriores","Прошлые сравнения","历史对比","歷史比較"],
+        "Mouse settings" => ["Réglages de la souris","Mauseinstellungen","Ajustes del ratón","Impostazioni mouse","マウス設定","마우스 설정","Configurações do mouse","Настройки мыши","鼠标设置","滑鼠設定"],
+        "Keyboard settings" => ["Réglages du clavier","Tastatureinstellungen","Ajustes del teclado","Impostazioni tastiera","キーボード設定","키보드 설정","Configurações do teclado","Настройки клавиатуры","键盘设置","鍵盤設定"],
+        "Zoom and position" => ["Zoom et position","Zoom und Position","Zoom y posición","Zoom e posizione","ズームと位置","확대 및 위치","Zoom e posição","Масштаб и положение","缩放和位置","縮放和位置"],
+        "Picture quality" => ["Qualité de l’image","Bildqualität","Calidad de imagen","Qualità immagine","画質設定","화질","Qualidade da imagem","Качество изображения","画面质量","畫面品質"],
+        "Unsaved work may be lost" => ["Le travail non enregistré peut être perdu","Nicht Gespeichertes geht evtl. verloren","Puedes perder lo no guardado","Il lavoro non salvato può andare perso","未保存の作業が失われる場合があります","저장하지 않은 작업이 사라질 수 있음","O trabalho não salvo pode ser perdido","Несохранённые данные могут быть потеряны","未保存的内容可能丢失","未儲存的內容可能遺失"],
         "Picture" => ["Image","Bild","Imagen","Immagine","画質","화면","Imagem","Изображение","画面","畫面"],
         "Touch screen & commands" => ["Écran tactile et commandes","Touchscreen und Befehle","Pantalla táctil y comandos","Touchscreen e comandi","タッチ操作とコマンド","터치와 명령","Toque e comandos","Сенсорный экран и команды","触摸屏与命令","觸控螢幕與指令"],
         "Save changes?" => ["Enregistrer les modifications ?","Änderungen speichern?","¿Guardar los cambios?","Salvare le modifiche?","変更を保存しますか？","변경 사항을 저장할까요?","Salvar as alterações?","Сохранить изменения?","要保存更改吗？","要儲存變更嗎？"],
@@ -255,8 +265,6 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "Don't save" => ["Ne pas enregistrer","Nicht speichern","No guardar","Non salvare","保存しない","저장 안 함","Não salvar","Не сохранять","不保存","不儲存"],
         "Theme" => ["Thème","Design","Tema","Tema","テーマ","테마","Tema","Тема","主题","主題"],
         "Performance overlay" => ["Affichage des performances","Leistungsanzeige","Indicadores de rendimiento","Prestazioni in sovrimpressione","パフォーマンス表示","성능 오버레이","Indicadores de desempenho","Показатели производительности","性能叠加层","效能資訊"],
-        "Show FPS and latency" => ["Afficher les FPS et la latence","FPS und Latenz anzeigen","Mostrar FPS y latencia","Mostra FPS e latenza","FPS と遅延を表示","FPS 및 지연 시간 표시","Mostrar FPS e latência","Показывать FPS и задержку","显示帧率和延迟","顯示幀率和延遲"],
-        "FPS position" => ["Position des FPS","FPS-Position","Posición de FPS","Posizione FPS","FPS の表示位置","FPS 위치","Posição do FPS","Положение FPS","帧率位置","幀率位置"],
         "Top center" => ["En haut au centre","Oben mittig","Arriba al centro","In alto al centro","上中央","위 중앙","Centro superior","Сверху по центру","顶部居中","頂端置中"],
         "Middle left" => ["Au milieu à gauche","Mitte links","Centro izquierda","Al centro a sinistra","左中央","왼쪽 중앙","Meio à esquerda","Слева по центру","左侧居中","左側置中"],
         "Center" => ["Centre","Mitte","Centro","Centro","中央","가운데","Centro","По центру","居中","置中"],

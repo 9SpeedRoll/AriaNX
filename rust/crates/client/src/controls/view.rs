@@ -29,11 +29,10 @@ struct BindingCapture {
 fn title(page: Page) -> &'static str {
     match page {
         Page::Quick => "Quick Actions",
-        Page::More => "More",
         Page::Options => "Options",
-        Page::MouseOptions => "Mouse",
-        Page::KeyboardOptions => "Keyboard",
-        Page::PictureOptions => "Picture",
+        Page::MouseOptions => "Mouse settings",
+        Page::KeyboardOptions => "Keyboard settings",
+        Page::PictureOptions => "Picture quality",
         Page::PointerOptions => "Advanced pointer options",
         Page::Controllers => "Controllers",
         Page::Diagnostics => "Diagnostics",
@@ -42,7 +41,9 @@ fn title(page: Page) -> &'static str {
         Page::Commands => "Server commands",
         Page::Shortcuts => "Host shortcuts",
         Page::Display => "Display",
-        Page::ConfirmQuit => "End PC session and disconnect?",
+        Page::ZoomOptions => "Zoom and position",
+        Page::Benchmark => "Test my stream",
+        Page::ConfirmQuit => "Disconnect",
         Page::Mouse => "Mouse mode",
         Page::Keyboard => "Keyboard",
         Page::Closed => "",
@@ -72,7 +73,7 @@ fn scope(page: Page, focus: Option<Action>, profile: &Profile, switch: bool) -> 
         name.push('…');
     }
     match focus {
-        Some(ShowFps | FpsPosition | Rotate) => "Saved for this device".into(),
+        Some(ShowFps | FpsPosition | StatsDetail | Rotate) => "Saved for this device".into(),
         Some(Action::Debug) => "For this stream only".into(),
         Some(KeyboardType) if profile.keyboard_type_override && !switch => {
             format!("Saved to preset “{name}”")
@@ -300,7 +301,7 @@ impl View {
             let mut out = display::Page::rows(
                 title(page),
                 rows.into_iter().enumerate().map(|(i, row)| {
-                    if matches!(row.action, Action::Pointer | Action::Touch) {
+                    if row.action == Action::Pointer {
                         pointer = Some(i);
                     }
                     let detail = match row.action {
@@ -473,7 +474,7 @@ impl View {
         let Some(button) = edge else {
             return vec![];
         };
-        if (self.scroll.is_some() || matches!(page, Page::Performance | Page::Diagnostics))
+        if (self.scroll.is_some() || page.dashboard() || page == Page::Diagnostics)
             && matches!(button, Up | Down)
         {
             let rows = m.rows();

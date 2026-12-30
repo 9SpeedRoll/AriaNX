@@ -389,6 +389,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         true
     }
 
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn set_recovery(&mut self, status: Option<&'static str>) {
+        self.model.recovery = status;
+    }
+
     /// The Switch dashboard already draws the device, stream and latency readings.
     /// Keep its menu focused on actions and details that have no dashboard equivalent.
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]

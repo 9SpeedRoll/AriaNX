@@ -76,7 +76,7 @@ impl Overlay {
         }
         match a {
             LowLatency | Pointer | GuideSystem | MouseHold | KeyboardType | KeyboardLocale
-            | KeyboardFingers | Upscaling | Slot | Rotate | Scale | FpsPosition => {
+            | KeyboardFingers | Upscaling | Slot | Rotate | Scale | FpsPosition | StatsDetail => {
                 self.change(a, forward)
             }
             _ => vec![],
@@ -94,18 +94,7 @@ impl Overlay {
         let l = &mut self.live;
         let p = &mut l.profile;
         match a {
-            Touch => {
-                p.pointer_mode = if p.pointer_mode == Disabled {
-                    self.pointer.last
-                } else {
-                    self.pointer.last = p.pointer_mode;
-                    Disabled
-                }
-            }
             Pointer => {
-                if p.pointer_mode != Disabled {
-                    self.pointer.last = p.pointer_mode;
-                }
                 p.pointer_mode = p
                     .pointer_mode
                     .with_choice(adjacent(p.pointer_mode.choice(), 4, forward))
@@ -181,6 +170,7 @@ impl Overlay {
             ResetZoom => l.zoom = ZoomPan::default(),
             Logs => l.logs ^= true,
             ShowFps => l.show_fps ^= true,
+            StatsDetail => l.detailed_stats ^= true,
             FpsPosition => l.fps_position = adjacent(l.fps_position as usize, 9, forward) as u8,
             Debug => l.debug ^= true,
             _ => return vec![],
@@ -188,10 +178,7 @@ impl Overlay {
         if matches!(a, Upscaling | Rcas) {
             p.clear_mismatched_fsr_preset();
         }
-        if matches!(
-            a,
-            Touch | Pointer | TrackpadGaming | SwapDirectButtons | Rotate
-        ) {
+        if matches!(a, Pointer | TrackpadGaming | SwapDirectButtons | Rotate) {
             vec![Effect::ReleaseInput, Effect::Changed(a)]
         } else {
             vec![Effect::Changed(a)]

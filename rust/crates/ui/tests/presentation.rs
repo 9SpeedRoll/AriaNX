@@ -868,7 +868,7 @@ fn performance_hud_uses_the_same_display_file_as_the_stream_overlay() {
     let saved = Settings::load(&h.home).unwrap();
     assert!(saved.show_fps);
     assert_eq!(saved.fps_position, Some(1));
-    assert!(!saved.global.show_performance_tab);
+    assert!(saved.global.show_performance_tab);
 
     let mut m = h.settings();
     m.select_tab(2);
@@ -880,7 +880,7 @@ fn performance_hud_uses_the_same_display_file_as_the_stream_overlay() {
     let saved = Settings::load(&h.home).unwrap();
     assert!(!saved.show_fps);
     assert_eq!(saved.fps_position, Some(1));
-    assert!(saved.global.show_performance_tab);
+    assert!(!saved.global.show_performance_tab);
 }
 
 #[test]

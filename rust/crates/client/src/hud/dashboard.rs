@@ -4,7 +4,7 @@ use super::*;
 use graph::{GAPS_Y, LEFT, PIPE_Y, WELL};
 
 pub(super) struct Reading {
-    rates: Option<[f32; 2]>,
+    pub(super) rates: Option<[f32; 2]>,
     signal: Option<f32>,
 }
 
@@ -122,14 +122,7 @@ impl Hud {
         let max = s.map(|s| s.max).unwrap_or(0);
         let latest = self.fresh.gaps().last().flatten();
         let l = &mut self.labels;
-        l.draw_line(
-            f,
-            [596, 108, 300, 23],
-            "Frametimes (ms)",
-            18,
-            WHITE,
-            false,
-        );
+        l.draw_line(f, [596, 108, 300, 23], "Frametimes (ms)", 18, WHITE, false);
         if s.is_none() {
             l.draw_line(f, [900, 109, 316, 21], "Collecting frames", 17, WHITE, true);
         }

@@ -132,6 +132,11 @@ impl Loss {
     pub(super) fn value(&self) -> String {
         percent(self.recent.rate(self.rtp()))
     }
+    /// Video packets lost for good, repaired, and the total over 5 s.
+    pub(super) fn video(&self) -> Option<[u64; 3]> {
+        let r = self.recent;
+        (r.data > 0).then_some([r.missing, r.repaired, r.data])
+    }
     pub(super) fn sampled(&self) -> bool {
         self.recent.rate(self.rtp()).1 != 0
     }
