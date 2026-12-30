@@ -1397,6 +1397,72 @@ fn motion_spacing_is_automatic_only_for_normal_60fps_low_latency() {
 }
 
 #[test]
+fn renderer_restart_is_only_offered_in_test_video_sessions() {
+    for performance in [true, false] {
+        let mut settings = Settings::default();
+        settings.global.show_performance_tab = performance;
+        let mut r = Rig::new(settings);
+        r.open();
+        r.menu.model.select_tab(if performance { Page::Performance } else { Page::Options });
+        let offered = |r: &Rig| r.menu.model.rows().iter().any(|row| row.title == "Restart renderer");
+        assert!(!offered(&r));
+        #[cfg(feature = "switch-renderer-restart")]
+        {
+            r.menu.offer_renderer_restart();
+            assert!(offered(&r));
+            r.menu.model.comparison_status = artemis_overlay::ComparisonStatus::DrainSaving;
+            assert!(!offered(&r));
+            r.activate(Action::RestartRenderer);
+            assert!(!r.menu.take_renderer_restart());
+        }
+    }
+}
+
+#[cfg(feature = "switch-renderer-restart")]
+#[test]
+fn renderer_restart_preserves_manual_benchmark_and_marks_same_size_reopen() {
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    let mut r = Rig::new(settings);
+    let size = Size::new(1280, 720);
+    r.menu.offer_renderer_restart();
+    r.menu.renderer_opened(true, false, size, size);
+    r.open();
+    r.benchmark();
+    r.activate(Action::StartBenchmark);
+    assert_eq!(r.menu.trace_pump(), Some(true));
+    r.menu.model.back();
+    r.activate(Action::RestartRenderer);
+    assert!(!r.menu.visible());
+    assert!(r.menu.passive_recording());
+    assert!(r.menu.take_renderer_restart());
+    assert!(!r.menu.take_renderer_restart());
+    for frame in 1..=2 {
+        r.menu.capture_present(
+            [frame, 0, 0, 0, frame * 50000, 0, 0, 0, 0],
+            None, false, None, None, &Default::default(),
+        );
+        if frame == 1 {
+            r.menu.renderer_opened(true, false, size, size);
+            assert_eq!(r.menu.trace_pump(), Some(false));
+        }
+    }
+    r.menu.model.show(Page::Quick);
+    r.menu.model.select_tab(Page::Performance);
+    r.activate(Action::StopBenchmark);
+    let (trace, report) = r.menu.capture.frozen.as_ref().unwrap();
+    let mut json = br#"{"test":true"#.to_vec();
+    trace.write_run(&mut json, report).unwrap();
+    json.push(b'}');
+    let data: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    let modes = &data["presentation_modes"];
+    assert_eq!(modes[0]["display"]["renderer_id"], 1);
+    assert_eq!(modes[1]["display"]["renderer_id"], 2);
+    assert_eq!(modes[1]["first_presented"], 1);
+    assert_eq!(data["presented"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn benchmark_marks_spacing_changes_even_when_switched_back() {
     let mut s = Settings::default();
     s.global.show_performance_tab = true;

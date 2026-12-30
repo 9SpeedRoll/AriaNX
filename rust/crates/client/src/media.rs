@@ -1393,23 +1393,33 @@ impl Video {
         // Only retire a renderer immediately after a fresh, committed draw.
         // HID is lent to the gameplay lane. Keep the decoder and the last
         // picture alive. The regular mode-change path opens the next display.
-        if drain && !recording && input_lent && !menu.visible() {
+        #[cfg(feature = "switch-renderer-restart")]
+        let manual = menu.overlay().renderer_restart == Some(true);
+        #[cfg(not(feature = "switch-renderer-restart"))]
+        let manual = false;
+        if (manual || (drain && !recording)) && input_lent && !menu.visible() && connection.can_present() {
             if let Some(last) = self.retained.as_ref().filter(|f| self.player.can_redraw(f)) {
-                if let Some(unit) = last.decoded.transport {
-                    if connection.can_present()
-                        && menu.search_boundary(unit.number, at.as_micros() as u64)
-                    {
-                        if let Some(reason) =
-                            before_present(lane.applet(crate::lifecycle::poll), || {
-                                connection.can_present() && self.player.can_redraw(last)
-                            })
-                        {
-                            return Ok(Progress::Interrupted(reason));
+                #[cfg(feature = "switch-renderer-restart")]
+                let manual = menu.take_renderer_restart();
+                if manual || (drain && !recording && last.decoded.transport.is_some_and(|unit| {
+                    menu.search_boundary(unit.number, at.as_micros() as u64)
+                })) {
+                    if let Some(reason) = before_present(lane.applet(crate::lifecycle::poll), || {
+                        connection.can_present() && self.player.can_redraw(last)
+                    }) {
+                        return Ok(Progress::Interrupted(reason));
+                    }
+                    // The passive drain after pump cannot see the old renderer.
+                    if manual && menu.passive_recording() {
+                        if let Some((display, _, _)) = &self.display {
+                            while let Some(row) = display.take_gpu_trace() {
+                                menu.capture_gpu(row);
+                            }
                         }
-                        drop(self.display.take());
-                        if !Renderer::recover_display() {
-                            return Err("Display did not retire during GPU search".into());
-                        }
+                    }
+                    drop(self.display.take());
+                    if !Renderer::recover_display() {
+                        return Err("Display did not retire during renderer restart".into());
                     }
                 }
             }
@@ -1640,6 +1650,8 @@ pub fn play(
         menu.arm_extreme_plan(run);
     }
     if !input_only && !testing && choice == Launch::Normal {
+        #[cfg(feature = "switch-renderer-restart")]
+        menu.offer_renderer_restart();
         menu.enable_spacing_fallback();
         if cfg!(feature = "switch-display-clock") {
             menu.offer_display_clock(library.settings.global.vsync_aligned_pacing);

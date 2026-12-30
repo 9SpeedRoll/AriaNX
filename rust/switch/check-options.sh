@@ -52,6 +52,10 @@ check() (
 unset ARTEMIS_SWITCH_TLS ARTEMIS_SWITCH_MEDIA ARTEMIS_SWITCH_REMOTE ARTEMIS_SWITCH_TAILSCALE
 unset ARTEMIS_GPU_OVERLAP ARTEMIS_ADAPTIVE_RESERVE ARTEMIS_QUEUED_PREP ARTEMIS_STREAM_STARTUP
 unset ARTEMIS_PRIVATE_TESTS ARTEMIS_DISPLAY_SWEEP ARTEMIS_ROTATION_TRIAL
+renderer_restart_version 0.0.1-beta.3.test.1
+for version in 0.0.1-beta.3 2.0.0-beta.2 2.0.0 0.0.1-beta.3.test.0 0.0.1-beta.3.test.1.extra; do
+    if renderer_restart_version "$version"; then exit 1; fi
+done
 unset ARTEMIS_EARLY_POST_FENCE ARTEMIS_FENCE_CHECKS ARTEMIS_RENDER_TRACE
 (
     switch_options 1

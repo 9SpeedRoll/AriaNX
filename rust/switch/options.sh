@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+renderer_restart_version() {
+    [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+-[a-zA-Z0-9.-]+\.test\.[1-9][0-9]*$ ]]
+}
+
 # Sourced by package.sh and archive.sh before starting any SDK or network work.
 check_private_usb_version() {
     # Shared pid.codes IDs are non-unique. Never distribute devices using them.

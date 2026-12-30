@@ -336,6 +336,11 @@ fn performance_dashboard_previews() {
         settings.stream.bitrate_kbps = 12500;
         let mut r = Rig::new(settings);
         r.menu.enable_spacing_fallback();
+        #[cfg(feature = "switch-renderer-restart")]
+        {
+            r.menu.offer_display_clock(true);
+            r.menu.offer_renderer_restart();
+        }
         r.menu.model.caps.benchmark_export = true;
         let mut hud = Hud::default();
         let docked = mode == Mode::Docked;

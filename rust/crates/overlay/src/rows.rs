@@ -244,6 +244,8 @@ impl Overlay {
                     rows.push(pacing());
                     rows.extend(self.clock_row());
                     rows.extend(self.in_place_row());
+                    #[cfg(feature = "switch-renderer-restart")]
+                    rows.extend(self.restart_row());
                 }
                 rows
             }
@@ -645,6 +647,19 @@ impl Overlay {
         ))
     }
 
+    #[cfg(feature = "switch-renderer-restart")]
+    fn restart_row(&self) -> Option<Row> {
+        (self.renderer_restart == Some(false)
+            && !self.comparison_status.running()
+            && !matches!(
+                self.comparison_status,
+                ComparisonStatus::DrainSaving
+                    | ComparisonStatus::Saving
+                    | ComparisonStatus::ExtremeSaving { .. }
+            ))
+        .then(|| row(Action::RestartRenderer, "Restart renderer", "Test build only"))
+    }
+
     fn performance_rows(&self, pacing: Row) -> Vec<Row> {
         use Action::*;
         if let Some(page) = &self.results {
@@ -655,6 +670,8 @@ impl Overlay {
         rows.push(pacing);
         rows.extend(self.clock_row());
         rows.extend(self.in_place_row());
+        #[cfg(feature = "switch-renderer-restart")]
+        rows.extend(self.restart_row());
         rows.push(row(
             StatsDetail,
             "Stats detail",

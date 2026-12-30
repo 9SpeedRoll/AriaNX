@@ -250,6 +250,20 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.model.offer_display_clock(enabled);
     }
 
+    #[cfg(all(feature = "switch-renderer-restart", any(test, target_os = "horizon")))]
+    pub(crate) fn offer_renderer_restart(&mut self) {
+        self.model.renderer_restart = Some(false);
+    }
+
+    #[cfg(all(feature = "switch-renderer-restart", any(test, target_os = "horizon")))]
+    pub(crate) fn take_renderer_restart(&mut self) -> bool {
+        if self.model.renderer_restart != Some(true) {
+            return false;
+        }
+        self.model.renderer_restart = Some(false);
+        self.comparison.is_none() && self.pending_search.is_none()
+    }
+
     #[cfg(all(target_os = "horizon", feature = "switch-display-clock"))]
     pub(crate) fn clock_sample(&mut self, available: bool, phase: Option<u64>) {
         self.model.clock_available=available;

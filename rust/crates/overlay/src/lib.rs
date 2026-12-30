@@ -149,6 +149,8 @@ pub enum Action {
     FpsPosition,
     StatsDetail,
     DisplayClock,
+    #[cfg(feature = "switch-renderer-restart")]
+    RestartRenderer,
     InPlace,
     Debug,
     Confirm {
@@ -485,6 +487,9 @@ pub struct ResultPage {
 }
 
 pub struct Overlay {
+    /// None outside normal video sessions. A request is consumed after a fresh draw.
+    #[cfg(feature = "switch-renderer-restart")]
+    pub renderer_restart: Option<bool>,
     pub clock_available: bool,
     pub clock_phase_us: Option<u64>,
     pub clock_status: (bool, u64, u64, u64),
@@ -583,6 +588,8 @@ impl Overlay {
             clock_phase_us: None,
             clock_status: Default::default(),
             in_place: None,
+            #[cfg(feature = "switch-renderer-restart")]
+            renderer_restart: None,
             in_place_writes: 0,
             developer: g.show_developer_options,
             overlay_system: g.overlay_system_button,
@@ -962,6 +969,11 @@ impl Overlay {
             NewerRun => Effect::LoadResults(1),
             ComparePacing if self.comparison_status.running() => Effect::ComparePacing,
             ComparePacing => return self.close(Effect::ComparePacing),
+            #[cfg(feature = "switch-renderer-restart")]
+            RestartRenderer => {
+                self.renderer_restart = Some(true);
+                return self.close(Effect::Dismiss);
+            }
             DrainTest | RecoveryTest | BacklogProbe | BacklogSearch => {
                 let (index, effect) = match a {
                     BacklogSearch => (3, Effect::BacklogSearch),
