@@ -1197,6 +1197,22 @@ mod switch_profile;
 mod tests {
     use super::*;
 
+    // A worker wake can be a decode-start hint or a contended output lock.
+    // Tests that need a picture must wait for publication, not just one wake.
+    #[cfg(any(windows, target_os = "linux"))]
+    fn await_picture(player: &mut Player) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            player.drain_ready().unwrap();
+            if player.owner.totals().depth > 0 {
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "decoder did not publish a picture");
+            player.wait_on_platform(remaining, Platform::Switch);
+        }
+    }
+
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn traced_pump_returns_reordered_frame_ids_and_stops_at_the_pump_boundary() {
@@ -1411,13 +1427,28 @@ mod tests {
                 tx.begin();
                 assert!(tx.enqueue(1, true, 100, [&bytes[..486]].into_iter()));
                 assert!(tx.enqueue(2, false, 300, [&bytes[486..575]].into_iter()));
-                player.wait_on_platform(Duration::from_secs(2), Platform::Switch);
+                await_picture(&mut player);
                 let previous = player.schedule(Platform::Switch, None).unwrap().unwrap();
                 player.owner.pacing = mode;
                 player.owner.queue.as_mut().unwrap().frames = FrameQueue::new(3, fps, mode);
                 assert!(tx.enqueue(3, false, 200, [&bytes[575..]].into_iter()));
-                player.wait_on_platform(Duration::from_secs(2), Platform::Switch);
+                await_picture(&mut player);
                 player.owner.next = Duration::ZERO;
+                if mode == Pacing::LowLatency && fps == 60 {
+                    player.set_motion_spacing(true);
+                    player.owner.reuse_after = player.owner.epoch.elapsed() + Duration::from_secs(1);
+                    let held = player.schedule_with_post(
+                        Platform::Switch,
+                        Some(&mut |_, _| panic!("prepared before the spacing deadline")),
+                        Some(&previous),
+                        true,
+                    );
+                    assert!(held.unwrap().is_none());
+                    assert!(player.owner.spacing_until.is_some());
+                    assert_eq!(player.owner.totals().depth, 1);
+                    player.set_motion_spacing(false);
+                    assert_eq!(player.owner.picture_due(), Duration::ZERO);
+                }
                 let mut called = false;
                 let frame = player
                     .schedule_with_post(
