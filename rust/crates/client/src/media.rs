@@ -215,7 +215,10 @@ impl Video {
                 }
             }
         }
-        let aligning = menu.overlay().display_clock == Some(true) && !drain;
+        #[cfg(feature = "switch-display-clock")]
+        let aligning = self.clock_available && menu.overlay().display_clock == Some(true) && !drain;
+        #[cfg(not(feature = "switch-display-clock"))]
+        let aligning = false;
         let rotation = probe && menu.rotation_active();
         if probe && (menu.visible() || !self.triple_buffer) {
             menu.stop_probe(if menu.visible() {
@@ -349,9 +352,8 @@ impl Video {
         }
         #[cfg(feature = "switch-display-clock")]
         {
-            let enabled = menu.overlay().display_clock == Some(true) && !in_place && !drain;
             let status = self.player.set_display_clock(
-                (enabled && !menu.visible()).then(display_clock::age),
+                (aligning && !in_place && !menu.visible()).then(display_clock::age),
                 p.rcas || p.dithering || matches!(p.upscaling_mode, 2..=4),
             );
             if !menu.visible() {
@@ -1792,6 +1794,8 @@ pub fn play(
     };
     #[cfg(feature = "switch-display-clock")]
     let _observer = menu.overlay().display_clock.and_then(|_| display_clock::Observer::start());
+    #[cfg(feature = "switch-display-clock")]
+    menu.clock_sample(_observer.is_some(), None);
     let mut player = if input_only {
         Player::new(receiver, options)
     } else {

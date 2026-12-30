@@ -322,8 +322,8 @@ impl Owner {
 
     /// Earliest time a queued picture may be selected.
     fn picture_due(&self) -> Duration {
-        if let Some(due) = self.clock.due {
-            return due.max(self.playout_due().unwrap_or_default());
+        if let Some(due) = self.clock.slot(self.period, self.playout_due()) {
+            return due;
         }
         if let Some(at) = self.spacing_until {
             return at;
@@ -446,9 +446,9 @@ impl Owner {
 
     fn draw_due(&mut self, now: Duration, platform: Platform, queued: bool) -> bool {
         if platform == Platform::Switch && self.clock.due.is_some() {
-            if self.queue.as_ref().is_some_and(|q| q.frames.has_playout()
-                && q.frames.playout_due().is_none_or(|due| now < due)) {
-                return false;
+            if self.queue.as_ref().is_some_and(|q| q.frames.has_playout()) {
+                let Some(at) = self.playout_due() else { return false };
+                self.clock.due = self.clock.slot(self.period, Some(at));
             }
             if !self.clock.take(now, self.period, queued) {
                 return false;

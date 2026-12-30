@@ -88,6 +88,19 @@ impl DisplayClock {
         self.due = Some(predicted);
     }
 
+    // Balanced at lower rates keeps its stream-time floor. A deliberately
+    // skipped refresh must not count as a late wake against the old slot.
+    pub(super) fn slot(&self, period: Duration, playout: Option<Duration>) -> Option<Duration> {
+        let due = self.due?;
+        let Some(at) = playout.filter(|at| *at > due) else { return Some(due) };
+        let remainder = (at - due).as_nanos() % period.as_nanos();
+        Some(if remainder == 0 {
+            at
+        } else {
+            at + (period - Duration::from_nanos(remainder as u64))
+        })
+    }
+
     pub(super) fn take(&mut self, now: Duration, period: Duration, queued: bool) -> bool {
         let Some(due) = self.due else { return false };
         if now < due {
@@ -129,6 +142,27 @@ mod tests {
     use super::*;
     fn us(v: u64) -> Duration {
         Duration::from_micros(v)
+    }
+
+    #[test]
+    fn display_clock_playout_skips_whole_slots_without_false_misses() {
+        for fps in [24, 30, 40, 50] {
+            let mut c = DisplayClock::default();
+            let p = us(16667);
+            c.update(us(0), p, Some(us(0)));
+            let origin = c.due.unwrap();
+            for i in 0..240 {
+                let floor = origin + us(i * 1_000_000 / fps);
+                c.due = c.slot(p, Some(floor));
+                let slot = c.due.unwrap();
+                assert!(slot >= floor && slot - floor < p);
+                assert_eq!((slot - origin).as_nanos() % p.as_nanos(), 0);
+                assert!(!c.take(slot - us(1), p, true));
+                assert!(c.take(slot, p, true));
+            }
+            assert_eq!(c.late, 0);
+            assert!(c.cooldown.is_zero());
+        }
     }
 
     #[test]
