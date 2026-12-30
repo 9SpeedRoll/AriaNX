@@ -224,7 +224,7 @@ impl Video {
             }
         }
         #[cfg(feature = "switch-display-clock")]
-        let aligning = self.clock_available && menu.live().display_clock == Some(true) && !drain;
+        let aligning = menu.align_video(self.clock_available, drain);
         #[cfg(not(feature = "switch-display-clock"))]
         let aligning = false;
         let rotation = probe && menu.rotation_active();
@@ -244,7 +244,7 @@ impl Video {
             && !drain;
         // Alignment schedules submissions. It cannot detect a GPU queue that
         // is already a refresh behind. Keep the measured watchdog running
-        // both during aligned play and while the menu suspends alignment.
+        // with the menu open or closed.
         let allowed = !in_place
             && (!drain || (recording && !menu.visible() && menu.testing_recovery()));
         let track_delay = self.delay.as_mut().is_some_and(|d| d.set_active(allowed));
@@ -357,9 +357,10 @@ impl Video {
         #[cfg(feature = "switch-display-clock")]
         {
             let status = self.player.set_display_clock(
-                (aligning && !in_place && !menu.visible()).then(display_clock::age),
+                (aligning && !in_place).then(display_clock::age),
                 p.rcas || p.dithering || matches!(p.upscaling_mode, 2..=4),
             );
+            // Avoid invalidating the visible overlay for every clock tick.
             if !menu.visible() {
                 menu.clock_status(status);
             }

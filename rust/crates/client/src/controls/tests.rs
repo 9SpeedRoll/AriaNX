@@ -3857,7 +3857,11 @@ fn vsync_choice_survives_reconnects_with_or_without_a_preset() {
             // Known before any frame runs.
             assert_eq!(r.menu.live().display_clock, Some(before));
             r.menu.clock_status((true, 37, 2, 1));
+            assert_eq!(r.menu.align_video(true, false), before);
             r.open();
+            assert_eq!(r.menu.align_video(true, false), before);
+            assert!(!r.menu.align_video(false, false));
+            assert!(!r.menu.align_video(true, true));
             r.menu.model.select_tab(if performance {
                 Page::Performance
             } else {
@@ -3873,6 +3877,7 @@ fn vsync_choice_survives_reconnects_with_or_without_a_preset() {
             if toggle {
                 r.activate(Action::DisplayClock);
                 assert_eq!(r.menu.live().display_clock, Some(!before));
+                assert_eq!(r.menu.align_video(true, false), !before);
                 assert_eq!(detail(&r), shown(!before));
             }
             // A preset still keeps this stream's volume to itself.

@@ -279,6 +279,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             .then_some(action)
     }
 
+    // Opening the overlay changes what we draw, not the video clock.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-display-clock")))]
+    pub(crate) fn align_video(&self, available: bool, drain: bool) -> bool {
+        available && self.live().display_clock == Some(true) && !drain
+    }
+
     #[cfg(all(target_os = "horizon", feature = "switch-display-clock"))]
     pub(crate) fn clock_sample(&mut self, available: bool, phase: Option<u64>) {
         self.model.clock_available=available;
