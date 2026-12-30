@@ -280,7 +280,7 @@ impl Wait {
         let ticks = i64::from(b.rtp.wrapping_sub(a.rtp));
         let sent = (1..=30 * RTP_CLOCK_HZ)
             .contains(&ticks)
-            .then(|| ticks * 1_000_000 / RTP_CLOCK_HZ);
+            .then_some(ticks * 1_000_000 / RTP_CLOCK_HZ);
         Self {
             from_us: a.ready_us.saturating_add(shift),
             to_us: b.ready_us.saturating_add(shift),
