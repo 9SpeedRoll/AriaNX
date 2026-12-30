@@ -30,6 +30,7 @@ pub enum Field {
     PreallocateFrames,
     RubylightPhaseLock,
     TripleBuffering,
+    VsyncAlignedPacing,
     DisplayQueueRecoveryHelp,
     EarlyImageAcquisition,
     AutoDisplayQueueRecovery,

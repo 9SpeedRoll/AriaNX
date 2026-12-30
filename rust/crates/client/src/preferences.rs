@@ -1335,6 +1335,36 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg(all(feature = "switch-display-clock", not(target_os = "horizon")))]
+    fn vsync_setting_previews() {
+        use artemis_display::{Frame, Mode, Renderer};
+        let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
+            return;
+        };
+        let mut t = Test::new("vsync-preview");
+        let mut renderer = Renderer::default();
+        for (locale, _) in &artemis_locale::APP_LOCALES[1..] {
+            t.lib.settings.global.app_locale = (*locale).into();
+            for on in [true, false] {
+                t.lib.settings.global.vsync_aligned_pacing = on;
+                let mut p = Preferences::settings(&t.lib).unwrap();
+                p.menu.select_tab(2);
+                t.focus(&mut p, Field::VsyncAlignedPacing);
+                for mode in [Mode::Handheld, Mode::Docked] {
+                    let mut frame = Frame::new(mode);
+                    renderer.draw(&mut frame, &p.display());
+                    let state = if on { "on" } else { "off" };
+                    let file = format!("vsync-home-{state}-{locale}-{}.png", mode.dimensions().1);
+                    let path = std::path::Path::new(&dir).join(file);
+                    frame
+                        .write_png(std::io::BufWriter::new(fs::File::create(path).unwrap()))
+                        .unwrap();
+                }
+            }
+        }
+    }
+
     // Render the real controls with example settings, without reading a user's library.
     #[test]
     #[cfg(not(target_os = "horizon"))]

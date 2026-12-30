@@ -975,7 +975,11 @@ fn triple_buffering_is_one_row_that_inverts_the_saved_opt_out() {
             let row = &view.rows[view.selected];
             assert_eq!(row.title, "Use triple buffering");
             assert_eq!(row.help, "Turn off if video judders.");
-            assert!(view.rows.iter().filter(|r| !r.help.is_empty()).count() == 1);
+            let helped = 1 + usize::from(cfg!(feature = "switch-display-clock"));
+            assert_eq!(
+                view.rows.iter().filter(|r| !r.help.is_empty()).count(),
+                helped
+            );
             assert_eq!(row.value, if row.toggle.unwrap() { "On" } else { "Off" });
             row.toggle.unwrap()
         };

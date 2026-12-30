@@ -48,7 +48,7 @@ artemis-transport = { path = "../transport" }
 [features]
 switch-usb-probe = ["artemis-ui/switch-usb-probe", "dep:aria-usb-link"]
 switch-in-place = []
-switch-display-clock = []
+switch-display-clock = ["artemis-ui/switch-display-clock"]
 switch-gpu-overlap = []
 switch-stream-startup = ["artemis-display/stream-startup", "artemis-ui/switch-stream-startup"]
 switch-private-tests = ["artemis-host-ui/switch-private-tests"]

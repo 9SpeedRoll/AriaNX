@@ -196,10 +196,25 @@ impl<'a> SettingsPage<'a> {
             "settings/show_performance_tab",
             g.show_performance_tab,
         ));
-        s.add(
-            screen.section(Some(Frontend("Frame pacing"))),
-            stream::PACING,
-        );
+        let rows = screen.section(Some(Frontend("Frame pacing")));
+        s.add(rows, stream::PACING);
+        #[cfg(feature = "switch-display-clock")]
+        if !self.caps.desktop {
+            // Directly below the pacing mode it works with.
+            let at = rows
+                .iter()
+                .position(|r| r.field == LowLatency)
+                .map_or(rows.len(), |i| i + 1);
+            rows.insert(
+                at,
+                Row::new(
+                    VsyncAlignedPacing,
+                    Frontend("VSync-aligned pacing"),
+                    Control::Toggle(g.vsync_aligned_pacing),
+                )
+                .with_help(Frontend("On by default. Applies to all profiles.")),
+            );
+        }
         let rows = screen.section(Some(Frontend("Frame buffering")));
         rows.push(Row::new(
             JitterBuffer,
@@ -577,6 +592,8 @@ impl<'a> SettingsPage<'a> {
             (RubylightPhaseLock, Toggle(v)) => g.rubylight_phase_lock = v,
             (TripleBuffering, Toggle(v)) => g.disable_triple_buffer = !v,
             (EarlyImageAcquisition, Toggle(v)) => g.early_image_acquisition = v,
+            #[cfg(feature = "switch-display-clock")]
+            (VsyncAlignedPacing, Toggle(v)) => g.vsync_aligned_pacing = v,
             (AutoDisplayQueueRecovery, Toggle(v)) => g.auto_display_queue_recovery = v,
             (PreallocateFrames, Toggle(v)) => g.preallocate_frames = v,
             (Encryption, Toggle(v)) => g.stream_encryption = v,
