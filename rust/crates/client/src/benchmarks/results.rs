@@ -275,6 +275,9 @@ impl Saved {
             let lost = number(&r.report.summary["network_drop_percent"])?;
             let mut detail = single(&r.report, &tables[i], stamp, ResultKind::Detail)?;
             detail.facts.route.clone_from(&route);
+            let shown = counted_fps(&detail.facts, detail.analysis.as_ref())
+                .or(detail.facts.rates[2])
+                .unwrap_or(f.fps);
             detail.heading = format!(
                 "{}   ·   {}",
                 r.preset.0,
@@ -282,7 +285,7 @@ impl Saved {
             );
             detail.notes[1] = format!(
                 "{}   ·   {:.1} fresh FPS   ·   {:.1} ms p99 frame time",
-                r.preset.0, f.fps, f.gap_ms_p99
+                r.preset.0, shown, f.gap_ms_p99
             );
             details.push(detail.into());
             let hits = f
@@ -290,13 +293,13 @@ impl Saved {
                 .or_else(|| (fps == 60).then_some(f.gaps_over_25ms));
             columns[i] = [
                 r.preset.0.clone(),
-                format!("{:.1}", f.fps),
+                format!("{shown:.1}"),
                 format!("{:.1}", f.pipeline_ms_mean),
                 format!("{:.1}", f.gap_ms_p99),
                 hits.map_or_else(|| "-".into(), |v| v.to_string()),
                 format!("{lost:.2}%"),
             ];
-            if f.fps > 0. && f.pipeline_ms_mean > 0. && f.gap_ms_p99 > 0. {
+            if shown > 0. && f.pipeline_ms_mean > 0. && f.gap_ms_p99 > 0. {
                 if best.is_none_or(|(ms, _)| f.pipeline_ms_mean < ms) {
                     best = Some((f.pipeline_ms_mean, &r.preset.0))
                 }
@@ -391,9 +394,9 @@ pub(crate) fn single(
     let target = number(&profile["fps"])?;
     // A sampled rate can miss a freeze, so prefer the count.
     let mut facts = frames.facts();
-    // Clients that never record pictures count zero while the samples see
-    // them. That is a missing count, not a stopped stream.
-    if sampled > 0. && frames.shown.is_empty() {
+    // Only the Switch records pictures. Zero from another client is a missing
+    // count, but on a Switch it is a stopped stream, whatever the samples say.
+    if runtime["platform"] != "Nintendo Switch" && frames.shown.is_empty() {
         facts.shown_fps = facts.shown_fps.filter(|v| *v > 0.);
     }
     let analysis = Analysis::new(&frames.shown, target as i32);

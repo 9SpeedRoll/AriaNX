@@ -693,16 +693,21 @@ fn a_freeze_at_either_end_and_a_full_recording_stay_visible() {
     let page = library::open(&dir, &run).ok().unwrap();
     assert_eq!(page.analysis.as_ref().unwrap().fps, 1.);
     assert!(page.notes[0].contains("Below target"), "{}", page.notes[0]);
-    // Other clients record no pictures. Zero there is not a stopped stream,
-    // unless the samples saw nothing either.
-    for (sampled, text) in [(59., "Near target"), (0., "No fresh output")] {
+    // Other clients record no pictures, so their zero is a missing count. On
+    // a Switch it is a stopped stream, even if the samples are out of date.
+    for (platform, sampled, text) in [
+        ("non-switch", 59., "Near target"),
+        ("non-switch", 0., "No fresh output"),
+        ("Nintendo Switch", 59., "No fresh output"),
+    ] {
         let mut none = all.clone();
         none["presented"] = serde_json::json!([]);
         none["fresh"] = serde_json::json!({"fps": 0., "count": 0});
         none["summary"]["rendered_fps_mean"] = sampled.into();
+        none["runtime"]["platform"] = platform.into();
         fs::write(&json, none.to_string()).unwrap();
         let page = library::open(&dir, &run).ok().unwrap();
-        assert_eq!(page.facts.shown_fps.is_none(), sampled > 0.);
+        assert_eq!(page.facts.shown_fps.is_none(), platform == "non-switch");
         assert!(page.notes[0].contains(text), "{}", page.notes[0]);
     }
     // Older files do not say, which is not the same as off.
@@ -764,6 +769,60 @@ fn a_failed_label_save_keeps_the_last_good_index() {
     assert_eq!(names(&dir), ["library.json"]);
     fs::write(&index, small).unwrap();
     library::label(&dir, id, label("b")).unwrap();
+}
+
+#[test]
+fn a_comparison_and_its_modes_show_the_same_rate() {
+    let home = Folder::new("library-rate");
+    pacing(&home.0, 200_000);
+    let dir = home.0.join("benchmarks");
+    let path = dir.join("pacing_200000.json");
+    let mut all: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (platform, rate) in [("Nintendo Switch", "0.0"), ("non-switch", "59.0")] {
+        let run = &mut all["runs"][0];
+        run["presented"] = serde_json::json!([]);
+        run["fresh"]["fps"] = 0.into();
+        run["report"]["runtime"]["platform"] = platform.into();
+        fs::write(&path, all.to_string()).unwrap();
+        let page = library::open(&dir, &run_at(&dir)).ok().unwrap();
+        let detail = &page.details[0];
+        assert_eq!(page.columns[0][1], rate);
+        assert!(detail.notes[1].contains(&format!("{rate} fresh FPS")));
+        let stopped = detail.notes[0].contains("No fresh output");
+        assert_eq!(stopped, rate == "0.0");
+    }
+}
+
+#[test]
+fn deleting_a_run_keeps_the_selected_tag() {
+    let home = Folder::new("library-tag");
+    let dir = home.0.join("benchmarks");
+    for (stamp, tags) in [(300, "A,B"), (200, "b"), (100, "C")] {
+        benchmark(&home.0, stamp);
+        let id = Id {
+            kind: Kind::Benchmark,
+            stamp,
+        };
+        let label = Label {
+            name: String::new(),
+            tags: library::tags(tags),
+        };
+        library::label(&dir, id, label).unwrap();
+    }
+    let mut b = Browser::new(dir);
+    wait(&mut b);
+    let shown = |b: &Browser| {
+        let page = b.page();
+        (page.tabs[page.tab].clone(), page.rows.len())
+    };
+    b.input(Action::Tab(4));
+    assert_eq!(shown(&b), ("B".into(), 2));
+    for left in [("b".to_string(), 1), ("All runs".into(), 1)] {
+        b.input(Action::Activate(0));
+        b.input(Action::Activate(3));
+        b.input(Action::Confirm);
+        assert_eq!(shown(&b), left);
+    }
 }
 
 #[test]

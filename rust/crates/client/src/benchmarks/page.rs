@@ -195,7 +195,7 @@ impl Browser {
         match done {
             Ok(Loaded::List(Ok(listing))) => {
                 self.runs = listing.runs;
-                self.filters = filters(&self.runs);
+                self.rebuild_filters();
                 if let Err(e) = listing.index {
                     self.message = if e.kind() == io::ErrorKind::Unsupported {
                         "A newer version saved these names and tags, so they are not shown."
@@ -231,6 +231,18 @@ impl Browser {
             Err(_) => self.message = "The file reader stopped. Try again.".into(),
         }
         true
+    }
+
+    /// Follow the selected filter, since its position can move.
+    fn rebuild_filters(&mut self) {
+        let old = std::mem::replace(&mut self.filters, filters(&self.runs));
+        let kept = old.get(self.filter).and_then(|old| {
+            self.filters.iter().position(|new| match (old, new) {
+                (Filter::Tag(a), Filter::Tag(b)) => same(a, b),
+                _ => old == new,
+            })
+        });
+        self.filter = kept.unwrap_or(0);
     }
 
     /// Indices of the runs behind the rows on screen.
@@ -443,7 +455,7 @@ impl Browser {
                 if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
                     run.label = label;
                 }
-                self.filters = filters(&self.runs);
+                self.rebuild_filters();
                 self.message = "Saved".into();
             }
             Err(e) if e.kind() == io::ErrorKind::Unsupported => {
@@ -591,9 +603,8 @@ impl Browser {
             return;
         }
         self.runs.retain(|r| r.id != id);
-        self.filters = filters(&self.runs);
-        // A tag can disappear with its last run.
-        if self.filter >= self.filters.len() || self.visible().is_empty() {
+        self.rebuild_filters();
+        if self.visible().is_empty() {
             self.filter = 0;
         }
         self.selected = self.selected.min(self.visible().len().saturating_sub(1));
