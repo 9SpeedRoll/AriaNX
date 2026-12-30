@@ -3,7 +3,7 @@
 //! Heights depend only on the page and the width, never on font metrics.
 use artemis_benchmark::{Analysis, Distribution, BINS, SLICES};
 use artemis_display::{Frame, Labels};
-use artemis_overlay::{ResultKind, ResultPage};
+use artemis_overlay::{ResultFacts, ResultKind, ResultPage};
 
 type Color = [u8; 4];
 
@@ -343,7 +343,7 @@ impl<'a> Sheet<'a> {
             Some(a) => (
                 format!("Median of {} pictures", a.frames),
                 format!(
-                    "1 in 100 took over {}. Worst {}.",
+                    "99th percentile {}. Worst {}.",
                     time(a.latency.p99),
                     time(a.latency.max)
                 ),
@@ -364,6 +364,10 @@ impl<'a> Sheet<'a> {
             &second,
         );
         self.y += 64;
+        if let Some(note) = page.analysis.as_ref().and_then(|a| coverage(f, a)) {
+            self.paragraph(&note, ink.text);
+            self.y += 8;
+        }
         self.scope(Some(&hero));
         self.paragraph(
             "This is not total input lag. It starts when a picture's data is ready to decode and ends when the finished picture is handed to the display.",
@@ -392,6 +396,7 @@ impl<'a> Sheet<'a> {
 
         if let Some(a) = a {
             self.heading("Over the run");
+            self.span(f, a);
             self.latency_plot(a);
             self.heading("How often each time came up");
             self.histogram(a);
@@ -400,6 +405,7 @@ impl<'a> Sheet<'a> {
         }
         if let Some(a) = &page.analysis {
             self.heading("Smoothness: time between new pictures");
+            self.span(f, a);
             self.gap_plot(a, 110, None);
             self.paragraph(&hitch_note(a), ink.text);
             self.paragraph(
@@ -428,17 +434,9 @@ impl<'a> Sheet<'a> {
         );
         self.heading("Run details");
         self.notes(page);
+        self.spacing(page);
         if let Some(route) = &f.route {
             self.paragraph(&format!("Route: {route}"), ink.text);
-        }
-        if f.uncharted > 0 {
-            self.paragraph(
-                &format!(
-                    "The recording filled up. {} later pictures are not in the charts.",
-                    f.uncharted
-                ),
-                ink.text,
-            );
         }
         if f.menu_frames > 0 {
             self.paragraph(
@@ -448,6 +446,20 @@ impl<'a> Sheet<'a> {
                 ),
                 ink.muted,
             );
+        }
+    }
+
+    /// Repeat a chart's reach beside it when it is not the whole run.
+    fn span(&mut self, f: &ResultFacts, a: &Analysis) {
+        if let (Some(_), Some(all)) = (coverage(f, a), f.elapsed) {
+            let note = format!("Covers {:.1} of {all:.1} seconds.", a.seconds);
+            self.paragraph(&note, self.ink.muted);
+        }
+    }
+
+    fn spacing(&mut self, page: &ResultPage) {
+        if let Some(state) = page.facts.spacing {
+            self.paragraph(&format!("Even frame spacing: {state}"), self.ink.text);
         }
     }
 
@@ -556,8 +568,22 @@ impl<'a> Sheet<'a> {
         let peak = a.bins.iter().copied().max().unwrap_or(0).max(1) as f64;
         let total = a.frames.max(1) as f64;
         let share = peak / total * 100.;
-        // Room above the bars for the marker captions.
-        self.y += 22;
+        // One line, because close markers would make separate captions collide.
+        let note = format!(
+            "Lines: median {}, 99th percentile (p99) {}",
+            time(a.latency.median),
+            time(a.latency.p99)
+        );
+        self.text(
+            GUTTER,
+            self.y,
+            self.w - GUTTER,
+            15,
+            self.ink.text,
+            false,
+            &note,
+        );
+        self.y += 28;
         let (x, w, y) = self.axes(H, (share.max(2.) / 2.).ceil() * 2., "%");
         let top = (share.max(2.) / 2.).ceil() * 2.;
         for (i, &count) in a.bins.iter().enumerate().filter(|(_, n)| **n > 0) {
@@ -574,16 +600,8 @@ impl<'a> Sheet<'a> {
         }
         let range = a.bin_ms * BINS as f64;
         let at = |ms: f64| x + (ms.min(range) / range * w as f64) as i32;
-        for (label, ms) in [("Median", a.latency.median), ("p99", a.latency.p99)] {
-            let left = at(ms);
-            self.rect(left, y - 4, 2, H + 4, self.ink.text);
-            let label = format!("{label} {}", time(ms));
-            // Captions sit on opposite sides, so close markers never collide.
-            if ms == a.latency.median {
-                self.text(left - 200, y - 22, 202, 15, self.ink.text, true, &label);
-            } else {
-                self.text(left, y - 22, 200, 15, self.ink.text, false, &label);
-            }
+        for ms in [a.latency.median, a.latency.p99] {
+            self.rect(at(ms), y - 4, 2, H + 4, self.ink.text);
         }
         let y = self.y + 5;
         for (part, right) in [(0, false), (1, true), (2, true)] {
@@ -706,8 +724,9 @@ impl<'a> Sheet<'a> {
         let f = &page.facts;
         let target = f.target_fps.max(1.);
         let bar = self.w - 270;
-        // Sampled rates skip freezes, so count pictures when the file has them.
-        let counted = page.analysis.as_ref().map(|a| a.fps);
+        // Sampled rates skip freezes, so prefer counted pictures.
+        let recorded = page.analysis.as_ref().map(|a| a.fps);
+        let counted = f.shown_fps.or(recorded);
         let rates = match counted {
             Some(shown) => vec![("Received", f.received_fps), ("Shown", Some(shown))],
             None => ["Received", "Decoded", "Shown"]
@@ -735,8 +754,10 @@ impl<'a> Sheet<'a> {
         self.rect(x, start, 2, self.y - start - 6, ink.text);
         let note = format!(
             "Line marks the {target:.0} FPS target. {}",
-            if counted.is_some() {
+            if f.shown_fps.is_some() {
                 "Counted over the whole run, freezes included."
+            } else if counted.is_some() {
+                "Shown is counted from the first to the last recorded picture only."
             } else {
                 "Averages of readings every 250 ms, which can miss freezes."
             }
@@ -766,6 +787,10 @@ impl<'a> Sheet<'a> {
                 .fold(1., f64::max),
         );
         let plot = self.w - 300;
+        if runs.iter().any(|(_, a)| a.is_some()) {
+            self.text(136, self.y, plot, 16, ink.muted, false, "Median → p99");
+            self.y += 26;
+        }
         for (column, a) in &runs {
             self.text(0, self.y, 130, 18, ink.text, false, &column[0]);
             self.rect(136, self.y + 3, plot, 18, ink.well);
@@ -776,9 +801,9 @@ impl<'a> Sheet<'a> {
                 self.rect(l, self.y + 9, r - l, 6, band);
                 self.rect(l, self.y + 5, 8, 14, ink.stages[2]);
                 self.rect(r, self.y + 5, 3, 14, ink.stages[2]);
-                format!("{:.1} – {}", a.latency.median, time(a.latency.p99))
+                format!("{:.1} → {}", a.latency.median, time(a.latency.p99))
             } else {
-                format!("{} ms average", column[2])
+                format!("Average {} ms", column[2])
             };
             self.text(self.w - 158, self.y + 1, 158, 17, ink.text, true, &label);
             self.y += 34;
@@ -788,7 +813,7 @@ impl<'a> Sheet<'a> {
         self.text(136 + plot - 90, self.y, 90, 14, ink.muted, true, &end);
         self.y += 26;
         self.paragraph(
-            "Block marks the median. Thin mark is p99, which 1 in 100 pictures exceeds. Shorter and further left is better.",
+            "The block is the median and the thin mark is the 99th percentile (p99), near the slowest pictures. Further left is better.",
             ink.muted,
         );
 
@@ -812,6 +837,7 @@ impl<'a> Sheet<'a> {
                 };
                 self.text(180, self.y, self.w - 180, 17, ink.text, true, &note);
                 self.y += 28;
+                self.span(&detail.facts, a);
                 self.gap_plot(a, 56, Some(scale));
             }
             self.paragraph(
@@ -826,6 +852,7 @@ impl<'a> Sheet<'a> {
             page.columns.iter().map(|row| row.each_ref().map(|s| &**s)),
         );
         self.notes(page);
+        self.spacing(page);
         self.paragraph(
             "Modes ran one after another, so the scene and network can differ. Lost counts pictures dropped by the network.",
             ink.muted,
@@ -835,6 +862,23 @@ impl<'a> Sheet<'a> {
 
 fn gap_scale(a: &Analysis) -> f64 {
     ceiling((a.gaps.p99 * 1.2).max(a.hitches.limit_ms * 1.6))
+}
+
+/// Why the charts do not cover the whole run, if they do not.
+pub(super) fn coverage(f: &ResultFacts, a: &Analysis) -> Option<String> {
+    if f.uncharted > 0 {
+        return Some(format!(
+            "The recording filled up after {:.0} seconds. The last {} pictures are not in these times or charts.",
+            a.seconds, f.uncharted
+        ));
+    }
+    let silent = f.elapsed? - a.seconds;
+    (silent > 0.5).then(|| {
+        format!(
+            "No new pictures for {} at the start or end of this run. These times and charts leave that out.",
+            time(silent * 1000.)
+        )
+    })
 }
 
 fn hitch_note(a: &Analysis) -> String {

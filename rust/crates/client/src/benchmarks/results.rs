@@ -1,17 +1,27 @@
 //! Turn a recording into one results page. Used by the stream menu for the
 //! current run and by both viewers for saved files. File worker only.
-use super::rows::Table;
+use super::rows::{self, Names, Table, Text};
 use artemis_benchmark::{Analysis, FrameRow};
 use artemis_overlay::{ResultFacts, ResultKind, ResultPage};
 use serde::Deserialize;
-use std::{io::BufReader, path::Path};
+use std::{
+    io::{BufReader, ErrorKind, Read},
+    path::Path,
+};
+
+/// Several times the largest recording this app writes.
+pub(super) const FILE_BYTES: u64 = 32 << 20;
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct SingleReport {
+    #[serde(deserialize_with = "rows::section")]
     pub profile: serde_json::Value,
+    #[serde(deserialize_with = "rows::section")]
     pub summary: serde_json::Value,
+    #[serde(deserialize_with = "rows::section")]
     pub stats: serde_json::Value,
+    #[serde(deserialize_with = "rows::section")]
     pub runtime: serde_json::Value,
 }
 
@@ -23,6 +33,35 @@ pub(crate) struct Frames {
     pub network: Vec<[i64; 3]>,
     pub dropped: u64,
     pub menu_frames: u64,
+    /// Every shown picture over the whole run, and its length. Older files
+    /// have only the frame table.
+    pub shown_fps: Option<f64>,
+    pub elapsed_ms: Option<u64>,
+    pub spacing: Option<Spacing>,
+}
+
+/// Even frame spacing, as recorded with the run.
+#[derive(Clone, Copy, Deserialize)]
+pub(crate) struct Spacing {
+    #[serde(rename = "motion_spacing_at_start")]
+    pub start: Option<bool>,
+    #[serde(rename = "motion_spacing_changed")]
+    pub changed: Option<bool>,
+}
+
+impl Spacing {
+    fn label(self) -> Option<&'static str> {
+        Some(match (self.start?, self.changed?) {
+            (_, true) => "Changed during the run",
+            (true, false) => "On",
+            (false, false) => "Off",
+        })
+    }
+}
+
+/// A finite number small enough to print and draw.
+pub(super) fn number(value: &serde_json::Value) -> Option<f64> {
+    value.as_f64().filter(|v| v.abs() <= 1e9)
 }
 
 impl Frames {
@@ -47,6 +86,9 @@ impl Frames {
             ),
             uncharted: self.dropped,
             menu_frames: self.menu_frames,
+            shown_fps: self.shown_fps.filter(|v| (0. ..=1e6).contains(v)),
+            elapsed: self.elapsed_ms.map(|ms| ms as f64 / 1000.),
+            spacing: self.spacing.and_then(Spacing::label),
             ..Default::default()
         }
     }
@@ -83,26 +125,32 @@ fn network(columns: &[String], rows: Table<6>) -> Vec<[i64; 3]> {
 /// A manual benchmark. Its tables sit beside the report at the root.
 #[derive(Deserialize)]
 struct Single {
+    #[serde(deserialize_with = "rows::section")]
     profile: serde_json::Value,
+    #[serde(deserialize_with = "rows::section")]
     summary: serde_json::Value,
+    #[serde(deserialize_with = "rows::section")]
     stats: serde_json::Value,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "rows::section")]
     runtime: serde_json::Value,
-    route_sample: Option<String>,
-    fresh: Option<MenuFrames>,
+    route_sample: Option<Text>,
+    fresh: Option<Counted>,
+    elapsed_ms: Option<u64>,
+    queue_settings: Option<Spacing>,
     #[serde(default)]
     presented_dropped_rows: u64,
     #[serde(default)]
-    presented_columns: Vec<String>,
+    presented_columns: Names,
     #[serde(default)]
-    network_columns: Vec<String>,
+    network_columns: Names,
     #[serde(default)]
     presented: Table<5>,
     #[serde(default)]
     network_frames: Table<6>,
 }
 #[derive(Deserialize)]
-struct MenuFrames {
+struct Counted {
+    fps: Option<f64>,
     #[serde(default)]
     menu_frames: u64,
 }
@@ -110,14 +158,17 @@ struct MenuFrames {
 impl Single {
     fn page(self, stamp: u64) -> Option<ResultPage> {
         let frames = Frames {
-            shown: if known(&self.presented_columns) {
+            shown: if known(&self.presented_columns.0) {
                 self.presented.0
             } else {
                 Vec::new()
             },
-            network: network(&self.network_columns, self.network_frames),
+            network: network(&self.network_columns.0, self.network_frames),
             dropped: self.presented_dropped_rows,
-            menu_frames: self.fresh.map_or(0, |f| f.menu_frames),
+            menu_frames: self.fresh.as_ref().map_or(0, |f| f.menu_frames),
+            shown_fps: self.fresh.and_then(|f| f.fps),
+            elapsed_ms: self.elapsed_ms,
+            spacing: self.queue_settings,
         };
         let report = SingleReport {
             profile: self.profile,
@@ -126,24 +177,26 @@ impl Single {
             runtime: self.runtime,
         };
         let mut page = single(&report, &frames, stamp, ResultKind::Benchmark)?;
-        page.facts.route = self.route_sample;
+        page.facts.route = self.route_sample.map(|t| t.0);
         Some(page)
     }
 }
 
 #[derive(Deserialize)]
 struct Saved {
-    version: String,
-    route_sample: Option<String>,
+    version: Text,
+    route_sample: Option<Text>,
+    queue_settings: Option<Spacing>,
     #[serde(default)]
-    presented_columns: Vec<String>,
+    presented_columns: Names,
     #[serde(default)]
-    network_columns: Vec<String>,
+    network_columns: Names,
     runs: [Run; 4],
 }
 #[derive(Deserialize)]
 struct Run {
-    preset: String,
+    preset: Text,
+    elapsed_ms: Option<u64>,
     fresh: Fresh,
     report: SingleReport,
     #[serde(default)]
@@ -178,21 +231,26 @@ struct Stats {
 
 impl Saved {
     fn page(mut self, stamp: u64) -> Option<ResultPage> {
+        let route = self.route_sample.take().map(|t| t.0);
+        let version = self.version.0;
         let tables: [_; 4] = std::array::from_fn(|i| {
             let run = &mut self.runs[i];
             let rows = std::mem::take(&mut run.presented).0;
             Frames {
-                shown: if known(&self.presented_columns) {
+                shown: if known(&self.presented_columns.0) {
                     rows
                 } else {
                     Vec::new()
                 },
                 network: network(
-                    &self.network_columns,
+                    &self.network_columns.0,
                     std::mem::take(&mut run.network_frames),
                 ),
                 dropped: run.presented_dropped_rows,
                 menu_frames: run.fresh.menu_frames,
+                shown_fps: Some(run.fresh.fps),
+                elapsed_ms: run.elapsed_ms,
+                spacing: self.queue_settings,
             }
         });
         let first = &self.runs[0].report;
@@ -204,28 +262,34 @@ impl Saved {
         let mut best = None;
         let mut smooth = None;
         for (i, r) in self.runs.iter().enumerate() {
-            if r.preset != artemis_settings::PacingPreset::ALL[i].label() {
+            if r.preset.0 != artemis_settings::PacingPreset::ALL[i].label() {
                 return None;
             }
             let f = &r.fresh;
-            let lost = r.report.summary["network_drop_percent"].as_f64()?;
+            if [f.fps, f.pipeline_ms_mean, f.gap_ms_p99]
+                .iter()
+                .any(|v| v.abs() > 1e9)
+            {
+                return None;
+            }
+            let lost = number(&r.report.summary["network_drop_percent"])?;
             let mut detail = single(&r.report, &tables[i], stamp, ResultKind::Detail)?;
-            detail.facts.route.clone_from(&self.route_sample);
+            detail.facts.route.clone_from(&route);
             detail.heading = format!(
                 "{}   ·   {}",
-                r.preset,
+                r.preset.0,
                 r.report.stats["captured_at"].as_str()?.replace('T', " ")
             );
             detail.notes[1] = format!(
                 "{}   ·   {:.1} fresh FPS   ·   {:.1} ms p99 frame time",
-                r.preset, f.fps, f.gap_ms_p99
+                r.preset.0, f.fps, f.gap_ms_p99
             );
             details.push(detail.into());
             let hits = f
                 .hitches
                 .or_else(|| (fps == 60).then_some(f.gaps_over_25ms));
             columns[i] = [
-                r.preset.clone(),
+                r.preset.0.clone(),
                 format!("{:.1}", f.fps),
                 format!("{:.1}", f.pipeline_ms_mean),
                 format!("{:.1}", f.gap_ms_p99),
@@ -234,22 +298,18 @@ impl Saved {
             ];
             if f.fps > 0. && f.pipeline_ms_mean > 0. && f.gap_ms_p99 > 0. {
                 if best.is_none_or(|(ms, _)| f.pipeline_ms_mean < ms) {
-                    best = Some((f.pipeline_ms_mean, &r.preset))
+                    best = Some((f.pipeline_ms_mean, &r.preset.0))
                 }
                 if let Some(count) = hits {
                     let key = (count, f.gap_ms_p99);
                     if smooth.is_none_or(|(k, _)| key < k) {
-                        smooth = Some((key, &r.preset))
+                        smooth = Some((key, &r.preset.0))
                     }
                 }
             }
         }
         let stats = Stats::deserialize(&first.stats).ok()?;
-        let heading = format!(
-            "{}   ·   {}",
-            stats.captured_at.replace('T', " "),
-            self.version
-        );
+        let heading = format!("{}   ·   {}", stats.captured_at.replace('T', " "), version);
         let context = format!(
             "{}×{}   {} FPS   {:.1} Mbps   ·   {}",
             p.width,
@@ -266,7 +326,7 @@ impl Saved {
                 let delay = self
                     .runs
                     .iter()
-                    .find(|r| &r.preset == steady)
+                    .find(|r| &r.preset.0 == steady)
                     .unwrap()
                     .fresh
                     .pipeline_ms_mean;
@@ -285,13 +345,14 @@ impl Saved {
                 format!("Fewest hitches   {name}  ({n} intervals over {cutoff:.1} ms)")
             }),
             takeaway,
-            self.route_sample.map_or("Route not recorded".into(), |s| {
+            route.map_or("Route not recorded".into(), |s| {
                 format!("Route sample   {s}")
             }),
         ];
         Some(ResultPage {
             facts: ResultFacts {
                 target_fps: f64::from(p.fps),
+                spacing: self.queue_settings.and_then(Spacing::label),
                 ..Default::default()
             },
             analysis: None,
@@ -318,11 +379,14 @@ pub(crate) fn single(
         profile,
         runtime,
     } = report;
-    let fps = summary["rendered_fps_mean"].as_f64()?;
-    let duration = summary["duration_seconds"].as_f64()?;
-    let lost = summary["network_drop_percent"].as_f64()?;
-    let score = summary["stability_score"].as_f64()?;
-    let target = profile["fps"].as_f64()?;
+    let sampled = number(&summary["rendered_fps_mean"])?;
+    let duration = number(&summary["duration_seconds"])?;
+    let lost = number(&summary["network_drop_percent"])?;
+    let score = number(&summary["stability_score"])?;
+    let target = number(&profile["fps"])?;
+    // A sampled rate can miss a freeze, so prefer the count.
+    let facts = frames.facts();
+    let fps = facts.shown_fps.unwrap_or(sampled);
     let samples = s["sample_count"].as_u64()?;
     let when = if kind == ResultKind::Current {
         "Current run".into()
@@ -344,11 +408,8 @@ pub(crate) fn single(
         ("Pipeline", "client_pipeline_ms"),
     ]
     .map(|(name, key)| {
-        let [avg, median, p95, p99, max] = ["mean", "median", "p95", "p99", "max"].map(|field| {
-            s[key][field]
-                .as_f64()
-                .map_or_else(|| "-".into(), |x| format!("{x:.1}"))
-        });
+        let [avg, median, p95, p99, max] = ["mean", "median", "p95", "p99", "max"]
+            .map(|field| number(&s[key][field]).map_or_else(|| "-".into(), |x| format!("{x:.1}")));
         [name.to_owned(), avg, median, p95, p99, max]
     });
     let skips = s["queue_skipped_frames"]
@@ -360,11 +421,8 @@ pub(crate) fn single(
             .filter(|v| *v != 0)
             .map_or_else(|| "-".into(), |v| (v / 1_000_000).to_string())
     });
-    let rate = |key: &str| {
-        s[key]["mean"]
-            .as_f64()
-            .map_or_else(|| "-".into(), |v| format!("{v:.1}"))
-    };
+    let rate =
+        |key: &str| number(&s[key]["mean"]).map_or_else(|| "-".into(), |v| format!("{v:.1}"));
     let conclusion = if samples < 8 || duration < 2. {
         "Short sample. Record longer for a useful comparison."
     } else if fps <= 0. {
@@ -384,7 +442,7 @@ pub(crate) fn single(
     let notes = [
         conclusion.to_owned(),
         format!(
-            "Sampled rates   Received {}   Decoded {}   Shown {fps:.1} FPS",
+            "Sampled rates   Received {}   Decoded {}   Shown {sampled:.1} FPS",
             rate("received_fps"),
             rate("decoded_fps")
         ),
@@ -395,16 +453,17 @@ pub(crate) fn single(
         facts: ResultFacts {
             target_fps: target,
             rates: [
-                s["received_fps"]["mean"].as_f64(),
-                s["decoded_fps"]["mean"].as_f64(),
-                Some(fps),
+                number(&s["received_fps"]["mean"]),
+                number(&s["decoded_fps"]["mean"]),
+                Some(sampled),
             ],
             received_fps: s["received_frames"]
                 .as_u64()
                 .filter(|n| *n > 0 && duration > 0.)
-                .map(|n| n as f64 / duration),
-            pipeline_ms: s["client_pipeline_ms"]["mean"].as_f64(),
-            ..frames.facts()
+                .map(|n| n as f64 / duration)
+                .filter(|v| *v <= 1e6),
+            pipeline_ms: number(&s["client_pipeline_ms"]["mean"]),
+            ..facts
         },
         analysis: Analysis::new(&frames.shown, target as i32),
         details: Vec::new(),
@@ -419,11 +478,15 @@ pub(crate) fn single(
 
 /// Read one saved file. Err covers a missing, truncated or foreign file.
 pub(crate) fn open(path: &Path, kind: ResultKind, stamp: u64) -> std::io::Result<ResultPage> {
-    let file = BufReader::with_capacity(65_536, std::fs::File::open(path)?);
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > FILE_BYTES {
+        return Err(ErrorKind::FileTooLarge.into());
+    }
+    let file = BufReader::with_capacity(65_536, file.take(FILE_BYTES));
     let page = if kind == ResultKind::Comparison {
         serde_json::from_reader::<_, Saved>(file)?.page(stamp)
     } else {
         serde_json::from_reader::<_, Single>(file)?.page(stamp)
     };
-    page.ok_or_else(|| std::io::ErrorKind::InvalidData.into())
+    page.ok_or_else(|| ErrorKind::InvalidData.into())
 }

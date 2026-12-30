@@ -232,6 +232,22 @@ impl Trace {
         self.network.drain(true);
     }
 
+    fn shown(&self) -> u64 {
+        self.presented.len() as u64 + self.presented_dropped
+    }
+
+    /// Every shown picture over the whole recording, freezes included.
+    pub fn shown_fps(&self) -> f64 {
+        self.shown() as f64 * 1000. / self.elapsed_ms.max(1) as f64
+    }
+
+    pub fn spacing(&self) -> Option<crate::benchmarks::results::Spacing> {
+        self.queue.map(|q| crate::benchmarks::results::Spacing {
+            start: Some(q.motion_spacing_at_start),
+            changed: Some(q.motion_spacing_changed),
+        })
+    }
+
     /// Milliseconds between consecutive fresh frames, freezes included.
     fn gaps(&self) -> bench::Distribution {
         bench::Distribution::summarize(
@@ -348,10 +364,10 @@ impl Trace {
         );
         let hitch_us = 1_500_000 / report.profile.fps.clamp(1, 60) as i64;
         let gpu = self.drain.as_ref().map_or(&self.gpu, |d| &d.gpu);
-        let total = frames.len() as u64 + self.presented_dropped;
+        let total = self.shown();
         let stats = serde_json::json!({
             "count": total,
-            "fps": total as f64 * 1000. / self.elapsed_ms.max(1) as f64,
+            "fps": self.shown_fps(),
             "hitches": frames.windows(2).filter(|p| p[1][4] - p[0][4] > hitch_us).count(),
             "pipeline_ms_mean": pipeline.mean,
             "pipeline_ms_median": pipeline.median,

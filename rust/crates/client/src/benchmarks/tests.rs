@@ -2,6 +2,7 @@ use super::{
     chart::Area,
     library::{self, Id, Kind, Label},
     page::{Browser, Request},
+    rows,
 };
 use artemis_benchmark::{Distribution, Profile, Report, RuntimeMetadata, Summary};
 use artemis_display::{Action, Frame, Labels, Mode, Renderer};
@@ -503,6 +504,222 @@ fn the_sheet_stays_inside_its_area_at_both_sizes() {
     }
 }
 
+fn csv(text: &str) -> bool {
+    library::parse_summary(text.as_bytes()).is_some()
+}
+
+#[test]
+fn a_hostile_summary_is_refused_at_every_limit() {
+    let header = |n: usize| {
+        (0..n)
+            .map(|i| format!("c{i}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let row = |n: usize| vec!["1"; n].join(",");
+    assert!(csv(&format!("{}\n{}\n", header(256), row(256))));
+    assert!(!csv(&format!("{}\n{}\n", header(257), row(257))));
+    assert!(csv(&format!("app\n{}\n", "a".repeat(512))));
+    assert!(!csv(&format!("app\n{}\n", "a".repeat(513))));
+    assert!(!csv(&format!("app\n\"{}\"\n", "é".repeat(257))));
+    // Repeated, uneven, unfinished and misplaced cells.
+    for text in [
+        "app,app\na,b\n",
+        "app,fps\na\n",
+        "app\n\"a\n",
+        "app\n\"a\"b\n",
+        "app\na\"b\n",
+        "fps\nfast\n",
+        "fps\n{\"a\":1}\n",
+        "app",
+        "",
+    ] {
+        assert!(!csv(text), "{text:?}");
+    }
+    assert!(library::parse_summary(b"app\n\xff\n").is_none());
+    let quoted = library::parse_summary(b"app,fps\r\n\"a, \"\"b\"\"\n\",60\r\n").unwrap();
+    assert_eq!(quoted.stats["app"], "a, \"b\"\n");
+    assert_eq!(quoted.profile["fps"], 60);
+
+    // This header once put a number inside the app's name and panicked.
+    let home = Folder::new("library-csv");
+    let dir = home.0.join("benchmarks");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("benchmark_1.csv");
+    fs::write(&path, "app,stats_app_mean\nDesktop,1\n").unwrap();
+    let run = library::list(&dir).unwrap().runs.remove(0);
+    assert!(library::open(&dir, &run).is_err());
+
+    // Padding an unknown column reaches the byte limit exactly.
+    let good = format!(
+        "{}\n{}\n",
+        artemis_benchmark::csv_header().trim_end(),
+        report(1).to_csv_row().trim_end()
+    );
+    let size = 64 << 10;
+    for (bytes, readable) in [(size, true), (size + 1, false)] {
+        fs::write(&path, format!("{good}{}", "\n".repeat(bytes - good.len()))).unwrap();
+        let run = library::list(&dir).unwrap().runs.remove(0);
+        assert_eq!(library::open(&dir, &run).is_ok(), readable);
+        assert_eq!(run.app.is_empty(), !readable);
+    }
+}
+
+#[test]
+fn a_hostile_recording_is_refused_at_every_limit() {
+    let home = Folder::new("library-json");
+    benchmark(&home.0, 100);
+    let dir = home.0.join("benchmarks");
+    let json = dir.join("benchmark_100.json");
+    fs::remove_file(dir.join("benchmark_100.csv")).unwrap();
+    let run = library::list(&dir).unwrap().runs.remove(0);
+    let whole: serde_json::Value = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
+    let open = |text: &str| {
+        fs::write(&json, text).unwrap();
+        library::open(&dir, &run)
+    };
+    let with = |path: &str, value: serde_json::Value| {
+        let mut all = whole.clone();
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        all.pointer_mut(parent).unwrap()[key] = value;
+        all.to_string()
+    };
+    let rows = |n: usize| {
+        let rows: Vec<_> = (1..=n as i64).map(|i| [i, i, i, i, i * 9]).collect();
+        serde_json::json!(rows)
+    };
+    let page = open(&with("/presented", rows(rows::ROWS))).ok().unwrap();
+    assert_eq!(page.analysis.unwrap().frames, rows::ROWS);
+    for text in [
+        with("/presented", rows(rows::ROWS + 1)),
+        with("/stats/app", "a".repeat(rows::TEXT + 1).into()),
+        with("/route_sample", "a".repeat(rows::TEXT + 1).into()),
+        with("/stats/extra", vec![0; rows::VALUES].into()),
+        with("/presented_columns", vec!["frame"; 65].into()),
+        with("/profile/fps", 1e300.into()),
+    ] {
+        assert!(open(&text).is_err());
+    }
+    assert!(open(&with("/stats/app", "a".repeat(rows::TEXT).into())).is_ok());
+
+    // A valid file padded to the byte limit, then one byte more.
+    let mut text = whole.to_string();
+    text.extend(std::iter::repeat_n(
+        ' ',
+        super::results::FILE_BYTES as usize - text.len(),
+    ));
+    assert!(open(&text).is_ok());
+    text.push(' ');
+    assert_eq!(open(&text).err().unwrap().kind(), ErrorKind::FileTooLarge);
+
+    // Extreme but well-formed times draw without a panic or overflow.
+    let max = i64::MAX;
+    for rows in [
+        serde_json::json!([[1, 1, 1, 1, 1], [2, 1, 2, max - 1, max]]),
+        serde_json::json!([[1, -max, 0, 0, 0], [2, 0, 0, 0, max]]),
+        serde_json::json!([[1, 0, 0, 0, i64::MIN], [2, 0, 0, 0, max]]),
+        serde_json::json!([[max, max, max, max, max], [1, 1, 1, 1, 1]]),
+    ] {
+        let page = open(&with("/presented", rows)).ok().unwrap();
+        let mut frame = Frame::new(Mode::Handheld);
+        for scroll in (0..Area::PANEL.max_scroll(&page)).step_by(400) {
+            let ink = super::chart::Ink::PANEL;
+            Area::PANEL.draw(&mut frame, &mut Labels::default(), ink, &page, scroll);
+        }
+    }
+}
+
+#[test]
+fn a_freeze_at_either_end_and_a_full_recording_stay_visible() {
+    let home = Folder::new("library-freeze");
+    benchmark(&home.0, 100);
+    let dir = home.0.join("benchmarks");
+    let json = dir.join("benchmark_100.json");
+    let run = library::list(&dir).unwrap().runs.remove(0);
+    let whole: serde_json::Value = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
+    let mut all = whole.clone();
+    // One smooth second, then nine without a picture.
+    let rows = whole["presented"].as_array().unwrap()[..60].to_vec();
+    all["presented"] = rows.into();
+    all["fresh"] = serde_json::json!({"fps": 6., "count": 60});
+    all["elapsed_ms"] = 10_000.into();
+    all["queue_settings"] =
+        serde_json::json!({"motion_spacing_at_start": true, "motion_spacing_changed": false});
+    fs::write(&json, all.to_string()).unwrap();
+    let page = library::open(&dir, &run).ok().unwrap();
+    assert!(page.analysis.as_ref().unwrap().fps > 59.);
+    assert_eq!(page.facts.shown_fps, Some(6.));
+    assert_eq!(page.facts.spacing, Some("On"));
+    assert!(page.notes[0].contains("Below target"), "{}", page.notes[0]);
+    let note = |page: &artemis_overlay::ResultPage| {
+        super::chart::coverage(&page.facts, page.analysis.as_ref().unwrap())
+    };
+    assert!(note(&page).unwrap().contains("No new pictures for 9.0 s"));
+    all["presented_dropped_rows"] = 40.into();
+    fs::write(&json, all.to_string()).unwrap();
+    let page = library::open(&dir, &run).ok().unwrap();
+    assert!(note(&page).unwrap().contains("last 40 pictures"));
+    // Older files do not say, which is not the same as off.
+    fs::write(&json, whole.to_string()).unwrap();
+    let page = library::open(&dir, &run).ok().unwrap();
+    assert!(page.facts.spacing.is_none() && note(&page).is_none());
+}
+
+#[test]
+fn a_failed_label_save_keeps_the_last_good_index() {
+    let home = Folder::new("library-index");
+    let dir = home.0.clone();
+    let index = dir.join("library.json");
+    let id = Id {
+        kind: Kind::Pacing,
+        stamp: 1,
+    };
+    let label = |name: &str| Label {
+        name: name.into(),
+        tags: vec![],
+    };
+    // Only this app's own damaged text is ever moved, not a folder.
+    fs::create_dir(&index).unwrap();
+    fs::write(index.join("keep"), "x").unwrap();
+    assert!(library::label(&dir, id, label("a")).is_err());
+    assert!(index.join("keep").exists());
+    fs::remove_dir_all(&index).unwrap();
+
+    library::label(&dir, id, label("a")).unwrap();
+    let small = fs::read_to_string(&index).unwrap();
+    let limit = 1 << 20;
+    // Room for the current label only, then one byte beyond the limit.
+    let pad = |bytes: usize| {
+        let mut runs = serde_json::Map::new();
+        runs.insert("pacing_1".into(), serde_json::json!({"name": "a"}));
+        runs.insert("x".into(), serde_json::json!({}));
+        let size = |runs: &serde_json::Map<_, _>| {
+            serde_json::to_vec_pretty(&serde_json::json!({"version": 1, "runs": runs}))
+                .unwrap()
+                .len()
+        };
+        let extra = bytes - size(&runs);
+        runs.remove("x");
+        runs.insert("x".repeat(extra + 1), serde_json::json!({}));
+        serde_json::to_vec_pretty(&serde_json::json!({"version": 1, "runs": runs})).unwrap()
+    };
+    let full = pad(limit);
+    assert_eq!(full.len(), limit);
+    fs::write(&index, &full).unwrap();
+    assert!(library::Metadata::load(&dir).is_ok());
+    let error = library::label(&dir, id, label("ab")).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::FileTooLarge);
+    assert!(fs::read(&index).unwrap() == full);
+    fs::write(&index, pad(limit + 1)).unwrap();
+    assert_eq!(
+        library::label(&dir, id, label("b")).unwrap_err().kind(),
+        ErrorKind::FileTooLarge
+    );
+    assert_eq!(names(&dir), ["library.json"]);
+    fs::write(&index, small).unwrap();
+    library::label(&dir, id, label("b")).unwrap();
+}
+
 #[test]
 fn a_late_reader_never_replaces_the_run_on_screen() {
     let home = Folder::new("library-late");
@@ -539,6 +756,23 @@ fn a_late_reader_never_replaces_the_run_on_screen() {
     assert!(b.drawn_over());
     b.input(Action::Back);
     assert_eq!(saved_as(&b.page()), "benchmark_100");
+}
+
+#[test]
+#[ignore = "set ARTEMIS_HISTORY_DIR to a directory of saved runs"]
+fn every_saved_recording_still_opens() {
+    let dir = PathBuf::from(std::env::var_os("ARTEMIS_HISTORY_DIR").unwrap());
+    let runs = library::list(&dir).unwrap().runs;
+    assert!(!runs.is_empty());
+    let mut failed = Vec::new();
+    for run in &runs {
+        match library::open(&dir, run) {
+            Ok(page) if page.facts.missing.is_none() => (),
+            Ok(page) => failed.push((run.id.stem(), page.facts.missing.unwrap().to_owned())),
+            Err(e) => failed.push((run.id.stem(), e.to_string())),
+        }
+    }
+    println!("{} runs, not whole: {failed:#?}", runs.len());
 }
 
 /// Real pages for review. Copies the saved runs in ARIA_BENCHMARK_FILES first,

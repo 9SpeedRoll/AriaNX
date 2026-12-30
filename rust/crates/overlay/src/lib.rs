@@ -453,6 +453,11 @@ pub struct ResultFacts {
     pub host_ms: Option<f64>,
     pub assembly_ms: Option<f64>,
     pub route: Option<String>,
+    /// Every shown picture over the whole run, and its length in seconds.
+    pub shown_fps: Option<f64>,
+    pub elapsed: Option<f64>,
+    /// Even frame spacing. None if the file does not say.
+    pub spacing: Option<&'static str>,
     /// Pictures shown after the frame recording was full.
     pub uncharted: u64,
     /// Pictures shown with the stream menu open.

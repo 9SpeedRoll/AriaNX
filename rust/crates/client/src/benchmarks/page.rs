@@ -216,6 +216,7 @@ impl Browser {
                     io::ErrorKind::NotFound => {
                         "The file is missing. You can remove this run from the list."
                     }
+                    io::ErrorKind::FileTooLarge => "This file is too large to open.",
                     _ => "This file is damaged and has no usable results. You can delete it.",
                 }
                 .into();
@@ -463,6 +464,9 @@ impl Browser {
                 self.message =
                     "A newer version saved the names and tags. Update to edit them.".into()
             }
+            Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
+                self.message = "Too many names and tags are saved. Remove some first.".into()
+            }
             Err(_) => self.message = "Could not save. Check the free space on the SD card.".into(),
         }
     }
@@ -664,7 +668,7 @@ fn title(run: &Entry) -> String {
 }
 
 fn date(id: Id) -> String {
-    artemis_benchmark::utc_minute(id.seconds())
+    artemis_benchmark::utc_time(id.seconds())
 }
 
 fn join(parts: [&str; 3]) -> String {

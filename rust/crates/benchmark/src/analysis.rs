@@ -34,8 +34,10 @@ pub struct Hitches {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Analysis {
     pub frames: usize,
+    /// From the first to the last recorded picture. A freeze before or after
+    /// them, or pictures beyond a full recording, are not in here.
     pub seconds: f64,
-    /// New pictures per second over the whole run, freezes included.
+    /// New pictures per second over those seconds.
     pub fps: f64,
     /// One expected picture, never below 60 Hz as in the saved hitch count.
     pub target_ms: f64,

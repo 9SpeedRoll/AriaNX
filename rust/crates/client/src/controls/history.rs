@@ -96,6 +96,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                         .collect(),
                     dropped: trace.presented_dropped,
                     menu_frames: trace.presented.iter().filter(|r| r[8] != 0).count() as u64,
+                    shown_fps: Some(trace.shown_fps()),
+                    elapsed_ms: Some(trace.elapsed_ms),
+                    spacing: trace.spacing(),
                 };
                 let report = serde_json::from_str(&report.to_json())?;
                 results::single(&report, &frames, 0, kind).map(|mut page| {

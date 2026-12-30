@@ -5,13 +5,19 @@ use artemis_overlay::{ResultKind, ResultPage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
 const INDEX: &str = "library.json";
+/// Room for thousands of labels.
+const INDEX_BYTES: usize = 1 << 20;
+/// The CSV summary has 92 columns and about 3 KB.
+const CSV_BYTES: usize = 64 << 10;
+const CSV_CELLS: usize = 256;
+const CSV_CELL_BYTES: usize = 512;
 const VERSION: u32 = 1;
 pub(crate) const NAME_CHARS: usize = 48;
 const TAG_CHARS: usize = 16;
@@ -94,20 +100,33 @@ impl Metadata {
     /// InvalidData means the file is damaged. Unsupported means a newer
     /// version wrote it.
     pub fn load(dir: &Path) -> io::Result<Self> {
-        let Some(file) = artemis_settings::open_saved(&dir.join(INDEX))? else {
-            return Ok(Self::default());
-        };
-        let mut bytes = Vec::new();
-        file.take(4 << 20).read_to_end(&mut bytes)?;
-        let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
+        Self::read(dir)?.map_or_else(|| Ok(Self::default()), |bytes| Self::parse(&bytes))
+    }
+
+    /// None if nothing was saved. An error here says nothing about the text.
+    fn read(dir: &Path) -> io::Result<Option<Vec<u8>>> {
+        artemis_settings::open_saved(&dir.join(INDEX))?
+            .map(|file| bounded(file, INDEX_BYTES))
+            .transpose()
+    }
+
+    fn parse(bytes: &[u8]) -> io::Result<Self> {
+        let value: Value =
+            serde_json::from_slice(bytes).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
         if value["version"]
             .as_u64()
             .is_some_and(|v| v > VERSION.into())
         {
             return Err(ErrorKind::Unsupported.into());
         }
-        serde_json::from_value(value).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))
+        let mut all: Self =
+            serde_json::from_value(value).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
+        // The rules this app applies before saving, for a file edited by hand.
+        for label in all.runs.values_mut() {
+            label.name = name(&label.name);
+            label.tags = tags(&label.tags.join(","));
+        }
+        Ok(all)
     }
 
     pub fn name(&self, stem: &str) -> Option<&str> {
@@ -118,9 +137,21 @@ impl Metadata {
     }
 }
 
+/// Read a whole file or fail. Never returns a shortened copy.
+fn bounded(file: fs::File, limit: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(ErrorKind::FileTooLarge.into());
+    }
+    Ok(bytes)
+}
+
 /// Change one label. A damaged index is set aside first, never overwritten.
 pub(crate) fn label(dir: &Path, id: Id, label: Label) -> io::Result<()> {
-    let mut all = match Metadata::load(dir) {
+    // Only text that was read in full and does not parse is set aside.
+    let saved = Metadata::read(dir)?;
+    let mut all = match saved.map_or_else(|| Ok(Metadata::default()), |b| Metadata::parse(&b)) {
         Err(e) if e.kind() == ErrorKind::InvalidData => {
             let spare = (1..100)
                 .map(|n| dir.join(format!("library-damaged-{n}.json")))
@@ -138,7 +169,12 @@ pub(crate) fn label(dir: &Path, id: Id, label: Label) -> io::Result<()> {
     } else {
         all.runs.insert(id.stem(), label);
     }
-    artemis_settings::replace_file(&dir.join(INDEX), &serde_json::to_vec_pretty(&all)?)
+    let bytes = serde_json::to_vec_pretty(&all)?;
+    // Never replace a good index with one that cannot be read back.
+    if bytes.len() > INDEX_BYTES {
+        return Err(ErrorKind::FileTooLarge.into());
+    }
+    artemis_settings::replace_file(&dir.join(INDEX), &bytes)
 }
 
 /// One line of printable text with single spaces.
@@ -254,7 +290,7 @@ pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
                 p["width"].as_i64(),
                 p["height"].as_i64(),
                 p["fps"].as_i64(),
-                report.summary["duration_seconds"].as_f64(),
+                results::number(&report.summary["duration_seconds"]),
             ) {
                 run.detail = format!("{w}×{h}  ·  {fps} FPS  ·  {s:.0} s");
             }
@@ -264,51 +300,148 @@ pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
     Ok(Listing { runs, index })
 }
 
-/// The first record after the header, by column name.
-fn record(text: &str) -> Option<Vec<(String, String)>> {
-    let mut rows = vec![vec![String::new()]];
-    let mut quoted = false;
+/// Split the header and the first record. Text after a closing quote, a quote
+/// inside a plain cell and an unfinished quote are all errors.
+fn record(text: &str) -> Option<[Vec<String>; 2]> {
+    let mut rows = [vec![String::new()], Vec::new()];
+    let mut row = 0;
     let mut chars = text.chars().peekable();
+    // At the start of a cell, in a plain or quoted one, or after the quotes.
+    #[derive(PartialEq)]
+    enum At {
+        Start,
+        Plain,
+        Quoted,
+        End,
+    }
+    let mut at = At::Start;
     while let Some(c) = chars.next() {
-        let row = rows.last_mut()?;
+        if at == At::Quoted {
+            if c != '"' {
+                push(&mut rows[row], c)?;
+            } else if chars.next_if_eq(&'"').is_some() {
+                push(&mut rows[row], '"')?;
+            } else {
+                at = At::End;
+            }
+            continue;
+        }
         match c {
-            '"' if quoted && chars.peek() == Some(&'"') => {
-                chars.next();
-                row.last_mut()?.push('"');
-            }
-            '"' => quoted = !quoted,
-            ',' if !quoted => row.push(String::new()),
-            '\r' if !quoted => (),
-            '\n' if !quoted => {
-                if rows.len() == 2 {
-                    break;
+            '"' if at == At::Start => at = At::Quoted,
+            ',' => {
+                if rows[row].len() == CSV_CELLS {
+                    return None;
                 }
-                rows.push(vec![String::new()]);
+                rows[row].push(String::new());
+                at = At::Start;
             }
-            c => row.last_mut()?.push(c),
+            '\r' if chars.peek() == Some(&'\n') => (),
+            '\n' if row == 1 => break,
+            '\n' => {
+                row = 1;
+                rows[row].push(String::new());
+                at = At::Start;
+            }
+            '"' => return None,
+            _ if at == At::End => return None,
+            c => {
+                push(&mut rows[row], c)?;
+                at = At::Plain;
+            }
         }
     }
-    let [header, values] = <[_; 2]>::try_from(rows).ok()?;
-    (!quoted && header.len() == values.len()).then(|| header.into_iter().zip(values).collect())
+    (at != At::Quoted && rows[0].len() == rows[1].len()).then_some(rows)
 }
 
+fn push(row: &mut [String], c: char) -> Option<()> {
+    let cell = row.last_mut()?;
+    (cell.len() + c.len_utf8() <= CSV_CELL_BYTES).then(|| cell.push(c))
+}
+
+const TEXTS: [&str; 6] = [
+    "codec",
+    "platform",
+    "operation_mode",
+    "captured_at",
+    "host",
+    "app",
+];
+const NUMBERS: [&str; 26] = [
+    "width",
+    "height",
+    "fps",
+    "bitrate_kbps",
+    "decoder_threads",
+    "duration_seconds",
+    "rendered_fps_mean",
+    "rendered_fps_p99",
+    "network_drop_percent",
+    "receive_ms_p99",
+    "decode_ms_p99",
+    "client_processing_ms_p99",
+    "stability_score",
+    "battery_percent",
+    "battery_charging_enabled",
+    "cpu_clock_hz",
+    "gpu_clock_hz",
+    "memory_clock_hz",
+    "sample_count",
+    "received_frames",
+    "network_dropped_frames",
+    "queue_underflows",
+    "queue_skipped_frames",
+    "queue_overflow_drops",
+    "queue_pacing_skips",
+    "queue_resyncs",
+];
+const SPREADS: [&str; 10] = [
+    "host_fps",
+    "received_fps",
+    "decoded_fps",
+    "rendered_fps",
+    "receive_ms",
+    "decode_ms",
+    "decoder_delay_ms",
+    "render_ms",
+    "gpu_render_ms",
+    "client_processing_ms",
+];
+const FIELDS: [&str; 6] = ["mean", "median", "p95", "p99", "min", "max"];
+
 /// Rebuild the report from the paired CSV. It has no frames and fewer
-/// distributions than the JSON file.
+/// distributions than the JSON file. Only known columns are used, so no
+/// header can place a value where another one belongs.
 fn summary(path: &Path) -> io::Result<SingleReport> {
-    let mut text = String::new();
-    fs::File::open(path)?
-        .take(256 << 10)
-        .read_to_string(&mut text)?;
-    let cells = record(&text).ok_or(ErrorKind::InvalidData)?;
+    let bytes = bounded(fs::File::open(path)?, CSV_BYTES)?;
+    parse_summary(&bytes).ok_or_else(|| ErrorKind::InvalidData.into())
+}
+
+pub(super) fn parse_summary(bytes: &[u8]) -> Option<SingleReport> {
+    let [header, values] = record(std::str::from_utf8(bytes).ok()?)?;
+    let mut seen = BTreeSet::new();
     let mut report = SingleReport::default();
-    for (key, text) in cells {
-        let value = match key.as_str() {
-            "codec" | "platform" | "operation_mode" | "captured_at" | "host" | "app" => {
-                Value::String(text)
+    for (key, text) in header.into_iter().zip(values) {
+        if !seen.insert(key.clone()) {
+            return None;
+        }
+        let spread = key
+            .strip_prefix("stats_")
+            .and_then(|k| k.rsplit_once('_'))
+            .filter(|(name, field)| SPREADS.contains(name) && FIELDS.contains(field));
+        let value = if TEXTS.contains(&&*key) {
+            Value::String(text)
+        } else if spread.is_none() && !NUMBERS.contains(&&*key) {
+            continue;
+        } else if text.is_empty() {
+            Value::Null
+        } else {
+            let value: Value = serde_json::from_str(&text).ok()?;
+            if !value.is_number() && !value.is_boolean() && !value.is_null() {
+                return None;
             }
-            _ => serde_json::from_str(&text).unwrap_or(Value::Null),
+            value
         };
-        if let Some((name, field)) = key.strip_prefix("stats_").and_then(|k| k.rsplit_once('_')) {
+        if let Some((name, field)) = spread {
             report.stats[name][field] = value;
             continue;
         }
@@ -319,7 +452,7 @@ fn summary(path: &Path) -> io::Result<SingleReport> {
         report.runtime[&key] = value.clone();
         report.stats[&key] = value;
     }
-    Ok(report)
+    Some(report)
 }
 
 /// Read the whole run. A benchmark falls back to its CSV summary.
@@ -332,11 +465,14 @@ pub(crate) fn open(dir: &Path, entry: &Entry) -> io::Result<ResultPage> {
     let page = results::open(&id.file(dir, "json"), kind, id.stamp);
     let mut page = match page {
         Err(e) if id.kind == Kind::Benchmark => {
+            let failure = e.kind();
             let report = summary(&id.file(dir, "csv")).map_err(|_| e)?;
             let mut page = results::single(&report, &Frames::default(), id.stamp, kind)
                 .ok_or(ErrorKind::InvalidData)?;
             page.facts.missing = Some(if entry.json.is_none() {
                 "The main file is missing. These averages come from the CSV summary."
+            } else if failure == ErrorKind::FileTooLarge {
+                "The main file is too large to read. These averages come from the CSV summary."
             } else {
                 "The main file is damaged. These averages come from the CSV summary."
             });
