@@ -87,6 +87,7 @@ struct Video {
     // Renderer::present copies both planes synchronously. One lazy slot suffices.
     fallback: Option<artemis_playback::Nv12Frame>,
     last_view: Option<crate::layer::VideoView>,
+    last_draw: Instant,
     player: Player,
     hud: crate::hud::Hud,
     corner: i32,
@@ -690,12 +691,18 @@ impl Video {
                 menu.overlay(),
                 &self.layer,
                 page.as_ref(),
-                last_frame.elapsed(),
+                [last_frame.elapsed(), self.last_draw.elapsed()],
                 next.is_some(),
                 trace.is_some() && drain,
             )
         } else {
             DashboardRefresh::Immediate
+        };
+        // A recording uploads the whole overlay before each draw. Keep its
+        // rows comparable and take the readings in the same picture.
+        let refresh = match refresh {
+            DashboardRefresh::MenuFirst if trace.is_some() => DashboardRefresh::Immediate,
+            refresh => refresh,
         };
         if refresh == DashboardRefresh::WaitForVideo {
             return Ok(Progress::Waiting);
@@ -703,7 +710,8 @@ impl Video {
         // Bypass both layer and HUD updates. Even an invisible texture upload
         // or an extra draw for a timer tick would contaminate this experiment.
         let immediate = refresh == DashboardRefresh::Immediate && !menu.suppress_overlay();
-        let dirty = immediate
+        let menu_first = refresh == DashboardRefresh::MenuFirst && !menu.suppress_overlay();
+        let dirty = (immediate || menu_first)
             && self
                 .virtual_controls
                 .refresh(&mut self.layer, output, page.take());
@@ -743,7 +751,7 @@ impl Video {
                 None
             };
             let (overlay, revision) = match keyboard {
-                Some(k) => (Some(k), 0),
+                Some(k) => (Some(k), None),
                 None => self.hud.draw_upload(&mut self.layer),
             };
             let pixels = self.virtual_controls.compose(output, visible, overlay);
@@ -755,9 +763,9 @@ impl Video {
             }) {
                 return Ok(Progress::Interrupted(reason));
             }
-            match (pixels, crop) {
-                (Some(src), Some(bounds)) => display.set_badge(src, w as u32, h as u32, bounds),
-                (Some(src), None) if visible && revision != 0 && trace.is_none() => {
+            match (pixels, crop, revision) {
+                (Some(src), Some(bounds), _) => display.set_badge(src, w as u32, h as u32, bounds),
+                (Some(src), None, Some(revision)) if visible && trace.is_none() => {
                     display.set_dashboard(src, w as u32, h as u32, revision)
                 }
                 _ => display.set_overlay(pixels, w as u32, h as u32),
@@ -1017,6 +1025,7 @@ impl Video {
                 .draw(direct, end.saturating_duration_since(start));
         }
         self.last_view = Some(view);
+        self.last_draw = Instant::now();
         // A local redraw also occupies the HID thread, but must not advance
         // the stream's video counters or stall timers.
         let t = saved
@@ -1280,12 +1289,15 @@ impl Video {
             }
         }
         self.retained = Some(next);
-        if refresh == DashboardRefresh::AfterPresent {
+        if refresh == DashboardRefresh::AfterPresent || menu_first {
             // The submission keeps its own surface. Prepare the next overlay
             // through the normal slot ownership checks, without a second draw.
             let refresh_start = trace.is_some().then(Instant::now);
             self.watch.mark(Step::Overlay);
-            self.virtual_controls.refresh(&mut self.layer, output, page);
+            // MenuFirst already committed this page before the draw.
+            if !menu_first {
+                self.virtual_controls.refresh(&mut self.layer, output, page);
+            }
             self.hud
                 .update_video(output, menu.overlay(), self.corner, true);
             let (overlay, revision) = self.hud.draw_upload(&mut self.layer);
@@ -1298,8 +1310,8 @@ impl Video {
             }
             let (w, h) = output.dimensions();
             let upload_start = refresh_start.map(|_| Instant::now());
-            match pixels {
-                Some(src) if revision != 0 => {
+            match (pixels, revision) {
+                (Some(src), Some(revision)) => {
                     display.set_dashboard(src, w as u32, h as u32, revision)
                 }
                 _ => display.set_overlay(pixels, w as u32, h as u32),
@@ -1757,6 +1769,7 @@ pub fn play(
         retained: None,
         fallback: None,
         last_view: None,
+        last_draw: Instant::now(),
         hud: Default::default(),
         corner: library.settings.global.debug_stats_corner,
         virtual_controls,

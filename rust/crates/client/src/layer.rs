@@ -23,6 +23,15 @@ impl VideoView {
     }
 }
 
+/// The canvas behind the live dashboard. The caller owns its right side.
+pub(crate) struct Dashboard<'a> {
+    pub frame: &'a mut Frame,
+    /// None if the canvas has more than the two fixed panels.
+    pub menu_revision: Option<u64>,
+    /// The right side was cleared and must be painted again.
+    pub cleared: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Layer {
     renderer: Option<Renderer>,
@@ -30,6 +39,8 @@ pub(crate) struct Layer {
     current: Option<Page>,
     mode: Mode,
     dashboard_cached: bool,
+    // The canvas already holds this menu beside a painted live panel.
+    split: bool,
     // Never reset the revision when the menu closes. An older GPU surface
     // may still have a valid, but different, left panel at the same size.
     dashboard_revision: u64,
@@ -75,6 +86,7 @@ impl Layer {
     pub fn reset(&mut self) {
         self.current = None;
         self.dashboard_cached = false;
+        self.split = false;
     }
 
     /// Returns true if a previous overlay must be cleared or a new one drawn.
@@ -117,26 +129,41 @@ impl Layer {
 
     /// The live dashboard replaces its whole rectangle with straight RGBA.
     /// Reuse the surrounding menu until the viewport or panel shape changes.
-    pub fn dashboard(&mut self) -> Option<(&mut Frame, u64)> {
-        if !self.dashboard_cached {
-            self.draw()?;
-            self.dashboard_cached = true;
-            self.dashboard_revision = self.dashboard_revision.wrapping_add(1).max(1);
-        }
+    /// Navigation then repaints the menu alone, not the readings beside it.
+    pub fn dashboard(&mut self) -> Option<Dashboard<'_>> {
         let page = self.current.as_ref()?;
         let standard = page.layout == Layout::Overlay
             && !page.mouse_hints
             && page.confirmation.is_none()
             && page.pairing.is_none()
             && page.link.is_none();
-        Some((
-            self.frame.as_mut()?,
-            if standard { self.dashboard_revision } else { 0 },
-        ))
+        let mut cleared = !standard;
+        if !self.dashboard_cached {
+            match (&mut self.frame, &mut self.renderer) {
+                (Some(frame), Some(renderer))
+                    if standard && self.split && frame.mode() == self.mode =>
+                {
+                    renderer.draw_video_panel(frame, page);
+                }
+                _ => {
+                    self.draw()?;
+                    cleared = true;
+                }
+            }
+            self.dashboard_cached = true;
+            self.split = standard;
+            self.dashboard_revision = self.dashboard_revision.wrapping_add(1).max(1);
+        }
+        Some(Dashboard {
+            frame: self.frame.as_mut()?,
+            menu_revision: standard.then_some(self.dashboard_revision),
+            cleared,
+        })
     }
 
     pub fn draw(&mut self) -> Option<&mut Frame> {
         self.dashboard_cached = false;
+        self.split = false;
         let page = self.current.as_ref()?;
         if self.frame.as_ref().is_none_or(|f| f.mode() != self.mode) {
             self.frame = Some(Frame::new(self.mode));
@@ -147,6 +174,41 @@ impl Layer {
             .draw_video_layer(frame, page);
         Some(frame)
     }
+}
+
+/// Mirrors dashboard_upload in dashboard.h. Returns the pixels it copied.
+#[cfg(test)]
+pub(crate) fn upload(
+    src: &[u8],
+    out: Option<&mut Vec<u8>>,
+    saved: &mut Option<[u64; 2]>,
+    next: Option<[u64; 2]>,
+    width: usize,
+) -> usize {
+    let scale = |v: usize| v * width / 1280;
+    let mut copied = 0;
+    let mut out = out;
+    let mut copy = |[x, y, w, h]: [usize; 4]| {
+        copied += w * h;
+        if let Some(out) = &mut out {
+            for y in y..y + h {
+                let row = (y * width + x) * 4..(y * width + x + w) * 4;
+                out[row.clone()].copy_from_slice(&src[row]);
+            }
+        }
+    };
+    match (*saved, next) {
+        (Some(old), Some(new)) => {
+            for (i, panel) in [[36, 34, 510, 652], [570, 34, 674, 652]].iter().enumerate() {
+                if old[i] != new[i] {
+                    copy(panel.map(scale));
+                }
+            }
+        }
+        _ => copy([0, 0, width, scale(720)]),
+    }
+    *saved = next;
+    copied
 }
 
 #[cfg(test)]

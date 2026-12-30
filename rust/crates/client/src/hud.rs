@@ -54,10 +54,18 @@ enum View {
     Performance,
 }
 
+/// A moving menu follows the video while pictures keep arriving. A little
+/// over one 60 Hz refresh, so ordinary jitter does not add a second draw.
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+const MOTION_GAP: std::time::Duration = std::time::Duration::from_millis(20);
+
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum DashboardRefresh {
     Immediate,
+    /// Draw a menu change now with the previous readings beside it. Refresh
+    /// those after this picture, or leave them for the next fresh one.
+    MenuFirst,
     WaitForVideo,
     AfterPresent,
 }
@@ -143,6 +151,11 @@ pub struct Hud {
     sample: Metrics,
     time: Option<u64>,
     dirty: bool,
+    // Paint the live panel at telemetry cadence or when its view changes.
+    // Scrolling the menu beside it must not advance the readings. Never reset
+    // the revision, an older GPU surface may still hold a different panel.
+    panel_stale: bool,
+    panel_revision: u64,
     history: VecDeque<dashboard::Reading>,
     // Temporary timing diagnostic. Only a successfully opened renderer sets this.
     #[cfg(feature = "switch-display-sweep")]
@@ -255,19 +268,37 @@ impl Hud {
         overlay: &Overlay,
         layer: &crate::layer::Layer,
         page: Option<&artemis_display::Page>,
-        since_frame: std::time::Duration,
+        // Since the last fresh picture, and since the last draw of any kind.
+        [since_frame, since_draw]: [std::time::Duration; 2],
         fresh: bool,
         drain_trace: bool,
     ) -> DashboardRefresh {
         use DashboardRefresh::*;
+        // A swipe moves on every poll. Drawing each position over the same
+        // picture spends display images on frames the screen cannot show.
+        // The next picture carries the newest one. Button steps never wait.
+        if !fresh
+            && since_draw < MOTION_GAP
+            && self.view == View::Performance
+            && overlay.page().dashboard()
+            && page.is_some_and(|p| p.scroll_position().is_some())
+        {
+            return WaitForVideo;
+        }
         if self.dirty
             && self.view == View::Performance
             && overlay.page().dashboard()
             && self.results.is_none()
             && overlay.results.is_none()
             && since_frame < std::time::Duration::from_millis(100)
-            && layer.readings_only(page)
         {
+            if !layer.readings_only(page) {
+                // The detail switch changes both panels in the same picture.
+                let split = page.is_some()
+                    && !drain_trace
+                    && self.detailed == overlay.live().detailed_stats;
+                return if split { MenuFirst } else { Immediate };
+            }
             if !fresh {
                 return WaitForVideo;
             }
@@ -408,6 +439,7 @@ impl Hud {
         self.view = next;
         self.mode = mode;
         let dirty = std::mem::take(&mut self.dirty);
+        self.panel_stale |= changed || dirty;
         // A standalone countdown only needs one update per displayed second.
         let refresh = match next {
             View::Hidden => false,
@@ -436,16 +468,21 @@ impl Hud {
     pub(crate) fn draw_upload<'a>(
         &'a mut self,
         layer: &'a mut crate::layer::Layer,
-    ) -> (Option<&'a Frame>, u64) {
+    ) -> (Option<&'a Frame>, Option<[u64; 2]>) {
         // Only the live dashboard has two fixed opaque panels. Other overlays
         // retain the regular full alpha compositing path, including dialogs.
         if self.view == View::Performance && self.results.is_none() {
-            let Some((frame, revision)) = layer.dashboard() else {
-                return (None, 0);
+            let Some(canvas) = layer.dashboard() else {
+                return (None, None);
             };
-            return (self.draw(Some(frame)), revision);
+            if std::mem::take(&mut self.panel_stale) || canvas.cleared {
+                self.performance(canvas.frame);
+                self.panel_revision += 1;
+            }
+            let revisions = canvas.menu_revision.map(|menu| [menu, self.panel_revision]);
+            return (Some(canvas.frame), revisions);
         }
-        (self.draw(layer.draw()), 0)
+        (self.draw(layer.draw()), None)
     }
 
     /// Pass a freshly drawn mutable menu only on a dirty tick. The only
@@ -1225,7 +1262,7 @@ mod tests {
                         &overlay,
                         &layer,
                         page,
-                        Duration::from_millis(ms),
+                        [Duration::from_millis(ms); 2],
                         fresh,
                         drain_trace,
                     )
@@ -1238,10 +1275,14 @@ mod tests {
                 assert_eq!(plan(Some(&page), 100, false, false), Immediate);
                 let mut moved = build();
                 moved.selected = 2;
-                assert_eq!(plan(Some(&moved), 9, true, false), Immediate);
+                for fresh in [false, true] {
+                    assert_eq!(plan(Some(&moved), 9, fresh, false), MenuFirst);
+                }
+                assert_eq!(plan(Some(&moved), 9, true, true), Immediate);
+                assert_eq!(plan(Some(&moved), 100, true, false), Immediate);
                 let mut toggled = build();
                 toggled.rows[2].detail = "On".into();
-                assert_eq!(plan(Some(&toggled), 9, true, false), Immediate);
+                assert_eq!(plan(Some(&toggled), 9, true, false), MenuFirst);
                 assert_eq!(plan(None, 9, true, false), Immediate);
                 assert!(layer.update(mode, Some(page)));
                 assert!(hud.update_video(mode, &overlay, 0, true));

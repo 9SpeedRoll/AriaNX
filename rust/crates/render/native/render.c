@@ -143,7 +143,7 @@ typedef struct {
     DkImageView view;
     VideoBlock memory;
     DkImageRect rect;
-    uint64_t dashboard;
+    uint64_t dashboard[DASH_PANELS];
 } Surface;
 
 // One entry per decoder surface in rotation: up to 16 references plus queued
@@ -597,7 +597,7 @@ static void draw(Video *v, const FramePlan *frame, int slot) {
         dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, uniform, DK_UNIFORM_BUF_ALIGNMENT);
         dkCmdBufPushConstants(cmd, uniform, DK_UNIFORM_BUF_ALIGNMENT, 0, bytes, data);
         // Intermediate passes need the full image for downstream filter taps.
-        if (screen && v->overlay && v->overlay->dashboard)
+        if (screen && v->overlay && v->overlay->dashboard[0])
             draw_gutters(cmd, &v->dashboard, frame->direct.scissor);
         else
             dkCmdBufDraw(cmd, DkPrimitive_Quads, 4, 1, 0, 0);
@@ -698,14 +698,15 @@ static bool reading(Video *v, Surface *s) {
 }
 
 int ar_video_overlay(Video *v, const uint8_t *rgba, uint32_t stride, const uint32_t *dst,
-                     uint32_t w, uint32_t h, uint64_t dashboard) {
+                     uint32_t w, uint32_t h, const uint64_t dashboard[DASH_PANELS]) {
     v->overlay = NULL;
     if (dashboard && (!rgba || !dashboard_layout(&v->dashboard, w, h, stride, dst,
-            v->target[0].rect.width, v->target[0].rect.height))) dashboard = 0;
+            v->target[0].rect.width, v->target[0].rect.height))) dashboard = NULL;
     // Discard stale CPU metadata even for in-flight surfaces. Their backing
     // pixels and descriptors remain untouched until retirement.
     if (!dashboard)
-        for (unsigned i = 0; i < SLOTS; ++i) v->layers[i].dashboard = 0;
+        for (unsigned i = 0; i < SLOTS; ++i)
+            memset(v->layers[i].dashboard, 0, sizeof(v->layers[i].dashboard));
     if (!rgba) {
         for (unsigned i = 0; i < SLOTS; ++i)
             if (!reading(v, &v->layers[i])) release_surface(&v->layers[i]);
@@ -715,9 +716,12 @@ int ar_video_overlay(Video *v, const uint8_t *rgba, uint32_t stride, const uint3
     for (unsigned i = 0; i < SLOTS; ++i) {
         Surface *candidate = &v->layers[i];
         if (reading(v, candidate)) continue;
-        if (dashboard && candidate->dashboard == dashboard) {
-            s = candidate;
-            break;
+        // Take the idle surface that needs the fewest panels. One without
+        // both panels never matches, so its size is checked below as before.
+        if (dashboard && candidate->dashboard[0]) {
+            if (!s || dashboard_missing(dashboard, candidate->dashboard) <
+                      dashboard_missing(dashboard, s->dashboard)) s = candidate;
+            continue;
         }
         if (s && s->rect.width == w && s->rect.height == h) continue;
         s = candidate;
@@ -737,7 +741,7 @@ int ar_video_overlay(Video *v, const uint8_t *rgba, uint32_t stride, const uint3
     }
     uint8_t *out = dkMemBlockGetCpuAddr(s->memory.handle);
     uint32_t pitch = overlay_pitch(w);
-    dashboard_upload(&v->dashboard, dashboard, &s->dashboard, out, pitch, rgba, stride, w, h);
+    dashboard_upload(&v->dashboard, dashboard, s->dashboard, out, pitch, rgba, stride, w, h);
     v->destination = (DkImageRect){dst[0], dst[1], 0, dst[2], dst[3], 1};
     v->overlay = s;
     return 1;
@@ -751,7 +755,7 @@ static void composite(Video *v, Surface *target) {
     // screen coordinates, including the bars left by Fit. Use nearest filtering
     // to avoid mixing RGB from fully transparent straight-alpha pixels.
     dkCmdBufBarrier(v->work->cmd, DkBarrier_Full, 0);
-    if (s->dashboard) {
+    if (s->dashboard[0]) {
         for (unsigned i = 0; i < DASH_PANELS; ++i) {
             DashboardRect r = v->dashboard.panel[i];
             DkImageRect rect = {r.x, r.y, 0, r.w, r.h, 1};

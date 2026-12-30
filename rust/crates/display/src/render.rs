@@ -189,6 +189,13 @@ impl Renderer {
         self.draw_page(f, page, 0, true);
     }
 
+    /// Repaint only the opaque menu panel on a canvas from draw_video_layer.
+    /// Everything beside the panel keeps its pixels. The page must be an
+    /// ordinary overlay, without a dialog or mouse hints on either draw.
+    pub fn draw_video_panel(&mut self, f: &mut Frame, page: &Page) {
+        self.draw_page(f, page, 0, true);
+    }
+
     /// Reserve the right side of the title bar without moving any hitboxes.
     pub(crate) fn draw_with_header(&mut self, f: &mut Frame, page: &Page, reserve: usize) {
         self.draw_page(f, page, reserve, false);

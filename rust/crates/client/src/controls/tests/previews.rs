@@ -35,7 +35,7 @@ fn recording_dashboard_defers_only_passive_ticks_and_keeps_uploads_separate() {
                     r.menu.overlay(),
                     &layer,
                     Some(&page),
-                    Duration::from_millis(ms),
+                    [Duration::from_millis(ms); 2],
                     fresh,
                     trace.is_some() && r.menu.drain_active(),
                 )
@@ -69,7 +69,7 @@ fn recording_dashboard_defers_only_passive_ticks_and_keeps_uploads_separate() {
             cold.update(mode, r.menu.page());
             let reference = hud.draw(cold.draw()).unwrap().rgba().to_vec();
             let (canvas, key) = hud.draw_upload(&mut layer);
-            assert_ne!(key, 0);
+            assert!(key.is_some());
             assert!(canvas.unwrap().rgba() == reference);
         }
         // A stale return must never charge the most recently stored row.
