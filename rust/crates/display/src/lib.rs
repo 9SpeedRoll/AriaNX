@@ -13,11 +13,12 @@ mod switch;
 pub use artemis_settings::Theme;
 pub use canvas::{Art, Frame};
 pub use input::{Action, Touch};
-pub use layout::LIST_SLOTS;
+pub use layout::{LIST_PITCH, LIST_SLOTS};
 #[cfg(feature = "stream-startup")]
 pub use render::startup::StreamStart;
 pub use render::{
     link::{LinkPhase, LinkView},
+    theme_colors,
     Renderer,
 };
 pub use scroll::Position as ScrollPosition;
@@ -224,6 +225,22 @@ impl Page {
             scroll: None,
             qr: None,
         }
+    }
+    /// An empty list that scrolls by line. The caller draws over its rows.
+    /// Swipes, coasting and both ends then behave as on every other page.
+    pub fn reader(title: impl Into<String>, max_scroll: usize, line: usize) -> Self {
+        let lines = max_scroll.div_ceil(layout::LIST_PITCH);
+        let blank = Row {
+            disabled: true,
+            ..Default::default()
+        };
+        let mut page = Self::rows(title, vec![blank; lines + layout::LIST_SLOTS]);
+        page.selected = line.min(lines) + layout::LIST_SLOTS - 1;
+        page
+    }
+    /// The first line a reader settled on.
+    pub fn reader_line(&self) -> usize {
+        self.selected.saturating_sub(layout::LIST_SLOTS - 1)
     }
     /// Plain UTF-8 lines, with optional initial "> " focus marker.
     pub fn text(title: impl Into<String>, text: &str) -> Self {

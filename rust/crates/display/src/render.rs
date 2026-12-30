@@ -104,6 +104,12 @@ impl Palette {
     }
 }
 
+/// Surface, text, muted text and separator, for content drawn over a page.
+pub fn theme_colors(theme: Theme) -> [[u8; 4]; 4] {
+    let p = Palette::for_theme(theme);
+    [p.surface, p.text, p.muted, p.separator]
+}
+
 pub(crate) fn text_color(theme: Theme) -> Color {
     Palette::for_theme(theme).text
 }

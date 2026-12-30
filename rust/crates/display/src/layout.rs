@@ -20,6 +20,7 @@ impl Rect {
 }
 /// Rows visible at once in a list or overlay.
 pub const LIST_SLOTS: usize = 7;
+pub const LIST_PITCH: usize = 75;
 pub(crate) const SIDEBAR_WIDTH: usize = 410;
 pub(crate) const PANEL: Rect = Rect(36, 34, 510, 652);
 pub(crate) const THIRD_ANSWER: Rect = Rect(330, 323, 620, 68);
@@ -290,7 +291,7 @@ impl Page {
             }
             let rect = match self.layout {
                 Layout::Grid => Rect(left + n % cols * step, 110 + n / cols * 264, step - 16, 248),
-                Layout::List => Rect(left, 110 + n * 75, right - left, 69),
+                Layout::List => Rect(left, 110 + n * LIST_PITCH, right - left, 69),
                 Layout::Overlay => {
                     let (top, pitch) = self.overlay_rows();
                     Rect(
