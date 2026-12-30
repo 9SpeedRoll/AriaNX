@@ -15,46 +15,49 @@ pub(super) const VALUES: usize = 1024;
 pub(super) const TEXT: usize = 512;
 const COLUMNS: usize = 64;
 
-struct Cells<const N: usize>([i64; N]);
+struct Cells<const N: usize, const MIN: usize>([i64; N]);
 
-impl<'de, const N: usize> Deserialize<'de> for Cells<N> {
+impl<'de, const N: usize, const MIN: usize> Deserialize<'de> for Cells<N, MIN> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Row<const N: usize>;
-        impl<'de, const N: usize> Visitor<'de> for Row<N> {
-            type Value = Cells<N>;
+        struct Row<const N: usize, const MIN: usize>;
+        impl<'de, const N: usize, const MIN: usize> Visitor<'de> for Row<N, MIN> {
+            type Value = Cells<N, MIN>;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                write!(f, "a row of at least {N} integers")
+                write!(f, "a row of at least {MIN} integers")
             }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Cells<N>, A::Error> {
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let mut row = [0; N];
                 for (i, cell) in row.iter_mut().enumerate() {
-                    *cell = seq
-                        .next_element()?
-                        .ok_or_else(|| Error::invalid_length(i, &self))?;
+                    *cell = match seq.next_element()? {
+                        Some(value) => value,
+                        None if i >= MIN => return Ok(Cells(row)),
+                        None => return Err(Error::invalid_length(i, &self)),
+                    };
                 }
                 while seq.next_element::<IgnoredAny>()?.is_some() {}
                 Ok(Cells(row))
             }
         }
-        d.deserialize_seq(Row)
+        d.deserialize_seq(Row::<N, MIN>)
     }
 }
 
-/// A wide frame table, reduced to the leading columns the charts use.
+/// A wide frame table, reduced to the leading columns the charts use. Columns
+/// past MIN are zero in rows that end before them.
 #[derive(Default)]
-pub(super) struct Table<const N: usize>(pub Vec<[i64; N]>);
+pub(super) struct Table<const N: usize, const MIN: usize = N>(pub Vec<[i64; N]>);
 
-impl<'de, const N: usize> Deserialize<'de> for Table<N> {
+impl<'de, const N: usize, const MIN: usize> Deserialize<'de> for Table<N, MIN> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Rows<const N: usize>;
-        impl<'de, const N: usize> Visitor<'de> for Rows<N> {
-            type Value = Table<N>;
+        struct Rows<const N: usize, const MIN: usize>;
+        impl<'de, const N: usize, const MIN: usize> Visitor<'de> for Rows<N, MIN> {
+            type Value = Table<N, MIN>;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
                 write!(f, "a table of at most {ROWS} rows")
             }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Table<N>, A::Error> {
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let mut rows = Vec::new();
-                while let Some(Cells(row)) = seq.next_element()? {
+                while let Some(Cells::<N, MIN>(row)) = seq.next_element()? {
                     if rows.len() == ROWS {
                         return Err(Error::invalid_length(ROWS + 1, &self));
                     }
@@ -63,7 +66,7 @@ impl<'de, const N: usize> Deserialize<'de> for Table<N> {
                 Ok(Table(rows))
             }
         }
-        d.deserialize_seq(Rows)
+        d.deserialize_seq(Rows::<N, MIN>)
     }
 }
 

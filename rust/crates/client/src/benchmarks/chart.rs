@@ -1,7 +1,8 @@
 //! Draw a results page as one scrolling sheet. The in-stream panel and the
 //! library share it, so both describe a measurement in the same words.
 //! Heights depend only on the page and the width, never on font metrics.
-use artemis_benchmark::{Analysis, Distribution, BINS, SLICES};
+use crate::hitches::{self, Mark};
+use artemis_benchmark::{Analysis, Cause, Distribution, BINS, SLICES};
 use artemis_display::{Frame, Labels};
 use artemis_overlay::{ResultFacts, ResultKind, ResultPage};
 
@@ -18,6 +19,8 @@ pub(crate) struct Ink {
     /// contrast on every surface below. The last one also marks the total.
     stages: [Color; 3],
     alert: Color,
+    /// Hitches, in the colors of the live graphs or darker ones to match.
+    cause: fn(Cause) -> Color,
     /// Text inside the last stage's color.
     on_series: Color,
 }
@@ -40,6 +43,7 @@ impl Ink {
         rule: [0; 4],
         stages: [[25, 158, 112, 255], [217, 89, 38, 255], [57, 135, 229, 255]],
         alert: [235, 98, 99, 255],
+        cause: hitches::color,
         on_series: [12, 12, 20, 255],
     };
     #[cfg(any(test, target_os = "horizon"))]
@@ -47,6 +51,7 @@ impl Ink {
         well: [255, 255, 255, 255],
         stages: [[15, 138, 95, 255], [196, 80, 31, 255], [42, 120, 214, 255]],
         alert: [200, 40, 48, 255],
+        cause: hitches::dark_color,
         on_series: [255; 4],
         ..Self::DARK
     };
@@ -408,8 +413,13 @@ impl<'a> Sheet<'a> {
             self.span(f, a);
             self.gap_plot(a, 110, None);
             self.paragraph(&hitch_note(a), ink.text);
+            for cause in Cause::ALL {
+                if a.causes[cause as usize] > 0 {
+                    self.paragraph(explain(cause), ink.muted);
+                }
+            }
             self.paragraph(
-                "Late pictures from the PC or network count here too, but not in the time above.",
+                "Pictures that arrive late count here too, but not in the time above.",
                 ink.muted,
             );
         } else {
@@ -679,8 +689,12 @@ impl<'a> Sheet<'a> {
 
     /// `scale` fixes the vertical scale to compare several runs.
     fn gap_plot(&mut self, a: &Analysis, height: i32, scale: Option<f64>) {
+        const LANE: i32 = 26;
         let limit = a.hitches.limit_ms;
         let top = scale.unwrap_or_else(|| gap_scale(a));
+        if a.hitches.count > 0 {
+            self.y += LANE;
+        }
         let (x, w, y) = self.axes(height, top, "ms");
         let level = |ms: f64| y + height - (ms.min(top) / top * height as f64).round() as i32;
         let steady = mix(self.ink.muted, self.ink.well, 0.6);
@@ -688,11 +702,7 @@ impl<'a> Sheet<'a> {
             let left = x + w * i as i32 / SLICES as i32;
             let width = x + w * (i as i32 + 1) / SLICES as i32 - left;
             let high = level(s.gap_ms);
-            let color = if s.gap_ms > limit {
-                self.ink.alert
-            } else {
-                steady
-            };
+            let color = s.cause.map_or(steady, self.ink.cause);
             self.rect(left, high, width - 1, y + height - high, color);
             if s.gap_ms > top {
                 self.rect(left, y + 6, width - 1, 3, self.ink.well);
@@ -702,11 +712,12 @@ impl<'a> Sheet<'a> {
         for dash in (0..w).step_by(10) {
             self.rect(x + dash, target, 5, 1, self.ink.text);
         }
+        self.annotate(a, [x, w, y - LANE], level);
         self.seconds(a);
         if scale.is_none() {
-            self.rect(GUTTER, self.y + 4, 12, 12, self.ink.alert);
-            let hitch = format!("Hitch, over {} ms", plain(limit));
-            self.text(GUTTER + 18, self.y, 180, 16, self.ink.text, false, &hitch);
+            self.legend(|cause| a.causes[cause as usize]);
+            let hitch = format!("Hitches are over {} ms", plain(limit));
+            self.text(GUTTER, self.y, 198, 16, self.ink.text, false, &hitch);
             self.rect(GUTTER + 206, self.y + 9, 5, 1, self.ink.text);
             self.rect(GUTTER + 216, self.y + 9, 5, 1, self.ink.text);
             let target = format!("Target {:.1} ms", a.target_ms);
@@ -717,6 +728,63 @@ impl<'a> Sheet<'a> {
             }
             self.y += 28;
         }
+    }
+
+    /// Name the longest hitches above the plot, at the middle of each one.
+    fn annotate(&mut self, a: &Analysis, [x, w, lane]: [i32; 3], level: impl Fn(f64) -> i32) {
+        const SIZE: i32 = 15;
+        let Some((frame, labels)) = &mut self.out else {
+            return;
+        };
+        let span = (a.seconds * 1000.).max(1.);
+        let mut marks: Vec<_> = a
+            .longest
+            .iter()
+            .map(|h| {
+                let middle = (h.start_ms + h.gap_ms / 2.) / span;
+                Mark {
+                    x: (x + (middle * f64::from(w)) as i32).clamp(x, x + w - 1) as usize,
+                    // From the lane, so scrolling cannot make it negative.
+                    tip: (level(h.gap_ms) - lane - 1) as usize,
+                    us: (h.gap_ms * 1000.) as u64,
+                    cause: h.cause,
+                }
+            })
+            .collect();
+        let placed = hitches::arrange(
+            &mut marks,
+            [x as usize, (x + w) as usize],
+            |m| hitches::timed(m.cause, m.us),
+            |text| labels.width(frame, text, SIZE as usize),
+        );
+        for label in placed {
+            let ink = (self.ink.cause)(label.mark.cause);
+            let [x, w] = [label.x, label.width].map(|v| v as i32);
+            self.text(x, lane, w + 2, SIZE, ink, false, &label.text);
+            // The legend below already explains every color.
+            if !label.points {
+                continue;
+            }
+            for part in hitches::pointer(&label.mark, SIZE as usize + 4) {
+                let [x, y, w, h] = part.map(|v| v as i32);
+                self.rect(x, lane + y, w, h, ink);
+            }
+        }
+    }
+
+    /// The color of every cause with a hitch, and how many it has.
+    fn legend(&mut self, count: impl Fn(Cause) -> u64) {
+        const COLUMNS: i32 = 3;
+        let step = (self.w - GUTTER) / COLUMNS;
+        let present = || Cause::ALL.into_iter().filter(|c| count(*c) > 0);
+        for (i, cause) in present().enumerate() {
+            let x = GUTTER + step * (i as i32 % COLUMNS);
+            let y = self.y + 24 * (i as i32 / COLUMNS);
+            self.rect(x, y + 4, 12, 12, (self.ink.cause)(cause));
+            let text = format!("{}  {}", cause.name(), count(cause));
+            self.text(x + 18, y, step - 22, 16, self.ink.text, false, &text);
+        }
+        self.y += 24 * ((present().count() as i32 + COLUMNS - 1) / COLUMNS);
     }
 
     fn rates(&mut self, page: &ResultPage) {
@@ -840,10 +908,18 @@ impl<'a> Sheet<'a> {
                 self.span(&detail.facts, a);
                 self.gap_plot(a, 56, Some(scale));
             }
+            let total = |cause: Cause| {
+                let runs = page.details.iter().filter_map(|d| d.analysis.as_ref());
+                runs.map(|a| a.causes[cause as usize]).sum::<u64>()
+            };
+            self.legend(total);
             self.paragraph(
-                "Red bars are hitches. The dashed line is the target.",
+                "Colored bars are hitches, counted over all modes. The dashed line is the target.",
                 ink.muted,
             );
+            for cause in Cause::ALL.into_iter().filter(|c| total(*c) > 0) {
+                self.paragraph(explain(cause), ink.muted);
+            }
         }
 
         self.heading("Side by side");
@@ -879,6 +955,24 @@ pub(super) fn coverage(f: &ResultFacts, a: &Analysis) -> Option<String> {
             time(silent * 1000.)
         )
     })
+}
+
+/// What a cause does and does not say.
+fn explain(cause: Cause) -> &'static str {
+    match cause {
+        Cause::Processing => {
+            if cfg!(any(test, target_os = "horizon")) {
+                "Processing delay: a picture had reached this Switch but was shown late."
+            } else {
+                "Processing delay: a picture had reached this device but was shown late."
+            }
+        }
+        Cause::Waiting => "Waiting for video: no new picture arrived. A still loading screen does this too, so it does not point to a fault in the PC or network.",
+        Cause::Network => "Network delay: a picture arrived later than it was sent while the ping rose or packets needed repair.",
+        Cause::Host => "Host delay: the PC reported taking longer to prepare that picture.",
+        Cause::Loss => "Network loss: packets were lost for good, and a picture with them.",
+        Cause::Unknown => "Unknown: this recording does not have enough data to tell. Older recordings often do not.",
+    }
 }
 
 fn hitch_note(a: &Analysis) -> String {

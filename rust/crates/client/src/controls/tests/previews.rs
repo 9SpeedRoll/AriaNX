@@ -649,3 +649,75 @@ fn recovery_count_previews() {
         }
     }
 }
+
+/// Both Performance views and both benchmark charts, with every cause.
+#[test]
+fn hitch_cause_previews() {
+    use crate::hitches::scene::scene;
+    use bench::Cause::*;
+    let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
+        return;
+    };
+    let dir = std::path::Path::new(&dir);
+    // A late picture ten seconds ago, then a second on a loading screen.
+    let usual = [(23_000, Processing), (29_800, Waiting)];
+    let every = [
+        (24_000, Processing),
+        (25_500, Unknown),
+        (27_000, Network),
+        (28_400, Host),
+        (29_600, Loss),
+        (30_600, Waiting),
+    ];
+    let close = [
+        (29_000, Processing),
+        (29_150, Network),
+        (29_500, Processing),
+        (29_700, Waiting),
+        (31_400, Host),
+    ];
+    for (name, hitches) in [("usual", &usual[..]), ("every", &every), ("close", &close)] {
+        for mode in [Mode::Handheld, Mode::Docked] {
+            let mut settings = Settings::default();
+            settings.global.show_performance_tab = true;
+            settings.global.theme = artemis_settings::Theme::BorealisGrey;
+            settings.stream.fps = 60;
+            settings.stream.bitrate_kbps = 12_500;
+            let mut r = Rig::new(settings);
+            let mut hud = Hud::default();
+            let mut m = Metrics {
+                device: Some(DeviceReadings {
+                    battery_percent: Some(84),
+                    link: bench::Link::Wifi(3),
+                    ..Default::default()
+                }),
+                host_latency_ms: Some(3.2),
+                ..Default::default()
+            };
+            m.snapshot.decoded_video = Some(bench::DecodedVideo {
+                width: 1280,
+                height: 720,
+                codec: "HEVC (H.265)",
+            });
+            m.snapshot.queue_target = 1;
+            hud.observe(0, &m);
+            hud.update(mode, r.menu.overlay(), 0);
+            crate::hud::events::tests::play(&mut hud, &mut m, &scene(32, hitches));
+            r.open();
+            r.menu.model.select_tab(Page::Performance);
+            let mut layer = Layer::default();
+            for view in ["simple", "detailed"] {
+                if view == "detailed" {
+                    r.activate(Action::StatsDetail);
+                }
+                layer.update(mode, r.menu.page());
+                assert!(hud.update(mode, r.menu.overlay(), 0));
+                let mut video = twilight(mode);
+                video.blend_layer(hud.draw_layer(&mut layer).unwrap());
+                let file = format!("hitch-{name}-{view}-{}.png", mode.dimensions().1);
+                let file = std::fs::File::create(dir.join(file)).unwrap();
+                video.write_png(std::io::BufWriter::new(file)).unwrap();
+            }
+        }
+    }
+}

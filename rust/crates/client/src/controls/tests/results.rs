@@ -198,6 +198,7 @@ fn result_panel_previews() {
     } else {
         saved::benchmark(&home.0, 1_700_000_000);
         saved::pacing(&home.0, 1_700_000_500_000);
+        saved::hitches(&home.0, 1_700_000_900, true);
     }
     let mut r = open(&home.0);
     for name in ["compare", "mode", "single"] {
@@ -228,4 +229,76 @@ fn result_panel_previews() {
             r.press(Rt);
         }
     }
+}
+
+#[test]
+fn current_results_use_the_recorded_packet_counts_and_ping() {
+    use crate::hitches::scene::scene;
+    use bench::Cause::*;
+    let home = saved::Folder::new("current-causes");
+    let mut settings = Settings::default();
+    settings.global.show_performance_tab = true;
+    settings.stream.fps = 60;
+    let mut r = Rig::new(settings);
+    r.menu.configure("Desktop", &home.0, (1280, 720));
+    r.open();
+    r.benchmark();
+    r.activate(Action::StartBenchmark);
+    r.menu.trace_pump();
+    let start = r.now;
+    let mut s = StreamSnapshot::default();
+    s.pipeline.first_present = Some(Duration::ZERO);
+    for tick in 0..32 {
+        r.menu
+            .observe(start + tick * 250, &s, &RuntimeMetadata::default());
+    }
+    let events = [
+        (2500, Processing),
+        (3500, Network),
+        (4500, Loss),
+        (5500, Waiting),
+    ];
+    let run = scene(8, &events);
+    for row in &run.shown {
+        let [n, a, d, s, p] = *row;
+        let none = Default::default();
+        r.menu
+            .capture_present([n, a, d, s, p, 0, 0, 0, 0], None, true, None, None, &none);
+    }
+    let trace = r.menu.capture.active.as_mut().unwrap();
+    for (first, a) in &run.received {
+        let mut row = [0; network::COLUMNS.len()];
+        let start = [
+            a.number,
+            i64::from(a.rtp),
+            a.host_us,
+            *first,
+            a.ready_us,
+            a.ready_us,
+        ];
+        row[..6].copy_from_slice(&start.map(|v| v as u64));
+        trace.network.rows.push(row);
+    }
+    let room = trace.link.capacity();
+    for link in &run.links {
+        r.menu.capture_link(*link);
+    }
+    r.now = start + 8000;
+    r.activate(Action::StopBenchmark);
+    r.wait_job();
+    let (trace, _) = r.menu.capture.frozen.as_ref().unwrap();
+    assert_eq!(trace.link, run.links);
+    assert_eq!(trace.link.capacity(), room, "no growth while recording");
+    r.activate(Action::ViewBenchmark);
+    r.wait_job();
+    let causes = |r: &Rig| {
+        let page = r.menu.overlay().active_result().unwrap();
+        page.analysis.as_ref().unwrap().causes
+    };
+    assert_eq!(causes(&r), [1, 1, 1, 0, 1, 0]);
+    // The saved file says the same.
+    r.press(B);
+    r.activate(Action::BenchmarkHistory);
+    r.wait_job();
+    assert_eq!(causes(&r), [1, 1, 1, 0, 1, 0]);
 }

@@ -1,7 +1,7 @@
 //! Turn a recording into one results page. Used by the stream menu for the
 //! current run and by both viewers for saved files. File worker only.
 use super::rows::{self, Names, Table, Text};
-use artemis_benchmark::{Analysis, FrameRow};
+use artemis_benchmark::{Analysis, Arrived, Delivery, FrameRow, LinkSample, LINK_COLUMNS};
 use artemis_overlay::{ResultFacts, ResultKind, ResultPage};
 use serde::Deserialize;
 use std::{
@@ -29,8 +29,10 @@ pub(crate) struct SingleReport {
 #[derive(Default)]
 pub(crate) struct Frames {
     pub shown: Vec<FrameRow>,
-    /// Host latency, first packet and assembled, on the transport clock.
-    pub network: Vec<[i64; 3]>,
+    /// First packet, on the transport clock, with the whole picture.
+    pub network: Vec<(i64, Arrived)>,
+    /// Packet counts and ping. Empty in files without link samples.
+    pub link: Vec<LinkSample>,
     pub dropped: u64,
     pub menu_frames: u64,
     /// Every shown picture over the whole run, and its length. Older files
@@ -76,13 +78,19 @@ impl Frames {
         };
         ResultFacts {
             // Zero means the host sent no timing for this picture.
-            host_ms: mean(&mut self.network.iter().map(|r| r[0]).filter(|us| *us > 0)),
+            host_ms: mean(
+                &mut self
+                    .network
+                    .iter()
+                    .map(|r| r.1.host_us)
+                    .filter(|us| *us > 0),
+            ),
             assembly_ms: mean(
                 &mut self
                     .network
                     .iter()
-                    .filter(|r| r[1] > 0 && r[2] >= r[1])
-                    .map(|r| r[2] - r[1]),
+                    .filter(|r| r.0 > 0 && r.1.ready_us >= r.0)
+                    .map(|r| r.1.ready_us - r.0),
             ),
             uncharted: self.dropped,
             menu_frames: self.menu_frames,
@@ -107,7 +115,23 @@ fn known(columns: &[String]) -> bool {
     columns.is_empty() || columns.iter().take(5).eq(FRAME_COLUMNS.iter())
 }
 
-fn network(columns: &[String], rows: Table<6>) -> Vec<[i64; 3]> {
+const NETWORK_COLUMNS: usize = 8;
+
+/// The leading columns of one `network_frames` row.
+pub(crate) fn received<T: Copy + TryInto<i64>>(row: [T; NETWORK_COLUMNS]) -> (i64, Arrived) {
+    let [number, rtp, host_us, first, _, ready_us, _, repaired] =
+        row.map(|v| v.try_into().unwrap_or(-1));
+    let arrived = Arrived {
+        number,
+        ready_us,
+        rtp: rtp as u32,
+        host_us,
+        repaired: repaired > 0,
+    };
+    (first, arrived)
+}
+
+fn network(columns: &[String], rows: Table<NETWORK_COLUMNS, 6>) -> Vec<(i64, Arrived)> {
     let expected = [
         (2, "host_latency_us"),
         (3, "first_packet_us"),
@@ -119,7 +143,33 @@ fn network(columns: &[String], rows: Table<6>) -> Vec<[i64; 3]> {
     {
         return Vec::new();
     }
-    rows.0.into_iter().map(|r| [r[2], r[3], r[5]]).collect()
+    // The timing columns came first. Only read the others under their own name.
+    let named = |i: usize, name| columns.get(i).is_some_and(|c| c == name);
+    let sequence = named(0, "frame") && named(1, "rtp_timestamp");
+    let repairs = named(7, "repaired_packets");
+    rows.0
+        .into_iter()
+        .map(|mut r| {
+            if !sequence {
+                (r[0], r[1]) = (-1, 0);
+            }
+            if !repairs {
+                r[7] = 0;
+            }
+            received(r)
+        })
+        .collect()
+}
+
+fn link(columns: &[String], rows: Table<{ LINK_COLUMNS.len() }>) -> Vec<LinkSample> {
+    if !columns
+        .iter()
+        .take(LINK_COLUMNS.len())
+        .eq(LINK_COLUMNS.iter())
+    {
+        return Vec::new();
+    }
+    rows.0.into_iter().map(Into::into).collect()
 }
 
 /// A manual benchmark. Its tables sit beside the report at the root.
@@ -144,9 +194,13 @@ struct Single {
     #[serde(default)]
     network_columns: Names,
     #[serde(default)]
+    link_columns: Names,
+    #[serde(default)]
     presented: Table<5>,
     #[serde(default)]
-    network_frames: Table<6>,
+    network_frames: Table<NETWORK_COLUMNS, 6>,
+    #[serde(default)]
+    link_samples: Table<{ LINK_COLUMNS.len() }>,
 }
 #[derive(Deserialize)]
 struct Counted {
@@ -164,6 +218,7 @@ impl Single {
                 Vec::new()
             },
             network: network(&self.network_columns.0, self.network_frames),
+            link: link(&self.link_columns.0, self.link_samples),
             dropped: self.presented_dropped_rows,
             menu_frames: self.fresh.as_ref().map_or(0, |f| f.menu_frames),
             shown_fps: self.fresh.and_then(|f| f.fps),
@@ -191,6 +246,8 @@ struct Saved {
     presented_columns: Names,
     #[serde(default)]
     network_columns: Names,
+    #[serde(default)]
+    link_columns: Names,
     runs: [Run; 4],
 }
 #[derive(Deserialize)]
@@ -204,7 +261,9 @@ struct Run {
     #[serde(default)]
     presented: Table<5>,
     #[serde(default)]
-    network_frames: Table<6>,
+    network_frames: Table<NETWORK_COLUMNS, 6>,
+    #[serde(default)]
+    link_samples: Table<{ LINK_COLUMNS.len() }>,
 }
 #[derive(Deserialize)]
 struct Fresh {
@@ -246,6 +305,7 @@ impl Saved {
                     &self.network_columns.0,
                     std::mem::take(&mut run.network_frames),
                 ),
+                link: link(&self.link_columns.0, std::mem::take(&mut run.link_samples)),
                 dropped: run.presented_dropped_rows,
                 menu_frames: run.fresh.menu_frames,
                 shown_fps: Some(run.fresh.fps),
@@ -399,7 +459,11 @@ pub(crate) fn single(
     if runtime["platform"] != "Nintendo Switch" && frames.shown.is_empty() {
         facts.shown_fps = facts.shown_fps.filter(|v| *v > 0.);
     }
-    let analysis = Analysis::new(&frames.shown, target as i32);
+    let delivery = Delivery {
+        arrivals: frames.network.iter().map(|r| r.1).collect(),
+        samples: frames.link.clone(),
+    };
+    let analysis = Analysis::explained(&frames.shown, target as i32, &delivery);
     let fps = counted_fps(&facts, analysis.as_ref()).unwrap_or(sampled);
     let samples = s["sample_count"].as_u64()?;
     let when = if kind == ResultKind::Current {

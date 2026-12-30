@@ -92,8 +92,9 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                         .network
                         .rows
                         .iter()
-                        .map(|r| [r[2], r[3], r[5]].map(|us| us as i64))
+                        .map(|r| results::received(r[..8].try_into().unwrap()))
                         .collect(),
+                    link: trace.link.clone(),
                     dropped: trace.presented_dropped,
                     menu_frames: trace.presented.iter().filter(|r| r[8] != 0).count() as u64,
                     shown_fps: Some(trace.shown_fps()),

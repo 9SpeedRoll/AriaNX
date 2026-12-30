@@ -137,6 +137,32 @@ pub(crate) fn pacing(home: &Path, stamp: u64) {
     fs::write(dir.join(format!("pacing_{stamp}.json")), all.to_string()).unwrap();
 }
 
+/// A run with one hitch of each cause. `current` is false for a file from
+/// before packet counts and ping were kept.
+pub(crate) fn hitches(home: &Path, stamp: u64, current: bool) {
+    use artemis_benchmark::Cause::*;
+    let causes = [
+        (4000, Processing),
+        (6500, Unknown),
+        (9000, Network),
+        (11_500, Host),
+        (14_000, Loss),
+        (16_500, Waiting),
+    ];
+    let tables = crate::hitches::scene::scene(20, &causes).tables(current);
+    save(home, stamp, tables);
+}
+
+fn save(home: &Path, stamp: u64, tables: serde_json::Map<String, serde_json::Value>) {
+    let r = report(stamp);
+    r.save_in_with_json(home, |path| {
+        let mut file: serde_json::Value = serde_json::from_str(&r.to_json()).unwrap();
+        file.as_object_mut().unwrap().extend(tables);
+        fs::write(path, file.to_string())
+    })
+    .unwrap();
+}
+
 fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<_> = fs::read_dir(dir)
         .unwrap()
@@ -502,6 +528,68 @@ fn the_sheet_stays_inside_its_area_at_both_sizes() {
             last = frame.rgba().to_vec();
         }
     }
+}
+
+/// Hitches of each cause in the only saved run, in the order of `Cause::ALL`.
+fn saved_causes(name: &str, write: impl FnOnce(&Path)) -> [u64; 6] {
+    let home = Folder::new(name);
+    write(&home.0);
+    let dir = home.0.join("benchmarks");
+    let page = library::open(&dir, &run_at(&dir)).ok().unwrap();
+    let a = page.analysis.as_ref().unwrap();
+    assert_eq!(a.causes.iter().sum::<u64>(), a.hitches.count);
+    // Every label and legend must draw inside the area.
+    let mut frame = Frame::new(Mode::Handheld);
+    let ink = super::chart::Ink::new(artemis_display::Theme::BorealisGrey);
+    Area::PAGE.draw(&mut frame, &mut Labels::default(), ink, &page, 1400);
+    a.causes
+}
+
+#[test]
+fn a_saved_run_names_every_cause_and_older_files_claim_less() {
+    // Processing, waiting, network, host, loss, unknown.
+    let new = saved_causes("causes-new", |home| hitches(home, 100, true));
+    assert_eq!(new, [1; 6]);
+    // No packet counts or ping: a loss cannot be confirmed. The repair is
+    // still recorded with its own picture.
+    let old = saved_causes("causes-old", |home| hitches(home, 100, false));
+    assert_eq!(old, [1, 1, 1, 1, 0, 2]);
+
+    let edited = |name, edit: fn(&mut serde_json::Map<String, serde_json::Value>)| {
+        saved_causes(name, |home| {
+            use artemis_benchmark::Cause::*;
+            let events = [
+                (3000, Processing),
+                (5000, Network),
+                (7000, Host),
+                (9000, Loss),
+                (12_000, Waiting),
+            ];
+            let mut tables = crate::hitches::scene::scene(20, &events).tables(true);
+            edit(&mut tables);
+            save(home, 100, tables);
+        })
+    };
+    assert_eq!(edited("causes-all", |_| ()), [1, 1, 1, 1, 1, 0]);
+    // Only the shown pictures. A pause in them is a pause, never a fault.
+    let bare = edited("causes-bare", |t| {
+        t.remove("network_frames");
+        t.remove("link_samples");
+    });
+    assert_eq!(bare, [1, 3, 0, 0, 0, 1]);
+    // Columns with other names are not evidence.
+    let foreign = edited("causes-foreign", |t| {
+        t["network_columns"][0] = "id".into();
+        t["link_columns"][3] = "something".into();
+    });
+    assert_eq!(foreign, [1, 3, 0, 0, 0, 1]);
+    // Without picture numbers nothing can be told apart.
+    let unnumbered = edited("causes-unnumbered", |t| {
+        for row in t["presented"].as_array_mut().unwrap() {
+            row[0] = (-1).into();
+        }
+    });
+    assert_eq!(unnumbered, [0, 0, 0, 0, 0, 5]);
 }
 
 fn run_at(dir: &Path) -> library::Entry {
@@ -898,6 +986,7 @@ fn benchmark_library_previews() {
     } else {
         benchmark(&home.0, 1_700_000_000);
         pacing(&home.0, 1_700_000_500_000);
+        hitches(&home.0, 1_700_000_900, true);
     }
     let mut b = Browser::new(dir);
     wait(&mut b);
