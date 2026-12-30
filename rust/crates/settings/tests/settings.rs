@@ -616,7 +616,9 @@ fn pan_steps_do_not_drift_and_stop_at_the_crop() {
 #[test]
 fn vsync_aligned_pacing_defaults_on_and_patches_only_its_own_key() {
     const KEY: &str = "rust_vsync_aligned_pacing";
-    assert!(Settings::default().global.vsync_aligned_pacing);
+    let default = GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING;
+    assert!(default);
+    assert_eq!(Settings::default().global.vsync_aligned_pacing, default);
     let dir = std::env::temp_dir().join(format!("artemis-vsync-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("settings.json");
@@ -624,7 +626,7 @@ fn vsync_aligned_pacing_defaults_on_and_patches_only_its_own_key() {
     let older = json!({"settings": {"low_latency_frame_pacing": true, "future": 7}});
     fs::write(&path, older.to_string()).unwrap();
     let mut settings = Settings::load(&dir).unwrap();
-    assert!(settings.global.vsync_aligned_pacing);
+    assert_eq!(settings.global.vsync_aligned_pacing, default);
     settings.save(&dir).unwrap();
     // A pending edit in memory must not reach the file.
     settings.stream.bitrate_kbps += 1;

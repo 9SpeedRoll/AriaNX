@@ -212,7 +212,10 @@ impl<'a> SettingsPage<'a> {
                     Frontend("VSync-aligned pacing"),
                     Control::Toggle(g.vsync_aligned_pacing),
                 )
-                .with_help(Frontend("On by default. Applies to all profiles.")),
+                .with_default(
+                    settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING,
+                    Frontend("Default: {}. Applies to all profiles."),
+                ),
             );
         }
         let rows = screen.section(Some(Frontend("Frame buffering")));

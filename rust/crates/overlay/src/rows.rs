@@ -42,7 +42,7 @@ fn battery_label(battery: pad::Battery) -> String {
 }
 
 fn toggle(a: Action, title: &str, on: bool) -> Row {
-    row(a, title, if on { "On" } else { "Off" })
+    row(a, title, artemis_locale::on_off(on))
 }
 fn slider(a: Action, title: &str, value: f32, text: String) -> Row {
     Row {
@@ -622,15 +622,16 @@ impl Overlay {
 
     fn clock_row(&self) -> Option<Row> {
         let enabled = self.live.display_clock?;
+        let on = artemis_locale::on_off(enabled);
         let (locked, ticks, late, _) = self.clock_status;
         let detail = if !enabled {
-            "Off".into()
+            on.into()
         } else if !self.clock_available {
-            "On · unavailable".into()
+            format!("{on} · unavailable")
         } else if locked {
-            format!("On · {ticks} ticks · {late} late")
+            format!("{on} · {ticks} ticks · {late} late")
         } else {
-            "On · waiting for VSync".into()
+            format!("{on} · waiting for VSync")
         };
         Some(row(Action::DisplayClock, "VSync-aligned pacing", detail))
     }

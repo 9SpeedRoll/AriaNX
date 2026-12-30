@@ -122,7 +122,7 @@ impl Default for GlobalSettings {
             disable_triple_buffer: false,
             early_image_acquisition: true,
             auto_display_queue_recovery: true,
-            vsync_aligned_pacing: true,
+            vsync_aligned_pacing: Self::DEFAULT_VSYNC_ALIGNED_PACING,
             stream_encryption: false,
             click_by_tap: false,
             wireguard_enabled: false,
@@ -167,6 +167,9 @@ impl Default for GlobalSettings {
 }
 
 impl GlobalSettings {
+    /// For new installs, files without the key and the default shown in menus.
+    pub const DEFAULT_VSYNC_ALIGNED_PACING: bool = true;
+
     pub fn normalize(&mut self) {
         self.pairing_name = self.pairing_name.trim().to_owned();
         if self.pairing_name.chars().count() > 32 || self.pairing_name.contains(char::is_control) {

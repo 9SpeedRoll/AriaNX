@@ -82,10 +82,9 @@ impl Menu {
                 .unwrap_or("");
             for row in &section.rows {
                 let detail = match &row.control {
-                    Control::Toggle(v) => self
-                        .catalog
-                        .get(if *v { "hints/on" } else { "hints/off" })
-                        .to_owned(),
+                    Control::Toggle(v) => {
+                        self.catalog.frontend(artemis_locale::on_off(*v)).to_owned()
+                    }
                     Control::Buttons { current: None, .. } => "Minus + Plus".into(),
                     Control::Buttons {
                         current: Some(buttons),
@@ -108,6 +107,10 @@ impl Menu {
                 }
                 if let Some(help) = &row.help {
                     item.help = help.resolve(&self.catalog).into();
+                    if let Some(on) = row.help_default {
+                        let word = self.catalog.frontend(artemis_locale::on_off(on));
+                        item.help = item.help.replace("{}", word);
+                    }
                 }
                 item.enabled = row.enabled;
                 item.adjustable = row.enabled

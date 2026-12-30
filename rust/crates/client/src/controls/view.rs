@@ -79,7 +79,10 @@ fn scope(page: Page, focus: Option<Action>, profile: &Profile, switch: bool) -> 
     }
     match focus {
         Some(ShowFps | FpsPosition | StatsDetail | Rotate) => "Saved for this device".into(),
-        Some(DisplayClock) => "Saved for this device · On by default".into(),
+        Some(DisplayClock) => format!(
+            "Saved for this device · Default: {}",
+            artemis_locale::on_off(artemis_settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING)
+        ),
         Some(Action::Debug) => "For this stream only".into(),
         Some(KeyboardType) if profile.keyboard_type_override && !switch => {
             format!("Saved to preset “{name}”")
@@ -772,7 +775,7 @@ mod scope_tests {
             // As for every row, no preset means no line.
             assert_eq!(note(&profile), "");
             profile.id = "mobile".into();
-            assert_eq!(note(&profile), "Saved for this device · On by default");
+            assert_eq!(note(&profile), "Saved for this device · Default: On");
         }
     }
 

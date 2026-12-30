@@ -1,6 +1,15 @@
 //! Only pass trusted interface literals to this adapter. User text must stay opaque.
 use crate::Catalog;
 
+/// The English word for a switch. Translate it with [`Catalog::frontend`].
+pub fn on_off(on: bool) -> &'static str {
+    if on {
+        "On"
+    } else {
+        "Off"
+    }
+}
+
 impl Catalog {
     /// Keep the caller's English wording when a translation is absent.
     /// Unlike get(), this never emits a resource path or interprets arbitrary keys.
@@ -215,17 +224,17 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
             "VSync 对齐帧节奏",
             "VSync 對齊影格節奏",
         ],
-        "On by default. Applies to all profiles." => [
-            "Activé par défaut. S’applique à tous les profils.",
-            "Standardmäßig an. Gilt für alle Profile.",
-            "Activado por defecto. Se aplica a todos los perfiles.",
-            "Attivo per impostazione predefinita. Vale per tutti i profili.",
-            "初期設定はオン。すべてのプロファイルに適用されます。",
-            "기본값은 켜짐이며 모든 프로필에 적용됩니다.",
-            "Ativado por padrão. Vale para todos os perfis.",
-            "По умолчанию включено. Для всех профилей.",
-            "默认开启，适用于所有配置文件。",
-            "預設開啟，適用於所有設定檔。",
+        "Default: {}. Applies to all profiles." => [
+            "Par défaut : {}. S’applique à tous les profils.",
+            "Standard: {}. Gilt für alle Profile.",
+            "Predeterminado: {}. Se aplica a todos los perfiles.",
+            "Predefinito: {}. Vale per tutti i profili.",
+            "初期設定: {}。すべてのプロファイルに適用されます。",
+            "기본값: {}. 모든 프로필에 적용됩니다.",
+            "Padrão: {}. Vale para todos os perfis.",
+            "По умолчанию: {}. Для всех профилей.",
+            "默认：{}。适用于所有配置文件。",
+            "預設：{}。適用於所有設定檔。",
         ],
         "Acquire images early at startup" => [
             "Acquisition anticipée des images au démarrage",
