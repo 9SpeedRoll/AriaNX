@@ -1,4 +1,5 @@
-use super::Hud;
+use super::{events::Event, Hud};
+use artemis_benchmark::{Cause, Origin};
 use artemis_playback::telemetry::Transport;
 use std::{collections::VecDeque, time::Duration};
 
@@ -47,6 +48,8 @@ struct Sample {
     pipeline: Option<u64>,
     estimate: Option<u64>,
     gap: Option<u64>,
+    /// Only for a gap over the hitch limit.
+    late: Option<Event>,
     waits: [u64; 2],
     path: Path,
 }
@@ -83,8 +86,21 @@ impl Hud {
         self.fresh.last = None;
     }
 
-    /// Fresh commits only. Retained redraws never enter the window.
+    /// A late picture here has no evidence, as in a client without it.
+    #[cfg(test)]
     pub fn fresh(
+        &mut self,
+        at: Duration,
+        unit: Option<Transport>,
+        rtt_ms: Option<u32>,
+        waits: [u64; 3],
+        marks: [Duration; 3],
+    ) {
+        self.shown(at, unit, rtt_ms, waits, marks, None);
+    }
+
+    /// Fresh commits only. Retained redraws never enter the window.
+    pub fn shown(
         &mut self,
         at: Duration,
         unit: Option<Transport>,
@@ -92,12 +108,16 @@ impl Hud {
         waits: [u64; 3],
         // Start of the decode invocation, decode completion and selection.
         marks: [Duration; 3],
+        origin: Option<Origin>,
     ) {
         let h = &mut self.fresh;
         // Match the exported integer timestamps even at a hitch boundary.
         let gap = h.last.replace(at).and_then(|p| us(at).checked_sub(us(p)));
-        if gap.is_some_and(|us| us > hitch_limit(self.target_fps)) {
-            self.recent_seconds.hitch();
+        let late = gap
+            .filter(|&us| us > hitch_limit(self.target_fps))
+            .map(|us| self.causes.event(us, origin));
+        if let Some(event) = late {
+            self.recent_seconds.hitch(event);
         }
         let pipeline = unit.and_then(|u| at.checked_sub(u.submitted)).map(us);
         // Estimate host processing + symmetric transit + reassembly + client.
@@ -153,6 +173,7 @@ impl Hud {
             pipeline,
             estimate,
             gap,
+            late,
             waits: [waits[0], waits[1]],
             path: path.map(|v| v.and_then(|us| u32::try_from(us).ok()).unwrap_or(MISSING)),
         });
@@ -187,6 +208,15 @@ fn stats(values: &mut [u64]) -> String {
 impl History {
     pub(super) fn gaps(&self) -> impl ExactSizeIterator<Item = Option<u64>> + Clone + '_ {
         self.frames.iter().map(|f| f.gap)
+    }
+
+    pub(super) fn causes(&self) -> impl ExactSizeIterator<Item = Option<Cause>> + Clone + '_ {
+        self.frames.iter().map(|f| f.late.map(|e| e.cause))
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(super) fn events(&mut self) -> impl Iterator<Item = &mut Event> {
+        self.frames.iter_mut().filter_map(|f| f.late.as_mut())
     }
 
     // Only a visible dashboard refresh touches scratch. No per-frame sort,

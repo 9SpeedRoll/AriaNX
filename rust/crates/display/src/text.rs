@@ -358,6 +358,13 @@ impl Text {
 }
 
 impl Labels {
+    /// Width of a line in 1280-wide units, rounded up.
+    pub fn width(&mut self, frame: &Frame, text: &str, size: usize) -> usize {
+        let px = frame.mode.scale(size);
+        let advance: usize = text.chars().map(|c| self.0.glyph(c, px).advance).sum();
+        (advance * 1280).div_ceil(frame.mode().dimensions().0)
+    }
+
     pub fn draw(
         &mut self,
         frame: &mut Frame,

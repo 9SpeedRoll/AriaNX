@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 mod compact;
 mod comparison;
 mod dashboard;
+pub(crate) mod events;
 mod flow;
 pub use flow::Stage;
 mod fresh;
@@ -117,6 +118,7 @@ pub struct Hud {
     flow: flow::Flow,
     pub(crate) loss: loss::Loss,
     fresh: fresh::History,
+    causes: events::Causes,
     log: crate::debug_view::DebugView,
     comparison: comparison::Banner,
     warning: warning::Banner,

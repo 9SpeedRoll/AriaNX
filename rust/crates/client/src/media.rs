@@ -1295,7 +1295,7 @@ impl Video {
                 &t.passes,
             );
         }
-        self.hud.fresh(
+        self.hud.shown(
             at,
             next.decoded.transport,
             rtt,
@@ -1305,6 +1305,7 @@ impl Video {
                 next.decoded.timing.decode_done,
                 next.selected,
             ],
+            self.player.last_late(),
         );
         // The intervention uses one extra native draw of the just-committed
         // picture. Keep the decoder surface alive and leave input on its lane.
@@ -2225,7 +2226,7 @@ pub fn play(
                 unsafe {
                     ariaTakeVideoCounts(batch.as_mut_ptr());
                 }
-                video.hud.loss.observe(now, batch);
+                menu.capture_link(video.hud.link(now, batch));
                 if batch[0] > 0 {
                     last_udp = Some(now);
                 }

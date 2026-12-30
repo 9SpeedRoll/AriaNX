@@ -1,6 +1,8 @@
 //! The default Performance panel: what is wrong, what to try, and three
 //! readings. Every number reuses a measurement the detailed panel has.
 use super::*;
+use crate::hitches::{self, Mark};
+use events::Event;
 use graph::WELL;
 
 /// 30 seconds of telemetry ticks.
@@ -10,25 +12,38 @@ const SLOW_DISPLAY_US: u32 = 25_000;
 
 #[derive(Default)]
 pub(super) struct Recent {
-    ticks: VecDeque<(f32, bool)>,
+    ticks: VecDeque<f32>,
     hitches: VecDeque<u16>,
     pending: u16,
+    /// The longest hitch of each tick.
+    late: VecDeque<Option<Event>>,
+    worst: Option<Event>,
 }
 
 impl Recent {
-    pub(super) fn hitch(&mut self) {
+    pub(super) fn hitch(&mut self, event: Event) {
         self.pending = self.pending.saturating_add(1);
+        if self.worst.is_none_or(|w| event.us > w.us) {
+            self.worst = Some(event);
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(super) fn events(&mut self) -> impl Iterator<Item = &mut Event> {
+        self.late.iter_mut().flatten().chain(&mut self.worst)
     }
 
     pub(super) fn tick(&mut self, shown: f64, target: i32) {
         if self.ticks.len() == TICKS {
             self.ticks.pop_front();
             self.hitches.pop_front();
+            self.late.pop_front();
         }
         let hitches = std::mem::take(&mut self.pending);
         let level = (shown / f64::from(target.max(1))).clamp(0., 1.);
-        self.ticks.push_back((level as f32, hitches > 0));
+        self.ticks.push_back(level as f32);
         self.hitches.push_back(hitches);
+        self.late.push_back(self.worst.take());
     }
 
     fn total(&self) -> u32 {
@@ -190,8 +205,11 @@ impl Hud {
         let sent = self.sample.snapshot.decode.received_fps;
         if self.recent.fps.is_some() && sent < f64::from(self.target_fps) * 0.9 {
             return good(
-                "Your PC is sending fewer frames",
-                format!("{sent:.0} of {} FPS arrived", self.target_fps),
+                "Fewer frames are arriving",
+                format!(
+                    "{sent:.0} of {} FPS arrived. A still screen can do this",
+                    self.target_fps
+                ),
             );
         }
         match self.recent_seconds.total() {
@@ -291,14 +309,35 @@ impl Hud {
             n => (format!("{n} hitches"), PINK),
         };
         l.draw_line(f, [900, 314, 316, 28], &hitches, 20, ink, true);
-        f.fill_rect([596, 350, 620, 120], WELL);
+        f.fill_rect([596, 370, 620, 100], WELL);
         let empty = TICKS - self.recent_seconds.ticks.len();
-        for (i, &(level, hitch)) in self.recent_seconds.ticks.iter().enumerate() {
-            let (left, right) = ((empty + i) * 620 / TICKS, (empty + i + 1) * 620 / TICKS);
-            let height = (level * 104.).round() as usize;
-            let ink = if hitch { PINK } else { [92, 88, 116, 255] };
-            f.fill_rect([596 + left, 470 - height, right - left, height], ink);
+        let ticks = &self.recent_seconds.ticks;
+        let height = |i: usize| (ticks[i] * 92.).round() as usize;
+        let edge = |i: usize| 596 + (empty + i) * 620 / TICKS;
+        for i in 0..ticks.len() {
+            let bar = [edge(i), 470 - height(i), edge(i + 1) - edge(i), height(i)];
+            f.fill_rect(bar, [92, 88, 116, 255]);
         }
+        let marks = &mut self.causes.marks;
+        marks.clear();
+        for (i, event) in self.recent_seconds.late.iter().enumerate() {
+            let Some(event) = event else { continue };
+            // A freeze is counted when it ends. Point into the dip before that.
+            let dip = i > 0 && ticks[i - 1] < ticks[i];
+            let i = i - usize::from(dip);
+            // Two pixels stay visible at zero FPS.
+            let height = height(i).max(2);
+            let ink = hitches::color(event.cause);
+            f.fill_rect([edge(i), 470 - height, edge(i + 1) - edge(i), height], ink);
+            marks.push(Mark {
+                x: (edge(i) + edge(i + 1)) / 2,
+                tip: 469 - height,
+                us: event.us,
+                cause: event.cause,
+            });
+        }
+        let row = [596, 1216, 346, 17];
+        events::annotate(f, l, row, marks, |m| m.cause.name().into());
         l.draw_line(
             f,
             [596, 478, 300, 24],
@@ -470,7 +509,7 @@ mod tests {
                 "Frames are waiting too long",
                 "The frame queue is full",
                 "Frames are being skipped",
-                "Your PC is sending fewer frames",
+                "Fewer frames are arriving",
                 "Running smoothly",
                 "Running well now",
             ] {

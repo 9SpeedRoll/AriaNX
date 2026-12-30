@@ -1,6 +1,7 @@
 //! The live Performance tab shares the menu's opaque, cached surface.
 //! Only a telemetry tick or an existing UI invalidation repaints it.
 use super::*;
+use crate::hitches::{self, Mark};
 use graph::{GAPS_Y, LEFT, PIPE_Y, WELL};
 
 pub(super) struct Reading {
@@ -134,9 +135,9 @@ impl Hud {
         let max = s.map(|s| s.max).unwrap_or(0);
         let latest = self.fresh.gaps().last().flatten();
         let l = &mut self.labels;
-        l.draw_line(f, [596, 108, 300, 23], "Frametimes (ms)", 18, WHITE, false);
+        l.draw_line(f, [596, 104, 300, 23], "Frametimes (ms)", 18, WHITE, false);
         if s.is_none() {
-            l.draw_line(f, [900, 109, 316, 21], "Collecting frames", 17, WHITE, true);
+            l.draw_line(f, [900, 105, 316, 21], "Collecting frames", 17, WHITE, true);
         }
         let threshold = format!("{}", limit as f64 / 1000.);
         let over = format!("Over {threshold} ms");
@@ -167,11 +168,11 @@ impl Hud {
         .enumerate()
         {
             let x = 596 + i * 159;
-            l.draw_line(f, [x, 133, 150, 18], title, 16, MUTED, false);
+            l.draw_line(f, [x, 128, 150, 18], title, 16, MUTED, false);
             let ink = if alert { PINK } else { WHITE };
             l.draw_line(
                 f,
-                [x, 150, 154, 35],
+                [x, 146, 154, 30],
                 &value,
                 if value.len() > 8 { 25 } else { 28 },
                 ink,
@@ -198,21 +199,21 @@ impl Hud {
         l.draw(f, [576, tick(limit), 34], &threshold, 14, MUTED, true);
         l.draw(f, [576, tick(0), 34], "0", 14, MUTED, true);
         if let Some(s) = s {
-            if max > limit {
-                let x = LEFT + fresh::WINDOW - self.fresh.gaps().len() + s.worst_index;
-                let y = graph::gap_y(max, top).clamp(GAPS_Y + 3, GAPS_Y + 22);
-                let right = x > 1100;
-                let x = if right { x - 108 } else { x + 8 };
-                // A second spike can run through the annotation. Keep its
-                // data visible and rely on the Maximum field in that case.
-                let start = LEFT + fresh::WINDOW - self.fresh.gaps().len();
-                if !self.fresh.gaps().enumerate().any(|(i, g)| {
-                    (x..x + 100).contains(&(start + i))
-                        && g.is_some_and(|us| graph::gap_y(us, top) < y + 16)
-                }) {
-                    l.draw_line(f, [x, y, 100, 20], &time(max as f64), 16, WHITE, right);
-                }
-            }
+            let start = LEFT + fresh::WINDOW - self.fresh.gaps().len();
+            let marks = &mut self.causes.marks;
+            marks.clear();
+            let late = self.fresh.gaps().zip(self.fresh.causes()).enumerate();
+            marks.extend(late.filter_map(|(i, (gap, cause))| {
+                let us = gap?;
+                Some(Mark {
+                    x: start + i,
+                    tip: graph::gap_y(us, top) - 1,
+                    us,
+                    cause: cause?,
+                })
+            }));
+            let row = [LEFT, LEFT + fresh::WINDOW, 179, 16];
+            events::annotate(f, l, row, marks, |m| hitches::timed(m.cause, m.us));
             let span = format!("Span {:.2} s", s.span as f64 / 1e6);
             l.draw_line(f, [LEFT, 257, 150, 18], &span, 14, MUTED, false);
             l.draw_line(f, [1066, 257, 150, 18], "Latest", 14, MUTED, true);

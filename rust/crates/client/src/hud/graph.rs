@@ -1,11 +1,14 @@
 //! CPU rasterization into the existing opaque dashboard surface.
 use super::{fresh, Color, Frame, Hud, RULE};
+use crate::hitches;
+use artemis_benchmark::Cause;
 
 pub(super) const WELL: Color = [20, 19, 32, 255];
 const STEADY: Color = [142, 139, 163, 255];
 pub(super) const LEFT: usize = 616;
 const HEIGHT: usize = 62;
-pub(super) const GAPS_Y: usize = 191;
+pub(super) const GAPS_Y: usize = 201;
+const GAPS_H: usize = 52;
 pub(super) const PIPE_Y: usize = 365;
 
 // Widen isolated peaks underneath the measured columns, never across
@@ -35,17 +38,24 @@ fn columns<T: Copy>(
 // Both plots use one logical pixel per fresh return, right-aligned from
 // startup. Missing observations leave their own column empty.
 pub(super) fn intervals(frame: &mut Frame, history: &fresh::History, limit: u64, top: u64) {
-    frame.fill_rect([LEFT, GAPS_Y, fresh::WINDOW, HEIGHT], WELL);
+    frame.fill_rect([LEFT, GAPS_Y, fresh::WINDOW, GAPS_H], WELL);
     for x in (0..fresh::WINDOW).step_by(8) {
         frame.fill_rect([LEFT + x, gap_y(limit, top), 4, 1], [112, 108, 136, 255]);
     }
     columns(
-        history.gaps(),
-        |gap| gap > limit,
-        |x, width, gap| {
+        history
+            .gaps()
+            .zip(history.causes())
+            .map(|(gap, cause)| Some((gap?, cause))),
+        |(gap, _)| gap > limit,
+        |x, width, (gap, cause)| {
             let y = gap_y(gap, top);
-            let color = if gap > limit { super::PINK } else { STEADY };
-            frame.fill_rect([x, y, width, GAPS_Y + HEIGHT - y], color);
+            let color = if gap > limit {
+                hitches::color(cause.unwrap_or(Cause::Unknown))
+            } else {
+                STEADY
+            };
+            frame.fill_rect([x, y, width, GAPS_Y + GAPS_H - y], color);
             if gap > top {
                 frame.fill_rect([x, GAPS_Y + 7, width, 5], WELL);
             }
@@ -54,7 +64,7 @@ pub(super) fn intervals(frame: &mut Frame, history: &fresh::History, limit: u64,
 }
 
 pub(super) fn gap_y(us: u64, top: u64) -> usize {
-    GAPS_Y + HEIGHT - ((us.min(top) * HEIGHT as u64 + top / 2) / top) as usize
+    GAPS_Y + GAPS_H - ((us.min(top) * GAPS_H as u64 + top / 2) / top) as usize
 }
 
 pub(super) fn pipeline(frame: &mut Frame, history: &fresh::History, ceiling: u64, fps: i32) {
@@ -176,7 +186,10 @@ mod tests {
     #[test]
     fn isolated_spikes_align_and_keep_all_three_columns_at_both_scales() {
         for mode in [Mode::Handheld, Mode::Docked] {
-            let mut h = Hud::default();
+            let mut h = Hud {
+                target_fps: 60,
+                ..Default::default()
+            };
             let mut f = Frame::new(mode);
             let us = Duration::from_micros;
             for (at, age) in [
@@ -190,12 +203,13 @@ mod tests {
                     ..Default::default()
                 };
                 // The tall column is equally split between decode and wait.
-                h.fresh(
+                h.shown(
                     us(at),
                     Some(unit),
                     None,
                     [0; 3],
                     [unit.submitted, us(at - age / 2), us(at)],
+                    Some(artemis_benchmark::Origin::Ready),
                 );
             }
             intervals(&mut f, &h.fresh, 25_000, 100_000);

@@ -133,6 +133,9 @@ pub(super) struct Trace {
         crate::presentation_delay::Stats,
         crate::presentation_delay::Evidence,
     )>,
+    /// One per telemetry tick, to tell the causes of a late picture apart.
+    pub link: Vec<bench::LinkSample>,
+    link_dropped: u64,
     auto_omissions: Vec<[i64; 2]>,
     omissions_dropped: u64,
     gpu: Vec<[i64; 20]>,
@@ -201,6 +204,8 @@ impl Trace {
             } else {
                 0
             }),
+            // Four samples/s fit down to 32 fps.
+            link: reserved(frames.div_ceil(8)),
             auto_omissions: reserved(if frames > 0 { 32 } else { 0 }),
             gpu: if drain.is_some() {
                 Vec::new()
@@ -338,6 +343,7 @@ impl Trace {
             "decoded_columns": bench::DECODE_COLUMNS,
             "presented_columns": PRESENTED_COLUMNS,
             "graphics_columns": GRAPHICS_COLUMNS,
+            "link_columns": bench::LINK_COLUMNS,
             "auto_omission_columns": ["frame", "selected_us"],
             "timing": {
                 "presented_us": "playback clock after Present returns, scanout unobserved",
@@ -408,6 +414,7 @@ impl Trace {
                 "gpu_fifo_dropped_rows": self.gpu_fifo_dropped,
                 "network_available": self.network.available,
                 "network_dropped_rows": self.network.dropped,
+                "link_dropped_rows": self.link_dropped,
                 "summary_dropped_samples": self.summary_dropped_samples
             }),
         )?;
@@ -477,7 +484,10 @@ impl Trace {
             serde_json::to_writer(&mut *file, phase)?;
         }
         file.write_all(br#","network_frames":"#)?;
-        serde_json::to_writer(file, &self.network.rows)?;
+        serde_json::to_writer(&mut *file, &self.network.rows)?;
+        file.write_all(br#","link_samples":"#)?;
+        let rows: Vec<_> = self.link.iter().map(|s| s.row()).collect();
+        serde_json::to_writer(file, &rows)?;
         Ok(())
     }
 }
@@ -937,6 +947,18 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                     .push([i64::from(frame), selected_us as i64]);
             } else {
                 trace.omissions_dropped += 1;
+            }
+        }
+    }
+
+    /// Uses the counters and ping the HUD already read on this tick.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn capture_link(&mut self, sample: bench::LinkSample) {
+        if let Some(trace) = self.active_trace() {
+            if trace.link.len() < trace.link.capacity() {
+                trace.link.push(sample);
+            } else {
+                trace.link_dropped += 1;
             }
         }
     }
