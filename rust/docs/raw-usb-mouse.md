@@ -18,4 +18,4 @@ On a docked Switch, a mouse set to 1600 DPI can feel like 400 DPI, with a notice
 
 AriaNX reads the Switch’s mouse history in order and adds up movement between button changes. If you move 18 counts with the button down and another 9 after releasing it, the PC gets an [18-count drag followed by 9 counts of movement](../crates/pad/tests/hid/feedback.c).
 
-With **Raw USB mouse** enabled, a [separate worker](../switch/rawmouse.c) reads reports directly from the mouse, while the gameplay thread aims to check for input every millisecond during capture. Under load, those checks can take longer.
+With **Raw USB mouse** enabled, a [separate worker](../switch/rawmouse.c) reads reports directly from the mouse, while the gameplay thread aims to check for input every millisecond during capture. Under load, those checks can take longer. The [controller history](notes/controller-history.md) handles a similar problem when a button is released and pressed again between polls.

@@ -178,6 +178,12 @@ fn cadence_counts_only_the_recording_and_preserves_legacy_csv() {
     assert_eq!(r.summary.counters.queue_underflows, 58);
     let c = r.summary.cadence.unwrap();
     assert_eq!(c.rtp_fps(), Some(58.));
+    let mut missing = c;
+    missing.rtp_ticks = 0;
+    assert_eq!(missing.rtp_fps(), None);
+    missing = c;
+    missing.rtp_intervals = 0;
+    assert_eq!(missing.rtp_fps(), None);
     assert_eq!((c.assembly_delays, c.assembly_intervals), (1, 58));
     assert_eq!((c.quick_runs, c.recovered_runs), (29, 29));
     assert_eq!(

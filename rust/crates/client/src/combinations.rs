@@ -7,8 +7,13 @@ use std::{
     io::{self, Write},
     time::Duration,
 };
-#[cfg(all(target_os = "horizon", feature = "switch-media"))]
+#[cfg(all(
+    target_os = "horizon",
+    feature = "switch-media",
+    feature = "switch-private-tests"
+))]
 pub(crate) mod live;
+#[cfg(any(test, feature = "switch-private-tests"))]
 mod pages;
 
 fn saved_default(path: &Path, apps: &[App]) -> Option<usize> {

@@ -8,10 +8,14 @@ use artemis_stream::{Input, TouchPhase};
 #[derive(Default)]
 struct Fake {
     pad: Option<Sample>,
+    earlier: Option<artemis_input::Pad>,
     frame: Peripherals,
     history: Vec<TouchSnapshot>,
 }
 impl Backend for Fake {
+    fn previous_pad(&self, _: u32, index: u32) -> Option<artemis_input::Pad> {
+        self.earlier.filter(|_| index == 0)
+    }
     fn sample(&mut self, out: &mut [Sample; MAX_CONTROLLERS]) -> usize {
         if let Some(p) = self.pad {
             out[0] = p;
@@ -1231,6 +1235,31 @@ fn physical_mouse_rotates_and_taps_still_work_in_trackpad_mode() {
         submit_at(&mut p, &opts, 11).0,
         [mouse(1, false), Input::MouseMove(0, 10)]
     );
+}
+
+#[test]
+fn assist_preserves_a_trigger_tap_without_repeating_stick_scroll() {
+    let mut p = Pads::new(Fake {
+        pad: Some(Sample {
+            device: 1,
+            ..Default::default()
+        }),
+        earlier: Some(artemis_input::Pad {
+            buttons: [Button::Rt].into(),
+            left: [0., 1.],
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let opts = FrameOptions::default();
+    p.sample();
+    touch(&mut p, &[finger(1, 600, 200)]);
+    submit_at(&mut p, &opts, 10);
+    p.sample();
+    touch(&mut p, &[finger(1, 600, 200)]);
+    let (sent, _) = submit_at(&mut p, &opts, 200);
+    assert_eq!(sent, [mouse(1, true), mouse(1, false)]);
+    assert!(submit_at(&mut p, &opts, 201).0.is_empty());
 }
 
 #[test]

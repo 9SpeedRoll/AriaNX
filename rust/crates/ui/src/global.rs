@@ -136,6 +136,20 @@ impl<'a> SettingsPage<'a> {
             &[Sops, TerminateApp],
         );
         screen.section(None).push(Row::new(
+            PairingName,
+            Frontend("Pairing name"),
+            Control::Text {
+                current: g.pairing_name.clone(),
+                limit: 32,
+                hint: Some(Frontend("Automatic if unset. Shown when you pair.")),
+            },
+        ));
+        screen.section(None).push(Row::toggle(
+            ShowWebConfig,
+            "settings/show_host_web_config",
+            g.show_host_web_config,
+        ));
+        screen.section(None).push(Row::new(
             ShowDeveloperOptions,
             Frontend("Developer Options"),
             Control::Toggle(g.show_developer_options),
@@ -433,17 +447,6 @@ impl<'a> SettingsPage<'a> {
                 g.overlay_buttons.clone(),
             ),
             system(OverlaySystem, g.overlay_system_button),
-            Row::choice(
-                DebugCorner,
-                "settings/debug_stats_corner",
-                g.debug_stats_corner as usize,
-                [
-                    K("settings/corner_top_left"),
-                    K("settings/corner_top_right"),
-                    K("settings/corner_bottom_left"),
-                    K("settings/corner_bottom_right"),
-                ],
-            ),
             Row::toggle(
                 DisableSwipe,
                 "settings/disable_overlay_swipe",
@@ -473,14 +476,29 @@ impl<'a> SettingsPage<'a> {
     fn developer(&self) -> Screen {
         let mut screen = Screen::new(L(self.page.title()));
         let g = &self.settings.global;
-        screen.section(Some(L("Developer Options"))).extend([
-            Row::toggle(
-                ShowWebConfig,
-                "settings/show_host_web_config",
-                g.show_host_web_config,
-            ),
+        let options = screen.section(Some(L("Developer Options")));
+        options.extend([
             Row::toggle(DebugView, "settings/debugging_view", g.write_log),
+            Row::choice(
+                DebugCorner,
+                "settings/debug_stats_corner",
+                g.debug_stats_corner as usize,
+                [
+                    K("settings/corner_top_left"),
+                    K("settings/corner_top_right"),
+                    K("settings/corner_bottom_left"),
+                    K("settings/corner_bottom_right"),
+                ],
+            ),
         ]);
+        #[cfg(feature = "switch-stream-startup")]
+        if !self.caps.desktop {
+            options.push(Row::new(
+                AnimateStreamStartup,
+                L("Animate stream startup"),
+                Control::Toggle(g.animate_stream_startup),
+            ));
+        }
         #[cfg(feature = "switch-usb-probe")]
         screen.section(Some(L("USB"))).push(
             Row::action(UsbProbe, L("Test USB display link"))
@@ -537,6 +555,13 @@ impl<'a> SettingsPage<'a> {
                 g.app_locale = APP_LOCALES[i].0.into();
                 return Ok(Effect::Restart);
             }
+            (PairingName, Text(name)) => {
+                let name = name.trim();
+                if name.is_empty() || name.contains(char::is_control) {
+                    return Err(Error::Invalid);
+                }
+                g.pairing_name = name.to_owned();
+            }
             (Theme, Select(i)) => g.theme = THEMES[i].0,
             (ShowDeveloperOptions, Toggle(v)) => g.show_developer_options = v,
             (ShowFps, Toggle(v)) => self.settings.show_fps = v,
@@ -580,6 +605,8 @@ impl<'a> SettingsPage<'a> {
             (DisableSwipe, Toggle(v)) => g.disable_overlay_swipe = v,
             (ShowWebConfig, Toggle(v)) => g.show_host_web_config = v,
             (ShowPerformance, Toggle(v)) => g.show_performance_tab = v,
+            #[cfg(feature = "switch-stream-startup")]
+            (AnimateStreamStartup, Toggle(v)) => g.animate_stream_startup = v,
             (RecordLogs, Toggle(v)) => g.record_diag_logs = v,
             (DebugView, Toggle(v)) => {
                 g.write_log = v;

@@ -2,7 +2,14 @@
 pub mod about;
 pub mod address;
 pub mod art;
-#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+#[cfg(any(
+    test,
+    all(
+        target_os = "horizon",
+        feature = "switch-media",
+        feature = "switch-private-tests"
+    )
+))]
 mod combinations;
 #[cfg(feature = "native-stream")]
 pub mod connection;
@@ -42,6 +49,8 @@ pub mod pair;
 mod phase;
 pub mod playing_input;
 pub mod preferences;
+#[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+mod presentation_delay;
 #[cfg(all(target_os = "horizon", feature = "switch-media"))]
 mod raw_mouse;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]

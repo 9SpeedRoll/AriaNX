@@ -494,9 +494,7 @@ mod tests {
                 .args
                 .ends_with("--appid=7 --appname=Game&#160;&&#160;Café&#160;日本"));
             assert!(target.url.contains("Game%20%26%20Caf%C3%A9"));
-            let line = target
-                .switch_target("/switch/AriaNX/AriaNX.nro")
-                .unwrap();
+            let line = target.switch_target("/switch/AriaNX/AriaNX.nro").unwrap();
             assert_eq!(line, format!("{RUST_NRO} {}", target.args));
             assert_eq!(target.switch_target(RUST_NRO).unwrap(), line);
             // argvSetup splits this exact unquoted libnx format on spaces.

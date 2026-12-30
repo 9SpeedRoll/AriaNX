@@ -128,6 +128,7 @@ impl Browser {
                 Row::Identities => "Import identity".into(),
                 Row::Address(i) => self.address_label(model, *i),
                 Row::Endpoint(_, title) => (*title).into(),
+                #[cfg(feature = "switch-private-tests")]
                 Row::CombinationTest => "Combination Test".into(),
                 Row::CheckHost => "Check host".into(),
                 Row::Pair => "Pair again".into(),

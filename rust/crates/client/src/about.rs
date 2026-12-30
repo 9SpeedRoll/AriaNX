@@ -139,7 +139,7 @@ impl About {
             ("Nonary", "Vibepollo"),
             (
                 "RamazanKara",
-                "Nightjar / Rubylight (contributors, GPL-3.0-only) · Phase lock & connection test",
+                "Nightjar / Rubylight · Phase lock, HUD timing & connection test",
             ),
         ]
         .map(|(name, project)| Row {

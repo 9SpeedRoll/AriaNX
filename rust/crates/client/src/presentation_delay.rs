@@ -1,0 +1,696 @@
+//! Recover sustained display latency without sleeping, dropping compressed
+//! video or forcing a GPU wait. Only retired timestamp pairs inform a skip.
+//! The caller supplies fresh presentations and interrupts on a mode change,
+//! generation change, fallback, or another controller's intervention.
+
+const SAMPLES: usize = 12;
+const MAX_AGE_US: u64 = 2_000_000;
+const RECHECK_US: u64 = 10_000_000;
+const EXPIRE_US: u64 = 16_000_000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Stats {
+    pub detected: bool,
+    pub skipped: u8,
+    pub baseline_us: Option<u64>,
+    pub recent_us: Option<u64>,
+    pub reason: &'static str,
+}
+
+impl Stats {
+    fn initial(period: u64) -> Self {
+        Self {
+            reason: if period == 0 {
+                "unmatched_rate"
+            } else {
+                "observing"
+            },
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Return {
+    frame: i32,
+    at: u64,
+    assembly: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sample {
+    at: u64,
+    wait: u64,
+    age: u64,
+}
+
+// CPU ticks run at 19.2 MHz and deko3d timestamps at 614.4 MHz. Match
+// controls/drain/probe.rs, including the 200 us calibration bracket limit.
+#[derive(Clone, Copy)]
+pub(crate) struct Calibration {
+    cpu: i64,
+    offset: i128,
+}
+
+impl Calibration {
+    pub(crate) fn read(r: &[i64; 20]) -> Option<Self> {
+        if r[16] <= 0 || r[17] <= 0 || r[18] < r[16] || r[18] - r[16] > 3840 {
+            return None;
+        }
+        Some(Self {
+            cpu: r[16],
+            offset: (i128::from(r[16]) + i128::from(r[18])) * 16 - i128::from(r[17]),
+        })
+    }
+
+    pub(crate) fn wait_us(self, r: &[i64; 20]) -> Option<u32> {
+        if r[8] <= 0
+            || self.cpu.abs_diff(r[8]) > 38_400_000
+            || r[11] < r[8]
+            || r[13] < r[11]
+            || r[14] <= 0
+            || r[15] <= r[14]
+        {
+            return None;
+        }
+        let wait = i128::from(r[14]) + self.offset - i128::from(r[8]) * 32;
+        let end = i128::from(r[15]) + self.offset;
+        if !(0..=61_440_000).contains(&wait) || (end - i128::from(r[13]) * 32) * 10 > 101 * 6144 {
+            return None;
+        }
+        Some((wait * 10 / 6144) as u32)
+    }
+
+    fn sample(self, r: &[i64; 20], shown: Return) -> Option<Sample> {
+        let wait = u64::from(self.wait_us(r)?);
+        let end = i128::from(r[15]) + self.offset;
+        // Align native Present return to the matching owner's return. GPU
+        // completion can be earlier, so keep this delta signed.
+        let delta = (end - i128::from(r[11]) * 32) * 10 / 6144;
+        let age = i128::from(shown.at - shown.assembly) + delta;
+        Some(Sample {
+            at: shown.at,
+            wait,
+            age: age.try_into().ok()?,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Rotation {
+    last: Option<(i32, i64)>,
+    previous: Option<i64>,
+    count: u32,
+    marks: [Sample; SAMPLES],
+    next: usize,
+    len: usize,
+}
+
+impl Rotation {
+    fn image(&mut self, frame: i32, image: i64) {
+        if let Some((id, last)) = self.last {
+            if frame > id && last != image {
+                if self.previous.is_none_or(|other| other == image) {
+                    self.count = self.count.saturating_add(1);
+                } else {
+                    // Start a new alternating pair on any third image.
+                    self.count = 2;
+                    self.len = 0;
+                }
+                self.previous = Some(last);
+            } else {
+                self.count = 1;
+                self.previous = None;
+                self.len = 0;
+            }
+        } else {
+            self.count = 1;
+        }
+        self.last = Some((frame, image));
+    }
+
+    fn push(&mut self, sample: Sample) {
+        self.marks[self.next] = sample;
+        self.next = (self.next + 1) % SAMPLES;
+        self.len = (self.len + 1).min(SAMPLES);
+    }
+
+    fn recent(&self, frames: u32, now: u64) -> bool {
+        self.count >= frames
+            && self.len == SAMPLES
+            && now.wrapping_sub(self.marks[self.next].at) <= MAX_AGE_US
+            && now.wrapping_sub(self.marks[(self.next + SAMPLES - 1) % SAMPLES].at) <= 250_000
+    }
+
+    fn elevated(&self, threshold: u64) -> bool {
+        self.marks.iter().filter(|s| s.wait >= threshold).count() >= 10
+    }
+
+    fn median_age(&self) -> u64 {
+        let mut ages = self.marks.map(|s| s.age);
+        ages.sort_unstable();
+        ages[5].midpoint(ages[6])
+    }
+}
+
+enum Phase {
+    Observing,
+    Verify(u64),
+    Done,
+}
+
+// Fixed-size renderer history. Only the benchmark writer serializes it.
+#[derive(Clone, Copy, Default, serde::Serialize)]
+pub(crate) struct Evidence {
+    opened_at_frame: Option<i32>,
+    detected_frame: Option<i32>,
+    first_skip: Option<(i32, u64)>,
+    first_early_candidate: Option<(i32, u64, u64, u32)>,
+    last_early_candidate: Option<(i32, u64, u64, u32)>,
+    first_full_streak: Option<(i32, u64, u64, u32)>,
+    verification: Option<(i32, u64, u64, u32)>,
+    cooldown_blocks: u32,
+    redraw_blocks: u32,
+    interrupted_after_frame: Option<i32>,
+    #[cfg(any(test, feature = "switch-display-sweep"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reservation_trial: Option<ReserveReport>,
+}
+
+pub(crate) struct PresentationDelay {
+    pub(crate) evidence: Evidence,
+    period: u64,
+    frames: u32,
+    phase: Phase,
+    stats: Stats,
+    rotation: Rotation,
+    calibration: Option<Calibration>,
+    // Two command slots may still own pictures when the owner records a
+    // return. Never join by position alone. The native trace FIFO holds 8.
+    returns: [Option<Return>; 16],
+    last: Option<(i32, u64, u64)>,
+    steady: u32,
+}
+
+impl PresentationDelay {
+    pub(crate) fn new(fps: i32, refresh_x100: i32) -> Self {
+        let refresh = refresh_x100.max(1) as u64;
+        let matched =
+            fps > 0 && refresh_x100 > 0 && (fps as u64 * 100).abs_diff(refresh) * 500 <= refresh;
+        let period = if matched {
+            (100_000_000 + refresh / 2) / refresh
+        } else {
+            0
+        };
+        Self {
+            period,
+            frames: fps.max(1) as u32,
+            phase: Phase::Observing,
+            stats: Stats::initial(period),
+            evidence: Evidence::default(),
+            rotation: Rotation::default(),
+            calibration: None,
+            returns: [None; 16],
+            last: None,
+            steady: 0,
+        }
+    }
+
+    pub(crate) fn stats(&self) -> Stats {
+        self.stats
+    }
+
+    pub(crate) fn tracking(&self) -> bool {
+        self.period != 0 && !matches!(self.phase, Phase::Done)
+    }
+
+    // The trace keeps its first detection even if a natural gap clears it.
+    // Only a current episode owns the submission decision.
+    pub(crate) fn suppress_redraw(&self) -> bool {
+        match self.phase {
+            Phase::Observing => {
+                self.stats.detected
+                    && self.last.is_some_and(|(_, _, at)| {
+                        self.rotation.recent(self.frames, at)
+                            && self.rotation.elevated(self.period * 3 / 2)
+                    })
+            }
+            Phase::Verify(_) => true,
+            Phase::Done => false,
+        }
+    }
+
+    pub(crate) fn renderer_opened(&mut self) {
+        self.clear_window();
+        self.calibration = None;
+        self.phase = Phase::Observing;
+        self.stats = Stats::initial(self.period);
+        self.evidence = Evidence::default();
+    }
+
+    fn clear_window(&mut self) {
+        self.rotation = Rotation::default();
+        self.returns.fill(None);
+        self.last = None;
+        self.steady = 0;
+    }
+
+    fn finish(&mut self, reason: &'static str) {
+        self.stats.reason = reason;
+        self.phase = Phase::Done;
+    }
+
+    pub(crate) fn interrupt(&mut self) {
+        if matches!(self.phase, Phase::Verify(_)) {
+            self.evidence.interrupted_after_frame = self.last.map(|x| x.0);
+            self.finish("interrupted");
+        }
+        if self.last.is_some() {
+            self.clear_window();
+        }
+        self.calibration = None;
+    }
+
+    fn timely(&self, gap: u64) -> bool {
+        (self.period / 2..=self.period * 3 / 2).contains(&gap)
+    }
+
+    pub(crate) fn submitted(
+        &mut self,
+        frame: i32,
+        selected_us: u64,
+        presented_us: u64,
+        assembly_us: u64,
+    ) {
+        if !self.tracking() {
+            return;
+        }
+        if frame < 0 || assembly_us == 0 || assembly_us > selected_us || selected_us > presented_us
+        {
+            self.interrupt();
+            return;
+        }
+        self.evidence.opened_at_frame.get_or_insert(frame);
+        let follows = self.last.is_some_and(|(id, _, at)| {
+            id.checked_add(1) == Some(frame) && selected_us >= at && self.timely(presented_us - at)
+        });
+        self.steady = if follows {
+            self.steady.saturating_add(1)
+        } else {
+            1
+        };
+        self.last = Some((frame, selected_us, presented_us));
+        self.returns[frame as usize % 16] = Some(Return {
+            frame,
+            at: presented_us,
+            assembly: assembly_us,
+        });
+    }
+
+    pub(crate) fn retired(&mut self, r: &[i64; 20]) {
+        if !self.tracking() {
+            return;
+        }
+        if r[16] != 0 {
+            self.calibration = Calibration::read(r);
+        }
+        let Ok(frame) = i32::try_from(r[1]) else {
+            self.rotation = Rotation::default();
+            return;
+        };
+        if r[2] != 1 || r[19] != 0 || !(0..3).contains(&r[4]) || frame < 0 {
+            self.rotation = Rotation::default();
+            return;
+        }
+        let Some(shown) = self.returns[frame as usize % 16].filter(|s| s.frame == frame) else {
+            self.rotation = Rotation::default();
+            return;
+        };
+        self.rotation.image(frame, r[4]);
+        if r[14] == 0 && r[15] == 0 {
+            return;
+        }
+        let Some(sample) = self.calibration.and_then(|c| c.sample(r, shown)) else {
+            self.rotation.len = 0;
+            return;
+        };
+        self.rotation.push(sample);
+        if !self.stats.detected
+            && self.rotation.recent(self.frames, shown.at)
+            && self.rotation.elevated(self.period * 3 / 2)
+        {
+            self.evidence.detected_frame = Some(frame);
+            self.stats.detected = true;
+            self.stats.reason = "two_image_delay";
+        }
+    }
+
+    pub(crate) fn blocked(&mut self, cooling: bool) {
+        let count = if cooling {
+            &mut self.evidence.cooldown_blocks
+        } else {
+            &mut self.evidence.redraw_blocks
+        };
+        *count = count.saturating_add(1);
+    }
+
+    // Observe a half-second cadence gate during verification. Never act on it.
+    fn shadow(&mut self, frame: i32, selected_us: u64) {
+        if self.steady < self.frames.div_ceil(2)
+            || !self.rotation.recent(self.frames, selected_us)
+            || !self.last.is_some_and(|(id, selected, at)| {
+                id.checked_add(1) == Some(frame)
+                    && self.timely(selected_us.wrapping_sub(selected))
+                    && self.timely(selected_us.wrapping_sub(at))
+            })
+        {
+            return;
+        }
+        let age = self.rotation.median_age();
+        let row = (frame, selected_us, age, self.steady);
+        if self.steady >= self.frames {
+            self.evidence.first_full_streak.get_or_insert(row);
+        }
+        if self
+            .stats
+            .baseline_us
+            .unwrap_or_default()
+            .saturating_sub(age)
+            >= self.period / 2
+            && self.rotation.elevated(self.period * 2 / 3)
+        {
+            self.evidence.first_early_candidate.get_or_insert(row);
+            self.evidence.last_early_candidate = Some(row);
+        }
+    }
+
+    /// Consume at most one selected picture now. Never defer a scheduled
+    /// skip across a hitch, renderer reset, stale calibration or fallback.
+    pub(crate) fn should_skip(&mut self, frame: i32, selected_us: u64) -> bool {
+        if self.period == 0 || !self.stats.detected {
+            return false;
+        }
+        match self.phase {
+            Phase::Done => return false,
+            Phase::Verify(first) => {
+                let since = selected_us.wrapping_sub(first);
+                if since > EXPIRE_US {
+                    self.finish("expired");
+                    return false;
+                }
+                if since < RECHECK_US {
+                    self.shadow(frame, selected_us);
+                    return false;
+                }
+            }
+            Phase::Observing => {}
+        }
+        if self.steady < self.frames
+            || !self.rotation.recent(self.frames, selected_us)
+            || !self.last.is_some_and(|(id, selected, at)| {
+                id.checked_add(1) == Some(frame)
+                    && self.timely(selected_us.wrapping_sub(selected))
+                    && self.timely(selected_us.wrapping_sub(at))
+            })
+        {
+            return false;
+        }
+        if let Some(before) = self.stats.baseline_us {
+            // A shorter GPU wait can just have moved time to a CPU fence.
+            // Require a real age improvement and independent residual lag.
+            let after = self.rotation.median_age();
+            self.evidence.verification = Some((frame, selected_us, after, self.steady));
+            self.stats.recent_us = Some(after);
+            if before.saturating_sub(after) < self.period / 2 {
+                self.finish("insufficient_gain");
+                return false;
+            }
+            if !self.rotation.elevated(self.period * 2 / 3) {
+                self.finish("no_sustained_delay");
+                return false;
+            }
+            self.finish("second_drain");
+        } else {
+            if !self.rotation.elevated(self.period * 3 / 2) {
+                return false;
+            }
+            self.stats.baseline_us = Some(self.rotation.median_age());
+            self.evidence.first_skip = Some((frame, selected_us));
+            self.phase = Phase::Verify(selected_us);
+            self.stats.reason = "first_drain";
+        }
+        self.stats.skipped += 1;
+        self.clear_window();
+        true
+    }
+}
+
+#[cfg(any(test, feature = "switch-display-sweep"))]
+mod reservation;
+#[cfg(all(target_os = "horizon", feature = "switch-display-sweep"))]
+pub(crate) use reservation::ReturnTrial;
+#[cfg(any(test, feature = "switch-display-sweep"))]
+pub(crate) use reservation::{ReserveReport, ReserveTrial};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(i: i32, at: u64, image: i64, wait_us: u64) -> [i64; 20] {
+        let mut r = [0; 20];
+        let submit = (at * 192 / 10) as i64;
+        r[1] = i64::from(i);
+        r[2] = 1;
+        r[4] = image;
+        r[8] = submit;
+        r[11] = submit + 19_200;
+        r[13] = submit + 1_920_000;
+        r[14] = submit * 32 + (wait_us * 6144 / 10) as i64;
+        r[15] = r[14] + 614_400;
+        r[16] = r[13];
+        r[17] = r[16] * 32;
+        r[18] = r[16];
+        r
+    }
+
+    fn send(d: &mut PresentationDelay, i: i32, wait_us: u64, age_at_present: u64) {
+        let t = 1_000_000 + d.period.max(1) * i as u64;
+        d.submitted(i, t, t + 1000, t + 1000 - age_at_present);
+        let mut r = row(i, t, 1 + i64::from(i % 2), wait_us);
+        if i % (d.frames / 10).max(1) as i32 != 0 {
+            r[14..16].fill(0);
+        }
+        d.retired(&r);
+    }
+
+    fn severe() -> PresentationDelay {
+        let mut d = PresentationDelay::new(60, 6000);
+        for i in 0..=78 {
+            send(&mut d, i, 32_000, 15_000);
+        }
+        assert!(d.stats().detected && d.suppress_redraw());
+        d
+    }
+
+    fn skip(d: &mut PresentationDelay, frame: i32) -> bool {
+        d.should_skip(frame, 1_000_000 + frame as u64 * d.period)
+    }
+
+    #[test]
+    fn early_gain_then_relapse_is_observed_without_an_extra_skip() {
+        let mut d = severe();
+        assert!(skip(&mut d, 79));
+        for i in 80..679 {
+            assert!(!skip(&mut d, i));
+            send(&mut d, i, if i < 300 { 17_000 } else { 32_000 }, 15_000);
+        }
+        assert!(!skip(&mut d, 679));
+        assert_eq!(d.stats().reason, "insufficient_gain");
+        assert_eq!(d.stats().skipped, 1);
+        assert_eq!(d.evidence.first_early_candidate.unwrap().2, 32_000);
+        assert!(d.evidence.last_early_candidate.unwrap().0 < 400);
+        assert_eq!(d.evidence.verification.unwrap().0, 679);
+        d.renderer_opened();
+        assert!(d.evidence.first_skip.is_none() && d.evidence.verification.is_none());
+    }
+
+    #[test]
+    fn gain_is_measured_across_the_whole_pipeline() {
+        for (residual, age, expected) in [
+            (22_000, 7_000, "second_drain"),
+            (22_000, 24_000, "insufficient_gain"),
+            (32_000, 15_000, "insufficient_gain"),
+            (5_000, 7_000, "no_sustained_delay"),
+        ] {
+            let mut d = severe();
+            assert!(skip(&mut d, 79));
+            assert_eq!(d.stats().baseline_us, Some(47_000));
+            for i in 80..679 {
+                assert!(!skip(&mut d, i));
+                send(&mut d, i, residual, age);
+            }
+            assert_eq!(skip(&mut d, 679), expected == "second_drain");
+            assert_eq!(d.stats().reason, expected);
+            assert!(!d.tracking() && !d.suppress_redraw());
+            assert_eq!(d.stats().recent_us, Some(residual + age));
+            for i in 680..2000 {
+                send(&mut d, i, 32_000, 15_000);
+                assert!(!skip(&mut d, i));
+            }
+        }
+    }
+
+    #[test]
+    fn dashboard_uses_only_fresh_marks_and_expires_them() {
+        let mut hud = crate::hud::Hud::default();
+        let mut r = row(4, 1_000_000, 1, 31_900);
+        hud.gpu_row(&r);
+        assert_eq!(hud.gpu_wait_us, Some(31_900));
+        r[2] = 2;
+        r[14] += 6144;
+        hud.gpu_row(&r);
+        assert_eq!(hud.gpu_wait_us, Some(31_900));
+        hud.gpu_wait_us = None;
+        let mut later = row(5, 1_250_000, 0, 340);
+        later[16..19].fill(0);
+        hud.gpu_row(&later);
+        assert_eq!(hud.gpu_wait_us, Some(340));
+        hud.gpu_wait_us = None;
+        let mut stale = row(6, 4_000_000, 1, 12_000);
+        stale[16..19].fill(0);
+        hud.gpu_row(&stale);
+        assert_eq!(hud.gpu_wait_us, None);
+        hud.reset_gpu_reading();
+        hud.gpu_row(&later);
+        assert_eq!(hud.gpu_wait_us, None);
+    }
+
+    #[test]
+    fn past_detection_does_not_block_other_recovery() {
+        let mut d = severe();
+        for i in 79..=100 {
+            send(&mut d, i, 1_000, 8_000);
+        }
+        assert!(d.stats().detected && d.tracking() && !d.suppress_redraw());
+        assert!(!skip(&mut d, 101));
+        let mut d = severe();
+        d.interrupt();
+        assert!(d.stats().detected && d.tracking() && !d.suppress_redraw());
+    }
+
+    #[test]
+    fn expired_interrupted_or_stale_evidence_cannot_trigger() {
+        let mut d = severe();
+        assert!(!skip(&mut d, 90));
+        assert!(!d.should_skip(79, 1_000_000 + 78 * d.period + 1000));
+        assert!(!d.should_skip(79, 1_000_000 + 85 * d.period));
+        assert!(skip(&mut d, 79));
+        d.interrupt();
+        assert_eq!(d.stats().reason, "interrupted");
+        assert!(!d.tracking() && !d.suppress_redraw());
+        assert_eq!(d.stats().skipped, 1);
+        d.renderer_opened();
+        assert!(!d.stats().detected && !d.suppress_redraw());
+        let mut d = severe();
+        assert!(skip(&mut d, 79));
+        assert!(!skip(&mut d, 1100));
+        assert_eq!(d.stats().reason, "expired");
+        let mut d = severe();
+        for i in 79..100 {
+            let t = 1_000_000 + d.period * i as u64;
+            d.submitted(i, t, t + 1000, t - 7000);
+        }
+        assert!(!skip(&mut d, 100));
+    }
+
+    #[test]
+    fn gaps_bad_marks_and_redraws_invalidate_the_opportunity() {
+        let mut d = severe();
+        send(&mut d, 80, 32_000, 15_000);
+        assert!(!skip(&mut d, 81));
+        for (index, value) in [
+            (1, 32),
+            (2, 8),
+            (4, 7),
+            (13, 0),
+            (14, i64::MAX),
+            (16, 1),
+            (18, i64::MAX),
+            (19, 1),
+        ] {
+            let mut d = severe();
+            let at = 1_000_000 + 79 * d.period;
+            let mut r = row(79, at, 2, 32_000);
+            r[index] = value;
+            d.submitted(79, at, at + 1000, at - 7500);
+            d.retired(&r);
+            assert!(!skip(&mut d, 80), "{index}");
+        }
+    }
+
+    #[test]
+    fn source_refresh_and_gpu_time_must_agree() {
+        for (fps, hz, wait, eligible) in [
+            (60, 6000, 11_000, false),
+            (60, 5994, 32_000, true),
+            (30, 6000, 55_000, false),
+            (30, 3000, 32_000, false),
+            (30, 3000, 55_000, true),
+            (0, 0, 32_000, false),
+        ] {
+            let mut d = PresentationDelay::new(fps, hz);
+            for i in 0..=78 {
+                send(&mut d, i, wait, 25_000);
+            }
+            assert_eq!(skip(&mut d, 79), eligible, "{hz}/{fps}/{wait}");
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires the 42 local Alpha 28 Test 9 Switch traces"]
+    fn test9_hardware_first_omission() {
+        use std::{fs, path::Path};
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../dist/a28t9/ftp122");
+        let mut count = 0;
+        let mut eligible = Vec::new();
+        for file in fs::read_dir(dir).unwrap() {
+            let file = file.unwrap();
+            let name = file.file_name().into_string().unwrap();
+            if !name.starts_with("display_sweep_") || !name.ends_with(".json") {
+                continue;
+            }
+            let mut data: serde_json::Value =
+                serde_json::from_slice(&fs::read(file.path()).unwrap()).unwrap();
+            assert_eq!(data["version"], "2.0.0-alpha.28.test.9");
+            let run = &mut data["runs"][0];
+            let shown: Vec<[i64; 9]> = serde_json::from_value(run["presented"].take()).unwrap();
+            let gpu: Vec<[i64; 20]> = serde_json::from_value(run["drain"]["gpu"].take()).unwrap();
+            let mut d = PresentationDelay::new(60, 6000);
+            d.renderer_opened();
+            let mut rows = gpu.iter().peekable();
+            for p in shown {
+                // Approximate the two command slots. A replay cannot tell us
+                // how the next frames would behave after an actual omission.
+                while rows.peek().is_some_and(|r| r[1] < p[0] - 1) {
+                    d.retired(rows.next().unwrap());
+                }
+                if d.should_skip(p[0] as i32, p[3] as u64) {
+                    let mut parts = name.split('_').skip(2);
+                    eligible.push((
+                        parts.next().unwrap().parse::<u64>().unwrap(),
+                        parts.next().unwrap().parse::<u8>().unwrap(),
+                    ));
+                    break;
+                }
+                d.submitted(p[0] as i32, p[3] as u64, p[4] as u64, p[1] as u64);
+            }
+            count += 1;
+        }
+        assert_eq!(count, 42);
+        eligible.sort_unstable();
+        let mut expected = Vec::new();
+        expected.extend([6, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20].map(|i| (1798532529574, i)));
+        expected.extend([3, 8, 10, 11, 15, 17].map(|i| (1798533367807, i)));
+        assert_eq!(eligible, expected);
+    }
+}

@@ -71,13 +71,15 @@ impl Forgotten {
             return Err("Client identity changed".into());
         }
         let tls = |der: &[u8]| Desktop::paired(identity.cert_pem(), identity.key_pem(), der);
-        let pin = endpoint.pair_checked(
+        let pin = endpoint.pair_with_probe(
             &plain,
             &identity,
             code,
             cancel.clone(),
             Some(tls(&self.old_pin)?),
             tls,
+            None,
+            &target.pairing_name,
         )?;
         // Verify the new leaf and the server's paired state over this exact
         // route before offering any local change to the main thread.

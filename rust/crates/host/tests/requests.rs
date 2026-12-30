@@ -69,10 +69,10 @@ fn pairing_round_trips_require_acknowledgements_and_valid_hex() {
         (ClientPairingSecret(&[0x0a]), "clientpairingsecret=0A", ""),
         (PairChallenge, "phrase=pairchallenge", ""),
     ] {
-        let req = Request::pair(step);
+        let req = Request::pair(step, "AriaNX & +#é");
         assert_eq!(
             req.path,
-            format!("/pair?uniqueid=0123456789ABCDEF&devicename=roth&updateState=1&{suffix}")
+            format!("/pair?uniqueid=0123456789ABCDEF&devicename=AriaNX%20%26%20%2B%23%C3%A9&updateState=1&{suffix}")
         );
         assert_eq!(req.https, matches!(step, PairChallenge));
         assert!(!format!("{req:?}").contains(suffix));

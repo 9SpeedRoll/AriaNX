@@ -61,6 +61,27 @@ fn display_queue_recovery_defaults_on_and_retains_saved_choice_outside_profiles(
 }
 
 #[test]
+fn startup_animation_defaults_on_and_persists_outside_profiles() {
+    const KEY: &str = "rust_animate_stream_startup";
+    let dir = std::env::temp_dir().join(format!("artemis-startup-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("settings.json");
+    fs::write(&path, r#"{"settings":{}}"#).unwrap();
+    let mut settings = Settings::load(&dir).unwrap();
+    assert!(settings.global.animate_stream_startup);
+    for enabled in [false, true] {
+        settings.global.animate_stream_startup = enabled;
+        settings.save(&dir).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["settings"][KEY], enabled);
+        settings = Settings::load(&dir).unwrap();
+        assert_eq!(settings.global.animate_stream_startup, enabled);
+        assert!(settings.snapshot().to_json().get(KEY).is_none());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn switch_phase_lock_defaults_off_and_round_trips_outside_profiles() {
     let dir = std::env::temp_dir().join(format!("artemis-phase-lock-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();

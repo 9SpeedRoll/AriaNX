@@ -119,11 +119,14 @@ mod live {
         found && info.path == 4
     }
 
+    #[cfg(feature = "switch-private-tests")]
     static MATCHED: AtomicBool = AtomicBool::new(false);
+    #[cfg(feature = "switch-private-tests")]
     pub(crate) fn matched() -> bool {
         MATCHED.load(Ordering::Acquire)
     }
     // Called on the authenticated app-list worker, never on the UI thread.
+    #[cfg(feature = "switch-private-tests")]
     pub(crate) fn matches_peer(address: &str) -> bool {
         let Ok(ip) = address.parse::<Ipv4Addr>() else {
             return false;
@@ -136,6 +139,7 @@ mod live {
     pub(crate) struct BufferMode;
     impl BufferMode {
         pub(crate) fn start(enabled: bool, external: bool) -> Self {
+            #[cfg(feature = "switch-private-tests")]
             MATCHED.store(external, Ordering::Release);
             unsafe { artemis_set_adaptive_buffer(adaptive(enabled, external)) };
             Self
@@ -143,6 +147,7 @@ mod live {
     }
     impl Drop for BufferMode {
         fn drop(&mut self) {
+            #[cfg(feature = "switch-private-tests")]
             MATCHED.store(false, Ordering::Release);
             unsafe { artemis_set_adaptive_buffer(false) };
         }

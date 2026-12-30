@@ -36,6 +36,8 @@ typedef struct {
     unsigned images;
     unsigned last;
     bool overlap_unavailable;
+    bool deferred_wait;
+    unsigned image_fence;
     Submission slots[2], *work;
     struct { uint64_t acquire_ns, fence_ns; } timings;
     GpuTrace trace;
@@ -44,7 +46,7 @@ typedef struct {
 static _Atomic unsigned gpu_wait;
 static bool error, fail_after, timeout, fail_slot;
 static int image;
-static unsigned ticks, acquisitions, waits, allocated, released, collected;
+static unsigned ticks, acquisitions, waits, allocated, released, collected, image_waits;
 static uint64_t armGetSystemTick(void) { return ++ticks; }
 static uint64_t armTicksToNs(uint64_t t) { return t; }
 static bool dkQueueIsInErrorState(int q) { (void)q; return error; }
@@ -53,6 +55,15 @@ static int dkQueueAcquireImage(int q, int chain) {
     assert(atomic_load(&gpu_wait) == 2 && !codec_locked);
     ++acquisitions;
     return image;
+}
+static void dkSwapchainAcquireImage(int chain, int *slot, unsigned *fence) {
+    *slot = dkQueueAcquireImage(0, chain);
+    *fence = acquisitions;
+}
+static void dkQueueWaitFence(int q, unsigned *fence) {
+    (void)q;
+    assert(*fence == acquisitions && !codec_locked && !atomic_load(&gpu_wait));
+    ++image_waits;
 }
 static int dkFenceWait(uint8_t **reading, int64_t ns) {
     assert(ns == 1000000000LL && !codec_locked && atomic_load(&gpu_wait) == 1);
@@ -180,6 +191,48 @@ static void delayed_release(void) {
     assert(*v.slots[0].fence && !*retained->data);
     art_buffer_unref(&retained);
     assert(allocated == released + 2 && retire(&v) && allocated == released);
+}
+
+static void immediate_reservation(void) {
+    Video v = {.acquired = -1, .images = 3};
+    const unsigned before = acquisitions, completed = waits;
+    assert(ar_video_reserve_next_image(&v) == -1); // no successful Present
+    submit(&v, 0);
+    submit(&v, 1);
+    v.work = &v.slots[1];
+    assert(ar_video_reserve_next_image(&v) == -1); // double buffered
+    v.images = 3;
+    error = true;
+    assert(ar_video_reserve_next_image(&v) == -1 && acquisitions == before);
+    error = false;
+    image = -1;
+    assert(ar_video_reserve_next_image(&v) == -1 && !v.deferred_wait);
+    image = 2;
+    assert(ar_video_reserve_next_image(&v) == 2 && v.deferred_wait);
+    assert(!prepared_for_submission(&v) && waits == completed && !image_waits);
+    assert(v.slots[0].held && v.slots[1].held && !atomic_load(&gpu_wait));
+    assert(ar_video_reserve_next_image(&v) == -1 && acquisitions == before + 2);
+    const uint64_t acquired = v.trace.acquired_at;
+    timeout = true;
+    assert(!ar_video_prepare(&v, true, false) && !prepared_for_submission(&v));
+    assert(v.slots[0].held && v.slots[1].held && !image_waits);
+    // Simulate late retirement and one interrupted selection. The same
+    // image stays reserved through both preparations and waits exactly once.
+    timeout = false;
+    assert(ar_video_prepare(&v, true, false) && prepared_for_submission(&v));
+    assert(ar_video_prepare(&v, true, false) && !image_waits);
+    assert(!v.slots[0].held && v.slots[1].held && v.work == &v.slots[0]);
+    assert(acquisitions == before + 2 && v.trace.acquired_at == acquired && v.trace.reuses == 2);
+    wait_reserved_image(&v);
+    wait_reserved_image(&v);
+    assert(image_waits == 1 && !v.deferred_wait);
+    submit(&v, 0);
+    v.images = 3;
+    v.work = &v.slots[0];
+    assert(ar_video_reserve_next_image(&v) == 2 && !prepared_for_submission(&v));
+    // Disconnect before any draw. No extra wait is queued during retirement.
+    assert(retire(&v) && image_waits == 1 && allocated == released);
+    puts("early reservation, two pending slots, timeout, reuse and disconnect OK");
 }
 
 static void drain_trace(void) {
@@ -317,6 +370,7 @@ int main(void) {
     }
     assert(retire(&v) && allocated == released && released == collected);
     drain_trace();
+    immediate_reservation();
     printf("retired %u buffers exactly once\n", released);
     return 0;
 }

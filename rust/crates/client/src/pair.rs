@@ -165,6 +165,35 @@ fn same_host(before: &artemis_host::ServerInfo, after: &artemis_host::ServerInfo
         }
 }
 
+// Creating settings.json on first boot would disable legacy import. Keep the
+// random seed stable until the user saves settings or adds their first host.
+pub(crate) fn default_pairing_name(home: &std::path::Path) -> Result<String> {
+    use std::io::Read;
+    let path = home.join("pairing-name.seed");
+    let mut seed = [0; 8];
+    if let Ok(Some(mut file)) = artemis_settings::open_saved(&path) {
+        if file.read_exact(&mut seed).is_ok() {
+            return Ok(pairing_name(u64::from_le_bytes(seed)));
+        }
+    }
+    getrandom::fill(&mut seed).map_err(|_| "Cannot generate pairing name")?;
+    // A read-only card must still be able to open existing hosts.
+    if std::fs::create_dir_all(home).is_ok() {
+        let _ = artemis_settings::replace_file(&path, &seed);
+    }
+    Ok(pairing_name(u64::from_le_bytes(seed)))
+}
+
+fn pairing_name(mut seed: u64) -> String {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut name = String::from("AriaNX-");
+    for _ in 0..7 {
+        name.push(char::from(ALPHABET[(seed & 31) as usize]));
+        seed >>= 5;
+    }
+    name
+}
+
 impl Endpoint {
     pub fn pair<T: Transport>(
         &self,
@@ -186,7 +215,16 @@ impl Endpoint {
         previous: Option<T>,
         authenticated: impl FnOnce(&[u8]) -> Result<T>,
     ) -> Result<Vec<u8>> {
-        self.pair_with_probe(plain, identity, pin, cancel, previous, authenticated, None)
+        self.pair_with_probe(
+            plain,
+            identity,
+            pin,
+            cancel,
+            previous,
+            authenticated,
+            None,
+            "",
+        )
     }
 
     /// Only a fresh Add operation passes its immediately preceding discovery
@@ -201,11 +239,20 @@ impl Endpoint {
         previous: Option<T>,
         authenticated: impl FnOnce(&[u8]) -> Result<T>,
         probe: Option<artemis_host::ServerInfo>,
+        name: &str,
     ) -> Result<Vec<u8>> {
         cancel.claim()?;
         // Bind all five steps and failure cleanup to this exact identity. An
         // unauthenticated /unpair must never target the original Switch client.
         let id = crate::credentials::client_id(identity.cert_pem());
+        // Standalone callers without a settings library reuse their random identity.
+        let fallback;
+        let name = if name.is_empty() {
+            fallback = pairing_name(id);
+            &fallback
+        } else {
+            name
+        };
         let repair = previous.is_some();
         let mut started = false;
         let mut lost_reply = false;
@@ -232,7 +279,8 @@ impl Endpoint {
             let mut exchange = |step: PairStep<'_>| -> Result<Vec<u8>> {
                 cancel.check()?;
                 started = true;
-                let xml = self.text(&backend, None, Request::pair(step).with_client_id(id))?;
+                let xml =
+                    self.text(&backend, None, Request::pair(step, name).with_client_id(id))?;
                 cancel.check()?;
                 Ok(parse_pair(&xml, step)?)
             };
@@ -257,7 +305,7 @@ impl Endpoint {
             match self.text(
                 &Interruptible(&tls, &cancel),
                 Some(info.https_port),
-                Request::pair(PairStep::PairChallenge).with_client_id(id),
+                Request::pair(PairStep::PairChallenge, name).with_client_id(id),
             ) {
                 Ok(xml) => {
                     parse_pair(&xml, PairStep::PairChallenge)?;

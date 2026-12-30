@@ -9,6 +9,7 @@ use std::{
 extern "C" {
     fn artemis_pad_open() -> u32;
     fn artemis_pad_sample(out: *mut Raw, capacity: u32) -> u32;
+    fn artemis_pad_previous(device: u32, index: u32, out: *mut Raw) -> u32;
     fn artemis_pad_peripherals(out: *mut Peripherals);
     fn artemis_pad_previous_touch(index: u32, out: *mut TouchSnapshot) -> u32;
     fn artemis_pad_console_start() -> u32;
@@ -90,6 +91,12 @@ impl Backend for Libnx {
             *dest = source.into();
         }
         count.min(MAX_CONTROLLERS)
+    }
+    fn previous_pad(&self, device: u32, index: u32) -> Option<artemis_input::Pad> {
+        let mut raw = Raw::default();
+        // SAFETY: the exclusive sampler copies one Raw record and retains no pointer.
+        let found = unsafe { artemis_pad_previous(device, index, &mut raw) };
+        (found != 0).then(|| Sample::from(raw).pad)
     }
     fn rumble(&mut self, device: u32, motors: Motors) -> bool {
         let [low, high] = motors.main;

@@ -69,12 +69,24 @@ const u8 *ad_font(u32 type, u32 *size) {
     return cache[type].address;
 }
 
-void ad_present(const u8 *rgba, u32 width, u32 height) {
-    u32 stride;
-    u8 *dest = framebufferBegin(&fb, &stride);
+Result ad_present(const u8 *rgba, u32 width, u32 height) {
+    if (!fb.has_init || !fb.buf_linear)
+        return MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
+    // framebufferBegin aborts on dequeue failure, including on the first
+    // draw after video. Use its linear path directly and report the error.
+    // Dequeue records cur_slot for framebufferEnd and waits for the fence.
+    s32 slot;
+    Result rc = nwindowDequeueBuffer(fb.win, &slot, NULL);
+    if (R_FAILED(rc)) return rc;
+    // Never address a third video slot in the two-buffer browser. Close
+    // releases any outstanding slot through nwindowReleaseBuffers.
+    if ((u32)slot >= fb.num_fbs)
+        return MAKERESULT(Module_Libnx, LibnxError_BadGfxDequeueBuffer);
+    u8 *dest = fb.buf_linear;
     for (u32 y = 0; y < height; ++y)
-        memcpy(dest + y * stride, rgba + y * width * 4, width * 4);
+        memcpy(dest + y * fb.stride, rgba + y * width * 4, width * 4);
     framebufferEnd(&fb);
+    return 0;
 }
 
 int ad_touch(u32 *x, u32 *y, u32 *finger) {

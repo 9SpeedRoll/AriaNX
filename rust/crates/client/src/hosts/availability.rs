@@ -275,6 +275,7 @@ mod tests {
         host.add_endpoint("Custom", "10.0.0.2:51000");
         let mesh = Mesh::fake(artemis_remote::Manager::new(vec![]).unwrap());
         let mut target = Target {
+            pairing_name: String::new(),
             host: host.clone(),
             dir: PathBuf::new(),
             routes: mesh.routes(),

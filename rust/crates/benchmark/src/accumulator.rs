@@ -114,8 +114,10 @@ impl CadenceCounters {
     }
 
     pub fn rtp_fps(self) -> Option<f64> {
-        (self.rtp_ticks != 0 && self.rtp_intervals != 0)
-            .then(|| 90_000.0 * self.rtp_intervals as f64 / self.rtp_ticks as f64)
+        if self.rtp_ticks == 0 || self.rtp_intervals == 0 {
+            return None;
+        }
+        Some(90_000.0 * self.rtp_intervals as f64 / self.rtp_ticks as f64)
     }
 
     pub fn delta(self, first: Self) -> Self {

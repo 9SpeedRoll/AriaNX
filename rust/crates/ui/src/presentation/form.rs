@@ -592,7 +592,9 @@ impl Menu {
                 }
                 let edit = match f {
                     Field::NetBirdKey if text.chars().count() <= 120 => Edit::SetupKey(text),
-                    Field::NetBirdServer | Field::ProfileName => Edit::Text(text),
+                    Field::NetBirdServer | Field::ProfileName | Field::PairingName => {
+                        Edit::Text(text)
+                    }
                     Field::Bitrate => match text.trim().replace(',', ".").parse::<f64>() {
                         Ok(mbps) if mbps > 0. && mbps.is_finite() => {
                             Edit::Number((mbps * 1000.).round().min(f64::from(i32::MAX)) as i32)

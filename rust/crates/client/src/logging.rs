@@ -227,7 +227,8 @@ impl Logging {
     /// A worker creation failure should disable diagnostics only.
     pub fn open(library: &Library) -> io::Result<Self> {
         let logs = Arc::new(Diagnostics::new(library.home())?);
-        let enabled = library.settings.global.record_diag_logs;
+        let g = &library.settings.global;
+        let enabled = g.show_developer_options && g.record_diag_logs;
         logs.set_recording(enabled);
         let failed = Arc::new(AtomicBool::new(false));
         // A burst can enqueue just one Drain. UI actions share its FIFO so
@@ -254,7 +255,9 @@ impl Logging {
 
     /// Apply only committed preferences. Never log into a different library.
     pub fn sync(&mut self, library: &Library) {
-        self.enabled = self.home == library.home() && library.settings.global.record_diag_logs;
+        let g = &library.settings.global;
+        self.enabled =
+            self.home == library.home() && g.show_developer_options && g.record_diag_logs;
         self.logs.set_recording(self.enabled);
     }
 
