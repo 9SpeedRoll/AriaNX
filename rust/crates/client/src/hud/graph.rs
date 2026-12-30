@@ -347,21 +347,53 @@ mod tests {
     }
 
     #[test]
+    fn background_history_only_accepts_watchdog_samples() {
+        use crate::presentation_delay::{tests::row, PresentationDelay};
+        let mut hud = Hud::default();
+        let mut delay = PresentationDelay::new(60, 6000);
+        for n in 0..6 {
+            let at = 1_000_000 + n as u64 * 100_000;
+            show(&mut hud, n, at, [100, 3000, 3000, 300, 70]);
+            delay.submitted(n, at, at + 1000, at - 7500);
+            let mut r = row(n, at, 0, 32_000);
+            match n {
+                0 => r[2] = 8, // retained redraw
+                1 => r[19] = 1, // dropped trace rows
+                2 => r[17] = 0, // invalid calibration
+                3 => r[1] = 80, // unmatched frame
+                _ => (),
+            }
+            hud.gpu_row((n != 4).then_some(&mut delay), false, &r);
+        }
+        assert_eq!(hud.fresh.gpu_summary(), "1 sample, 32.0 ms");
+        assert!(hud.gpu_latest.is_none());
+        hud.diagnostic_boundary();
+        assert_eq!(hud.fresh.gpu_summary(), "No samples");
+    }
+
+    #[test]
     fn gpu_waits_stay_under_their_own_frame_and_leave_gaps_empty() {
         let ink = Hud::STAGES[8].1;
         for mode in [Mode::Handheld, Mode::Docked] {
             let mut h = Hud::default();
             let mut f = Frame::new(mode);
+            let mut delay = crate::presentation_delay::PresentationDelay::new(60, 6000);
             let waits = [300, 16_000, 32_000, 0];
             for n in 0..fresh::WINDOW as i32 {
                 let at = 1_000_000 + n as u64 * 16_667;
                 show(&mut h, n, at, [100, 3000, 3000, 300, 70]);
+                delay.submitted(n, at, at + 1000, at - 7500);
                 // One sample in six, retired two frames late. None arrive in
                 // the middle, as when the renderer has no valid clock.
                 let frame = n - 2;
                 if frame >= 0 && frame % 6 == 0 && !(240..360).contains(&frame) {
                     let wait = waits[frame as usize / 6 % 4];
-                    h.fresh.gpu_sample(i64::from(frame), wait);
+                    let row = crate::presentation_delay::tests::row(frame, at - 2 * 16_667, 0, wait);
+                    let dashboard = n >= 540;
+                    h.gpu_row(Some(&mut delay), dashboard, &row);
+                    if !dashboard {
+                        assert!(h.gpu_latest.is_none());
+                    }
                 }
             }
             // Unknown and long gone frames never land on a neighbor.

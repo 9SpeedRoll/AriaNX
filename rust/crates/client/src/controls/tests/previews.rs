@@ -396,6 +396,7 @@ fn performance_dashboard_previews() {
         // Mark a submission every 100 ms, as the renderer does. The wait moves
         // between three levels, with one spike and one second of no readings.
         let mut marked: Option<(u64, u64)> = None;
+        let mut delay = crate::presentation_delay::PresentationDelay::new(60, 6000);
         let mut marked_at = 0;
         for n in 1..=LAST {
             let event = events.iter().find(|e| e.0 == n);
@@ -473,11 +474,13 @@ fn performance_dashboard_previews() {
                         0,
                         wait + jitter,
                     );
-                    hud.gpu_row(&row);
+                    // History collected entirely before opening Performance.
+                    hud.gpu_row(Some(&mut delay), false, &row);
                 }
                 marked = None;
             }
             let now = at.as_micros() as u64;
+            delay.submitted(n as i32, now, now + 1000, submitted.as_micros() as u64);
             if marked.is_none() && now >= marked_at + 100_000 {
                 marked = Some((n, now));
                 marked_at = now;

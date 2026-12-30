@@ -539,39 +539,40 @@ impl PresentationDelay {
         });
     }
 
-    pub(crate) fn retired(&mut self, r: &[i64; 20]) {
+    pub(crate) fn retired(&mut self, r: &[i64; 20]) -> Option<GpuTime> {
         if self.paused || !self.tracking() {
-            return;
+            return None;
         }
         if r[16] != 0 {
             self.calibration = Calibration::read(r);
         }
         let Ok(frame) = i32::try_from(r[1]) else {
             self.rotation = Rotation::default();
-            return;
+            return None;
         };
         if r[2] != 1 || r[19] != 0 || !(0..3).contains(&r[4]) || frame < 0 {
             self.rotation = Rotation::default();
-            return;
+            return None;
         }
         let Some(shown) = self.returns[frame as usize % 16].filter(|s| s.frame == frame) else {
             self.rotation = Rotation::default();
-            return;
+            return None;
         };
         self.rotation.image(frame, r[4]);
         if r[14] == 0 && r[15] == 0 {
-            return;
+            return None;
         }
         let Some(sample) = self.calibration.and_then(|c| c.sample(r, shown)) else {
             self.rotation.len = 0;
-            return;
+            return None;
         };
         let half = self.period / 2;
         if let Some(w) = self.active_watch() {
             w.observe(sample, half);
         }
         self.rotation.push(sample);
-        if let Some(gpu) = self.calibration.and_then(|c| c.time(r)) {
+        let timing = self.calibration.and_then(|c| c.time(r));
+        if let Some(gpu) = timing {
             self.display.push(sample.at, gpu);
         }
         if matches!(self.phase, Phase::Cooling(_) | Phase::Observing) {
@@ -586,6 +587,7 @@ impl PresentationDelay {
             self.stats.detected = true;
             self.stats.reason = "two_image_delay";
         }
+        timing
     }
 
     pub(crate) fn blocked(&mut self, cooling: bool) {
@@ -1250,24 +1252,24 @@ pub(crate) mod tests {
     fn dashboard_uses_only_fresh_marks_and_expires_them() {
         let mut hud = crate::hud::Hud::default();
         let mut r = row(4, 1_000_000, 1, 31_900);
-        hud.gpu_row(&r);
+        hud.gpu_row(None, true, &r);
         assert_eq!(hud.gpu_latest.map(|g| g.wait_us), Some(31_900));
         r[2] = 2;
         r[14] += 6144;
-        hud.gpu_row(&r);
+        hud.gpu_row(None, true, &r);
         assert_eq!(hud.gpu_latest.map(|g| g.wait_us), Some(31_900));
         hud.gpu_latest = None;
         let mut later = row(5, 1_250_000, 0, 340);
         later[16..19].fill(0);
-        hud.gpu_row(&later);
+        hud.gpu_row(None, true, &later);
         assert_eq!(hud.gpu_latest.map(|g| g.wait_us), Some(340));
         hud.gpu_latest = None;
         let mut stale = row(6, 4_000_000, 1, 12_000);
         stale[16..19].fill(0);
-        hud.gpu_row(&stale);
+        hud.gpu_row(None, true, &stale);
         assert_eq!(hud.gpu_latest.map(|g| g.wait_us), None);
         hud.reset_gpu_reading();
-        hud.gpu_row(&later);
+        hud.gpu_row(None, true, &later);
         assert_eq!(hud.gpu_latest.map(|g| g.wait_us), None);
     }
 

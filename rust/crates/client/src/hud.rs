@@ -662,18 +662,31 @@ impl Hud {
         self.gpu_latest = None;
     }
 
-    // A retired slot can belong to a repeat or overlay. Its calibration
-    // is still useful, but only show a marked fresh video submission.
+    // Consume each retired slot once. Keep sampled history independent of
+    // menu visibility, without requesting timestamps or repainting the HUD.
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn gpu_row(&mut self, row: &[i64; 20]) {
-        if row[16] != 0 {
+    pub(crate) fn gpu_row(
+        &mut self,
+        delay: Option<&mut crate::presentation_delay::PresentationDelay>,
+        dashboard: bool,
+        row: &[i64; 20],
+    ) {
+        let timing = delay.and_then(|d| d.retired(row));
+        if dashboard && row[16] != 0 {
             self.gpu_clock = crate::presentation_delay::Calibration::read(row);
         }
-        if row[2] == 1 && row[1] >= 0 && row[14] > 0 {
-            // A rejected mark must not erase a valid one from this refresh.
-            if let Some(gpu) = self.gpu_clock.and_then(|clock| clock.time(row)) {
+        // The dashboard also works in modes without an active watchdog.
+        let gpu = timing.or_else(|| {
+            if dashboard && row[2] == 1 && row[1] >= 0 && row[14] > 0 {
+                self.gpu_clock?.time(row)
+            } else {
+                None
+            }
+        });
+        if let Some(gpu) = gpu {
+            self.fresh.gpu_sample(row[1], gpu.wait_us);
+            if dashboard {
                 self.gpu_latest = Some(gpu);
-                self.fresh.gpu_sample(row[1], gpu.wait_us);
             }
         }
     }
@@ -830,7 +843,7 @@ mod tests {
             row[16] = row[13];
             row[17] = row[16] * 32;
             row[18] = row[16];
-            hud.gpu_row(&row);
+            hud.gpu_row(None, true, &row);
             hud.draw(Some(&mut frame)); // a navigation repaint between telemetry ticks
             assert_eq!(hud.gpu_recent, None);
             assert_eq!(hud.gpu_latest, Some(sampled(31_900)));

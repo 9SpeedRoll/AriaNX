@@ -297,12 +297,7 @@ impl Video {
             // Steering needs the last completed submissions before selection.
             if let Some((display, _, _)) = &self.display {
                 while let Some(row) = display.take_gpu_trace() {
-                    // The capture and detector consume the same retired row.
-                    if track_delay {
-                        if let Some(delay) = &mut self.delay {
-                            delay.retired(&row);
-                        }
-                    }
+                    self.hud.gpu_row(self.delay.as_mut(), dashboard, &row);
                     #[cfg(feature = "switch-display-sweep")]
                     if let Some(t) = &mut self.reservation {
                         t.row(&row);
@@ -560,10 +555,7 @@ impl Video {
                         // Preparation has already retired any available command slots.
                         if let Some((display, _, _)) = &self.display {
                             while let Some(row) = display.take_gpu_trace() {
-                                if dashboard {
-                                    self.hud.gpu_row(&row);
-                                }
-                                delay.retired(&row);
+                                self.hud.gpu_row(Some(delay), dashboard, &row);
                             }
                         }
                     }
@@ -2502,13 +2494,7 @@ pub fn play(
             if passive || (dashboard && matches!(progress, Progress::Presented)) {
                 if let Some((display, _, _)) = &video.display {
                     while let Some(row) = display.take_gpu_trace() {
-                        if dashboard {
-                            video.hud.gpu_row(&row);
-                        }
-                        // Read each retired row once even when both consumers are active.
-                        if let Some(delay) = &mut video.delay {
-                            delay.retired(&row);
-                        }
+                        video.hud.gpu_row(video.delay.as_mut(), dashboard, &row);
                         if passive {
                             menu.capture_gpu(row);
                         }
