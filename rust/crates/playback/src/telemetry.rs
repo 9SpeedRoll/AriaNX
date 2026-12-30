@@ -2,6 +2,7 @@
 //! belong to Moonlight's clock and are only subtracted from each other.
 
 use alloc::collections::VecDeque;
+use artemis_benchmark::Arrived;
 pub use artemis_benchmark::{Benchmark, DisplaySettings, LiteStatus, StreamSnapshot};
 use artemis_stream::DecodeUnit;
 use artemis_video::stats::{DecoderStats, Pipeline};
@@ -97,8 +98,49 @@ pub struct Metrics {
     pub frame_loss_percent: f64,
 }
 
+/// The newest received pictures, about half a second at 120 FPS. A late one is
+/// explained by what arrived since the picture shown before it.
+struct Received {
+    ring: [Arrived; 64],
+    next: usize,
+}
+
+impl Default for Received {
+    fn default() -> Self {
+        let none = Arrived {
+            number: -1,
+            ..Default::default()
+        };
+        Self {
+            ring: [none; 64],
+            next: 0,
+        }
+    }
+}
+
+impl Received {
+    fn push(&mut self, unit: &Transport) {
+        self.ring[self.next] = Arrived {
+            number: i64::from(unit.number),
+            ready_us: unit.submitted.as_micros() as i64,
+            rtp: unit.rtp_timestamp,
+            host_us: i64::from(unit.host_latency_tenths_ms) * 100,
+            // Repairs are only counted between two telemetry samples.
+            repaired: false,
+        };
+        self.next = (self.next + 1) % self.ring.len();
+    }
+
+    #[cfg(feature = "ffmpeg")]
+    fn iter(&self) -> impl Iterator<Item = Arrived> + '_ {
+        let (newer, older) = self.ring.split_at(self.next);
+        older.iter().chain(newer).copied()
+    }
+}
+
 pub(super) struct Telemetry {
     epoch: Instant,
+    received: Received,
     congestion: congestion::Congestion,
     delivery: artemis_video::delivery::Delivery,
     timings: Timings,
@@ -125,6 +167,7 @@ impl Telemetry {
     pub(super) fn new() -> Self {
         Self {
             epoch: Instant::now(),
+            received: Default::default(),
             congestion: Default::default(),
             delivery: Default::default(),
             timings: Timings::default(),
@@ -149,6 +192,7 @@ impl Telemetry {
         self.catch_up = Default::default();
         // One channel is one session. Keep startup offsets relative to channel
         // creation, including time spent negotiating the initial connection.
+        self.received = Default::default();
         self.delivery.reset_window();
         self.decoder = DecoderStats::new(fps);
         self.metrics.network = None;
@@ -183,6 +227,7 @@ impl Telemetry {
         // An IDR request changes decoder generation but the viewer still
         // sees one continuous stall. Break the interval chain only on stop
         // or reconfiguration. Completed gaps stay until the log is taken.
+        self.received = Default::default();
         self.delivery.reset_window();
         self.metrics.last_received = None;
         self.metrics.last_decoded = None;
@@ -217,6 +262,7 @@ impl Telemetry {
             .timings
             .arrival(&mut self.catch_up, self.metrics.last_received, unit);
         self.metrics.last_received = Some(*unit);
+        self.received.push(unit);
         if unit.host_latency_tenths_ms != 0 {
             self.host_samples += 1;
             let mean = self.metrics.host_latency_ms.get_or_insert(0.0);

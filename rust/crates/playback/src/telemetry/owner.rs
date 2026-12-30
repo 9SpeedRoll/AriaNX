@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{Player, Receiver};
 use alloc::vec::Vec;
-use artemis_benchmark::{DecodeTrace, PerformanceLite};
+use artemis_benchmark::{DecodeTrace, Origin, PerformanceLite, Shown};
 use artemis_decoder::{
     ffmpeg::{Error, Frame},
     Config, Platform,
@@ -116,6 +116,8 @@ pub(crate) struct Owner {
     recovery_event: Option<[i64; 6]>,
     last_log: Duration,
     last_display: (Duration, Option<u32>),
+    last_shown: Option<Shown>,
+    late: Option<Origin>,
     lite: PerformanceLite,
 }
 
@@ -146,6 +148,8 @@ impl Owner {
             recovery_event: None,
             last_log: Duration::ZERO,
             last_display: (Duration::ZERO, None),
+            last_shown: None,
+            late: None,
             lite: PerformanceLite::default(),
         }
     }
@@ -1158,7 +1162,27 @@ impl Player {
             now,
             t.metrics.network.and_then(|n| n.round_trip).map(|r| r.ms),
         );
+        let shown = Shown {
+            number: frame
+                .decoded
+                .transport
+                .map_or(-1, |unit| i64::from(unit.number)),
+            ready_us: frame.decoded.timing.network_complete.as_micros() as i64,
+            at_us: now.as_micros() as i64,
+        };
+        // The scan is short and only follows a late picture.
+        let previous = self.owner.last_shown.replace(shown);
+        let fps = self.owner.queue.as_ref().map_or(60, |q| q.source_fps);
+        let period = 1_000_000 / i64::from(fps.clamp(1, 60));
+        self.owner.late = previous
+            .filter(|p| (shown.at_us - p.at_us) * 2 > period * 3)
+            .map(|p| Origin::find(period, p, shown, t.received.iter()));
         true
+    }
+
+    /// Where the last fresh presentation was held up, if it was a hitch.
+    pub fn last_late(&self) -> Option<Origin> {
+        self.owner.late
     }
 
     /// Same monotonic timestamp and latest RTT at the last fresh presentation.
