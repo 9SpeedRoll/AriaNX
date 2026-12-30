@@ -150,6 +150,7 @@ struct Video {
     extreme_recovery: bool,
     /// Only with triple buffering. See image_rotation.rs.
     images: Option<ImageRotation>,
+    recovery_skips: u64,
     awaiting_fresh: bool,
     measure: bool,
     waits: StreamWaits,
@@ -493,11 +494,10 @@ impl Video {
         }
         // Wait for a fresh candidate. Only restart closes the menu, so keep
         // processing menu repaints while a frame action waits for video.
-        #[cfg(feature = "switch-renderer-restart")]
-        let (manual, manual_redraw, manual_skip) = {
+        let (manual, manual_skip) = {
             use artemis_overlay::Action;
             let waiting = next.is_none() && menu.overlay().renderer_request.is_some_and(|(action, at)| {
-                (action == Action::RestartRenderer || menu.visible())
+                (action != Action::SkipNextFrame || menu.visible())
                     && at.elapsed() <= Duration::from_millis(500)
             });
             if waiting && !menu.visible() {
@@ -514,18 +514,13 @@ impl Video {
             } else {
                 menu.take_renderer_request(input_lent || !valid).filter(|_| valid)
             };
-            (
-                request == Some(Action::RestartRenderer) && input_lent,
-                request == Some(Action::RedrawRetained),
-                request == Some(Action::SkipNextFrame),
-            )
+            #[cfg(feature = "switch-renderer-restart")]
+            let restart = request == Some(Action::RestartRenderer) && input_lent;
+            #[cfg(not(feature = "switch-renderer-restart"))]
+            let restart = false;
+            (restart, request == Some(Action::SkipNextFrame))
         };
-        #[cfg(not(feature = "switch-renderer-restart"))]
-        let (manual, manual_redraw, manual_skip) = (false, false, false);
-        let intervention = manual || manual_redraw || manual_skip;
-        #[cfg(feature = "switch-renderer-restart")]
-        let intervention = intervention || menu.overlay().renderer_request.is_some();
-        let mut repeat_retained = false;
+        let intervention = manual || manual_skip || menu.overlay().renderer_request.is_some();
         let mut queue_sample = None;
         if let Some(fresh) = next.as_ref().filter(|_| auto || track_delay || intervention) {
             let same_display = self
@@ -542,23 +537,20 @@ impl Video {
                     selected_us: fresh.selected.as_micros() as u64,
                     decoded_us: fresh.decoded.timing.decode_done.as_micros() as u64,
                 };
-                if intervention && self.player.can_redraw(fresh) {
-                    repeat_retained = manual_redraw;
-                    if manual_skip {
-                        if let Some(delay) = &mut self.delay {
-                            delay.interrupt();
-                        }
-                        if let Some(queue) = &mut self.auto_queue {
-                            queue.external_skip(candidate.selected_us);
-                        }
-                        #[cfg(feature = "switch-renderer-restart")]
-                        menu.capture_intervention("skip", candidate.frame, self.player.playback_time().as_micros() as u64);
-                        if let Some((display, _, _)) = &self.display {
-                            let _ = display.timings();
-                        }
-                        self.awaiting_fresh = true;
-                        return Ok(Progress::Omitted);
+                if manual_skip && self.player.can_redraw(fresh) {
+                    if let Some(delay) = &mut self.delay {
+                        delay.interrupt();
                     }
+                    if let Some(queue) = &mut self.auto_queue {
+                        queue.external_skip(candidate.selected_us);
+                    }
+                    menu.capture_intervention("skip", candidate.frame, self.player.playback_time().as_micros() as u64);
+                    if let Some((display, _, _)) = &self.display {
+                        let _ = display.timings();
+                    }
+                    self.recovery_skips = self.recovery_skips.saturating_add(1);
+                    self.awaiting_fresh = true;
+                    return Ok(Progress::Omitted);
                 }
                 let mut omit = false;
                 let mut severe = false;
@@ -575,7 +567,7 @@ impl Video {
                             }
                         }
                     }
-                    // The second decision verifies the first. Only a new
+                    // Each retry verifies the previous skip. Only a new
                     // episode has to wait for the other controller's cooldown.
                     let cooling = !delay.verifying()
                         && self
@@ -618,6 +610,7 @@ impl Video {
                         // Keep the acquired slot for the next fresh picture.
                         let _ = display.timings();
                     }
+                    self.recovery_skips = self.recovery_skips.saturating_add(1);
                     self.awaiting_fresh = true;
                     return Ok(Progress::Omitted);
                 }
@@ -978,7 +971,7 @@ impl Video {
             && input_lent
             && !menu.visible()
             && fresh_id.is_some_and(|id| menu.take_rotation_redraw(id));
-        let mut redraws = u8::from(repeat_retained || wake_image || legacy_redraw);
+        let mut redraws = u8::from(wake_image || legacy_redraw);
         if drain && input_lent && !menu.visible() {
             if let (Some(id), Some(sweep)) = (fresh_id, menu.display_sweep()) {
                 if !recording && prepared {
@@ -1006,15 +999,7 @@ impl Video {
                 display.trace_submission(0, 0);
                 match result {
                     Ok(Submission::Drawn) => {
-                        #[cfg(feature = "switch-renderer-restart")]
-                        if repeat_retained {
-                            menu.capture_intervention(
-                                "redraw",
-                                old.decoded.transport.map_or(-1, |unit| unit.number),
-                                self.player.playback_time().as_micros() as u64,
-                            );
-                        }
-                        if wake_image || repeat_retained {
+                        if wake_image {
                             // A separate controller has changed the queue.
                             // Do not credit its redraw to a previous skip.
                             if let Some(delay) = &mut self.delay {
@@ -1258,7 +1243,7 @@ impl Video {
                     .is_some_and(|old| old.generation == generation);
             let input = !input_lent || input_due.is_some();
             let overlay = dirty || hud_dirty || upload_pixels.is_some() || menu.visible();
-            let preparation = !prepared || repeat_retained || wake_image || legacy_redraw;
+            let preparation = !prepared || wake_image || legacy_redraw;
             let queue = reply != Some(false) || !self.player.can_redraw(&next);
             let trial = self.reservation.as_deref_mut();
             if let Some(trial) = trial {
@@ -1721,8 +1706,7 @@ pub fn play(
         menu.arm_extreme_plan(run);
     }
     if !input_only && !testing && choice == Launch::Normal {
-        #[cfg(feature = "switch-renderer-restart")]
-        menu.offer_renderer_restart();
+        menu.offer_frame_recovery();
         menu.enable_spacing_fallback();
         if cfg!(feature = "switch-display-clock") {
             menu.offer_display_clock(library.settings.global.vsync_aligned_pacing);
@@ -1967,6 +1951,7 @@ pub fn play(
         images: (!input_only && triple_buffer).then(ImageRotation::default),
         auto_queue: (!input_only && library.settings.global.auto_display_queue_recovery)
             .then(DisplayRecovery::default),
+        recovery_skips: 0,
         awaiting_fresh: false,
         measure: !input_only && logging.is_some_and(Logging::enabled),
         waits: StreamWaits::default(),
@@ -2350,11 +2335,7 @@ pub fn play(
                 menu.capture_route(video.hud.route.as_deref());
                 video.hud.display_queue = video.auto_queue.as_ref().map(|queue| {
                     let s = queue.stats();
-                    let skipped = video
-                        .delay
-                        .as_ref()
-                        .map_or(0, |d| u64::from(d.stats().skipped));
-                    [s.behind, s.observations, s.skipped + skipped]
+                    [s.behind, s.observations, video.recovery_skips]
                 });
                 if recovery_test {
                     if let Some(delay) = &video.delay {
@@ -2369,7 +2350,8 @@ pub fn play(
                 menu.set_recovery(
                     (!input_only)
                         .then(|| video.delay.as_ref().map_or("Off", |delay| delay.status())),
-                    video.hud.display_queue.map(|[_, _, omitted]| omitted),
+                    Some(video.recovery_skips),
+                    video.delay.as_ref().and_then(|d| d.cooldown_seconds(video.player.playback_time().as_micros() as u64)),
                 );
                 menu.observe_dashboard(now, &metrics.snapshot, &runtime);
                 #[cfg(feature = "switch-display-sweep")]

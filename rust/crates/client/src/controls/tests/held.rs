@@ -17,7 +17,7 @@ impl Rig {
             );
         }
     }
-    fn focus(&mut self, action: Action) {
+    pub(super) fn focus(&mut self, action: Action) {
         for _ in 0..20 {
             if self.menu.model.focused() == Some(action) {
                 return;
@@ -48,18 +48,18 @@ impl Rig {
     }
 }
 
-#[cfg(feature = "switch-renderer-restart")]
 #[test]
 fn one_shot_frame_controls_keep_focus_and_require_a_new_press() {
     for performance in [true, false] {
         let mut settings = Settings::default();
         settings.global.show_performance_tab = performance;
         let mut r = Rig::new(settings);
-        r.menu.offer_renderer_restart();
+        r.menu.offer_frame_recovery();
         r.open();
         let page = if performance { Page::Performance } else { Page::Options };
         r.menu.model.select_tab(page);
-        for action in [Action::RedrawRetained, Action::SkipNextFrame] {
+        {
+            let action = Action::SkipNextFrame;
             r.focus(action);
             for _ in 0..3 {
                 r.frame([A]);

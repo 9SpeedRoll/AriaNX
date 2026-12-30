@@ -250,15 +250,15 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.model.offer_display_clock(enabled);
     }
 
-    #[cfg(all(feature = "switch-renderer-restart", any(test, target_os = "horizon")))]
-    pub(crate) fn offer_renderer_restart(&mut self) {
-        self.model.renderer_tests = true;
+    #[cfg(any(test, target_os = "horizon"))]
+    pub(crate) fn offer_frame_recovery(&mut self) {
+        self.model.frame_recovery = true;
     }
 
-    #[cfg(all(feature = "switch-renderer-restart", any(test, target_os = "horizon")))]
+    #[cfg(any(test, target_os = "horizon"))]
     pub(crate) fn take_renderer_request(&mut self, input_lent: bool) -> Option<artemis_overlay::Action> {
         let (action, requested) = self.model.renderer_request?;
-        let restart = action == Action::RestartRenderer;
+        let restart = action != Action::SkipNextFrame;
         let fresh = requested.elapsed() <= std::time::Duration::from_millis(500);
         // Only a restart closes the menu and waits for gameplay to reclaim HID.
         // Frame actions run with the menu in control and expire on dismissal.
@@ -273,7 +273,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         };
         (fresh
             && active
-            && self.model.renderer_tests
+            && self.model.frame_recovery
             && self.comparison.is_none()
             && self.pending_search.is_none())
             .then_some(action)
@@ -456,7 +456,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    pub(crate) fn set_recovery(&mut self, status: Option<&'static str>, omitted: Option<u64>) {
+    pub(crate) fn set_recovery(&mut self, status: Option<&'static str>, omitted: Option<u64>, cooldown: Option<u64>) {
+        self.model.recovery_cooldown = cooldown;
         self.model.recovery = status;
         self.model.recovery_omitted = omitted;
     }

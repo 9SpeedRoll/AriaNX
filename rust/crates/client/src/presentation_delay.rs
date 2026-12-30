@@ -5,7 +5,9 @@
 
 const SAMPLES: usize = 12;
 const MAX_AGE_US: u64 = 2_000_000;
-const RECHECK_US: u64 = 2_000_000;
+// Vary the spacing without adding a timer, polling or random state.
+const RETRY_GAPS_US: [u64; 3] = [500_000, 650_000, 800_000];
+const EPISODE_LIMIT: usize = RETRY_GAPS_US.len() + 1;
 const PASSIVE_US: u64 = 10_000_000;
 const EXPIRE_US: u64 = 6_000_000;
 use crate::hud::{gpu_wait, GpuTime};
@@ -191,7 +193,7 @@ enum Phase {
 // Fixed-size renderer history. Only the benchmark writer serializes it.
 #[derive(Clone, Copy, Default, serde::Serialize)]
 pub(crate) struct Evidence {
-    // The two watches describe the most recent episode only.
+    // The watches describe the most recent episode only.
     episode: u32,
     retry_at_us: Option<u64>,
     opened_at_frame: Option<i32>,
@@ -204,7 +206,7 @@ pub(crate) struct Evidence {
     cooldown_blocks: u32,
     redraw_blocks: u32,
     interrupted_after_frame: Option<i32>,
-    cooldown: [Option<Watch>; 2],
+    cooldown: [Option<Watch>; EPISODE_LIMIT],
     #[cfg(any(test, feature = "switch-display-sweep"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reservation_trial: Option<ReserveReport>,
@@ -325,21 +327,40 @@ impl PresentationDelay {
         }
     }
 
+    pub(crate) fn cooldown_seconds(&self, now_us: u64) -> Option<u64> {
+        match self.phase {
+            Phase::Cooling(until) if !self.paused && until > now_us => {
+                Some((until - now_us).div_ceil(1_000_000))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn stats(&self) -> Stats {
         self.stats
     }
 
-    pub(crate) fn outcomes(&self) -> [Option<&'static str>; 2] {
+    pub(crate) fn outcomes(&self) -> [Option<&'static str>; EPISODE_LIMIT] {
         self.evidence
             .cooldown
             .each_ref()
             .map(|w| w.as_ref().map(|w| w.result))
     }
 
+    fn watch_index(&self) -> usize {
+        self.evidence
+            .cooldown
+            .iter()
+            .rposition(Option::is_some)
+            .unwrap()
+    }
+
     fn active_watch(&mut self) -> Option<&mut Watch> {
         match self.phase {
-            Phase::Verify(_) => self.evidence.cooldown[0].as_mut(),
-            Phase::Passive(_) => self.evidence.cooldown[1].as_mut(),
+            Phase::Verify(_) | Phase::Passive(_) => {
+                let index = self.watch_index();
+                self.evidence.cooldown[index].as_mut()
+            }
             _ => None,
         }
     }
@@ -446,11 +467,19 @@ impl PresentationDelay {
             return;
         }
         self.evidence.opened_at_frame.get_or_insert(frame);
+        // If a later skip cannot be verified, keep observing the last
+        // for the original ten seconds, including late rebounds.
+        if let Phase::Verify(start) = self.phase {
+            if self.evidence.cooldown[1].is_some() && presented_us.wrapping_sub(start) > EXPIRE_US {
+                self.phase = Phase::Passive(start);
+            }
+        }
         // A healthy three-image rotation can remove every opportunity to
         // skip again. Still finish the measurement on the owner's clock.
         match self.phase {
             Phase::Passive(start) if presented_us.wrapping_sub(start) >= PASSIVE_US => {
-                let result = self.evidence.cooldown[1]
+                let index = self.watch_index();
+                let result = self.evidence.cooldown[index]
                     .as_mut()
                     .unwrap()
                     .finish(presented_us, self.period / 2);
@@ -550,7 +579,7 @@ impl PresentationDelay {
         *count = count.saturating_add(1);
     }
 
-    // Observe a half-second cadence gate during verification. Never act on it.
+    // Keep the original full-window diagnostics separate from rapid retries.
     fn shadow(&mut self, frame: i32, selected_us: u64) {
         if self.steady < self.frames.div_ceil(2)
             || !self.rotation.recent(self.frames, selected_us)
@@ -591,6 +620,10 @@ impl PresentationDelay {
             Phase::Verify(first) => {
                 let since = selected_us.wrapping_sub(first);
                 if since > EXPIRE_US {
+                    if self.evidence.cooldown[1].is_some() {
+                        self.phase = Phase::Passive(first);
+                        return false;
+                    }
                     self.evidence.cooldown[0]
                         .as_mut()
                         .unwrap()
@@ -598,15 +631,27 @@ impl PresentationDelay {
                     self.finish("expired", selected_us);
                     return false;
                 }
-                if since < RECHECK_US {
-                    self.shadow(frame, selected_us);
+                self.shadow(frame, selected_us);
+                if since < RETRY_GAPS_US[self.watch_index()] {
                     return false;
                 }
             }
             Phase::Observing => {}
         }
-        if self.steady < self.frames
-            || !self.rotation.recent(self.frames, selected_us)
+        let high = gpu_wait::high_us(self.period);
+        let half = self.frames.div_ceil(2);
+        let rapid = if self.verifying()
+            && self.steady >= half
+            && self.rotation.count >= half
+            && self.rotation.len >= 5
+        {
+            self.active_watch()
+                .and_then(|w| w.severe_window(selected_us, high))
+        } else {
+            None
+        };
+        if (rapid.is_none()
+            && (self.steady < self.frames || !self.rotation.recent(self.frames, selected_us)))
             || !self.last.is_some_and(|(id, selected, at)| {
                 id.checked_add(1) == Some(frame)
                     && self.timely(selected_us.wrapping_sub(selected))
@@ -615,34 +660,61 @@ impl PresentationDelay {
         {
             return false;
         }
+        let (wait, after) =
+            rapid.unwrap_or_else(|| (self.rotation.median_wait(), self.rotation.median_age()));
+        let index;
         if let Some(before) = self.stats.baseline_us {
             // A shorter GPU wait can just have moved time to a CPU fence.
-            // Require a real age improvement and independent residual lag.
-            let after = self.rotation.median_age();
+            // Require improved age unless a fresh severe plateau persists.
             self.evidence.verification = Some((frame, selected_us, after, self.steady));
             self.stats.recent_us = Some(after);
-            let result = self.evidence.cooldown[0]
-                .as_mut()
-                .unwrap()
-                .finish(selected_us, self.period / 2);
-            if before.saturating_sub(after) < self.period / 2 {
-                self.finish("insufficient_gain", selected_us);
+            index = self.watch_index() + 1;
+            let mut watch = self.evidence.cooldown[index - 1].unwrap();
+            let result = watch.finish(selected_us, self.period / 2);
+            let gained = before.saturating_sub(after) >= self.period / 2;
+            let residual = self.period * 2 / 3;
+            let latest = self.rotation.marks[(self.rotation.next + SAMPLES - 1) % SAMPLES];
+            let delayed =
+                rapid.is_some() || (self.rotation.elevated(residual) && latest.wait >= residual);
+            let tolerance = self.period / 8;
+            let plateau = rapid.is_some()
+                && after <= before.saturating_add(tolerance)
+                && watch.plateau(high, tolerance);
+            if !(plateau || (gained && result == "improved" && delayed)) {
+                if index > 1 {
+                    // Keep the live watch open, but never reconsider this skip.
+                    if let Phase::Verify(start) = self.phase {
+                        self.phase = Phase::Passive(start);
+                    }
+                } else {
+                    self.evidence.cooldown[0] = Some(watch);
+                    let reason = if !gained {
+                        "insufficient_gain"
+                    } else if result != "improved" {
+                        result
+                    } else {
+                        "no_sustained_delay"
+                    };
+                    self.finish(reason, selected_us);
+                }
                 return false;
             }
-            if result != "improved" {
-                self.finish(result, selected_us);
-                return false;
-            }
-            if !self.rotation.elevated(self.period * 2 / 3) {
-                self.finish("no_sustained_delay", selected_us);
-                return false;
-            }
-            if !self.retry.spend_second(selected_us) {
+            self.evidence.cooldown[index - 1] = Some(watch);
+            if !self.retry.spend_followup(selected_us) {
                 self.finish("rate_limited", selected_us);
                 return false;
             }
-            self.stats.reason = "second_drain";
-            self.phase = Phase::Passive(selected_us);
+            self.stats.reason =
+                ["first_drain", "second_drain", "third_drain", "fourth_drain"][index];
+            // Below this wait even a half-refresh gain would leave too
+            // little residual delay to justify another skip.
+            self.phase =
+                if index + 1 < EPISODE_LIMIT && wait >= self.period / 2 + self.period * 2 / 3 {
+                    self.stats.baseline_us = Some(after);
+                    Phase::Verify(selected_us)
+                } else {
+                    Phase::Passive(selected_us)
+                };
         } else {
             if !self.rotation.elevated(gpu_wait::high_us(self.period)) {
                 return false;
@@ -651,6 +723,7 @@ impl PresentationDelay {
                 self.finish("rate_limited", selected_us);
                 return false;
             }
+            index = 0;
             self.evidence = Evidence {
                 episode: self.evidence.episode.saturating_add(1),
                 opened_at_frame: self.evidence.opened_at_frame,
@@ -661,17 +734,12 @@ impl PresentationDelay {
                 reservation_trial: self.evidence.reservation_trial,
                 ..Evidence::default()
             };
-            self.stats.baseline_us = Some(self.rotation.median_age());
+            self.stats.baseline_us = Some(after);
             self.evidence.first_skip = Some((frame, selected_us));
             self.phase = Phase::Verify(selected_us);
             self.stats.reason = "first_drain";
         }
-        let index = usize::from(matches!(self.phase, Phase::Passive(_)));
-        self.evidence.cooldown[index] = Some(Watch::new(
-            selected_us,
-            self.rotation.median_wait(),
-            self.rotation.median_age(),
-        ));
+        self.evidence.cooldown[index] = Some(Watch::new(selected_us, wait, after));
         self.stats.skipped = self.stats.skipped.saturating_add(1);
         self.clear_window();
         true
@@ -780,6 +848,10 @@ pub(crate) mod tests {
             send(&mut d, i, 32_000, 15_000);
         }
         assert_eq!(d.status(), "Waiting to retry");
+        let until = d.evidence.retry_at_us.unwrap();
+        assert_eq!(d.cooldown_seconds(until - 9_999_999), Some(10));
+        assert_eq!(d.cooldown_seconds(until - 1), Some(1));
+        assert_eq!(d.cooldown_seconds(until), None);
         // A reading from before a quiet spell is not the wait now.
         let t = 1_000_000 + 900 * d.period;
         d.submitted(900, t, t + 1000, t);
@@ -790,6 +862,157 @@ pub(crate) mod tests {
         d.interrupt();
         assert_eq!(d.recent_gpu(), None);
         assert_eq!(PresentationDelay::new(0, 0).status(), "Unavailable");
+    }
+
+    #[test]
+    fn rapid_retries_stop_on_relief_or_worsening_and_respect_the_stream_budget() {
+        for (wait, age) in [(2_000, 15_000), (32_000, 19_000), (37_000, 15_000)] {
+            let mut d = severe();
+            assert!(skip(&mut d, 79));
+            for i in 80..300 {
+                assert!(!skip(&mut d, i));
+                send(&mut d, i, wait, age);
+            }
+        }
+        let mut d = PresentationDelay::new(60, 6000);
+        let mut ids = Vec::new();
+        for i in 0..6000 {
+            if skip(&mut d, i) {
+                ids.push(i);
+            } else {
+                send(&mut d, i, 32_000, 15_000);
+            }
+        }
+        assert_eq!(&ids[..4], &[67, 98, 137, 185]);
+        assert!(ids[4] - ids[3] >= 1200);
+        assert_eq!(ids.len(), 6);
+    }
+
+    #[test]
+    fn severe_retry_spacing() {
+        // Delay the caller's next eligible decision. The detector must still
+        // reject every retry without fresh severe samples.
+        for limit in 2..=EPISODE_LIMIT {
+            for spacing in ["fast", "fixed", "jitter"] {
+                let mut totals = [0u64; 4];
+                let mut hits = [0; 2];
+                for seed in 0..64 {
+                    for scenario in 0..4 {
+                        let mut d = PresentationDelay::new(60, 6000);
+                        let mut ids = Vec::new();
+                        let mut next = 0;
+                        let mut clear = false;
+                        let mut rng = seed as u32 + 1;
+                        for i in 0..=1200 {
+                            if ids.len() < limit && i >= next && skip(&mut d, i) {
+                                ids.push(i);
+                                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                                next = i + match spacing {
+                                    "fixed" => 45,
+                                    "jitter" => 31 + (rng >> 16) as i32 % 29,
+                                    _ => 1,
+                                };
+                                clear = match scenario {
+                                    0 => ids.len() == 3,
+                                    1 => ids.len() == 4,
+                                    2 => (i + seed) % 31 < 6,
+                                    _ => false,
+                                };
+                            } else {
+                                send(&mut d, i, if clear { 2000 } else { 32000 }, 15000);
+                            }
+                        }
+                        assert!(ids.windows(2).all(|p| p[1] - p[0] >= 31));
+                        if scenario == 3 && spacing == "fast" {
+                            assert_eq!(ids, [67, 98, 137, 185][..limit]);
+                        }
+                        if scenario < 2 {
+                            assert_eq!(ids.len(), limit.min(scenario + 3));
+                            totals[scenario] += *ids.last().unwrap() as u64;
+                        } else if scenario == 2 {
+                            hits[0] += usize::from(clear);
+                            hits[1] += ids.len();
+                        } else {
+                            assert_eq!(ids.len(), limit);
+                            totals[3] += ids.len() as u64;
+                        }
+                    }
+                }
+                println!("limit {limit} {spacing} last ID if 3/4 needed {}/{} phase hits/skips {hits:?} stuck skips {}", totals[0]/64, totals[1]/64, totals[3]/64);
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_replay() {
+        for case in [
+            "steady",
+            "step",
+            "floor",
+            "rebound",
+            "sparse",
+            "stall",
+            "burst",
+            "recovered",
+        ] {
+            let mut d = PresentationDelay::new(60, 6000);
+            let mut ids = Vec::new();
+            let mut ages = Vec::new();
+            let mut gaps = Vec::new();
+            let mut last = None;
+            for i in 0..=1200 {
+                if case == "stall" && (180..600).contains(&i)
+                    || case == "burst" && (160..520).contains(&i) && i % 5 == 0
+                {
+                    continue;
+                }
+                if skip(&mut d, i) {
+                    ids.push(i);
+                    continue;
+                }
+                let wait = match case {
+                    "steady" => 2_000,
+                    "recovered" if ids.len() >= 2 => 2_000,
+                    "rebound" if i >= 175 => 33_000,
+                    "floor" if ids.len() >= 2 => 13_000,
+                    _ => 33_000u64.saturating_sub(ids.len() as u64 * 10_000),
+                };
+                if case == "sparse" && i > 139 && i % 30 != 0 {
+                    let t = 1_000_000 + i as u64 * d.period;
+                    d.submitted(i, t, t + 1000, t - 14_000);
+                } else {
+                    send(&mut d, i, wait, 15_000);
+                }
+                ages.push(wait + 15_000);
+                if let Some(prev) = last {
+                    gaps.push((i - prev) as u64 * d.period);
+                }
+                last = Some(i);
+            }
+            let summary = |v: &mut Vec<u64>| {
+                v.sort_unstable();
+                (
+                    v[v.len() / 2],
+                    v.iter().sum::<u64>() as f64 / v.len() as f64,
+                    v[(99 * v.len()).div_ceil(100) - 1],
+                )
+            };
+            let hitches: Vec<_> = gaps.iter().copied().filter(|&v| v > 25_000).collect();
+            println!(
+                "{case} {ids:?} age {:?} gaps {:?} hitches {} total {} worst {:?}",
+                summary(&mut ages),
+                summary(&mut gaps),
+                hitches.len(),
+                hitches.iter().sum::<u64>(),
+                hitches.iter().max()
+            );
+            assert!(ids.windows(2).all(|pair| pair[1] - pair[0] >= 60));
+            match case {
+                "steady" => assert!(ids.is_empty()),
+                "step" | "floor" => assert_eq!(ids, [67, 139, 211]),
+                _ => assert_eq!(ids, [67, 139]),
+            }
+        }
     }
 
     #[test]
@@ -808,7 +1031,7 @@ pub(crate) mod tests {
                 send(&mut d, i, wait, 15_000);
             }
         }
-        assert_eq!(skips, [67, 187, 1459, 3451]);
+        assert_eq!(skips, [67, 139, 1411, 1442, 1481, 1529]);
         println!("three-second rebound, selected frames omitted {skips:?}");
     }
 
@@ -821,12 +1044,12 @@ pub(crate) mod tests {
             send(&mut d, i, if i < 130 { 17_000 } else { 32_000 }, 15_000);
         }
         assert!(!skip(&mut d, 199));
-        assert_eq!(d.stats().reason, "insufficient_gain");
-        assert_eq!(d.outcomes(), [Some("rebounded"), None]);
+        assert_eq!(d.stats().reason, "rebounded");
+        assert_eq!(d.outcomes(), [Some("rebounded"), None, None, None]);
         assert_eq!(d.stats().skipped, 1);
         assert_eq!(d.evidence.first_early_candidate.unwrap().2, 32_000);
         assert!(d.evidence.last_early_candidate.unwrap().0 < 199);
-        assert_eq!(d.evidence.verification.unwrap().0, 199);
+        assert_eq!(d.evidence.verification.unwrap().0, 151);
         d.renderer_opened();
         assert!(d.evidence.first_skip.is_none() && d.evidence.verification.is_none());
     }
@@ -836,23 +1059,19 @@ pub(crate) mod tests {
         for (residual, age, expected) in [
             (22_000, 7_000, "second_drain"),
             (22_000, 24_000, "insufficient_gain"),
-            (32_000, 15_000, "insufficient_gain"),
+            (32_000, 15_000, "second_drain"),
             (5_000, 7_000, "no_sustained_delay"),
         ] {
             let mut d = severe();
             assert!(skip(&mut d, 79));
             assert_eq!(d.stats().baseline_us, Some(47_000));
             for i in 80..199 {
-                assert!(!skip(&mut d, i));
                 send(&mut d, i, residual, age);
             }
             assert_eq!(skip(&mut d, 199), expected == "second_drain");
             assert_eq!(d.stats().reason, expected);
-            assert_eq!(
-                matches!(d.phase, Phase::Passive(_)),
-                expected == "second_drain"
-            );
-            assert!(!d.suppress_redraw());
+            assert_eq!(d.verifying(), expected == "second_drain");
+            assert_eq!(d.suppress_redraw(), expected == "second_drain");
             assert_eq!(d.stats().recent_us, Some(residual + age));
             for i in 200..if expected == "second_drain" { 801 } else { 790 } {
                 send(&mut d, i, 32_000, 15_000);
@@ -860,7 +1079,12 @@ pub(crate) mod tests {
             }
             assert!(matches!(d.phase, Phase::Cooling(_)));
             if expected == "second_drain" {
-                assert_eq!(d.outcomes(), [Some("improved"), Some("worse")]);
+                let result = if residual == 32_000 {
+                    ["unchanged", "unchanged"]
+                } else {
+                    ["improved", "worse"]
+                };
+                assert_eq!(d.outcomes()[..2], result.map(Some));
             }
         }
     }
@@ -885,9 +1109,9 @@ pub(crate) mod tests {
             assert!(!skip(&mut d, 199));
             assert_eq!(d.stats().reason, expected);
             assert_eq!(d.stats().skipped, 1);
-            assert_eq!(d.outcomes(), [Some(expected), None]);
+            assert_eq!(d.outcomes(), [Some(expected), None, None, None]);
             d.renderer_opened();
-            assert_eq!(d.outcomes(), [None; 2]);
+            assert_eq!(d.outcomes(), [None; EPISODE_LIMIT]);
         }
     }
 
@@ -903,7 +1127,10 @@ pub(crate) mod tests {
             send(&mut d, i, if i < 400 { 300 } else { 16_000 }, 15_000);
             assert!(!skip(&mut d, i));
         }
-        assert_eq!(d.outcomes(), [Some("improved"), Some("rebounded")]);
+        assert_eq!(
+            d.outcomes(),
+            [Some("improved"), Some("rebounded"), None, None]
+        );
         assert_eq!(d.stats().skipped, 2);
         assert!(matches!(d.phase, Phase::Cooling(_)));
     }
@@ -930,14 +1157,17 @@ pub(crate) mod tests {
         assert!(skip(&mut d, 871));
         assert!(d.verifying());
         assert_eq!(d.evidence.episode, 2);
-        assert_eq!(d.outcomes(), [Some("watching"), None]);
+        assert_eq!(d.outcomes(), [Some("watching"), None, None, None]);
         for i in 872..991 {
             send(&mut d, i, 16_000, 15_000);
         }
         assert!(skip(&mut d, 991));
         assert!(!d.verifying());
         assert_eq!(d.stats.skipped, 3);
-        assert_eq!(d.outcomes(), [Some("improved"), Some("watching")]);
+        assert_eq!(
+            d.outcomes(),
+            [Some("improved"), Some("watching"), None, None]
+        );
         for i in 992..=1591 {
             send(&mut d, i, 32_000, 15_000);
         }
@@ -1069,7 +1299,7 @@ pub(crate) mod tests {
         assert!(skip(&mut d, 79));
         d.interrupt();
         assert_eq!(d.stats().reason, "interrupted");
-        assert_eq!(d.outcomes(), [Some("interrupted"), None]);
+        assert_eq!(d.outcomes(), [Some("interrupted"), None, None, None]);
         assert!(matches!(d.phase, Phase::Cooling(_)) && !d.suppress_redraw());
         assert_eq!(d.stats().skipped, 1);
         d.renderer_opened();
@@ -1163,18 +1393,25 @@ pub(crate) mod tests {
             let mut d = PresentationDelay::new(60, 6000);
             d.renderer_opened();
             let mut rows = gpu.iter().peekable();
-            let first = shown.iter().find(|p| {
-                assert!(d.set_active(true));
-                while rows.peek().is_some_and(|r| r[1] <= p[0] - lag) {
-                    d.retired(rows.next().unwrap());
-                }
-                if d.suppress_redraw() && d.should_skip(p[0] as i32, p[3] as u64) {
-                    return true;
-                }
-                d.submitted(p[0] as i32, p[3] as u64, p[4] as u64, p[1] as u64);
-                false
-            }).expect("sustained wait should trigger recovery");
-            println!("lag {lag}, frame {}, +{} us", first[0], first[3] - shown[0][3]);
+            let first = shown
+                .iter()
+                .find(|p| {
+                    assert!(d.set_active(true));
+                    while rows.peek().is_some_and(|r| r[1] <= p[0] - lag) {
+                        d.retired(rows.next().unwrap());
+                    }
+                    if d.suppress_redraw() && d.should_skip(p[0] as i32, p[3] as u64) {
+                        return true;
+                    }
+                    d.submitted(p[0] as i32, p[3] as u64, p[4] as u64, p[1] as u64);
+                    false
+                })
+                .expect("sustained wait should trigger recovery");
+            println!(
+                "lag {lag}, frame {}, +{} us",
+                first[0],
+                first[3] - shown[0][3]
+            );
         }
     }
 

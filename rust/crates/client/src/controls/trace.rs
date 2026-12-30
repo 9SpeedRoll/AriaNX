@@ -208,7 +208,7 @@ impl Trace {
             }),
             // Four samples/s fit down to 32 fps.
             link: reserved(frames.div_ceil(8)),
-            manual_interventions: reserved(if cfg!(feature = "switch-renderer-restart") && frames > 0 { 128 } else { 0 }),
+            manual_interventions: reserved(if frames > 0 { 128 } else { 0 }),
             auto_omissions: reserved(if frames > 0 { 32 } else { 0 }),
             gpu: if drain.is_some() {
                 Vec::new()
@@ -947,7 +947,6 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     }
 
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-    #[cfg(feature = "switch-renderer-restart")]
     pub(crate) fn capture_intervention(&mut self, action: &'static str, frame: i32, at_us: u64) {
         if let Some(trace) = self.active_trace() {
             if trace.manual_interventions.len() < trace.manual_interventions.capacity() {

@@ -1039,16 +1039,16 @@ fn the_dashboard_adds_recovery_and_detail_rows_without_losing_focus() {
     let status = m.rows().remove(3);
     assert!(!status.enabled && status.detail == "Watching");
     for (status, omitted, detail) in [
-        ("Watching", Some(0), "Watching · Omitted 0"),
+        ("Watching", Some(0), "Watching · Skipped 0"),
         (
             "Waiting to retry",
             Some(1234),
-            "Waiting to retry · Omitted 1234",
+            "Waiting to retry · Skipped 1234",
         ),
         // Losing the detector does not erase earlier omissions.
-        ("Unavailable", Some(2), "Unavailable · Omitted 2"),
+        ("Unavailable", Some(2), "Unavailable · Skipped 2"),
         ("Off", Some(0), "Off"),
-        ("Off", Some(2), "Off · Omitted 2"),
+        ("Off", Some(2), "Off · Skipped 2"),
         ("Off", None, "Off"),
     ] {
         m.recovery = Some(status);

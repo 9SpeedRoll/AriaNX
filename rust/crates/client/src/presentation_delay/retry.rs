@@ -25,9 +25,9 @@ impl Retry {
         self.try_spend(now, BACKOFF[0])
     }
 
-    // Only the verified second omission can use the shorter gap.
-    pub(super) fn spend_second(&mut self, now: u64) -> bool {
-        self.try_spend(now, super::RECHECK_US)
+    // Only a verified follow-up omission can use the shorter gap.
+    pub(super) fn spend_followup(&mut self, now: u64) -> bool {
+        self.try_spend(now, super::RETRY_GAPS_US[0])
     }
 
     fn try_spend(&mut self, now: u64, gap: u64) -> bool {

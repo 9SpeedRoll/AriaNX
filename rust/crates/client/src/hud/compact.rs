@@ -194,7 +194,7 @@ impl Hud {
         ]);
         if let Some([behind, total, omitted]) = self.display_queue {
             lines.push(format!(
-                "Display behind {behind}/{total}   Omitted {omitted}"
+                "Display behind {behind}/{total}   Skipped {omitted}"
             ));
         }
         lines.push(self.stream_label.clone());
@@ -245,7 +245,7 @@ mod tests {
         let mut enabled = hud.compact_lines();
         assert_eq!(
             enabled.remove(enabled.len() - 2),
-            "Display behind 121/342   Omitted 1"
+            "Display behind 121/342   Skipped 1"
         );
         assert_eq!(enabled, ordinary);
     }

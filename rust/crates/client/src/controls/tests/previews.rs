@@ -338,11 +338,8 @@ fn performance_dashboard_previews() {
         settings.stream.bitrate_kbps = 12500;
         let mut r = Rig::new(settings);
         r.menu.enable_spacing_fallback();
-        #[cfg(feature = "switch-renderer-restart")]
-        {
-            r.menu.offer_display_clock(true);
-            r.menu.offer_renderer_restart();
-        }
+        r.menu.offer_display_clock(true);
+        r.menu.offer_frame_recovery();
         r.menu.model.caps.benchmark_export = true;
         let mut hud = Hud::default();
         let docked = mode == Mode::Docked;
@@ -567,6 +564,7 @@ fn performance_dashboard_previews() {
             r.menu.set_recovery(
                 Some(if slow { "Delay detected" } else { "Watching" }),
                 Some(0),
+                None,
             );
             for view in ["hud", "simple", "mini"] {
                 match view {
@@ -685,7 +683,7 @@ fn recovery_count_previews() {
             if omitted == 0 && *locale != "en-US" {
                 continue;
             }
-            r.menu.set_recovery(Some(status), Some(omitted));
+            r.menu.set_recovery(Some(status), Some(omitted), (omitted > 0).then_some(600));
             for mode in [Mode::Handheld, Mode::Docked] {
                 let mut layer = Layer::default();
                 layer.update(mode, r.menu.page());
@@ -787,17 +785,20 @@ fn vsync_menu_previews() {
             profile.id = preset.to_lowercase();
             profile.name = preset.into();
             let mut r = Rig::with_profile(settings, profile);
+            r.menu.offer_frame_recovery();
             r.menu.offer_display_clock(on);
             r.menu.clock_status((true, 37, 2, 1));
+            r.menu.set_recovery(Some("Waiting to retry"), Some(4), Some(9));
             r.open();
             r.menu.model.select_tab(if performance {
                 Page::Performance
             } else {
                 Page::Options
             });
-            // Toggle twice, which leaves the row focused and unchanged.
+            // Restore the original value and preview the repeatable skip action.
             r.activate(Action::DisplayClock);
             r.activate(Action::DisplayClock);
+            r.focus(Action::SkipNextFrame);
             for mode in [Mode::Handheld, Mode::Docked] {
                 let mut layer = Layer::default();
                 layer.update(mode, r.menu.page());

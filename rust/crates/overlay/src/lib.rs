@@ -151,9 +151,6 @@ pub enum Action {
     DisplayClock,
     #[cfg(feature = "switch-renderer-restart")]
     RestartRenderer,
-    #[cfg(feature = "switch-renderer-restart")]
-    RedrawRetained,
-    #[cfg(feature = "switch-renderer-restart")]
     SkipNextFrame,
     InPlace,
     Debug,
@@ -491,10 +488,8 @@ pub struct ResultPage {
 }
 
 pub struct Overlay {
-    /// Only normal video sessions offer renderer tests.
-    #[cfg(feature = "switch-renderer-restart")]
-    pub renderer_tests: bool,
-    #[cfg(feature = "switch-renderer-restart")]
+    /// Only normal video sessions offer frame recovery.
+    pub frame_recovery: bool,
     pub renderer_request: Option<(Action, std::time::Instant)>,
     pub clock_available: bool,
     pub clock_phase_us: Option<u64>,
@@ -534,6 +529,7 @@ pub struct Overlay {
     pub recovery: Option<&'static str>,
     /// Pictures omitted by queue and GPU recovery this stream, never pacing skips.
     /// None means automatic recovery is disabled.
+    pub recovery_cooldown: Option<u64>,
     pub recovery_omitted: Option<u64>,
     pub video_codec: Option<&'static str>,
     /// Optional platform rows such as Wi-Fi, operation mode, clocks and battery.
@@ -594,9 +590,7 @@ impl Overlay {
             clock_phase_us: None,
             clock_status: Default::default(),
             in_place: None,
-            #[cfg(feature = "switch-renderer-restart")]
-            renderer_tests: false,
-            #[cfg(feature = "switch-renderer-restart")]
+            frame_recovery: false,
             renderer_request: None,
             in_place_writes: 0,
             developer: g.show_developer_options,
@@ -619,6 +613,7 @@ impl Overlay {
             metrics: None,
             dashboard_details: None,
             recovery: None,
+            recovery_cooldown: None,
             recovery_omitted: None,
             video_codec: None,
             platform: Vec::new(),
@@ -780,10 +775,7 @@ impl Overlay {
         {
             return vec![];
         }
-        #[cfg(feature = "switch-renderer-restart")]
-        {
-            self.renderer_request = None;
-        }
+        self.renderer_request = None;
         self.page = if page == Page::Quick {
             self.resume_tab()
         } else {
@@ -982,13 +974,12 @@ impl Overlay {
             ComparePacing if self.comparison_status.running() => Effect::ComparePacing,
             ComparePacing => return self.close(Effect::ComparePacing),
             #[cfg(feature = "switch-renderer-restart")]
-            RestartRenderer | RedrawRetained | SkipNextFrame => {
-                // Keep one pending intervention at most. A stalled stream must
-                // never replay a backlog of skips when pictures resume.
-                if a == RestartRenderer {
-                    self.renderer_request = Some((a, std::time::Instant::now()));
-                    return self.close(Effect::Dismiss);
-                }
+            RestartRenderer => {
+                self.renderer_request = Some((a, std::time::Instant::now()));
+                return self.close(Effect::Dismiss);
+            }
+            SkipNextFrame => {
+                // Never queue a backlog when video stalls.
                 self.renderer_request
                     .get_or_insert_with(|| (a, std::time::Instant::now()));
                 return vec![];

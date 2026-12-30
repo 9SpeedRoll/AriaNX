@@ -1408,7 +1408,7 @@ fn renderer_restart_is_only_offered_in_test_video_sessions() {
         assert!(!offered(&r));
         #[cfg(feature = "switch-renderer-restart")]
         {
-            r.menu.offer_renderer_restart();
+            r.menu.offer_frame_recovery();
             assert!(offered(&r));
             r.menu.model.comparison_status = artemis_overlay::ComparisonStatus::DrainSaving;
             assert!(!offered(&r));
@@ -1418,32 +1418,33 @@ fn renderer_restart_is_only_offered_in_test_video_sessions() {
     }
 }
 
-#[cfg(feature = "switch-renderer-restart")]
 #[test]
-fn renderer_restart_preserves_manual_benchmark_and_marks_same_size_reopen() {
+fn frame_recovery_preserves_manual_benchmark_and_marks_same_size_reopen() {
     let mut settings = Settings::default();
     settings.global.show_performance_tab = true;
     let mut r = Rig::new(settings);
     let size = Size::new(1280, 720);
-    r.menu.offer_renderer_restart();
+    r.menu.offer_frame_recovery();
     r.menu.renderer_opened(true, false, size, size);
     r.open();
     r.benchmark();
     r.activate(Action::StartBenchmark);
     assert_eq!(r.menu.trace_pump(), Some(true));
     r.menu.model.back();
-    r.activate(Action::RestartRenderer);
-    assert!(!r.menu.visible());
-    assert!(r.menu.passive_recording());
-    assert_eq!(r.menu.take_renderer_request(false), None);
-    assert_eq!(r.menu.take_renderer_request(true), Some(Action::RestartRenderer));
-    assert!(r.menu.take_renderer_request(true).is_none());
-    r.menu.model.show(Page::Quick);
-    r.menu.model.select_tab(Page::Performance);
-    for (action, label, frame) in [
-        (Action::RedrawRetained, "redraw", 12),
-        (Action::SkipNextFrame, "skip", 13),
-    ] {
+    #[cfg(feature = "switch-renderer-restart")]
+    {
+        r.activate(Action::RestartRenderer);
+        assert!(!r.menu.visible());
+        assert!(r.menu.passive_recording());
+        assert_eq!(r.menu.take_renderer_request(false), None);
+        assert_eq!(r.menu.take_renderer_request(true), Some(Action::RestartRenderer));
+        assert!(r.menu.take_renderer_request(true).is_none());
+        r.menu.model.show(Page::Quick);
+        r.menu.model.select_tab(Page::Performance);
+    }
+    for frame in [12, 13] {
+        let action = Action::SkipNextFrame;
+        let label = "skip";
         r.activate(action);
         assert!(r.menu.visible() && r.menu.passive_recording());
         assert_eq!(r.menu.model.focused(), Some(action));
@@ -1472,7 +1473,7 @@ fn renderer_restart_preserves_manual_benchmark_and_marks_same_size_reopen() {
     trace.write_run(&mut json, report).unwrap();
     json.push(b'}');
     let data: serde_json::Value = serde_json::from_slice(&json).unwrap();
-    assert_eq!(data["manual_interventions"], serde_json::json!([["redraw",12,12000],["skip",13,13000]]));
+    assert_eq!(data["manual_interventions"], serde_json::json!([["skip",12,12000],["skip",13,13000]]));
     assert_eq!(data["auto_omissions"], serde_json::json!([]));
     let modes = &data["presentation_modes"];
     assert_eq!(modes[0]["display"]["renderer_id"], 1);

@@ -244,7 +244,6 @@ impl Overlay {
                     rows.push(pacing());
                     rows.extend(self.clock_row());
                     rows.extend(self.in_place_row());
-                    #[cfg(feature = "switch-renderer-restart")]
                     rows.extend(self.renderer_rows());
                 }
                 rows
@@ -647,9 +646,8 @@ impl Overlay {
         ))
     }
 
-    #[cfg(feature = "switch-renderer-restart")]
     fn renderer_rows(&self) -> impl Iterator<Item = Row> {
-        (self.renderer_tests
+        (self.frame_recovery
             && !self.comparison_status.running()
             && !matches!(
                 self.comparison_status,
@@ -658,9 +656,9 @@ impl Overlay {
                     | ComparisonStatus::ExtremeSaving { .. }
             ))
         .then(|| [
+            #[cfg(feature = "switch-renderer-restart")]
             row(Action::RestartRenderer, "Restart renderer", "Test build only"),
-            row(Action::RedrawRetained, "Redraw retained frame", "Once"),
-            row(Action::SkipNextFrame, "Skip next frame", "Once"),
+            row(Action::SkipNextFrame, "Skip one frame", "Reduce GPU delay"),
         ])
         .into_iter()
         .flatten()
@@ -676,7 +674,6 @@ impl Overlay {
         rows.push(pacing);
         rows.extend(self.clock_row());
         rows.extend(self.in_place_row());
-        #[cfg(feature = "switch-renderer-restart")]
         rows.extend(self.renderer_rows());
         rows.push(row(
             StatsDetail,
@@ -709,10 +706,14 @@ impl Overlay {
         rows.extend(self.recovery.map(|status| {
             // Queue recovery can still omit pictures when the GPU detector is off.
             let detail = match self.recovery_omitted {
-                Some(n) if n > 0 || status != "Off" => format!("{status} · Omitted {n}"),
+                Some(n) if n > 0 || status != "Off" => format!("{status} · Skipped {n}"),
                 _ => status.into(),
             };
-            row(Info, "Delay recovery", detail)
+            let title = match self.recovery_cooldown {
+                Some(s) => format!("Delay recovery · Cooldown {}:{:02}", s / 60, s % 60),
+                None => "Delay recovery".into(),
+            };
+            row(Info, title, detail)
         }));
         rows.push(row(Open(Page::Benchmark), "Test my stream", ""));
         if self.developer {

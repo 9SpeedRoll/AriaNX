@@ -88,6 +88,28 @@ impl Watch {
         }
     }
 
+    // The fast path requires an uninterrupted half-second of severe delay.
+    pub(super) fn severe_window(&self, now: u64, high: u64) -> Option<(u64, u64)> {
+        (self.count == 5
+            && now.wrapping_sub(self.last_us) <= 150_000
+            && now.wrapping_sub(self.marks[0].at) <= 700_000
+            && self.last_us.wrapping_sub(self.marks[0].at) >= 400_000
+            && self.marks.iter().all(|m| m.wait >= high))
+        .then_some((self.after_wait_us?, self.after_age_us?))
+    }
+
+    // No previous benefit is required for a severe plateau. A transfer
+    // to a CPU fence, a rebound or even modest worsening disqualifies it.
+    pub(super) fn plateau(&self, high: u64, tolerance: u64) -> bool {
+        self.result == "unchanged"
+            && self.after_wait_us.is_some_and(|wait| {
+                wait >= high && wait <= self.before_wait_us.saturating_add(tolerance)
+            })
+            && self
+                .after_age_us
+                .is_some_and(|age| age <= self.before_age_us.saturating_add(tolerance))
+    }
+
     pub(super) fn finish(&mut self, now: u64, half: u64) -> &'static str {
         if self.result == "watching" {
             self.result = if self.worse_at_us.is_some() {
