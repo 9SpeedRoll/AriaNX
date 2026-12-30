@@ -2,7 +2,7 @@
 
 AriaNX is a **Moonlight-compatible client written in Rust**. It streams games and desktop applications from your PC to your Nintendo Switch. It uses Moonlight’s [moonlight-common-c](extern/moonlight-common-c) library, an open-source C implementation of NVIDIA’s GameStream protocol developed through reverse engineering.
 
-[Install and pair](#install-and-pair) · [Version 0.0.1](rust/docs/releases/0.0.1.md) · [Troubleshooting](rust/docs/developer-options.md)
+**[Download latest beta](https://github.com/9SpeedRoll/AriaNX/releases)** · [Install and pair](#install-and-pair) · [Troubleshooting](rust/docs/developer-options.md)
 
 ## What AriaNX adds to Artemis-Switch and Moonlight-Switch
 
