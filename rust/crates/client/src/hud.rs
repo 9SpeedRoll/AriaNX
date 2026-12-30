@@ -14,6 +14,7 @@ mod flow;
 pub use flow::Stage;
 mod fresh;
 mod graph;
+pub(crate) mod gpu_wait;
 mod loss;
 mod mini;
 use mini::Badge;
@@ -163,6 +164,8 @@ pub struct Hud {
     #[cfg(feature = "switch-display-sweep")]
     pub(crate) triple_buffer: Option<bool>,
     target_fps: i32,
+    refresh_x100: i32,
+    gpu_period_us: u64,
     bitrate_kbps: i32,
     stream_label: String,
     results: Option<std::sync::Arc<artemis_overlay::ResultPage>>,
@@ -352,6 +355,12 @@ impl Hud {
         let noted = self.mouse.visible();
         let note_changed = fresh && self.mouse.update(now, overlay.comparison_status.running());
         let live = overlay.live();
+        let refresh = live.profile.refresh_rate_x100();
+        if self.refresh_x100 != refresh {
+            self.refresh_x100 = refresh;
+            self.gpu_period_us = gpu_wait::period_us(refresh);
+            self.dirty = true;
+        }
         // Reuse the dashboard window. The full debug panel already includes FPS.
         let enabled = overlay.page() == Page::Closed && live.show_fps && !live.debug;
         self.badge_pending |= self.dirty;

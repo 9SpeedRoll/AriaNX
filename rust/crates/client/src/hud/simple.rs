@@ -7,10 +7,6 @@ use graph::WELL;
 
 /// 30 seconds of telemetry ticks.
 const TICKS: usize = 120;
-// Half and one-and-a-half Switch display refreshes. A 30 fps stream
-// still uses a 60 Hz display. These labels never authorize a frame skip.
-const ELEVATED_GPU_WAIT_US: u32 = 1_000_000 / (2 * 60);
-const HIGH_GPU_WAIT_US: u32 = 3_000_000 / (2 * 60);
 
 #[derive(Default)]
 pub(super) struct Recent {
@@ -130,10 +126,17 @@ impl Hud {
     }
 
     pub(super) fn gpu_wait_warning(&self) -> Option<&'static str> {
-        match self.gpu_recent?.wait_us {
-            HIGH_GPU_WAIT_US.. => Some("High GPU wait"),
-            ELEVATED_GPU_WAIT_US.. => Some("Elevated GPU wait"),
-            _ => None,
+        let wait = u64::from(self.gpu_recent?.wait_us);
+        let period = self.gpu_period_us;
+        if period == 0 {
+            return None;
+        }
+        if wait >= gpu_wait::high_us(period) {
+            Some("High GPU wait")
+        } else if wait >= gpu_wait::elevated_us(period) {
+            Some("Elevated GPU wait")
+        } else {
+            None
         }
     }
 
@@ -394,6 +397,7 @@ mod tests {
     fn playing(host_tenths: u16) -> Hud {
         let mut hud = Hud {
             target_fps: 60,
+            gpu_period_us: gpu_wait::period_us(6000),
             ..Default::default()
         };
         let us = Duration::from_micros;
@@ -603,6 +607,29 @@ mod tests {
             frame.rgba().to_vec()
         };
         draw(width) == draw(1280)
+    }
+
+    #[test]
+    fn gpu_wait_thresholds_follow_the_display_at_mixed_rates() {
+        let mut hud = playing(60);
+        hud.target_fps = 30;
+        for (refresh, elevated, high) in [
+            (6000, 8333, 25000),
+            (5994, 8341, 25024),
+            (12000, 4166, 12499),
+        ] {
+            hud.gpu_period_us = gpu_wait::period_us(refresh);
+            hud.gpu_recent = sampled(elevated - 1, 900);
+            assert!(!hud.display_slow());
+            for wait in [elevated, high - 1] {
+                hud.gpu_recent = sampled(wait, 900);
+                assert_eq!(hud.verdict().title, "Elevated GPU wait");
+                assert_eq!(hud.status().0, hud.verdict().title);
+            }
+            hud.gpu_recent = sampled(high, 900);
+            assert_eq!(hud.verdict().title, "High GPU wait");
+            assert!(!hud.badge_reading().ok);
+        }
     }
 
     #[test]

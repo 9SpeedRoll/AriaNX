@@ -8,7 +8,7 @@ const MAX_AGE_US: u64 = 2_000_000;
 const RECHECK_US: u64 = 2_000_000;
 const PASSIVE_US: u64 = 10_000_000;
 const EXPIRE_US: u64 = 6_000_000;
-use crate::hud::GpuTime;
+use crate::hud::{gpu_wait, GpuTime};
 mod watch;
 use watch::Watch;
 mod retry;
@@ -262,7 +262,7 @@ impl PresentationDelay {
         let matched =
             fps > 0 && refresh_x100 > 0 && (fps as u64 * 100).abs_diff(refresh) * 500 <= refresh;
         let period = if matched {
-            (100_000_000 + refresh / 2) / refresh
+            gpu_wait::period_us(refresh_x100)
         } else {
             0
         };
@@ -313,10 +313,12 @@ impl PresentationDelay {
             return "Paused";
         }
         let wait = self.recent_wait_us();
-        let high = wait.is_some_and(|us| us >= self.period * 3 / 2);
+        let high = wait.is_some_and(|us| us >= gpu_wait::high_us(self.period));
         match self.phase {
             Phase::Verify(_) | Phase::Passive(_) => "Checking",
-            Phase::Cooling(_) if wait.is_some_and(|us| us < self.period / 2) => "Delay cleared",
+            Phase::Cooling(_) if wait.is_some_and(|us| us < gpu_wait::elevated_us(self.period)) => {
+                "Delay cleared"
+            }
             Phase::Cooling(_) => "Waiting to retry",
             Phase::Observing if high => "Delay detected",
             Phase::Observing => "Watching",
@@ -358,7 +360,7 @@ impl PresentationDelay {
                 self.stats.detected
                     && self.last.is_some_and(|(_, _, at)| {
                         self.rotation.recent(self.frames, at)
-                            && self.rotation.elevated(self.period * 3 / 2)
+                            && self.rotation.elevated(gpu_wait::high_us(self.period))
                     })
             }
             Phase::Verify(_) => true,
@@ -522,7 +524,7 @@ impl PresentationDelay {
         if !self.stats.detected
             && matches!(self.phase, Phase::Observing)
             && self.rotation.recent(self.frames, shown.at)
-            && self.rotation.elevated(self.period * 3 / 2)
+            && self.rotation.elevated(gpu_wait::high_us(self.period))
         {
             self.evidence.detected_frame = Some(frame);
             self.stats.detected = true;
@@ -633,7 +635,7 @@ impl PresentationDelay {
             self.stats.reason = "second_drain";
             self.phase = Phase::Passive(selected_us);
         } else {
-            if !self.rotation.elevated(self.period * 3 / 2) {
+            if !self.rotation.elevated(gpu_wait::high_us(self.period)) {
                 return false;
             }
             if !self.retry.spend(selected_us) {
