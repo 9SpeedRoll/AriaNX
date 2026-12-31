@@ -2029,9 +2029,17 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     assert_eq!(data["queue_settings"]["auto_display_queue_recovery"], true);
     assert_eq!(data["queue_settings"]["early_image_acquisition"], true);
     assert_eq!(
+        data["queue_settings"]["early_image_acquisition_effective"],
+        true
+    );
+    assert_eq!(
         data["queue_settings"]["startup_images"]["attempts"][0],
         serde_json::json!([0, 2, 9000])
     );
+    assert_eq!(data["queue_settings"]["startup_images"]["requested"], true);
+    assert_eq!(data["queue_settings"]["startup_images"]["effective"], true);
+    assert_eq!(data["queue_settings"]["startup_images"]["attempted"], 1);
+    assert_eq!(data["queue_settings"]["startup_images"]["reason"], "active");
     assert_eq!(data["graphics"][0][14], 1);
     let recovery = &data["gpu_recovery"];
     assert_eq!(recovery["stats"]["reason"], "observing");

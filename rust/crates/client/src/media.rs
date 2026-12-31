@@ -227,6 +227,12 @@ impl Video {
         let aligning = menu.align_video(self.clock_available, drain);
         #[cfg(not(feature = "switch-display-clock"))]
         let aligning = false;
+        if let Some(early) = self.early_images.as_mut().filter(|s| s.active()) {
+            early.expire(Instant::now());
+            if early.stopped {
+                menu.capture_startup_images(*early);
+            }
+        }
         let rotation = probe && menu.rotation_active();
         if probe && (menu.visible() || !self.triple_buffer) {
             menu.stop_probe(if menu.visible() {
@@ -744,7 +750,8 @@ impl Video {
                 );
                 self.display = Some((renderer, size, output));
                 if let Some(early) = &mut self.early_images {
-                    *early = Startup::default();
+                    early.renderer_opened();
+                    menu.capture_startup_images(*early);
                 }
                 #[cfg(feature = "switch-display-sweep")]
                 {
@@ -1082,29 +1089,34 @@ impl Video {
         // A reservation moves the next dequeue forward. Ordinary preparation
         // still retires the command slot and consumes the image fence once.
         let mut saved = None;
-        if let Some(early) = self
-            .early_images
-            .as_mut()
-            .filter(|s| !aligning && !in_place && !s.stopped)
-        {
-            if !direct
-                || !connection.can_present()
-                || !self.player.is_current_generation(generation)
+        if let Some(early) = self.early_images.as_mut() {
+            let was_active = early.active();
+            if in_place {
+                early.cancel("in_place");
+            } else if !direct {
+                early.cancel("fallback");
+            } else if !connection.can_present() {
+                early.cancel("disconnected");
+            } else if !self.player.is_current_generation(generation) {
+                early.cancel("generation_changed");
+            } else if drain || menu.visible() {
+                early.cancel("interrupted");
+            } else if next.is_some()
+                && early.eligible(aligning, in_place, option_env!("ARTEMIS_VERSION"))
             {
-                early.stopped = true;
-            } else if next.is_some() && !drain && !menu.visible() {
                 // Snapshot the completed frame before dequeue resets the
                 // cached reply and starts the next frame's acquisition time.
-                saved = Some((
-                    Instant::now(),
-                    display.timings(),
-                    display.consumer_running_behind(),
-                ));
+                let now = Instant::now();
+                saved = Some((now, display.timings(), display.consumer_running_behind()));
                 early
-                    .after_present(display.last_image(), || display.try_reserve_next_image())
+                    .after_present_at(display.last_image(), now, || {
+                        display.try_reserve_next_image()
+                    })
                     .map_err(|_| "Display image acquisition failed")?;
             }
-            menu.capture_startup_images(*early);
+            if was_active {
+                menu.capture_startup_images(*early);
+            }
         }
         if !direct {
             let conversion = self.measure.then(Instant::now);
@@ -1792,7 +1804,10 @@ pub fn play(
         controllers: initial.controllers,
     };
     let queue_size = profile.frames_queue_size.clamp(1, 16);
-    let early_images = low_early.unwrap_or(
+    let startup_scope = !input_only
+        && triple_buffer
+        && ((choice == Launch::Normal && !testing && !trial) || low_early.is_some());
+    let early_requested = low_early.unwrap_or(
         !input_only
             && triple_buffer
             && choice == Launch::Normal
@@ -1804,7 +1819,7 @@ pub fn play(
         queue_size,
         tuning,
         library.settings.global.auto_display_queue_recovery,
-        early_images,
+        early_requested,
     );
     let (renderer, receiver) = artemis_playback::switch_channel(queue_size as usize)
         .ok_or("Invalid video queue length")?;
@@ -1975,7 +1990,7 @@ pub fn play(
         diagnostic_steering: false,
         recording_drain: false,
         triple_buffer,
-        early_images: early_images.then(Startup::default),
+        early_images: startup_scope.then(|| Startup::new(early_requested)),
         images: (!input_only && triple_buffer).then(ImageRotation::default),
         auto_queue: (!input_only && library.settings.global.auto_display_queue_recovery)
             .then(DisplayRecovery::default),

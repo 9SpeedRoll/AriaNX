@@ -10,45 +10,163 @@ const COOLDOWN_US: u64 = 10_000_000;
 /// Give up on this renderer if redraws never bring in the third image.
 const ATTEMPTS: u8 = 3;
 
-/// One bounded attempt per new triple-buffered renderer. Inspect presented
-/// images, never just an acquired image that might not be submitted.
-#[derive(Clone, Copy, Default, Debug, serde::Serialize)]
+/// Bound the startup probe by time as well as successful reservations. The
+/// arm only starts observing at the first present, so a long wait before the
+/// first picture does not expire it.
+const STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// One bounded attempt sequence per new triple-buffered renderer. Inspect
+/// presented images, never just an acquired image that might not be
+/// submitted. Alignment does not suppress this arm; the arm hands back to the
+/// normal aligned schedule when it finishes, fails or is cancelled.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub(crate) struct Startup {
     last: [Option<u8>; 2],
+    /// The setting requested startup reservations for this stream.
+    pub(crate) requested: bool,
+    /// The startup arm actually observed a picture and could reserve.
+    pub(crate) effective: bool,
+    /// Reserve calls, including a call that found no image available.
+    pub(crate) attempted: u8,
+    /// Successful reservations recorded in `attempts`.
     pub(crate) requests: u8,
     pub(crate) rotating: bool,
     pub(crate) stopped: bool,
+    /// Control returned to the normal game/renderer policy.
+    pub(crate) alignment_handoff: bool,
+    /// Why the arm is active, suppressed or finished.
+    pub(crate) reason: &'static str,
     /// Presented image, requested image, nanoseconds since Present returned.
     pub(crate) attempts: [Option<(u8, u8, u64)>; 8],
+    #[serde(skip)]
+    started: Option<std::time::Instant>,
+}
+
+impl Default for Startup {
+    fn default() -> Self {
+        Self::new(true)
+    }
 }
 
 impl Startup {
+    pub(crate) fn new(requested: bool) -> Self {
+        Self {
+            last: [None, None],
+            requested,
+            effective: false,
+            attempted: 0,
+            requests: 0,
+            rotating: false,
+            stopped: !requested,
+            alignment_handoff: false,
+            reason: if requested { "active" } else { "disabled" },
+            attempts: [None; 8],
+            started: None,
+        }
+    }
+
+    /// A new renderer starts a fresh, bounded startup arm.
+    pub(crate) fn renderer_opened(&mut self) {
+        *self = Self::new(self.requested);
+    }
+
+    /// The setting still controls explicit opt-out. Alignment is now allowed
+    /// during the bounded startup arm, so it is deliberately not a gate here.
+    pub(crate) fn eligible(&self, _aligning: bool, in_place: bool, _version: Option<&str>) -> bool {
+        self.active() && !in_place
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.requested && !self.stopped
+    }
+
+    /// Hand control back if startup itself stalls before its attempts finish.
+    pub(crate) fn expire(&mut self, now: std::time::Instant) {
+        if self.active()
+            && self
+                .started
+                .is_some_and(|started| now.saturating_duration_since(started) > STARTUP_TIMEOUT)
+        {
+            self.stop("timeout");
+        }
+    }
+
+    /// Cancel without touching renderer ownership or fence state.
+    pub(crate) fn cancel(&mut self, reason: &'static str) {
+        if self.active() {
+            self.stop(reason);
+        }
+    }
+
+    fn stop(&mut self, reason: &'static str) {
+        self.stopped = true;
+        self.reason = reason;
+        if self.requested {
+            self.alignment_handoff = true;
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn after_present<E>(
         &mut self,
         image: Option<u8>,
         reserve: impl FnOnce() -> Result<Option<(u8, u64)>, E>,
     ) -> Result<(), E> {
-        if self.stopped {
+        self.after_present_at(image, std::time::Instant::now(), reserve)
+    }
+
+    pub(crate) fn after_present_at<E>(
+        &mut self,
+        image: Option<u8>,
+        now: std::time::Instant,
+        reserve: impl FnOnce() -> Result<Option<(u8, u64)>, E>,
+    ) -> Result<(), E> {
+        if !self.active() {
+            return Ok(());
+        }
+        let started = *self.started.get_or_insert(now);
+        if now.saturating_duration_since(started) > STARTUP_TIMEOUT {
+            self.stop("timeout");
             return Ok(());
         }
         let Some(slot @ 0..=2) = image else {
-            self.stopped = true;
+            self.stop("invalid_image");
             return Ok(());
         };
         let [a, b] = self.last;
         self.rotating = matches!((a,b), (Some(x),Some(y)) if x != y && x != slot && y != slot);
         self.last = [b, Some(slot)];
-        if self.rotating || self.requests as usize >= self.attempts.len() {
-            self.stopped = true;
-        } else {
-            self.stopped = true;
-            if let Some((next, ns)) = reserve()? {
+        if self.rotating {
+            self.stop("three_images");
+            return Ok(());
+        }
+        if self.requests as usize >= self.attempts.len() {
+            self.stop("attempt_limit");
+            return Ok(());
+        }
+        let previous = self.stopped;
+        self.stopped = true;
+        self.attempted = self.attempted.saturating_add(1);
+        match reserve() {
+            Err(error) => {
+                self.stop("reservation_failed");
+                Err(error)
+            }
+            Ok(None) => {
+                self.stop("reservation_unavailable");
+                Ok(())
+            }
+            Ok(Some((next, ns))) => {
+                self.effective = true;
                 self.attempts[self.requests as usize] = Some((slot, next, ns));
                 self.requests += 1;
-                self.stopped = false;
+                self.stopped = previous;
+                if self.requests as usize >= self.attempts.len() {
+                    self.stop("attempt_limit");
+                }
+                Ok(())
             }
         }
-        Ok(())
     }
 }
 
@@ -134,13 +252,124 @@ mod tests {
     use super::*;
 
     #[test]
+    fn aligned_startup_allows_probe_and_stops_after_three_presentations() {
+        let mut startup = Startup::new(true);
+        for version in [
+            None,
+            Some("2.0.0-beta.3"),
+            Some("2.0.0-alpha.38"),
+            Some("2.0.0"),
+        ] {
+            assert!(startup.eligible(true, false, version));
+            assert!(startup.eligible(false, false, version));
+        }
+        assert!(!startup.eligible(true, true, None));
+        assert!(!startup.eligible(false, true, None));
+        for slot in 0..3 {
+            assert!(startup.eligible(true, false, None));
+            startup
+                .after_present(Some(slot), || Ok::<_, ()>(Some((slot + 1, 4_000))))
+                .unwrap();
+        }
+        assert!(startup.rotating && startup.stopped);
+        assert!(startup.requested && startup.effective);
+        assert!(startup.alignment_handoff);
+        assert_eq!(startup.reason, "three_images");
+        assert_eq!(startup.attempted, 2);
+        assert_eq!(startup.requests, 2);
+        assert!(!startup.eligible(true, false, None));
+        assert!(!startup.eligible(false, false, None));
+    }
+
+    #[test]
+    fn explicit_off_disables_startup_reservation_and_is_recorded() {
+        let mut startup = Startup::new(false);
+        assert!(!startup.requested && !startup.effective);
+        assert!(startup.stopped && !startup.alignment_handoff);
+        assert_eq!(startup.reason, "disabled");
+        assert!(!startup.eligible(false, false, None));
+        assert!(!startup.eligible(true, false, None));
+        let called = std::cell::Cell::new(false);
+        startup
+            .after_present(Some(0), || {
+                called.set(true);
+                Ok::<_, ()>(Some((1, 1_000)))
+            })
+            .unwrap();
+        assert!(!called.get());
+        assert_eq!((startup.attempted, startup.requests), (0, 0));
+    }
+
+    #[test]
+    fn alignment_does_not_change_the_enabled_startup_arm() {
+        for aligning in [false, true] {
+            let mut startup = Startup::new(true);
+            assert!(startup.eligible(aligning, false, None));
+            startup
+                .after_present(Some(0), || Ok::<_, ()>(Some((1, 5_000))))
+                .unwrap();
+            assert!(startup.effective && startup.active());
+            assert_eq!((startup.attempted, startup.requests), (1, 1));
+        }
+    }
+
+    #[test]
+    fn interrupted_startup_hands_back_without_rearming() {
+        let mut startup = Startup::new(true);
+        startup
+            .after_present(Some(0), || Ok::<_, ()>(Some((1, 5_000))))
+            .unwrap();
+        startup.cancel("menu");
+        assert!(startup.stopped && startup.alignment_handoff);
+        assert!(startup.requested && startup.effective);
+        assert_eq!(startup.reason, "menu");
+        let called = std::cell::Cell::new(false);
+        startup
+            .after_present(Some(1), || {
+                called.set(true);
+                Ok::<_, ()>(Some((2, 5_000)))
+            })
+            .unwrap();
+        assert!(!called.get());
+        assert_eq!(startup.requests, 1);
+    }
+
+    #[test]
+    fn timeout_hands_back_and_stops_before_reserving() {
+        let mut startup = Startup::new(true);
+        let start = std::time::Instant::now();
+        startup
+            .after_present_at(Some(0), start, || Ok::<_, ()>(Some((1, 5_000))))
+            .unwrap();
+        let late = start + STARTUP_TIMEOUT + std::time::Duration::from_millis(1);
+        let called = std::cell::Cell::new(false);
+        startup
+            .after_present_at(Some(1), late, || {
+                called.set(true);
+                Ok::<_, ()>(Some((2, 5_000)))
+            })
+            .unwrap();
+        assert!(!called.get());
+        assert!(startup.stopped && startup.alignment_handoff);
+        assert_eq!(startup.reason, "timeout");
+        assert_eq!((startup.attempted, startup.requests), (1, 1));
+        let mut waiting = Startup::new(true);
+        waiting
+            .after_present_at(Some(0), start, || Ok::<_, ()>(Some((1, 5_000))))
+            .unwrap();
+        waiting.expire(late);
+        assert!(waiting.stopped && waiting.reason == "timeout");
+    }
+
+    #[test]
     fn startup_hands_back_on_three_presented_images_and_never_rearms() {
         let mut s = Startup::default();
         for image in [0, 1, 0, 2, 0, 1] {
             s.after_present(Some(image), || Ok::<_, ()>(Some((2, 9_000))))
                 .unwrap();
         }
-        assert!(s.rotating && s.stopped);
+        assert!(s.rotating && s.stopped && s.alignment_handoff);
+        assert_eq!(s.reason, "three_images");
         assert_eq!(s.requests, 3);
         assert_eq!(s.attempts[1], Some((1, 2, 9_000)));
         let mut reopened = Startup::default();
@@ -151,6 +380,109 @@ mod tests {
         }
         assert_eq!(reopened.requests, 2);
         assert!(reopened.rotating);
+    }
+
+    #[test]
+    fn renderer_recreation_resets_attempts_and_rotation_but_keeps_policy() {
+        let mut s = Startup::new(true);
+        for image in (0..90).map(|i| i % 2) {
+            s.after_present(Some(image), || Ok::<_, ()>(Some((1, 12_000))))
+                .unwrap();
+        }
+        assert_eq!(s.requests, 8);
+        assert!(s.stopped && s.alignment_handoff);
+        assert_eq!(s.reason, "attempt_limit");
+        s.renderer_opened();
+        assert!(s.requested && s.active() && !s.effective && !s.rotating);
+        assert_eq!((s.attempted, s.requests), (0, 0));
+        assert_eq!(s.reason, "active");
+        assert!(s.attempts.iter().all(Option::is_none));
+        for image in [0, 1, 2] {
+            s.after_present(Some(image), || Ok::<_, ()>(Some((2, 10_000))))
+                .unwrap();
+        }
+        assert!(s.rotating && s.stopped && s.effective);
+        assert_eq!(s.requests, 2);
+        let mut off = Startup::new(false);
+        off.renderer_opened();
+        assert!(!off.requested && off.stopped && off.reason == "disabled");
+    }
+
+    #[test]
+    fn failed_reservation_and_invalid_images_hand_back_cleanly() {
+        let mut unavailable = Startup::new(true);
+        unavailable
+            .after_present(Some(0), || Ok::<_, ()>(None))
+            .unwrap();
+        assert!(unavailable.stopped && unavailable.alignment_handoff);
+        assert!(!unavailable.effective);
+        assert_eq!(unavailable.reason, "reservation_unavailable");
+        assert_eq!((unavailable.attempted, unavailable.requests), (1, 0));
+        let mut failed = Startup::new(true);
+        assert_eq!(
+            failed.after_present(Some(0), || Err::<Option<(u8, u64)>, _>("device")),
+            Err("device")
+        );
+        assert!(failed.stopped && failed.alignment_handoff);
+        assert!(!failed.effective);
+        assert_eq!(failed.reason, "reservation_failed");
+        assert_eq!((failed.attempted, failed.requests), (1, 0));
+        for image in [None, Some(3)] {
+            let mut invalid = Startup::new(true);
+            invalid
+                .after_present(image, || -> Result<Option<(u8, u64)>, ()> { panic!() })
+                .unwrap();
+            assert!(invalid.stopped && invalid.alignment_handoff);
+            assert!(!invalid.effective);
+            assert_eq!(invalid.reason, "invalid_image");
+            assert_eq!((invalid.attempted, invalid.requests), (0, 0));
+        }
+    }
+
+    #[test]
+    fn timeout_does_not_expire_before_the_first_present() {
+        let mut startup = Startup::new(true);
+        let start = std::time::Instant::now();
+        let late = start + STARTUP_TIMEOUT + std::time::Duration::from_millis(1);
+        startup.expire(late);
+        assert!(startup.active() && !startup.effective);
+        startup
+            .after_present_at(Some(0), late, || Ok::<_, ()>(Some((1, 5_000))))
+            .unwrap();
+        assert!(startup.effective);
+        assert_eq!(startup.requests, 1);
+    }
+
+    #[test]
+    fn telemetry_records_disabled_failure_and_alignment_handoff() {
+        let off = serde_json::to_value(Startup::new(false)).unwrap();
+        assert_eq!(off["requested"], false);
+        assert_eq!(off["effective"], false);
+        assert_eq!(off["reason"], "disabled");
+        assert_eq!(off["attempted"], 0);
+        assert_eq!(off["requests"], 0);
+        assert_eq!(off["alignment_handoff"], false);
+
+        let mut failed = Startup::new(true);
+        failed.after_present(Some(0), || Ok::<_, ()>(None)).unwrap();
+        let failed = serde_json::to_value(failed).unwrap();
+        assert_eq!(failed["requested"], true);
+        assert_eq!(failed["effective"], false);
+        assert_eq!(failed["attempted"], 1);
+        assert_eq!(failed["requests"], 0);
+        assert_eq!(failed["reason"], "reservation_unavailable");
+        assert_eq!(failed["alignment_handoff"], true);
+
+        let mut rotating = Startup::new(true);
+        for slot in 0..3 {
+            rotating
+                .after_present(Some(slot), || Ok::<_, ()>(Some((slot + 1, 4_000))))
+                .unwrap();
+        }
+        let rotating = serde_json::to_value(rotating).unwrap();
+        assert_eq!(rotating["effective"], true);
+        assert_eq!(rotating["reason"], "three_images");
+        assert_eq!(rotating["alignment_handoff"], true);
     }
 
     #[test]
