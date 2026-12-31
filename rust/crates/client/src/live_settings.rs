@@ -30,6 +30,7 @@ fn binding(library: &Library, key: &str) -> Option<Binding> {
 pub struct LiveSettings {
     host_key: String,
     profile: Option<Binding>,
+    pinch_to_zoom: Option<bool>,
     keyboard: Option<i32>,
     rotation: Option<u16>,
     fps_position: Option<u8>,
@@ -62,6 +63,7 @@ impl LiveSettings {
         Self {
             host_key: key.to_owned(),
             profile: binding(library, key),
+            pinch_to_zoom: None,
             keyboard: None,
             rotation: None,
             fps_position: None,
@@ -76,6 +78,7 @@ impl LiveSettings {
     pub fn record(&mut self, changed: impl Iterator<Item = Action>, live: &Live) {
         for action in changed {
             match action {
+                Action::PinchToZoom => self.pinch_to_zoom = Some(live.pinch_to_zoom),
                 Action::KeyboardType => self.keyboard = Some(live.profile.keyboard_type),
                 // artemis_display.json is device-wide and outside C++ profile rollback.
                 Action::ShowFps => self.show_fps = Some(live.show_fps),
@@ -136,6 +139,15 @@ impl LiveSettings {
             library.settings.save_vsync_aligned_pacing(&home, enabled)?;
         }
         if let Some(profile) = self.profile {
+            if let Some(on) = self
+                .pinch_to_zoom
+                .filter(|v| *v != library.settings.global.pinch_to_zoom)
+            {
+                let mut next = library.settings.clone();
+                next.global.pinch_to_zoom = on;
+                next.save(&home)?;
+                library.settings = next;
+            }
             let Some(kind) = self.keyboard else {
                 return Ok(());
             };
@@ -170,6 +182,9 @@ impl LiveSettings {
         self.edits.keyboard_type = self.keyboard;
         let mut next = library.settings.clone();
         self.edits.apply(&mut next);
+        if let Some(on) = self.pinch_to_zoom {
+            next.global.pinch_to_zoom = on;
+        }
         if next.stream != library.settings.stream
             || next.global != library.settings.global
             || next.zoom_pan != library.settings.zoom_pan

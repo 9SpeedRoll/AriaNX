@@ -1,58 +1,15 @@
-//! Optional handheld controls. The Switch legacy touch toggle selects the
-//! pointer mode. It never opts existing users into consuming their gestures.
-//!
-//! Place `virtual_controls.ini` beside settings.json to opt in independently:
-//! ```ini
-//! virtual_pad=true
-//! local_pinch=true
-//! ```
-//! Two free fingers then control local zoom and pan instead of host gestures.
-//! No settings/profile files are modified. Each stream reads the file once.
+//! Optional handheld controls. General and Quick Actions share the pinch setting.
+//! The virtual pad still uses virtual_pad=true in virtual_controls.ini.
 use crate::{layer::Layer, playing_input::PlayingInput};
 use artemis_display::{Frame, Mode, Page};
 use artemis_input::TouchProfile;
 use artemis_pad::Backend;
-use artemis_settings::{open_saved, PointerMode};
-use std::{io::Read, path::Path};
+use artemis_settings::{PointerMode, VirtualOptions as Options};
+use std::path::Path;
 
 mod draw;
 #[cfg(test)]
 mod tests;
-
-#[derive(Default)]
-struct Options {
-    virtual_pad: bool,
-    local_pinch: bool,
-}
-
-impl Options {
-    fn read(file: impl Read) -> Option<Self> {
-        let mut text = String::new();
-        if file.take(1025).read_to_string(&mut text).ok()? > 1024 {
-            return None;
-        }
-        let mut pad = None;
-        let mut pinch = None;
-        for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
-            if line.is_empty() || line.starts_with(['#', ';']) {
-                continue;
-            }
-            let (key, value) = line.split_once('=')?;
-            let option = match key.trim() {
-                "virtual_pad" => &mut pad,
-                "local_pinch" => &mut pinch,
-                _ => return None,
-            };
-            if option.replace(value.trim().parse().ok()?).is_some() {
-                return None;
-            }
-        }
-        Some(Self {
-            virtual_pad: pad.unwrap_or_default(),
-            local_pinch: pinch.unwrap_or_default(),
-        })
-    }
-}
 
 /// One per PlayingInput. The gameplay layer is static and shares the renderer
 /// texture with the menu. Nothing is allocated for the default configuration.
@@ -69,11 +26,7 @@ impl VirtualControls {
         if input_only {
             return Self::default();
         }
-        let options = open_saved(&home.join("virtual_controls.ini"))
-            .ok()
-            .flatten()
-            .and_then(Options::read)
-            .unwrap_or_default();
+        let options = Options::load(home);
         Self {
             options,
             ..Self::default()
@@ -87,6 +40,7 @@ impl VirtualControls {
         input: &mut PlayingInput<B>,
         output: Mode,
         pointer: PointerMode,
+        pinch_to_zoom: bool,
     ) -> Result<(), &'static str> {
         let touch = output == Mode::Handheld && pointer != PointerMode::Disabled;
         let enabled = touch && self.options.virtual_pad;
@@ -98,7 +52,7 @@ impl VirtualControls {
             self.pad = frame;
             self.dirty = true;
         }
-        input.pinch = touch && self.options.local_pinch;
+        input.pinch = touch && pointer == PointerMode::Multitouch && pinch_to_zoom;
         Ok(())
     }
 

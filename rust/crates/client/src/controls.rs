@@ -156,6 +156,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             host.info(),
             Capabilities {
                 can_quit: host.info().paired,
+                local_zoom: true,
                 switch_system_buttons: cfg!(target_os = "horizon"),
                 drain_test: cfg!(all(
                     target_os = "horizon",
@@ -370,6 +371,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.model.caps.can_quit = allowed;
     }
     pub fn set_input_only(&mut self) {
+        self.model.caps.local_zoom = false;
         self.model.caps.drain_test = false;
         self.set_quit_allowed(false);
         self.set_upscaling_supported(false);

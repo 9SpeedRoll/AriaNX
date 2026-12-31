@@ -603,7 +603,9 @@ fn menu_page_previews() {
     let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
         return;
     };
-    let mut r = Rig::new(Settings::default());
+    let mut settings = Settings::default();
+    settings.stream.pointer_mode = artemis_settings::PointerMode::Multitouch;
+    let mut r = Rig::new(settings);
     r.open();
     let mut layer = Layer::default();
     for (name, tab, page) in [

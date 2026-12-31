@@ -62,6 +62,22 @@ impl Drop for Home {
 }
 
 #[test]
+fn pinch_is_global_even_with_a_named_profile() {
+    let (home, mut library) = Home::open();
+    for on in [true, false] {
+        if !on {
+            bind(&mut library, true);
+        }
+        let mut pending = LiveSettings::new(&library, 0).unwrap();
+        let mut current = live(&library);
+        current.pinch_to_zoom = on;
+        pending.record([Action::PinchToZoom].into_iter(), &current);
+        pending.save(&mut library).unwrap();
+        assert_eq!(home.reload().settings.global.pinch_to_zoom, on);
+    }
+}
+
+#[test]
 fn keyboard_locale_follows_global_and_named_profile_boundaries() {
     let (home, mut library) = Home::open();
     let mut pending = LiveSettings::new(&library, 0).unwrap();
@@ -102,6 +118,7 @@ fn live(l: &Library) -> Live {
         rotation: Default::default(),
         guide_buttons: vec![],
         mouse_buttons: vec![],
+        pinch_to_zoom: l.settings.global.pinch_to_zoom,
         guide_system: 0,
         mouse_hold: 0,
         fps_position: 0,

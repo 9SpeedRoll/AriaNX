@@ -342,6 +342,32 @@ fn emergency_chord_wins_over_menu_and_obeys_input_only_quit_policy() {
 }
 
 #[test]
+fn quick_pinch_toggle_follows_touchscreen_and_keeps_its_value() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    let visible = |r: &Rig| {
+        r.menu
+            .page()
+            .unwrap()
+            .rows
+            .iter()
+            .any(|row| row.label == "Pinch to zoom")
+    };
+    assert!(!visible(&r));
+    r.activate(Action::Pointer);
+    assert!(visible(&r));
+    assert!(!r.menu.live().pinch_to_zoom);
+    r.activate(Action::PinchToZoom);
+    assert!(r.menu.live().pinch_to_zoom);
+    assert!(r.menu.changes().any(|a| a == Action::PinchToZoom));
+    r.activate(Action::Pointer);
+    assert!(!visible(&r));
+    assert!(r.menu.live().pinch_to_zoom);
+    r.activate(Action::PinchToZoom);
+    assert!(r.menu.live().pinch_to_zoom);
+}
+
+#[test]
 fn live_touch_gesture_and_pinch_use_playing_input_view() {
     let mut s = Settings::default();
     s.stream.keyboard_fingers = 2;

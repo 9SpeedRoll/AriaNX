@@ -83,6 +83,7 @@ pub enum Action {
     MouseSpeed,
     MouseWheelSpeed,
     Pointer,
+    PinchToZoom,
     TrackpadGaming,
     SwapDirectButtons,
     LowLatency,
@@ -202,6 +203,7 @@ pub enum Effect {
 #[derive(Clone, Copy, Default)]
 pub struct Capabilities {
     pub can_quit: bool,
+    pub local_zoom: bool,
     pub switch_system_buttons: bool,
     pub upscaling: bool,
     pub benchmark_export: bool,
@@ -216,6 +218,7 @@ pub struct Live {
     pub rotation: Rotation,
     pub guide_buttons: Vec<i32>,
     pub mouse_buttons: Vec<i32>,
+    pub pinch_to_zoom: bool,
     pub guide_system: i32,
     pub mouse_hold: i32,
     pub logs: bool,
@@ -570,6 +573,7 @@ impl Overlay {
                 rotation: Rotation::default(),
                 guide_buttons: g.guide_key_buttons.clone(),
                 mouse_buttons: g.mouse_input_buttons.clone(),
+                pinch_to_zoom: g.pinch_to_zoom,
                 guide_system: g.guide_system_button,
                 mouse_hold: g.mouse_input_hold_time.clamp(0, 5),
                 logs: g.show_developer_options && g.write_log,

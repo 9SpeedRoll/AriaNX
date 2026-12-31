@@ -156,7 +156,7 @@ impl Overlay {
         match self.page {
             Page::Quick => {
                 let touch = ["Touchpad", "Touchscreen", "Direct mouse", "Off"];
-                vec![
+                let mut rows = vec![
                     row(Open(Page::Keyboard), "Show keyboard", ""),
                     row(Pointer, "Touch screen", touch[p.pointer_mode.choice()]),
                     shortcut(pad::close_window(self.os), self.os),
@@ -178,7 +178,11 @@ impl Overlay {
                     } else {
                         row(Confirm { quit: false }, "Disconnect", "Keep PC session")
                     },
-                ]
+                ];
+                if self.caps.local_zoom && p.pointer_mode == PointerMode::Multitouch {
+                    rows.insert(2, toggle(PinchToZoom, "Pinch to zoom", l.pinch_to_zoom));
+                }
+                rows
             }
             Page::Shortcuts => pad::shortcut_menu(self.os)
                 .into_iter()

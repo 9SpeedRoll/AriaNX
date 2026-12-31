@@ -83,6 +83,7 @@ fn scope(page: Page, focus: Option<Action>, profile: &Profile, switch: bool) -> 
             "Saved for this device · Default: {}",
             artemis_locale::on_off(artemis_settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING)
         ),
+        Some(PinchToZoom) => "Saved to your global settings".into(),
         Some(Action::Debug) => "For this stream only".into(),
         Some(KeyboardType) if profile.keyboard_type_override && !switch => {
             format!("Saved to preset “{name}”")

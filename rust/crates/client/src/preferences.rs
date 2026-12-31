@@ -1382,7 +1382,7 @@ mod tests {
         for (file, tab, field, theme) in [
             ("performance", 2, Field::ShowFps, Theme::AriaLight),
             ("mouse", 1, Field::RawUsbMouse, Theme::AriaDark),
-            ("general", 3, Field::Theme, Theme::AriaLight),
+            ("general", 3, Field::PinchToZoom, Theme::AriaLight),
         ] {
             fixture.lib.settings.global.theme = theme;
             let mut prefs = Preferences::settings(&fixture.lib).unwrap();

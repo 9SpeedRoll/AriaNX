@@ -88,6 +88,8 @@ pub struct GlobalSettings {
     pub host_device_os: HostDeviceOs,
     pub write_log: bool,
     pub record_diag_logs: bool,
+    #[serde(rename = "rust_pinch_to_zoom")]
+    pub pinch_to_zoom: bool,
     pub disable_overlay_swipe: bool,
     pub overlay_hold_time: i32,
     pub mouse_input_hold_time: i32,
@@ -148,6 +150,7 @@ impl Default for GlobalSettings {
             host_device_os: HostDeviceOs::Windows,
             write_log: false,
             record_diag_logs: false,
+            pinch_to_zoom: false,
             disable_overlay_swipe: false,
             overlay_hold_time: 0,
             mouse_input_hold_time: 0,

@@ -121,6 +121,7 @@ impl Overlay {
                 l.zoom = l.zoom.with_pan(vertical, 0.);
                 return vec![Effect::Changed(axis(vertical))];
             }
+            PinchToZoom => l.pinch_to_zoom ^= true,
             Pointer => {
                 p.pointer_mode = p
                     .pointer_mode
@@ -207,7 +208,10 @@ impl Overlay {
         if matches!(a, Upscaling | Rcas) {
             p.clear_mismatched_fsr_preset();
         }
-        if matches!(a, Pointer | TrackpadGaming | SwapDirectButtons | Rotate) {
+        if matches!(
+            a,
+            Pointer | PinchToZoom | TrackpadGaming | SwapDirectButtons | Rotate
+        ) {
             vec![Effect::ReleaseInput, Effect::Changed(a)]
         } else {
             vec![Effect::Changed(a)]

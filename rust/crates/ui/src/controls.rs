@@ -80,6 +80,7 @@ pub enum Field {
     OverlayButtons,
     OverlaySystem,
     DebugCorner,
+    PinchToZoom,
     DisableSwipe,
     MouseHold,
     MouseButtons,

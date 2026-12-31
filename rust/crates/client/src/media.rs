@@ -1739,7 +1739,12 @@ pub fn play(
     let mut virtual_controls =
         crate::virtual_controls::VirtualControls::load(library.home(), input_only);
     let initial_mode = mode();
-    virtual_controls.sync(&mut pads, initial_mode, profile.pointer_mode)?;
+    virtual_controls.sync(
+        &mut pads,
+        initial_mode,
+        profile.pointer_mode,
+        !input_only && menu.live().pinch_to_zoom,
+    )?;
     let viewport = screen(initial_mode);
     let screen_size = (viewport.width, viewport.height);
     menu.configure(&app.name, library.home(), screen_size);
@@ -2141,9 +2146,12 @@ pub fn play(
             }
             let now = epoch.elapsed().as_millis() as u64;
             let output = mode();
-            video
-                .virtual_controls
-                .sync(pads, output, menu.live().profile.pointer_mode)?;
+            video.virtual_controls.sync(
+                pads,
+                output,
+                menu.live().profile.pointer_mode,
+                !input_only && menu.live().pinch_to_zoom,
+            )?;
             video.watch.mark(Step::Controls);
             let visible = input_only
                 || video

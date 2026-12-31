@@ -135,6 +135,13 @@ impl<'a> SettingsPage<'a> {
             screen.section(Some(K("settings/stream_settings"))),
             &[Sops, TerminateApp],
         );
+        if !self.caps.desktop {
+            screen.section(None).push(Row::new(
+                PinchToZoom,
+                Frontend("Pinch to zoom"),
+                Control::Toggle(g.pinch_to_zoom),
+            ).with_help(Frontend("In Touchscreen mode, pinch to zoom the stream and drag with two fingers to pan.")));
+        }
         screen.section(None).push(Row::new(
             PairingName,
             Frontend("Pairing name"),
@@ -612,6 +619,7 @@ impl<'a> SettingsPage<'a> {
             (OverlayHold, Select(i)) => g.overlay_hold_time = i as i32,
             (MouseHold, Select(i)) => g.mouse_input_hold_time = i as i32,
             (DebugCorner, Select(i)) => g.debug_stats_corner = i as i32,
+            (PinchToZoom, Toggle(v)) => g.pinch_to_zoom = v,
             (DisableSwipe, Toggle(v)) => g.disable_overlay_swipe = v,
             (ShowWebConfig, Toggle(v)) => g.show_host_web_config = v,
             (ShowPerformance, Toggle(v)) => g.show_performance_tab = v,

@@ -9,6 +9,8 @@ mod store;
 pub use store::*;
 mod switch;
 pub use switch::*;
+mod virtual_controls;
+pub use virtual_controls::VirtualOptions;
 mod global;
 pub use global::*;
 mod settings;

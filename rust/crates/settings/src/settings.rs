@@ -132,6 +132,10 @@ impl Settings {
                 result.global.current_mapping_layout = 0;
             }
         }
+        // Import the former handheld opt-in until a General setting has been saved.
+        if !result.extra_settings.contains_key("rust_pinch_to_zoom") {
+            result.global.pinch_to_zoom = crate::VirtualOptions::load(dir).local_pinch;
+        }
         result.load_resolutions(dir)?;
         result.load_sidecars(dir)?;
         result.apollo_hosts = crate::apollo::Hosts::load(dir);

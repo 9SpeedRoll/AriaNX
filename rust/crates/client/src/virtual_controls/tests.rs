@@ -88,29 +88,74 @@ fn explicit_independent_options_and_safe_defaults() {
     let path = dir.join("virtual_controls.ini");
     let mut input = Panel::default().session();
     let mut controls = VirtualControls::load(&dir, false);
-    controls.sync(&mut input, HAND, ON).unwrap();
+    controls
+        .sync(
+            &mut input,
+            HAND,
+            ON,
+            Settings::load(&dir).unwrap().global.pinch_to_zoom,
+        )
+        .unwrap();
     assert!(!input.pinch);
     assert_eq!(input.sample(0).controllers, 0);
     assert!(!path.exists());
 
     std::fs::write(&path, "\u{feff}# gesture only\r\nlocal_pinch = true\r\n").unwrap();
     let mut controls = VirtualControls::load(&dir, false);
-    controls.sync(&mut input, HAND, ON).unwrap();
+    controls
+        .sync(
+            &mut input,
+            HAND,
+            ON,
+            Settings::load(&dir).unwrap().global.pinch_to_zoom,
+        )
+        .unwrap();
     assert!(input.pinch);
+    for mode in [
+        PointerMode::NaturalTrackpad,
+        PointerMode::GamingTrackpad,
+        PointerMode::Absolute,
+        PointerMode::AbsoluteSwapped,
+        PointerMode::Disabled,
+    ] {
+        controls.sync(&mut input, HAND, mode, true).unwrap();
+        assert!(!input.pinch);
+    }
+    controls.sync(&mut input, HAND, ON, true).unwrap();
+    assert!(input.pinch);
+    let mut settings = Settings::load(&dir).unwrap();
+    settings.global.pinch_to_zoom = false;
+    settings.save(&dir).unwrap();
+    assert!(!Settings::load(&dir).unwrap().global.pinch_to_zoom);
+    std::fs::remove_file(dir.join("settings.json")).unwrap();
     assert_eq!(input.sample(1).controllers, 0);
-    controls.sync(&mut input, Mode::Docked, ON).unwrap();
+    controls.sync(&mut input, Mode::Docked, ON, true).unwrap();
     assert!(!input.pinch);
 
     std::fs::write(&path, "virtual_pad=true\nlocal_pinch=false").unwrap();
     let mut controls = VirtualControls::load(&dir, true);
-    controls.sync(&mut input, HAND, ON).unwrap();
+    controls
+        .sync(
+            &mut input,
+            HAND,
+            ON,
+            Settings::load(&dir).unwrap().global.pinch_to_zoom,
+        )
+        .unwrap();
     assert_eq!(input.sample(2).controllers, 0);
     let mut controls = VirtualControls::load(&dir, false);
-    controls.sync(&mut input, HAND, ON).unwrap();
+    controls
+        .sync(
+            &mut input,
+            HAND,
+            ON,
+            Settings::load(&dir).unwrap().global.pinch_to_zoom,
+        )
+        .unwrap();
     assert!(!input.pinch);
     assert_eq!(input.sample(3).controllers, 1);
     std::fs::remove_file(path).unwrap();
-    std::fs::remove_dir(dir).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 
     for bad in [
         "virtual_pad=yes",
@@ -128,7 +173,7 @@ fn held_pad_and_two_free_fingers_coexist_without_host_gestures() {
     let panel = Panel::default();
     let mut input = panel.session();
     let mut controls = enabled();
-    controls.sync(&mut input, HAND, ON).unwrap();
+    controls.sync(&mut input, HAND, ON, true).unwrap();
     assert_eq!(input.sample(0).controllers, 1);
     panel.touch(&[[1170, 520], [520, 360], [760, 360]]);
     let sent = forward(&mut input, 1);
@@ -138,13 +183,13 @@ fn held_pad_and_two_free_fingers_coexist_without_host_gestures() {
     assert!(sent
         .iter()
         .all(|p| matches!(p, Input::Controller(_) | Input::ControllerArrival { .. })));
-    controls.sync(&mut input, HAND, ON).unwrap();
+    controls.sync(&mut input, HAND, ON, true).unwrap();
     panel.touch(&[[1170, 520], [400, 360], [880, 360]]);
     assert!(forward(&mut input, 2).is_empty());
     assert!((input.transform.zoom - 2.).abs() < 0.001);
 
     // Docking with the button still down must release the synthetic pad.
-    controls.sync(&mut input, Mode::Docked, ON).unwrap();
+    controls.sync(&mut input, Mode::Docked, ON, true).unwrap();
     assert!(!input.pinch);
     assert_eq!(input.sample(3).controllers, 0);
     let sent = forward(&mut input, 4);
@@ -158,7 +203,7 @@ fn held_pad_and_two_free_fingers_coexist_without_host_gestures() {
 fn debug_text_and_pad_keep_independent_caches() {
     let mut controls = enabled();
     let mut input = Panel::default().session();
-    controls.sync(&mut input, HAND, ON).unwrap();
+    controls.sync(&mut input, HAND, ON, true).unwrap();
     let mut hud = Frame::new(HAND);
     hud.rgba_mut().fill(0);
     let pixel = [255, 20, 40, 255];
@@ -178,12 +223,12 @@ fn menu_replaces_pad_until_dismissal_and_reset_restores_texture() {
     let mut input = Panel::default().session();
     let mut controls = enabled();
     controls
-        .sync(&mut input, HAND, PointerMode::Disabled)
+        .sync(&mut input, HAND, PointerMode::Disabled, true)
         .unwrap();
     assert!(!input.pinch);
     assert_eq!(input.sample(0).controllers, 0);
     assert!(controls.update(&mut layer, HAND, None).is_none());
-    controls.sync(&mut input, HAND, ON).unwrap();
+    controls.sync(&mut input, HAND, ON, true).unwrap();
     let pixels = controls.update(&mut layer, HAND, None).unwrap().unwrap();
     let alpha = |x, y| pixels[(y * 1280 + x) * 4 + 3];
     assert_eq!(pixels.len(), 1280 * 720 * 4);
@@ -214,7 +259,7 @@ fn menu_replaces_pad_until_dismissal_and_reset_restores_texture() {
         Some(Some(_))
     ));
     controls
-        .sync(&mut input, HAND, PointerMode::Disabled)
+        .sync(&mut input, HAND, PointerMode::Disabled, true)
         .unwrap();
     assert!(matches!(
         controls.update(&mut layer, HAND, None),
