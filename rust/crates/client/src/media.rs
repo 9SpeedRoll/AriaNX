@@ -1683,10 +1683,11 @@ pub fn play(
         && !input_only
         && profile.fps == 60
         && (sweep || !library.settings.global.disable_triple_buffer);
-    // SAFETY: libnx services are active, no handles escape the call.
-    let video_wifi = (!input_only).then(|| !usb_route && unsafe { aria_wifi_at_launch() });
-    let wifi_trial =
-        trial && video_wifi == Some(true) && profile.dimensions(1280, 720) == (1280, 720);
+    let wifi_trial = trial
+        && !usb_route
+        && profile.dimensions(1280, 720) == (1280, 720)
+        // SAFETY: libnx services are active, no handles escape the call.
+        && unsafe { aria_wifi_at_launch() };
     if wifi_trial && !sweep {
         profile.bitrate_kbps = 12_500;
         preferences.profile.bitrate_kbps = profile.bitrate_kbps;
@@ -1776,7 +1777,9 @@ pub fn play(
         crate::controls::sweep::History::load(library.home(), key, seed)
     });
     let request = Request {
-        video_wifi,
+        // Leave Rubylight negotiation off pending hardware validation.
+        // None suppresses both the launch parameter and native control messages.
+        video_wifi: None,
         app: app.clone(),
         profile: profile.clone(),
         encrypted,
@@ -1961,11 +1964,8 @@ pub fn play(
         virtual_controls,
         player,
         pacing: None,
-        phase: (!input_only
-            && !extreme
-            && profile.fps == 60
-            && library.settings.global.rubylight_phase_lock)
-            .then(crate::phase::Feedback::new),
+        // Preserve the saved opt-in without starting a feedback observer.
+        phase: None,
         phase_offered: false,
         diagnostic_steering: false,
         recording_drain: false,

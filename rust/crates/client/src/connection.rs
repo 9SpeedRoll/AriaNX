@@ -47,7 +47,7 @@ impl AudioRenderer for Discard {
 }
 
 pub struct Request {
-    /// None for input-only. USB and unconfirmed link types never advertise Wi-Fi.
+    /// None disables Rubylight extensions. USB and unconfirmed links never advertise Wi-Fi.
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     pub video_wifi: Option<bool>,
     pub app: App,

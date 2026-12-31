@@ -99,6 +99,18 @@ static void testRubylight(void) {
         assert(fec.enabled == (video && automatic));
         phaseEnd();
     }
+    // The paused client passes no video capability even when the host
+    // offers every extension. Neither the launch nor later pings opt in.
+    ArtemisRubylightSetup(false, false, false);
+    describe(all, true);
+    assert(!ArtemisClientWireless() && !ArtemisPhaseSupported());
+    assert(!ArtemisHostTimingEnabled() && !fec.enabled);
+    ArtemisFecBlock(1, 0, 0, 20, 4, 20, 0, true);
+    phaseFlush();
+    clockMs += 1000;
+    phaseFlush();
+    assert(!requests && !reports && !phaseCount);
+    phaseEnd();
     ArtemisRubylightSetup(true, true, true);
     describe(all, false);
     phaseFlush();

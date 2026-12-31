@@ -16,6 +16,8 @@ AriaNX builds on those clients with a focus on **speed and responsiveness**. The
 
 ### Host extensions
 
+Rubylight extensions are temporarily disabled pending hardware testing. Standard streaming remains available. The setup notes below apply to versions with phase feedback enabled.
+
 **Rubylight phase lock** aims to reduce the time a decoded picture waits for the Switch display. In AriaNX, turn on **Settings → Performance → Host extensions → Rubylight phase lock**, save with **+** and reconnect. Use **Extreme** or **Low Latency** at **60 FPS**.
 
 [Rubylight enables Display phase lock by default](https://github.com/RamazanKara/Rubylight/blob/main/docs/picture-and-smoothness.md#smooth-motion). If you previously disabled it, check **Settings → Picture → Frame pacing → Display phase lock** on the PC and any overrides for the Switch or game. For a 60 FPS stream, run the game above 60 FPS so Rubylight has room to adjust capture timing. If Rubylight’s frame limiter caps the game at 60 FPS, turn it off for this test.
