@@ -53,9 +53,9 @@ impl MainTabs {
             // the graphical sidebar groups Mesh with the other connections.
             .chain(self.mesh.then_some(Tab::Settings(4, "Mesh Network")))
             .chain([
-                Tab::Settings(0, "Video"),
+                Tab::Settings(0, "Video & Performance"),
                 Tab::Settings(1, "Controls & Input"),
-                Tab::Settings(2, "Performance"),
+                Tab::Settings(2, "Advanced"),
                 Tab::Settings(3, "General"),
             ])
             .chain(self.developer.then_some(Tab::Settings(

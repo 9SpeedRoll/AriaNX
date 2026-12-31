@@ -100,7 +100,7 @@ fn each_visible_widget_dispatches_and_each_selector_rejects_out_of_range() {
     }
 }
 
-// Order in settings.xml followed by artemis_settings.xml. The native-scale,
+// Home sidebar order and default fields. The native-scale,
 // custom-size, HDR and dithering-strength rows start hidden on Switch.
 #[test]
 fn global_tabs_match_switch_defaults() {
@@ -118,23 +118,30 @@ fn global_tabs_match_switch_defaults() {
     );
     let mut page = |p| SettingsPage::new(&mut s, p, caps).screen();
     let video = page(Page::Video);
+    let advanced = page(Page::Performance);
+    let mut unique = HashSet::new();
+    for row in video.rows().chain(advanced.rows()) {
+        assert!(unique.insert(row.field), "duplicate {:?}", row.field);
+    }
     assert_eq!(
         fields(&video),
         [
+            PerformanceProfile,
             Fps,
             Resolution,
             AspectRatio,
-            Codec,
-            DecoderThreads,
-            Hardware,
             Bitrate,
             RecommendedBitrate,
-            FullRange,
+            Codec,
+            LowLatency,
+            #[cfg(feature = "switch-display-clock")]
+            VsyncAlignedPacing,
+            Scale,
+            ShowFps,
+            ShowPerformance,
             Dithering,
             Upscaling,
             Rcas,
-            CustomResolution,
-            Scale,
             Zoom,
             PanX,
             PanY,
@@ -143,17 +150,15 @@ fn global_tabs_match_switch_defaults() {
             Notes
         ]
     );
-    assert!(!video.row(Hardware).unwrap().enabled);
+    assert!(!advanced.row(Hardware).unwrap().enabled);
     assert!(!video.row(Dithering).unwrap().enabled);
     assert_eq!(
-        fields(&page(Page::Performance)),
+        fields(&advanced),
         [
-            PerformanceProfile,
-            ShowFps,
-            ShowPerformance,
-            LowLatency,
-            #[cfg(feature = "switch-display-clock")]
-            VsyncAlignedPacing,
+            DecoderThreads,
+            Hardware,
+            FullRange,
+            CustomResolution,
             QueueSize,
             JitterBuffer,
             SpikeBuffer,
@@ -395,7 +400,10 @@ fn auto_display_queue_recovery_is_an_independent_switch_opt_out() {
     assert!(!page.settings().global.disable_triple_buffer);
     assert!(!page.settings().global.rubylight_phase_lock);
     page.apply(TripleBuffering, Edit::Toggle(false)).unwrap();
-    page.apply(PerformanceProfile, Edit::Select(1)).unwrap();
+    SettingsPage::new(&mut settings, Page::Video, Capabilities::default())
+        .apply(PerformanceProfile, Edit::Select(1))
+        .unwrap();
+    let page = SettingsPage::new(&mut settings, Page::Performance, Capabilities::default());
     assert_eq!(
         page.screen().row(AutoDisplayQueueRecovery).unwrap().control,
         Control::Toggle(false)
@@ -461,9 +469,10 @@ fn optional_rows_rebuild_and_stale_edits_are_rejected() {
     assert_eq!(page.apply(Upscaling, Edit::Select(1)), Err(Error::Hidden));
     assert_eq!(page.apply(NativeScale, Edit::Select(3)), Err(Error::Hidden));
     assert_eq!(
-        page.apply(Hardware, Edit::Toggle(false)),
+        SettingsPage::new(&mut s, Page::Performance, caps).apply(Hardware, Edit::Toggle(false)),
         Err(Error::Disabled)
     );
+    let mut page = SettingsPage::new(&mut s, Page::Video, caps);
     assert_eq!(
         page.apply(CustomHeight, Edit::Number(1440)),
         Err(Error::Hidden)
@@ -474,6 +483,7 @@ fn optional_rows_rebuild_and_stale_edits_are_rejected() {
     page.apply(Resolution, Edit::Select(5)).unwrap();
     assert!(page.screen().row(LagWarning).is_none());
     page.apply(Resolution, Edit::Select(6)).unwrap();
+    let mut page = SettingsPage::new(&mut s, Page::Performance, caps);
     page.apply(CustomResolution, Edit::Toggle(true)).unwrap();
     page.apply(CustomWidth, Edit::Number(1)).unwrap();
     assert_eq!(page.settings().stream.custom_width, 640);
@@ -541,7 +551,6 @@ fn unsupported_filters_are_hidden_without_erasing_saved_profile_values() {
 fn custom_dimensions_refresh_warnings_for_profiles_and_global_settings() {
     let mut s = Settings::default();
     let mut profile = ProfileEditor::create(&s, Capabilities::default());
-    let mut global = SettingsPage::new(&mut s, Page::Video, Capabilities::default());
     let edits = || {
         [
             (Resolution, Edit::Select(6), true),
@@ -561,6 +570,12 @@ fn custom_dimensions_refresh_warnings_for_profiles_and_global_settings() {
         );
     }
     for (field, edit, warn) in edits() {
+        let page = if field == Resolution {
+            Page::Video
+        } else {
+            Page::Performance
+        };
+        let mut global = SettingsPage::new(&mut s, page, Capabilities::default());
         global.apply(field, edit).unwrap();
         assert_eq!(
             global.screen().row(LagWarning).is_some(),
@@ -710,7 +725,7 @@ fn vsync_aligned_pacing_needs_a_switch_build_that_includes_it() {
     };
     for caps in [Capabilities::default(), desktop] {
         let shown = cfg!(feature = "switch-display-clock") && !caps.desktop;
-        let mut page = SettingsPage::new(&mut settings, Page::Performance, caps);
+        let mut page = SettingsPage::new(&mut settings, Page::Video, caps);
         assert_eq!(page.screen().row(VsyncAlignedPacing).is_some(), shown);
         if !shown {
             assert_eq!(

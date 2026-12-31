@@ -8,7 +8,7 @@ fn shell(f: &Test, extra_hosts: usize) -> Console {
     for i in 0..extra_hosts {
         library
             .remember(artemis_library::Host {
-                hostname: "Video".into(),
+                hostname: "Video & Performance".into(),
                 address: format!("desk-{i}.local"),
                 ..Default::default()
             })
@@ -36,10 +36,14 @@ fn every_saved_host_and_root_tab_stays_reachable_from_video() {
         )
         .unwrap();
     let browser = ui.graphical_page();
-    let video = browser.tabs.iter().rposition(|s| s == "Video").unwrap();
+    let video = browser
+        .tabs
+        .iter()
+        .rposition(|s| s == "Video & Performance")
+        .unwrap();
     assert_eq!(browser.tabs[0], "Favorites");
     assert_eq!(browser.tabs[12], "Add host");
-    assert_eq!(browser.tabs[video], "Video");
+    assert_eq!(browser.tabs[video], "Video & Performance");
     for i in 0..browser.tabs.len() {
         ui.touch(Action::Tab(video)).unwrap();
         assert!(matches!(
@@ -219,7 +223,10 @@ fn sidebar_swipes_scroll_hosts_without_selecting_or_editing_settings() {
     let initial = page.tab;
     assert_eq!(
         initial,
-        page.tabs.iter().rposition(|s| s == "Video").unwrap()
+        page.tabs
+            .iter()
+            .rposition(|s| s == "Video & Performance")
+            .unwrap()
     );
     let mut touch = artemis_display::Touch::default();
     for _ in 0..2 {
@@ -251,7 +258,11 @@ fn opening_settings_keeps_the_tapped_tab_in_place() {
     let last = root.tabs.len() - 1;
     ui.touch(Action::ScrollTabs(last)).unwrap();
     let root = ui.graphical_page();
-    let video = root.tabs.iter().rposition(|s| s == "Video").unwrap();
+    let video = root
+        .tabs
+        .iter()
+        .rposition(|s| s == "Video & Performance")
+        .unwrap();
     ui.touch(Action::Tab(video)).unwrap();
     ui.take_action();
     assert_eq!(ui.take_settings_tab(), Some(0));

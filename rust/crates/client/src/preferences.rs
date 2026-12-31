@@ -1349,7 +1349,7 @@ mod tests {
             for on in [true, false] {
                 t.lib.settings.global.vsync_aligned_pacing = on;
                 let mut p = Preferences::settings(&t.lib).unwrap();
-                p.menu.select_tab(2);
+                p.menu.select_tab(0);
                 t.focus(&mut p, Field::VsyncAlignedPacing);
                 for mode in [Mode::Handheld, Mode::Docked] {
                     let mut frame = Frame::new(mode);
@@ -1380,7 +1380,9 @@ mod tests {
         fixture.lib.settings.global.show_performance_tab = true;
         fixture.lib.settings.global.raw_usb_mouse = true;
         for (file, tab, field, theme) in [
-            ("performance", 2, Field::ShowFps, Theme::AriaLight),
+            ("video", 0, Field::PerformanceProfile, Theme::AriaDark),
+            ("performance", 0, Field::ShowFps, Theme::AriaLight),
+            ("advanced", 2, Field::DecoderThreads, Theme::AriaDark),
             ("mouse", 1, Field::RawUsbMouse, Theme::AriaDark),
             ("general", 3, Field::PinchToZoom, Theme::AriaLight),
         ] {
@@ -1659,6 +1661,7 @@ mod tests {
     fn malformed_replies_recover_and_keyboard_exit_drops_draft() {
         let mut t = Test::new("ime");
         let mut p = Preferences::settings(&t.lib).unwrap();
+        p.menu.select_tab(2);
         t.focus(&mut p, Field::CustomResolution);
         t.stay(&mut p, &[A, DOWN]);
         for invalid in ["12345", "12x", "12\0", "1\n"] {

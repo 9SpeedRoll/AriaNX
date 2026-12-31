@@ -389,12 +389,12 @@ impl Menu {
         {
             editor.set_external_nx(ready);
         }
-        if self
-            .panel
-            .rows
-            .iter()
-            .any(|row| matches!(row.op, Op::Field(Field::AdaptiveSocketBuffer)))
-        {
+        if self.panel.rows.iter().any(|row| {
+            matches!(
+                row.op,
+                Op::Field(Field::AdaptiveSocketBuffer | Field::PerformanceProfile)
+            )
+        }) {
             self.form(self.focused_field());
             return true;
         }
