@@ -127,6 +127,9 @@ link_program "$out" "${media_objects[@]}"
 undefined=$("$arm-nm" -u "$out.elf")
 if [[ -n "$undefined" ]]; then echo "Unresolved ELF symbols: $undefined" >&2; exit 1; fi
 "$arm-nm" --defined-only "$out.elf" > "$out.symbols"
+if [[ $lib == artemis_client ]]; then
+    perl check-tls-keys.pl "$out.symbols"
+fi
 # Cargo and native archives are shared between build variants. Reject stale
 # optional code in the final link, including after a richer previous build.
 check_feature() {

@@ -282,7 +282,7 @@ impl Console {
         }
     }
 
-    pub fn catalog(&self) -> Option<std::rc::Rc<crate::localized::Catalog>> {
+    pub fn catalog(&self) -> Option<crate::localized::SharedCatalog> {
         crate::localized::catalog(
             &self.library.settings.global.app_locale,
             &self.system_locale,

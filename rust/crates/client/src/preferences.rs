@@ -840,7 +840,7 @@ enum Dialog {
     Buttons(Chord),
 }
 pub struct Preferences {
-    catalog: Option<std::rc::Rc<crate::localized::Catalog>>,
+    catalog: Option<crate::localized::SharedCatalog>,
     saved_theme: artemis_settings::Theme,
     menu: Menu,
     list_bottom: Option<usize>,

@@ -102,7 +102,7 @@ struct Submitted {
 
 pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     host: Connected<T>,
-    catalog: Option<std::rc::Rc<crate::localized::Catalog>>,
+    catalog: Option<crate::localized::SharedCatalog>,
     model: Overlay,
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     spacing_fallback: bool,
