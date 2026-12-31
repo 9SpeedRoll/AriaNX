@@ -69,10 +69,11 @@ fi
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || { echo "Invalid app version" >&2; exit 1; }
 export ARTEMIS_VERSION="$version"
 # The launcher has 15 printable bytes. Keep the sequence visible there and
-# retain the full alpha base in About and the update checker.
+# retain the full channel base in About and the update checker.
 launcher_version=$version
-if [[ $version =~ ^([0-9]+\.[0-9]+\.[0-9]+)-alpha\.([0-9]+)\.test\.([1-9][0-9]*)$ ]]; then
-    launcher_version="${BASH_REMATCH[1]}-a${BASH_REMATCH[2]}.test${BASH_REMATCH[3]}"
+if [[ $version =~ ^([0-9]+\.[0-9]+\.[0-9]+)-(alpha|beta)\.([0-9]+)\.test\.([1-9][0-9]*)$ ]]; then
+    channel=${BASH_REMATCH[2]:0:1}
+    launcher_version="${BASH_REMATCH[1]}-${channel}${BASH_REMATCH[3]}.test${BASH_REMATCH[4]}"
     if (( ${#launcher_version} > 15 )); then
         launcher_version=${launcher_version/.test/test}
     fi

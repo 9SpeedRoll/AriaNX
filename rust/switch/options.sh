@@ -8,7 +8,7 @@ check_private_usb_version() {
     # Shared pid.codes IDs are non-unique. Never distribute devices using them.
     # In-house builds must opt in again for each version. NCM stays local.
     local version=$1
-    if [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+\.test\.[0-9]+$ ]]; then
+    if [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta)\.[0-9]+\.test\.[0-9]+$ ]]; then
         return 0
     fi
     if [[ ${ARTEMIS_SWITCH_USB_BULK:-0} == 1 &&
@@ -23,7 +23,7 @@ check_private_usb_version() {
         echo "Private Aria Link build only ($version). USB 1209:0002 is a shared test ID." >&2
         return 0
     fi
-    echo "USB test IDs require a local test version or explicit private bulk opt-in matching rust/VERSION (ARTEMIS_SWITCH_USB_PRIVATE_VERSION for releases and numbered betas, ARTEMIS_SWITCH_USB_PRIVATE_ALPHA for alphas)" >&2
+    echo "USB test IDs require a local numbered alpha or beta test version, or explicit private bulk opt-in matching rust/VERSION (ARTEMIS_SWITCH_USB_PRIVATE_VERSION for releases and numbered betas, ARTEMIS_SWITCH_USB_PRIVATE_ALPHA for alphas)" >&2
     return 1
 }
 
