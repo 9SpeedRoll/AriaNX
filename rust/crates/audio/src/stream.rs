@@ -52,6 +52,11 @@ impl AudioControl {
     pub fn status(&self) -> AudioStatus {
         lock(&self.0.status).clone()
     }
+    /// Stop accepting audio and discard queued packets. The stream owner
+    /// retains responsibility for closing the channel and joining the worker.
+    pub fn request_stop(&self) {
+        self.0.stopping.store(true, Ordering::Release);
+    }
     pub fn shutdown_requested(&self) -> bool {
         matches!(self.status(), AudioStatus::Failed(_))
     }
@@ -239,7 +244,7 @@ impl StreamAudio {
     }
 
     fn shutdown(&self) {
-        self.control.0.stopping.store(true, Ordering::Release);
+        self.control.request_stop();
         let mut session = lock(&self.session);
         session.playing = false;
         session.open.take();
@@ -263,6 +268,9 @@ impl AudioRenderer for StreamAudio {
     }
 
     fn init(&self, configuration: u32, opus: Negotiated) -> i32 {
+        if self.control.0.stopping.load(Ordering::Acquire) {
+            return -1;
+        }
         let mut session = lock(&self.session);
         let Some(open) = session.open.take() else {
             return -1;

@@ -68,6 +68,49 @@ pub(crate) fn join_finished<T>(workers: &mut Vec<std::thread::JoinHandle<T>>) {
     }
 }
 
+// Only final process shutdown may wait for live service calls. On timeout
+// leave every outstanding handle owned and let the shim exit the process.
+pub(crate) fn finish_workers<T>(
+    workers: &std::sync::Mutex<Vec<std::thread::JoinHandle<T>>>,
+    deadline: std::time::Instant,
+) -> bool {
+    loop {
+        let Ok(mut group) = workers.try_lock() else {
+            return false;
+        };
+        join_finished(&mut group);
+        if group.is_empty() {
+            return true;
+        }
+        drop(group);
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(remaining.min(std::time::Duration::from_millis(2)));
+    }
+}
+
+#[test]
+fn destroy_keeps_blocked_workers_owned_and_can_be_repeated() {
+    use std::{
+        sync::{mpsc, Mutex},
+        time::{Duration, Instant},
+    };
+    let (send, wait) = mpsc::channel();
+    let workers = Mutex::new(vec![std::thread::spawn(move || {
+        wait.recv_timeout(Duration::from_secs(5))
+    })]);
+    assert!(!finish_workers(&workers, Instant::now()));
+    assert_eq!(workers.lock().unwrap().len(), 1);
+    send.send(()).unwrap();
+    assert!(finish_workers(
+        &workers,
+        Instant::now() + Duration::from_secs(2)
+    ));
+    assert!(finish_workers(&workers, Instant::now()));
+}
+
 #[test]
 fn cleanup_only_joins_finished_workers() {
     use std::{
@@ -156,6 +199,10 @@ mod live {
     // Horizon has no pthread_detach implementation. Retain handles until
     // join can reclaim their stacks without waiting for a live IPC call.
     static WORKERS: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+    pub(crate) fn finish_monitors(deadline: std::time::Instant) -> bool {
+        finish_workers(&WORKERS, deadline)
+    }
+
     pub(crate) fn reclaim_workers() {
         let mut workers = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
         join_finished(&mut workers);

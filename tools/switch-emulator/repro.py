@@ -64,6 +64,7 @@ CASES = {
     "alpha.2 with alpha.3 decoder reuse": Policy(clone=True),
     "alpha.3": Policy(),
     "alpha.3, reconnecting every time": Policy(reconnect=True),
+    "suspend, refresh host, manual resume": Policy(),
     "alpha.23 test 2, seven search sessions": Policy(reconnect=True),
     "alpha.23 test 4, six display resets": Policy(display_only=True),
     "alpha.23 test 5, thirteen display resets": Policy(display_only=True),
@@ -397,7 +398,18 @@ class Client:
         self.fill_heap()
         self.open_decoder()
         self.show()
-        if self.run.case in (DISPLAY_CANCEL, DISPLAY_TIMEOUT):
+        if self.run.case == "suspend, refresh host, manual resume":
+            for _ in range(INTERRUPTIONS):
+                # Stop feeding the worker. Retirement may race decoder close.
+                self.end_session()
+                assert not self.driver() and not self.retained and not any(self.slots)
+                # Refresh and duplicate resume events never create a device.
+                previous = self.run.decoders
+                self.churn()
+                assert not self.driver() and self.run.decoders == previous
+                self.open_decoder()  # explicit Resume
+                self.show()
+        elif self.run.case in (DISPLAY_CANCEL, DISPLAY_TIMEOUT):
             # Stop partway through consecutive reservations. A normal exit
             # retires the slots, a timeout leaves both held for process exit.
             for packet in self.pictures:

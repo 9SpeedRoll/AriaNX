@@ -5,6 +5,7 @@ use std::{cell::Cell, collections::VecDeque};
 #[derive(Default)]
 struct Screen {
     events: VecDeque<Action>,
+    wake: bool,
     answers: VecDeque<Reply<String>>,
     frames: Vec<String>,
     themes: Vec<artemis_settings::Theme>,
@@ -44,6 +45,9 @@ impl Surface for Screen {
             thread::sleep(Duration::from_millis(1));
             return None;
         }
+        if std::mem::take(&mut self.wake) {
+            crate::app_lifecycle::artemis_lifecycle_notify(crate::app_lifecycle::BACKGROUND);
+        }
         Some(self.events.pop_front().expect("unexpected input request"))
     }
 }
@@ -56,6 +60,19 @@ impl Applets for Screen {
     }
     fn capture(&mut self) -> Result<Reply<u64>> {
         unreachable!()
+    }
+}
+
+#[test]
+fn wake_during_sign_in_neither_cancels_nor_grants_consent() {
+    let t = Test::new("ts-wake");
+    for stale in [Action::Back, Action::Activate(0)] {
+        let mut screen = Screen::new([stale, Action::Back]);
+        screen.wake = true;
+        let mut p = page(&t.lib, "Sign in", &["Open browser"]);
+        assert_eq!(input(&t.lib, &mut screen, &mut p), Ok(None));
+        assert_eq!(input(&t.lib, &mut screen, &mut p), Err(Stop::Back));
+        assert!(crate::app_lifecycle::take_wake());
     }
 }
 

@@ -49,6 +49,7 @@ struct FakeWindow {
     themes: Vec<artemis_settings::Theme>,
     slider_values: Vec<Option<u8>>,
     writes: Cell<usize>,
+    wake_at_remaining: Option<usize>,
     actions: VecDeque<Action>,
 }
 impl FakeWindow {
@@ -100,8 +101,88 @@ impl Surface for FakeWindow {
             std::thread::sleep(Duration::from_millis(1));
             return None;
         }
+        if self.wake_at_remaining == Some(self.actions.len()) {
+            crate::app_lifecycle::artemis_lifecycle_notify(crate::app_lifecycle::BACKGROUND);
+        }
         Some(self.actions.pop_front().expect("unexpected extra input"))
     }
+}
+
+#[test]
+fn wake_keeps_progress_open_but_a_fresh_back_or_exit_still_works() {
+    let fixture = Test::new("wake-progress");
+    let mut page = Preferences::settings(&fixture.lib).unwrap().display();
+    let mut screen = FakeWindow::new([Action::Back, Action::Back, Action::Buttons(u64::MAX)]);
+    screen.wake_at_remaining = Some(3);
+    assert!(screen.next_continuing(&mut page).is_none());
+    assert!(matches!(
+        screen.next_continuing(&mut page),
+        Some(Action::Back)
+    ));
+    screen.wake_at_remaining = Some(1);
+    assert!(matches!(
+        screen.next_continuing(&mut page),
+        Some(Action::Buttons(u64::MAX))
+    ));
+    assert!(crate::app_lifecycle::take_wake());
+}
+
+#[test]
+fn sleep_during_dirty_settings_confirmation_discards_the_tap_not_the_draft() {
+    let mut fixture = Test::new("wake-slider");
+    let mut menu = Preferences::settings(&fixture.lib).unwrap();
+    let original = fixture.lib.settings.stream.bitrate_kbps;
+    let row = menu
+        .display()
+        .rows
+        .iter()
+        .position(|r| r.percent.is_some())
+        .unwrap();
+    let mut w = FakeWindow::new([
+        Action::Slide(row, 100),
+        Action::Back,
+        Action::Confirm,
+        Action::Buttons(u64::MAX),
+    ]);
+    w.wake_at_remaining = Some(2);
+    assert!(!drive(
+        &mut menu,
+        &mut fixture.lib,
+        &mut w,
+        None,
+        &mut |_, _, _| unreachable!()
+    )
+    .unwrap());
+    assert!(crate::app_lifecycle::take_wake());
+    assert!(w.actions.is_empty());
+    assert_eq!(fixture.lib.settings.stream.bitrate_kbps, original);
+    assert!(menu.display().confirmation.is_none());
+    assert_eq!(menu.display().rows[row].percent, Some(10));
+}
+
+#[test]
+fn keyboard_and_mapping_capture_discard_sleep_results_but_exit_wins() {
+    use crate::app_lifecycle::*;
+    let before = generation();
+    artemis_lifecycle_notify(LIBRARY_APPLET);
+    assert!(matches!(
+        after_applet(before, Reply::Submitted(1)),
+        Reply::Submitted(1)
+    ));
+    artemis_lifecycle_notify(LIBRARY_APPLET | RESUME);
+    assert!(matches!(
+        after_applet(before, Reply::Submitted("text")),
+        Reply::Cancelled
+    ));
+    assert!(matches!(
+        after_applet(before, Reply::Submitted(42u64)),
+        Reply::Cancelled
+    ));
+    assert!(matches!(
+        after_applet::<u64>(before, Reply::Exit),
+        Reply::Exit
+    ));
+    assert!(take_wake());
 }
 
 fn developer_settings(lib: &Library) -> Preferences {
@@ -163,7 +244,8 @@ fn usb_link_returns_to_settings_except_on_applet_exit() {
         );
         assert_eq!(screen.frames, ["USB display link"]);
         assert_eq!(screen.themes, [artemis_settings::Theme::AriaDark]);
-        let mut bulk_screen = FakeWindow::new([action]);
+        let mut bulk_screen = FakeWindow::new([Action::Back, action]);
+        bulk_screen.wake_at_remaining = Some(2);
         let mut values = [0; 16];
         values[0] = 5;
         values[15] = 1;
@@ -172,6 +254,8 @@ fn usb_link_returns_to_settings_except_on_applet_exit() {
                 != usb_probe::Next::Exit,
             keep_running
         );
+        assert!(bulk_screen.actions.is_empty());
+        assert!(crate::app_lifecycle::take_wake());
         assert_eq!(bulk_screen.frames, ["Aria Link"]);
         assert_eq!(bulk_screen.themes, [artemis_settings::Theme::AriaDark]);
     }

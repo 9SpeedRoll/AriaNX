@@ -68,6 +68,22 @@ fn transfer(frame: Frame) -> Result<TransferFrame, Error> {
 }
 
 impl Player {
+    /// Request stop before waiting for foreground. The player still owns
+    /// the join handle and every output until normal shutdown. No FFI or
+    /// blocking locks on the applet thread.
+    pub fn stop_request(&self) -> impl Fn() + 'static {
+        let worker = self
+            .worker
+            .as_ref()
+            .map(|w| (w.stop.clone(), w.wake.clone()));
+        move || {
+            if let Some((stop, wake)) = &worker {
+                stop.store(true, Ordering::Release);
+                let _ = wake.try_send(());
+            }
+        }
+    }
+
     /// Scheduled playback only. Construct, drive and destroy the decoder on
     /// the worker. The calling thread retains display and pacing ownership.
     pub fn threaded(receiver: Receiver, options: Options) -> std::io::Result<Self> {
@@ -423,6 +439,23 @@ impl Drop for Worker {
 #[cfg(all(test, not(target_os = "horizon")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suspend_stops_an_idle_decoder_before_join_and_does_not_stop_its_successor() {
+        let (_tx, rx) = crate::switch_channel(3).unwrap();
+        let player = Player::threaded(rx, Options::default()).unwrap();
+        let stop = player.stop_request();
+        stop();
+        stop();
+        let worker = player.worker.as_ref().unwrap();
+        assert!(worker.stop.load(Ordering::Acquire));
+        player.shutdown_with_pump(|| {});
+        let (_next_tx, rx) = crate::switch_channel(3).unwrap();
+        let next = Player::threaded(rx, Options::default()).unwrap();
+        stop();
+        assert!(!next.worker.as_ref().unwrap().stop.load(Ordering::Acquire));
+        next.shutdown_with_pump(|| {});
+    }
 
     #[test]
     fn extreme_selects_the_new_picture_published_during_display_wait() {

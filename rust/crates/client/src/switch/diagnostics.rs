@@ -31,7 +31,7 @@ fn resume_wait(ui: &mut Console, next: Launch) -> std::result::Result<Window, bo
         if keys == u64::MAX {
             return Err(false);
         }
-        if ui.buttons(keys) & B != 0 {
+        if window.resumed() || ui.buttons(keys) & B != 0 {
             return Err(true);
         }
     }
@@ -67,6 +67,9 @@ pub(super) fn choose(ui: &mut Console, window: &mut Window) -> std::result::Resu
         let keys = window.poll();
         if keys == u64::MAX {
             return Err(false);
+        }
+        if window.resumed() {
+            return Err(true);
         }
         let action = if keys == 0 {
             window.touch(&mut page, None)

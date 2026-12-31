@@ -8,6 +8,45 @@ use std::sync::Mutex;
 #[cfg(any(test, target_os = "horizon"))]
 pub(crate) const TEST_HOME: &str = "sdmc:/switch/AriaNX-USB-Test";
 
+#[cfg(any(test, target_os = "horizon"))]
+pub(crate) fn restartable(values: &[u32; 16]) -> bool {
+    // Bulk only. Never replace a live, draining or failed worker.
+    values[15] == 1 && values[14] == 1 && values[6] == 0
+}
+
+#[cfg(target_os = "horizon")]
+pub(crate) fn restart_after_wake() {
+    unsafe extern "C" {
+        fn artemis_usb_status(values: *mut u32);
+        fn artemis_usb_start();
+    }
+    let mut values = [0; 16];
+    // SAFETY: the UI thread owns the probe and native start reaps before reuse.
+    unsafe {
+        artemis_usb_status(values.as_mut_ptr());
+        if restartable(&values) {
+            artemis_usb_start();
+        }
+    }
+}
+
+#[test]
+fn only_cleanly_stopped_bulk_can_restart() {
+    for (kind, state, error, expected) in [
+        (1, 1, 0, true),
+        (1, 0, 0, false),
+        (1, 2, 0, false),
+        (1, 1, 1, false),
+        (0, 1, 0, false),
+    ] {
+        let mut values = [0; 16];
+        values[15] = kind;
+        values[14] = state;
+        values[6] = error;
+        assert_eq!(restartable(&values), expected);
+    }
+}
+
 /// Only a direct, single-argument launch of the separate test NRO opts in.
 /// libnx packs a trailing NUL for every argument. Never derive a directory
 /// from a supplied path or accept a profile selector from a shortcut.

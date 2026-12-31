@@ -51,7 +51,7 @@ fn page(lib: &Library, title: &str, rows: &[&str]) -> Page {
 fn input(lib: &Library, screen: &mut impl Surface, p: &mut Page) -> Ui<Option<usize>> {
     let before = p.selected;
     let n = p.rows.len();
-    match screen.next(p) {
+    match screen.next_continuing(p) {
         Some(Action::Buttons(u64::MAX)) => return Err(Stop::Exit),
         Some(Action::Back) => return Err(Stop::Back),
         Some(Action::Activate(i)) if i < n => return Ok(Some(i)),
@@ -417,7 +417,7 @@ fn connect(lib: &mut Library, screen: &mut impl Surface, qr: bool) -> Ui<()> {
         let mut visible = false;
         while lib.mesh.pending() {
             if !visible && started.elapsed() < PROGRESS_DELAY {
-                match screen.next(&mut view) {
+                match screen.next_continuing(&mut view) {
                     Some(Action::Buttons(u64::MAX)) => return Err(Stop::Exit),
                     Some(Action::Back) => return Err(Stop::Back),
                     Some(Action::Buttons(keys))
@@ -452,7 +452,11 @@ fn connect(lib: &mut Library, screen: &mut impl Surface, qr: bool) -> Ui<()> {
 }
 
 pub(super) fn run(lib: &mut Library, screen: &mut impl Surface, qr: bool) -> Result<bool> {
+    let replacing = lib.mesh.status().active_provider.is_some();
     match connect(lib, screen, qr) {
+        Err(Stop::Back) if replacing => {
+            Err("VPN change cancelled. Reconnect the previous VPN in Settings if needed.".into())
+        }
         Ok(()) | Err(Stop::Back) => Ok(true),
         Err(Stop::Exit) => Ok(false),
         Err(Stop::Error(message)) => Err(message.into()),

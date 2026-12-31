@@ -31,10 +31,20 @@ pub(super) fn run(
     // SAFETY: only the main thread starts or resumes the single USB worker.
     unsafe { artemis_usb_start() };
     let mut worker = Worker(true);
+    let generation = std::cell::Cell::new(crate::app_lifecycle::generation());
     let next = drive(lib, screen, theme, || {
         let mut values = [0; 16];
         // SAFETY: both native probes write sixteen u32 values synchronously.
         unsafe { artemis_usb_status(values.as_mut_ptr()) };
+        let current = crate::app_lifecycle::generation();
+        if current != generation.get() && values[14] != 2 {
+            generation.set(current);
+            if crate::usb::restartable(&values) {
+                crate::usb::restart_after_wake();
+                // SAFETY: refresh the same fixed-size snapshot after restart.
+                unsafe { artemis_usb_status(values.as_mut_ptr()) };
+            }
+        }
         if values[15] == 1 && values[14] == 0 {
             let (port, errno) = crate::usb::status();
             values[5] = port;
@@ -235,7 +245,7 @@ pub(super) fn drive(
             .link
             .as_ref()
             .is_some_and(|v| v.phase == artemis_display::LinkPhase::Ready);
-        match screen.next(&mut page) {
+        match screen.next_continuing(&mut page) {
             Some(Action::Buttons(u64::MAX)) => return Next::Exit,
             Some(Action::Back) => return Next::Stop,
             Some(Action::Activate(0)) => return if ready { Next::Connect } else { Next::Stop },

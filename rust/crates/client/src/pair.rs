@@ -11,8 +11,12 @@ use std::sync::{Arc, OnceLock};
 pub(crate) struct Link(Arc<OnceLock<()>>);
 
 impl Link {
-    pub(crate) fn retire(&mut self) {
+    pub(crate) fn invalidate(&self) {
         let _ = self.0.set(());
+    }
+
+    pub(crate) fn retire(&mut self) {
+        self.invalidate();
         *self = Self::default();
     }
 

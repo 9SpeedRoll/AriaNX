@@ -8,11 +8,13 @@ use std::time::Duration;
 impl Target {
     pub(crate) fn current(&self, library: &Library, index: usize) -> bool {
         (self.routes.manager().is_ok() || self.routes.starting() && self.has_lan())
-            && library.hosts.list().get(index).is_some_and(|h| {
-                h.mac == self.host.mac
-                    && h.endpoints == self.host.endpoints
-                    && h.matches(&self.host)
-            })
+            && self.same_host(library, index)
+    }
+
+    pub(crate) fn same_host(&self, library: &Library, index: usize) -> bool {
+        library.hosts.list().get(index).is_some_and(|h| {
+            h.mac == self.host.mac && h.endpoints == self.host.endpoints && h.matches(&self.host)
+        })
     }
 
     pub(crate) fn passive(&self) -> bool {

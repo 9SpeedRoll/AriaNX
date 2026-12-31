@@ -2045,6 +2045,16 @@ pub fn play(
     });
     let mut next_sample = 0;
     let mut network_tick = epoch.checked_sub(Duration::from_secs(2)).unwrap_or(epoch);
+    let stop_audio = control.clone();
+    let stop_decoder = video.player.stop_request();
+    let stop_connection = connection.stop_request();
+    let _stop = crate::app_lifecycle::on_stop(move || {
+        if let Some(audio) = stop_audio {
+            audio.request_stop();
+        }
+        stop_decoder();
+        stop_connection();
+    });
     let mut background = false;
     #[cfg(feature = "switch-display-sweep")]
     let mut can_resume = (run_sweep && matches!(choice, Launch::Check | Launch::Requested))
@@ -2693,9 +2703,18 @@ pub fn play(
         }
         std::thread::sleep(Duration::from_millis(8));
     }
+    let background = background || crate::app_lifecycle::wake_pending();
+    if background && saved.is_err() {
+        if let Some(log) = logging {
+            log.stream(Severity::Warning, "Could not save live settings during sleep");
+            log.flush();
+        }
+    }
     let confirmed = !testing && !input_only && connection.host_accepted();
     if exiting {
-        if confirmed {
+        if crate::lifecycle::quit_on_exit(
+            confirmed, background, matches!(outcome, Ok(End::Exit | End::Quit)),
+        ) {
             let quit = host
                 .after_stream_started(app)
                 .and_then(|mut h| h.cancel_on_exit(app));
@@ -2714,7 +2733,13 @@ pub fn play(
         stopped?;
     }
     joined?;
-    if (background && confirmed) || matches!(outcome, Ok(End::Quit)) {
+    // A suspend may arrive during teardown, after the original decision.
+    // Let the browser revalidate the host only once all owners have retired.
+    if background {
+        saved?;
+        return Ok(End::Refresh);
+    }
+    if matches!(outcome, Ok(End::Quit)) {
         if saved.is_err() {
             if let Some(log) = logging {
                 log.stream(
@@ -2727,7 +2752,7 @@ pub fn play(
     }
     saved?;
     #[cfg(feature = "switch-display-sweep")]
-    if matches!(outcome, Ok(End::NextBank(_))) && (!confirmed || background) {
+    if matches!(outcome, Ok(End::NextBank(_))) && !confirmed {
         return Ok(End::Refresh);
     }
     outcome

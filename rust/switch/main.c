@@ -14,6 +14,7 @@
 extern int artemis_main(int argc, const char* const* argv);
 #ifdef ARTEMIS_CLIENT
 #include "nbx.h"
+#include "shutdown.h"
 extern bool artemis_finish_network(void);
 #include "forwarder-exit.h"
 
@@ -107,25 +108,15 @@ bool artemis_docked(void) {
 #define ARTEMIS_SWITCH_UI_PRIORITY 1
 #endif
 
-// Shared with client/src/lifecycle.rs. libnx dispatches these callbacks while
-// pumping applet messages. Never release input, stop a stream or touch the
-// default window from inside the callback.
-enum {
-    EventExit = 1,
-    EventBackground = 2,
-    EventLibraryApplet = 4,
-    EventResume = 8,
-    KeepStream = 16
-};
-static u32 events;
-static bool playing, background_pending;
-
-#include "window-owner.h"
-
 // Application-scoped short presses only. Long HOME and long Capture remain
 // available to the OS. These calls run on the applet thread, never in a hook.
 static bool capture_redirected, capture_pressed, home_open, home_redirected;
 static bool restore_pending;
+
+static void update_console(void);
+void artemis_release_shortcuts(void);
+#include "lifecycle.h"
+#include "window-owner.h"
 
 static bool shortcut_foreground(void) {
     return playing && !(events & EventExit) &&
@@ -218,108 +209,6 @@ bool artemis_redirect_home(void) {
     return home_redirected;
 }
 
-static void on_applet_event(AppletHookType hook, void* unused) {
-    (void)unused;
-    switch (hook) {
-        case AppletHookType_OnExitRequest:
-            events |= EventExit;
-            break;
-        case AppletHookType_OnFocusState:
-            switch (appletGetFocusState()) {
-                case AppletFocusState_Background: events |= EventBackground; break;
-                case AppletFocusState_OutOfFocus: events |= EventLibraryApplet; break;
-                default: break;
-            }
-            break;
-        case AppletHookType_OnCaptureButtonShortPressed:
-            if (capture_redirected) capture_pressed = true;
-            break;
-        case AppletHookType_OnResume:
-            events |= EventResume;
-            break;
-        default:
-            // appletGetOperationMode() exposes the new display size to Rust.
-            break;
-    }
-}
-
-// The application may be suspended while HOME is up. Wait for the foreground
-// before returning to any HID or GPU code. Keep a loss even when the loss and
-// return notifications are drained together. An exit request remains sticky.
-static u32 pump_events(void) {
-    while (!(events & EventExit)) {
-        // The pinned libnx appletMainLoop() processes just one notification.
-        // Drain a bounded batch so an exit queued behind a dock/focus change
-        // normally wins before another frame can be submitted.
-        for (unsigned i = 0; i < 32; ++i) {
-            u32 message;
-            if (R_FAILED(appletGetMessage(&message)))
-                break;
-            if (!appletProcessMessage(message) || (events & EventExit)) {
-                events |= EventExit;
-                break;
-            }
-        }
-        if (restore_pending || (events & (EventExit | EventBackground | EventLibraryApplet | EventResume)))
-            artemis_release_shortcuts();
-        if (events & EventExit)
-            break;
-        AppletFocusState focus = appletGetFocusState();
-        if (focus == AppletFocusState_Background)
-            events |= EventBackground;
-        else if (focus == AppletFocusState_OutOfFocus)
-            events |= EventLibraryApplet;
-        else
-            break;
-        artemis_release_shortcuts();
-        svcSleepThread(16 * 1000 * 1000);
-    }
-    u32 batch = events;
-    events &= EventExit;
-    if (batch & (EventBackground | EventLibraryApplet | EventResume))
-        browser_pad_interrupt(&browser_pad);
-    // The software keyboard drains browser input before returning. Preserve
-    // a real HOME/sleep event across that nested poll until the stream sees it.
-    if (playing && (batch & EventBackground))
-        background_pending = true;
-    if (!(batch & EventExit))
-        update_console();
-    return batch;
-}
-
-void artemis_lifecycle_begin(void) {
-    background_pending = false;
-    playing = true;
-}
-
-void artemis_lifecycle_end(void) {
-    artemis_release_shortcuts();
-    playing = false;
-    background_pending = false;
-    if (events & EventExit)
-        return;
-    // Playback has its own PadState array. Synchronize the browser pad after
-    // playback restores its player-one and handheld IDs, including error paths.
-    browser_pad_interrupt(&browser_pad);
-    browser_pad_poll(&browser_pad, NULL);
-}
-
-uint32_t artemis_lifecycle_poll(void) {
-    u32 batch = pump_events();
-    if (background_pending) {
-        batch |= EventBackground;
-        background_pending = false;
-    }
-#if !ARTEMIS_END_STREAM_ON_FOCUS_LOSS
-    batch |= KeepStream;
-#endif
-    return batch;
-}
-
-bool artemis_stream_tick(void) {
-    return !(pump_events() & EventExit);
-}
-
 // Keep IP and profile checks in one nifm session. Only the opaque profile
 // identifier leaves this function. Some firmware/services may omit it.
 bool artemis_browser_network(uint8_t* ip, uint8_t* mask, uint8_t* gateway, uint8_t* uuid) {
@@ -373,7 +262,7 @@ bool artemis_host_keyboard(const char* title, const char* initial, char* out, si
     Result result = swkbdShow(&keyboard, out, capacity);
     swkbdClose(&keyboard);
     browser_pad_interrupt(&browser_pad);
-    return R_SUCCEEDED(result);
+    return !(pump_events() & (EventExit | EventBackground)) && R_SUCCEEDED(result);
 }
 
 uint64_t artemis_poll_browser(bool* cancel_touch) {
@@ -461,6 +350,9 @@ static int run_client(int argc, char** argv, AppletType type) {
     // Only redirect stderr on netloader launches. Keep stdout on the Switch.
     int debug = __nxlink_host.s_addr ? nxlinkStdioForDebug() : -1;
     int status = artemis_main(argc, (const char* const*)argv);
+#ifdef ARTEMIS_CLIENT
+    artemis_begin_shutdown();
+#endif
     if (debug >= 0)
         close(debug);
 #if ARTEMIS_SWITCH_UI_PRIORITY
@@ -478,6 +370,11 @@ static int run_client(int argc, char** argv, AppletType type) {
     // Keep BSD available through cancellation and the last relay drop.
     extern bool artemis_usb_finish(void);
     if (!artemis_usb_finish())
+        svcExitProcess();
+#endif
+#ifdef ARTEMIS_CLIENT
+    // Network workers must be gone before socket services and NRO text.
+    if (!artemis_finish_network())
         svcExitProcess();
 #endif
     socketExit();
@@ -500,10 +397,7 @@ int main(int argc, char** argv) {
     if (console)
         consoleExit(console);
 #ifdef ARTEMIS_CLIENT
-    // An NRO cannot return to hbmenu with a thread still executing its code.
-    // Only a stuck service call at final app exit requires ending the process.
-    if (!artemis_finish_network())
-        svcExitProcess();
+    finish_shutdown();
 #endif
     if (locked)
         appletUnlockExit();

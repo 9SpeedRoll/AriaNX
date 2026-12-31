@@ -57,6 +57,9 @@ fn choose(ui: &Console, w: &mut Window, page: Page) -> Result<Pick> {
         if keys == u64::MAX {
             return Ok(Pick::Exit);
         }
+        if w.resumed() {
+            return Ok(Pick::Back);
+        }
         let mut keys = ui.buttons(keys);
         if keys == 0 {
             match w.touch(&mut page, None) {
@@ -84,6 +87,13 @@ fn choose(ui: &Console, w: &mut Window, page: Page) -> Result<Pick> {
     }
 }
 
+type HostWorker = thread::JoinHandle<Result<(Applications, bool)>>;
+static PENDING: std::sync::Mutex<Vec<HostWorker>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn finish_checks(deadline: Instant) -> bool {
+    crate::nbx::finish_workers(&PENDING, deadline)
+}
+
 // Keep authentication, the app list and the NX probe off the applet thread.
 fn connect(
     ui: &Console,
@@ -94,8 +104,6 @@ fn connect(
 ) -> Result<HostCheck> {
     // A cancelled request may still be unwinding TLS. Keep its handle
     // until the next check rather than detaching a two-MiB stack.
-    type HostWorker = thread::JoinHandle<Result<(Applications, bool)>>;
-    static PENDING: std::sync::Mutex<Vec<HostWorker>> = std::sync::Mutex::new(Vec::new());
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     crate::nbx::join_finished(&mut pending);
     if !pending.is_empty() {
@@ -119,7 +127,10 @@ fn connect(
             pending.push(task);
             return Ok(HostCheck::Exit);
         }
-        if ui.buttons(keys) & B != 0 || matches!(w.touch(page, None), Some(Action::Back)) {
+        if w.resumed()
+            || ui.buttons(keys) & B != 0
+            || matches!(w.touch(page, None), Some(Action::Back))
+        {
             cancel.cancel();
             pending.push(task);
             return Ok(HostCheck::Back);
@@ -304,7 +315,8 @@ pub(crate) fn run(
             if keys == u64::MAX {
                 return Ok(false);
             }
-            if ui.buttons(keys) & B != 0
+            if w.resumed()
+                || ui.buttons(keys) & B != 0
                 || matches!(w.touch(&mut progress, None), Some(Action::Back))
             {
                 return Ok(true);
@@ -379,6 +391,7 @@ pub(crate) fn run(
                 "complete"
             }
             Ok(End::Exit) => "exit",
+            _ if crate::app_lifecycle::wake_pending() => "cancelled",
             Ok(_) => "cancelled",
             Err(_) if run.matched.is_some_and(|m| m != nx) => "nx_changed",
             Err(_) => "stream_failed",
@@ -392,7 +405,7 @@ pub(crate) fn run(
         };
         *w = browser;
         saved?;
-        if matches!(result, Ok(End::Refresh | End::Quit)) {
+        if crate::app_lifecycle::wake_pending() || matches!(result, Ok(End::Refresh | End::Quit)) {
             break;
         }
         if status == "nx_changed" {
