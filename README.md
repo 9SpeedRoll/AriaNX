@@ -33,7 +33,7 @@ Select a preview to see the full 720p screen. The illustrations, hosts and perfo
 
 | During play | In the stream menu |
 | --- | --- |
-| **FPS and latency**<br>[![Check FPS, transport RTT and host processing time over a sample sunset scene](rust/docs/images/badge.png)](rust/docs/images/badge.png) | **Stream Performance**<br>[![Inspect the performance graphs and start a benchmark](rust/docs/images/dashboard.png)](rust/docs/images/dashboard.png) |
+| **Mini overlay**<br>[![FPS and estimated delay on one line](rust/docs/images/badge.png)](rust/docs/images/badge.png) | **Stream Performance**<br>[![Frame times, GPU wait and Wi-Fi signal strength](https://github.com/user-attachments/assets/a0b54c5d-d49e-467e-abbb-68ff66263a43)](https://github.com/user-attachments/assets/a0b54c5d-d49e-467e-abbb-68ff66263a43) |
 
 ## Choose a host for your PC
 
