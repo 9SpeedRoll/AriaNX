@@ -1,5 +1,6 @@
 // Link check only. No networking, device APIs or decoder operations run on the build host.
 #include <switch.h>
+#include "../nbx.h" // The app supplies artemis_adaptive_buffer to PlatformSockets.
 #include <deko3d.h>
 #include <stddef.h>
 #define LiStartConnection ArtemisStartConnection

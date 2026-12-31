@@ -3,7 +3,7 @@
 #include <Limelight.h>
 #include <stdint.h>
 
-// One pre-launch check for the Wi-Fi comparison. No service calls in the
+// One pre-launch check for RTSP and the Wi-Fi comparison. No service calls in the
 // presentation loop and no dependence on Internet reachability.
 bool aria_wifi_at_launch(void) {
     if (R_FAILED(nifmInitialize(NifmServiceType_User))) return false;

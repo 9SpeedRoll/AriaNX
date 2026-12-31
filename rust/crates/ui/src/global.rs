@@ -247,19 +247,6 @@ impl<'a> SettingsPage<'a> {
             Control::Toggle(g.stream_encryption),
         ));
         if !self.caps.desktop {
-            // Controller scrolling stops at the last selectable row.
-            screen.section(Some(Frontend("Host extensions"))).extend([
-                Row::new(
-                    RubylightPhaseHelp,
-                    Frontend("60 FPS · Extreme or Low Latency · Reconnect to apply"),
-                    Control::ReadOnly(None),
-                ),
-                Row::new(
-                    RubylightPhaseLock,
-                    Frontend("Rubylight phase lock"),
-                    Control::Toggle(g.rubylight_phase_lock),
-                ),
-            ]);
             screen.section(Some(Frontend("Display"))).extend([
                 // Saved as an opt-out, shown the positive way round.
                 Row::new(

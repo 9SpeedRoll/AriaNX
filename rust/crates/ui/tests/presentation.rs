@@ -964,7 +964,7 @@ fn triple_buffering_is_one_row_that_inverts_the_saved_opt_out() {
         let mut m = h.settings();
         m.select_tab(2);
         // The row above and the row below are one press away. No help stop.
-        h.focus(&mut m, RubylightPhaseLock);
+        h.focus(&mut m, Encryption);
         h.stay(&mut m, [Down]);
         assert_eq!(m.focused_field(), Some(TripleBuffering));
         h.stay(&mut m, [Down]);

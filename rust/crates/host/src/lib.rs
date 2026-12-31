@@ -10,6 +10,7 @@ use core::fmt;
 
 mod capabilities;
 mod commands;
+pub mod connection_test;
 mod info;
 mod launch;
 mod pair;

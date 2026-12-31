@@ -14,6 +14,8 @@ enum Phase {
 /// moving the startup guard onto the stream owner thread.
 pub struct Startup {
     handle: InterruptHandle,
+    #[cfg(target_os = "horizon")]
+    pub(super) rubylight: Option<(bool, bool)>,
 }
 
 #[derive(Clone)]
@@ -23,6 +25,8 @@ impl Default for Startup {
     fn default() -> Self {
         Self {
             handle: InterruptHandle(Arc::new(Mutex::new(Phase::Pending))),
+            #[cfg(target_os = "horizon")]
+            rubylight: None,
         }
     }
 }
@@ -34,6 +38,12 @@ impl Startup {
 
     pub fn interrupt_handle(&self) -> InterruptHandle {
         self.handle.clone()
+    }
+
+    #[cfg(target_os = "horizon")]
+    pub fn with_rubylight(mut self, video_wifi: Option<bool>, auto_fec: bool) -> Self {
+        self.rubylight = video_wifi.map(|wireless| (wireless, auto_fec));
+        self
     }
 
     /// Like Stream::connect, but cancellation can be requested from another thread.

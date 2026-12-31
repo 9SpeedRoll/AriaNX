@@ -51,6 +51,27 @@ pub trait Transport {
         cancel.check()?;
         self.send(url, request)
     }
+    /// Paired HTTPS GET that validates the content type and times the body
+    /// without retaining it in memory.
+    fn measure_download(
+        &self,
+        _url: &str,
+        _request: &Request,
+        _required_content_type: Option<&str>,
+        _cancel: &crate::pair::Cancellation,
+    ) -> Result<artemis_transport::DownloadMeasurement> {
+        Err("Transport cannot measure downloads".into())
+    }
+    fn measure_download_resolved(
+        &self,
+        _url: &str,
+        _request: &Request,
+        _required_content_type: Option<&str>,
+        _ip: std::net::IpAddr,
+        _cancel: &crate::pair::Cancellation,
+    ) -> Result<artemis_transport::DownloadMeasurement> {
+        Err("Transport cannot dial a verified address".into())
+    }
 }
 
 pub(crate) struct Interruptible<'a, T>(pub &'a T, pub &'a crate::pair::Cancellation);
@@ -98,6 +119,33 @@ impl<T: Transport> Transport for Interruptible<'_, T> {
         self.1.check()?;
         self.sending(url, request, Some(ip));
         self.0.send_resolved(url, request, ip, Some(self.1))
+    }
+
+    fn measure_download(
+        &self,
+        url: &str,
+        request: &Request,
+        required_content_type: Option<&str>,
+        cancel: &crate::pair::Cancellation,
+    ) -> Result<artemis_transport::DownloadMeasurement> {
+        cancel.check()?;
+        let _ = self.1.progress.sending.set(());
+        self.0
+            .measure_download(url, request, required_content_type, cancel)
+    }
+
+    fn measure_download_resolved(
+        &self,
+        url: &str,
+        request: &Request,
+        required_content_type: Option<&str>,
+        ip: std::net::IpAddr,
+        cancel: &crate::pair::Cancellation,
+    ) -> Result<artemis_transport::DownloadMeasurement> {
+        cancel.check()?;
+        let _ = self.1.progress.sending.set(());
+        self.0
+            .measure_download_resolved(url, request, required_content_type, ip, cancel)
     }
 }
 
@@ -196,13 +244,13 @@ impl Endpoint {
         self.send_request(backend, https_port, request, false)
     }
 
-    fn send_request(
+    fn prepare_request(
         &self,
         backend: &impl Transport,
         https_port: Option<u16>,
         request: Request,
         exiting: bool,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<PreparedRequest> {
         let (scheme, remote, local) = if request.https {
             let port = https_port.ok_or("Missing host HTTPS port")?;
             ("https", port, self.route.https_port(port))
@@ -275,12 +323,33 @@ impl Endpoint {
         } else {
             request
         };
+        Ok(PreparedRequest {
+            url,
+            request,
+            checked,
+            #[cfg(feature = "switch-usb-probe")]
+            scheme,
+            #[cfg(feature = "switch-usb-probe")]
+            local,
+            #[cfg(feature = "switch-usb-probe")]
+            usb,
+        })
+    }
+
+    fn send_request(
+        &self,
+        backend: &impl Transport,
+        https_port: Option<u16>,
+        request: Request,
+        exiting: bool,
+    ) -> Result<Vec<u8>> {
+        let prepared = self.prepare_request(backend, https_port, request, exiting)?;
         #[cfg(feature = "switch-usb-probe")]
-        let start = usb.then(std::time::Instant::now);
-        let result = if let Some(ip) = checked {
-            backend.send_resolved(&url, &request, ip, None)
+        let start = prepared.usb.then(std::time::Instant::now);
+        let result = if let Some(ip) = prepared.checked {
+            backend.send_resolved(&prepared.url, &prepared.request, ip, None)
         } else {
-            backend.send(&url, &request)
+            backend.send(&prepared.url, &prepared.request)
         };
         #[cfg(feature = "switch-usb-probe")]
         if let (Some(start), Err(err)) = (start, &result) {
@@ -289,7 +358,9 @@ impl Endpoint {
             ) = err.downcast_ref::<artemis_transport::Error>()
             {
                 return Err(format!(
-                    "USB {scheme} {local} {cause} {}ms. {}",
+                    "USB {} {} {cause} {}ms. {}",
+                    prepared.scheme,
+                    prepared.local,
                     start.elapsed().as_millis(),
                     crate::usb::tcp_diagnostics()
                 )
@@ -297,10 +368,41 @@ impl Endpoint {
             }
         }
         let bytes = result?;
-        if bytes.len() > request.max_response_bytes {
+        if bytes.len() > prepared.request.max_response_bytes {
             return Err(host::Error::ResponseTooLarge.into());
         }
         Ok(bytes)
+    }
+
+    pub(crate) fn measure_download(
+        &self,
+        backend: &impl Transport,
+        https_port: Option<u16>,
+        request: Request,
+        required_content_type: Option<&str>,
+        cancel: &crate::pair::Cancellation,
+    ) -> Result<artemis_transport::DownloadMeasurement> {
+        let prepared = self.prepare_request(backend, https_port, request, false)?;
+        let measurement = if let Some(ip) = prepared.checked {
+            backend.measure_download_resolved(
+                &prepared.url,
+                &prepared.request,
+                required_content_type,
+                ip,
+                cancel,
+            )?
+        } else {
+            backend.measure_download(
+                &prepared.url,
+                &prepared.request,
+                required_content_type,
+                cancel,
+            )?
+        };
+        if measurement.bytes > prepared.request.max_response_bytes {
+            return Err(host::Error::ResponseTooLarge.into());
+        }
+        Ok(measurement)
     }
 
     pub(crate) fn text(
@@ -458,8 +560,22 @@ pub struct Connected<T: Transport> {
     probed_kind: Option<host::HostKind>,
 }
 
+mod connection_test;
 #[cfg(any(target_os = "horizon", test))]
 mod identity;
+pub use connection_test::{ConnectionTestProgress, ConnectionTestResult, ConnectionTestStage};
+
+struct PreparedRequest {
+    url: String,
+    request: Request,
+    checked: Option<std::net::IpAddr>,
+    #[cfg(feature = "switch-usb-probe")]
+    scheme: &'static str,
+    #[cfg(feature = "switch-usb-probe")]
+    local: u16,
+    #[cfg(feature = "switch-usb-probe")]
+    usb: bool,
+}
 
 impl<T: Transport> Connected<T> {
     #[cfg(all(

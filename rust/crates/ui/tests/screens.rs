@@ -163,8 +163,6 @@ fn global_tabs_match_switch_defaults() {
             PacketSize,
             AdaptiveSocketBuffer,
             Encryption,
-            RubylightPhaseHelp,
-            RubylightPhaseLock,
             TripleBuffering,
             EarlyImageAcquisition,
             DisplayQueueRecoveryHelp,
@@ -396,7 +394,6 @@ fn auto_display_queue_recovery_is_an_independent_switch_opt_out() {
     assert!(!page.settings().global.disable_triple_buffer);
     assert!(!page.settings().global.rubylight_phase_lock);
     page.apply(TripleBuffering, Edit::Toggle(false)).unwrap();
-    page.apply(RubylightPhaseLock, Edit::Toggle(true)).unwrap();
     page.apply(PerformanceProfile, Edit::Select(1)).unwrap();
     assert_eq!(
         page.screen().row(AutoDisplayQueueRecovery).unwrap().control,
@@ -424,38 +421,17 @@ fn auto_display_queue_recovery_is_an_independent_switch_opt_out() {
 }
 
 #[test]
-fn phase_lock_is_a_switch_only_opt_in_independent_of_performance_profiles() {
+fn disabled_rubylight_hides_controls_and_preserves_saved_opt_in() {
     let mut settings = Settings::default();
+    settings.global.rubylight_phase_lock = true;
     let mut page = SettingsPage::new(&mut settings, Page::Performance, Capabilities::default());
-    let screen = page.screen();
+    assert!(page.screen().row(RubylightPhaseHelp).is_none());
+    assert!(page.screen().row(RubylightPhaseLock).is_none());
     assert_eq!(
-        screen.row(RubylightPhaseLock).unwrap().control,
-        Control::Toggle(false)
-    );
-    assert!(!screen.row(RubylightPhaseHelp).unwrap().enabled);
-    assert_eq!(
-        screen.row(TripleBuffering).unwrap().control,
-        Control::Toggle(true)
-    );
-    page.apply(TripleBuffering, Edit::Toggle(false)).unwrap();
-    assert!(page.settings().global.disable_triple_buffer);
-    page.apply(RubylightPhaseLock, Edit::Toggle(true)).unwrap();
-    page.apply(PerformanceProfile, Edit::Select(1)).unwrap();
-    assert!(page.settings().global.rubylight_phase_lock);
-    let mut desktop = SettingsPage::new(
-        &mut settings,
-        Page::Performance,
-        Capabilities {
-            desktop: true,
-            ..Default::default()
-        },
-    );
-    assert!(desktop.screen().row(RubylightPhaseHelp).is_none());
-    assert_eq!(
-        desktop.apply(RubylightPhaseLock, Edit::Toggle(false)),
+        page.apply(RubylightPhaseLock, Edit::Toggle(false)),
         Err(Error::Hidden)
     );
-    assert!(desktop.settings().global.rubylight_phase_lock);
+    assert!(page.settings().global.rubylight_phase_lock);
 }
 
 #[test]

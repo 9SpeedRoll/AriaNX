@@ -93,6 +93,7 @@ impl Launch<'_> {
             local_audio: p.play_audio_on_pc,
             surround,
             gamepad_mask: artemis_input::launch_mask(self.controllers).into(),
+            report_fec: false,
             apollo: host.extended_launch().then(|| {
                 let (width, height, refresh) = display.mode.unwrap_or_default();
                 ApolloOptions {
@@ -116,7 +117,7 @@ impl<T: Transport> Connected<T> {
         query: &str,
         cancel: &Cancellation,
     ) -> Result<Negotiated> {
-        self.negotiate_with(launch, query, cancel, || {})
+        self.negotiate_with(launch, query, cancel, false, || {})
     }
 
     pub(crate) fn negotiate_with(
@@ -124,11 +125,13 @@ impl<T: Transport> Connected<T> {
         launch: &Launch<'_>,
         query: &str,
         cancel: &Cancellation,
+        report_fec: bool,
         accepted: impl FnOnce(),
     ) -> Result<Negotiated> {
         cancel.check()?;
         let app_uuid = self.revalidate_launch(launch.app.id, Some(launch.app), None, cancel)?;
-        let (options, stream) = launch.plan(self.info(), self.route())?;
+        let (mut options, stream) = launch.plan(self.info(), self.route())?;
+        options.report_fec = report_fec;
         let session = self.issue_launch(
             &options,
             app_uuid,

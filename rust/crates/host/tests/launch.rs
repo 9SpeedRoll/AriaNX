@@ -15,6 +15,40 @@ fn options() -> LaunchOptions {
 }
 
 #[test]
+fn statistical_fec_requires_a_single_offer_and_a_reporting_client() {
+    for (extra, supported) in [
+        ("", false),
+        ("<FecControlVersion>1</FecControlVersion>", true),
+        ("<FecControlVersion>0</FecControlVersion>", false),
+        ("<FecControlVersion>2</FecControlVersion>", false),
+        ("<FecControlVersion>1<x/></FecControlVersion>", false),
+        (
+            "<FecControlVersion>1</FecControlVersion><FecControlVersion>0</FecControlVersion>",
+            false,
+        ),
+    ] {
+        let xml = include_str!("server.xml").replace("</root>", &format!("{extra}</root>"));
+        let mut host = parse_server_info(&xml).unwrap();
+        assert_eq!(host.fec_control_v1, supported);
+        for game in [0, 42] {
+            host.current_game = game;
+            for report_fec in [false, true] {
+                let opts = LaunchOptions {
+                    report_fec,
+                    ..options()
+                };
+                let request =
+                    Request::launch(&host, &opts, &[0; 16], "&corever=1", Route::Direct).unwrap();
+                assert_eq!(
+                    request.path.matches("&rlFecPercentage=auto").count(),
+                    usize::from(supported && report_fec)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn launch_and_resume_match_wire_format() {
     let mut host = parse_server_info(include_str!("server.xml")).unwrap();
     let key = [0xab; 16];

@@ -112,3 +112,47 @@ fn game_stream_id_overrides_only_the_anonymous_query_prefix() {
     assert_eq!(post.path, "/actions/clipboard?type=text");
     assert_eq!(post.body.as_deref(), Some(body));
 }
+
+#[test]
+fn connection_test_requests_bound_the_deadline_and_download() {
+    let mut server = parse_server_info(include_str!("server.xml")).unwrap();
+    let min = BANDWIDTH_PROBE_MIN_BYTES;
+    let max = BANDWIDTH_PROBE_MAX_BYTES;
+    assert_eq!((min, max), (65_536, 4_194_304));
+    for (paired, version) in [(true, None), (true, Some(0)), (false, Some(1))] {
+        server.paired = paired;
+        server.bandwidth_probe_version = version;
+        assert_eq!(
+            Request::bandwidth_probe(&server, min, Route::Direct).unwrap_err(),
+            Error::Rejected("Bandwidth test is unsupported")
+        );
+    }
+    server.paired = true;
+    for bytes in [0, min - 1, max + 1, u32::MAX] {
+        assert_eq!(
+            Request::bandwidth_probe(&server, bytes, Route::Direct).unwrap_err(),
+            Error::InvalidField("bytes")
+        );
+    }
+    for (route, timeout, connect) in [
+        (Route::Direct, 10_000, 5_000),
+        (Route::Loopback, 15_000, 10_000),
+        (Route::NetBird, 15_000, 10_000),
+    ] {
+        let ping = Request::latency_probe(route);
+        assert!(!ping.https && ping.body.is_none());
+        assert_eq!(ping.path, "/serverinfo?uniqueid=0123456789ABCDEF");
+        assert_eq!(ping.timeout_ms, 2_000);
+        assert_eq!(ping.connect_timeout_ms, Some(2_000));
+        for bytes in [min, 100_000, max] {
+            let probe = Request::bandwidth_probe(&server, bytes, route)
+                .unwrap()
+                .with_client_id(1);
+            assert!(probe.https && probe.body.is_none());
+            assert_eq!(probe.path, format!("/bandwidth-probe?bytes={bytes}"));
+            assert_eq!(probe.max_response_bytes, bytes as usize);
+            assert_eq!(probe.timeout_ms, timeout);
+            assert_eq!(probe.connect_timeout_ms, Some(connect));
+        }
+    }
+}

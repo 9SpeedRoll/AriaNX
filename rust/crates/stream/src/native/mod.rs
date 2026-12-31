@@ -287,6 +287,17 @@ impl Stream {
                 return Err(Error::Busy);
             }
             handlers.startup.begin(api.interrupt)?;
+            #[cfg(target_os = "horizon")]
+            {
+                unsafe extern "C" {
+                    fn ArtemisRubylightSetup(video: bool, wireless: bool, auto_fec: bool);
+                }
+                let video = handlers.startup.rubylight;
+                let (wireless, auto_fec) = video.unwrap_or_default();
+                // SAFETY: only the exclusive stream owner can change negotiation
+                // state. Every attempt overwrites it, even after a failed RTSP setup.
+                unsafe { ArtemisRubylightSetup(video.is_some(), wireless, auto_fec) };
+            }
             *active = Some(Arc::new(handlers));
         }
         // Connection.c copies the configuration/tables and duplicates address.

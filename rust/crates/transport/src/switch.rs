@@ -6,7 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{Cancellation, Error, Request, Transport, CANCEL_POLL};
+use crate::{
+    Cancellation, DownloadMeasurement, Error, Request, ResponseBody, ResponseSink, Transport,
+    CANCEL_POLL,
+};
 
 mod workers;
 static NETWORK: workers::Network = workers::Network::new();
@@ -54,11 +57,12 @@ fn only_extend_direct_tailnet_server_info() {
 }
 
 impl Transport {
-    pub(super) fn send_inner(
+    pub(super) fn measure_download_inner(
         &self,
         request: Request<'_>,
         cancelled: Cancellation<'_>,
-    ) -> Result<Vec<u8>, Error> {
+        sink: ResponseSink<'_>,
+    ) -> Result<DownloadMeasurement, Error> {
         // Declared first so all sockets and channel receivers drop before
         // shutdown is allowed to return, including on errors and cancellation.
         let guard = NETWORK.begin()?;
@@ -146,9 +150,10 @@ impl Transport {
                 target,
                 request,
                 self.identity_only(),
+                sink,
             );
         }
-        exchange(stream, authority.as_str(), target, request, false)
+        exchange(stream, authority.as_str(), target, request, false, sink)
     }
 }
 
@@ -380,7 +385,8 @@ fn exchange(
     target: &str,
     request: Request<'_>,
     identity_only: bool,
-) -> Result<Vec<u8>, Error> {
+    sink: ResponseSink<'_>,
+) -> Result<DownloadMeasurement, Error> {
     let method = if request.body.is_some() {
         "POST"
     } else {
@@ -400,11 +406,16 @@ fn exchange(
         stream.write_all(body.as_bytes()).map_err(io_error)?;
     }
     stream.flush().map_err(io_error)?;
-    let mut input = BufReader::new(stream);
+    // Reuse the reader's own storage to drain TLS records without a body-sized buffer.
+    let mut input = match sink {
+        ResponseSink::Measure(_) => BufReader::with_capacity(16 * 1024, stream),
+        ResponseSink::Collect(_) => BufReader::new(stream),
+    };
     // Only a completely missing final reply can trigger a read-only check.
     // Never turn TLS alerts, invalid HTTP, partial messages or cancellations
     // into evidence of a dropped acknowledgement.
-    if !identity_only
+    if matches!(sink, ResponseSink::Collect(_))
+        && !identity_only
         && request.body.is_none()
         && request.url.starts_with("https://")
         && target.starts_with("/pair?")
@@ -425,7 +436,7 @@ fn exchange(
             Ok(_) => {}
         }
     }
-    response(input, request.max_response_bytes, identity_only)
+    response(input, request.max_response_bytes, identity_only, sink)
 }
 
 fn read_line(input: &mut impl BufRead, buffer: &mut Vec<u8>, cap: usize) -> Result<usize, Error> {
@@ -440,7 +451,12 @@ fn read_line(input: &mut impl BufRead, buffer: &mut Vec<u8>, cap: usize) -> Resu
     Ok(n)
 }
 
-fn response(mut input: impl BufRead, max: usize, identity_only: bool) -> Result<Vec<u8>, Error> {
+fn response(
+    mut input: impl BufRead,
+    max: usize,
+    identity_only: bool,
+    sink: ResponseSink<'_>,
+) -> Result<DownloadMeasurement, Error> {
     let mut head = Vec::new();
     let mut budget = MAX_HEAD_BYTES;
     for _ in 0..=MAX_INFORMATIONAL {
@@ -457,16 +473,23 @@ fn response(mut input: impl BufRead, max: usize, identity_only: bool) -> Result<
             return Err(Error::Http);
         }
         let status = response.code.ok_or(Error::Http)?;
-        match status {
-            // This transport never switches protocols.
-            101 => return Err(Error::Status(101)),
-            100..=199 => continue,
-            // IdentityProbe::parse accepts only a complete 200 response.
-            _ if identity_only && status != 200 => return Err(Error::Status(status)),
-            204 => return Ok(Vec::new()),
-            200..=299 => return read_body(input, response.headers, max),
-            _ => return Err(Error::Status(status)),
+        // A protocol switch is a final, unsuccessful response.
+        if (100..=199).contains(&status) && status != 101 {
+            continue;
         }
+        let types = response
+            .headers
+            .iter()
+            .filter(|header| header.name.eq_ignore_ascii_case("Content-Type"))
+            .map(|header| header.value);
+        let body = sink.prepare(status, identity_only, types, max)?;
+        if status == 204 {
+            return Ok(DownloadMeasurement {
+                bytes: 0,
+                elapsed: Duration::ZERO,
+            });
+        }
+        return read_body(input, response.headers, body);
     }
     Err(Error::Http)
 }
@@ -474,8 +497,8 @@ fn response(mut input: impl BufRead, max: usize, identity_only: bool) -> Result<
 fn read_body(
     mut input: impl BufRead,
     headers: &[httparse::Header<'_>],
-    max: usize,
-) -> Result<Vec<u8>, Error> {
+    mut body: ResponseBody<'_>,
+) -> Result<DownloadMeasurement, Error> {
     let mut length = None;
     let mut chunked = false;
     for header in headers {
@@ -496,56 +519,59 @@ fn read_body(
             chunked = true;
         }
     }
-    let mut body = Vec::new();
-    match (length, chunked) {
-        (Some(_), true) => return Err(Error::Http),
-        (Some(size), false) => append_exact(&mut input, &mut body, size, max)?,
-        (None, true) => {
-            let mut line = Vec::new();
-            loop {
-                line.clear();
-                read_line(&mut input, &mut line, 1024)?;
-                let httparse::Status::Complete((_, size)) =
-                    httparse::parse_chunk_size(&line).map_err(|_| Error::Http)?
-                else {
-                    return Err(Error::Http);
-                };
-                if size == 0 {
-                    line.clear();
-                    while read_line(&mut input, &mut line, MAX_HEAD_BYTES)? != 2 {}
-                    break;
-                }
-                append_exact(&mut input, &mut body, size, max)?;
-                let mut end = [0; 2];
-                input.read_exact(&mut end).map_err(io_error)?;
-                if &end != b"\r\n" {
-                    return Err(Error::Http);
-                }
-            }
-        }
-        (None, false) => {
-            input
-                .take((max as u64).saturating_add(1))
-                .read_to_end(&mut body)
-                .map_err(io_error)?;
-            if body.len() > max {
-                return Err(Error::ResponseTooLarge);
-            }
-        }
+    if length.is_some() && chunked {
+        return Err(Error::Http);
     }
-    Ok(body)
+    let started = Instant::now();
+    if chunked {
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            read_line(&mut input, &mut line, 1024)?;
+            let httparse::Status::Complete((_, size)) =
+                httparse::parse_chunk_size(&line).map_err(|_| Error::Http)?
+            else {
+                return Err(Error::Http);
+            };
+            if size == 0 {
+                line.clear();
+                while read_line(&mut input, &mut line, MAX_HEAD_BYTES)? != 2 {}
+                break;
+            }
+            drain_body(&mut input, &mut body, Some(size))?;
+            let mut end = [0; 2];
+            input.read_exact(&mut end).map_err(io_error)?;
+            if &end != b"\r\n" {
+                return Err(Error::Http);
+            }
+        }
+    } else {
+        drain_body(&mut input, &mut body, length)?;
+    }
+    Ok(body.finish(started))
 }
 
-fn append_exact(
-    input: &mut impl Read,
-    body: &mut Vec<u8>,
-    n: u64,
-    max: usize,
+// For a declared length, leave the chunk terminator or next header in the
+// reader. Only a close-delimited response may end at an arbitrary EOF.
+fn drain_body(
+    input: &mut impl BufRead,
+    body: &mut ResponseBody<'_>,
+    size: Option<u64>,
 ) -> Result<(), Error> {
-    if n > (max - body.len()) as u64 {
-        return Err(Error::ResponseTooLarge);
+    if let Some(size) = size {
+        body.check_size(size)?;
     }
-    if input.take(n).read_to_end(body).map_err(io_error)? as u64 != n {
+    let mut input = input.take(size.unwrap_or(u64::MAX));
+    loop {
+        let available = input.fill_buf().map_err(io_error)?;
+        if available.is_empty() {
+            break;
+        }
+        let count = available.len();
+        body.push(available)?;
+        input.consume(count);
+    }
+    if size.is_some() && input.limit() != 0 {
         return Err(Error::Http);
     }
     Ok(())
@@ -554,20 +580,26 @@ fn append_exact(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn collect(input: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut body = Vec::new();
+        response(input, 0, false, ResponseSink::Collect(&mut body))?;
+        Ok(body)
+    }
+
     #[test]
     fn interim_heads_share_count_and_byte_budgets() {
         let hints = "HTTP/1.1 103 Early Hints\r\n\r\n";
         let end = "HTTP/1.1 204 No Content\r\n\r\n";
         let valid = hints.repeat(MAX_INFORMATIONAL) + end;
-        assert_eq!(response(valid.as_bytes(), 0, false), Ok(Vec::new()));
+        assert_eq!(collect(valid.as_bytes()), Ok(Vec::new()));
         let excess = hints.to_owned() + &valid;
-        assert_eq!(response(excess.as_bytes(), 0, false), Err(Error::Http));
+        assert_eq!(collect(excess.as_bytes()), Err(Error::Http));
         let large = format!(
             "HTTP/1.1 103 Early Hints\r\nX: {}\r\n\r\n",
             "x".repeat(MAX_HEAD_BYTES / 2)
         );
         let excess = large.repeat(2) + end;
-        assert_eq!(response(excess.as_bytes(), 0, false), Err(Error::Http));
-        assert_eq!(response(hints.as_bytes(), 0, false), Err(Error::Http));
+        assert_eq!(collect(excess.as_bytes()), Err(Error::Http));
+        assert_eq!(collect(hints.as_bytes()), Err(Error::Http));
     }
 }

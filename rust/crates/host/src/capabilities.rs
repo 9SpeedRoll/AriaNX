@@ -13,6 +13,7 @@ pub struct HostCapabilities {
     pub server_commands: bool,
     pub clipboard_sync: bool,
     pub input_only: bool,
+    pub bandwidth_probe: bool,
 }
 
 impl HostCapabilities {
@@ -38,6 +39,7 @@ impl HostCapabilities {
             virtual_display_driver_ready: false,
             server_commands: has("client-commands") || has("server-commands"),
             clipboard_sync: has("clipboard"),
+            bandwidth_probe: false,
             input_only: has("input-only") || has("input_only"),
         }
     }
@@ -101,6 +103,7 @@ impl ServerInfo {
             server_commands: self.can_send_commands(),
             clipboard_sync: self.can_read_clipboard() || self.can_write_clipboard(),
             input_only: self.supports_input_only(),
+            bandwidth_probe: self.supports_bandwidth_probe(),
         }
     }
 

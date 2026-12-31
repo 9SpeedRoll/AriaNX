@@ -13,6 +13,7 @@ echo "Built $staged/libmoonlight.a"
 
 # Keep real transport, codec and graphics entry points alive under --gc-sections.
 required=(ArtemisStartConnection LiInterruptConnection LiStopConnection LiSendExecServerCmd
+          ArtemisRubylightSetup ArtemisClientWireless ArtemisHostTimingEnabled ArtemisHostPreSendUs ArtemisFecBlock
           LiGetLaunchUrlQueryParameters LiGetHostFeatureFlags LiSendKeyboardEvent2 LiSendUtf8TextEvent
           LiSendMouseMoveEvent LiSendMousePositionEvent LiSendMouseMoveAsMousePositionEvent LiSendMouseButtonEvent
           LiSendHighResScrollEvent LiSendHighResHScrollEvent LiSendTouchEvent LiSendPenEvent

@@ -1777,6 +1777,9 @@ pub fn play(
         crate::controls::sweep::History::load(library.home(), key, seed)
     });
     let request = Request {
+        // Leave Rubylight negotiation off pending hardware validation.
+        // None suppresses both the launch parameter and native control messages.
+        video_wifi: None,
         app: app.clone(),
         profile: profile.clone(),
         encrypted,
@@ -1961,11 +1964,8 @@ pub fn play(
         virtual_controls,
         player,
         pacing: None,
-        phase: (!input_only
-            && !extreme
-            && profile.fps == 60
-            && library.settings.global.rubylight_phase_lock)
-            .then(crate::phase::Feedback::new),
+        // Preserve the saved opt-in without starting a feedback observer.
+        phase: None,
         phase_offered: false,
         diagnostic_steering: false,
         recording_drain: false,

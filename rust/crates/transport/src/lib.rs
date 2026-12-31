@@ -4,7 +4,7 @@
 //! other portlibs are required for HTTP discovery.
 #![forbid(unsafe_code)]
 
-use std::{fmt, net::IpAddr, sync::Arc};
+use std::{fmt, net::IpAddr, sync::Arc, time::Instant};
 mod resolve;
 pub use resolve::resolve_for_route;
 
@@ -37,6 +37,13 @@ use std::convert::Infallible as ClientConfig;
 const MAX_POST_BYTES: usize = 64 * 1024;
 const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(30);
 type Cancellation<'a> = Option<&'a (dyn Fn() -> bool + Sync)>;
+
+/// Body bytes and time spent draining them, excluding connection setup and headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadMeasurement {
+    pub bytes: usize,
+    pub elapsed: std::time::Duration,
+}
 
 /// The sysmodule handles 100.64.0.0/10 through ordinary sockets. Match the
 /// built-in VPN serverinfo deadline without extending LAN or custom budgets.
@@ -228,6 +235,62 @@ impl Transport {
         route.send_checked(request, cancelled)
     }
 
+    /// Time a paired HTTPS GET without retaining its response body.
+    pub fn measure_download(
+        &self,
+        request: Request<'_>,
+        required_content_type: Option<&str>,
+    ) -> Result<DownloadMeasurement, Error> {
+        self.measure_download_checked(request, required_content_type, None)
+    }
+
+    pub fn measure_download_cancellable(
+        &self,
+        request: Request<'_>,
+        required_content_type: Option<&str>,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<DownloadMeasurement, Error> {
+        self.measure_download_checked(request, required_content_type, Some(cancelled))
+    }
+
+    /// Dial only the supplied address, retaining the original Host, SNI and pin.
+    pub fn measure_download_resolved(
+        &self,
+        request: Request<'_>,
+        required_content_type: Option<&str>,
+        ip: std::net::IpAddr,
+        cancelled: Option<&(dyn Fn() -> bool + Sync)>,
+    ) -> Result<DownloadMeasurement, Error> {
+        let mut route = self.clone();
+        route.dial_ip = Some(ip);
+        route.measure_download_checked(request, required_content_type, cancelled)
+    }
+
+    fn measure_download_checked(
+        &self,
+        request: Request<'_>,
+        required_content_type: Option<&str>,
+        cancelled: Cancellation<'_>,
+    ) -> Result<DownloadMeasurement, Error> {
+        if cancelled.is_some_and(|check| check()) {
+            return Err(Error::Cancelled);
+        }
+        if request.timeout_ms == 0
+            || request.connect_timeout_ms == Some(0)
+            || self.paired_pin.is_none()
+            || self.tls.is_none()
+            || request.body.is_some()
+            || request.max_response_bytes == 0
+        {
+            return Err(Error::InvalidRequest);
+        }
+        self.measure_download_inner(
+            request,
+            cancelled,
+            ResponseSink::Measure(required_content_type),
+        )
+    }
+
     fn send_checked(
         &self,
         request: Request<'_>,
@@ -247,7 +310,10 @@ impl Transport {
             return Err(Error::RequestTooLarge);
         }
 
-        self.send_inner(request, cancelled)
+        // A regular send uses the same exchange and keeps the response bytes.
+        let mut body = Vec::new();
+        self.measure_download_inner(request, cancelled, ResponseSink::Collect(&mut body))?;
+        Ok(body)
     }
 }
 
@@ -280,4 +346,104 @@ fn address(authority: &http::uri::Authority, paired: bool) -> Result<(&str, u16)
         return Err(Error::InvalidRequest);
     }
     Ok((host, port))
+}
+
+fn content_type_matches(header_value: &str, required: &str) -> bool {
+    fn media_type(value: &str) -> &str {
+        value
+            .split_once(';')
+            .map_or(value, |(media, _)| media)
+            .trim()
+    }
+    media_type(header_value).eq_ignore_ascii_case(media_type(required))
+}
+
+fn check_content_types<'a>(
+    mut values: impl Iterator<Item = &'a [u8]>,
+    required: Option<&str>,
+) -> Result<(), Error> {
+    let Some(first) = values.next() else {
+        return if required.is_none() {
+            Ok(())
+        } else {
+            Err(Error::Http)
+        };
+    };
+    let first = std::str::from_utf8(first).map_err(|_| Error::Http)?;
+    if required.is_some_and(|expected| !content_type_matches(first, expected)) {
+        return Err(Error::Http);
+    }
+    // Even when the caller accepts any media type, reject conflicting headers.
+    for value in values {
+        let value = std::str::from_utf8(value).map_err(|_| Error::Http)?;
+        if !content_type_matches(value, first) {
+            return Err(Error::Http);
+        }
+    }
+    Ok(())
+}
+
+enum ResponseSink<'a> {
+    Collect(&'a mut Vec<u8>),
+    Measure(Option<&'a str>),
+}
+
+impl<'a> ResponseSink<'a> {
+    fn prepare<'h>(
+        self,
+        status: u16,
+        identity_only: bool,
+        content_types: impl Iterator<Item = &'h [u8]>,
+        max: usize,
+    ) -> Result<ResponseBody<'a>, Error> {
+        if !(200..=299).contains(&status)
+            || (status != 200 && (identity_only || matches!(self, Self::Measure(_))))
+        {
+            return Err(Error::Status(status));
+        }
+        let output = match self {
+            Self::Collect(output) => Some(output),
+            Self::Measure(required) => {
+                check_content_types(content_types, required)?;
+                None
+            }
+        };
+        Ok(ResponseBody {
+            output,
+            max,
+            bytes: 0,
+        })
+    }
+}
+
+/// Both adapters enforce the same byte budget, even without Content-Length.
+struct ResponseBody<'a> {
+    output: Option<&'a mut Vec<u8>>,
+    max: usize,
+    bytes: usize,
+}
+
+impl ResponseBody<'_> {
+    fn check_size(&self, additional: u64) -> Result<(), Error> {
+        if additional > (self.max - self.bytes) as u64 {
+            return Err(Error::ResponseTooLarge);
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Result<(), Error> {
+        self.check_size(chunk.len() as u64)?;
+        if let Some(output) = &mut self.output {
+            output.extend_from_slice(chunk);
+        }
+        self.bytes += chunk.len();
+        Ok(())
+    }
+
+    fn finish(self, started: Instant) -> DownloadMeasurement {
+        DownloadMeasurement {
+            bytes: self.bytes,
+            elapsed: started.elapsed(),
+        }
+    }
 }

@@ -611,3 +611,225 @@ fn fails_closed_on_bad_credentials_schemes_and_limits_and_redacts_secrets() {
     req.timeout_ms = 0;
     assert_eq!(transport.send(req), Err(Error::InvalidRequest));
 }
+
+const OCTETS: &str = "application/octet-stream";
+const PROBE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: Application/Octet-Stream ; v=1\r\n";
+
+fn download(reply: String, required: Option<&str>) -> Result<usize, Error> {
+    let client = identity();
+    let server = identity();
+    let transport = paired(&client, &server);
+    let config = config(&TLS13, &client, &server.cert, &server.signing_key);
+    let (address, worker) = listen(move |stream| {
+        let mut tls = tls_stream(stream, config);
+        assert!(
+            read_request(&mut tls, b"").starts_with("GET /bandwidth-probe?bytes=4 HTTP/1.1\r\n")
+        );
+        // A close-delimited HTTPS response needs an authenticated EOF.
+        tls.conn.writer().write_all(reply.as_bytes()).unwrap();
+        tls.conn.send_close_notify();
+        tls.flush().unwrap();
+    });
+    let url = format!("https://{address}/bandwidth-probe?bytes=4");
+    let result = transport.measure_download(request(&url), required);
+    worker.join().unwrap();
+    result.map(|measurement| measurement.bytes)
+}
+
+#[test]
+fn resolved_download_times_only_the_body_and_counts_across_tls_records() {
+    let client = identity();
+    let server = identity();
+    let transport = paired(&client, &server);
+    let config = config(&TLS13, &client, &server.cert, &server.signing_key);
+    let (address, worker) = listen(move |stream| {
+        let port = stream.local_addr().unwrap().port();
+        let mut tls = tls_stream(stream, config);
+        let headers = read_request(&mut tls, b"").to_lowercase();
+        assert!(headers.starts_with("get /bandwidth-probe?bytes=65536 http/1.1\r\n"));
+        assert!(headers.contains(&format!("host: pc.invalid:{port}\r\n")));
+        assert_eq!(tls.conn.server_name(), Some("pc.invalid"));
+        assert_eq!(
+            tls.conn.peer_certificates().unwrap(),
+            &[client.cert.der().clone()]
+        );
+        thread::sleep(Duration::from_millis(100));
+        write!(tls, "{PROBE_HEAD}Content-Length: 65536\r\n\r\n").unwrap();
+        // Separate two full TLS records so a delayed header packet cannot
+        // absorb the pause that should be part of the body measurement.
+        let block = vec![0xff; 32 * 1024];
+        tls.write_all(&block).unwrap();
+        tls.flush().unwrap();
+        thread::sleep(Duration::from_millis(60));
+        tls.write_all(&block).unwrap();
+        tls.flush().unwrap();
+    });
+    let authority = address.replace("127.0.0.1", "pc.invalid");
+    let url = format!("https://{authority}/bandwidth-probe?bytes=65536");
+    let mut req = request(&url);
+    req.max_response_bytes = 65536;
+    let start = Instant::now();
+    let result = transport.measure_download_resolved(
+        req,
+        Some(OCTETS),
+        "127.0.0.1".parse().unwrap(),
+        Some(&|| false),
+    );
+    let total = start.elapsed();
+    worker.join().unwrap();
+    let measured = result.unwrap();
+    assert_eq!(measured.bytes, 65536);
+    assert!(measured.elapsed >= Duration::from_millis(20));
+    assert!(total - measured.elapsed >= Duration::from_millis(90));
+}
+
+#[test]
+fn download_counts_only_payload_for_chunked_and_close_delimited_bodies() {
+    let chunks =
+        "Transfer-Encoding: chunked\r\n\r\n2;x=y\r\nab\r\n1\r\nc\r\n0\r\nX-End: yes\r\n\r\n";
+    assert_eq!(
+        download(format!("{PROBE_HEAD}{chunks}"), Some(OCTETS)),
+        Ok(3)
+    );
+    assert_eq!(
+        download(format!("{PROBE_HEAD}\r\na\0cd"), Some(OCTETS)),
+        Ok(4)
+    );
+    assert_eq!(
+        download(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".into(),
+            None
+        ),
+        Ok(2)
+    );
+}
+
+#[test]
+fn download_rejects_non_200_status_before_checking_content_type() {
+    for code in [204, 206, 302, 401, 404, 409, 429] {
+        let reply = format!("HTTP/1.1 {code} Test\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(download(reply, Some(OCTETS)), Err(Error::Status(code)));
+    }
+}
+
+#[test]
+fn download_requires_an_unambiguous_media_type() {
+    let conflict = format!("{PROBE_HEAD}Content-Type: text/xml\r\n\r\n");
+    assert_eq!(download(conflict, None), Err(Error::Http));
+    for headers in [
+        "",
+        "Content-Type: text/xml\r\n",
+        "Content-Type: application/octet-stream-extra\r\n",
+        "Content-Type: application/octet-stream\r\nContent-Type: text/plain\r\n",
+    ] {
+        let reply = format!("HTTP/1.1 200 OK\r\n{headers}Content-Length: 2\r\n\r\nok");
+        assert_eq!(download(reply, Some(OCTETS)), Err(Error::Http), "{headers}");
+    }
+}
+
+#[test]
+fn download_enforces_limits_and_complete_http_framing() {
+    for oversized in [
+        "Content-Length: 5\r\n\r\n",
+        "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n",
+        "\r\nabcde",
+    ] {
+        assert_eq!(
+            download(format!("{PROBE_HEAD}{oversized}"), Some(OCTETS)),
+            Err(Error::ResponseTooLarge),
+            "{oversized}"
+        );
+    }
+    assert_eq!(
+        download(
+            format!("{PROBE_HEAD}Content-Length: 4\r\n\r\nab"),
+            Some(OCTETS)
+        ),
+        Err(Error::Http)
+    );
+    for malformed in ["bogus\r\n", "3\r\nab", "2\r\nabxx", "1\r\na\r\n0\r\n"] {
+        let reply = format!("{PROBE_HEAD}Transfer-Encoding: chunked\r\n\r\n{malformed}");
+        assert_eq!(
+            download(reply, Some(OCTETS)),
+            Err(Error::Http),
+            "{malformed}"
+        );
+    }
+}
+
+#[test]
+fn download_requires_a_paired_bounded_https_get() {
+    let transport = paired(&identity(), &identity());
+    let plain = Transport::plain();
+    let probe = transport.identity_transport().unwrap();
+    let url = "https://127.0.0.1/";
+    for (client, req) in [
+        (&plain, request("http://127.0.0.1/")),
+        (&probe, request(url)),
+        (&transport, request("http://127.0.0.1/")),
+        (
+            &transport,
+            Request {
+                body: Some(""),
+                ..request(url)
+            },
+        ),
+        (
+            &transport,
+            Request {
+                timeout_ms: 0,
+                ..request(url)
+            },
+        ),
+        (
+            &transport,
+            Request {
+                connect_timeout_ms: Some(0),
+                ..request(url)
+            },
+        ),
+        (
+            &transport,
+            Request {
+                max_response_bytes: 0,
+                ..request(url)
+            },
+        ),
+    ] {
+        assert_eq!(
+            client.measure_download(req, None),
+            Err(Error::InvalidRequest)
+        );
+    }
+    assert_eq!(
+        plain.measure_download_cancellable(request(url), None, &|| true),
+        Err(Error::Cancelled)
+    );
+}
+
+#[test]
+fn cancelling_a_stalled_download_closes_the_socket() {
+    let client = identity();
+    let server = identity();
+    let transport = paired(&client, &server);
+    let config = config(&TLS13, &client, &server.cert, &server.signing_key);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let flag = cancelled.clone();
+    let (address, worker) = listen(move |stream| {
+        let mut tls = tls_stream(stream, config);
+        read_request(&mut tls, b"");
+        write!(tls, "{PROBE_HEAD}Content-Length: 4\r\n\r\na").unwrap();
+        tls.flush().unwrap();
+        thread::sleep(Duration::from_millis(110));
+        let start = Instant::now();
+        flag.store(true, Ordering::Release);
+        assert_closed(&mut tls.sock);
+        assert!(start.elapsed() < Duration::from_millis(120));
+    });
+    let url = format!("https://{address}/bandwidth-probe?bytes=4");
+    let result = transport.measure_download_cancellable(request(&url), Some(OCTETS), &|| {
+        cancelled.load(Ordering::Acquire)
+    });
+    worker.join().unwrap();
+    assert_eq!(result, Err(Error::Cancelled));
+}

@@ -47,6 +47,9 @@ impl AudioRenderer for Discard {
 }
 
 pub struct Request {
+    /// None disables Rubylight extensions. USB and unconfirmed links never advertise Wi-Fi.
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    pub video_wifi: Option<bool>,
     pub app: App,
     pub profile: Profile,
     pub encrypted: bool,
@@ -358,10 +361,22 @@ impl Connection {
             };
             // Both /launch and /resume can succeed before local route setup
             // fails. The running app ID alone cannot prove resume acceptance.
-            let negotiated =
-                client.negotiate_with(&launch, artemis_stream::launch_query(), &token, || {
+            #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+            let report_fec = request.video_wifi.is_some();
+            #[cfg(not(all(target_os = "horizon", feature = "switch-media")))]
+            let report_fec = false;
+            let negotiated = client.negotiate_with(
+                &launch,
+                artemis_stream::launch_query(),
+                &token,
+                report_fec,
+                || {
                     launched.store(true, Ordering::Release);
-                })?;
+                },
+            )?;
+            // Use the same refreshed /serverinfo that authorized /launch or /resume.
+            #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+            let startup = startup.with_rubylight(request.video_wifi, client.info().fec_control_v1);
             #[cfg(all(target_os = "horizon", feature = "switch-media"))]
             let (negotiated, _nbx_monitor) = {
                 let mut negotiated = negotiated;

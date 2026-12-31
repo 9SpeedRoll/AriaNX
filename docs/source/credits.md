@@ -12,6 +12,7 @@ Artemis Switch is a fork. Credit **XITRIX/Moonlight-Switch** first, then Apollo,
 | [Nonary/Vibeshine](https://github.com/Nonary/vibeshine) | Sunshine-compatible host with advertised virtual-display launch support |
 | [ClassicOldSong/Apollo](https://github.com/ClassicOldSong/Apollo) | Virtual-display host; server commands / clipboard |
 | [LizardByte/Sunshine](https://github.com/LizardByte/Sunshine) | Compatibility baseline host |
+| [RamazanKara/Rubylight](https://github.com/RamazanKara/Rubylight) | Host phase-lock protocol and paired HTTPS `/bandwidth-probe` protocol (GPL-3.0-only) |
 | [Punktfunk](https://punktfunk.unom.io/) | Native-first host with opt-in GameStream compatibility and host-managed virtual displays |
 
 ## Remote access
@@ -33,6 +34,7 @@ Licence notices for the Tailscale engine are in [THIRD_PARTY_LICENSES.txt](../..
 | [derflacco/moonlight-android](https://github.com/derflacco/moonlight-android) (Artemide) | FSR Performance / Balanced / Quality presets; low-latency client UX |
 | [ClassicOldSong/moonlight-android](https://github.com/ClassicOldSong/moonlight-android) (Artemis / Noir) | Apollo companion UX |
 | [qiin2333/moonlight-vplus](https://github.com/qiin2333/moonlight-vplus) | Android fork ideas (not all ported) |
+| [RamazanKara/Nightjar](https://github.com/RamazanKara/Rubylight/tree/09df3ada24c59e27f9145ff9bde4abdbea6f6c7d/client) | Display phase-lock semantics, pre-stream connection test (latency, jitter, failure rate) and bitrate guidance (GPL-3.0-only) |
 
 ## Overlay feature credits
 

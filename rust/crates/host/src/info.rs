@@ -68,9 +68,13 @@ pub struct ServerInfo {
     pub gpu_type: String,
     pub mac: String,
     pub paired: bool,
+    /// Advertised independently of whether this client has paired.
+    pub bandwidth_probe_version: Option<u32>,
     pub current_game: i32,
     pub current_game_uuid: String,
     pub codec_mask: u32,
+    /// Rubylight v1 loss reports and the matching launch parameter.
+    pub fec_control_v1: bool,
     /// Remote HTTPS port. Dial Route::https_port(https_port) through a relay.
     pub https_port: u16,
     pub virtual_display_capable: bool,
@@ -94,6 +98,10 @@ impl ServerInfo {
         self.virtual_display_capable
             || self.kind.apollo_family()
             || self.kind == HostKind::Vibeshine
+    }
+
+    pub fn supports_bandwidth_probe(&self) -> bool {
+        self.bandwidth_probe_version.is_some_and(|v| v >= 1)
     }
 
     pub fn supports_input_only(&self) -> bool {
@@ -140,6 +148,23 @@ pub struct Codecs {
     pub hevc_main10: bool,
     pub av1: bool,
     pub av1_main10: bool,
+}
+
+// Invalid optional metadata disables only the speed test.
+fn bandwidth_probe_version(root: roxmltree::Node<'_, '_>) -> Option<u32> {
+    let mut fields = root
+        .children()
+        .filter(|n| n.has_tag_name("BandwidthProbeVersion"));
+    let field = fields.next()?;
+    if fields.next().is_some() || field.children().any(|n| n.is_element()) {
+        return None;
+    }
+    let value = text(field);
+    let value = value.trim();
+    if !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok().filter(|&version| version >= 1)
 }
 
 pub fn parse_server_info(xml: &str) -> Result<ServerInfo, Error> {
@@ -229,14 +254,23 @@ pub fn parse_server_info(xml: &str) -> Result<ServerInfo, Error> {
             && (name != "HttpsPort"
                 || (https_port.is_some() && port.trim().bytes().all(|b| b.is_ascii_digit())))
     });
+    let mut fec = root
+        .children()
+        .filter(|n| n.has_tag_name("FecControlVersion"));
+    let fec_control_v1 = fec
+        .next()
+        .is_some_and(|n| !n.children().any(|child| child.is_element()) && text(n).trim() == "1")
+        && fec.next().is_none();
     Ok(ServerInfo {
         kind,
+        fec_control_v1,
         pairing_fields_unambiguous,
         app_version,
         major_version,
         gs_version,
         gfe_version,
         paired,
+        bandwidth_probe_version: bandwidth_probe_version(root),
         codec_mask,
         permission,
         server_commands,

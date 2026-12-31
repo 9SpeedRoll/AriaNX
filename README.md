@@ -16,11 +16,17 @@ AriaNX builds on those clients with a focus on **speed and responsiveness**. The
 
 ### Host extensions
 
+Rubylight extensions are temporarily disabled pending hardware testing. Standard streaming remains available. The setup notes below apply to versions with phase feedback enabled.
+
 **Rubylight phase lock** aims to reduce the time a decoded picture waits for the Switch display. In AriaNX, turn on **Settings → Performance → Host extensions → Rubylight phase lock**, save with **+** and reconnect. Use **Extreme** or **Low Latency** at **60 FPS**.
 
-[Rubylight enables Display phase lock by default](https://github.com/RamazanKara/Rubylight/blob/main/docs/picture-and-smoothness.md#smooth-motion). If you previously disabled it, check **Settings → Picture → Frame pacing → Display phase lock** on the PC and any overrides for the Switch or game. For the first test, try a game running at 144 FPS on a 144 Hz PC display.
+[Rubylight enables Display phase lock by default](https://github.com/RamazanKara/Rubylight/blob/main/docs/picture-and-smoothness.md#smooth-motion). If you previously disabled it, check **Settings → Picture → Frame pacing → Display phase lock** on the PC and any overrides for the Switch or game. For a 60 FPS stream, run the game above 60 FPS so Rubylight has room to adjust capture timing. If Rubylight’s frame limiter caps the game at 60 FPS, turn it off for this test.
+
+On the Switch, active **VSync-aligned pacing** pauses phase feedback. To test phase lock by itself, turn that setting off. If feedback still stays idle, try turning off **Settings → Performance → Display → Use triple buffering**. With three images available, the Switch may rarely wait long enough to trigger feedback.
 
 The Switch estimates refresh timing from display buffer availability. Feedback starts only if the host supports it and frames consistently wait at least 10 ms on average for about three seconds. The host decides whether to shift capture timing. Adjustments can cause a brief hitch. Other hosts, Balanced and Smooth keep their usual behavior.
+
+**Connection test.** On a connected PC, open **Host settings → Test connection** to run an optional, cancellable pre-stream network check before starting a game. It sends ten HTTP `/serverinfo` probes to measure average host response time, consecutive-probe jitter and failed requests, and—when a paired Rubylight host advertises `BandwidthProbeVersion`—runs one paired HTTPS `/bandwidth-probe` download to estimate usable throughput and suggest a lower bitrate (80% of measured speed with a 2 Mbps floor, never raising your saved limit). Normal launches never run the test, and saved settings or profiles are never modified; choosing **Use for next stream** applies the suggested bitrate only to the next eligible stream. Hosts without a bandwidth endpoint still report latency, jitter and failed requests with a clear note. These measurements cover the network path to the host only and are separate from local GPU presentation latency and **Compare all 4 modes**.
 
 ## On the Switch
 
@@ -121,7 +127,7 @@ The client stores benchmarks under `sdmc:/switch/AriaNX/benchmarks/`. Diagnostic
 
 ## How the Switch client works
 
-The custom Rust menus share controls between Settings and stream profiles. Built-in Tailscale can pass media and input through memory, skipping local UDP loopback. During packet bursts, it checks for outgoing input between receive batches. The renderer uses three display images by default, or two with **Disable triple buffer**. At 60 fps, automatic redraw can bring the third image back into rotation without skipping a picture.
+The custom Rust menus share controls between Settings and stream profiles. Built-in Tailscale can pass media and input through memory, skipping local UDP loopback. During packet bursts, it checks for outgoing input between receive batches. The renderer uses three display images by default, or two with **Use triple buffering** turned off. At 60 fps, automatic redraw can bring the third image back into rotation without skipping a picture.
 
 ## Build the Rust client
 
@@ -173,7 +179,7 @@ Thanks to **[RamazanKara](https://github.com/RamazanKara)** of Rubylight for [re
 
 Thanks to [Moonlight](https://github.com/moonlight-stream) for the streaming ecosystem, [Artemis Classic](https://github.com/ClassicOldSong/moonlight-android) and [Artemide](https://github.com/derflacco/moonlight-android) for client design inspiration, and [Apollo](https://github.com/ClassicOldSong/Apollo), [Vibepollo](https://github.com/Nonary/Vibepollo) and [Sunshine](https://github.com/LizardByte/Sunshine) for compatible hosts.
 
-The host extension uses the phase-lock protocol and timing ideas from [Nightjar](https://github.com/RamazanKara/nightjar) by RamazanKara and the [Rubylight control message specification](https://github.com/RamazanKara/Rubylight/blob/main/docs/control-messages.md).
+The host extension uses the phase-lock protocol and timing ideas from [Nightjar](https://github.com/RamazanKara/nightjar) by RamazanKara and the [Rubylight control message specification](https://github.com/RamazanKara/Rubylight/blob/main/docs/control-messages.md). Connection-test measurements and bitrate guidance are adapted from [Nightjar](https://github.com/RamazanKara/Rubylight/tree/09df3ada24c59e27f9145ff9bde4abdbea6f6c7d/client) by RamazanKara and contributors, and the optional bandwidth test uses Rubylight’s paired HTTPS `/bandwidth-probe` protocol (GPL-3.0-only).
 
 AriaNX is distributed under the [GNU General Public License, version 3](LICENSE) (GPL-3.0-only), following Moonlight-Switch. This covers the Rust client too: it was written with reference to the earlier code and is not a clean-room rewrite. Bundled and third-party components keep their own notices and licences.
 

@@ -1,4 +1,6 @@
-use crate::{Cancellation, Error, Request, Transport, CANCEL_POLL};
+use crate::{
+    Cancellation, DownloadMeasurement, Error, Request, ResponseSink, Transport, CANCEL_POLL,
+};
 use http_body_util::{BodyExt, Full};
 use hyper::{
     body::{Body, Bytes},
@@ -6,7 +8,7 @@ use hyper::{
     header::{CONTENT_LENGTH, CONTENT_TYPE, HOST},
 };
 use hyper_util::rt::TokioIo;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpStream,
@@ -16,25 +18,31 @@ use tokio::{
 use tokio_rustls::TlsConnector;
 
 impl Transport {
-    pub(super) fn send_inner(
+    pub(super) fn measure_download_inner(
         &self,
         request: Request<'_>,
         cancelled: Cancellation<'_>,
-    ) -> Result<Vec<u8>, Error> {
+        sink: ResponseSink<'_>,
+    ) -> Result<DownloadMeasurement, Error> {
         if runtime::Handle::try_current().is_ok() {
             // Avoid nesting block_on when called from an existing runtime.
             return std::thread::scope(|scope| {
                 std::thread::Builder::new()
-                    .spawn_scoped(scope, || self.run(request, cancelled))
+                    .spawn_scoped(scope, || self.run(request, cancelled, sink))
                     .map_err(|_| Error::Connection)?
                     .join()
                     .map_err(|_| Error::Connection)?
             });
         }
-        self.run(request, cancelled)
+        self.run(request, cancelled, sink)
     }
 
-    fn run(&self, request: Request<'_>, cancelled: Cancellation<'_>) -> Result<Vec<u8>, Error> {
+    fn run(
+        &self,
+        request: Request<'_>,
+        cancelled: Cancellation<'_>,
+        sink: ResponseSink<'_>,
+    ) -> Result<DownloadMeasurement, Error> {
         let runtime = runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -42,7 +50,7 @@ impl Transport {
         let result = runtime.block_on(async {
             let exchange = timeout(
                 Duration::from_millis(request.timeout_ms.into()),
-                self.execute(request),
+                self.execute(request, sink),
             );
             // Poll one future. Dropping the runtime closes Hyper's connection
             // task as well as the outstanding request.
@@ -64,7 +72,11 @@ impl Transport {
         result
     }
 
-    async fn execute(&self, request: Request<'_>) -> Result<Vec<u8>, Error> {
+    async fn execute(
+        &self,
+        request: Request<'_>,
+        sink: ResponseSink<'_>,
+    ) -> Result<DownloadMeasurement, Error> {
         let uri = request.uri(self.tls.is_some())?;
         let authority = uri.authority().ok_or(Error::InvalidRequest)?;
         let (host, port) = crate::address(authority, self.tls.is_some())?;
@@ -115,25 +127,25 @@ impl Transport {
             .send_request(message)
             .await
             .map_err(|_| Error::Http)?;
-        if !response.status().is_success() || (self.identity_only() && response.status() != 200) {
-            return Err(Error::Status(response.status().as_u16()));
-        }
-
+        let mut output = sink.prepare(
+            response.status().as_u16(),
+            self.identity_only(),
+            response
+                .headers()
+                .get_all(CONTENT_TYPE)
+                .iter()
+                .map(|value| value.as_bytes()),
+            request.max_response_bytes,
+        )?;
         let mut body = response.into_body();
-        let max = request.max_response_bytes;
-        if body.size_hint().lower() > max as u64 {
-            return Err(Error::ResponseTooLarge);
-        }
-        let mut bytes = Vec::new();
+        output.check_size(body.size_hint().lower())?;
+        let started = Instant::now();
         while let Some(frame) = body.frame().await {
             if let Ok(chunk) = frame.map_err(|_| Error::Http)?.into_data() {
-                if chunk.len() > max - bytes.len() {
-                    return Err(Error::ResponseTooLarge);
-                }
-                bytes.extend_from_slice(&chunk);
+                output.push(&chunk)?;
             }
         }
-        Ok(bytes)
+        Ok(output.finish(started))
     }
 }
 

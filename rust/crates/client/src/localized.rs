@@ -280,7 +280,7 @@ pub fn console_status(c: &Catalog, message: &str, ascii: bool) -> String {
     }
 }
 
-fn console_line(value: &str, original: &str) -> String {
+pub(crate) fn console_line(value: &str, original: &str) -> String {
     // The Switch fallback console renders single-byte glyphs. A translation
     // that doesn't fit must never displace the next line or hide a hotkey.
     let latin = |text: &str| -> String {

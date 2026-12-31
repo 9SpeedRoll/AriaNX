@@ -500,6 +500,38 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "Post-processing" => ["Post-traitement","Nachbearbeitung","Posprocesamiento","Post-elaborazione","後処理","후처리","Pós-processamento","Постобработка","后处理","後製處理"],
         "No matching files" => ["Aucun fichier correspondant","Keine passenden Dateien","No hay archivos coincidentes","Nessun file corrispondente","一致するファイルなし","일치하는 파일 없음","Nenhum arquivo correspondente","Нет подходящих файлов","没有匹配的文件","沒有符合的檔案"],
         "Guide system button" => ["Bouton système du guide","Systemtaste für Guide","Botón de sistema para la guía","Tasto di sistema per la guida","ガイド用システムボタン","가이드 시스템 버튼","Botão de sistema do guia","Системная кнопка гида","指南系统按键","指南系統按鍵"],
+        "Test connection" => ["Tester la connexion","Verbindung testen","Probar conexión","Test connessione","接続テスト","연결 테스트","Testar conexão","Проверить соединение","测试连接","測試連線"],
+        "Ping, jitter and download speed" => ["Latence, gigue et vitesse de téléchargement","Ping, Jitter und Download-Geschwindigkeit","Ping, jitter y velocidad de descarga","Ping, jitter e velocità di download","応答時間・ジッター・下り速度","핑, 지터 및 다운로드 속도","Ping, jitter e velocidade de download","Пинг, джиттер и скорость загрузки","延迟、抖动和下载速度","延遲、抖動與下載速度"],
+        "Connection test" => ["Test de connexion","Verbindungstest","Prueba de conexión","Test di connessione","接続テスト","연결 테스트","Teste de conexão","Проверка соединения","连接测试","連線測試"],
+        "Checking connection..." => ["Vérification de la connexion…","Verbindung wird geprüft…","Comprobando conexión…","Verifica connessione…","接続を確認中…","연결 확인 중…","Verificando conexão…","Проверка соединения…","正在检查连接…","正在檢查連線…"],
+        "Testing download speed..." => ["Test de la vitesse de téléchargement…","Download-Geschwindigkeit wird getestet…","Probando velocidad de descarga…","Test velocità di download…","下り速度を計測中…","다운로드 속도 측정 중…","Testando velocidade de download…","Проверка скорости загрузки…","正在测试下载速度…","正在測試下載速度…"],
+        "Host response" => ["Réponse de l’hôte","Host-Antwort","Respuesta del host","Risposta host","ホスト応答","호스트 응답","Resposta do host","Отклик хоста","主机响应","主機回應"],
+        "Jitter" => ["Gigue","Jitter","Jitter","Jitter","ジッター","지터","Jitter","Джиттер","抖动","抖動"],
+        "Failed requests" => ["Requêtes échouées","Fehlgeschlagene Anfragen","Solicitudes fallidas","Richieste non riuscite","失敗したリクエスト","실패한 요청","Solicitações falhas","Неудачные запросы","失败请求","失敗請求"],
+        "Download" => ["Téléchargement","Download","Descarga","Download","下り速度","다운로드","Download","Загрузка","下载速度","下載速度"],
+        "Current bitrate" => ["Débit actuel","Aktuelle Bitrate","Tasa de bits actual","Bitrate attuale","現在のビットレート","현재 비트레이트","Taxa de bits atual","Текущий битрейт","当前码率","目前位元率"],
+        "Suggested bitrate" => ["Débit conseillé","Empfohlene Bitrate","Tasa de bits sugerida","Bitrate consigliato","推奨ビットレート","권장 비트레이트","Taxa de bits sugerida","Рекомендуемый битрейт","建议码率","建議位元率"],
+        "Bitrate" => ["Débit","Bitrate","Tasa de bits","Bitrate","ビットレート","비트레이트","Taxa de bits","Битрейт","码率","位元率"],
+        "Current" => ["Actuel","Aktuell","Actual","Attuale","現在","현재","Atual","Текущий","当前","目前"],
+        "Suggested" => ["Conseillé","Empfohlen","Sugerida","Consigliato","推奨","권장","Sugerida","Рекомендуемый","建议","建議"],
+        "Failed" => ["Échecs","Fehlgeschlagen","Fallidas","Fallite","失敗","실패","Falhas","Ошибки","失败","失敗"],
+        "Current bitrate fits" => ["Le débit actuel convient","Aktuelle Bitrate passt","La tasa de bits actual es adecuada","Il bitrate attuale va bene","現在のビットレートで問題ありません","현재 비트레이트가 적절합니다","A taxa de bits atual é adequada","Текущий битрейт подходит","当前码率合适","目前位元率合適"],
+        "Use for next stream" => ["Utiliser pour le prochain flux","Für nächsten Stream verwenden","Usar en la próxima transmisión","Usa per il prossimo stream","次のストリームで使用","다음 스트림에 적용","Usar na próxima transmissão","Использовать для следующего стрима","用于下次串流","用於下次串流"],
+        "Saved settings stay unchanged" => ["Les paramètres enregistrés restent inchangés","Gespeicherte Einstellungen bleiben unverändert","La configuración guardada no cambia","Le impostazioni salvate restano invariate","保存済み設定は変更されません","저장된 설정은 변경되지 않습니다","As configurações salvas não mudam","Сохранённые настройки не изменятся","已保存的设置保持不变","已儲存的設定保持不變"],
+        "Test again" => ["Tester à nouveau","Erneut testen","Probar de nuevo","Riprova test","もう一度テスト","다시 테스트","Testar novamente","Проверить снова","重新测试","重新測試"],
+        "Next stream" => ["Prochain flux","Nächster Stream","Próxima transmisión","Prossimo stream","次のストリーム","다음 스트림","Próxima transmissão","Следующий стрим","下次串流","下次串流"],
+        "Short sample; bitrate unchanged." => ["Échantillon trop court ; débit inchangé.","Kurze Messung; Bitrate unverändert.","Muestra corta; tasa de bits sin cambios.","Campione breve; bitrate invariato.","計測が短すぎます。ビットレートは変更しません。","측정이 너무 짧아 비트레이트를 유지합니다.","Amostra curta; taxa de bits inalterada.","Слишком короткий замер; битрейт не изменён.","样本过短；码率保持不变。","樣本過短；位元率保持不變。"],
+        "Measured download is below 2.0 Mbps; streaming may hitch." => ["Téléchargement inférieur à 2,0 Mbps ; saccades possibles.","Gemessener Download unter 2,0 Mbit/s; Ruckler möglich.","Descarga inferior a 2,0 Mbps; puede haber tirones.","Download inferiore a 2,0 Mbps; possibili scatti.","下り速度が 2.0 Mbps 未満のため、カクつく場合があります。","측정된 다운로드가 2.0 Mbps 미만이라 끊길 수 있습니다.","Download abaixo de 2,0 Mbps; pode haver travamentos.","Скорость ниже 2,0 Мбит/с; возможны рывки.","实测下载低于 2.0 Mbps；串流可能卡顿。","實測下載低於 2.0 Mbps；串流可能卡頓。"],
+        "This host does not offer a bandwidth test. Bitrate unchanged." => ["Cet hôte ne propose pas de test de débit. Débit inchangé.","Dieser Host bietet keinen Bandbreitentest. Bitrate unverändert.","Este host no ofrece prueba de ancho de banda. Tasa sin cambios.","Questo host non offre un test di banda. Bitrate invariato.","このホストは帯域テストに未対応です。ビットレートは変更しません。","이 호스트는 대역폭 테스트를 지원하지 않습니다. 비트레이트가 유지됩니다.","Este host não oferece teste de banda. Taxa inalterada.","Этот хост не поддерживает тест скорости. Битрейт не изменён.","此主机不支持带宽测试。码率保持不变。","此主機不支援頻寬測試。位元率保持不變。"],
+        "Pair this host to measure download speed. Bitrate unchanged." => ["Associez cet hôte pour mesurer le débit. Débit inchangé.","Diesen Host koppeln, um den Download zu messen. Bitrate unverändert.","Vincula este host para medir la descarga. Tasa sin cambios.","Associa questo host per misurare il download. Bitrate invariato.","下り速度の計測にはペアリングが必要です。ビットレートは変更しません。","다운로드 속도를 측정하려면 호스트를 페어링하세요. 비트레이트가 유지됩니다.","Pareie este host para medir o download. Taxa inalterada.","Выполните сопряжение для теста скорости. Битрейт не изменён.","请先配对此主机以测试下载速度。码率保持不变。","請先配對此主機以測試下載速度。位元率保持不變。"],
+        "Host did not answer. Bitrate unchanged." => ["L’hôte n’a pas répondu. Débit inchangé.","Host hat nicht geantwortet. Bitrate unverändert.","El host no respondió. Tasa de bits sin cambios.","L’host non ha risposto. Bitrate invariato.","ホストから応答がありませんでした。ビットレートは変更しません。","호스트가 응답하지 않았습니다. 비트레이트가 유지됩니다.","O host não respondeu. Taxa de bits inalterada.","Хост не ответил. Битрейт не изменён.","主机未响应。码率保持不变。","主機沒有回應。位元率保持不變。"],
+        "Bandwidth test unavailable while a stream is active." => ["Test de débit indisponible pendant un flux actif.","Bandbreitentest bei aktivem Stream nicht verfügbar.","Prueba de banda no disponible con una transmisión activa.","Test di banda non disponibile durante uno stream attivo.","ストリーム実行中は帯域テストを利用できません。","스트림이 실행 중일 때는 대역폭 테스트를 할 수 없습니다.","Teste de banda indisponível durante uma transmissão ativa.","Тест скорости недоступен во время активного стрима.","串流进行中无法运行带宽测试。","串流進行中無法執行頻寬測試。"],
+        "Host rate-limited the bandwidth test. Wait a few seconds and try again." => ["Test de débit limité par l’hôte. Patientez quelques secondes.","Bandbreitentest vom Host begrenzt. Kurz warten und erneut versuchen.","El host limitó la prueba de banda. Espera unos segundos y reintenta.","Test di banda limitato dall’host. Attendi qualche secondo e riprova.","ホスト側で帯域テストが制限中です。数秒待って再試行してください。","호스트가 대역폭 테스트를 제한했습니다. 잠시 후 다시 시도하세요.","O host limitou o teste de banda. Aguarde alguns segundos e tente novamente.","Хост ограничил частоту теста. Подождите несколько секунд и повторите.","主机限制了带宽测试频率。请稍等几秒后重试。","主機限制了頻寬測試頻率。請稍候幾秒後再試。"],
+        "Pairing credentials were rejected. Bitrate unchanged." => ["Identifiants d’association refusés. Débit inchangé.","Kopplungsdaten wurden abgelehnt. Bitrate unverändert.","Credenciales de vinculación rechazadas. Tasa sin cambios.","Credenziali di associazione rifiutate. Bitrate invariato.","ペアリング資格情報が拒否されました。ビットレートは変更しません。","페어링 인증이 거부되었습니다. 비트레이트가 유지됩니다.","Credenciais de pareamento recusadas. Taxa inalterada.","Учётные данные сопряжения отклонены. Битрейт не изменён.","配对凭据被拒绝。码率保持不变。","配對憑證遭拒。位元率保持不變。"],
+        "HTTPS is unavailable in this build. Bitrate unchanged." => ["HTTPS indisponible dans cette version. Débit inchangé.","HTTPS in diesem Build nicht verfügbar. Bitrate unverändert.","HTTPS no disponible en esta compilación. Tasa sin cambios.","HTTPS non disponibile in questa build. Bitrate invariato.","このビルドでは HTTPS を利用できません。ビットレートは変更しません。","이 빌드에서는 HTTPS를 사용할 수 없습니다. 비트레이트가 유지됩니다.","HTTPS indisponível nesta compilação. Taxa inalterada.","HTTPS недоступен в этой сборке. Битрейт не изменён.","此版本不支持 HTTPS。码率保持不变。","此版本不支援 HTTPS。位元率保持不變。"],
+        "Bandwidth test failed. Bitrate unchanged." => ["Échec du test de débit. Débit inchangé.","Bandbreitentest fehlgeschlagen. Bitrate unverändert.","Error en la prueba de banda. Tasa de bits sin cambios.","Test di banda non riuscito. Bitrate invariato.","帯域テストに失敗しました。ビットレートは変更しません。","대역폭 테스트에 실패했습니다. 비트레이트가 유지됩니다.","Falha no teste de banda. Taxa de bits inalterada.","Ошибка теста скорости. Битрейт не изменён.","带宽测试失败。码率保持不变。","頻寬測試失敗。位元率保持不變。"],
+        "Host network check only; separate from local GPU delay and Compare all 4 modes." => ["Mesure réseau de l’hôte uniquement ; distincte du délai GPU local et de Compare all 4 modes.","Nur Host-Netzwerktest; getrennt von lokaler GPU-Verzögerung und Compare all 4 modes.","Solo prueba de red del host; independiente del retraso de GPU local y Compare all 4 modes.","Solo test di rete host; separato dal ritardo GPU locale e da Compare all 4 modes.","ホストとの通信のみを計測します（ローカル GPU 遅延や Compare all 4 modes とは別です）。","호스트 네트워크만 측정하며 로컬 GPU 지연 및 Compare all 4 modes와 별개입니다.","Medição apenas da rede do host; separada do atraso local da GPU e de Compare all 4 modes.","Только проверка сети хоста; отдельно от локальной задержки GPU и Compare all 4 modes.","仅测量主机网络；与本地 GPU 延迟及 Compare all 4 modes 相互独立。","僅量測主機網路；與本機 GPU 延遲及 Compare all 4 modes 相互獨立。"],
+        "Host network only · Separate from local GPU delay" => ["Réseau hôte uniquement · Distinct du délai GPU local","Nur Host-Netzwerk · Getrennt vom lokalen GPU-Delay","Solo red del host · Independiente del retraso GPU local","Solo rete host · Separato dal ritardo GPU locale","ホスト通信のみ・ローカル GPU 遅延とは別","호스트 네트워크만 측정 · 로컬 GPU 지연과 별개","Apenas rede do host · Separado do atraso local da GPU","Только сеть хоста · Отдельно от задержки GPU","仅主机网络 · 与本地 GPU 延迟独立","僅主機網路 · 與本機 GPU 延遲獨立"],
         _=>return english,
     };
     crate::APP_LOCALES[2..].iter().position(|(lang,_)| *lang==code).map_or(english,|i| labels[i])
@@ -522,6 +554,33 @@ mod tests {
             let (link, copy) = current.split_once("    X  ").unwrap();
             assert_ne!(link, copy, "{code}");
             assert_eq!(toggled, format!("{copy}    X  {link}"), "{code}");
+        }
+    }
+
+    #[test]
+    fn connection_test_labels_are_localized_across_all_supported_languages() {
+        let keys = [
+            "Test connection",
+            "Ping, jitter and download speed",
+            "Connection test",
+            "Checking connection...",
+            "Testing download speed...",
+            "Host response",
+            "Failed requests",
+            "Current bitrate",
+            "Suggested bitrate",
+            "Current bitrate fits",
+            "Use for next stream",
+            "Saved settings stay unchanged",
+            "Test again",
+            "This host does not offer a bandwidth test. Bitrate unchanged.",
+            "Host network check only; separate from local GPU delay and Compare all 4 modes.",
+        ];
+        for &(code, _) in &crate::APP_LOCALES[2..] {
+            let c = Catalog::new(code, "").unwrap();
+            for key in keys {
+                assert_ne!(c.frontend(key), key, "{code} missing {key}");
+            }
         }
     }
 }
