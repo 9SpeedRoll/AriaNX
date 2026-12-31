@@ -257,7 +257,7 @@ mod tests {
         }
     }
     #[test]
-    fn links_and_touch_are_bounded_and_qr_survives_browser_failure() {
+    fn links_and_touch_keep_the_selected_qr_without_opening_a_browser() {
         let mut ui = About::new(&Catalog::new("fr", "").unwrap(), "2.0.0");
         let mut renderer = Renderer::default();
         let mut frame = Frame::new(Mode::Handheld);
@@ -267,6 +267,7 @@ mod tests {
         for (i, (_, url)) in LINKS.iter().enumerate() {
             assert_eq!(ui.input(Action::Activate(i)), Some(Effect::Web(url)));
             assert!(ui.display().footer.ends_with(url));
+            assert!(ui.display().qr_code().is_some());
         }
         assert_eq!(ui.input(Action::Tab(usize::MAX)), None);
         assert_eq!(ui.input(Action::Activate(usize::MAX)), None);

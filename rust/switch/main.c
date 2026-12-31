@@ -239,14 +239,6 @@ bool artemis_network(uint8_t* ip, uint8_t* mask) {
     return artemis_browser_network(ip, mask, NULL, NULL);
 }
 
-bool artemis_open_web(const char* url) {
-    WebCommonConfig config;
-    if (R_FAILED(webPageCreate(&config, url))) return false;
-    Result rc = webConfigShow(&config, NULL);
-    browser_pad_interrupt(&browser_pad);
-    return R_SUCCEEDED(rc);
-}
-
 bool artemis_host_keyboard(const char* title, const char* initial, char* out, size_t capacity) {
     SwkbdConfig keyboard;
     if (R_FAILED(swkbdCreate(&keyboard, 0)))

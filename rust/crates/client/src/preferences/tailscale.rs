@@ -25,7 +25,7 @@ fn show(screen: &mut impl Surface, page: &Page) -> Ui<()> {
     }
     let mut text = console_page(page);
     if page.title == SCAN {
-        text.push_str("\nQR requires graphics. Choose browser or cancel.");
+        text.push_str("\nQR requires graphics. Go back and use an auth key.");
     }
     if screen.print_console(&format!("\x1b[2J\x1b[H{text}\n")) {
         Ok(())
@@ -47,7 +47,7 @@ fn page(lib: &Library, title: &str, rows: &[&str]) -> Page {
 }
 
 // Return only an explicit row activation. Focus, a held direction, Plus
-// and ambiguous button chords cannot grant browser or QR consent.
+// and ambiguous button chords cannot grant QR consent.
 fn input(lib: &Library, screen: &mut impl Surface, p: &mut Page) -> Ui<Option<usize>> {
     let before = p.selected;
     let n = p.rows.len();
@@ -200,7 +200,7 @@ fn options(
                 "Use auth key file"
             },
             "Enter a one-time key",
-            "Sign in with QR code or browser",
+            "Sign in with QR code",
         ];
         let title = match state {
             Some(Protection::Passphrase) => {
@@ -279,27 +279,6 @@ fn options(
     }
 }
 
-#[cfg(target_os = "horizon")]
-fn browser(url: &str) -> bool {
-    extern "C" {
-        fn artemis_open_web(url: *const std::ffi::c_char) -> bool;
-    }
-    // The provider validates the HTTPS authority. Never truncate a link or
-    // put it into a CString error, the console, settings or log messages.
-    if url.len() >= 1024 || url.contains('\0') {
-        return false;
-    }
-    let mut bytes = Zeroizing::new(Vec::with_capacity(url.len() + 1));
-    bytes.extend_from_slice(url.as_bytes());
-    bytes.push(0);
-    // SAFETY: synchronous main-thread libnx call borrows the terminated URL.
-    unsafe { artemis_open_web(bytes.as_ptr().cast()) }
-}
-#[cfg(not(target_os = "horizon"))]
-fn browser(_: &str) -> bool {
-    false
-}
-
 trait Challenge {
     fn status(&self) -> LoginStatus;
     fn take_url(&self) -> Option<Zeroizing<String>>;
@@ -319,7 +298,6 @@ fn approve(
     screen: &mut impl Surface,
     handle: &impl Challenge,
     mut show_first_qr: bool,
-    mut open: impl FnMut(&str) -> bool,
 ) -> Ui<()> {
     let mut view = page(lib, "Tailscale / Requesting sign-in", &["Cancel"]);
     show(screen, &view)?;
@@ -336,11 +314,7 @@ fn approve(
                     view = page(
                         lib,
                         "Tailscale / Approve this device",
-                        &[
-                            "Cancel",
-                            "Open browser on this Switch",
-                            "Show private QR code",
-                        ],
+                        &["Cancel", "Show private QR code"],
                     );
                     // Only the explicit QR shortcut grants permission, once.
                     // A replacement challenge always needs a fresh selection.
@@ -349,7 +323,7 @@ fn approve(
                         view.title = if view.set_qr(url.as_deref().map(String::as_str)) {
                             SCAN
                         } else {
-                            "QR unavailable. Choose another option."
+                            "QR unavailable. Go back and use an auth key."
                         }
                         .into();
                     }
@@ -378,7 +352,7 @@ fn approve(
             if selected == Some(0) {
                 return Err(Stop::Back);
             }
-            // Poll again after input before launching a browser or showing a code.
+            // Poll again after input before showing a code.
             continue;
         };
         let Some(link) = url.as_ref() else { continue };
@@ -387,17 +361,10 @@ fn approve(
         }
         view.set_qr(None);
         if action == 1 {
-            view.title = if open(link) {
-                "Tailscale / Waiting for approval"
-            } else {
-                "Browser unavailable. Choose another option."
-            }
-            .into();
-        } else if action == 2 {
             view.title = if view.set_qr(Some(link)) {
                 SCAN
             } else {
-                "QR unavailable. Choose another option."
+                "QR unavailable. Go back and use an auth key."
             }
             .into();
         }
@@ -442,7 +409,7 @@ fn connect(lib: &mut Library, screen: &mut impl Surface, qr: bool) -> Ui<()> {
         .connect_tailscale(&lib.settings.global, launch)
         .map_err(|_| Stop::Error("Cannot start Tailscale"))?;
     if let Some(handle) = handle {
-        if let Err(reason) = approve(lib, screen, &handle, qr, browser) {
+        if let Err(reason) = approve(lib, screen, &handle, qr) {
             handle.cancel();
             let _ = lib.mesh_effect(&Effect::Disconnect);
             return Err(reason);

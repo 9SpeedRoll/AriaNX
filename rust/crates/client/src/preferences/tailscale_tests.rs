@@ -69,7 +69,7 @@ fn wake_during_sign_in_neither_cancels_nor_grants_consent() {
     for stale in [Action::Back, Action::Activate(0)] {
         let mut screen = Screen::new([stale, Action::Back]);
         screen.wake = true;
-        let mut p = page(&t.lib, "Sign in", &["Open browser"]);
+        let mut p = page(&t.lib, "Sign in", &["Show private QR code"]);
         assert_eq!(input(&t.lib, &mut screen, &mut p), Ok(None));
         assert_eq!(input(&t.lib, &mut screen, &mut p), Err(Stop::Back));
         assert!(crate::app_lifecycle::take_wake());
@@ -254,25 +254,19 @@ impl Challenge for Pending {
 }
 
 #[test]
-fn approval_needs_separate_consent_for_browser_and_qr() {
+fn approval_only_displays_a_private_qr_after_consent() {
     let t = Test::new("ts-approval");
-    for (events, opens, scan) in [
-        (vec![Action::Focus(1), Action::Buttons(5)], 0, false),
-        (vec![Action::Activate(1)], 1, false),
-        (vec![Action::Activate(2)], 0, true),
+    for (events, scan) in [
+        (vec![Action::Focus(1), Action::Buttons(5)], false),
+        (vec![Action::Activate(1)], true),
     ] {
         let mut screen = Screen::new(events.into_iter().chain([Action::Back]));
-        let mut count = 0;
         assert_eq!(
-            approve(&t.lib, &mut screen, &Pending::default(), false, |url| {
-                assert!(url.ends_with("/private-fixture/0"));
-                count += 1;
-                false
-            }),
+            approve(&t.lib, &mut screen, &Pending::default(), false),
             Err(Stop::Back)
         );
-        assert_eq!(count, opens);
-        assert_eq!(screen.frames.iter().any(|s| s.contains(SCAN)), scan);
+        assert_eq!(screen.codes.contains(&true), scan);
+        assert!(screen.frames.iter().all(|s| !s.contains("browser")));
     }
 }
 
@@ -285,7 +279,7 @@ fn new_challenge_discards_consent_from_previous_frame() {
         ..Default::default()
     };
     assert_eq!(
-        approve(&t.lib, &mut screen, &pending, false, |_| unreachable!()),
+        approve(&t.lib, &mut screen, &pending, false),
         Err(Stop::Back)
     );
     assert!(screen.frames.last().unwrap().contains("> Cancel"));
@@ -298,19 +292,14 @@ fn swapped_buttons_and_console_fallback_still_require_consent() {
     let mut screen = Screen::new([
         Action::Focus(1),
         Action::Buttons(2),
-        Action::Activate(2),
         Action::Buttons(1),
     ]);
     screen.console = true;
-    let mut opened = 0;
     assert_eq!(
-        approve(&t.lib, &mut screen, &Pending::default(), false, |_| {
-            opened += 1;
-            true
-        }),
+        approve(&t.lib, &mut screen, &Pending::default(), false),
         Err(Stop::Back)
     );
-    assert_eq!(opened, 1);
+    assert!(screen.codes.contains(&true));
     assert!(screen.events.is_empty());
 }
 
@@ -364,7 +353,7 @@ fn qr_shortcut_only_shows_first_challenge() {
         ..Default::default()
     };
     assert_eq!(
-        approve(&t.lib, &mut screen, &pending, true, |_| unreachable!()),
+        approve(&t.lib, &mut screen, &pending, true),
         Err(Stop::Back)
     );
     assert_eq!(screen.codes, [false, true, false]);

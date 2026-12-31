@@ -27,7 +27,6 @@ extern "C" {
     fn artemis_settings_held() -> u64;
     fn artemis_browser_network(ip: *mut u8, mask: *mut u8, gateway: *mut u8, uuid: *mut u8)
         -> bool;
-    fn artemis_open_web(url: *const c_char) -> bool;
     fn artemis_host_keyboard(
         title: *const c_char,
         initial: *const c_char,
@@ -363,7 +362,6 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
     let mut menu = About::new(&catalog, version());
     let mut page = menu.display();
     let mut redraw = true;
-    let mut message = "";
     loop {
         if redraw || window.0.as_ref().is_some_and(Display::needs_resize) {
             page = menu.display();
@@ -371,9 +369,6 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
             let profile = &ui.library_mut().settings.stream;
             page.footer_swaps = [profile.swap_ui_ab, profile.swap_ui_xy];
             page.footer_status = true;
-            if !message.is_empty() {
-                page.footer = message.to_owned();
-            }
             if !window.show(&page) {
                 if !unsafe { artemis_console_ready() } {
                     return Ok(false);
@@ -425,16 +420,10 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
             page.stop_scroll()
                 .unwrap_or(artemis_display::Action::Buttons(keys))
         };
-        message = "";
         match menu.input(action) {
             Some(Effect::Back) => return Ok(true),
-            Some(Effect::Web(url)) => {
-                let url = CString::new(url)?;
-                // SAFETY: About supplies a fixed project URL. The applet borrows it synchronously.
-                if !unsafe { artemis_open_web(url.as_ptr()) } {
-                    message = "Browser unavailable. Scan the QR code on another device.";
-                }
-            }
+            // Selection already updates the QR and URL. Never launch a web applet.
+            Some(Effect::Web(_)) => (),
             None => (),
         }
         redraw = true;
@@ -563,14 +552,8 @@ fn perform(
         }
         #[cfg(not(all(feature = "switch-media", feature = "switch-private-tests")))]
         Action::CombinationTest(_) => return Err("Combination Test is unavailable".into()),
-        Action::Web(url) => {
-            if let Err(message) = artemis_host_ui::WebConfig::open(&url, |address| {
-                // SAFETY: the applet borrows this C string synchronously.
-                unsafe { artemis_open_web(address.as_ptr()) }
-            }) {
-                ui.error(message);
-            }
-        }
+        // Host settings already show the QR code and address.
+        Action::Web(_) => (),
         #[cfg(feature = "switch-media")]
         Action::Launch {
             host,
