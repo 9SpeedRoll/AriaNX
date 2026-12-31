@@ -655,27 +655,34 @@ impl Overlay {
     }
 
     fn renderer_rows(&self) -> impl Iterator<Item = Row> {
-        (self.frame_recovery
-            && !self.comparison_status.running()
-            && !matches!(
-                self.comparison_status,
-                ComparisonStatus::DrainSaving
-                    | ComparisonStatus::Saving
-                    | ComparisonStatus::ExtremeSaving { .. }
-            ))
-        .then(|| {
-            [
-                #[cfg(feature = "switch-renderer-restart")]
-                row(
-                    Action::RestartRenderer,
-                    "Restart renderer",
-                    "Test build only",
-                ),
-                row(Action::SkipNextFrame, "Skip one frame", "Reduce GPU delay"),
-            ]
-        })
-        .into_iter()
-        .flatten()
+        #[cfg(feature = "switch-renderer-restart")]
+        {
+            (self.frame_recovery
+                && !self.comparison_status.running()
+                && !matches!(
+                    self.comparison_status,
+                    ComparisonStatus::DrainSaving
+                        | ComparisonStatus::Saving
+                        | ComparisonStatus::ExtremeSaving { .. }
+                ))
+            .then(|| {
+                [
+                    row(
+                        Action::RestartRenderer,
+                        "Restart renderer",
+                        "Test build only",
+                    ),
+                    row(Action::SkipNextFrame, "Skip one frame", "Reduce GPU delay"),
+                ]
+            })
+            .into_iter()
+            .flatten()
+        }
+        #[cfg(not(feature = "switch-renderer-restart"))]
+        {
+            let _ = self.frame_recovery;
+            std::iter::empty()
+        }
     }
 
     fn performance_rows(&self, pacing: Row) -> Vec<Row> {

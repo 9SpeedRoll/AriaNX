@@ -48,6 +48,7 @@ impl Rig {
     }
 }
 
+#[cfg(feature = "switch-renderer-restart")]
 #[test]
 fn one_shot_frame_controls_keep_focus_and_require_a_new_press() {
     for performance in [true, false] {

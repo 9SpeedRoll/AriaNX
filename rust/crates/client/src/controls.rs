@@ -256,13 +256,13 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.model.frame_recovery = true;
     }
 
-    #[cfg(any(test, target_os = "horizon"))]
+    #[cfg(all(any(test, target_os = "horizon"), feature = "switch-renderer-restart"))]
     pub(crate) fn take_renderer_request(
         &mut self,
         input_lent: bool,
     ) -> Option<artemis_overlay::Action> {
         let (action, requested) = self.model.renderer_request?;
-        let restart = action != Action::SkipNextFrame;
+        let restart = action != artemis_overlay::Action::SkipNextFrame;
         let fresh = requested.elapsed() <= std::time::Duration::from_millis(500);
         // Only a restart closes the menu and waits for gameplay to reclaim HID.
         // Frame actions run with the menu in control and expire on dismissal.

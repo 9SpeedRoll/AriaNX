@@ -1461,13 +1461,29 @@ fn renderer_restart_is_only_offered_in_test_video_sessions() {
                 .iter()
                 .any(|row| row.title == "Restart renderer")
         };
+        let skip_offered = |r: &Rig| {
+            r.menu
+                .model
+                .rows()
+                .iter()
+                .any(|row| row.title == "Skip one frame")
+        };
         assert!(!offered(&r));
+        assert!(!skip_offered(&r));
+        #[cfg(not(feature = "switch-renderer-restart"))]
+        {
+            r.menu.offer_frame_recovery();
+            assert!(!offered(&r));
+            assert!(!skip_offered(&r));
+        }
         #[cfg(feature = "switch-renderer-restart")]
         {
             r.menu.offer_frame_recovery();
             assert!(offered(&r));
+            assert!(skip_offered(&r));
             r.menu.model.comparison_status = artemis_overlay::ComparisonStatus::DrainSaving;
             assert!(!offered(&r));
+            assert!(!skip_offered(&r));
             r.activate(Action::RestartRenderer);
             assert!(r.menu.take_renderer_request(true).is_none());
         }
@@ -1500,21 +1516,26 @@ fn frame_recovery_preserves_manual_benchmark_and_marks_same_size_reopen() {
         assert!(r.menu.take_renderer_request(true).is_none());
         r.menu.model.show(Page::Quick);
         r.menu.model.select_tab(Page::Performance);
-    }
-    for frame in [12, 13] {
-        let action = Action::SkipNextFrame;
-        let label = "skip";
-        r.activate(action);
-        assert!(r.menu.visible() && r.menu.passive_recording());
-        assert_eq!(r.menu.model.focused(), Some(action));
-        assert_eq!(r.menu.take_renderer_request(false), Some(action));
+        for frame in [12, 13] {
+            let action = Action::SkipNextFrame;
+            let label = "skip";
+            r.activate(action);
+            assert!(r.menu.visible() && r.menu.passive_recording());
+            assert_eq!(r.menu.model.focused(), Some(action));
+            assert_eq!(r.menu.take_renderer_request(false), Some(action));
+            assert_eq!(r.menu.take_renderer_request(true), None);
+            r.menu.capture_intervention(label, frame, frame as u64 * 1000);
+        }
+        r.activate(Action::SkipNextFrame);
+        r.menu.model.renderer_request.as_mut().unwrap().1 -= Duration::from_secs(1);
         assert_eq!(r.menu.take_renderer_request(true), None);
-        r.menu
-            .capture_intervention(label, frame, frame as u64 * 1000);
     }
-    r.activate(Action::SkipNextFrame);
-    r.menu.model.renderer_request.as_mut().unwrap().1 -= Duration::from_secs(1);
-    assert_eq!(r.menu.take_renderer_request(true), None);
+    #[cfg(not(feature = "switch-renderer-restart"))]
+    {
+        for frame in [12, 13] {
+            r.menu.capture_intervention("skip", frame, frame as u64 * 1000);
+        }
+    }
     for frame in 1..=2 {
         r.menu.capture_present(
             [frame, 0, 0, 0, frame * 50000, 0, 0, 0, 0],

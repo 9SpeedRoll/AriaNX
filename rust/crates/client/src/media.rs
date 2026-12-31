@@ -502,6 +502,7 @@ impl Video {
         }
         // Wait for a fresh candidate. Only restart closes the menu, so keep
         // processing menu repaints while a frame action waits for video.
+        #[cfg(feature = "switch-renderer-restart")]
         let (manual, manual_skip) = {
             use artemis_overlay::Action;
             let waiting = next.is_none()
@@ -524,12 +525,13 @@ impl Video {
                 menu.take_renderer_request(input_lent || !valid)
                     .filter(|_| valid)
             };
-            #[cfg(feature = "switch-renderer-restart")]
-            let restart = request == Some(Action::RestartRenderer) && input_lent;
-            #[cfg(not(feature = "switch-renderer-restart"))]
-            let restart = false;
-            (restart, request == Some(Action::SkipNextFrame))
+            (
+                request == Some(Action::RestartRenderer) && input_lent,
+                request == Some(Action::SkipNextFrame),
+            )
         };
+        #[cfg(not(feature = "switch-renderer-restart"))]
+        let (manual, manual_skip) = (false, false);
         let intervention = manual || manual_skip || menu.overlay().renderer_request.is_some();
         let mut queue_sample = None;
         if let Some(fresh) = next

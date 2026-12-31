@@ -807,9 +807,10 @@ fn vsync_menu_previews() {
             } else {
                 Page::Options
             });
-            // Restore the original value and preview the repeatable skip action.
+            // Restore the original value and preview the repeatable skip action when enabled.
             r.activate(Action::DisplayClock);
             r.activate(Action::DisplayClock);
+            #[cfg(feature = "switch-renderer-restart")]
             r.focus(Action::SkipNextFrame);
             for mode in [Mode::Handheld, Mode::Docked] {
                 let mut layer = Layer::default();

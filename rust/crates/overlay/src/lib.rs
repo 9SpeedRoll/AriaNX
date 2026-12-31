@@ -152,6 +152,7 @@ pub enum Action {
     DisplayClock,
     #[cfg(feature = "switch-renderer-restart")]
     RestartRenderer,
+    #[cfg(feature = "switch-renderer-restart")]
     SkipNextFrame,
     InPlace,
     Debug,
@@ -982,6 +983,7 @@ impl Overlay {
                 self.renderer_request = Some((a, std::time::Instant::now()));
                 return self.close(Effect::Dismiss);
             }
+            #[cfg(feature = "switch-renderer-restart")]
             SkipNextFrame => {
                 // Never queue a backlog when video stalls.
                 self.renderer_request
