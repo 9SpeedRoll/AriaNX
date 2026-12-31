@@ -1524,7 +1524,8 @@ fn frame_recovery_preserves_manual_benchmark_and_marks_same_size_reopen() {
             assert_eq!(r.menu.model.focused(), Some(action));
             assert_eq!(r.menu.take_renderer_request(false), Some(action));
             assert_eq!(r.menu.take_renderer_request(true), None);
-            r.menu.capture_intervention(label, frame, frame as u64 * 1000);
+            r.menu
+                .capture_intervention(label, frame, frame as u64 * 1000);
         }
         r.activate(Action::SkipNextFrame);
         r.menu.model.renderer_request.as_mut().unwrap().1 -= Duration::from_secs(1);
@@ -1533,7 +1534,8 @@ fn frame_recovery_preserves_manual_benchmark_and_marks_same_size_reopen() {
     #[cfg(not(feature = "switch-renderer-restart"))]
     {
         for frame in [12, 13] {
-            r.menu.capture_intervention("skip", frame, frame as u64 * 1000);
+            r.menu
+                .capture_intervention("skip", frame, frame as u64 * 1000);
         }
     }
     for frame in 1..=2 {

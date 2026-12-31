@@ -91,7 +91,12 @@ fn switch_main_tabs_route_hosts_and_settings_by_index_not_text() {
         if mesh {
             labels.push("Mesh Network");
         }
-        labels.extend(["Video & Performance", "Controls & Input", "Advanced", "General"]);
+        labels.extend([
+            "Video & Performance",
+            "Controls & Input",
+            "Advanced",
+            "General",
+        ]);
         if developer {
             labels.push("Developer Options");
         }

@@ -206,11 +206,14 @@ impl Browser {
         };
         if let Some(web) = self.web_config() {
             let qr_only = cfg!(target_os = "horizon");
-            let mut screen = Screen::rows("Host web configuration", [if qr_only {
-                "Scan the code with your phone"
-            } else {
-                "Open in browser"
-            }]);
+            let mut screen = Screen::rows(
+                "Host web configuration",
+                [if qr_only {
+                    "Scan the code with your phone"
+                } else {
+                    "Open in browser"
+                }],
+            );
             screen.rows[0].disabled = qr_only;
             // console_url validates an ASCII authority and port. Even if the
             // platform cannot open a web applet the QR stays on this page.

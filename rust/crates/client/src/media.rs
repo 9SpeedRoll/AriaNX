@@ -2731,14 +2731,19 @@ pub fn play(
     let background = background || crate::app_lifecycle::wake_pending();
     if background && saved.is_err() {
         if let Some(log) = logging {
-            log.stream(Severity::Warning, "Could not save live settings during sleep");
+            log.stream(
+                Severity::Warning,
+                "Could not save live settings during sleep",
+            );
             log.flush();
         }
     }
     let confirmed = !testing && !input_only && connection.host_accepted();
     if exiting {
         if crate::lifecycle::quit_on_exit(
-            confirmed, background, matches!(outcome, Ok(End::Exit | End::Quit)),
+            confirmed,
+            background,
+            matches!(outcome, Ok(End::Exit | End::Quit)),
         ) {
             let quit = host
                 .after_stream_started(app)
